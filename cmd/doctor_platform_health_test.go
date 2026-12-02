@@ -558,40 +558,32 @@ func TestHealthSummaryClientTypeMatchesHub(t *testing.T) {
 func TestHealthAttentionKindMirror(t *testing.T) {
 	assert.Equal(t, hub.HealthAttentionBrokerVersionMismatch, hubclient.HealthAttentionBrokerVersionMismatch)
 	assert.Equal(t, hub.HealthAttentionBrokerVersionUnknown, hubclient.HealthAttentionBrokerVersionUnknown)
-	assert.Equal(t, hub.HealthAttentionIntegrationVersionMismatch, hubclient.HealthAttentionIntegrationVersionMismatch)
 	assert.Equal(t, hub.HealthAttentionIntegrationVersionIncompatible, hubclient.HealthAttentionIntegrationVersionIncompatible)
 }
 
-func TestRenderDoctorHealthSummary_IntegrationVersionSkewAndIncompatible(t *testing.T) {
-	t.Run("version skew is warning without degrading status", func(t *testing.T) {
-		msg := "Integration slack runs v0.4.0; the hub runs v0.5.0"
+func TestRenderDoctorHealthSummary_IntegrationVersionCompatibility(t *testing.T) {
+	t.Run("compatible plugin with independent version renders no attention item", func(t *testing.T) {
 		s := &hubclient.HealthSummary{
 			Status: healthSummaryHealthy,
 			Hub: hubclient.HealthSummaryHub{
 				Status:    healthSummaryHealthy,
-				Version:   "v0.5.0",
+				Version:   "v0.9.0",
 				Instances: &hubclient.HealthSummaryHubFleet{Live: 1, Healthy: 1},
 			},
 			IntegrationsDetail: true,
 			IntegrationCounts:  hubclient.HealthSummaryIntegrationCounts{Total: 1, Healthy: 1},
 			Integrations: []hubclient.HealthSummaryIntegration{
-				{Name: "slack", Platform: "slack", Health: "healthy", Connected: true, Version: "v0.4.0", MinScionVersion: "0.1.0", VersionStatus: "mismatch"},
-			},
-			Attention: []hubclient.HealthAttentionItem{
-				{
-					Severity: "warning",
-					Kind:     hubclient.HealthAttentionIntegrationVersionMismatch,
-					Subject:  hubclient.HealthAttentionSubject{Type: "integration", ID: "slack", Name: "slack"},
-					Message:  msg,
-				},
+				{Name: "telegram", Platform: "telegram", Health: "healthy", Connected: true, Version: "2.0.0", MinScionVersion: "0.1.0", VersionStatus: "compatible"},
 			},
 		}
 
 		got := renderDoctorHealthSummary(s, true)
-		require.GreaterOrEqual(t, len(got), 2)
+		require.NotEmpty(t, got)
 		assert.Equal(t, "pass", got[0].Status)
-		assert.Equal(t, "Platform is healthy (1 item(s) need attention)", got[0].Message)
-		assert.Equal(t, scionruntime.CheckResult{Name: "attention", Status: "warn", Message: msg}, got[1])
+		assert.Equal(t, "Platform is healthy", got[0].Message)
+		for _, c := range got {
+			assert.NotEqual(t, "attention", c.Name)
+		}
 
 		var intLine string
 		for _, c := range got {
@@ -599,7 +591,7 @@ func TestRenderDoctorHealthSummary_IntegrationVersionSkewAndIncompatible(t *test
 				intLine = c.Message
 			}
 		}
-		assert.Contains(t, intLine, "slack (slack): healthy, connected, version v0.4.0, requires scion >=0.1.0")
+		assert.Contains(t, intLine, "telegram (telegram): healthy, connected, version 2.0.0, requires scion >=0.1.0")
 	})
 
 	t.Run("min scion version violation is critical fail and degrades status", func(t *testing.T) {
@@ -614,7 +606,7 @@ func TestRenderDoctorHealthSummary_IntegrationVersionSkewAndIncompatible(t *test
 			IntegrationsDetail: true,
 			IntegrationCounts:  hubclient.HealthSummaryIntegrationCounts{Total: 1, Healthy: 1},
 			Integrations: []hubclient.HealthSummaryIntegration{
-				{Name: "teams", Platform: "teams", Health: "healthy", Connected: true, Version: "v0.6.0", MinScionVersion: "0.6.0", VersionStatus: "incompatible"},
+				{Name: "teams", Platform: "teams", Health: "healthy", Connected: true, Version: "0.1.0", MinScionVersion: "0.6.0", VersionStatus: "incompatible"},
 			},
 			Attention: []hubclient.HealthAttentionItem{
 				{

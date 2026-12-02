@@ -174,7 +174,9 @@ type PluginInfo struct {
 	Version string
 
 	// MinScionVersion is the minimum scion version this plugin targets.
-	// Scion logs a warning if the plugin targets a newer version.
+	// The hub health summary compares it against the fleet hub version and
+	// surfaces an integration_version_incompatible attention item when the hub
+	// is older.
 	MinScionVersion string
 
 	// ChannelID is the message channel identifier this broker plugin handles.

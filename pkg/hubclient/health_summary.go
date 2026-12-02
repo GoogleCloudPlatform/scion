@@ -86,11 +86,6 @@ const HealthAttentionBrokerVersionMismatch = "broker_version_mismatch"
 // single known version. It mirrors hub.HealthAttentionBrokerVersionUnknown.
 const HealthAttentionBrokerVersionUnknown = "broker_version_unknown"
 
-// HealthAttentionIntegrationVersionMismatch is the attention item kind for a
-// live-reported broker plugin whose version differs from the hub's. It mirrors
-// hub.HealthAttentionIntegrationVersionMismatch.
-const HealthAttentionIntegrationVersionMismatch = "integration_version_mismatch"
-
 // HealthAttentionIntegrationVersionIncompatible is the attention item kind for
 // a live-reported broker plugin whose MinScionVersion exceeds the hub's
 // version. It mirrors hub.HealthAttentionIntegrationVersionIncompatible.
