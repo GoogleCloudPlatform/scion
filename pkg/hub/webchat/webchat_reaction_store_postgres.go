@@ -103,7 +103,7 @@ func (s *PgWebChatStore) ListMessageReactions(ctx context.Context, messageIDs []
 	if len(ids) == 0 {
 		return map[string]store.MessageReactions{}, nil
 	}
-	var allRows []rawReactionRow
+	var allRows []store.ReactionRow
 	revs := make(map[string]int64, len(ids))
 
 	for start := 0; start < len(ids); start += reactionQueryChunkSize {
@@ -156,7 +156,7 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 			return nil, fmt.Errorf("webchat store: list message reactions: %w", err)
 		}
 		for rows.Next() {
-			var r rawReactionRow
+			var r store.ReactionRow
 			var reactedAt time.Time
 			if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &reactedAt); err != nil {
 				_ = rows.Close()
@@ -172,7 +172,7 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 		_ = rows.Close()
 	}
 
-	return buildReactionSummaries(allRows, revs, ReactionSummaryActorCap, viewerKind, viewerID), nil
+	return store.BuildReactionSummaries(allRows, revs, store.ReactionSummaryActorCap, viewerKind, viewerID, ReactionEmojiName), nil
 }
 
 func (s *PgWebChatStore) GetMessageReactionDetail(ctx context.Context, messageID, viewerKind, viewerID string) (store.MessageReactions, error) {
@@ -198,9 +198,9 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 	}
 	defer func() { _ = rows.Close() }()
 
-	var raw []rawReactionRow
+	var raw []store.ReactionRow
 	for rows.Next() {
-		var r rawReactionRow
+		var r store.ReactionRow
 		var reactedAt time.Time
 		if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &reactedAt); err != nil {
 			return store.MessageReactions{}, fmt.Errorf("webchat store: scan message reaction detail: %w", err)
@@ -212,11 +212,7 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 		return store.MessageReactions{}, fmt.Errorf("webchat store: get message reaction detail rows: %w", err)
 	}
 
-	summaries := buildReactionSummaries(raw, map[string]int64{messageID: rev}, 0, viewerKind, viewerID)
-	if res, ok := summaries[messageID]; ok {
-		return res, nil
-	}
-	return store.MessageReactions{Rev: rev, Items: []store.ReactionSummary{}}, nil
+	return store.BuildReactionSummary(messageID, raw, rev, 0, viewerKind, viewerID, ReactionEmojiName), nil
 }
 
 func (s *PgWebChatStore) ListReactionEvents(ctx context.Context, rowIDs []string) (map[string]ReactionEventRecord, error) {

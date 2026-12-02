@@ -17,8 +17,14 @@ package store
 import (
 	"context"
 	"errors"
+	"sort"
 	"time"
 )
+
+// ReactionSummaryActorCap is the maximum number of actors included per emoji
+// in summary views (PUT/DELETE responses, history lists, and SSE payloads);
+// detail views pass actorCap <= 0 to include all actors.
+const ReactionSummaryActorCap = 10
 
 // ReactionOp identifies a reaction write operation.
 type ReactionOp string
@@ -75,4 +81,161 @@ type ReactionChange struct {
 // Implemented by entadapter.CompositeStore.
 type ReactionWriter interface {
 	ApplyReaction(ctx context.Context, in ApplyReactionInput) (ReactionChange, error)
+}
+
+// ReactionRow is a single stored reaction row used to build MessageReactions
+// summaries across both the transactional write path and batch read paths.
+type ReactionRow struct {
+	MessageID string
+	Emoji     string
+	ActorKind string
+	ActorID   string
+	ActorRef  string
+	ReactedAt time.Time
+}
+
+// BuildReactionSummaries groups raw reaction rows by message and emoji,
+// ordering emoji groups by earliest ReactedAt ascending (tie-broken by emoji
+// glyph ascending) and actors within each group by ReactedAt ascending
+// (tie-broken by ActorKind ascending, then ActorID ascending).
+//
+// When viewerKind and viewerID are non-empty, Mine is computed across all
+// actors before applying actorCap. If actorCap > 0, each group's Actors slice
+// is capped at actorCap while Count remains the full actor total. If emojiName
+// is non-nil, it resolves the shortcode Name for each emoji.
+//
+// Every message ID present in revs appears in the returned map (with an empty
+// non-nil Items slice when all reactions were removed), while messages absent
+// from both rows and revs are omitted.
+func BuildReactionSummaries(
+	rows []ReactionRow,
+	revs map[string]int64,
+	actorCap int,
+	viewerKind, viewerID string,
+	emojiName func(string) string,
+) map[string]MessageReactions {
+	type emojiBucket struct {
+		emoji   string
+		firstAt time.Time
+		mine    bool
+		actors  []ReactionActorView
+	}
+	byMsg := make(map[string]map[string]*emojiBucket)
+	for _, r := range rows {
+		m := byMsg[r.MessageID]
+		if m == nil {
+			m = make(map[string]*emojiBucket)
+			byMsg[r.MessageID] = m
+		}
+		b := m[r.Emoji]
+		if b == nil {
+			b = &emojiBucket{
+				emoji:   r.Emoji,
+				firstAt: r.ReactedAt,
+			}
+			m[r.Emoji] = b
+		} else if r.ReactedAt.Before(b.firstAt) {
+			b.firstAt = r.ReactedAt
+		}
+		if viewerKind != "" && viewerID != "" && r.ActorKind == viewerKind && r.ActorID == viewerID {
+			b.mine = true
+		}
+		b.actors = append(b.actors, ReactionActorView{
+			Kind:      r.ActorKind,
+			ID:        r.ActorID,
+			Name:      r.ActorRef,
+			ReactedAt: r.ReactedAt,
+		})
+	}
+
+	out := make(map[string]MessageReactions, len(byMsg))
+	for msgID, buckets := range byMsg {
+		ordered := make([]*emojiBucket, 0, len(buckets))
+		for _, b := range buckets {
+			sort.Slice(b.actors, func(i, j int) bool {
+				if !b.actors[i].ReactedAt.Equal(b.actors[j].ReactedAt) {
+					return b.actors[i].ReactedAt.Before(b.actors[j].ReactedAt)
+				}
+				if b.actors[i].Kind != b.actors[j].Kind {
+					return b.actors[i].Kind < b.actors[j].Kind
+				}
+				return b.actors[i].ID < b.actors[j].ID
+			})
+			ordered = append(ordered, b)
+		}
+		sort.Slice(ordered, func(i, j int) bool {
+			if !ordered[i].firstAt.Equal(ordered[j].firstAt) {
+				return ordered[i].firstAt.Before(ordered[j].firstAt)
+			}
+			return ordered[i].emoji < ordered[j].emoji
+		})
+
+		items := make([]ReactionSummary, 0, len(ordered))
+		for _, b := range ordered {
+			total := len(b.actors)
+			actors := b.actors
+			if actorCap > 0 && len(actors) > actorCap {
+				actors = actors[:actorCap]
+			}
+			var name string
+			if emojiName != nil {
+				name = emojiName(b.emoji)
+			}
+			items = append(items, ReactionSummary{
+				Emoji:  b.emoji,
+				Name:   name,
+				Count:  total,
+				Mine:   b.mine,
+				Actors: actors,
+			})
+		}
+		out[msgID] = MessageReactions{
+			Rev:   revs[msgID],
+			Items: items,
+		}
+	}
+
+	// Include any requested message that has a reaction rev entry even when
+	// all reactions have been removed, so clients holding a stale lower rev
+	// converge to an empty list.
+	for msgID, rev := range revs {
+		if _, exists := out[msgID]; !exists {
+			out[msgID] = MessageReactions{
+				Rev:   rev,
+				Items: []ReactionSummary{},
+			}
+		}
+	}
+	return out
+}
+
+// BuildReactionSummary builds the MessageReactions summary for a single message.
+func BuildReactionSummary(
+	messageID string,
+	rows []ReactionRow,
+	rev int64,
+	actorCap int,
+	viewerKind, viewerID string,
+	emojiName func(string) string,
+) MessageReactions {
+	summaries := BuildReactionSummaries(rows, map[string]int64{messageID: rev}, actorCap, viewerKind, viewerID, emojiName)
+	if res, ok := summaries[messageID]; ok {
+		return res
+	}
+	return MessageReactions{Rev: rev, Items: []ReactionSummary{}}
+}
+
+// WithoutMine returns a copy of m with Mine cleared on every item so the
+// summary can be broadcast to all SSE viewers without leaking caller-specific
+// Mine state (design §3.5).
+func (m MessageReactions) WithoutMine() MessageReactions {
+	items := make([]ReactionSummary, len(m.Items))
+	for i, it := range m.Items {
+		it.Mine = false
+		items[i] = it
+	}
+	return MessageReactions{
+		Rev:   m.Rev,
+		Items: items,
+	}
 }
