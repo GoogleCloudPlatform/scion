@@ -122,6 +122,7 @@ func TestPaginatedLists_MalformedCursorReturns400(t *testing.T) {
 		"conversation messages": {path: "/api/v1/conversations/" + conv.ID + "/messages", caller: alice},
 		"chat history":          {path: "/api/v1/chat/conversations/" + dmKey + "/messages", caller: alice},
 		"schedules":             {path: "/api/v1/projects/" + projectID + "/schedules"},
+		"federated workloads":   {path: "/api/v1/admin/federated-workloads"},
 		// UUID cursor.
 		"scheduled events": {path: "/api/v1/projects/" + projectID + "/scheduled-events"},
 		"schedule history": {path: "/api/v1/projects/" + projectID + "/schedules/" + scheduleID + "/history"},
@@ -136,6 +137,11 @@ func TestPaginatedLists_MalformedCursorReturns400(t *testing.T) {
 				if epName == "access constraints" {
 					prevOps := srv.GetOperationalSettings()
 					setExperimentOverrides(t, srv, map[string]bool{experiments.AccessConstraints: true})
+					defer srv.SetOperationalSettings(prevOps)
+				}
+				if epName == "federated workloads" {
+					prevOps := srv.GetOperationalSettings()
+					setExperimentOverrides(t, srv, map[string]bool{experiments.FederationProjectVisitors: true})
 					defer srv.SetOperationalSettings(prevOps)
 				}
 				param := ep.param

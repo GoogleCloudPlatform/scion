@@ -445,9 +445,11 @@ func TestListFederatedWorkloads_AndBatchedSubjects(t *testing.T) {
 	ctx := context.Background()
 
 	// Empty store returns empty slice, not error.
-	got, err := cs.ListFederatedWorkloads(ctx)
+	gotRes, err := cs.ListFederatedWorkloads(ctx, store.ListOptions{})
 	require.NoError(t, err)
-	assert.Empty(t, got)
+	assert.Empty(t, gotRes.Items)
+	assert.Equal(t, 0, gotRes.TotalCount)
+	assert.Empty(t, gotRes.NextCursor)
 
 	// Regular human user and federated person user must be excluded.
 	human := &store.User{ID: uuid.NewString(), Email: "human@corp.com", DisplayName: "Human", Status: store.UserStatusActive}
@@ -478,11 +480,13 @@ func TestListFederatedWorkloads_AndBatchedSubjects(t *testing.T) {
 		wantSubs[w.ID] = sub
 	}
 
-	got, err = cs.ListFederatedWorkloads(ctx)
+	gotRes, err = cs.ListFederatedWorkloads(ctx, store.ListOptions{})
 	require.NoError(t, err)
-	require.Len(t, got, 3)
+	require.Len(t, gotRes.Items, 3)
+	assert.Equal(t, 3, gotRes.TotalCount)
+	assert.Empty(t, gotRes.NextCursor)
 	gotByID := map[string]store.FederatedWorkload{}
-	for _, fw := range got {
+	for _, fw := range gotRes.Items {
 		require.NotNil(t, fw.User)
 		assert.True(t, fw.User.IsFederatedWorkload())
 		gotByID[fw.User.ID] = fw
@@ -507,4 +511,117 @@ func TestListFederatedWorkloads_AndBatchedSubjects(t *testing.T) {
 	emptySubs, err := cs.GetFederationSubjectsByUserIDs(ctx, nil)
 	require.NoError(t, err)
 	assert.Empty(t, emptySubs)
+}
+
+func TestListFederatedWorkloads_Pagination(t *testing.T) {
+	cs := newFixtureTestStore(t)
+	ctx := context.Background()
+
+	// Seed a federated person whose email happens to start with "fed+wl-" (but
+	// is NOT under .invalid) to verify SQL filtering excludes non-workload
+	// federated accounts from both Items and TotalCount.
+	decoyPerson := createFederatedUser(t, cs, testFedIssuer, "fed+wl-person@corp.com", store.UserStatusActive)
+	_, err := cs.LinkFederatedIdentity(ctx, decoyPerson.ID, testFedIssuer, "decoy-person-sub", "fed+wl-person@corp.com")
+	require.NoError(t, err)
+
+	// Empty workloads (decoy person must not be counted).
+	empty, err := cs.ListFederatedWorkloads(ctx, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, empty.Items)
+	assert.Equal(t, 0, empty.TotalCount)
+	assert.Empty(t, empty.NextCursor)
+
+	// Seed 5 workloads with explicit timestamps including a timestamp tie.
+	base := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	specs := []struct {
+		id      string
+		created time.Time
+		sub     string
+	}{
+		{"00000000-0000-4000-8000-000000000011", base.Add(1 * time.Second), "sub-a"},
+		{"00000000-0000-4000-8000-000000000012", base.Add(2 * time.Second), "sub-b-tie-1"},
+		{"00000000-0000-4000-8000-000000000013", base.Add(2 * time.Second), "sub-c-tie-2"},
+		{"00000000-0000-4000-8000-000000000014", base.Add(3 * time.Second), "sub-d"},
+		{"00000000-0000-4000-8000-000000000015", base.Add(4 * time.Second), "sub-e"},
+	}
+	wantIDs := make([]string, 0, len(specs))
+	for i, sp := range specs {
+		marker, err := store.FederatedWorkloadMarkerEmail(testFedIssuer, sp.sub)
+		require.NoError(t, err)
+		issuer := testFedIssuer
+		w := &store.User{
+			ID:             sp.id,
+			DisplayName:    "Workload " + string(rune('A'+i)),
+			Kind:           store.UserKindFederated,
+			Status:         store.UserStatusActive,
+			Created:        sp.created,
+			HomeIssuer:     &issuer,
+			FederatedEmail: &marker,
+		}
+		require.NoError(t, cs.CreateFederatedUser(ctx, w))
+		_, err = cs.LinkFederatedIdentity(ctx, w.ID, testFedIssuer, sp.sub, "")
+		require.NoError(t, err)
+		wantIDs = append(wantIDs, sp.id)
+	}
+
+	// Walk all 5 items in pages of 2.
+	var gotIDs []string
+	var page1Cursor string
+	cursor := ""
+	pages := 0
+	for {
+		pages++
+		res, err := cs.ListFederatedWorkloads(ctx, store.ListOptions{Limit: 2, Cursor: cursor})
+		require.NoError(t, err)
+		assert.Equal(t, 5, res.TotalCount)
+		for _, fw := range res.Items {
+			gotIDs = append(gotIDs, fw.User.ID)
+		}
+		if pages == 1 {
+			page1Cursor = res.NextCursor
+		}
+		if res.NextCursor == "" {
+			break
+		}
+		cursor = res.NextCursor
+		require.Less(t, pages, 10, "pagination did not terminate")
+	}
+	assert.Equal(t, 3, pages)
+	assert.Equal(t, wantIDs, gotIDs)
+
+	// Exact page boundary: limit=5 returns all 5 with empty NextCursor.
+	exact, err := cs.ListFederatedWorkloads(ctx, store.ListOptions{Limit: 5})
+	require.NoError(t, err)
+	assert.Len(t, exact.Items, 5)
+	assert.Equal(t, 5, exact.TotalCount)
+	assert.Empty(t, exact.NextCursor)
+
+	// SkipTotalCount leaves TotalCount zero.
+	noCount, err := cs.ListFederatedWorkloads(ctx, store.ListOptions{Limit: 2, SkipTotalCount: true})
+	require.NoError(t, err)
+	assert.Len(t, noCount.Items, 2)
+	assert.Equal(t, 0, noCount.TotalCount)
+	assert.NotEmpty(t, noCount.NextCursor)
+
+	// Limit clamping (> 200) does not error.
+	overMax, err := cs.ListFederatedWorkloads(ctx, store.ListOptions{Limit: 500})
+	require.NoError(t, err)
+	assert.Len(t, overMax.Items, 5)
+	assert.Empty(t, overMax.NextCursor)
+
+	// Deleting the cursor row does not break resumption.
+	require.NoError(t, cs.DeleteUser(ctx, specs[1].id))
+	resumed, err := cs.ListFederatedWorkloads(ctx, store.ListOptions{Limit: 2, Cursor: page1Cursor})
+	require.NoError(t, err)
+	require.Len(t, resumed.Items, 2)
+	assert.Equal(t, specs[2].id, resumed.Items[0].User.ID)
+	assert.Equal(t, specs[3].id, resumed.Items[1].User.ID)
+	assert.Equal(t, 4, resumed.TotalCount)
+	assert.NotEmpty(t, resumed.NextCursor)
+
+	// Malformed cursor returns ErrInvalidCursor (which wraps ErrInvalidInput).
+	_, err = cs.ListFederatedWorkloads(ctx, store.ListOptions{Cursor: "not-a-cursor"})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.ErrInvalidCursor)
+	assert.ErrorIs(t, err, store.ErrInvalidInput)
 }

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/externalidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
@@ -344,19 +345,64 @@ func (c *CompositeStore) GetFederationSubjectsByUserIDs(ctx context.Context, use
 	return result, nil
 }
 
-// ListFederatedWorkloads returns all federated workload accounts paired with
-// their linked federation subject, ordered by created_at ascending then ID.
-func (c *CompositeStore) ListFederatedWorkloads(ctx context.Context) ([]store.FederatedWorkload, error) {
-	rows, err := c.client.User.Query().
+// ListFederatedWorkloads returns a page of federated workload accounts paired
+// with their linked federation subject, ordered by created_at ascending then ID
+// ascending (see store.Store.ListFederatedWorkloads).
+func (c *CompositeStore) ListFederatedWorkloads(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.FederatedWorkload], error) {
+	query := c.client.User.Query().
 		Where(
 			user.KindEQ(user.KindFederated),
 			user.FederatedEmailHasPrefix(store.FederatedWorkloadMarkerPrefix),
-		).
-		Order(ent.Asc(user.FieldCreated), ent.Asc(user.FieldID)).
+			user.FederatedEmailHasSuffix(store.FederatedWorkloadMarkerSuffix),
+		)
+
+	var totalCount int
+	if !opts.SkipTotalCount {
+		var err error
+		totalCount, err = query.Clone().Count(ctx)
+		if err != nil {
+			return nil, mapError(err)
+		}
+	}
+
+	if opts.Cursor != "" {
+		cursorCreated, cursorID, err := decodeCursor(opts.Cursor)
+		if err != nil {
+			return nil, fmt.Errorf("invalid cursor: %w", err)
+		}
+		query.Where(func(sel *entsql.Selector) {
+			createdCol := timeColumnExpr(sel, user.FieldCreated)
+			idCol := sel.C(user.FieldID)
+			createdArg := timeArg(sel.Dialect(), cursorCreated)
+			sel.Where(entsql.P(func(b *entsql.Builder) {
+				b.WriteByte('(').WriteString(createdCol).WriteString(", ").WriteString(idCol).WriteByte(')').
+					WriteString(" > ").
+					WriteByte('(').Arg(createdArg).WriteString(", ").Arg(cursorID).WriteByte(')')
+			}))
+		})
+	}
+
+	limit := clampLimit(opts.Limit)
+	rows, err := query.
+		Order(func(sel *entsql.Selector) {
+			sel.OrderBy(
+				entsql.Asc(timeColumnExpr(sel, user.FieldCreated)),
+				entsql.Asc(sel.C(user.FieldID)),
+			)
+		}).
+		Limit(limit + 1).
 		All(ctx)
 	if err != nil {
 		return nil, mapError(err)
 	}
+
+	nextCursor := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		nextCursor = encodeCursor(last.Created, last.ID.String())
+	}
+
 	users := make([]*store.User, 0, len(rows))
 	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
@@ -368,7 +414,11 @@ func (c *CompositeStore) ListFederatedWorkloads(ctx context.Context) ([]store.Fe
 		ids = append(ids, u.ID)
 	}
 	if len(users) == 0 {
-		return []store.FederatedWorkload{}, nil
+		return &store.ListResult[store.FederatedWorkload]{
+			Items:      []store.FederatedWorkload{},
+			TotalCount: totalCount,
+			NextCursor: nextCursor,
+		}, nil
 	}
 	subjects, err := c.GetFederationSubjectsByUserIDs(ctx, ids)
 	if err != nil {
@@ -381,5 +431,9 @@ func (c *CompositeStore) ListFederatedWorkloads(ctx context.Context) ([]store.Fe
 			Subject: subjects[u.ID],
 		})
 	}
-	return out, nil
+	return &store.ListResult[store.FederatedWorkload]{
+		Items:      out,
+		TotalCount: totalCount,
+		NextCursor: nextCursor,
+	}, nil
 }

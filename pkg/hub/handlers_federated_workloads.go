@@ -55,8 +55,10 @@ import (
 const (
 	mutationTypeFederatedWorkloadRegistered = "federated_workload_registered"
 
-	maxWorkloadSubjectBytes     = 512
-	maxWorkloadDisplayNameRunes = 100
+	maxWorkloadSubjectBytes            = 512
+	maxWorkloadDisplayNameRunes        = 100
+	defaultFederatedWorkloadsListLimit = 50
+	maxFederatedWorkloadsListLimit     = 200
 )
 
 // RegisterFederatedWorkloadRequest is the POST /api/v1/admin/federated-workloads
@@ -82,7 +84,9 @@ type FederatedWorkloadResponse struct {
 // ListFederatedWorkloadsResponse is the 200 response of
 // GET /api/v1/admin/federated-workloads.
 type ListFederatedWorkloadsResponse struct {
-	Workloads []FederatedWorkloadResponse `json:"workloads"`
+	Workloads  []FederatedWorkloadResponse `json:"workloads"`
+	TotalCount int                         `json:"totalCount"`
+	NextCursor string                      `json:"nextCursor,omitempty"`
 }
 
 // federatedWorkloadIssuer returns the trusted issuer configuration and workload
@@ -357,15 +361,26 @@ func (s *Server) federatedWorkloadView(u *store.User, subject string) FederatedW
 
 // handleListFederatedWorkloads serves GET /api/v1/admin/federated-workloads.
 func (s *Server) handleListFederatedWorkloads(w http.ResponseWriter, r *http.Request) {
-	workloads, err := s.store.ListFederatedWorkloads(r.Context())
+	q := r.URL.Query()
+	limit, ok := parseBoundedLimit(strings.TrimSpace(q.Get("limit")), defaultFederatedWorkloadsListLimit, maxFederatedWorkloadsListLimit)
+	if !ok {
+		ValidationError(w, "limit must be a positive integer", map[string]interface{}{"field": "limit"})
+		return
+	}
+	result, err := s.store.ListFederatedWorkloads(r.Context(), store.ListOptions{
+		Limit:  limit,
+		Cursor: strings.TrimSpace(q.Get("cursor")),
+	})
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 	resp := ListFederatedWorkloadsResponse{
-		Workloads: make([]FederatedWorkloadResponse, 0, len(workloads)),
+		Workloads:  make([]FederatedWorkloadResponse, 0, len(result.Items)),
+		TotalCount: result.TotalCount,
+		NextCursor: result.NextCursor,
 	}
-	for _, fw := range workloads {
+	for _, fw := range result.Items {
 		if fw.User == nil {
 			continue
 		}

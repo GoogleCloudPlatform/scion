@@ -159,6 +159,10 @@ func TestListStores_MalformedCursorIsInvalidInput(t *testing.T) {
 			_, err := cs.ListSchedules(ctx, store.ScheduleFilter{}, opts)
 			return err
 		},
+		"federated workloads": func(opts store.ListOptions) error {
+			_, err := cs.ListFederatedWorkloads(ctx, opts)
+			return err
+		},
 		// UUID cursors (parseUUID).
 		"scheduled events": func(opts store.ListOptions) error {
 			_, err := cs.ListScheduledEvents(ctx, store.ScheduledEventFilter{}, opts)

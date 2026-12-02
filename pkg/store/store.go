@@ -332,10 +332,13 @@ type Store interface {
 	// account. It is safe to call on the store passed to WithTx.
 	LinkPendingFederatedUser(ctx context.Context, userID, issuer, subject, email string) (*User, error)
 
-	// ListFederatedWorkloads returns all federated workload accounts
+	// ListFederatedWorkloads returns a page of federated workload accounts
 	// (UserKindFederated with a workload marker FederatedEmail), paired with
-	// their linked federation subject, ordered by created_at ascending then ID.
-	ListFederatedWorkloads(ctx context.Context) ([]FederatedWorkload, error)
+	// their linked federation subject, ordered by created_at ascending then ID
+	// ascending. Pagination uses opts.Limit (default 50, max 200) and an opaque
+	// keyset opts.Cursor; malformed cursors return ErrInvalidCursor (which wraps
+	// ErrInvalidInput). TotalCount is populated unless opts.SkipTotalCount is true.
+	ListFederatedWorkloads(ctx context.Context, opts ListOptions) (*ListResult[FederatedWorkload], error)
 
 	// GetFederationSubjectsByUserIDs returns the linked federation subject
 	// (Provider == FederationIdentityProvider) for each user ID in userIDs that
