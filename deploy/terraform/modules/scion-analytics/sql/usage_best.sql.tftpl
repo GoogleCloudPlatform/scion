@@ -1,20 +1,58 @@
--- Authoritative per-run usage view applying usage_source_precedence_effective
--- with single-track fallback (contract C6, C7, P8.2c).
+-- Authoritative per-run usage view applying run_aliases (transitive adoption
+-- canonicalization) and usage_source_precedence_effective with single-track
+-- fallback (contract C6, C7, P8.2c; r3 R2).
 --
--- For each (hub_id, run_id), selects strictly ONE track:
+-- Run-ID canonicalization: both Track 1 (handlers_usage_ingest.go) and Track 2
+-- (handlers_trajectory_segments.go) can stamp pre-adoption run_ids from the
+-- agent JWT alongside post-adoption run_ids from broker harvest. `usage_best`
+-- maps `(hub_id, agent_id, run_id)` through `run_aliases` BEFORE per-run track
+-- selection, exposing `run_id` (canonical) and `raw_run_id` (original).
+--
+-- For each (hub_id, canonical run_id), selects strictly ONE track:
 --   1. Preferred track from usage_source_precedence_effective (defaulting to
 --      't1' when the normalized run harness has no valid row).
---   2. If the preferred track has zero rows for (hub_id, run_id), falls back
---      to the other track with source_fallback = TRUE.
+--   2. If the preferred track has zero rows for (hub_id, canonical run_id),
+--      falls back to the other track with source_fallback = TRUE.
 -- NEVER sums Track 1 and Track 2 for the same run.
 --
--- Cost note: `run_tracks` aggregates `usage_rows` by (hub_id, run_id), so a
--- caller's `event_ts` filter prunes ONLY the outer `usage_rows` join branch;
--- every query scans full history of `(hub_id, run_id, harness, track,
--- event_ts, row_key)` across both curated usage tables. See README.md for
--- per-1M-row estimates and pilot sizing guidance.
+-- Cost note: `run_tracks` aggregates `usage_rows` by (hub_id, canonical run_id),
+-- so a caller's `event_ts` filter prunes ONLY the outer `usage_rows` join branch;
+-- every query scans full history of `(hub_id, agent_id, run_id, harness, track,
+-- event_ts, row_key)` across both curated usage tables plus `run_aliases`.
 
-WITH run_tracks AS (
+WITH canonical_usage AS (
+  SELECT
+    u.hub_id,
+    u.track,
+    u.row_key,
+    COALESCE(ra.canonical_run_id, u.run_id) AS run_id,
+    u.run_id AS raw_run_id,
+    u.project_id,
+    u.agent_id,
+    u.billing_user_id,
+    u.harness,
+    u.harness_config,
+    u.model,
+    u.service_tier,
+    u.event_ts,
+    u.calls,
+    u.input,
+    u.output,
+    u.cache_read,
+    u.cache_write,
+    u.cache_write_1h,
+    u.reasoning,
+    u.context_input_total,
+    u.reported_cost_micros,
+    u.reported_cost_currency
+  FROM `${project_id}.${dataset_id}.usage_rows` AS u
+  LEFT JOIN `${project_id}.${dataset_id}.run_aliases` AS ra
+    ON ra.hub_id = u.hub_id
+    AND ra.agent_id = u.agent_id
+    AND ra.raw_run_id = u.run_id
+  WHERE u.run_id IS NOT NULL
+),
+run_tracks AS (
   SELECT
     hub_id,
     run_id,
@@ -25,8 +63,7 @@ WITH run_tracks AS (
     )[SAFE_OFFSET(0)] AS run_harness,
     LOGICAL_OR(track = 't1') AS has_t1,
     LOGICAL_OR(track = 't2') AS has_t2
-  FROM `${project_id}.${dataset_id}.usage_rows`
-  WHERE run_id IS NOT NULL
+  FROM canonical_usage
   GROUP BY hub_id, run_id
 ),
 run_precedence AS (
@@ -54,6 +91,7 @@ SELECT
   u.track,
   u.row_key,
   u.run_id,
+  u.raw_run_id,
   u.project_id,
   u.agent_id,
   u.billing_user_id,
@@ -74,7 +112,7 @@ SELECT
   u.reported_cost_currency,
   rp.preferred_track,
   rp.source_fallback
-FROM `${project_id}.${dataset_id}.usage_rows` AS u
+FROM canonical_usage AS u
 INNER JOIN run_precedence AS rp
   ON rp.hub_id = u.hub_id
   AND rp.run_id = u.run_id

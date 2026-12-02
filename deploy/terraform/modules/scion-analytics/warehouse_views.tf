@@ -10,11 +10,11 @@
 #     a BigQuery job (MERGE ... WHEN NOT MATCHED BY TARGET) so operators can
 #     update per-harness track precedence directly in BigQuery without code or
 #     Terraform changes.
-#   - All 9 analytical relations (`usage_source_precedence_effective`,
-#     `agent_dim_history`, `agent_dim_current`, `agent_runs`, `usage_rows`,
-#     `usage_best`, `usage_reconciliation`, `usage_by_run`, `usage_by_task`)
-#     are plain BigQuery views (`deletion_protection = false` because views
-#     store no data and are purely derived SQL definitions).
+#   - All 10 analytical relations (`usage_source_precedence_effective`,
+#     `run_aliases`, `agent_dim_history`, `agent_dim_current`, `agent_runs`,
+#     `usage_rows`, `usage_best`, `usage_reconciliation`, `usage_by_run`,
+#     `usage_by_task`) are plain BigQuery views (`deletion_protection = false`
+#     because views store no data and are purely derived SQL definitions).
 
 locals {
   warehouse_view_template_vars = var.enable_warehouse ? {
@@ -29,6 +29,7 @@ locals {
 
   warehouse_view_sql = var.enable_warehouse ? {
     usage_source_precedence_effective = templatefile("${path.module}/sql/usage_source_precedence_effective.sql.tftpl", local.warehouse_view_template_vars)
+    run_aliases                       = templatefile("${path.module}/sql/run_aliases.sql.tftpl", local.warehouse_view_template_vars)
     agent_dim_history                 = templatefile("${path.module}/sql/agent_dim_history.sql.tftpl", local.warehouse_view_template_vars)
     agent_dim_current                 = templatefile("${path.module}/sql/agent_dim_current.sql.tftpl", local.warehouse_view_template_vars)
     agent_runs                        = templatefile("${path.module}/sql/agent_runs.sql.tftpl", local.warehouse_view_template_vars)
@@ -59,10 +60,10 @@ resource "google_bigquery_job" "warehouse_precedence_seed" {
 
   project  = var.project_id
   location = local.warehouse_location
-  # Key job_id on both the seed SQL hash and the table's creation_time so
-  # replacing usage_source_precedence (or destroy + re-apply) always gets a
-  # fresh job_id and re-seeds the table.
-  job_id = "scion_seed_prec_${local.hub_hash_suffix}_${substr(sha256("${local.warehouse_precedence_seed_sql}:${google_bigquery_table.usage_source_precedence[0].creation_time}"), 0, 12)}"
+  # Key job_id on every replacement-forcing input (seed SQL, table creation_time,
+  # location, and var.labels) so table replacement, destroy + re-apply, or label
+  # changes always mint a fresh job_id and re-run the idempotent MERGE cleanly.
+  job_id = "scion_seed_prec_${local.hub_hash_suffix}_${substr(sha256("${local.warehouse_precedence_seed_sql}:${google_bigquery_table.usage_source_precedence[0].creation_time}:${local.warehouse_location}:${jsonencode(var.labels)}"), 0, 12)}"
   labels = var.labels
 
   query {
@@ -106,6 +107,26 @@ resource "google_bigquery_table" "view_usage_source_precedence_effective" {
   ]
 }
 
+resource "google_bigquery_table" "view_run_aliases" {
+  count = var.enable_warehouse ? 1 : 0
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+  table_id            = "run_aliases"
+  description         = "Transitive run-adoption alias resolution (raw_run_id -> canonical_run_id) derived from curated_lifecycle_events."
+  deletion_protection = false
+  labels              = var.labels
+
+  view {
+    query          = local.warehouse_view_sql["run_aliases"]
+    use_legacy_sql = false
+  }
+
+  depends_on = [
+    google_bigquery_table.curated,
+  ]
+}
+
 resource "google_bigquery_table" "view_agent_dim_history" {
   count = var.enable_warehouse ? 1 : 0
 
@@ -143,6 +164,7 @@ resource "google_bigquery_table" "view_agent_runs" {
 
   depends_on = [
     google_bigquery_table.curated,
+    google_bigquery_table.view_run_aliases,
   ]
 }
 
@@ -206,6 +228,7 @@ resource "google_bigquery_table" "view_usage_best" {
   depends_on = [
     google_bigquery_table.view_usage_rows,
     google_bigquery_table.view_usage_source_precedence_effective,
+    google_bigquery_table.view_run_aliases,
   ]
 }
 
@@ -227,6 +250,7 @@ resource "google_bigquery_table" "view_usage_reconciliation" {
   depends_on = [
     google_bigquery_table.view_usage_rows,
     google_bigquery_table.view_usage_source_precedence_effective,
+    google_bigquery_table.view_run_aliases,
   ]
 }
 

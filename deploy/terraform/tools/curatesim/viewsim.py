@@ -46,7 +46,9 @@ import datetime as dt
 import json
 import pathlib
 import re
+import subprocess
 import sys
+import tempfile
 from typing import Any
 
 import zetasql
@@ -83,6 +85,7 @@ QUALIFIED_PREFIX = f"`{PROJECT_ID}.{DATASET_ID}."
 # Views in strict topological dependency order.
 VIEW_DAG = [
     "usage_source_precedence_effective",
+    "run_aliases",
     "agent_dim_history",
     "agent_runs",
     "usage_rows",
@@ -988,9 +991,9 @@ def run_all() -> None:
     assert len(recon13_dup) == 1 and recon13_dup[0]["preferred_track"] == "t2"
     print("[PASS] Scenario 13 (r2 R1): duplicate/variant/invalid precedence rows deduplicated; single track selected, no summing")
 
-    # Scenario 14 (r2 R2 + O2): Real pkg/lifecycleevents-derived fixtures executed verbatim in ZetaSQL.
+    # Scenario 14 (r2 R2 + r3 R1/R2): All 10 real pkg/lifecycleevents-derived scenarios executed verbatim in ZetaSQL.
     derived_scenarios = json.loads(LIFECYCLE_FIXTURE_PATH.read_text())
-    assert len(derived_scenarios) == 7, f"Expected 7 Go-derived lifecycle scenarios, got {len(derived_scenarios)}"
+    assert len(derived_scenarios) == 10, f"Expected 10 Go-derived lifecycle scenarios, got {len(derived_scenarios)}"
     for sc in derived_scenarios:
         res_sc, _ = sim.eval_pipeline([], [], sc["events"], seed_rows)
         got_runs = {r["run_id"]: r for r in res_sc["agent_runs"]}
@@ -1005,7 +1008,7 @@ def run_all() -> None:
             assert row["stopped_at"] == want_stop, f"{sc['name']}: stopped_at={row['stopped_at']}, want {want_stop}"
             assert row["duration_sec"] == exp["duration_sec"], f"{sc['name']}: duration_sec={row['duration_sec']}, want {exp['duration_sec']}"
             assert row["end_reason"] == exp["end_reason"], f"{sc['name']}: end_reason={row['end_reason']}, want {exp['end_reason']}"
-    print(f"[PASS] Scenario 14 (r2 R2+O2): all {len(derived_scenarios)} real pkg/lifecycleevents-derived scenarios match agent_runs verbatim")
+    print(f"[PASS] Scenario 14 (r2+r3 fixed Observer scenarios): all {len(derived_scenarios)} real pkg/lifecycleevents-derived scenarios match agent_runs verbatim")
 
     # Scenario 15 (r2 O3): open_run_count distinguishes complete vs partial tasks.
     s15_lc = [
@@ -1026,6 +1029,82 @@ def run_all() -> None:
     assert res15["usage_by_task"][0]["open_run_count"] == 1
     assert res5["usage_by_task"][0]["open_run_count"] == 0
     print("[PASS] Scenario 15 (r2 O3): open_run_count=1 for partial task (0 for complete task)")
+
+    # Scenario 16 (r3 R2 usage-side adoption remap): R0, R1, and R2 usage all unify on canonical run-da2.
+    sc_da = next(s for s in derived_scenarios if s["name"] == "double_adopt")
+    s16_t1 = [
+        make_t1("e-da-0", "run-da0", "ag-da", "claude", "claude-sonnet-4", "2026-12-02T10:01:30Z", 70, 30),
+        make_t1("e-da-1", "run-da1", "ag-da", "claude", "claude-sonnet-4", "2026-12-02T10:03:30Z", 140, 60),
+        make_t1("e-da-2", "run-da2", "ag-da", "claude", "claude-sonnet-4", "2026-12-02T10:05:30Z", 210, 90),
+    ]
+    res16, _ = sim.eval_pipeline(s16_t1, [], sc_da["events"], seed_rows)
+    assert len(res16["usage_by_run"]) == 1, f"Expected 1 canonical run, got {res16['usage_by_run']}"
+    assert res16["usage_by_run"][0]["run_id"] == "run-da2"
+    assert res16["usage_by_run"][0]["total_tokens"] == 600
+    assert res16["usage_by_run"][0]["duration_sec"] == 600
+    assert {r["raw_run_id"] for r in res16["usage_best"]} == {"run-da0", "run-da1", "run-da2"}
+    assert {r["run_id"] for r in res16["usage_best"]} == {"run-da2"}
+    assert len(res16["usage_by_task"]) == 1 and res16["usage_by_task"][0]["open_run_count"] == 0
+    print("[PASS] Scenario 16 (r3 R2 usage remap): R0+R1+R2 usage unified on canonical run-da2 (600 tokens, 600s, 0 open runs)")
+
+    # Scenario 17 (r3 mandatory >= 500-sequence randomized differential test vs Go reference oracle).
+    diff_seed = 20261202
+    diff_count = 500
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+        diff_path = pathlib.Path(tf.name)
+    try:
+        subprocess.run(
+            [
+                "go", "test", "-buildvcs=false", "-count=1",
+                "./deploy/terraform/tools/bqschemacheck",
+                "-run", "^TestDifferentialCorpusGeneration$",
+                f"-diff-corpus-out={diff_path}",
+                f"-diff-corpus-seed={diff_seed}",
+                f"-diff-corpus-count={diff_count}",
+            ],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        diff_corpus = json.loads(diff_path.read_text())
+    finally:
+        diff_path.unlink(missing_ok=True)
+
+    def check_differential(sql_overrides: dict[str, str] | None = None) -> tuple[int, list[str]]:
+        res_d, _ = sim.eval_pipeline([], [], diff_corpus["events"], seed_rows, sql_overrides=sql_overrides)
+        got_map = {(r["hub_id"], r["agent_id"], r["run_id"]): r for r in res_d["agent_runs"]}
+        exp_map = {(e["hub_id"], e["agent_id"], e["run_id"]): e for e in diff_corpus["expected"]}
+        mismatches: list[str] = []
+        if set(got_map.keys()) != set(exp_map.keys()):
+            only_got = sorted(set(got_map.keys()) - set(exp_map.keys()))[:3]
+            only_exp = sorted(set(exp_map.keys()) - set(got_map.keys()))[:3]
+            mismatches.append(f"key set mismatch: got={len(got_map)} exp={len(exp_map)} only_got={only_got} only_exp={only_exp}")
+        for k in sorted(set(got_map.keys()) & set(exp_map.keys())):
+            g, e = got_map[k], exp_map[k]
+            ws = parse_dt(e["started_at"]) if e["started_at"] is not None else None
+            we = parse_dt(e["stopped_at"]) if e["stopped_at"] is not None else None
+            wtc = parse_dt(e["task_completed_at"]) if e["task_completed_at"] is not None else None
+            if (
+                g["started_at"] != ws
+                or g["stopped_at"] != we
+                or g["duration_sec"] != e["duration_sec"]
+                or g["has_open_segment"] != e["has_open_segment"]
+                or g["task_completed_at"] != wtc
+                or g["stop_kind"] != e["stop_kind"]
+                or g["end_reason"] != e["end_reason"]
+            ):
+                mismatches.append(f"{k}: got=({g['started_at']},{g['stopped_at']},{g['duration_sec']},{g['has_open_segment']},{g['stop_kind']},{g['end_reason']}) want=({ws},{we},{e['duration_sec']},{e['has_open_segment']},{e['stop_kind']},{e['end_reason']})")
+                if len(mismatches) >= 5:
+                    break
+        return len(exp_map), mismatches
+
+    n_runs, diff_mismatches = check_differential()
+    assert not diff_mismatches, f"Differential test failed (seed={diff_seed}): {diff_mismatches}"
+    print(
+        f"[PASS] Scenario 17 (r3 differential test): 100% match across {diff_corpus['sequences']} randomized Observer sequences "
+        f"({len(diff_corpus['events'])} events, {n_runs} canonical runs, seed={diff_seed})"
+    )
 
     # --- Mutation Probes ---
     # Probe A: No-summing guard in usage_best.
@@ -1075,20 +1154,7 @@ def run_all() -> None:
     mut_res9, _ = sim.eval_pipeline(s9_t1, [], s9_lc, seed_rows, sql_overrides={"usage_by_run": mut_r2_sql})
     assert len(mut_res9["usage_by_task"]) == 1, f"R2 mutation expected collapse to 1 row, got {len(mut_res9['usage_by_task'])}"
 
-    # Probe F (r1 R4): Using MAX over ('stopped','halted','launch_failed','deleted') inflates P6 duration from 600 to 259200.
-    mut_r4_sql = sim.view_sql["agent_runs"].replace(
-        "COALESCE(\n"
-        "      MIN(IF(transition IN ('stopped', 'halted', 'launch_failed'), event_ts, NULL)),\n"
-        "      MIN(IF(transition = 'deleted' AND segment_metadata_revision IS NOT NULL, event_ts, NULL))\n"
-        "    ) AS stopped_at",
-        "MAX(IF(transition IN ('stopped', 'halted', 'launch_failed', 'deleted'), event_ts, NULL)) AS stopped_at",
-    )
-    assert mut_r4_sql != sim.view_sql["agent_runs"]
-    mut_res11, _ = sim.eval_pipeline([], [], s11_lc, seed_rows, sql_overrides={"agent_runs": mut_r4_sql})
-    mut_runs11 = {r["run_id"]: r for r in mut_res11["agent_runs"]}
-    assert mut_runs11["run-p6a"]["duration_sec"] == 259200, f"R4 mutation expected 259200, got {mut_runs11['run-p6a']['duration_sec']}"
-
-    # Probe G (r2 R1): Removing QUALIFY dedupe in usage_source_precedence_effective causes duplicate codex rows to sum tracks.
+    # Probe F (r2 R1): Removing QUALIFY dedupe in usage_source_precedence_effective causes duplicate codex rows to sum tracks.
     mut_prec_sql = sim.view_sql["usage_source_precedence_effective"].replace(
         "QUALIFY ROW_NUMBER() OVER (\n"
         "  PARTITION BY LOWER(TRIM(harness))\n"
@@ -1101,31 +1167,46 @@ def run_all() -> None:
         s13_t1, s13_t2, [], prec_dup, sql_overrides={"usage_source_precedence_effective": mut_prec_sql}
     )
     mut_by_run13 = {r["run_id"]: r for r in mut_res13["usage_by_run"]}
-    assert mut_by_run13["run-r1-dup"]["total_tokens"] > 99, (
-        f"r2 R1 dedupe mutation expected summed tracks (>99), got {mut_by_run13['run-r1-dup']['total_tokens']}"
-    )
+    assert mut_by_run13["run-r1-dup"]["total_tokens"] > 99
 
-    # Probe H (r2 R2): Dropping launch_failed from agent_runs leaves started_launch_failed with NULL stopped_at/duration_sec.
+    # Probe G (r2 R2): Dropping launch_failed from agent_runs fails differential test & started_launch_failed.
     mut_lf_sql = sim.view_sql["agent_runs"].replace("'stopped', 'halted', 'launch_failed'", "'stopped', 'halted'")
     assert mut_lf_sql != sim.view_sql["agent_runs"]
-    sc_lf = next(s for s in derived_scenarios if s["name"] == "started_launch_failed")
-    mut_res_lf, _ = sim.eval_pipeline([], [], sc_lf["events"], seed_rows, sql_overrides={"agent_runs": mut_lf_sql})
-    assert mut_res_lf["agent_runs"][0]["stopped_at"] is None and mut_res_lf["agent_runs"][0]["duration_sec"] is None
+    _, lf_mismatches = check_differential(sql_overrides={"agent_runs": mut_lf_sql})
+    assert lf_mismatches, "Dropping launch_failed did not fail differential test"
 
-    # Probe I (r2 O2): Dropping adoption mapping splits run_adoption into 2 runs with NULL duration_sec.
-    mut_adopt_sql = sim.view_sql["agent_runs"].replace("COALESCE(al.to_run_id, a.launch_id) AS run_id", "a.launch_id AS run_id")
-    assert mut_adopt_sql != sim.view_sql["agent_runs"]
-    sc_ad = next(s for s in derived_scenarios if s["name"] == "run_adoption")
-    mut_res_ad, _ = sim.eval_pipeline([], [], sc_ad["events"], seed_rows, sql_overrides={"agent_runs": mut_adopt_sql})
-    assert len(mut_res_ad["agent_runs"]) == 2 and all(r["duration_sec"] is None for r in mut_res_ad["agent_runs"])
+    # Probe H (r3 R1 open-segment check): Removing prev_is_start = TRUE guard fails differential test.
+    mut_openseg_sql = sim.view_sql["agent_runs"].replace(
+        "OR ((NOT is_start) AND prev_is_start = TRUE)",
+        "OR (NOT is_start)",
+    )
+    assert mut_openseg_sql != sim.view_sql["agent_runs"]
+    _, openseg_mismatches = check_differential(sql_overrides={"agent_runs": mut_openseg_sql})
+    assert openseg_mismatches, "Removing open-segment check did not fail differential test"
+
+    # Probe I (r3 R2 single-hop adoption): Capping run_aliases at 1 hop fails differential test & double_adopt.
+    mut_1hop_sql = sim.view_sql["run_aliases"].replace("WHERE c.hop_count < 16", "WHERE c.hop_count < 1")
+    assert mut_1hop_sql != sim.view_sql["run_aliases"]
+    _, hop_mismatches = check_differential(sql_overrides={"run_aliases": mut_1hop_sql})
+    assert hop_mismatches, "Capping run_aliases at 1 hop did not fail differential test"
+
+    # Probe J (r3 R1 drop second segment): Taking MIN instead of SUM over closed segments fails differential test.
+    mut_1seg_sql = sim.view_sql["agent_runs"].replace(
+        "SUM(GREATEST(0, TIMESTAMP_DIFF(seg_stop, seg_start, SECOND)))",
+        "MIN(GREATEST(0, TIMESTAMP_DIFF(seg_stop, seg_start, SECOND)))",
+    )
+    assert mut_1seg_sql != sim.view_sql["agent_runs"]
+    _, seg_mismatches = check_differential(sql_overrides={"agent_runs": mut_1seg_sql})
+    assert seg_mismatches, "Dropping second segment duration did not fail differential test"
 
     print(
-        "[PASS] Mutation probes caught (9): analysis non-existent col, no-summing (1200 -> 2200), fallback (True -> False), "
-        "fan-out (1500 -> 6000), r1 R1 subsets (190 -> 220), r1 R2 namespace (2 -> 1 rows), r1 R4 deleted (600 -> 259200), "
-        f"r2 R1 precedence dedupe (99 -> {mut_by_run13['run-r1-dup']['total_tokens']}), r2 R2 launch_failed (240 -> None), "
-        "r2 O2 adoption (1 -> 2 runs)"
+        "[PASS] Mutation probes caught (11): analysis non-existent col, no-summing (1200 -> 2200), fallback (True -> False), "
+        "fan-out (1500 -> 6000), r1 R1 subsets (190 -> 220), r1 R2 namespace (2 -> 1 rows), "
+        f"r2 R1 precedence dedupe (99 -> {mut_by_run13['run-r1-dup']['total_tokens']}), "
+        "r2 R2 launch_failed (diff fail), r3 R1 open-segment guard (diff fail), "
+        "r3 R2 single-hop adoption (diff fail), r3 R1 drop second segment (diff fail)"
     )
-    print("[PASS] All P8.2c view parse, analysis, execution, and mutation checks passed.")
+    print("[PASS] All P8.2c view parse, analysis, execution, differential, and mutation checks passed.")
 
 
 if __name__ == "__main__":

@@ -31,11 +31,11 @@ Service) can be added alongside without restructuring existing state:
 - `warehouse_curated_schedule.tf` — Scheduled multi-statement GoogleSQL curation
   query rendering `sql/curate.sql.tftpl` via `templatefile()`.
 - `warehouse_views.tf` — Operator-editable `usage_source_precedence` data table
-  + idempotent seed job (`sql/seed_usage_source_precedence.sql.tftpl`) and the 9
+  + idempotent seed job (`sql/seed_usage_source_precedence.sql.tftpl`) and the 10
   analytical views over the curated layer (`usage_source_precedence_effective`,
-  `agent_dim_history`, `agent_dim_current`, `agent_runs`, `usage_rows`,
-  `usage_best`, `usage_reconciliation`, `usage_by_run`, `usage_by_task`)
-  rendered via `templatefile()`.
+  `run_aliases`, `agent_dim_history`, `agent_dim_current`, `agent_runs`,
+  `usage_rows`, `usage_best`, `usage_reconciliation`, `usage_by_run`,
+  `usage_by_task`) rendered via `templatefile()`.
 
 Because trajectory conversion is decoupled from the Hub (the job reads L0 raw
 objects and Hub-authored manifests directly from GCS and never contacts the
@@ -328,8 +328,8 @@ running under a dedicated curation service account:
 
 When `enable_warehouse = true`, the module also provisions the operator-editable
 `usage_source_precedence` data table (seeded idempotently via
-`google_bigquery_job.warehouse_precedence_seed`) and 9 plain BigQuery views over
-the curated tables. All 9 analytical relations are plain views by default (no
+`google_bigquery_job.warehouse_precedence_seed`) and 10 plain BigQuery views over
+the curated tables. All 10 analytical relations are plain views by default (no
 scheduled materialization cost; pricing views are added in P8.3b).
 
 ### View Catalog
@@ -338,14 +338,15 @@ scheduled materialization cost; pricing views are added in P8.3b).
 |---|---|---|---|
 | `usage_source_precedence` | Data table | `harness` | Per-harness preferred track (`'t1'` or `'t2'`), editable directly in BigQuery without code or Terraform changes. |
 | `usage_source_precedence_effective` | View | `harness` (normalized) | Single choke point over `usage_source_precedence`: normalizes `LOWER(TRIM(...))`, excludes invalid tracks outside `('t1', 't2')`, and deduplicates by latest `updated_at DESC` so duplicate rows can never cause `usage_best` to sum tracks. |
+| `run_aliases` | View | `(hub_id, agent_id, raw_run_id)` | Transitive run-adoption alias resolution (`WITH RECURSIVE`, bounded to 16 hops with cycle protection) mapping every adopted `adopted_from_launch_id` to its terminal `canonical_run_id`. Consumed by `agent_runs`, `usage_best`, and `usage_reconciliation` so chained adoptions and pre-adoption JWT usage rows unify onto one run. |
 | `agent_dim_history` | View | `(hub_id, agent_id, metadata_revision)` | SCD2 history of agent attributes and labels (`[valid_from, valid_to)`, `is_current`) derived from `curated_lifecycle_events` snapshot transitions (`metadata IS NOT NULL`). |
 | `agent_dim_current` | View | `(hub_id, agent_id)` | Latest agent attribute and label snapshot (`WHERE is_current` over `agent_dim_history`). |
-| `agent_runs` | View | `(hub_id, agent_id, run_id)` | Per-run lifecycle timings: `started_at`, `stopped_at` (first closure derived from `pkg/lifecycleevents.RunClosureRules`: `COALESCE(MIN(stopped\|halted\|launch_failed), MIN(deleted WHERE segment_metadata_revision IS NOT NULL))` so post-stop `deleted` events never stretch duration), `duration_sec`, and `task_completed_at` (first `activity_changed` with `activity = 'completed'`, or `NULL` if never observed). Maps `adopted_from_launch_id` to the final canonical `run_id` so adopted runs keep a single `started_at`/`stopped_at` pair. Events without a verified `launch_id` are excluded. |
+| `agent_runs` | View | `(hub_id, agent_id, run_id)` | Per-run lifecycle timings over transitively canonicalized `run_id` (`run_aliases`). Pairs each `started` with the first subsequent closure candidate (`stopped`, `halted`, `launch_failed`, or `deleted` with `segment_metadata_revision IS NOT NULL`, per `pkg/lifecycleevents.RunClosureRules`) in `transition_revision` order; closures with no open segment (e.g. a pre-start timeout before a late start) are ignored. Reports `started_at` (first segment start), `stopped_at` (final segment closure, or `NULL` if `has_open_segment = TRUE`), `duration_sec` (sum of closed segment durations, or `NULL` if open / never started), `has_open_segment`, and `task_completed_at` (first `activity_changed` with `activity = 'completed'`). Events without a verified `launch_id` are excluded. |
 | `usage_rows` | View | `(hub_id, track, row_key)` | `UNION ALL` of Track 1 (`curated_usage_events`, `row_key = event_id`) and Track 2 (`curated_usage_records`, `row_key = dedupe_key`) with the exact 22-column contract C7 schema (`harness_config`, `service_tier`, and `context_input_total` are typed `NULL` on Track 1). |
-| `usage_best` | View | `(hub_id, run_id, row_key)` | Authoritative per-run usage picking strictly ONE track per `(hub_id, run_id)` via `usage_source_precedence_effective` with single-track fallback (`source_fallback = TRUE`). **Never sums Track 1 and Track 2.** |
-| `usage_reconciliation` | View | `(row_grain, hub_id, run_id, model)` | Track 1 vs. Track 2 summable token totals and signed `%` delta at both per-model (`row_grain = 'run_model'`) and per-run roll-up (`row_grain = 'run_total'`, `model IS NULL`) grains, sharing `usage_best`'s harness/precedence selection rule via `usage_source_precedence_effective`. |
+| `usage_best` | View | `(hub_id, run_id, row_key)` | Authoritative per-run usage mapping `raw_run_id -> run_id` via `run_aliases` and picking strictly ONE track per `(hub_id, canonical run_id)` via `usage_source_precedence_effective` with single-track fallback (`source_fallback = TRUE`). **Never sums Track 1 and Track 2.** |
+| `usage_reconciliation` | View | `(row_grain, hub_id, run_id, model)` | Track 1 vs. Track 2 summable token totals and signed `%` delta at both per-model (`row_grain = 'run_model'`) and per-run roll-up (`row_grain = 'run_total'`, `model IS NULL`) grains, sharing `usage_best`'s `run_aliases` canonicalization and harness/precedence selection rule via `usage_source_precedence_effective`. |
 | `usage_by_run` | View | `(hub_id, agent_id, run_id)` | Anti-fan-out per-run rollup pre-aggregating `usage_best` before joining `agent_dim_current` (the run's own final labels) and `agent_runs`, with namespaced `task_key` (`task:` / `issue:` / `pr:` / `run:`). Primary surface for per-label spend filtering via `EXISTS`. |
-| `usage_by_task` | View | `(hub_id, project_id, task_key)` | Anti-fan-out task rollup over `usage_by_run` distinguishing `task_wall_clock_sec` from `summed_agent_runtime_sec` across concurrent agents sharing a namespaced `task_key`, plus `open_run_count` (`COUNTIF(duration_sec IS NULL)`) to flag partial/in-progress tasks. |
+| `usage_by_task` | View | `(hub_id, project_id, task_key)` | Anti-fan-out task rollup over `usage_by_run` distinguishing `task_wall_clock_sec` from `summed_agent_runtime_sec` across concurrent agents sharing a namespaced `task_key`, plus `open_run_count` (`COUNTIF(duration_sec IS NULL)`) to flag partial/in-progress tasks. Because `usage_by_run` and `usage_by_task` are built from `usage_best`, runs with zero usage rows are omitted; query `agent_runs` directly for zero-usage runs. |
 
 ### Summable Token Contract & `NULL` `run_id` Coverage
 
@@ -394,11 +395,15 @@ scheduled materialization cost; pricing views are added in P8.3b).
     FROM `<project>.<dataset>.usage_source_precedence`
     WHERE harness IS NULL OR TRIM(harness) = '' OR LOWER(TRIM(preferred_track)) NOT IN ('t1', 't2');
     ```
-  - **Table replacement & destroy/apply:** `warehouse_precedence_seed`'s
-    `job_id` hashes both the seed SQL and `usage_source_precedence.creation_time`
-    (with `replace_triggered_by` on the table), so replacing the table or
-    running destroy + re-apply generates a fresh `job_id` and re-seeds the table
-    without colliding with BigQuery's job-ID retention window.
+  - **Table replacement, label changes & destroy/apply:** `warehouse_precedence_seed`'s
+    `job_id` hashes the seed SQL, `usage_source_precedence.creation_time`,
+    `local.warehouse_location`, and `jsonencode(var.labels)` (with
+    `replace_triggered_by` on the table), so replacing the table, changing
+    `var.labels`, or running destroy + re-apply generates a fresh `job_id` and
+    re-seeds idempotently without colliding with BigQuery's job-ID retention
+    window. (Note: changing provider-level `default_labels` outside `var.labels`
+    still forces job replacement; adjust `var.labels` or avoid mutating
+    provider `default_labels` on the seed job.)
   ```sql
   UPDATE `<project>.<dataset>.usage_source_precedence`
   SET preferred_track = 't2', notes = 'Promoted after parser verification', updated_at = CURRENT_TIMESTAMP()
@@ -471,7 +476,7 @@ scheduled materialization cost; pricing views are added in P8.3b).
 
 ### View Cost & Bytes-Scanned Profile
 
-All 9 views are plain (unmaterialized) views over `DAY`-partitioned curated
+All 10 views are plain (unmaterialized) views over `DAY`-partitioned curated
 tables. BigQuery can only push a caller's `WHERE` predicate down to prune
 partitions or clustered blocks when the predicate column is not blocked by an
 upstream `GROUP BY`, window `PARTITION BY`, or `COALESCE` expression:
@@ -578,7 +583,7 @@ first real GCP apply:
    - `usage_source_precedence` contains all 9 C6 seed rows (specifically
      `claude = 't1'`).
    - Run a BigQuery dry-run (`bq query --dry_run --use_legacy_sql=false`) on
-     each of the 9 views (`usage_source_precedence_effective`,
+     each of the 10 views (`usage_source_precedence_effective`, `run_aliases`,
      `agent_dim_history`, `agent_dim_current`, `agent_runs`, `usage_rows`,
      `usage_best`, `usage_reconciliation`, `usage_by_run`, `usage_by_task`),
      explicitly comparing **filtered vs. unfiltered** estimated bytes scanned on

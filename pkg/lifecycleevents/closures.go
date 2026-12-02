@@ -18,15 +18,22 @@ import "github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 
 // RunClosureRule describes one lifecycle transition that can close an open run
 // segment in Derive. Analytics consumers (such as BigQuery views) derive their
-// closure predicates from RunClosureRules so new closing transitions in Derive
-// cannot silently drift out of sync.
+// closure-candidate predicates from RunClosureRules so new closing transitions
+// in Derive cannot silently drift out of sync.
+//
+// Note: even when RequiresSegmentMetadataRevision is false, a transition such
+// as launch_failed, stopped, or halted can still be emitted with a launch_id
+// when no segment is open (for example, a pre-start timeout). Consumers must
+// pair closures against an open `started` segment in transition_revision order
+// rather than assuming every matching event closes a segment.
 type RunClosureRule struct {
 	// Transition is the telemetrycontract transition name.
 	Transition string
-	// RequiresSegmentMetadataRevision is true when the transition can also be
-	// emitted with a launch_id without closing an open segment (e.g. a post-stop
-	// deleted event carrying AttrLaunch), so consumers must additionally require
-	// segment_metadata_revision IS NOT NULL.
+	// RequiresSegmentMetadataRevision is true when the transition only ever
+	// closes an open segment via ClosesOpenRun (which stamps
+	// segment_metadata_revision on the wire), so events lacking
+	// segment_metadata_revision (e.g. a post-stop deleted event carrying
+	// AttrLaunch) must never be treated as closure candidates.
 	RequiresSegmentMetadataRevision bool
 }
 

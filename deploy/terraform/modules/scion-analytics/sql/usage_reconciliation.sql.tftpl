@@ -24,7 +24,32 @@
 -- negative delta_total_tokens / delta_total_tokens_pct (often -100.0% on
 -- helper-only model rows where t1 > 0 and t2 = 0).
 
-WITH run_meta AS (
+WITH canonical_usage AS (
+  SELECT
+    u.hub_id,
+    u.track,
+    u.row_key,
+    COALESCE(ra.canonical_run_id, u.run_id) AS run_id,
+    u.project_id,
+    u.agent_id,
+    u.harness,
+    u.model,
+    u.event_ts,
+    u.calls,
+    u.input,
+    u.output,
+    u.cache_read,
+    u.cache_write,
+    u.cache_write_1h,
+    u.reasoning
+  FROM `${project_id}.${dataset_id}.usage_rows` AS u
+  LEFT JOIN `${project_id}.${dataset_id}.run_aliases` AS ra
+    ON ra.hub_id = u.hub_id
+    AND ra.agent_id = u.agent_id
+    AND ra.raw_run_id = u.run_id
+  WHERE u.run_id IS NOT NULL
+),
+run_meta AS (
   SELECT
     hub_id,
     run_id,
@@ -35,8 +60,7 @@ WITH run_meta AS (
       ORDER BY CASE WHEN track = 't2' THEN 0 ELSE 1 END, event_ts ASC, row_key ASC
       LIMIT 1
     )[SAFE_OFFSET(0)] AS harness
-  FROM `${project_id}.${dataset_id}.usage_rows`
-  WHERE run_id IS NOT NULL
+  FROM canonical_usage
   GROUP BY hub_id, run_id
 ),
 per_run_model AS (
@@ -76,8 +100,7 @@ per_run_model AS (
         0
       )
     ) AS t2_total_tokens
-  FROM `${project_id}.${dataset_id}.usage_rows`
-  WHERE run_id IS NOT NULL
+  FROM canonical_usage
   GROUP BY hub_id, run_id, model
 ),
 combined AS (

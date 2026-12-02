@@ -29,6 +29,7 @@ import (
 var p82cSQLTemplates = []string{
 	"seed_usage_source_precedence.sql.tftpl",
 	"usage_source_precedence_effective.sql.tftpl",
+	"run_aliases.sql.tftpl",
 	"agent_dim_history.sql.tftpl",
 	"agent_dim_current.sql.tftpl",
 	"agent_runs.sql.tftpl",
@@ -106,6 +107,7 @@ func TestViewSQLTemplatesRenderAndReferenceKnownRelations(t *testing.T) {
 	}
 	for _, view := range []string{
 		"usage_source_precedence_effective",
+		"run_aliases",
 		"agent_dim_history",
 		"agent_dim_current",
 		"agent_runs",
@@ -318,9 +320,11 @@ func TestUsageSourcePrecedenceSeedMatchesC6(t *testing.T) {
 	}
 }
 
-// TestPrecedenceSingleChokePoint enforces the R1 structural invariant: no view
-// other than usage_source_precedence_effective may read the raw
-// usage_source_precedence table directly, and both usage_best and
+// TestPrecedenceSingleChokePoint enforces the R1 structural invariant across
+// EVERY .sql.tftpl file under deploy/terraform/modules/scion-analytics/sql/:
+// no SQL template other than seed_usage_source_precedence.sql.tftpl and
+// usage_source_precedence_effective.sql.tftpl may reference the raw
+// usage_source_precedence table token, and both usage_best and
 // usage_reconciliation must join usage_source_precedence_effective using a
 // LOWER(TRIM(...)) normalized harness key.
 func TestPrecedenceSingleChokePoint(t *testing.T) {
@@ -329,17 +333,33 @@ func TestPrecedenceSingleChokePoint(t *testing.T) {
 		datasetID = "example_dataset"
 	)
 	stripComments := regexp.MustCompile(`(?m)--.*$`)
-	rawTableRef := "`" + projectID + "." + datasetID + ".usage_source_precedence`"
+	rawTableTokenRe := regexp.MustCompile(`\busage_source_precedence\b`)
 	effViewRef := "`" + projectID + "." + datasetID + ".usage_source_precedence_effective`"
 
-	for _, tmpl := range p82cSQLTemplates {
-		if tmpl == "seed_usage_source_precedence.sql.tftpl" || tmpl == "usage_source_precedence_effective.sql.tftpl" {
+	entries, err := os.ReadDir(moduleSQLDir(t))
+	if err != nil {
+		t.Fatalf("read sql dir: %v", err)
+	}
+	checked := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql.tftpl") {
 			continue
 		}
-		execSQL := stripComments.ReplaceAllString(renderViewTemplate(t, tmpl, projectID, datasetID), "")
-		if strings.Contains(execSQL, rawTableRef) {
-			t.Errorf("%s reads raw usage_source_precedence directly; must read usage_source_precedence_effective instead", tmpl)
+		checked++
+		if e.Name() == "seed_usage_source_precedence.sql.tftpl" || e.Name() == "usage_source_precedence_effective.sql.tftpl" {
+			continue
 		}
+		raw, err := os.ReadFile(filepath.Join(moduleSQLDir(t), e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		execSQL := stripComments.ReplaceAllString(string(raw), "")
+		if rawTableTokenRe.MatchString(execSQL) {
+			t.Errorf("%s references raw usage_source_precedence directly; must read usage_source_precedence_effective instead", e.Name())
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no .sql.tftpl files found in sql/")
 	}
 
 	for _, consumer := range []string{"usage_best.sql.tftpl", "usage_reconciliation.sql.tftpl"} {
@@ -355,10 +375,9 @@ func TestPrecedenceSingleChokePoint(t *testing.T) {
 
 // TestAgentRunsClosuresMatchLifecycleEvents is the R2 structural contract test:
 // it derives the closed set of segment-closing transitions and their conditions
-// from pkg/lifecycleevents.RunClosureRules() and asserts that agent_runs.sql.tftpl
-// covers that exact set in stopped_at, stop_kind, and end_reason. Adding a
-// closing transition in pkg/lifecycleevents or dropping one from agent_runs
-// fails this test.
+// from pkg/lifecycleevents.RunClosureRules() and asserts that agent_runs.sql.tftpl's
+// is_closure_candidate predicate covers that exact set. Adding a closing
+// transition in pkg/lifecycleevents or dropping one from agent_runs fails this test.
 func TestAgentRunsClosuresMatchLifecycleEvents(t *testing.T) {
 	rendered := renderViewTemplate(t, "agent_runs.sql.tftpl", "example-project", "example_dataset")
 	stripComments := regexp.MustCompile(`(?m)--.*$`)
@@ -376,49 +395,32 @@ func TestAgentRunsClosuresMatchLifecycleEvents(t *testing.T) {
 	sort.Strings(wantUncond)
 	sort.Strings(wantSegRev)
 
-	// Extract every `transition IN (...)` closure list and every
-	// `transition = '<t>' AND segment_metadata_revision IS NOT NULL` clause.
 	inRe := regexp.MustCompile(`transition\s+IN\s*\(([^)]+)\)`)
 	inMatches := inRe.FindAllStringSubmatch(execSQL, -1)
-	if len(inMatches) != 3 {
-		t.Fatalf("expected 3 transition IN (...) closure predicates in agent_runs.sql.tftpl (stopped_at, stop_kind, end_reason), got %d", len(inMatches))
+	if len(inMatches) != 1 {
+		t.Fatalf("expected 1 transition IN (...) closure-candidate predicate in agent_runs.sql.tftpl, got %d", len(inMatches))
 	}
 	quoteRe := regexp.MustCompile(`'([a-z0-9_]+)'`)
-	for i, m := range inMatches {
-		var got []string
-		for _, qm := range quoteRe.FindAllStringSubmatch(m[1], -1) {
-			got = append(got, qm[1])
-		}
-		sort.Strings(got)
-		if strings.Join(got, ",") != strings.Join(wantUncond, ",") {
-			t.Errorf("closure predicate #%d unconditional transitions = %v, want %v (from pkg/lifecycleevents.RunClosureRules)", i+1, got, wantUncond)
-		}
+	var got []string
+	for _, qm := range quoteRe.FindAllStringSubmatch(inMatches[0][1], -1) {
+		got = append(got, qm[1])
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != strings.Join(wantUncond, ",") {
+		t.Errorf("closure-candidate unconditional transitions = %v, want %v (from pkg/lifecycleevents.RunClosureRules)", got, wantUncond)
 	}
 
-	segRevRe := regexp.MustCompile(`transition\s*=\s*'([a-z0-9_]+)'\s+AND\s+segment_metadata_revision\s+IS\s+NOT\s+NULL`)
+	segRevRe := regexp.MustCompile(`transition\s*=\s*'([a-z0-9_]+)'\s+AND\s+[a-z0-9_.]*segment_metadata_revision\s+IS\s+NOT\s+NULL`)
 	segRevMatches := segRevRe.FindAllStringSubmatch(execSQL, -1)
-	if len(segRevMatches) != 3*len(wantSegRev) {
-		t.Fatalf("expected %d segment_metadata_revision-gated closure predicates (3 per conditional rule), got %d", 3*len(wantSegRev), len(segRevMatches))
+	if len(segRevMatches) != len(wantSegRev) {
+		t.Fatalf("expected %d segment_metadata_revision-gated closure-candidate predicate(s), got %d", len(wantSegRev), len(segRevMatches))
 	}
-	gotSegRevSet := make(map[string]int)
+	var gotSegRev []string
 	for _, m := range segRevMatches {
-		gotSegRevSet[m[1]]++
+		gotSegRev = append(gotSegRev, m[1])
 	}
-	for _, tr := range wantSegRev {
-		if gotSegRevSet[tr] != 3 {
-			t.Errorf("conditional closure transition %q appears %d times with segment_metadata_revision IS NOT NULL, want 3", tr, gotSegRevSet[tr])
-		}
-	}
-	for tr := range gotSegRevSet {
-		found := false
-		for _, w := range wantSegRev {
-			if w == tr {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("agent_runs.sql.tftpl has unexpected segment_metadata_revision-gated transition %q not in RunClosureRules()", tr)
-		}
+	sort.Strings(gotSegRev)
+	if strings.Join(gotSegRev, ",") != strings.Join(wantSegRev, ",") {
+		t.Errorf("closure-candidate segment_metadata_revision transitions = %v, want %v (from pkg/lifecycleevents.RunClosureRules)", gotSegRev, wantSegRev)
 	}
 }

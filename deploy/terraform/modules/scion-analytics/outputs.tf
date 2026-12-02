@@ -100,6 +100,7 @@ output "warehouse_view_ids" {
   description = "Map of analytical view names to BigQuery view table IDs (empty map when enable_warehouse = false)."
   value = var.enable_warehouse ? {
     usage_source_precedence_effective = google_bigquery_table.view_usage_source_precedence_effective[0].table_id
+    run_aliases                       = google_bigquery_table.view_run_aliases[0].table_id
     agent_dim_history                 = google_bigquery_table.view_agent_dim_history[0].table_id
     agent_dim_current                 = google_bigquery_table.view_agent_dim_current[0].table_id
     agent_runs                        = google_bigquery_table.view_agent_runs[0].table_id

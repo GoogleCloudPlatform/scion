@@ -388,6 +388,140 @@ func buildDerivedLifecycleScenarios(t *testing.T) []derivedLifecycleScenario {
 		}, []derivedRunExpectation{
 			{RunID: "run-r1", StartedAt: tsStr(t0.Add(1 * time.Minute)), StoppedAt: tsStr(t0.Add(11 * time.Minute)), DurationSec: i64Ptr(600)},
 		}),
+
+		// 8. late_start_after_timeout (r3 R1): launch_failed(timed_out) before start, then started -> stopped.
+		runScenario("late_start_after_timeout", func(obs *lifecycleevents.Observer, tx *minimalWriteTx, setClock func(time.Time)) {
+			a0 := baseAgent("ag-ls", "run-ls", "provisioning", t0)
+			setClock(t0)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{Op: store.AgentWriteCreate, After: cloneAgent(a0), Now: t0})
+
+			a1 := cloneAgent(a0)
+			a1.Phase = "error"
+			a1.Updated = t0.Add(5 * time.Minute)
+			setClock(a1.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteLaunch, Before: cloneAgent(a0), After: cloneAgent(a1), Now: a1.Updated,
+				Hints: store.AgentWriteHints{LaunchEnd: &store.LaunchEndHint{Reason: telemetrycontract.EndReasonTimedOut}},
+			})
+
+			a2 := cloneAgent(a1)
+			a2.Phase = "running"
+			a2.Updated = t0.Add(6 * time.Minute)
+			setClock(a2.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a1), After: cloneAgent(a2), Now: a2.Updated,
+				Hints: store.AgentWriteHints{StartWrite: true},
+			})
+
+			a3 := cloneAgent(a2)
+			a3.Phase = "stopped"
+			a3.Updated = t0.Add(36 * time.Minute)
+			setClock(a3.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a2), After: cloneAgent(a3), Now: a3.Updated,
+				Hints: store.AgentWriteHints{Kind: store.WriteKindStopRecord},
+			})
+		}, []derivedRunExpectation{
+			{RunID: "run-ls", StartedAt: tsStr(t0.Add(6 * time.Minute)), StoppedAt: tsStr(t0.Add(36 * time.Minute)), DurationSec: i64Ptr(1800)},
+		}),
+
+		// 9. two_runs_label_change (r3 R1): two segments under the same run_id -> duration sums both segments (540 + 300 = 840s).
+		runScenario("two_runs_label_change", func(obs *lifecycleevents.Observer, tx *minimalWriteTx, setClock func(time.Time)) {
+			a0 := baseAgent("ag-2seg", "run-2seg", "created", t0)
+			setClock(t0)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{Op: store.AgentWriteCreate, After: cloneAgent(a0), Now: t0})
+
+			a1 := cloneAgent(a0)
+			a1.Phase = "running"
+			a1.Updated = t0.Add(1 * time.Minute)
+			setClock(a1.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a0), After: cloneAgent(a1), Now: a1.Updated,
+				Hints: store.AgentWriteHints{StartWrite: true},
+			})
+
+			a2 := cloneAgent(a1)
+			a2.Phase = "stopped"
+			a2.Updated = t0.Add(10 * time.Minute)
+			setClock(a2.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a1), After: cloneAgent(a2), Now: a2.Updated,
+				Hints: store.AgentWriteHints{Kind: store.WriteKindStopRecord},
+			})
+
+			a3 := cloneAgent(a2)
+			a3.Phase = "running"
+			a3.Updated = t0.Add(20 * time.Minute)
+			setClock(a3.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a2), After: cloneAgent(a3), Now: a3.Updated,
+				Hints: store.AgentWriteHints{StartWrite: true},
+			})
+
+			a4 := cloneAgent(a3)
+			a4.Phase = "stopped"
+			a4.Updated = t0.Add(25 * time.Minute)
+			setClock(a4.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a3), After: cloneAgent(a4), Now: a4.Updated,
+				Hints: store.AgentWriteHints{Kind: store.WriteKindStopRecord},
+			})
+		}, []derivedRunExpectation{
+			{RunID: "run-2seg", StartedAt: tsStr(t0.Add(1 * time.Minute)), StoppedAt: tsStr(t0.Add(25 * time.Minute)), DurationSec: i64Ptr(840)},
+		}),
+
+		// 10. double_adopt (r3 R2): R0 -> adopt R1 -> activity_changed(completed) -> adopt R2 -> stopped(R2).
+		runScenario("double_adopt", func(obs *lifecycleevents.Observer, tx *minimalWriteTx, setClock func(time.Time)) {
+			a0 := baseAgent("ag-da", "run-da0", "created", t0)
+			setClock(t0)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{Op: store.AgentWriteCreate, After: cloneAgent(a0), Now: t0})
+
+			a1 := cloneAgent(a0)
+			a1.Phase = "running"
+			a1.Updated = t0.Add(1 * time.Minute)
+			setClock(a1.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a0), After: cloneAgent(a1), Now: a1.Updated,
+				Hints: store.AgentWriteHints{StartWrite: true},
+			})
+
+			a2 := cloneAgent(a1)
+			a2.RunID = "run-da1"
+			a2.Updated = t0.Add(2 * time.Minute)
+			setClock(a2.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteRunID, Before: cloneAgent(a1), After: cloneAgent(a2), Now: a2.Updated,
+				Hints: store.AgentWriteHints{Kind: store.WriteKindRunAdopt, AdoptionSource: store.AdoptionSourceHeartbeat},
+			})
+
+			a3 := cloneAgent(a2)
+			a3.Activity = telemetrycontract.ActivityCompleted
+			a3.Updated = t0.Add(3 * time.Minute)
+			setClock(a3.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a2), After: cloneAgent(a3), Now: a3.Updated,
+			})
+
+			a4 := cloneAgent(a3)
+			a4.RunID = "run-da2"
+			a4.Updated = t0.Add(4 * time.Minute)
+			setClock(a4.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteRunID, Before: cloneAgent(a3), After: cloneAgent(a4), Now: a4.Updated,
+				Hints: store.AgentWriteHints{Kind: store.WriteKindRunAdopt, AdoptionSource: store.AdoptionSourceHeartbeat},
+			})
+
+			a5 := cloneAgent(a4)
+			a5.Phase = "stopped"
+			a5.Updated = t0.Add(11 * time.Minute)
+			setClock(a5.Updated)
+			mustObserve(baseCtx, obs, tx, store.AgentWrite{
+				Op: store.AgentWriteStatus, Before: cloneAgent(a4), After: cloneAgent(a5), Now: a5.Updated,
+				Hints: store.AgentWriteHints{Kind: store.WriteKindStopRecord},
+			})
+		}, []derivedRunExpectation{
+			{RunID: "run-da2", StartedAt: tsStr(t0.Add(1 * time.Minute)), StoppedAt: tsStr(t0.Add(11 * time.Minute)), DurationSec: i64Ptr(600)},
+		}),
 	}
 }
 

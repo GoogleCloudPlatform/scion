@@ -7,11 +7,12 @@
 #     table, and zero precedence seed job, with empty/null outputs.
 #   - enable_warehouse = true creates usage_source_precedence (native data
 #     table inheriting deletion_protection), an idempotent MERGE seed job
-#     containing all 9 C6 harnesses (including claude = t1), and all 9
+#     containing all 9 C6 harnesses (including claude = t1), and all 10
 #     analytical views with non-legacy SQL rendered from checked-in .sql.tftpl
 #     files with zero unresolved placeholders.
-#   - Replacing usage_source_precedence (changing its creation_time) produces a
-#     new seed job_id so the table is re-seeded automatically.
+#   - Replacing usage_source_precedence (changing its creation_time) or
+#     changing var.labels produces a new seed job_id so BigQuery never rejects
+#     a duplicate job ID.
 
 mock_provider "google" {}
 
@@ -31,6 +32,7 @@ run "views_disabled_by_default_creates_no_view_or_precedence_resources" {
       length(google_bigquery_table.usage_source_precedence) == 0 &&
       length(google_bigquery_job.warehouse_precedence_seed) == 0 &&
       length(google_bigquery_table.view_usage_source_precedence_effective) == 0 &&
+      length(google_bigquery_table.view_run_aliases) == 0 &&
       length(google_bigquery_table.view_agent_dim_history) == 0 &&
       length(google_bigquery_table.view_agent_dim_current) == 0 &&
       length(google_bigquery_table.view_agent_runs) == 0 &&
@@ -53,7 +55,7 @@ run "views_disabled_by_default_creates_no_view_or_precedence_resources" {
   }
 }
 
-run "views_enabled_provisions_precedence_table_seed_and_all_nine_views" {
+run "views_enabled_provisions_precedence_table_seed_and_all_ten_views" {
   command = plan
 
   variables {
@@ -96,7 +98,7 @@ run "views_enabled_provisions_precedence_table_seed_and_all_nine_views" {
     error_message = "Precedence seed job must render idempotent MERGE SQL with all 9 C6 harnesses (including claude = t1)."
   }
 
-  # --- All 9 views exist with standard SQL and rendered templatefile queries ---
+  # --- All 10 views exist with standard SQL and rendered templatefile queries ---
   assert {
     condition = (
       google_bigquery_table.view_usage_source_precedence_effective[0].table_id == "usage_source_precedence_effective" &&
@@ -106,6 +108,17 @@ run "views_enabled_provisions_precedence_table_seed_and_all_nine_views" {
       strcontains(google_bigquery_table.view_usage_source_precedence_effective[0].view[0].query, "QUALIFY ROW_NUMBER()")
     )
     error_message = "usage_source_precedence_effective view must deduplicate and normalize usage_source_precedence."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.view_run_aliases[0].table_id == "run_aliases" &&
+      google_bigquery_table.view_run_aliases[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_run_aliases[0].view[0].query)) &&
+      strcontains(google_bigquery_table.view_run_aliases[0].view[0].query, "WITH RECURSIVE") &&
+      strcontains(google_bigquery_table.view_run_aliases[0].view[0].query, "adopted_from_launch_id")
+    )
+    error_message = "run_aliases view must compute transitive adoption closure with WITH RECURSIVE."
   }
 
   assert {
@@ -140,9 +153,10 @@ run "views_enabled_provisions_precedence_table_seed_and_all_nine_views" {
       strcontains(google_bigquery_table.view_agent_runs[0].view[0].query, "activity_changed") &&
       strcontains(google_bigquery_table.view_agent_runs[0].view[0].query, "task_completed_at") &&
       strcontains(google_bigquery_table.view_agent_runs[0].view[0].query, "launch_failed") &&
-      strcontains(google_bigquery_table.view_agent_runs[0].view[0].query, "adopted_from_launch_id")
+      strcontains(google_bigquery_table.view_agent_runs[0].view[0].query, "run_aliases") &&
+      strcontains(google_bigquery_table.view_agent_runs[0].view[0].query, "has_open_segment")
     )
-    error_message = "agent_runs view must compute timings, closures (incl. launch_failed), adoption mapping, and task_completed_at."
+    error_message = "agent_runs view must compute segment-paired timings, closures (incl. launch_failed), run_aliases mapping, and task_completed_at."
   }
 
   assert {
@@ -209,9 +223,10 @@ run "views_enabled_provisions_precedence_table_seed_and_all_nine_views" {
   assert {
     condition = (
       output.warehouse_precedence_table_id == "usage_source_precedence" &&
-      length(output.warehouse_view_ids) == 9 &&
+      length(output.warehouse_view_ids) == 10 &&
       toset(keys(output.warehouse_view_ids)) == toset([
         "usage_source_precedence_effective",
+        "run_aliases",
         "agent_dim_history",
         "agent_dim_current",
         "agent_runs",
@@ -222,7 +237,7 @@ run "views_enabled_provisions_precedence_table_seed_and_all_nine_views" {
         "usage_by_task",
       ])
     )
-    error_message = "Outputs must expose usage_source_precedence and all 9 view IDs."
+    error_message = "Outputs must expose usage_source_precedence and all 10 view IDs."
   }
 }
 
@@ -312,5 +327,46 @@ run "seed_job_id_changes_when_precedence_table_is_replaced_t2" {
   assert {
     condition     = google_bigquery_job.warehouse_precedence_seed[0].job_id != run.seed_job_id_changes_when_precedence_table_is_replaced_t1.warehouse_precedence_seed_job_id
     error_message = "Seed job_id must change when usage_source_precedence is replaced (new creation_time) so the table is re-seeded."
+  }
+}
+
+run "seed_job_id_changes_when_labels_change" {
+  command = apply
+
+  override_resource {
+    target = google_service_account.warehouse_curation
+    values = {
+      email = "sc-hub-prod-1-1f9f78-cur@example-project.iam.gserviceaccount.com"
+      name  = "projects/example-project/serviceAccounts/sc-hub-prod-1-1f9f78-cur@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  override_resource {
+    target = google_service_account.warehouse_transfer
+    values = {
+      email = "sc-hub-prod-1-1f9f78-dts@example-project.iam.gserviceaccount.com"
+      name  = "projects/example-project/serviceAccounts/sc-hub-prod-1-1f9f78-dts@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  override_resource {
+    target = google_bigquery_table.usage_source_precedence
+    values = {
+      creation_time = 1800000000000
+    }
+  }
+
+  variables {
+    enable_warehouse   = true
+    project_number     = "123456789012"
+    warehouse_location = "US"
+    labels = {
+      env = "prod"
+    }
+  }
+
+  assert {
+    condition     = google_bigquery_job.warehouse_precedence_seed[0].job_id != run.seed_job_id_changes_when_precedence_table_is_replaced_t2.warehouse_precedence_seed_job_id
+    error_message = "Seed job_id must change when var.labels changes (since labels force replacement on google_bigquery_job)."
   }
 }
