@@ -471,6 +471,12 @@ func (r *GitHubSkillResolver) lookupToken(ref *GitHubSkillRef) (githubfetch.Cred
 			return githubfetch.Credential{}, tokenSourceNone, fmt.Errorf("secret %q belongs to provider %s and cannot be used with %s skill refs", ref.TokenSecretName, foreign, scm.GitHub)
 		}
 		if val := r.provisionCredentials[ref.TokenSecretName]; val != "" {
+			if ref.TokenSecretName != ghauth.RepoKey(ref.Owner, ref.Repo) &&
+				ref.TokenSecretName != ghauth.OwnerKey(ref.Owner) &&
+				ref.TokenSecretName != scmauth.DefaultKey(scm.GitHub) &&
+				!scmauth.TokenParamAllowed(scm.GitHub, ref.TokenSecretName, val) {
+				return githubfetch.Credential{}, tokenSourceNone, fmt.Errorf("secret %q is not a %s credential", ref.TokenSecretName, scm.GitHub)
+			}
 			return brokerCredential(val), tokenSourceSecretParam, nil
 		}
 		return githubfetch.Credential{}, tokenSourceNone, fmt.Errorf("secret %q not found in ProvisionCredentials; ensure it is set at project scope", ref.TokenSecretName)

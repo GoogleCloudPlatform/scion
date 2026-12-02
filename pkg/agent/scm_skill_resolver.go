@@ -24,6 +24,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -201,6 +202,11 @@ func (r *SCMSkillResolver) lookupToken(ref *SCMSkillRef) (scmfetch.Credential, s
 			return scmfetch.Credential{}, scmTokenSourceNone, "", fmt.Errorf("secret %q belongs to provider %s and cannot be used with %s skill refs", ref.TokenSecretName, foreign, ref.Provider)
 		}
 		if val := r.provisionCredentials[ref.TokenSecretName]; val != "" {
+			if !slices.Contains(scmauth.Keys(ref.Repo), ref.TokenSecretName) &&
+				ref.TokenSecretName != scmauth.DefaultKey(ref.Provider) &&
+				!scmauth.TokenParamAllowed(ref.Provider, ref.TokenSecretName, val) {
+				return scmfetch.Credential{}, scmTokenSourceNone, "", fmt.Errorf("secret %q is not a %s credential", ref.TokenSecretName, ref.Provider)
+			}
 			return scmBrokerCredential(ref.Provider, val), scmTokenSourceSecretParam, ref.TokenSecretName, nil
 		}
 		return scmfetch.Credential{}, scmTokenSourceNone, "", fmt.Errorf("secret %q not found in ProvisionCredentials; ensure it is set at project scope", ref.TokenSecretName)

@@ -85,7 +85,7 @@ func TestSCMSkillResolver_PublicAndPrivateAllProviders(t *testing.T) {
 
 	glPriv := gitlabfake.NewRepo("grp/sub/priv-repo")
 	glPriv.Private = true
-	glPriv.AcceptedTokens = []string{"gl-explicit", "gl-repo-key", "gl-sub-key", "gl-grp-key", "gl-default"}
+	glPriv.AcceptedTokens = []string{"glpat-explicitToken000000000", "gl-repo-key", "gl-sub-key", "gl-grp-key", "gl-default"}
 	glPriv.Branches["main"] = sha
 	glPriv.AddCommit(sha, skillFiles)
 	gl.AddRepo(glPriv)
@@ -113,7 +113,7 @@ func TestSCMSkillResolver_PublicAndPrivateAllProviders(t *testing.T) {
 
 	bbPriv := bitbucketfake.NewRepo("myws", "priv-repo")
 	bbPriv.Private = true
-	bbPriv.AcceptedTokens = []string{"bb-explicit", "bb-repo-key", "bb-ws-key", "bb-default"}
+	bbPriv.AcceptedTokens = []string{"ATCTT3xFfGN0explicitToken0000=0123", "bb-repo-key", "bb-ws-key", "bb-default"}
 	bbPriv.Branches["main"] = sha
 	bbPriv.AddCommit(sha, skillFiles)
 	bb.AddRepo(bbPriv)
@@ -141,7 +141,7 @@ func TestSCMSkillResolver_PublicAndPrivateAllProviders(t *testing.T) {
 			name:      "gitlab explicit ?token= wins over convention and default",
 			uri:       "gl://grp/sub/priv-repo//my-skill@main?token=CUSTOM_GL",
 			env:       map[string]string{"GITLAB_TOKEN": "gl-default"},
-			provCreds: map[string]string{"CUSTOM_GL": "gl-explicit", "GL_GRP__SUB__PRIV_REPO": "gl-repo-key"},
+			provCreds: map[string]string{"CUSTOM_GL": "glpat-explicitToken000000000", "GL_GRP__SUB__PRIV_REPO": "gl-repo-key"},
 		},
 		{
 			name:      "gitlab repo convention key wins over subgroup and group",
@@ -178,8 +178,8 @@ func TestSCMSkillResolver_PublicAndPrivateAllProviders(t *testing.T) {
 		// Azure DevOps private: each key level
 		{
 			name:      "ado explicit ?token=",
-			uri:       "ado://myorg/myproj/priv-repo/my-skill@main?token=CUSTOM_ADO",
-			provCreds: map[string]string{"CUSTOM_ADO": "ado-explicit", "ADO_MYORG__MYPROJ__PRIV_REPO": "ado-repo-key"},
+			uri:       "ado://myorg/myproj/priv-repo/my-skill@main?token=ADO_CUSTOM",
+			provCreds: map[string]string{"ADO_CUSTOM": "ado-explicit", "ADO_MYORG__MYPROJ__PRIV_REPO": "ado-repo-key"},
 		},
 		{
 			name:      "ado repo convention key",
@@ -206,7 +206,7 @@ func TestSCMSkillResolver_PublicAndPrivateAllProviders(t *testing.T) {
 		{
 			name:      "bitbucket explicit ?token=",
 			uri:       "bb://myws/priv-repo/my-skill@main?token=CUSTOM_BB",
-			provCreds: map[string]string{"CUSTOM_BB": "bb-explicit", "BB_MYWS__PRIV_REPO": "bb-repo-key"},
+			provCreds: map[string]string{"CUSTOM_BB": "ATCTT3xFfGN0explicitToken0000=0123", "BB_MYWS__PRIV_REPO": "bb-repo-key"},
 		},
 		{
 			name:      "bitbucket repo convention key",
@@ -647,9 +647,10 @@ func TestSCMSkillResolver_ADOSpecialCharPathRoundTrip(t *testing.T) {
 	}
 }
 
-// TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix tests the full 4x8
-// (32-cell) matrix of (ref provider: gh, gl, ado, bb) x (?token= name/value
-// class) across BOTH GitHubSkillResolver and SCMSkillResolver wired through
+// TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix tests the full 4x9
+// (36-cell) matrix of (ref provider: gh, gl, ado, bb) x (?token= name/value
+// class, including shared non-prefixed secret names across two providers)
+// across BOTH GitHubSkillResolver and SCMSkillResolver wired through
 // RoutingSkillResolver against fake HTTP servers for all four providers.
 //
 // For every refused cell, it asserts that resolution fails AND that zero
@@ -709,97 +710,113 @@ func TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix(t *testing.T) {
 	}
 
 	type providerSpec struct {
-		name             string
-		provider         scm.Provider
-		bareRef          string
-		tokenRefBase     string
-		ownConvKey       string
-		ownDefKey        string
-		ownValidName     string
-		ownValidVal      string
-		foreignProvider  scm.Provider
-		foreignBareRef   string
-		foreignConvKey   string
-		foreignPrefixKey string
-		foreignDefKey    string
+		name                  string
+		provider              scm.Provider
+		bareRef               string
+		tokenRefBase          string
+		ownConvKey            string
+		ownDefKey             string
+		ownValidName          string
+		ownValidVal           string
+		foreignProvider       scm.Provider
+		foreignBareRef        string
+		foreignConvKey        string
+		foreignPrefixKey      string
+		foreignDefKey         string
+		sharedForeignProvider scm.Provider
+		sharedForeignRef      string
+		sharedForeignVal      string
 	}
 
 	specs := []providerSpec{
 		{
-			name:             "gh",
-			provider:         scm.GitHub,
-			bareRef:          "gh://acme/tools/a@main",
-			tokenRefBase:     "gh://other/repo/s@main",
-			ownConvKey:       "GH_ACME",
-			ownDefKey:        "GITHUB_TOKEN",
-			ownValidName:     "CUSTOM_GH_TOK",
-			ownValidVal:      ghShaped,
-			foreignProvider:  scm.GitLab,
-			foreignBareRef:   "gl://grp/p/a@main",
-			foreignConvKey:   "GL_GRP",
-			foreignPrefixKey: "GL_FOREIGN",
-			foreignDefKey:    "GITLAB_TOKEN",
+			name:                  "gh",
+			provider:              scm.GitHub,
+			bareRef:               "gh://acme/tools/a@main",
+			tokenRefBase:          "gh://other/repo/s@main",
+			ownConvKey:            "GH_ACME",
+			ownDefKey:             "GITHUB_TOKEN",
+			ownValidName:          "CUSTOM_GH_TOK",
+			ownValidVal:           ghShaped,
+			foreignProvider:       scm.GitLab,
+			foreignBareRef:        "gl://grp/p/a@main",
+			foreignConvKey:        "GL_GRP",
+			foreignPrefixKey:      "GL_FOREIGN",
+			foreignDefKey:         "GITLAB_TOKEN",
+			sharedForeignProvider: scm.GitLab,
+			sharedForeignRef:      "gl://other/repo/s@main",
+			sharedForeignVal:      glShaped,
 		},
 		{
-			name:             "gl",
-			provider:         scm.GitLab,
-			bareRef:          "gl://grp/p/a@main",
-			tokenRefBase:     "gl://other/repo/s@main",
-			ownConvKey:       "GL_GRP",
-			ownDefKey:        "GITLAB_TOKEN",
-			ownValidName:     "CUSTOM_GL_TOK",
-			ownValidVal:      glShaped,
-			foreignProvider:  scm.GitHub,
-			foreignBareRef:   "gh://acme/tools/a@main",
-			foreignConvKey:   "GH_ACME",
-			foreignPrefixKey: "GH_FOREIGN",
-			foreignDefKey:    "GITHUB_TOKEN",
+			name:                  "gl",
+			provider:              scm.GitLab,
+			bareRef:               "gl://grp/p/a@main",
+			tokenRefBase:          "gl://other/repo/s@main",
+			ownConvKey:            "GL_GRP",
+			ownDefKey:             "GITLAB_TOKEN",
+			ownValidName:          "CUSTOM_GL_TOK",
+			ownValidVal:           glShaped,
+			foreignProvider:       scm.GitHub,
+			foreignBareRef:        "gh://acme/tools/a@main",
+			foreignConvKey:        "GH_ACME",
+			foreignPrefixKey:      "GH_FOREIGN",
+			foreignDefKey:         "GITHUB_TOKEN",
+			sharedForeignProvider: scm.GitHub,
+			sharedForeignRef:      "gh://other/repo/s@main",
+			sharedForeignVal:      ghShaped,
 		},
 		{
-			name:             "ado",
-			provider:         scm.AzureDevOps,
-			bareRef:          "ado://org/proj/repo/a@main",
-			tokenRefBase:     "ado://other/proj/repo/s@main",
-			ownConvKey:       "ADO_ORG",
-			ownDefKey:        "AZURE_DEVOPS_EXT_PAT",
-			ownValidName:     "ADO_CUSTOM_PAT",
-			ownValidVal:      adoOpaque,
-			foreignProvider:  scm.Bitbucket,
-			foreignBareRef:   "bb://ws/repo/a@main",
-			foreignConvKey:   "BB_WS",
-			foreignPrefixKey: "BB_FOREIGN",
-			foreignDefKey:    "BITBUCKET_TOKEN",
+			name:                  "ado",
+			provider:              scm.AzureDevOps,
+			bareRef:               "ado://org/proj/repo/a@main",
+			tokenRefBase:          "ado://other/proj/repo/s@main",
+			ownConvKey:            "ADO_ORG",
+			ownDefKey:             "AZURE_DEVOPS_EXT_PAT",
+			ownValidName:          "ADO_CUSTOM_PAT",
+			ownValidVal:           adoOpaque,
+			foreignProvider:       scm.Bitbucket,
+			foreignBareRef:        "bb://ws/repo/a@main",
+			foreignConvKey:        "BB_WS",
+			foreignPrefixKey:      "BB_FOREIGN",
+			foreignDefKey:         "BITBUCKET_TOKEN",
+			sharedForeignProvider: scm.Bitbucket,
+			sharedForeignRef:      "bb://other/repo/s@main",
+			sharedForeignVal:      bbShaped,
 		},
 		{
-			name:             "bb",
-			provider:         scm.Bitbucket,
-			bareRef:          "bb://ws/repo/a@main",
-			tokenRefBase:     "bb://other/repo/s@main",
-			ownConvKey:       "BB_WS",
-			ownDefKey:        "BITBUCKET_TOKEN",
-			ownValidName:     "CUSTOM_BB_TOK",
-			ownValidVal:      bbShaped,
-			foreignProvider:  scm.AzureDevOps,
-			foreignBareRef:   "ado://org/proj/repo/a@main",
-			foreignConvKey:   "ADO_ORG",
-			foreignPrefixKey: "ADO_FOREIGN",
-			foreignDefKey:    "AZURE_DEVOPS_EXT_PAT",
+			name:                  "bb",
+			provider:              scm.Bitbucket,
+			bareRef:               "bb://ws/repo/a@main",
+			tokenRefBase:          "bb://other/repo/s@main",
+			ownConvKey:            "BB_WS",
+			ownDefKey:             "BITBUCKET_TOKEN",
+			ownValidName:          "CUSTOM_BB_TOK",
+			ownValidVal:           bbShaped,
+			foreignProvider:       scm.AzureDevOps,
+			foreignBareRef:        "ado://org/proj/repo/a@main",
+			foreignConvKey:        "ADO_ORG",
+			foreignPrefixKey:      "ADO_FOREIGN",
+			foreignDefKey:         "AZURE_DEVOPS_EXT_PAT",
+			sharedForeignProvider: scm.GitLab,
+			sharedForeignRef:      "gl://other/repo/s@main",
+			sharedForeignVal:      glShaped,
 		},
 	}
 
 	for _, sp := range specs {
 		type cell struct {
-			class         string
-			refs          []string
-			creds         map[string]string
-			wantTargetOK  bool
-			wantForeignOK bool
-			wantErrSubstr string
+			class           string
+			refs            []string
+			creds           map[string]string
+			wantTargetOK    bool
+			wantForeignOK   bool
+			foreignProvider scm.Provider
+			wantErrSubstr   string
 		}
 		cells := []cell{
 			{
 				class:        "own_convention_key",
-				refs:         []string{sp.tokenRefBase + "?token=" + sp.ownConvKey},
+				refs:         []string{sp.bareRef + "?token=" + sp.ownConvKey},
 				creds:        map[string]string{sp.ownConvKey: "own-conv-token"},
 				wantTargetOK: true,
 			},
@@ -810,12 +827,13 @@ func TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix(t *testing.T) {
 				wantTargetOK: true,
 			},
 			{
-				class:         "foreign_convention_key_with_foreign_bare_ref",
-				refs:          []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignConvKey},
-				creds:         map[string]string{sp.foreignConvKey: "foreign-conv-secret"},
-				wantTargetOK:  false,
-				wantForeignOK: true,
-				wantErrSubstr: "belongs to provider " + string(sp.foreignProvider),
+				class:           "foreign_convention_key_with_foreign_bare_ref",
+				refs:            []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignConvKey},
+				creds:           map[string]string{sp.foreignConvKey: "foreign-conv-secret"},
+				wantTargetOK:    false,
+				wantForeignOK:   true,
+				foreignProvider: sp.foreignProvider,
+				wantErrSubstr:   "belongs to provider " + string(sp.foreignProvider),
 			},
 			{
 				class:         "foreign_prefix_name",
@@ -825,12 +843,13 @@ func TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix(t *testing.T) {
 				wantErrSubstr: "belongs to provider " + string(sp.foreignProvider),
 			},
 			{
-				class:         "foreign_default_key",
-				refs:          []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignDefKey},
-				creds:         map[string]string{sp.foreignDefKey: "foreign-def-secret"},
-				wantTargetOK:  false,
-				wantForeignOK: true,
-				wantErrSubstr: "belongs to provider " + string(sp.foreignProvider),
+				class:           "foreign_default_key",
+				refs:            []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignDefKey},
+				creds:           map[string]string{sp.foreignDefKey: "foreign-def-secret"},
+				wantTargetOK:    false,
+				wantForeignOK:   true,
+				foreignProvider: sp.foreignProvider,
+				wantErrSubstr:   "belongs to provider " + string(sp.foreignProvider),
 			},
 			{
 				class:         "arbitrary_name_openai",
@@ -851,6 +870,15 @@ func TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix(t *testing.T) {
 				creds:         map[string]string{}, // withheld by Hub
 				wantTargetOK:  false,
 				wantErrSubstr: "not found in ProvisionCredentials",
+			},
+			{
+				class:           "shared_non_prefixed_name",
+				refs:            []string{sp.sharedForeignRef + "?token=TEAM_TOKEN", sp.tokenRefBase + "?token=TEAM_TOKEN"},
+				creds:           map[string]string{"TEAM_TOKEN": sp.sharedForeignVal},
+				wantTargetOK:    false,
+				wantForeignOK:   true,
+				foreignProvider: sp.sharedForeignProvider,
+				wantErrSubstr:   "is not a " + string(sp.provider) + " credential",
 			},
 		}
 
@@ -965,10 +993,10 @@ func TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix(t *testing.T) {
 				}
 				if c.wantForeignOK {
 					if len(res.Resolved) != 1 {
-						t.Fatalf("expected foreign bare ref to resolve cleanly; got resolved=%d", len(res.Resolved))
+						t.Fatalf("expected foreign ref to resolve cleanly; got resolved=%d", len(res.Resolved))
 					}
-					if reqCount(sp.foreignProvider) == 0 {
-						t.Errorf("expected foreign bare ref to hit %s, got 0 requests", sp.foreignProvider)
+					if reqCount(c.foreignProvider) == 0 {
+						t.Errorf("expected foreign ref to hit %s, got 0 requests", c.foreignProvider)
 					}
 				} else if len(res.Resolved) != 0 {
 					t.Fatalf("expected 0 resolved skills, got %d", len(res.Resolved))
