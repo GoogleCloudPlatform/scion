@@ -100,18 +100,6 @@ func checkBrokerCaptureHoldCapability(ctx context.Context, st store.Store, agent
 	}
 	broker, err := st.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return &RuntimeTargetRefusal{
-				Code:    ErrCodeUnsupportedCapability,
-				Status:  http.StatusPreconditionFailed,
-				Message: captureHoldUnsupportedByBrokerMsg,
-				Details: map[string]interface{}{
-					"agentId":    agent.ID,
-					"brokerId":   agent.RuntimeBrokerID,
-					"capability": "captureHold",
-				},
-			}
-		}
 		return fmt.Errorf("failed to load runtime broker for captureHold capability check: %w", err)
 	}
 	if !brokerSupportsCaptureHold(broker) {

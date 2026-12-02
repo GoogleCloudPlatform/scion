@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -1969,6 +1970,50 @@ func TestCaptureHold_BrokerCapabilityGate(t *testing.T) {
 		assert.Equal(t, http.StatusPreconditionFailed, refusal.Status)
 		assert.Equal(t, ErrCodeUnsupportedCapability, refusal.Code)
 		assert.Equal(t, "captureHold", refusal.Details["capability"])
+	})
+
+	t.Run("missing broker propagates store.ErrNotFound instead of 412 upgrade refusal", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		require.NoError(t, st.DeleteRuntimeBroker(context.Background(), ag.RuntimeBrokerID))
+
+		err := srv.checkBrokerCaptureHoldCapability(context.Background(), ag)
+		require.ErrorIs(t, err, store.ErrNotFound)
+		var refusal *RuntimeTargetRefusal
+		assert.False(t, errors.As(err, &refusal), "missing broker must not be reported as 412 unsupported_capability")
+
+		httpDisp := NewHTTPAgentDispatcher(st, false, nil)
+		dispErr := httpDisp.DispatchAgentDelete(withCaptureHold(context.Background()), ag, true, false, false, time.Time{})
+		require.ErrorIs(t, dispErr, store.ErrNotFound)
+		assert.False(t, errors.As(dispErr, &refusal))
+		assert.Equal(t, 0, disp.deleteCalls)
+	})
+
+	t.Run("execDispatchDelete refuses CaptureHold=true against incapable broker", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, nil)
+
+		rawArgsBytes, err := json.Marshal(&DeleteDispatchArgs{
+			DeleteFiles: true,
+			CaptureHold: true,
+			RunID:       ag.RunID,
+		})
+		require.NoError(t, err)
+
+		_, err = srv.execDispatchDelete(context.Background(), store.BrokerDispatch{
+			ID:       api.NewUUID(),
+			AgentID:  ag.ID,
+			BrokerID: ag.RuntimeBrokerID,
+			Op:       "delete",
+			Args:     string(rawArgsBytes),
+		})
+		var refusal *RuntimeTargetRefusal
+		require.ErrorAs(t, err, &refusal, "expected RuntimeTargetRefusal, got %v", err)
+		assert.Equal(t, http.StatusPreconditionFailed, refusal.Status)
+		assert.Equal(t, ErrCodeUnsupportedCapability, refusal.Code)
+		assert.Equal(t, "captureHold", refusal.Details["capability"])
+		assert.Equal(t, 0, disp.deleteCalls, "incapable broker must not receive cross-node deferred delete dispatch")
 	})
 
 	t.Run("capabilitiesFromStrings parses captureHold and capture_hold", func(t *testing.T) {
