@@ -45,6 +45,8 @@ describe('app-shell page title with a query string', () => {
     expect(titleFor('/projects/p-1/settings?tab=env')).toBe('Project Settings');
     expect(titleFor('/agents/new?project=p-1')).toBe('Create Agent');
     expect(titleFor('/terminals#a-1')).toBe('Terminals');
+    expect(titleFor('/admin/integrations/skill-registries')).toBe('Integrations');
+    expect(titleFor('/admin/integrations/skill-registries/reg-1')).toBe('Skill Registry');
   });
 
   it('keeps the not-found title for an unknown route, with or without a query', () => {

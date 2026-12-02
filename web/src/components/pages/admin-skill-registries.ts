@@ -21,7 +21,7 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 
 import type { SkillRegistry } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -31,6 +31,9 @@ import '../shared/status-badge.js';
 
 @customElement('scion-page-admin-skill-registries')
 export class ScionPageAdminSkillRegistries extends LitElement {
+  /** When true (embedded inside Admin → Integrations), omits the standalone <h1>. */
+  @property({ type: Boolean }) embedded = false;
+
   @state() private loading = true;
   @state() private registries: SkillRegistry[] = [];
   @state() private error: string | null = null;
@@ -60,10 +63,19 @@ export class ScionPageAdminSkillRegistries extends LitElement {
       justify-content: space-between;
       margin-bottom: 1.5rem;
     }
+    .header.embedded {
+      margin-bottom: 1rem;
+      gap: 1rem;
+    }
     .header h1 {
       font-size: 1.5rem;
       font-weight: 700;
       color: var(--scion-text, #1e293b);
+      margin: 0;
+    }
+    .embedded-description {
+      font-size: 0.875rem;
+      color: var(--scion-text-muted, #64748b);
       margin: 0;
     }
 
@@ -329,13 +341,17 @@ export class ScionPageAdminSkillRegistries extends LitElement {
   }
 
   private navigateToDetail(id: string): void {
-    navigateTo(`/admin/skill-registries/${id}`);
+    navigateTo(`/admin/integrations/skill-registries/${encodeURIComponent(id)}`);
   }
 
   override render() {
     return html`
-      <div class="header">
-        <h1>Skill Registries</h1>
+      <div class="header ${this.embedded ? 'embedded' : ''}">
+        ${this.embedded
+          ? html`<p class="embedded-description">
+              External sources the hub imports and syncs skills from.
+            </p>`
+          : html`<h1>Skill Registries</h1>`}
         <sl-button
           variant="primary"
           size="small"

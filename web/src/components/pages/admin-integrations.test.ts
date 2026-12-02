@@ -1260,4 +1260,267 @@ describe('scion-page-admin-integrations — tab shell and routing (M2.1)', () =>
       ]);
     });
   });
+
+  it('registers Skill Registries last in INTEGRATION_TABS and updates the page description', async () => {
+    const { INTEGRATION_TABS } = await import('./admin-integrations-tabs.js');
+    expect(INTEGRATION_TABS.map((t) => t.id)).toEqual([
+      'chat',
+      'github',
+      'jira',
+      'skill-registries',
+    ]);
+
+    stubLocation('/admin/integrations');
+    const base = createFetchHandler(makeDiscordDetail());
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        if (path.endsWith('/api/v1/github-app')) {
+          return Promise.resolve(new Response('forbidden', { status: 403 }));
+        }
+        return base(url, init);
+      })
+    );
+
+    element = document.createElement('scion-page-admin-integrations');
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(shadowText(element!)).toContain(
+        'Connect this hub to chat platforms, code hosts and skill registries.'
+      );
+    });
+  });
+
+  it('legacyIntegrationRedirect and parseIntegrationsRoute handle /admin/skill-registries[/:id]', async () => {
+    const { legacyIntegrationRedirect, parseIntegrationsRoute } =
+      await import('./admin-integrations-tabs.js');
+    expect(legacyIntegrationRedirect('/admin/skill-registries')).toBe(
+      '/admin/integrations/skill-registries'
+    );
+    expect(legacyIntegrationRedirect('/admin/skill-registries/reg-42')).toBe(
+      '/admin/integrations/skill-registries/reg-42'
+    );
+    expect(legacyIntegrationRedirect('/admin/skill-registries/%E0')).toBeNull();
+    expect(legacyIntegrationRedirect('/admin/integrations/skill-registries')).toBeNull();
+    expect(parseIntegrationsRoute('/admin/integrations/skill-registries')).toEqual({
+      tabId: 'skill-registries',
+      subPath: null,
+    });
+    expect(parseIntegrationsRoute('/admin/integrations/skill-registries/reg-42')).toEqual({
+      tabId: 'skill-registries',
+      subPath: 'reg-42',
+    });
+  });
+
+  it('skill.register-only caller sees only Skill Registries tab, lists registries, creates, and opens detail', async () => {
+    stubLocation('/admin/integrations');
+    const registries: Array<Record<string, unknown>> = [
+      {
+        id: 'reg-1',
+        name: 'anthropic-skills',
+        endpoint: 'https://skills.example.com',
+        type: 'hub',
+        trustLevel: 'pinned',
+        status: 'active',
+        created: '2026-12-01T00:00:00Z',
+        updated: '2026-12-01T00:00:00Z',
+      },
+    ];
+    let createdPayload: Record<string, unknown> | null = null;
+    const base = createFetchHandler(makeDiscordDetail());
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        if (path.endsWith('/api/v1/auth/admin-status')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                isAdmin: false,
+                isSuperAdmin: false,
+                permissions: ['skill.register'],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (path.endsWith('/api/v1/github-app')) {
+          return Promise.resolve(new Response('forbidden', { status: 403 }));
+        }
+        if (path.endsWith('/api/v1/skill-registries') && init?.method === 'POST') {
+          createdPayload = JSON.parse(init.body as string);
+          registries.push({
+            id: 'reg-2',
+            ...createdPayload,
+            status: 'active',
+            created: '2026-12-02T00:00:00Z',
+            updated: '2026-12-02T00:00:00Z',
+          });
+          return Promise.resolve(
+            new Response(JSON.stringify(registries[1]), {
+              status: 201,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (path.endsWith('/api/v1/skill-registries')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ registries }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return base(url, init);
+      })
+    );
+
+    element = document.createElement('scion-page-admin-integrations');
+    (element as unknown as { pageData: unknown }).pageData = {
+      path: '/admin/integrations',
+      title: 'Integrations',
+      user: {
+        id: 'u-skill-only',
+        email: 'skills@example.com',
+        name: 'Skill Admin',
+        role: 'member',
+      },
+    };
+    document.body.appendChild(element);
+
+    let listEl: HTMLElement | null = null;
+    await vi.waitFor(() => {
+      expect(queryAll(element!, 'sl-tab').map((t) => t.getAttribute('panel'))).toEqual([
+        'skill-registries',
+      ]);
+      listEl = element!.shadowRoot?.querySelector(
+        'scion-page-admin-skill-registries'
+      ) as HTMLElement | null;
+      expect(listEl).not.toBeNull();
+      expect(listEl!.shadowRoot?.querySelector('h1')).toBeNull();
+      expect(shadowText(listEl!)).toContain('anthropic-skills');
+      expect(shadowText(listEl!)).toContain('Create Registry');
+    });
+
+    // Clicking a row dispatches nav-click to /admin/integrations/skill-registries/:id.
+    let navigatedPath: string | null = null;
+    const navListener = (e: Event) => {
+      navigatedPath = (e as CustomEvent<{ path: string }>).detail?.path ?? null;
+    };
+    document.addEventListener('nav-click', navListener);
+    try {
+      const row = listEl!.shadowRoot?.querySelector('tbody tr.clickable') as HTMLElement | null;
+      expect(row).not.toBeNull();
+      row!.click();
+      expect(navigatedPath).toBe('/admin/integrations/skill-registries/reg-1');
+    } finally {
+      document.removeEventListener('nav-click', navListener);
+    }
+
+    // Create Registry works from the embedded tab.
+    const createBtn = Array.from(listEl!.shadowRoot?.querySelectorAll('sl-button') ?? []).find(
+      (b) => b.textContent?.trim().includes('Create Registry')
+    ) as HTMLElement | undefined;
+    expect(createBtn).toBeDefined();
+    createBtn!.click();
+    await (listEl as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    const inputs = Array.from(
+      listEl!.shadowRoot?.querySelectorAll('sl-dialog sl-input') ?? []
+    ) as (HTMLElement & { value: string })[];
+    inputs[0].value = 'team-internal';
+    inputs[0].dispatchEvent(new Event('sl-input'));
+    inputs[1].value = 'https://internal.example.com';
+    inputs[1].dispatchEvent(new Event('sl-input'));
+    await (listEl as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    const submitBtn = Array.from(
+      listEl!.shadowRoot?.querySelectorAll('sl-dialog sl-button[variant="primary"]') ?? []
+    ).find((b) => b.textContent?.trim() === 'Create') as HTMLElement | undefined;
+    expect(submitBtn).toBeDefined();
+    submitBtn!.click();
+
+    await vi.waitFor(() => {
+      expect(createdPayload).toMatchObject({
+        name: 'team-internal',
+        endpoint: 'https://internal.example.com',
+      });
+      expect(shadowText(listEl!)).toContain('team-internal');
+    });
+  });
+
+  it('redirects legacy /admin/skill-registries/:id via replaceState and renders Skill Registry detail', async () => {
+    stubLocation('/admin/skill-registries/reg-42');
+    const historyLengthBefore = window.history.length;
+    const base = createFetchHandler(makeDiscordDetail());
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        if (path.endsWith('/api/v1/auth/admin-status')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                isAdmin: false,
+                isSuperAdmin: false,
+                permissions: ['skill.register'],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (path.endsWith('/api/v1/skill-registries/reg-42')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'reg-42',
+                name: 'anthropic-skills',
+                endpoint: 'https://skills.example.com',
+                type: 'hub',
+                trustLevel: 'trusted',
+                status: 'active',
+                created: '2026-12-01T00:00:00Z',
+                updated: '2026-12-01T00:00:00Z',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return base(url, init);
+      })
+    );
+
+    element = document.createElement('scion-page-admin-integrations');
+    (element as unknown as { pageData: unknown }).pageData = {
+      path: '/admin/integrations/skill-registries/reg-42',
+      title: 'Skill Registry',
+      user: {
+        id: 'u-skill-detail',
+        email: 'skills@example.com',
+        name: 'Skill Admin',
+        role: 'member',
+      },
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(window.location.pathname).toBe('/admin/integrations/skill-registries/reg-42');
+      const detailEl = element!.shadowRoot?.querySelector(
+        'scion-page-admin-skill-registry-detail'
+      ) as HTMLElement | null;
+      expect(detailEl).not.toBeNull();
+      expect((detailEl as unknown as { registryId: string }).registryId).toBe('reg-42');
+      expect(shadowText(detailEl!)).toContain('https://skills.example.com');
+    });
+
+    expect(window.history.length).toBe(historyLengthBefore);
+    expect(window.history.pushState).not.toHaveBeenCalled();
+    expect(window.history.replaceState).toHaveBeenCalledWith(
+      {},
+      '',
+      '/admin/integrations/skill-registries/reg-42'
+    );
+  });
 });

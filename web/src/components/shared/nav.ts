@@ -142,7 +142,6 @@ const ADMIN_SCOPEABLE_ITEMS: NavItem[] = [
   { path: '/admin/quotas', label: 'Quotas', icon: 'speedometer2' },
   { path: '/health', label: 'Health', icon: 'heart-pulse' },
   { path: '/metrics', label: 'Metrics', icon: 'graph-up' },
-  { path: '/admin/skill-registries', label: 'Skill Registries', icon: 'cloud-arrow-down' },
 ];
 
 /**

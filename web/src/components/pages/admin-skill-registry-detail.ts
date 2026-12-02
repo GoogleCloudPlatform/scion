@@ -21,7 +21,7 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 
 import type { SkillRegistry } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -41,10 +41,12 @@ interface PinnedHash {
 
 @customElement('scion-page-admin-skill-registry-detail')
 export class ScionPageAdminSkillRegistryDetail extends LitElement {
+  @property({ type: String }) registryId = '';
+
   @state() private loading = true;
   @state() private registry: SkillRegistry | null = null;
   @state() private error: string | null = null;
-  @state() private registryId = '';
+  private loadedRegistryId: string | null = null;
 
   // Edit mode
   @state() private editing = false;
@@ -258,14 +260,37 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    if (typeof window !== 'undefined') {
-      const match = window.location.pathname.match(/\/admin\/skill-registries\/([^/]+)/);
-      if (match) this.registryId = match[1];
+    if (!this.registryId && typeof window !== 'undefined') {
+      const match = window.location.pathname.match(
+        /\/admin\/(?:integrations\/)?skill-registries\/([^/]+)/
+      );
+      if (match) {
+        try {
+          this.registryId = decodeURIComponent(match[1]);
+        } catch {
+          this.registryId = match[1];
+        }
+      }
     }
     void this.loadRegistry();
   }
 
+  override updated(changedProperties: Map<string, unknown>): void {
+    super.updated(changedProperties);
+    if (
+      changedProperties.has('registryId') &&
+      this.registryId &&
+      this.registryId !== this.loadedRegistryId
+    ) {
+      this.editing = false;
+      this.editForm = {};
+      this.pinnedHashes = [];
+      void this.loadRegistry();
+    }
+  }
+
   private async loadRegistry(): Promise<void> {
+    this.loadedRegistryId = this.registryId;
     this.loading = true;
     this.error = null;
     try {
@@ -404,7 +429,7 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to delete registry'));
       }
-      navigateTo('/admin/skill-registries');
+      navigateTo('/admin/integrations/skill-registries');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to delete');
     } finally {
@@ -474,7 +499,7 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
         <scion-breadcrumb
           slot="back"
           .crumbs=${[
-            { label: 'Skill Registries', href: '/admin/skill-registries' },
+            { label: 'Skill Registries', href: '/admin/integrations/skill-registries' },
             current(r.name || this.registryId),
           ]}
         ></scion-breadcrumb>
@@ -811,7 +836,7 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   private renderLoading() {
     return html`
       <scion-breadcrumb
-        .crumbs=${[{ label: 'Skill Registries', href: '/admin/skill-registries' }]}
+        .crumbs=${[{ label: 'Skill Registries', href: '/admin/integrations/skill-registries' }]}
       ></scion-breadcrumb>
       <div class="loading-state">
         <sl-spinner></sl-spinner>
@@ -823,7 +848,7 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   private renderError() {
     return html`
       <scion-breadcrumb
-        .crumbs=${[{ label: 'Skill Registries', href: '/admin/skill-registries' }]}
+        .crumbs=${[{ label: 'Skill Registries', href: '/admin/integrations/skill-registries' }]}
       ></scion-breadcrumb>
       <div class="error-state">
         <sl-icon name="exclamation-triangle"></sl-icon>

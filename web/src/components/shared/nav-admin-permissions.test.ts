@@ -121,7 +121,14 @@ describe('sidebar Admin section permission gating', () => {
     expect(links).toContain('/admin/quotas');
     expect(links).toContain('/admin/diagnostics');
     expect(links).toContain('/admin/maintenance');
+    expect(links).not.toContain('/admin/skill-registries');
     expect(links).not.toContain('/admin/access-boundaries');
+  });
+
+  it('shows Integrations (and not /admin/skill-registries) for a role with only skill.register', async () => {
+    adminStatusBody = { isAdmin: false, isSuperAdmin: false, permissions: ['skill.register'] };
+    const el = await mount({ id: 'u-skill-reg', role: 'member' });
+    await vi.waitFor(() => expect(adminLinks(el)).toEqual(['/admin/integrations']));
   });
 
   it('shows Access Constraints in admin nav only when hub.access_constraints is enabled', async () => {

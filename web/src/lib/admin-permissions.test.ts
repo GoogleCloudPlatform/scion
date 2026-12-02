@@ -288,15 +288,28 @@ describe('admin-permissions: federation page', () => {
 });
 
 describe('admin-permissions: integrations page (M2.1)', () => {
-  it('admits either hub.integrations.read or hub.github_app.read on nav and route', () => {
+  it('admits hub.integrations.read, hub.github_app.read, or skill.register on nav and route', () => {
     expect(NAV_PERMISSION_MAP['/admin/integrations']).toEqual([
       'hub.integrations.read',
       'hub.github_app.read',
+      'skill.register',
     ]);
     expect(ROUTE_PERMISSION_MAP['scion-page-admin-integrations']).toEqual([
       'hub.integrations.read',
       'hub.github_app.read',
+      'skill.register',
     ]);
+    expect(NAV_PERMISSION_MAP['/admin/skill-registries']).toBeUndefined();
+    expect(ROUTE_PERMISSION_MAP['scion-page-admin-skill-registries']).toBeUndefined();
+    expect(ROUTE_PERMISSION_MAP['scion-page-admin-skill-registry-detail']).toBeUndefined();
+  });
+
+  it('admits a skill-registries-only role (skill.register only)', () => {
+    const skillsOnly = adminWithPermissions('skill.register');
+    expect(hasAnyPermission(skillsOnly, NAV_PERMISSION_MAP['/admin/integrations'])).toBe(true);
+    expect(
+      hasAnyPermission(skillsOnly, ROUTE_PERMISSION_MAP['scion-page-admin-integrations'])
+    ).toBe(true);
   });
 
   it('admits a github-only role (hub.github_app.read without hub.integrations.read)', () => {

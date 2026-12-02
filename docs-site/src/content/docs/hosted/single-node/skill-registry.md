@@ -155,7 +155,7 @@ While the experiment is on, a pin, and an `@sha256:` version in a skill URI, mat
 The web dashboard includes both user-facing and admin surfaces for skills:
 
 - **Skills** (`/skills`) — browse and search skills by scope, view details and version history (`/skill-detail`), and create or publish skills (`/skill-create`) subject to your permissions.
-- **Skill Registries admin** (`/admin/skill-registries`) — list, create, edit, and remove external registries, toggle their status, and set their trust level. The registry detail page manages the registry's **pinned hashes** (add and remove pins) for pinned-trust registries.
+- **Integrations → Skill Registries** (`/admin/integrations/skill-registries`) — list, create, edit, and remove external registries, toggle their status, and set their trust level. The registry detail page (`/admin/integrations/skill-registries/<id>`) manages the registry's **pinned hashes** (add and remove pins) for pinned-trust registries.
 
 Registry administration is capability-gated; it is available to users with the appropriate admin permissions.
 

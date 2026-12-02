@@ -292,7 +292,7 @@ const cases: Array<[string, PageCase]> = [
       method: 'renderHeader',
       icon: 'sl-icon.[cloud-arrow-down]',
       crumbs: [
-        ['Skill Registries', '/admin/skill-registries'],
+        ['Skill Registries', '/admin/integrations/skill-registries'],
         [LONG_NAME, undefined],
       ],
       badges: [],
@@ -684,9 +684,9 @@ describe.each<[string, string, string, string, string, CrumbTuple[]]>([
     'skill registry',
     './admin-skill-registry-detail.js',
     'scion-page-admin-skill-registry-detail',
-    '/admin/skill-registries',
+    '/admin/integrations/skill-registries',
     'Skill Registries',
-    [['Skill Registries', '/admin/skill-registries']],
+    [['Skill Registries', '/admin/integrations/skill-registries']],
   ],
   [
     'role',

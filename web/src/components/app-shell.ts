@@ -94,6 +94,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/integrations/chat': 'Integrations',
   '/admin/integrations/github': 'Integrations',
   '/admin/integrations/jira': 'Integrations',
+  '/admin/integrations/skill-registries': 'Integrations',
   '/admin/system-one': 'System One Providers',
   '/admin/roles': 'Roles',
   '/admin/role-bindings': 'Role Bindings',
@@ -103,7 +104,6 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/metrics': 'Metrics',
   '/admin/diagnostics': 'Diagnostics',
   '/admin/maintenance': 'Maintenance',
-  '/admin/skill-registries': 'Skill Registries',
   '/skills': 'Skills',
   '/github-app/installed': 'GitHub App Setup',
   '/onboarding': 'Setup',
@@ -514,6 +514,9 @@ export class ScionApp extends LitElement {
     if (path.match(/^\/admin\/integrations\/chat\/[^/]+$/)) {
       return 'Integration';
     }
+    if (path.match(/^\/admin\/integrations\/skill-registries\/[^/]+$/)) {
+      return 'Skill Registry';
+    }
     if (path.match(/^\/admin\/integrations\/[^/]+$/)) {
       return 'Integration';
     }
@@ -522,9 +525,6 @@ export class ScionApp extends LitElement {
     }
     if (path.startsWith('/skills/')) {
       return 'Skill';
-    }
-    if (path.match(/^\/admin\/skill-registries\/[^/]+$/)) {
-      return 'Skill Registry';
     }
 
     return 'Page Not Found';
