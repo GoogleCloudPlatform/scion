@@ -795,21 +795,34 @@ func runRebuildSteps(ctx context.Context, logger io.Writer, phase rebuildPhase, 
 			if p.pin != nil && !p.pin.Detached && len(step.args) > 0 && step.args[0] == "merge-base" {
 				return fmt.Errorf("the failed run's commit is no longer on %s; review and re-run", p.pin.Branch)
 			}
-			if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
-				if errDetail != "" {
-					return fmt.Errorf("%s failed: %s: %w", step.name, errDetail, ctx.Err())
-				}
-				return fmt.Errorf("%s failed: %w: %w", step.name, err, ctx.Err())
-			}
-			if errDetail != "" {
-				return fmt.Errorf("%s failed: %s", step.name, errDetail)
-			}
-			return fmt.Errorf("%s failed: %w", step.name, err)
+			return formatRebuildStepError(step.name, ctx.Err(), err, errDetail)
 		}
 		log.Debug("Step completed", "step", i+1, "name", step.name)
 		_, _ = fmt.Fprintln(syncLogger)
 	}
 	return nil
+}
+
+// formatRebuildStepError formats a failed rebuild step error. When ctxErr is
+// non-nil, the returned error always wraps both err and ctxErr (avoiding a
+// duplicate wrap when err already satisfies errors.Is(err, ctxErr)) even when
+// errDetail is non-empty, so callers such as combineSnapshotError can still
+// classify cancellation via errors.Is.
+func formatRebuildStepError(stepName string, ctxErr, err error, errDetail string) error {
+	if ctxErr != nil {
+		wrapped := err
+		if !errors.Is(err, ctxErr) {
+			wrapped = fmt.Errorf("%w: %w", err, ctxErr)
+		}
+		if errDetail != "" {
+			return fmt.Errorf("%s failed: %s: %w", stepName, errDetail, wrapped)
+		}
+		return fmt.Errorf("%s failed: %w", stepName, wrapped)
+	}
+	if errDetail != "" {
+		return fmt.Errorf("%s failed: %s", stepName, errDetail)
+	}
+	return fmt.Errorf("%s failed: %w", stepName, err)
 }
 
 // errDetachedHead refuses a rebuild with no branch to reset to: the checkout

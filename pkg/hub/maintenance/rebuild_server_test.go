@@ -1346,6 +1346,171 @@ chmod 755 "$out"
 	})
 }
 
+func TestFormatRebuildStepError(t *testing.T) {
+	exitErr := errors.New("signal: killed")
+	wrappedCancel := fmt.Errorf("cmd wait: %w", context.Canceled)
+	normalExit := errors.New("exit status 1")
+
+	tests := []struct {
+		name           string
+		ctxErr         error
+		runErr         error
+		errDetail      string
+		wantCtxErr     error
+		wantRunErr     bool
+		wantSubstrings []string
+		wantExact      string
+	}{
+		{
+			name:           "canceled_err_already_wraps_ctx_with_stderr",
+			ctxErr:         context.Canceled,
+			runErr:         context.Canceled,
+			errDetail:      "partial stderr",
+			wantCtxErr:     context.Canceled,
+			wantRunErr:     true,
+			wantSubstrings: []string{"Building web assets failed:", "partial stderr", "context canceled"},
+		},
+		{
+			name:           "canceled_wrapped_ctx_err_with_stderr",
+			ctxErr:         context.Canceled,
+			runErr:         wrappedCancel,
+			errDetail:      "partial stderr",
+			wantCtxErr:     context.Canceled,
+			wantRunErr:     true,
+			wantSubstrings: []string{"Building web assets failed:", "partial stderr", "cmd wait: context canceled"},
+		},
+		{
+			name:           "canceled_non_ctx_err_with_stderr",
+			ctxErr:         context.Canceled,
+			runErr:         exitErr,
+			errDetail:      "partial stderr",
+			wantCtxErr:     context.Canceled,
+			wantRunErr:     true,
+			wantSubstrings: []string{"Building web assets failed:", "partial stderr", "signal: killed", "context canceled"},
+		},
+		{
+			name:           "canceled_err_already_wraps_ctx_without_stderr",
+			ctxErr:         context.Canceled,
+			runErr:         context.Canceled,
+			wantCtxErr:     context.Canceled,
+			wantRunErr:     true,
+			wantSubstrings: []string{"Building web assets failed:", "context canceled"},
+		},
+		{
+			name:           "canceled_non_ctx_err_without_stderr",
+			ctxErr:         context.Canceled,
+			runErr:         exitErr,
+			wantCtxErr:     context.Canceled,
+			wantRunErr:     true,
+			wantSubstrings: []string{"Building web assets failed:", "signal: killed", "context canceled"},
+		},
+		{
+			name:       "not_canceled_with_stderr",
+			runErr:     normalExit,
+			errDetail:  "compile failed",
+			wantRunErr: false,
+			wantExact:  "Building web assets failed: compile failed",
+		},
+		{
+			name:           "not_canceled_without_stderr",
+			runErr:         normalExit,
+			wantRunErr:     true,
+			wantSubstrings: []string{"Building web assets failed:", "exit status 1"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatRebuildStepError("Building web assets", tc.ctxErr, tc.runErr, tc.errDetail)
+			if got == nil {
+				t.Fatal("formatRebuildStepError returned nil")
+			}
+			if tc.wantCtxErr != nil {
+				if !errors.Is(got, tc.wantCtxErr) {
+					t.Errorf("errors.Is(%v, %v) = false, want true", got, tc.wantCtxErr)
+				}
+				if count := strings.Count(got.Error(), tc.wantCtxErr.Error()); count != 1 {
+					t.Errorf("got %q: count(%q) = %d, want 1", got.Error(), tc.wantCtxErr.Error(), count)
+				}
+			} else if errors.Is(got, context.Canceled) || errors.Is(got, context.DeadlineExceeded) {
+				t.Errorf("got %v unexpectedly wraps context error", got)
+			}
+			if tc.wantRunErr && !errors.Is(got, tc.runErr) {
+				t.Errorf("errors.Is(%v, %v) = false, want true", got, tc.runErr)
+			}
+			if tc.wantExact != "" && got.Error() != tc.wantExact {
+				t.Errorf("got %q, want %q", got.Error(), tc.wantExact)
+			}
+			for _, sub := range tc.wantSubstrings {
+				if !strings.Contains(got.Error(), sub) {
+					t.Errorf("got %q, want substring %q", got.Error(), sub)
+				}
+			}
+		})
+	}
+}
+
+func TestRunRebuildSteps_CanceledWithStderrWrapsBothErrAndCtx(t *testing.T) {
+	f := newRebuildFixture(t, "")
+	readyMarker := filepath.Join(t.TempDir(), "make-ready")
+	makeStub := filepath.Join(filepath.SplitList(os.Getenv("PATH"))[0], "make")
+	makeScript := fmt.Sprintf("#!/bin/sh\necho 'partial build stderr' >&2\n: > '%s'\nexec sleep 30\n", readyMarker)
+	if err := os.WriteFile(makeStub, []byte(makeScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logBuf bytes.Buffer
+	plan := rebuildPlan{
+		repoPath: f.repo,
+		bin:      filepath.Join(t.TempDir(), "scion"),
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runRebuildSteps(ctx, &logBuf, rebuildBuild, plan)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(readyMarker); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("runRebuildSteps returned before ready marker: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for make stub to write stderr")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cancel()
+
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for runRebuildSteps to return after cancel")
+	}
+	if err == nil {
+		t.Fatal("runRebuildSteps returned nil after cancel, want error")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("errors.Is(%v, context.Canceled) = false, want true", err)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Errorf("errors.As(%v, *exec.ExitError) = false, want true", err)
+	}
+	if !strings.Contains(err.Error(), "partial build stderr") {
+		t.Errorf("err = %q, want stderr detail", err.Error())
+	}
+}
+
 type funcWriter struct {
 	fn func([]byte) (int, error)
 }
