@@ -481,14 +481,16 @@ to a non-loopback relay listener set through `config.extra` with
 and a pre-release sorts below its release) and a `nightly-YYYYMMDD` tag by date;
 a tag that starts like a version but is not valid semver, or has a version
 number longer than 19 digits, is refused. An `image.digest`, or a tag that is
-not a version (such as `latest`), cannot be checked: the render is allowed,
-`NOTES.txt` prints a warning, and the Deployment is annotated
+not a version (such as `latest`), cannot be checked and fails the render unless
+you explicitly acknowledge it with `conduit.internalTls.allowUnverifiedImage:
+true` (this does not bypass known-old version tags). When acknowledged,
+`NOTES.txt` still prints a warning and the Deployment is annotated
 `scion.io/relay-tls-image-check: unverified`. Check such an image yourself.
 The floor is `nightly-20261029` for a nightly tag and `v0.3.0-preview.5` for a
 release tag. The chart's `appVersion` (the default image tag) is below the
 floor, so with relay TLS on (the default above one replica), set `image.tag` to
 `nightly-20261029` or later or to a release at or after `v0.3.0-preview.5`, or
-set `image.digest`.
+set `image.digest` together with `conduit.internalTls.allowUnverifiedImage: true`.
 
 **Rolling back.** Hub releases before `v0.3.0-preview.5` (or `nightly-20261029`)
 ignore the `internal_tls_*` settings and would serve this listener in plaintext.

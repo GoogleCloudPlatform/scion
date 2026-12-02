@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=329   # 77 (upstream) + 53 (credential guard fixes: F2 name-axis, multi-line-leaf, anchor-class, map-KEY, URL-userinfo F3, readyz probe-path) - 13 (the assertHAUnlanded block and its ha-gates-derived refusal checks, removed with the acknowledgement) + 33 (HA routes under proxy, auth.proxy.iap.audience, auth.proxy.provider, auth.transport) + 1 (the httpGet path extractor's self-test row) + 1 (HA oidcAudience of only slashes) + 7 (secrets.backend: five refusals, one acceptance, one rendered-shape check) + 10 (agents.imageRegistry for the in-process broker: four refusals, six acceptances) + 4 (the Deployment selector-label contract) + 11 (hub.extraEnv over the koanf env layer: eight refusals, three acceptances) + 1 (SCION_SERVER_SECRETS_* refusal) + 3 (hub.adminEmails: two refusals, one rendered-shape check) + 18 (workspaceStorage.nfs: thirteen refusals, two acceptances, three rendered-shape checks) + 6 (runtime.gke: five refusals, one rendered-shape check) + 11 (conduit.internalTls: eight refusals, two acceptances, one rendered-shape check) + 3 (relay hop: cert-without-key refusals on non-loopback and loopback listeners, no relay-level trusted_proxies) + 3 (internal_listen loopback needs host:port and a valid 127.x: no-port IP, no-port localhost, out-of-range octet) + 5 (internal_listen: leading and trailing whitespace, port 65536, port 0, no port with TLS files) + 4 (TLS settings as written: server name with a slash, server name with trailing whitespace, blank cert path, padded key path) + 9 (minimum hub image for the relay wiring: older and minimum semver, newer semver, older and minimum nightly, no gate with the relay off, the unverified annotation, no annotation on a checked tag, the NOTES warning present and absent) + 8 (older tag with build metadata, minimum with build metadata, pre-release of the minimum, malformed version, config.extra listener on an older tag and on a digest, the digest annotation, padded CA path; the gate block now runs 16 rows) + 4 (overflowing version number, newer pre-release, newer tag with build metadata, config.extra loopback listener on an older tag; the gate block now runs 20 rows) + 1 (localhost:port without TLS is not loopback, as the hub reads it) + 1 (the default-tag refusal names image.tag and image.digest; the gate block now runs 21 rows) + 6 (the semver refusal names no placeholder floor, so the gate block now runs 22 rows; whitespace-only listen: spaces and tab, with TLS files and without; SCION_SERVER_HUB_CONDUIT_INTERNAL* refused in hub.extraEnv) + 2 (the malformed-version remedy by mode; the config.extra path names removing that listener; the gate block now runs 24 rows) + 1 (the NOTES warning on the config.extra path names removing that listener; the gate block now runs 25 rows) + 1 (the same NOTES check for an image.digest; the gate block now runs 26 rows) + 4 (conduit.internalTls auto: one refusal, three acceptances) + 8 (the relay version floor set to v0.3.0-preview.5: v0.3.0-preview.4, v0.2.99 and nightly-20261028 refused, v0.3.0-preview.5, v0.3.0, v0.3.1-preview.1 and nightly-20261029 accepted, the default-tag refusal offers the release floor; the empty-floor case moves to a chart copy; the pre-release-of-the-minimum row is dropped, the preview.4 row covering it; the gate block now runs 34 rows) + 3 (v0.3.0-preview.10 accepted, numeric pre-release precedence at the floor's core version; the empty-floor chart copy also refuses the default tag and a malformed version tag; the gate block now runs 37 rows) + 12 (scion-hub.fullname injectivity, preserved names, >63 digest, fullnameOverride upgrade path and NOTES disclosure) + 22 (HA PDB + external Conduit Relay role + peerAuth auto->hmac + oidc refusal) + 7 (hub.trustedProxies: default omission, list render, credential guard, existingSecret refusal, relay Secret isolation, catch-all refusal, hub.extraEnv conflict).
+EXPECTED_TOTAL=340   # 77 (upstream) + 53 (credential guard fixes: F2 name-axis, multi-line-leaf, anchor-class, map-KEY, URL-userinfo F3, readyz probe-path) - 13 (the assertHAUnlanded block and its ha-gates-derived refusal checks, removed with the acknowledgement) + 33 (HA routes under proxy, auth.proxy.iap.audience, auth.proxy.provider, auth.transport) + 1 (the httpGet path extractor's self-test row) + 1 (HA oidcAudience of only slashes) + 7 (secrets.backend: five refusals, one acceptance, one rendered-shape check) + 10 (agents.imageRegistry for the in-process broker: four refusals, six acceptances) + 4 (the Deployment selector-label contract) + 11 (hub.extraEnv over the koanf env layer: eight refusals, three acceptances) + 1 (SCION_SERVER_SECRETS_* refusal) + 3 (hub.adminEmails: two refusals, one rendered-shape check) + 18 (workspaceStorage.nfs: thirteen refusals, two acceptances, three rendered-shape checks) + 6 (runtime.gke: five refusals, one rendered-shape check) + 11 (conduit.internalTls: eight refusals, two acceptances, one rendered-shape check) + 3 (relay hop: cert-without-key refusals on non-loopback and loopback listeners, no relay-level trusted_proxies) + 3 (internal_listen loopback needs host:port and a valid 127.x: no-port IP, no-port localhost, out-of-range octet) + 5 (internal_listen: leading and trailing whitespace, port 65536, port 0, no port with TLS files) + 4 (TLS settings as written: server name with a slash, server name with trailing whitespace, blank cert path, padded key path) + 9 (minimum hub image for the relay wiring: older and minimum semver, newer semver, older and minimum nightly, no gate with the relay off, the unverified annotation, no annotation on a checked tag, the NOTES warning present and absent) + 8 (older tag with build metadata, minimum with build metadata, pre-release of the minimum, malformed version, config.extra listener on an older tag and on a digest, the digest annotation, padded CA path; the gate block now runs 16 rows) + 4 (overflowing version number, newer pre-release, newer tag with build metadata, config.extra loopback listener on an older tag; the gate block now runs 20 rows) + 1 (localhost:port without TLS is not loopback, as the hub reads it) + 1 (the default-tag refusal names image.tag and image.digest; the gate block now runs 21 rows) + 6 (the semver refusal names no placeholder floor, so the gate block now runs 22 rows; whitespace-only listen: spaces and tab, with TLS files and without; SCION_SERVER_HUB_CONDUIT_INTERNAL* refused in hub.extraEnv) + 2 (the malformed-version remedy by mode; the config.extra path names removing that listener; the gate block now runs 24 rows) + 1 (the NOTES warning on the config.extra path names removing that listener; the gate block now runs 25 rows) + 1 (the same NOTES check for an image.digest; the gate block now runs 26 rows) + 4 (conduit.internalTls auto: one refusal, three acceptances) + 8 (the relay version floor set to v0.3.0-preview.5: v0.3.0-preview.4, v0.2.99 and nightly-20261028 refused, v0.3.0-preview.5, v0.3.0, v0.3.1-preview.1 and nightly-20261029 accepted, the default-tag refusal offers the release floor; the empty-floor case moves to a chart copy; the pre-release-of-the-minimum row is dropped, the preview.4 row covering it; the gate block now runs 34 rows) + 3 (v0.3.0-preview.10 accepted, numeric pre-release precedence at the floor's core version; the empty-floor chart copy also refuses the default tag and a malformed version tag; the gate block now runs 37 rows) + 12 (scion-hub.fullname injectivity, preserved names, >63 digest, fullnameOverride upgrade path and NOTES disclosure) + 22 (HA PDB + external Conduit Relay role + peerAuth auto->hmac + oidc refusal) + 7 (hub.trustedProxies: default omission, list render, credential guard, existingSecret refusal, relay Secret isolation, catch-all refusal, hub.extraEnv conflict) + 11 (conduit.internalTls.allowUnverifiedImage: inert-while-disabled and existingSecret refusals; digest and unparseable-tag refusals without acknowledgement on wiring and config.extra paths; relay-off digest and latest acceptances; verified-tag with ack acceptance; older-tag still refused with ack; config.extra with enabled=false and ack; the gate block now runs 46 rows).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -990,14 +990,16 @@ echo "== conduit.internalTls =="
 # path, config.extra included.
 # The hub image is set by digest here, so these rows do not depend on the
 # minimum hub release for relay TLS; the version gate has its own rows below.
-RT_ON=(--set conduit.internalTls.enabled=true --set conduit.internalTls.existingSecret=rg-relay-cert --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000)
+RT_ON=(--set conduit.internalTls.enabled=true --set conduit.internalTls.existingSecret=rg-relay-cert --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000)
 reject "internalTls enabled without existingSecret" "requires conduit.internalTls.existingSecret" \
   --set conduit.internalTls.enabled=true
 reject "internalTls existingSecret while disabled" "set while the relay hop is off (conduit.internalTls.enabled is false" \
   --set conduit.internalTls.enabled=false --set conduit.internalTls.existingSecret=rg-relay-cert
+reject "internalTls allowUnverifiedImage while disabled" "set while the relay hop is off (conduit.internalTls.enabled is false" \
+  --set conduit.internalTls.enabled=false --set conduit.internalTls.allowUnverifiedImage=true
 reject "internalTls auto at two replicas without a Secret" "turns on TLS for the relay hop between hub nodes above one replica" \
   --set replicaCount=2
-accept "internalTls auto at two replicas with a Secret" --set replicaCount=2 --set conduit.internalTls.existingSecret=rg-relay-cert --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+accept "internalTls auto at two replicas with a Secret" --set replicaCount=2 --set conduit.internalTls.existingSecret=rg-relay-cert --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
 accept "internalTls disabled at two replicas" --set replicaCount=2 --set conduit.internalTls.enabled=false
 accept "internalTls existingSecret under auto at one replica (set ahead of a scale-up)" \
   --set conduit.internalTls.existingSecret=rg-relay-cert
@@ -1010,6 +1012,8 @@ reject "internalTls with config.extra conduit listener" "also sets server.hub.co
   --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9555"}}}}'
 reject "internalTls with config.existingSecret" "inline settings values (conduit.internalTls.enabled" \
   --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned "${RT_ON[@]}"
+reject "internalTls allowUnverifiedImage with config.existingSecret" "inline settings values (conduit.internalTls.allowUnverifiedImage)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned --set conduit.internalTls.allowUnverifiedImage=true
 reject "cert without key on a non-loopback listener through config.extra" "internal_tls_cert_file and internal_tls_key_file are not both set" \
   --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt"}}}}'
 reject "cert without key on a loopback listener through config.extra" "must be set together" \
@@ -1124,8 +1128,8 @@ RT_TAG=(--set conduit.internalTls.enabled=true --set conduit.internalTls.existin
 # version floor.
 _rt_ok_tag="$_rt_min"; _rt_semver_refusal="is older than ${_rt_min}"
 if [ "$_rt_vlines" -ne 1 ] || [ -z "$_rt_min_n" ] || [ -z "$_rt_min" ] || ! [[ "$_rt_major" =~ ^[0-9]+$ ]]; then
-  executed=$((executed + 37)); failed=$((failed + 37))
-  echo "FAIL  relay image gate: could not read scion-hub.relayTlsMinHub (version lines $_rt_vlines, version '$_rt_min', nightly '$_rt_min_n'); none of its 37 rows ran"
+  executed=$((executed + 46)); failed=$((failed + 46))
+  echo "FAIL  relay image gate: could not read scion-hub.relayTlsMinHub (version lines $_rt_vlines, version '$_rt_min', nightly '$_rt_min_n'); none of its 46 rows ran"
 else
   reject "relay wiring with an older semver tag" "$_rt_semver_refusal" "${RT_TAG[@]}" --set-string image.tag=0.0.1
   accept "relay wiring with the minimum semver tag" "${RT_TAG[@]}" --set-string "image.tag=${_rt_min}"
@@ -1215,6 +1219,12 @@ else
   reject "relay wiring with an older nightly tag" "is older than nightly-${_rt_min_n}" "${RT_TAG[@]}" --set-string image.tag=nightly-20000101
   accept "relay wiring with the minimum nightly tag" "${RT_TAG[@]}" --set-string "image.tag=nightly-${_rt_min_n}"
   accept "relay off with an older tag (no gate)" --set-string image.tag=0.0.1
+  accept "relay off with an image digest (no gate)" --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+  accept "relay off with an unparseable tag latest (no gate)" --set-string image.tag=latest
+  reject "relay wiring with an older semver tag is still refused with allowUnverifiedImage=true" "$_rt_semver_refusal" \
+    "${RT_TAG[@]}" --set conduit.internalTls.allowUnverifiedImage=true --set-string image.tag=0.0.1
+  accept "relay wiring with a verified tag and allowUnverifiedImage=true" \
+    "${RT_TAG[@]}" --set conduit.internalTls.allowUnverifiedImage=true --set-string "image.tag=${_rt_ok_tag}"
   # With image.tag unset the tag is the chart's appVersion, which stays below
   # the floor (versioned images are not published per release); the refusal must
   # tell the operator to set image.tag or image.digest.
@@ -1238,27 +1248,43 @@ else
   # to the same floor: an older hub would serve it in plaintext.
   reject "config.extra non-loopback relay listener on an older tag" "$_rt_semver_refusal" --set-string image.tag=0.1.0 \
     --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}'
+  # Unverifiable images (image.digest or non-version tags such as latest) are
+  # refused unless conduit.internalTls.allowUnverifiedImage=true is set, on both
+  # the conduit.internalTls wiring path and the config.extra non-loopback path.
+  reject "relay wiring on an image digest without acknowledgement is refused" "conduit.internalTls.allowUnverifiedImage" \
+    "${RT_TAG[@]}" --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+  reject "relay wiring on an unparseable tag (latest) without acknowledgement is refused" "conduit.internalTls.allowUnverifiedImage" \
+    "${RT_TAG[@]}" --set-string image.tag=latest
+  reject "config.extra non-loopback relay listener on a digest without acknowledgement is refused" "conduit.internalTls.allowUnverifiedImage" \
+    --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+    --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}'
+  reject "config.extra non-loopback relay listener on tag latest without acknowledgement is refused" "conduit.internalTls.allowUnverifiedImage" \
+    --set-string image.tag=latest \
+    --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}'
+  accept "config.extra non-loopback relay listener on tag latest with enabled=false and allowUnverifiedImage=true" \
+    --set conduit.internalTls.enabled=false --set conduit.internalTls.allowUnverifiedImage=true --set-string image.tag=latest \
+    --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}'
   executed=$((executed + 1))
-  _rt_xd="$(render --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}' --show-only templates/deployment.yaml)"
+  _rt_xd="$(render --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}' --show-only templates/deployment.yaml)"
   if printf '%s\n' "$_rt_xd" | grep -qxF '    scion.io/relay-tls-image-check: unverified'; then
-    echo "ok    a config.extra non-loopback relay listener on a digest renders with the unverified annotation"
+    echo "ok    a config.extra non-loopback relay listener on a digest with allowUnverifiedImage=true renders with the unverified annotation"
   else
-    echo "FAIL  relay image gate: config.extra listener on a digest did not render the unverified annotation"; failed=$((failed + 1))
+    echo "FAIL  relay image gate: config.extra listener on a digest with allowUnverifiedImage=true did not render the unverified annotation"; failed=$((failed + 1))
   fi
   executed=$((executed + 1))
-  _rt_dg="$(render "${RT_TAG[@]}" --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --show-only templates/deployment.yaml)"
+  _rt_dg="$(render "${RT_TAG[@]}" --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --show-only templates/deployment.yaml)"
   if printf '%s\n' "$_rt_dg" | grep -qxF '    scion.io/relay-tls-image-check: unverified'; then
-    echo "ok    the relay wiring on an image digest renders with the unverified annotation"
+    echo "ok    the relay wiring on an image digest with allowUnverifiedImage=true renders with the unverified annotation"
   else
-    echo "FAIL  relay image gate: the relay wiring on a digest did not render the unverified annotation"; failed=$((failed + 1))
+    echo "FAIL  relay image gate: the relay wiring on a digest with allowUnverifiedImage=true did not render the unverified annotation"; failed=$((failed + 1))
   fi
   unset _rt_xd _rt_dg
   executed=$((executed + 1))
-  _rt_latest="$(render "${RT_TAG[@]}" --set-string image.tag=latest --show-only templates/deployment.yaml)"
+  _rt_latest="$(render "${RT_TAG[@]}" --set conduit.internalTls.allowUnverifiedImage=true --set-string image.tag=latest --show-only templates/deployment.yaml)"
   if printf '%s\n' "$_rt_latest" | grep -qxF '    scion.io/relay-tls-image-check: unverified'; then
-    echo "ok    an unparseable tag (latest) is allowed and the Deployment is annotated unverified"
+    echo "ok    an unparseable tag (latest) with allowUnverifiedImage=true is allowed and the Deployment is annotated unverified"
   else
-    echo "FAIL  relay image gate: tag latest did not render with the unverified annotation"; failed=$((failed + 1))
+    echo "FAIL  relay image gate: tag latest with allowUnverifiedImage=true did not render with the unverified annotation"; failed=$((failed + 1))
   fi
   executed=$((executed + 1))
   _rt_ok="$(render "${RT_TAG[@]}" --set-string "image.tag=${_rt_ok_tag}" --show-only templates/deployment.yaml)"
@@ -1280,7 +1306,7 @@ else
   # the probes stay empty and every NOTES row below FAILs on the missing anchor.
   _rt_n_latest="" _rt_n_ok="" _rt_n_extra="" _rt_n_extra_digest=""
   if [ -n "$_rt_tmp" ] && cp -r "$CHART" "$_rt_tmp/c" && mv "$_rt_tmp/c/templates/NOTES.txt" "$_rt_tmp/c/templates/zz-notes-probe.txt"; then
-    _rt_n_latest="$(_rt_notes --set-string image.tag=latest)"
+    _rt_n_latest="$(_rt_notes --set conduit.internalTls.allowUnverifiedImage=true --set-string image.tag=latest)"
     _rt_n_ok="$(_rt_notes --set-string "image.tag=${_rt_ok_tag}")"
     # The config.extra path (wiring off), on a tag and on a digest: rendered
     # without RT_TAG.
@@ -1289,8 +1315,8 @@ else
         --set-json 'config.extra={"server":{"hub":{"conduit":{"internal_listen":"0.0.0.0:9443","internal_tls_cert_file":"/x/tls.crt","internal_tls_key_file":"/x/tls.key"}}}}' \
         --show-only templates/zz-notes-probe.txt 2>/dev/null | sed -n '/^# Source: .*zz-notes-probe\.txt$/,$p'
     }
-    _rt_n_extra="$(_rt_notes_extra --set-string image.tag=latest)"
-    _rt_n_extra_digest="$(_rt_notes_extra --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000)"
+    _rt_n_extra="$(_rt_notes_extra --set conduit.internalTls.allowUnverifiedImage=true --set-string image.tag=latest)"
+    _rt_n_extra_digest="$(_rt_notes_extra --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000)"
   fi
   if printf '%s\n' "$_rt_n_latest" | grep -qF 'SCHEMA_VERSION IS LOAD-BEARING' && printf '%s\n' "$_rt_n_ok" | grep -qF 'SCHEMA_VERSION IS LOAD-BEARING' \
     && printf '%s\n' "$_rt_n_latest" | grep -qF "$_rt_warn" && ! printf '%s\n' "$_rt_n_ok" | grep -qF "$_rt_warn"; then
@@ -1801,7 +1827,7 @@ else
 fi
 unset _pdb_out
 
-EXT_TLS=(--set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set conduit.internalTls.existingSecret=rg-conduit-tls)
+EXT_TLS=(--set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set conduit.internalTls.existingSecret=rg-conduit-tls --set conduit.internalTls.allowUnverifiedImage=true)
 reject "conduit.relayMode=external without internalTls existingSecret (auto turns TLS on)" \
   "Set conduit.internalTls.existingSecret" \
   --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
@@ -1863,17 +1889,20 @@ _ha_ext="$("$HELM" template t "$CHART" -f "$CHART/ci/values-terraform-hub-gke.ya
   --set conduit.relayMode=external --set conduit.peerAuth=hmac \
   --set conduit.existingPeerSecret=scion-conduit-peer \
   --set conduit.internalTls.existingSecret=scion-conduit-tls \
+  --set conduit.internalTls.allowUnverifiedImage=true \
   --set relay.pdb.enabled=true \
   --set-string relay.serviceAccount.gcpServiceAccount=tfha-gke-h3-relay@my-project.iam.gserviceaccount.com 2>&1)"
 _ha_relay_dep="$("$HELM" template t "$CHART" -f "$CHART/ci/values-terraform-hub-gke.yaml" \
   --set conduit.relayMode=external --set conduit.peerAuth=hmac \
   --set conduit.existingPeerSecret=scion-conduit-peer \
   --set conduit.internalTls.existingSecret=scion-conduit-tls \
+  --set conduit.internalTls.allowUnverifiedImage=true \
   -s templates/relay-deployment.yaml 2>&1)"
 _ha_relay_sec="$("$HELM" template t "$CHART" -f "$CHART/ci/values-terraform-hub-gke.yaml" \
   --set conduit.relayMode=external --set conduit.peerAuth=hmac \
   --set conduit.existingPeerSecret=scion-conduit-peer \
   --set conduit.internalTls.existingSecret=scion-conduit-tls \
+  --set conduit.internalTls.allowUnverifiedImage=true \
   -s templates/relay-secret-settings.yaml 2>&1)"
 _ha_fail=""
 for _w in \
@@ -1967,6 +1996,7 @@ executed=$((executed + 1))
 _tp_rel="$(render \
   --set conduit.internalTls.enabled=true \
   --set conduit.internalTls.existingSecret=relay-tls \
+  --set conduit.internalTls.allowUnverifiedImage=true \
   --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
   --set conduit.existingPeerSecret=peer-secret \
   --set conduit.relayMode=external \

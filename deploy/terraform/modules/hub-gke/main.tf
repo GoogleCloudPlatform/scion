@@ -209,9 +209,10 @@ locals {
     (local.conduit_hop_tls_enabled && !local.conduit_external_relay) ? {
       conduit = {
         internalTls = {
-          enabled        = true
-          existingSecret = local.conduit_tls_secret_name
-          serverName     = local.conduit_tls_server_name
+          enabled              = true
+          existingSecret       = local.conduit_tls_secret_name
+          serverName           = local.conduit_tls_server_name
+          allowUnverifiedImage = true # hub-gke pins image.digest, which the chart cannot version-check
         }
       }
     } : {},
@@ -221,9 +222,10 @@ locals {
         peerAuth           = "hmac"
         existingPeerSecret = local.conduit_peer_secret_name
         internalTls = {
-          enabled        = true
-          existingSecret = local.conduit_tls_secret_name
-          serverName     = local.conduit_tls_server_name
+          enabled              = true
+          existingSecret       = local.conduit_tls_secret_name
+          serverName           = local.conduit_tls_server_name
+          allowUnverifiedImage = true # hub-gke pins image.digest, which the chart cannot version-check
         }
       }
     } : {},

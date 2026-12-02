@@ -106,3 +106,4 @@ conduit:
     enabled: true
     existingSecret: tfha-gke-h3-conduit-tls
     serverName: tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc
+    allowUnverifiedImage: true

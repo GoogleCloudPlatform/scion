@@ -32,8 +32,9 @@ with the wiring off. */}}
   The relay hop between hub nodes is configured for TLS, but the image is set by
   digest or by a tag the chart cannot read as a version, so the chart could not
   confirm that the hub honours the internal_tls_* settings. A hub release older
-  than the one that adds them would serve the relay hop in PLAINTEXT. Check the
-  image yourself, or {{ $relayOff }}.
+  than the one that adds them would serve the relay hop in PLAINTEXT. The render
+  was allowed because conduit.internalTls.allowUnverifiedImage is true. Check
+  the image yourself, or {{ $relayOff }}.
 
 {{ end -}}
 Agent pods will be created in namespace: {{ include "scion-hub.agentNamespace" . }}
