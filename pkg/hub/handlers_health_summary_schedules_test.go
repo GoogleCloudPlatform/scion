@@ -51,7 +51,11 @@ func createHealthSchedule(t *testing.T, s store.Store, projectID, name string, r
 	}
 	require.NoError(t, s.CreateSchedule(ctx, sc))
 	for _, e := range errs {
-		require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, ranAt, next, e))
+		status := store.ScheduleRunSuccess
+		if e != "" {
+			status = store.ScheduleRunError
+		}
+		require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, ranAt, next, status, e))
 	}
 	return sc
 }

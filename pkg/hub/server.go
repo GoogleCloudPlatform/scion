@@ -7806,18 +7806,25 @@ func (s *Server) executeSchedule(ctx context.Context, sched store.Schedule, now 
 		}
 		log.Error("schedule-evaluator: invalid schedule timing",
 			"cron_expr", sched.CronExpr, "time_zone", sched.TimeZone, "error", err)
-		_ = s.store.UpdateScheduleAfterRun(ctx, sched.ID, now, time.Time{}, msg)
+		_ = s.store.UpdateScheduleAfterRun(ctx, sched.ID, now, time.Time{}, store.ScheduleRunError, msg)
 		return
 	}
 
-	// Create a one-shot event from the schedule
+	// Create a one-shot event from the schedule. A recurring fire is already
+	// claimed for immediate execution (never a future pending timer), so
+	// non-exec fires start in provisional status "firing" (ptone/scion#7734,
+	// ptone/scion#7791 c, ptone/scion#10592): a "pending" row would be replayed
+	// by loadPersistedTimers if the hub restarted or crashed after delivery,
+	// whereas "firing" is never replayed and is finalized on recovery.
+	firedAt := now
 	evt := store.ScheduledEvent{
 		ID:         api.NewUUID(),
 		ProjectID:  sched.ProjectID,
 		EventType:  sched.EventType,
 		FireAt:     now,
 		Payload:    sched.Payload,
-		Status:     store.ScheduledEventPending,
+		Status:     store.ScheduledEventFiring,
+		FiredAt:    &firedAt,
 		CreatedBy:  sched.CreatedBy,
 		ScheduleID: sched.ID,
 		// E.2b: every recurrence copies the schedule's current initiator
@@ -7831,54 +7838,43 @@ func (s *Server) executeSchedule(ctx context.Context, sched store.Schedule, now 
 		AuthorityCeiling: sched.AuthorityCeiling,
 	}
 
-	// A wake fire's event (ptone/scion#7734, ptone/scion#7791 c) is created in
-	// provisional status "firing", not pending and not prematurely fired: the
-	// fire can run for minutes, and a pending event would be replayed by
-	// loadPersistedTimers if the hub restarted or another replica started
-	// meanwhile, whereas creating it as "fired" would leave an unrecorded
-	// shutdown abandonment indistinguishable from a completed delivery.
 	detachedFire := s.scheduleFireDetaches(sched, evt)
 	execFire := sched.EventType == scheduledEventTypeExec
-	if detachedFire {
-		if execFire {
-			// For recurring exec (ptone/scion#7884), FireAt is the missed due time
-			// so runs >10m late skip with "missed window", and Status is "fired" so
-			// loadPersistedTimers never replays it while FinishScheduledExecRun,
-			// CompleteUnadmittedExecEvent and recoverUnadmittedExecEvents own its
-			// outcome lifecycle.
-			if sched.NextRunAt != nil && !sched.NextRunAt.IsZero() {
-				evt.FireAt = *sched.NextRunAt
-			}
-			evt.Status = store.ScheduledEventFired
-			firedAt := time.Now().UTC()
-			evt.FiredAt = &firedAt
-		} else {
-			evt.Status = store.ScheduledEventFiring
-			firedAt := now
-			evt.FiredAt = &firedAt
+	if detachedFire && execFire {
+		// For recurring exec (ptone/scion#7884), FireAt is the missed due time
+		// so runs >10m late skip with "missed window", and Status is "fired" so
+		// loadPersistedTimers never replays it while FinishScheduledExecRun,
+		// CompleteUnadmittedExecEvent and recoverUnadmittedExecEvents own its
+		// outcome lifecycle.
+		if sched.NextRunAt != nil && !sched.NextRunAt.IsZero() {
+			evt.FireAt = *sched.NextRunAt
 		}
+		evt.Status = store.ScheduledEventFired
+		execFiredAt := time.Now().UTC()
+		evt.FiredAt = &execFiredAt
 	}
 
 	if err := s.store.CreateScheduledEvent(ctx, &evt); err != nil {
 		log.Error("schedule-evaluator: failed to create event", "error", err)
-		_ = s.store.UpdateScheduleAfterRun(ctx, sched.ID, now, nextRunAt,
+		_ = s.store.UpdateScheduleAfterRun(ctx, sched.ID, now, nextRunAt, store.ScheduleRunError,
 			fmt.Sprintf("failed to create event: %v", err))
 		return
 	}
 
-	// A detached fire (wake or exec) can outlast the evaluator tick: advance
-	// next_run_at before it runs, so a later tick does not select the schedule
-	// again while it runs, and record its outcome on a context that outlives
-	// the tick's.
-	if detachedFire {
-		if err := s.store.AdvanceScheduleNextRun(ctx, sched.ID, nextRunAt); err != nil {
-			msg := fmt.Sprintf("failed to advance schedule before detached fire: %v", err)
-			log.Error("schedule-evaluator: failed to advance next run before a detached fire", "error", err)
-			failedAt := time.Now()
-			_ = s.store.UpdateScheduledEventStatus(ctx, evt.ID, store.ScheduledEventFailed, &failedAt, msg)
-			_ = s.store.UpdateScheduleAfterRun(ctx, sched.ID, now, nextRunAt, msg)
-			return
-		}
+	// Advance next_run_at at claim time (before delivery) for every recurring
+	// fire so a crash, restart, or slow fire cannot cause a later tick to
+	// double-fire this occurrence (ptone/scion#10592). If delivery fails, the
+	// failure is still recorded on the event and schedule while next_run_at
+	// remains at the next scheduled occurrence (standard cron semantics).
+	if err := s.store.AdvanceScheduleNextRun(ctx, sched.ID, nextRunAt); err != nil {
+		msg := fmt.Sprintf("failed to advance schedule before fire: %v", err)
+		log.Error("schedule-evaluator: failed to advance next run before fire", "error", err)
+		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
+		defer cancelRecord()
+		failedAt := time.Now()
+		_ = s.store.UpdateScheduledEventStatus(recordCtx, evt.ID, store.ScheduledEventFailed, &failedAt, msg)
+		_ = s.store.UpdateScheduleAfterRun(recordCtx, sched.ID, now, nextRunAt, store.ScheduleRunError, msg)
+		return
 	}
 
 	// A wake or exec fire runs off the evaluator loop (review 3 of
@@ -7914,7 +7910,7 @@ func (s *Server) executeSchedule(ctx context.Context, sched store.Schedule, now 
 		_, _ = s.store.CompleteFiringScheduledEvent(recordCtx, evt.ID, store.ScheduledEventFailed, time.Now(), msg, sched.ID, now)
 		return
 	}
-	s.runScheduleFire(ctx, log, sched, evt, now, nextRunAt, nil)
+	s.runScheduleFire(ctx, log, sched, evt, now, time.Time{}, nil)
 }
 
 // scheduledDetachedFireStopGrace bounds how long shutdown waits for recurring
@@ -8020,21 +8016,30 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 
 	firedAt := time.Now()
 	status := store.ScheduledEventFired
+	runStatus := store.ScheduleRunSuccess
 	switch {
 	case skipped:
 		status = store.ScheduledEventSkipped
+		runStatus = store.ScheduleRunSkipped
 	case errMsg != "":
 		status = store.ScheduledEventFailed
+		runStatus = store.ScheduleRunError
 	}
 	if !detachedFire {
+		// Detach post-delivery accounting from the tick/request context so a
+		// cancellation after delivery cannot strand the event or skip schedule
+		// accounting (ptone/scion#10592).
+		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
+		defer cancelRecord()
 		// Update event status. If the handler returned an error, record as
 		// failed rather than fired — matches fireEvent semantics (O-R3-1).
-		_ = s.store.UpdateScheduledEventStatus(ctx, evt.ID, status, &firedAt, errMsg)
+		_ = s.store.UpdateScheduledEventStatus(recordCtx, evt.ID, status, &firedAt, errMsg)
 		if evt.Manual || nextRunAt.IsZero() {
-			// Manual run: record outcome without touching next_run_at.
-			_ = s.store.RecordScheduleRun(ctx, sched.ID, now, errMsg)
+			// Manual run or recurring run whose next_run_at was already advanced
+			// at claim time: record outcome without touching next_run_at.
+			_ = s.store.RecordScheduleRun(recordCtx, sched.ID, now, runStatus, errMsg)
 		} else {
-			_ = s.store.UpdateScheduleAfterRun(ctx, sched.ID, now, nextRunAt, errMsg)
+			_ = s.store.UpdateScheduleAfterRun(recordCtx, sched.ID, now, nextRunAt, runStatus, errMsg)
 		}
 		return
 	}

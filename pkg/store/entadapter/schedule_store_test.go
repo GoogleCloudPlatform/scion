@@ -122,7 +122,7 @@ func TestUpdateScheduleAfterRun(t *testing.T) {
 	nextRun := ranAt.Add(time.Hour)
 
 	// Success run increments run_count, clears error.
-	require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, ranAt, nextRun, ""))
+	require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, ranAt, nextRun, store.ScheduleRunSuccess, ""))
 	got, err := s.GetSchedule(ctx, sc.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 1, got.RunCount)
@@ -130,11 +130,20 @@ func TestUpdateScheduleAfterRun(t *testing.T) {
 	assert.Equal(t, store.ScheduleRunSuccess, got.LastRunStatus)
 	assert.Empty(t, got.LastRunError)
 
-	// Error run increments both counters and records the error.
-	require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, ranAt, nextRun, "boom"))
+	// Skipped run increments run_count and records status+reason without bumping error_count.
+	require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, ranAt.Add(time.Second), nextRun, store.ScheduleRunSkipped, "target not running"))
 	got, err = s.GetSchedule(ctx, sc.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 2, got.RunCount)
+	assert.Equal(t, 0, got.ErrorCount)
+	assert.Equal(t, store.ScheduleRunSkipped, got.LastRunStatus)
+	assert.Equal(t, "target not running", got.LastRunError)
+
+	// Error run increments both counters and records the error.
+	require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, ranAt.Add(2*time.Second), nextRun, store.ScheduleRunError, "boom"))
+	got, err = s.GetSchedule(ctx, sc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, got.RunCount)
 	assert.Equal(t, 1, got.ErrorCount)
 	assert.Equal(t, store.ScheduleRunError, got.LastRunStatus)
 	assert.Equal(t, "boom", got.LastRunError)
@@ -161,8 +170,8 @@ func TestAdvanceAndRecordScheduleRun(t *testing.T) {
 	assert.Equal(t, 0, got.RunCount, "advancing records no run")
 
 	// The newer run finishes first, then the older one, with an error.
-	require.NoError(t, s.RecordScheduleRun(ctx, sc.ID, newer, ""))
-	require.NoError(t, s.RecordScheduleRun(ctx, sc.ID, older, "late failure"))
+	require.NoError(t, s.RecordScheduleRun(ctx, sc.ID, newer, store.ScheduleRunSuccess, ""))
+	require.NoError(t, s.RecordScheduleRun(ctx, sc.ID, older, store.ScheduleRunError, "late failure"))
 
 	got, err = s.GetSchedule(ctx, sc.ID)
 	require.NoError(t, err)
@@ -174,14 +183,26 @@ func TestAdvanceAndRecordScheduleRun(t *testing.T) {
 	assert.Equal(t, 2, got.RunCount)
 	assert.Equal(t, 1, got.ErrorCount)
 
+	// A later skipped run records skipped + reason without bumping error_count.
+	skippedAt := newer.Add(30 * time.Second)
+	require.NoError(t, s.RecordScheduleRun(ctx, sc.ID, skippedAt, store.ScheduleRunSkipped, "target not running"))
+	got, err = s.GetSchedule(ctx, sc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduleRunSkipped, got.LastRunStatus)
+	assert.Equal(t, "target not running", got.LastRunError)
+	assert.Equal(t, 3, got.RunCount)
+	assert.Equal(t, 1, got.ErrorCount)
+
 	// A later failing run does overwrite the outcome.
-	require.NoError(t, s.RecordScheduleRun(ctx, sc.ID, reserved, "boom"))
+	require.NoError(t, s.RecordScheduleRun(ctx, sc.ID, reserved, store.ScheduleRunError, "boom"))
 	got, err = s.GetSchedule(ctx, sc.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.ScheduleRunError, got.LastRunStatus)
 	assert.Equal(t, "boom", got.LastRunError)
+	assert.Equal(t, 4, got.RunCount)
+	assert.Equal(t, 2, got.ErrorCount)
 
-	assert.ErrorIs(t, s.RecordScheduleRun(ctx, uuid.NewString(), newer, ""), store.ErrNotFound)
+	assert.ErrorIs(t, s.RecordScheduleRun(ctx, uuid.NewString(), newer, store.ScheduleRunSuccess, ""), store.ErrNotFound)
 	assert.ErrorIs(t, s.AdvanceScheduleNextRun(ctx, uuid.NewString(), newer), store.ErrNotFound)
 }
 
@@ -236,11 +257,11 @@ func TestListSchedulesFiltersByLastRunStatus(t *testing.T) {
 
 	failing := newTestSchedule(projectID, "failing")
 	require.NoError(t, s.CreateSchedule(ctx, failing))
-	require.NoError(t, s.UpdateScheduleAfterRun(ctx, failing.ID, ranAt, next, "refused"))
+	require.NoError(t, s.UpdateScheduleAfterRun(ctx, failing.ID, ranAt, next, store.ScheduleRunError, "refused"))
 	recovered := newTestSchedule(projectID, "recovered")
 	require.NoError(t, s.CreateSchedule(ctx, recovered))
-	require.NoError(t, s.UpdateScheduleAfterRun(ctx, recovered.ID, ranAt, next, "refused"))
-	require.NoError(t, s.UpdateScheduleAfterRun(ctx, recovered.ID, ranAt, next, ""))
+	require.NoError(t, s.UpdateScheduleAfterRun(ctx, recovered.ID, ranAt, next, store.ScheduleRunError, "refused"))
+	require.NoError(t, s.UpdateScheduleAfterRun(ctx, recovered.ID, ranAt, next, store.ScheduleRunSuccess, ""))
 	neverRun := newTestSchedule(projectID, "never-run")
 	require.NoError(t, s.CreateSchedule(ctx, neverRun))
 

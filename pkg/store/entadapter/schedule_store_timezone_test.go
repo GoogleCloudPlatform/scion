@@ -254,7 +254,7 @@ func TestScheduleStoreWritesUTC_NonUTCLocal(t *testing.T) {
 			mutate: func(t *testing.T, s *ScheduleStore) string {
 				sc := createSchedule(t, s)
 				now := time.Now()
-				require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, now, now.Add(time.Hour), ""))
+				require.NoError(t, s.UpdateScheduleAfterRun(ctx, sc.ID, now, now.Add(time.Hour), store.ScheduleRunSuccess, ""))
 				return sc.ID
 			},
 		},
