@@ -710,6 +710,20 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 				).
 				Only(ctx)
 			if err == nil {
+				// Design §3.3 (rev5-O2 option b): Jira numeric project IDs are
+				// unique only within one site (new sites commonly start at 10000).
+				// Re-proving an old-cloud row in place is allowed ONLY when the
+				// Jira project key matches; a different key on a different cloud
+				// is a different Jira project and must fail with 409 without
+				// overwriting the old-site binding.
+				if existing.CloudID != bindCloudID && !strings.EqualFold(existing.JiraProjectKey, bindJiraKey) {
+					return nil, &store.JiraPreviousSiteBindingConflictError{
+						ExistingKey:     existing.JiraProjectKey,
+						ExistingCloudID: existing.CloudID,
+						JiraProjectID:   existing.JiraProjectID,
+						RequestedKey:    bindJiraKey,
+					}
+				}
 				needsUpdate := existing.CloudID != bindCloudID ||
 					existing.VerifiedServiceAccountID == nil ||
 					*existing.VerifiedServiceAccountID != bindASAUID ||

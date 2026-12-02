@@ -984,3 +984,85 @@ func TestJiraLinksAPI_VerifyAllowsHubJiraAdminWithoutProjectUpdate(t *testing.T)
 	verifyRec := doJiraLinkReqAsInteractiveUser(t, srv, jiraOnlyUser, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/verify", nil)
 	require.Equal(t, http.StatusOK, verifyRec.Code, "hub.jira.update admin must be allowed to verify: %s", verifyRec.Body.String())
 }
+
+// TestJiraLinksAPI_PreviousSiteBindingConflictAndSameKeyReproof verifies rev5-O2
+// at the HTTP handler layer: ABC=10000 on site A -> forced switch to site B ->
+// bind XYZ=10000 returns 409 previous_site_binding_conflict naming ABC and
+// cloud A while leaving ABC untouched; same-key ABC=10000 returns 200 updated.
+func TestJiraLinksAPI_PreviousSiteBindingConflictAndSameKeyReproof(t *testing.T) {
+	srv, s := testServer(t)
+	fa, ts := newJiraLinksFakeAtlassian(t)
+	srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+	cloudA, asaRW, _, projA, _ := seedJiraLinksFixture(t, srv, s)
+
+	// Add ABC=10000 on site A.
+	fa.mu.Lock()
+	fa.projects["token-rw"]["ABC"] = map[string]string{"id": "10000", "key": "ABC", "name": "Alpha"}
+	fa.projects["token-rw"]["10000"] = map[string]string{"id": "10000", "key": "ABC", "name": "Alpha"}
+	fa.mu.Unlock()
+
+	require.Equal(t, http.StatusOK, doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID,
+		"access_level":       "read_write",
+	}).Code)
+	require.Equal(t, http.StatusCreated, doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ABC",
+	}).Code)
+
+	// Force-switch site to cloud-B.
+	const cloudB = "22222222-2222-2222-2222-222222222222"
+	rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+		"site_url": "https://beta.atlassian.net",
+		"cloud_id": cloudB,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Site B has XYZ with colliding numeric id 10000.
+	fa.mu.Lock()
+	fa.projects["token-rw"]["XYZ"] = map[string]string{"id": "10000", "key": "XYZ", "name": "Xray"}
+	fa.mu.Unlock()
+
+	time.Sleep(2 * time.Millisecond)
+	conflictRec := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "XYZ",
+	})
+	require.Equal(t, http.StatusConflict, conflictRec.Code, conflictRec.Body.String())
+
+	var errResp struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(conflictRec.Body.Bytes(), &errResp))
+	assert.Equal(t, "previous_site_binding_conflict", errResp.Error.Code)
+	assert.Contains(t, errResp.Error.Message, "ABC")
+	assert.Contains(t, errResp.Error.Message, "XYZ")
+	assert.Equal(t, "ABC", errResp.Error.Details["existing_jira_project_key"])
+	assert.Equal(t, "ABC", errResp.Error.Details["jira_project_key"])
+	assert.Equal(t, cloudA, errResp.Error.Details["cloud_id"])
+	assert.Equal(t, "10000", errResp.Error.Details["jira_project_id"])
+	assert.Equal(t, "XYZ", errResp.Error.Details["requested_jira_project_key"])
+
+	// ABC row must be untouched on cloudA.
+	getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	var model jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &model))
+	require.Len(t, model.Bindings, 1)
+	assert.Equal(t, "ABC", model.Bindings[0].JiraProjectKey)
+	assert.Equal(t, cloudA, model.Bindings[0].CloudID)
+	assert.Equal(t, jiraapp.DerivedBindingStateSiteMismatch, model.Bindings[0].State)
+
+	// Same-key ABC=10000 on site B still returns 200 OK with updated=true.
+	time.Sleep(2 * time.Millisecond)
+	rebindRec := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ABC",
+	})
+	require.Equal(t, http.StatusOK, rebindRec.Code, rebindRec.Body.String())
+	var rebindResp map[string]any
+	require.NoError(t, json.Unmarshal(rebindRec.Body.Bytes(), &rebindResp))
+	assert.Equal(t, false, rebindResp["created"])
+	assert.Equal(t, true, rebindResp["updated"])
+}

@@ -52,6 +52,7 @@ type stubJiraService struct {
 	getProjectJiraCalls int
 	assignResp          *hubclient.ProjectJiraStatus
 	bindResp            *hubclient.BindProjectJiraResponse
+	bindErr             error
 	verifyProjResp      *hubclient.ProjectJiraStatus
 	lastAssignProj      string
 	lastAssignReq       *hubclient.AssignProjectJiraRequest
@@ -132,6 +133,9 @@ func (s *stubJiraService) UnassignProjectJira(_ context.Context, projectID strin
 func (s *stubJiraService) BindProjectJira(_ context.Context, projectID string, req *hubclient.BindProjectJiraRequest) (*hubclient.BindProjectJiraResponse, error) {
 	s.lastBindProj = projectID
 	s.lastBindReq = req
+	if s.bindErr != nil {
+		return nil, s.bindErr
+	}
 	return s.bindResp, nil
 }
 

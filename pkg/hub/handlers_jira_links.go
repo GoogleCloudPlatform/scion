@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -588,6 +589,26 @@ func (s *Server) handleVerifyProjectJira(w http.ResponseWriter, r *http.Request,
 func (s *Server) writeJiraLinkServiceError(w http.ResponseWriter, err error, op string) {
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, ErrCodeNotFound, "resource not found", nil)
+		return
+	}
+	var prevSiteConflict *store.JiraPreviousSiteBindingConflictError
+	if errors.As(err, &prevSiteConflict) {
+		writeError(w, http.StatusConflict, "previous_site_binding_conflict",
+			fmt.Sprintf("Jira project %s has the same project ID (%s) as %s, which was bound on the previous Jira site (%s). Unbind %s first, then bind %s.",
+				prevSiteConflict.RequestedKey,
+				prevSiteConflict.JiraProjectID,
+				prevSiteConflict.ExistingKey,
+				prevSiteConflict.ExistingCloudID,
+				prevSiteConflict.ExistingKey,
+				prevSiteConflict.RequestedKey,
+			),
+			map[string]interface{}{
+				"existing_jira_project_key":  prevSiteConflict.ExistingKey,
+				"jira_project_key":           prevSiteConflict.ExistingKey,
+				"cloud_id":                   prevSiteConflict.ExistingCloudID,
+				"jira_project_id":            prevSiteConflict.JiraProjectID,
+				"requested_jira_project_key": prevSiteConflict.RequestedKey,
+			})
 		return
 	}
 	if errors.Is(err, store.ErrJiraSiteChanged) {

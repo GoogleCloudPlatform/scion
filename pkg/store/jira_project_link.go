@@ -57,7 +57,34 @@ var (
 	// persisted Jira Cloud site cloud_id no longer matches the cloud_id the
 	// access proof ran against. Wraps ErrVersionConflict (HTTP 409 site_changed).
 	ErrJiraSiteChanged = fmt.Errorf("%w: jira site changed concurrently", ErrVersionConflict)
+
+	// ErrJiraPreviousSiteBindingConflict is returned when Bind looks up an
+	// existing (project_id, jira_project_id) row from a different Jira Cloud
+	// site (cloud_id) whose jira_project_key does not match the newly proved
+	// project's key (design §3.3, rev5-O2 option b).
+	ErrJiraPreviousSiteBindingConflict = errors.New("jira project binding collides with a previous-site binding")
 )
+
+// JiraPreviousSiteBindingConflictError carries the existing old-site binding
+// details when a bind on the current site collides on numeric jira_project_id
+// with a different Jira project key from a previous site (§3.3, rev5-O2).
+type JiraPreviousSiteBindingConflictError struct {
+	ExistingKey     string
+	ExistingCloudID string
+	JiraProjectID   string
+	RequestedKey    string
+}
+
+func (e *JiraPreviousSiteBindingConflictError) Error() string {
+	return fmt.Sprintf(
+		"Jira project %s (id %s) collides with previous-site binding %s (cloud %s); unbind %s first, then bind %s",
+		e.RequestedKey, e.JiraProjectID, e.ExistingKey, e.ExistingCloudID, e.ExistingKey, e.RequestedKey,
+	)
+}
+
+func (e *JiraPreviousSiteBindingConflictError) Unwrap() error {
+	return ErrJiraPreviousSiteBindingConflict
+}
 
 // JiraProjectLinkStatus records the latest verification/health proof state of a
 // Scion project's Jira link (§3.3). Stored values hold only proof results

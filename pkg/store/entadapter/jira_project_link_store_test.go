@@ -725,3 +725,84 @@ func TestJiraProjectLinkStore_MutateConcurrencyProbe(t *testing.T) {
 	require.Empty(t, unexpected, "unexpected concurrency errors: %v", unexpected)
 	require.Zero(t, timeouts)
 }
+
+// TestJiraProjectLinkStore_PreviousSiteBindingConflictAndSameKeyReproof
+// verifies design §3.3 (rev5-O2 option b): binding an old-cloud numeric ID with
+// a DIFFERENT Jira project key returns JiraPreviousSiteBindingConflictError and
+// leaves the old-site row untouched, while re-binding the SAME key on the new
+// cloud updates the row in place (updated=true).
+func TestJiraProjectLinkStore_PreviousSiteBindingConflictAndSameKeyReproof(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+	ctx := context.Background()
+
+	asa := seedJiraLinkTestASA(t, s, "rev5-asa", "acc-rev5-asa")
+	p := seedJiraLinkTestProject(t, s, "Rev5Proj", "rev5-proj")
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: p.ID, ServiceAccountID: asa.ID, AccessLevel: store.JiraAccessLevelRead,
+	}))
+
+	t1 := time.Now().UTC().Truncate(time.Microsecond)
+	// Bind ABC (id=10000) on cloud-A.
+	res1, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                p.ID,
+			CloudID:                  "cloud-A",
+			JiraProjectID:            "10000",
+			JiraProjectKey:           "ABC",
+			VerifiedServiceAccountID: asa.ID,
+		},
+		CheckedAt: t1,
+	})
+	require.NoError(t, err)
+	require.True(t, res1.Created)
+
+	// Switch to cloud-B and attempt to bind XYZ (also id=10000): must refuse
+	// with JiraPreviousSiteBindingConflictError naming ABC/cloud-A and leave
+	// the ABC row completely untouched.
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                p.ID,
+			CloudID:                  "cloud-B",
+			JiraProjectID:            "10000",
+			JiraProjectKey:           "XYZ",
+			VerifiedServiceAccountID: asa.ID,
+		},
+		CheckedAt: t1.Add(time.Second),
+	})
+	require.ErrorIs(t, err, store.ErrJiraPreviousSiteBindingConflict)
+	var conflictErr *store.JiraPreviousSiteBindingConflictError
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Equal(t, "ABC", conflictErr.ExistingKey)
+	assert.Equal(t, "cloud-A", conflictErr.ExistingCloudID)
+	assert.Equal(t, "10000", conflictErr.JiraProjectID)
+	assert.Equal(t, "XYZ", conflictErr.RequestedKey)
+
+	stillABC, err := s.GetJiraProjectBinding(ctx, p.ID, "10000")
+	require.NoError(t, err)
+	assert.Equal(t, "ABC", stillABC.JiraProjectKey)
+	assert.Equal(t, "cloud-A", stillABC.CloudID)
+
+	// Same key (ABC, id=10000) on cloud-B still updates in place (updated=true).
+	res2, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                p.ID,
+			CloudID:                  "cloud-B",
+			JiraProjectID:            "10000",
+			JiraProjectKey:           "ABC",
+			VerifiedServiceAccountID: asa.ID,
+		},
+		CheckedAt: t1.Add(2 * time.Second),
+	})
+	require.NoError(t, err)
+	assert.False(t, res2.Created)
+	assert.True(t, res2.Updated)
+	assert.Equal(t, "cloud-B", res2.Binding.CloudID)
+	assert.Equal(t, "ABC", res2.Binding.JiraProjectKey)
+}

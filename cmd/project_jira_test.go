@@ -476,3 +476,32 @@ func TestResolveHubProjectRef_PropagatesNon404GetErrors(t *testing.T) {
 	assert.Contains(t, err.Error(), "database unavailable")
 	assert.Equal(t, 0, projects.listCalls, "non-404 Get error must propagate without falling back to List")
 }
+
+func TestProjectJiraBind_PreviousSiteBindingConflictMessage(t *testing.T) {
+	prevFmt := outputFormat
+	defer func() { outputFormat = prevFmt }()
+	outputFormat = ""
+
+	svc := &stubJiraService{
+		bindErr: &apiclient.APIError{
+			StatusCode: http.StatusConflict,
+			Code:       "previous_site_binding_conflict",
+			Message:    "fallback",
+			Details: map[string]any{
+				"existing_jira_project_key":  "ABC",
+				"jira_project_key":           "ABC",
+				"cloud_id":                   "cloud-A",
+				"jira_project_id":            "10000",
+				"requested_jira_project_key": "XYZ",
+			},
+		},
+	}
+
+	var out bytes.Buffer
+	err := runProjectJiraBind(context.Background(), svc, "proj-1", "XYZ", &out)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "XYZ")
+	assert.Contains(t, err.Error(), "ABC")
+	assert.Contains(t, err.Error(), "cloud-A")
+	assert.Contains(t, err.Error(), "scion project jira unbind ABC")
+}

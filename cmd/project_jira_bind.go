@@ -16,11 +16,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
 )
@@ -58,6 +60,18 @@ func runProjectJiraBind(ctx context.Context, svc hubclient.JiraService, projectI
 		JiraProjectKey: key,
 	})
 	if err != nil {
+		var apiErr *apiclient.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == "previous_site_binding_conflict" {
+			oldKey, _ := apiErr.Details["existing_jira_project_key"].(string)
+			if oldKey == "" {
+				oldKey, _ = apiErr.Details["jira_project_key"].(string)
+			}
+			oldCloud, _ := apiErr.Details["cloud_id"].(string)
+			if oldKey != "" {
+				return fmt.Errorf("Jira project %s has the same project ID as %s, which was bound on the previous Jira site (%s). Unbind %s first (scion project jira unbind %s), then bind %s",
+					singleLine(key), singleLine(oldKey), singleLine(oldCloud), singleLine(oldKey), singleLine(oldKey), singleLine(key))
+			}
+		}
 		return wrapHubError(err)
 	}
 	if format != "" {

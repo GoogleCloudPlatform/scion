@@ -836,3 +836,55 @@ func TestLinkServiceRace_Rev4_StaleBindDoesNotClearNewerError(t *testing.T) {
 	assert.Equal(t, jiraapp.DerivedBindingStateProofFailed, rm.Bindings[0].State)
 	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, rm.Bindings[0].LastErrorCode)
 }
+
+// Reproduces rev5-O2 (design ruling (b)):
+// ABC=10000 bound on site A -> forced switch to site B -> bind XYZ=10000
+// collides on numeric ID with a different key and must return
+// JiraPreviousSiteBindingConflictError naming ABC while leaving ABC untouched.
+// Re-binding same key ABC=10000 on site B still updates in place (updated=true).
+func TestLinkServiceRace_Rev5_PreviousSiteBindingConflict(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-A")
+
+	e.prober.mu.Lock()
+	e.prober.visible["tok-"+e.a.ID]["ABC"] = jiraapp.JiraProject{ID: "10000", Key: "ABC", Name: "Alpha"}
+	e.prober.visible["tok-"+e.a.ID]["10000"] = jiraapp.JiraProject{ID: "10000", Key: "ABC", Name: "Alpha"}
+	e.prober.mu.Unlock()
+
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "ABC"})
+	require.NoError(t, err)
+
+	// Forced switch to site B, where numeric id 10000 belongs to XYZ.
+	raceSetSite(t, e, "https://b.atlassian.net", "cloud-B")
+	e.prober.mu.Lock()
+	e.prober.visible["tok-"+e.a.ID]["XYZ"] = jiraapp.JiraProject{ID: "10000", Key: "XYZ", Name: "Xray"}
+	e.prober.mu.Unlock()
+
+	time.Sleep(2 * time.Millisecond)
+	_, err = e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "XYZ"})
+	require.ErrorIs(t, err, store.ErrJiraPreviousSiteBindingConflict)
+	var conflictErr *store.JiraPreviousSiteBindingConflictError
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Equal(t, "ABC", conflictErr.ExistingKey)
+	assert.Equal(t, "cloud-A", conflictErr.ExistingCloudID)
+	assert.Equal(t, "10000", conflictErr.JiraProjectID)
+	assert.Equal(t, "XYZ", conflictErr.RequestedKey)
+
+	// ABC row must remain untouched on cloud-A (deriving site_mismatch on B).
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	require.Len(t, rm.Bindings, 1)
+	assert.Equal(t, "ABC", rm.Bindings[0].JiraProjectKey)
+	assert.Equal(t, "cloud-A", rm.Bindings[0].CloudID)
+	assert.Equal(t, jiraapp.DerivedBindingStateSiteMismatch, rm.Bindings[0].State)
+
+	// Same-key path (ABC=10000 on site B) still updates in place.
+	time.Sleep(2 * time.Millisecond)
+	res, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "ABC"})
+	require.NoError(t, err)
+	assert.False(t, res.Created)
+	assert.True(t, res.Updated)
+	assert.Equal(t, "cloud-B", res.Binding.CloudID)
+	assert.Equal(t, "ABC", res.Binding.JiraProjectKey)
+}
