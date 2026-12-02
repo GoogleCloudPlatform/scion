@@ -87,6 +87,12 @@ type fakeConnector struct {
 	closed atomic.Bool
 }
 
+// NewFakeConnector returns a driver.Connector backed by an in-memory fake
+// driver, exported for external txdiag_test tests.
+func NewFakeConnector() driver.Connector {
+	return &fakeConnector{d: newFakeDriver()}
+}
+
 func (c *fakeConnector) Connect(context.Context) (driver.Conn, error) { return c.d.Open("") }
 func (c *fakeConnector) Driver() driver.Driver                        { return c.d }
 func (c *fakeConnector) Close() error                                 { c.closed.Store(true); return nil }

@@ -1235,13 +1235,13 @@ func TestPastCapOpsDoNotGrowTheRegistry(t *testing.T) {
 	}
 }
 
-// TestL2_LockWaitReusesCheckoutOp verifies that on SQLite with a recorder
+// TestLockWaitReusesCheckoutOp verifies that on SQLite with a recorder
 // attached, conn.touch populates probe.op from the checkout stack capture so
 // EntDriver.finish reuses it without a second runtime.Callers call; without a
 // recorder, probe.op stays empty and no frames are symbolized; and when a
 // lock_wait crosses LockWaitWarnThreshold, the WARN line still carries the
 // exact op and site.
-func TestL2_LockWaitReusesCheckoutOp(t *testing.T) {
+func TestLockWaitReusesCheckoutOp(t *testing.T) {
 	t.Run("recorder attached populates probe.op and records exact op", func(t *testing.T) {
 		hs := newHarness(t, DialectSQLite, nil)
 		ed := WrapEntDriver(entsql.OpenDB(dialect.SQLite, hs.db), hs.mon)
@@ -1322,12 +1322,26 @@ func TestL2_LockWaitReusesCheckoutOp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res := make(chan error, 1)
-		go func() { res <- ed.Exec(context.Background(), "UPDATE", []any{}, nil) }()
-		waitForWaiters(t, hs.db, 1)
-		hs.clk.Advance(2 * time.Second)
-		_ = holder.Rollback()
-		if err := <-res; err != nil {
+		releaseErr := make(chan error, 1)
+		go func() {
+			deadline := time.Now().Add(10 * time.Second)
+			for hs.db.Stats().WaitCount < 1 {
+				if time.Now().After(deadline) {
+					_ = holder.Rollback()
+					releaseErr <- fmt.Errorf("timed out waiting for pool waiter (have %d)", hs.db.Stats().WaitCount)
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+			hs.clk.Advance(2 * time.Second)
+			releaseErr <- holder.Rollback()
+		}()
+		// Run the waiter on the test goroutine so testing.tRunner is a
+		// non-infra frame on its stack.
+		if err := ed.Exec(context.Background(), "UPDATE", []any{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-releaseErr; err != nil {
 			t.Fatal(err)
 		}
 		hs.flush(t)
@@ -1335,16 +1349,27 @@ func TestL2_LockWaitReusesCheckoutOp(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("got %d lock_wait lines, want 1", len(lines))
 		}
-		if l := lines[0]; l.Int("wait_ms") != 2000 || l.Str("op") == "" || l.Str("site") == "" {
-			t.Errorf("slow lock_wait line: %+v", l.Attrs)
+		l := lines[0]
+		if l.Int("wait_ms") != 2000 {
+			t.Errorf("wait_ms = %d, want 2000", l.Int("wait_ms"))
+		}
+		if got := l.Str("op"); got != "testing.tRunner" {
+			t.Errorf("op = %q, want testing.tRunner", got)
+		}
+		siteVal, ok := l.Attrs["site"]
+		if !ok {
+			t.Fatalf("slow lock_wait line missing site attribute: %+v", l.Attrs)
+		}
+		if got := siteVal.String(); !strings.HasPrefix(got, "testing.tRunner ") {
+			t.Errorf("site = %q, want prefix %q", got, "testing.tRunner ")
 		}
 	})
 }
 
-// TestL4_SubMillisecondConnHoldSkipped verifies that sub-millisecond conn-kind
+// TestSubMillisecondConnHoldNotRecorded verifies that sub-millisecond conn-kind
 // holds are skipped from the hold histogram while >= 1ms conn holds, all tx
 // holds (including sub-millisecond), and all WARN lines remain exact.
-func TestL4_SubMillisecondConnHoldSkipped(t *testing.T) {
+func TestSubMillisecondConnHoldNotRecorded(t *testing.T) {
 	t.Run("sub-ms conn skipped, >=1ms conn recorded, sub-ms tx always recorded", func(t *testing.T) {
 		hs := newHarness(t, DialectSQLite, nil)
 		ctx := context.Background()
@@ -1429,8 +1454,12 @@ func TestL4_SubMillisecondConnHoldSkipped(t *testing.T) {
 			t.Fatalf("holds = %+v, want 0 (sub-ms conn histogram skipped)", holds)
 		}
 		lines := hs.h.Lines(MsgHold)
-		if len(lines) != 1 || lines[0].Str("kind") != KindConn || lines[0].Str("site") == "" {
-			t.Fatalf("got %+v, want one conn WARN line with site", lines)
+		if len(lines) != 1 || lines[0].Str("kind") != KindConn {
+			t.Fatalf("got %+v, want one conn WARN line", lines)
+		}
+		siteVal, ok := lines[0].Attrs["site"]
+		if !ok || !strings.HasPrefix(siteVal.String(), "testing.tRunner ") {
+			t.Fatalf("conn WARN line site = (%v, %v), want prefix %q", siteVal, ok, "testing.tRunner ")
 		}
 	})
 }
