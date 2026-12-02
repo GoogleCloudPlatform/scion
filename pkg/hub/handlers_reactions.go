@@ -32,6 +32,44 @@ import (
 
 const reactionTargetExcerptMaxRunes = 120
 
+type mentionParentMsgIDKey struct{}
+
+func withMentionParentMessageID(ctx context.Context, messageID string) context.Context {
+	if messageID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, mentionParentMsgIDKey{}, messageID)
+}
+
+func mentionParentMessageIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(mentionParentMsgIDKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// recordMessageRecipient records an agent recipient of a native-conversation
+// message in webchat_message_recipient while web.chat_reactions is enabled
+// (design §3.9). Best-effort: errors are logged and never fail the send.
+func (s *Server) recordMessageRecipient(ctx context.Context, messageID, agentID, via string) {
+	if s == nil || messageID == "" || agentID == "" || !s.experimentEnabled(experiments.ChatReactions) {
+		return
+	}
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	rs := messageReactionStoreFrom(wcs)
+	if rs == nil {
+		return
+	}
+	if err := rs.RecordMessageRecipients(ctx, messageID, []webchat.MessageRecipient{
+		{MessageID: messageID, AgentID: agentID, Via: via},
+	}); err != nil {
+		slog.WarnContext(ctx, "recordMessageRecipient: failed to record recipient",
+			"message_id", messageID, "agent_id", agentID, "via", via, "error", err)
+	}
+}
+
 type reactionPushedEntry struct {
 	Agent string `json:"agent"`
 	State string `json:"state"`
@@ -329,16 +367,27 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		historyBody = fmt.Sprintf("%s removed %s (%s)", displayActor, glyph, emojiName)
 	}
 
+	var callerIdentity Identity
+	if agentIdent != nil {
+		callerIdentity = agentIdent
+	} else {
+		callerIdentity = user
+	}
+	noticeRecipients, recipientAgents, unauthorizedPushed := s.computeReactionNoticeRecipients(
+		ctx, callerIdentity, actor, op, displayActor, glyph, emojiName, targetMsg, wcs,
+	)
+
 	change, err := rw.ApplyReaction(ctx, store.ApplyReactionInput{
-		Op:              op,
-		MessageID:       messageID,
-		ConversationID:  conv.ID,
-		ConversationKey: conversationKey,
-		ProjectID:       projectID,
-		Emoji:           glyph,
-		EmojiName:       emojiName,
-		Actor:           actor,
-		HistoryMsgBody:  historyBody,
+		Op:               op,
+		MessageID:        messageID,
+		ConversationID:   conv.ID,
+		ConversationKey:  conversationKey,
+		ProjectID:        projectID,
+		Emoji:            glyph,
+		EmojiName:        emojiName,
+		Actor:            actor,
+		HistoryMsgBody:   historyBody,
+		NoticeRecipients: noticeRecipients,
 	})
 	if err != nil {
 		switch {
@@ -354,6 +403,34 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			writeErrorFromErr(w, err, "Message")
 		}
 		return
+	}
+
+	pushed := make([]reactionPushedEntry, 0, len(unauthorizedPushed)+len(change.ThrottledRecipients)+len(change.NoticeRows))
+	if change.Changed {
+		pushed = append(pushed, unauthorizedPushed...)
+		for _, throttledID := range change.ThrottledRecipients {
+			pushed = append(pushed, reactionPushedEntry{
+				Agent: reactionAgentLabel(recipientAgents[throttledID], throttledID),
+				State: "throttled",
+			})
+		}
+		for _, noticeRow := range change.NoticeRows {
+			ag := recipientAgents[noticeRow.RecipientID]
+			ev := &webchat.ReactionEventRecord{
+				MessageID:       noticeRow.ID,
+				EventID:         change.HistoryMessageID,
+				TargetMessageID: targetMsg.ID,
+				Emoji:           glyph,
+				Op:              string(op),
+				ActorKind:       actor.Kind,
+				ActorID:         actor.ID,
+			}
+			state := s.deliverReactionNotice(ctx, conv, ag, noticeRow, ev)
+			pushed = append(pushed, reactionPushedEntry{
+				Agent: reactionAgentLabel(ag, noticeRow.RecipientID),
+				State: state,
+			})
+		}
 	}
 
 	s.enrichReactionSummaries(ctx, []*store.MessageReactions{&change.Summary})
@@ -381,7 +458,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		Changed:          change.Changed,
 		Reactions:        change.Summary,
 		HistoryMessageID: change.HistoryMessageID,
-		Pushed:           []reactionPushedEntry{},
+		Pushed:           pushed,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -701,4 +778,348 @@ func truncateReactionExcerpt(s string, maxRunes int) string {
 	}
 	runes := []rune(s)
 	return string(runes[:maxRunes])
+}
+
+func reactionAgentLabel(ag *store.Agent, fallbackID string) string {
+	if ag != nil {
+		if ag.Slug != "" {
+			return ag.Slug
+		}
+		if ag.Name != "" {
+			return ag.Name
+		}
+		if ag.ID != "" {
+			return ag.ID
+		}
+	}
+	return fallbackID
+}
+
+func shortReactionTargetID(id string) string {
+	if len(id) > 8 {
+		return id[:8] + "…"
+	}
+	return id
+}
+
+func formatReactionNoticeBody(displayActor string, op store.ReactionOp, glyph, emojiName, targetID string, isTargetSender bool, excerpt string) string {
+	verb, prep := "reacted", "to"
+	if op == store.ReactionOpRemove {
+		verb, prep = "removed", "from"
+	}
+	shortID := shortReactionTargetID(targetID)
+	targetDesc := "a message you received " + shortID
+	if isTargetSender {
+		targetDesc = "your message " + shortID
+	}
+	body := fmt.Sprintf("%s %s %s (%s) %s %s", displayActor, verb, glyph, emojiName, prep, targetDesc)
+	if excerpt != "" {
+		body += fmt.Sprintf(" %q", excerpt)
+	}
+	return body
+}
+
+// computeReactionNoticeRecipients computes the push recipient set for a
+// reaction on targetMsg per design §3.9 (F2):
+//  1. targetMsg's sender, if it is an agent; plus
+//  2. every agent recorded in webchat_message_recipient for targetMsg.ID
+//     (falling back to targetMsg's agent Recipient for older messages);
+//  3. minus the reactor, minus duplicates, minus agents the reactor may not
+//     message (reported in unauthorizedPushed with state "unauthorized").
+func (s *Server) computeReactionNoticeRecipients(
+	ctx context.Context,
+	callerIdentity Identity,
+	actor store.ReactionActor,
+	op store.ReactionOp,
+	displayActor, glyph, emojiName string,
+	targetMsg *store.Message,
+	wcs WebChatStore,
+) ([]store.ReactionNoticeRecipient, map[string]*store.Agent, []reactionPushedEntry) {
+	if targetMsg == nil {
+		return nil, nil, nil
+	}
+
+	candIDs := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	addCandidate := func(id string) {
+		if id == "" {
+			return
+		}
+		if actor.Kind == "agent" && id == actor.ID {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		candIDs = append(candIDs, id)
+	}
+
+	// 1. Target's agent sender.
+	targetSenderIsAgent := strings.HasPrefix(targetMsg.Sender, "agent:") && targetMsg.SenderID != ""
+	if targetSenderIsAgent {
+		addCandidate(targetMsg.SenderID)
+	}
+
+	// 2. Agents that received targetMsg (recorded table, fallback to Recipient).
+	var recorded []webchat.MessageRecipient
+	if rs := messageReactionStoreFrom(wcs); rs != nil {
+		var err error
+		recorded, err = rs.ListMessageRecipients(ctx, targetMsg.ID)
+		if err != nil {
+			slog.WarnContext(ctx, "computeReactionNoticeRecipients: list message recipients failed",
+				"message_id", targetMsg.ID, "error", err)
+		}
+	}
+	if len(recorded) > 0 {
+		for _, r := range recorded {
+			addCandidate(r.AgentID)
+		}
+	} else if strings.HasPrefix(targetMsg.Recipient, "agent:") {
+		if targetMsg.RecipientID != "" {
+			addCandidate(targetMsg.RecipientID)
+		} else if targetMsg.AgentID != "" {
+			addCandidate(targetMsg.AgentID)
+		}
+	}
+
+	if len(candIDs) == 0 {
+		return nil, nil, nil
+	}
+
+	agentsByID, err := s.store.GetAgentsByIDs(ctx, candIDs)
+	if err != nil {
+		slog.WarnContext(ctx, "computeReactionNoticeRecipients: get agents failed", "error", err)
+		return nil, nil, nil
+	}
+
+	var (
+		recipients         []store.ReactionNoticeRecipient
+		unauthorizedPushed []reactionPushedEntry
+		recipientAgents    = make(map[string]*store.Agent, len(candIDs))
+	)
+	for _, id := range candIDs {
+		ag := agentsByID[id]
+		if ag == nil || !ag.DeletedAt.IsZero() {
+			continue
+		}
+		allowed, _, _ := s.authorizeAgentMessage(ctx, callerIdentity, ag, false)
+		if !allowed {
+			unauthorizedPushed = append(unauthorizedPushed, reactionPushedEntry{
+				Agent: reactionAgentLabel(ag, id),
+				State: "unauthorized",
+			})
+			continue
+		}
+		slug := ag.Slug
+		if slug == "" {
+			slug = ag.ID
+		}
+		isSender := targetSenderIsAgent && ag.ID == targetMsg.SenderID
+		// Stored fallback body carries no target content (design §3.3.1, §4.10);
+		// the delivery-time excerpt is added during dispatch/redrive.
+		storedBody := formatReactionNoticeBody(displayActor, op, glyph, emojiName, targetMsg.ID, isSender, "")
+		recipients = append(recipients, store.ReactionNoticeRecipient{
+			AgentID:   ag.ID,
+			Recipient: "agent:" + slug,
+			Body:      storedBody,
+		})
+		recipientAgents[ag.ID] = ag
+	}
+	return recipients, recipientAgents, unauthorizedPushed
+}
+
+// deliverReactionNotice enriches and dispatches one persisted
+// TypeReactionNotice row via holdOrDispatch (through dispatchActionResponse),
+// returning its truthful dispatch state for ReactionChangeResponse.pushed.
+func (s *Server) deliverReactionNotice(
+	ctx context.Context,
+	conv *store.Conversation,
+	target *store.Agent,
+	noticeRow *store.Message,
+	ev *webchat.ReactionEventRecord,
+) string {
+	if target == nil || noticeRow == nil {
+		return store.MessageDispatchFailed
+	}
+	_, sm, err := storedMessageDispatch(ctx, noticeRow)
+	if err != nil {
+		slog.WarnContext(ctx, "deliverReactionNotice: rebuild stored message failed",
+			"message_id", noticeRow.ID, "error", err)
+		_ = s.markFailed(ctx, noticeRow.ID, err.Error())
+		return store.MessageDispatchFailed
+	}
+	if err := s.enrichReactionNoticeForDelivery(ctx, noticeRow, sm, ev); err != nil {
+		slog.WarnContext(ctx, "deliverReactionNotice: enrich reaction notice failed",
+			"message_id", noticeRow.ID, "error", err)
+	}
+	var convRes *messaging.ConversationResult
+	if conv != nil {
+		convRes = &messaging.ConversationResult{
+			ConversationID: conv.ID,
+			ExternalRef:    conv.ExternalRef,
+			Kind:           conv.Kind,
+			Surface:        conv.Surface,
+			DisplayName:    conv.DisplayName,
+		}
+	}
+	sm.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
+		MessageID:     noticeRow.ID,
+		ConvResult:    convRes,
+		Msg:           sm,
+		CreatedAt:     noticeRow.CreatedAt,
+		FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, target, noticeRow.ID),
+	})
+
+	metaCopy := make(map[string]string, len(sm.Metadata))
+	for k, v := range sm.Metadata {
+		metaCopy[k] = v
+	}
+	held, derr := s.dispatchActionResponse(ctx, actionResponse{
+		Asker:      target,
+		Message:    noticeRow,
+		Text:       sm.Msg,
+		Structured: sm,
+		PopulateMeta: func(md map[string]string) {
+			for k, v := range metaCopy {
+				md[k] = v
+			}
+		},
+		LogPrefix: "reactions",
+		Label:     "reaction notice",
+	})
+	if derr != nil {
+		return store.MessageDispatchFailed
+	}
+	if !held && s.GetDispatcher() != nil {
+		if _, casErr := s.markDispatched(ctx, noticeRow.ID); casErr != nil {
+			slog.WarnContext(ctx, "deliverReactionNotice: markDispatched CAS failed",
+				"message_id", noticeRow.ID, "error", casErr)
+		}
+	}
+	if cur, gerr := s.store.GetMessage(ctx, noticeRow.ID); gerr == nil && cur != nil && cur.DispatchState != "" {
+		return cur.DispatchState
+	}
+	if held {
+		return store.MessageDispatchAwaitingSession
+	}
+	if s.GetDispatcher() == nil {
+		return store.MessageDispatchPending
+	}
+	return store.MessageDispatchDispatched
+}
+
+// enrichHeldReactionNotice reconstructs reaction_* metadata and the
+// delivery-time target excerpt when a held/pending TypeReactionNotice row is
+// redriven (design §3.7 & §3.9).
+func (s *Server) enrichHeldReactionNotice(ctx context.Context, row *store.Message, sm *messages.StructuredMessage) error {
+	return s.enrichReactionNoticeForDelivery(ctx, row, sm, nil)
+}
+
+// enrichReactionNoticeForDelivery populates reaction_* metadata and formats
+// sm.Msg with a delivery-time target excerpt (omitted if the target was
+// deleted or is unreadable). Shared by live dispatch and hold redrive.
+func (s *Server) enrichReactionNoticeForDelivery(
+	ctx context.Context,
+	row *store.Message,
+	sm *messages.StructuredMessage,
+	preloaded *webchat.ReactionEventRecord,
+) error {
+	if row == nil || sm == nil {
+		return nil
+	}
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+
+	ev := preloaded
+	if ev == nil {
+		rs := messageReactionStoreFrom(wcs)
+		if rs == nil {
+			return nil
+		}
+		events, err := rs.ListReactionEvents(ctx, []string{row.ID})
+		if err != nil {
+			return fmt.Errorf("reaction event lookup: %w", err)
+		}
+		rec, ok := events[row.ID]
+		if !ok {
+			return nil
+		}
+		ev = &rec
+	}
+
+	emojiName := webchat.ReactionEmojiName(ev.Emoji)
+	sm.Metadata = messaging.StripReservedMetadata(sm.Metadata)
+	if sm.Metadata == nil {
+		sm.Metadata = make(map[string]string, 5)
+	}
+	sm.Metadata[messages.MetadataReactionOp] = ev.Op
+	sm.Metadata[messages.MetadataReactionEmoji] = ev.Emoji
+	sm.Metadata[messages.MetadataReactionName] = emojiName
+	sm.Metadata[messages.MetadataReactionTargetID] = ev.TargetMessageID
+	sm.Metadata[messages.MetadataReactionEventID] = ev.EventID
+
+	// Resolve live reactor display name (falling back to stored Sender ref).
+	displayActor := strings.TrimPrefix(strings.TrimPrefix(row.Sender, "user:"), "agent:")
+	switch ev.ActorKind {
+	case "user":
+		if ev.ActorID != "" {
+			if u, uerr := s.store.GetUser(ctx, ev.ActorID); uerr == nil && u != nil {
+				if u.DisplayName != "" {
+					displayActor = u.DisplayName
+				} else if u.Email != "" {
+					displayActor = u.Email
+				}
+			}
+		}
+	case "agent":
+		if ev.ActorID != "" {
+			if ag, aerr := s.store.GetAgent(ctx, ev.ActorID); aerr == nil && ag != nil {
+				if ag.Name != "" {
+					displayActor = ag.Name
+				} else if ag.Slug != "" {
+					displayActor = ag.Slug
+				}
+			}
+		}
+	}
+
+	// Compute delivery-time excerpt from the live target; omit if missing,
+	// cross-conversation, or soft-deleted (fail closed on ext lookup error).
+	var (
+		isTargetSender bool
+		excerpt        string
+	)
+	if ev.TargetMessageID != "" {
+		tMsg, terr := s.store.GetMessage(ctx, ev.TargetMessageID)
+		if terr != nil && !errors.Is(terr, store.ErrNotFound) {
+			return fmt.Errorf("reaction target lookup: %w", terr)
+		}
+		if tMsg != nil && tMsg.ConversationID == row.ConversationID {
+			isTargetSender = strings.HasPrefix(tMsg.Sender, "agent:") && tMsg.SenderID == row.RecipientID
+			if wcs != nil {
+				ext, extErr := wcs.GetMessageExt(ctx, tMsg.ID)
+				if extErr != nil {
+					return fmt.Errorf("reaction target ext lookup: %w", extErr)
+				}
+				if ext == nil || ext.DeletedAt == nil {
+					excerpt = truncateReactionExcerpt(tMsg.Msg, reactionTargetExcerptMaxRunes)
+				}
+			} else {
+				excerpt = truncateReactionExcerpt(tMsg.Msg, reactionTargetExcerptMaxRunes)
+			}
+		}
+	}
+
+	sm.Msg = formatReactionNoticeBody(
+		displayActor,
+		store.ReactionOp(ev.Op),
+		ev.Emoji,
+		emojiName,
+		ev.TargetMessageID,
+		isTargetSender,
+		excerpt,
+	)
+	return nil
 }

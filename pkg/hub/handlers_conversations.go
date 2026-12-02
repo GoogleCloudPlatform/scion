@@ -576,6 +576,7 @@ func (s *Server) handleConvListMessages(w http.ResponseWriter, r *http.Request, 
 	q := r.URL.Query()
 	filter := store.MessageFilter{
 		ConversationID: id,
+		ExcludeTypes:   []string{messages.TypeReactionNotice},
 	}
 
 	if before := q.Get("before"); before != "" {
@@ -741,6 +742,10 @@ func (s *Server) handleGetConversationMessage(w http.ResponseWriter, r *http.Req
 
 	conv, msg, ok := s.authorizeConversationMessageRead(w, r, conversationID, messageID)
 	if !ok {
+		return
+	}
+	if msg.Type == messages.TypeReactionNotice {
+		NotFound(w, "Message")
 		return
 	}
 

@@ -350,6 +350,7 @@ var renderNeverCarries = map[string]string{
 	"artifacts_review.go:dispatchReviewRequestDismissNotice":    "artifact review-request dismiss notices carry no attachments",
 	"artifacts_transfer.go:dispatchTransferNotice":              "artifact ownership transfer notices carry no attachments",
 	"message_hold_redrive.go:processClaimedHeldRow":             "held message re-drive excludes attachments (ptone/scion#7939)",
+	"handlers_reactions.go:deliverReactionNotice":               "reaction notices carry no attachments",
 }
 
 // renderSite is one RenderDeliveryText call: its file:function and whether

@@ -139,9 +139,15 @@ curated emoji reactions on live messages:
   assigns no built-in meaning to any emoji (for example, `🛑` does not stop an
   agent automatically). Any semantic conventions (such as "👍 on a plan = go
   ahead, 🛑 = stop and ask") belong to your team, prompt, or template.
-- **Reaction notices:** Agents who sent or received a reacted-to message will
-  also receive pushed reaction notices (delivered in the follow-up P4b rollout);
-  until then, check conversation history and summaries directly.
+- **Reaction notices:** Effective reaction adds and removals are pushed to the
+  target message's agent sender and to every agent the target message was routed
+  to (excluding the reactor and any agent the reactor is not authorized to
+  message). Notices arrive through normal message delivery with
+  `reaction_op`, `reaction_emoji`, `reaction_name`, `reaction_target_id`, and
+  `reaction_event_id` metadata plus a live excerpt (omitted if the target was
+  deleted). Rapid flapping is throttled to 6 notices per reactor, target, and
+  recipient every 10 minutes; full history remains available via `catch-up` and
+  `messages`.
 
 ## Relationship to `scion message`
 

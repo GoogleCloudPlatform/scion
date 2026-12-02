@@ -992,12 +992,18 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 		if !isDM && projectID != "" && (len(humanMentionNames) > 0 || strings.Contains(content, "@")) {
 			resolvedHumans, _ = humans()
 		}
+		primaryVia := "primary"
+		if isDM {
+			primaryVia = "direct"
+		} else if plan.PrimaryIsDefault {
+			primaryVia = "default-agent"
+		}
 		// DM registration happens inside sendAgentRouted, before its
 		// watermark update — see the comment there.
 		return s.sendAgentRouted(ctx, key, projectID, user, content, senderLabel, plan.Agents, plan.MentionNames, plan.MentionResults, attachmentRefs, now, in.ReplyToID, in.Metadata,
 			chatSendOptions{Interrupt: in.Interrupt, Wake: in.Wake, DetachWake: in.DetachWake, OfferWake: in.OfferWake,
 				IdempotencyKey: in.IdempotencyKey, ClientTimezone: in.ClientTimezone, OnPersisted: in.OnPersisted, BeforeWake: in.BeforeWake,
-				HumanMentionNames: humanMentionNames, HumanMentionsResolved: true, HumanMembers: resolvedHumans})
+				HumanMentionNames: humanMentionNames, HumanMentionsResolved: true, HumanMembers: resolvedHumans, PrimaryVia: primaryVia})
 	}
 
 	// --- Unresolvable topic default agent (nc-delivery-unreachable) ---

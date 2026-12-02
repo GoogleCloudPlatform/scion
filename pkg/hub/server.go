@@ -5768,6 +5768,9 @@ func (s *Server) SetMessageBrokerProxy(p *MessageBrokerProxy) {
 	if p != nil && p.holdOrDispatch == nil {
 		p.holdOrDispatch = s.holdOrDispatch
 	}
+	if p != nil && p.recordMessageRecipient == nil {
+		p.recordMessageRecipient = s.recordMessageRecipient
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cleanupStarted {
@@ -6554,6 +6557,7 @@ func (s *Server) StartMessageBroker(b eventbus.EventBus) {
 	}
 	proxy.recordArtifactRefs = s.recordMessageArtifacts
 	proxy.recordHumanMentions = s.recordHumanMentions
+	proxy.recordMessageRecipient = s.recordMessageRecipient
 	proxy.holdOrDispatch = s.holdOrDispatch
 	proxy.SetIdleSuspendGate(s.idleSuspendDeliveryGateActive)
 	s.messageBrokerProxy = proxy

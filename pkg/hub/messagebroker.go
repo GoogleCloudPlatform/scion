@@ -80,6 +80,10 @@ type MessageBrokerProxy struct {
 	// stored, before its SSE event is published.
 	recordHumanMentions func(ctx context.Context, conversationKey, messageID string, userIDs []string)
 
+	// recordMessageRecipient, when non-nil, records agent routing recipients
+	// in webchat_message_recipient for reaction push scoping (ptone/scion#1039).
+	recordMessageRecipient func(ctx context.Context, messageID, agentID, via string)
+
 	// holdOrDispatch, when non-nil, runs the server's awaiting_session hold
 	// gate before dispatching a persisted broker message (ptone/scion#7881).
 	holdOrDispatch func(ctx context.Context, agent *store.Agent, messageID string, storeMsg *store.Message, dispatchFn func() error) (bool, error)
@@ -1652,6 +1656,9 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 	if err := p.store.CreateMessage(ctx, storeMsg); err != nil {
 		p.log.Error("Failed to persist broker message to store", "agentSlug", agentSlug, "error", err)
 		return
+	}
+	if p.recordMessageRecipient != nil && storeMsg.ConversationID != "" {
+		p.recordMessageRecipient(ctx, storeMsg.ID, agent.ID, "direct")
 	}
 
 	// Render the delivery envelope from the persisted message row and

@@ -1652,6 +1652,9 @@ type chatSendOptions struct {
 	// transient auto-resume progress SSE events (user.<id>.send-progress)
 	// to the sender's optimistic message bubble. Empty for non-interactive callers.
 	IdempotencyKey string
+	// PrimaryVia records how the primary agent was selected for
+	// webchat_message_recipient ("direct", "default-agent", or "primary").
+	PrimaryVia string
 	// ClientTimezone is an optional client-detected IANA time zone name used
 	// when the sender has no pinned profile time zone (ptone/scion#10366).
 	ClientTimezone string
@@ -2153,6 +2156,15 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		s.messageLog.Error("Failed to persist agent-routed message", "error", err)
 		return nil, prePersistErr(newChatSendError(http.StatusInternalServerError, "INTERNAL", "failed to persist message", nil))
 	}
+	primaryVia := opts.PrimaryVia
+	if primaryVia == "" {
+		if strings.HasPrefix(key, "dm:") {
+			primaryVia = "direct"
+		} else {
+			primaryVia = "primary"
+		}
+	}
+	s.recordMessageRecipient(ctx, storeMsg.ID, primaryAgent.ID, primaryVia)
 	if opts.OnPersisted != nil {
 		opts.OnPersisted(storeMsg.ID)
 	}
@@ -2621,6 +2633,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				s.messageLog.Error("Failed to persist mention message", "slug", mentionAgent.Slug, "error", err)
 				mentionPersisted = false
 			} else {
+				s.recordMessageRecipient(ctx, storeMsg.ID, mentionAgent.ID, "mention")
 				if affinityWcs != nil && user.ID() != "" && mentionAgent.ProjectID != "" && mentionAgent.ID != "" {
 					if err := affinityWcs.RecordChannel(ctx, user.ID(), mentionAgent.ProjectID, mentionAgent.ID, "web", now); err != nil {
 						s.messageLog.Error("Failed to record web channel affinity for mentioned agent",
@@ -3605,7 +3618,7 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 		}
 		if (filter.Channel != "" && anchor.Channel != filter.Channel) ||
 			filter.ConversationID == "" || anchor.ConversationID != filter.ConversationID ||
-			anchor.Type == messages.TypeReaction {
+			isReactionRowType(anchor.Type) {
 			writeAroundMessageUnavailable(w)
 			return
 		}

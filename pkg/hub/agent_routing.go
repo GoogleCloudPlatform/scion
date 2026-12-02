@@ -44,6 +44,10 @@ type RoutingPlan struct {
 	// that resolved to a human participant rather than an agent, overriding
 	// the default agent.
 	LeadingHumanMention bool
+
+	// PrimaryIsDefault reports whether Agents[0] was selected because routing
+	// fell to the default agent (no leading @-mention overrode it).
+	PrimaryIsDefault bool
 }
 
 // routingResolveOptions configures optional mention-resolution inputs for
@@ -274,6 +278,7 @@ func resolveRoutingAgentsWithConfig(
 					}
 				}
 				plan.Agents = append([]*store.Agent{defaultAgent}, deduped...)
+				plan.PrimaryIsDefault = true
 			} else {
 				// No default: first resolved mention is primary.
 				plan.Agents = deduplicateAgentsByID(mentionedAgents)
@@ -283,6 +288,7 @@ func resolveRoutingAgentsWithConfig(
 		// No mentions resolved and no leading human override: default agent
 		// is sole recipient.
 		plan.Agents = []*store.Agent{defaultAgent}
+		plan.PrimaryIsDefault = true
 	}
 	// else: plan.Agents is empty — caller handles the no-recipient case.
 
