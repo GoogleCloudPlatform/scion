@@ -36,11 +36,20 @@ export const MAX_ATIF_STEPS = 50_000;
  */
 export const MAX_ATIF_JSON_NODES = 1_500_000;
 
+/**
+ * Maximum JSON container nesting depth (nested objects/arrays) accepted in a
+ * parsed ATIF payload. Guards against small deeply nested payloads that pass
+ * `MAX_ATIF_JSON_NODES` but overflow V8's recursive structured clone
+ * (`postMessage`) or `JSON.stringify` call stack (~2,000 levels in Chromium).
+ */
+export const MAX_ATIF_JSON_DEPTH = 512;
+
 export type AtifTooLargeReason =
   | 'compressed_size'
   | 'decompressed_size'
   | 'step_count'
   | 'node_count'
+  | 'nesting_depth'
   | 'parse_timeout';
 
 export class AtifTooLargeError extends Error {
@@ -58,6 +67,7 @@ export interface ParseAtifPayloadOptions {
   maxDecompressedBytes?: number | undefined;
   maxSteps?: number | undefined;
   maxNodes?: number | undefined;
+  maxDepth?: number | undefined;
 }
 
 const intFormatter = new Intl.NumberFormat('en-US');
@@ -124,13 +134,21 @@ export async function gunzipBytes(
 /**
  * Iteratively counts all JSON value nodes (objects, arrays, and primitives) in
  * `root`, throwing `AtifTooLargeError('node_count', ...)` as soon as the total
- * exceeds `maxNodes`.
+ * exceeds `maxNodes`, or `AtifTooLargeError('nesting_depth', ...)` as soon as
+ * container nesting depth (nested objects/arrays; primitives = 0, root
+ * object/array = 1) exceeds `maxDepth`.
  *
  * Uses an explicit stack so arbitrarily deep nesting cannot overflow the JS
  * call stack.
  */
-export function countJsonNodesBounded(root: unknown, maxNodes = MAX_ATIF_JSON_NODES): number {
+export function countJsonNodesBounded(
+  root: unknown,
+  maxNodes = MAX_ATIF_JSON_NODES,
+  maxDepth = MAX_ATIF_JSON_DEPTH
+): number {
+  const rootIsContainer = root !== null && typeof root === 'object';
   const stack: unknown[] = [root];
+  const depthStack: number[] = [rootIsContainer ? 1 : 0];
   let count = 0;
 
   const failNodeCap = (): never => {
@@ -140,8 +158,16 @@ export function countJsonNodesBounded(root: unknown, maxNodes = MAX_ATIF_JSON_NO
     );
   };
 
+  const failDepthCap = (): never => {
+    throw new AtifTooLargeError(
+      'nesting_depth',
+      `ATIF trajectory exceeds the browser viewer nesting depth limit of ${formatCount(maxDepth)} levels`
+    );
+  };
+
   while (stack.length > 0) {
     const current = stack.pop();
+    const depth = depthStack.pop() ?? 0;
     count++;
     if (count > maxNodes) {
       failNodeCap();
@@ -149,6 +175,10 @@ export function countJsonNodesBounded(root: unknown, maxNodes = MAX_ATIF_JSON_NO
     if (current === null || typeof current !== 'object') {
       continue;
     }
+    if (depth > maxDepth) {
+      failDepthCap();
+    }
+    const childDepth = depth + 1;
     if (Array.isArray(current)) {
       const len = current.length;
       if (count + stack.length + len > maxNodes) {
@@ -157,7 +187,11 @@ export function countJsonNodesBounded(root: unknown, maxNodes = MAX_ATIF_JSON_NO
       for (let i = 0; i < len; i++) {
         const child: unknown = current[i];
         if (child !== null && typeof child === 'object') {
+          if (childDepth > maxDepth) {
+            failDepthCap();
+          }
           stack.push(child);
+          depthStack.push(childDepth);
         } else {
           count++;
         }
@@ -168,7 +202,11 @@ export function countJsonNodesBounded(root: unknown, maxNodes = MAX_ATIF_JSON_NO
         if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
         const child = record[key];
         if (child !== null && typeof child === 'object') {
+          if (childDepth > maxDepth) {
+            failDepthCap();
+          }
           stack.push(child);
+          depthStack.push(childDepth);
           if (count + stack.length > maxNodes) {
             failNodeCap();
           }
@@ -187,7 +225,8 @@ export function countJsonNodesBounded(root: unknown, maxNodes = MAX_ATIF_JSON_NO
 
 /**
  * Decompresses (when gzipped), UTF-8 decodes, parses, and validates an ATIF
- * JSON payload against byte, step-count, and total JSON node-count caps.
+ * JSON payload against byte, step-count, JSON node-count, and nesting-depth
+ * caps.
  */
 export async function parseAndValidateAtifPayload(
   rawBytes: Uint8Array,
@@ -196,6 +235,7 @@ export async function parseAndValidateAtifPayload(
   const maxDecompressedBytes = opts.maxDecompressedBytes ?? MAX_ATIF_DECOMPRESSED_BYTES;
   const maxSteps = opts.maxSteps ?? MAX_ATIF_STEPS;
   const maxNodes = opts.maxNodes ?? MAX_ATIF_JSON_NODES;
+  const maxDepth = opts.maxDepth ?? MAX_ATIF_JSON_DEPTH;
   const encoding = (opts.contentEncoding ?? '').trim().toLowerCase();
 
   let jsonBytes: Uint8Array;
@@ -236,7 +276,7 @@ export async function parseAndValidateAtifPayload(
     );
   }
 
-  countJsonNodesBounded(obj, maxNodes);
+  countJsonNodesBounded(obj, maxNodes, maxDepth);
 
   return obj as AtifTrajectory;
 }

@@ -739,9 +739,6 @@ export class ScionTrajectoryRunsSection extends LitElement {
     }
 
     const resp = st.response;
-    if (resp && resp.conversion_status && resp.conversion_status !== 'converted') {
-      return this.renderNonConvertedStatus(this.resolveEffectiveRun(run, st));
-    }
 
     return html`
       <div class="converted-section" data-testid="run-converted-sessions">

@@ -18,6 +18,7 @@ import { gzipSync } from 'node:zlib';
 import { describe, it, expect } from 'vitest';
 import {
   AtifTooLargeError,
+  MAX_ATIF_JSON_DEPTH,
   MAX_ATIF_JSON_NODES,
   countJsonNodesBounded,
   gunzipBytes,
@@ -61,8 +62,10 @@ describe('atif-parse-core (shared worker-safe ATIF parse helper)', () => {
       expect(countJsonNodesBounded([], 10)).toBe(1);
       // root (1) + 1 (2) + array (3) + 2 (4) + obj (5) + 3 (6) = 6
       expect(countJsonNodesBounded({ a: 1, b: [2, { c: 3 }] }, 10)).toBe(6);
-      // Exact boundary succeeds
+      // Exact boundary succeeds (ending on primitive and ending on container)
       expect(countJsonNodesBounded({ a: 1, b: [2, { c: 3 }] }, 6)).toBe(6);
+      expect(countJsonNodesBounded({}, 1)).toBe(1);
+      expect(countJsonNodesBounded({ a: {} }, 2)).toBe(2);
     });
 
     it('throws AtifTooLargeError(node_count) when node count exceeds maxNodes', () => {
@@ -87,16 +90,60 @@ describe('atif-parse-core (shared worker-safe ATIF parse helper)', () => {
       expect(() => countJsonNodesBounded(wideObj, 500)).toThrow(AtifTooLargeError);
     });
 
-    it('traverses deeply nested objects iteratively without stack overflow', () => {
+    it('enforces maxDepth on nested objects and arrays, accepting exact maxDepth', () => {
+      // Depth 1: root container with primitive child
+      expect(countJsonNodesBounded({ a: 1 }, 10, 1)).toBe(2);
+      expect(countJsonNodesBounded([1, 2], 10, 1)).toBe(3);
+
+      // Depth 2: nested object or array
+      expect(countJsonNodesBounded({ a: {} }, 10, 2)).toBe(2);
+      expect(countJsonNodesBounded([[]], 10, 2)).toBe(2);
+
+      // Exceeding maxDepth throws AtifTooLargeError('nesting_depth')
+      try {
+        countJsonNodesBounded({ a: {} }, 10, 1);
+        expect.unreachable('expected AtifTooLargeError');
+      } catch (err) {
+        expect(err).toBeInstanceOf(AtifTooLargeError);
+        expect((err as AtifTooLargeError).reason).toBe('nesting_depth');
+        expect((err as AtifTooLargeError).message).toMatch(/1 levels/);
+      }
+
+      expect(() => countJsonNodesBounded([[]], 10, 1)).toThrow(AtifTooLargeError);
+      expect(() => countJsonNodesBounded({}, 10, 0)).toThrow(AtifTooLargeError);
+      // Primitives have container depth 0
+      expect(countJsonNodesBounded(42, 10, 0)).toBe(1);
+    });
+
+    it('rejects deeply nested payloads under default maxDepth without stack overflow', () => {
+      // 3,000 levels of nesting (~6 KB JSON) stays well under maxNodes (1.5M)
+      // but would overflow Chromium structured clone / postMessage without a depth cap.
+      let node: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 3_000; i++) {
+        node = { n: node };
+      }
+      try {
+        countJsonNodesBounded(node);
+        expect.unreachable('expected AtifTooLargeError');
+      } catch (err) {
+        expect(err).toBeInstanceOf(AtifTooLargeError);
+        expect((err as AtifTooLargeError).reason).toBe('nesting_depth');
+      }
+    });
+
+    it('traverses deeply nested objects iteratively without stack overflow when maxDepth is raised', () => {
       // 10,000 levels of nesting would overflow a naive recursive traversal in V8.
+      // Default MAX_ATIF_JSON_DEPTH rejects this shape; raising maxDepth verifies
+      // the explicit-stack traversal itself does not overflow the JS call stack.
       const depth = 10_000;
       let node: Record<string, unknown> = { leaf: 1 };
       for (let i = 0; i < depth; i++) {
         node = { n: node };
       }
-      // depth + 1 objects + 1 leaf primitive = depth + 2 nodes
-      expect(countJsonNodesBounded(node, depth + 2)).toBe(depth + 2);
-      expect(() => countJsonNodesBounded(node, depth + 1)).toThrow(AtifTooLargeError);
+      // depth + 1 nested objects (depth = depth + 1) + 1 leaf primitive = depth + 2 nodes
+      expect(countJsonNodesBounded(node, depth + 2, depth + 1)).toBe(depth + 2);
+      expect(() => countJsonNodesBounded(node, depth + 1, depth + 1)).toThrow(AtifTooLargeError);
+      expect(() => countJsonNodesBounded(node, depth + 2, depth)).toThrow(AtifTooLargeError);
     });
   });
 
@@ -167,9 +214,43 @@ describe('atif-parse-core (shared worker-safe ATIF parse helper)', () => {
       } satisfies Partial<AtifTooLargeError>);
     });
 
-    it('exports a default MAX_ATIF_JSON_NODES cap in the 1M-2M range', () => {
+    it('rejects a small deeply nested payload under maxNodes via nesting_depth cap and accepts exact maxDepth', async () => {
+      // Build 3,000 levels inside steps[0].extra (~18 KB JSON, ~3,008 nodes — well under maxNodes).
+      const deep = `${'{"n":'.repeat(3_000)}1${'}'.repeat(3_000)}`;
+      const deepJson = `{"schema_version":"ATIF-v1.8","steps":[{"step_id":1,"source":"agent","extra":${deep}}]}`;
+      const deepBytes = new TextEncoder().encode(deepJson);
+
+      await expect(parseAndValidateAtifPayload(deepBytes)).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'nesting_depth',
+      } satisfies Partial<AtifTooLargeError>);
+
+      // Exact boundary: root (1) -> steps (2) -> step[0] (3) -> extra (4) -> (maxDepth - 4) more containers
+      const maxDepth = 32;
+      const nestedInsideExtra = maxDepth - 4;
+      const exactExtra = `${'{"n":'.repeat(nestedInsideExtra)}1${'}'.repeat(nestedInsideExtra)}`;
+      const exactJson = `{"schema_version":"ATIF-v1.8","steps":[{"step_id":1,"source":"agent","extra":{"k":${exactExtra}}}]}`;
+      // Note: extra itself is depth 4, so {"k":...} at depth 4 + nestedInsideExtra wrappers = maxDepth total.
+      const exactBytes = new TextEncoder().encode(exactJson);
+      const parsed = await parseAndValidateAtifPayload(exactBytes, { maxDepth });
+      expect(parsed.steps).toHaveLength(1);
+
+      // One level deeper than maxDepth is rejected.
+      const overExtra = `${'{"n":'.repeat(nestedInsideExtra + 1)}1${'}'.repeat(nestedInsideExtra + 1)}`;
+      const overJson = `{"schema_version":"ATIF-v1.8","steps":[{"step_id":1,"source":"agent","extra":{"k":${overExtra}}}]}`;
+      await expect(
+        parseAndValidateAtifPayload(new TextEncoder().encode(overJson), { maxDepth })
+      ).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'nesting_depth',
+      } satisfies Partial<AtifTooLargeError>);
+    });
+
+    it('exports default MAX_ATIF_JSON_NODES and MAX_ATIF_JSON_DEPTH caps in safe ranges', () => {
       expect(MAX_ATIF_JSON_NODES).toBeGreaterThanOrEqual(1_000_000);
       expect(MAX_ATIF_JSON_NODES).toBeLessThanOrEqual(2_000_000);
+      expect(MAX_ATIF_JSON_DEPTH).toBeGreaterThanOrEqual(128);
+      expect(MAX_ATIF_JSON_DEPTH).toBeLessThanOrEqual(1_000);
     });
   });
 });

@@ -35,6 +35,7 @@ export interface AtifWorkerRequest {
   maxDecompressedBytes: number;
   maxSteps: number;
   maxNodes: number;
+  maxDepth: number;
 }
 
 export type AtifWorkerResponse =
@@ -42,13 +43,15 @@ export type AtifWorkerResponse =
   | { ok: false; message: string; tooLargeReason?: AtifTooLargeReason | undefined };
 
 self.onmessage = async (event: MessageEvent<AtifWorkerRequest>): Promise<void> => {
-  const { buffer, contentEncoding, maxDecompressedBytes, maxSteps, maxNodes } = event.data;
+  const { buffer, contentEncoding, maxDecompressedBytes, maxSteps, maxNodes, maxDepth } =
+    event.data;
   try {
     const trajectory = await parseAndValidateAtifPayload(new Uint8Array(buffer), {
       contentEncoding,
       maxDecompressedBytes,
       maxSteps,
       maxNodes,
+      maxDepth,
     });
     self.postMessage({
       ok: true,

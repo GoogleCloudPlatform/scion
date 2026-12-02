@@ -32,6 +32,7 @@ import type { AtifWorkerRequest, AtifWorkerResponse } from './atif-parse-worker.
 import {
   AtifTooLargeError,
   MAX_ATIF_DECOMPRESSED_BYTES,
+  MAX_ATIF_JSON_DEPTH,
   MAX_ATIF_JSON_NODES,
   MAX_ATIF_STEPS,
   countJsonNodesBounded,
@@ -44,6 +45,7 @@ import {
 export {
   AtifTooLargeError,
   MAX_ATIF_DECOMPRESSED_BYTES,
+  MAX_ATIF_JSON_DEPTH,
   MAX_ATIF_JSON_NODES,
   MAX_ATIF_STEPS,
   countJsonNodesBounded,
@@ -112,6 +114,7 @@ export interface DecodeAtifOptions {
   maxDecompressedBytes?: number;
   maxSteps?: number;
   maxNodes?: number;
+  maxDepth?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -300,6 +303,7 @@ function decodeAtifInWorker(
   maxDecompressedBytes: number,
   maxSteps: number,
   maxNodes: number,
+  maxDepth: number,
   timeoutMs: number,
   signal?: AbortSignal
 ): Promise<AtifTrajectory> {
@@ -386,6 +390,7 @@ function decodeAtifInWorker(
       maxDecompressedBytes,
       maxSteps,
       maxNodes,
+      maxDepth,
     };
     worker.postMessage(req, [transferable.buffer]);
   });
@@ -410,6 +415,7 @@ export async function decodeAtifPayload(
   const maxDecompressedBytes = opts.maxDecompressedBytes ?? MAX_ATIF_DECOMPRESSED_BYTES;
   const maxSteps = opts.maxSteps ?? MAX_ATIF_STEPS;
   const maxNodes = opts.maxNodes ?? MAX_ATIF_JSON_NODES;
+  const maxDepth = opts.maxDepth ?? MAX_ATIF_JSON_DEPTH;
   const timeoutMs = opts.timeoutMs ?? ATIF_PARSE_TIMEOUT_MS;
 
   if (typeof Worker !== 'undefined') {
@@ -419,6 +425,7 @@ export async function decodeAtifPayload(
       maxDecompressedBytes,
       maxSteps,
       maxNodes,
+      maxDepth,
       timeoutMs,
       opts.signal
     );
@@ -429,6 +436,7 @@ export async function decodeAtifPayload(
     maxDecompressedBytes,
     maxSteps,
     maxNodes,
+    maxDepth,
   });
 }
 
