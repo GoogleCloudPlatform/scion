@@ -1173,3 +1173,25 @@ func TestTokenomicsAnalyticsExportExperimentRegistered(t *testing.T) {
 		t.Fatalf("unexpected registration for %s: %+v", TokenomicsAnalyticsExport, e)
 	}
 }
+
+// TestTokenomicsCloudLoggingUsageForwarderExperimentRegistered pins
+// tokenomics.cloud_logging_usage_forwarder (ptone/scion#9262): server-only,
+// alpha, default off, owned by tokenomics.
+func TestTokenomicsCloudLoggingUsageForwarderExperimentRegistered(t *testing.T) {
+	if TokenomicsCloudLoggingUsageForwarder != "tokenomics.cloud_logging_usage_forwarder" {
+		t.Fatalf("frozen name changed: got %q, want %q", TokenomicsCloudLoggingUsageForwarder, "tokenomics.cloud_logging_usage_forwarder")
+	}
+	e, ok := Default().Lookup(TokenomicsCloudLoggingUsageForwarder)
+	if !ok {
+		t.Fatalf("%s is not registered", TokenomicsCloudLoggingUsageForwarder)
+	}
+	if e.Default {
+		t.Fatalf("%s must default to off", TokenomicsCloudLoggingUsageForwarder)
+	}
+	if len(e.Layers) != 1 || !e.HasLayer(LayerServer) {
+		t.Fatalf("%s must be server-only, got %v", TokenomicsCloudLoggingUsageForwarder, e.Layers)
+	}
+	if e.Stage != StageAlpha || e.Issue != "ptone/scion#9262" || e.Owner != "tokenomics" {
+		t.Fatalf("unexpected registration for %s: %+v", TokenomicsCloudLoggingUsageForwarder, e)
+	}
+}

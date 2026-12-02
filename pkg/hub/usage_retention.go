@@ -94,6 +94,11 @@ type UsageRetentionRunReport struct {
 	Tables        []UsageRetentionTableReport
 }
 
+type gatedExportCursorProvider struct {
+	provider  UsageExportCursorProvider
+	enabledFn func() bool
+}
+
 // UsageRetentionSweeper executes bounded-batch retention sweeps across all
 // registered Track 1 (and future Track 2) usage tables. Follows the
 // decision-retention pattern: registered on a 1-minute tick, persists shared
@@ -109,8 +114,7 @@ type UsageRetentionSweeper struct {
 	tickBudget            time.Duration
 	nowFn                 func(ctx context.Context) (time.Time, error)
 	isEnabledFn           func() bool
-	exportCursorProvider  UsageExportCursorProvider
-	exportCursorEnabledFn func() bool
+	exportCursorProviders []gatedExportCursorProvider
 }
 
 // NewUsageRetentionSweeper constructs a sweeper pre-registered with the six
@@ -139,24 +143,47 @@ func (sw *UsageRetentionSweeper) RegisterTarget(t UsageRetentionTarget) {
 	sw.targets = append(sw.targets, t)
 }
 
-// SetExportCursorProvider installs (or clears when nil) the P8 analytics
-// export-cursor guard for usage_events. Any prior enabled predicate is cleared
-// so direct callers enforce the guard unconditionally.
+// SetExportCursorProvider installs (or clears when nil) a single unconditional
+// P8 analytics export-cursor guard for usage_events, replacing any previously
+// registered providers.
 func (sw *UsageRetentionSweeper) SetExportCursorProvider(p UsageExportCursorProvider) {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	sw.exportCursorProvider = p
-	sw.exportCursorEnabledFn = nil
+	if p == nil {
+		sw.exportCursorProviders = nil
+		return
+	}
+	sw.exportCursorProviders = []gatedExportCursorProvider{{provider: p}}
 }
 
-// SetGatedExportCursorProvider installs an export-cursor provider that is
-// enforced only while enabledFn returns true. When enabledFn returns false,
-// usage_events is swept by age only (identical to having no provider installed).
+// SetGatedExportCursorProvider installs a single export-cursor provider that is
+// enforced only while enabledFn returns true, replacing any previously
+// registered providers. When enabledFn returns false (or p is nil),
+// usage_events is swept by age only.
 func (sw *UsageRetentionSweeper) SetGatedExportCursorProvider(p UsageExportCursorProvider, enabledFn func() bool) {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	sw.exportCursorProvider = p
-	sw.exportCursorEnabledFn = enabledFn
+	if p == nil {
+		sw.exportCursorProviders = nil
+		return
+	}
+	sw.exportCursorProviders = []gatedExportCursorProvider{{provider: p, enabledFn: enabledFn}}
+}
+
+// AddGatedExportCursorProvider appends an export-cursor provider enforced while
+// enabledFn is nil or returns true. When multiple providers are active,
+// usage_events retention uses the minimum cursor across all active providers
+// and fails closed if any active provider returns an error or a nil cursor.
+func (sw *UsageRetentionSweeper) AddGatedExportCursorProvider(p UsageExportCursorProvider, enabledFn func() bool) {
+	if p == nil {
+		return
+	}
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	sw.exportCursorProviders = append(sw.exportCursorProviders, gatedExportCursorProvider{
+		provider:  p,
+		enabledFn: enabledFn,
+	})
 }
 
 // SetBatchYield overrides the inter-batch yield duration (primarily for tests).
@@ -192,28 +219,63 @@ func (sw *UsageRetentionSweeper) enabled() bool {
 	return fn()
 }
 
-// resolveExportCursor checks the optional P8 export cursor provider.
+// resolveExportCursor checks all active P8 export cursor providers.
 // Returns (cursor, skip, err):
-//   - No provider installed: (nil, false, nil) -> age-only sweep.
-//   - Provider installed, error: (nil, true, err) -> fail closed.
-//   - Provider installed, nil cursor: (nil, true, nil) -> fail closed (O1: nothing exported yet).
-//   - Provider installed, non-nil cursor: (cursor, false, nil) -> sweep up to cursor.
+//   - No active providers: (nil, false, nil) -> age-only sweep.
+//   - Any active provider errors: (nil, true, err) -> fail closed.
+//   - Any active provider returns nil cursor: (nil, true, nil) -> fail closed (O1: nothing exported yet).
+//   - All active providers return cursors: (min(cursors), false, nil) -> sweep up to minimum cursor.
 func (sw *UsageRetentionSweeper) resolveExportCursor(ctx context.Context) (*store.UsageExportCursor, bool, error) {
 	sw.mu.RLock()
-	p := sw.exportCursorProvider
-	enabledFn := sw.exportCursorEnabledFn
+	providers := append([]gatedExportCursorProvider(nil), sw.exportCursorProviders...)
 	sw.mu.RUnlock()
-	if p == nil || (enabledFn != nil && !enabledFn()) {
+
+	var activeCount int
+	var minCur *store.UsageExportCursor
+	for _, entry := range providers {
+		if entry.provider == nil || (entry.enabledFn != nil && !entry.enabledFn()) {
+			continue
+		}
+		activeCount++
+		cur, err := entry.provider.UsageExportCursor(ctx)
+		if err != nil {
+			return nil, true, fmt.Errorf("resolve usage_events export cursor: %w", err)
+		}
+		if cur == nil {
+			return nil, true, nil
+		}
+		if minCur == nil || usageExportCursorBefore(cur, minCur) {
+			curCopy := *cur
+			curCopy.ReceivedAt = curCopy.ReceivedAt.UTC()
+			minCur = &curCopy
+		}
+	}
+	if activeCount == 0 {
 		return nil, false, nil
 	}
-	cur, err := p.UsageExportCursor(ctx)
-	if err != nil {
-		return nil, true, fmt.Errorf("resolve usage_events export cursor: %w", err)
+	return minCur, false, nil
+}
+
+func usageExportCursorBefore(a, b *store.UsageExportCursor) bool {
+	aTS := a.ReceivedAt.UTC()
+	bTS := b.ReceivedAt.UTC()
+	if !aTS.Equal(bTS) {
+		return aTS.Before(bTS)
 	}
-	if cur == nil {
-		return nil, true, nil
+	// An empty EventID means "everything received at or before this
+	// timestamp" (the forwarder's first-enable cursor; list and sweep treat it
+	// as received_at <= T), so it sorts AFTER every row at the same timestamp.
+	// Ordering it first would let min-of-cursors pick it over a real cursor
+	// (T, "x") and delete rows after "x" that another exporter has not shipped.
+	switch {
+	case a.EventID == b.EventID:
+		return false
+	case a.EventID == "":
+		return false
+	case b.EventID == "":
+		return true
 	}
-	return cur, false, nil
+	return a.EventID < b.EventID
 }
 
 func (sw *UsageRetentionSweeper) registerDefaultTargets(st store.UsageRetentionStore) {
@@ -618,9 +680,10 @@ func (s *Server) UsageRetentionSweeper() *UsageRetentionSweeper {
 		sw.SetEnabledCheck(func() bool {
 			return s.experimentEnabled(experiments.TokenomicsUsageLedger)
 		})
-		sw.SetGatedExportCursorProvider(s.usageAnalyticsStreamLocked(), func() bool {
+		sw.AddGatedExportCursorProvider(s.usageAnalyticsStreamLocked(), func() bool {
 			return s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
 		})
+		sw.AddGatedExportCursorProvider(s.usageCloudLoggingCursorProviderLocked(), s.usageCloudLoggingRetentionGuardActive)
 		s.usageRetention = sw
 	}
 	return s.usageRetention

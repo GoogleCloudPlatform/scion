@@ -380,6 +380,12 @@ const (
 	// one replica exports batches and advances export cursors per tick.
 	LockAnalyticsExport AdvisoryLockKey = 0x5C10003C
 
+	// LockCloudLoggingUsageForwarder guards the periodic Cloud Logging
+	// agent.usage forwarder singleton ("cloud-logging-usage-forwarder",
+	// ptone/scion#9262), ensuring at most one replica forwards committed
+	// usage_events and advances the forwarder cursor per tick.
+	LockCloudLoggingUsageForwarder AdvisoryLockKey = 0x5C10003D
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

@@ -228,3 +228,30 @@ func TestWireLifecycleEventsSink_CloudLogging(t *testing.T) {
 func TestWireLifecycleEventsSink_DefaultSeam(t *testing.T) {
 	assert.Equal(t, reflect.ValueOf(telemetryemit.NewCloudLoggingSink).Pointer(), reflect.ValueOf(newLifecycleCloudSink).Pointer())
 }
+
+// TestWireLifecycleEventsSink_UsageForwarderSink: the Cloud Logging usage
+// forwarder gets a sink exactly when server Cloud Logging is on, so a hub
+// without a handler cannot build the forwarder (and the retention guard is
+// released).
+func TestWireLifecycleEventsSink_UsageForwarderSink(t *testing.T) {
+	t.Run("handler present builds the forwarder", func(t *testing.T) {
+		sinkTestGlobals(t)
+		lifecycleCloudHandler = offlineCloudHandler(t, logging.ResilientCloudHandlerConfig{ProbeInterval: time.Hour})
+		hubSrv := sinkWireHub(t)
+		hubSrv.SetHubID("hub-wire-test")
+		require.Nil(t, hubSrv.UsageCloudLoggingForwarder(), "no forwarder before a sink is wired")
+
+		wireLifecycleEventsSink(hubSrv, sinkTestConfig("0.0.0.0", "", "postgres"), false)
+		assert.NotNil(t, hubSrv.UsageCloudLoggingForwarder(), "the wired sink must let the hub build the usage forwarder")
+	})
+
+	t.Run("no handler leaves the forwarder unbuildable", func(t *testing.T) {
+		sinkTestGlobals(t)
+		lifecycleCloudHandler = nil
+		hubSrv := sinkWireHub(t)
+		hubSrv.SetHubID("hub-wire-test")
+
+		wireLifecycleEventsSink(hubSrv, sinkTestConfig("0.0.0.0", "", "postgres"), false)
+		assert.Nil(t, hubSrv.UsageCloudLoggingForwarder())
+	})
+}

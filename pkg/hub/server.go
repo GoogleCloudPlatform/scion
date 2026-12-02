@@ -86,6 +86,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	systemoneprovider "github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
 	systemoneruntime "github.com/GoogleCloudPlatform/scion/pkg/systemone/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -3636,6 +3637,15 @@ type Server struct {
 	analyticsLifecycleStream *analyticsexport.LifecycleEventsStream
 	analyticsExportMetrics   *analyticsexport.Metrics
 	lifecycleExportDepWarned bool
+
+	// usageCloudLoggingSink, usageCloudLoggingForwarder, and
+	// usageCloudLoggingForwarderMetrics hold the default-off Cloud Logging
+	// agent.usage forwarder (cloud_logging_usage_forwarder.go).
+	usageCloudLoggingSink             telemetryemit.Sink
+	usageCloudLoggingForwarder        *analyticsexport.CloudLoggingUsageForwarder
+	usageCloudLoggingForwarderMetrics *analyticsexport.CloudLoggingForwarderMetrics
+	usageCloudLoggingSinkWarned       bool
+	usageCloudLoggingRetentionWarned  bool
 
 	// tokenBudgetEvaluator evaluates raw-token budget consumption after usage
 	// ingest commits (token_budget_evaluator.go).
@@ -8208,6 +8218,15 @@ func (s *Server) registerSchedulerHandlers() {
 		1,
 		store.LockAnalyticsExport,
 		s.analyticsExportHandler(),
+	)
+	// Hub Cloud Logging agent.usage forwarder (tokenomics.cloud_logging_usage_forwarder,
+	// ptone/scion#9262): checked every minute as a single-leader singleton
+	// (LockCloudLoggingUsageForwarder); requires Cloud Logging to be configured.
+	s.scheduler.RegisterRecurringSingleton(
+		usageCloudLoggingForwarderJobName,
+		1,
+		store.LockCloudLoggingUsageForwarder,
+		s.usageCloudLoggingForwarderHandler(),
 	)
 	// Pooled user-group budget seed reconciliation (tokenomics.token_budgets,
 	// ptone/scion#9243, D6): runs nightly (24h) as a singleton to enqueue any
