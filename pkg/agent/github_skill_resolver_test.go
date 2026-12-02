@@ -986,7 +986,7 @@ func TestGitHubSkillResolver_TokenForRef(t *testing.T) {
 		r := &GitHubSkillResolver{
 			token: "default-token",
 			provisionCredentials: map[string]string{
-				"MY_SECRET": "secret-value",
+				"MY_SECRET": "ghp_secretValue000000000000000000000",
 			},
 		}
 		ref := &GitHubSkillRef{TokenSecretName: "MY_SECRET"}
@@ -994,8 +994,8 @@ func TestGitHubSkillResolver_TokenForRef(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got.Token != "secret-value" {
-			t.Errorf("expected secret-value, got %q", got.Token)
+		if got.Token != "ghp_secretValue000000000000000000000" {
+			t.Errorf("expected ghp_secretValue, got %q", got.Token)
 		}
 	})
 
@@ -1724,7 +1724,7 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		r := &GitHubSkillResolver{
 			token: "default-token",
 			provisionCredentials: map[string]string{
-				"MY_EXPLICIT":    "explicit-value",
+				"MY_EXPLICIT":    "ghp_explicitValue0000000000000000000",
 				"GH_OWNER__REPO": "convention-repo-value",
 				"GH_OWNER":       "convention-owner-value",
 			},
@@ -1738,8 +1738,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got.Token != "explicit-value" {
-			t.Errorf("expected explicit-value, got %q", got.Token)
+		if got.Token != "ghp_explicitValue0000000000000000000" {
+			t.Errorf("expected ghp_explicitValue, got %q", got.Token)
 		}
 	})
 

@@ -396,7 +396,7 @@ func TestGitHubSkillResolver_CredentialForURI(t *testing.T) {
 	r := &GitHubSkillResolver{
 		token: "default-value",
 		provisionCredentials: map[string]string{
-			"NAMED":            "named-value",
+			"NAMED":            "ghp_namedValue0000000000000000000000",
 			"GH_ACME__PRIVATE": "repo-value",
 			"GH_ACME":          "owner-value",
 		},
@@ -404,7 +404,7 @@ func TestGitHubSkillResolver_CredentialForURI(t *testing.T) {
 	cases := []struct {
 		uri, want string
 	}{
-		{"gh://acme/other/s?token=NAMED", "named-value"},
+		{"gh://acme/other/s?token=NAMED", "ghp_namedValue0000000000000000000000"},
 		{"gh://acme/other/s?token=MISSING", ""},
 		{"gh://acme/private/s", "repo-value"},
 		{"gh://acme/other/s", "owner-value"},
@@ -451,7 +451,7 @@ func TestGitHubDownloadToken(t *testing.T) {
 func TestGitHubSkillResolver_MarksContentlessCacheHit(t *testing.T) {
 	dir := t.TempDir()
 	const uri = "gh://acme/private/s?token=NAMED"
-	const credential = "named-value-0123456789"
+	const credential = "ghp_namedValue0123456789000000000000"
 	ghRef, err := ParseGitHubSkillURI(uri)
 	if err != nil {
 		t.Fatal(err)
