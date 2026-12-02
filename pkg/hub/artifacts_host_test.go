@@ -465,28 +465,31 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		CreatedAt: now,
 	}))
 
-	// 1. Topic message (thread:-ref group conversation).
-	convThreadRef := &store.Conversation{
-		ID:          convThreadRefID,
-		ProjectID:   &projID,
-		Kind:        "group",
-		Surface:     "native",
-		ExternalRef: "thread:" + projID + ":" + topicID,
-		CreatedAt:   now,
-	}
-	require.NoError(t, s.CreateConversation(ctx, convThreadRef))
+	// 1. Topic message without ConversationID (legacy thread_id only -> returns false).
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID:             msgTopicID,
-		ProjectID:      projID,
-		Sender:         "user:u1",
-		Recipient:      "project:" + projID,
-		Msg:            "hello topic",
-		Type:           "instruction",
-		ConversationID: convThreadRef.ID,
-		CreatedAt:      now,
+		ID:        msgTopicID,
+		ProjectID: projID,
+		Sender:    "user:u1",
+		Recipient: "project:" + projID,
+		Msg:       "hello topic",
+		Type:      "instruction",
+		CreatedAt: now,
 	}))
+	testSetLegacyMessageThreadID(t, s, msgTopicID, topicID)
 
-	// 2. DM thread message (pre-P5e DM conversation).
+	// 2. DM thread message without ConversationID (legacy thread_id only -> returns false).
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID:        msgDMThreadID,
+		ProjectID: projID,
+		Sender:    "user:u1",
+		Recipient: "user:u2",
+		Msg:       "hello dm",
+		Type:      "instruction",
+		CreatedAt: now,
+	}))
+	testSetLegacyMessageThreadID(t, s, msgDMThreadID, dmKey)
+
+	// 3. Direct conversation without ThreadID.
 	convDM := &store.Conversation{
 		ID:          convDMID,
 		Kind:        "direct",
@@ -495,18 +498,6 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		CreatedAt:   now,
 	}
 	require.NoError(t, s.CreateConversation(ctx, convDM))
-	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID:             msgDMThreadID,
-		ProjectID:      projID,
-		Sender:         "user:u1",
-		Recipient:      "user:u2",
-		Msg:            "hello dm",
-		Type:           "instruction",
-		ConversationID: convDM.ID,
-		CreatedAt:      now,
-	}))
-
-	// 3. Direct conversation without ThreadID.
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:             msgConvDMID,
 		ProjectID:      projID,
@@ -519,6 +510,15 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 	}))
 
 	// 4. thread:-ref group conversation without ThreadID.
+	convThreadRef := &store.Conversation{
+		ID:          convThreadRefID,
+		ProjectID:   &projID,
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + projID + ":" + topicID,
+		CreatedAt:   now,
+	}
+	require.NoError(t, s.CreateConversation(ctx, convThreadRef))
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:             msgConvThreadRefID,
 		ProjectID:      projID,
