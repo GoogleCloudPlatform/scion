@@ -219,10 +219,41 @@ func TestSCMSkillProvidersForRefs(t *testing.T) {
 	assert.Empty(t, scmSkillProvidersForRefs(ghOnly))
 }
 
+type scmPrecheckBrokerStore struct {
+	store.Store
+	broker *store.RuntimeBroker
+	calls  int
+}
+
+func (s *scmPrecheckBrokerStore) GetRuntimeBroker(_ context.Context, _ string) (*store.RuntimeBroker, error) {
+	s.calls++
+	return s.broker, nil
+}
+
 func TestSCMSkillProviderPrecheck_ExperimentOffNoOp(t *testing.T) {
+	st := &scmPrecheckBrokerStore{
+		broker: &store.RuntimeBroker{
+			ID:           "broker-1",
+			Name:         "old-broker",
+			Capabilities: &store.BrokerCapabilities{SCMSkillProviders: nil},
+		},
+	}
 	d, _ := newProvisionCredsDispatcher(nil)
+	d.store = st
 	d.SetSkillRefLister(provisionSkillRefs("gl://acme/tools/review", "ado://org/proj/repo/s", "bb://ws/repo/s"))
-	// scmMultiProviderEnabledProvider is nil (experiment off).
 	agent := &store.Agent{ID: "a1", ProjectID: "p1", RuntimeBrokerID: "broker-1"}
+
+	// Experiment off (provider nil): must return nil without querying the broker.
 	require.NoError(t, d.scmSkillProviderPrecheck(context.Background(), agent))
+	assert.Zero(t, st.calls, "experiment-off precheck must not query store")
+
+	// Control: with experiment enabled on the exact same dispatcher and old broker,
+	// precheck must refuse with LaunchCodeSkillSchemeUnsupportedByBroker.
+	d.SetSCMMultiProviderEnabledProvider(func() bool { return true })
+	err := d.scmSkillProviderPrecheck(context.Background(), agent)
+	require.Error(t, err)
+	var refusal *RuntimeTargetRefusal
+	require.ErrorAs(t, err, &refusal)
+	assert.Equal(t, api.LaunchCodeSkillSchemeUnsupportedByBroker, refusal.Code)
+	assert.Equal(t, 1, st.calls)
 }
