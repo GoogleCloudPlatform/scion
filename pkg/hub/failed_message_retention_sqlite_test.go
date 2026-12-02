@@ -62,7 +62,11 @@ func TestFailedMessageRetention_SameRowsNoOrphansSQLite(t *testing.T) {
 		assert.True(t, f.exists(id), "kept %s", id)
 	}
 	assert.Equal(t, chatRetentionNoOrphans(), chatRetentionOrphans(t, f.db))
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment", "webchat_message_star"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment",
+		"webchat_message_star", "webchat_message_reaction", "webchat_message_reaction_rev",
+		"webchat_reaction_event", "webchat_message_recipient",
+	} {
 		assert.Equal(t, len(keep), f.count(`SELECT COUNT(*) FROM `+table), table)
 	}
 	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM chat_retention_runs`), "chat retention off: no run is opened")
@@ -120,7 +124,7 @@ func TestFailedMessageRetention_AddsToOpenSweepRunSQLite(t *testing.T) {
 	require.NotNil(t, after)
 	assert.Equal(t, run.ID, after.ID, "the open run is updated, not a new one")
 	assert.Equal(t, store.ChatRetentionCounts{
-		Main: 1, Failed: 1, Addressees: 2, Mentions: 2, Stars: 2, Ext: 2, Attachments: 2, UnlinkedAttachments: 2,
+		Main: 1, Failed: 1, Addressees: 2, Mentions: 2, Stars: 2, Reactions: 2, ReactionRevs: 2, ReactionEvents: 2, MessageRecipients: 2, Ext: 2, Attachments: 2, UnlinkedAttachments: 2,
 	}, after.Counts[f.project.ID])
 	assert.Equal(t, run.Status, after.Status)
 	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM chat_retention_runs`))

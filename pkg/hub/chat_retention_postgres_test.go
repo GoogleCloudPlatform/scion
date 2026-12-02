@@ -73,6 +73,10 @@ func TestChatRetention_Postgres_CascadeAndReplicaRace(t *testing.T) {
 		exec(`INSERT INTO webchat_message_ext (message_id) VALUES ($1)`, m.ID)
 		exec(`INSERT INTO webchat_mention (user_id, conversation_key, message_id) VALUES ('u1', 'topic:x', $1)`, m.ID)
 		exec(`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES ('u1', $1, 'topic:x', $2, now())`, m.ID, project)
+		exec(`INSERT INTO webchat_message_reaction (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at) VALUES ($1, '👍', 'user', 'u1', 'user:u1', 'topic:x', 'conv:x', $2, now())`, m.ID, project)
+		exec(`INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES ($1, 1)`, m.ID)
+		exec(`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES ($1, $1, $1, '👍', 'add', 'user', 'u1')`, m.ID)
+		exec(`INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES ($1, 'agent-1', 'primary')`, m.ID)
 		att := api.NewUUID()
 		exec(`INSERT INTO webchat_attachment (id, project_id, filename, mime_type, size, uploaded_by) VALUES ($1, $2, 'f', 'text/plain', 1, 'u1')`, att, project)
 		exec(`INSERT INTO webchat_message_attachment (message_id, attachment_id) VALUES ($1, $2)`, m.ID, att)
@@ -111,6 +115,10 @@ func TestChatRetention_Postgres_CascadeAndReplicaRace(t *testing.T) {
 	require.NoError(t, errs[0])
 	require.NoError(t, errs[1])
 	assert.Equal(t, int64(len(purge)), results[0].Purged.Main+results[1].Purged.Main, "each message is counted once")
+	assert.Equal(t, int64(len(purge)), results[0].Purged.Reactions+results[1].Purged.Reactions)
+	assert.Equal(t, int64(len(purge)), results[0].Purged.ReactionRevs+results[1].Purged.ReactionRevs)
+	assert.Equal(t, int64(len(purge)), results[0].Purged.ReactionEvents+results[1].Purged.ReactionEvents)
+	assert.Equal(t, int64(len(purge)), results[0].Purged.MessageRecipients+results[1].Purged.MessageRecipients)
 
 	count := func(q string, args ...any) int {
 		var n int
@@ -121,7 +129,11 @@ func TestChatRetention_Postgres_CascadeAndReplicaRace(t *testing.T) {
 	for _, id := range keep {
 		assert.Equal(t, 1, count(`SELECT COUNT(*) FROM messages WHERE id = $1`, id))
 	}
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment", "webchat_message_star"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment",
+		"webchat_message_star", "webchat_message_reaction", "webchat_message_reaction_rev",
+		"webchat_reaction_event", "webchat_message_recipient",
+	} {
 		assert.Equal(t, 0, count(`SELECT COUNT(*) FROM `+table+` d WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE CAST(m.id AS TEXT) = CAST(d.message_id AS TEXT))`), table)
 		assert.Equal(t, len(keep), count(`SELECT COUNT(*) FROM `+table), table)
 	}
@@ -177,6 +189,10 @@ func TestChatRetention_Postgres_DeletedConversationsAndAttachments(t *testing.T)
 		exec(`INSERT INTO message_addressees (id, message_id, principal_kind, principal_id, via, delivery_state) VALUES ($1, $2, 'user', 'u1', 'explicit', 'delivered')`, api.NewUUID(), m.ID)
 		exec(`INSERT INTO webchat_message_ext (message_id) VALUES ($1)`, m.ID)
 		exec(`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES ('u1', $1, 'topic:x', $2, now())`, m.ID, project)
+		exec(`INSERT INTO webchat_message_reaction (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at) VALUES ($1, '👍', 'user', 'u1', 'user:u1', 'topic:x', 'conv:x', $2, now())`, m.ID, project)
+		exec(`INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES ($1, 1)`, m.ID)
+		exec(`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES ($1, $1, $1, '👍', 'add', 'user', 'u1')`, m.ID)
+		exec(`INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES ($1, 'agent-1', 'primary')`, m.ID)
 		return m.ID
 	}
 	attach := func(messageID string) string {
@@ -237,7 +253,10 @@ func TestChatRetention_Postgres_DeletedConversationsAndAttachments(t *testing.T)
 	for _, id := range keep {
 		assert.Equal(t, 1, count(`SELECT COUNT(*) FROM messages WHERE id = $1`, id), "kept %s", id)
 	}
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_message_attachment", "webchat_message_star"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_message_attachment", "webchat_message_star",
+		"webchat_message_reaction", "webchat_message_reaction_rev", "webchat_reaction_event", "webchat_message_recipient",
+	} {
 		assert.Equal(t, 0, count(`SELECT COUNT(*) FROM `+table+` d WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE CAST(m.id AS TEXT) = CAST(d.message_id AS TEXT))`), table)
 	}
 	assert.Equal(t, []string{project + "/" + attOK}, blobs.deleted)
@@ -252,6 +271,10 @@ func TestChatRetention_Postgres_DeletedConversationsAndAttachments(t *testing.T)
 	require.NotNil(t, run)
 	assert.Equal(t, store.ChatRetentionStatusOK, run.Status)
 	assert.Equal(t, int64(len(purge)), run.Counts[project].DeletedConv)
+	assert.Equal(t, int64(len(purge)), run.Counts[project].Reactions)
+	assert.Equal(t, int64(len(purge)), run.Counts[project].ReactionRevs)
+	assert.Equal(t, int64(len(purge)), run.Counts[project].ReactionEvents)
+	assert.Equal(t, int64(len(purge)), run.Counts[project].MessageRecipients)
 	assert.Equal(t, 30, run.Policy.DeletedConversationGraceDays)
 
 	// §8.5: a mention after a purged read watermark is unread.

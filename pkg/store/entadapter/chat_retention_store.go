@@ -193,6 +193,10 @@ type chatRetentionDependent struct {
 // because its attachment IDs are captured.
 var chatRetentionDependents = []chatRetentionDependent{
 	{"webchat_message_star", func(c *store.ChatRetentionCounts) *int64 { return &c.Stars }},
+	{"webchat_message_reaction", func(c *store.ChatRetentionCounts) *int64 { return &c.Reactions }},
+	{"webchat_message_reaction_rev", func(c *store.ChatRetentionCounts) *int64 { return &c.ReactionRevs }},
+	{"webchat_reaction_event", func(c *store.ChatRetentionCounts) *int64 { return &c.ReactionEvents }},
+	{"webchat_message_recipient", func(c *store.ChatRetentionCounts) *int64 { return &c.MessageRecipients }},
 	{"webchat_mention", func(c *store.ChatRetentionCounts) *int64 { return &c.Mentions }},
 	{"webchat_message_ext", func(c *store.ChatRetentionCounts) *int64 { return &c.Ext }},
 }

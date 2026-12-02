@@ -64,6 +64,17 @@ var chatRetentionTestDDL = []string{
     user_id TEXT NOT NULL, message_id TEXT NOT NULL, conversation_key TEXT NOT NULL,
     project_id TEXT, starred_at TEXT NOT NULL, PRIMARY KEY (user_id, message_id))`,
 	`CREATE INDEX idx_webchat_message_star_message ON webchat_message_star (message_id)`,
+	`CREATE TABLE webchat_message_reaction (
+    message_id TEXT NOT NULL, emoji TEXT NOT NULL, actor_kind TEXT NOT NULL, actor_id TEXT NOT NULL,
+    actor_ref TEXT NOT NULL, conversation_key TEXT NOT NULL, conversation_id TEXT NOT NULL,
+    project_id TEXT, reacted_at TEXT NOT NULL, PRIMARY KEY (message_id, emoji, actor_kind, actor_id))`,
+	`CREATE TABLE webchat_message_reaction_rev (
+    message_id TEXT PRIMARY KEY, rev BIGINT NOT NULL)`,
+	`CREATE TABLE webchat_reaction_event (
+    message_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, target_message_id TEXT NOT NULL,
+    emoji TEXT NOT NULL, op TEXT NOT NULL, actor_kind TEXT NOT NULL, actor_id TEXT NOT NULL)`,
+	`CREATE TABLE webchat_message_recipient (
+    message_id TEXT NOT NULL, agent_id TEXT NOT NULL, via TEXT NOT NULL, PRIMARY KEY (message_id, agent_id))`,
 }
 
 type chatRetentionFixture struct {
@@ -196,6 +207,10 @@ func (f *chatRetentionFixture) dependents(id string, project uuid.UUID) {
 		{`INSERT INTO webchat_message_ext (message_id, reply_to_id) VALUES (?, ?)`, []any{id, nil}},
 		{`INSERT INTO webchat_mention (user_id, conversation_key, message_id) VALUES (?, ?, ?)`, []any{"u1", "topic:x", id}},
 		{`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES (?, ?, ?, ?, ?)`, []any{"u1", id, "topic:x", project.String(), "2026-01-01T00:00:00Z"}},
+		{`INSERT INTO webchat_message_reaction (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, []any{id, "👍", "user", "u1", "user:u1@test.com", "topic:x", "conv-x", project.String(), "2026-01-01T00:00:00Z"}},
+		{`INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, ?)`, []any{id, 1}},
+		{`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES (?, ?, ?, ?, ?, ?, ?)`, []any{id, id, id, "👍", "add", "user", "u1"}},
+		{`INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES (?, ?, ?)`, []any{id, "agent-1", "primary"}},
 	} {
 		_, err := f.db.ExecContext(f.ctx, f.q(stmt.q), stmt.args...)
 		require.NoError(f.t, err, stmt.q)
@@ -225,7 +240,11 @@ func (f *chatRetentionFixture) count(query string, args ...any) int {
 func (f *chatRetentionFixture) orphans() map[string]int {
 	f.t.Helper()
 	out := map[string]int{}
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment", "webchat_message_star"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment",
+		"webchat_message_star", "webchat_message_reaction", "webchat_message_reaction_rev",
+		"webchat_reaction_event", "webchat_message_recipient",
+	} {
 		col := "message_id"
 		out[table] = f.count(`SELECT COUNT(*) FROM ` + table + ` d WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE CAST(m.id AS TEXT) = CAST(d.` + col + ` AS TEXT))`)
 	}
@@ -233,7 +252,11 @@ func (f *chatRetentionFixture) orphans() map[string]int {
 }
 
 func noOrphans() map[string]int {
-	return map[string]int{"message_addressees": 0, "webchat_message_ext": 0, "webchat_mention": 0, "webchat_message_attachment": 0, "webchat_message_star": 0}
+	return map[string]int{
+		"message_addressees": 0, "webchat_message_ext": 0, "webchat_mention": 0, "webchat_message_attachment": 0,
+		"webchat_message_star": 0, "webchat_message_reaction": 0, "webchat_message_reaction_rev": 0,
+		"webchat_reaction_event": 0, "webchat_message_recipient": 0,
+	}
 }
 
 func candidateIDs(cs []store.ChatRetentionCandidate) []string {
@@ -425,13 +448,17 @@ func TestChatRetentionStore_PurgeFailedMessages(t *testing.T) {
 
 	res, err := f.st.PurgeFailedMessages(f.ctx, []string{m1, m2}, map[string]string{m1: p1.String(), m2: p2.String()})
 	require.NoError(t, err)
-	assert.Equal(t, store.ChatRetentionCounts{Failed: 1, Addressees: 1, Mentions: 1, Stars: 1, Ext: 1, Attachments: 2, UnlinkedAttachments: 1}, res.ByProject[p1.String()])
-	assert.Equal(t, store.ChatRetentionCounts{Failed: 1, Addressees: 1, Mentions: 1, Stars: 1, Ext: 1}, res.ByProject[p2.String()])
+	assert.Equal(t, store.ChatRetentionCounts{Failed: 1, Addressees: 1, Mentions: 1, Stars: 1, Reactions: 1, ReactionRevs: 1, ReactionEvents: 1, MessageRecipients: 1, Ext: 1, Attachments: 2, UnlinkedAttachments: 1}, res.ByProject[p1.String()])
+	assert.Equal(t, store.ChatRetentionCounts{Failed: 1, Addressees: 1, Mentions: 1, Stars: 1, Reactions: 1, ReactionRevs: 1, ReactionEvents: 1, MessageRecipients: 1, Ext: 1}, res.ByProject[p2.String()])
 	assert.Equal(t, []store.ChatRetentionAttachment{{ID: "att-only-m1", ProjectID: p1.String(), Size: 1}}, res.UnlinkedAttachments)
 
 	assert.Equal(t, noOrphans(), f.orphans())
 	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM messages`))
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_star", "webchat_message_attachment"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_star",
+		"webchat_message_reaction", "webchat_message_reaction_rev", "webchat_reaction_event",
+		"webchat_message_recipient", "webchat_message_attachment",
+	} {
 		assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM `+table+` WHERE message_id = ?`, keep), table)
 	}
 	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM chat_retention_cursors`), "the purge transaction writes no cursor")
@@ -480,13 +507,17 @@ func TestChatRetentionStore_PurgeCascade(t *testing.T) {
 	res, err := f.st.PurgeChatMessages(f.ctx, []string{m1, m2}, map[string]string{m1: p1.String(), m2: p2.String()}, cursor)
 	require.NoError(t, err)
 
-	assert.Equal(t, store.ChatRetentionCounts{Main: 1, Addressees: 1, Mentions: 1, Stars: 1, Ext: 1, Attachments: 2, UnlinkedAttachments: 1}, res.ByProject[p1.String()])
-	assert.Equal(t, store.ChatRetentionCounts{Main: 1, Addressees: 1, Mentions: 1, Stars: 1, Ext: 1}, res.ByProject[p2.String()])
+	assert.Equal(t, store.ChatRetentionCounts{Main: 1, Addressees: 1, Mentions: 1, Stars: 1, Reactions: 1, ReactionRevs: 1, ReactionEvents: 1, MessageRecipients: 1, Ext: 1, Attachments: 2, UnlinkedAttachments: 1}, res.ByProject[p1.String()])
+	assert.Equal(t, store.ChatRetentionCounts{Main: 1, Addressees: 1, Mentions: 1, Stars: 1, Reactions: 1, ReactionRevs: 1, ReactionEvents: 1, MessageRecipients: 1, Ext: 1}, res.ByProject[p2.String()])
 	assert.Equal(t, []store.ChatRetentionAttachment{{ID: "att-only-m1", ProjectID: p1.String(), Size: 1}}, res.UnlinkedAttachments)
 
 	assert.Equal(t, noOrphans(), f.orphans())
 	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM messages`))
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_star"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_star",
+		"webchat_message_reaction", "webchat_message_reaction_rev", "webchat_reaction_event",
+		"webchat_message_recipient",
+	} {
 		assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM `+table), table)
 	}
 	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM webchat_message_attachment WHERE message_id = ?`, keep))
@@ -524,7 +555,11 @@ func TestChatRetentionStore_PurgeIsOneTransaction(t *testing.T) {
 		store.ChatRetentionCursor{Phase: store.ChatRetentionPhaseMain, UpdatedAt: time.Now()})
 	require.Error(t, err)
 	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM messages`))
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_star"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_star",
+		"webchat_message_reaction", "webchat_message_reaction_rev", "webchat_reaction_event",
+		"webchat_message_recipient",
+	} {
 		assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM `+table), table)
 	}
 }
@@ -540,7 +575,7 @@ func TestChatRetentionStore_PurgeWithoutCursor(t *testing.T) {
 
 	res, err := f.st.PurgeChatMessages(f.ctx, []string{m}, map[string]string{m: p.String()}, store.ChatRetentionCursor{})
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), res.Total().Main)
+	assert.Equal(t, store.ChatRetentionCounts{Main: 1, Addressees: 1, Mentions: 1, Stars: 1, Reactions: 1, ReactionRevs: 1, ReactionEvents: 1, MessageRecipients: 1, Ext: 1}, res.Total())
 	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM messages`))
 	assert.Equal(t, noOrphans(), f.orphans())
 	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM chat_retention_cursors`))
