@@ -13,8 +13,9 @@
 // limitations under the License.
 
 // Command pricingoracle evaluates a JSON batch of usage rows against the real
-// Go pkg/pricing.Resolver and emits exact-decimal results for offline parity
-// testing of the BigQuery usage_priced SQL view (curatesim/pricingsim.py).
+// Go pkg/pricing.Resolver and emits exact rational strings (Rat.RatString())
+// for offline parity testing of the BigQuery usage_priced SQL views
+// (curatesim/pricingsim.py).
 package main
 
 import (
@@ -28,10 +29,11 @@ import (
 )
 
 type oracleInput struct {
-	Snapshots []*pricing.Snapshot `json:"snapshots"`
-	Overrides []pricing.PriceRow  `json:"overrides"`
-	Rows      []usageRowInput     `json:"rows"`
-	Groups    map[string][]string `json:"groups,omitempty"`
+	Snapshots       []*pricing.Snapshot `json:"snapshots"`
+	Overrides       []pricing.PriceRow  `json:"overrides"`
+	Rows            []usageRowInput     `json:"rows"`
+	Groups          map[string][]string `json:"groups,omitempty"`
+	ValidateOnlyErr bool                `json:"validate_only_err,omitempty"`
 }
 
 type usageRowInput struct {
@@ -81,15 +83,16 @@ type groupOutput struct {
 }
 
 type oracleOutput struct {
-	Rows   []pricedRowOutput      `json:"rows"`
-	Groups map[string]groupOutput `json:"groups,omitempty"`
+	ValidationError string                 `json:"validation_error,omitempty"`
+	Rows            []pricedRowOutput      `json:"rows,omitempty"`
+	Groups          map[string]groupOutput `json:"groups,omitempty"`
 }
 
-func ratToDecimalString(r *big.Rat) *string {
+func ratToExactString(r *big.Rat) *string {
 	if r == nil {
 		return nil
 	}
-	s := r.FloatString(18)
+	s := r.RatString()
 	return &s
 }
 
@@ -113,6 +116,17 @@ func main() {
 		opts = append(opts, pricing.WithOverrides(in.Overrides))
 	}
 	resolver, err := pricing.NewResolver(in.Snapshots, opts...)
+	if in.ValidateOnlyErr {
+		out := oracleOutput{}
+		if err != nil {
+			out.ValidationError = err.Error()
+		}
+		if encErr := json.NewEncoder(os.Stdout).Encode(out); encErr != nil {
+			fmt.Fprintf(os.Stderr, "pricingoracle: encode stdout: %v\n", encErr)
+			os.Exit(1)
+		}
+		return
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pricingoracle: NewResolver: %v\n", err)
 		os.Exit(1)
@@ -154,13 +168,13 @@ func main() {
 			UnpricedTokens:      res.UnpricedTokens,
 			UnpricedReason:      optString(res.UnpricedReason),
 			Malformed:           res.Malformed,
-			TotalCostUSD:        ratToDecimalString(res.TotalCostUSD),
-			InputCostUSD:        ratToDecimalString(res.InputCostUSD),
-			OutputCostUSD:       ratToDecimalString(res.OutputCostUSD),
-			CacheReadCostUSD:    ratToDecimalString(res.CacheReadCostUSD),
-			CacheWrite5mCostUSD: ratToDecimalString(res.CacheWrite5mCostUSD),
-			CacheWrite1hCostUSD: ratToDecimalString(res.CacheWrite1hCostUSD),
-			CacheSavingsUSD:     ratToDecimalString(res.CacheSavingsUSD),
+			TotalCostUSD:        ratToExactString(res.TotalCostUSD),
+			InputCostUSD:        ratToExactString(res.InputCostUSD),
+			OutputCostUSD:       ratToExactString(res.OutputCostUSD),
+			CacheReadCostUSD:    ratToExactString(res.CacheReadCostUSD),
+			CacheWrite5mCostUSD: ratToExactString(res.CacheWrite5mCostUSD),
+			CacheWrite1hCostUSD: ratToExactString(res.CacheWrite1hCostUSD),
+			CacheSavingsUSD:     ratToExactString(res.CacheSavingsUSD),
 		}
 		if res.MatchedRow != nil {
 			ps := res.MatchedRow.PricingSource
@@ -181,15 +195,13 @@ func main() {
 			items = append(items, byKey[k])
 		}
 		gc := pricing.AggregateGroup(items)
-		sub := gc.PricedSubtotalUSD.FloatString(18)
-		sav := gc.CacheSavingsUSD.FloatString(18)
 		out.Groups[gName] = groupOutput{
-			TotalCostUSD:      ratToDecimalString(gc.TotalCostUSD),
-			PricedSubtotalUSD: sub,
+			TotalCostUSD:      ratToExactString(gc.TotalCostUSD),
+			PricedSubtotalUSD: gc.PricedSubtotalUSD.RatString(),
 			UnpricedTokens:    gc.UnpricedTokens,
 			UnpricedRows:      gc.UnpricedRows,
 			PricedRows:        gc.PricedRows,
-			CacheSavingsUSD:   sav,
+			CacheSavingsUSD:   gc.CacheSavingsUSD.RatString(),
 		}
 	}
 

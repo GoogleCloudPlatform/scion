@@ -1,16 +1,19 @@
 # Plan coverage for the P8.3b BigQuery pricing seed tables, operator override
-# table, and pricing views in modules/scion-analytics (contract C6, C7 P8.3b;
-# design §5.6 item 4; pkg/pricing/README.md).
+# table, validating/diagnostic views, and pricing views in modules/scion-analytics
+# (contract C6, C7 P8.3b; design §5.6 item 4; pkg/pricing/README.md).
 #
 # Proves:
 #   - enable_warehouse = false (default) creates zero pricing tables, zero seed
-#     jobs, zero override table, and zero pricing views, with empty outputs.
-#   - enable_warehouse = true creates all 5 immutable seed tables, 1 per-snapshot
-#     idempotent MERGE seed job per file in pkg/pricing/snapshots/*.json with
+#     job, zero override table, and zero pricing views, with null/empty outputs.
+#   - enable_warehouse = true creates all 5 immutable seed tables, ONE single
+#     combined idempotent MERGE seed job covering EVERY file in
+#     pkg/pricing/snapshots/*.json (no parallel conflicting transactions), with
 #     row-count and job_id hash assertions derived directly from the snapshot
 #     JSON files, the operator-owned model_price_overrides table (no seed job),
-#     and all 3 pricing views (usage_priced, usage_priced_by_run,
-#     usage_priced_by_task) with non-legacy SQL and zero unresolved placeholders.
+#     and all 5 pricing views (model_price_overrides_effective,
+#     model_price_overrides_issues, usage_priced, usage_priced_by_run,
+#     usage_priced_by_task).
+#   - pricing_seed_nonce deterministically changes job_id for manual recovery.
 
 mock_provider "google" {}
 
@@ -34,24 +37,26 @@ run "pricing_disabled_by_default_creates_no_pricing_resources" {
       length(google_bigquery_table.unpriceable_models) == 0 &&
       length(google_bigquery_table.model_price_overrides) == 0 &&
       length(google_bigquery_job.warehouse_pricing_seed) == 0 &&
+      length(google_bigquery_table.view_model_price_overrides_effective) == 0 &&
+      length(google_bigquery_table.view_model_price_overrides_issues) == 0 &&
       length(google_bigquery_table.view_usage_priced) == 0 &&
       length(google_bigquery_table.view_usage_priced_by_run) == 0 &&
       length(google_bigquery_table.view_usage_priced_by_task) == 0
     )
-    error_message = "No P8.3b pricing tables, seed jobs, override table, or views may be created when enable_warehouse = false."
+    error_message = "No P8.3b pricing tables, seed job, override table, or views may be created when enable_warehouse = false."
   }
 
   assert {
     condition = (
       length(output.warehouse_pricing_table_ids) == 0 &&
-      length(output.warehouse_pricing_seed_job_ids) == 0 &&
+      output.warehouse_pricing_seed_job_id == null &&
       length(output.warehouse_pricing_view_ids) == 0
     )
-    error_message = "P8.3b pricing outputs must be empty when enable_warehouse = false."
+    error_message = "P8.3b pricing outputs must be null/empty when enable_warehouse = false."
   }
 }
 
-run "pricing_enabled_provisions_seed_tables_jobs_overrides_and_views" {
+run "pricing_enabled_provisions_seed_tables_single_job_overrides_and_views" {
   command = plan
 
   variables {
@@ -96,53 +101,64 @@ run "pricing_enabled_provisions_seed_tables_jobs_overrides_and_views" {
     error_message = "model_price_overrides must be a native BigQuery table with BIGNUMERIC rates, effective_from, and deletion_protection = true."
   }
 
-  # --- Per-snapshot seed jobs derived from EVERY pkg/pricing/snapshots/*.json ---
+  # --- ONE single serialized seed job covering EVERY pkg/pricing/snapshots/*.json (R2) ---
   assert {
     condition = (
-      length(google_bigquery_job.warehouse_pricing_seed) == length(fileset("../../../../pkg/pricing/snapshots", "*.json")) &&
-      length(google_bigquery_job.warehouse_pricing_seed) >= 1 &&
+      length(google_bigquery_job.warehouse_pricing_seed) == 1 &&
+      google_bigquery_job.warehouse_pricing_seed[0].location == "US" &&
+      google_bigquery_job.warehouse_pricing_seed[0].query[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_job.warehouse_pricing_seed[0].query[0].query)) &&
+      !can(regex("(?i)MERGE\\s+`[^`]+\\.model_price_overrides`", google_bigquery_job.warehouse_pricing_seed[0].query[0].query)) &&
       alltrue([
         for fname in fileset("../../../../pkg/pricing/snapshots", "*.json") : (
-          contains(keys(google_bigquery_job.warehouse_pricing_seed), trimsuffix(fname, ".json")) &&
-          google_bigquery_job.warehouse_pricing_seed[trimsuffix(fname, ".json")].location == "US" &&
-          google_bigquery_job.warehouse_pricing_seed[trimsuffix(fname, ".json")].query[0].use_legacy_sql == false &&
-          !can(regex("\\$\\{[^}]+\\}", google_bigquery_job.warehouse_pricing_seed[trimsuffix(fname, ".json")].query[0].query)) &&
-          !can(regex("(?i)MERGE\\s+`[^`]+\\.model_price_overrides`", google_bigquery_job.warehouse_pricing_seed[trimsuffix(fname, ".json")].query[0].query)) &&
           strcontains(
-            google_bigquery_job.warehouse_pricing_seed[trimsuffix(fname, ".json")].query[0].query,
+            google_bigquery_job.warehouse_pricing_seed[0].query[0].query,
             jsondecode(file("../../../../pkg/pricing/snapshots/${fname}")).source.commit_sha
           )
         )
       ])
     )
-    error_message = "Each snapshot in pkg/pricing/snapshots/*.json must produce one valid MERGE seed job with source commit SHA and never touching model_price_overrides."
+    error_message = "A single combined seed job must cover every snapshot in pkg/pricing/snapshots/*.json with zero unresolved placeholders and never target model_price_overrides."
   }
 
   assert {
-    condition = alltrue([
-      for fname in fileset("../../../../pkg/pricing/snapshots", "*.json") : (
-        length(regexall(
-          "[0-9]+,\\s+CAST\\('[0-9.]+' AS BIGNUMERIC\\),\\s+CAST\\('[0-9.]+' AS BIGNUMERIC\\)",
-          google_bigquery_job.warehouse_pricing_seed[trimsuffix(fname, ".json")].query[0].query
-        )) == length(jsondecode(file("../../../../pkg/pricing/snapshots/${fname}")).prices)
-      )
-    ])
-    error_message = "Rendered seed SQL price row count must match the snapshot JSON prices array length exactly."
+    condition = (
+      length(regexall(
+        "[0-9]+,\\s*CAST\\(\"[0-9.]+\" AS BIGNUMERIC\\),\\s*CAST\\(\"[0-9.]+\" AS BIGNUMERIC\\)",
+        google_bigquery_job.warehouse_pricing_seed[0].query[0].query
+        )) == length(flatten([
+          for fname in fileset("../../../../pkg/pricing/snapshots", "*.json") :
+          jsondecode(file("../../../../pkg/pricing/snapshots/${fname}")).prices
+      ]))
+    )
+    error_message = "Rendered seed SQL total price row count must match the sum of prices across all snapshot JSON files."
   }
 
   assert {
-    condition = alltrue([
-      for fname in fileset("../../../../pkg/pricing/snapshots", "*.json") : (
-        endswith(
-          google_bigquery_job.warehouse_pricing_seed[trimsuffix(fname, ".json")].job_id,
-          substr(sha256(google_bigquery_job.warehouse_pricing_seed[trimsuffix(fname, ".json")].query[0].query), 0, 8)
-        )
-      )
-    ])
-    error_message = "Seed job_id must end with the 8-char sha256 prefix of the rendered seed SQL."
+    condition = endswith(
+      google_bigquery_job.warehouse_pricing_seed[0].job_id,
+      substr(sha256("${google_bigquery_job.warehouse_pricing_seed[0].query[0].query}\n"), 0, 12)
+    )
+    error_message = "Seed job_id must end with the 12-char sha256 prefix of the rendered seed SQL + nonce."
   }
 
-  # --- All 3 pricing views wired with non-legacy SQL and zero unresolved placeholders ---
+  # --- All 5 pricing views wired cleanly ---
+  assert {
+    condition = (
+      length(google_bigquery_table.view_model_price_overrides_effective) == 1 &&
+      google_bigquery_table.view_model_price_overrides_effective[0].table_id == "model_price_overrides_effective" &&
+      google_bigquery_table.view_model_price_overrides_effective[0].deletion_protection == false &&
+      google_bigquery_table.view_model_price_overrides_effective[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_model_price_overrides_effective[0].view[0].query)) &&
+      length(google_bigquery_table.view_model_price_overrides_issues) == 1 &&
+      google_bigquery_table.view_model_price_overrides_issues[0].table_id == "model_price_overrides_issues" &&
+      google_bigquery_table.view_model_price_overrides_issues[0].deletion_protection == false &&
+      google_bigquery_table.view_model_price_overrides_issues[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_model_price_overrides_issues[0].view[0].query))
+    )
+    error_message = "Override validating and diagnostic views must be wired with non-legacy SQL."
+  }
+
   assert {
     condition = (
       length(google_bigquery_table.view_usage_priced) == 1 &&
@@ -150,11 +166,12 @@ run "pricing_enabled_provisions_seed_tables_jobs_overrides_and_views" {
       google_bigquery_table.view_usage_priced[0].deletion_protection == false &&
       google_bigquery_table.view_usage_priced[0].view[0].use_legacy_sql == false &&
       !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_usage_priced[0].view[0].query)) &&
+      !strcontains(google_bigquery_table.view_usage_priced[0].view[0].query, "ROW_NUMBER() OVER ()") &&
       strcontains(google_bigquery_table.view_usage_priced[0].view[0].query, "usage_rows") &&
       strcontains(google_bigquery_table.view_usage_priced[0].view[0].query, "LEAD(snapshot_date)") &&
-      strcontains(google_bigquery_table.view_usage_priced[0].view[0].query, "model_price_overrides")
+      strcontains(google_bigquery_table.view_usage_priced[0].view[0].query, "model_price_overrides_effective")
     )
-    error_message = "usage_priced view must be wired over usage_rows, pricing_snapshots (LEAD), and model_price_overrides."
+    error_message = "usage_priced view must use natural-key joins (no ROW_NUMBER() OVER ()), LEAD(snapshot_date), and model_price_overrides_effective."
   }
 
   assert {
@@ -165,10 +182,11 @@ run "pricing_enabled_provisions_seed_tables_jobs_overrides_and_views" {
       google_bigquery_table.view_usage_priced_by_run[0].view[0].use_legacy_sql == false &&
       !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_usage_priced_by_run[0].view[0].query)) &&
       strcontains(google_bigquery_table.view_usage_priced_by_run[0].view[0].query, "usage_priced") &&
-      strcontains(google_bigquery_table.view_usage_priced_by_run[0].view[0].query, "usage_source_precedence") &&
+      strcontains(google_bigquery_table.view_usage_priced_by_run[0].view[0].query, "usage_best") &&
+      !can(regex("`[^`]+\\.usage_source_precedence`", google_bigquery_table.view_usage_priced_by_run[0].view[0].query)) &&
       strcontains(google_bigquery_table.view_usage_priced_by_run[0].view[0].query, "IF(unpriced_rows = 0, priced_subtotal_usd, CAST(NULL AS BIGNUMERIC))")
     )
-    error_message = "usage_priced_by_run view must enforce usage_source_precedence and all-or-nothing cost honesty."
+    error_message = "usage_priced_by_run view must join usage_best (not usage_source_precedence directly) and enforce all-or-nothing cost honesty."
   }
 
   assert {
@@ -185,7 +203,7 @@ run "pricing_enabled_provisions_seed_tables_jobs_overrides_and_views" {
     error_message = "usage_priced_by_task view must roll up usage_priced_by_run with agent_dim_current and agent_runs."
   }
 
-  # --- Outputs expose all 6 tables, all seed jobs, and all 3 views ---
+  # --- Outputs expose all 6 tables, the single seed job, and all 5 pricing views ---
   assert {
     condition = (
       length(output.warehouse_pricing_table_ids) == 6 &&
@@ -197,14 +215,35 @@ run "pricing_enabled_provisions_seed_tables_jobs_overrides_and_views" {
         "unpriceable_models",
         "model_price_overrides",
       ]) &&
-      length(output.warehouse_pricing_seed_job_ids) == length(fileset("../../../../pkg/pricing/snapshots", "*.json")) &&
-      length(output.warehouse_pricing_view_ids) == 3 &&
+      output.warehouse_pricing_seed_job_id == google_bigquery_job.warehouse_pricing_seed[0].job_id &&
+      length(output.warehouse_pricing_view_ids) == 5 &&
       toset(keys(output.warehouse_pricing_view_ids)) == toset([
+        "model_price_overrides_effective",
+        "model_price_overrides_issues",
         "usage_priced",
         "usage_priced_by_run",
         "usage_priced_by_task",
       ])
     )
-    error_message = "Outputs must expose all 6 pricing tables, per-snapshot seed job IDs, and all 3 pricing view IDs."
+    error_message = "Outputs must expose all 6 pricing tables, the single seed job ID, and all 5 pricing view IDs."
+  }
+}
+
+run "pricing_seed_nonce_rotates_job_id" {
+  command = plan
+
+  variables {
+    enable_warehouse   = true
+    project_number     = "123456789012"
+    warehouse_location = "US"
+    pricing_seed_nonce = "reseed-2026-12-02"
+  }
+
+  assert {
+    condition = endswith(
+      google_bigquery_job.warehouse_pricing_seed[0].job_id,
+      substr(sha256("${google_bigquery_job.warehouse_pricing_seed[0].query[0].query}\nreseed-2026-12-02"), 0, 12)
+    )
+    error_message = "pricing_seed_nonce must rotate the deterministic seed job_id hash."
   }
 }

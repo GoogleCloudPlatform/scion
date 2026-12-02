@@ -2,7 +2,19 @@
 -- design §5.6 item 4; source of truth: pkg/pricing/README.md).
 --
 -- Reproduces Go `pkg/pricing.Resolver.Price` identically in BigQuery SQL:
---   - Snapshot validity windows via LEAD(snapshot_date) OVER (ORDER BY snapshot_date),
+--   - Natural-key joins on (hub_id, track, join_run_id, row_key, event_ts) —
+--     no unordered ROW_NUMBER anywhere. Per C7, (hub_id, track,
+--     run_id, row_key) is unique in usage_rows (Track 1 deduped on
+--     (hub_id, event_id); Track 2 deduped on (run_id, dedupe_key) with
+--     quarantine on duplicates). Including event_ts in the join key lets
+--     BigQuery propagate outer event_ts predicates into every reference for
+--     DAY-partition pruning.
+--   - Operator overrides are read exclusively from the single validating view
+--     `model_price_overrides_effective` (invalid overrides are excluded and
+--     surfaced in `model_price_overrides_issues`; overlapping/duplicate valid
+--     overrides return unpriced with unpriced_reason = 'ambiguous_override'
+--     and zero row fan-out).
+--   - Snapshot validity windows via TIMESTAMP(LEAD(snapshot_date) OVER (ORDER BY snapshot_date), 'UTC'),
 --     with events prior to the first snapshot using snapshot 0.
 --   - Whole-model-absent fallback to the latest earlier snapshot containing the model;
 --     when the model is present in the active snapshot (in prices, aliases, or
@@ -10,20 +22,14 @@
 --   - Data-driven normalization from pricing_normalization per snapshot:
 --     strip_provider_prefix, strip_suffix (e.g. [1m]), service_tier_synonym.
 --   - Context-tier selection: context_input_total > threshold (strict >), highest
---     matching threshold, with cross-tier context guard (no silent fallback to
---     lower threshold when another tier triggers a higher threshold) and per-call
---     precondition (calls > 1 with NULL context_input_total on tiered model ->
---     unpriced: aggregated_calls_on_tiered_model).
---   - Track 1 NULL semantics: NULL service_tier normalizes via "" -> "default";
---     NULL context_input_total defaults to input + cache_read + cache_write for
---     single-call rows (calls <= 1), or NULL for multi-call rows (calls > 1).
+--     matching threshold, with cross-tier context guard and per-call precondition
+--     (calls > 1 with NULL context_input_total on tiered model -> unpriced:
+--     aggregated_calls_on_tiered_model).
 --   - Exact BIGNUMERIC USD arithmetic (38 fractional digits); 5m vs 1h cache
 --     writes separate; zero silent cache fallback (missing_*_rate -> unpriced).
 --   - 4-tier precedence: operator override (priority >= 100) > provider-reported
 --     USD (reported_cost_micros >= 0, including 0, with proportional category
 --     scaling when catalog breakdown > 0) > catalog snapshot > unpriced (NULL).
---     If a matching override cannot price (missing rate or aggregated tiered),
---     falls through to provider-reported USD when available.
 --
 -- Cost / bytes-scanned note: usage_rows unions DAY-partitioned curated tables
 -- on event_ts. Always supply an event_ts predicate (e.g. WHERE event_ts >= ...)
@@ -31,11 +37,11 @@
 
 WITH usage_raw AS (
   SELECT
-    ROW_NUMBER() OVER () AS row_uid,
     hub_id,
     track,
     row_key,
     run_id,
+    COALESCE(run_id, '') AS join_run_id,
     project_id,
     agent_id,
     billing_user_id,
@@ -114,11 +120,11 @@ usage_validated AS (
 ),
 usage_base AS (
   SELECT
-    u.row_uid,
     u.hub_id,
     u.track,
     u.row_key,
     u.run_id,
+    u.join_run_id,
     u.project_id,
     u.agent_id,
     u.billing_user_id,
@@ -263,9 +269,9 @@ snapshot_context_tiers AS (
 override_models AS (
   SELECT DISTINCT
     model_key
-  FROM `${project_id}.${dataset_id}.model_price_overrides`
+  FROM `${project_id}.${dataset_id}.model_price_overrides_effective`
 ),
--- Candidate model strings generated per (row_uid, eligible snapshot_date)
+-- Candidate model strings generated per (natural key, eligible snapshot_date)
 -- following pkg/pricing/lookup.go resolveModelIn exact precedence order:
 --   1. exact norm_model
 --   2. norm_model with strip_suffixes removed (in rule_order)
@@ -273,7 +279,11 @@ override_models AS (
 --      trying bare stripped prefix first (suffix_order = 0) then each suffix.
 row_snap_pairs AS (
   SELECT
-    u.row_uid,
+    u.hub_id,
+    u.track,
+    u.join_run_id,
+    u.row_key,
+    u.event_ts,
     u.norm_model,
     u.active_snapshot_date,
     sw.snapshot_date
@@ -286,7 +296,11 @@ row_snap_pairs AS (
 model_candidates AS (
   -- Step 1: exact normalized model string
   SELECT
-    rs.row_uid,
+    rs.hub_id,
+    rs.track,
+    rs.join_run_id,
+    rs.row_key,
+    rs.event_ts,
     rs.snapshot_date,
     rs.active_snapshot_date,
     rs.norm_model AS candidate,
@@ -299,7 +313,11 @@ model_candidates AS (
 
   -- Step 2: strip snapshot-declared suffix
   SELECT
-    rs.row_uid,
+    rs.hub_id,
+    rs.track,
+    rs.join_run_id,
+    rs.row_key,
+    rs.event_ts,
     rs.snapshot_date,
     rs.active_snapshot_date,
     SUBSTR(rs.norm_model, 1, LENGTH(rs.norm_model) - LENGTH(suf.suffix)) AS candidate,
@@ -316,7 +334,11 @@ model_candidates AS (
 
   -- Step 3a: strip snapshot-declared first-party provider prefix
   SELECT
-    rs.row_uid,
+    rs.hub_id,
+    rs.track,
+    rs.join_run_id,
+    rs.row_key,
+    rs.event_ts,
     rs.snapshot_date,
     rs.active_snapshot_date,
     SUBSTR(rs.norm_model, LENGTH(p.prefix) + 1) AS candidate,
@@ -333,7 +355,11 @@ model_candidates AS (
 
   -- Step 3b: strip first-party provider prefix + suffix
   SELECT
-    rs.row_uid,
+    rs.hub_id,
+    rs.track,
+    rs.join_run_id,
+    rs.row_key,
+    rs.event_ts,
     rs.snapshot_date,
     rs.active_snapshot_date,
     SUBSTR(
@@ -354,10 +380,14 @@ model_candidates AS (
     AND ENDS_WITH(SUBSTR(rs.norm_model, LENGTH(p.prefix) + 1), suf.suffix)
     AND LENGTH(SUBSTR(rs.norm_model, LENGTH(p.prefix) + 1)) > LENGTH(suf.suffix)
 ),
--- --- Tier 1: Operator Override lookup (evaluated with active snapshot rules) ---
+-- --- Tier 1: Operator Override lookup (via validating view model_price_overrides_effective) ---
 override_resolutions AS (
   SELECT
-    c.row_uid,
+    c.hub_id,
+    c.track,
+    c.join_run_id,
+    c.row_key,
+    c.event_ts,
     c.candidate AS canonical_model,
     'unpriceable' AS resolution_status,
     c.step_priority,
@@ -373,7 +403,11 @@ override_resolutions AS (
   UNION ALL
 
   SELECT
-    c.row_uid,
+    c.hub_id,
+    c.track,
+    c.join_run_id,
+    c.row_key,
+    c.event_ts,
     c.candidate AS canonical_model,
     'matched' AS resolution_status,
     c.step_priority,
@@ -388,7 +422,11 @@ override_resolutions AS (
   UNION ALL
 
   SELECT
-    c.row_uid,
+    c.hub_id,
+    c.track,
+    c.join_run_id,
+    c.row_key,
+    c.event_ts,
     a.model_key AS canonical_model,
     'matched' AS resolution_status,
     c.step_priority,
@@ -405,34 +443,49 @@ override_resolutions AS (
 ),
 override_resolved AS (
   SELECT
-    row_uid,
+    hub_id,
+    track,
+    join_run_id,
+    row_key,
+    event_ts,
     canonical_model,
     resolution_status
   FROM override_resolutions
   WHERE TRUE
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY row_uid
+    PARTITION BY hub_id, track, join_run_id, row_key, event_ts
     ORDER BY step_priority ASC, prefix_order ASC, suffix_order ASC, exact_priority ASC
   ) = 1
 ),
 override_active_context_tiers AS (
   SELECT
-    r.row_uid,
+    r.hub_id,
+    r.track,
+    r.join_run_id,
+    r.row_key,
+    r.event_ts,
     LOGICAL_OR(ov.context_tier_threshold_tokens > 0) AS has_context_tiers
   FROM override_resolved AS r
   INNER JOIN usage_with_active_snap AS u
-    ON u.row_uid = r.row_uid
-  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides` AS ov
+    ON u.hub_id = r.hub_id
+    AND u.track = r.track
+    AND u.join_run_id = r.join_run_id
+    AND u.row_key = r.row_key
+    AND u.event_ts = r.event_ts
+  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
     ON ov.model_key = r.canonical_model
-    AND ov.priority >= 100
     AND u.event_ts >= ov.effective_from
     AND (ov.effective_to IS NULL OR u.event_ts < ov.effective_to)
   WHERE r.resolution_status = 'matched'
-  GROUP BY r.row_uid
+  GROUP BY r.hub_id, r.track, r.join_run_id, r.row_key, r.event_ts
 ),
 override_best_candidate AS (
   SELECT
-    r.row_uid,
+    r.hub_id,
+    r.track,
+    r.join_run_id,
+    r.row_key,
+    r.event_ts,
     r.canonical_model,
     ov.provider,
     ov.service_tier,
@@ -444,16 +497,20 @@ override_best_candidate AS (
     ov.cache_write_1h_per_1m,
     ov.speed_multiplier,
     ov.pricing_source,
-    ov.priority
+    ov.priority,
+    ov.is_ambiguous
   FROM override_resolved AS r
   INNER JOIN usage_with_active_snap AS u
-    ON u.row_uid = r.row_uid
+    ON u.hub_id = r.hub_id
+    AND u.track = r.track
+    AND u.join_run_id = r.join_run_id
+    AND u.row_key = r.row_key
+    AND u.event_ts = r.event_ts
   LEFT JOIN tier_synonyms AS syn
     ON syn.snapshot_date = u.active_snapshot_date
     AND syn.raw_value = u.raw_tier
-  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides` AS ov
+  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
     ON ov.model_key = r.canonical_model
-    AND ov.priority >= 100
     AND ov.service_tier = COALESCE(syn.canonical_value, IF(u.raw_tier = '', 'default', u.raw_tier))
     AND u.event_ts >= ov.effective_from
     AND (ov.effective_to IS NULL OR u.event_ts < ov.effective_to)
@@ -466,13 +523,23 @@ override_best_candidate AS (
     )
   WHERE r.resolution_status = 'matched'
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY r.row_uid
-    ORDER BY ov.priority DESC, ov.context_tier_threshold_tokens DESC, ov.effective_from DESC
+    PARTITION BY r.hub_id, r.track, r.join_run_id, r.row_key, r.event_ts
+    ORDER BY
+      ov.priority DESC,
+      ov.context_tier_threshold_tokens DESC,
+      ov.effective_from DESC,
+      ov.is_ambiguous DESC,
+      ov.input_per_1m ASC,
+      ov.output_per_1m ASC
   ) = 1
 ),
 override_max_triggered AS (
   SELECT
-    b.row_uid,
+    b.hub_id,
+    b.track,
+    b.join_run_id,
+    b.row_key,
+    b.event_ts,
     MAX(
       IF(
         u.lookup_context_input_total IS NOT NULL
@@ -484,13 +551,17 @@ override_max_triggered AS (
     ) AS max_triggered_threshold
   FROM override_best_candidate AS b
   INNER JOIN usage_with_active_snap AS u
-    ON u.row_uid = b.row_uid
-  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides` AS ov
+    ON u.hub_id = b.hub_id
+    AND u.track = b.track
+    AND u.join_run_id = b.join_run_id
+    AND u.row_key = b.row_key
+    AND u.event_ts = b.event_ts
+  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
     ON ov.model_key = b.canonical_model
     AND ov.priority = b.priority
     AND u.event_ts >= ov.effective_from
     AND (ov.effective_to IS NULL OR u.event_ts < ov.effective_to)
-  GROUP BY b.row_uid
+  GROUP BY b.hub_id, b.track, b.join_run_id, b.row_key, b.event_ts
 ),
 override_matched AS (
   SELECT
@@ -498,15 +569,27 @@ override_matched AS (
     COALESCE(ct.has_context_tiers, FALSE) AS has_context_tiers
   FROM override_best_candidate AS b
   LEFT JOIN override_max_triggered AS mt
-    ON mt.row_uid = b.row_uid
+    ON mt.hub_id = b.hub_id
+    AND mt.track = b.track
+    AND mt.join_run_id = b.join_run_id
+    AND mt.row_key = b.row_key
+    AND mt.event_ts = b.event_ts
   LEFT JOIN override_active_context_tiers AS ct
-    ON ct.row_uid = b.row_uid
+    ON ct.hub_id = b.hub_id
+    AND ct.track = b.track
+    AND ct.join_run_id = b.join_run_id
+    AND ct.row_key = b.row_key
+    AND ct.event_ts = b.event_ts
   WHERE b.context_tier_threshold_tokens >= COALESCE(mt.max_triggered_threshold, 0)
 ),
 -- --- Tier 3: Catalog Snapshot lookup (active snapshot, whole-model-absent fallback) ---
 catalog_resolutions AS (
   SELECT
-    c.row_uid,
+    c.hub_id,
+    c.track,
+    c.join_run_id,
+    c.row_key,
+    c.event_ts,
     c.snapshot_date AS matched_snapshot_date,
     c.candidate AS canonical_model,
     'unpriceable' AS resolution_status,
@@ -522,7 +605,11 @@ catalog_resolutions AS (
   UNION ALL
 
   SELECT
-    c.row_uid,
+    c.hub_id,
+    c.track,
+    c.join_run_id,
+    c.row_key,
+    c.event_ts,
     c.snapshot_date AS matched_snapshot_date,
     c.candidate AS canonical_model,
     'matched' AS resolution_status,
@@ -538,7 +625,11 @@ catalog_resolutions AS (
   UNION ALL
 
   SELECT
-    c.row_uid,
+    c.hub_id,
+    c.track,
+    c.join_run_id,
+    c.row_key,
+    c.event_ts,
     c.snapshot_date AS matched_snapshot_date,
     a.model_key AS canonical_model,
     'matched' AS resolution_status,
@@ -556,14 +647,18 @@ catalog_resolutions AS (
 ),
 catalog_resolved AS (
   SELECT
-    row_uid,
+    hub_id,
+    track,
+    join_run_id,
+    row_key,
+    event_ts,
     matched_snapshot_date,
     canonical_model,
     resolution_status
   FROM catalog_resolutions
   WHERE TRUE
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY row_uid
+    PARTITION BY hub_id, track, join_run_id, row_key, event_ts
     ORDER BY
       matched_snapshot_date DESC,
       step_priority ASC,
@@ -574,7 +669,11 @@ catalog_resolved AS (
 ),
 catalog_best_candidate AS (
   SELECT
-    r.row_uid,
+    r.hub_id,
+    r.track,
+    r.join_run_id,
+    r.row_key,
+    r.event_ts,
     r.matched_snapshot_date,
     r.canonical_model,
     mp.provider,
@@ -590,7 +689,11 @@ catalog_best_candidate AS (
     mp.priority
   FROM catalog_resolved AS r
   INNER JOIN usage_with_active_snap AS u
-    ON u.row_uid = r.row_uid
+    ON u.hub_id = r.hub_id
+    AND u.track = r.track
+    AND u.join_run_id = r.join_run_id
+    AND u.row_key = r.row_key
+    AND u.event_ts = r.event_ts
   LEFT JOIN tier_synonyms AS syn
     ON syn.snapshot_date = r.matched_snapshot_date
     AND syn.raw_value = u.raw_tier
@@ -607,13 +710,17 @@ catalog_best_candidate AS (
     )
   WHERE r.resolution_status = 'matched'
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY r.row_uid
+    PARTITION BY r.hub_id, r.track, r.join_run_id, r.row_key, r.event_ts
     ORDER BY mp.priority DESC, mp.context_tier_threshold_tokens DESC
   ) = 1
 ),
 catalog_max_triggered AS (
   SELECT
-    b.row_uid,
+    b.hub_id,
+    b.track,
+    b.join_run_id,
+    b.row_key,
+    b.event_ts,
     MAX(
       IF(
         u.lookup_context_input_total IS NOT NULL
@@ -625,12 +732,16 @@ catalog_max_triggered AS (
     ) AS max_triggered_threshold
   FROM catalog_best_candidate AS b
   INNER JOIN usage_with_active_snap AS u
-    ON u.row_uid = b.row_uid
+    ON u.hub_id = b.hub_id
+    AND u.track = b.track
+    AND u.join_run_id = b.join_run_id
+    AND u.row_key = b.row_key
+    AND u.event_ts = b.event_ts
   INNER JOIN `${project_id}.${dataset_id}.model_prices` AS mp
     ON mp.snapshot_date = b.matched_snapshot_date
     AND mp.model_key = b.canonical_model
     AND mp.priority = b.priority
-  GROUP BY b.row_uid
+  GROUP BY b.hub_id, b.track, b.join_run_id, b.row_key, b.event_ts
 ),
 catalog_matched AS (
   SELECT
@@ -638,7 +749,11 @@ catalog_matched AS (
     COALESCE(ct.has_context_tiers, FALSE) AS has_context_tiers
   FROM catalog_best_candidate AS b
   LEFT JOIN catalog_max_triggered AS mt
-    ON mt.row_uid = b.row_uid
+    ON mt.hub_id = b.hub_id
+    AND mt.track = b.track
+    AND mt.join_run_id = b.join_run_id
+    AND mt.row_key = b.row_key
+    AND mt.event_ts = b.event_ts
   LEFT JOIN snapshot_context_tiers AS ct
     ON ct.snapshot_date = b.matched_snapshot_date
     AND ct.model_key = b.canonical_model
@@ -654,26 +769,28 @@ computed AS (
     ov.pricing_source AS ov_pricing_source,
     ov.priority AS ov_priority,
     ov.has_context_tiers AS ov_has_context_tiers,
-    (ov.row_uid IS NOT NULL) AS has_ov_match,
+    COALESCE(ov.is_ambiguous, FALSE) AS ov_is_ambiguous,
+    (ov.row_key IS NOT NULL) AS has_ov_match,
     CASE
-      WHEN ov.row_uid IS NULL THEN CAST(NULL AS STRING)
+      WHEN ov.row_key IS NULL THEN CAST(NULL AS STRING)
+      WHEN ov.is_ambiguous THEN 'ambiguous_override'
       WHEN u.tok_cache_read > 0 AND ov.cache_read_per_1m IS NULL THEN 'missing_cache_read_rate'
       WHEN u.tok_cache_write_5m > 0 AND ov.cache_write_5m_per_1m IS NULL THEN 'missing_cache_write_5m_rate'
       WHEN u.tok_cache_write_1h > 0 AND ov.cache_write_1h_per_1m IS NULL THEN 'missing_cache_write_1h_rate'
       ELSE CAST(NULL AS STRING)
     END AS ov_missing_reason,
     IF(
-      ov.row_uid IS NOT NULL,
+      ov.row_key IS NOT NULL,
       CAST(u.tok_input AS BIGNUMERIC) * ov.input_per_1m / CAST(1000000 AS BIGNUMERIC) * COALESCE(ov.speed_multiplier, CAST(1 AS BIGNUMERIC)),
       CAST(NULL AS BIGNUMERIC)
     ) AS ov_input_cost,
     IF(
-      ov.row_uid IS NOT NULL,
+      ov.row_key IS NOT NULL,
       CAST(u.tok_output AS BIGNUMERIC) * ov.output_per_1m / CAST(1000000 AS BIGNUMERIC) * COALESCE(ov.speed_multiplier, CAST(1 AS BIGNUMERIC)),
       CAST(NULL AS BIGNUMERIC)
     ) AS ov_output_cost,
     IF(
-      ov.row_uid IS NOT NULL,
+      ov.row_key IS NOT NULL,
       IF(
         u.tok_cache_read = 0 OR ov.cache_read_per_1m IS NULL,
         CAST(0 AS BIGNUMERIC),
@@ -682,7 +799,7 @@ computed AS (
       CAST(NULL AS BIGNUMERIC)
     ) AS ov_cache_read_cost,
     IF(
-      ov.row_uid IS NOT NULL,
+      ov.row_key IS NOT NULL,
       IF(
         u.tok_cache_write_5m = 0 OR ov.cache_write_5m_per_1m IS NULL,
         CAST(0 AS BIGNUMERIC),
@@ -691,7 +808,7 @@ computed AS (
       CAST(NULL AS BIGNUMERIC)
     ) AS ov_cache_write_5m_cost,
     IF(
-      ov.row_uid IS NOT NULL,
+      ov.row_key IS NOT NULL,
       IF(
         u.tok_cache_write_1h = 0 OR ov.cache_write_1h_per_1m IS NULL,
         CAST(0 AS BIGNUMERIC),
@@ -700,7 +817,7 @@ computed AS (
       CAST(NULL AS BIGNUMERIC)
     ) AS ov_cache_write_1h_cost,
     IF(
-      ov.row_uid IS NOT NULL,
+      ov.row_key IS NOT NULL,
       IF(
         u.tok_cache_read > 0 AND ov.cache_read_per_1m IS NOT NULL AND ov.input_per_1m > ov.cache_read_per_1m,
         CAST(u.tok_cache_read AS BIGNUMERIC) * (ov.input_per_1m - ov.cache_read_per_1m) / CAST(1000000 AS BIGNUMERIC) * COALESCE(ov.speed_multiplier, CAST(1 AS BIGNUMERIC)),
@@ -719,26 +836,26 @@ computed AS (
     cm.pricing_source AS cat_pricing_source,
     cm.priority AS cat_priority,
     cm.has_context_tiers AS cat_has_context_tiers,
-    (cm.row_uid IS NOT NULL) AS has_cat_match,
+    (cm.row_key IS NOT NULL) AS has_cat_match,
     CASE
-      WHEN cm.row_uid IS NULL THEN CAST(NULL AS STRING)
+      WHEN cm.row_key IS NULL THEN CAST(NULL AS STRING)
       WHEN u.tok_cache_read > 0 AND cm.cache_read_per_1m IS NULL THEN 'missing_cache_read_rate'
       WHEN u.tok_cache_write_5m > 0 AND cm.cache_write_5m_per_1m IS NULL THEN 'missing_cache_write_5m_rate'
       WHEN u.tok_cache_write_1h > 0 AND cm.cache_write_1h_per_1m IS NULL THEN 'missing_cache_write_1h_rate'
       ELSE CAST(NULL AS STRING)
     END AS cat_missing_reason,
     IF(
-      cm.row_uid IS NOT NULL,
+      cm.row_key IS NOT NULL,
       CAST(u.tok_input AS BIGNUMERIC) * cm.input_per_1m / CAST(1000000 AS BIGNUMERIC) * COALESCE(cm.speed_multiplier, CAST(1 AS BIGNUMERIC)),
       CAST(NULL AS BIGNUMERIC)
     ) AS cat_input_cost,
     IF(
-      cm.row_uid IS NOT NULL,
+      cm.row_key IS NOT NULL,
       CAST(u.tok_output AS BIGNUMERIC) * cm.output_per_1m / CAST(1000000 AS BIGNUMERIC) * COALESCE(cm.speed_multiplier, CAST(1 AS BIGNUMERIC)),
       CAST(NULL AS BIGNUMERIC)
     ) AS cat_output_cost,
     IF(
-      cm.row_uid IS NOT NULL,
+      cm.row_key IS NOT NULL,
       IF(
         u.tok_cache_read = 0 OR cm.cache_read_per_1m IS NULL,
         CAST(0 AS BIGNUMERIC),
@@ -747,7 +864,7 @@ computed AS (
       CAST(NULL AS BIGNUMERIC)
     ) AS cat_cache_read_cost,
     IF(
-      cm.row_uid IS NOT NULL,
+      cm.row_key IS NOT NULL,
       IF(
         u.tok_cache_write_5m = 0 OR cm.cache_write_5m_per_1m IS NULL,
         CAST(0 AS BIGNUMERIC),
@@ -756,7 +873,7 @@ computed AS (
       CAST(NULL AS BIGNUMERIC)
     ) AS cat_cache_write_5m_cost,
     IF(
-      cm.row_uid IS NOT NULL,
+      cm.row_key IS NOT NULL,
       IF(
         u.tok_cache_write_1h = 0 OR cm.cache_write_1h_per_1m IS NULL,
         CAST(0 AS BIGNUMERIC),
@@ -765,7 +882,7 @@ computed AS (
       CAST(NULL AS BIGNUMERIC)
     ) AS cat_cache_write_1h_cost,
     IF(
-      cm.row_uid IS NOT NULL,
+      cm.row_key IS NOT NULL,
       IF(
         u.tok_cache_read > 0 AND cm.cache_read_per_1m IS NOT NULL AND cm.input_per_1m > cm.cache_read_per_1m,
         CAST(u.tok_cache_read AS BIGNUMERIC) * (cm.input_per_1m - cm.cache_read_per_1m) / CAST(1000000 AS BIGNUMERIC) * COALESCE(cm.speed_multiplier, CAST(1 AS BIGNUMERIC)),
@@ -775,11 +892,23 @@ computed AS (
     ) AS cat_cache_savings
   FROM usage_with_active_snap AS u
   LEFT JOIN override_matched AS ov
-    ON ov.row_uid = u.row_uid
+    ON ov.hub_id = u.hub_id
+    AND ov.track = u.track
+    AND ov.join_run_id = u.join_run_id
+    AND ov.row_key = u.row_key
+    AND ov.event_ts = u.event_ts
   LEFT JOIN catalog_resolved AS cr
-    ON cr.row_uid = u.row_uid
+    ON cr.hub_id = u.hub_id
+    AND cr.track = u.track
+    AND cr.join_run_id = u.join_run_id
+    AND cr.row_key = u.row_key
+    AND cr.event_ts = u.event_ts
   LEFT JOIN catalog_matched AS cm
-    ON cm.row_uid = u.row_uid
+    ON cm.hub_id = u.hub_id
+    AND cm.track = u.track
+    AND cm.join_run_id = u.join_run_id
+    AND cm.row_key = u.row_key
+    AND cm.event_ts = u.event_ts
 ),
 totals AS (
   SELECT
@@ -794,6 +923,7 @@ totals AS (
     ) AS cat_total_cost,
     (
       c.has_ov_match
+      AND NOT c.ov_is_ambiguous
       AND NOT (c.aggregated_without_context AND c.ov_has_context_tiers)
       AND c.ov_missing_reason IS NULL
     ) AS ov_prices_row,
@@ -809,6 +939,7 @@ final_priced AS (
     t.*,
     CASE
       WHEN t.malformed THEN 'unpriced'
+      WHEN t.has_ov_match AND t.ov_is_ambiguous THEN 'unpriced'
       WHEN t.ov_prices_row THEN 'override'
       WHEN t.has_ov_match AND NOT t.has_reported_usd THEN 'unpriced'
       WHEN t.has_reported_usd THEN 'reported'
@@ -849,17 +980,17 @@ SELECT
   CASE
     WHEN malformed THEN CAST(NULL AS STRING)
     WHEN cost_source = 'override' THEN ov_canonical_model
-    WHEN has_ov_match AND NOT has_reported_usd THEN ov_canonical_model
+    WHEN has_ov_match AND (ov_is_ambiguous OR NOT has_reported_usd) THEN ov_canonical_model
     WHEN cost_source = 'reported' THEN cat_resolved_canonical_model
     WHEN cost_source = 'catalog' THEN cat_canonical_model
     ELSE cat_resolved_canonical_model
   END AS canonical_model,
   CASE
     WHEN cost_source = 'override' THEN ov_pricing_source
-    WHEN has_ov_match AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_pricing_source
+    WHEN has_ov_match AND NOT ov_is_ambiguous AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_pricing_source
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_pricing_source
     WHEN cost_source = 'catalog' THEN cat_pricing_source
-    WHEN has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) AND cat_missing_reason IS NOT NULL THEN cat_pricing_source
+    WHEN NOT malformed AND NOT has_ov_match AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) AND cat_missing_reason IS NOT NULL THEN cat_pricing_source
     ELSE CAST(NULL AS STRING)
   END AS pricing_source,
   CASE
@@ -870,7 +1001,7 @@ SELECT
   END AS matched_snapshot_date,
   CASE
     WHEN cost_source = 'override' THEN ov_service_tier
-    WHEN has_ov_match AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_service_tier
+    WHEN has_ov_match AND NOT ov_is_ambiguous AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_service_tier
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_service_tier
     WHEN cost_source = 'catalog' THEN cat_service_tier
     WHEN NOT malformed AND NOT has_ov_match AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) AND cat_missing_reason IS NOT NULL THEN cat_service_tier
@@ -878,7 +1009,7 @@ SELECT
   END AS matched_service_tier,
   CASE
     WHEN cost_source = 'override' THEN ov_threshold
-    WHEN has_ov_match AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_threshold
+    WHEN has_ov_match AND NOT ov_is_ambiguous AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_threshold
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_threshold
     WHEN cost_source = 'catalog' THEN cat_threshold
     WHEN NOT malformed AND NOT has_ov_match AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) AND cat_missing_reason IS NOT NULL THEN cat_threshold
@@ -886,7 +1017,7 @@ SELECT
   END AS matched_context_tier_threshold_tokens,
   CASE
     WHEN cost_source = 'override' THEN ov_priority
-    WHEN has_ov_match AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_priority
+    WHEN has_ov_match AND NOT ov_is_ambiguous AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_priority
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_priority
     WHEN cost_source = 'catalog' THEN cat_priority
     WHEN NOT malformed AND NOT has_ov_match AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) AND cat_missing_reason IS NOT NULL THEN cat_priority
@@ -897,6 +1028,7 @@ SELECT
   CASE
     WHEN malformed THEN malformed_reason
     WHEN cost_source != 'unpriced' THEN CAST(NULL AS STRING)
+    WHEN has_ov_match AND ov_is_ambiguous THEN 'ambiguous_override'
     WHEN has_ov_match AND NOT has_reported_usd THEN
       IF(aggregated_without_context AND ov_has_context_tiers, 'aggregated_calls_on_tiered_model', ov_missing_reason)
     WHEN has_cat_match THEN

@@ -1,0 +1,104 @@
+-- Single validating view over operator-owned model_price_overrides (R3).
+--
+-- Mirrors Go pkg/pricing.validateOverrideRow + NewResolver.checkOverlaps:
+--   - Excludes rows violating any Go invariant (non-canonical model_key or
+--     service_tier, service_tier = 'standard', priority < 100, reversed or
+--     zero-length window, negative rates, speed_multiplier <= 0, or targeting
+--     an unpriceable model). Excluded rows are surfaced in
+--     model_price_overrides_issues.
+--   - Flags valid rows whose [effective_from, effective_to) window overlaps
+--     another valid row with the same (model_key, service_tier,
+--     context_tier_threshold_tokens, priority) — including exact duplicates
+--     and conflicting same-effective_from rows — with is_ambiguous = TRUE so
+--     usage_priced refuses to silently pick one and emits unpriced
+--     ('ambiguous_override') with zero row fan-out.
+
+WITH all_unpriceable AS (
+  SELECT DISTINCT model_key
+  FROM `${project_id}.${dataset_id}.unpriceable_models`
+),
+valid_rows AS (
+  SELECT
+    o.model_key,
+    o.provider,
+    o.service_tier,
+    o.context_tier_threshold_tokens,
+    o.effective_from,
+    o.effective_to,
+    o.input_per_1m,
+    o.output_per_1m,
+    o.cache_read_per_1m,
+    o.cache_write_5m_per_1m,
+    o.cache_write_1h_per_1m,
+    o.speed_multiplier,
+    o.pricing_source,
+    o.priority,
+    o.notes,
+    o.updated_at,
+    COALESCE(o.effective_to, TIMESTAMP '9999-12-31 23:59:59 UTC') AS effective_to_bound
+  FROM `${project_id}.${dataset_id}.model_price_overrides` AS o
+  LEFT JOIN all_unpriceable AS u
+    ON u.model_key = o.model_key
+  WHERE u.model_key IS NULL
+    AND o.model_key IS NOT NULL
+    AND TRIM(o.model_key) != ''
+    AND o.model_key = LOWER(TRIM(o.model_key))
+    AND o.provider IS NOT NULL
+    AND TRIM(o.provider) != ''
+    AND o.service_tier IS NOT NULL
+    AND TRIM(o.service_tier) != ''
+    AND o.service_tier = LOWER(TRIM(o.service_tier))
+    AND o.service_tier != 'standard'
+    AND o.context_tier_threshold_tokens IS NOT NULL
+    AND o.context_tier_threshold_tokens >= 0
+    AND o.pricing_source IS NOT NULL
+    AND TRIM(o.pricing_source) != ''
+    AND o.priority IS NOT NULL
+    AND o.priority >= 100
+    AND o.effective_from IS NOT NULL
+    AND (o.effective_to IS NULL OR o.effective_to > o.effective_from)
+    AND o.input_per_1m IS NOT NULL
+    AND o.input_per_1m >= CAST(0 AS BIGNUMERIC)
+    AND o.output_per_1m IS NOT NULL
+    AND o.output_per_1m >= CAST(0 AS BIGNUMERIC)
+    AND (o.cache_read_per_1m IS NULL OR o.cache_read_per_1m >= CAST(0 AS BIGNUMERIC))
+    AND (o.cache_write_5m_per_1m IS NULL OR o.cache_write_5m_per_1m >= CAST(0 AS BIGNUMERIC))
+    AND (o.cache_write_1h_per_1m IS NULL OR o.cache_write_1h_per_1m >= CAST(0 AS BIGNUMERIC))
+    AND (o.speed_multiplier IS NULL OR o.speed_multiplier > CAST(0 AS BIGNUMERIC))
+),
+overlap_checked AS (
+  SELECT
+    v.*,
+    MAX(v.effective_to_bound) OVER (
+      PARTITION BY v.model_key, v.service_tier, v.context_tier_threshold_tokens, v.priority
+      ORDER BY v.effective_from ASC, v.effective_to_bound ASC, v.input_per_1m ASC, v.output_per_1m ASC
+      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+    ) AS prev_max_effective_to,
+    LEAD(v.effective_from) OVER (
+      PARTITION BY v.model_key, v.service_tier, v.context_tier_threshold_tokens, v.priority
+      ORDER BY v.effective_from ASC, v.effective_to_bound ASC, v.input_per_1m ASC, v.output_per_1m ASC
+    ) AS next_effective_from
+  FROM valid_rows AS v
+)
+SELECT
+  model_key,
+  provider,
+  service_tier,
+  context_tier_threshold_tokens,
+  effective_from,
+  effective_to,
+  input_per_1m,
+  output_per_1m,
+  cache_read_per_1m,
+  cache_write_5m_per_1m,
+  cache_write_1h_per_1m,
+  speed_multiplier,
+  pricing_source,
+  priority,
+  notes,
+  updated_at,
+  (
+    COALESCE(prev_max_effective_to > effective_from, FALSE)
+    OR COALESCE(next_effective_from < effective_to_bound, FALSE)
+  ) AS is_ambiguous
+FROM overlap_checked

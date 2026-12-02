@@ -1,10 +1,18 @@
--- Per-run priced usage with single-track precedence and all-or-nothing cost
--- honesty (contract C6, C7 P8.3b; design §5.6 item 4; pkg/pricing.AggregateGroup).
+-- Per-run priced usage built on usage_best keys + usage_priced with
+-- all-or-nothing cost honesty and saturating INT64 token sums
+-- (contract C6, C7 P8.3b; design §5.6 item 4; pkg/pricing.AggregateGroup).
 --
--- Track selection:
---   Applies usage_source_precedence per (hub_id, run_id) identically to
---   usage_best so Track 1 and Track 2 are never summed. Single-track fallback
---   is flagged with source_fallback = TRUE. Unknown harnesses default to 't1'.
+-- Track selection (O5):
+--   Joins usage_best to usage_priced on the natural row key
+--   (hub_id, track, run_id, row_key, event_ts) rather than reading
+--   usage_source_precedence directly, so single-track precedence and
+--   source_fallback stay strictly aligned with usage_best.
+--
+-- Overflow safety (R1):
+--   All INT64 token/call sums are accumulated in BIGNUMERIC and saturated at
+--   INT64 bounds (matching Go pkg/pricing.AggregateGroup's addInt64Checked
+--   saturation at math.MaxInt64 = 9223372036854775807) so a single corrupt
+--   overflow row never aborts hub-wide queries.
 --
 -- All-or-nothing cost honesty (matches pkg/pricing.AggregateGroup):
 --   - total_cost_usd is NULL whenever any token-bearing (summable_tokens > 0)
@@ -12,53 +20,19 @@
 --   - Valid zero-token unpriced rows do not poison total_cost_usd.
 --   - priced_subtotal_usd, priced_rows, unpriced_rows, unpriced_tokens, and
 --     cache_savings_usd are always populated.
---
--- Cost / bytes-scanned note: reads usage_priced (which scans usage_rows).
--- Filter on first_event_ts / last_event_ts or query usage_priced with an
--- event_ts predicate for partition pruning on large datasets.
 
-WITH run_tracks AS (
-  SELECT
-    u.hub_id,
-    u.run_id,
-    COALESCE(
-      ANY_VALUE(p.preferred_track),
-      't1'
-    ) AS preferred_track,
-    LOGICAL_OR(u.track = 't1') AS has_t1,
-    LOGICAL_OR(u.track = 't2') AS has_t2
-  FROM `${project_id}.${dataset_id}.usage_priced` AS u
-  LEFT JOIN `${project_id}.${dataset_id}.usage_source_precedence` AS p
-    ON p.harness = u.harness
-  GROUP BY u.hub_id, u.run_id
-),
-run_selected_track AS (
-  SELECT
-    hub_id,
-    run_id,
-    CASE
-      WHEN preferred_track = 't2' AND has_t2 THEN 't2'
-      WHEN preferred_track = 't1' AND has_t1 THEN 't1'
-      WHEN has_t2 THEN 't2'
-      ELSE 't1'
-    END AS selected_track,
-    CASE
-      WHEN preferred_track = 't2' AND has_t2 THEN FALSE
-      WHEN preferred_track = 't1' AND has_t1 THEN FALSE
-      ELSE TRUE
-    END AS source_fallback
-  FROM run_tracks
-),
-selected_rows AS (
+WITH selected_rows AS (
   SELECT
     u.*,
-    rt.selected_track,
-    rt.source_fallback
-  FROM `${project_id}.${dataset_id}.usage_priced` AS u
-  INNER JOIN run_selected_track AS rt
-    ON rt.hub_id = u.hub_id
-    AND rt.run_id = u.run_id
-    AND rt.selected_track = u.track
+    b.track AS selected_track,
+    b.source_fallback
+  FROM `${project_id}.${dataset_id}.usage_best` AS b
+  INNER JOIN `${project_id}.${dataset_id}.usage_priced` AS u
+    ON u.hub_id = b.hub_id
+    AND u.track = b.track
+    AND u.run_id = b.run_id
+    AND u.row_key = b.row_key
+    AND u.event_ts = b.event_ts
 ),
 run_agg AS (
   SELECT
@@ -71,21 +45,23 @@ run_agg AS (
     ARRAY_AGG(harness_config IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS harness_config,
     ANY_VALUE(selected_track) AS selected_track,
     LOGICAL_OR(source_fallback) AS source_fallback,
-    SUM(COALESCE(calls, 0)) AS calls,
-    SUM(COALESCE(input, 0)) AS input,
-    SUM(COALESCE(output, 0)) AS output,
-    SUM(COALESCE(cache_read, 0)) AS cache_read,
-    SUM(COALESCE(cache_write, 0)) AS cache_write,
-    SUM(COALESCE(cache_write_1h, 0)) AS cache_write_1h,
-    SUM(COALESCE(reasoning, 0)) AS reasoning,
-    SUM(summable_tokens) AS summable_tokens,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(calls, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS calls,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(input, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS input,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(output, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS output,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(cache_read, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_read,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(cache_write, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_write,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(cache_write_1h, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_write_1h,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(reasoning, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS reasoning,
+    CAST(LEAST(COALESCE(SUM(CAST(summable_tokens AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC)) AS INT64) AS summable_tokens,
     COUNT(*) AS total_rows,
     COUNTIF(cost_source != 'unpriced' AND total_cost_usd IS NOT NULL) AS priced_rows,
     COUNTIF(cost_source = 'unpriced' AND (summable_tokens > 0 OR malformed)) AS unpriced_rows,
     COUNTIF(cost_source = 'unpriced' AND summable_tokens = 0 AND NOT malformed) AS zero_token_unpriced_rows,
-    COALESCE(
-      SUM(IF(cost_source = 'unpriced' AND summable_tokens > 0, summable_tokens, 0)),
-      0
+    CAST(
+      LEAST(
+        COALESCE(SUM(IF(cost_source = 'unpriced' AND summable_tokens > 0, CAST(summable_tokens AS BIGNUMERIC), CAST(0 AS BIGNUMERIC))), CAST(0 AS BIGNUMERIC)),
+        CAST(9223372036854775807 AS BIGNUMERIC)
+      ) AS INT64
     ) AS unpriced_tokens,
     COALESCE(
       SUM(IF(cost_source != 'unpriced' AND total_cost_usd IS NOT NULL, total_cost_usd, CAST(0 AS BIGNUMERIC))),

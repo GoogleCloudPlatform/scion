@@ -1,5 +1,5 @@
 -- Anti-fan-out task-level priced usage rollup with all-or-nothing cost honesty
--- (contract C6, C7 P8.3b; design §5.6 items 3-4).
+-- and saturating INT64 token sums (contract C6, C7 P8.3b; design §5.6 items 3-4).
 --
 -- Joins pre-aggregated usage_priced_by_run to agent_dim_current (final labels)
 -- and agent_runs without label fan-out, preserving all-or-nothing cost honesty:
@@ -7,9 +7,8 @@
 --     in the task; otherwise equals priced_subtotal_usd.
 --   - priced_subtotal_usd, priced_rows, unpriced_rows, unpriced_tokens, and
 --     cache_savings_usd are always populated.
---
--- Cost / bytes-scanned note: reads usage_priced_by_run, agent_dim_current,
--- and agent_runs.
+--   - Token/call sums are accumulated in BIGNUMERIC and saturated at INT64
+--     bounds (matching Go AggregateGroup's addInt64Checked saturation).
 
 WITH run_enriched AS (
   SELECT
@@ -81,19 +80,19 @@ task_agg AS (
     ARRAY_AGG(pr_label IGNORE NULLS ORDER BY pr_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS pr_label,
     COUNT(DISTINCT run_id) AS run_count,
     COUNT(DISTINCT agent_id) AS agent_count,
-    SUM(calls) AS calls,
-    SUM(input) AS input,
-    SUM(output) AS output,
-    SUM(cache_read) AS cache_read,
-    SUM(cache_write) AS cache_write,
-    SUM(cache_write_1h) AS cache_write_1h,
-    SUM(reasoning) AS reasoning,
-    SUM(summable_tokens) AS summable_tokens,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(calls AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS calls,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(input AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS input,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(output AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS output,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(cache_read AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_read,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(cache_write AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_write,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(cache_write_1h AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_write_1h,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(reasoning AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS reasoning,
+    CAST(LEAST(COALESCE(SUM(CAST(summable_tokens AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC)) AS INT64) AS summable_tokens,
     SUM(total_rows) AS total_rows,
     SUM(priced_rows) AS priced_rows,
     SUM(unpriced_rows) AS unpriced_rows,
     SUM(zero_token_unpriced_rows) AS zero_token_unpriced_rows,
-    SUM(unpriced_tokens) AS unpriced_tokens,
+    CAST(LEAST(COALESCE(SUM(CAST(unpriced_tokens AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC)) AS INT64) AS unpriced_tokens,
     SUM(priced_subtotal_usd) AS priced_subtotal_usd,
     SUM(cache_savings_usd) AS cache_savings_usd,
     MIN(started_at) AS started_at,

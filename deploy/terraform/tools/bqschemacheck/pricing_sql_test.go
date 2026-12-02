@@ -23,6 +23,8 @@ import (
 )
 
 var p83bPricingViewTemplates = []string{
+	"model_price_overrides_effective.sql.tftpl",
+	"model_price_overrides_issues.sql.tftpl",
 	"usage_priced.sql.tftpl",
 	"usage_priced_by_run.sql.tftpl",
 	"usage_priced_by_task.sql.tftpl",
@@ -157,6 +159,8 @@ func TestPricingViewSQLTemplatesRenderAndReferenceKnownRelations(t *testing.T) {
 		"usage_best",
 		"usage_reconciliation",
 		"usage_by_task",
+		"model_price_overrides_effective",
+		"model_price_overrides_issues",
 		"usage_priced",
 		"usage_priced_by_run",
 		"usage_priced_by_task",
@@ -200,6 +204,12 @@ func TestPricingViewSQLTemplatesRenderAndReferenceKnownRelations(t *testing.T) {
 				if strings.HasPrefix(rel, "raw_") {
 					t.Errorf("%s must read from curated/view/pricing relations, not raw table %q", tmpl, rel)
 				}
+				if rel == "usage_source_precedence" {
+					t.Errorf("%s must not read usage_source_precedence directly (O5: join usage_best instead)", tmpl)
+				}
+			}
+			if strings.Contains(execSQL, "ROW_NUMBER() OVER ()") {
+				t.Errorf("%s must not use nondeterministic ROW_NUMBER() OVER () (C1)", tmpl)
 			}
 		})
 	}

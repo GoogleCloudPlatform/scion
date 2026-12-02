@@ -191,6 +191,9 @@ def bq_field_to_type(field: dict[str, Any]):
             "BOOLEAN": TypeKind.TYPE_BOOL,
             "BOOL": TypeKind.TYPE_BOOL,
             "TIMESTAMP": TypeKind.TYPE_TIMESTAMP,
+            "DATE": TypeKind.TYPE_DATE,
+            "NUMERIC": TypeKind.TYPE_NUMERIC,
+            "BIGNUMERIC": TypeKind.TYPE_BIGNUMERIC,
         }
         base = TypeFactory.create_simple_type(kind_map[t])
     if mode == "REPEATED":

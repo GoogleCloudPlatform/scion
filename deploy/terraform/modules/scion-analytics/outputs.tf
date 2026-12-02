@@ -124,16 +124,18 @@ output "warehouse_pricing_table_ids" {
   } : {}
 }
 
-output "warehouse_pricing_seed_job_ids" {
-  description = "Map of pricing snapshot dates to BigQuery seed job IDs (empty map when enable_warehouse = false)."
-  value       = { for k, j in google_bigquery_job.warehouse_pricing_seed : k => j.job_id }
+output "warehouse_pricing_seed_job_id" {
+  description = "BigQuery job ID for the single combined idempotent pricing catalog seed job, or null when enable_warehouse = false."
+  value       = var.enable_warehouse ? google_bigquery_job.warehouse_pricing_seed[0].job_id : null
 }
 
 output "warehouse_pricing_view_ids" {
   description = "Map of pricing view names to BigQuery view table IDs (empty map when enable_warehouse = false)."
   value = var.enable_warehouse ? {
-    usage_priced         = google_bigquery_table.view_usage_priced[0].table_id
-    usage_priced_by_run  = google_bigquery_table.view_usage_priced_by_run[0].table_id
-    usage_priced_by_task = google_bigquery_table.view_usage_priced_by_task[0].table_id
+    model_price_overrides_effective = google_bigquery_table.view_model_price_overrides_effective[0].table_id
+    model_price_overrides_issues    = google_bigquery_table.view_model_price_overrides_issues[0].table_id
+    usage_priced                    = google_bigquery_table.view_usage_priced[0].table_id
+    usage_priced_by_run             = google_bigquery_table.view_usage_priced_by_run[0].table_id
+    usage_priced_by_task            = google_bigquery_table.view_usage_priced_by_task[0].table_id
   } : {}
 }
