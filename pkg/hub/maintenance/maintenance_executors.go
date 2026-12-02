@@ -549,26 +549,22 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 	plan.bin = filepath.Join(tmpDir, "scion")
 	plan.ldflags = GitBuildLDFlags(commit, time.Now())
-	if err := runRebuildSteps(ctx, logger, rebuildBuild, plan); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(logger, "==> Verifying the build\n")
-	if err := VerifyGitBuild(ctx, plan.bin, commit, logger); err != nil {
-		return fmt.Errorf("verification failed: %w", err)
-	}
 
-	// ── Preflight checks on the newly built binary (Slice 2b) ───────────
-	if err := e.runPreflightStage(ctx, logger, plan.bin); err != nil {
-		return err
-	}
-
-	// ── Database snapshot, before anything changes ──────────────────────
+	// ── Database snapshot (concurrent with build and verify) ────────────
 	// As for update-binary (design D4). It is what "Restoring after a
 	// failed update" restores, including after a Git build the
-	// boot-failure guard leaves stopped. On the run ctx: VACUUM INTO of a
-	// large database can take a while.
-	snapshot, err := takeUpdateSnapshot(ctx, e.snapshots, e.current, logger, "hub.maintenance.rebuild-server",
+	// boot-failure guard leaves stopped.
+	buildCtx, cancelBuild := context.WithCancel(ctx)
+	snap := startUpdateSnapshot(ctx, cancelBuild, e.snapshots, e.current, "hub.maintenance.rebuild-server",
 		"The rebuild goes ahead without one.")
+
+	buildErr := e.buildAndVerify(buildCtx, logger, plan, commit)
+	if buildErr != nil && buildCtx.Err() != nil && !errors.Is(buildErr, buildCtx.Err()) {
+		buildErr = fmt.Errorf("%w: %w", buildErr, buildCtx.Err())
+	}
+	cancelBuild()
+
+	snapshot, err := snap.finish(ctx, logger, buildErr)
 	if err != nil {
 		return err
 	}
@@ -665,6 +661,19 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 	}
 	log.Info("Server rebuild installed, restart requested", "from", e.current, "to", name)
 	return nil
+}
+
+// buildAndVerify runs the rebuild build steps, verifies the built binary, and
+// runs the Slice 2b preflight stage on it.
+func (e *RebuildServerExecutor) buildAndVerify(ctx context.Context, logger io.Writer, plan rebuildPlan, commit string) error {
+	if err := runRebuildSteps(ctx, logger, rebuildBuild, plan); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(logger, "==> Verifying the build\n")
+	if err := VerifyGitBuild(ctx, plan.bin, commit, logger); err != nil {
+		return fmt.Errorf("verification failed: %w", err)
+	}
+	return e.runPreflightStage(ctx, logger, plan.bin)
 }
 
 // checkUnit compares the installed systemd unit with the template in the

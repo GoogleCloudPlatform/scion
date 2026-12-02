@@ -271,8 +271,11 @@ func TestPluginLockstep_VerificationFailsClosed(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "nothing was installed") {
 				t.Fatalf("err = %v, want %q\n%s", err, tc.wantErr, log.String())
 			}
-			if !slices.Equal(inst.calls, []string{"preflight"}) {
-				t.Fatalf("calls = %v, want preflight only", inst.calls)
+			// The database snapshot runs concurrently with download/plugin
+			// preparation, so "snapshot" may be recorded before cancellation,
+			// but no stage/activate/restart call may happen.
+			if !slices.Equal(inst.calls, []string{"preflight"}) && !slices.Equal(inst.calls, []string{"preflight", "snapshot"}) {
+				t.Fatalf("calls = %v, want preflight (and optionally snapshot) only", inst.calls)
 			}
 			wantFile(t, filepath.Join(dir, "scion-plugin-telegram"), "telegram 22")
 			noStaging(t, dir)

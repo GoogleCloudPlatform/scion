@@ -487,3 +487,43 @@ func TestSQLiteSnapshotter_LogsNoDSN(t *testing.T) {
 		}
 	}
 }
+
+// TestSQLiteSnapshotter_CanceledContextLeavesNoPartial verifies that canceling
+// the snapshot context aborts promptly with context.Canceled, leaves no
+// leftover ".partial" file, and closes the private source connection.
+func TestSQLiteSnapshotter_CanceledContextLeavesNoPartial(t *testing.T) {
+	file := openSnapshotTestDB(t)
+	dir := t.TempDir()
+	var held *sql.DB
+	s := NewSQLiteSnapshotter(SQLiteSnapshotOptions{
+		File:      file,
+		Dir:       dir,
+		FreeSpace: unlimitedFreeSpace,
+		Now:       snapshotTestClock(),
+		OpenDB: func(f string) (*sql.DB, error) {
+			db, err := openSnapshotSource(f)
+			held = db
+			return db, err
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := s.Snapshot(ctx, "nightly-20261023", &bytes.Buffer{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Snapshot with canceled ctx: err = %v, want context.Canceled", err)
+	}
+	entries, rerr := os.ReadDir(dir)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("leftover files in snapshot dir after cancel: %v", entries)
+	}
+	if held != nil {
+		if perr := held.Ping(); perr == nil || perr.Error() != "sql: database is closed" {
+			t.Fatalf("source connection after canceled Snapshot: Ping err = %v, want sql: database is closed", perr)
+		}
+	}
+}

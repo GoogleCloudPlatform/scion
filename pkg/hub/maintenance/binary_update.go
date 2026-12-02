@@ -29,6 +29,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/preflight"
@@ -256,7 +257,8 @@ type BinaryUpdateOptions struct {
 //     plugins installed in PluginDir (preparePlugins; plugin lockstep,
 //     design D6), with the same pin, SHA256SUMS and caps;
 //  7. snapshot the database (DBSnapshotter; skipped, with a log line, when
-//     unsupported) and pass its path to the before-restart hook;
+//     unsupported) concurrently with steps 4–6, join it before staging, and
+//     pass its path to the before-restart hook;
 //  8. Installer.Stage, plugin retention under releases/<tag>/plugins/
 //     (PluginRetainer installers), Installer.Activate, the plugin swap,
 //     the before-restart hook, Installer.Restart. If the plugin swap, the
@@ -590,54 +592,22 @@ func (e *BinaryUpdateExecutor) RunWithBeforeRestart(ctx context.Context, logger 
 	}
 	log.Info("Starting binary update", "from", e.current, "to", target, "installer", e.installer.Name())
 
+	// ── Database snapshot (concurrent with download and verify) ─────────
+	// Starts once the target release is validated and runs on the run ctx
+	// (VACUUM INTO of a large database can take a while), overlapping with
+	// download, extraction, verification and plugin lockstep. Joined before
+	// staging so nothing changes until the snapshot has completed.
+	snap := startUpdateSnapshot(ctx, cancel, e.snapshots, e.current, "hub.maintenance.update-binary",
+		"Upgrades go ahead without one; downgrades are refused.")
+
 	// ── Checksum, then download and verify ──────────────────────────────
-	client := downloadClient(e.httpClient)
-	_, _ = fmt.Fprintf(logger, "\n==> Fetching %s\n", ChecksumsAssetName)
-	var sums bytes.Buffer
-	if _, err := fetchCapped(dlCtx, client, sumsAsset.URL, maxChecksumsSize, &sums); err != nil {
-		return fmt.Errorf("fetch %s: %w", ChecksumsAssetName, err)
-	}
-	expected, err := ExpectedChecksum(sums.Bytes(), assetName)
-	if err != nil {
-		return fmt.Errorf("checksum verification failed: %w", err)
-	}
-
-	tmpDir, err := os.MkdirTemp("", "scion-update-*")
-	if err != nil {
-		return fmt.Errorf("create temp directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	_, _ = fmt.Fprintf(logger, "\n==> Downloading %s\n", binAsset.URL)
-	tarballPath := filepath.Join(tmpDir, assetName)
-	actual, n, err := downloadHashed(dlCtx, client, binAsset.URL, tarballPath, e.maxBytes)
-	if err != nil {
-		return fmt.Errorf("download failed: %w", err)
-	}
-	_, _ = fmt.Fprintf(logger, "Downloaded %d bytes\n", n)
-	if actual != expected {
-		return fmt.Errorf("checksum mismatch for %q: expected %s, got %s", assetName, expected, actual)
-	}
-	_, _ = fmt.Fprintf(logger, "Checksum verified for %s: %s\n", assetName, actual)
-
-	_, _ = fmt.Fprintf(logger, "\n==> Extracting and verifying binary\n")
-	bin, err := ExtractScionBinary(tarballPath, tmpDir, logger)
-	if err != nil {
-		return fmt.Errorf("extraction failed: %w", err)
-	}
-	if err := VerifyScionBinary(dlCtx, bin, target, logger); err != nil {
-		return fmt.Errorf("verification failed: %w", err)
-	}
-	plugins, err := e.preparePlugins(dlCtx, logger, client, rel, target, sums.Bytes(), tmpDir)
-	if err != nil {
-		return fmt.Errorf("broker plugin lockstep failed, nothing was installed: %w", err)
+	bin, plugins, tmpDir, dlErr := e.downloadAndVerify(dlCtx, logger, rel, target, assetName, binAsset, sumsAsset)
+	if tmpDir != "" {
+		defer func() { _ = os.RemoveAll(tmpDir) }()
 	}
 	cancel()
 
-	// ── Database snapshot, before anything changes ──────────────────────
-	// On the run ctx (the overall backstop): VACUUM INTO of a large
-	// database can take a while.
-	snapshot, err := e.snapshot(ctx, logger)
+	snapshot, err := snap.finish(ctx, logger, dlErr)
 	if err != nil {
 		return err
 	}
@@ -896,14 +866,138 @@ func (e *BinaryUpdateExecutor) CheckTarget(ctx context.Context, params map[strin
 	return e.checkTarget(ctx, target, rel, params)
 }
 
-// snapshot takes the database snapshot before an update and returns its
-// path. A hub that cannot snapshot (PostgreSQL) reaches here only for an
-// upgrade (admitDowngrade refuses older targets): it goes ahead without one
-// and says so in the run log. A failed snapshot fails the update before
-// anything is installed.
-func (e *BinaryUpdateExecutor) snapshot(ctx context.Context, logger io.Writer) (string, error) {
-	return takeUpdateSnapshot(ctx, e.snapshots, e.current, logger, "hub.maintenance.update-binary",
-		"Upgrades go ahead without one; downgrades are refused.")
+// downloadAndVerify fetches SHA256SUMS, downloads and verifies the release
+// tarball, extracts and verifies the scion binary, and prepares any lockstep
+// broker plugins. On error, any created tmpDir is still returned so the caller
+// can clean it up.
+func (e *BinaryUpdateExecutor) downloadAndVerify(
+	dlCtx context.Context,
+	logger io.Writer,
+	rel *Release,
+	target, assetName string,
+	binAsset, sumsAsset ReleaseAsset,
+) (bin string, plugins *pluginPlan, tmpDir string, err error) {
+	client := downloadClient(e.httpClient)
+	_, _ = fmt.Fprintf(logger, "\n==> Fetching %s\n", ChecksumsAssetName)
+	var sums bytes.Buffer
+	if _, err := fetchCapped(dlCtx, client, sumsAsset.URL, maxChecksumsSize, &sums); err != nil {
+		return "", nil, "", fmt.Errorf("fetch %s: %w", ChecksumsAssetName, err)
+	}
+	expected, err := ExpectedChecksum(sums.Bytes(), assetName)
+	if err != nil {
+		return "", nil, "", fmt.Errorf("checksum verification failed: %w", err)
+	}
+
+	tmpDir, err = os.MkdirTemp("", "scion-update-*")
+	if err != nil {
+		return "", nil, "", fmt.Errorf("create temp directory: %w", err)
+	}
+
+	_, _ = fmt.Fprintf(logger, "\n==> Downloading %s\n", binAsset.URL)
+	tarballPath := filepath.Join(tmpDir, assetName)
+	actual, n, err := downloadHashed(dlCtx, client, binAsset.URL, tarballPath, e.maxBytes)
+	if err != nil {
+		return "", nil, tmpDir, fmt.Errorf("download failed: %w", err)
+	}
+	_, _ = fmt.Fprintf(logger, "Downloaded %d bytes\n", n)
+	if actual != expected {
+		return "", nil, tmpDir, fmt.Errorf("checksum mismatch for %q: expected %s, got %s", assetName, expected, actual)
+	}
+	_, _ = fmt.Fprintf(logger, "Checksum verified for %s: %s\n", assetName, actual)
+
+	_, _ = fmt.Fprintf(logger, "\n==> Extracting and verifying binary\n")
+	bin, err = ExtractScionBinary(tarballPath, tmpDir, logger)
+	if err != nil {
+		return "", nil, tmpDir, fmt.Errorf("extraction failed: %w", err)
+	}
+	if err := VerifyScionBinary(dlCtx, bin, target, logger); err != nil {
+		return "", nil, tmpDir, fmt.Errorf("verification failed: %w", err)
+	}
+	plugins, err = e.preparePlugins(dlCtx, logger, client, rel, target, sums.Bytes(), tmpDir)
+	if err != nil {
+		return "", nil, tmpDir, fmt.Errorf("broker plugin lockstep failed, nothing was installed: %w", err)
+	}
+	return bin, plugins, tmpDir, nil
+}
+
+// asyncSnapshot runs takeUpdateSnapshot concurrently with the download/verify
+// or build/verify phase and joins it before staging (ptone/scion#7726).
+//
+// Its log output is buffered so the snapshot goroutine never races with the
+// main goroutine on logger and the "==> Database snapshot" section stays
+// intact when flushed on finish.
+type asyncSnapshot struct {
+	cancelSnap   context.CancelFunc
+	done         chan struct{}
+	canceledPeer atomic.Bool // true when a snapshot failure canceled the peer phase
+
+	// Written only by the snapshot goroutine before closing done; read by
+	// finish after <-done.
+	path string
+	err  error
+	log  bytes.Buffer
+}
+
+// startUpdateSnapshot starts takeUpdateSnapshot in a goroutine on a child of
+// ctx. If the snapshot fails, it calls cancelPeer (when non-nil) so an
+// in-flight download or build stops promptly instead of running to completion
+// only to be discarded. Callers MUST call finish on every return path so the
+// snapshot goroutine always exits before the caller returns.
+func startUpdateSnapshot(ctx context.Context, cancelPeer context.CancelFunc, snaps DBSnapshotter, from, subsystem, unsupportedNote string) *asyncSnapshot {
+	snapCtx, cancelSnap := context.WithCancel(ctx)
+	a := &asyncSnapshot{
+		cancelSnap: cancelSnap,
+		done:       make(chan struct{}),
+	}
+	go func() {
+		defer close(a.done)
+		path, err := takeUpdateSnapshot(snapCtx, snaps, from, &a.log, subsystem, unsupportedNote)
+		a.path = path
+		a.err = err
+		if err != nil && cancelPeer != nil && snapCtx.Err() == nil {
+			a.canceledPeer.Store(true)
+			cancelPeer()
+		}
+	}()
+	return a
+}
+
+// finish joins the snapshot goroutine, canceling it first when peerErr is
+// non-nil, flushes the buffered snapshot log to logger, and returns the
+// snapshot path and combined error.
+func (a *asyncSnapshot) finish(ctx context.Context, logger io.Writer, peerErr error) (string, error) {
+	var canceledSnap bool
+	if peerErr != nil {
+		canceledSnap = true
+		a.cancelSnap()
+	}
+	<-a.done
+	a.cancelSnap()
+	if a.log.Len() > 0 {
+		_, _ = io.Copy(logger, &a.log)
+	}
+	return a.path, combineSnapshotError(ctx, peerErr, a.err, canceledSnap, a.canceledPeer.Load())
+}
+
+// combineSnapshotError merges the peer (download/verify or build/verify) error
+// and the concurrent snapshot error. A context.Canceled error caused solely by
+// canceling the other branch is suppressed so the root cause is reported;
+// independent errors from both branches are joined.
+func combineSnapshotError(ctx context.Context, peerErr, snapErr error, canceledSnap, canceledPeer bool) error {
+	switch {
+	case peerErr == nil:
+		return snapErr
+	case snapErr == nil:
+		return peerErr
+	case ctx.Err() == nil && canceledPeer && errors.Is(peerErr, context.Canceled):
+		return snapErr
+	case ctx.Err() == nil && canceledSnap && !canceledPeer && errors.Is(snapErr, context.Canceled):
+		return peerErr
+	case ctx.Err() != nil && errors.Is(snapErr, ctx.Err()):
+		return peerErr
+	default:
+		return errors.Join(peerErr, snapErr)
+	}
 }
 
 // takeUpdateSnapshot takes the pre-update database snapshot (design D4)
