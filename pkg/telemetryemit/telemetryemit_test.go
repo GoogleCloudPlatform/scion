@@ -118,6 +118,14 @@ func TestCloudLoggingSinkEntry(t *testing.T) {
 	if len(fl.entries) != 1 {
 		t.Fatalf("entries = %d", len(fl.entries))
 	}
+	// Also verify CloudLoggingSink accepts an activity_changed lifecycle event.
+	const activityPayload = `{"schema_version":1,"event_type":"agent.lifecycle","event_id":"e2","producer_namespace":"scion-hub/h","event_ts":"2026-10-22T00:00:00Z","observed_ts":"2026-10-22T00:00:00Z","transition":"activity_changed","transition_revision":2,"metadata_revision":1,"activity":"completed","previous_activity":"working"}`
+	if err := s.Emit(context.Background(), []byte(activityPayload)); err != nil {
+		t.Fatalf("Emit activity_changed: %v", err)
+	}
+	if len(fl.entries) != 2 || fl.entries[1].Labels["event_type"] != "agent.lifecycle" {
+		t.Fatalf("activity_changed entry = %+v", fl.entries)
+	}
 	e := fl.entries[0]
 	if e.Severity != gcplog.Info {
 		t.Errorf("severity = %v, want INFO", e.Severity)
