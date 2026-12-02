@@ -21,6 +21,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 const analyticsExportJobName = "analytics-export"
@@ -47,6 +48,21 @@ func (s *Server) usageAnalyticsStreamLocked() *analyticsexport.UsageEventsStream
 		s.analyticsUsageStream = analyticsexport.NewUsageEventsStream(s.store)
 	}
 	return s.analyticsUsageStream
+}
+
+// lifecycleAnalyticsStreamLocked returns (lazily constructing on first call)
+// the lifecycle_events export stream when the store supports durable queues.
+// Caller must hold s.mu.
+func (s *Server) lifecycleAnalyticsStreamLocked() *analyticsexport.LifecycleEventsStream {
+	if s.analyticsLifecycleStream == nil && s.store != nil {
+		if dq, ok := s.store.(store.DurableQueueStore); ok {
+			s.analyticsLifecycleStream = analyticsexport.NewLifecycleEventsStream(
+				dq,
+				analyticsexport.WithLifecycleMetrics(s.analyticsExportMetricsLocked()),
+			)
+		}
+	}
+	return s.analyticsLifecycleStream
 }
 
 // analyticsExportMetricsLocked returns (lazily constructing on first call) the
@@ -90,6 +106,9 @@ func (s *Server) AnalyticsExporter() *analyticsexport.Exporter {
 	if stream := s.usageAnalyticsStreamLocked(); stream != nil {
 		exp.RegisterStream(stream)
 	}
+	if stream := s.lifecycleAnalyticsStreamLocked(); stream != nil {
+		exp.RegisterStream(stream)
+	}
 	s.analyticsExporter = exp
 	return s.analyticsExporter
 }
@@ -100,8 +119,12 @@ func (s *Server) AnalyticsExporter() *analyticsexport.Exporter {
 func (s *Server) analyticsExportHandler() func(ctx context.Context) {
 	return func(ctx context.Context) {
 		if !s.experimentEnabled(experiments.TokenomicsAnalyticsExport) {
+			s.mu.Lock()
+			s.lifecycleExportDepWarned = false
+			s.mu.Unlock()
 			return
 		}
+		s.checkLifecycleExportDependency(ctx)
 		exp := s.AnalyticsExporter()
 		if exp == nil {
 			s.mu.RLock()
@@ -120,23 +143,64 @@ func (s *Server) analyticsExportHandler() func(ctx context.Context) {
 	}
 }
 
+// checkLifecycleExportDependency logs and records a metric once when
+// tokenomics.analytics_export is enabled while hub.lifecycle_events is off,
+// because lifecycle event derivation requires hub.lifecycle_events.
+func (s *Server) checkLifecycleExportDependency(ctx context.Context) {
+	if s.experimentEnabled(experiments.LifecycleEvents) {
+		s.mu.Lock()
+		s.lifecycleExportDepWarned = false
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	if s.lifecycleExportDepWarned {
+		s.mu.Unlock()
+		return
+	}
+	s.lifecycleExportDepWarned = true
+	m := s.analyticsExportMetricsLocked()
+	s.mu.Unlock()
+
+	slog.Warn("analytics export: tokenomics.analytics_export is enabled but hub.lifecycle_events is off; lifecycle_events stream will not receive new events until hub.lifecycle_events is enabled")
+	if m != nil {
+		m.RecordFailure(ctx, analyticsexport.StreamLifecycleEvents, analyticsexport.StageDependencyDisabled)
+	}
+}
+
 func (s *Server) recordAnalyticsExportUnavailable(ctx context.Context, stage string) {
 	s.mu.Lock()
 	m := s.analyticsExportMetricsLocked()
-	stream := s.usageAnalyticsStreamLocked()
+	usageStream := s.usageAnalyticsStreamLocked()
+	lifecycleStream := s.lifecycleAnalyticsStreamLocked()
 	st := s.store
 	s.mu.Unlock()
-	if m == nil {
-		return
-	}
-	m.RecordFailure(ctx, analyticsexport.StreamUsageEvents, stage)
-	if stream != nil && st != nil {
-		now, err := st.DBNow(ctx)
-		if err != nil {
-			now = time.Now().UTC()
+
+	now := time.Now().UTC()
+	if st != nil {
+		if dbNow, err := st.DBNow(ctx); err == nil {
+			now = dbNow.UTC()
 		}
-		if lag, err := stream.UnexportedLag(ctx, now); err == nil {
-			m.RecordLag(ctx, analyticsexport.StreamUsageEvents, lag)
+	}
+	if m != nil {
+		m.RecordFailure(ctx, analyticsexport.StreamUsageEvents, stage)
+		if usageStream != nil {
+			if lag, err := usageStream.UnexportedLag(ctx, now); err == nil {
+				m.RecordLag(ctx, analyticsexport.StreamUsageEvents, lag)
+			}
+		}
+		if lifecycleStream != nil {
+			m.RecordFailure(ctx, analyticsexport.StreamLifecycleEvents, stage)
+			if lag, err := lifecycleStream.UnexportedLag(ctx, now); err == nil {
+				m.RecordLag(ctx, analyticsexport.StreamLifecycleEvents, lag)
+			}
+		}
+	}
+	// Still enforce durable queue bounds when object storage is unavailable so
+	// unexported lifecycle items cannot grow without bound.
+	if lifecycleStream != nil {
+		if err := lifecycleStream.Maintain(ctx, now); err != nil && m != nil {
+			m.RecordFailure(ctx, analyticsexport.StreamLifecycleEvents, analyticsexport.StageTrim)
 		}
 	}
 }
