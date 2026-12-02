@@ -35,8 +35,18 @@ func TestValidate_TelemetryAnalyticsExport(t *testing.T) {
 			doc:  `{"analytics_export":{}}`,
 		},
 		{
-			name: "zero lag window allowed",
-			doc:  `{"analytics_export":{"lag_window":"0s"}}`,
+			name: "minimum lag window 30s allowed",
+			doc:  `{"analytics_export":{"lag_window":"30s"}}`,
+		},
+		{
+			name:    "lag window below 30s floor rejected",
+			doc:     `{"analytics_export":{"lag_window":"29s"}}`,
+			wantErr: true,
+		},
+		{
+			name:    "zero lag window rejected",
+			doc:     `{"analytics_export":{"lag_window":"0s"}}`,
+			wantErr: true,
 		},
 		{
 			name:    "tick_interval below minimum rejected",

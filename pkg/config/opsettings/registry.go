@@ -1202,7 +1202,7 @@ func buildTelemetrySchema(defs map[string]interface{}) map[string]interface{} {
 					},
 					"lag_window": map[string]interface{}{
 						"type":        "string",
-						"description": "Commit-order safety lag for table-tailed streams (Go duration, e.g. 2m). Default 2m, min 0s, max 1h.",
+						"description": "Commit-order safety lag for table-tailed streams (Go duration, e.g. 2m). Default 2m, min 30s, max 1h.",
 					},
 				},
 				"additionalProperties": false,

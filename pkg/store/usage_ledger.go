@@ -753,9 +753,6 @@ type UsageAnalyticsExportState struct {
 	// Cursor is the highest (received_at, event_id) durably exported to object
 	// storage. Nil until the first batch has been written and acknowledged.
 	Cursor *UsageExportCursor `json:"cursor,omitempty"`
-	// LastRunAt is the UTC timestamp of the last completed export tick attempt
-	// (including empty ticks) so tick_interval gating survives restarts.
-	LastRunAt *time.Time `json:"last_run_at,omitempty"`
 	// LastExportAt is the UTC timestamp of the last non-empty object write.
 	LastExportAt *time.Time `json:"last_export_at,omitempty"`
 	// LastObjectKey is the object storage key of the last written batch.

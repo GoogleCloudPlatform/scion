@@ -149,7 +149,6 @@ func (s *UsageEventsStream) NextBatch(ctx context.Context, now time.Time, cfg Co
 			writtenAt := res.WrittenAt.UTC()
 			return s.store.SaveUsageAnalyticsExportState(ctx, &store.UsageAnalyticsExportState{
 				Cursor:        nextCursor,
-				LastRunAt:     &writtenAt,
 				LastExportAt:  &writtenAt,
 				LastObjectKey: res.ObjectPath,
 			})

@@ -29,6 +29,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -165,7 +167,8 @@ func TestAnalyticsExport_RetentionGuard_ExperimentOffVsOnAndFailure(t *testing.T
 		// 1. Export fails -> cursor remains nil -> retention must NOT delete any rows.
 		exp := srv.AnalyticsExporter()
 		require.NotNil(t, exp)
-		expRepFail := exp.RunTick(ctx, analyticsexport.Config{BatchSize: 2, LagWindow: 2 * time.Minute, TickInterval: 0})
+		oneBatchCfg := analyticsexport.Config{BatchSize: 2, LagWindow: 2 * time.Minute, TickInterval: 0, MaxBatchesPerTick: 1}
+		expRepFail := exp.RunTick(ctx, oneBatchCfg)
 		require.Len(t, expRepFail.Streams, 1)
 		require.Error(t, expRepFail.Streams[0].Err)
 
@@ -191,12 +194,12 @@ func TestAnalyticsExport_RetentionGuard_ExperimentOffVsOnAndFailure(t *testing.T
 
 		// 2. Export succeeds for first 2 rows, then fails before exporting the remaining 2.
 		toggleStore.fail.Store(false)
-		expRep1 := exp.RunTick(ctx, analyticsexport.Config{BatchSize: 2, LagWindow: 2 * time.Minute, TickInterval: 0})
+		expRep1 := exp.RunTick(ctx, oneBatchCfg)
 		require.NoError(t, expRep1.Streams[0].Err)
 		assert.Equal(t, 2, expRep1.Streams[0].RowsExported)
 
 		toggleStore.fail.Store(true)
-		expRep2Fail := exp.RunTick(ctx, analyticsexport.Config{BatchSize: 2, LagWindow: 2 * time.Minute, TickInterval: 0})
+		expRep2Fail := exp.RunTick(ctx, oneBatchCfg)
 		require.Error(t, expRep2Fail.Streams[0].Err)
 
 		// Reset retention pass state so Run executes again immediately.
@@ -220,7 +223,7 @@ func TestAnalyticsExport_RetentionGuard_ExperimentOffVsOnAndFailure(t *testing.T
 
 		// 3. Export recovers and exports the remaining 2 rows -> retention now deletes them.
 		toggleStore.fail.Store(false)
-		expRep3 := exp.RunTick(ctx, analyticsexport.Config{BatchSize: 2, LagWindow: 2 * time.Minute, TickInterval: 0})
+		expRep3 := exp.RunTick(ctx, oneBatchCfg)
 		require.NoError(t, expRep3.Streams[0].Err)
 		assert.Equal(t, 2, expRep3.Streams[0].RowsExported)
 
@@ -270,4 +273,54 @@ func TestAnalyticsExport_AdminSettingsLiveApplyAndValidation(t *testing.T) {
 	assert.Equal(t, 10*time.Minute, got.TickInterval)
 	assert.Equal(t, 2000, got.BatchSize)
 	assert.Equal(t, 90*time.Second, got.LagWindow)
+}
+
+func TestAnalyticsExport_StorageUnavailableRecordsFailureAndLag(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setAnalyticsExportExperimentsForTest(t, srv, true, true)
+	srv.SetStorage(nil)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	seedExpiredUsageEventsForExportRetentionTest(t, st, srv.HubID(), 1, now.Add(-time.Hour), now.Add(-5*time.Minute))
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	m, err := analyticsexport.NewMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+	srv.mu.Lock()
+	srv.analyticsExportMetrics = m
+	srv.mu.Unlock()
+
+	srv.analyticsExportHandler()(ctx)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+
+	var sawStorageUnavailable bool
+	var sawLag bool
+	for _, sm := range rm.ScopeMetrics {
+		for _, metricItem := range sm.Metrics {
+			switch metricItem.Name {
+			case analyticsexport.MetricFailuresTotal:
+				sum, ok := metricItem.Data.(metricdata.Sum[int64])
+				if !ok {
+					continue
+				}
+				for _, dp := range sum.DataPoints {
+					stage, hasStage := dp.Attributes.Value("stage")
+					if hasStage && stage.AsString() == analyticsexport.StageStorageUnavailable && dp.Value == 1 {
+						sawStorageUnavailable = true
+					}
+				}
+			case analyticsexport.MetricLagSeconds:
+				g, ok := metricItem.Data.(metricdata.Gauge[float64])
+				if ok && len(g.DataPoints) > 0 && g.DataPoints[0].Value >= 290 {
+					sawLag = true
+				}
+			}
+		}
+	}
+	assert.True(t, sawStorageUnavailable, "expected failures_total with stage=storage_unavailable")
+	assert.True(t, sawLag, "expected lag_seconds gauge to be recorded when storage is unavailable")
 }

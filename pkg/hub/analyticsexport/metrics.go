@@ -36,10 +36,11 @@ const (
 
 // Failure stages recorded on MetricFailuresTotal.
 const (
-	StageFetch  = "fetch"
-	StageEncode = "encode"
-	StageWrite  = "write"
-	StageAck    = "ack"
+	StageFetch              = "fetch"
+	StageEncode             = "encode"
+	StageWrite              = "write"
+	StageAck                = "ack"
+	StageStorageUnavailable = "storage_unavailable"
 )
 
 // Metrics holds the OTel instruments for the Hub analytics exporter.
@@ -103,6 +104,16 @@ func (m *Metrics) recordExport(ctx context.Context, stream string, rows int) {
 	attrs := metric.WithAttributes(attribute.String("stream", stream))
 	m.rowsTotal.Add(ctx, int64(rows), attrs)
 	m.objectsTotal.Add(ctx, 1, attrs)
+}
+
+// RecordFailure increments MetricFailuresTotal for stream and stage.
+func (m *Metrics) RecordFailure(ctx context.Context, stream, stage string) {
+	m.recordFailure(ctx, stream, stage)
+}
+
+// RecordLag records MetricLagSeconds for stream.
+func (m *Metrics) RecordLag(ctx context.Context, stream string, lag time.Duration) {
+	m.recordLag(ctx, stream, lag)
 }
 
 func (m *Metrics) recordFailure(ctx context.Context, stream, stage string) {

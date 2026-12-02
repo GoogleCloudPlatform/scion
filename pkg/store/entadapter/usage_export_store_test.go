@@ -52,7 +52,6 @@ func TestUsageAnalyticsExportState_RoundTrip(t *testing.T) {
 	expAt := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Microsecond)
 	err = cs.SaveUsageAnalyticsExportState(ctx, &store.UsageAnalyticsExportState{
 		Cursor:        &store.UsageExportCursor{ReceivedAt: curTS, EventID: "evt-001"},
-		LastRunAt:     &expAt,
 		LastExportAt:  &expAt,
 		LastObjectKey: "hub-1/analytics/v1/usage_events/dt=2026-06-01/01ARZ3NDEKTSV4RRFFQ69G5FAV.jsonl.gz",
 	})

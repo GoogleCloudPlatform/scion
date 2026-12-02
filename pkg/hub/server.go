@@ -3625,10 +3625,12 @@ type Server struct {
 	// usage tables (usage_retention.go).
 	usageRetention *UsageRetentionSweeper
 
-	// analyticsExporter and analyticsUsageStream hold the Hub-to-object-storage
-	// analytics export framework and usage_events stream (analytics_export.go).
-	analyticsExporter    *analyticsexport.Exporter
-	analyticsUsageStream *analyticsexport.UsageEventsStream
+	// analyticsExporter, analyticsUsageStream, and analyticsExportMetrics hold
+	// the Hub-to-object-storage analytics export framework and usage_events stream
+	// (analytics_export.go).
+	analyticsExporter      *analyticsexport.Exporter
+	analyticsUsageStream   *analyticsexport.UsageEventsStream
+	analyticsExportMetrics *analyticsexport.Metrics
 
 	// tokenBudgetEvaluator evaluates raw-token budget consumption after usage
 	// ingest commits (token_budget_evaluator.go).

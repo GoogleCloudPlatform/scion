@@ -49,10 +49,6 @@ func (s *UsageLedgerStore) GetUsageAnalyticsExportState(ctx context.Context) (*s
 	if st.Cursor != nil {
 		st.Cursor.ReceivedAt = st.Cursor.ReceivedAt.UTC()
 	}
-	if st.LastRunAt != nil {
-		t := st.LastRunAt.UTC()
-		st.LastRunAt = &t
-	}
 	if st.LastExportAt != nil {
 		t := st.LastExportAt.UTC()
 		st.LastExportAt = &t
@@ -73,10 +69,6 @@ func (s *UsageLedgerStore) SaveUsageAnalyticsExportState(ctx context.Context, st
 		// SQLite (nanoseconds) and PostgreSQL (microseconds).
 		curCopy.ReceivedAt = curCopy.ReceivedAt.UTC()
 		normalized.Cursor = &curCopy
-	}
-	if state.LastRunAt != nil {
-		t := state.LastRunAt.UTC().Truncate(time.Microsecond)
-		normalized.LastRunAt = &t
 	}
 	if state.LastExportAt != nil {
 		t := state.LastExportAt.UTC().Truncate(time.Microsecond)
@@ -117,13 +109,19 @@ func (s *UsageLedgerStore) ListUsageEventsForExport(ctx context.Context, after *
 	if after != nil {
 		afterTS := after.ReceivedAt.UTC()
 		if after.EventID != "" {
-			q = q.Where(usageevent.Or(
-				usageevent.ReceivedAtGT(afterTS),
-				usageevent.And(
-					usageevent.ReceivedAtEQ(afterTS),
-					usageevent.EventIDGT(after.EventID),
+			// Include the redundant sargable lower bound received_at >= afterTS
+			// so PostgreSQL can seek directly into the (received_at, event_id)
+			// index instead of scanning from the oldest retained row.
+			q = q.Where(
+				usageevent.ReceivedAtGTE(afterTS),
+				usageevent.Or(
+					usageevent.ReceivedAtGT(afterTS),
+					usageevent.And(
+						usageevent.ReceivedAtEQ(afterTS),
+						usageevent.EventIDGT(after.EventID),
+					),
 				),
-			))
+			)
 		} else {
 			q = q.Where(usageevent.ReceivedAtGT(afterTS))
 		}
@@ -148,13 +146,19 @@ func (s *UsageLedgerStore) OldestUnexportedUsageEventReceivedAt(ctx context.Cont
 	if after != nil {
 		afterTS := after.ReceivedAt.UTC()
 		if after.EventID != "" {
-			q = q.Where(usageevent.Or(
-				usageevent.ReceivedAtGT(afterTS),
-				usageevent.And(
-					usageevent.ReceivedAtEQ(afterTS),
-					usageevent.EventIDGT(after.EventID),
+			// Include the redundant sargable lower bound received_at >= afterTS
+			// so PostgreSQL can seek directly into the (received_at, event_id)
+			// index instead of scanning from the oldest retained row.
+			q = q.Where(
+				usageevent.ReceivedAtGTE(afterTS),
+				usageevent.Or(
+					usageevent.ReceivedAtGT(afterTS),
+					usageevent.And(
+						usageevent.ReceivedAtEQ(afterTS),
+						usageevent.EventIDGT(after.EventID),
+					),
 				),
-			))
+			)
 		} else {
 			q = q.Where(usageevent.ReceivedAtGT(afterTS))
 		}

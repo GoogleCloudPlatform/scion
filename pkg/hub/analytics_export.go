@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
@@ -32,9 +33,10 @@ func (s *Server) analyticsExportConfig() analyticsexport.Config {
 	s.mu.RUnlock()
 	resolved := ae.Resolve()
 	return analyticsexport.Config{
-		TickInterval: resolved.TickInterval,
-		BatchSize:    resolved.BatchSize,
-		LagWindow:    resolved.LagWindow,
+		TickInterval:      resolved.TickInterval,
+		BatchSize:         resolved.BatchSize,
+		LagWindow:         resolved.LagWindow,
+		MaxBatchesPerTick: analyticsexport.DefaultMaxBatchesPerTick,
 	}
 }
 
@@ -45,6 +47,20 @@ func (s *Server) usageAnalyticsStreamLocked() *analyticsexport.UsageEventsStream
 		s.analyticsUsageStream = analyticsexport.NewUsageEventsStream(s.store)
 	}
 	return s.analyticsUsageStream
+}
+
+// analyticsExportMetricsLocked returns (lazily constructing on first call) the
+// shared OTel metrics for analytics export. Caller must hold s.mu.
+func (s *Server) analyticsExportMetricsLocked() *analyticsexport.Metrics {
+	if s.analyticsExportMetrics == nil {
+		m, err := analyticsexport.NewMetrics(nil)
+		if err != nil {
+			slog.Warn("analytics export: failed to initialize OTel metrics", "error", err)
+			return nil
+		}
+		s.analyticsExportMetrics = m
+	}
+	return s.analyticsExportMetrics
 }
 
 // AnalyticsExporter returns (lazily constructing on first call) the Hub's
@@ -60,11 +76,13 @@ func (s *Server) AnalyticsExporter() *analyticsexport.Exporter {
 	if st == nil || s.store == nil {
 		return nil
 	}
-	exp, err := analyticsexport.NewExporter(
-		s.hubID,
-		st,
+	opts := []analyticsexport.Option{
 		analyticsexport.WithClock(s.store.DBNow),
-	)
+	}
+	if m := s.analyticsExportMetricsLocked(); m != nil {
+		opts = append(opts, analyticsexport.WithMetrics(m))
+	}
+	exp, err := analyticsexport.NewExporter(s.hubID, st, opts...)
 	if err != nil {
 		slog.Error("analytics export: failed to construct exporter", "error", err)
 		return nil
@@ -86,9 +104,31 @@ func (s *Server) analyticsExportHandler() func(ctx context.Context) {
 		}
 		exp := s.AnalyticsExporter()
 		if exp == nil {
+			s.recordAnalyticsStorageUnavailable(ctx)
 			slog.Warn("analytics export: enabled but Hub storage is not configured; skipping tick")
 			return
 		}
 		exp.RunTick(ctx, s.analyticsExportConfig())
+	}
+}
+
+func (s *Server) recordAnalyticsStorageUnavailable(ctx context.Context) {
+	s.mu.Lock()
+	m := s.analyticsExportMetricsLocked()
+	stream := s.usageAnalyticsStreamLocked()
+	st := s.store
+	s.mu.Unlock()
+	if m == nil {
+		return
+	}
+	m.RecordFailure(ctx, analyticsexport.StreamUsageEvents, analyticsexport.StageStorageUnavailable)
+	if stream != nil && st != nil {
+		now, err := st.DBNow(ctx)
+		if err != nil {
+			now = time.Now().UTC()
+		}
+		if lag, err := stream.UnexportedLag(ctx, now); err == nil {
+			m.RecordLag(ctx, analyticsexport.StreamUsageEvents, lag)
+		}
 	}
 }

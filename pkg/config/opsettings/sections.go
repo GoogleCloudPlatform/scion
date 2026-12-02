@@ -78,7 +78,7 @@ type TelemetryAnalyticsExportSettings struct {
 	BatchSize *int `json:"batch_size,omitempty"`
 	// LagWindow is the commit-order safety lag for table-tailed streams
 	// (only rows with received_at <= now - lag_window are eligible).
-	// Go duration string, e.g. "2m". Default 2m, min 0s, max 1h.
+	// Go duration string, e.g. "2m". Default 2m, min 30s, max 1h.
 	LagWindow string `json:"lag_window,omitempty"`
 }
 

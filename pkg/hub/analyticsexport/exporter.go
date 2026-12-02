@@ -32,28 +32,36 @@ import (
 
 // Default export parameters (matching opsettings defaults).
 const (
-	DefaultTickInterval = 5 * time.Minute
-	DefaultBatchSize    = 5000
-	DefaultLagWindow    = 2 * time.Minute
+	DefaultTickInterval      = 5 * time.Minute
+	DefaultBatchSize         = 5000
+	DefaultLagWindow         = 2 * time.Minute
+	DefaultMaxBatchesPerTick = 10
 )
 
 // Config controls one export tick across registered streams.
 type Config struct {
-	// TickInterval is the minimum interval between export runs per stream.
-	// Zero disables interval gating (always run on call; useful in tests).
+	// TickInterval is the minimum interval between export runs per stream at
+	// steady state. When a stream returns a full batch (len(Rows) >= BatchSize),
+	// catch-up mode bypasses TickInterval until a partial or empty batch is
+	// observed. Zero disables interval gating (useful in tests).
 	TickInterval time.Duration
 	// BatchSize is the maximum number of rows written per export object.
 	BatchSize int
 	// LagWindow is the commit-order safety lag for table-tailed streams.
 	LagWindow time.Duration
+	// MaxBatchesPerTick caps how many consecutive full batches a single stream
+	// may export within one RunTick call during catch-up so one tick cannot
+	// monopolize the singleton lock. Defaults to DefaultMaxBatchesPerTick.
+	MaxBatchesPerTick int
 }
 
 // DefaultConfig returns the compiled default export configuration.
 func DefaultConfig() Config {
 	return Config{
-		TickInterval: DefaultTickInterval,
-		BatchSize:    DefaultBatchSize,
-		LagWindow:    DefaultLagWindow,
+		TickInterval:      DefaultTickInterval,
+		BatchSize:         DefaultBatchSize,
+		LagWindow:         DefaultLagWindow,
+		MaxBatchesPerTick: DefaultMaxBatchesPerTick,
 	}
 }
 
@@ -66,6 +74,9 @@ func (c Config) normalized() Config {
 	}
 	if c.TickInterval < 0 {
 		c.TickInterval = 0
+	}
+	if c.MaxBatchesPerTick <= 0 {
+		c.MaxBatchesPerTick = DefaultMaxBatchesPerTick
 	}
 	return c
 }
@@ -83,9 +94,13 @@ type WriteResult struct {
 // Batch is one bounded slice of pre-serialized compact JSON rows from a Stream.
 // Ack commits stream progress (advancing a durable cursor or completing leased
 // durable queue items) and is called ONLY after the object write succeeds.
+// Release is an optional hook called on any non-ack failure exit after
+// NextBatch returned rows (encode, upload, or ack error) so leased streams
+// (such as durable_queue_items) can release leases and record failure attempts.
 type Batch struct {
-	Rows [][]byte
-	Ack  func(ctx context.Context, res WriteResult) error
+	Rows    [][]byte
+	Ack     func(ctx context.Context, res WriteResult) error
+	Release func(ctx context.Context, err error)
 }
 
 // Stream is one logical analytics export stream (e.g. "usage_events",
@@ -113,16 +128,19 @@ type LastExportTimeProvider interface {
 
 // StreamRunReport summarizes one stream's outcome during a RunTick call.
 type StreamRunReport struct {
-	Stream        string
-	Skipped       bool
-	SkippedReason string
-	RowsExported  int
-	ObjectPath    string
-	BytesRaw      int
-	BytesGzip     int
-	Lag           time.Duration
-	Stage         string
-	Err           error
+	Stream          string
+	Skipped         bool
+	SkippedReason   string
+	RowsExported    int
+	BatchesExported int
+	ObjectPath      string
+	ObjectPaths     []string
+	BytesRaw        int
+	BytesGzip       int
+	Lag             time.Duration
+	CatchingUp      bool
+	Stage           string
+	Err             error
 }
 
 // RunReport summarizes one RunTick across all registered streams.
@@ -180,9 +198,10 @@ type Exporter struct {
 	ulidFn  func(time.Time) (string, error)
 	logger  *slog.Logger
 
-	mu       sync.Mutex
-	streams  []Stream
-	lastTick map[string]time.Time
+	mu         sync.Mutex
+	streams    []Stream
+	lastTick   map[string]time.Time
+	catchingUp map[string]bool
 }
 
 // NewExporter constructs an Exporter targeting hubID and st.
@@ -194,12 +213,13 @@ func NewExporter(hubID string, st storage.Storage, opts ...Option) (*Exporter, e
 		return nil, fmt.Errorf("analytics exporter: storage is required")
 	}
 	e := &Exporter{
-		hubID:    hubID,
-		storage:  st,
-		nowFn:    func(context.Context) (time.Time, error) { return time.Now().UTC(), nil },
-		ulidFn:   NewULID,
-		logger:   slog.Default(),
-		lastTick: make(map[string]time.Time),
+		hubID:      hubID,
+		storage:    st,
+		nowFn:      func(context.Context) (time.Time, error) { return time.Now().UTC(), nil },
+		ulidFn:     NewULID,
+		logger:     slog.Default(),
+		lastTick:   make(map[string]time.Time),
+		catchingUp: make(map[string]bool),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -258,7 +278,10 @@ func (e *Exporter) runStream(ctx context.Context, stream Stream, now time.Time, 
 	name := stream.Name()
 	sr := StreamRunReport{Stream: name}
 
-	if cfg.TickInterval > 0 {
+	// At steady state, honor TickInterval so we emit at most ~12 objects/hour
+	// per stream. While catching up after a full batch, bypass TickInterval so
+	// backlogs drain promptly without waiting a full tick interval per batch.
+	if cfg.TickInterval > 0 && !e.isCatchingUp(name) {
 		if last, ok := e.lastTickTime(ctx, stream); ok && now.Sub(last) < cfg.TickInterval {
 			sr.Skipped = true
 			sr.SkippedReason = "tick_interval_not_elapsed"
@@ -266,86 +289,77 @@ func (e *Exporter) runStream(ctx context.Context, stream Stream, now time.Time, 
 		}
 	}
 
-	batch, err := stream.NextBatch(ctx, now, cfg)
-	if err != nil {
-		sr.Stage = StageFetch
-		sr.Err = err
-		e.metrics.recordFailure(ctx, name, StageFetch)
-		e.logger.Error("analytics export: fetch batch failed", "stream", name, "error", err)
-		return sr
-	}
-
-	if len(batch.Rows) == 0 {
-		e.setLastTick(name, now)
-		if lag, lagErr := stream.UnexportedLag(ctx, now); lagErr == nil {
-			sr.Lag = lag
-			e.metrics.recordLag(ctx, name, lag)
+	for batchIdx := 0; batchIdx < cfg.MaxBatchesPerTick; batchIdx++ {
+		if ctx.Err() != nil {
+			break
 		}
-		sr.Skipped = true
-		sr.SkippedReason = "empty_batch"
-		return sr
-	}
 
-	ndjson, err := EncodeNDJSON(batch.Rows)
-	if err != nil {
-		sr.Stage = StageEncode
-		sr.Err = err
-		e.metrics.recordFailure(ctx, name, StageEncode)
-		e.logger.Error("analytics export: encode ndjson failed", "stream", name, "rows", len(batch.Rows), "error", err)
-		return sr
-	}
-	gzBytes, err := GzipDeterministic(ndjson)
-	if err != nil {
-		sr.Stage = StageEncode
-		sr.Err = err
-		e.metrics.recordFailure(ctx, name, StageEncode)
-		e.logger.Error("analytics export: gzip failed", "stream", name, "rows", len(batch.Rows), "error", err)
-		return sr
-	}
-
-	exportULID, err := e.ulidFn(now)
-	if err != nil {
-		sr.Stage = StageEncode
-		sr.Err = err
-		e.metrics.recordFailure(ctx, name, StageEncode)
-		e.logger.Error("analytics export: generate ulid failed", "stream", name, "error", err)
-		return sr
-	}
-
-	objectPath := ObjectPath(e.hubID, name, now, exportULID)
-	zero := int64(0)
-	_, err = e.storage.Upload(ctx, objectPath, bytes.NewReader(gzBytes), storage.UploadOptions{
-		ContentType:       ContentTypeNDJSON,
-		IfGenerationMatch: &zero,
-	})
-	if err != nil {
-		sr.Stage = StageWrite
-		sr.Err = err
-		e.metrics.recordFailure(ctx, name, StageWrite)
-		e.logger.Error("analytics export: object write failed",
-			"stream", name,
-			"object_path", objectPath,
-			"rows", len(batch.Rows),
-			"error", err,
-		)
-		return sr
-	}
-
-	writeRes := WriteResult{
-		ObjectPath: objectPath,
-		ExportULID: exportULID,
-		WrittenAt:  now,
-		RowCount:   len(batch.Rows),
-		BytesRaw:   len(ndjson),
-		BytesGzip:  len(gzBytes),
-	}
-	if batch.Ack != nil {
-		if err := batch.Ack(ctx, writeRes); err != nil {
-			sr.Stage = StageAck
-			sr.ObjectPath = objectPath
+		batch, err := stream.NextBatch(ctx, now, cfg)
+		if err != nil {
+			sr.Stage = StageFetch
 			sr.Err = err
-			e.metrics.recordFailure(ctx, name, StageAck)
-			e.logger.Error("analytics export: cursor/ack commit failed after object write",
+			e.metrics.recordFailure(ctx, name, StageFetch)
+			e.observeLag(ctx, stream, now, &sr)
+			e.logger.Error("analytics export: fetch batch failed", "stream", name, "error", err)
+			return sr
+		}
+
+		if len(batch.Rows) == 0 {
+			e.setCatchingUp(name, false)
+			e.setLastTick(name, now)
+			e.observeLag(ctx, stream, now, &sr)
+			if sr.BatchesExported == 0 {
+				sr.Skipped = true
+				sr.SkippedReason = "empty_batch"
+			}
+			return sr
+		}
+
+		ndjson, err := EncodeNDJSON(batch.Rows)
+		if err != nil {
+			releaseBatch(ctx, batch, err)
+			sr.Stage = StageEncode
+			sr.Err = err
+			e.metrics.recordFailure(ctx, name, StageEncode)
+			e.observeLag(ctx, stream, now, &sr)
+			e.logger.Error("analytics export: encode ndjson failed", "stream", name, "rows", len(batch.Rows), "error", err)
+			return sr
+		}
+		gzBytes, err := GzipDeterministic(ndjson)
+		if err != nil {
+			releaseBatch(ctx, batch, err)
+			sr.Stage = StageEncode
+			sr.Err = err
+			e.metrics.recordFailure(ctx, name, StageEncode)
+			e.observeLag(ctx, stream, now, &sr)
+			e.logger.Error("analytics export: gzip failed", "stream", name, "rows", len(batch.Rows), "error", err)
+			return sr
+		}
+
+		exportULID, err := e.ulidFn(now)
+		if err != nil {
+			releaseBatch(ctx, batch, err)
+			sr.Stage = StageEncode
+			sr.Err = err
+			e.metrics.recordFailure(ctx, name, StageEncode)
+			e.observeLag(ctx, stream, now, &sr)
+			e.logger.Error("analytics export: generate ulid failed", "stream", name, "error", err)
+			return sr
+		}
+
+		objectPath := ObjectPath(e.hubID, name, now, exportULID)
+		zero := int64(0)
+		_, err = e.storage.Upload(ctx, objectPath, bytes.NewReader(gzBytes), storage.UploadOptions{
+			ContentType:       ContentTypeNDJSON,
+			IfGenerationMatch: &zero,
+		})
+		if err != nil {
+			releaseBatch(ctx, batch, err)
+			sr.Stage = StageWrite
+			sr.Err = err
+			e.metrics.recordFailure(ctx, name, StageWrite)
+			e.observeLag(ctx, stream, now, &sr)
+			e.logger.Error("analytics export: object write failed",
 				"stream", name,
 				"object_path", objectPath,
 				"rows", len(batch.Rows),
@@ -353,28 +367,93 @@ func (e *Exporter) runStream(ctx context.Context, stream Stream, now time.Time, 
 			)
 			return sr
 		}
+
+		writeRes := WriteResult{
+			ObjectPath: objectPath,
+			ExportULID: exportULID,
+			WrittenAt:  now,
+			RowCount:   len(batch.Rows),
+			BytesRaw:   len(ndjson),
+			BytesGzip:  len(gzBytes),
+		}
+		if batch.Ack != nil {
+			if err := batch.Ack(ctx, writeRes); err != nil {
+				releaseBatch(ctx, batch, err)
+				sr.Stage = StageAck
+				sr.ObjectPath = objectPath
+				sr.Err = err
+				e.metrics.recordFailure(ctx, name, StageAck)
+				e.observeLag(ctx, stream, now, &sr)
+				e.logger.Error("analytics export: cursor/ack commit failed after object write",
+					"stream", name,
+					"object_path", objectPath,
+					"rows", len(batch.Rows),
+					"error", err,
+				)
+				return sr
+			}
+		}
+
+		e.metrics.recordExport(ctx, name, len(batch.Rows))
+		sr.BatchesExported++
+		sr.RowsExported += len(batch.Rows)
+		sr.ObjectPath = objectPath
+		sr.ObjectPaths = append(sr.ObjectPaths, objectPath)
+		sr.BytesRaw += len(ndjson)
+		sr.BytesGzip += len(gzBytes)
+
+		e.logger.Info("analytics export: batch exported",
+			"stream", name,
+			"object_path", objectPath,
+			"rows", len(batch.Rows),
+			"bytes_raw", len(ndjson),
+			"bytes_gzip", len(gzBytes),
+		)
+
+		if len(batch.Rows) < cfg.BatchSize {
+			// Partial batch means we drained the eligible backlog; return to
+			// steady-state TickInterval cadence.
+			e.setCatchingUp(name, false)
+			e.setLastTick(name, now)
+			break
+		}
+		// Full batch: stay in catch-up mode for subsequent batches (this tick
+		// up to MaxBatchesPerTick, and on the next scheduler tick without
+		// waiting TickInterval).
+		e.setCatchingUp(name, true)
+		sr.CatchingUp = true
 	}
 
-	e.setLastTick(name, now)
-	e.metrics.recordExport(ctx, name, len(batch.Rows))
-	if lag, lagErr := stream.UnexportedLag(ctx, now); lagErr == nil {
-		sr.Lag = lag
-		e.metrics.recordLag(ctx, name, lag)
-	}
-
-	sr.RowsExported = len(batch.Rows)
-	sr.ObjectPath = objectPath
-	sr.BytesRaw = len(ndjson)
-	sr.BytesGzip = len(gzBytes)
-	e.logger.Info("analytics export: batch exported",
-		"stream", name,
-		"object_path", objectPath,
-		"rows", sr.RowsExported,
-		"bytes_raw", sr.BytesRaw,
-		"bytes_gzip", sr.BytesGzip,
-		"lag_seconds", sr.Lag.Seconds(),
-	)
+	e.observeLag(ctx, stream, now, &sr)
 	return sr
+}
+
+func releaseBatch(ctx context.Context, batch Batch, err error) {
+	if batch.Release != nil {
+		batch.Release(ctx, err)
+	}
+}
+
+func (e *Exporter) observeLag(ctx context.Context, stream Stream, now time.Time, sr *StreamRunReport) {
+	lag, err := stream.UnexportedLag(ctx, now)
+	if err != nil {
+		e.logger.Warn("analytics export: failed to compute unexported lag", "stream", stream.Name(), "error", err)
+		return
+	}
+	sr.Lag = lag
+	e.metrics.recordLag(ctx, stream.Name(), lag)
+}
+
+func (e *Exporter) isCatchingUp(name string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.catchingUp[name]
+}
+
+func (e *Exporter) setCatchingUp(name string, v bool) {
+	e.mu.Lock()
+	e.catchingUp[name] = v
+	e.mu.Unlock()
 }
 
 func (e *Exporter) lastTickTime(ctx context.Context, stream Stream) (time.Time, bool) {

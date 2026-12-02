@@ -34,7 +34,7 @@ const (
 	MaxAnalyticsExportBatchSize     = 50000
 
 	DefaultAnalyticsExportLagWindow = 2 * time.Minute
-	MinAnalyticsExportLagWindow     = time.Duration(0)
+	MinAnalyticsExportLagWindow     = 30 * time.Second
 	MaxAnalyticsExportLagWindow     = time.Hour
 )
 
