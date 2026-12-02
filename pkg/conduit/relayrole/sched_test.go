@@ -456,3 +456,68 @@ func TestRoleTunnel_HintNeverArmsDeadlineClose(t *testing.T) {
 	default:
 	}
 }
+
+// TestRoleTunnel_RenewalNotifiesUserDeadline verifies that when a relay-carried
+// tunnel renews, the relay sends an unsigned deadline notice on the user's
+// conduit stream (never the target's signed renewal grant) with the new
+// authz_deadline, both on the same relay and across a bridge.
+func TestRoleTunnel_RenewalNotifiesUserDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bridge bool
+	}{{name: "same relay"}, {name: "across a bridge", bridge: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRoleFixture(t)
+			owner := f.node
+			if tc.bridge {
+				owner = f.w.StartNode("relay-1", nil)
+			}
+			target := newRenewalTarget()
+			rec := dialTarget(t, f.w, owner, target.config)
+			now := f.clk.Now()
+			until := now.Add(10 * time.Minute).Unix()
+			wantNext := time.Unix(until, 0).UTC().Add(10 * time.Minute)
+			renewal := "renewal-grant-secret-for-target-only"
+			h := &schedHub{
+				tunnel:  func() relay.HubRPCResponse { return hinted(t, rec, owner.Internal.URL, until, 600) },
+				recheck: renewAll(renewal, wantNext),
+			}
+			f.admitAs(registry.PrincipalUser, "tok-user", func(path string, body []byte) hubAnswer {
+				switch path {
+				case "rpc":
+					return hubAnswer{status: http.StatusOK, body: h.tunnel()}
+				case "streams/recheck":
+					var req relay.HubStreamRecheckRequest
+					_ = json.Unmarshal(body, &req)
+					return hubAnswer{status: http.StatusOK, body: h.recheck(req)}
+				}
+				return hubAnswer{status: http.StatusServiceUnavailable}
+			})
+			cfg, _ := tunnelUser()
+			userNotices := make(chan *conduitv1.AuthRefresh, 4)
+			cfg.OnStreamRenewal = func(_ context.Context, streamID uint32, cred []byte) {
+				userNotices <- &conduitv1.AuthRefresh{StreamId: streamID, Credential: append([]byte(nil), cred...)}
+			}
+			ls, _, err := f.dial(t, relaytest.UserHello("user-1"), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			userStreamID := streamIDOf(t, requestTunnel(t, ls))
+			_ = relaytest.Wait(t, target.ids, "the target stream")
+
+			f.clk.Advance(time.Unix(until, 0).Add(-2 * time.Minute).Sub(now))
+			_ = relaytest.Wait(t, target.refreshes, "the renewal at the target")
+			notice := relaytest.Wait(t, userNotices, "the deadline notice at the user session")
+			if notice.GetStreamId() != userStreamID {
+				t.Fatalf("user notice stream_id = %d, want %d", notice.GetStreamId(), userStreamID)
+			}
+			if bytes.Contains(notice.GetCredential(), []byte(renewal)) {
+				t.Fatalf("user notice leaked target renewal grant: %q", notice.GetCredential())
+			}
+			gotDeadline, ok := conduit.DecodeStreamDeadline(notice.GetCredential())
+			if !ok || !gotDeadline.Equal(wantNext) {
+				t.Fatalf("DecodeStreamDeadline(%q) = (%v, %v), want (%v, true)", notice.GetCredential(), gotDeadline, ok, wantNext)
+			}
+		})
+	}
+}

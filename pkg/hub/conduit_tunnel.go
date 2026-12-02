@@ -429,7 +429,12 @@ func (ts *conduitTunnelSession) open(ctx context.Context, ls conduit.LocalSessio
 		StreamID:  user.ID(),
 		Close:     t.closeBoth,
 		Renew:     opened.renew,
-		Bridge:    bridge,
+		OnRenewed: func(deadline time.Time) {
+			if payload := conduit.EncodeStreamDeadline(deadline); len(payload) > 0 {
+				_ = ls.RefreshAuth(payload, user.ID())
+			}
+		},
+		Bridge: bridge,
 	}
 	applyConduitOpenGrant(tracked, opened.grant, opened.claims)
 	tracked.TargetSessionID, tracked.TargetStreamID = opened.target.SessionID, opened.target.StreamID

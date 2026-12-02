@@ -112,6 +112,10 @@ type TrackedStream struct {
 	FirstRecheckAt time.Time
 	// Renewer delivers renewals to the target.
 	Renewer Renewer
+	// OnRenewed, when set, is called after a renewal is delivered to the
+	// target with the updated authorization deadline, so the user side can
+	// observe the new deadline.
+	OnRenewed func(deadline time.Time)
 	// Close ends the stream on both legs (called at most once).
 	Close func(code uint32, reason string)
 }
@@ -298,11 +302,26 @@ func (s *StreamScheduler) recheck(ctx context.Context, trigger string, batch []*
 			st.renewedFrom = s.ro.clk.Now()
 			s.armLocked(st)
 			renewer := st.Renewer
+			onRenewed := st.OnRenewed
+			until := st.AuthzUntil
 			st.mu.Unlock()
 			if renewer != nil {
 				if err := renewer.Renew(res.RenewalGrant); err != nil {
 					s.ro.log.Warn("Conduit relay: renewal not delivered to the target; it ends the stream at its own deadline", "session_id", st.UserSessionID, "error", err)
+				} else {
+					s.ro.log.Info("Conduit relay: renewal delivered to the target",
+						"session_id", st.UserSessionID,
+						"target_session_id", st.Target.SessionID,
+						"target_stream_id", st.Target.StreamID,
+						"trigger", trigger,
+						"authz_until", until,
+					)
+					if onRenewed != nil && !until.IsZero() {
+						onRenewed(until)
+					}
 				}
+			} else if onRenewed != nil && !until.IsZero() {
+				onRenewed(until)
 			}
 		}
 	}

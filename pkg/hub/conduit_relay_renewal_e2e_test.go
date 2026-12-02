@@ -308,7 +308,8 @@ func (e *relayRenewalE2E) openTunnel(t *testing.T, holder *relayserver.Server, h
 	t.Helper()
 	x := &relayTunnelE2E{holder: holder}
 	x.user = e.cw.dialUserAt(t, addr, bearer)
-	_, x.st = x.user.openTCPTunnel(t, e.cw.launched.ID, e.cw.app.port)
+	var resp conduitTunnelResponse
+	resp, x.st = x.user.openTCPTunnel(t, e.cw.launched.ID, e.cw.app.port)
 	portHello(t, x.st, "/opened")
 	tunnels := holder.Role.Tunnels()
 	require.Len(t, tunnels, 1)
@@ -318,6 +319,8 @@ func (e *relayRenewalE2E) openTunnel(t *testing.T, holder *relayserver.Server, h
 	require.NotZero(t, until, "the open grant to a stream_renewal.v2 target carries authz_until")
 	require.Equal(t, int64(e2eInterval/time.Second), intervalS)
 	x.authzUntil = time.Unix(until, 0)
+	require.NotNil(t, resp.AuthzDeadline, "relay-carried tunnel response reports initial authz_deadline")
+	require.True(t, resp.AuthzDeadline.Equal(x.authzUntil), "resp.AuthzDeadline = %v, want %v", *resp.AuthzDeadline, x.authzUntil)
 	x.firstRecheck = x.authzUntil.Add(-time.Duration(float64(e2eInterval) * (1 - relayrole.RenewalLead)))
 	e.requireNoHintFallback(t)
 	require.True(t, e.cw.agentClock.WaitForTimer(10*time.Second, x.authzUntil.Add(target.DeadlineGrace)),
