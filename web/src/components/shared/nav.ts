@@ -64,11 +64,21 @@ interface NavItem {
   icon: string;
   /** Feature flag the item needs; the item is hidden while it is off. */
   flag?: string;
+  /** Gate permissions (OR). Omitted = no permission gate (main sections) or looked up in NAV_PERMISSION_MAP (admin groups). */
+  requires?: string[];
+  /** True when the item is visible only to super-admins. */
+  superAdminOnly?: boolean;
   /** Optional badge text rendered on the right of the link; hidden when null. */
   badge?: () => string | null;
 }
 
 interface NavSection {
+  title: string;
+  items: NavItem[];
+}
+
+interface AdminGroup {
+  id: 'access' | 'configuration' | 'operations';
   title: string;
   items: NavItem[];
 }
@@ -103,53 +113,86 @@ const NAV_SECTIONS: NavSection[] = [
         icon: 'file-earmark-richtext',
         flag: ARTIFACTS_FLAG,
       },
+      {
+        path: '/settings',
+        label: 'Hub Resources',
+        icon: 'gear',
+        requires: NAV_PERMISSION_MAP['/settings'],
+      },
     ],
   },
 ];
 
-/** The items whose feature flag, if any, is on. */
-function visibleItems(items: NavItem[]): NavItem[] {
-  return items.filter((item) => !item.flag || isFeatureEnabled(item.flag));
+/** The items whose feature flag and optional permission gate are satisfied. */
+function visibleItems(items: NavItem[], adminStatus: AdminStatus | null): NavItem[] {
+  return items.filter((item) => {
+    if (item.flag && !isFeatureEnabled(item.flag)) return false;
+    if (item.superAdminOnly) return adminStatus?.isSuperAdmin === true;
+    if (item.requires) return hasAnyPermission(adminStatus, item.requires);
+    return true;
+  });
 }
 
 /**
- * Admin nav items visible to both hub-admin and super-admin users.
- * These cover scopeable resources that hub-admins can manage.
+ * Admin nav items that belong to the non-admin "Directory" set.
+ * When every visible admin item is in this set, the section renders flat
+ * under the title "Directory" instead of "Admin".
  */
-const ADMIN_SCOPEABLE_ITEMS: NavItem[] = [
-  { path: '/settings', label: 'Hub Resources', icon: 'gear' },
-  { path: '/admin/server-config', label: 'Server Config', icon: 'sliders' },
-  { path: '/admin/branding', label: 'Branding', icon: 'palette' },
-  { path: '/admin/federation', label: 'Federation', icon: 'globe' },
-  { path: '/admin/integrations', label: 'Integrations', icon: 'plug' },
-  {
-    path: '/admin/system-one',
-    label: 'System One Providers',
-    icon: 'robot',
-    flag: SYSTEM_ONE_FLAG,
-  },
-  { path: '/admin/scheduler', label: 'Scheduler', icon: 'clock' },
-  { path: '/admin/users', label: 'Users', icon: 'people' },
-  { path: '/admin/groups', label: 'Groups', icon: 'diagram-3' },
-  { path: '/admin/roles', label: 'Roles', icon: 'shield-lock' },
-  { path: '/admin/role-bindings', label: 'Role Bindings', icon: 'link-45deg' },
-  {
-    path: '/admin/access-boundaries',
-    label: 'Access Constraints',
-    icon: 'shield-check',
-    flag: ACCESS_CONSTRAINTS_FLAG,
-  },
-  { path: '/admin/quotas', label: 'Quotas', icon: 'speedometer2' },
-  { path: '/admin/operations-settings', label: 'Operations Settings', icon: 'toggles' },
-  { path: '/admin/monitoring', label: 'Monitoring', icon: 'activity' },
-];
+const DIRECTORY_PATHS = new Set(['/admin/users', '/admin/groups', '/admin/roles', '/admin/quotas']);
 
 /**
- * Admin nav items visible ONLY to super-admin users.
- * These cover system-level operations that require full admin privileges.
+ * Admin nav sub-groups in display order (Access & Identity, Configuration, Operations).
+ * Each item is gated by `superAdminOnly`, `requires`, or `NAV_PERMISSION_MAP[item.path]`.
  */
-const ADMIN_SUPERADMIN_ITEMS: NavItem[] = [
-  { path: '/admin/maintenance', label: 'Maintenance', icon: 'wrench-adjustable' },
+const ADMIN_GROUPS: AdminGroup[] = [
+  {
+    id: 'access',
+    title: 'Access & Identity',
+    items: [
+      { path: '/admin/users', label: 'Users', icon: 'people' },
+      { path: '/admin/groups', label: 'Groups', icon: 'diagram-3' },
+      { path: '/admin/roles', label: 'Roles', icon: 'shield-lock' },
+      { path: '/admin/role-bindings', label: 'Role Bindings', icon: 'link-45deg' },
+      {
+        path: '/admin/access-boundaries',
+        label: 'Access Constraints',
+        icon: 'shield-check',
+        flag: ACCESS_CONSTRAINTS_FLAG,
+      },
+      { path: '/admin/federation', label: 'Federation', icon: 'globe' },
+    ],
+  },
+  {
+    id: 'configuration',
+    title: 'Configuration',
+    items: [
+      { path: '/admin/server-config', label: 'Server Config', icon: 'sliders' },
+      { path: '/admin/branding', label: 'Branding', icon: 'palette' },
+      { path: '/admin/integrations', label: 'Integrations', icon: 'plug' },
+      {
+        path: '/admin/system-one',
+        label: 'System One',
+        icon: 'robot',
+        flag: SYSTEM_ONE_FLAG,
+      },
+      { path: '/admin/quotas', label: 'Quotas', icon: 'speedometer2' },
+    ],
+  },
+  {
+    id: 'operations',
+    title: 'Operations',
+    items: [
+      { path: '/admin/operations-settings', label: 'Operations Settings', icon: 'toggles' },
+      { path: '/admin/monitoring', label: 'Monitoring', icon: 'activity' },
+      { path: '/admin/scheduler', label: 'Scheduler', icon: 'clock' },
+      {
+        path: '/admin/maintenance',
+        label: 'Maintenance',
+        icon: 'wrench-adjustable',
+        superAdminOnly: true,
+      },
+    ],
+  },
 ];
 
 /** Extract a project ID from a dashboard project path (`/projects/:id/...`), excluding `/projects/new`. */
@@ -444,6 +487,38 @@ export class ScionNav extends LitElement {
       pointer-events: none;
     }
 
+    .nav-subheading {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--scion-text-secondary, #475569);
+      padding: 0 0.75rem;
+      margin: 0.75rem 0 0.375rem;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    .nav-group:first-of-type .nav-subheading {
+      margin-top: 0.25rem;
+    }
+
+    .nav-group + .nav-group {
+      margin-top: 0.25rem;
+    }
+
+    .nav-group-rule {
+      height: 1px;
+      background: var(--scion-border, #e2e8f0);
+      margin: 0.375rem 0.5rem;
+    }
+
+    :host([collapsed]) .nav-subheading {
+      display: none;
+    }
+
+    :host([collapsed]) .nav-group + .nav-group {
+      margin-top: 0;
+    }
+
     .nav-list {
       list-style: none;
       margin: 0;
@@ -606,17 +681,70 @@ export class ScionNav extends LitElement {
     observeBranding(this);
   }
 
+  private isAdminItemVisible(item: NavItem): boolean {
+    if (!this.adminStatus) return false;
+    if (item.flag && !isFeatureEnabled(item.flag)) return false;
+    if (item.superAdminOnly) return this.adminStatus.isSuperAdmin === true;
+    const perms = item.requires ?? NAV_PERMISSION_MAP[item.path];
+    return Boolean(perms && hasAnyPermission(this.adminStatus, perms));
+  }
+
+  private renderAdminSection(): TemplateResult | typeof nothing {
+    if (!this.adminStatus) return nothing;
+
+    const visibleGroups = ADMIN_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter((item) => this.isAdminItemVisible(item)),
+    })).filter((group) => group.items.length > 0);
+
+    const allItems = visibleGroups.flatMap((group) => group.items);
+    if (allItems.length === 0) return nothing;
+
+    const isDirectory = allItems.every((item) => DIRECTORY_PATHS.has(item.path));
+
+    if (isDirectory) {
+      return html`
+        <div class="nav-section admin-section">
+          <div class="nav-section-title">Directory</div>
+          <ul class="nav-list">
+            ${allItems.map((item) => this.renderNavItem(item))}
+          </ul>
+        </div>
+      `;
+    }
+
+    if (visibleGroups.length === 1) {
+      return html`
+        <div class="nav-section admin-section">
+          <div class="nav-section-title">Admin</div>
+          <ul class="nav-list">
+            ${allItems.map((item) => this.renderNavItem(item))}
+          </ul>
+        </div>
+      `;
+    }
+
+    return html`
+      <div class="nav-section admin-section">
+        <div class="nav-section-title">Admin</div>
+        ${visibleGroups.map(
+          (group, index) => html`
+            ${this.collapsed && index > 0
+              ? html`<div class="nav-group-rule" aria-hidden="true"></div>`
+              : nothing}
+            <div class="nav-group" data-group="${group.id}">
+              <div class="nav-subheading" role="heading" aria-level="3">${group.title}</div>
+              <ul class="nav-list">
+                ${group.items.map((item) => this.renderNavItem(item))}
+              </ul>
+            </div>
+          `
+        )}
+      </div>
+    `;
+  }
+
   override render() {
-    const isSuperAdmin = this.adminStatus?.isSuperAdmin === true;
-
-    const visibleAdminItems = this.adminStatus
-      ? visibleItems(ADMIN_SCOPEABLE_ITEMS).filter(
-          (item) =>
-            NAV_PERMISSION_MAP[item.path] &&
-            hasAnyPermission(this.adminStatus, NAV_PERMISSION_MAP[item.path])
-        )
-      : [];
-
     return html`
       <div class="logo">
         ${renderSidebarBrand({
@@ -631,7 +759,9 @@ export class ScionNav extends LitElement {
             <div class="nav-section">
               <div class="nav-section-title">${section.title}</div>
               <ul class="nav-list">
-                ${visibleItems(section.items).map((item) => this.renderNavItem(item))}
+                ${visibleItems(section.items, this.adminStatus).map((item) =>
+                  this.renderNavItem(item)
+                )}
               </ul>
             </div>
           `
@@ -650,19 +780,7 @@ export class ScionNav extends LitElement {
               </div>
             `
           : nothing}
-        ${this.adminStatus && (isSuperAdmin || visibleAdminItems.length > 0)
-          ? html`
-              <div class="nav-section admin-section">
-                <div class="nav-section-title">Admin</div>
-                <ul class="nav-list">
-                  ${visibleAdminItems.map((item) => this.renderNavItem(item))}
-                  ${isSuperAdmin
-                    ? ADMIN_SUPERADMIN_ITEMS.map((item) => this.renderNavItem(item))
-                    : ''}
-                </ul>
-              </div>
-            `
-          : ''}
+        ${this.renderAdminSection()}
       </nav>
 
       ${renderAttribution('sidebar-attribution')}

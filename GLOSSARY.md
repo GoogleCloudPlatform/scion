@@ -338,6 +338,9 @@ A named authority tier (one of `none`, `readonly`, `baseline`, or `full`) assign
 _Avoid_: raw template scopes, agent scopes
 _See also_: User Access Token (UAT)
 
+**Directory** (sidebar section):
+The flat sidebar section shown to non-admin users (such as hub members, viewers, and admins in "View as member" mode) when all of their visible Hub-level items are directory items (**Users**, **Groups**, **Roles**, **Quotas**), replacing the **Admin** section title; distinct from a filesystem directory such as a workspace or shared directory.
+
 **Group**:
 A named collection of Hub users, agents and nested groups used by the Hub permissions system to assign access. This is the primary meaning of "group" in Scion.
 _Avoid_: team, org, role
