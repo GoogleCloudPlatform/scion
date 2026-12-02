@@ -450,13 +450,21 @@ func WriteSnapshot(dir string, snap *pricing.Snapshot) (string, error) {
 		return "", fmt.Errorf("pricinggen: read snapshots dir %s: %w", dir, err)
 	}
 
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("pricinggen: create snapshots dir %s: %w", dir, err)
-	}
-
 	outBytes, err := MarshalSnapshot(snap)
 	if err != nil {
 		return "", err
+	}
+
+	// Verify any existing SHA256SUMS manifest BEFORE creating the new snapshot
+	// file so a tampered tree never leaves an orphan snapshot file on disk.
+	filename := snap.EffectiveDate + ".json"
+	existingManifest, err := verifyExistingSHA256Sums(dir, filename)
+	if err != nil {
+		return "", err
+	}
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("pricinggen: create snapshots dir %s: %w", dir, err)
 	}
 
 	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -471,45 +479,50 @@ func WriteSnapshot(dir string, snap *pricing.Snapshot) (string, error) {
 		return "", fmt.Errorf("pricinggen: close %s: %w", outPath, err)
 	}
 
-	if err := appendSHA256Sums(dir, snap.EffectiveDate+".json", outBytes); err != nil {
+	if err := writeAppendedSHA256Sums(dir, existingManifest, filename, outBytes); err != nil {
 		return "", err
 	}
 	return outPath, nil
 }
 
-// appendSHA256Sums verifies any existing entries in <dir>/SHA256SUMS against
-// files on disk (enforcing append-only immutability) and appends the new
-// snapshot's SHA-256 line.
-func appendSHA256Sums(dir, filename string, content []byte) error {
+// verifyExistingSHA256Sums checks every existing entry in <dir>/SHA256SUMS
+// against files on disk (enforcing append-only immutability) and returns the
+// existing manifest bytes (nil if SHA256SUMS does not yet exist).
+func verifyExistingSHA256Sums(dir, newFilename string) ([]byte, error) {
 	manifestPath := filepath.Join(dir, "SHA256SUMS")
-	var existing []byte
-	if raw, err := os.ReadFile(manifestPath); err == nil {
-		existing = raw
-		for lineNum, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			parts := strings.SplitN(line, "  ", 2)
-			if len(parts) != 2 {
-				return fmt.Errorf("pricinggen: invalid SHA256SUMS line %d: %q", lineNum+1, line)
-			}
-			wantSum, name := parts[0], parts[1]
-			if name == filename {
-				return fmt.Errorf("pricinggen: SHA256SUMS already contains %q", filename)
-			}
-			fileBytes, readErr := os.ReadFile(filepath.Join(dir, name))
-			if readErr != nil {
-				return fmt.Errorf("pricinggen: SHA256SUMS references missing file %q: %w", name, readErr)
-			}
-			actualSum := sha256.Sum256(fileBytes)
-			if hex.EncodeToString(actualSum[:]) != wantSum {
-				return fmt.Errorf("pricinggen: existing snapshot %q checksum mismatch against SHA256SUMS", name)
-			}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("pricinggen: read %s: %w", manifestPath, err)
+		return nil, fmt.Errorf("pricinggen: read %s: %w", manifestPath, err)
 	}
+	for lineNum, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "  ", 2)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("pricinggen: invalid SHA256SUMS line %d: %q", lineNum+1, line)
+		}
+		wantSum, name := parts[0], parts[1]
+		if name == newFilename {
+			return nil, fmt.Errorf("pricinggen: SHA256SUMS already contains %q", newFilename)
+		}
+		fileBytes, readErr := os.ReadFile(filepath.Join(dir, name))
+		if readErr != nil {
+			return nil, fmt.Errorf("pricinggen: SHA256SUMS references missing file %q: %w", name, readErr)
+		}
+		actualSum := sha256.Sum256(fileBytes)
+		if hex.EncodeToString(actualSum[:]) != wantSum {
+			return nil, fmt.Errorf("pricinggen: existing snapshot %q checksum mismatch against SHA256SUMS", name)
+		}
+	}
+	return raw, nil
+}
 
+func writeAppendedSHA256Sums(dir string, existing []byte, filename string, content []byte) error {
+	manifestPath := filepath.Join(dir, "SHA256SUMS")
 	sum := sha256.Sum256(content)
 	newLine := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), filename)
 

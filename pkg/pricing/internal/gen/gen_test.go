@@ -243,6 +243,10 @@ func TestWriteSnapshot_RefusesOverwriteAndOutOfOrderDates(t *testing.T) {
 	if _, err := WriteSnapshot(dir, sNext); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("expected checksum mismatch error after tampering, got %v", err)
 	}
+	// Verify no orphan snapshot file was left behind on the tampered tree.
+	if _, statErr := os.Stat(filepath.Join(dir, "2026-12-04.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no orphan 2026-12-04.json after checksum mismatch, statErr=%v", statErr)
+	}
 }
 
 // TestGenerate_DerivedHistoryProperty_IndependentOracle verifies derived
