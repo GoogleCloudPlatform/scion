@@ -143,10 +143,10 @@ func setupHubBatch10061Server(t *testing.T, batchingDefault bool) (*Server, *hub
 	provReg := systemoneprovider.NewRegistry()
 	provReg.MustRegister(adapter)
 
-	proj := &store.Project{ID: "proj-batch-10061", Name: "Batch 10061", Slug: "batch-10061"}
+	proj := &store.Project{ID: tid("proj-batch-10061"), Name: "Batch 10061", Slug: "batch-10061"}
 	require.NoError(t, s.CreateProject(ctx, proj))
 
-	instID := "inst-b10061"
+	instID := tid("inst-b10061")
 	secretName := systemOneInstanceSecretName(instID)
 	inst := &store.SystemOneInstance{
 		ID:       instID,
