@@ -281,6 +281,7 @@ func TestCloudLoggingUsageForwarder_IngestDoesNoCloudLoggingIO(t *testing.T) {
 		LagWindow:         0,
 		MaxBacklogAge:     72 * time.Hour,
 		MaxBacklogRows:    100_000,
+		EmitConcurrency:   1,
 	})
 	require.NoError(t, rep.Err)
 	assert.Equal(t, int64(1), rep.Forwarded)
@@ -334,6 +335,7 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 			LagWindow:         2 * time.Minute,
 			MaxBacklogAge:     72 * time.Hour,
 			MaxBacklogRows:    100_000,
+			EmitConcurrency:   1,
 		}
 
 		// 1. Forwarder failing -> cursor stays at its start (before every row)
@@ -452,6 +454,7 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 			LagWindow:         2 * time.Minute,
 			MaxBacklogAge:     72 * time.Hour,
 			MaxBacklogRows:    100_000,
+			EmitConcurrency:   1,
 		})
 		require.NoError(t, fwdRep.Err)
 		assert.Equal(t, int64(2), fwdRep.Forwarded)
@@ -473,6 +476,7 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 			LagWindow:         2 * time.Minute,
 			MaxBacklogAge:     72 * time.Hour,
 			MaxBacklogRows:    100_000,
+			EmitConcurrency:   1,
 		})
 		require.NoError(t, fwdRep2.Err)
 		assert.Equal(t, int64(2), fwdRep2.Forwarded)
@@ -512,6 +516,7 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 			LagWindow:         2 * time.Minute,
 			MaxBacklogAge:     72 * time.Hour,
 			MaxBacklogRows:    100_000,
+			EmitConcurrency:   1,
 		})
 		require.NoError(t, fwdRep.Err)
 		assert.Equal(t, int64(4), fwdRep.Forwarded)

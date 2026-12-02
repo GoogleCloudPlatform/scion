@@ -36,16 +36,7 @@ type usageCloudLoggingCursorProvider struct {
 }
 
 func (p *usageCloudLoggingCursorProvider) UsageExportCursor(ctx context.Context) (*store.UsageExportCursor, error) {
-	st, err := p.store.GetUsageCloudLoggingForwarderState(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if st == nil || st.Cursor == nil {
-		return nil, nil
-	}
-	cur := *st.Cursor
-	cur.ReceivedAt = cur.ReceivedAt.UTC()
-	return &cur, nil
+	return analyticsexport.UsageForwarderCursor(ctx, p.store)
 }
 
 // SetUsageCloudLoggingSink configures the Cloud Logging sink used by the
@@ -177,18 +168,12 @@ func (s *Server) usageCloudLoggingForwarderHandler() func(ctx context.Context) {
 			if m != nil {
 				m.RecordFailure(ctx, analyticsexport.CLFailureClassConfig, reason)
 				if st != nil {
-					if state, err := st.GetUsageCloudLoggingForwarderState(ctx); err == nil {
-						now, err := st.DBNow(ctx)
-						if err != nil {
-							now = time.Now().UTC()
-						}
-						if oldest, err := st.OldestUnexportedUsageEventReceivedAt(ctx, state.Cursor); err == nil {
-							var lag time.Duration
-							if oldest != nil {
-								lag = now.UTC().Sub(oldest.UTC())
-							}
-							m.RecordLag(ctx, lag)
-						}
+					now, err := st.DBNow(ctx)
+					if err != nil {
+						now = time.Now().UTC()
+					}
+					if lag, err := analyticsexport.UnforwardedUsageLag(ctx, st, now); err == nil {
+						m.RecordLag(ctx, lag)
 					}
 				}
 			}

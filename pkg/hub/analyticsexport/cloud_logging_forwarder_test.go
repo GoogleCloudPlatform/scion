@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -224,6 +225,7 @@ func TestCloudLoggingUsageForwarder_OrderingLagPayloadAndRestartResume(t *testin
 		LagWindow:         2 * time.Minute,
 		MaxBacklogAge:     72 * time.Hour,
 		MaxBacklogRows:    100_000,
+		EmitConcurrency:   1,
 	}
 	rep1 := fwd1.RunTick(ctx, cfg)
 	require.NoError(t, rep1.Err)
@@ -322,6 +324,7 @@ func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(
 		LagWindow:         2 * time.Minute,
 		MaxBacklogAge:     72 * time.Hour,
 		MaxBacklogRows:    100_000,
+		EmitConcurrency:   1,
 	}
 
 	// 1. Transient failure on very first event -> cursor MUST remain at the primed start (no advance before emit!).
@@ -473,6 +476,7 @@ func TestCloudLoggingUsageForwarder_BacklogBoundAndTrimVisibility(t *testing.T) 
 		LagWindow:         2 * time.Minute,
 		MaxBacklogAge:     1 * time.Hour,
 		MaxBacklogRows:    2,
+		EmitConcurrency:   1,
 	}
 
 	// While sink is down, age trim skips evt-old-1..2 (2 rows) and row trim skips evt-rec-1..2 (2 rows),
@@ -640,4 +644,135 @@ func TestCloudLoggingUsageForwarder_FirstEnableIsForwardOnly(t *testing.T) {
 	rep = fwd.RunTick(ctx, cfg)
 	require.NoError(t, rep.Err)
 	assert.Equal(t, []string{"evt-fresh"}, sink.snapshotIDs())
+}
+
+// A backlog with a slow sink must not hold the tick (and therefore a shared
+// scheduler slot) past MaxTickDuration, and concurrent writes must beat one
+// round trip per row.
+func TestCloudLoggingUsageForwarder_TickWallTimeBoundedAndConcurrent(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	rcv := now.Add(-10 * time.Minute)
+	const rows = 250 // 250 rows x 40ms / 8 in flight needs ~1.25s, over 3x the 400ms tick budget
+	for i := 0; i < rows; i++ {
+		seedForwarderUsageEvent(t, cs, projectID, agentID, runID, fmt.Sprintf("evt-%04d", i), rcv, rcv.Add(time.Duration(i)*time.Millisecond), int64(i+1), nil)
+	}
+
+	const latency = 40 * time.Millisecond
+	sink := &fakeCloudLoggingSink{emitFn: func(ctx context.Context, _ string, _ []byte) error {
+		select {
+		case <-time.After(latency):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return now, nil }))
+	require.NoError(t, err)
+
+	cfg := CloudLoggingForwarderConfig{
+		BatchSize: 20, MaxBatchesPerTick: 50, LagWindow: 2 * time.Minute,
+		MaxBacklogAge: 72 * time.Hour, MaxBacklogRows: 100_000,
+		MaxTickDuration: 400 * time.Millisecond, EmitConcurrency: 8,
+	}
+	// Run like the scheduler: a long parent context (55s) that must not be used up.
+	parent, cancel := context.WithTimeout(ctx, 55*time.Second)
+	defer cancel()
+	start := time.Now()
+	rep := fwd.RunTick(parent, cfg)
+	wall := time.Since(start)
+
+	t.Logf("forwarded %d rows in %s (latency %s, concurrency %d)", rep.Forwarded, wall, latency, cfg.EmitConcurrency)
+	require.NoError(t, rep.Err, "hitting the tick budget is not an error")
+	assert.Less(t, wall, 900*time.Millisecond, "tick must release its scheduler slot near MaxTickDuration, got %s", wall)
+	// Sequential writes would manage ~400ms/40ms = 10 rows; 8 in flight give ~80.
+	assert.Greater(t, rep.Forwarded, int64(40), "concurrent emits must beat one round trip per row")
+	assert.Less(t, rep.Forwarded, int64(rows), "backlog must remain after a capped tick")
+
+	// Everything committed is a contiguous, in-order prefix of the backlog.
+	cur, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur)
+	assert.Equal(t, fmt.Sprintf("evt-%04d", rep.Forwarded-1), cur.EventID)
+
+	// A second tick makes further progress with no gap.
+	rep2 := fwd.RunTick(parent, cfg)
+	require.NoError(t, rep2.Err)
+	cur2, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprintf("evt-%04d", rep.Forwarded+rep2.Forwarded-1), cur2.EventID)
+}
+
+// With concurrent writes finishing out of order, the cursor must stop before a
+// transiently failed row (no gap), later rows may be re-sent, and a permanently
+// rejected row is skipped past.
+func TestCloudLoggingUsageForwarder_ConcurrentOutOfOrderCompletionNeverOpensGap(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	rcv := now.Add(-10 * time.Minute)
+	id := func(i int) string { return fmt.Sprintf("evt-%02d", i) }
+	for i := 0; i < 10; i++ {
+		seedForwarderUsageEvent(t, cs, projectID, agentID, runID, id(i), rcv, rcv.Add(time.Duration(i)*time.Millisecond), int64(i+1), nil)
+	}
+
+	failTransient := true
+	var mu sync.Mutex
+	sink := &fakeCloudLoggingSink{emitFn: func(_ context.Context, eventID string, _ []byte) error {
+		// Later rows finish first.
+		var n int
+		_, _ = fmt.Sscanf(eventID, "evt-%02d", &n)
+		time.Sleep(time.Duration(10-n) * 5 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case eventID == id(5) && failTransient:
+			return telemetryemit.Transient("unavailable", errors.New("brownout"))
+		case eventID == id(2):
+			return telemetryemit.Permanent("rejected", errors.New("bad entry"))
+		}
+		return nil
+	}}
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return now, nil }))
+	require.NoError(t, err)
+	cfg := CloudLoggingForwarderConfig{BatchSize: 10, MaxBatchesPerTick: 1, LagWindow: 2 * time.Minute,
+		MaxBacklogAge: 72 * time.Hour, MaxBacklogRows: 100_000, EmitConcurrency: 10}
+
+	rep := fwd.RunTick(ctx, cfg)
+	require.Error(t, rep.Err)
+	assert.Equal(t, int64(4), rep.Forwarded, "rows 0,1,3,4 forwarded in the committed prefix; row 2 skipped")
+	assert.Equal(t, int64(1), rep.PermanentFailures)
+	cur, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur)
+	assert.Equal(t, id(4), cur.EventID, "cursor must stop right before the transiently failed row")
+
+	// Recovery: the failed row and everything after it is delivered; nothing is lost.
+	mu.Lock()
+	failTransient = false
+	mu.Unlock()
+	rep2 := fwd.RunTick(ctx, cfg)
+	require.NoError(t, rep2.Err)
+	assert.Equal(t, int64(5), rep2.Forwarded)
+	delivered := map[string]bool{}
+	for _, d := range sink.snapshotIDs() {
+		delivered[d] = true
+	}
+	for i := 0; i < 10; i++ {
+		if i == 2 {
+			assert.False(t, delivered[id(i)], "permanently rejected row is never recorded as delivered")
+			continue
+		}
+		assert.True(t, delivered[id(i)], "row %d must be delivered", i)
+	}
+	cur, err = fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, id(9), cur.EventID)
 }

@@ -18,6 +18,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -28,10 +30,18 @@ import (
 // Default Cloud Logging usage forwarder parameters.
 const (
 	DefaultCLForwarderBatchSize         = 200
-	DefaultCLForwarderMaxBatchesPerTick = 10
-	DefaultCLForwarderLagWindow         = DefaultLagWindow
-	DefaultCLForwarderMaxBacklogAge     = 72 * time.Hour
-	DefaultCLForwarderMaxBacklogRows    = 100_000
+	DefaultCLForwarderMaxBatchesPerTick = 50
+	// DefaultCLForwarderMaxTickDuration caps the wall time of one tick. The
+	// forwarder runs on the shared root scheduler, where every recurring
+	// handler occupies one of a few hub-wide concurrency slots, so a tick must
+	// release its slot after a small fraction of the minute even with a backlog.
+	DefaultCLForwarderMaxTickDuration = 8 * time.Second
+	// DefaultCLForwarderEmitConcurrency bounds in-flight Cloud Logging writes
+	// within one batch.
+	DefaultCLForwarderEmitConcurrency = 32
+	DefaultCLForwarderLagWindow       = DefaultLagWindow
+	DefaultCLForwarderMaxBacklogAge   = 72 * time.Hour
+	DefaultCLForwarderMaxBacklogRows  = 100_000
 )
 
 // CloudLoggingForwarderStore is the store subset needed by
@@ -57,6 +67,15 @@ type CloudLoggingForwarderConfig struct {
 	// retained in the forwarder backlog before oldest rows are trimmed. Zero
 	// disables row-count trimming.
 	MaxBacklogRows int
+	// MaxTickDuration caps the wall time of one tick (batches stop being
+	// started, and in-flight writes are cancelled, when it elapses). Zero
+	// means DefaultCLForwarderMaxTickDuration.
+	MaxTickDuration time.Duration
+	// EmitConcurrency bounds concurrent sink writes within a batch. The
+	// cursor is committed only up to the contiguous prefix of rows that were
+	// written or permanently skipped, so concurrency never opens a gap. Zero
+	// means DefaultCLForwarderEmitConcurrency; 1 forwards strictly in order.
+	EmitConcurrency int
 }
 
 // DefaultCloudLoggingForwarderConfig returns the compiled defaults for the
@@ -68,6 +87,8 @@ func DefaultCloudLoggingForwarderConfig() CloudLoggingForwarderConfig {
 		LagWindow:         DefaultCLForwarderLagWindow,
 		MaxBacklogAge:     DefaultCLForwarderMaxBacklogAge,
 		MaxBacklogRows:    DefaultCLForwarderMaxBacklogRows,
+		MaxTickDuration:   DefaultCLForwarderMaxTickDuration,
+		EmitConcurrency:   DefaultCLForwarderEmitConcurrency,
 	}
 }
 
@@ -86,6 +107,12 @@ func (c CloudLoggingForwarderConfig) normalized() CloudLoggingForwarderConfig {
 	}
 	if c.MaxBacklogRows < 0 {
 		c.MaxBacklogRows = 0
+	}
+	if c.MaxTickDuration <= 0 {
+		c.MaxTickDuration = DefaultCLForwarderMaxTickDuration
+	}
+	if c.EmitConcurrency <= 0 {
+		c.EmitConcurrency = DefaultCLForwarderEmitConcurrency
 	}
 	return c
 }
@@ -192,14 +219,21 @@ func NewCloudLoggingUsageForwarder(hubID string, st CloudLoggingForwarderStore, 
 // event has been forwarded or trimmed, causing UsageRetentionSweeper to fail
 // closed while the forwarder gate is active.
 func (f *CloudLoggingUsageForwarder) UsageExportCursor(ctx context.Context) (*store.UsageExportCursor, error) {
-	st, err := f.store.GetUsageCloudLoggingForwarderState(ctx)
+	return UsageForwarderCursor(ctx, f.store)
+}
+
+// UsageForwarderCursor reads the forwarder's durable cursor straight from the
+// store (nil until the forwarder has one). It does not need a constructed
+// forwarder, so retention can enforce the guard before one exists.
+func UsageForwarderCursor(ctx context.Context, st store.UsageCloudLoggingForwarderStore) (*store.UsageExportCursor, error) {
+	state, err := st.GetUsageCloudLoggingForwarderState(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if st == nil || st.Cursor == nil {
+	if state == nil || state.Cursor == nil {
 		return nil, nil
 	}
-	cur := *st.Cursor
+	cur := *state.Cursor
 	cur.ReceivedAt = cur.ReceivedAt.UTC()
 	return &cur, nil
 }
@@ -207,15 +241,21 @@ func (f *CloudLoggingUsageForwarder) UsageExportCursor(ctx context.Context) (*st
 // UnforwardedLag returns the age of the oldest usage_events row strictly after
 // the forwarder's durable cursor (0 when caught up).
 func (f *CloudLoggingUsageForwarder) UnforwardedLag(ctx context.Context, now time.Time) (time.Duration, error) {
-	st, err := f.store.GetUsageCloudLoggingForwarderState(ctx)
+	return UnforwardedUsageLag(ctx, f.store, now)
+}
+
+// UnforwardedUsageLag computes the forwarder lag from the store alone, for
+// callers (the no-sink branch of the hub handler) that have no forwarder.
+func UnforwardedUsageLag(ctx context.Context, st CloudLoggingForwarderStore, now time.Time) (time.Duration, error) {
+	state, err := st.GetUsageCloudLoggingForwarderState(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return f.unforwardedLagFromCursor(ctx, st.Cursor, now)
+	return unforwardedLagFromCursor(ctx, st, state.Cursor, now)
 }
 
-func (f *CloudLoggingUsageForwarder) unforwardedLagFromCursor(ctx context.Context, cursor *store.UsageExportCursor, now time.Time) (time.Duration, error) {
-	oldest, err := f.store.OldestUnexportedUsageEventReceivedAt(ctx, cursor)
+func unforwardedLagFromCursor(ctx context.Context, st CloudLoggingForwarderStore, cursor *store.UsageExportCursor, now time.Time) (time.Duration, error) {
+	oldest, err := st.OldestUnexportedUsageEventReceivedAt(ctx, cursor)
 	if err != nil {
 		return 0, err
 	}
@@ -237,6 +277,11 @@ func (f *CloudLoggingUsageForwarder) RunTick(ctx context.Context, cfg CloudLoggi
 	started := time.Now()
 	report := CloudLoggingForwarderReport{StartedAt: started}
 	cfg = cfg.normalized()
+	// Bound the whole tick so it releases its scheduler slot promptly.
+	parentCtx := ctx
+	tickCtx, cancelTick := context.WithTimeout(ctx, cfg.MaxTickDuration)
+	defer cancelTick()
+	ctx = tickCtx
 
 	now, err := f.nowFn(ctx)
 	if err != nil {
@@ -356,7 +401,9 @@ func (f *CloudLoggingUsageForwarder) RunTick(ctx context.Context, cfg CloudLoggi
 		if ctx.Err() != nil {
 			break
 		}
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < minRemainingTickBudget {
+		// Stop starting batches when the caller's own deadline is near; the
+		// tick's MaxTickDuration is enforced by ctx itself.
+		if deadline, ok := parentCtx.Deadline(); ok && time.Until(deadline) < minRemainingTickBudget {
 			break
 		}
 
@@ -371,93 +418,7 @@ func (f *CloudLoggingUsageForwarder) RunTick(ctx context.Context, cfg CloudLoggi
 			break
 		}
 
-		var lastCommitted *store.UsageExportCursor
-		var batchForwarded int64
-		var batchStoppedOnError bool
-
-		for _, ev := range events {
-			evCursor := &store.UsageExportCursor{
-				ReceivedAt: ev.ReceivedAt.UTC(),
-				EventID:    ev.EventID,
-			}
-
-			contractEv, convErr := UsageEventToContract(ev, f.hubID, f.producerBuild)
-			if convErr != nil {
-				f.metrics.RecordFailure(ctx, telemetryemit.ClassPermanent.String(), telemetryemit.ReasonInvalidPayload)
-				f.metrics.RecordTrimmed(ctx, 1, CLTrimReasonPermanentFailure)
-				report.Trimmed++
-				report.PermanentFailures++
-				f.logger.Warn("cloud logging usage forwarder: skipping usage event failing contract validation",
-					"event_id", ev.EventID,
-					"error", convErr,
-				)
-				lastCommitted = evCursor
-				continue
-			}
-
-			payload, marshalErr := telemetrycontract.Marshal(contractEv)
-			if marshalErr != nil {
-				f.metrics.RecordFailure(ctx, telemetryemit.ClassPermanent.String(), telemetryemit.ReasonInvalidPayload)
-				f.metrics.RecordTrimmed(ctx, 1, CLTrimReasonPermanentFailure)
-				report.Trimmed++
-				report.PermanentFailures++
-				f.logger.Warn("cloud logging usage forwarder: skipping usage event failing contract marshal",
-					"event_id", ev.EventID,
-					"error", marshalErr,
-				)
-				lastCommitted = evCursor
-				continue
-			}
-
-			if len(payload) > telemetryemit.MaxCloudLoggingEntryBytes {
-				f.metrics.RecordFailure(ctx, telemetryemit.ClassPermanent.String(), telemetryemit.ReasonTooLarge)
-				f.metrics.RecordTrimmed(ctx, 1, CLTrimReasonTooLarge)
-				report.Trimmed++
-				report.PermanentFailures++
-				f.logger.Warn("cloud logging usage forwarder: skipping oversized usage event",
-					"event_id", ev.EventID,
-					"bytes", len(payload),
-					"max_bytes", telemetryemit.MaxCloudLoggingEntryBytes,
-				)
-				lastCommitted = evCursor
-				continue
-			}
-
-			if emitErr := f.sink.Emit(ctx, payload); emitErr != nil {
-				class, reason := telemetryemit.Classify(emitErr)
-				f.metrics.RecordFailure(ctx, class.String(), reason)
-				if class == telemetryemit.ClassPermanent {
-					trimReason := CLTrimReasonPermanentFailure
-					if reason == telemetryemit.ReasonTooLarge {
-						trimReason = CLTrimReasonTooLarge
-					}
-					f.metrics.RecordTrimmed(ctx, 1, trimReason)
-					report.Trimmed++
-					report.PermanentFailures++
-					f.logger.Warn("cloud logging usage forwarder: skipping permanently rejected event",
-						"event_id", ev.EventID,
-						"reason", reason,
-						"error", emitErr,
-					)
-					lastCommitted = evCursor
-					continue
-				}
-				// Transient or blocked failure: stop immediately without
-				// advancing cursor past this event so the next tick retries it.
-				report.Err = emitErr
-				batchStoppedOnError = true
-				f.logger.Warn("cloud logging usage forwarder: sink emit failed; stopping tick for retry",
-					"class", class.String(),
-					"reason", reason,
-					"event_id", ev.EventID,
-					"error", emitErr,
-				)
-				break
-			}
-
-			batchForwarded++
-			lastCommitted = evCursor
-		}
+		lastCommitted, batchForwarded, batchStoppedOnError := f.forwardBatch(ctx, events, cfg.EmitConcurrency, &report)
 
 		if lastCommitted != nil {
 			lastFwd := state.LastForwardedAt
@@ -499,13 +460,17 @@ func (f *CloudLoggingUsageForwarder) saveCursor(ctx context.Context, cursor *sto
 }
 
 func (f *CloudLoggingUsageForwarder) observeLag(ctx context.Context, cursor *store.UsageExportCursor, now time.Time, report *CloudLoggingForwarderReport) {
-	lag, err := f.unforwardedLagFromCursor(ctx, cursor, now)
+	// Detached from the tick context: a tick that used its whole wall-time
+	// budget (the common case under backlog) must still report its lag.
+	lagCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	defer cancel()
+	lag, err := unforwardedLagFromCursor(lagCtx, f.store, cursor, now)
 	if err != nil {
 		f.logger.Warn("cloud logging usage forwarder: failed to compute unforwarded lag", "error", err)
 		return
 	}
 	report.Lag = lag
-	f.metrics.RecordLag(ctx, lag)
+	f.metrics.RecordLag(lagCtx, lag)
 }
 
 // SourceSchemaVersionHubSynthesized is the source_schema_version of agent.usage
@@ -673,4 +638,157 @@ func UsageEventToContract(ev *store.UsageEvent, defaultHubID, producerBuild stri
 		return nil, err
 	}
 	return out, nil
+}
+
+// Per-row outcomes inside one batch.
+const (
+	rowNotRun        = iota // never attempted (a transient failure stopped the batch first)
+	rowForwarded            // written to the sink
+	rowSkipped              // permanently skipped (poison or rejected); counted as trimmed
+	rowTransientFail        // transient or blocked sink failure
+)
+
+type clRowResult struct {
+	state       int
+	payload     []byte
+	trimReason  string
+	failReason  string // metric reason for skips and failures
+	failClass   string
+	logMsg      string
+	logBytes    int
+	err         error
+	skipFromErr bool // the skip came from a sink error (already counted as a failure)
+}
+
+// forwardBatch writes one batch through the sink with at most concurrency
+// writes in flight and returns the cursor of the contiguous prefix of rows that
+// were forwarded or permanently skipped. Rows after the first transient or
+// blocked failure (or not yet attempted) are never committed, so the cursor can
+// never move past a row that has not been written: out-of-order completion only
+// causes duplicates (at-least-once), never gaps. Counters, logs and report
+// fields are recorded for the committed prefix only, so rows re-sent on the
+// next tick are not double counted.
+func (f *CloudLoggingUsageForwarder) forwardBatch(ctx context.Context, events []*store.UsageEvent, concurrency int, report *CloudLoggingForwarderReport) (lastCommitted *store.UsageExportCursor, forwarded int64, stoppedOnError bool) {
+	results := make([]clRowResult, len(events))
+
+	// Convert, validate and size-check sequentially (CPU only).
+	var toEmit []int
+	for i, ev := range events {
+		contractEv, convErr := UsageEventToContract(ev, f.hubID, f.producerBuild)
+		if convErr != nil {
+			results[i] = clRowResult{state: rowSkipped, trimReason: CLTrimReasonPermanentFailure,
+				failClass: telemetryemit.ClassPermanent.String(), failReason: telemetryemit.ReasonInvalidPayload,
+				logMsg: "skipping usage event failing contract validation", err: convErr}
+			continue
+		}
+		payload, marshalErr := telemetrycontract.Marshal(contractEv)
+		if marshalErr != nil {
+			results[i] = clRowResult{state: rowSkipped, trimReason: CLTrimReasonPermanentFailure,
+				failClass: telemetryemit.ClassPermanent.String(), failReason: telemetryemit.ReasonInvalidPayload,
+				logMsg: "skipping usage event failing contract marshal", err: marshalErr}
+			continue
+		}
+		if len(payload) > telemetryemit.MaxCloudLoggingEntryBytes {
+			results[i] = clRowResult{state: rowSkipped, trimReason: CLTrimReasonTooLarge,
+				failClass: telemetryemit.ClassPermanent.String(), failReason: telemetryemit.ReasonTooLarge,
+				logMsg: "skipping oversized usage event", logBytes: len(payload)}
+			continue
+		}
+		results[i].payload = payload
+		toEmit = append(toEmit, i)
+	}
+
+	// Emit with bounded concurrency. After the first transient failure no new
+	// writes are started (in-flight ones finish).
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	var (
+		wg      sync.WaitGroup
+		stopNew atomic.Bool
+		next    atomic.Int64
+	)
+	workers := concurrency
+	if workers > len(toEmit) {
+		workers = len(toEmit)
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				k := int(next.Add(1)) - 1
+				if k >= len(toEmit) || stopNew.Load() || ctx.Err() != nil {
+					return
+				}
+				i := toEmit[k]
+				emitErr := f.sink.Emit(ctx, results[i].payload)
+				if emitErr == nil {
+					results[i].state = rowForwarded
+					continue
+				}
+				if ctx.Err() != nil {
+					// The tick budget ended mid-write: not a sink failure. The
+					// row stays uncommitted and is retried next tick.
+					return
+				}
+				class, reason := telemetryemit.Classify(emitErr)
+				results[i].err = emitErr
+				results[i].failClass = class.String()
+				results[i].failReason = reason
+				if class == telemetryemit.ClassPermanent {
+					results[i].state = rowSkipped
+					results[i].skipFromErr = true
+					results[i].logMsg = "skipping permanently rejected event"
+					results[i].trimReason = CLTrimReasonPermanentFailure
+					if reason == telemetryemit.ReasonTooLarge {
+						results[i].trimReason = CLTrimReasonTooLarge
+					}
+					continue
+				}
+				results[i].state = rowTransientFail
+				stopNew.Store(true)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Record every transient failure that happened (retries are expected), then
+	// walk the contiguous committed prefix.
+	for i := range results {
+		if results[i].state == rowTransientFail {
+			f.metrics.RecordFailure(ctx, results[i].failClass, results[i].failReason)
+		}
+	}
+	for i, ev := range events {
+		r := results[i]
+		switch r.state {
+		case rowForwarded:
+			forwarded++
+		case rowSkipped:
+			f.metrics.RecordFailure(ctx, r.failClass, r.failReason)
+			f.metrics.RecordTrimmed(ctx, 1, r.trimReason)
+			report.Trimmed++
+			report.PermanentFailures++
+			attrs := []any{"event_id", ev.EventID, "reason", r.failReason}
+			if r.logBytes > 0 {
+				attrs = append(attrs, "bytes", r.logBytes, "max_bytes", telemetryemit.MaxCloudLoggingEntryBytes)
+			}
+			if r.err != nil {
+				attrs = append(attrs, "error", r.err)
+			}
+			f.logger.Warn("cloud logging usage forwarder: "+r.logMsg, attrs...)
+		default:
+			// First transient failure or never-attempted row: stop the prefix.
+			if r.state == rowTransientFail {
+				report.Err = r.err
+				f.logger.Warn("cloud logging usage forwarder: sink emit failed; stopping tick for retry",
+					"class", r.failClass, "reason", r.failReason, "event_id", ev.EventID, "error", r.err)
+			}
+			stoppedOnError = true
+			return lastCommitted, forwarded, stoppedOnError
+		}
+		lastCommitted = &store.UsageExportCursor{ReceivedAt: ev.ReceivedAt.UTC(), EventID: ev.EventID}
+	}
+	return lastCommitted, forwarded, false
 }

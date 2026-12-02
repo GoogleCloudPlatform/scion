@@ -126,6 +126,12 @@ func applyUsageEventAfterCursor(q *ent.UsageEventQuery, after *store.UsageExport
 
 // TrimUsageEventsBeforeAge implements
 // store.UsageCloudLoggingForwarderStore.TrimUsageEventsBeforeAge.
+//
+// The count and the cursor lookup run as separate statements outside a
+// transaction, so rows committed in between (inside the commit-order lag
+// window) can make the reported skipped count slightly off. Only the trimmed
+// metric and log are affected; the cursor is always a real row boundary, so
+// no row is ever skipped without being counted as trimmed or forwarded later.
 func (s *UsageLedgerStore) TrimUsageEventsBeforeAge(ctx context.Context, after *store.UsageExportCursor, ageCutoff time.Time) (*store.UsageExportCursor, int64, error) {
 	cutoff := ageCutoff.UTC()
 	base := applyUsageEventAfterCursor(
@@ -157,6 +163,12 @@ func (s *UsageLedgerStore) TrimUsageEventsBeforeAge(ctx context.Context, after *
 
 // TrimUsageEventsExcessRows implements
 // store.UsageCloudLoggingForwarderStore.TrimUsageEventsExcessRows.
+//
+// The count and the cursor lookup run as separate statements outside a
+// transaction, so rows committed in between (inside the commit-order lag
+// window) can make the reported skipped count slightly off. Only the trimmed
+// metric and log are affected; the cursor is always a real row boundary, so
+// no row is ever skipped without being counted as trimmed or forwarded later.
 func (s *UsageLedgerStore) TrimUsageEventsExcessRows(ctx context.Context, after *store.UsageExportCursor, receivedBefore time.Time, maxBacklogRows int) (*store.UsageExportCursor, int64, error) {
 	if maxBacklogRows <= 0 {
 		return nil, 0, fmt.Errorf("%w: maxBacklogRows must be positive, got %d", store.ErrInvalidInput, maxBacklogRows)
