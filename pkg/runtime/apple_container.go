@@ -720,7 +720,11 @@ func (r *AppleContainerRuntime) ExecWithStdin(ctx context.Context, id string, cm
 		}
 	}
 	args := append([]string{"exec", "-i", "--user", "scion", id}, cmd...)
-	return runSimpleCommandWithStdin(ctx, stdin, r.Command, args...)
+	out, err := runSimpleCommandWithStdin(ctx, stdin, r.Command, args...)
+	// Classify only strictly pre-start not-found errors as
+	// ErrContainerNotFound; mid-exec removals ("container with ID ... not found")
+	// pass through unchanged (ptone/scion#10631).
+	return out, appleExecStdinNotFound.classifyExecErr(ctx, err, out, id, r.List)
 }
 
 // appleMaskMinVersion is the first apple/container release whose nested

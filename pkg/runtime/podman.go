@@ -1035,7 +1035,11 @@ func (r *PodmanRuntime) ExecWithStdin(ctx context.Context, id string, cmd []stri
 	args := append([]string{"exec", "-i"}, r.execUserArgs()...)
 	args = append(args, id)
 	args = append(args, cmd...)
-	return runSimpleCommandWithStdin(ctx, stdin, r.Command, args...)
+	out, err := runSimpleCommandWithStdin(ctx, stdin, r.Command, args...)
+	// Classify only strictly pre-start not-found errors as
+	// ErrContainerNotFound; mid-exec removals ("found in database") pass
+	// through unchanged (ptone/scion#10631).
+	return out, podmanExecStdinNotFound.classifyExecErr(ctx, err, out, id, r.List)
 }
 
 // GetWorkspacePath returns the host path to the container's /workspace mount.
