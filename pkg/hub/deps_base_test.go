@@ -272,7 +272,7 @@ func TestBaseDeps_IdentityClassifierParity(t *testing.T) {
 	hubDelivery := &hubDeliveryIdentity{agentID: tid("deps-cls-hd"), deliveryProjectID: tid("deps-cls-project"), deliveryBoundAgentID: tid("deps-cls-hd"), evidence: storedAg}
 	delegated := &DelegatedAgentIdentity{agentID: tid("deps-cls-delegated")}
 	scoped := NewScopedUserIdentity(localUser, tid("deps-cls-project"), []string{"agent:read"})
-	explicitFake := &testRelAgentIdentity{id: tid("deps-cls-rel")}
+	explicitFake := &recognizedPrincipalEmptyCredentialMockIdentity{id: tid("deps-cls-explicit")}
 	unclassifiedFake := &unclassifiedMockIdentity{}
 
 	var cls hubdeps.IdentityClassifier = baseDeps{}

@@ -547,7 +547,8 @@ func TestDecide_UnrecognizedDerivedPrincipalKindDenied(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			emitter := &countingAuditEmitter{}
-			authz := &AuthzService{decisionAuditEmitter: emitter}
+			authz := NewAuthzService(nil, nil)
+			authz.SetDecisionAuditEmitter(emitter)
 
 			decision := authz.Decide(context.Background(), AuthzRequest{
 				Principal: PrincipalContext{Identity: tc.identity},
@@ -712,7 +713,7 @@ func TestDecide_SuppliedKindCannotReclassifyIdentity(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			authz := &AuthzService{}
+			authz := NewAuthzService(nil, nil)
 			decision := authz.Decide(context.Background(), tc.request)
 			assert.False(t, decision.Allowed)
 			assert.Equal(t, tc.wantDeny, decision.Reason)
@@ -861,7 +862,8 @@ func TestDecide_EntryDenyAuditsDerivedClassification(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			emitter := &capturingAuditEmitter{}
-			authz := &AuthzService{decisionAuditEmitter: emitter}
+			authz := NewAuthzService(nil, nil)
+			authz.SetDecisionAuditEmitter(emitter)
 			decision := authz.Decide(context.Background(), tc.request)
 			assert.False(t, decision.Allowed)
 			assert.Equal(t, tc.wantReason, decision.Reason)
@@ -1254,7 +1256,8 @@ func TestIdentityClassification_TypedNilTreatedAsMissing(t *testing.T) {
 			}, "AncestryIsHubAttested must not panic on a typed-nil %s", name)
 
 			emitter := &recordingAuditEmitter{}
-			authz := &AuthzService{decisionAuditEmitter: emitter}
+			authz := NewAuthzService(nil, nil)
+			authz.SetDecisionAuditEmitter(emitter)
 			var decision Decision
 			require.NotPanics(t, func() {
 				decision = authz.Decide(context.Background(), AuthzRequest{
