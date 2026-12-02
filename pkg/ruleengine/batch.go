@@ -301,6 +301,13 @@ func (e *Engine) planBatches(pending []*PendingStep) []plannedUnit {
 		entries = append(entries, orderedEntry{order: order, unit: u, bIdx: -1})
 	}
 
+	// Audit L-1: bound cumulative batch-planning time per round so a slow or
+	// wedged instance store cannot stall delivery across N distinct specs.
+	// Once exceeded (or if a cluster's IO context is already done), remaining
+	// clusters fail safe to singleton/group without further planning I/O.
+	const maxBatchPlanBudget = 250 * time.Millisecond
+	planDeadline := time.Now().Add(maxBatchPlanBudget)
+
 	for idx, c := range clusters {
 		p := c.leader
 		if !batchingOn || c.forceGroup || p == nil || p.run == nil || p.run.engine != e || !p.isLive() {
@@ -309,6 +316,13 @@ func (e *Engine) planBatches(pending []*PendingStep) []plannedUnit {
 		}
 		// A2 §3.3, §10.9: a step without AdmittedInputKey (or unhashable additions) is never batched.
 		if p.input.AdmittedInputKey == "" || !p.admittedInputValid {
+			emitNonBatch(idx, c)
+			continue
+		}
+		p.run.mu.Lock()
+		ioCtx := p.run.domains.IO.Ctx
+		p.run.mu.Unlock()
+		if time.Now().After(planDeadline) || (ioCtx != nil && ioCtx.Err() != nil) {
 			emitNonBatch(idx, c)
 			continue
 		}
@@ -487,6 +501,10 @@ func groupClusterCompatible(leader *PendingStep, members []*PendingStep) bool {
 // Distinct units execute concurrently (one goroutine per unit, waiting for all
 // with no early abort) and return a deterministic BatchReport in unit-index
 // order plus the lowest-unit-index non-nil error (O-5 Option b).
+//
+// Precondition: callers must not pass duplicate *PendingStep pointers in the
+// same EvaluateBatch call; because distinct units execute concurrently, passing
+// the same PendingStep twice can race on claim.
 func (e *Engine) EvaluateBatch(pending []*PendingStep) (BatchReport, error) {
 	if e == nil {
 		return BatchReport{}, errors.New("ruleengine: nil Engine")

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -528,4 +529,143 @@ func TestSystemOneDialect_EvaluateBatch_PooledAndInvalidMember_R1_M2(t *testing.
 		assert.Equal(t, ruleengine.StepClassFailed, badRes.Steps[0].Class)
 		assert.Equal(t, string(provider.FailNoEligibleInstance), badRes.Steps[0].Reason)
 	})
+}
+
+type slowPlanInstanceSource struct {
+	inner     runtime.InstanceSource
+	delay     time.Duration
+	planCalls atomic.Int32
+}
+
+func (s *slowPlanInstanceSource) GetInstance(ctx context.Context, name string) (runtime.Instance, bool, error) {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= 150*time.Millisecond {
+		s.planCalls.Add(1)
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return runtime.Instance{}, false, ctx.Err()
+		}
+	}
+	return s.inner.GetInstance(ctx, name)
+}
+
+func (s *slowPlanInstanceSource) ListInstances(ctx context.Context) ([]runtime.Instance, error) {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= 150*time.Millisecond {
+		s.planCalls.Add(1)
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return s.inner.ListInstances(ctx)
+}
+
+// TestSystemOneDialect_EvaluateBatch_SlowStoreCumulativePlanBudget_L1 pins
+// Audit L-1: with a slow/wedged instance store (200ms per planning lookup) and
+// N=8 distinct specs, cumulative batch planning stops once the per-round cap
+// (250ms) is reached, remaining steps skip planning I/O and execute singleton.
+func TestSystemOneDialect_EvaluateBatch_SlowStoreCumulativePlanBudget_L1(t *testing.T) {
+	adapter := &batchStubAdapter{
+		name:    "stub-attested",
+		version: "0.1.0",
+		caps: provider.Capabilities{
+			Primitives: map[string]provider.PrimitiveLimits{
+				spec.PrimitiveBinary: {Supported: true, DistributionCompleteness: spec.CompletenessComplete},
+			},
+			MaxQuestionsPerRequest: 64,
+			MaxInputTokens:         32768,
+			Truncation:             provider.TruncationNever,
+			ReturnsDistribution:    true,
+			SideEffectFree:         true,
+			AuthScheme:             provider.AuthBearer,
+		},
+		attestations: []provider.BatchAttestation{{
+			Key: provider.BatchAttestationKey{
+				Adapter:        "stub-attested",
+				AdapterVersion: "0.1.0",
+				Model:          "jev-1.14.0",
+				Endpoint:       "https://api.example.test",
+			},
+			MaxQuestions:        16,
+			ManifestSHA256:      "2782189eaf5c33bd9da39005308f35932e0c6eed509f28f7cf4ffd832f1adb96",
+			ExpectedServedModel: "jev-1.14.0",
+		}},
+		invokeFn: func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+			answers := make(map[string]provider.Answer, len(req.Rule.Questions))
+			bTrue := true
+			for _, q := range req.Rule.Questions {
+				answers[q.ID] = provider.Answer{
+					QuestionID:   q.ID,
+					Primitive:    spec.PrimitiveBinary,
+					Status:       provider.AnswerStatusAnswered,
+					Bool:         &bTrue,
+					Distribution: map[string]float64{"true": 0.9, "false": 0.1},
+				}
+			}
+			return provider.ModelResult{
+				Answers:       answers,
+				ResolvedModel: "jev-1.14.0",
+				HTTPStatus:    200,
+			}, nil
+		},
+	}
+
+	reg := provider.NewRegistry()
+	reg.MustRegister(adapter)
+	inst := runtime.Instance{
+		ID: "inst-1", Name: "stub-primary", Adapter: adapter.name, Model: "jev-1.14.0",
+		Endpoint: "https://api.example.test", Auth: runtime.InstanceAuth{Kind: "api_key", SecretName: "stub-key"},
+		Enabled: true, Revision: 1,
+	}
+	slowSrc := &slowPlanInstanceSource{
+		inner: runtime.StaticInstances(inst),
+		delay: 200 * time.Millisecond, // exceeds 100ms per-call timeout -> times out each planning lookup at ~100ms
+	}
+	rt := runtime.New(runtime.Config{
+		Registry:         reg,
+		Instances:        slowSrc,
+		ProjectAllowlist: runtime.StaticProjectAllowlist(map[string][]string{"proj-1": {"stub-primary"}}),
+		Credentials:      runtime.StaticCredential("sk-test"),
+	})
+
+	dial := systemone.NewDialect(systemone.DialectConfig{
+		Runtime: rt,
+		Enabled: func() bool { return true },
+	})
+	eng := ruleengine.NewEngine()
+	require.NoError(t, eng.Register(dial))
+	require.NoError(t, eng.AllowConsumerDialects("probe", ruleengine.GrantIO(systemone.DialectName)))
+	eng.SetBatchingEnabled(func() bool { return true })
+
+	dom := ruleengine.ChainDomains{
+		Inline: ruleengine.Domain{Ctx: context.Background()},
+		IO:     ruleengine.Domain{Ctx: context.Background(), Budget: ruleengine.Budget{MaxEvalTime: 2 * time.Second}},
+	}
+	const n = 8
+	runs := make([]*ruleengine.ChainRun, n)
+	pending := make([]*ruleengine.PendingStep, n)
+	for i := 0; i < n; i++ {
+		ruleJSON := fmt.Sprintf(`{"version":1,"questions":[{"id":"q","type":"binary","instructions":"Slow plan %d probe.text?"}]}`, i)
+		runs[i], pending[i] = makePendingSystemOneRun(t, eng, ruleJSON, fmt.Sprintf("slow-%d", i), "in-slow", dom)
+	}
+
+	start := time.Now()
+	rep, err := eng.EvaluateBatch(pending)
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+
+	// Without cumulative cap, 8 specs * 100ms = 800ms (or 8 * 500ms = 4s before fix).
+	// With cumulative 250ms cap, only ~3 planning lookups run and the rest short-circuit immediately.
+	assert.Less(t, slowSrc.planCalls.Load(), int32(n), "Audit L-1: cumulative planning budget must cut off slow store lookups before all N specs")
+	assert.Less(t, elapsed, 600*time.Millisecond, "Audit L-1: slow store planning must stay bounded")
+	assert.Empty(t, rep.Batches, "steps whose planning timed out must fail safe to singleton")
+	assert.Equal(t, n, adapter.callCount(), "all N steps must execute as singletons")
+
+	for i, r := range runs {
+		_, err := r.Resume()
+		require.NoError(t, err)
+		res, _ := r.Result()
+		assert.Equal(t, ruleengine.StepClassPass, res.Steps[0].Class, "step %d must pass via singleton fallback", i)
+	}
 }

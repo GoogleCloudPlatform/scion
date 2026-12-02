@@ -416,6 +416,7 @@ type Runtime struct {
 
 	batchCfgMu    sync.RWMutex
 	batchCfgCache map[*spec.Compiled]batchConfigCacheEntry
+	nowFn         func() time.Time
 }
 
 // New constructs a Runtime from cfg and optional test-seam options.

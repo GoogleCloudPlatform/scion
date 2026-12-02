@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider/geminidecisions"
@@ -885,6 +886,77 @@ func TestSystemOneBatch_ResolveBatchConfig_CacheAndLiveRevert_Obligation2(t *tes
 	assert.False(t, okAfterRevert, "live revert must immediately override cached BatchConfig")
 	assert.Equal(t, int32(1), instSrc.getCalls.Load()+instSrc.listCalls.Load(),
 		"live revert check on cache hit must not perform extra store I/O")
+}
+
+// TestSystemOneBatch_ResolveBatchConfig_CacheTTLAndSizeBound_S5_S6 uses the
+// injectable clock seam to pin TTL expiry (kills S5) and the 256-entry eviction
+// bound (kills S6).
+func TestSystemOneBatch_ResolveBatchConfig_CacheTTLAndSizeBound_S5_S6(t *testing.T) {
+	adapter := newAttestedFakeAdapter("jev-1.14.0", nil)
+	reg := provider.NewRegistry()
+	reg.MustRegister(adapter)
+
+	curTime := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return curTime }
+
+	t.Run("S5_TTL_expiry_re_resolves_after_250ms", func(t *testing.T) {
+		instSrc := &countingInstanceSource{inner: runtime.StaticInstances(defaultTestInstance())}
+		rt := runtime.New(
+			runtime.Config{Registry: reg, Instances: instSrc},
+			runtime.WithClockForTesting(clock),
+		)
+		c := compileTestSpec(t, `{"version":1,"questions":[{"id":"q","type":"binary","instructions":"Check probe.text?"}]}`, spec.KindJudgments)
+
+		_, ok := rt.ResolveBatchConfig(context.Background(), c)
+		require.True(t, ok)
+		assert.Equal(t, int32(1), instSrc.getCalls.Load()+instSrc.listCalls.Load())
+
+		// At +249ms: still within 250ms TTL -> cache hit (1 store call).
+		curTime = curTime.Add(249 * time.Millisecond)
+		_, ok = rt.ResolveBatchConfig(context.Background(), c)
+		require.True(t, ok)
+		assert.Equal(t, int32(1), instSrc.getCalls.Load()+instSrc.listCalls.Load(), "must remain cached before 250ms TTL")
+
+		// At +251ms: past 250ms TTL -> cache miss, must re-resolve (2 store calls).
+		curTime = curTime.Add(2 * time.Millisecond)
+		_, ok = rt.ResolveBatchConfig(context.Background(), c)
+		require.True(t, ok)
+		assert.Equal(t, int32(2), instSrc.getCalls.Load()+instSrc.listCalls.Load(), "S5: expired entry must re-resolve from store")
+	})
+
+	t.Run("S6_256_entry_bound_evicts_on_257th_entry", func(t *testing.T) {
+		instSrc := &countingInstanceSource{inner: runtime.StaticInstances(defaultTestInstance())}
+		rt := runtime.New(
+			runtime.Config{Registry: reg, Instances: instSrc},
+			runtime.WithClockForTesting(clock),
+		)
+		specs := make([]*spec.Compiled, 257)
+		for i := range specs {
+			specs[i] = compileTestSpec(t, fmt.Sprintf(`{"version":1,"questions":[{"id":"q","type":"binary","instructions":"Spec %d probe.text?"}]}`, i), spec.KindJudgments)
+		}
+
+		// Fill 256 distinct entries.
+		for i := 0; i < 256; i++ {
+			_, ok := rt.ResolveBatchConfig(context.Background(), specs[i])
+			require.True(t, ok)
+		}
+		assert.Equal(t, int32(256), instSrc.getCalls.Load()+instSrc.listCalls.Load())
+
+		// Re-querying entry 0 while at 256 entries is still a cache hit.
+		_, ok := rt.ResolveBatchConfig(context.Background(), specs[0])
+		require.True(t, ok)
+		assert.Equal(t, int32(256), instSrc.getCalls.Load()+instSrc.listCalls.Load())
+
+		// 257th distinct entry triggers cache reset; entry 0 is evicted.
+		_, ok = rt.ResolveBatchConfig(context.Background(), specs[256])
+		require.True(t, ok)
+		assert.Equal(t, int32(257), instSrc.getCalls.Load()+instSrc.listCalls.Load())
+
+		// Re-querying entry 0 must now miss and hit the store (258).
+		_, ok = rt.ResolveBatchConfig(context.Background(), specs[0])
+		require.True(t, ok)
+		assert.Equal(t, int32(258), instSrc.getCalls.Load()+instSrc.listCalls.Load(), "S6: 257th entry must reset/evict cache")
+	})
 }
 
 func TestSystemOneBatch_DefenceLayers_Y1b_Y2b_Y7_Obligation7(t *testing.T) {

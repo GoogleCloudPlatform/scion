@@ -124,6 +124,10 @@ func (s *Server) recordRuleBatchReport(ctx context.Context, report ruleengine.Ba
 	}
 }
 
+// recordSystemOneBatchRevert increments the attestation-revert counter.
+// Cardinality constraint (Audit I-3): adapter and configured_model are bounded
+// only while batch attestations remain compiled-in; if attestations ever become
+// runtime- or admin-configurable, drop or bucket these labels before enabling.
 func (s *Server) recordSystemOneBatchRevert(key systemoneprovider.BatchAttestationKey, _, _ string) {
 	m := s.systemOneBatchMetrics.Load()
 	if m == nil {

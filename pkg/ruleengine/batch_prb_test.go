@@ -18,9 +18,12 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 )
 
 // TestBatch_OffModeParallelism_OptionB pins Q1/O-5 Option (b): with batching
@@ -238,6 +241,14 @@ func TestBatch_ReportEntries_ClosedOutcomeSet(t *testing.T) {
 			wantOutcome: BatchOutcomeCanceled,
 		},
 		{
+			name: "canceled_failed_error_non_canceled_cause_S9",
+			evalBatchFn: func(_ context.Context, _ BatchRequest, _ Budget) (BatchResult, error) {
+				// Non-context.Canceled cause with ReasonCanceled pins the celengine.ReasonCanceled arm (S9).
+				return BatchResult{}, &FailedError{Reason: celengine.ReasonCanceled, Cause: context.DeadlineExceeded}
+			},
+			wantOutcome: BatchOutcomeCanceled,
+		},
+		{
 			name: "budget",
 			evalBatchFn: func(_ context.Context, _ BatchRequest, _ Budget) (BatchResult, error) {
 				return BatchResult{}, ErrBudgetExhausted
@@ -338,5 +349,42 @@ func TestBatch_PredicatePanicRecoversToFalse_I4(t *testing.T) {
 		if res.Steps[0].Class != StepClassPass {
 			t.Fatalf("run %d class=%s, want pass", i, res.Steps[0].Class)
 		}
+	}
+}
+
+// TestBatch_ConcurrentUnits_LowestIndexError_S2 pins Q1/O-5 Option (b): when
+// multiple concurrent units return distinguishable errors, EvaluateBatch
+// deterministically returns the lowest-unit-index error (kills S2).
+func TestBatch_ConcurrentUnits_LowestIndexError_S2(t *testing.T) {
+	d := newFakeBatchDialect("fake_batch", 16)
+	eng := NewEngine()
+	if err := eng.Register(d); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.AllowConsumerDialects("policy", GrantIO("fake_batch")); err != nil {
+		t.Fatal(err)
+	}
+	dom := ChainDomains{
+		Inline: Domain{Ctx: context.Background()},
+		IO:     Domain{Ctx: context.Background(), Budget: Budget{MaxEvalTime: 2 * time.Second}},
+	}
+	c1 := compileFakeSpec(t, eng, "fake_batch", KindJudgment, fakeBatchSpec{name: "c1", compatKey: "k", questions: 1, questionLimit: 16, verdictPass: true})
+	_, pConsumed := newSingleIOStepRun(t, eng, c1, "", Input{AdmittedInputKey: "in-1"}, dom, nil, nil)
+	// Consume pConsumed so unit 0 fails with "completion token already used".
+	if err := eng.EvaluatePending(pConsumed); err != nil {
+		t.Fatalf("initial EvaluatePending error: %v", err)
+	}
+	// Unit 0: already-consumed PendingStep -> FailedError{Cause: "completion token already used"}.
+	// Unit 1: nil PendingStep -> FailedError{Cause: "nil pending step"}.
+	_, err := eng.EvaluateBatch([]*PendingStep{pConsumed, nil})
+	if err == nil {
+		t.Fatal("expected non-nil error from EvaluateBatch")
+	}
+	var fe *FailedError
+	if !errors.As(err, &fe) || fe.Cause == nil {
+		t.Fatalf("expected *FailedError with Cause, got %T (%v)", err, err)
+	}
+	if !strings.Contains(fe.Cause.Error(), "already") {
+		t.Fatalf("expected lowest-index unit 0 error cause (already used), got: %v", fe.Cause)
 	}
 }

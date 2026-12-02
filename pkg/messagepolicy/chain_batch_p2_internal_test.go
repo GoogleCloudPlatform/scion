@@ -45,6 +45,10 @@ func TestClassifyChainResult_DeterministicCloning_P2(t *testing.T) {
 			Reason: string(provider.FailUnavailable),
 			Usage:  &provider.Usage{InputTokens: 200, OutputTokens: 20},
 		}
+		srcSnapshot := *sharedSrc
+		usageSnapshot := *sharedSrc.Usage
+		srcSnapshot.Usage = &usageSnapshot
+
 		res := ruleengine.ChainResult{
 			Steps: []ruleengine.StepOutcome{{
 				Index:   0,
@@ -69,12 +73,8 @@ func TestClassifyChainResult_DeterministicCloning_P2(t *testing.T) {
 		assert.False(t, cls.Evaluation.CacheHit, "distinct batch member clone must have cache_hit=false")
 		assert.Empty(t, cls.SourceEvalID, "distinct batch member clone must have no source_eval_id")
 
-		// Source must remain completely unmutated.
-		assert.Equal(t, "eval-leader-orig", sharedSrc.EvalID)
-		assert.Equal(t, "pol-leader", sharedSrc.Rule.RuleID)
-		assert.Equal(t, int64(1), sharedSrc.Rule.Revision)
-		require.NotNil(t, sharedSrc.Usage)
-		assert.Equal(t, 200, sharedSrc.Usage.InputTokens)
+		// Whole-struct snapshot compare: ANY mutation of source (incl. CacheHit, S11) fails.
+		assert.Equal(t, srcSnapshot, *sharedSrc, "shared source Evaluation must remain completely unmutated")
 	})
 
 	t.Run("trigger2_shared_pointer_in_round_clones_without_mutating_source", func(t *testing.T) {
@@ -85,6 +85,10 @@ func TestClassifyChainResult_DeterministicCloning_P2(t *testing.T) {
 			Reason: string(provider.FailUnavailable),
 			Usage:  &provider.Usage{InputTokens: 300, OutputTokens: 30},
 		}
+		srcSnapshot := *sharedSrc
+		usageSnapshot := *sharedSrc.Usage
+		srcSnapshot.Usage = &usageSnapshot
+
 		res := ruleengine.ChainResult{
 			Steps: []ruleengine.StepOutcome{{
 				Index:   0,
@@ -105,9 +109,7 @@ func TestClassifyChainResult_DeterministicCloning_P2(t *testing.T) {
 		assert.False(t, cls.Evaluation.CacheHit)
 		assert.Empty(t, cls.SourceEvalID)
 
-		// Source remains unmutated.
-		assert.Equal(t, "eval-shared-ptr", sharedSrc.EvalID)
-		require.NotNil(t, sharedSrc.Usage)
-		assert.Equal(t, 300, sharedSrc.Usage.InputTokens)
+		// Whole-struct snapshot compare (kills S11).
+		assert.Equal(t, srcSnapshot, *sharedSrc, "shared source Evaluation must remain completely unmutated")
 	})
 }

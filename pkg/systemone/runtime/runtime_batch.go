@@ -43,14 +43,32 @@ const resolveBatchConfigTimeout = 500 * time.Millisecond
 
 const (
 	// batchConfigCacheTTL bounds how long ResolveBatchConfig caches a
-	// per-*spec.Compiled lookup so back-to-back BatchCompatKey + QuestionLimit
-	// calls during one planning round avoid duplicate store queries while
-	// remaining fresh for non-Hub dynamic InstanceSources. On Hub, instance
-	// mutations rebuild Runtime (yielding an empty cache); reverts are always
-	// re-checked live against r.batchReverts on every cache hit.
+	// per-*spec.Compiled planning lookup so back-to-back BatchCompatKey +
+	// QuestionLimit calls during one planning round avoid duplicate store
+	// queries. Instance mutations on the Hub do not rebuild Runtime; planning
+	// freshness relies on this 250ms TTL, reverts are always re-checked live
+	// against r.batchReverts on every cache hit, and Runtime.EvaluateBatch
+	// always re-resolves the binding and re-validates eligibility/attestation
+	// live before auth or I/O (Audit I-1).
 	batchConfigCacheTTL        = 250 * time.Millisecond
 	maxBatchConfigCacheEntries = 256
 )
+
+// WithClockForTesting overrides Runtime's internal wall clock for deterministic
+// unit tests (e.g. ResolveBatchConfig cache TTL expiry). Production callers
+// pass no options.
+func WithClockForTesting(nowFn func() time.Time) Option {
+	return func(r *Runtime) {
+		r.nowFn = nowFn
+	}
+}
+
+func (r *Runtime) now() time.Time {
+	if r != nil && r.nowFn != nil {
+		return r.nowFn()
+	}
+	return time.Now()
+}
 
 type batchConfigCacheEntry struct {
 	cfg       BatchConfig
@@ -155,7 +173,7 @@ func (r *Runtime) ResolveBatchConfig(ctx context.Context, compiled *spec.Compile
 		return BatchConfig{}, false
 	}
 
-	now := time.Now()
+	now := r.now()
 	if cfg, ok, hit := r.lookupBatchConfigCache(compiled, now); hit {
 		if ok && r.batchReverts.IsReverted(cfg.Attestation.Key) {
 			return BatchConfig{}, false
