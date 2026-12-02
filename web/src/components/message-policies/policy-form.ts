@@ -244,6 +244,8 @@ export interface ReconcileChainStepOptions {
   syncRoleOnDialectChange?: boolean;
   /** Whether System One judgment authoring is currently admitted (hub + flag). */
   canAuthorJudgment?: boolean;
+  /** Valid CEL role to assign when switching explicitly from system_one -> cel. */
+  defaultCelRole?: 'guard' | 'violation';
 }
 
 function isValidRoleDialectPair(role: string, dialect: string): boolean {
@@ -301,7 +303,7 @@ export function reconcileChainStepChanges(
           return prev;
         }
         if (st.dialect === 'cel' && prev.dialect === 'system_one') {
-          return buildStepForRoleSwitch(prev, 'violation', prevSteps, idx);
+          return buildStepForRoleSwitch(prev, opts?.defaultCelRole ?? 'violation', prevSteps, idx);
         }
       }
       return prev;
@@ -328,8 +330,7 @@ const CEL_ROLE_TOOLTIP_MAP: Readonly<Record<'violation' | 'guard', string>> = {
 };
 
 const SYSTEM_ONE_ROLE_TOOLTIP_MAP: Readonly<Record<'judgment', string>> = {
-  judgment:
-    '- Judgment: the only role currently supported for System One steps. Evaluates a System One spec (validated on Save only).',
+  judgment: '- Judgment: Evaluates a System One spec (validated on Save only).',
 };
 
 const CHAIN_ROLE_BADGES: Record<string, StepRoleBadge> = {
@@ -619,9 +620,9 @@ export class ScionMessagePolicyForm extends LitElement {
   systemOneEnabled = false;
 
   @state() private replacingLegacy = false;
-  @state() private showFieldsRef = false;
+  @state() private expandedFieldsRef = new Set<number>();
   @state() private failureSectionExpanded = false;
-  @state() private expandedFailureHints = new Set<string>();
+  @state() private expandedFailureHints = new Set<number>();
 
   @state() private name = '';
   @state() private description = '';
@@ -1036,6 +1037,7 @@ export class ScionMessagePolicyForm extends LitElement {
     this.revisionConflict = null;
     this.pendingSaveConfirm = null;
     this.failureSectionExpanded = false;
+    this.expandedFieldsRef = new Set();
     this.expandedFailureHints = new Set();
 
     if (!p) {
@@ -1134,11 +1136,17 @@ export class ScionMessagePolicyForm extends LitElement {
     }
   }
 
-  private failureHintsKey(step: MessagePolicyStep, index: number): string {
-    return step.id ? `id:${step.id}` : `idx:${index}`;
+  private toggleFieldsRef(key: number): void {
+    const next = new Set(this.expandedFieldsRef);
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+    this.expandedFieldsRef = next;
   }
 
-  private toggleFailureHints(key: string): void {
+  private toggleFailureHints(key: number): void {
     const next = new Set(this.expandedFailureHints);
     if (next.has(key)) {
       next.delete(key);
@@ -1153,7 +1161,7 @@ export class ScionMessagePolicyForm extends LitElement {
     step: MessagePolicyStep,
     isReadonly: boolean
   ): TemplateResult {
-    const key = this.failureHintsKey(step, ctx.index);
+    const key = ctx.rowKey;
     const isOpen = this.expandedFailureHints.has(key);
     return html`
       <div
@@ -1254,10 +1262,6 @@ export class ScionMessagePolicyForm extends LitElement {
         const isJudgment = step.role === 'judgment' || isSystemOneDialect;
         const isReadonly = ctx.readonly || (isJudgment && !this.systemOneEnabled);
         const admittedCelRoles = this.admittedChainRoles;
-        const showJudgmentOption = this.canAuthorJudgment || step.role === 'judgment';
-        const judgmentCapReached =
-          step.role !== 'judgment' &&
-          (!this.canAuthorJudgment || this.judgmentStepCount >= this.maxJudgmentSteps);
         const tooltipLines = this.roleTooltipLinesForDialect(step.dialect);
 
         return html`
@@ -1277,7 +1281,12 @@ export class ScionMessagePolicyForm extends LitElement {
                 if (isReadonly) return;
                 const sel = e.target as HTMLSelectElement;
                 const nextRole = sel.value as MessagePolicyStepRole;
-                if (nextRole === 'judgment' && judgmentCapReached) return;
+                // Selecting a role must never act as an implicit dialect switch.
+                if (!isValidRoleDialectPair(nextRole, step.dialect)) {
+                  sel.value = step.role;
+                  return;
+                }
+                if (nextRole === step.role) return;
                 const replacement = buildStepForRoleSwitch(step, nextRole, this.steps, ctx.index);
                 ctx.onChange(replacement);
               }}
@@ -1291,11 +1300,6 @@ export class ScionMessagePolicyForm extends LitElement {
                           >${r === 'guard' ? 'Guard' : 'Violation'}</sl-option
                         >`
                     )}
-                    ${showJudgmentOption
-                      ? html`<sl-option value="judgment" ?disabled=${judgmentCapReached}
-                          >Judgment</sl-option
-                        >`
-                      : nothing}
                   `}
             </sl-select>
             <sl-tooltip hoist data-step-role-tooltip=${ctx.index}>
@@ -1368,6 +1372,9 @@ export class ScionMessagePolicyForm extends LitElement {
         const step = ctx.step as MessagePolicyStep;
         const hasErr = Boolean(this.rowErrors[ctx.index]);
 
+        const rowKey = ctx.rowKey;
+        const showFieldsRef = this.expandedFieldsRef.has(rowKey);
+
         return html`
           <div class="step-body" data-chain-step-body=${ctx.index} data-cel-step-body=${ctx.index}>
             <div>
@@ -1382,17 +1389,18 @@ export class ScionMessagePolicyForm extends LitElement {
                   variant="text"
                   data-toggle-fields-ref=${ctx.index}
                   @click=${() => {
-                    this.showFieldsRef = !this.showFieldsRef;
+                    this.toggleFieldsRef(rowKey);
                   }}
                 >
-                  ${this.showFieldsRef ? 'Hide fields reference' : 'Fields reference'}
+                  ${showFieldsRef ? 'Hide fields reference' : 'Fields reference'}
                 </sl-button>
               </div>
-              ${this.showFieldsRef
+              ${showFieldsRef
                 ? html`
                     <div
                       class="fields-ref"
                       data-fields-reference
+                      data-fields-reference-step=${ctx.index}
                       style="margin-bottom: 0.5rem; padding: 0.5rem 0.625rem; background: var(--scion-surface); border: 1px solid var(--scion-border); border-radius: var(--scion-radius-sm); font-size: 0.75rem;"
                     >
                       <strong>CEL activation fields</strong>
@@ -2207,6 +2215,9 @@ export class ScionMessagePolicyForm extends LitElement {
             .rowSlots=${this.stepSlotRenderers}
             .createStep=${() => this.makeDefaultStep()}
             @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
+              const defaultCelRole = this.admittedChainRoles.includes('violation')
+                ? 'violation'
+                : (this.admittedChainRoles[0] ?? 'violation');
               this.steps = reconcileChainStepChanges(
                 this.steps,
                 e.detail.steps,
@@ -2214,6 +2225,7 @@ export class ScionMessagePolicyForm extends LitElement {
                 {
                   syncRoleOnDialectChange: true,
                   canAuthorJudgment: this.canAuthorJudgment,
+                  defaultCelRole,
                 }
               );
               this.verdictFieldErrors = {};
