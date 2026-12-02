@@ -152,12 +152,14 @@ func TestPricingViewSQLTemplatesRenderAndReferenceKnownRelations(t *testing.T) {
 		knownRelations[tbl] = true
 	}
 	for _, view := range []string{
+		"usage_source_precedence_effective",
 		"agent_dim_history",
 		"agent_dim_current",
 		"agent_runs",
 		"usage_rows",
 		"usage_best",
 		"usage_reconciliation",
+		"usage_by_run",
 		"usage_by_task",
 		"model_price_overrides_effective",
 		"model_price_overrides_issues",

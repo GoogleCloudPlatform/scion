@@ -121,6 +121,7 @@ PRICING_SEED_TABLES = (
 )
 
 UPSTREAM_VIEW_DAG = (
+    "usage_source_precedence_effective",
     "agent_dim_history",
     "agent_runs",
     "usage_rows",
@@ -1135,9 +1136,12 @@ class PricingSimulator:
             ]),
         )
 
-        # Evaluate model_price_overrides_effective & usage_best as in production DAG.
+        # Evaluate model_price_overrides_effective, usage_source_precedence_effective,
+        # and usage_best as in the production DAG.
         eff_cols, eff_tc, _ = self._run_select(self.pricing_view_sql["model_price_overrides_effective"], tables)
         tables["model_price_overrides_effective"] = (eff_cols, eff_tc)
+        pe_cols, pe_tc, _ = self._run_select(self.upstream_view_sql["usage_source_precedence_effective"], tables)
+        tables["usage_source_precedence_effective"] = (pe_cols, pe_tc)
         ub_cols, ub_tc, _ = self._run_select(self.upstream_view_sql["usage_best"], tables)
         tables["usage_best"] = (ub_cols, ub_tc)
         return tables
