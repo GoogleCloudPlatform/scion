@@ -81,17 +81,43 @@ type JiraProjectLink struct {
 	Updated          time.Time             `json:"updated"`
 }
 
-// JiraProjectBinding represents one verified (Scion project, Jira project)
-// binding under a JiraProjectLink (§3.3).
+// JiraProjectBinding represents one (Scion project, Jira project) binding under
+// a JiraProjectLink (§3.3). Binding proof is per row and stamped with both
+// CloudID and VerifiedServiceAccountID; derived binding state
+// (site_mismatch > reproof_required > proof_failed > ok) is computed at read
+// time and never stored.
 type JiraProjectBinding struct {
-	ID             string    `json:"id"`
-	ProjectID      string    `json:"project_id"`
-	CloudID        string    `json:"cloud_id"`
-	JiraProjectID  string    `json:"jira_project_id"`
-	JiraProjectKey string    `json:"jira_project_key"`
-	VerifiedAt     time.Time `json:"verified_at"`
-	CreatedBy      string    `json:"created_by,omitempty"`
-	Created        time.Time `json:"created"`
+	ID                       string     `json:"id"`
+	ProjectID                string     `json:"project_id"`
+	CloudID                  string     `json:"cloud_id"`
+	JiraProjectID            string     `json:"jira_project_id"`
+	JiraProjectKey           string     `json:"jira_project_key"`
+	VerifiedAt               time.Time  `json:"verified_at"`
+	VerifiedServiceAccountID string     `json:"verified_service_account_id,omitempty"`
+	LastErrorCode            string     `json:"last_error_code,omitempty"`
+	CheckedAt                *time.Time `json:"checked_at,omitempty"`
+	CreatedBy                string     `json:"created_by,omitempty"`
+	Created                  time.Time  `json:"created"`
+}
+
+// JiraBindingProofResult records the outcome of proving one current-cloud
+// binding against a specific (CloudID, ProofServiceAccountID) pair.
+// MutateJiraProjectLink applies each result row-by-row only to rows matching
+// (project_id, JiraProjectID) AND row.CloudID == CloudID, guarded by each
+// row's monotonic CheckedAt.
+type JiraBindingProofResult struct {
+	JiraProjectID string
+	CloudID       string
+	// Succeeded is true when GET /rest/api/3/project/{id} succeeded (200).
+	// On success, VerifiedServiceAccountID is stamped to the proving ASA,
+	// VerifiedAt is updated, and LastErrorCode is cleared.
+	// On failure, LastErrorCode is recorded and VerifiedServiceAccountID is
+	// left untouched so a failed proof never stamps the failing ASA.
+	Succeeded     bool
+	LastErrorCode string
+	// JiraProjectKey, when non-empty on a successful proof, refreshes the
+	// denormalized Jira project key (e.g. Phase A4 health sweep key rename).
+	JiraProjectKey string
 }
 
 // JiraProjectLinkMutationKind identifies the operation executed atomically by
@@ -101,26 +127,26 @@ type JiraProjectLinkMutationKind string
 
 const (
 	// JiraLinkMutationBind inserts, updates in place (when an existing row for
-	// (project_id, jira_project_id) carries a different cloud_id), or dedups
-	// (same cloud_id) Binding, bumps link.Updated on insert/update, clears only
-	// Binding.JiraProjectID from the locked link's status.bindings, and
-	// re-derives the stored proof state (ok | binding_lost).
+	// (project_id, jira_project_id) carries a different cloud_id, different
+	// verified_service_account_id, or non-empty last_error_code), or dedups
+	// (same cloud_id + same ASA + no error) Binding. On insert/update, stamps
+	// cloud_id, key, verified_service_account_id, verified_at, checked_at,
+	// clears last_error_code, and bumps link.Updated.
 	JiraLinkMutationBind JiraProjectLinkMutationKind = "bind"
 
-	// JiraLinkMutationUnbind deletes JiraProjectID, bumps link.Updated, clears
-	// only JiraProjectID from the locked link's status.bindings, and re-derives
-	// the stored proof state (ok | binding_lost).
+	// JiraLinkMutationUnbind deletes JiraProjectID and bumps link.Updated.
 	JiraLinkMutationUnbind JiraProjectLinkMutationKind = "unbind"
 
-	// JiraLinkMutationVerify writes Status under the locked link row iff
-	// ExpectedServiceAccountID, ExpectedBindingIDs, and monotonic CheckedAt
-	// all match. Preserves link.Updated.
+	// JiraLinkMutationVerify applies per-row BindingProofs under the locked
+	// link row iff ExpectedServiceAccountID (when set), ExpectedBindingIDs
+	// (when CheckBindingSet), and per-row monotonic CheckedAt all pass.
+	// Preserves link.Updated. Phase A4's health sweep must use this kind.
 	JiraLinkMutationVerify JiraProjectLinkMutationKind = "verify"
 
 	// JiraLinkMutationAssign locks the target ASA row then the link row,
-	// validates ExpectedUpdated (OCC) and ExpectedBindingIDs (binding set),
-	// updates ServiceAccountID/AccessLevel/Updated, and atomically writes
-	// Status (when non-nil) in the same transaction.
+	// validates ExpectedUpdated (OCC) and ExpectedBindingIDs (when
+	// CheckBindingSet), updates ServiceAccountID/AccessLevel/Updated, and
+	// applies any current-cloud per-row BindingProofs in the same transaction.
 	JiraLinkMutationAssign JiraProjectLinkMutationKind = "assign"
 )
 
@@ -140,9 +166,9 @@ type JiraProjectLinkMutation struct {
 	// is a no-op and the caller's in-memory site check is authoritative.
 	ExpectedCloudID string
 
-	// CheckBindingSet, when true (used by Assign and Verify), requires the
-	// locked link's current set of jira_project_id bindings to equal
-	// ExpectedBindingIDs (including empty sets; else ErrVersionConflict).
+	// CheckBindingSet, when true, requires the locked link's current set of
+	// jira_project_id bindings to equal ExpectedBindingIDs (including empty
+	// sets; else ErrVersionConflict).
 	CheckBindingSet    bool
 	ExpectedBindingIDs []string
 
@@ -157,9 +183,12 @@ type JiraProjectLinkMutation struct {
 	AccessLevel      string
 	ExpectedUpdated  time.Time
 
-	// Status fields (JiraLinkMutationVerify and optional on JiraLinkMutationAssign):
-	Status    *JiraProjectLinkStatus
-	CheckedAt time.Time
+	// Per-row proof fields (JiraLinkMutationVerify and optional on JiraLinkMutationAssign):
+	// ProofServiceAccountID is the ASA that executed BindingProofs; defaults to
+	// ServiceAccountID on Assign or ExpectedServiceAccountID on Verify.
+	ProofServiceAccountID string
+	BindingProofs         []JiraBindingProofResult
+	CheckedAt             time.Time
 }
 
 // JiraProjectLinkMutationResult is returned by MutateJiraProjectLink.
@@ -221,9 +250,17 @@ type JiraProjectLinkStore interface {
 	// MutateJiraProjectLink is the single locked write path for bind, unbind,
 	// verify, and assign mutations on an existing Jira project link. Executes
 	// atomically in one transaction holding the link row lock (FOR UPDATE on
-	// PostgreSQL; SQLite tx serialization). Status is always derived from the
-	// locked row's current state; binding insert/in-place update/delete bumps
-	// link.Updated so concurrent reassignments see binding-set changes.
-	// Future status writers (e.g. Phase A4 health sweep) must use this method.
+	// PostgreSQL; SQLite tx serialization).
+	//
+	// Binding proof state is stamped per row on jira_project_bindings
+	// (cloud_id, verified_service_account_id, last_error_code, checked_at);
+	// link/binding health is derived at read time and never stored on
+	// jira_project_links.status.
+	//
+	// Phase A4 note: the background health sweep MUST write per-row proof
+	// results via MutateJiraProjectLink (Kind: JiraLinkMutationVerify) with
+	// BindingProofs covering only current-cloud bindings. Each row is updated
+	// only when its cloud_id matches the proof's CloudID and under its
+	// per-row monotonic checked_at guard, leaving old-cloud rows untouched.
 	MutateJiraProjectLink(ctx context.Context, projectID string, op JiraProjectLinkMutation) (*JiraProjectLinkMutationResult, error)
 }
