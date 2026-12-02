@@ -106,6 +106,56 @@ describe('scion-page-project-triggers', () => {
     };
     expect(triggerList.pendingCreateSource).toBe('custom-src');
     expect(triggerList.pendingCreatePreset).toBe('p-1');
+
+    const eventList = el.shadowRoot?.querySelector('scion-trigger-event-list') as HTMLElement & {
+      initialSourceKind: string;
+    };
+    expect(eventList.initialSourceKind).toBe('');
+  });
+
+  it('passes source query param to scion-trigger-event-list when deep-linking to Events tab', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=events&source=github');
+
+    const eventUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          eventUrls.push(url);
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-trigger-event-list')).toBeTruthy();
+      expect(eventUrls.length).toBeGreaterThan(0);
+    });
+    await el.updateComplete;
+
+    const eventList = el.shadowRoot?.querySelector('scion-trigger-event-list') as HTMLElement & {
+      initialSourceKind: string;
+    };
+    expect(eventList.initialSourceKind).toBe('github');
+    expect(
+      eventUrls.every((u) => new URL(u, 'http://localhost').searchParams.get('source') === 'github')
+    ).toBe(true);
   });
 
   it('shows the Triggers header button on project-detail only when hub.triggers is on (O5)', async () => {

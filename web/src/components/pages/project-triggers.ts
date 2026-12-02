@@ -80,6 +80,7 @@ export class ScionPageProjectTriggers extends LitElement {
   @state() private activeTab: TriggersTab = 'endpoints';
   @state() private pendingCreateSource = '';
   @state() private pendingCreatePreset = '';
+  @state() private initialEventSourceKind = '';
 
   @state() private agents: ProjectAgentOption[] = [];
   @state() private endpoints: WebhookEndpoint[] = [];
@@ -255,6 +256,9 @@ export class ScionPageProjectTriggers extends LitElement {
       this.activeTab = 'rules';
       this.pendingCreateSource = source;
       this.pendingCreatePreset = preset;
+    } else if (this.activeTab === 'events') {
+      this.initialEventSourceKind =
+        params.get('source')?.trim() || params.get('sourceKind')?.trim() || '';
     }
     return false;
   }
@@ -492,6 +496,7 @@ export class ScionPageProjectTriggers extends LitElement {
             <scion-trigger-event-list
               .projectId=${this.projectId}
               .endpoints=${this.endpoints}
+              .initialSourceKind=${this.initialEventSourceKind}
             ></scion-trigger-event-list>
           </div>
         </sl-tab-panel>
