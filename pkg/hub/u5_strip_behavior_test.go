@@ -512,16 +512,22 @@ func TestU5a_ProcessMentions_StripsReservedMetadata(t *testing.T) {
 			Mentions: []string{mentioned.Slug},
 		})
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+	var resp struct {
+		MessageID string `json:"message_id"`
+	}
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	require.NotEmpty(t, resp.MessageID)
 
 	calls := dispatchesTo(dispatcher, mentioned.ID)
 	require.Len(t, calls, 1)
 	require.NotNil(t, calls[0].StructuredMessage)
 	// Not assertReservedStripped: messages.NewMention builds an entirely
-	// fresh metadata map (mention_source/mention_position only) and never
-	// copies originalMsg's metadata at all — "harmless" doesn't survive
-	// either, which is expected and unrelated to this PR. The property
-	// pinned here is AC9's outcome: no reserved key reaches the mention
-	// recipient, and the mention's metadata is exactly the two mention keys.
+	// fresh metadata map (mention_source/mention_position, plus hub-stamped
+	// mention_of for persisted parents) and never copies originalMsg's
+	// metadata at all — "harmless" doesn't survive either, which is expected
+	// and unrelated to this PR. The property pinned here is AC9's outcome:
+	// no reserved key reaches the mention recipient, and the mention's
+	// metadata is exclusively hub-generated mention keys.
 	msg := calls[0].StructuredMessage
 	md := msg.Metadata
 	_, hasOffloaded := md[messaging.MetaBodyOffloaded]
@@ -530,8 +536,12 @@ func TestU5a_ProcessMentions_StripsReservedMetadata(t *testing.T) {
 	assert.False(t, hasOffloaded, "client-supplied body_offloaded must be stripped")
 	assert.False(t, hasChars, "client-supplied body_chars must be stripped")
 	assert.False(t, hasSHA, "client-supplied body_sha256 must be stripped")
-	assert.Equal(t, map[string]string{"mention_source": "agent:" + primary.Slug, "mention_position": "body"}, md,
-		"a mention's metadata must be exactly NewMention's own two keys, never anything from originalMsg")
+	assert.Equal(t, map[string]string{
+		"mention_source":   "agent:" + primary.Slug,
+		"mention_position": "body",
+		"mention_of":       resp.MessageID,
+	}, md,
+		"a mention's metadata must be exclusively hub-generated mention keys, never anything from originalMsg")
 
 	// r2 finding 2: also check the rendered output, not just the metadata
 	// map (see assertReservedStripped's doc comment for why).

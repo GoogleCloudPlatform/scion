@@ -1508,15 +1508,16 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		// freshTarget. Fan-out consumes the single pre-resolved plan and
 		// derived admission from ExecuteAgentDM without re-resolving (Contract §6).
 		mentionResults := s.deliverResolvedAgentMentions(ctx, agentMentionFanoutInput{
-			Sender:            agent,
-			SenderIdent:       agentIdent,
-			Primary:           freshTarget,
-			Msg:               req.Msg,
-			Type:              req.Type,
-			ParentMessageID:   dmResult.MessageID,
-			ParentAttachments: dmResult.BoundAttachments,
-			Channel:           result.Channel,
-			CopyAdmission:     dmResult.copyAdmission,
+			Sender:                  agent,
+			SenderIdent:             agentIdent,
+			Primary:                 freshTarget,
+			Msg:                     req.Msg,
+			Type:                    req.Type,
+			ParentMessageID:         dmResult.MessageID,
+			ParentAttachments:       dmResult.BoundAttachments,
+			ParentInlineAttachments: req.Attachments,
+			Channel:                 result.Channel,
+			CopyAdmission:           dmResult.copyAdmission,
 		}, dmResult.copyPlan)
 		WriteAgentDMResult(w, dmResult, mentionResults)
 		return
@@ -1563,15 +1564,16 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	isGroupPost := result.ConvResult != nil && result.ConvResult.Kind == "group"
 	if decisionSend == nil && secretRequestSend == nil && commandRequestSend == nil {
 		resolvedMentions = s.resolveMentionCopyTargets(ctx, agentMentionFanoutInput{
-			Sender:                agent,
-			SenderIdent:           agentIdent,
-			Primary:               nil,
-			Msg:                   req.Msg,
-			Type:                  req.Type,
-			ParentConv:            result.ConvResult,
-			ParentConvVerified:    result.Asserted,
-			Channel:               result.Channel,
-			HasPendingAttachments: len(artifactAttachments) > 0,
+			Sender:                  agent,
+			SenderIdent:             agentIdent,
+			Primary:                 nil,
+			Msg:                     req.Msg,
+			Type:                    req.Type,
+			ParentConv:              result.ConvResult,
+			ParentConvVerified:      result.Asserted,
+			ParentInlineAttachments: req.Attachments,
+			Channel:                 result.Channel,
+			HasPendingAttachments:   len(artifactAttachments) > 0,
 		})
 		if resolvedMentions != nil && len(resolvedMentions.AuthorizedOrdered) > 0 {
 			h2CopyTargets = append(h2CopyTargets, resolvedMentions.AuthorizedOrdered...)
@@ -1971,18 +1973,19 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	var mentionResults []messages.MentionResult
 	if decisionSend == nil && secretRequestSend == nil && commandRequestSend == nil {
 		mentionResults = s.deliverResolvedAgentMentions(ctx, agentMentionFanoutInput{
-			Sender:             agent,
-			SenderIdent:        agentIdent,
-			Primary:            nil,
-			Msg:                originalMsgForMentions,
-			Type:               req.Type,
-			ParentConv:         result.ConvResult,
-			ParentConvVerified: result.Asserted,
-			ParentMessageID:    storeMsg.ID,
-			ParentAttachments:  boundAttachments,
-			Channel:            result.Channel,
-			HumanMembers:       humanMembers,
-			CopyAdmission:      h2PolicyRes.copyAdmission,
+			Sender:                  agent,
+			SenderIdent:             agentIdent,
+			Primary:                 nil,
+			Msg:                     originalMsgForMentions,
+			Type:                    req.Type,
+			ParentConv:              result.ConvResult,
+			ParentConvVerified:      result.Asserted,
+			ParentMessageID:         storeMsg.ID,
+			ParentAttachments:       boundAttachments,
+			ParentInlineAttachments: req.Attachments,
+			Channel:                 result.Channel,
+			HumanMembers:            humanMembers,
+			CopyAdmission:           h2PolicyRes.copyAdmission,
 		}, resolvedMentions)
 	}
 
@@ -1995,19 +1998,20 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	var defaultAgentResult *messages.MentionResult
 	if isGroupPost && decisionSend == nil && secretRequestSend == nil && commandRequestSend == nil {
 		defaultAgentResult = s.wakeGroupDefaultAgent(ctx, groupDefaultWakeInput{
-			Sender:            agent,
-			SenderIdent:       agentIdent,
-			Conv:              result.ConvResult,
-			Msg:               originalMsgForMentions,
-			Type:              req.Type,
-			MentionResults:    mentionResults,
-			AddressedToHuman:  s.isGroupPostAddressedToHuman(ctx, &req, result, humanMembers),
-			HumanMembers:      humanMembers,
-			ParentMessageID:   storeMsg.ID,
-			ParentAttachments: boundAttachments,
-			Channel:           result.Channel,
-			Resolved:          resolvedDefaultWake,
-			CopyAdmission:     h2PolicyRes.copyAdmission,
+			Sender:                  agent,
+			SenderIdent:             agentIdent,
+			Conv:                    result.ConvResult,
+			Msg:                     originalMsgForMentions,
+			Type:                    req.Type,
+			MentionResults:          mentionResults,
+			AddressedToHuman:        s.isGroupPostAddressedToHuman(ctx, &req, result, humanMembers),
+			HumanMembers:            humanMembers,
+			ParentMessageID:         storeMsg.ID,
+			ParentAttachments:       boundAttachments,
+			ParentInlineAttachments: req.Attachments,
+			Channel:                 result.Channel,
+			Resolved:                resolvedDefaultWake,
+			CopyAdmission:           h2PolicyRes.copyAdmission,
 		})
 	}
 
@@ -3216,6 +3220,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// uses unconditionally for the PRIMARY recipient) so a mention's
 	// participant registration follows the same rule as its thread key.
 	var mentionParticipantGroupID string
+	var boundUserAttachments []AttachmentRef
 	if structuredMsg != nil {
 		// Migration gate: a human-sender message to a migrating recipient
 		// (reincarnating, computed above) is persisted with DispatchState
@@ -3676,18 +3681,19 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			// mention plan and derived admission from ExecuteAgentDM without
 			// re-resolving (Contract §6).
 			mentionResults := s.deliverResolvedAgentMentions(ctx, agentMentionFanoutInput{
-				Sender:             senderAgentRec,
-				SenderIdent:        senderAgentIdent,
-				Primary:            agent,
-				Msg:                plainMessage,
-				Type:               structuredMsg.Type,
-				Explicit:           req.Mentions,
-				ParentConv:         groupConv,
-				ParentConvVerified: groupConvIsExistingReference,
-				ParentMessageID:    dmResult.MessageID,
-				ParentAttachments:  dmResult.BoundAttachments,
-				Channel:            structuredMsg.Channel,
-				CopyAdmission:      dmResult.copyAdmission,
+				Sender:                  senderAgentRec,
+				SenderIdent:             senderAgentIdent,
+				Primary:                 agent,
+				Msg:                     plainMessage,
+				Type:                    structuredMsg.Type,
+				Explicit:                req.Mentions,
+				ParentConv:              groupConv,
+				ParentConvVerified:      groupConvIsExistingReference,
+				ParentMessageID:         dmResult.MessageID,
+				ParentAttachments:       dmResult.BoundAttachments,
+				ParentInlineAttachments: structuredMsg.Attachments,
+				Channel:                 structuredMsg.Channel,
+				CopyAdmission:           dmResult.copyAdmission,
 			}, dmResult.copyPlan)
 
 			// Use "dispatched" for accepted, "ambiguous" for ambiguous (#1689),
@@ -3742,7 +3748,6 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		// artifact references the sender can read under its own request
 		// credential (ptone/scion#3222).
 		var artifactRefs, recordedRefs []artifacts.MessageRef
-		var boundUserAttachments []AttachmentRef
 		structuredMsg.Metadata, artifactRefs, artifactWarning = s.admitMessageArtifacts(ctx, structuredMsg.Metadata,
 			directAgentRecipient(agent, groupID))
 		structuredMsg.ArtifactRefsAdmitted = len(artifactRefs) > 0
@@ -4109,7 +4114,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		if persistedMsgID != "" {
 			mentionCtx = withMentionParentMessageID(mentionCtx, persistedMsgID)
 		}
-		mentionResults = s.processMentions(mentionCtx, req.Mentions, agent, structuredMsg, mentionParticipantGroupID, groupConversationThreadKey)
+		mentionResults = s.processMentions(mentionCtx, req.Mentions, agent, structuredMsg, mentionParticipantGroupID, groupConversationThreadKey, mentionParentAttachments{
+			messageID:   persistedMsgID,
+			attachments: boundUserAttachments,
+		})
 	}
 
 	// Every sender learns the conversation its message landed in, so it
@@ -5242,9 +5250,25 @@ func (s *Server) publishBroadcastDeliveryFailed(ctx context.Context, targetAgent
 // resolved, a mention row simply gets no thread key at all — the fresh
 // conversation it lands in (see fanOutAgentMentions's equivalent treatment)
 // already identifies it.
-func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, primaryAgent *store.Agent, originalMsg *messages.StructuredMessage, groupConversationID, groupConversationThreadKey string) []messages.MentionResult {
+// mentionParentAttachments carries the parent message's persisted ID and
+// artifact attachments into processMentions so each mention copy can deliver
+// them to its target agent and record an addressee row on the parent
+// (ptone/scion#6151).
+type mentionParentAttachments struct {
+	messageID   string
+	attachments []AttachmentRef
+}
+
+func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, primaryAgent *store.Agent, originalMsg *messages.StructuredMessage, groupConversationID, groupConversationThreadKey string, parent ...mentionParentAttachments) []messages.MentionResult {
 	if len(mentionSlugs) == 0 {
 		return nil
+	}
+
+	var parentMessageID string
+	var parentAttachments []AttachmentRef
+	if len(parent) > 0 {
+		parentMessageID = parent[0].messageID
+		parentAttachments = parent[0].attachments
 	}
 
 	// #2257 P2 (design auto-offload-large-dm §4.2 item 1): strip hub-reserved
@@ -5286,11 +5310,14 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 	// Resolve mentions using the shared package.
 	results := messages.ResolveMentions(mentionSlugs, agentInfos, primaryAgent.Slug)
 
-	// A mention copy carries the text only, not the attachments, so a
-	// message without text (an attachment-only message, ptone/scion#6146)
-	// would reach the mentioned agents as an empty message. It is not
-	// copied; each resolved mention reports why.
-	if originalMsg.Msg == "" {
+	// A mention copy carries the text plus the parent's attachments (artifact
+	// deliveries and inline paths, ptone/scion#6151). A message with neither
+	// text nor attachments would reach the mentioned agents empty, so it is
+	// not copied; each resolved mention reports why.
+	deliveries := attachmentDeliveries(parentMessageID, parentAttachments)
+	hasArtifactDeliveries := parentMessageID != "" && len(deliveries) > 0
+	hasInlineAttachments := len(originalMsg.Attachments) > 0
+	if originalMsg.Msg == "" && !hasArtifactDeliveries && !hasInlineAttachments {
 		for i := range results {
 			if results[i].Status == "delivered" {
 				results[i].Status, results[i].Error = "error", errMentionCopyNeedsText
@@ -5344,6 +5371,15 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		mentionMsg.SenderID = originalMsg.SenderID
 		mentionMsg.RecipientID = mentionAgent.ID
 		mentionMsg.Channel = originalMsg.Channel
+		if len(originalMsg.Attachments) > 0 {
+			mentionMsg.Attachments = append([]string(nil), originalMsg.Attachments...)
+		}
+		if parentMessageID != "" {
+			if mentionMsg.Metadata == nil {
+				mentionMsg.Metadata = make(map[string]string)
+			}
+			mentionMsg.Metadata["mention_of"] = parentMessageID
+		}
 		// #2257 P2: strip on this copy too (U5(a) row), even though
 		// NewMention's own metadata never carries client input today.
 		mentionMsg.Metadata = messaging.StripReservedMetadata(mentionMsg.Metadata)
@@ -5408,6 +5444,18 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			mentionConvID = convResult.ConversationID
 		}
 
+		// The primary's attachments stored as artifacts go with this copy
+		// into the mentioned agent's home (ptone/scion#4596, #6151), which is
+		// recorded as an addressee of the primary for them: after the
+		// per-mention authorization, hold and deferred-conversation checks,
+		// and before the copy is planned and dispatched. A deferred copy is
+		// never dispatched, so it records nothing.
+		mentionAddressee := ""
+		if hasArtifactDeliveries && !mentionDeferred {
+			mentionAddressee = s.recordAttachmentAddressee(ctx, parentMessageID, mentionAgent.ID, "body-mention")
+			mentionMsg.AttachmentDeliveries = deliveries
+		}
+
 		// Persist the mention message.
 		storeMsg := &store.Message{
 			ID:             api.NewUUID(),
@@ -5439,7 +5487,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		}
 		// B11/B13: only publish when persistence succeeded.
 		if persisted {
-			s.events.PublishUserMessage(ctx, storeMsg, nil, nil)
+			s.events.PublishUserMessage(ctx, storeMsg, parentAttachments, nil)
 		}
 
 		// Phase 9b(ii): render the delivery envelope for this mention
@@ -5454,12 +5502,14 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		// The group case (where the target IS a participant) is an open
 		// question — it requires a participant check and is out of scope
 		// for Phase 9b.
+		s.applyAttachmentPlan(ctx, mentionAgent, mentionMsg)
 		if persisted {
 			mentionMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
 				MessageID:     storeMsg.ID,
 				ConvResult:    nil,
 				Msg:           mentionMsg,
 				CreatedAt:     storeMsg.CreatedAt,
+				Plan:          mentionMsg.AttachmentPlan,
 				FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, mentionAgent, storeMsg.ID),
 			})
 		}
@@ -5482,18 +5532,20 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		// Dispatch to the mentioned agent's runtime.
 		dispatcher := s.GetDispatcher()
 		if dispatcher == nil {
+			s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New("dispatch not available"))
 			results[i].Status = "error"
 			results[i].Error = "dispatch not available"
 			continue
 		}
 		if mentionAgent.RuntimeBrokerID == "" {
+			s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New("agent has no runtime broker"))
 			results[i].Status = "error"
 			results[i].Error = "agent has no runtime broker"
 			continue
 		}
 
 		if persisted && s.shouldQueueAutoWake(mentionAgent) && !s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
-			s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, "", mentionMsg.Msg, mentionMsg, s.recordLog())) {
+			s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
 			if groupConversationID != "" {
 				if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
 					s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
@@ -5524,7 +5576,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			var idleErr *errAgentIdleSuspending
 			if errors.As(dispatchErr, &idleErr) && persisted &&
 				s.shouldQueueAutoWake(mentionAgent) && !s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
-				s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, "", mentionMsg.Msg, mentionMsg, s.recordLog())) {
+				s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
 				if groupConversationID != "" {
 					if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
 						s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
@@ -5532,6 +5584,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 				}
 				continue
 			}
+			s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, dispatchErr)
 			if aggregateCtx.Err() != nil {
 				results[i].Status = "timeout"
 				results[i].Error = "aggregate mention dispatch timeout exceeded"
@@ -5547,6 +5600,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			continue
 		}
 		cancel()
+		s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, nil)
 
 		// F2b (design doc §3.3): the mention target was actually dispatched
 		// into a group conversation — record it as a participant. Best

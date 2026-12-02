@@ -479,17 +479,18 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		}
 	} else {
 		dmCopyPlan = s.resolveMentionCopyTargets(ctx, agentMentionFanoutInput{
-			Sender:                input.SenderAgent,
-			SenderIdent:           input.SenderIdentity,
-			Primary:               input.TargetAgent,
-			Msg:                   input.Msg,
-			Type:                  input.Type,
-			Explicit:              input.mentionExplicit,
-			ParentConv:            input.mentionParentConv,
-			ParentConvVerified:    input.mentionParentConvVerified,
-			Channel:               input.Channel,
-			HumanMembers:          input.mentionHumanMembers,
-			HasPendingAttachments: len(input.AttachRefs) > 0,
+			Sender:                  input.SenderAgent,
+			SenderIdent:             input.SenderIdentity,
+			Primary:                 input.TargetAgent,
+			Msg:                     input.Msg,
+			Type:                    input.Type,
+			Explicit:                input.mentionExplicit,
+			ParentConv:              input.mentionParentConv,
+			ParentConvVerified:      input.mentionParentConvVerified,
+			ParentInlineAttachments: input.Attachments,
+			Channel:                 input.Channel,
+			HumanMembers:            input.mentionHumanMembers,
+			HasPendingAttachments:   len(input.AttachRefs) > 0,
 		})
 		if s.experimentEnabled(experiments.MessagePolicies) {
 			convKind := "direct"
@@ -524,7 +525,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 				originSnap:             originSnap,
 				copyTargets:            copyTargets,
 				copyBody:               input.Msg,
-				copyAttachmentCount:    len(input.AttachRefs),
+				copyAttachmentCount:    len(input.AttachRefs) + len(input.Attachments),
 				copyUrgent:             false,
 				preloadedHumans:        input.mentionHumanMembers,
 				humansLoaded:           input.mentionHumanMembers != nil,
@@ -662,8 +663,13 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		return nil, shuttingDownDMError("")
 	}
 
-	// 6. Attachment ingestion.
-	attachmentRefs, attachmentWarnings := s.ingestAgentAttachments(ctx, input.ProjectID, input.SenderAgent.ID, input.Attachments)
+	// 6. Attachment ingestion. Mention copies carry the parent's inline
+	// attachment paths without re-ingesting them into the web chat store.
+	var attachmentRefs []AttachmentRef
+	var attachmentWarnings []AttachmentWarning
+	if !input.copyIntent {
+		attachmentRefs, attachmentWarnings = s.ingestAgentAttachments(ctx, input.ProjectID, input.SenderAgent.ID, input.Attachments)
+	}
 
 	// 7. Build store message.
 	// DispatchState is set to "pending" — the message row is its own

@@ -571,7 +571,7 @@ func (s *Server) evaluateH2MessagePolicies(ctx context.Context, w http.ResponseW
 		originSnap:          snap,
 		copyTargets:         in.copyTargets,
 		copyBody:            copyBody,
-		copyAttachmentCount: in.artifactAttachments,
+		copyAttachmentCount: in.artifactAttachments + len(in.req.Attachments),
 		copyUrgent:          false,
 	})
 	if rej != nil {
