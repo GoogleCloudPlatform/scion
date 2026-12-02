@@ -1491,6 +1491,8 @@ func ResolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time,
 		if err != nil {
 			return false, err
 		}
+		// Kept inline: this subpackage cannot call unexported hub.userAccountActive
+		// without introducing an import cycle with package hub.
 		if !found || u.Status != store.UserStatusActive {
 			return true, nil
 		}

@@ -163,7 +163,7 @@ func (a *AuthzService) executionProjectAdmission(ctx context.Context, principal 
 // ProjectAdmissionForClass with executionProjectClass(permissionID). A
 // failed admission lookup returns its error with the denial.
 func (a *AuthzService) sourceUserExecutionAdmission(ctx context.Context, source *store.User, projectID, permissionID string) (bool, string, error) {
-	if source.Status != store.UserStatusActive {
+	if !userAccountActive(source) {
 		return false, "execution source user is not active", nil
 	}
 	sourcePC := PrincipalContext{

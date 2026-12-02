@@ -948,6 +948,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		if needsSuspend && beforeStatus != txUser.Status {
 			suspended = txUser.Status == store.UserStatusSuspended
 			mutationType := "user_suspend"
+			// Kept inline: classifies the admin suspend/reactivate audit mutation label, not an access-control check.
 			if txUser.Status == "active" {
 				mutationType = "user_reactivate"
 			}
@@ -1423,6 +1424,7 @@ func (s *Server) checkLastSuperAdminTx(
 		// admin-kind identity's authority expires with it.
 		// Only a positively human row counts: an unrecognized kind never
 		// counts as a surviving super-admin (fail closed).
+		// Kept inline: counts surviving active human admins for the last-super-admin guard rather than checking a caller's request standing.
 		if u.Status == "active" && u.IsHumanKind() {
 			activeAdminCount++
 		}

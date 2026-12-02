@@ -240,7 +240,7 @@ func (s *Server) federationTokenCaller(w http.ResponseWriter, r *http.Request) (
 	if !u.IsHumanKind() {
 		return refuse("stored user kind is not human")
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		return refuse("stored user is not active")
 	}
 	if strings.TrimSpace(u.Email) == "" {

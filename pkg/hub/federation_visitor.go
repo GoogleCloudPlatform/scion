@@ -124,15 +124,15 @@ func (s *Server) resolvePersonVisitor(ctx context.Context, fu *FederatedUserIden
 		slog.Warn("workload account presented by a user-type token", "issuer", fu.IssuerURL(), "user_id", u.ID)
 		return nil, errFederatedVisitorRefused
 	}
-	switch u.Status {
-	case store.UserStatusActive:
+	switch {
+	case userAccountActive(u):
 		if _, ok := s.visitorGrantIssuer(store.NormalizeFederatedIssuer(fu.IssuerURL())); !ok {
 			return nil, errFederatedVisitorIssuerNotAccepted
 		}
 		if !linkedNow {
 			s.applyVisitorRules(ctx, fu, u)
 		}
-	case store.UserStatusSuspended:
+	case u.Status == store.UserStatusSuspended:
 		return nil, errFederatedVisitorRefused
 	default:
 		return nil, nil
@@ -158,15 +158,15 @@ func (s *Server) resolveWorkloadVisitor(ctx context.Context, issuer, subject str
 	if u == nil || !u.IsFederatedWorkload() {
 		return nil, nil
 	}
-	switch u.Status {
-	case store.UserStatusActive:
+	switch {
+	case userAccountActive(u):
 		// Re-check that the issuer is currently trusted for this workload class
 		// (defense in depth alongside the authenticator, matching the person
 		// path's visitorGrantIssuer re-check and IssuerAccepted).
 		if _, c, ok := s.federatedWorkloadIssuer(store.NormalizeFederatedIssuer(issuer)); !ok || c != class {
 			return nil, errFederatedVisitorIssuerNotAccepted
 		}
-	case store.UserStatusSuspended:
+	case u.Status == store.UserStatusSuspended:
 		return nil, errFederatedVisitorRefused
 	default:
 		return nil, nil

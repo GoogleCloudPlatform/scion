@@ -111,6 +111,8 @@ func isEligibleCommandRequestApprover(u *store.User, now time.Time) bool {
 	if u == nil || u.IsFederated() {
 		return false
 	}
+	// Kept inline rather than userAccountActive: empty status is intentionally
+	// treated as active here for legacy/partial user records.
 	if u.Status != "" && u.Status != store.UserStatusActive {
 		return false
 	}

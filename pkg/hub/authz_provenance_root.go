@@ -377,7 +377,7 @@ func (a *AuthzService) ResolveProvenanceRoot(ctx context.Context, agentID string
 		return RecordedProvenanceRoot{}, fmt.Errorf("%w: %s", ErrProvenanceSourceNotAllowed, reasonDevLocalDisabled)
 	}
 	user := root.RootUser
-	if user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		return RecordedProvenanceRoot{}, fmt.Errorf("%w: user %s is %s", ErrProvenanceInactive, user.ID, user.Status)
 	}
 

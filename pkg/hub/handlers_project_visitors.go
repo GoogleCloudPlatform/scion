@@ -422,9 +422,9 @@ func (s *Server) grantProjectWorkloadVisitor(ctx context.Context, projectID, act
 		if !u.IsFederatedWorkload() {
 			return errWorkloadNotRegistered
 		}
-		switch u.Status {
-		case store.UserStatusActive:
-		case store.UserStatusSuspended:
+		switch {
+		case userAccountActive(u):
+		case u.Status == store.UserStatusSuspended:
 			return errVisitorAccountSuspended
 		default:
 			return errWorkloadNotRegistered

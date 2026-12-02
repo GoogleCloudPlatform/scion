@@ -453,3 +453,27 @@ func TestIsNilUserRowReader_TypedNil(t *testing.T) {
 	assert.Equal(t, accountLookupFault, classifyUserAccount(u, err))
 	assert.NotErrorIs(t, err, errNilReceiverCalled, "typed nil pointer reader was called")
 }
+
+// TestUserAccountActive_MatchesActiveUserPredicate pins userAccountActive to
+// the shared activeUserPredicate rule: only a non-nil row with active status
+// returns true; nil and every non-active status return false.
+func TestUserAccountActive_MatchesActiveUserPredicate(t *testing.T) {
+	assert.False(t, userAccountActive(nil), "nil user")
+	assert.True(t, userAccountActive(&store.User{ID: "u1", Status: store.UserStatusActive}), "active user")
+
+	for _, status := range []string{
+		store.UserStatusSuspended,
+		store.UserStatusInvited,
+		store.UserStatusPending,
+		store.UserStatusDeleting,
+		"disabled",
+		"ACTIVE",
+		"",
+		"status-added-later",
+	} {
+		u := &store.User{ID: "u1", Status: status}
+		want := activeUserPredicate(PrincipalContext{Kind: PrincipalKindUser, ID: u.ID}, u, nil) == nil
+		assert.False(t, want, "activeUserPredicate should refuse %q", status)
+		assert.Equal(t, want, userAccountActive(u), "userAccountActive parity for %q", status)
+	}
+}

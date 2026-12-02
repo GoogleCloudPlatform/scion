@@ -582,7 +582,7 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 	// Only an active account renews its tokens. An invited row (for
 	// example the same email re-invited after the token's user was
 	// removed) becomes active at first sign-in, not through refresh.
-	if user != nil && user.Status != store.UserStatusActive {
+	if user != nil && !userAccountActive(user) {
 		slog.Warn("Refresh rejected: user is not active", "email", claims.Email, "user_id", user.ID)
 		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
 			"invalid refresh token", nil)

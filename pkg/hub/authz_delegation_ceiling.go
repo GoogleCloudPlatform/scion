@@ -1004,7 +1004,7 @@ func (a *AuthzService) evaluateUserDelegatorAuthority(
 	if user == nil {
 		return false, fmt.Sprintf("user %s not found", userID), store.ErrNotFound
 	}
-	if user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		return false, fmt.Sprintf("user %s is %s", userID, user.Status), nil
 	}
 
