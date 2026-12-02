@@ -486,13 +486,26 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 	}
 
 	// Guard 2: if an activity that implies the agent is running arrives
-	// without an explicit phase, and the current phase is pre-running,
-	// auto-correct the phase to running.
+	// without an explicit phase, auto-correct the phase to running when:
+	//   - the current phase is pre-running (created/provisioning/cloning/starting); or
+	//   - the current phase is stopped with no recorded exit code/reason while
+	//     the hub still intends the agent to run (RunIntentRunning), and the
+	//     report comes from the same run's agent token. This recovers a live
+	//     agent that a spurious SessionEnd hook prematurely marked stopped
+	//     (ptone/scion#10502) without reviving user-stopped, suspended, halted,
+	//     exited, or disrupted agents, or accepting reports from another run.
 	if status.Activity != "" && status.Phase == "" {
 		activity := state.Activity(status.Activity)
-		if activity.ImpliesRunning() && currentPhase.IsActivePhase() &&
-			currentPhase != state.PhaseRunning {
-			status.Phase = string(state.PhaseRunning)
+		if activity.ImpliesRunning() {
+			if currentPhase.IsActivePhase() && currentPhase != state.PhaseRunning {
+				status.Phase = string(state.PhaseRunning)
+			} else if currentPhase == state.PhaseStopped &&
+				status.ReportAgentToken &&
+				status.ReportRunID != "" && status.ReportRunID == agent.RunID &&
+				agent.RunIntent == store.RunIntentRunning &&
+				agent.ExitCode == nil && agent.ExitReason == "" {
+				status.Phase = string(state.PhaseRunning)
+			}
 		}
 	}
 }

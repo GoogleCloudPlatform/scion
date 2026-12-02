@@ -414,3 +414,211 @@ func TestAgentStatusUpdate_ReincarnationStartedAfterRead(t *testing.T) {
 	assert.Empty(t, after.ExitReason)
 	assert.Equal(t, "Exited (1)", after.ContainerStatus, "the unguarded field must be written")
 }
+
+func TestGuardAgentPhaseTransition_StoppedRecoverySameRun(t *testing.T) {
+	exitZero := 0
+	exitOne := 1
+	tests := []struct {
+		name      string
+		agent     *store.Agent
+		status    store.AgentStatusUpdate
+		wantPhase string
+	}{
+		{
+			name: "recovers stopped to running on same-run active hook",
+			agent: &store.Agent{
+				Phase:     string(state.PhaseStopped),
+				RunID:     "run-1",
+				RunIntent: store.RunIntentRunning,
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityExecuting),
+				ReportAgentToken: true,
+				ReportRunID:      "run-1",
+			},
+			wantPhase: string(state.PhaseRunning),
+		},
+		{
+			name: "does not recover when run intent is stopped",
+			agent: &store.Agent{
+				Phase:     string(state.PhaseStopped),
+				RunID:     "run-1",
+				RunIntent: store.RunIntentStopped,
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityExecuting),
+				ReportAgentToken: true,
+				ReportRunID:      "run-1",
+			},
+			wantPhase: "",
+		},
+		{
+			name: "does not recover for a different run",
+			agent: &store.Agent{
+				Phase:     string(state.PhaseStopped),
+				RunID:     "run-2",
+				RunIntent: store.RunIntentRunning,
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityThinking),
+				ReportAgentToken: true,
+				ReportRunID:      "run-1",
+			},
+			wantPhase: "",
+		},
+		{
+			name: "does not recover for a run-less token",
+			agent: &store.Agent{
+				Phase:     string(state.PhaseStopped),
+				RunID:     "run-1",
+				RunIntent: store.RunIntentRunning,
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityWorking),
+				ReportAgentToken: true,
+				ReportRunID:      "",
+			},
+			wantPhase: "",
+		},
+		{
+			name: "does not recover for a non-agent token",
+			agent: &store.Agent{
+				Phase:     string(state.PhaseStopped),
+				RunID:     "run-1",
+				RunIntent: store.RunIntentRunning,
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityWorking),
+				ReportAgentToken: false,
+				ReportRunID:      "run-1",
+			},
+			wantPhase: "",
+		},
+		{
+			name: "does not recover when exit code 0 is recorded",
+			agent: &store.Agent{
+				Phase:     string(state.PhaseStopped),
+				RunID:     "run-1",
+				RunIntent: store.RunIntentRunning,
+				ExitCode:  &exitZero,
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityWorking),
+				ReportAgentToken: true,
+				ReportRunID:      "run-1",
+			},
+			wantPhase: "",
+		},
+		{
+			name: "does not recover when non-zero exit code is recorded",
+			agent: &store.Agent{
+				Phase:     string(state.PhaseStopped),
+				RunID:     "run-1",
+				RunIntent: store.RunIntentRunning,
+				ExitCode:  &exitOne,
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityWorking),
+				ReportAgentToken: true,
+				ReportRunID:      "run-1",
+			},
+			wantPhase: "",
+		},
+		{
+			name: "does not recover when exit reason is recorded",
+			agent: &store.Agent{
+				Phase:      string(state.PhaseStopped),
+				RunID:      "run-1",
+				RunIntent:  store.RunIntentRunning,
+				ExitReason: string(state.ExitReasonSignaled),
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityWorking),
+				ReportAgentToken: true,
+				ReportRunID:      "run-1",
+			},
+			wantPhase: "",
+		},
+		{
+			name: "does not recover for non-running activity",
+			agent: &store.Agent{
+				Phase:     string(state.PhaseStopped),
+				RunID:     "run-1",
+				RunIntent: store.RunIntentRunning,
+			},
+			status: store.AgentStatusUpdate{
+				Activity:         string(state.ActivityCrashed),
+				ReportAgentToken: true,
+				ReportRunID:      "run-1",
+			},
+			wantPhase: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			su := tt.status
+			guardAgentPhaseTransition(tt.agent, &su)
+			assert.Equal(t, tt.wantPhase, su.Phase)
+		})
+	}
+}
+
+func TestUpdateAgentStatus_RecoversStoppedPhaseOnSameRunActiveHook(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	project := &store.Project{
+		ID: tid("proj-stopped-rec"), Name: "Stopped Recovery Project", Slug: "stopped-rec-project",
+	}
+	require.NoError(t, s.CreateProject(ctx, project))
+
+	newStoppedAgent := func(t *testing.T, suffix string, intent store.RunIntent) *store.Agent {
+		t.Helper()
+		a := &store.Agent{
+			ID: tid("agent-stopped-rec-" + suffix), Slug: "stopped-rec-" + suffix,
+			Name: "Stopped Recovery " + suffix, ProjectID: project.ID,
+			Phase: string(state.PhaseStopped),
+		}
+		require.NoError(t, s.CreateAgent(ctx, a))
+		_, err := s.SetAgentRunID(ctx, a.ID, "run-1", nil)
+		require.NoError(t, err)
+		_, err = s.SetRunIntent(ctx, a.ID, intent)
+		require.NoError(t, err)
+		return a
+	}
+
+	postHook := func(t *testing.T, a *store.Agent, runID string, su store.AgentStatusUpdate) {
+		t.Helper()
+		body, err := json.Marshal(su)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+a.ID+"/status", bytes.NewReader(body))
+		req = req.WithContext(agentClaimsCtx(req.Context(), a, runID, ScopeAgentStatusUpdate))
+		rec := httptest.NewRecorder()
+		srv.updateAgentStatus(rec, req, a.ID)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	t.Run("same-run active hook recovers stopped agent when RunIntent is running", func(t *testing.T) {
+		a := newStoppedAgent(t, "recover", store.RunIntentRunning)
+		postHook(t, a, "run-1", store.AgentStatusUpdate{
+			Activity: string(state.ActivityExecuting),
+			ToolName: "Bash",
+		})
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.Equal(t, string(state.ActivityExecuting), got.Activity)
+	})
+
+	t.Run("user-stopped agent stays stopped on late active hook", func(t *testing.T) {
+		a := newStoppedAgent(t, "user-stop", store.RunIntentStopped)
+		postHook(t, a, "run-1", store.AgentStatusUpdate{
+			Activity: string(state.ActivityExecuting),
+			ToolName: "Bash",
+		})
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStopped), got.Phase)
+	})
+}
