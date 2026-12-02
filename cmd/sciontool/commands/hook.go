@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"time"
 
@@ -154,7 +153,7 @@ func recoverHookPanic() {
 	if r == nil {
 		return
 	}
-	log.Error("Hook panicked: %v\n%s", r, debug.Stack())
+	log.Error("Hook panicked: panic_type=%T", r)
 	hookExit(1)
 }
 

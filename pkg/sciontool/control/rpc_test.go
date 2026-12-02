@@ -17,11 +17,16 @@ package control
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	core "github.com/GoogleCloudPlatform/scion/pkg/conduit"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 )
 
@@ -128,5 +133,97 @@ func TestRPCHandlerAllowList(t *testing.T) {
 		if resp.GetStatus() != 404 || reached {
 			t.Fatalf("%q: status %d, reached %v; want 404 and not reached", p, resp.GetStatus(), reached)
 		}
+	}
+}
+
+type rpcPanicSecretPayload struct {
+	Token string
+}
+
+// captureControlLogStderr redirects os.Stderr for fn and returns everything
+// written to it. Reading runs in a goroutine so pipe buffering never blocks.
+func captureControlLogStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	log.SetQuiet(false)
+	t.Cleanup(func() { log.SetQuiet(false) })
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	orig := os.Stderr
+	os.Stderr = w
+	t.Cleanup(func() { os.Stderr = orig })
+
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&buf, r)
+		close(done)
+	}()
+
+	fn()
+
+	os.Stderr = orig
+	_ = w.Close()
+	<-done
+	_ = r.Close()
+	return buf.String()
+}
+
+func TestRPCHandlerPanic_RedactsPanicValue(t *testing.T) {
+	const secret = "ghp_SUPERSECRET_CONTROL_RPC_9876543210"
+
+	cases := []struct {
+		name          string
+		val           any
+		wantPanicType string
+	}{
+		{name: "string", val: secret, wantPanicType: "string"},
+		{name: "error", val: errors.New("rpc failed: " + secret), wantPanicType: "*errors.errorString"},
+		{name: "struct", val: rpcPanicSecretPayload{Token: secret}, wantPanicType: "control.rpcPanicSecretPayload"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := filepath.Join(t.TempDir(), "agent.log")
+			log.SetLogPath(logPath)
+			t.Cleanup(func() { log.SetLogPath("") })
+
+			h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				panic(tc.val)
+			})
+
+			var resp *conduitv1.RpcResponse
+			stderrOut := captureControlLogStderr(t, func() {
+				resp = call(h, &conduitv1.RpcRequest{Method: "POST", Path: "/v1/control/panic"})
+			})
+
+			if resp.GetStatus() != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want %d", resp.GetStatus(), http.StatusInternalServerError)
+			}
+			if strings.Contains(string(resp.GetBody()), secret) {
+				t.Errorf("RPC 500 body leaked panic sentinel: %q", string(resp.GetBody()))
+			}
+
+			wantSubstr := "Control: handler panic serving POST /v1/control/panic: panic_type=" + tc.wantPanicType
+			sinks := map[string]string{"stderr": stderrOut}
+			// On Unix, pkg/sciontool/log also writes to logPath; on Windows
+			// openLogFileNoFollow returns ErrUnsupported so file output is skipped.
+			if fileBytes, err := os.ReadFile(logPath); err == nil {
+				sinks["file"] = string(fileBytes)
+			}
+			for sink, got := range sinks {
+				if !strings.Contains(got, wantSubstr) {
+					t.Errorf("%s log missing %q; got:\n%s", sink, wantSubstr, got)
+				}
+				if strings.Contains(got, secret) {
+					t.Errorf("%s log leaked panic sentinel %q:\n%s", sink, secret, got)
+				}
+				if strings.Contains(got, "goroutine ") {
+					t.Errorf("%s log contained stack trace:\n%s", sink, got)
+				}
+			}
+		})
 	}
 }
