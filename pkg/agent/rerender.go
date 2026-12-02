@@ -95,11 +95,6 @@ type rerenderInputs struct {
 	// Chain is the agent's live template chain; nil when it does not
 	// resolve.
 	Chain []*config.Template
-	// HarnessConfigDir and HarnessConfigRevision identify the resolved
-	// harness-config directory for local skill provenance during skill
-	// re-renders; nil/empty when unavailable.
-	HarnessConfigDir      *config.HarnessConfigDir
-	HarnessConfigRevision string
 	// Config is the agent's resolved config for this start.
 	Config *api.ScionConfig
 	// Inline is the hub's inline config for this start: a prompt value it
@@ -441,11 +436,13 @@ func rerenderSkippedWarning(keys []string) string {
 // provisioning does, and, for a container-script harness, records it in
 // the control-plane inputs record Start restages from. Skills dropped from
 // the list stay installed, as after a reprovision.
+//
+// Because Start does not recopy template, harness-config, or platform skills
+// into the home, local-skill provenance (scope and resolvedVersion) is carried
+// forward from the existing home resolved-skills.json only when the newly
+// computed contentHash matches the prior record.
 func rerenderSkills(ctx context.Context, in rerenderInputs) error {
-	if skillsDir, err := harnessSkillsDir(in.Harness); err == nil && skillsDir != "" {
-		prov := collectLocalSkillProvenance(in.HarnessConfigDir, in.HarnessConfigRevision, in.Chain, skillsDir, nil)
-		ctx = contextWithLocalSkillProvenance(ctx, prov)
-	}
+	prior := readHomeResolvedSkillsRecord(in.AgentHome)
 	record, err := installSkillsIntoHome(ctx, in.AgentName, in.ProjectDir, in.Harness, in.AgentHome, in.Config.Skills)
 	if err != nil {
 		return err
@@ -453,6 +450,7 @@ func rerenderSkills(ctx context.Context, in rerenderInputs) error {
 	if record == nil {
 		return nil
 	}
+	carryForwardLocalSkillProvenance(prior, record)
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err

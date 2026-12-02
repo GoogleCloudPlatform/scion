@@ -16,6 +16,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -132,6 +133,55 @@ func localSkillProvenanceFromContext(ctx context.Context) map[string]localSkillP
 	return prov
 }
 
+// readHomeResolvedSkillsRecord reads .scion/resolved-skills.json from
+// agentHome without following symbolic links. It returns nil when the file is
+// missing, linked, exceeds skillTreeLimits.MaxBytes, or cannot be parsed.
+func readHomeResolvedSkillsRecord(agentHome string) *SkillResolutionRecord {
+	home, err := agenthome.Open(agentHome)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = home.Close() }()
+	data, err := home.ReadFile(path.Join(".scion", resolvedSkillsInputName), skillTreeLimits.MaxBytes)
+	if err != nil {
+		return nil
+	}
+	var rec SkillResolutionRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return nil
+	}
+	return &rec
+}
+
+// carryForwardLocalSkillProvenance preserves Scope and ResolvedVersion on
+// local entries in current when prior recorded the same skill as Source=="local"
+// with an identical non-empty ContentHash. Entries whose content changed or
+// that had no matching prior local record keep empty provenance.
+func carryForwardLocalSkillProvenance(prior, current *SkillResolutionRecord) {
+	if prior == nil || current == nil {
+		return
+	}
+	prevByName := make(map[string]SkillResolutionEntry, len(prior.Skills))
+	for _, entry := range prior.Skills {
+		if entry.Source == "local" && entry.ContentHash != "" {
+			prevByName[entry.Name] = entry
+		}
+	}
+	if len(prevByName) == 0 {
+		return
+	}
+	for i := range current.Skills {
+		entry := &current.Skills[i]
+		if entry.Source != "local" || entry.ContentHash == "" {
+			continue
+		}
+		if prev, ok := prevByName[entry.Name]; ok && prev.ContentHash == entry.ContentHash {
+			entry.Scope = prev.Scope
+			entry.ResolvedVersion = prev.ResolvedVersion
+		}
+	}
+}
+
 // homeLocalSkills lists the skills already in skillsDir of the agent home,
 // except the names in skip, as resolution entries with source "local".
 // Each skill directory is walked without following symbolic links to compute
@@ -185,6 +235,19 @@ func homeLocalSkills(home *agenthome.Home, skillsDir string, skip map[string]boo
 	return out, nil
 }
 
+// isSkippableLocalSkillEntryErr reports whether an error reading an entry
+// inside a local skill directory is one of the expected non-regular, vanished,
+// or link-refusal cases that tree copying also skips. Other errors (such as
+// EACCES, EIO, or dirfd.ErrTooLarge) fail the hash walk so the skill is left
+// unhashed rather than recording a partial hash.
+func isSkippableLocalSkillEntryErr(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) ||
+		errors.Is(err, dirfd.ErrNotSingleLinkRegular) ||
+		errors.Is(err, syscall.ELOOP) ||
+		errors.Is(err, agenthome.ErrLinkComponent) ||
+		errors.Is(err, agenthome.ErrNotDirectory)
+}
+
 // hashLocalTree walks rootRel inside home without following symbolic links,
 // hashing every regular file (skipping SkipCopyName entries, links, special
 // files, and multi-link files) within lim. It returns the sorted FileEntry
@@ -205,9 +268,10 @@ func hashLocalTree(home *agenthome.Home, rootRel string, lim agenthome.Limits) (
 		}
 		infos, err := home.ReadDir(dirRel)
 		if err != nil {
-			// A subdirectory that vanished or was swapped for a link mid-walk
-			// is skipped; a failure on the root itself leaves the skill unhashed.
-			return prefix != ""
+			// A subdirectory that vanished or was swapped for a link or
+			// non-directory mid-walk is skipped; any other error (or any
+			// failure on the root itself) leaves the skill unhashed.
+			return prefix != "" && isSkippableLocalSkillEntryErr(err)
 		}
 		for _, fi := range infos {
 			name := fi.Name()
@@ -237,16 +301,10 @@ func hashLocalTree(home *agenthome.Home, rootRel string, lim agenthome.Limits) (
 				}
 				data, err := home.ReadFile(fullRel, maxRead)
 				if err != nil {
-					if errors.Is(err, dirfd.ErrTooLarge) {
-						return false
-					}
-					if errors.Is(err, fs.ErrNotExist) ||
-						errors.Is(err, dirfd.ErrNotSingleLinkRegular) ||
-						errors.Is(err, syscall.ELOOP) ||
-						errors.Is(err, agenthome.ErrLinkComponent) {
+					if isSkippableLocalSkillEntryErr(err) {
 						continue
 					}
-					continue
+					return false
 				}
 				totalBytes += int64(len(data))
 				if lim.MaxBytes > 0 && totalBytes > lim.MaxBytes {
@@ -360,9 +418,15 @@ func listSkillDirNames(openDir func() (*agenthome.Home, error), dirRel string) [
 	return names
 }
 
-// templateRevision returns a stable revision string for tpl: the directory's
-// content hash when loaded from a content-addressed cache, or a deterministic
-// v1 content hash computed from the template's files on disk.
+// templateRevision returns a revision string for tpl: for templates loaded
+// from a content-addressed hub cache, it returns the directory's canonical
+// cache content hash (filepath.Base(tpl.Path)); for local (non-cached)
+// templates, it computes a local-only revision by walking the template tree
+// safely through tpl.OpenDir via hashLocalTree (ComputeContentHashV1 with
+// SkipCopyName exclusions, bounded by skillTreeLimits). Local-only revisions
+// therefore use the v1 content-hash algorithm rather than the hub's v2
+// template manifest hash, and return "" if the template exceeds
+// skillTreeLimits or cannot be read.
 func templateRevision(tpl *config.Template) string {
 	if tpl == nil || tpl.Path == "" {
 		return ""
