@@ -147,4 +147,44 @@ func TestRunGitClone_CloneProviderSelectsHelperUsername(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("ssh gitlab remote with CloneSSHIdentity gets no HTTPS token or provider helper (D11)", func(t *testing.T) {
+		tmp := t.TempDir()
+		envDump := filepath.Join(tmp, "git-ssh-env.txt")
+		fakeGit := filepath.Join(tmp, "git")
+		script := "#!/bin/sh\nenv | grep -E '^(GIT_SSH_COMMAND|GIT_CONFIG_[^=]*|SCION_SCOPED_GIT_CREDENTIAL)=' > \"" + envDump + "\"\nexit 0\n"
+		if err := os.WriteFile(fakeGit, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake git: %v", err)
+		}
+		t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
+
+		in := ProvisionInput{
+			Resolved:       ResolvedWorkspace{HostPath: filepath.Join(tmp, "dest")},
+			GitClone:       &api.GitCloneConfig{URL: "git@gitlab.com:grp/repo.git"},
+			CloneToken:     "tok-must-not-appear",
+			CloneProvider:  scm.GitLab,
+			CloneSSHRemote: "gitlab.com/grp/repo",
+			CloneSSHIdentity: &util.SSHIdentity{
+				PrivateKey: []byte("-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----\n"),
+				KnownHosts: []byte("gitlab.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf\n"),
+			},
+		}
+		if err := runGitClone(context.Background(), in); err != nil {
+			t.Fatalf("runGitClone: %v", err)
+		}
+		data, err := os.ReadFile(envDump)
+		if err != nil {
+			t.Fatalf("read captured env: %v", err)
+		}
+		envText := string(data)
+		if !strings.Contains(envText, "GIT_SSH_COMMAND=") {
+			t.Errorf("expected GIT_SSH_COMMAND in ssh clone env, got:\n%s", envText)
+		}
+		if strings.Contains(envText, "SCION_SCOPED_GIT_CREDENTIAL") || strings.Contains(envText, "tok-must-not-appear") {
+			t.Errorf("HTTPS token leaked into SSH clone env:\n%s", envText)
+		}
+		if strings.Contains(envText, "username=oauth2") || strings.Contains(envText, "credential.https://") {
+			t.Errorf("HTTPS credential helper leaked into SSH clone env:\n%s", envText)
+		}
+	})
 }
