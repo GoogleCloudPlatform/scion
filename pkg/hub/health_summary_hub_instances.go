@@ -122,9 +122,10 @@ type HealthHubInstance struct {
 type HealthHubInstanceIntegration struct {
 	Name string `json:"name"`
 	// Health is healthy, degraded, unhealthy or unknown.
-	Health    string `json:"health"`
-	Connected bool   `json:"connected"`
-	Version   string `json:"version"`
+	Health          string `json:"health"`
+	Connected       bool   `json:"connected"`
+	Version         string `json:"version"`
+	MinScionVersion string `json:"min_scion_version,omitempty"`
 }
 
 // HealthHubInstanceDB is one hub instance's database connection pool.
@@ -177,7 +178,7 @@ func hubInstanceIntegrationItems(list []api.HubInstanceIntegration) []HealthHubI
 	out := make([]HealthHubInstanceIntegration, 0, len(list))
 	for _, in := range list {
 		out = append(out, HealthHubInstanceIntegration{
-			Name: in.Name, Health: in.Health, Connected: in.Connected, Version: in.Version,
+			Name: in.Name, Health: in.Health, Connected: in.Connected, Version: in.Version, MinScionVersion: in.MinScionVersion,
 		})
 	}
 	return out

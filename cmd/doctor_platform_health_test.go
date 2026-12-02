@@ -553,10 +553,92 @@ func TestHealthSummaryClientTypeMatchesHub(t *testing.T) {
 }
 
 // TestHealthAttentionKindMirror pins hubclient's mirror of the attention
-// kinds it names to the hub's constants (ptone/scion#5972, ptone/scion#7430).
+// kinds it names to the hub's constants (ptone/scion#5972, ptone/scion#7430,
+// ptone/scion#9453).
 func TestHealthAttentionKindMirror(t *testing.T) {
 	assert.Equal(t, hub.HealthAttentionBrokerVersionMismatch, hubclient.HealthAttentionBrokerVersionMismatch)
 	assert.Equal(t, hub.HealthAttentionBrokerVersionUnknown, hubclient.HealthAttentionBrokerVersionUnknown)
+	assert.Equal(t, hub.HealthAttentionIntegrationVersionMismatch, hubclient.HealthAttentionIntegrationVersionMismatch)
+	assert.Equal(t, hub.HealthAttentionIntegrationVersionIncompatible, hubclient.HealthAttentionIntegrationVersionIncompatible)
+}
+
+func TestRenderDoctorHealthSummary_IntegrationVersionSkewAndIncompatible(t *testing.T) {
+	t.Run("version skew is warning without degrading status", func(t *testing.T) {
+		msg := "Integration slack runs v0.4.0; the hub runs v0.5.0"
+		s := &hubclient.HealthSummary{
+			Status: healthSummaryHealthy,
+			Hub: hubclient.HealthSummaryHub{
+				Status:    healthSummaryHealthy,
+				Version:   "v0.5.0",
+				Instances: &hubclient.HealthSummaryHubFleet{Live: 1, Healthy: 1},
+			},
+			IntegrationsDetail: true,
+			IntegrationCounts:  hubclient.HealthSummaryIntegrationCounts{Total: 1, Healthy: 1},
+			Integrations: []hubclient.HealthSummaryIntegration{
+				{Name: "slack", Platform: "slack", Health: "healthy", Connected: true, Version: "v0.4.0", MinScionVersion: "0.1.0", VersionStatus: "mismatch"},
+			},
+			Attention: []hubclient.HealthAttentionItem{
+				{
+					Severity: "warning",
+					Kind:     hubclient.HealthAttentionIntegrationVersionMismatch,
+					Subject:  hubclient.HealthAttentionSubject{Type: "integration", ID: "slack", Name: "slack"},
+					Message:  msg,
+				},
+			},
+		}
+
+		got := renderDoctorHealthSummary(s, true)
+		require.GreaterOrEqual(t, len(got), 2)
+		assert.Equal(t, "pass", got[0].Status)
+		assert.Equal(t, "Platform is healthy (1 item(s) need attention)", got[0].Message)
+		assert.Equal(t, scionruntime.CheckResult{Name: "attention", Status: "warn", Message: msg}, got[1])
+
+		var intLine string
+		for _, c := range got {
+			if c.Name == "integrations" {
+				intLine = c.Message
+			}
+		}
+		assert.Contains(t, intLine, "slack (slack): healthy, connected, version v0.4.0, requires scion >=0.1.0")
+	})
+
+	t.Run("min scion version violation is critical fail and degrades status", func(t *testing.T) {
+		msg := "Integration teams requires Scion 0.6.0 or newer; the hub runs v0.5.0"
+		s := &hubclient.HealthSummary{
+			Status: healthSummaryDegraded,
+			Hub: hubclient.HealthSummaryHub{
+				Status:    healthSummaryHealthy,
+				Version:   "v0.5.0",
+				Instances: &hubclient.HealthSummaryHubFleet{Live: 1, Healthy: 1},
+			},
+			IntegrationsDetail: true,
+			IntegrationCounts:  hubclient.HealthSummaryIntegrationCounts{Total: 1, Healthy: 1},
+			Integrations: []hubclient.HealthSummaryIntegration{
+				{Name: "teams", Platform: "teams", Health: "healthy", Connected: true, Version: "v0.6.0", MinScionVersion: "0.6.0", VersionStatus: "incompatible"},
+			},
+			Attention: []hubclient.HealthAttentionItem{
+				{
+					Severity: "critical",
+					Kind:     hubclient.HealthAttentionIntegrationVersionIncompatible,
+					Subject:  hubclient.HealthAttentionSubject{Type: "integration", ID: "teams", Name: "teams"},
+					Message:  msg,
+				},
+			},
+		}
+
+		got := renderDoctorHealthSummary(s, false)
+		require.GreaterOrEqual(t, len(got), 2)
+		assert.Equal(t, "warn", got[0].Status)
+		assert.Equal(t, "Platform is degraded (1 item(s) need attention)", got[0].Message)
+		assert.Equal(t, scionruntime.CheckResult{Name: "attention", Status: "fail", Message: msg}, got[1])
+
+		// Doctor renders the Hub summary verbatim and does not re-derive items.
+		s.Attention = nil
+		gotEmpty := renderDoctorHealthSummary(s, false)
+		for _, c := range gotEmpty {
+			assert.NotEqual(t, "attention", c.Name, "doctor must not re-derive attention items")
+		}
+	})
 }
 
 func TestRenderDoctorHealthSummary_BrokerVersionUnknown(t *testing.T) {

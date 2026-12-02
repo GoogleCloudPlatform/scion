@@ -25,6 +25,9 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
+	"github.com/GoogleCloudPlatform/scion/pkg/version/update"
+	"golang.org/x/mod/semver"
 )
 
 // Integration health values used by the health summary in addition to the
@@ -60,6 +63,13 @@ type HealthSummaryIntegration struct {
 	Connected bool `json:"connected"`
 	// Version is the version in the most recent report.
 	Version string `json:"version"`
+	// MinScionVersion is the minimum Scion version reported by the plugin
+	// in the most recent report.
+	MinScionVersion string `json:"min_scion_version,omitempty"`
+	// VersionStatus compares Version and MinScionVersion with hub.version:
+	// match, mismatch, incompatible or unknown. Empty when no live instance
+	// reports the plugin.
+	VersionStatus string `json:"version_status,omitempty"`
 	// Reason is a fixed, server-composed explanation, set only when the
 	// health could not be read for a known cause.
 	Reason string `json:"reason,omitempty"`
@@ -221,6 +231,7 @@ func hubInstanceIntegrationFromStatus(name string, st *IntegrationStatus) api.Hu
 	}
 	row.Connected = st.Connected
 	row.Version = st.Version
+	row.MinScionVersion = st.MinScionVersion
 	return row
 }
 
@@ -356,6 +367,7 @@ func mergeHealthIntegrationReports(name string, rs []healthIntegrationReport) He
 		it.Connected = allConnected
 	}
 	it.Version = freshest.in.Version
+	it.MinScionVersion = freshest.in.MinScionVersion
 	reportedAt := oldest.UTC()
 	it.ReportedAt = &reportedAt
 	return it
@@ -401,21 +413,108 @@ func integrationHealthCounts[T any](list []T, health func(T) string) HealthSumma
 	return c
 }
 
+// IntegrationVersionIncompatible is the VersionStatus value when the fleet
+// hub version is strictly older than the plugin's reported MinScionVersion.
+const IntegrationVersionIncompatible = "incompatible"
+
+// hubVersionBelowMinScionVersion reports whether hubVersion is a single known
+// version that is strictly older than minScionVersion. Semver tags (with or
+// without a leading "v") are compared with semver.Compare; nightly tags are
+// compared with update.Compare. Unparseable, mixed, or cross-channel versions
+// cannot be ordered and return false.
+func hubVersionBelowMinScionVersion(hubVersion, minScionVersion string) bool {
+	hubVersion = strings.TrimSpace(hubVersion)
+	minScionVersion = brokerVersionToken(minScionVersion)
+	if !hubVersionIsSingleKnown(hubVersion) || minScionVersion == "" || minScionVersion == "unknown" {
+		return false
+	}
+	hubV := withLeadingV(hubVersion)
+	minV := withLeadingV(minScionVersion)
+	if semver.IsValid(hubV) && semver.IsValid(minV) {
+		return semver.Compare(hubV, minV) < 0
+	}
+	if _, _, okHub := update.ParseNightly(hubVersion); okHub {
+		if _, _, okMin := update.ParseNightly(minScionVersion); okMin {
+			return update.Compare(hubVersion, minScionVersion) == update.ClassUpgrade
+		}
+	}
+	return false
+}
+
+func withLeadingV(v string) string {
+	if strings.HasPrefix(v, "v") {
+		return v
+	}
+	return "v" + v
+}
+
+// integrationVersionStatus compares a plugin's reported Version and
+// MinScionVersion against the fleet hub version. A MinScionVersion violation
+// takes precedence and returns IntegrationVersionIncompatible; otherwise the
+// comparison matches brokerVersionStatus (match, mismatch or unknown).
+func integrationVersionStatus(hubVersion, pluginVersion, minScionVersion string) string {
+	if hubVersionBelowMinScionVersion(hubVersion, minScionVersion) {
+		return IntegrationVersionIncompatible
+	}
+	return brokerVersionStatus(hubVersion, pluginVersion)
+}
+
+// applyHealthSummaryIntegrationVersionStatus populates VersionStatus for each
+// live-reported integration in list against the fleet hub version.
+func applyHealthSummaryIntegrationVersionStatus(list []HealthSummaryIntegration, hubVersion string) {
+	for i := range list {
+		if len(list[i].ManagedBy) == 0 {
+			continue
+		}
+		list[i].VersionStatus = integrationVersionStatus(hubVersion, list[i].Version, list[i].MinScionVersion)
+	}
+}
+
+// healthSummaryIntegrationVersionIsIncompatible reports whether an integration
+// row requires a newer hub version than the fleet hub version.
+func healthSummaryIntegrationVersionIsIncompatible(it HealthSummaryIntegration) bool {
+	return it.VersionStatus == IntegrationVersionIncompatible && it.MinScionVersion != ""
+}
+
+// healthSummaryIntegrationVersionIsMismatch reports whether an integration row
+// has a version that differs from the fleet hub version.
+func healthSummaryIntegrationVersionIsMismatch(it HealthSummaryIntegration) bool {
+	return it.VersionStatus == string(version.BuildMatchDifferent) && it.Version != ""
+}
+
+// isIntegrationAttentionKind reports whether kind identifies a per-integration
+// attention item whose subject/message carries integration identity.
+func isIntegrationAttentionKind(kind string) bool {
+	return kind == HealthAttentionIntegration ||
+		kind == HealthAttentionIntegrationVersionIncompatible ||
+		kind == HealthAttentionIntegrationVersionMismatch
+}
+
 // omitHealthSummaryIntegrationDetail removes all integration identity from
 // a summary, for a caller without hub.integrations.read. The integrations
 // list (with its managed_by and reported_at) becomes empty, each hub
 // instance's integrations list is removed (its integration_counts stay),
 // and the integration attention items are replaced, at
 // the position of the first one, by aggregate items built only from
-// IntegrationCounts ("N integrations unhealthy"). What is left matches the
-// response on a hub with no integrations, except for the counts and the
-// status, which hub.health.read covers.
+// IntegrationCounts and version-issue counts ("N integrations unhealthy").
+// What is left matches the response on a hub with no integrations, except for
+// the counts and the status, which hub.health.read covers.
 func omitHealthSummaryIntegrationDetail(resp *HealthSummaryResponse) {
 	resp.Integrations = []HealthSummaryIntegration{}
 	resp.IntegrationsDetail = false
 	if resp.HubInstances != nil {
 		for i := range resp.HubInstances.Items {
 			resp.HubInstances.Items[i].Integrations = nil
+		}
+	}
+
+	var incompatibleCount, mismatchCount int
+	for _, it := range resp.Attention {
+		switch it.Kind {
+		case HealthAttentionIntegrationVersionIncompatible:
+			incompatibleCount++
+		case HealthAttentionIntegrationVersionMismatch:
+			mismatchCount++
 		}
 	}
 
@@ -433,11 +532,23 @@ func omitHealthSummaryIntegrationDetail(resp *HealthSummaryResponse) {
 			Message: pluralCount(n, "integration", "integrations") + " degraded",
 		})
 	}
+	if incompatibleCount > 0 {
+		aggregate = append(aggregate, HealthAttentionItem{
+			Severity: HealthAttentionCritical, Kind: HealthAttentionIntegrationVersionIncompatible, Subject: subject,
+			Message: pluralCount(incompatibleCount, "integration requires", "integrations require") + " a newer hub version",
+		})
+	}
+	if mismatchCount > 0 {
+		aggregate = append(aggregate, HealthAttentionItem{
+			Severity: HealthAttentionWarning, Kind: HealthAttentionIntegrationVersionMismatch, Subject: subject,
+			Message: pluralCount(mismatchCount, "integration has", "integrations have") + " a version mismatch with the hub",
+		})
+	}
 
 	out := make([]HealthAttentionItem, 0, len(resp.Attention)+len(aggregate))
 	inserted := false
 	for _, it := range resp.Attention {
-		if it.Kind != HealthAttentionIntegration {
+		if !isIntegrationAttentionKind(it.Kind) {
 			out = append(out, it)
 			continue
 		}

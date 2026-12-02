@@ -30,7 +30,9 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/plugin"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -95,7 +97,8 @@ func TestHandleHealthSummary_IntegrationHealthy(t *testing.T) {
 	got.ReportedAt = nil
 	assert.Equal(t, HealthSummaryIntegration{
 		Name: "telegram", Platform: "telegram", Health: "healthy", Connected: true, Version: "v1.2.3",
-		ManagedBy: []string{srv.InstanceID()},
+		VersionStatus: string(version.BuildMatchUnknown),
+		ManagedBy:     []string{srv.InstanceID()},
 	}, got)
 	for _, b := range resp.Brokers.Items {
 		assert.NotEqual(t, "plugin-telegram", b.Name, "plugin must appear only under integrations")
@@ -194,7 +197,8 @@ func TestHandleHealthSummary_IntegrationsOmitMessageAndDetails(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &raw))
 	require.Len(t, raw.Integrations, 1)
 	allowed := map[string]bool{
-		"name": true, "platform": true, "health": true, "connected": true, "version": true, "reason": true,
+		"name": true, "platform": true, "health": true, "connected": true, "version": true,
+		"min_scion_version": true, "version_status": true, "reason": true,
 		"managed_by": true, "reported_at": true,
 	}
 	for k := range raw.Integrations[0] {
@@ -1123,4 +1127,101 @@ func TestHandleHealthSummary_TimedOutReplicaIsNeutral(t *testing.T) {
 		assert.True(t, got.Connected, "a timed-out replica does not make the plugin not connected")
 		assert.ElementsMatch(t, []string{a.InstanceID(), b.InstanceID()}, got.ManagedBy)
 	}
+}
+
+// versionedHealthSummaryPluginDouble extends healthSummaryPluginDouble with
+// per-plugin PluginInfo (including Version and MinScionVersion) via
+// BrokerPluginInfo.
+type versionedHealthSummaryPluginDouble struct {
+	*healthSummaryPluginDouble
+	info map[string]*plugin.PluginInfo
+}
+
+func (d *versionedHealthSummaryPluginDouble) BrokerPluginInfo(name string) (*plugin.PluginInfo, error) {
+	if d.stopped[name] {
+		return nil, errors.New("plugin process exited: connection refused")
+	}
+	if pi, ok := d.info[name]; ok {
+		return pi, nil
+	}
+	return &plugin.PluginInfo{Name: name, Version: "v1.2.3"}, nil
+}
+
+// TestHandleHealthSummary_IntegrationVersionSkewAndMinScionVersion verifies
+// end-to-end that MinScionVersion flows from BrokerPluginInfo through the
+// hub-instance registry into /api/v1/admin/health/summary, emits version skew
+// and MinScionVersion attention items, and redacts them for callers without
+// hub.integrations.read.
+func TestHandleHealthSummary_IntegrationVersionSkewAndMinScionVersion(t *testing.T) {
+	origVersion := version.Version
+	version.Version = "v0.4.0"
+	t.Cleanup(func() { version.Version = origVersion })
+
+	srv, s := testServer(t)
+	mgr := &versionedHealthSummaryPluginDouble{
+		healthSummaryPluginDouble: newHealthSummaryPluginDouble("telegram", "slack", "teams"),
+		info: map[string]*plugin.PluginInfo{
+			"telegram": {Name: "telegram", Version: "v0.4.0", MinScionVersion: "0.1.0"},
+			"slack":    {Name: "slack", Version: "v0.3.0", MinScionVersion: "0.1.0"},
+			"teams":    {Name: "teams", Version: "v0.5.0", MinScionVersion: "0.5.0"},
+		},
+	}
+	srv.SetPluginManager(mgr)
+	tickHubInstance(t, srv)
+
+	withIntegrations := healthSummaryRoleUser(t, s, "hs-ver-full", []string{"hub.health.read", "hub.integrations.read"})
+	healthOnly := healthSummaryRoleUser(t, s, "hs-ver-restricted", []string{"hub.health.read"})
+
+	t.Run("full detail", func(t *testing.T) {
+		resp, _ := healthSummaryAsUser(t, srv, withIntegrations)
+		assert.Equal(t, HealthStatusDegraded, resp.Status)
+
+		matched := findHealthSummaryIntegration(t, resp.Integrations, "telegram")
+		assert.Equal(t, "v0.4.0", matched.Version)
+		assert.Equal(t, "0.1.0", matched.MinScionVersion)
+		assert.Equal(t, string(version.BuildMatchSame), matched.VersionStatus)
+
+		skewed := findHealthSummaryIntegration(t, resp.Integrations, "slack")
+		assert.Equal(t, "v0.3.0", skewed.Version)
+		assert.Equal(t, "0.1.0", skewed.MinScionVersion)
+		assert.Equal(t, string(version.BuildMatchDifferent), skewed.VersionStatus)
+
+		incompat := findHealthSummaryIntegration(t, resp.Integrations, "teams")
+		assert.Equal(t, "v0.5.0", incompat.Version)
+		assert.Equal(t, "0.5.0", incompat.MinScionVersion)
+		assert.Equal(t, IntegrationVersionIncompatible, incompat.VersionStatus)
+
+		assert.Contains(t, resp.Attention, HealthAttentionItem{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionIntegrationVersionMismatch,
+			Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration, ID: "slack", Name: "slack"},
+			Message:  "Integration slack runs v0.3.0; the hub runs v0.4.0",
+		})
+		assert.Contains(t, resp.Attention, HealthAttentionItem{
+			Severity: HealthAttentionCritical,
+			Kind:     HealthAttentionIntegrationVersionIncompatible,
+			Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration, ID: "teams", Name: "teams"},
+			Message:  "Integration teams requires Scion 0.5.0 or newer; the hub runs v0.4.0",
+		})
+	})
+
+	t.Run("restricted caller gets redacted aggregates", func(t *testing.T) {
+		resp, body := healthSummaryAsUser(t, srv, healthOnly)
+		assert.Equal(t, HealthStatusDegraded, resp.Status)
+		for _, frag := range []string{"telegram", "slack", "teams", "v0.3.0", "v0.5.0", "0.5.0", "0.1.0"} {
+			assert.NotContains(t, body, frag, "identity %q leaked to restricted caller", frag)
+		}
+		assert.Contains(t, resp.Attention, HealthAttentionItem{
+			Severity: HealthAttentionCritical,
+			Kind:     HealthAttentionIntegrationVersionIncompatible,
+			Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration},
+			Message:  "1 integration requires a newer hub version",
+		})
+		assert.Contains(t, resp.Attention, HealthAttentionItem{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionIntegrationVersionMismatch,
+			Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration},
+			Message:  "1 integration has a version mismatch with the hub",
+		})
+	})
 }

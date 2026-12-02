@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -641,4 +642,116 @@ func TestOmitHealthSummaryIntegrationDetail(t *testing.T) {
 			assert.Equal(t, HealthAttentionSubject{Type: HealthSubjectIntegration}, it.Subject)
 		}
 	}
+}
+
+func TestHubVersionBelowMinScionVersion(t *testing.T) {
+	cases := []struct {
+		name            string
+		hubVersion      string
+		minScionVersion string
+		want            bool
+	}{
+		{name: "hub older semver", hubVersion: "v0.4.0", minScionVersion: "0.5.0", want: true},
+		{name: "hub equal semver mixed v prefix", hubVersion: "0.5.0", minScionVersion: "v0.5.0", want: false},
+		{name: "hub newer semver", hubVersion: "v0.6.0", minScionVersion: "0.5.0", want: false},
+		{name: "hub prerelease below stable min", hubVersion: "v0.5.0-rc.1", minScionVersion: "0.5.0", want: true},
+		{name: "hub newer prerelease above stable min", hubVersion: "v0.6.0-rc.1", minScionVersion: "0.5.0", want: false},
+		{name: "hub older nightly", hubVersion: "nightly-20261101", minScionVersion: "nightly-20261201", want: true},
+		{name: "hub same nightly", hubVersion: "nightly-20261201", minScionVersion: "nightly-20261201", want: false},
+		{name: "hub newer nightly", hubVersion: "nightly-20261202", minScionVersion: "nightly-20261201", want: false},
+		{name: "git commit hub cannot order", hubVersion: "0344baec", minScionVersion: "0.5.0", want: false},
+		{name: "mixed hub fleet cannot order", hubVersion: HubVersionMixed, minScionVersion: "0.5.0", want: false},
+		{name: "unknown hub cannot order", hubVersion: "unknown", minScionVersion: "0.5.0", want: false},
+		{name: "empty min", hubVersion: "v0.4.0", minScionVersion: "", want: false},
+		{name: "dev min", hubVersion: "v0.4.0", minScionVersion: "dev", want: false},
+		{name: "unparseable min", hubVersion: "v0.4.0", minScionVersion: "not-a-version", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, hubVersionBelowMinScionVersion(tc.hubVersion, tc.minScionVersion))
+		})
+	}
+}
+
+func TestIntegrationVersionStatus(t *testing.T) {
+	assert.Equal(t, string(version.BuildMatchSame), integrationVersionStatus("v0.5.0", "v0.5.0", "0.1.0"))
+	assert.Equal(t, string(version.BuildMatchDifferent), integrationVersionStatus("v0.5.0", "v0.4.0", "0.1.0"))
+	assert.Equal(t, IntegrationVersionIncompatible, integrationVersionStatus("v0.4.0", "v0.5.0", "0.5.0"))
+	assert.Equal(t, IntegrationVersionIncompatible, integrationVersionStatus("v0.4.0", "v0.4.0", "0.5.0"), "MinScionVersion violation takes precedence over matching plugin version")
+	assert.Equal(t, string(version.BuildMatchUnknown), integrationVersionStatus("v0.5.0", "", ""))
+	assert.Equal(t, string(version.BuildMatchUnknown), integrationVersionStatus(HubVersionMixed, "v0.4.0", "0.6.0"))
+}
+
+func TestDeriveHealthSummaryStatus_IntegrationVersions(t *testing.T) {
+	t.Run("matching version emits no attention item", func(t *testing.T) {
+		r := healthyPolicyResp()
+		r.Hub.Version = "v0.5.0"
+		r.Integrations = []HealthSummaryIntegration{
+			{Name: "slack", Health: HealthStatusHealthy, Version: "v0.5.0", MinScionVersion: "0.1.0", VersionStatus: string(version.BuildMatchSame), ManagedBy: []string{"hub-1"}},
+		}
+		status, items := deriveHealthSummaryStatus(r)
+		assert.Equal(t, HealthStatusHealthy, status)
+		assert.Empty(t, items)
+	})
+
+	t.Run("version skew warns without degrading overall status", func(t *testing.T) {
+		r := healthyPolicyResp()
+		r.Hub.Version = "v0.5.0"
+		r.Integrations = []HealthSummaryIntegration{
+			{Name: "slack", Health: HealthStatusHealthy, Version: "v0.4.0", MinScionVersion: "0.1.0", VersionStatus: string(version.BuildMatchDifferent), ManagedBy: []string{"hub-1"}},
+		}
+		status, items := deriveHealthSummaryStatus(r)
+		assert.Equal(t, HealthStatusHealthy, status)
+		assert.Equal(t, []HealthAttentionItem{{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionIntegrationVersionMismatch,
+			Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration, ID: "slack", Name: "slack"},
+			Message:  "Integration slack runs v0.4.0; the hub runs v0.5.0",
+		}}, items)
+	})
+
+	t.Run("MinScionVersion violation is critical and degrades overall status", func(t *testing.T) {
+		r := healthyPolicyResp()
+		r.Hub.Version = "v0.4.0"
+		r.Integrations = []HealthSummaryIntegration{
+			{Name: "teams", Health: HealthStatusHealthy, Version: "v0.5.0", MinScionVersion: "0.5.0", VersionStatus: IntegrationVersionIncompatible, ManagedBy: []string{"hub-1"}},
+		}
+		status, items := deriveHealthSummaryStatus(r)
+		assert.Equal(t, HealthStatusDegraded, status)
+		assert.Equal(t, []HealthAttentionItem{{
+			Severity: HealthAttentionCritical,
+			Kind:     HealthAttentionIntegrationVersionIncompatible,
+			Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration, ID: "teams", Name: "teams"},
+			Message:  "Integration teams requires Scion 0.5.0 or newer; the hub runs v0.4.0",
+		}}, items)
+	})
+
+	t.Run("omit detail redacts integration version attention items", func(t *testing.T) {
+		r := healthyPolicyResp()
+		r.Hub.Version = "v0.4.0"
+		r.Integrations = []HealthSummaryIntegration{
+			{Name: "slack", Health: HealthStatusHealthy, Version: "v0.3.0", MinScionVersion: "0.1.0", VersionStatus: string(version.BuildMatchDifferent), ManagedBy: []string{"hub-1"}},
+			{Name: "teams", Health: HealthStatusHealthy, Version: "v0.5.0", MinScionVersion: "0.5.0", VersionStatus: IntegrationVersionIncompatible, ManagedBy: []string{"hub-1"}},
+		}
+		r.IntegrationsDetail = true
+		r.IntegrationCounts = healthSummaryIntegrationCounts(r.Integrations)
+		r.Status, r.Attention = deriveHealthSummaryStatus(r)
+
+		omitHealthSummaryIntegrationDetail(r)
+		assert.Equal(t, HealthStatusDegraded, r.Status)
+		assert.Equal(t, []HealthAttentionItem{
+			{
+				Severity: HealthAttentionCritical,
+				Kind:     HealthAttentionIntegrationVersionIncompatible,
+				Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration},
+				Message:  "1 integration requires a newer hub version",
+			},
+			{
+				Severity: HealthAttentionWarning,
+				Kind:     HealthAttentionIntegrationVersionMismatch,
+				Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration},
+				Message:  "1 integration has a version mismatch with the hub",
+			},
+		}, r.Attention)
+	})
 }

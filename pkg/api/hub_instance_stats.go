@@ -71,6 +71,9 @@ type HubInstanceIntegration struct {
 	// Version is at most HubInstanceMaxIntegrationVersionBytes of
 	// printable ASCII, otherwise empty.
 	Version string `json:"version"`
+	// MinScionVersion is the minimum scion version the plugin targets,
+	// bounded like Version, otherwise empty.
+	MinScionVersion string `json:"min_scion_version,omitempty"`
 }
 
 const (
@@ -139,11 +142,16 @@ func NormalizeHubInstanceStats(s HubInstanceStats) HubInstanceStats {
 		if !printableASCII(version, HubInstanceMaxIntegrationVersionBytes) {
 			version = ""
 		}
+		minScionVersion := in.MinScionVersion
+		if !printableASCII(minScionVersion, HubInstanceMaxIntegrationVersionBytes) {
+			minScionVersion = ""
+		}
 		all = append(all, HubInstanceIntegration{
-			Name:      in.Name,
-			Health:    leadingHealthWord(in.Health, hubInstanceIntegrationHealth),
-			Connected: in.Connected,
-			Version:   version,
+			Name:            in.Name,
+			Health:          leadingHealthWord(in.Health, hubInstanceIntegrationHealth),
+			Connected:       in.Connected,
+			Version:         version,
+			MinScionVersion: minScionVersion,
 		})
 	}
 	sort.Slice(all, func(i, j int) bool { return lessHubInstanceIntegration(all[i], all[j]) })
@@ -205,7 +213,10 @@ func lessHubInstanceIntegration(a, b HubInstanceIntegration) bool {
 	if a.Connected != b.Connected {
 		return !a.Connected
 	}
-	return a.Version < b.Version
+	if a.Version != b.Version {
+		return a.Version < b.Version
+	}
+	return a.MinScionVersion < b.MinScionVersion
 }
 
 // validHubInstanceIntegrationName reports whether name matches

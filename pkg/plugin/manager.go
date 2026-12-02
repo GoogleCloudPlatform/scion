@@ -902,39 +902,35 @@ func (m *Manager) BrokerHealthCheck(name string) (status, message string, detail
 	return hs.Status, hs.Message, hs.Details, nil
 }
 
-// BrokerInfo returns plugin metadata for a named broker plugin as primitive
-// types so callers need not import plugin-package structs.
-func (m *Manager) BrokerInfo(name string) (version, channelID string, capabilities []string, err error) {
+// BrokerPluginInfo returns the full PluginInfo metadata for a named broker
+// plugin.
+func (m *Manager) BrokerPluginInfo(name string) (*PluginInfo, error) {
 	key := PluginTypeBroker + ":" + name
 	m.mu.RLock()
 	adapter, isGRPC := m.grpcAdapters[key]
 	m.mu.RUnlock()
 
 	if isGRPC {
-		info, iErr := adapter.GetInfo()
-		if iErr != nil {
-			return "", "", nil, iErr
-		}
-		if info == nil {
-			return "", "", nil, nil
-		}
-		return info.Version, info.ChannelID, info.Capabilities, nil
+		return adapter.GetInfo()
 	}
 
 	raw, err := m.Get(PluginTypeBroker, name)
 	if err != nil {
-		return "", "", nil, err
+		return nil, err
 	}
 	rpcClient, ok := raw.(*BrokerRPCClient)
 	if !ok {
-		return "", "", nil, fmt.Errorf("plugin %s is not a broker RPC client", name)
+		return nil, fmt.Errorf("plugin %s is not a broker RPC client", name)
 	}
-	info, err := rpcClient.GetInfo()
-	if err != nil {
+	return rpcClient.GetInfo()
+}
+
+// BrokerInfo returns plugin metadata for a named broker plugin as primitive
+// types so callers need not import plugin-package structs.
+func (m *Manager) BrokerInfo(name string) (version, channelID string, capabilities []string, err error) {
+	info, err := m.BrokerPluginInfo(name)
+	if err != nil || info == nil {
 		return "", "", nil, err
-	}
-	if info == nil {
-		return "", "", nil, nil
 	}
 	return info.Version, info.ChannelID, info.Capabilities, nil
 }
