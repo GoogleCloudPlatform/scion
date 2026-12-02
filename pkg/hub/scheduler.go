@@ -609,10 +609,12 @@ func (s *Scheduler) Start(ctx context.Context) {
 // and waits for the root ticker goroutine, recurring handler goroutines
 // spawned by runRecurringHandlers and UpsertRecurringSingleton (pending jitter
 // and semaphore waits abort immediately without running the handler; handlers
-// already in flight finish), in-flight one-shot event fires, and the launch
-// reaper's dedicated goroutine to exit. Recurring wake fires (ptone/scion#7734)
-// run off the evaluator on detached contexts, and the hub's teardown joins them
-// (Server.scheduledDetachedFires). It is safe to call Stop multiple times.
+// already in flight finish), in-flight non-detached one-shot event fires, and
+// the launch reaper's dedicated goroutine to exit. Detached wake fires
+// (recurring and one-shot, ptone/scion#7734, ptone/scion#7791) run on detached
+// contexts and are bounded and joined by the hub's teardown
+// (Server.scheduledDetachedFires) rather than s.wg, so Stop cannot block
+// ahead of stopScheduledDetachedFires. It is safe to call Stop multiple times.
 func (s *Scheduler) Stop() {
 	s.halt()
 	s.wg.Wait()
@@ -793,12 +795,20 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 
 	for _, evt := range events {
 		if evt.FireAt.Before(now) || evt.FireAt.Equal(now) {
+			// Detached fires on a hub-wired scheduler are bounded and joined
+			// by Server.scheduledDetachedFires in teardown, which runs after
+			// Scheduler.Stop(); tracking them in s.wg would block Stop() for
+			// the full wake budget before stopScheduledDetachedFires can abort
+			// them.
+			trackWG := s.srv == nil || !s.eventFireDetaches(evt)
 			s.mu.Lock()
 			if s.stopped || ctx.Err() != nil {
 				s.mu.Unlock()
 				break
 			}
-			s.wg.Add(1)
+			if trackWG {
+				s.wg.Add(1)
+			}
 			s.mu.Unlock()
 			// Expired while Hub was down — execute immediately
 			expiredCount++
@@ -808,17 +818,18 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 				"type", evt.EventType,
 				"scheduledFor", evt.FireAt.UTC().Format(time.RFC3339),
 				"staleness", staleness.Truncate(time.Second).String())
-			go func(e store.ScheduledEvent) {
-				defer s.wg.Done()
+			go func(e store.ScheduledEvent, tracked bool) {
+				if tracked {
+					defer s.wg.Done()
+				}
 				s.fireEvent(ctx, e, true)
-			}(evt)
+			}(evt, trackWG)
 		} else {
-			if s.isStopped(ctx) {
+			// Schedule for the future
+			if !s.scheduleTimer(ctx, evt) {
 				break
 			}
-			// Schedule for the future
 			scheduledCount++
-			s.scheduleTimer(ctx, evt)
 		}
 	}
 
@@ -829,8 +840,9 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 }
 
 // scheduleTimer creates a time.AfterFunc timer for the given event and tracks
-// it in the in-memory timer map.
-func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent) {
+// it in the in-memory timer map. It returns false without arming a timer if
+// the scheduler has already stopped or ctx is done.
+func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent) bool {
 	delay := time.Until(evt.FireAt)
 	if delay < 0 {
 		delay = 0
@@ -839,7 +851,7 @@ func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent)
 	s.mu.Lock()
 	if s.stopped || ctx.Err() != nil {
 		s.mu.Unlock()
-		return
+		return false
 	}
 
 	timerCtx, cancel := context.WithCancel(ctx)
@@ -847,6 +859,10 @@ func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent)
 	timer := time.AfterFunc(delay, func() {
 		defer cancel()
 
+		// Detached fires on a hub-wired scheduler are owned by
+		// Server.scheduledDetachedFires rather than s.wg so Scheduler.Stop()
+		// cannot wait out the wake budget ahead of stopScheduledDetachedFires.
+		trackWG := s.srv == nil || !s.eventFireDetaches(evt)
 		s.mu.Lock()
 		if s.stopped || timerCtx.Err() != nil {
 			if s.timers[evt.ID] == st {
@@ -855,10 +871,14 @@ func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent)
 			s.mu.Unlock()
 			return
 		}
-		s.wg.Add(1)
+		if trackWG {
+			s.wg.Add(1)
+		}
 		s.mu.Unlock()
 
-		defer s.wg.Done()
+		if trackWG {
+			defer s.wg.Done()
+		}
 		s.fireEvent(timerCtx, evt, false)
 
 		s.mu.Lock()
@@ -876,6 +896,7 @@ func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent)
 	}
 	s.timers[evt.ID] = st
 	s.mu.Unlock()
+	return true
 }
 
 // fireEvent executes the event handler with panic recovery and updates the

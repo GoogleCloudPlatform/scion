@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -548,4 +549,258 @@ func TestMessageActionDetaches_AutoWakeUsesProvisionalFiringStatus(t *testing.T)
 			"shutdown abandonment must transition provisional 'firing' event to 'failed'")
 		assert.Equal(t, errScheduledWakeShutdown.Error(), got.Error)
 	})
+}
+
+// TestServerTeardown_DetachedOneShotWakeBoundedByGrace verifies R1 (ptone/scion#10591):
+// Hub teardown runs scheduler.Stop() before stopScheduledDetachedFires(). Detached
+// one-shot wake fires (both explicit wake:true and wake:false auto-wake under
+// lifecycle.idle_suspend, via timer or expired recovery) must NOT be tracked in
+// Scheduler.wg so Stop() does not block for the full wake budget ahead of
+// stopScheduledDetachedFires() aborting/abandoning them.
+func TestServerTeardown_DetachedOneShotWakeBoundedByGrace(t *testing.T) {
+	cases := []struct {
+		name        string
+		idleSuspend bool
+		wake        bool
+		expired     bool
+		ignoreAbort bool
+	}{
+		{
+			name:        "wake:true one-shot timer fire",
+			idleSuspend: false,
+			wake:        true,
+		},
+		{
+			name:        "wake:false auto-wake one-shot timer fire with idle_suspend on",
+			idleSuspend: true,
+			wake:        false,
+		},
+		{
+			name:        "expired detached wake fire stuck past abort grace",
+			idleSuspend: false,
+			wake:        true,
+			expired:     true,
+			ignoreAbort: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			origStopGrace := scheduledDetachedFireStopGrace
+			origAbortGrace := scheduledDetachedFireAbortGrace
+			scheduledDetachedFireStopGrace = 40 * time.Millisecond
+			scheduledDetachedFireAbortGrace = 40 * time.Millisecond
+			t.Cleanup(func() {
+				scheduledDetachedFireStopGrace = origStopGrace
+				scheduledDetachedFireAbortGrace = origAbortGrace
+			})
+
+			ctx := context.Background()
+			srv, st := testServer(t)
+			setSchedulerCorrectnessIdleSuspend(t, srv, tc.idleSuspend)
+
+			projID := uuid.NewString()
+			require.NoError(t, st.CreateProject(ctx, &store.Project{
+				ID:   projID,
+				Name: "sched-r1-proj",
+				Slug: "sched-r1-" + projID[:8],
+			}))
+			attr, ceiling := seedSchedulerCorrectnessUser(t, st, projID)
+
+			payloadBytes, err := json.Marshal(MessageEventPayload{
+				AgentID: uuid.NewString(),
+				Message: "r1-teardown-bound",
+				Wake:    tc.wake,
+			})
+			require.NoError(t, err)
+
+			inWake := make(chan struct{})
+			releaseStuck := make(chan struct{})
+			fireReturned := make(chan struct{})
+			t.Cleanup(func() {
+				close(releaseStuck)
+				select {
+				case <-fireReturned:
+				case <-time.After(2 * time.Second):
+				}
+			})
+
+			realMsgAction := &messageAction{srv: srv}
+			srv.RegisterAction(&schedulerCorrectnessAction{
+				actionType: "message",
+				detachesFn: realMsgAction.Detaches,
+				fireFn: func(fctx context.Context, req hubfire.FireRequest) (hubfire.FireOutcome, error) {
+					defer close(fireReturned)
+					trackedCtx, endTrack, admitted := req.Tracked.Admit(fctx)
+					require.True(t, admitted)
+					defer endTrack()
+					wakeCtx, cancelWake := req.Tracked.Detach(trackedCtx)
+					defer cancelWake()
+					close(inWake)
+					if tc.ignoreAbort {
+						// Simulate a broker launch that keeps its own detached
+						// context and outlives both stop grace and abort grace.
+						<-releaseStuck
+						return hubfire.FireOutcome{}, errScheduledWakeShutdown
+					}
+					select {
+					case <-wakeCtx.Done():
+						return hubfire.FireOutcome{}, errScheduledWakeShutdown
+					case <-time.After(5 * time.Second):
+						return hubfire.FireOutcome{}, errors.New("wake budget expired without shutdown abort")
+					}
+				},
+			})
+
+			sched := NewScheduler(st, slog.Default())
+			sched.srv = srv
+			sched.MaxJitter = 0
+			srv.mu.Lock()
+			srv.scheduler = sched
+			srv.mu.Unlock()
+
+			evtID := uuid.NewString()
+			fireAt := time.Now().Add(15 * time.Millisecond)
+			if tc.expired {
+				fireAt = time.Now().Add(-time.Minute)
+			}
+			evt := store.ScheduledEvent{
+				ID:                   evtID,
+				ProjectID:            projID,
+				EventType:            "message",
+				FireAt:               fireAt,
+				Payload:              string(payloadBytes),
+				Status:               store.ScheduledEventPending,
+				InitiatorAttribution: attr,
+				AuthorityCeiling:     ceiling,
+			}
+
+			schedCtx, schedCancel := context.WithCancel(ctx)
+			defer schedCancel()
+			if tc.expired {
+				require.NoError(t, st.CreateScheduledEvent(ctx, &evt))
+				sched.Start(schedCtx)
+			} else {
+				sched.Start(schedCtx)
+				require.NoError(t, sched.ScheduleEvent(ctx, evt))
+			}
+
+			select {
+			case <-inWake:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for detached one-shot wake fire to enter wake path")
+			}
+
+			inFlight, err := st.GetScheduledEvent(ctx, evtID)
+			require.NoError(t, err)
+			assert.Equal(t, store.ScheduledEventFiring, inFlight.Status,
+				"detached one-shot wake fire must be in provisional 'firing' status")
+
+			// Run the real server teardown path (BeginShutdown -> CleanupResources,
+			// which calls scheduler.Stop() before stopScheduledDetachedFires()).
+			start := time.Now()
+			srv.BeginShutdown()
+			require.NoError(t, srv.CleanupResources(ctx))
+			elapsed := time.Since(start)
+
+			// Teardown must complete within a bounded window around
+			// scheduledDetachedFireStopGrace + scheduledDetachedFireAbortGrace
+			// (80ms total), nowhere near the 5s simulated wake budget.
+			assert.Less(t, elapsed, 2*time.Second,
+				"server teardown must not block in Scheduler.Stop() for the full wake budget")
+
+			got, err := st.GetScheduledEvent(ctx, evtID)
+			require.NoError(t, err)
+			assert.Equal(t, store.ScheduledEventFailed, got.Status,
+				"detached one-shot wake fire aborted/abandoned at shutdown must end 'failed'")
+			assert.Equal(t, errScheduledWakeShutdown.Error(), got.Error)
+		})
+	}
+}
+
+// TestMessageActionDetaches_RecurringScheduleWithIdleSuspend verifies O1 (ptone/scion#10591):
+// With lifecycle.idle_suspend enabled, recurring wake:false message schedules also
+// take the detached off-evaluator path: the event row is created in provisional
+// "firing" status and transitions to "fired" when delivery succeeds.
+func TestMessageActionDetaches_RecurringScheduleWithIdleSuspend(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setSchedulerCorrectnessIdleSuspend(t, srv, true)
+
+	projID := uuid.NewString()
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projID,
+		Name: "sched-o1-proj",
+		Slug: "sched-o1-" + projID[:8],
+	}))
+	attr, ceiling := seedSchedulerCorrectnessUser(t, st, projID)
+
+	agentID := uuid.NewString()
+	require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Name:      "o1-target",
+		Slug:      "o1-target-" + agentID[:8],
+		ProjectID: projID,
+		Phase:     "running",
+	}))
+
+	payloadBytes, err := json.Marshal(MessageEventPayload{
+		AgentID: agentID,
+		Message: "recurring-auto-wake",
+		Wake:    false,
+	})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	nextRun := now.Add(-time.Minute)
+	sched := store.Schedule{
+		ID:                   uuid.NewString(),
+		ProjectID:            projID,
+		Name:                 "o1-recurring",
+		CronExpr:             "*/5 * * * *",
+		EventType:            "message",
+		Payload:              string(payloadBytes),
+		Status:               store.ScheduleStatusActive,
+		NextRunAt:            &nextRun,
+		CreatedAt:            now,
+		InitiatorAttribution: attr,
+		AuthorityCeiling:     ceiling,
+	}
+	require.NoError(t, st.CreateSchedule(ctx, &sched))
+
+	inFire := make(chan string, 1)
+	releaseFire := make(chan struct{})
+	realMsgAction := &messageAction{srv: srv}
+	srv.RegisterAction(&schedulerCorrectnessAction{
+		actionType: "message",
+		detachesFn: realMsgAction.Detaches,
+		fireFn: func(_ context.Context, req hubfire.FireRequest) (hubfire.FireOutcome, error) {
+			inFire <- req.Authority.FireID
+			<-releaseFire
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}, nil
+		},
+	})
+
+	// executeSchedule returns immediately because the fire runs off the evaluator
+	// via scheduledDetachedFires.goTracked.
+	srv.executeSchedule(ctx, sched, now)
+
+	var evtID string
+	select {
+	case evtID = <-inFire:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for detached recurring schedule fire")
+	}
+
+	inFlight, err := st.GetScheduledEvent(ctx, evtID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFiring, inFlight.Status,
+		"recurring wake:false message under idle_suspend must be created in provisional 'firing' status")
+
+	close(releaseFire)
+
+	require.Eventually(t, func() bool {
+		got, gErr := st.GetScheduledEvent(ctx, evtID)
+		return gErr == nil && got.Status == store.ScheduledEventFired && got.Error == ""
+	}, 2*time.Second, 10*time.Millisecond)
 }
