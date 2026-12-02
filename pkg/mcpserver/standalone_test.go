@@ -1551,9 +1551,11 @@ func TestStandalone_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
 
 	baseGoroutines := runtime.NumGoroutine()
 
+	hubTransport := fakeHub.Client().Transport.(*http.Transport).Clone()
+	hubTransport.DisableKeepAlives = true
 	backendOpts := BackendOptions{
 		HubBaseURL:           fakeHub.URL,
-		Transport:            fakeHub.Client().Transport,
+		Transport:            hubTransport,
 		DisableTransportAuth: false,
 	}
 	var drainCtxUsed atomic.Bool
@@ -1664,8 +1666,11 @@ func TestStandalone_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
 		t.Fatal("upstream Hub /watch request context was not cancelled on standalone shutdown")
 	}
 
-	// Verify no goroutine leak after closing client session.
+	// Verify no goroutine leak after closing client session and tearing down
+	// any test-server connections.
 	_ = sess.Close()
+	hubTransport.CloseIdleConnections()
+	fakeHub.CloseClientConnections()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if runtime.NumGoroutine() <= baseGoroutines+4 {
