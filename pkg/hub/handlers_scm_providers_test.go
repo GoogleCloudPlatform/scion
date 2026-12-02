@@ -101,46 +101,37 @@ func TestSCMProviders_Routes(t *testing.T) {
 }
 
 func TestSCMProviders_AnyTokenReads(t *testing.T) {
-	srv, s := testServer(t)
-	setServerExperimentDefault(t, srv, experiments.SCMMultiProvider, true)
-	ctx := context.Background()
-
-	userID := tid("scm-providers-uat-user")
-	require.NoError(t, s.CreateUser(ctx, &store.User{
-		ID: userID, Email: "scm-providers-uat@example.com", DisplayName: "UAT User",
-		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
-	}))
-	user := NewAuthenticatedUser(userID, "scm-providers-uat@example.com", "UAT User", store.UserRoleMember, "api")
-
-	t.Run("scoped UAT", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/scm/providers", nil)
-		req = req.WithContext(contextWithCredentialContext(
-			contextWithIdentity(ctx, user),
-			CredentialContext{Kind: CredentialKindScopedUAT, Scopes: []string{string(store.UATScopeProjectRead)}},
-		))
-		rr := httptest.NewRecorder()
-		srv.mux.ServeHTTP(rr, req)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	t.Run("user access tokens", func(t *testing.T) {
+		srv, s := testServer(t)
+		setServerExperimentDefault(t, srv, experiments.SCMMultiProvider, true)
+		for _, key := range authenticatedReadTokens(t, srv, s, "scm-providers-uat") {
+			rec := doRequestWithToken(t, srv, key, http.MethodGet, "/api/v1/scm/providers", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		}
 	})
 
 	t.Run("agent token", func(t *testing.T) {
-		agent := NewAuthenticatedAgent(&AgentTokenClaims{
-			AgentID:   tid("scm-providers-agent"),
-			ProjectID: tid("scm-providers-proj"),
-		})
+		srv, s, user, project := setupCredentialTestServer(t)
+		setServerExperimentDefault(t, srv, experiments.SCMMultiProvider, true)
+		agentID := tid("scm-providers-agent")
+		createCredTestAgent(t, s, agentID, project.ID, user.ID)
+		token, err := srv.GenerateAgentToken(agentID, project.ID, nil, AgentRoleFull, nil)
+		require.NoError(t, err)
+
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/scm/providers", nil)
-		req = req.WithContext(contextWithIdentity(ctx, agent))
-		rr := httptest.NewRecorder()
-		srv.mux.ServeHTTP(rr, req)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		req.Header.Set("X-Scion-Agent-Token", token)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	})
 
 	t.Run("broker token", func(t *testing.T) {
-		broker := NewAuthenticatedBroker(tid("scm-providers-broker"), "broker")
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/scm/providers", nil)
-		req = req.WithContext(contextWithIdentity(ctx, broker))
-		rr := httptest.NewRecorder()
-		srv.mux.ServeHTTP(rr, req)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		srv, s := testServer(t)
+		setServerExperimentDefault(t, srv, experiments.SCMMultiProvider, true)
+		require.NotNil(t, srv.brokerAuthService, "the test server must run broker HMAC auth")
+		_, signReq := setupSignedBrokerRequest(t, srv.brokerAuthService, s)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, signReq(http.MethodGet, "/api/v1/scm/providers", nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	})
 }
