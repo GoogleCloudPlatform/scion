@@ -413,6 +413,10 @@ type Runtime struct {
 
 	transportMu sync.Mutex
 	transports  map[transportKey]provider.Transport
+
+	batchCfgMu    sync.RWMutex
+	batchCfgCache map[*spec.Compiled]batchConfigCacheEntry
+	nowFn         func() time.Time
 }
 
 // New constructs a Runtime from cfg and optional test-seam options.
@@ -457,6 +461,7 @@ func New(cfg Config, opts ...Option) *Runtime {
 		batchReverts:             cfg.BatchReverts,
 		onBatchAttestationRevert: cfg.OnBatchAttestationRevert,
 		transports:               make(map[transportKey]provider.Transport),
+		batchCfgCache:            make(map[*spec.Compiled]batchConfigCacheEntry),
 	}
 	for _, opt := range opts {
 		if opt != nil {

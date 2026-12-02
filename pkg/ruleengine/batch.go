@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"maps"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
@@ -131,9 +132,42 @@ type BatchSummary struct {
 	Questions int    `json:"questions"`
 }
 
+// Closed set of operational outcome tokens for BatchReportEntry.Outcome (A2 §7, O-7).
+const (
+	BatchOutcomeOK                = "ok"
+	BatchOutcomeFailed            = "failed"
+	BatchOutcomeMalformedResponse = "malformed_response"
+	BatchOutcomeCanceled          = "canceled"
+	BatchOutcomeBudget            = "budget"
+)
+
+// AllBatchOutcomes returns the closed set of valid BatchReportEntry.Outcome tokens.
+func AllBatchOutcomes() []string {
+	return []string{
+		BatchOutcomeOK,
+		BatchOutcomeFailed,
+		BatchOutcomeMalformedResponse,
+		BatchOutcomeCanceled,
+		BatchOutcomeBudget,
+	}
+}
+
+// BatchReportEntry carries per-batch operational metadata for hub metrics
+// (A2 §7, O-7) without altering BatchSummary's frozen 3-key provenance shape.
+// Dialect is the registered dialect name (never a provider or model name).
+// Outcome is always one of the closed BatchOutcome* constants.
+type BatchReportEntry struct {
+	Summary BatchSummary
+	Dialect string
+	Outcome string
+}
+
 // BatchReport summarizes all batched requests executed by one EvaluateBatch call.
+// Batches is retained for compatibility; Entries is the superset with dialect
+// and closed outcome tokens.
 type BatchReport struct {
 	Batches []BatchSummary
+	Entries []BatchReportEntry
 }
 
 type plannedUnitKind int
@@ -266,6 +300,13 @@ func (e *Engine) planBatches(pending []*PendingStep) []plannedUnit {
 		entries = append(entries, orderedEntry{order: order, unit: u, bIdx: -1})
 	}
 
+	// Audit L-1: bound cumulative batch-planning time per round so a slow or
+	// wedged instance store cannot stall delivery across N distinct specs.
+	// Once exceeded (or if a cluster's IO context is already done), remaining
+	// clusters fail safe to singleton/group without further planning I/O.
+	const maxBatchPlanBudget = 250 * time.Millisecond
+	planDeadline := time.Now().Add(maxBatchPlanBudget)
+
 	for idx, c := range clusters {
 		p := c.leader
 		if !batchingOn || c.forceGroup || p == nil || p.run == nil || p.run.engine != e || !p.isLive() {
@@ -274,6 +315,13 @@ func (e *Engine) planBatches(pending []*PendingStep) []plannedUnit {
 		}
 		// A2 §3.3, §10.9: a step without AdmittedInputKey (or unhashable additions) is never batched.
 		if p.input.AdmittedInputKey == "" || !p.admittedInputValid {
+			emitNonBatch(idx, c)
+			continue
+		}
+		p.run.mu.Lock()
+		ioCtx := p.run.domains.IO.Ctx
+		p.run.mu.Unlock()
+		if time.Now().After(planDeadline) || (ioCtx != nil && ioCtx.Err() != nil) {
 			emitNonBatch(idx, c)
 			continue
 		}
@@ -448,6 +496,14 @@ func groupClusterCompatible(leader *PendingStep, members []*PendingStep) bool {
 // batched dialect calls up to each bucket's effective union cap; non-batchable
 // steps and 1-item chunks execute via EvaluateGroup / EvaluatePending with
 // identical semantics.
+//
+// Distinct units execute concurrently (one goroutine per unit, waiting for all
+// with no early abort) and return a deterministic BatchReport in unit-index
+// order plus the lowest-unit-index non-nil error (O-5 Option b).
+//
+// Precondition: callers must not pass duplicate *PendingStep pointers in the
+// same EvaluateBatch call; because distinct units execute concurrently, passing
+// the same PendingStep twice can race on claim.
 func (e *Engine) EvaluateBatch(pending []*PendingStep) (BatchReport, error) {
 	if e == nil {
 		return BatchReport{}, errors.New("ruleengine: nil Engine")
@@ -457,30 +513,60 @@ func (e *Engine) EvaluateBatch(pending []*PendingStep) (BatchReport, error) {
 	}
 
 	units := e.planBatches(pending)
-	var report BatchReport
-	var firstErr error
-	recordErr := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
+	if len(units) == 0 {
+		return BatchReport{}, nil
 	}
 
-	for _, u := range units {
-		switch u.kind {
-		case unitSingleton:
-			recordErr(e.EvaluatePending(u.items[0].leader))
-		case unitGroup:
-			_, err := e.EvaluateGroup(u.items[0].leader, u.items[0].members)
-			recordErr(err)
-		case unitBatch:
-			summaries, err := e.executeBatchUnit(u)
-			if len(summaries) > 0 {
-				report.Batches = append(report.Batches, summaries...)
-			}
-			recordErr(err)
+	var report BatchReport
+	var firstErr error
+	if len(units) == 1 {
+		entries, err := e.executePlannedUnit(units[0])
+		for _, entry := range entries {
+			report.Batches = append(report.Batches, entry.Summary)
+			report.Entries = append(report.Entries, entry)
+		}
+		return report, err
+	}
+
+	unitEntries := make([][]BatchReportEntry, len(units))
+	unitErrs := make([]error, len(units))
+	var wg sync.WaitGroup
+	for idx, u := range units {
+		idx, u := idx, u
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			entries, err := e.executePlannedUnit(u)
+			unitEntries[idx] = entries
+			unitErrs[idx] = err
+		}()
+	}
+	wg.Wait()
+
+	for idx := range units {
+		for _, entry := range unitEntries[idx] {
+			report.Batches = append(report.Batches, entry.Summary)
+			report.Entries = append(report.Entries, entry)
+		}
+		if unitErrs[idx] != nil && firstErr == nil {
+			firstErr = unitErrs[idx]
 		}
 	}
 	return report, firstErr
+}
+
+func (e *Engine) executePlannedUnit(u plannedUnit) ([]BatchReportEntry, error) {
+	switch u.kind {
+	case unitSingleton:
+		return nil, e.EvaluatePending(u.items[0].leader)
+	case unitGroup:
+		_, err := e.EvaluateGroup(u.items[0].leader, u.items[0].members)
+		return nil, err
+	case unitBatch:
+		return e.executeBatchUnitEntries(u)
+	default:
+		return nil, nil
+	}
 }
 
 // claimBatchStep atomically transitions p from Pending -> Dispatched under
@@ -511,6 +597,18 @@ func claimBatchStep(p *PendingStep, interest *groupInterestCancel) (func(error),
 }
 
 func (e *Engine) executeBatchUnit(u plannedUnit) ([]BatchSummary, error) {
+	entries, err := e.executeBatchUnitEntries(u)
+	if len(entries) == 0 {
+		return nil, err
+	}
+	summaries := make([]BatchSummary, len(entries))
+	for i, entry := range entries {
+		summaries[i] = entry.Summary
+	}
+	return summaries, err
+}
+
+func (e *Engine) executeBatchUnitEntries(u plannedUnit) ([]BatchReportEntry, error) {
 	allSteps := flattenPlannedItems(u.items)
 	inlineByStep := make(map[*PendingStep]context.Context, len(allSteps))
 	for _, p := range allSteps {
@@ -692,7 +790,7 @@ func (e *Engine) runClaimedBatchChunk(
 	u plannedUnit,
 	items []plannedItem,
 	inlineByStep map[*PendingStep]context.Context,
-) []BatchSummary {
+) []BatchReportEntry {
 	chunkSteps := flattenPlannedItems(items)
 
 	// Cancel-at-barrier checks (0 calls).
@@ -774,13 +872,18 @@ func (e *Engine) runClaimedBatchChunk(
 		Size:      len(chunkSteps),
 		Questions: totalQuestions,
 	}
+	dialectName := u.dialect.Name()
 
 	// Request-level failure: fail EVERY member atomically with the exact singleton
 	// reason (A2 §5, B(i): evalErr is shared read-only across members).
 	if evalErr != nil {
 		reqProv := filterValidProvenance(provenanceFields(res.Provenance), u.caps)
 		e.completeChunkAtomicFailure(items, inlineByStep, u.caps, summary, reqProv, elapsed, evalErr)
-		return []BatchSummary{summary}
+		return []BatchReportEntry{{
+			Summary: summary,
+			Dialect: dialectName,
+			Outcome: classifyBatchOutcome(evalErr),
+		}}
 	}
 
 	// Structural & key-set guard (A2 §5 D1, A2.1 §9 item 7a refined): checked
@@ -789,7 +892,11 @@ func (e *Engine) runClaimedBatchChunk(
 		malErr := &FailedError{Reason: ReasonMalformedResponse, Cause: guardErr}
 		reqProv := filterValidProvenance(provenanceFields(res.Provenance), u.caps)
 		e.completeChunkAtomicFailure(items, inlineByStep, u.caps, summary, reqProv, elapsed, malErr)
-		return []BatchSummary{summary}
+		return []BatchReportEntry{{
+			Summary: summary,
+			Dialect: dialectName,
+			Outcome: BatchOutcomeMalformedResponse,
+		}}
 	}
 
 	// Demux per item and distribute to leaders + collapsed same-GroupKey secondaries.
@@ -855,7 +962,51 @@ func (e *Engine) runClaimedBatchChunk(
 		}
 	}
 
-	return []BatchSummary{summary}
+	outcome := BatchOutcomeOK
+	if allItemsAttributedRequestFailure(res.Items) {
+		outcome = classifyBatchOutcome(res.Items[0].Err)
+	}
+	return []BatchReportEntry{{
+		Summary: summary,
+		Dialect: dialectName,
+		Outcome: outcome,
+	}}
+}
+
+func allItemsAttributedRequestFailure(items []BatchItemResult) bool {
+	if len(items) == 0 {
+		return false
+	}
+	for _, it := range items {
+		if it.Err == nil || len(it.AnsweredIDs) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func classifyBatchOutcome(err error) string {
+	if err == nil {
+		return BatchOutcomeOK
+	}
+	if errors.Is(err, ErrBudgetExhausted) {
+		return BatchOutcomeBudget
+	}
+	if errors.Is(err, context.Canceled) {
+		return BatchOutcomeCanceled
+	}
+	var fe *FailedError
+	if errors.As(err, &fe) {
+		switch fe.Reason {
+		case ReasonBudgetExhausted:
+			return BatchOutcomeBudget
+		case celengine.ReasonCanceled:
+			return BatchOutcomeCanceled
+		case ReasonMalformedResponse:
+			return BatchOutcomeMalformedResponse
+		}
+	}
+	return BatchOutcomeFailed
 }
 
 func (e *Engine) executeClaimedSingleItem(

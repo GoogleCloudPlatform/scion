@@ -26,6 +26,8 @@ import (
 
 var _ ruleengine.BatchDialect = (*Dialect)(nil)
 
+const batchPlanLookupTimeout = 100 * time.Millisecond
+
 // BatchCompatKey returns a canonical compatibility key for c computed on its
 // deterministically resolved, attested, non-reverted instance configuration,
 // or "" when c is ineligible for batching (A2 §2, A2.1 §9.4).
@@ -41,7 +43,9 @@ func (d *Dialect) BatchCompatKey(c ruleengine.Compiled) string {
 	if !ok || prog == nil || prog.compiled == nil {
 		return ""
 	}
-	cfg, ok := rt.ResolveBatchConfig(context.Background(), prog.compiled)
+	ctx, cancel := context.WithTimeout(context.Background(), batchPlanLookupTimeout)
+	defer cancel()
+	cfg, ok := rt.ResolveBatchConfig(ctx, prog.compiled)
 	if !ok {
 		return ""
 	}
@@ -72,7 +76,9 @@ func (d *Dialect) QuestionLimit(c ruleengine.Compiled) int {
 	if !ok || prog == nil || prog.compiled == nil {
 		return 0
 	}
-	cfg, ok := rt.ResolveBatchConfig(context.Background(), prog.compiled)
+	ctx, cancel := context.WithTimeout(context.Background(), batchPlanLookupTimeout)
+	defer cancel()
+	cfg, ok := rt.ResolveBatchConfig(ctx, prog.compiled)
 	if !ok {
 		return 0
 	}

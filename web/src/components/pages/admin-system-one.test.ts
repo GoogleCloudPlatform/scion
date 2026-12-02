@@ -1028,4 +1028,68 @@ describe('scion-page-admin-system-one', () => {
       model: 'custom-exp-model',
     });
   });
+
+  it('renders served_version_mismatch note label in probe result', async () => {
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    apiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/v1/admin/system-one/adapters') {
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
+      }
+      if (path === '/api/v1/admin/system-one/instances') {
+        return Promise.resolve(json({ instances: SAMPLE_INSTANCES, totalCount: 3 }));
+      }
+      if (path === '/api/v1/projects') {
+        return Promise.resolve(
+          json({ projects: [{ id: 'proj-1', name: 'Alpha', slug: 'alpha' }] })
+        );
+      }
+      if (
+        path === '/api/v1/admin/system-one/instances/gemini-named/probe' &&
+        init?.method === 'POST'
+      ) {
+        return Promise.resolve(
+          json({
+            class: 'success',
+            decision: { kind: 'judgment_bool', bool: true },
+            evaluation: {
+              eval_id: 'ev-mismatch',
+              configured_model: 'jev-1.14.0',
+              resolved_model: 'jev-1.15.0',
+              class: 'success',
+              notes: ['served_version_mismatch'],
+              elapsed: 85_000_000,
+            },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const el = await mount();
+    const row = el.shadowRoot?.querySelector('tr[data-instance-name="gemini-named"]');
+    const testBtn = Array.from(row?.querySelectorAll('sl-button') ?? []).find((b) =>
+      b.textContent?.includes('Test')
+    ) as HTMLElement | undefined;
+    expect(testBtn).toBeDefined();
+    testBtn?.click();
+    await settle();
+
+    const projectSelect = el.shadowRoot?.querySelector('sl-select[name="testProject"]') as
+      | (HTMLElement & { value: string })
+      | null;
+    if (projectSelect) {
+      projectSelect.value = 'proj-1';
+      projectSelect.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    }
+    const runBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
+      b.textContent?.includes('Run Test')
+    ) as HTMLElement | undefined;
+    expect(runBtn).toBeDefined();
+    runBtn?.click();
+    await settle();
+
+    const resultEl = el.shadowRoot?.querySelector('[data-testid="probe-result"]');
+    expect(resultEl?.textContent).toContain('jev-1.15.0');
+    expect(resultEl?.textContent).toContain('served version mismatch');
+  });
 });

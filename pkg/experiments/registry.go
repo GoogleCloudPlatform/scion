@@ -682,6 +682,12 @@ const SystemOne = "hub.system_one"
 // standalone evaluation route answers 404.
 const SystemOneEvaluate = "hub.system_one_evaluate"
 
+// SystemOneBatching gates multi-question batching of reached System One
+// judgment steps across compatible message policies on attested model
+// configurations (ptone/scion#10061). Default off; server-only and checked
+// dynamically via Engine.SetBatchingEnabled without restart.
+const SystemOneBatching = "hub.system_one_batching"
+
 // GitHubTriggers gates routing GitHub App webhook deliveries into the trigger
 // system, GitHub trigger presets, App readiness reporting, and repository
 // primary-project routing (ptone/scion#836). Requires hub.triggers to be
@@ -1561,6 +1567,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#10138",
 		Owner:       "system-one",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        SystemOneBatching,
+		Title:       "System One multi-question batching",
+		Description: "Enables fusing compatible reached System One judgment steps across message policies into single multi-question provider requests on attested model configurations. Default off; server-only and evaluated dynamically via Engine.SetBatchingEnabled without restart. While off, all judgment steps execute via singleton/group evaluation.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10061",
+		Owner:       "system-one",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        GitHubTriggers,
