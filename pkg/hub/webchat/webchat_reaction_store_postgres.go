@@ -436,3 +436,51 @@ DELETE FROM webchat_message_recipient WHERE message_id IN (SELECT message_id FRO
 	}
 	return total, nil
 }
+
+func (s *PgWebChatStore) RecordMessageRecipients(ctx context.Context, messageID string, recipients []MessageRecipient) error {
+	if messageID == "" || len(recipients) == 0 {
+		return nil
+	}
+	const q = `INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES ($1, $2, $3) ON CONFLICT (message_id, agent_id) DO NOTHING`
+	for _, r := range recipients {
+		if r.AgentID == "" {
+			continue
+		}
+		via := r.Via
+		if via == "" {
+			via = "primary"
+		}
+		if _, err := s.db.ExecContext(ctx, q, messageID, r.AgentID, via); err != nil {
+			return fmt.Errorf("webchat store: record message recipient: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *PgWebChatStore) ListMessageRecipients(ctx context.Context, messageID string) ([]MessageRecipient, error) {
+	if messageID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT message_id, agent_id, via
+  FROM webchat_message_recipient
+ WHERE message_id = $1
+ ORDER BY agent_id ASC`, messageID)
+	if err != nil {
+		return nil, fmt.Errorf("webchat store: list message recipients: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []MessageRecipient
+	for rows.Next() {
+		var r MessageRecipient
+		if err := rows.Scan(&r.MessageID, &r.AgentID, &r.Via); err != nil {
+			return nil, fmt.Errorf("webchat store: scan message recipient: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("webchat store: list message recipients rows: %w", err)
+	}
+	return out, nil
+}

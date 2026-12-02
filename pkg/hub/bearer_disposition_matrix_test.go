@@ -77,6 +77,14 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 experiment_disabled while the web.chat_reactions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables web.chat_reactions and drives DELETE with session, read-only member, agent, non-participant, and scoped UATs carrying and lacking inbox:write and matching/mismatched project boundaries",
 		Pin:    "TestChatReactions_AuthzAndErrors",
 	},
+	{OperationID: "chat.reaction.list.group", Method: "GET", Pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions"}: {
+		Reason: "the route answers 404 experiment_disabled while the web.chat_reactions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables web.chat_reactions and drives GET on a project thread with session, read-only member, agent, non-participant, and scoped UATs carrying and lacking project:read and matching/mismatched project boundaries",
+		Pin:    "TestChatReactions_GetDetailRoute",
+	},
+	{OperationID: "chat.reaction.list.direct", Method: "GET", Pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions"}: {
+		Reason: "the route answers 404 experiment_disabled while the web.chat_reactions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables web.chat_reactions and drives GET on a direct conversation with scoped UATs carrying and lacking inbox:read",
+		Pin:    "TestChatReactions_GetDetailRoute",
+	},
 	{OperationID: "hub.githubapp.read", Method: "GET", Pattern: "/api/v1/github-app/repo-routing"}: {
 		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET, PUT and DELETE with hub- and project-boundary tokens carrying and lacking hub_github_app:read and hub_github_app:update",
 		Pin:    "TestGitHubAppRepoRouting_ScopedTokens",
@@ -1589,11 +1597,13 @@ var agentProjectReadRefusedForAllAgents = map[liveInventoryKey]agentProjectReadR
 // They are NOT counted as enforced and are staleness-checked so any route that
 // begins passing the positive control must be promoted out of this list.
 var agentProjectReadFixturePending = map[liveInventoryKey]string{
-	{"schedule.event.read", http.MethodGet, "/api/v1/projects/{projectId}/scheduled-events/{id}/output"}: "requires an exec-type scheduled event with captured output and live agent:attach on the target agent",
-	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies"}:             "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
-	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies/{policyId}"}:  "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
-	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-key"}:                         "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
-	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-known-hosts"}:                 "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
+	{"schedule.event.read", http.MethodGet, "/api/v1/projects/{projectId}/scheduled-events/{id}/output"}:       "requires an exec-type scheduled event with captured output and live agent:attach on the target agent",
+	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies"}:                   "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
+	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies/{policyId}"}:        "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
+	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-key"}:                               "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
+	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-known-hosts"}:                       "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
+	{"chat.reaction.list.group", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:  "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
+	{"chat.reaction.list.direct", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}: "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
 }
 
 // agentProjectReadPositiveAdmitted reports whether rec represents a valid

@@ -71,6 +71,8 @@ var windowsAllowed = map[string]bool{
 	"conversation.leave":        true,
 	"conversation.catch-up":     true,
 	"conversation.watch":        true,
+	"conversation.react":        true,
+	"conversation.reactions":    true,
 	"conversation.group":        true,
 	"conversation.group.list":   true,
 	"conversation.group.get":    true,

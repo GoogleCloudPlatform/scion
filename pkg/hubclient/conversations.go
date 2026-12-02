@@ -96,6 +96,18 @@ type ConversationService interface {
 	// with Accept: text/event-stream. Returns ErrWatchStreamUnsupported if the
 	// Hub answers with a non-SSE content type.
 	WatchStream(ctx context.Context, conversationID string, opts WatchOptions) (*WatchStream, error)
+
+	// AddReaction adds a curated emoji reaction (glyph or shortcode) to a
+	// message in a native conversation (PUT /api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}).
+	AddReaction(ctx context.Context, conversationID, messageID, emoji string) (*ReactionChangeResponse, error)
+
+	// RemoveReaction removes the caller's own emoji reaction from a message in
+	// a native conversation (DELETE /api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}).
+	RemoveReaction(ctx context.Context, conversationID, messageID, emoji string) (*ReactionChangeResponse, error)
+
+	// ListReactions returns the full uncapped reaction breakdown (all actors
+	// per emoji with reactedAt) for a message (GET /api/v1/conversations/{id}/messages/{messageId}/reactions).
+	ListReactions(ctx context.Context, conversationID, messageID string) (*store.MessageReactions, error)
 }
 
 // conversationService is the implementation of ConversationService.
@@ -419,6 +431,63 @@ func (s *conversationService) DownloadAttachment(ctx context.Context, conversati
 		}
 		return nil, fmt.Errorf("attachment download: unexpected status %d", resp.StatusCode)
 	}
+}
+
+// ReactionPushedEntry reports one agent push outcome for a reaction write.
+type ReactionPushedEntry struct {
+	Agent string `json:"agent"`
+	State string `json:"state"`
+}
+
+// ReactionChangeResponse is the decoded response from AddReaction / RemoveReaction.
+type ReactionChangeResponse struct {
+	Changed          bool                   `json:"changed"`
+	Reactions        store.MessageReactions `json:"reactions"`
+	HistoryMessageID string                 `json:"historyMessageId,omitempty"`
+	Pushed           []ReactionPushedEntry  `json:"pushed"`
+}
+
+// AddReaction adds a curated emoji reaction (glyph or shortcode) to a message.
+func (s *conversationService) AddReaction(ctx context.Context, conversationID, messageID, emoji string) (*ReactionChangeResponse, error) {
+	p := "/api/v1/conversations/" + url.PathEscape(conversationID) +
+		"/messages/" + url.PathEscape(messageID) +
+		"/reactions/" + url.PathEscape(emoji)
+	resp, err := s.c.put(ctx, p, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ReactionChangeResponse](resp)
+}
+
+// RemoveReaction removes the caller's own emoji reaction from a message.
+func (s *conversationService) RemoveReaction(ctx context.Context, conversationID, messageID, emoji string) (*ReactionChangeResponse, error) {
+	p := "/api/v1/conversations/" + url.PathEscape(conversationID) +
+		"/messages/" + url.PathEscape(messageID) +
+		"/reactions/" + url.PathEscape(emoji)
+	resp, err := s.c.delete(ctx, p, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ReactionChangeResponse](resp)
+}
+
+// ListReactions returns the full uncapped reaction breakdown for a message.
+func (s *conversationService) ListReactions(ctx context.Context, conversationID, messageID string) (*store.MessageReactions, error) {
+	p := "/api/v1/conversations/" + url.PathEscape(conversationID) +
+		"/messages/" + url.PathEscape(messageID) +
+		"/reactions"
+	resp, err := s.c.get(ctx, p, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := apiclient.DecodeRequired[store.MessageReactions](resp)
+	if err != nil {
+		return nil, err
+	}
+	if res.Items == nil {
+		res.Items = []store.ReactionSummary{}
+	}
+	return res, nil
 }
 
 // Create creates a new conversation.

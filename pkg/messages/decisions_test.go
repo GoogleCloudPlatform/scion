@@ -613,6 +613,12 @@ func TestIsHubMintedType(t *testing.T) {
 	if err := ValidateType(TypeReaction); err != nil {
 		t.Errorf("ValidateType(TypeReaction) = %v, want nil", err)
 	}
+	if !IsHubMintedType(TypeReactionNotice) {
+		t.Error("TypeReactionNotice is not hub-minted")
+	}
+	if err := ValidateType(TypeReactionNotice); err != nil {
+		t.Errorf("ValidateType(TypeReactionNotice) = %v, want nil", err)
+	}
 	for _, typ := range []string{TypeInstruction, TypeChat, TypeReply, TypeInputNeeded, "choice-prompt", "choice-response", ""} {
 		if IsHubMintedType(typ) {
 			t.Errorf("%q reported hub-minted", typ)

@@ -835,6 +835,15 @@ func writeGetMessageText(ctx context.Context, client hubclient.Client, out io.Wr
 	_, _ = fmt.Fprintf(tw, "CHANNEL\t%s\n", msg.Channel)
 	_, _ = fmt.Fprintf(tw, "THREAD ID\t%s\n", msg.ThreadID)
 	_, _ = fmt.Fprintf(tw, "CREATED\t%s\n", clitime.Format(msg.CreatedAt, clitime.Full))
+	if msg.EditedAt != nil {
+		_, _ = fmt.Fprintf(tw, "EDITED AT\t%s\n", clitime.Format(*msg.EditedAt, clitime.Full))
+	}
+	if isReactionHistoryMessage(msg) {
+		_, _ = fmt.Fprintf(tw, "REACTION\t%s\n", formatReactionHistoryLine(msg))
+	}
+	if summary := formatReactionSummaryLine(msg.Reactions); summary != "" {
+		_, _ = fmt.Fprintf(tw, "REACTIONS\t%s\n", strings.TrimPrefix(summary, "reactions: "))
+	}
 	deliveredAt := "-"
 	if msg.DeliveredAt != nil {
 		deliveredAt = clitime.Format(*msg.DeliveredAt, clitime.Full)
@@ -1068,7 +1077,13 @@ func writeConversationMessagesTable(w io.Writer, items []store.Message, label fu
 			attCount = fmt.Sprintf("%d", len(msg.Attachments))
 		}
 		body := truncateRunes(msg.Msg, 60, true)
+		if isReactionHistoryMessage(msg) {
+			body = formatReactionHistoryLine(msg)
+		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", timeStr, from, attCount, body)
+		if summary := formatReactionSummaryLine(msg.Reactions); summary != "" {
+			_, _ = fmt.Fprintf(tw, "\t\t\t%s\n", summary)
+		}
 		if pendingNote := pendingDeliveryNotice(msg, caller); pendingNote != "" {
 			_, _ = fmt.Fprintf(tw, "\t\t\t%s\n", pendingNote)
 		}
@@ -1113,8 +1128,17 @@ func writeConversationMessagesFull(w io.Writer, items []store.Message, label fun
 				return err
 			}
 		}
-		if _, err := fmt.Fprintln(w, msg.Msg); err != nil {
+		body := msg.Msg
+		if isReactionHistoryMessage(msg) {
+			body = formatReactionHistoryLine(msg)
+		}
+		if _, err := fmt.Fprintln(w, body); err != nil {
 			return err
+		}
+		if summary := formatReactionSummaryLine(msg.Reactions); summary != "" {
+			if _, err := fmt.Fprintf(w, "  %s\n", summary); err != nil {
+				return err
+			}
 		}
 		if err := writeMessageAttachmentsText(w, msg.Attachments); err != nil {
 			return err

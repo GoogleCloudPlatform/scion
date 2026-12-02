@@ -999,6 +999,20 @@ func (s *Server) processClaimedHeldRow(
 			s.reholdOrFailClaimedRow(ctx, agentID, row)
 			return claimedRowReheldTransient
 		}
+	} else if row.Type == messages.TypeReactionNotice {
+		// Reaction notices store a target-content-free fallback body; reconstruct
+		// the reaction_* metadata and delivery-time target excerpt (omitted if
+		// the target was deleted) on re-drive (ptone/scion#1039, design §3.7).
+		if rxTransientErr := s.enrichHeldReactionNotice(ctx, row, sm); rxTransientErr != nil || ctx.Err() != nil {
+			errToLog := rxTransientErr
+			if errToLog == nil {
+				errToLog = ctx.Err()
+			}
+			slog.Warn("message-hold: transient error enriching reaction-notice; re-holding row",
+				"agent_id", agentID, "message_id", row.ID, "error", errToLog)
+			s.reholdOrFailClaimedRow(ctx, agentID, row)
+			return claimedRowReheldTransient
+		}
 	} else if shouldTranslateHeldWebMentions(row) {
 		if mentionTransientErr := s.enrichHeldWebMentions(ctx, row, sm, webMentionCache); mentionTransientErr != nil || ctx.Err() != nil {
 			errToLog := mentionTransientErr

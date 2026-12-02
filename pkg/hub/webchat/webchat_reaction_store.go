@@ -57,7 +57,16 @@ type ReactionEventRecord struct {
 	ActorID         string
 }
 
-// MessageReactionStore reads reaction state and reaction event metadata.
+// MessageRecipient is one row from webchat_message_recipient, recording an
+// agent that a native-conversation message was routed to (design §3.9).
+type MessageRecipient struct {
+	MessageID string
+	AgentID   string
+	Via       string // "primary" | "mention" | "default-agent" | "direct"
+}
+
+// MessageReactionStore reads reaction state and reaction event metadata, and
+// records/reads message routing recipients for reaction push scoping.
 // Both webchat store dialects implement it; obtain it with
 // MessageReactionStoreFrom.
 type MessageReactionStore interface {
@@ -91,6 +100,13 @@ type MessageReactionStore interface {
 	// DeleteMessageReactionsOfProject deletes reaction state, rev,
 	// reaction-event, and message-recipient rows stored under projectID.
 	DeleteMessageReactionsOfProject(ctx context.Context, projectID string) (int64, error)
+	// RecordMessageRecipients inserts one webchat_message_recipient row per
+	// recipient (ON CONFLICT DO NOTHING), keyed by the conversation-visible
+	// primary messageID.
+	RecordMessageRecipients(ctx context.Context, messageID string, recipients []MessageRecipient) error
+
+	// ListMessageRecipients returns all recorded agent recipients for messageID.
+	ListMessageRecipients(ctx context.Context, messageID string) ([]MessageRecipient, error)
 }
 
 // MessageReactionStoreFrom returns the reaction store behind a webchat store,
@@ -541,4 +557,52 @@ func execReactionDeleteCount(ctx context.Context, tx *sql.Tx, total *int64, what
 		*total += n
 	}
 	return nil
+}
+
+func (s *SqliteWebChatStore) RecordMessageRecipients(ctx context.Context, messageID string, recipients []MessageRecipient) error {
+	if messageID == "" || len(recipients) == 0 {
+		return nil
+	}
+	const q = `INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES (?, ?, ?) ON CONFLICT (message_id, agent_id) DO NOTHING`
+	for _, r := range recipients {
+		if r.AgentID == "" {
+			continue
+		}
+		via := r.Via
+		if via == "" {
+			via = "primary"
+		}
+		if _, err := s.db.ExecContext(ctx, q, messageID, r.AgentID, via); err != nil {
+			return fmt.Errorf("webchat store: record message recipient: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *SqliteWebChatStore) ListMessageRecipients(ctx context.Context, messageID string) ([]MessageRecipient, error) {
+	if messageID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT message_id, agent_id, via
+  FROM webchat_message_recipient
+ WHERE message_id = ?
+ ORDER BY agent_id ASC`, messageID)
+	if err != nil {
+		return nil, fmt.Errorf("webchat store: list message recipients: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []MessageRecipient
+	for rows.Next() {
+		var r MessageRecipient
+		if err := rows.Scan(&r.MessageID, &r.AgentID, &r.Via); err != nil {
+			return nil, fmt.Errorf("webchat store: scan message recipient: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("webchat store: list message recipients rows: %w", err)
+	}
+	return out, nil
 }

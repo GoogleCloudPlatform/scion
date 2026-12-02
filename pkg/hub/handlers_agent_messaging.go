@@ -3766,6 +3766,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		} else {
 			persistedMsgID = storeMsg.ID
 			persistedConversationID = storeMsg.ConversationID
+			s.recordMessageRecipient(ctx, storeMsg.ID, agent.ID, "direct")
 			if storeMsg.ConversationID != "" && storeMsg.ConversationSeq > 0 {
 				persistedCursor = string(eventfeed.EncodeCursor(storeMsg.ConversationID, storeMsg.ConversationSeq))
 			}
@@ -4104,7 +4105,11 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// applies its own migration gate per mentioned recipient.
 	var mentionResults []messages.MentionResult
 	if len(req.Mentions) > 0 && structuredMsg != nil {
-		mentionResults = s.processMentions(withClientTimezone(ctx, req.ClientTimezone), req.Mentions, agent, structuredMsg, mentionParticipantGroupID, groupConversationThreadKey)
+		mentionCtx := withClientTimezone(ctx, req.ClientTimezone)
+		if persistedMsgID != "" {
+			mentionCtx = withMentionParentMessageID(mentionCtx, persistedMsgID)
+		}
+		mentionResults = s.processMentions(mentionCtx, req.Mentions, agent, structuredMsg, mentionParticipantGroupID, groupConversationThreadKey)
 	}
 
 	// Every sender learns the conversation its message landed in, so it
@@ -4442,6 +4447,7 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 				s.messageLog.Error("Failed to persist set message", "recipient", recipStr, "error", err)
 			} else {
 				persisted = true
+				s.recordMessageRecipient(ctx, storeMsg.ID, agent.ID, "direct")
 				// B11/B13: only publish when persistence succeeded.
 				s.events.PublishUserMessage(ctx, storeMsg, nil, nil)
 			}
@@ -5427,6 +5433,9 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			s.messageLog.Error("Failed to persist mention message", "slug", r.Slug, "error", createErr)
 		} else {
 			persisted = true
+			if parentMsgID := mentionParentMessageIDFromContext(ctx); parentMsgID != "" {
+				s.recordMessageRecipient(ctx, parentMsgID, mentionAgent.ID, "mention")
+			}
 		}
 		// B11/B13: only publish when persistence succeeded.
 		if persisted {

@@ -270,6 +270,7 @@ var (
 		"command-request":   true,
 		"command-response":  true,
 		"reaction":          true,
+		"reaction-notice":   true,
 	}
 
 	validConversationKinds = map[string]bool{

@@ -598,7 +598,7 @@ func (s *Server) notifyStoredMessageSenderPartial(ctx context.Context, msg *stor
 // notice) or connected human browser clients (via PublishUserMessage) after the
 // stored message row's dispatch_state=failed write has already committed.
 func (s *Server) notifyStoredMessageSenderFailed(ctx context.Context, agent *store.Agent, msg *store.Message, reason string) {
-	if msg == nil {
+	if msg == nil || msg.Type == messages.TypeReactionNotice {
 		return
 	}
 	// Tell an agent sender its message was not delivered, mirroring the
@@ -643,7 +643,7 @@ func (s *Server) notifyStoredMessageSenderFailed(ctx context.Context, agent *sto
 // delivery may have occurred, so unconfirmed wording tells the sender to check
 // before resending.
 func (s *Server) notifyStoredMessageSenderUnconfirmed(ctx context.Context, agent *store.Agent, msg *store.Message) {
-	if msg == nil {
+	if msg == nil || msg.Type == messages.TypeReactionNotice {
 		return
 	}
 	if proxy := s.GetMessageBrokerProxy(); proxy != nil && strings.HasPrefix(msg.Sender, "agent:") && msg.SenderID != "" {

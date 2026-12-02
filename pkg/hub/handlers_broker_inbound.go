@@ -508,7 +508,13 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 				}
 			})
 		}
-		return s.store.CreateMessage(r.Context(), storeMsg)
+		if err := s.store.CreateMessage(r.Context(), storeMsg); err != nil {
+			return err
+		}
+		if req.Surface == "native" {
+			s.recordMessageRecipient(r.Context(), storeMsg.ID, agent.ID, "direct")
+		}
+		return nil
 	}
 
 	// When hub.conduit_deliver is enabled, persist BEFORE dispatch so Conduit

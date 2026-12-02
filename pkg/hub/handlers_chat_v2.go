@@ -1652,6 +1652,9 @@ type chatSendOptions struct {
 	// transient auto-resume progress SSE events (user.<id>.send-progress)
 	// to the sender's optimistic message bubble. Empty for non-interactive callers.
 	IdempotencyKey string
+	// PrimaryVia records how the primary agent was selected for
+	// webchat_message_recipient ("direct", "default-agent", or "primary").
+	PrimaryVia string
 	// ClientTimezone is an optional client-detected IANA time zone name used
 	// when the sender has no pinned profile time zone (ptone/scion#10366).
 	ClientTimezone string
@@ -2153,6 +2156,15 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		s.messageLog.Error("Failed to persist agent-routed message", "error", err)
 		return nil, prePersistErr(newChatSendError(http.StatusInternalServerError, "INTERNAL", "failed to persist message", nil))
 	}
+	primaryVia := opts.PrimaryVia
+	if primaryVia == "" {
+		if strings.HasPrefix(key, "dm:") {
+			primaryVia = "direct"
+		} else {
+			primaryVia = "primary"
+		}
+	}
+	s.recordMessageRecipient(ctx, storeMsg.ID, primaryAgent.ID, primaryVia)
 	if opts.OnPersisted != nil {
 		opts.OnPersisted(storeMsg.ID)
 	}
@@ -2621,6 +2633,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				s.messageLog.Error("Failed to persist mention message", "slug", mentionAgent.Slug, "error", err)
 				mentionPersisted = false
 			} else {
+				s.recordMessageRecipient(ctx, storeMsg.ID, mentionAgent.ID, "mention")
 				if affinityWcs != nil && user.ID() != "" && mentionAgent.ProjectID != "" && mentionAgent.ID != "" {
 					if err := affinityWcs.RecordChannel(ctx, user.ID(), mentionAgent.ProjectID, mentionAgent.ID, "web", now); err != nil {
 						s.messageLog.Error("Failed to record web channel affinity for mentioned agent",
@@ -3413,6 +3426,7 @@ func hasAgentReplyAfter(ctx context.Context, s store.Store, conversationID strin
 		Channel:        "web",
 		ConversationID: conversationID,
 		After:          after,
+		ExcludeTypes:   []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 	const pageSize = 50
 	cursor := ""
@@ -3427,6 +3441,9 @@ func hasAgentReplyAfter(ctx context.Context, s store.Store, conversationID strin
 			return true // fail-closed: deny edit/delete when we can't verify
 		}
 		for _, msg := range result.Items {
+			if isReactionRowType(msg.Type) {
+				continue
+			}
 			if strings.HasPrefix(msg.Sender, "agent:") {
 				return true
 			}
@@ -3561,7 +3578,7 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	filter := target.Filter
-	filter.ExcludeTypes = append(filter.ExcludeTypes, messages.TypeReaction)
+	filter.ExcludeTypes = append(filter.ExcludeTypes, messages.TypeReaction, messages.TypeReactionNotice)
 	// historyConvID is the conversation the page is listed by; reply
 	// previews are matched against it.
 	historyConvID := target.ConversationID
@@ -3601,7 +3618,7 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 		}
 		if (filter.Channel != "" && anchor.Channel != filter.Channel) ||
 			filter.ConversationID == "" || anchor.ConversationID != filter.ConversationID ||
-			anchor.Type == messages.TypeReaction {
+			isReactionRowType(anchor.Type) {
 			writeAroundMessageUnavailable(w)
 			return
 		}
@@ -3971,6 +3988,7 @@ func (s *Server) handleConversationInteragent(w http.ResponseWriter, r *http.Req
 		ParticipantID: agentID,
 		Before:        before,
 		After:         after,
+		ExcludeTypes:  []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 
 	result, err := s.store.ListMessages(ctx, filter, opts)
@@ -3985,10 +4003,11 @@ func (s *Server) handleConversationInteragent(w http.ResponseWriter, r *http.Req
 	// direction that ParticipantID misses for older data.
 	agentSender := "agent:" + agent.Slug
 	senderFilter := store.MessageFilter{
-		ProjectID: agent.ProjectID,
-		Sender:    agentSender,
-		Before:    before,
-		After:     after,
+		ProjectID:    agent.ProjectID,
+		Sender:       agentSender,
+		Before:       before,
+		After:        after,
+		ExcludeTypes: []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 	senderResult, err := s.store.ListMessages(ctx, senderFilter, opts)
 	if err != nil {
@@ -4052,6 +4071,9 @@ const interagentPreviewRunes = 300
 // pre-SenderID legacy slug matching within the agent's project).
 func interagentMessageInvolvesAgent(m *store.Message, agent *store.Agent) bool {
 	if m == nil || agent == nil {
+		return false
+	}
+	if isReactionRowType(m.Type) {
 		return false
 	}
 	if !strings.HasPrefix(m.Sender, "agent:") || !strings.HasPrefix(m.Recipient, "agent:") {
@@ -4362,7 +4384,7 @@ func (s *Server) conversationRecentMessages(
 		filter = store.MessageFilter{
 			Channel:        "web",
 			ConversationID: convResult.ConversationID,
-			ExcludeTypes:   []string{messages.TypeReaction},
+			ExcludeTypes:   []string{messages.TypeReaction, messages.TypeReactionNotice},
 		}
 	}
 
@@ -5061,7 +5083,7 @@ func (s *Server) handleSpaceEmoji(w http.ResponseWriter, r *http.Request, projec
 // of them and let a mention row mask mark-unread's effect.
 var nativeDMMessageScope = store.LatestMessageOptions{
 	Channel:      "web",
-	ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction},
+	ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction, messages.TypeReactionNotice},
 }
 
 // resolveDMConversations normalizes a slice of DM conversation keys to their
