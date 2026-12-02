@@ -59,7 +59,7 @@ func limitsExceededStopDue(before *store.Agent, upd store.AgentStatusUpdate) boo
 func systemStopBlocked(a *store.Agent) bool {
 	return a.RunIntent == store.RunIntentStopped || a.Phase == string(state.PhaseSuspended) ||
 		a.Phase == string(state.PhaseHalted) || !a.DeletedAt.IsZero() ||
-		deletionActive(a) || reincarnationInFlight(a)
+		a.DeletionHoldsRow(time.Now()) || reincarnationInFlight(a)
 }
 
 // neverSuspendActive reports whether a is exempt from automatic suspension:

@@ -691,7 +691,7 @@ func (s *Server) ReconcileStaleBrokerQuotaReservations(ctx context.Context) {
 				}
 				continue
 			}
-			if !agentHoldsBrokerCapacity(agent) && time.Since(res.CreatedAt) >= reconcileMinReservationAge {
+			if !agentHoldsBrokerCapacity(agent) && (agent.IsUnderCaptureHold() || time.Since(res.CreatedAt) >= reconcileMinReservationAge) {
 				// No container to protect, wherever the row is: release.
 				// For a pinned agent's row on another broker this is not a
 				// move; its next start reserves on its own broker.
@@ -871,8 +871,12 @@ func (s *Server) releaseDeletedBrokerReservations(ctx context.Context, brokerID 
 // brokerBackfillHolds reports whether the backfill records a reservation for
 // agent when it holds none: it is in a counted phase, or its stop is queued
 // and still intended (the container may still be running; container status
-// alone is not enough).
+// alone is not enough). Agents under a trajectory capture custody hold are
+// logically being deleted and never backfilled (ptone/scion#10610).
 func brokerBackfillHolds(agent *store.Agent) bool {
+	if agent == nil || agent.IsUnderCaptureHold() {
+		return false
+	}
 	return isBrokerQuotaCountedPhase(agent.Phase) || (agentHoldsBrokerCapacity(agent) && queuedStopStillIntended(agent))
 }
 

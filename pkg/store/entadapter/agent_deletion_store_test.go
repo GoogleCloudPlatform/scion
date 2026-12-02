@@ -338,30 +338,51 @@ func TestAgentStore_MarkAgentContainerMissing_DeletionGuard(t *testing.T) {
 	}
 
 	// The clause is state-based, so a lease-expired deleting/finalizing row
-	// is left alone too (only retry, force or the engine moves it on).
+	// and a held row (capture custody hold) are left alone too (only retry,
+	// force or the engine moves them on).
 	for _, tc := range []struct {
 		state   string
 		leaseIn time.Duration
+		code    string
 	}{
-		{store.DeletionStateDeleting, time.Minute},
-		{store.DeletionStateFinalizing, time.Minute},
-		{store.DeletionStateDeleting, -time.Minute},
-		{store.DeletionStateFinalizing, -time.Minute},
+		{store.DeletionStateDeleting, time.Minute, ""},
+		{store.DeletionStateFinalizing, time.Minute, ""},
+		{store.DeletionStateDeleting, -time.Minute, ""},
+		{store.DeletionStateFinalizing, -time.Minute, ""},
+		{store.DeletionStateHeld, 0, store.DeletionCodeCapturePending},
 	} {
 		st := tc.state
 		label := st + "-live"
 		if tc.leaseIn < 0 {
 			label = st + "-expired"
+		} else if tc.leaseIn == 0 {
+			label = st
 		}
 		t.Run(label+" is left alone", func(t *testing.T) {
 			a := create("dd-" + label)
-			seedDeletion(t, s, a.ID, st, time.Now().Add(tc.leaseIn), "")
+			seedDeletion(t, s, a.ID, st, time.Now().Add(tc.leaseIn), tc.code)
+			// Error path (non-halt runtime).
 			got, err := s.MarkAgentContainerMissing(ctx, a.ID, "broker-1", cutoff, "", "gone")
 			require.NoError(t, err)
 			assert.Nil(t, got, "0 rows affected")
+			// Halt-eligible runtime path (must not move to halted either).
+			got, err = s.MarkAgentContainerMissing(ctx, a.ID, "broker-1", cutoff, "kubernetes", "gone")
+			require.NoError(t, err)
+			assert.Nil(t, got, "0 rows affected on halt-eligible runtime")
+			// Exec agent_not_found path (MarkAgentContainerMissingIfUnchanged).
 			stored, err := s.GetAgent(ctx, a.ID)
 			require.NoError(t, err)
+			got, err = s.MarkAgentContainerMissingIfUnchanged(ctx, a.ID, "broker-1", cutoff, store.ContainerMissingPrecondition{
+				StateVersion: stored.StateVersion,
+				RunID:        stored.RunID,
+			}, "gone")
+			require.NoError(t, err)
+			assert.Nil(t, got, "0 rows affected on MarkAgentContainerMissingIfUnchanged")
+
+			stored, err = s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
 			assert.Equal(t, "running", stored.Phase)
+			assert.Equal(t, st, stored.DeletionState)
 		})
 	}
 
@@ -557,4 +578,48 @@ func TestUpdateAgentDeletion_RoundTripsEveryColumn(t *testing.T) {
 	assert.Empty(t, got.DeletionError)
 	assert.Empty(t, got.DeletionPrior)
 	assert.Empty(t, got.DeletionRequest)
+}
+
+func TestAgentStore_NeverSuspendCounts_ExcludeHeld(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	createNever := func(slug string) *store.Agent {
+		a := makeAgent(projectID, slug)
+		a.RuntimeBrokerID = "broker-1"
+		a.SuspendPolicy = store.SuspendPolicyNever
+		require.NoError(t, s.CreateAgent(ctx, a))
+		return a
+	}
+
+	active := createNever("ns-active")
+	failedDel := createNever("ns-failed-del")
+	seedDeletion(t, s, failedDel.ID, store.DeletionStateFailed, time.Now().Add(-time.Minute), store.DeletionCodeRuntimeError)
+
+	held := createNever("ns-held")
+	seedDeletion(t, s, held.ID, store.DeletionStateHeld, time.Now(), store.DeletionCodeCapturePending)
+
+	heldRetrying := createNever("ns-held-retrying")
+	seedDeletion(t, s, heldRetrying.ID, store.DeletionStateDeleting, time.Now().Add(time.Minute), store.DeletionCodeCapturePending)
+
+	inProj, err := s.CountNeverSuspendAgentsInProject(ctx, projectID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), inProj, "only non-held agents (active + failed delete) should count")
+
+	total, err := s.CountNeverSuspendAgents(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+
+	listed, err := s.ListNeverSuspendAgents(ctx)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(listed))
+	for _, item := range listed {
+		ids = append(ids, item.ID)
+	}
+	assert.ElementsMatch(t, []string{active.ID, failedDel.ID}, ids)
+
+	running, err := s.CountRunningNeverSuspendAgents(ctx)
+	require.NoError(t, err)
+	require.Len(t, running, 1)
+	assert.Equal(t, int64(2), running[0].Count)
 }

@@ -667,8 +667,26 @@ func (s *AgentStore) SetAgentSuspendPolicy(ctx context.Context, agentID, policy 
 	return false, nil
 }
 
-// CountRunningNeverSuspendAgents returns counts of non-deleted running agents
-// with suspend_policy = "never", grouped by project and runtime broker.
+// notUnderCaptureHold matches rows not under a P6.2 trajectory capture custody
+// hold (the SQL negation of store.Agent.IsUnderCaptureHold), using explicit
+// NULL-safe predicates so SQLite and Postgres evaluate identically.
+func notUnderCaptureHold() predicate.Agent {
+	return agent.Or(
+		agent.DeletionStateIsNil(),
+		agent.And(
+			agent.DeletionStateNEQ(store.DeletionStateHeld),
+			agent.Or(
+				agent.DeletionStateNEQ(store.DeletionStateDeleting),
+				agent.DeletionCodeIsNil(),
+				agent.DeletionCodeNEQ(store.DeletionCodeCapturePending),
+			),
+		),
+	)
+}
+
+// CountRunningNeverSuspendAgents returns counts of non-deleted, non-held
+// running agents with suspend_policy = "never", grouped by project and runtime
+// broker.
 func (s *AgentStore) CountRunningNeverSuspendAgents(ctx context.Context) ([]store.RunningNeverSuspendCount, error) {
 	var rows []struct {
 		ProjectID       uuid.UUID `json:"project_id"`
@@ -678,6 +696,7 @@ func (s *AgentStore) CountRunningNeverSuspendAgents(ctx context.Context) ([]stor
 	err := s.client.Agent.Query().
 		Where(
 			agent.DeletedAtIsNil(),
+			notUnderCaptureHold(),
 			agent.SuspendPolicyEQ(agent.SuspendPolicyNever),
 			agent.PhaseEQ(string(state.PhaseRunning)),
 		).
@@ -702,8 +721,8 @@ func (s *AgentStore) CountRunningNeverSuspendAgents(ctx context.Context) ([]stor
 	return out, nil
 }
 
-// CountNeverSuspendAgentsInProject returns the number of non-deleted agents
-// (in any phase) in projectID with suspend_policy = "never".
+// CountNeverSuspendAgentsInProject returns the number of non-deleted, non-held
+// agents (in any phase) in projectID with suspend_policy = "never".
 func (s *AgentStore) CountNeverSuspendAgentsInProject(ctx context.Context, projectID string) (int64, error) {
 	pid, err := parseUUID(projectID)
 	if err != nil {
@@ -713,6 +732,7 @@ func (s *AgentStore) CountNeverSuspendAgentsInProject(ctx context.Context, proje
 		Where(
 			agent.ProjectIDEQ(pid),
 			agent.DeletedAtIsNil(),
+			notUnderCaptureHold(),
 			agent.SuspendPolicyEQ(agent.SuspendPolicyNever),
 		).
 		Count(ctx)
@@ -722,12 +742,13 @@ func (s *AgentStore) CountNeverSuspendAgentsInProject(ctx context.Context, proje
 	return int64(n), nil
 }
 
-// CountNeverSuspendAgents returns the total number of non-deleted agents (in
-// any phase) across all projects with suspend_policy = "never".
+// CountNeverSuspendAgents returns the total number of non-deleted, non-held
+// agents (in any phase) across all projects with suspend_policy = "never".
 func (s *AgentStore) CountNeverSuspendAgents(ctx context.Context) (int64, error) {
 	n, err := s.client.Agent.Query().
 		Where(
 			agent.DeletedAtIsNil(),
+			notUnderCaptureHold(),
 			agent.SuspendPolicyEQ(agent.SuspendPolicyNever),
 		).
 		Count(ctx)
@@ -738,7 +759,8 @@ func (s *AgentStore) CountNeverSuspendAgents(ctx context.Context) (int64, error)
 }
 
 // ListNeverSuspendAgents returns a narrow summary (id, project_id, created_by,
-// created) of every non-deleted agent (in any phase) with suspend_policy = "never".
+// created) of every non-deleted, non-held agent (in any phase) with
+// suspend_policy = "never".
 func (s *AgentStore) ListNeverSuspendAgents(ctx context.Context) ([]store.NeverSuspendAgentSummary, error) {
 	var rows []struct {
 		ID        uuid.UUID  `json:"id"`
@@ -749,6 +771,7 @@ func (s *AgentStore) ListNeverSuspendAgents(ctx context.Context) ([]store.NeverS
 	err := s.client.Agent.Query().
 		Where(
 			agent.DeletedAtIsNil(),
+			notUnderCaptureHold(),
 			agent.SuspendPolicyEQ(agent.SuspendPolicyNever),
 		).
 		Order(ent.Asc(agent.FieldCreated), ent.Asc(agent.FieldID)).
@@ -3635,13 +3658,14 @@ func (s *AgentStore) markAgentContainerMissing(ctx context.Context, id, brokerID
 					agent.ReincarnationStateIn(store.ReincarnationStateNone, store.ReincarnationStateFailed),
 				),
 				agent.Or(agent.LastSeenIsNil(), agent.LastSeenLT(cutoff)),
-				// A delete in progress owns the phase (design
-				// ptone/scion#2483 §2.1 Guards); expired leases included,
-				// since teardown may already have run. A failed
-				// (rolled-back) delete does not block this write.
+				// A delete in progress or held awaiting trajectory capture
+				// harvest owns the phase (design ptone/scion#2483 §2.1 Guards,
+				// ptone/scion#10610); expired leases included, since teardown
+				// may already have run. A failed (rolled-back) delete does not
+				// block this write.
 				agent.Or(
 					agent.DeletionStateIsNil(),
-					agent.DeletionStateNotIn(store.DeletionStateDeleting, store.DeletionStateFinalizing),
+					agent.DeletionStateNotIn(store.DeletionStateDeleting, store.DeletionStateFinalizing, store.DeletionStateHeld),
 				),
 				reason,
 			).

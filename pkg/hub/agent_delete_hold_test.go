@@ -1460,3 +1460,293 @@ func TestAgentDeleteHold_Pass6O2_ProjectDeletePaginatesBeyond1000SoftDeletedAgen
 	require.NotNil(t, gap)
 	assert.Equal(t, "project_delete", gap.Error)
 }
+
+func capturePendingContainerStopFailedErr() error {
+	oldest := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+	body, _ := json.Marshal(map[string]interface{}{
+		"error": map[string]interface{}{
+			"code":    api.BrokerErrCodeCapturePending,
+			"message": "Agent files retained: trajectory capture harvest pending",
+			"details": map[string]interface{}{
+				"pending_bytes":         1024,
+				"oldest_pending_at":     oldest,
+				"usage_events_pending":  2,
+				"error_code":            "harvest_unavailable",
+				"container_stop_failed": true,
+			},
+		},
+	})
+	return &brokerStatusError{
+		StatusCode: http.StatusConflict,
+		Body:       string(body),
+	}
+}
+
+// TestAgentDeleteHold_HeartbeatReconcileLeavesHeldAgentAlone verifies
+// ptone/scion#10610 item 2(1): an agent with deletion_state=held — including
+// the ContainerStopFailed case where phase remains "stopping" (not stopped) —
+// is never moved to error or halted by heartbeat reconcile or exec
+// agent_not_found reconcile, while non-held agents on the same broker/target
+// are reconciled as usual.
+func TestAgentDeleteHold_HeartbeatReconcileLeavesHeldAgentAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		runtime          string
+		wantNonHeldPhase string
+	}{
+		{name: "non-halt runtime (error)", runtime: "", wantNonHeldPhase: string(state.PhaseError)},
+		{name: "halt-eligible runtime (halted)", runtime: "kubernetes", wantNonHeldPhase: string(state.PhaseHalted)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st, disp := newCaptureHoldTestServer(t, true)
+			ctx := context.Background()
+			proj, heldAg := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+			_, err := st.SetRunIntent(ctx, heldAg.ID, store.RunIntentRunning)
+			require.NoError(t, err)
+
+			// Put heldAg into deletion_state=held with container_stop_failed=true so
+			// phase stays "stopping" (the exact scenario from ptone/scion#10610).
+			disp.deleteErr = capturePendingContainerStopFailedErr()
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+heldAg.ID, nil)
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+			heldRow, err := st.GetAgent(ctx, heldAg.ID)
+			require.NoError(t, err)
+			require.Equal(t, store.DeletionStateHeld, heldRow.DeletionState)
+			require.Equal(t, store.DeletionCodeCapturePending, heldRow.DeletionCode)
+			require.Equal(t, string(state.PhaseStopping), heldRow.Phase, "ContainerStopFailed keeps phase=stopping (not stopped)")
+			require.NotNil(t, heldRow.DeletionNextRetryAt)
+			origNextRetry := *heldRow.DeletionNextRetryAt
+
+			// Create a non-held running agent on the same broker & target to prove
+			// normal reconcile behavior is unchanged.
+			normalAg := &store.Agent{
+				ID:              api.NewUUID(),
+				Slug:            "normal-agent-" + api.NewUUID()[:8],
+				Name:            "normal-agent",
+				ProjectID:       proj.ID,
+				RuntimeBrokerID: heldAg.RuntimeBrokerID,
+				RunID:           "run-" + api.NewUUID()[:8],
+				Phase:           string(state.PhaseRunning),
+				OwnerID:         DevUserID,
+				CreatedBy:       DevUserID,
+				Template:        "developer",
+			}
+			require.NoError(t, st.CreateAgent(ctx, normalAg))
+			_, err = st.SetRunIntent(ctx, normalAg.ID, store.RunIntentRunning)
+			require.NoError(t, err)
+
+			// Record runtime target and stale LastSeen on both agents.
+			oldSeen := time.Now().UTC().Add(-10 * time.Minute)
+			for _, ag := range []*store.Agent{heldRow, normalAg} {
+				fresh, err := st.GetAgent(ctx, ag.ID)
+				require.NoError(t, err)
+				_, err = st.SetAgentRuntimeTarget(ctx, fresh.ID, fresh.StateVersion, "target-1", "")
+				require.NoError(t, err)
+				fresh, err = st.GetAgent(ctx, fresh.ID)
+				require.NoError(t, err)
+				fresh.LastSeen = oldSeen
+				require.NoError(t, st.UpdateAgent(ctx, fresh))
+			}
+
+			// Drive reconcileMissingAgents with a fake clock advancing past grace.
+			now := time.Now().UTC()
+			srv.missingAgents.nowFor = func() time.Time { return now }
+			prevBroker, err := st.GetRuntimeBroker(ctx, heldAg.RuntimeBrokerID)
+			require.NoError(t, err)
+			prevBroker.Status = store.BrokerStatusOnline
+			prevBroker.LastHeartbeat = now.Add(-30 * time.Second)
+
+			hb := &brokerHeartbeatRequest{
+				Status: store.BrokerStatusOnline,
+				Inventory: &brokerInventory{
+					Targets: []brokerInventoryTarget{{ID: "target-1", Runtime: tc.runtime, Complete: true}},
+				},
+			}
+			// First heartbeat starts the missing clock.
+			srv.reconcileMissingAgents(ctx, heldAg.RuntimeBrokerID, prevBroker, hb, newHeartbeatReport())
+			// Advance past grace and send a second complete heartbeat omitting both.
+			now = now.Add(DefaultMissingAgentGrace + time.Minute)
+			prevBroker.LastHeartbeat = now.Add(-30 * time.Second)
+			srv.reconcileMissingAgents(ctx, heldAg.RuntimeBrokerID, prevBroker, hb, newHeartbeatReport())
+
+			// Held agent must be completely untouched (not error, not halted, hold/timer intact).
+			afterHeld, err := st.GetAgent(ctx, heldAg.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseStopping), afterHeld.Phase, "held agent must not be moved to error or halted")
+			assert.Equal(t, store.DeletionStateHeld, afterHeld.DeletionState)
+			assert.Equal(t, store.DeletionCodeCapturePending, afterHeld.DeletionCode)
+			require.NotNil(t, afterHeld.DeletionNextRetryAt)
+			assert.True(t, afterHeld.DeletionNextRetryAt.Equal(origNextRetry), "hold retry timer must be unchanged")
+
+			// Non-held agent must be reconciled normally.
+			afterNormal, err := st.GetAgent(ctx, normalAg.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantNonHeldPhase, afterNormal.Phase, "non-held agent must still be reconciled")
+
+			// Exec agent_not_found reconcile must also leave the held agent alone,
+			// including when the observed snapshot carries phase="running" (reaches
+			// the DeletionStateHeld guard rather than short-circuiting on phase).
+			runningObserved := *afterHeld
+			runningObserved.Phase = string(state.PhaseRunning)
+			srv.reconcileExecAgentNotFound(ctx, &runningObserved, time.Now().UTC())
+			afterExec, err := st.GetAgent(ctx, heldAg.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseStopping), afterExec.Phase)
+			assert.Equal(t, store.DeletionStateHeld, afterExec.DeletionState)
+		})
+	}
+}
+
+// TestAgentDeleteHold_ReleasesActiveQuotasAndAllowsNewAgentAtLimit verifies
+// ptone/scion#10610 item 2(2): entering a custody hold releases active-agent
+// quota (max_agents_per_broker and max_agents_per_project), even when
+// ContainerStopFailed leaves phase="stopping" (a counted phase), so a new agent
+// can start at the limit; quota backfill does not re-reserve held agents; and
+// quota reconcile sweeps release any legacy reservations left on held agents
+// while keeping non-held running agents' reservations intact.
+func TestAgentDeleteHold_ReleasesActiveQuotasAndAllowsNewAgentAtLimit(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	ctx := context.Background()
+	proj, ag1 := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+	// Enable quota enforcement and set both max_agents_per_broker and
+	// max_agents_per_project to 1.
+	srv.quotaService.enforced = func(string) bool { return true }
+
+	brokerDef, err := st.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
+	require.NoError(t, err)
+	brokerDef.DefaultValue = 1
+	_, err = st.UpdateLimitDefinition(ctx, brokerDef)
+	require.NoError(t, err)
+
+	projDef, err := st.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerProject)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	_, err = st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		ID:                api.NewUUID(),
+		LimitDefinitionID: projDef.ID,
+		SubjectType:       store.EntitlementSubjectUser,
+		SubjectID:         DevUserID,
+		ScopeType:         store.QuotaScopeSystem,
+		Value:             1,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	})
+	require.NoError(t, err)
+
+	// Reserve both broker and project quota for ag1 (at limit = 1).
+	created, err := srv.checkAndReserveBrokerQuota(ctx, ag1)
+	require.NoError(t, err)
+	require.True(t, created)
+	created, err = srv.checkAndReserveProjectQuota(ctx, ag1)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	// A second agent cannot reserve at the limit while ag1 is active.
+	ag2 := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "second-agent-" + api.NewUUID()[:8],
+		Name:            "second-agent",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: ag1.RuntimeBrokerID,
+		RunID:           "run-" + api.NewUUID()[:8],
+		Phase:           string(state.PhaseRunning),
+		OwnerID:         DevUserID,
+		CreatedBy:       DevUserID,
+		Template:        "developer",
+	}
+	require.NoError(t, st.CreateAgent(ctx, ag2))
+
+	_, err = srv.checkAndReserveBrokerQuota(ctx, ag2)
+	require.ErrorIs(t, err, store.ErrQuotaExceeded, "broker quota must block ag2 before ag1 is held")
+	_, err = srv.checkAndReserveProjectQuota(ctx, ag2)
+	require.ErrorIs(t, err, store.ErrQuotaExceeded, "project quota must block ag2 before ag1 is held")
+
+	// Delete ag1 -> broker returns 409 capture_pending with container_stop_failed=true.
+	disp.deleteErr = capturePendingContainerStopFailedErr()
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag1.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+	// ag1 is held with phase=stopping (ContainerStopFailed), retry timer intact, and quotas released.
+	heldAg1, err := st.GetAgent(ctx, ag1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateHeld, heldAg1.DeletionState)
+	assert.Equal(t, store.DeletionCodeCapturePending, heldAg1.DeletionCode)
+	assert.Equal(t, string(state.PhaseStopping), heldAg1.Phase)
+	require.NotNil(t, heldAg1.DeletionNextRetryAt)
+
+	_, err = st.GetActiveReservation(ctx, brokerDef.ID, ag1.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "held agent broker reservation must be released")
+	_, err = st.GetActiveReservation(ctx, projDef.ID, ag1.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "held agent project reservation must be released")
+
+	// ag2 can now reserve both broker and project quota at the limit of 1.
+	created, err = srv.checkAndReserveBrokerQuota(ctx, ag2)
+	require.NoError(t, err, "new agent must be able to reserve broker quota once ag1 is held")
+	assert.True(t, created)
+	created, err = srv.checkAndReserveProjectQuota(ctx, ag2)
+	require.NoError(t, err, "new agent must be able to reserve project quota once ag1 is held")
+	assert.True(t, created)
+
+	// Registration backfill must NOT backfill a broker reservation for held ag1
+	// (assert before reconcileQuotaReservations so brokerBackfillHolds is
+	// verified independently and not masked by the reconcile sweep).
+	srv.BackfillBrokerOnRegistration(ctx, ag1.RuntimeBrokerID)
+	_, err = st.GetActiveReservation(ctx, brokerDef.ID, ag1.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "BackfillBrokerOnRegistration must not re-reserve held agent broker quota")
+
+	// Reconcile sweeps must also not backfill held ag1 and must keep non-held
+	// running ag2's reservations intact.
+	srv.reconcileQuotaReservations(ctx)
+
+	_, err = st.GetActiveReservation(ctx, brokerDef.ID, ag1.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "reconcile must not re-reserve held agent broker quota")
+	_, err = st.GetActiveReservation(ctx, projDef.ID, ag1.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "reconcile must not re-reserve held agent project quota")
+
+	_, err = st.GetActiveReservation(ctx, brokerDef.ID, ag2.ID)
+	assert.NoError(t, err, "non-held running agent must keep its broker reservation")
+	_, err = st.GetActiveReservation(ctx, projDef.ID, ag2.ID)
+	assert.NoError(t, err, "non-held running agent must keep its project reservation")
+
+	// Legacy held agent case: even if a held agent somehow still holds fresh
+	// reservations (e.g. from before this fix), reconcileQuotaReservations releases
+	// them immediately without waiting reconcileMinReservationAge.
+	_, err = st.CreateUsageReservation(ctx, &store.UsageReservation{
+		LimitDefinitionID: brokerDef.ID,
+		SubjectID:         ag1.RuntimeBrokerID,
+		ScopeType:         store.QuotaScopeBroker,
+		ScopeID:           ag1.RuntimeBrokerID,
+		ResourceID:        ag1.ID,
+		Reserved:          1,
+	})
+	require.NoError(t, err)
+	_, err = st.CreateUsageReservation(ctx, &store.UsageReservation{
+		LimitDefinitionID: projDef.ID,
+		SubjectID:         DevUserID,
+		ScopeType:         store.QuotaScopeProject,
+		ScopeID:           proj.ID,
+		ResourceID:        ag1.ID,
+		Reserved:          1,
+	})
+	require.NoError(t, err)
+
+	srv.reconcileQuotaReservations(ctx)
+
+	_, err = st.GetActiveReservation(ctx, brokerDef.ID, ag1.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "reconcile must release stale broker reservation on held agent")
+	_, err = st.GetActiveReservation(ctx, projDef.ID, ag1.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "reconcile must release stale project reservation on held agent")
+	_, err = st.GetActiveReservation(ctx, brokerDef.ID, ag2.ID)
+	assert.NoError(t, err, "non-held running agent broker reservation unchanged")
+	_, err = st.GetActiveReservation(ctx, projDef.ID, ag2.ID)
+	assert.NoError(t, err, "non-held running agent project reservation unchanged")
+}

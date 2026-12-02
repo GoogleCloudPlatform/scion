@@ -237,6 +237,13 @@ func (e *deletionEngine) holdCapturePending(info *capturePendingInfo) deletionOu
 	if n == 0 {
 		return e.lost()
 	}
+	// A held agent is logically being deleted: release its active-agent quota
+	// slots immediately rather than letting the custody hold pin capacity
+	// (ptone/scion#10610). The hold itself, its artifacts and its retry timers
+	// are untouched.
+	e.tailStep("release quotas", func() {
+		e.s.releaseAgentQuotas(e.base, e.agentID(), e.plan.snapshot.RuntimeBrokerID)
+	})
 	e.s.agentLifecycleLog.Info("delete engine: agent delete held awaiting trajectory capture harvest",
 		"agent_id", e.agentID(), "claim", e.plan.claim, "summary", summary)
 	e.publishStatus(ctx)

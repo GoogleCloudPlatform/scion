@@ -40,8 +40,14 @@ func BrokerQuotaCountedPhase(phase string) bool {
 
 // AgentHoldsBrokerCapacity reports whether a's broker reservation must be
 // kept: it is in a counted phase, or its stop is queued for an offline
-// Runtime Broker.
+// Runtime Broker. Agents under a trajectory capture custody hold
+// (IsUnderCaptureHold) are logically being deleted and do not hold capacity,
+// even if ContainerStopFailed left Phase="stopping"/"running"
+// (ptone/scion#10610).
 func AgentHoldsBrokerCapacity(a *Agent) bool {
+	if a == nil || a.IsUnderCaptureHold() {
+		return false
+	}
 	return BrokerQuotaCountedPhase(a.Phase) || a.ContainerStatus == ContainerStatusStopQueued
 }
 
