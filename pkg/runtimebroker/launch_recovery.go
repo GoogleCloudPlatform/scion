@@ -81,18 +81,28 @@ func (s *Server) recoverLaunches() {
 			ids[id] = true
 		}
 	}
+	d := &s.launchDrain
+	d.mu.Lock()
+	if d.draining.Load() {
+		d.mu.Unlock()
+		return
+	}
 	for id := range ids {
-		s.launchDrain.recoveryWG.Add(1)
+		d.recoveryWG.Add(1)
 		go func(id string) {
-			defer s.launchDrain.recoveryWG.Done()
+			defer d.recoveryWG.Done()
 			s.recoverInstance(id)
 		}(id)
 	}
+	d.mu.Unlock()
 }
 
 // recoverInstance recovers one dead instance's records under its lock, then
 // removes its directory and lock file once every record is gone.
 func (s *Server) recoverInstance(id string) {
+	if s.recoveryContext().Err() != nil {
+		return
+	}
 	j := s.launchJournal
 	lock, err := lockJournalInstance(j.root, id, false)
 	if err != nil {
@@ -111,6 +121,9 @@ func (s *Server) recoverInstance(id string) {
 	}
 	var wg sync.WaitGroup
 	for _, f := range files {
+		if s.recoveryContext().Err() != nil {
+			break
+		}
 		name := f.Name()
 		path := filepath.Join(dir, name)
 		switch {
@@ -274,10 +287,14 @@ func (s *Server) recoveryCleanup(ctx context.Context, jr *journalRecord, rec *la
 		// The files are not this clean-up's (a local stop or delete owns
 		// them, or the hub has not confirmed this run's failure): only the
 		// recorded resources, as the live clean-up does.
-		return s.cleanupLaunchResources(mgr, rec)
+		return s.cleanupLaunchResources(ctx, mgr, rec)
+	}
+	resErr := s.cleanupLaunchResources(ctx, mgr, rec)
+	if ctx.Err() != nil {
+		return resErr
 	}
 	err := errors.Join(
-		s.cleanupLaunchResources(mgr, rec),
+		resErr,
 		s.recoveryNameCleanup(ctx, mgr, jr, rec),
 	)
 	// A flat create whose recovered cleanup ended its run and proved its
@@ -395,7 +412,7 @@ func (s *Server) recoveryNameCleanup(ctx context.Context, mgr agent.Manager, jr 
 		SharedWorkspace: jr.SharedWorkspace,
 		RunID:           jr.RunID,
 	}
-	return errors.Join(runErr, s.cleanupLaunchFiles(rec, opts, jr.SharedWorkspace, jr.Slug))
+	return errors.Join(runErr, s.cleanupLaunchFiles(slotCtx, rec, opts, jr.SharedWorkspace, jr.Slug))
 }
 
 // deleteRecoveredRun deletes the runtime entry labelled with the recovered
