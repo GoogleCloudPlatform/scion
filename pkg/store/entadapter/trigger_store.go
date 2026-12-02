@@ -50,6 +50,10 @@ type TriggerStore struct {
 	// ClaimTriggerFireCoalescing right before the coalescing->firing CAS to
 	// deterministically exercise concurrent reaper transitions.
 	beforeCoalescePromoteHook func(ctx context.Context, client *ent.Client, fireID uuid.UUID)
+	// beforeReapUpdateHook is an optional test-only hook invoked inside
+	// ReapExpiredTriggerFires right before the per-fire CAS UPDATE to
+	// deterministically exercise concurrent lease-renewal (ABA) transitions.
+	beforeReapUpdateHook func(ctx context.Context, fireID uuid.UUID)
 }
 
 var _ store.TriggerStore = (*TriggerStore)(nil)
@@ -3961,6 +3965,9 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 			errMsg = errReapedDuringCoalesce
 		case store.TriggerFireStatusDeferred:
 			errMsg = errReapedDuringDefer
+		}
+		if s.beforeReapUpdateHook != nil {
+			s.beforeReapUpdateHook(ctx, f.ID)
 		}
 		affected, uErr := s.client.TriggerFire.Update().
 			Where(

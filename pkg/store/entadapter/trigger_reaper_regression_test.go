@@ -1,0 +1,237 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package entadapter
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// TestReapExpiredTriggerFires_ABARaceSkipsFreshlyLeasedFire verifies that
+// ReapExpiredTriggerFires re-checks lease_until <= now in its per-fire CAS
+// UPDATE. If a fire transitions firing -> waiting -> firing with a fresh
+// unexpired lease between the reaper's SELECT and UPDATE, the reaper must
+// leave the freshly leased fire untouched.
+func TestReapExpiredTriggerFires_ABARaceSkipsFreshlyLeasedFire(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	ts := cs.TriggerStore
+
+	projID := uuid.NewString()
+	trID := uuid.NewString()
+	targetID := uuid.NewString()
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+
+	require.NoError(t, cs.CreateTrigger(ctx, &store.Trigger{
+		ID:             trID,
+		ProjectID:      projID,
+		Name:           "reaper-aba-trig",
+		SourceKind:     store.TriggerSourceKindWebhook,
+		SourceID:       uuid.NewString(),
+		MatchTypes:     []string{"webhook.received"},
+		ActionType:     store.TriggerActionMessage,
+		ActionPayload:  `{"agentId":"` + targetID + `","message":"hi","offline":"queue"}`,
+		SubjectDialect: store.TriggerDialectCEL,
+		SubjectMode:    store.TriggerSubjectModeNew,
+		Status:         store.TriggerStatusActive,
+		CreatedAt:      base,
+		UpdatedAt:      base,
+	}))
+
+	// Claim fire with a lease expiring at base+1m.
+	fire := &store.TriggerFire{
+		ID:         uuid.NewString(),
+		ProjectID:  projID,
+		TriggerID:  trID,
+		EventID:    uuid.NewString(),
+		Subject:    "s1",
+		ActionType: store.TriggerActionMessage,
+		LeaseUntil: base.Add(time.Minute),
+		StartedAt:  base,
+		CreatedAt:  base,
+	}
+	claimed, _, err := cs.ClaimTriggerFire(ctx, fire)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	reapNow := base.Add(2 * time.Minute) // original lease expired 1m ago
+	freshLease := reapNow.Add(10 * time.Minute)
+
+	// Simulate an ABA transition (firing -> waiting -> firing with a fresh
+	// 10-minute lease) occurring between the reaper's SELECT and CAS UPDATE.
+	ts.beforeReapUpdateHook = func(hctx context.Context, fireID uuid.UUID) {
+		returned, rErr := cs.ReturnFiringTriggerFireToWaiting(hctx, fireID.String(), "target not running")
+		require.NoError(t, rErr)
+		require.True(t, returned)
+		reclaimed, cErr := cs.ClaimWaitingTriggerFire(hctx, fireID.String(), 2, freshLease)
+		require.NoError(t, cErr)
+		require.True(t, reclaimed)
+	}
+	defer func() { ts.beforeReapUpdateHook = nil }()
+
+	reaped, err := cs.ReapExpiredTriggerFires(ctx, reapNow, 100)
+	require.NoError(t, err)
+
+	got, err := cs.GetTriggerFire(ctx, fire.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, reaped, "reaper must not reap a fire that acquired a fresh unexpired lease")
+	assert.Equal(t, store.TriggerFireStatusFiring, got.Status)
+	assert.Empty(t, got.Error)
+	assert.True(t, got.LeaseUntil.After(reapNow), "expected unexpired lease_until > %v, got %v", reapNow, got.LeaseUntil)
+}
+
+// TestReapExpiredTriggerFires_PreservesBoundSubjectClaimAndReconcilesFired
+// verifies that when a hub crashes after committing agent creation and binding
+// a TriggerSubjectClaim (but before FinishTriggerFire), ReapExpiredTriggerFires
+// does NOT release the bound claim for the live agent and reconciles the fire
+// to status=fired with the bound target_agent_id. An unbound active claim for
+// a fire that crashed before agent creation is still released as before.
+func TestReapExpiredTriggerFires_PreservesBoundSubjectClaimAndReconcilesFired(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+
+	projID := uuid.NewString()
+	trID := uuid.NewString()
+	agentID := uuid.NewString()
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+
+	require.NoError(t, cs.CreateProject(ctx, &store.Project{
+		ID:   projID,
+		Name: "reaper-claim-proj",
+		Slug: "reaper-claim-" + projID[:8],
+	}))
+	require.NoError(t, cs.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "live-agent-1",
+		Name:      "live-agent-1",
+		ProjectID: projID,
+		Phase:     string(state.PhaseRunning),
+		Created:   base,
+		Updated:   base,
+	}))
+	require.NoError(t, cs.CreateTrigger(ctx, &store.Trigger{
+		ID:             trID,
+		ProjectID:      projID,
+		Name:           "dispatch-skip-trig",
+		SourceKind:     store.TriggerSourceKindWebhook,
+		SourceID:       uuid.NewString(),
+		MatchTypes:     []string{"webhook.received"},
+		ActionType:     store.TriggerActionDispatchAgent,
+		ActionPayload:  `{"template":"developer","task":"work"}`,
+		SubjectDialect: store.TriggerDialectCEL,
+		SubjectMode:    store.TriggerSubjectModeSkip,
+		Status:         store.TriggerStatusActive,
+		CreatedAt:      base,
+		UpdatedAt:      base,
+	}))
+
+	// Fire 1: claim and bind subject "pr:42" to a live running agent, then crash
+	// before FinishTriggerFire.
+	ev1ID := uuid.NewString()
+	fire1 := &store.TriggerFire{
+		ID:         uuid.NewString(),
+		ProjectID:  projID,
+		TriggerID:  trID,
+		EventID:    ev1ID,
+		Subject:    "pr:42",
+		ActionType: store.TriggerActionDispatchAgent,
+		LeaseUntil: base.Add(10 * time.Minute),
+		StartedAt:  base,
+		CreatedAt:  base,
+	}
+	claimed, _, err := cs.ClaimTriggerFire(ctx, fire1)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	subjClaim1, existing1, err := cs.ClaimTriggerSubject(ctx, trID, 0, "pr:42", ev1ID, fire1.ID, base, base.Add(-5*time.Minute))
+	require.NoError(t, err)
+	require.Nil(t, existing1)
+	require.NotNil(t, subjClaim1)
+
+	bound, err := cs.BindTriggerSubjectClaim(ctx, subjClaim1.ID, fire1.ID, agentID, base.Add(time.Second))
+	require.NoError(t, err)
+	require.True(t, bound)
+
+	// Fire 2: claim subject "pr:99" WITHOUT binding an agent (crash before agent create).
+	ev2ID := uuid.NewString()
+	fire2 := &store.TriggerFire{
+		ID:         uuid.NewString(),
+		ProjectID:  projID,
+		TriggerID:  trID,
+		EventID:    ev2ID,
+		Subject:    "pr:99",
+		ActionType: store.TriggerActionDispatchAgent,
+		LeaseUntil: base.Add(10 * time.Minute),
+		StartedAt:  base,
+		CreatedAt:  base,
+	}
+	claimed, _, err = cs.ClaimTriggerFire(ctx, fire2)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	subjClaim2, existing2, err := cs.ClaimTriggerSubject(ctx, trID, 0, "pr:99", ev2ID, fire2.ID, base, base.Add(-5*time.Minute))
+	require.NoError(t, err)
+	require.Nil(t, existing2)
+	require.NotNil(t, subjClaim2)
+
+	// Run reaper after lease_until.
+	reapNow := base.Add(15 * time.Minute)
+	reaped, err := cs.ReapExpiredTriggerFires(ctx, reapNow, 100)
+	require.NoError(t, err)
+	assert.Equal(t, 2, reaped)
+
+	// Fire 1 must be reconciled to fired with TargetAgentID set, and its bound
+	// claim must remain active for the still-running agent.
+	gotFire1, err := cs.GetTriggerFire(ctx, fire1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerFireStatusFired, gotFire1.Status)
+	assert.Equal(t, agentID, gotFire1.TargetAgentID)
+	assert.Empty(t, gotFire1.Error)
+
+	activeClaim1, err := cs.GetActiveTriggerSubjectClaim(ctx, trID, 0, "pr:42")
+	require.NoError(t, err, "bound claim for live running agent must remain active after reap")
+	assert.Equal(t, agentID, activeClaim1.AgentID)
+	assert.Equal(t, fire1.ID, activeClaim1.FireID)
+
+	// A subsequent event on "pr:42" must see the existing bound claim and must not
+	// acquire a duplicate claim.
+	ev3ID := uuid.NewString()
+	fire3ID := uuid.NewString()
+	dupClaim, dupExisting, err := cs.ClaimTriggerSubject(ctx, trID, 0, "pr:42", ev3ID, fire3ID, reapNow.Add(time.Second), reapNow.Add(-5*time.Minute))
+	require.NoError(t, err)
+	assert.Nil(t, dupClaim)
+	require.NotNil(t, dupExisting)
+	assert.Equal(t, agentID, dupExisting.AgentID)
+
+	// Fire 2 had an unbound claim: it must be reaped to failed and its unbound
+	// claim must be released.
+	gotFire2, err := cs.GetTriggerFire(ctx, fire2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerFireStatusFailed, gotFire2.Status)
+	assert.Equal(t, "hub restarted during fire", gotFire2.Error)
+
+	_, err = cs.GetActiveTriggerSubjectClaim(ctx, trID, 0, "pr:99")
+	assert.ErrorIs(t, err, store.ErrNotFound, "unbound claim for reaped fire must be released")
+}
