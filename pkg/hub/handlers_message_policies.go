@@ -80,9 +80,11 @@ const (
 // chain-authoring choices (legacy authoring is unaffected by its absence).
 type MessagePolicyResponse struct {
 	store.MessagePolicy
-	Steps          []store.MessagePolicyStep             `json:"steps,omitempty"`
-	Coverage       messagepolicy.CoverageInfo            `json:"coverage"`
-	ChainAuthoring messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring"`
+	Steps             []store.MessagePolicyStep             `json:"steps,omitempty"`
+	RejectReason      string                                `json:"reject_reason,omitempty"`
+	RejectRemediation string                                `json:"reject_remediation,omitempty"`
+	Coverage          messagepolicy.CoverageInfo            `json:"coverage"`
+	ChainAuthoring    messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring"`
 }
 
 // ListMessagePoliciesResponse is the response for GET .../message-policies.
@@ -286,22 +288,20 @@ func toMessagePolicyResponse(pol store.MessagePolicy, chainScope messagepolicy.C
 	cp.Scope.Surfaces = messagepolicy.EffectiveSurfaces(cp.Scope.Surfaces, cp.Scope.Recipient.Kinds)
 	cp.Scope.Recipient.Kinds = nil
 	var steps []store.MessagePolicyStep
+	var rejectReason, rejectRemediation string
 	if cp.HasChain() {
 		steps = cloneStoreSteps(cp.Chain.Steps)
-		// O3: do not expose the legacy downgrade sentinel (violation_rule: "true")
-		// as the user's rule on API responses, and avoid duplicating steps under
-		// both `chain` and top-level `steps`. Storage is unchanged.
-		cp.ViolationRule = ""
-		cp.SystemOneRule = ""
-		cp.RejectReason = cp.Chain.RejectReason
-		cp.RejectRemediation = cp.Chain.RejectRemediation
+		rejectReason = cp.Chain.RejectReason
+		rejectRemediation = cp.Chain.RejectRemediation
 		cp.Chain = nil
 	}
 	return MessagePolicyResponse{
-		MessagePolicy:  *cp,
-		Steps:          steps,
-		Coverage:       messagepolicy.Coverage(),
-		ChainAuthoring: chainScope,
+		MessagePolicy:     *cp,
+		Steps:             steps,
+		RejectReason:      rejectReason,
+		RejectRemediation: rejectRemediation,
+		Coverage:          messagepolicy.Coverage(),
+		ChainAuthoring:    chainScope,
 	}
 }
 
@@ -1223,14 +1223,9 @@ func (s *Server) handleCreateMessagePolicy(w http.ResponseWriter, r *http.Reques
 			RejectReason:      req.RejectReason,
 			RejectRemediation: req.RejectRemediation,
 		},
-		// D6 downgrade safeguard: store fail-closed sentinel in legacy columns.
-		ViolationRule:     messagepolicy.ChainLegacySentinelViolationRule,
-		SystemOneRule:     "",
-		SystemOneRefs:     messagepolicy.ExtractChainSystemOneRefs(spec.Steps),
-		RejectReason:      messagepolicy.ChainLegacySentinelRejectReason(spec.Name),
-		RejectRemediation: "",
-		CreatedBy:         actorID,
-		UpdatedBy:         actorID,
+		SystemOneRefs: messagepolicy.ExtractChainSystemOneRefs(spec.Steps),
+		CreatedBy:     actorID,
+		UpdatedBy:     actorID,
 	}
 
 	if err := s.store.CreateMessagePolicy(ctx, policy); err != nil {
@@ -1368,42 +1363,22 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 	if req.Steps != nil {
 		candidate.Chain.Steps = cloneStoreSteps(*req.Steps)
 	}
-	// D6 downgrade safeguard: maintain fail-closed sentinel in legacy columns.
-	candidate.ViolationRule = messagepolicy.ChainLegacySentinelViolationRule
-	candidate.SystemOneRule = ""
 	candidate.SystemOneRefs = messagepolicy.ExtractChainSystemOneRefs(chainStepSpecsFromStore(candidate.Chain.Steps))
-	candidate.RejectReason = messagepolicy.ChainLegacySentinelRejectReason(candidate.Name)
-	candidate.RejectRemediation = ""
 
 	// Skip full chain validation on disable-only PATCH so operators can always
 	// disable a stored chain policy even if it would no longer validate.
 	if !isChainDisableOnly {
-		// Tolerate retired on_failed_reasons keys (e.g. chain_disabled) that
-		// were already persisted on existing when PATCH does not add or modify
-		// them (R-F: stored keys remain tolerated without rewriting the row).
-		var toleratedRetired map[string]bool
-		for k, prevVal := range existing.OnFailedReasons {
-			if messagepolicy.IsRetiredFailureReason(k) {
-				if curVal, ok := candidate.OnFailedReasons[k]; ok && curVal == prevVal {
-					if toleratedRetired == nil {
-						toleratedRetired = make(map[string]bool)
-					}
-					toleratedRetired[k] = true
-				}
-			}
-		}
 		spec := messagepolicy.AuthoringSpec{
-			Name:                            candidate.Name,
-			Mode:                            candidate.Mode,
-			Scope:                           authoringScopeFromStore(candidate.Scope),
-			HasSteps:                        true,
-			Steps:                           chainStepSpecsFromStore(candidate.Chain.Steps),
-			OnUncertain:                     candidate.OnUncertain,
-			OnFailed:                        candidate.OnFailed,
-			OnFailedReasons:                 candidate.OnFailedReasons,
-			RejectReason:                    candidate.Chain.RejectReason,
-			RejectRemediation:               candidate.Chain.RejectRemediation,
-			ToleratedRetiredOnFailedReasons: toleratedRetired,
+			Name:              candidate.Name,
+			Mode:              candidate.Mode,
+			Scope:             authoringScopeFromStore(candidate.Scope),
+			HasSteps:          true,
+			Steps:             chainStepSpecsFromStore(candidate.Chain.Steps),
+			OnUncertain:       candidate.OnUncertain,
+			OnFailed:          candidate.OnFailed,
+			OnFailedReasons:   candidate.OnFailedReasons,
+			RejectReason:      candidate.Chain.RejectReason,
+			RejectRemediation: candidate.Chain.RejectRemediation,
 		}
 		authorCtx := ctx
 		if req.Steps == nil && !candidate.Enabled {
@@ -1588,8 +1563,6 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 		if inline.RejectRemediation != "" {
 			effective.Chain.RejectRemediation = inline.RejectRemediation
 		}
-		effective.ViolationRule = ""
-		effective.SystemOneRule = ""
 	} else {
 		if len(inline.Steps) == 0 {
 			writeError(w, http.StatusBadRequest, ErrCodeValidationError,
@@ -1627,32 +1600,17 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	var toleratedRetired map[string]bool
-	if stored != nil {
-		for k, prevVal := range stored.OnFailedReasons {
-			if messagepolicy.IsRetiredFailureReason(k) {
-				if curVal, ok := effective.OnFailedReasons[k]; ok && curVal == prevVal {
-					if toleratedRetired == nil {
-						toleratedRetired = make(map[string]bool)
-					}
-					toleratedRetired[k] = true
-				}
-			}
-		}
-	}
-
 	spec := messagepolicy.AuthoringSpec{
-		Name:                            effective.Name,
-		Mode:                            effective.Mode,
-		Scope:                           authoringScopeFromStore(effective.Scope),
-		HasSteps:                        true,
-		Steps:                           chainStepSpecsFromStore(effective.Chain.Steps),
-		OnUncertain:                     effective.OnUncertain,
-		OnFailed:                        effective.OnFailed,
-		OnFailedReasons:                 effective.OnFailedReasons,
-		RejectReason:                    effective.Chain.RejectReason,
-		RejectRemediation:               effective.Chain.RejectRemediation,
-		ToleratedRetiredOnFailedReasons: toleratedRetired,
+		Name:              effective.Name,
+		Mode:              effective.Mode,
+		Scope:             authoringScopeFromStore(effective.Scope),
+		HasSteps:          true,
+		Steps:             chainStepSpecsFromStore(effective.Chain.Steps),
+		OnUncertain:       effective.OnUncertain,
+		OnFailed:          effective.OnFailed,
+		OnFailedReasons:   effective.OnFailedReasons,
+		RejectReason:      effective.Chain.RejectReason,
+		RejectRemediation: effective.Chain.RejectRemediation,
 	}
 	// Attach project.ID to evalCtx so System One validation on /test enforces
 	// the exact same project allowlist and binding rules as create/update

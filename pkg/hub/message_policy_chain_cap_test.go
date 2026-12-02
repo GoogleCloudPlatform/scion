@@ -197,7 +197,6 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 				store.MessagePolicySurfaceAgentToConversation,
 			},
 		},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
 		Chain: &store.MessagePolicyChain{
 			Version: 1,
 			Steps: []store.MessagePolicyStep{

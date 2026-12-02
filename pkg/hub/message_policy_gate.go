@@ -304,12 +304,13 @@ type messagePolicyGateRuntime struct {
 	legacyRowsUnsupportedCount atomic.Int64
 
 	// Test seams (nil/zero in production).
-	newSendBudget        func() *ruleengine.BudgetTracker
-	newSystemOneBudget   func() time.Duration
-	evalOverride         func(ctx context.Context, pol *store.MessagePolicy, act messagepolicy.Activation, tracker *ruleengine.BudgetTracker) (messagepolicy.Classification, bool)
-	testShadowBeforeEval func()
-	startupRetryInitial  time.Duration
-	startupRetryMax      time.Duration
+	newSendBudget         func() *ruleengine.BudgetTracker
+	newSystemOneBudget    func() time.Duration
+	evalOverride          func(ctx context.Context, pol *store.MessagePolicy, act messagepolicy.Activation, tracker *ruleengine.BudgetTracker) (messagepolicy.Classification, bool)
+	testShadowBeforeEval  func()
+	startupRetryInitial   time.Duration
+	startupRetryMax       time.Duration
+	startupCleanupTimeout time.Duration
 
 	mu                 sync.Mutex
 	started            bool
@@ -893,7 +894,7 @@ func renderPolicyRejectReason(pol *store.MessagePolicy, tplData messagepolicy.Te
 	if pol == nil {
 		return messagepolicy.DefaultRejectReason("")
 	}
-	raw := pol.RejectReason
+	var raw string
 	if pol.HasChain() {
 		raw = pol.Chain.RejectReason
 	}
@@ -917,16 +918,13 @@ func renderClassificationRejectReason(pol *store.MessagePolicy, cls messagepolic
 }
 
 func renderClassificationRejectRemediation(pol *store.MessagePolicy, cls messagepolicy.Classification, tplData messagepolicy.TemplateData) string {
-	if pol == nil {
+	if pol == nil || !pol.HasChain() {
 		return ""
 	}
-	if pol.HasChain() {
-		if strings.TrimSpace(cls.DecidingRemediation) != "" {
-			return messagepolicy.RenderTemplate(cls.DecidingRemediation, tplData)
-		}
-		return messagepolicy.RenderTemplate(pol.Chain.RejectRemediation, tplData)
+	if strings.TrimSpace(cls.DecidingRemediation) != "" {
+		return messagepolicy.RenderTemplate(cls.DecidingRemediation, tplData)
 	}
-	return messagepolicy.RenderTemplate(pol.RejectRemediation, tplData)
+	return messagepolicy.RenderTemplate(pol.Chain.RejectRemediation, tplData)
 }
 
 func buildMessagePolicyDecisionRecord(

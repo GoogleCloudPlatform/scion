@@ -1408,8 +1408,6 @@ func TestMessagePolicyHandlers_RecipientKindsRefusedAndOmitted_F1(t *testing.T) 
 			Surfaces:  []string{store.MessagePolicySurfaceAgentToUser, store.MessagePolicySurfaceAgentDM},
 			Recipient: store.MessagePolicyRecipientSelector{Kinds: []string{"user"}},
 		},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("f1-stored-kinds"),
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps: []store.MessagePolicyStep{
@@ -1500,4 +1498,49 @@ func TestMessagePolicyHandlers_RecipientKindsRefusedAndOmitted_F1(t *testing.T) 
 		assert.True(t, afterScope.Matches(store.MessagePolicySurfaceAgentToUser, f.projectAgent, "user", ""))
 		assert.False(t, afterScope.Matches(store.MessagePolicySurfaceAgentDM, f.projectAgent, "agent", f.otherAgent))
 	})
+}
+
+// TestMessagePolicyHandlers_D2_GetListShape_NoLegacyFields verifies D2 / O6:
+// GET single and GET list responses never emit violation_rule or system_one_rule,
+// and surface chain-sourced reject_reason and reject_remediation at top level.
+func TestMessagePolicyHandlers_D2_GetListShape_NoLegacyFields(t *testing.T) {
+	f := newMPHFixture(t, true)
+	base := f.basePath()
+
+	body := mphValidCreateBody("d2-wire-shape")
+	body.RejectReason = "Chain reject reason for {policy}"
+	body.RejectRemediation = "Chain reject remediation"
+	createRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, body)
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+
+	var created MessagePolicyResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+
+	checkRaw := func(t *testing.T, raw map[string]any) {
+		t.Helper()
+		_, hasViol := raw["violation_rule"]
+		_, hasS1 := raw["system_one_rule"]
+		_, hasChain := raw["chain"]
+		assert.False(t, hasViol, "response must not contain violation_rule key")
+		assert.False(t, hasS1, "response must not contain system_one_rule key")
+		assert.False(t, hasChain, "response must not duplicate chain alongside steps")
+		assert.Equal(t, "Chain reject reason for {policy}", raw["reject_reason"])
+		assert.Equal(t, "Chain reject remediation", raw["reject_remediation"])
+		assert.NotEmpty(t, raw["steps"])
+	}
+
+	getRec := mphSessionDo(t, f.srv, f.owner, http.MethodGet, base+"/"+created.ID, nil)
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	var getMap map[string]any
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &getMap))
+	checkRaw(t, getMap)
+
+	listRec := mphSessionDo(t, f.srv, f.owner, http.MethodGet, base, nil)
+	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+	var listMap struct {
+		Policies []map[string]any `json:"policies"`
+	}
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listMap))
+	require.Len(t, listMap.Policies, 1)
+	checkRaw(t, listMap.Policies[0])
 }

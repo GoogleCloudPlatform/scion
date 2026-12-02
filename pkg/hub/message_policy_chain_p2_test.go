@@ -187,13 +187,11 @@ func TestMessagePolicyChainsP2_AllPaths_SeededCELChain(t *testing.T) {
 
 	newSeededChain := func(projectID, name, mode string, surfaces []string, guardExpr string) *store.MessagePolicy {
 		return &store.MessagePolicy{
-			ProjectID:     projectID,
-			Name:          name,
-			Enabled:       true,
-			Mode:          mode,
-			Scope:         store.MessagePolicyScope{Surfaces: surfaces},
-			ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-			RejectReason:  messagepolicy.ChainLegacySentinelRejectReason(name),
+			ProjectID: projectID,
+			Name:      name,
+			Enabled:   true,
+			Mode:      mode,
+			Scope:     store.MessagePolicyScope{Surfaces: surfaces},
 			Chain: &store.MessagePolicyChain{
 				Version: store.MessagePolicyChainVersion,
 				Steps: []store.MessagePolicyStep{
@@ -457,24 +455,22 @@ func TestShadow_ChainOwnRunsNoReuse(t *testing.T) {
 		{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `message.body.contains("AUDIT_ME")`},
 	}
 	enfPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "enforce-chain-own",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		Chain:         &store.MessagePolicyChain{Version: store.MessagePolicyChainVersion, Steps: steps},
-		OnFailed:      store.MessagePolicyOutcomeReject,
+		ProjectID: f.project.ID,
+		Name:      "enforce-chain-own",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:     &store.MessagePolicyChain{Version: store.MessagePolicyChainVersion, Steps: steps},
+		OnFailed:  store.MessagePolicyOutcomeReject,
 	}
 	shdPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "shadow-chain-own",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		Chain:         &store.MessagePolicyChain{Version: store.MessagePolicyChainVersion, Steps: steps},
-		OnFailed:      store.MessagePolicyOutcomeReject,
+		ProjectID: f.project.ID,
+		Name:      "shadow-chain-own",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeShadow,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:     &store.MessagePolicyChain{Version: store.MessagePolicyChainVersion, Steps: steps},
+		OnFailed:  store.MessagePolicyOutcomeReject,
 	}
 	require.NoError(t, f.s.CreateMessagePolicy(ctx, enfPol))
 	require.NoError(t, f.s.CreateMessagePolicy(ctx, shdPol))
@@ -608,16 +604,15 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 			for _, sf := range surfaces {
 				t.Run(uc.name+"/"+sf.name, func(t *testing.T) {
 					pol := store.MessagePolicy{
-						ID:            tid("p2-unsup-" + uc.name + "-" + sf.name),
-						ProjectID:     f.project.ID,
-						Name:          "unsup-" + uc.name,
-						Revision:      1,
-						Enabled:       true,
-						Mode:          sf.mode,
-						Scope:         store.MessagePolicyScope{Surfaces: []string{sf.surface}},
-						ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-						Chain:         uc.chain,
-						OnFailed:      store.MessagePolicyOutcomeAdmit,
+						ID:        tid("p2-unsup-" + uc.name + "-" + sf.name),
+						ProjectID: f.project.ID,
+						Name:      "unsup-" + uc.name,
+						Revision:  1,
+						Enabled:   true,
+						Mode:      sf.mode,
+						Scope:     store.MessagePolicyScope{Surfaces: []string{sf.surface}},
+						Chain:     uc.chain,
+						OnFailed:  store.MessagePolicyOutcomeAdmit,
 					}
 					units := make([]policyEvalUnit, sf.unitIdx+1)
 					units[sf.unitIdx] = policyEvalUnit{
@@ -673,16 +668,15 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 		for _, sf := range surfaces {
 			t.Run(sf.name, func(t *testing.T) {
 				pol := store.MessagePolicy{
-					ID:            tid("p2-3j-s1off-" + sf.name),
-					ProjectID:     f.project.ID,
-					Name:          "f6-3j-s1off-" + sf.name,
-					Revision:      1,
-					Enabled:       true,
-					Mode:          sf.mode,
-					Scope:         store.MessagePolicyScope{Surfaces: []string{sf.surface}},
-					ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-					Chain:         threeJChain,
-					OnFailed:      store.MessagePolicyOutcomeAdmit,
+					ID:        tid("p2-3j-s1off-" + sf.name),
+					ProjectID: f.project.ID,
+					Name:      "f6-3j-s1off-" + sf.name,
+					Revision:  1,
+					Enabled:   true,
+					Mode:      sf.mode,
+					Scope:     store.MessagePolicyScope{Surfaces: []string{sf.surface}},
+					Chain:     threeJChain,
+					OnFailed:  store.MessagePolicyOutcomeAdmit,
 				}
 				units := make([]policyEvalUnit, sf.unitIdx+1)
 				units[sf.unitIdx] = policyEvalUnit{

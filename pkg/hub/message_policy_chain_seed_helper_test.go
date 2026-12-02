@@ -24,30 +24,24 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// makeChainFromLegacyFields converts a store.MessagePolicy fixture specified
-// with ViolationRule / optional SystemOneRule into an equivalent chain-native
-// store.MessagePolicy (with D6 fail-closed sentinel columns). Used by ported
-// A2 / Slice B / gate tests after R-C removed the legacy runtime.
-func makeChainFromLegacyFields(pol *store.MessagePolicy) *store.MessagePolicy {
-	cp := pol.Clone()
-	if cp == nil || cp.HasChain() {
-		return cp
-	}
+// testChainSpec builds a chain-native *store.MessagePolicyChain from a CEL
+// violation expression, optional System One rule JSON, and optional reject
+// reason/remediation templates. Used by ported A2 / Slice B / gate tests.
+func testChainSpec(celExpr, systemOneRule, rejectReason, rejectRemediation string) *store.MessagePolicyChain {
 	var steps []store.MessagePolicyStep
-	expr := cp.ViolationRule
+	expr := celExpr
 	expr = strings.ReplaceAll(expr, "judgment_flags", "chain.j1.flags")
 	expr = strings.ReplaceAll(expr, "judgment_labels", "chain.j1.labels")
 	expr = strings.ReplaceAll(expr, "judgment_scores", "chain.j1.scores")
-	if strings.TrimSpace(cp.SystemOneRule) != "" {
+	if strings.TrimSpace(systemOneRule) != "" {
 		steps = append(steps, store.MessagePolicyStep{
 			ID:        "j1",
 			Role:      store.MessagePolicyStepRoleJudgment,
 			Dialect:   store.MessagePolicyStepDialectSystemOne,
-			SystemOne: json.RawMessage(cp.SystemOneRule),
+			SystemOne: json.RawMessage(systemOneRule),
 		})
 	}
 	steps = append(steps, store.MessagePolicyStep{
@@ -56,24 +50,19 @@ func makeChainFromLegacyFields(pol *store.MessagePolicy) *store.MessagePolicy {
 		Dialect: store.MessagePolicyStepDialectCEL,
 		Expr:    expr,
 	})
-	cp.Chain = &store.MessagePolicyChain{
+	return &store.MessagePolicyChain{
 		Version:           store.MessagePolicyChainVersion,
 		Steps:             steps,
-		RejectReason:      cp.RejectReason,
-		RejectRemediation: cp.RejectRemediation,
+		RejectReason:      rejectReason,
+		RejectRemediation: rejectRemediation,
 	}
-	cp.ViolationRule = messagepolicy.ChainLegacySentinelViolationRule
-	cp.SystemOneRule = ""
-	cp.RejectReason = messagepolicy.ChainLegacySentinelRejectReason(cp.Name)
-	cp.RejectRemediation = ""
-	return cp
 }
 
-// seedChainPolicy normalizes pol via makeChainFromLegacyFields and persists it,
-// copying back generated fields (ID, Revision, CreatedAt, UpdatedAt, Chain).
+// seedChainPolicy persists pol (which must carry a non-nil Chain), copying
+// back generated fields (ID, Revision, CreatedAt, UpdatedAt, Chain).
 func seedChainPolicy(t testing.TB, ctx context.Context, st store.Store, pol *store.MessagePolicy) {
 	t.Helper()
-	norm := makeChainFromLegacyFields(pol)
-	require.NoError(t, st.CreateMessagePolicy(ctx, norm))
-	*pol = *norm
+	cp := pol.Clone()
+	require.NoError(t, st.CreateMessagePolicy(ctx, cp))
+	*pol = *cp
 }

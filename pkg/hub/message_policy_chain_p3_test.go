@@ -35,22 +35,18 @@ func TestChainSentinel_LegacyColumns(t *testing.T) {
 	ctx := context.Background()
 	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
 
-	assertSentinelHidden := func(t *testing.T, body string, name string) {
+	assertSentinelHidden := func(t *testing.T, body string, _ string) {
 		t.Helper()
 		assert.NotContains(t, body, `"violation_rule"`)
+		assert.NotContains(t, body, `"system_one_rule"`)
 		assert.NotContains(t, body, `"chain":`)
-		assert.NotContains(t, body, messagepolicy.ChainLegacySentinelRejectReason(name))
 	}
 
-	assertSentinelInDB := func(t *testing.T, id, name string) {
+	assertSentinelInDB := func(t *testing.T, id, _ string) {
 		t.Helper()
 		stored, err := f.s.GetMessagePolicy(ctx, id)
 		require.NoError(t, err)
 		require.NotNil(t, stored.Chain)
-		assert.Equal(t, messagepolicy.ChainLegacySentinelViolationRule, stored.ViolationRule)
-		assert.Empty(t, stored.SystemOneRule)
-		assert.Equal(t, messagepolicy.ChainLegacySentinelRejectReason(name), stored.RejectReason)
-		assert.Empty(t, stored.RejectRemediation)
 	}
 
 	stepA := store.MessagePolicyStep{
@@ -415,13 +411,11 @@ func TestChainDisableOnlyPatch_SkipsFullRevalidation(t *testing.T) {
 	// 4. Flag ON: disable-only PATCH succeeds even when the stored chain would no longer validate
 	// (P1 audit recommendation + EM decision #4).
 	invalidStoredChain := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "stored-invalid-chain",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow, // out of P1/P3 phase scope
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("stored-invalid-chain"),
+		ProjectID: f.project.ID,
+		Name:      "stored-invalid-chain",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeShadow, // out of P1/P3 phase scope
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps: []store.MessagePolicyStep{
@@ -449,13 +443,11 @@ func TestChainDisableOnlyPatch_SkipsFullRevalidation(t *testing.T) {
 	// violation_rule, or on_failed_reasons) must NOT bypass full chain validation
 	// and must leave the stored policy unchanged at the same revision.
 	admitPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "p3-neg-disable-target",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("p3-neg-disable-target"),
+		ProjectID: f.project.ID,
+		Name:      "p3-neg-disable-target",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps: []store.MessagePolicyStep{

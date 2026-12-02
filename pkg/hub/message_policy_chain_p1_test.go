@@ -213,20 +213,18 @@ func TestMessagePolicyChainsP1_AuthoringFlagOffAndValidatorMatrix(t *testing.T) 
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &created))
 	require.Len(t, created.Steps, 2)
 	assert.Equal(t, "Chain default reject.", created.RejectReason)
-	// Review O3: response must not expose legacy sentinel violation_rule, duplicate chain.steps, or removed chain_source.
-	assert.Empty(t, created.ViolationRule)
+	// Review O3 / R-D: response must not expose legacy violation_rule, duplicate chain.steps, or removed chain_source.
 	assert.Nil(t, created.Chain)
 	assert.NotContains(t, rr.Body.String(), `"violation_rule"`)
+	assert.NotContains(t, rr.Body.String(), `"system_one_rule"`)
 	assert.NotContains(t, rr.Body.String(), `"chain":`)
 	assert.NotContains(t, rr.Body.String(), `"chain_source"`)
 
-	// Verify DB row holds fail-closed legacy sentinel (D6).
+	// Verify DB row holds Chain directly (legacy columns dropped in R-D).
 	stored, err := f.s.GetMessagePolicy(context.Background(), created.ID)
 	require.NoError(t, err)
-	assert.Equal(t, messagepolicy.ChainLegacySentinelViolationRule, stored.ViolationRule)
-	assert.Equal(t, messagepolicy.ChainLegacySentinelRejectReason("chain-p1-alpha"), stored.RejectReason)
-	assert.Empty(t, stored.SystemOneRule)
 	require.NotNil(t, stored.Chain)
+	assert.Equal(t, "Chain default reject.", stored.Chain.RejectReason)
 
 	// 3. P4+P5 phase acceptance invariant: uncovered surfaces -> 400 surface_not_covered,
 	// judgment steps when System One is off -> 400 unsupported_dialect.
@@ -256,29 +254,6 @@ func TestMessagePolicyChainsP1_AuthoringFlagOffAndValidatorMatrix(t *testing.T) 
 	require.NotNil(t, testResp.Through)
 	assert.Equal(t, 2, *testResp.Through)
 	assert.Len(t, testResp.Steps, 2)
-
-	// 5. Old-format (legacy) policy seeded in store: GET omits steps and chain_source
-	// (no legacy_mapped projection) and keeps violation_rule read-only. (Under R-C,
-	// PATCH on a NULL-chain row is refused with 400 validation_error.)
-	legacySeed := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "legacy-cel",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("LEGACY_BAD")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Revision:      1,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), legacySeed))
-
-	rr = f.ownerReq(t, http.MethodGet, base+"/"+legacySeed.ID, nil)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var legacyResp MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &legacyResp))
-	assert.Empty(t, legacyResp.Steps)
-	assert.Equal(t, `message.body.contains("LEGACY_BAD")`, legacyResp.ViolationRule)
-	assert.NotContains(t, rr.Body.String(), `"chain_source"`)
 
 	// Disable-only PATCH and DELETE succeed on chain policies.
 	disabled := false
@@ -395,13 +370,11 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 		{ID: "x2", Role: "future_role", Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
 	}
 	seedUnsupported := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "seeded-unsupported-chain",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM, store.MessagePolicySurfaceMentionDelivery}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("seeded-unsupported-chain"),
+		ProjectID: f.project.ID,
+		Name:      "seeded-unsupported-chain",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM, store.MessagePolicySurfaceMentionDelivery}},
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps:   unsupportedSteps,
@@ -441,13 +414,11 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 
 	// Also verify shadow mode on a seeded unsupported (judgment + unknown role) chain policy -> failed/chain_unsupported, never sentinel.
 	seedShadow := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "seeded-shadow-chain",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("seeded-shadow-chain"),
+		ProjectID: f.project.ID,
+		Name:      "seeded-shadow-chain",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeShadow,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps:   unsupportedSteps,
@@ -485,14 +456,12 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	// with hub.system_one OFF it compiles against the disabled dialect and fails
 	// closed as failed/dialect_disabled via on_failed=admit (never chain_unsupported).
 	threeJudgmentChain := &store.MessagePolicy{
-		ID:            tid("mp-chain-3j-s1off"),
-		ProjectID:     f.project.ID,
-		Name:          "f6-3j-s1-off",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("f6-3j-s1-off"),
+		ID:        tid("mp-chain-3j-s1off"),
+		ProjectID: f.project.ID,
+		Name:      "f6-3j-s1-off",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps: []store.MessagePolicyStep{
@@ -530,13 +499,12 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 
 	// Review O4: unknown chain document version (v:2) -> failed/chain_unsupported via on_failed*.
 	v2Chain := &store.MessagePolicy{
-		ID:            tid("mp-chain-v2-pol"),
-		ProjectID:     f.project.ID,
-		Name:          "future-v2-chain",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
+		ID:        tid("mp-chain-v2-pol"),
+		ProjectID: f.project.ID,
+		Name:      "future-v2-chain",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		Chain: &store.MessagePolicyChain{
 			Version: 2,
 			Steps: []store.MessagePolicyStep{

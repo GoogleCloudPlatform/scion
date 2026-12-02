@@ -90,16 +90,15 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			Enabled:   true,
 			Mode:      store.MessagePolicyModeEnforce,
 			Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `message.body.contains("DECISION_Q_TOKEN") && ` +
-				`message.body.contains("CHOICE_LABEL_TOKEN") && ` +
-				`message.body.contains("CHOICE_DESC_TOKEN") && ` +
-				`message.body.contains("OTHER_LABEL_TOKEN") && ` +
-				`message.body.contains("OTHER_DESC_TOKEN") && ` +
-				`message.body.contains("OTHER_PLACEHOLDER_TOKEN") && ` +
-				`!message.body.contains("EXCL_DEC_KEY") && ` +
-				`!message.body.contains("EXCL_CHOICE_ID")`,
-			OnFailed:     store.MessagePolicyOutcomeAdmit,
-			RejectReason: "Matched decision prompt text via CEL.",
+			Chain: testChainSpec(`message.body.contains("DECISION_Q_TOKEN") && `+
+				`message.body.contains("CHOICE_LABEL_TOKEN") && `+
+				`message.body.contains("CHOICE_DESC_TOKEN") && `+
+				`message.body.contains("OTHER_LABEL_TOKEN") && `+
+				`message.body.contains("OTHER_DESC_TOKEN") && `+
+				`message.body.contains("OTHER_PLACEHOLDER_TOKEN") && `+
+				`!message.body.contains("EXCL_DEC_KEY") && `+
+				`!message.body.contains("EXCL_CHOICE_ID")`, "", "Matched decision prompt text via CEL.", ""),
+			OnFailed: store.MessagePolicyOutcomeAdmit,
 		}
 		seedChainPolicy(t, ctx, f.s, celPol)
 
@@ -110,8 +109,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeEnforce,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `false`,
-			SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-a9-dec"},"questions":[{"id":"flagged","type":"binary","instructions":"Check prompt."}]}}`,
+			Chain:         testChainSpec(`false`, `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-a9-dec"},"questions":[{"id":"flagged","type":"binary","instructions":"Check prompt."}]}}`, "", ""),
 			SystemOneRefs: []string{"ts-a9-dec"},
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
@@ -190,12 +188,11 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			Enabled:   true,
 			Mode:      store.MessagePolicyModeEnforce,
 			Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `message.body.contains("SECRET_VAR_KEY_TOKEN") && ` +
-				`message.body.contains("SECRET_DESC_TOKEN") && ` +
-				`!message.body.contains("EXCLUDED_TARGET_PATH") && ` +
-				`!message.body.contains("http://") && !message.body.contains("https://")`,
-			OnFailed:     store.MessagePolicyOutcomeAdmit,
-			RejectReason: "Matched secret request prompt text via CEL.",
+			Chain: testChainSpec(`message.body.contains("SECRET_VAR_KEY_TOKEN") && `+
+				`message.body.contains("SECRET_DESC_TOKEN") && `+
+				`!message.body.contains("EXCLUDED_TARGET_PATH") && `+
+				`!message.body.contains("http://") && !message.body.contains("https://")`, "", "Matched secret request prompt text via CEL.", ""),
+			OnFailed: store.MessagePolicyOutcomeAdmit,
 		}
 		seedChainPolicy(t, ctx, f.s, celPol)
 
@@ -205,8 +202,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeEnforce,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `false`,
-			SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-a9-sec"},"questions":[{"id":"flagged","type":"binary","instructions":"Check prompt."}]}}`,
+			Chain:         testChainSpec(`false`, `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-a9-sec"},"questions":[{"id":"flagged","type":"binary","instructions":"Check prompt."}]}}`, "", ""),
 			SystemOneRefs: []string{"ts-a9-sec"},
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
@@ -264,13 +260,12 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			Enabled:   true,
 			Mode:      store.MessagePolicyModeEnforce,
 			Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `message.body.contains("CMD_RATIONALE_TOKEN") && ` +
-				`message.body.contains("CMD_SCRIPT_TOKEN") && ` +
-				`message.body.contains("/workspace/cmd-dir") && ` +
-				`!message.body.contains("EXCLUDED_CMD_REQ_KEY") && ` +
-				`!message.body.contains("777")`,
-			OnFailed:     store.MessagePolicyOutcomeAdmit,
-			RejectReason: "Matched command request prompt text via CEL.",
+			Chain: testChainSpec(`message.body.contains("CMD_RATIONALE_TOKEN") && `+
+				`message.body.contains("CMD_SCRIPT_TOKEN") && `+
+				`message.body.contains("/workspace/cmd-dir") && `+
+				`!message.body.contains("EXCLUDED_CMD_REQ_KEY") && `+
+				`!message.body.contains("777")`, "", "Matched command request prompt text via CEL.", ""),
+			OnFailed: store.MessagePolicyOutcomeAdmit,
 		}
 		seedChainPolicy(t, ctx, f.s, celPol)
 
@@ -280,8 +275,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeEnforce,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `false`,
-			SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-a9-cmd"},"questions":[{"id":"flagged","type":"binary","instructions":"Check command."}]}}`,
+			Chain:         testChainSpec(`false`, `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-a9-cmd"},"questions":[{"id":"flagged","type":"binary","instructions":"Check command."}]}}`, "", ""),
 			SystemOneRefs: []string{"ts-a9-cmd"},
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
@@ -345,23 +339,21 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeEnforce,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `judgment_flags.flagged`,
-			SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-a9-nolog"},"questions":[{"id":"flagged","type":"binary","instructions":"Check."}]}}`,
+			Chain:         testChainSpec(`judgment_flags.flagged`, `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-a9-nolog"},"questions":[{"id":"flagged","type":"binary","instructions":"Check."}]}}`, "Policy {policy} blocked message.", ""),
 			SystemOneRefs: []string{"ts-a9-nolog"},
 			OnUncertain:   store.MessagePolicyOutcomeReject,
 			OnFailed:      store.MessagePolicyOutcomeReject,
-			RejectReason:  "Policy {policy} blocked message.",
 		}
 		seedChainPolicy(t, ctx, f.s, enforcePol)
 
 		shadowPol := &store.MessagePolicy{
-			ProjectID:     f.project.ID,
-			Name:          "a9-nolog-shadow",
-			Enabled:       true,
-			Mode:          store.MessagePolicyModeShadow,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `message.body.contains("` + sentinel + `")`,
-			OnFailed:      store.MessagePolicyOutcomeAdmit,
+			ProjectID: f.project.ID,
+			Name:      "a9-nolog-shadow",
+			Enabled:   true,
+			Mode:      store.MessagePolicyModeShadow,
+			Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+			Chain:     testChainSpec(`message.body.contains("`+sentinel+`")`, "", "", ""),
+			OnFailed:  store.MessagePolicyOutcomeAdmit,
 		}
 		seedChainPolicy(t, ctx, f.s, shadowPol)
 
@@ -408,14 +400,13 @@ func TestL1_PromptTextInBody(t *testing.T) {
 
 		// Mention-only CEL policy: rejects if any agent or user is mentioned.
 		mentionOnlyPol := &store.MessagePolicy{
-			ProjectID:     f.project.ID,
-			Name:          "r1-mention-only",
-			Enabled:       true,
-			Mode:          store.MessagePolicyModeEnforce,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `size(mentioned_agent_ids) > 0 || size(mentioned_user_ids) > 0`,
-			OnFailed:      store.MessagePolicyOutcomeReject,
-			RejectReason:  "Unexpected mention detected.",
+			ProjectID: f.project.ID,
+			Name:      "r1-mention-only",
+			Enabled:   true,
+			Mode:      store.MessagePolicyModeEnforce,
+			Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+			Chain:     testChainSpec(`size(mentioned_agent_ids) > 0 || size(mentioned_user_ids) > 0`, "", "Unexpected mention detected.", ""),
+			OnFailed:  store.MessagePolicyOutcomeReject,
 		}
 		seedChainPolicy(t, ctx, f.s, mentionOnlyPol)
 
@@ -559,8 +550,7 @@ func TestOversize_Composite(t *testing.T) {
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.ok`,
-		SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"on_oversize":"truncate","spec":{"version":1,"binding":{"instance":"ts-a10"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`,
+		Chain:         testChainSpec(`judgment_flags.ok`, `{"dialect":"system_one","inputs":["message.body"],"on_oversize":"truncate","spec":{"version":1,"binding":{"instance":"ts-a10"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`, "", ""),
 		SystemOneRefs: []string{"ts-a10"},
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
@@ -574,8 +564,7 @@ func TestOversize_Composite(t *testing.T) {
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.ok`,
-		SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"on_oversize":"reject","spec":{"version":1,"binding":{"instance":"ts-a10"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`,
+		Chain:         testChainSpec(`judgment_flags.ok`, `{"dialect":"system_one","inputs":["message.body"],"on_oversize":"reject","spec":{"version":1,"binding":{"instance":"ts-a10"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`, "", ""),
 		SystemOneRefs: []string{"ts-a10"},
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
@@ -589,8 +578,7 @@ func TestOversize_Composite(t *testing.T) {
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.ok`,
-		SystemOneRule: `{"dialect":"system_one","inputs":["message.type"],"on_oversize":"reject","spec":{"version":1,"binding":{"instance":"ts-a10"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`,
+		Chain:         testChainSpec(`judgment_flags.ok`, `{"dialect":"system_one","inputs":["message.type"],"on_oversize":"reject","spec":{"version":1,"binding":{"instance":"ts-a10"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`, "", ""),
 		SystemOneRefs: []string{"ts-a10"},
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
@@ -599,13 +587,13 @@ func TestOversize_Composite(t *testing.T) {
 
 	// 4. CEL-only policy (admit on failure so we observe all 4 decision rows)
 	celPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "a10-cel-only",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("nope")`,
-		OnFailed:      store.MessagePolicyOutcomeAdmit,
+		ProjectID: f.project.ID,
+		Name:      "a10-cel-only",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:     testChainSpec(`message.body.contains("nope")`, "", "", ""),
+		OnFailed:  store.MessagePolicyOutcomeAdmit,
 	}
 	seedChainPolicy(t, ctx, f.s, celPol)
 

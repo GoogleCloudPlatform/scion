@@ -54,13 +54,13 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 		if withPolicies {
 			mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-r1-e2", sliceBS1Handler(nil, false))
 			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
-				ProjectID:     f.project.ID,
-				Name:          "r1-e2-participants",
-				Enabled:       true,
-				Mode:          store.MessagePolicyModeEnforce,
-				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
-				ViolationRule: `size(conversation.agent_participant_ids) == 999`,
-				OnFailed:      store.MessagePolicyOutcomeReject,
+				ProjectID: f.project.ID,
+				Name:      "r1-e2-participants",
+				Enabled:   true,
+				Mode:      store.MessagePolicyModeEnforce,
+				Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
+				Chain:     testChainSpec(`size(conversation.agent_participant_ids) == 999`, "", "", ""),
+				OnFailed:  store.MessagePolicyOutcomeReject,
 			})
 			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 				ProjectID:     f.project.ID,
@@ -68,8 +68,7 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 				Enabled:       true,
 				Mode:          store.MessagePolicyModeEnforce,
 				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
-				ViolationRule: `judgment_flags.asks_choice`,
-				SystemOneRule: `{"dialect":"system_one","inputs":["message.body","conversation.unmentioned_agent_slugs"],"spec":{"version":1,"binding":{"instance":"ts-r1-e2"},"questions":[{"id":"asks_choice","type":"binary","instructions":"is bad?"}]}}`,
+				Chain:         testChainSpec(`judgment_flags.asks_choice`, `{"dialect":"system_one","inputs":["message.body","conversation.unmentioned_agent_slugs"],"spec":{"version":1,"binding":{"instance":"ts-r1-e2"},"questions":[{"id":"asks_choice","type":"binary","instructions":"is bad?"}]}}`, "", ""),
 				SystemOneRefs: []string{"ts-r1-e2"},
 				OnUncertain:   store.MessagePolicyOutcomeReject,
 				OnFailed:      store.MessagePolicyOutcomeReject,
@@ -110,13 +109,13 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 		if withPolicies {
 			mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-r1-e3b", sliceBS1Handler(nil, false))
 			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
-				ProjectID:     f.project.ID,
-				Name:          "r1-e3b-participants",
-				Enabled:       true,
-				Mode:          store.MessagePolicyModeEnforce,
-				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
-				ViolationRule: `size(conversation.agent_participant_ids) == 999`,
-				OnFailed:      store.MessagePolicyOutcomeReject,
+				ProjectID: f.project.ID,
+				Name:      "r1-e3b-participants",
+				Enabled:   true,
+				Mode:      store.MessagePolicyModeEnforce,
+				Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
+				Chain:     testChainSpec(`size(conversation.agent_participant_ids) == 999`, "", "", ""),
+				OnFailed:  store.MessagePolicyOutcomeReject,
 			})
 			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 				ProjectID:     f.project.ID,
@@ -124,8 +123,7 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 				Enabled:       true,
 				Mode:          store.MessagePolicyModeEnforce,
 				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
-				ViolationRule: `judgment_flags.asks_choice`,
-				SystemOneRule: `{"dialect":"system_one","inputs":["message.body","conversation.unmentioned_agent_slugs"],"spec":{"version":1,"binding":{"instance":"ts-r1-e3b"},"questions":[{"id":"asks_choice","type":"binary","instructions":"is bad?"}]}}`,
+				Chain:         testChainSpec(`judgment_flags.asks_choice`, `{"dialect":"system_one","inputs":["message.body","conversation.unmentioned_agent_slugs"],"spec":{"version":1,"binding":{"instance":"ts-r1-e3b"},"questions":[{"id":"asks_choice","type":"binary","instructions":"is bad?"}]}}`, "", ""),
 				SystemOneRefs: []string{"ts-r1-e3b"},
 				OnUncertain:   store.MessagePolicyOutcomeReject,
 				OnFailed:      store.MessagePolicyOutcomeReject,
@@ -398,13 +396,13 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 
 		// Enforce policy does NOT read unmentioned_agent_slugs.
 		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
-			ProjectID:     f.project.ID,
-			Name:          "r2-enf-no-unmentioned",
-			Enabled:       true,
-			Mode:          store.MessagePolicyModeEnforce,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation, store.MessagePolicySurfaceMentionDelivery}},
-			ViolationRule: `false`,
-			OnFailed:      store.MessagePolicyOutcomeReject,
+			ProjectID: f.project.ID,
+			Name:      "r2-enf-no-unmentioned",
+			Enabled:   true,
+			Mode:      store.MessagePolicyModeEnforce,
+			Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation, store.MessagePolicySurfaceMentionDelivery}},
+			Chain:     testChainSpec(`false`, "", "", ""),
+			OnFailed:  store.MessagePolicyOutcomeReject,
 		})
 		// Shadow policy DOES read conversation.unmentioned_agent_slugs on both origin and copy.
 		s1Unm := `{"dialect":"system_one","inputs":["message.body","conversation.unmentioned_agent_slugs"],"spec":{"version":1,"binding":{"instance":"ts-r2"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Check unmentioned."}]}}`
@@ -414,8 +412,7 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeShadow,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation, store.MessagePolicySurfaceMentionDelivery}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: s1Unm,
+			Chain:         testChainSpec(`judgment_flags.asks_choice`, s1Unm, "", ""),
 			SystemOneRefs: []string{"ts-r2"},
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
@@ -449,13 +446,13 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 
 		// Enforce policy does NOT read unmentioned_agent_slugs.
 		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
-			ProjectID:     f.project.ID,
-			Name:          "r2-enf-clean",
-			Enabled:       true,
-			Mode:          store.MessagePolicyModeEnforce,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation, store.MessagePolicySurfaceMentionDelivery}},
-			ViolationRule: `false`,
-			OnFailed:      store.MessagePolicyOutcomeReject,
+			ProjectID: f.project.ID,
+			Name:      "r2-enf-clean",
+			Enabled:   true,
+			Mode:      store.MessagePolicyModeEnforce,
+			Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation, store.MessagePolicySurfaceMentionDelivery}},
+			Chain:     testChainSpec(`false`, "", "", ""),
+			OnFailed:  store.MessagePolicyOutcomeReject,
 		})
 		// Shadow policy reads unmentioned_agent_slugs.
 		s1Unm := `{"dialect":"system_one","inputs":["message.body","conversation.unmentioned_agent_slugs"],"spec":{"version":1,"binding":{"instance":"ts-r2-fault"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Check unmentioned."}]}}`
@@ -465,8 +462,7 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeShadow,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: s1Unm,
+			Chain:         testChainSpec(`judgment_flags.asks_choice`, s1Unm, "", ""),
 			SystemOneRefs: []string{"ts-r2-fault"},
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
@@ -613,13 +609,13 @@ func TestO3_AttachmentCountPinning(t *testing.T) {
 
 		if withPolicy {
 			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
-				ProjectID:     f.project.ID,
-				Name:          "o3-attach-check",
-				Enabled:       true,
-				Mode:          store.MessagePolicyModeEnforce,
-				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
-				ViolationRule: `message.attachment_count > 5`,
-				OnFailed:      store.MessagePolicyOutcomeReject,
+				ProjectID: f.project.ID,
+				Name:      "o3-attach-check",
+				Enabled:   true,
+				Mode:      store.MessagePolicyModeEnforce,
+				Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
+				Chain:     testChainSpec(`message.attachment_count > 5`, "", "", ""),
+				OnFailed:  store.MessagePolicyOutcomeReject,
 			})
 		}
 
@@ -1003,13 +999,13 @@ func TestSliceB_HumanTargetedGroupPostSkipsDefaultWake_PoliciesOn(t *testing.T) 
 	ctx := context.Background()
 	f := newMpgFixture(t, true)
 	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "reject-all-mention-delivery",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
-		ViolationRule: `true`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
+		ProjectID: f.project.ID,
+		Name:      "reject-all-mention-delivery",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
+		Chain:     testChainSpec(`true`, "", "", ""),
+		OnFailed:  store.MessagePolicyOutcomeReject,
 	})
 
 	humanCases := []struct {
