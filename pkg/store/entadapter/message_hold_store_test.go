@@ -1364,3 +1364,173 @@ func TestMessageHold_PrepareOrHoldSessionBranch_ClearsStaleReadyHoldKind(t *test
 	assert.Equal(t, store.MessageDispatchAwaitingSession, got.DispatchState)
 	assert.Equal(t, store.MessageHoldKindSession, got.HoldKind, "re-entering session hold via PrepareOrHoldMessage must clear stale hold_kind=ready")
 }
+
+// TestMessageHold_PrepareOrHoldMessage_RejectsExpiredExistingHoldUntil verifies
+// D4a (ptone/scion#10724): PrepareOrHoldMessage must not admit a message whose
+// existing hold_until <= now into awaiting_session even when the agent's hold
+// marker has a later HoldUntil > now.
+func TestMessageHold_PrepareOrHoldMessage_RejectsExpiredExistingHoldUntil(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+
+	// 1. Hold m1 with a 1m deadline, then claim it back to dispatched (retaining hold_until = T0+1m).
+	m1 := f.createDispatchedMsg(t, "expired-hold-row", 0)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 0, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	f.stampNoSession(t, m1.ID)
+	held1, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   m1.ID,
+		AgentID:     f.agentID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, held1)
+
+	claimed, err := f.cs.ClaimHeldMessages(ctx, f.agentID, 10)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	require.Equal(t, m1.ID, claimed[0].ID)
+
+	// 2. Advance past m1's hold_until, then seed an active hold marker via m2 (HoldUntil = T0+12m).
+	f.advance(2 * time.Minute)
+	m2 := f.createDispatchedMsg(t, "active-marker-row", time.Millisecond)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	f.stampNoSession(t, m2.ID)
+	held2, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   m2.ID,
+		AgentID:     f.agentID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     10 * time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, held2)
+
+	// 3. PrepareOrHoldMessage on m1 must NOT re-admit it to awaiting_session because m1.hold_until <= now.
+	prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	assert.False(t, prep.Held, "PrepareOrHoldMessage must not admit a row whose existing hold_until <= now")
+
+	got, err := f.cs.GetMessage(ctx, m1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, got.DispatchState, "expired-hold row must remain dispatched")
+}
+
+// TestMessageHold_PrepareOrHoldMessage_DoesNotOverwriteHoldLaunchIDOnAwaitingSession
+// verifies D4b (ptone/scion#10724): the non-held fallthrough in
+// PrepareOrHoldMessage must not overwrite hold_launch_id on a row that is
+// already in awaiting_session (or already bound to a delivery_id), preserving
+// the launch-incarnation check after an agent restart.
+func TestMessageHold_PrepareOrHoldMessage_DoesNotOverwriteHoldLaunchIDOnAwaitingSession(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+
+	// 1. Hold m1 under run-initial.
+	m1 := f.createDispatchedMsg(t, "held-before-restart", 0)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 0, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	f.stampNoSession(t, m1.ID)
+	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   m1.ID,
+		AgentID:     f.agentID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     10 * time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, held)
+
+	gotBefore, err := f.cs.GetMessage(ctx, m1.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.MessageDispatchAwaitingSession, gotBefore.DispatchState)
+	require.Equal(t, "run-initial", gotBefore.HoldLaunchID)
+
+	// 2. Simulate agent restart with a new RunID.
+	agentUID := uuid.MustParse(f.agentID)
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).SetRunID("run-restarted").Exec(ctx))
+
+	// 3. Call PrepareOrHoldMessage on the already-awaiting_session row.
+	prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	assert.False(t, prep.Held)
+
+	gotAfter, err := f.cs.GetMessage(ctx, m1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotAfter.DispatchState)
+	assert.Equal(t, "run-initial", gotAfter.HoldLaunchID, "PrepareOrHoldMessage must not overwrite hold_launch_id on an awaiting_session row")
+
+	// Also verify a row already bound to a delivery_id (delivering) is not overwritten.
+	m2 := f.createDispatchedMsg(t, "delivering-before-restart", time.Millisecond)
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).SetRunID("run-initial").Exec(ctx))
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	bindRes, err := f.cs.BindMessageDelivery(ctx, f.agentID, "deliv-1", []string{m2.ID}, f.currentTime())
+	require.NoError(t, err)
+	require.Equal(t, store.DeliveryBound, bindRes.Result)
+
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).SetRunID("run-restarted").Exec(ctx))
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 0, store.HoldQueueModeAny)
+	require.NoError(t, err)
+
+	gotM2, err := f.cs.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDelivering, gotM2.DispatchState)
+	assert.Equal(t, "run-initial", gotM2.HoldLaunchID, "PrepareOrHoldMessage must not overwrite hold_launch_id on a delivering row")
+}
+
+// TestMessageHold_RenewAgentRedriveLease_RefusesExpiredLease verifies D5
+// (ptone/scion#10724): RenewAgentRedriveLease must refuse to renew a lease
+// whose ClaimUntil <= now even when ClaimOwner still matches ownerID (for
+// example after an unleased ClaimHeldMessages claimed rows during the expired
+// window).
+func TestMessageHold_RenewAgentRedriveLease_RefusesExpiredLease(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+
+	m1 := f.createDispatchedMsg(t, "lease-expire-1", 0)
+	m2 := f.createDispatchedMsg(t, "lease-expire-2", time.Millisecond)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	f.stampNoSession(t, m1.ID)
+	held1, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   m1.ID,
+		AgentID:     f.agentID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     10 * time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, held1)
+
+	res2, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m2.ID, 100, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	require.True(t, res2.Held)
+
+	// Replica A acquires the lease with a 30s TTL.
+	ok, err := f.cs.AcquireAgentRedriveLease(ctx, f.agentID, "replica-a", 30*time.Second)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Advance past the 30s TTL so the lease expires while ClaimOwner is still "replica-a".
+	f.advance(31 * time.Second)
+
+	// During the expired window, an unleased caller legally claims m1 (m2 remains held).
+	unleased1, err := f.cs.ClaimHeldMessages(ctx, f.agentID, 1)
+	require.NoError(t, err)
+	require.Len(t, unleased1, 1)
+	assert.Equal(t, m1.ID, unleased1[0].ID)
+
+	// Replica A must NOT be able to resurrect its expired lease.
+	renewed, err := f.cs.RenewAgentRedriveLease(ctx, f.agentID, "replica-a", time.Minute)
+	require.NoError(t, err)
+	assert.False(t, renewed, "RenewAgentRedriveLease must refuse to renew an expired lease")
+
+	// Because the lease was not resurrected, an unleased caller can still claim m2.
+	unleased2, err := f.cs.ClaimHeldMessages(ctx, f.agentID, 1)
+	require.NoError(t, err)
+	require.Len(t, unleased2, 1)
+	assert.Equal(t, m2.ID, unleased2[0].ID)
+}
