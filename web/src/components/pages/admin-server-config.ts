@@ -49,10 +49,10 @@ import {
 } from '../../shared/settings-save-errors.js';
 import {
   dirtySectionsPayload,
-  payloadLeaves,
+  filterPayloadToScope,
   revisionsFromMetadata,
-  sectionOfPath,
 } from '../../shared/settings-dirty.js';
+export { filterPayloadToScope } from '../../shared/settings-dirty.js';
 import { diffPayload } from '../../shared/settings-diff.js';
 import type {
   SettingsConflict,
@@ -1529,10 +1529,10 @@ function stripInstanceRemovedStorageOverrides(
  * Page scope determining which tabs, sections, save payload keys, save
  * blockers, and extra loaders are active on a settings page.
  *
- * Subclasses (such as Operations Settings, and later Access Settings) inherit
- * the entire form engine and override `scope`.
+ * Subclasses (Access Settings, Operations Settings) inherit the entire form
+ * engine and override `scope`.
  */
-export type ServerConfigScope = 'configuration' | 'operations';
+export type ServerConfigScope = 'configuration' | 'access' | 'operations';
 
 export interface ServerConfigBlocker {
   id: string;
@@ -1611,6 +1611,15 @@ export const SERVER_CONFIG_PAGE_META: Record<ServerConfigScope, ServerConfigPage
     showMovedNotice: true,
     claimUnownedBannerKeys: true,
   },
+  access: {
+    icon: 'key',
+    title: 'Access Settings',
+    shortTitle: 'Access Settings',
+    description:
+      'Who can sign in to this hub, and what agents and Runtime Brokers are allowed to reach. Saving here updates only the settings on this page.',
+    showVersionHeader: false,
+    showMovedNotice: false,
+  },
   operations: {
     icon: 'toggles',
     title: 'Operations Settings',
@@ -1621,84 +1630,6 @@ export const SERVER_CONFIG_PAGE_META: Record<ServerConfigScope, ServerConfigPage
     showMovedNotice: false,
   },
 };
-
-/**
- * Filters a server-config PUT payload down to the dotted koanf keys/prefixes
- * owned by the active page scope (`allowedKeys`).
- *
- * - Keeps any value whose dotted path matches an entry in `allowedKeys`
- *   (exact match `path === key` or descendant `path.startsWith(key + '.')`).
- * - Drops empty intermediate plain objects created by filtering out all of
- *   their children, while preserving an explicit empty object at an allowed
- *   key (e.g. `runtimes: {}`, `profiles: {}`, `harness_configs: {}`).
- * - Filters `expected_revisions` so only sections that still have at least
- *   one key in the filtered payload are included.
- */
-export function filterPayloadToScope(
-  payload: Record<string, unknown>,
-  allowedKeys: readonly string[],
-  sectionKoanfPaths?: Record<string, readonly string[]> | null
-): Record<string, unknown> {
-  const exactOrPrefix = (path: string): boolean =>
-    allowedKeys.some((k) => path === k || path.startsWith(`${k}.`));
-  const hasDescendant = (path: string): boolean =>
-    allowedKeys.some((k) => k.startsWith(`${path}.`));
-
-  const filterObj = (
-    obj: Record<string, unknown>,
-    prefix: string
-  ): Record<string, unknown> | undefined => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj)) {
-      if (prefix === '' && k === 'expected_revisions') continue;
-      if (v === undefined) continue;
-      const path = prefix === '' ? k : `${prefix}.${k}`;
-      if (exactOrPrefix(path)) {
-        out[k] = v;
-        continue;
-      }
-      if (hasDescendant(path) && typeof v === 'object' && v !== null && !Array.isArray(v)) {
-        const sub = filterObj(v as Record<string, unknown>, path);
-        if (sub && Object.keys(sub).length > 0) {
-          out[k] = sub;
-        }
-      }
-    }
-    return out;
-  };
-
-  const filtered = filterObj(payload, '') ?? {};
-
-  const rawRevs = payload.expected_revisions;
-  if (rawRevs && typeof rawRevs === 'object' && !Array.isArray(rawRevs)) {
-    const keptSections = new Set<string>();
-    if (sectionKoanfPaths) {
-      const koanf = new Set(Object.values(sectionKoanfPaths).flat());
-      for (const leafPath of payloadLeaves(filtered, koanf).keys()) {
-        const sec = sectionOfPath(leafPath, sectionKoanfPaths);
-        if (sec) keptSections.add(sec);
-      }
-    }
-    // DB-only top-level sections have no KoanfPaths in the schema registry.
-    for (const topKey of Object.keys(filtered)) {
-      keptSections.add(topKey);
-    }
-    const filteredRevs: Record<string, number> = {};
-    for (const [sec, rev] of Object.entries(rawRevs as Record<string, number>)) {
-      if (
-        keptSections.has(sec) ||
-        (!sectionKoanfPaths && allowedKeys.some((k) => k === sec || k.startsWith(`${sec}.`)))
-      ) {
-        filteredRevs[sec] = rev;
-      }
-    }
-    if (Object.keys(filteredRevs).length > 0) {
-      filtered.expected_revisions = filteredRevs;
-    }
-  }
-
-  return filtered;
-}
 
 const LIFECYCLE_PAYLOAD_KEYS: readonly string[] = [
   'server.hub.soft_delete_retention',
@@ -1767,16 +1698,6 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           render: (host) => host.renderQuotasSection(),
           payloadKeys: ['quotas'],
         },
-        {
-          id: 'general.agent_secrets',
-          render: (host) => host.renderAgentSecretsSection(),
-          payloadKeys: ['agent_secrets'],
-        },
-        {
-          id: 'general.broker_policy',
-          render: (host) => host.renderBrokerPolicySection(),
-          payloadKeys: ['broker_policy'],
-        },
       ],
     },
     {
@@ -1793,7 +1714,6 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
             'server.hub.monitoring_dashboard_url',
             'server.hub.read_timeout',
             'server.hub.write_timeout',
-            'server.hub.admin_emails',
             'server.notification_channels',
           ],
           bannerKeys: ['server.hub.content_url'],
@@ -1818,12 +1738,6 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           id: 'hub.message_broker',
           render: (host) => host.renderMessageBrokerSection(),
           payloadKeys: ['server.message_broker'],
-        },
-        {
-          id: 'hub.cross_project_messaging',
-          render: (host) => host.renderCrossProjectMessagingSection(),
-          payloadKeys: [],
-          loads: [(host) => host.loadMessagingSettings()],
         },
       ],
     },
@@ -1901,9 +1815,11 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
         },
       ],
     },
+  ],
+  access: [
     {
-      id: 'auth',
-      label: 'Authentication',
+      id: 'signin',
+      label: 'Sign-in',
       sections: [
         {
           id: 'auth.access',
@@ -1916,6 +1832,16 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           },
         },
         {
+          id: 'auth.admin_emails',
+          render: (host) => host.renderAdminEmailsSection(),
+          payloadKeys: ['server.hub.admin_emails'],
+        },
+        {
+          id: 'auth.oauth',
+          render: (host) => host.renderAuthOAuthSection(),
+          payloadKeys: ['server.oauth'],
+        },
+        {
           id: 'auth.dev',
           render: (host) => host.renderAuthDevSection(),
           payloadKeys: [
@@ -1925,9 +1851,31 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           ],
         },
         {
-          id: 'auth.oauth',
-          render: (host) => host.renderAuthOAuthSection(),
-          payloadKeys: ['server.oauth'],
+          id: 'auth.federation_link',
+          render: (host) => host.renderFederationLinkCard(),
+          payloadKeys: [],
+        },
+      ],
+    },
+    {
+      id: 'agent-access',
+      label: 'Agent & Broker Access',
+      sections: [
+        {
+          id: 'general.agent_secrets',
+          render: (host) => host.renderAgentSecretsSection(),
+          payloadKeys: ['agent_secrets'],
+        },
+        {
+          id: 'hub.cross_project_messaging',
+          render: (host) => host.renderCrossProjectMessagingSection(),
+          payloadKeys: [],
+          loads: [(host) => host.loadMessagingSettings()],
+        },
+        {
+          id: 'general.broker_policy',
+          render: (host) => host.renderBrokerPolicySection(),
+          payloadKeys: ['broker_policy'],
         },
       ],
     },
@@ -2251,12 +2199,6 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private telemetryHubEnabled: boolean | null = null;
   private loadedTelemetryHubEnabled: boolean | null = null;
   @state() private telemetryHubReportInterval = '';
-  /**
-   * Stored telemetry.local, kept only so a file-mode save (which replaces the
-   * whole telemetry object) writes it back unchanged. No UI edits it: nothing
-   * reads these keys (ptone/scion#4103).
-   */
-  private storedTelemetryLocal: V1TelemetryLocalConfig | undefined;
 
   // Message Broker
   @state() private messageBrokerEnabled = false;
@@ -3131,6 +3073,35 @@ export class ScionPageAdminServerConfig extends LitElement {
       color: var(--scion-text-muted, #64748b);
       margin-left: 0.25rem;
     }
+
+    .federation-link-card {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 1rem 1.25rem;
+      background: var(--scion-bg-subtle, #f8fafc);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      border-radius: var(--scion-radius-lg, 0.75rem);
+      margin-bottom: 1.5rem;
+    }
+
+    .federation-link-card sl-icon {
+      font-size: 1.25rem;
+      color: var(--scion-primary, #3b82f6);
+      flex-shrink: 0;
+    }
+
+    .federation-link-card-body {
+      flex: 1;
+      font-size: 0.875rem;
+      color: var(--scion-text, #1e293b);
+    }
+
+    .federation-link-card-desc {
+      margin-top: 0.15rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, #64748b);
+    }
   `;
 
   private get pageMeta(): ServerConfigPageMeta {
@@ -3621,7 +3592,6 @@ export class ScionPageAdminServerConfig extends LitElement {
 
     // Telemetry
     const tel = data.telemetry;
-    this.storedTelemetryLocal = tel?.local;
     this.telemetryEnabled = tel?.enabled ?? null;
     this.telemetryEnforced = tel?.enforced === true;
     this.telemetryEnforcedWarning = data.telemetry_enforced_warning || '';
@@ -4933,10 +4903,6 @@ export class ScionPageAdminServerConfig extends LitElement {
       if (hasDefinedValue(hub)) telemetry.hub = hub;
     }
     if (Object.keys(telemetry).length > 0) {
-      // Echo stored telemetry.local unchanged in buildFilePayload() for
-      // backward compatibility with hubs that replaced the whole telemetry
-      // object (ptone/scion#4103); current hubs deep-merge telemetry.
-      if (this.storedTelemetryLocal) telemetry.local = this.storedTelemetryLocal;
       payload.telemetry = telemetry;
     }
 
@@ -5812,6 +5778,11 @@ export class ScionPageAdminServerConfig extends LitElement {
         <div class="moved-notice-body">
           <strong>Some settings have moved.</strong> Server Config now covers how the hub is built.
           <ul>
+            <li>
+              Sign-in (Authentication, Admin Emails), GCP Identity, Agent Secrets, Cross-Project
+              Agent Messaging, and Runtime Broker Policy &rarr;
+              <a href="/admin/access-settings">Access Settings</a>
+            </li>
             <li>
               Agent Lifecycle, Chat and Decision retention, Telemetry (Cloud Export &amp; Hub
               Reporting), Hub Observability Export, and Experiments &rarr;
@@ -7083,21 +7054,10 @@ export class ScionPageAdminServerConfig extends LitElement {
             )}
           </div>
           <div class="form-field full-width">
-            <label>Admin Emails</label>
-            <span class="hint"
-              >Comma-separated list of email addresses to auto-promote to admin</span
+            <span class="hint" data-admin-emails-moved-hint
+              >Admin Emails moved to
+              <a href="/admin/access-settings">Access Settings &rarr; Sign-in</a>.</span
             >
-            ${this.renderFieldValue(
-              'server.hub.admin_emails',
-              this.hubAdminEmails,
-              html`${this.renderEnvBadge('server.hub.admin_emails')}<sl-input
-                  value=${this.hubAdminEmails}
-                  placeholder="admin@example.com, ops@example.com"
-                  @sl-input=${(e: Event) => {
-                    this.hubAdminEmails = (e.target as HTMLInputElement).value;
-                  }}
-                ></sl-input>`
-            )}
           </div>
         </div>
       </div>
@@ -9923,6 +9883,53 @@ export class ScionPageAdminServerConfig extends LitElement {
             ${this.renderDefaultUserRoleControl()}
           </div>
         </div>
+      </div>
+    `;
+  }
+
+  /** @internal */
+  renderAdminEmailsSection() {
+    return html`
+      <div class="section">
+        <h3 class="section-title">Admin Emails</h3>
+        <div class="form-grid">
+          <div class="form-field full-width">
+            <label>Admin Emails</label>
+            <span class="hint"
+              >Comma-separated list of email addresses to auto-promote to admin. Stored in the
+              <code>access</code> section alongside User Access Mode and Authorized Domains.</span
+            >
+            ${this.renderFieldValue(
+              'server.hub.admin_emails',
+              this.hubAdminEmails,
+              html`${this.renderEnvBadge('server.hub.admin_emails')}<sl-input
+                  value=${this.hubAdminEmails}
+                  placeholder="admin@example.com, ops@example.com"
+                  @sl-input=${(e: Event) => {
+                    this.hubAdminEmails = (e.target as HTMLInputElement).value;
+                  }}
+                ></sl-input>`
+            )}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /** @internal */
+  renderFederationLinkCard() {
+    return html`
+      <div class="federation-link-card" data-federation-link-card>
+        <sl-icon name="globe"></sl-icon>
+        <div class="federation-link-card-body">
+          <strong>External identity issuers and visitor grants</strong>
+          <div class="federation-link-card-desc">
+            OIDC / JWT trusted issuers and project visitor grants are configured on Federation.
+          </div>
+        </div>
+        <sl-button href="/admin/federation" size="small" variant="default">
+          Open Federation
+        </sl-button>
       </div>
     `;
   }

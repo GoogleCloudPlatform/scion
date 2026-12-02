@@ -149,6 +149,7 @@ const ADMIN_GROUPS: AdminGroup[] = [
     id: 'access',
     title: 'Access & Identity',
     items: [
+      { path: '/admin/access-settings', label: 'Access Settings', icon: 'key' },
       { path: '/admin/users', label: 'Users', icon: 'people' },
       { path: '/admin/groups', label: 'Groups', icon: 'diagram-3' },
       { path: '/admin/roles', label: 'Roles', icon: 'shield-lock' },

@@ -1232,9 +1232,9 @@ export class ScionPageAdminRoleBindings extends LitElement {
         </td>
         <td>
           ${managedByDefaultRole
-            ? html`<a class="managed-binding-link" href="/admin/server-config">
-                <sl-icon name="gear"></sl-icon>
-                Server Config
+            ? html`<a class="managed-binding-link" href="/admin/access-settings">
+                <sl-icon name="key"></sl-icon>
+                Access Settings
               </a>`
             : html`<sl-icon-button
                   name="arrow-repeat"
