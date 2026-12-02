@@ -155,3 +155,33 @@ describe('renderFragment', () => {
     expect(sanitizeCalls[0]).toHaveLength(1);
   });
 });
+
+describe('renderInertFragment', () => {
+  it('produces the same markup as render without adopting into document', () => {
+    const adoptSpy = vi.spyOn(document, 'adoptNode');
+    try {
+      for (const md of SAMPLES) {
+        const fragment = renderer.renderInertFragment(md);
+        expect(serialize(fragment), md).toBe(renderer.render(md));
+      }
+      expect(adoptSpy).not.toHaveBeenCalled();
+    } finally {
+      adoptSpy.mockRestore();
+    }
+  });
+
+  it('sanitizes once with RETURN_DOM_FRAGMENT and leaves nothing disallowed', () => {
+    sanitizeCalls.length = 0;
+    const adoptSpy = vi.spyOn(document, 'adoptNode');
+    try {
+      const md = '[a](javascript:alert(1)) <script>alert(1)</script> <img src=x onerror=alert(1)>';
+      const fragment = renderer.renderInertFragment(md, { sameOriginImagesOnly: true });
+      expect(adoptSpy).not.toHaveBeenCalled();
+      expect(disallowedLeft(fragment)).toEqual([]);
+      expect(sanitizeCalls).toHaveLength(1);
+      expect(sanitizeCalls[0][1]).toEqual({ RETURN_DOM_FRAGMENT: true });
+    } finally {
+      adoptSpy.mockRestore();
+    }
+  });
+});
