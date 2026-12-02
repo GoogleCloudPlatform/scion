@@ -318,6 +318,46 @@ describe('trajectory-atif utilities', () => {
       expect(terminated).toBe(true);
     });
 
+    it('enforces maxNodes on in-process decode and propagates node_count from Web Worker', async () => {
+      const extraBlob = Array.from({ length: 200 }, (_, i) => ({ idx: i }));
+      const raw = new TextEncoder().encode(
+        JSON.stringify({
+          schema_version: 'ATIF-v1.8',
+          steps: [{ step_id: 1, source: 'agent', extra: { blob: extraBlob } }],
+        })
+      );
+      await expect(decodeAtifPayload(raw, 'identity', { maxNodes: 100 })).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'node_count',
+      } satisfies Partial<AtifTooLargeError>);
+
+      let postedMaxNodes: number | undefined;
+      class NodeCapWorker {
+        onmessage: ((e: MessageEvent) => void) | null = null;
+        onerror: ((e: ErrorEvent) => void) | null = null;
+        postMessage(req: { maxNodes?: number }): void {
+          postedMaxNodes = req.maxNodes;
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: {
+                ok: false,
+                tooLargeReason: 'node_count',
+                message: 'ATIF trajectory exceeds the browser viewer limit of 100 JSON nodes',
+              },
+            } as MessageEvent);
+          });
+        }
+        terminate(): void {}
+      }
+      vi.stubGlobal('Worker', NodeCapWorker);
+
+      await expect(decodeAtifPayload(raw, 'identity', { maxNodes: 100 })).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'node_count',
+      } satisfies Partial<AtifTooLargeError>);
+      expect(postedMaxNodes).toBe(100);
+    });
+
     it('rejects invalid JSON or payloads missing steps', async () => {
       const badJson = new TextEncoder().encode('{not-json');
       await expect(decodeAtifPayload(badJson, 'identity')).rejects.toThrow(/Failed to parse ATIF/);

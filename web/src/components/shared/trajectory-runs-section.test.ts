@@ -670,5 +670,76 @@ describe('scion-trajectory-runs-section', () => {
       expect(el.shadowRoot!.querySelector('[data-testid="run-status-unknown"]')).not.toBeNull();
     });
     expect(el.shadowRoot!.querySelector('[data-testid="run-sessions-empty"]')).toBeNull();
+
+    // Header badge and run card status attribute must reflect the sessions response status
+    const runCard = el.shadowRoot!.querySelector('[data-testid="trajectory-converted-run"]');
+    expect(runCard?.getAttribute('data-conversion-status')).toBe('unknown');
+    const badge = runCard?.querySelector('[data-testid="run-status-badge"]');
+    expect(badge?.textContent?.trim()).toBe('Unknown');
+    expect(badge?.getAttribute('variant')).toBe('warning');
+    expect(runCard?.querySelector('[data-testid="run-toggle-sessions-btn"]')).toBeNull();
+  });
+
+  it('syncs the run header badge to Parse failed when a converted run sessions response reports parse_failed', async () => {
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/api/v1/agents/agent-1/trajectory/runs') {
+        return Promise.resolve(
+          jsonResponse({
+            agent_id: 'agent-1',
+            project_id: 'proj-1',
+            runs: [
+              {
+                run_id: 'run-race-fail',
+                harness: 'claude',
+                conversion_status: 'converted',
+                parser_version: 'p1',
+                inventory_seq: 1,
+                segment_count: 1,
+                raw_bytes: 100,
+              },
+            ],
+          })
+        );
+      }
+      if (input === '/api/v1/agents/agent-1/trajectory/runs/run-race-fail/sessions') {
+        return Promise.resolve(
+          jsonResponse({
+            agent_id: 'agent-1',
+            project_id: 'proj-1',
+            run_id: 'run-race-fail',
+            harness: 'claude',
+            conversion_status: 'parse_failed',
+            parser_version: 'p2',
+            inventory_seq: 2,
+            failure_reason: 'corrupt session manifest',
+            sessions: [],
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${input}`));
+    });
+
+    const el = document.createElement(
+      'scion-trajectory-runs-section'
+    ) as ScionTrajectoryRunsSection;
+    el.agentId = 'agent-1';
+    container.appendChild(el);
+    await el.loadIfNeeded();
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="run-status-parse-failed"]')
+      ).not.toBeNull();
+    });
+
+    const runCard = el.shadowRoot!.querySelector('[data-testid="trajectory-converted-run"]');
+    expect(runCard?.getAttribute('data-conversion-status')).toBe('parse_failed');
+    const badge = runCard?.querySelector('[data-testid="run-status-badge"]');
+    expect(badge?.textContent?.trim()).toBe('Parse failed');
+    expect(badge?.getAttribute('variant')).toBe('danger');
+    expect(runCard?.querySelector('[data-testid="run-failure-reason"]')?.textContent).toContain(
+      'corrupt session manifest'
+    );
+    expect(runCard?.querySelector('[data-testid="run-toggle-sessions-btn"]')).toBeNull();
   });
 });

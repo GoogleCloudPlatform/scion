@@ -28,11 +28,30 @@ import type {
   TrajectorySessionATIFDownloadResponse,
 } from '../shared/types.js';
 import type { AtifStep, AtifSubagentTrajectoryRef, AtifTrajectory } from '../shared/atif-types.js';
-import type {
-  AtifTooLargeReason,
-  AtifWorkerRequest,
-  AtifWorkerResponse,
-} from './atif-parse-worker.js';
+import type { AtifWorkerRequest, AtifWorkerResponse } from './atif-parse-worker.js';
+import {
+  AtifTooLargeError,
+  MAX_ATIF_DECOMPRESSED_BYTES,
+  MAX_ATIF_JSON_NODES,
+  MAX_ATIF_STEPS,
+  countJsonNodesBounded,
+  gunzipBytes,
+  isGzipBytes,
+  parseAndValidateAtifPayload,
+  type AtifTooLargeReason,
+} from './atif-parse-core.js';
+
+export {
+  AtifTooLargeError,
+  MAX_ATIF_DECOMPRESSED_BYTES,
+  MAX_ATIF_JSON_NODES,
+  MAX_ATIF_STEPS,
+  countJsonNodesBounded,
+  gunzipBytes,
+  isGzipBytes,
+  parseAndValidateAtifPayload,
+  type AtifTooLargeReason,
+};
 
 /** Default maximum characters rendered before requiring an explicit Expand click. */
 export const DEFAULT_MAX_RENDER_CHARS = 2_000;
@@ -45,12 +64,6 @@ export const DEFAULT_STEPS_PAGE_SIZE = 50;
 
 /** Maximum compressed HTTP body accepted by the in-browser viewer (16 MiB). */
 export const MAX_ATIF_COMPRESSED_BYTES = 16 * 1024 * 1024;
-
-/** Maximum decompressed ATIF JSON size accepted in-browser (32 MiB). */
-export const MAX_ATIF_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
-
-/** Maximum ATIF step count accepted by the in-browser viewer. */
-export const MAX_ATIF_STEPS = 50_000;
 
 /** Maximum wall-clock milliseconds allowed for Worker gunzip + JSON.parse. */
 export const ATIF_PARSE_TIMEOUT_MS = 10_000;
@@ -66,16 +79,6 @@ export class TrajectoryApiError extends Error {
     this.name = 'TrajectoryApiError';
     this.status = status;
     this.kind = status === 403 ? 'forbidden' : status === 404 ? 'not_found' : 'error';
-  }
-}
-
-export class AtifTooLargeError extends Error {
-  readonly reason: AtifTooLargeReason;
-
-  constructor(reason: AtifTooLargeReason, message: string) {
-    super(message);
-    this.name = 'AtifTooLargeError';
-    this.reason = reason;
   }
 }
 
@@ -108,6 +111,7 @@ export interface FetchSessionDownloadOptions {
 export interface DecodeAtifOptions {
   maxDecompressedBytes?: number;
   maxSteps?: number;
+  maxNodes?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -223,11 +227,6 @@ export function isSafeDownloadUrl(rawUrl: string): boolean {
   }
 }
 
-/** Returns true if bytes begin with the RFC 1952 gzip magic header (0x1f 0x8b). */
-export function isGzipBytes(bytes: Uint8Array): boolean {
-  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
-}
-
 /**
  * Streams an HTTP response body up to maxBytes, aborting/cancelling the reader
  * immediately if the payload exceeds the cap.
@@ -295,61 +294,12 @@ export async function readBoundedResponseBytes(
   return out;
 }
 
-/**
- * Decompresses a gzip byte buffer using the Web Streams DecompressionStream API
- * with an upper bound on decompressed output size to guard against gzip bombs.
- */
-export async function gunzipBytes(
-  bytes: Uint8Array,
-  maxBytes = MAX_ATIF_DECOMPRESSED_BYTES
-): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('This browser does not support gzip decompression (DecompressionStream)');
-  }
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller): void {
-      controller.enqueue(bytes);
-      controller.close();
-    },
-  });
-  const decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
-  const reader = decompressedStream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-
-  try {
-    for (;;) {
-      const result: ReadableStreamReadResult<unknown> = await reader.read();
-      if (result.done) break;
-      if (!(result.value instanceof Uint8Array) || result.value.byteLength === 0) continue;
-      total += result.value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new AtifTooLargeError(
-          'decompressed_size',
-          `Decompressed ATIF trajectory exceeds browser viewer limit (${formatNumber(maxBytes)} bytes)`
-        );
-      }
-      chunks.push(result.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
 function decodeAtifInWorker(
   rawBytes: Uint8Array,
   contentEncoding: string | undefined,
   maxDecompressedBytes: number,
   maxSteps: number,
+  maxNodes: number,
   timeoutMs: number,
   signal?: AbortSignal
 ): Promise<AtifTrajectory> {
@@ -435,58 +385,10 @@ function decodeAtifInWorker(
       contentEncoding,
       maxDecompressedBytes,
       maxSteps,
+      maxNodes,
     };
     worker.postMessage(req, [transferable.buffer]);
   });
-}
-
-async function decodeAtifInProcess(
-  rawBytes: Uint8Array,
-  contentEncoding: string | undefined,
-  maxDecompressedBytes: number,
-  maxSteps: number
-): Promise<AtifTrajectory> {
-  const encoding = (contentEncoding ?? '').trim().toLowerCase();
-  const shouldGunzip = isGzipBytes(rawBytes);
-
-  let jsonBytes: Uint8Array;
-  if (shouldGunzip) {
-    jsonBytes = await gunzipBytes(rawBytes, maxDecompressedBytes);
-  } else if (encoding === 'gzip' && rawBytes.byteLength === 0) {
-    throw new Error('ATIF payload is empty');
-  } else {
-    if (rawBytes.byteLength > maxDecompressedBytes) {
-      throw new AtifTooLargeError(
-        'decompressed_size',
-        `ATIF trajectory exceeds browser viewer limit (${formatNumber(maxDecompressedBytes)} bytes)`
-      );
-    }
-    jsonBytes = rawBytes;
-  }
-
-  const text = new TextDecoder('utf-8', { fatal: false }).decode(jsonBytes);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : 'invalid JSON';
-    throw new Error(`Failed to parse ATIF JSON: ${detail}`, { cause: err });
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('ATIF payload must be a JSON object');
-  }
-  const obj = parsed as Record<string, unknown>;
-  if (!Array.isArray(obj.steps)) {
-    throw new Error('ATIF payload is missing a steps array');
-  }
-  if (obj.steps.length > maxSteps) {
-    throw new AtifTooLargeError(
-      'step_count',
-      `ATIF trajectory has ${formatNumber(obj.steps.length)} steps, exceeding the browser viewer limit of ${formatNumber(maxSteps)} steps`
-    );
-  }
-  return obj as AtifTrajectory;
 }
 
 /**
@@ -507,6 +409,7 @@ export async function decodeAtifPayload(
 
   const maxDecompressedBytes = opts.maxDecompressedBytes ?? MAX_ATIF_DECOMPRESSED_BYTES;
   const maxSteps = opts.maxSteps ?? MAX_ATIF_STEPS;
+  const maxNodes = opts.maxNodes ?? MAX_ATIF_JSON_NODES;
   const timeoutMs = opts.timeoutMs ?? ATIF_PARSE_TIMEOUT_MS;
 
   if (typeof Worker !== 'undefined') {
@@ -515,12 +418,18 @@ export async function decodeAtifPayload(
       contentEncoding,
       maxDecompressedBytes,
       maxSteps,
+      maxNodes,
       timeoutMs,
       opts.signal
     );
   }
 
-  return decodeAtifInProcess(rawBytes, contentEncoding, maxDecompressedBytes, maxSteps);
+  return parseAndValidateAtifPayload(rawBytes, {
+    contentEncoding,
+    maxDecompressedBytes,
+    maxSteps,
+    maxNodes,
+  });
 }
 
 /**
