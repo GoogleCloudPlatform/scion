@@ -1613,7 +1613,7 @@ func (s *AgentStore) CountAgents(ctx context.Context, filter store.AgentFilter) 
 }
 
 // agentMemberSelectFields is the exact SQL column list ListAgentMembers
-// selects: precisely the fields agentResource (pkg/hub/capabilities.go)
+// selects: precisely the fields agentResource (pkg/hub/authz_capabilities.go)
 // reads (ID, OwnerID, ProjectID, Labels, Ancestry), plus Phase, Created,
 // Updated and LastActivityEvent for positioning (pkg/store/agentsort) and
 // stats. This list, not a separately maintained one, is the projection's

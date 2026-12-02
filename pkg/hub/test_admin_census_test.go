@@ -153,7 +153,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"authorize_message.go:checkEffectiveMembership:GetEffectiveGroups":                                       censusClamped,
 	"authorize_message.go:checkEffectiveMembership:ListRoleBindingsForPrincipal":                             censusClamped,
 	"authorize_message.go:checkEffectiveMembership:ListRoleBindingsForPrincipals":                            censusClamped,
-	"authz_list_helpers.go:resolveUserOwnerProjectIDsOrError:ListRoleBindingsForPrincipal":                   censusClamped,
+	"server_list_helpers.go:resolveUserOwnerProjectIDsOrError:ListRoleBindingsForPrincipal":                  censusClamped,
 	"chat_membership.go:chatMemberProjectIDs:GetEffectiveGroups":                                             censusClamped,
 	"chat_membership.go:chatMemberProjectIDs:ListRoleBindingsForPrincipal":                                   censusClamped,
 	"chat_membership.go:chatMemberProjectIDs:ListRoleBindingsForPrincipals":                                  censusClamped,

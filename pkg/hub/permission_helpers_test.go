@@ -162,8 +162,8 @@ func parseNonTestGoFiles(dir string) ([]*ast.File, error) {
 // nonRouteCallSites maps a registry row ID to the functions that check it.
 var nonRouteCallSites = map[string][]permissionCallSite{
 	"agent.message": {
-		{"authorize_message.go", "AuthzService.uatMessageGate"},
-		{"authorize_message.go", "AuthzService.messageAncestorProjectAccess"},
+		{"authz_message_gates.go", "AuthzService.uatMessageGate"},
+		{"authz_message_gates.go", "AuthzService.messageAncestorProjectAccess"},
 		{"authorize_message.go", "Server.authorizeUserToAgent"},
 	},
 	"hub.auth_reset.execute": {{"agent_scope_reissue.go", "Server.authorizeScopeReissue"}},

@@ -90,7 +90,7 @@ var ProjectTargetApplicability = map[string]bool{
 	// Resource (createGroup uses Resource{Type:"group"} with no ParentID;
 	// project_agents groups are auto-created internally with no Decide call
 	// at all) and are reviewed false. read/update/delete/addMember/
-	// removeMember are reviewed true: groupResource (capabilities.go) sets
+	// removeMember are reviewed true: groupResource (authz_capabilities.go) sets
 	// ParentType="project" for project_agents groups, and BOTH real
 	// enforcement (updateGroup/deleteGroup/addGroupMember/removeGroupMember
 	// each call s.authorize against that exact resource) AND capability
@@ -120,10 +120,10 @@ var ProjectTargetApplicability = map[string]bool{
 	// CapabilityScope action) is never evaluated per-instance — all three
 	// stay reviewed false. read/delete/verify/assign are CapabilityResource:
 	// each authorizes against the EXISTING service account
-	// (gcpServiceAccountResource, capabilities.go), whose own
+	// (gcpServiceAccountResource, authz_capabilities.go), whose own
 	// ParentType/ParentID is a project scope whenever sa.Scope ==
 	// store.ScopeProject. ComputeCapabilities/ComputeCapabilitiesBatch
-	// (capabilities.go) evaluate every ResourceActions["gcp_service_account"]
+	// (authz_capabilities.go) evaluate every ResourceActions["gcp_service_account"]
 	// entry — read, delete, verify, assign — against that exact
 	// project-parented resource today (getGCPServiceAccount,
 	// listGCPServiceAccounts, handlers_gcp_identity_scoped.go), so all four
