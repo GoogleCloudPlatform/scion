@@ -436,6 +436,11 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 			costSource = &src
 		}
 
+		inputDerivation := ev.InputDerivation
+		identityAmbiguous := ev.IdentityAmbiguous
+		sourceOccurrence := ev.SourceOccurrence
+		sourceEventID := ev.SourceEventID
+
 		storeEv := &store.UsageEvent{
 			HubID:                effectiveHubID,
 			EventID:              ev.EventID,
@@ -470,6 +475,10 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 			ProducerEpoch:        ev.ProducerEpoch,
 			ProducerSeq:          ev.ProducerSeq,
 			Anomalous:            anomalous,
+			InputDerivation:      &inputDerivation,
+			IdentityAmbiguous:    &identityAmbiguous,
+			SourceOccurrence:     &sourceOccurrence,
+			SourceEventID:        &sourceEventID,
 		}
 		if storeEv.BrokerID == "" && brokerID != "" {
 			storeEv.BrokerID = brokerID

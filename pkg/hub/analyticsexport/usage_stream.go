@@ -66,6 +66,10 @@ func UsageExportRecordFromStore(ev *store.UsageEvent) telemetrycontract.UsageExp
 		Anomalous:            ev.Anomalous,
 		ChargedGroupIDs:      ev.ChargedGroupIDs,
 		RelocatedFromHubID:   ev.RelocatedFromHubID,
+		InputDerivation:      ev.InputDerivation,
+		IdentityAmbiguous:    ev.IdentityAmbiguous,
+		SourceOccurrence:     ev.SourceOccurrence,
+		SourceEventID:        ev.SourceEventID,
 	}
 	return rec.Normalize()
 }

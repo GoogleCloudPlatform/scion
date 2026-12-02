@@ -768,6 +768,10 @@ def make_usage_event(
         "anomalous": False,
         "charged_group_ids": [],
         "relocated_from_hub_id": None,
+        "input_derivation": None,
+        "identity_ambiguous": None,
+        "source_occurrence": None,
+        "source_event_id": None,
         "_PARTITIONTIME": pt,
     }
 

@@ -24,6 +24,7 @@ import (
 
 func strPtr(s string) *string { return &s }
 func i64Ptr(v int64) *int64   { return &v }
+func boolPtr(v bool) *bool    { return &v }
 
 func TestUsageExportRecordV1_Golden(t *testing.T) {
 	tests := []struct {
@@ -70,6 +71,10 @@ func TestUsageExportRecordV1_Golden(t *testing.T) {
 				Anomalous:            true,
 				ChargedGroupIDs:      []string{"grp-a", "grp-b"},
 				RelocatedFromHubID:   strPtr("hub-old"),
+				InputDerivation:      strPtr("derived"),
+				IdentityAmbiguous:    boolPtr(true),
+				SourceOccurrence:     i64Ptr(2),
+				SourceEventID:        strPtr("src-001"),
 			},
 			goldenFile: "usage_export_record_v1_full.golden.json",
 		},
@@ -128,8 +133,8 @@ func TestUsageExportRecordV1_Golden(t *testing.T) {
 			if _, hasID := obj["id"]; hasID {
 				t.Fatalf("exported row must not include internal id column")
 			}
-			if len(obj) != 36 {
-				t.Fatalf("expected 36 JSON fields (35 columns + schema_version), got %d", len(obj))
+			if len(obj) != 40 {
+				t.Fatalf("expected 40 JSON fields (39 columns + schema_version), got %d", len(obj))
 			}
 		})
 	}

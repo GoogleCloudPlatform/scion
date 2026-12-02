@@ -214,5 +214,29 @@
     "type": "STRING",
     "mode": "NULLABLE",
     "description": "Original hub ID if the project was relocated."
+  },
+  {
+    "name": "input_derivation",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "How the input token count was derived (\"reported\" or \"derived\"); empty string when input was not reported; NULL on rows ingested before provenance was persisted."
+  },
+  {
+    "name": "identity_ambiguous",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "True when the source identity could not uniquely identify the event; NULL when not recorded."
+  },
+  {
+    "name": "source_occurrence",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Occurrence index of the source identity within its source (1-based); NULL when not recorded."
+  },
+  {
+    "name": "source_event_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Source-native event identifier as reported by the producer; NULL when not recorded."
   }
 ]

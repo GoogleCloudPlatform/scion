@@ -627,6 +627,10 @@ SELECT
   anomalous,
   charged_group_ids,
   relocated_from_hub_id,
+  input_derivation,
+  identity_ambiguous,
+  source_occurrence,
+  source_event_id,
   _PARTITIONTIME AS pt
 FROM `${project_id}.${dataset_id}.raw_usage_events`
 WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(ue_watermark, INTERVAL overlap_hours HOUR))
@@ -1107,7 +1111,11 @@ BEGIN
         producer_seq,
         anomalous,
         charged_group_ids,
-        relocated_from_hub_id
+        relocated_from_hub_id,
+        input_derivation,
+        identity_ambiguous,
+        source_occurrence,
+        source_event_id
       FROM staged_usage_events
       WHERE NOT ts_invalid
     ) AS S
@@ -1150,7 +1158,11 @@ BEGIN
       producer_seq,
       anomalous,
       charged_group_ids,
-      relocated_from_hub_id
+      relocated_from_hub_id,
+      input_derivation,
+      identity_ambiguous,
+      source_occurrence,
+      source_event_id
     ) VALUES (
       S.schema_version,
       S.hub_id,
@@ -1187,7 +1199,11 @@ BEGIN
       S.producer_seq,
       S.anomalous,
       S.charged_group_ids,
-      S.relocated_from_hub_id
+      S.relocated_from_hub_id,
+      S.input_derivation,
+      S.identity_ambiguous,
+      S.source_occurrence,
+      S.source_event_id
     );
   END IF;
 
