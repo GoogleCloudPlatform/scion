@@ -5459,7 +5459,9 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 				"defaulted interactive child must never raise above parent-derived default")
 		})
 
-		// Project max ceiling caps defaulted role and refuses explicit over-request.
+		// Project max ceiling caps defaulted role and refuses explicit over-request
+		// for installation-preference parents, while keeping non-installation
+		// agent parents unchanged (silently capped at project max).
 		t.Run("project_max_ceiling_enforced_on_interactive_installation_child", func(t *testing.T) {
 			f.setProjectAnnotation(t, projectSettingMaxAgentRole, string(AgentRoleReadOnly))
 			defer f.setProjectAnnotation(t, projectSettingMaxAgentRole, "")
@@ -5471,7 +5473,20 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 
 			codeExp, _ := createInteractive(t, parentInstFull, AgentRoleFull, AgentRoleFull, "oracle-int-pmax-exp")
 			assert.Equal(t, http.StatusForbidden, codeExp,
-				"explicit full above project max readonly must be refused")
+				"explicit full above project max readonly must be refused for installation parent")
+
+			// Non-installation agent parent at full under project max readonly:
+			// explicit full stays 201 silently capped to readonly, defaulted => readonly.
+			codeNonInstExp, childNonInstExp := createInteractive(t, parentUserPrefFull, AgentRoleFull, AgentRoleFull, "oracle-int-pmax-noninst-exp")
+			require.Equal(t, http.StatusCreated, codeNonInstExp,
+				"non-installation agent parent explicit role above project max must remain silently capped (201)")
+			assert.Equal(t, string(AgentRoleReadOnly), childNonInstExp.AppliedConfig.AgentRole)
+			assert.Empty(t, childNonInstExp.AppliedConfig.GitHubTokenPreference)
+
+			codeNonInstDef, childNonInstDef := createInteractive(t, parentUserPrefFull, AgentRoleFull, "", "oracle-int-pmax-noninst-def")
+			require.Equal(t, http.StatusCreated, codeNonInstDef)
+			assert.Equal(t, string(AgentRoleReadOnly), childNonInstDef.AppliedConfig.AgentRole)
+			assert.Empty(t, childNonInstDef.AppliedConfig.GitHubTokenPreference)
 		})
 	})
 }

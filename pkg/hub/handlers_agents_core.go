@@ -2278,7 +2278,7 @@ func (s *Server) createAgentInProject(
 		}
 		if parentUsesInst && req.AgentRole != "" && CompareRoles(AgentRole(req.AgentRole), effectiveMax) > 0 {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden,
-				fmt.Sprintf("Cannot grant agent role %q: project maximum is %q",
+				fmt.Sprintf("Cannot grant agent role %q: maximum agent role is %q",
 					req.AgentRole, effectiveMax), nil)
 			return
 		}
