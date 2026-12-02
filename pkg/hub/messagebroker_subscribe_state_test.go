@@ -118,6 +118,15 @@ func (b *gatedSubBus) attempts(pattern string) int {
 	return b.subAttempts[pattern]
 }
 
+func waitBrokerSubSignal(t *testing.T, ch <-chan struct{}, d time.Duration, desc string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(d):
+		t.Fatalf("timed out after %s waiting for %s", d, desc)
+	}
+}
+
 // TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization verifies
 // regression coverage for ptone/scion#10603 (TLA+ finding D5):
 //
@@ -193,7 +202,7 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 			proxy.subscribeAgent(projectID, "worker-2")
 			close(sub1Done)
 		}()
-		<-bus.entered
+		waitBrokerSubSignal(t, bus.entered, 5*time.Second, "subscribeAgent to enter bus.Subscribe")
 
 		// Goroutine 2 calls EnsureProjectSubscriptions concurrently; it must wait
 		// until Goroutine 1's Subscribe completes rather than returning early.
@@ -211,8 +220,13 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 
 		// Release Goroutine 1 and confirm both callers complete cleanly.
 		bus.unlock()
-		<-sub1Done
-		require.NoError(t, <-ensureDone)
+		waitBrokerSubSignal(t, sub1Done, 5*time.Second, "subscribeAgent to finish")
+		select {
+		case err := <-ensureDone:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for EnsureProjectSubscriptions to finish")
+		}
 		require.Equal(t, 1, bus.attempts(agentTopic), "concurrent callers must not double-subscribe")
 
 		// Publishing immediately after EnsureProjectSubscriptions returns must be delivered.
@@ -247,7 +261,7 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 			proxy.subscribeProjectBroadcast(projectID)
 			close(sub1Done)
 		}()
-		<-bus.entered
+		waitBrokerSubSignal(t, bus.entered, 5*time.Second, "subscribeProjectBroadcast to enter bus.Subscribe")
 
 		sub2Done := make(chan struct{})
 		go func() {
@@ -262,8 +276,8 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 		}
 
 		bus.unlock()
-		<-sub1Done
-		<-sub2Done
+		waitBrokerSubSignal(t, sub1Done, 5*time.Second, "first subscribeProjectBroadcast to finish")
+		waitBrokerSubSignal(t, sub2Done, 5*time.Second, "second subscribeProjectBroadcast to finish")
 		require.Equal(t, 1, bus.attempts(bcastTopic), "concurrent broadcast callers must not double-subscribe")
 
 		require.NoError(t, proxy.PublishBroadcast(context.Background(), projectID,
@@ -302,6 +316,11 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 				inproc := eventbus.NewInProcessEventBus(slog.Default())
 				t.Cleanup(func() { _ = inproc.Close() })
 
+				allTopics := []string{
+					eventbus.TopicAgentMessages(projectID, agent.Slug),
+					eventbus.TopicProjectBroadcast(projectID),
+					eventbus.TopicAllUserMessages(projectID),
+				}
 				targetTopic := tc.failPattern(projectID, agent.Slug)
 				bus := newFailOnceSubBus(inproc, targetTopic)
 
@@ -312,14 +331,29 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 				// First running status event: targetTopic fails transiently, so runningSeen must not be set.
 				proxy.ensureSubscriptionsForRunningAgent(projectID, agent.ID)
 				require.Equal(t, 1, bus.attempts(targetTopic))
+				for _, topic := range allTopics {
+					if topic != targetTopic {
+						require.Equal(t, 1, bus.attempts(topic), "sibling topic %s should subscribe once on first call", topic)
+					}
+				}
 
-				// Second running status event: must retry targetTopic and succeed.
+				// Second running status event: must retry targetTopic and succeed without re-subscribing siblings.
 				proxy.ensureSubscriptionsForRunningAgent(projectID, agent.ID)
 				require.Equal(t, 2, bus.attempts(targetTopic), "runningSeen should not suppress retry after failed subscribe")
+				for _, topic := range allTopics {
+					if topic != targetTopic {
+						require.Equal(t, 1, bus.attempts(topic), "sibling topic %s must stay at 1 attempt on retry", topic)
+					}
+				}
 
 				// Third running status event: all subscriptions succeeded, so runningSeen short-circuits.
 				proxy.ensureSubscriptionsForRunningAgent(projectID, agent.ID)
 				require.Equal(t, 2, bus.attempts(targetTopic))
+				for _, topic := range allTopics {
+					if topic != targetTopic {
+						require.Equal(t, 1, bus.attempts(topic), "sibling topic %s must stay at 1 attempt after runningSeen", topic)
+					}
+				}
 			})
 		}
 	})
