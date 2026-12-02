@@ -88,15 +88,15 @@ type ChainMappingComparison struct {
 // ChainDecisionStepTrace is one content-free step entry inside the additive
 // message_policy_decisions.chain JSON column (SP1 §1.5, P4+P5 §2.5).
 type ChainDecisionStepTrace struct {
-	Index        int                   `json:"i"`
-	ID           string                `json:"id"`
-	Role         string                `json:"role"`
-	Dialect      string                `json:"dialect"`
-	Class        string                `json:"class"`
-	Reason       string                `json:"reason,omitempty"`
-	DurationMs   int64                 `json:"duration_ms"`
-	Handling     string                `json:"handling,omitempty"`
-	GroupID      string                `json:"group_id,omitempty"`
+	Index        int                      `json:"i"`
+	ID           string                   `json:"id"`
+	Role         string                   `json:"role"`
+	Dialect      string                   `json:"dialect"`
+	Class        string                   `json:"class"`
+	Reason       string                   `json:"reason,omitempty"`
+	DurationMs   int64                    `json:"duration_ms"`
+	Handling     string                   `json:"handling,omitempty"`
+	GroupID      string                   `json:"group_id,omitempty"`
 	EvalID       string                   `json:"eval_id,omitempty"`
 	SourceEvalID string                   `json:"source_eval_id,omitempty"`
 	CacheHit     bool                     `json:"cache_hit,omitempty"`
