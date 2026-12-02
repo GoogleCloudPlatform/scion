@@ -888,3 +888,94 @@ func TestLinkServiceRace_Rev5_PreviousSiteBindingConflict(t *testing.T) {
 	assert.Equal(t, "cloud-B", res.Binding.CloudID)
 	assert.Equal(t, "ABC", res.Binding.JiraProjectKey)
 }
+
+// Reproduces rev5-O4:
+// AssignLink(read_write) checks write:jira-work on the unlocked ASA read, then
+// a concurrent ASA update drops write:jira-work before MutateJiraProjectLink
+// acquires FOR UPDATE on the ASA row. Assign must re-check granted_scopes under
+// the lock and return ErrCodeAccessLevelNotAllowed (HTTP 422), leaving the link
+// unchanged.
+func TestLinkServiceRace_Rev5_AssignRechecksWriteScopeUnderLock(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	// Give ASA b write:jira-work initially so AssignLink passes the unlocked pre-check.
+	e.b.GrantedScopes = []string{"read:jira-work", jiraapp.WriteScopeRequired}
+	require.NoError(t, e.s.UpdateJiraServiceAccount(ctx, e.b, e.b.Updated))
+	reloadedB, err := e.s.GetJiraServiceAccount(ctx, e.b.ID)
+	require.NoError(t, err)
+	e.b = reloadedB
+
+	// Right before MutateJiraProjectLink(Assign) executes, drop write:jira-work from ASA b.
+	e.s.onMutate = func(op store.JiraProjectLinkMutation) {
+		if op.Kind == store.JiraLinkMutationAssign {
+			cur, gErr := e.s.GetJiraServiceAccount(ctx, e.b.ID)
+			require.NoError(t, gErr)
+			cur.GrantedScopes = []string{"read:jira-work"}
+			require.NoError(t, e.s.UpdateJiraServiceAccount(ctx, cur, cur.Updated))
+		}
+	}
+
+	_, err = e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID:        e.proj.ID,
+		ServiceAccountID: e.b.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+	})
+	var je *jiraapp.Error
+	require.ErrorAs(t, err, &je)
+	assert.Equal(t, jiraapp.ErrCodeAccessLevelNotAllowed, je.Code)
+
+	// Link must still point to ASA a with read access.
+	link, err := e.s.GetJiraProjectLink(ctx, e.proj.ID)
+	require.NoError(t, err)
+	assert.Equal(t, e.a.ID, link.ServiceAccountID)
+	assert.Equal(t, store.JiraAccessLevelRead, link.AccessLevel)
+}
+
+// Kills rev3-fv optional (b) surviving mutant (2):
+// Reassign a -> b while site is away (leaving Z stamped with a, deriving
+// reproof_required when site returns), then b re-binds Z (succeeds): Bind's
+// needsUpdate check on verified_service_account_id must update Z in place
+// (updated=true, stamp=b, derived state=ok, effective_ready=true) rather than
+// deduping and leaving Z reproof_required.
+func TestLinkServiceRace_Rev5_RebindReproofRequiredByNewASAClearsState(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	// Allow ASA b to see X (already allowed in newRaceTestEnv). Bind X with ASA a.
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	// Switch site away, reassign a -> b (no re-proof), switch back to cloud-1.
+	raceSetSite(t, e, "https://b.atlassian.net", "cloud-2")
+	_, err = e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID:        e.proj.ID,
+		ServiceAccountID: e.b.ID,
+		AccessLevel:      store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	rmBefore, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	require.Len(t, rmBefore.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateReproofRequired, rmBefore.Bindings[0].State)
+	assert.False(t, rmBefore.EffectiveReady)
+
+	// Now ASA b re-binds X on cloud-1: must update in place (updated=true) and stamp b.
+	time.Sleep(2 * time.Millisecond)
+	res, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+	assert.False(t, res.Created)
+	assert.True(t, res.Updated, "re-binding a reproof_required row under the new ASA must update in place")
+	assert.Equal(t, e.b.ID, res.Binding.VerifiedServiceAccountID)
+
+	rmAfter, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	require.Len(t, rmAfter.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateOK, rmAfter.Bindings[0].State)
+	assert.Equal(t, e.b.ID, rmAfter.Bindings[0].VerifiedServiceAccountID)
+	assert.True(t, rmAfter.EffectiveReady)
+}

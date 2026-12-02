@@ -289,10 +289,12 @@ func (s *LinkService) proveProjectAccessOnCloud(ctx context.Context, asaID, clou
 //
 // Validates that access_level=read_write is permitted by the ASA's
 // granted_scopes (contains write:jira-work; otherwise returns
-// ErrCodeAccessLevelNotAllowed for HTTP 422). When reassigning an existing link
-// to a different ASA, re-proves every existing binding with the new ASA;
-// failing bindings are kept and recorded in status.bindings with
-// state=binding_lost.
+// ErrCodeAccessLevelNotAllowed for HTTP 422), and re-checks the required scope
+// on the FOR UPDATE-locked ASA row inside the Assign mutation. When reassigning
+// an existing link to a different ASA, re-proves current-cloud bindings with
+// the new ASA: passing rows are stamped with the new ASA and cleared of errors;
+// failing rows record per-row last_error_code while keeping the prior ASA stamp
+// (deriving reproof_required at read time); old-cloud rows are left untouched.
 func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*store.JiraProjectLink, error) {
 	if s.store == nil {
 		return nil, &Error{Code: ErrCodeInvalidConfig, Message: "store unavailable"}
@@ -407,12 +409,18 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 		proofStart = s.now()
 	}
 
-	// Commit reassignment, binding-set check (including empty sets!), OCC, and
-	// per-row binding proof results atomically under the locked ASA + link rows.
+	// Commit reassignment, binding-set check (including empty sets!), OCC,
+	// locked-ASA scope check (rev5-O4), and per-row binding proof results
+	// atomically under the locked ASA + link rows.
+	requiredScope := ""
+	if accessLevel == store.JiraAccessLevelReadWrite {
+		requiredScope = WriteScopeRequired
+	}
 	res, err := s.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
 		Kind:               store.JiraLinkMutationAssign,
 		ServiceAccountID:   asa.ID,
 		AccessLevel:        accessLevel,
+		RequiredScope:      requiredScope,
 		ExpectedUpdated:    expectedUpdated,
 		CheckBindingSet:    asaChanged,
 		ExpectedBindingIDs: bindingIDs,
@@ -420,6 +428,12 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 		CheckedAt:          proofStart,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrJiraAccessLevelNotAllowed) {
+			return nil, &Error{
+				Code:    ErrCodeAccessLevelNotAllowed,
+				Message: fmt.Sprintf("Atlassian service account %q does not have %s in granted_scopes; choose read access or grant write:jira-work and re-verify the service account", asa.Name, WriteScopeRequired),
+			}
+		}
 		return nil, err
 	}
 
@@ -435,9 +449,12 @@ func (s *LinkService) UnassignLink(ctx context.Context, projectID string) error 
 	return s.store.DeleteJiraProjectLink(ctx, projectID)
 }
 
-// BindProject proves that the project's assigned ASA can see jiraProjectKey,
-// inserts the binding (deduping concurrent/duplicate inserts), and updates the
-// link's status to clear any error for that binding (§3.3, §3.7).
+// BindProject proves that the project's assigned ASA can see jiraProjectKey on
+// the current site, then inserts the binding or updates an existing row in
+// place (stamping cloud_id, verified_service_account_id, verified_at,
+// checked_at, and clearing last_error_code) under the locked link row (§3.3,
+// §3.7). An existing old-cloud row with a different key is rejected with
+// store.JiraPreviousSiteBindingConflictError (HTTP 409) without overwriting.
 func (s *LinkService) BindProject(ctx context.Context, input BindProjectInput) (*BindProjectResult, error) {
 	if s.store == nil {
 		return nil, &Error{Code: ErrCodeInvalidConfig, Message: "store unavailable"}

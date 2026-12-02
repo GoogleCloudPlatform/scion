@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -647,17 +648,22 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 
 	run := func(client *ent.Client) (*store.JiraProjectLinkMutationResult, error) {
 		// Global lock order step 1: for Assign, lock the target ASA row BEFORE
-		// the link row so concurrent ASA deletion cannot race with reassignment.
+		// the link row so concurrent ASA deletion or scope updates cannot race
+		// with reassignment (rev5-O4).
 		if op.Kind == store.JiraLinkMutationAssign {
 			asaQ := client.JiraServiceAccount.Query().Where(jiraserviceaccount.IDEQ(assignASAUID))
 			if client.Driver().Dialect() == dialect.Postgres {
 				asaQ = asaQ.ForUpdate()
 			}
-			if _, err := asaQ.Only(ctx); err != nil {
+			asaRow, err := asaQ.Only(ctx)
+			if err != nil {
 				if ent.IsNotFound(err) {
 					return nil, store.ErrNotFound
 				}
 				return nil, fmt.Errorf("lock jira service account for assign: %w", err)
+			}
+			if reqScope := strings.TrimSpace(op.RequiredScope); reqScope != "" && !slices.Contains(asaRow.GrantedScopes, reqScope) {
+				return nil, store.ErrJiraAccessLevelNotAllowed
 			}
 		}
 
@@ -684,13 +690,19 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 				return nil, err
 			}
 
-			bindASAUID := linkRow.ServiceAccountID
-			if rawASA := strings.TrimSpace(op.Binding.VerifiedServiceAccountID); rawASA != "" {
-				parsed, pErr := uuid.Parse(rawASA)
-				if pErr != nil {
-					return nil, fmt.Errorf("%w: invalid verified_service_account_id: %v", store.ErrInvalidInput, pErr)
-				}
-				bindASAUID = parsed
+			// Require an explicit proving ASA (never default to linkRow.ServiceAccountID)
+			// so a caller that omits both VerifiedServiceAccountID and
+			// ExpectedServiceAccountID fails closed (rev4-fv / rev3-fv optional a).
+			rawASA := strings.TrimSpace(op.Binding.VerifiedServiceAccountID)
+			if rawASA == "" {
+				rawASA = expectedASA
+			}
+			if rawASA == "" {
+				return nil, fmt.Errorf("%w: binding verified_service_account_id or expected_service_account_id is required", store.ErrInvalidInput)
+			}
+			bindASAUID, pErr := uuid.Parse(rawASA)
+			if pErr != nil {
+				return nil, fmt.Errorf("%w: invalid verified_service_account_id: %v", store.ErrInvalidInput, pErr)
 			}
 
 			bVerified := now
@@ -835,17 +847,25 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 				return nil, store.ErrVersionConflict
 			}
 
-			proofASAUID := linkRow.ServiceAccountID
-			if rawASA := strings.TrimSpace(op.ProofServiceAccountID); rawASA != "" {
-				parsed, pErr := uuid.Parse(rawASA)
+			if len(op.BindingProofs) > 0 {
+				// Require an explicit proving ASA whenever BindingProofs is
+				// non-empty (never default to linkRow.ServiceAccountID) so
+				// Phase A4's health sweep fails closed if it omits the proving
+				// ASA (rev4-fv / rev3-fv optional a).
+				rawASA := strings.TrimSpace(op.ProofServiceAccountID)
+				if rawASA == "" {
+					rawASA = expectedASA
+				}
+				if rawASA == "" {
+					return nil, fmt.Errorf("%w: proof_service_account_id or expected_service_account_id is required when binding_proofs is non-empty", store.ErrInvalidInput)
+				}
+				proofASAUID, pErr := uuid.Parse(rawASA)
 				if pErr != nil {
 					return nil, fmt.Errorf("%w: invalid proof_service_account_id: %v", store.ErrInvalidInput, pErr)
 				}
-				proofASAUID = parsed
-			}
-
-			if err := applyBindingProofsLocked(ctx, client, curBindings, proofASAUID, checkedAt, op.BindingProofs, true); err != nil {
-				return nil, err
+				if err := applyBindingProofsLocked(ctx, client, curBindings, proofASAUID, checkedAt, op.BindingProofs, true); err != nil {
+					return nil, err
+				}
 			}
 			return &store.JiraProjectLinkMutationResult{
 				Link: entJiraLinkToStore(linkRow),

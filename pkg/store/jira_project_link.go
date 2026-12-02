@@ -27,12 +27,19 @@ const (
 	JiraAccessLevelReadWrite = "read_write"
 )
 
-// JiraProjectLink stored status states (§3.3).
-// Site mismatch is derived at read time from binding.cloud_id vs persisted
-// opsettings cloud_id and is never stored on jira_project_links.status.
+// JiraProjectLink legacy stored status states.
+//
+// Under the per-row binding proof stamp model (§3.3, 2026-12-02), link and
+// binding states (site_mismatch > reproof_required > proof_failed > ok, and
+// no_bindings) are derived at read time from jira_project_bindings proof stamps
+// and the persisted opsettings cloud_id via jiraapp.DeriveBindingState /
+// jiraapp.DeriveLinkStatus. JiraLinkStateBindingLost and
+// JiraProjectLinkStatus.Bindings are legacy/unused by current writers (the
+// column is retained for additive schema compatibility); Phase A4 consumers
+// must use the derived helpers rather than reading the stored status column.
 const (
 	JiraLinkStateOK          = "ok"
-	JiraLinkStateBindingLost = "binding_lost"
+	JiraLinkStateBindingLost = "binding_lost" // legacy/unused by current writers
 	JiraLinkStateUnverified  = "unverified"
 )
 
@@ -63,6 +70,11 @@ var (
 	// site (cloud_id) whose jira_project_key does not match the newly proved
 	// project's key (design §3.3, rev5-O2 option b).
 	ErrJiraPreviousSiteBindingConflict = errors.New("jira project binding collides with a previous-site binding")
+
+	// ErrJiraAccessLevelNotAllowed is returned by MutateJiraProjectLink(Assign)
+	// when RequiredScope is set and the locked target ASA row does not include
+	// that scope in granted_scopes (rev5-O4).
+	ErrJiraAccessLevelNotAllowed = errors.New("jira service account lacks required scope for requested access level")
 )
 
 // JiraPreviousSiteBindingConflictError carries the existing old-site binding
@@ -86,13 +98,17 @@ func (e *JiraPreviousSiteBindingConflictError) Unwrap() error {
 	return ErrJiraPreviousSiteBindingConflict
 }
 
-// JiraProjectLinkStatus records the latest verification/health proof state of a
-// Scion project's Jira link (§3.3). Stored values hold only proof results
-// (ok | binding_lost | unverified); site_mismatch is derived at read time.
+// JiraProjectLinkStatus holds the legacy JSON status column on
+// jira_project_links (kept for additive schema compatibility) and is also used
+// as the derived status carrier in read models. Current writers do not populate
+// Bindings or write derived link states into the DB column; all runtime state
+// is derived at read time from per-row jira_project_bindings proof stamps
+// (verified_service_account_id, last_error_code, checked_at) and the persisted
+// opsettings cloud_id (§3.3).
 type JiraProjectLinkStatus struct {
 	State     string            `json:"state"`
 	CheckedAt *time.Time        `json:"checked_at,omitempty"`
-	Bindings  map[string]string `json:"bindings,omitempty"` // jira_project_id -> last_error_code
+	Bindings  map[string]string `json:"bindings,omitempty"` // legacy/unused by current writers; per-row LastErrorCode is authoritative
 }
 
 // JiraProjectLink represents the Jira Cloud configuration of a single Scion
@@ -208,6 +224,10 @@ type JiraProjectLinkMutation struct {
 	// Assign fields (JiraLinkMutationAssign):
 	ServiceAccountID string
 	AccessLevel      string
+	// RequiredScope, when non-empty on JiraLinkMutationAssign, is re-checked
+	// against the FOR UPDATE-locked target ASA row's granted_scopes inside the
+	// transaction (returning ErrJiraAccessLevelNotAllowed if missing, rev5-O4).
+	RequiredScope string
 	ExpectedUpdated  time.Time
 
 	// Per-row proof fields (JiraLinkMutationVerify and optional on JiraLinkMutationAssign):

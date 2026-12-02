@@ -195,27 +195,30 @@ func TestJiraProjectLinkStore_OptimisticConcurrencyAndStatusGuard(t *testing.T) 
 		{JiraProjectID: "10001", CloudID: "cloud-1", Succeeded: false, LastErrorCode: "jira_project_not_visible"},
 	}
 	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
-		Kind:          store.JiraLinkMutationVerify,
-		BindingProofs: failProof,
-		CheckedAt:     t1.Add(-time.Minute),
+		Kind:                  store.JiraLinkMutationVerify,
+		ProofServiceAccountID: asa1.ID,
+		BindingProofs:         failProof,
+		CheckedAt:             t1.Add(-time.Minute),
 	})
 	assert.ErrorIs(t, err, store.ErrVersionConflict, "older checked_at must be rejected")
 
 	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
-		Kind:          store.JiraLinkMutationVerify,
-		BindingProofs: failProof,
-		CheckedAt:     t1,
+		Kind:                  store.JiraLinkMutationVerify,
+		ProofServiceAccountID: asa1.ID,
+		BindingProofs:         failProof,
+		CheckedAt:             t1,
 	})
 	assert.ErrorIs(t, err, store.ErrVersionConflict, "equal checked_at must be rejected")
 
 	// Verify with strictly newer checked_at -> applied to row, Updated preserved, VerifiedServiceAccountID unchanged on failure.
 	t2 := t1.Add(time.Minute)
 	vRes, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
-		Kind:               store.JiraLinkMutationVerify,
-		CheckBindingSet:    true,
-		ExpectedBindingIDs: []string{"10001"},
-		BindingProofs:      failProof,
-		CheckedAt:          t2,
+		Kind:                  store.JiraLinkMutationVerify,
+		ProofServiceAccountID: asa1.ID,
+		CheckBindingSet:       true,
+		ExpectedBindingIDs:    []string{"10001"},
+		BindingProofs:         failProof,
+		CheckedAt:             t2,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, origUpdated, vRes.Link.Updated, "verify must preserve Updated for OCC")
@@ -318,19 +321,20 @@ func TestJiraProjectLinkStore_BindingsDedupReproofAndCloudCheck(t *testing.T) {
 	assert.Equal(t, res1.Binding.ID, resDup.Binding.ID)
 	assert.Equal(t, "user-1", resDup.Binding.CreatedBy)
 
-	// Re-proof on a new cloud updates the existing row in place (created=false, updated=true).
+	// Re-proof on a new cloud with the SAME key updates the existing row in place (created=false, updated=true).
 	v2 := v1.Add(2 * time.Hour)
 	resUpd, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
 		Kind:                     store.JiraLinkMutationBind,
 		ExpectedServiceAccountID: asa.ID,
 		ExpectedCloudID:          "cloud-2",
 		Binding: &store.JiraProjectBinding{
-			ProjectID:      p.ID,
-			CloudID:        "cloud-2",
-			JiraProjectID:  "10001",
-			JiraProjectKey: "ENGNEW",
-			VerifiedAt:     v2,
-			CreatedBy:      "user-2",
+			ProjectID:                p.ID,
+			CloudID:                  "cloud-2",
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedAt:               v2,
+			VerifiedServiceAccountID: asa.ID,
+			CreatedBy:                "user-2",
 		},
 	})
 	require.NoError(t, err)
@@ -338,7 +342,7 @@ func TestJiraProjectLinkStore_BindingsDedupReproofAndCloudCheck(t *testing.T) {
 	assert.True(t, resUpd.Updated)
 	assert.Equal(t, res1.Binding.ID, resUpd.Binding.ID)
 	assert.Equal(t, "cloud-2", resUpd.Binding.CloudID)
-	assert.Equal(t, "ENGNEW", resUpd.Binding.JiraProjectKey)
+	assert.Equal(t, "ENG", resUpd.Binding.JiraProjectKey)
 	assert.Equal(t, v2, resUpd.Binding.VerifiedAt)
 
 	// When persisted hub_settings "jira" holds cloud-2, binding with ExpectedCloudID=cloud-1 returns ErrJiraSiteChanged.
@@ -380,7 +384,7 @@ func TestJiraProjectLinkStore_BindingsDedupReproofAndCloudCheck(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list, 2)
 	assert.Equal(t, "APP", list[0].JiraProjectKey)
-	assert.Equal(t, "ENGNEW", list[1].JiraProjectKey)
+	assert.Equal(t, "ENG", list[1].JiraProjectKey)
 
 	got, err := s.GetJiraProjectBinding(ctx, p.ID, "10001")
 	require.NoError(t, err)
@@ -427,12 +431,14 @@ func TestJiraProjectLinkStore_FKCascadeRestrictAndForceDelete(t *testing.T) {
 			AccessLevel:      store.JiraAccessLevelReadWrite,
 		}))
 		bRes, err := s.MutateJiraProjectLink(ctx, pair.p.ID, store.JiraProjectLinkMutation{
-			Kind: store.JiraLinkMutationBind,
+			Kind:                     store.JiraLinkMutationBind,
+			ExpectedServiceAccountID: pair.asa.ID,
 			Binding: &store.JiraProjectBinding{
-				ProjectID:      pair.p.ID,
-				CloudID:        "cloud-1",
-				JiraProjectID:  pair.jid,
-				JiraProjectKey: pair.key,
+				ProjectID:                pair.p.ID,
+				CloudID:                  "cloud-1",
+				JiraProjectID:            pair.jid,
+				JiraProjectKey:           pair.key,
+				VerifiedServiceAccountID: pair.asa.ID,
 			},
 		})
 		require.NoError(t, err)
@@ -805,4 +811,167 @@ func TestJiraProjectLinkStore_PreviousSiteBindingConflictAndSameKeyReproof(t *te
 	assert.True(t, res2.Updated)
 	assert.Equal(t, "cloud-B", res2.Binding.CloudID)
 	assert.Equal(t, "ABC", res2.Binding.JiraProjectKey)
+}
+
+// TestJiraProjectLinkStore_RequiresProofASA verifies rev4-fv / rev3-fv optional (a):
+// MutateJiraProjectLink fails closed with ErrInvalidInput when Bind or Verify
+// (with non-empty BindingProofs) omits both the explicit proving ASA and
+// ExpectedServiceAccountID, rather than defaulting to the locked link's ASA.
+func TestJiraProjectLinkStore_RequiresProofASA(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+	ctx := context.Background()
+
+	asa1 := seedJiraLinkTestASA(t, s, "req-asa-1", "acc-req-1")
+	asa2 := seedJiraLinkTestASA(t, s, "req-asa-2", "acc-req-2")
+	p := seedJiraLinkTestProject(t, s, "ReqASAProj", "req-asa-proj")
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: p.ID, ServiceAccountID: asa1.ID, AccessLevel: store.JiraAccessLevelRead,
+	}))
+
+	t1 := time.Now().UTC().Truncate(time.Microsecond)
+	// Bind omitting both VerifiedServiceAccountID and ExpectedServiceAccountID -> ErrInvalidInput.
+	_, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind: store.JiraLinkMutationBind,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-1",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+		},
+		CheckedAt: t1,
+	})
+	require.ErrorIs(t, err, store.ErrInvalidInput)
+
+	// Bind with explicit VerifiedServiceAccountID succeeds.
+	bRes, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind: store.JiraLinkMutationBind,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                p.ID,
+			CloudID:                  "cloud-1",
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedServiceAccountID: asa1.ID,
+		},
+		CheckedAt: t1,
+	})
+	require.NoError(t, err)
+
+	// Reassign link to asa2 without re-proving (leaving binding stamped with asa1).
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:             store.JiraLinkMutationAssign,
+		ServiceAccountID: asa2.ID,
+		AccessLevel:      store.JiraAccessLevelRead,
+		ExpectedUpdated:  bRes.Link.Updated,
+		CheckedAt:        t1.Add(time.Second),
+	})
+	require.NoError(t, err)
+
+	// Verify with non-empty BindingProofs and neither ProofServiceAccountID nor
+	// ExpectedServiceAccountID -> ErrInvalidInput (must NOT stamp asa2!).
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind: store.JiraLinkMutationVerify,
+		BindingProofs: []store.JiraBindingProofResult{
+			{JiraProjectID: "10001", CloudID: "cloud-1", Succeeded: true},
+		},
+		CheckedAt: t1.Add(2 * time.Second),
+	})
+	require.ErrorIs(t, err, store.ErrInvalidInput)
+
+	got, err := s.GetJiraProjectBinding(ctx, p.ID, "10001")
+	require.NoError(t, err)
+	assert.Equal(t, asa1.ID, got.VerifiedServiceAccountID, "rejected verify must not alter binding stamp")
+}
+
+// TestJiraProjectLinkStore_MutantKill_VerifySkipsOldCloudAndAssignSkipsStaleCheckedAt
+// kills rev3-fv optional (b) surviving mutants (1) and (3):
+//   - Mutant (1): Verify carrying a proof whose CloudID differs from the stored
+//     binding's CloudID must leave that binding row completely untouched.
+//   - Mutant (3): Assign whose proofStart (CheckedAt) is older than a row's
+//     newer stored CheckedAt must succeed for the link assignment while leaving
+//     that row untouched.
+func TestJiraProjectLinkStore_MutantKill_VerifySkipsOldCloudAndAssignSkipsStaleCheckedAt(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+	ctx := context.Background()
+
+	asa1 := seedJiraLinkTestASA(t, s, "mk-asa-1", "acc-mk-1")
+	asa2 := seedJiraLinkTestASA(t, s, "mk-asa-2", "acc-mk-2")
+	p := seedJiraLinkTestProject(t, s, "MutantKillProj", "mutant-kill-proj")
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: p.ID, ServiceAccountID: asa1.ID, AccessLevel: store.JiraAccessLevelRead,
+	}))
+
+	t1 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	bRes, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa1.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                p.ID,
+			CloudID:                  "cloud-1",
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedServiceAccountID: asa1.ID,
+		},
+		CheckedAt: t1,
+	})
+	require.NoError(t, err)
+
+	// Record a failure at t2 on cloud-1 so we can verify neither Verify(cloud-2)
+	// nor Assign(t_stale < t2) overwrites it.
+	t2 := t1.Add(10 * time.Second)
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationVerify,
+		ExpectedServiceAccountID: asa1.ID,
+		ProofServiceAccountID:    asa1.ID,
+		BindingProofs: []store.JiraBindingProofResult{
+			{JiraProjectID: "10001", CloudID: "cloud-1", Succeeded: false, LastErrorCode: "jira_project_not_visible"},
+		},
+		CheckedAt: t2,
+	})
+	require.NoError(t, err)
+
+	// Mutant (1): Verify carrying a proof for cloud-2 (different from row's cloud-1)
+	// at t3 > t2 must skip the cloud-1 row completely.
+	t3 := t2.Add(10 * time.Second)
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationVerify,
+		ExpectedServiceAccountID: asa1.ID,
+		ProofServiceAccountID:    asa1.ID,
+		BindingProofs: []store.JiraBindingProofResult{
+			{JiraProjectID: "10001", CloudID: "cloud-2", Succeeded: true},
+		},
+		CheckedAt: t3,
+	})
+	require.NoError(t, err)
+
+	afterOldCloudVerify, err := s.GetJiraProjectBinding(ctx, p.ID, "10001")
+	require.NoError(t, err)
+	assert.Equal(t, "jira_project_not_visible", afterOldCloudVerify.LastErrorCode, "old-cloud proof must not clear cloud-1 error")
+	require.NotNil(t, afterOldCloudVerify.CheckedAt)
+	assert.Equal(t, t2, afterOldCloudVerify.CheckedAt.UTC(), "old-cloud proof must not advance cloud-1 checked_at")
+
+	// Mutant (3): Assign whose CheckedAt (t_stale < t2) is older than the row's
+	// stored CheckedAt (t2) must still assign asa2 to the link, but MUST skip
+	// updating the row (leaving LastErrorCode, VerifiedServiceAccountID, CheckedAt untouched).
+	tStale := t1.Add(5 * time.Second) // t1 < tStale < t2
+	aRes, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:             store.JiraLinkMutationAssign,
+		ServiceAccountID: asa2.ID,
+		AccessLevel:      store.JiraAccessLevelRead,
+		ExpectedUpdated:  bRes.Link.Updated,
+		BindingProofs: []store.JiraBindingProofResult{
+			{JiraProjectID: "10001", CloudID: "cloud-1", Succeeded: true},
+		},
+		CheckedAt: tStale,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, asa2.ID, aRes.Link.ServiceAccountID)
+
+	afterStaleAssign, err := s.GetJiraProjectBinding(ctx, p.ID, "10001")
+	require.NoError(t, err)
+	assert.Equal(t, asa1.ID, afterStaleAssign.VerifiedServiceAccountID, "stale assign proof must not stamp asa2 over newer checked_at")
+	assert.Equal(t, "jira_project_not_visible", afterStaleAssign.LastErrorCode, "stale assign proof must not clear newer error")
+	require.NotNil(t, afterStaleAssign.CheckedAt)
+	assert.Equal(t, t2, afterStaleAssign.CheckedAt.UTC(), "stale assign proof must not regress checked_at")
 }
