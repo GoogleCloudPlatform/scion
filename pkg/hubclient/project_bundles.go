@@ -31,6 +31,12 @@ import (
 
 // ProjectBundleSelection controls which bundle items are included during
 // export or import.
+//
+// Include is whitelist-only: when non-empty, ONLY the listed item IDs (minus
+// Exclude) are selected and all other default-selected items (settings, env
+// vars, workspace, etc.) are omitted. When Include is empty, all
+// default-selected items minus Exclude are chosen. Unknown or excluded item
+// IDs return HTTP 422.
 type ProjectBundleSelection struct {
 	Include []string `json:"include,omitempty"`
 	Exclude []string `json:"exclude,omitempty"`

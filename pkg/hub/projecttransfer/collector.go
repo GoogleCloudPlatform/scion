@@ -304,9 +304,16 @@ func (c *Collector) evaluateExport(
 		})
 	}
 
-	// ── 2. Templates (project scope) ─────────────────────────────────────
+	// ── 2. Templates (project scope; blob reads deferred until selection is validated) ─
 	projectTemplateRef := make(map[string]string)
 	bundledTemplates := make(map[string]bool)
+	type pendingTemplate struct {
+		tmpl        *store.Template
+		invIdx      int
+		cachedFiles []projectbundle.FileContent
+		hcRefs      []string
+	}
+	var selectedTemplateWork []pendingTemplate
 	templates, err := src.ListProjectTemplates(ctx, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list project templates: %w", err)
@@ -336,18 +343,16 @@ func (c *Collector) evaluateExport(
 			continue
 		}
 
-		// Determine file presence consistently across Inventory and Collect.
-		// When tmpl.Files metadata is empty, consult ReadTemplateFiles (a zero-I/O
-		// no-op on hubExportSource when tmpl.Files is empty, and accurate for stubs).
-		var tmplFiles []projectbundle.FileContent
+		// Determine file presence without downloading blobs for store-backed
+		// rows that already carry tmpl.Files metadata.
+		var cachedFiles []projectbundle.FileContent
 		fileCount := len(tmpl.Files)
-		selected := matcher.isSelected(itemID, true)
-		if (readBlobs && selected) || fileCount == 0 {
-			tmplFiles, err = src.ReadTemplateFiles(ctx, tmpl)
+		if fileCount == 0 {
+			cachedFiles, err = src.ReadTemplateFiles(ctx, tmpl)
 			if err != nil {
 				return nil, fmt.Errorf("read template %q files: %w", tmpl.Slug, err)
 			}
-			fileCount = len(tmplFiles)
+			fileCount = len(cachedFiles)
 		}
 		if fileCount == 0 {
 			addItem(InventoryItem{
@@ -367,6 +372,8 @@ func (c *Collector) evaluateExport(
 		if tmpl.Name != "" {
 			projectTemplateRef[tmpl.Name] = itemID
 		}
+		selected := matcher.isSelected(itemID, true)
+		invIdx := len(inv.Items)
 		addItem(InventoryItem{
 			ID:              itemID,
 			Kind:            "template",
@@ -377,6 +384,39 @@ func (c *Collector) evaluateExport(
 			DefaultSelected: true,
 			Selected:        selected,
 			FileCount:       fileCount,
+		})
+		var hcRefs []string
+		if tmpl.AgentConfig != nil {
+			if r := strings.TrimSpace(tmpl.AgentConfig.HarnessConfig); r != "" {
+				hcRefs = append(hcRefs, r)
+			}
+			if r := strings.TrimSpace(tmpl.AgentConfig.DefaultHarnessConfig); r != "" && r != strings.TrimSpace(tmpl.AgentConfig.HarnessConfig) {
+				hcRefs = append(hcRefs, r)
+			}
+		}
+		for _, f := range cachedFiles {
+			rel := strings.TrimPrefix(f.Path, "/")
+			if rel == "scion-agent.yaml" || rel == "scion-agent.yml" || rel == "scion-agent.json" {
+				if cfg, parseErr := config.ParseScionAgentConfig(rel, f.Data); parseErr == nil && cfg != nil {
+					if r := strings.TrimSpace(cfg.HarnessConfig); r != "" && !containsString(hcRefs, r) {
+						hcRefs = append(hcRefs, r)
+					}
+					if r := strings.TrimSpace(cfg.DefaultHarnessConfig); r != "" && !containsString(hcRefs, r) {
+						hcRefs = append(hcRefs, r)
+					}
+					if selected {
+						for _, rs := range cfg.Secrets {
+							mergeSecret(rs)
+						}
+					}
+				}
+			}
+		}
+		selectedTemplateWork = append(selectedTemplateWork, pendingTemplate{
+			tmpl:        tmpl,
+			invIdx:      invIdx,
+			cachedFiles: cachedFiles,
+			hcRefs:      hcRefs,
 		})
 		if !selected {
 			continue
@@ -398,28 +438,16 @@ func (c *Collector) evaluateExport(
 				mergeSecret(rs)
 			}
 		}
-		for _, f := range tmplFiles {
-			rel := strings.TrimPrefix(f.Path, "/")
-			if readBlobs {
-				files = append(files, projectbundle.FileContent{
-					Path: basePath + "/" + rel,
-					Data: f.Data,
-					Mode: f.Mode,
-				})
-			}
-			if rel == "scion-agent.yaml" || rel == "scion-agent.yml" || rel == "scion-agent.json" {
-				if cfg, parseErr := config.ParseScionAgentConfig(rel, f.Data); parseErr == nil && cfg != nil {
-					for _, rs := range cfg.Secrets {
-						mergeSecret(rs)
-					}
-				}
-			}
-		}
 	}
 
-	// ── 3. Harness configs (project scope) ───────────────────────────────
+	// ── 3. Harness configs (project scope; blob reads deferred until selection is validated) ─
 	projectHCRef := make(map[string]string)
 	bundledHCs := make(map[string]bool)
+	type pendingHC struct {
+		hc          *store.HarnessConfig
+		cachedFiles []projectbundle.FileContent
+	}
+	var selectedHCWork []pendingHC
 	hcs, err := src.ListProjectHarnessConfigs(ctx, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list project harness configs: %w", err)
@@ -449,15 +477,14 @@ func (c *Collector) evaluateExport(
 			continue
 		}
 
-		var hcFiles []projectbundle.FileContent
+		var cachedFiles []projectbundle.FileContent
 		fileCount := len(hc.Files)
-		selected := matcher.isSelected(itemID, true)
-		if (readBlobs && selected) || fileCount == 0 {
-			hcFiles, err = src.ReadHarnessConfigFiles(ctx, hc)
+		if fileCount == 0 {
+			cachedFiles, err = src.ReadHarnessConfigFiles(ctx, hc)
 			if err != nil {
 				return nil, fmt.Errorf("read harness config %q files: %w", hc.Slug, err)
 			}
-			fileCount = len(hcFiles)
+			fileCount = len(cachedFiles)
 		}
 		if fileCount == 0 {
 			addItem(InventoryItem{
@@ -477,6 +504,7 @@ func (c *Collector) evaluateExport(
 		if hc.Name != "" {
 			projectHCRef[hc.Name] = itemID
 		}
+		selected := matcher.isSelected(itemID, true)
 		addItem(InventoryItem{
 			ID:              itemID,
 			Kind:            "harness-config",
@@ -491,6 +519,10 @@ func (c *Collector) evaluateExport(
 		if !selected {
 			continue
 		}
+		selectedHCWork = append(selectedHCWork, pendingHC{
+			hc:          hc,
+			cachedFiles: cachedFiles,
+		})
 		basePath := "harness-configs/" + hc.Slug
 		m.HarnessConfigs = append(m.HarnessConfigs, projectbundle.HarnessConfigEntry{
 			Slug:        hc.Slug,
@@ -508,14 +540,23 @@ func (c *Collector) evaluateExport(
 				mergeSecret(rs)
 			}
 		}
-		if readBlobs {
-			for _, f := range hcFiles {
-				rel := strings.TrimPrefix(f.Path, "/")
-				files = append(files, projectbundle.FileContent{
-					Path: basePath + "/" + rel,
-					Data: f.Data,
-					Mode: f.Mode,
-				})
+	}
+
+	// Populate template -> harness-config dependsOn and warn when a selected
+	// template references a project harness config that was deselected.
+	for _, tw := range selectedTemplateWork {
+		for _, ref := range tw.hcRefs {
+			depID, isProjectHC := projectHCRef[ref]
+			if !isProjectHC {
+				continue
+			}
+			if !containsString(inv.Items[tw.invIdx].DependsOn, depID) {
+				inv.Items[tw.invIdx].DependsOn = append(inv.Items[tw.invIdx].DependsOn, depID)
+			}
+			if inv.Items[tw.invIdx].Selected && !bundledHCs[ref] {
+				w := fmt.Sprintf("deselecting %s leaves template %q referencing harness config %q", depID, tw.tmpl.Slug, ref)
+				inv.Items[tw.invIdx].Warnings = append(inv.Items[tw.invIdx].Warnings, w)
+				warnings = append(warnings, w)
 			}
 		}
 	}
@@ -602,6 +643,13 @@ func (c *Collector) evaluateExport(
 	sort.Slice(skills, func(i, j int) bool {
 		return skills[i].Slug < skills[j].Slug
 	})
+	type pendingSkillVersion struct {
+		sk          *store.Skill
+		sv          *store.SkillVersion
+		verPath     string
+		cachedFiles []projectbundle.FileContent
+	}
+	var selectedSkillWork []pendingSkillVersion
 	projectSkillRef := make(map[string]string)
 	exportedSkillVersions := make(map[string]map[string]bool)
 	for i := range skills {
@@ -661,18 +709,18 @@ func (c *Collector) evaluateExport(
 		var (
 			versionEntries []projectbundle.SkillVersionEntry
 			skillFileCount int
-			pendingFiles   []projectbundle.FileContent
+			pendingVers    []pendingSkillVersion
 		)
 		for _, vk := range verKeys {
 			sv := selectedByVer[vk]
-			var svFiles []projectbundle.FileContent
+			var cachedFiles []projectbundle.FileContent
 			fc := len(sv.Files)
-			if (readBlobs && selected) || fc == 0 {
-				svFiles, err = src.ReadSkillVersionFiles(ctx, sk, sv)
+			if fc == 0 {
+				cachedFiles, err = src.ReadSkillVersionFiles(ctx, sk, sv)
 				if err != nil {
 					return nil, fmt.Errorf("read skill %q version %q files: %w", sk.Slug, sv.Version, err)
 				}
-				fc = len(svFiles)
+				fc = len(cachedFiles)
 			}
 			if fc == 0 {
 				warnings = append(warnings, fmt.Sprintf("skill %q version %q has no files and was omitted from the bundle", sk.Slug, sv.Version))
@@ -684,15 +732,13 @@ func (c *Collector) evaluateExport(
 				Version: sv.Version,
 				Path:    verPath,
 			})
-			if readBlobs && selected {
-				for _, f := range svFiles {
-					rel := strings.TrimPrefix(f.Path, "/")
-					pendingFiles = append(pendingFiles, projectbundle.FileContent{
-						Path: verPath + "/" + rel,
-						Data: f.Data,
-						Mode: f.Mode,
-					})
-				}
+			if selected {
+				pendingVers = append(pendingVers, pendingSkillVersion{
+					sk:          sk,
+					sv:          sv,
+					verPath:     verPath,
+					cachedFiles: cachedFiles,
+				})
 			}
 		}
 
@@ -739,7 +785,7 @@ func (c *Collector) evaluateExport(
 				exportedSkillVersions[sk.Name][ve.Version] = true
 			}
 		}
-		files = append(files, pendingFiles...)
+		selectedSkillWork = append(selectedSkillWork, pendingVers...)
 		m.Skills = append(m.Skills, projectbundle.SkillEntry{
 			Slug:        sk.Slug,
 			Name:        sk.Name,
@@ -1084,12 +1130,90 @@ func (c *Collector) evaluateExport(
 		}
 	}
 
-	// Validate selection: reject excluded items and unknown item IDs (422).
+	// Validate selection BEFORE reading blobs so invalid/excluded selections
+	// fail fast with 422 without downloading up to 128/512 MiB of storage.
 	if err := matcher.validateNotExcluded(excludedReasons); err != nil {
 		return nil, err
 	}
 	if err := matcher.validateKnownIDs(knownIDs); err != nil {
 		return nil, err
+	}
+
+	// Read file blobs for selected templates, harness configs, and skill versions.
+	if readBlobs {
+		for _, tw := range selectedTemplateWork {
+			if !inv.Items[tw.invIdx].Selected {
+				continue
+			}
+			tmplFiles := tw.cachedFiles
+			if len(tmplFiles) == 0 {
+				tmplFiles, err = src.ReadTemplateFiles(ctx, tw.tmpl)
+				if err != nil {
+					return nil, fmt.Errorf("read template %q files: %w", tw.tmpl.Slug, err)
+				}
+			}
+			basePath := "templates/" + tw.tmpl.Slug
+			for _, f := range tmplFiles {
+				rel := strings.TrimPrefix(f.Path, "/")
+				files = append(files, projectbundle.FileContent{
+					Path: basePath + "/" + rel,
+					Data: f.Data,
+					Mode: f.Mode,
+				})
+				if len(tw.cachedFiles) == 0 && (rel == "scion-agent.yaml" || rel == "scion-agent.yml" || rel == "scion-agent.json") {
+					if cfg, parseErr := config.ParseScionAgentConfig(rel, f.Data); parseErr == nil && cfg != nil {
+						for _, rs := range cfg.Secrets {
+							if _, already := secretMap[strings.TrimSpace(rs.Key)]; !already {
+								mergeSecret(rs)
+								if reason := invalidRequiredSecretReason(rs); reason == "" && matcher.isSelected("secret/"+strings.TrimSpace(rs.Key), true) {
+									m.RequiredSecrets = append(m.RequiredSecrets, secretMap[strings.TrimSpace(rs.Key)])
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if len(m.RequiredSecrets) > 1 {
+			sort.Slice(m.RequiredSecrets, func(i, j int) bool {
+				return m.RequiredSecrets[i].Key < m.RequiredSecrets[j].Key
+			})
+		}
+		for _, hw := range selectedHCWork {
+			hcFiles := hw.cachedFiles
+			if len(hcFiles) == 0 {
+				hcFiles, err = src.ReadHarnessConfigFiles(ctx, hw.hc)
+				if err != nil {
+					return nil, fmt.Errorf("read harness config %q files: %w", hw.hc.Slug, err)
+				}
+			}
+			basePath := "harness-configs/" + hw.hc.Slug
+			for _, f := range hcFiles {
+				rel := strings.TrimPrefix(f.Path, "/")
+				files = append(files, projectbundle.FileContent{
+					Path: basePath + "/" + rel,
+					Data: f.Data,
+					Mode: f.Mode,
+				})
+			}
+		}
+		for _, sw := range selectedSkillWork {
+			svFiles := sw.cachedFiles
+			if len(svFiles) == 0 {
+				svFiles, err = src.ReadSkillVersionFiles(ctx, sw.sk, sw.sv)
+				if err != nil {
+					return nil, fmt.Errorf("read skill %q version %q files: %w", sw.sk.Slug, sw.sv.Version, err)
+				}
+			}
+			for _, f := range svFiles {
+				rel := strings.TrimPrefix(f.Path, "/")
+				files = append(files, projectbundle.FileContent{
+					Path: sw.verPath + "/" + rel,
+					Data: f.Data,
+					Mode: f.Mode,
+				})
+			}
+		}
 	}
 
 	// ── 10. Requirements ─────────────────────────────────────────────────
@@ -1370,6 +1494,15 @@ func isReservedEnvKey(key string) bool {
 	upper := strings.ToUpper(key)
 	for _, prefix := range api.ReservedEnvPrefixes() {
 		if strings.HasPrefix(upper, strings.ToUpper(prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsString(ss []string, target string) bool {
+	for _, s := range ss {
+		if s == target {
 			return true
 		}
 	}

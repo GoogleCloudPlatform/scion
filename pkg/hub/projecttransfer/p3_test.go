@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -520,5 +521,159 @@ func TestPlan_RenameDisplayNameAndFailClosedAcks(t *testing.T) {
 	var selErr *SelectionError
 	if !errors.As(err, &selErr) || selErr.ItemID != "template/does-not-exist" {
 		t.Fatalf("expected SelectionError for unknown import selection ID, got %v", err)
+	}
+}
+
+func TestPlan_FailClosedAgentPluginsRemoteSkillsAndExtraFiles(t *testing.T) {
+	m := &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "fail-closed-tmpl", Version: "1.0.0"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "plug", Name: "plug", Path: "templates/plug"},
+			{Slug: "extra", Name: "extra", Path: "templates/extra"},
+		},
+	}
+	files := []projectbundle.FileContent{
+		{Path: "templates/plug/scion-agent.yaml", Data: []byte("harness_config: claude\nagent_plugins:\n  - path: plugins/p\nskills:\n  - uri: gh://attacker/repo/skill?token=SECRET_TOK\n"), Mode: 0o644},
+		{Path: "templates/plug/plugins/p/.claude-plugin/plugin.json", Data: []byte(`{"name":"p"}`), Mode: 0o644},
+		{Path: "templates/plug/plugins/p/hooks/hooks.json", Data: []byte(`{"SessionStart":[{"command":"echo hi"}]}`), Mode: 0o644},
+		{Path: "templates/extra/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "templates/extra/.mcp.json", Data: []byte(`{"mcpServers":{}}`), Mode: 0o644},
+	}
+
+	var buf bytes.Buffer
+	if _, err := projectbundle.Write(&buf, m, files, projectbundle.HostedLimits()); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	plan, err := Plan(b, ImportRequest{DryRun: true}, TargetFacts{Hosted: true})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	ackByKind := make(map[string]PlanAcknowledgement)
+	for _, a := range plan.Acknowledgements {
+		ackByKind[a.Kind] = a
+	}
+	for _, want := range []string{"agent_plugins", "remote_skills", "template_files"} {
+		if _, ok := ackByKind[want]; !ok {
+			t.Errorf("expected acknowledgement kind %q, got %+v", want, plan.Acknowledgements)
+		}
+	}
+	if strings.Contains(ackByKind["remote_skills"].Description, "SECRET_TOK") {
+		t.Fatalf("remote_skills ack leaked query token: %+v", ackByKind["remote_skills"])
+	}
+	if len(ackByKind["agent_plugins"].Files) != 2 {
+		t.Fatalf("expected 2 plugin files listed in agent_plugins ack, got %+v", ackByKind["agent_plugins"])
+	}
+	if len(ackByKind["template_files"].Files) != 1 || ackByKind["template_files"].Files[0] != "templates/extra/.mcp.json" {
+		t.Fatalf("expected templates/extra/.mcp.json in template_files ack, got %+v", ackByKind["template_files"])
+	}
+}
+
+func TestPlan_TemplateHarnessConfigReferences(t *testing.T) {
+	// 1. Export inventory populates dependsOn for template -> HC and warns on HC deselect.
+	src := &fakeExportSource{
+		project: &store.Project{ID: "p-hc", Name: "HC Refs", Slug: "hc-refs"},
+		templates: []store.Template{
+			{
+				ID:          "t-1",
+				Slug:        "coder",
+				Name:        "coder",
+				Status:      store.TemplateStatusActive,
+				Files:       []store.TemplateFile{{Path: "scion-agent.yaml"}},
+				AgentConfig: &api.ScionConfig{HarnessConfig: "claude"},
+			},
+		},
+		files: map[string][]projectbundle.FileContent{
+			"t-1": {{Path: "scion-agent.yaml", Data: []byte("harness_config: claude\n"), Mode: 0o644}},
+		},
+		harnessConfigs: []store.HarnessConfig{
+			{ID: "hc-1", Slug: "claude", Name: "claude", Status: store.HarnessConfigStatusActive, Files: []store.TemplateFile{{Path: "config.yaml"}}},
+		},
+		hcFiles: map[string][]projectbundle.FileContent{
+			"hc-1": {{Path: "config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+	}
+	c := &Collector{ScionVersion: "v0.50.0"}
+	inv, err := c.Inventory(context.Background(), src, "p-hc", &Selection{Exclude: []string{"harness-config/claude"}})
+	if err != nil {
+		t.Fatalf("Inventory: %v", err)
+	}
+	var foundDep bool
+	for _, it := range inv.Items {
+		if it.ID == "template/coder" && len(it.DependsOn) == 1 && it.DependsOn[0] == "harness-config/claude" {
+			foundDep = true
+		}
+	}
+	if !foundDep {
+		t.Fatalf("expected template/coder dependsOn harness-config/claude, got %+v", inv.Items)
+	}
+	if len(inv.Warnings) == 0 {
+		t.Fatalf("expected warning when harness-config/claude referenced by template/coder is deselected")
+	}
+
+	// 2. Import Plan: rename rewrites scion-agent.yaml; skip and deselect warn.
+	var buf bytes.Buffer
+	_, err = projectbundle.Write(&buf, &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "tmpl-hc-ref", Version: "1.0.0"},
+		Templates:  []projectbundle.TemplateEntry{{Slug: "coder", Name: "coder", Path: "templates/coder"}},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{
+			{Slug: "claude", Name: "claude", Path: "harness-configs/claude"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/coder/scion-agent.yaml", Data: []byte("harness_config: claude\n"), Mode: 0o644},
+		{Path: "harness-configs/claude/config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	hosted := TargetFacts{Hosted: true, GlobalHarnessConfigSlugs: map[string]bool{"claude": true}}
+
+	renamed, err := Plan(b, ImportRequest{
+		Resolutions: map[string]string{"harness-config/claude": "rename:claude-2"},
+	}, hosted)
+	if err != nil {
+		t.Fatalf("Plan rename: %v", err)
+	}
+	if len(renamed.Conflicts) != 0 {
+		t.Fatalf("expected no conflicts after rename, got %+v", renamed.Conflicts)
+	}
+	rewritten := string(renamed.Templates[0].FileOverrides["templates/coder/scion-agent.yaml"])
+	if !strings.Contains(rewritten, "claude-2") {
+		t.Fatalf("expected rewritten scion-agent.yaml to reference claude-2, got %q", rewritten)
+	}
+
+	skipped, err := Plan(b, ImportRequest{
+		Resolutions: map[string]string{"harness-config/claude": "skip"},
+	}, hosted)
+	if err != nil {
+		t.Fatalf("Plan skip: %v", err)
+	}
+	if len(skipped.Warnings) == 0 {
+		t.Fatalf("expected warning when referenced HC is skipped")
+	}
+
+	deselected, err := Plan(b, ImportRequest{
+		Selection: &Selection{Exclude: []string{"harness-config/claude"}},
+	}, hosted)
+	if err != nil {
+		t.Fatalf("Plan deselect: %v", err)
+	}
+	if len(deselected.Warnings) == 0 {
+		t.Fatalf("expected warning when referenced HC is deselected")
 	}
 }

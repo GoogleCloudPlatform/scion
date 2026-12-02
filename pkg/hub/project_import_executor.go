@@ -17,6 +17,8 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -565,12 +567,25 @@ func (s *Server) importProjectTemplates(
 		written := make(map[string]bool, len(pt.Files))
 
 		for _, fe := range pt.Files {
-			data, err := bundle.ReadFile(fe.Path)
-			if err != nil {
-				_ = stor.DeletePrefix(ctx, templateBlobPrefix(storagePath))
-				return fmt.Errorf("read bundle file %q: %w", fe.Path, err)
+			var (
+				data   []byte
+				err    error
+				shaHex = fe.SHA256
+				size   = fe.Size
+			)
+			if override, hasOverride := pt.FileOverrides[fe.Path]; hasOverride {
+				data = override
+				sum := sha256.Sum256(data)
+				shaHex = hex.EncodeToString(sum[:])
+				size = int64(len(data))
+			} else {
+				data, err = bundle.ReadFile(fe.Path)
+				if err != nil {
+					_ = stor.DeletePrefix(ctx, templateBlobPrefix(storagePath))
+					return fmt.Errorf("read bundle file %q: %w", fe.Path, err)
+				}
 			}
-			blobPath := templateBlobPath(storagePath, fe.SHA256)
+			blobPath := templateBlobPath(storagePath, shaHex)
 			if !written[blobPath] {
 				if _, err := stor.Upload(ctx, blobPath, bytes.NewReader(data), storage.UploadOptions{
 					ContentType: "application/octet-stream",
@@ -582,8 +597,8 @@ func (s *Server) importProjectTemplates(
 			}
 			nextFiles = append(nextFiles, store.TemplateFile{
 				Path: strings.TrimPrefix(fe.Path, prefix),
-				Size: fe.Size,
-				Hash: "sha256:" + fe.SHA256,
+				Size: size,
+				Hash: "sha256:" + shaHex,
 				Mode: fe.Mode,
 			})
 		}

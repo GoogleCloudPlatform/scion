@@ -2971,3 +2971,97 @@ func TestProjectBundle_ImportChecklistAuthzAndSecretClearing(t *testing.T) {
 	require.NoError(t, json.NewDecoder(clearedRec.Body).Decode(&cleared))
 	assert.Empty(t, cleared.Checklist, "sensitive-env checklist item must clear when satisfied by a project secret")
 }
+
+func TestProjectBundle_AgentPluginsExtraFilesAndTemplateHCRewrite(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// 1. Template with only scion-agent.yaml + agent_plugins directory requires ack (422 without it).
+	var plugBuf bytes.Buffer
+	plugDigest, err := projectbundle.Write(&plugBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "plug-bundle"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "plug-tmpl", Name: "plug-tmpl", Path: "templates/plug-tmpl"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/plug-tmpl/scion-agent.yaml", Data: []byte("harness: claude\nagent_plugins:\n  - path: plugins/p\n"), Mode: 0o644},
+		{Path: "templates/plug-tmpl/plugins/p/.claude-plugin/plugin.json", Data: []byte(`{"name":"p"}`), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	noAckPlug := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Plug No Ack",
+		Slug:           "plug-no-ack",
+		ExpectedDigest: plugDigest,
+	}, plugBuf.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, noAckPlug.Code, noAckPlug.Body.String())
+	_, err = s.GetProjectBySlug(ctx, "plug-no-ack")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// 2. Template with extra .mcp.json requires ack (422 without it, 201 with ack).
+	var extraBuf bytes.Buffer
+	extraDigest, err := projectbundle.Write(&extraBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "extra-bundle"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "extra-tmpl", Name: "extra-tmpl", Path: "templates/extra-tmpl"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/extra-tmpl/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "templates/extra-tmpl/.mcp.json", Data: []byte(`{"mcpServers":{}}`), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	noAckExtra := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Extra No Ack",
+		Slug:           "extra-no-ack",
+		ExpectedDigest: extraDigest,
+	}, extraBuf.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, noAckExtra.Code, noAckExtra.Body.String())
+	_, err = s.GetProjectBySlug(ctx, "extra-no-ack")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	withAckExtra := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:                         "Extra Ack",
+		Slug:                         "extra-ack-ok",
+		ExpectedDigest:               extraDigest,
+		AcknowledgeExecutableContent: true,
+	}, extraBuf.Bytes(), "")
+	assert.Equal(t, http.StatusCreated, withAckExtra.Code, withAckExtra.Body.String())
+
+	// 3. Hosted Hub HC rename rewrites template scion-agent.yaml harness_config reference in storage.
+	var hcBuf bytes.Buffer
+	hcDigest, err := projectbundle.Write(&hcBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "hc-rewrite"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "coder", Name: "coder", Path: "templates/coder"},
+		},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{
+			{Slug: "claude", Name: "claude", Path: "harness-configs/claude"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/coder/scion-agent.yaml", Data: []byte("harness_config: claude\n"), Mode: 0o644},
+		{Path: "harness-configs/claude/config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	impRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "HC Rewrite",
+		Slug:           "hc-rewrite-ok",
+		ExpectedDigest: hcDigest,
+		Resolutions:    map[string]string{"harness-config/claude": "rename:claude-2"},
+	}, hcBuf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+	var impResp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(impRec.Body).Decode(&impResp))
+
+	tmpls, err := s.ListTemplates(ctx, store.TemplateFilter{Scope: store.TemplateScopeProject, ScopeID: impResp.Project.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, tmpls.Items, 1)
+	stor := srv.GetStorage()
+	rc, _, err := stor.Download(ctx, templateObjectPath(&tmpls.Items[0], tmpls.Items[0].Files[0]))
+	require.NoError(t, err)
+	committedYAML, err := io.ReadAll(rc)
+	_ = rc.Close()
+	require.NoError(t, err)
+	assert.Contains(t, string(committedYAML), "claude-2", "committed scion-agent.yaml must reference renamed harness config")
+}

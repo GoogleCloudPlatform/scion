@@ -31,9 +31,16 @@ const (
 
 // Selection controls which bundle items are included during export or import.
 //
+// Whitelist-only semantics for Include: when Include is non-empty, ONLY the
+// listed item IDs (minus Exclude) are selected — every other default-selected
+// item (including settings, env vars, workspace, labels, and shared dirs) is
+// omitted. Clients presenting checkboxes (e.g. a wizard sending checked IDs)
+// must send all selected IDs when using Include, or leave Include empty and
+// pass only unchecked IDs in Exclude.
+//
 // When Include is empty, all default-selected items minus Exclude are chosen.
-// When Include is non-empty, only items in Include minus Exclude are chosen.
-// Selecting an excluded-mode item returns a *SelectionError (HTTP 422).
+// Selecting an excluded-mode item or referencing an unknown item ID returns a
+// *SelectionError (HTTP 422).
 type Selection struct {
 	Include []string `json:"include,omitempty"`
 	Exclude []string `json:"exclude,omitempty"`

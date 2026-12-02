@@ -121,16 +121,13 @@ func encodeBundleRequirementsAnnotation(plan *projecttransfer.ImportPlan) (strin
 		return "", fmt.Errorf("encode bundle-requirements annotation: %w", err)
 	}
 	if len(raw) > maxBundleRequirementsAnnotationBytes {
-		// Gracefully truncate long descriptions before failing on the 16 KiB cap.
+		// Gracefully truncate long descriptions on rune boundaries before
+		// failing on the 16 KiB cap.
 		for i := range payload.RequiredSecrets {
-			if len(payload.RequiredSecrets[i].Description) > 80 {
-				payload.RequiredSecrets[i].Description = payload.RequiredSecrets[i].Description[:77] + "..."
-			}
+			payload.RequiredSecrets[i].Description = truncateUTF8Runes(payload.RequiredSecrets[i].Description, 80)
 		}
 		for i := range payload.SensitiveEnvVars {
-			if len(payload.SensitiveEnvVars[i].Description) > 80 {
-				payload.SensitiveEnvVars[i].Description = payload.SensitiveEnvVars[i].Description[:77] + "..."
-			}
+			payload.SensitiveEnvVars[i].Description = truncateUTF8Runes(payload.SensitiveEnvVars[i].Description, 80)
 		}
 		raw, err = json.Marshal(payload)
 		if err != nil {
@@ -142,6 +139,17 @@ func encodeBundleRequirementsAnnotation(plan *projecttransfer.ImportPlan) (strin
 			maxBundleRequirementsAnnotationBytes, len(raw))
 	}
 	return string(raw), nil
+}
+
+func truncateUTF8Runes(s string, maxRunes int) string {
+	if maxRunes <= 3 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 // computeProjectImportChecklist statelessly re-derives the post-import setup
@@ -590,7 +598,11 @@ func (s *Server) validatePlannedTemplates(ctx context.Context, b *projectbundle.
 		}
 
 		read := func(_ context.Context, relPath string) ([]byte, error) {
-			return b.ReadFile(prefix + relPath)
+			fullPath := prefix + relPath
+			if override, ok := pt.FileOverrides[fullPath]; ok {
+				return override, nil
+			}
+			return b.ReadFile(fullPath)
 		}
 
 		// 1. Check bundled harness configs (provisioner usability + hostedguard).

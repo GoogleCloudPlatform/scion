@@ -133,11 +133,19 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 	}
 
 	if !opts.Yes {
+		if len(plan.Acknowledgements) > 0 && opts.JSONOut {
+			return errors.New("refusing import with executable/instruction content in --json mode without --yes")
+		}
 		if !opts.IsTTY {
 			return errors.New("refusing non-interactive import without --yes")
 		}
-		_, _ = fmt.Fprintf(opts.Out, "Import bundle %s as project %q (slug: %s)? [y/N]: ",
-			projectbundle.ShortDigest(plan.Digest), plan.Name, plan.Slug)
+		if len(plan.Acknowledgements) > 0 {
+			_, _ = fmt.Fprintf(opts.Out, "Acknowledge the executable/instruction content above and import bundle %s as project %q (slug: %s)? [y/N]: ",
+				projectbundle.ShortDigest(plan.Digest), plan.Name, plan.Slug)
+		} else {
+			_, _ = fmt.Fprintf(opts.Out, "Import bundle %s as project %q (slug: %s)? [y/N]: ",
+				projectbundle.ShortDigest(plan.Digest), plan.Name, plan.Slug)
+		}
 		reader := bufio.NewReader(opts.In)
 		answer, readErr := reader.ReadString('\n')
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
@@ -182,6 +190,24 @@ func printImportPlan(out io.Writer, plan *hubclient.ImportProjectBundlePlan) {
 	}
 	for _, v := range plan.Violations {
 		_, _ = fmt.Fprintf(out, "Violation [%s]: %s (%s)\n", v.ItemID, v.Message, v.Code)
+	}
+	if len(plan.Acknowledgements) > 0 {
+		_, _ = fmt.Fprintf(out, "Executable/instruction content requiring acknowledgement (%d):\n", len(plan.Acknowledgements))
+		for _, ack := range plan.Acknowledgements {
+			_, _ = fmt.Fprintf(out, "  - [%s] %s\n", ack.Kind, ack.Title)
+			if ack.Description != "" {
+				_, _ = fmt.Fprintf(out, "    %s\n", ack.Description)
+			}
+			if len(ack.Files) > 0 {
+				_, _ = fmt.Fprintf(out, "    Files: %s\n", strings.Join(ack.Files, ", "))
+			}
+			if ack.SHA256 != "" {
+				_, _ = fmt.Fprintf(out, "    SHA256: %s\n", ack.SHA256)
+			}
+			if ack.Script != "" {
+				_, _ = fmt.Fprintf(out, "    --- script ---\n%s\n    --- end script ---\n", strings.TrimRight(ack.Script, "\n"))
+			}
+		}
 	}
 	for _, w := range plan.Warnings {
 		_, _ = fmt.Fprintf(out, "Warning: %s\n", w)

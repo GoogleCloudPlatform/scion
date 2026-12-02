@@ -15,6 +15,8 @@
 package projecttransfer
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"path"
 	"sort"
@@ -116,6 +118,9 @@ type PlanItem struct {
 type PlannedTemplate struct {
 	Entry projectbundle.TemplateEntry `json:"entry"`
 	Files []projectbundle.FileEntry   `json:"files"`
+	// FileOverrides holds rewritten file bytes keyed by bundle-relative path
+	// (e.g. scion-agent.yaml rewritten after a bundled harness config rename).
+	FileOverrides map[string][]byte `json:"-"`
 }
 
 // PlannedHarnessConfig is one harness config to be created by the import executor.
@@ -522,6 +527,12 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 
 		// Inspect executable content in harness config (§4.7 S9).
 		plan.Acknowledgements = append(plan.Acknowledgements, inspectHarnessConfigAcknowledgements(b, phc)...)
+	}
+
+	// Reconcile template -> harness-config references when any bundled HC was
+	// renamed, skipped, or deselected (§4.6).
+	if len(renamedHCRefs) > 0 || len(omittedHCRefs) > 0 {
+		reconcileTemplateHarnessConfigRefs(b, plan, renamedHCRefs, omittedHCRefs)
 	}
 
 	// ── 3. Project skills ────────────────────────────────────────────────
@@ -1019,8 +1030,10 @@ func validateRenameSlug(slug string) error {
 
 // inspectTemplateAcknowledgements scans a planned template for executable and
 // instruction content that requires human acknowledgement (§4.7 S9).
-// Inspection fails closed: unparseable config files, embedded harness-config
-// scripts/provisioners, and home/ dotfiles all require acknowledgement.
+// Inspection fails closed: only scion-agent.* (once parsed cleanly) is inert;
+// agent_plugins, remote skills, embedded harness-config files, home/ dotfiles,
+// instruction files, unparseable configs, and any other unrecognised template
+// files all require acknowledgement.
 func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate) []PlanAcknowledgement {
 	var acks []PlanAcknowledgement
 	itemID := "template/" + pt.Entry.Slug
@@ -1030,6 +1043,8 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 		instructionFiles []string
 		embeddedHCFiles  []string
 		homeFiles        []string
+		pluginPaths      []string
+		otherFiles       []string
 	)
 	for _, fe := range pt.Files {
 		rel := strings.TrimPrefix(fe.Path, prefix)
@@ -1101,6 +1116,36 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 					Description: strings.Join(cfg.CommandArgs, " "),
 				})
 			}
+			if len(cfg.AgentPlugins) > 0 {
+				for _, p := range cfg.AgentPlugins {
+					clean := strings.Trim(strings.TrimSpace(p.Path), "/")
+					if clean != "" {
+						pluginPaths = append(pluginPaths, clean)
+					}
+				}
+			}
+			if len(cfg.Skills) > 0 {
+				var remoteURIs []string
+				for _, sk := range cfg.Skills {
+					trimmed := strings.TrimSpace(sk.URI)
+					lower := strings.ToLower(trimmed)
+					if strings.HasPrefix(lower, "gh://") ||
+						strings.HasPrefix(lower, "https://github.com/") ||
+						strings.HasPrefix(lower, "http://github.com/") {
+						remoteURIs = append(remoteURIs, api.SkillURIWithoutQuery(trimmed))
+					}
+				}
+				if len(remoteURIs) > 0 {
+					sort.Strings(remoteURIs)
+					acks = append(acks, PlanAcknowledgement{
+						ItemID:      itemID,
+						Kind:        "remote_skills",
+						Title:       fmt.Sprintf("Template %q references %d remote skill source(s)", pt.Entry.Slug, len(remoteURIs)),
+						Description: strings.Join(remoteURIs, ", "),
+						Files:       []string{fe.Path},
+					})
+				}
+			}
 			if strings.TrimSpace(cfg.SystemPrompt) != "" || strings.TrimSpace(cfg.AgentInstructions) != "" {
 				instructionFiles = append(instructionFiles, fe.Path)
 			}
@@ -1125,9 +1170,39 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 			homeFiles = append(homeFiles, fe.Path)
 		case isInstructionFilePath(rel):
 			instructionFiles = append(instructionFiles, fe.Path)
+		default:
+			otherFiles = append(otherFiles, fe.Path)
 		}
 	}
 
+	if len(pluginPaths) > 0 {
+		sort.Strings(pluginPaths)
+		var pluginFiles []string
+		remainingOther := make([]string, 0, len(otherFiles))
+		for _, fp := range otherFiles {
+			rel := strings.TrimPrefix(fp, prefix)
+			matched := false
+			for _, pp := range pluginPaths {
+				if rel == pp || strings.HasPrefix(rel, pp+"/") {
+					pluginFiles = append(pluginFiles, fp)
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				remainingOther = append(remainingOther, fp)
+			}
+		}
+		otherFiles = remainingOther
+		sort.Strings(pluginFiles)
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "agent_plugins",
+			Title:       fmt.Sprintf("Template %q declares %d agent plugin(s): %s", pt.Entry.Slug, len(pluginPaths), strings.Join(pluginPaths, ", ")),
+			Description: "Agent plugin bundles may install hooks, commands, and MCP servers into agent containers.",
+			Files:       pluginFiles,
+		})
+	}
 	if len(embeddedHCFiles) > 0 {
 		sort.Strings(embeddedHCFiles)
 		acks = append(acks, PlanAcknowledgement{
@@ -1158,7 +1233,123 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 			Files:       instructionFiles,
 		})
 	}
+	if len(otherFiles) > 0 {
+		sort.Strings(otherFiles)
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "template_files",
+			Title:       fmt.Sprintf("Template %q includes %d additional file(s)", pt.Entry.Slug, len(otherFiles)),
+			Description: "Additional template files (such as .mcp.json or custom scripts) are staged into agent environments and require explicit acknowledgement.",
+			Files:       otherFiles,
+		})
+	}
 	return acks
+}
+
+// reconcileTemplateHarnessConfigRefs rewrites scion-agent.* harness_config /
+// default_harness_config references when a referenced bundled harness config
+// was renamed, and emits plan warnings when it was skipped or deselected.
+func reconcileTemplateHarnessConfigRefs(
+	b *projectbundle.Bundle,
+	plan *ImportPlan,
+	renamedHCRefs map[string]string,
+	omittedHCRefs map[string]string,
+) {
+	for i := range plan.Templates {
+		pt := &plan.Templates[i]
+		prefix := pt.Entry.Path + "/"
+		for _, fe := range pt.Files {
+			rel := strings.TrimPrefix(fe.Path, prefix)
+			if rel != "scion-agent.yaml" && rel != "scion-agent.yml" && rel != "scion-agent.json" {
+				continue
+			}
+			data, err := b.ReadFile(fe.Path)
+			if err != nil {
+				continue
+			}
+			cfg, err := config.ParseScionAgentConfig(rel, data)
+			if err != nil || cfg == nil {
+				continue
+			}
+
+			var needsRewrite bool
+			for _, ref := range []struct {
+				field string
+				val   string
+			}{
+				{"harness_config", cfg.HarnessConfig},
+				{"default_harness_config", cfg.DefaultHarnessConfig},
+			} {
+				if ref.val == "" {
+					continue
+				}
+				if omittedID, wasOmitted := omittedHCRefs[ref.val]; wasOmitted {
+					plan.Warnings = append(plan.Warnings,
+						fmt.Sprintf("omitting %s leaves template %q %s referencing %q", omittedID, pt.Entry.Slug, ref.field, ref.val))
+				}
+				if _, wasRenamed := renamedHCRefs[ref.val]; wasRenamed {
+					needsRewrite = true
+				}
+			}
+			if !needsRewrite {
+				continue
+			}
+			rewritten, rErr := rewriteTemplateHarnessConfigBytes(rel, data, renamedHCRefs)
+			if rErr != nil {
+				plan.Warnings = append(plan.Warnings,
+					fmt.Sprintf("template %q references a renamed harness config in %s but automatic rewrite failed (%v); update manually after import", pt.Entry.Slug, rel, rErr))
+				continue
+			}
+			if pt.FileOverrides == nil {
+				pt.FileOverrides = make(map[string][]byte)
+			}
+			pt.FileOverrides[fe.Path] = rewritten
+		}
+	}
+}
+
+func rewriteTemplateHarnessConfigBytes(rel string, data []byte, renames map[string]string) ([]byte, error) {
+	if strings.HasSuffix(rel, ".json") {
+		var obj map[string]any
+		if err := json.Unmarshal(data, &obj); err != nil {
+			return nil, err
+		}
+		for _, key := range []string{"harness_config", "default_harness_config"} {
+			if raw, ok := obj[key].(string); ok {
+				if next, renamed := renames[raw]; renamed {
+					obj[key] = next
+				}
+			}
+		}
+		return json.MarshalIndent(obj, "", "  ")
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("expected YAML mapping")
+	}
+	m := doc.Content[0]
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		kNode, vNode := m.Content[i], m.Content[i+1]
+		if (kNode.Value == "harness_config" || kNode.Value == "default_harness_config") && vNode.Kind == yaml.ScalarNode {
+			if next, renamed := renames[vNode.Value]; renamed {
+				vNode.Value = next
+			}
+		}
+	}
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 func isInstructionFilePath(rel string) bool {
