@@ -3953,7 +3953,13 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
-	expired, err := q.Select(triggerfire.FieldID, triggerfire.FieldTriggerID, triggerfire.FieldStatus, triggerfire.FieldActionType).All(ctx)
+	expired, err := q.Select(
+		triggerfire.FieldID,
+		triggerfire.FieldTriggerID,
+		triggerfire.FieldEventID,
+		triggerfire.FieldStatus,
+		triggerfire.FieldActionType,
+	).All(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -3969,10 +3975,50 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 		if s.beforeReapUpdateHook != nil {
 			s.beforeReapUpdateHook(ctx, f.ID)
 		}
+		var boundAgentID *uuid.UUID
+		if f.Status == store.TriggerFireStatusFiring {
+			boundClaim, bcErr := s.client.TriggerSubjectClaim.Query().
+				Where(
+					triggersubjectclaim.FireIDEQ(f.ID),
+					triggersubjectclaim.AgentIDNotNil(),
+				).
+				Select(triggersubjectclaim.FieldAgentID).
+				First(ctx)
+			if bcErr == nil && boundClaim != nil && boundClaim.AgentID != nil {
+				boundAgentID = boundClaim.AgentID
+			} else if bcErr != nil && !ent.IsNotFound(bcErr) {
+				return reaped, mapError(bcErr)
+			}
+		}
+		if boundAgentID != nil {
+			affected, uErr := s.client.TriggerFire.Update().
+				Where(
+					triggerfire.IDEQ(f.ID),
+					triggerfire.StatusEQ(f.Status),
+					triggerfire.LeaseUntilLTE(now),
+					triggerfire.Not(triggerfire.HasExecRun()),
+				).
+				SetStatus(store.TriggerFireStatusFired).
+				SetTargetAgentID(*boundAgentID).
+				ClearError().
+				SetFinishedAt(now).
+				Save(ctx)
+			if uErr != nil {
+				return reaped, mapError(uErr)
+			}
+			if affected > 0 {
+				reaped++
+				if f.ActionType != store.TriggerActionNotify {
+					_ = s.FlushTriggerEventCounters(ctx, f.TriggerID.String(), f.EventID.String(), now, store.TriggerFireStatusFired, "")
+				}
+			}
+			continue
+		}
 		affected, uErr := s.client.TriggerFire.Update().
 			Where(
 				triggerfire.IDEQ(f.ID),
 				triggerfire.StatusEQ(f.Status),
+				triggerfire.LeaseUntilLTE(now),
 				triggerfire.Not(triggerfire.HasExecRun()),
 			).
 			SetStatus(store.TriggerFireStatusFailed).
@@ -3988,12 +4034,13 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 				Where(
 					triggersubjectclaim.FireIDEQ(f.ID),
 					triggersubjectclaim.StateEQ(store.TriggerSubjectClaimStateActive),
+					triggersubjectclaim.AgentIDIsNil(),
 				).
 				SetState(store.TriggerSubjectClaimStateReleased).
 				SetReleasedAt(now.Truncate(time.Microsecond)).
 				Save(ctx)
 			if f.ActionType != store.TriggerActionNotify {
-				_ = s.RecordTriggerFire(ctx, f.TriggerID.String(), now, store.TriggerFireStatusFailed, errMsg)
+				_ = s.FlushTriggerEventCounters(ctx, f.TriggerID.String(), f.EventID.String(), now, store.TriggerFireStatusFailed, errMsg)
 			}
 		}
 	}

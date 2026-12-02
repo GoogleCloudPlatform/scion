@@ -998,7 +998,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					writeCtx, cancelWrite := storeWriteContext(ctx)
 					for _, sf := range superseded {
 						d.recordFireMetric(sf.ActionType, store.TriggerFireStatusSkipped, ErrFireCoalesced)
-						if rErr := d.store.RecordTriggerFire(writeCtx, tr.ID, claimNow, store.TriggerFireStatusSkipped, ErrFireCoalesced); rErr != nil {
+						if rErr := d.store.FlushTriggerEventCounters(writeCtx, tr.ID, sf.EventID, claimNow, store.TriggerFireStatusSkipped, ErrFireCoalesced); rErr != nil {
 							d.logger.Warn("trigger: failed to update superseded coalesced fire counters",
 								"triggerID", tr.ID, "fireID", sf.ID, "error", rErr)
 						}
@@ -1538,7 +1538,7 @@ func (d *Dispatcher) cancelStrandedCoalescingFires(ctx context.Context, ev *stor
 				continue
 			}
 			d.recordFireMetric(ef.ActionType, store.TriggerFireStatusSkipped, cancelErr)
-			if rErr := d.store.RecordTriggerFire(writeCtx, ef.TriggerID, now, store.TriggerFireStatusSkipped, cancelErr); rErr != nil &&
+			if rErr := d.store.FlushTriggerEventCounters(writeCtx, ef.TriggerID, ef.EventID, now, store.TriggerFireStatusSkipped, cancelErr); rErr != nil &&
 				!errors.Is(rErr, store.ErrNotFound) {
 				d.logger.Warn("trigger: failed to update cancelled pending fire counters",
 					"triggerID", ef.TriggerID, "fireID", ef.ID, "error", rErr)
@@ -1774,7 +1774,7 @@ func (d *Dispatcher) recordActionDirectFire(
 	if claimed {
 		d.recordFireMetric(actionType, status, errMsg)
 		if updateCounter {
-			if rErr := d.store.RecordTriggerFire(ctx, tr.ID, now, status, errMsg); rErr != nil {
+			if rErr := d.store.FlushTriggerEventCounters(ctx, tr.ID, ev.ID, now, status, errMsg); rErr != nil {
 				d.logger.Warn("trigger: failed to record direct fire counter",
 					"triggerID", tr.ID, "fireID", fire.ID, "error", rErr)
 			}

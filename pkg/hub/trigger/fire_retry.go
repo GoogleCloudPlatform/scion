@@ -528,7 +528,7 @@ func (d *Dispatcher) recordWaitingFireTerminal(
 	finishedAt time.Time,
 ) {
 	d.recordFireMetric(fire.ActionType, status, errMsg)
-	if rErr := d.store.RecordTriggerFire(ctx, fire.TriggerID, finishedAt, status, errMsg); rErr != nil {
+	if rErr := d.store.FlushTriggerEventCounters(ctx, fire.TriggerID, fire.EventID, finishedAt, status, errMsg); rErr != nil {
 		if !errors.Is(rErr, store.ErrNotFound) {
 			d.logger.Warn("trigger: failed to update trigger counters for waiting fire",
 				"triggerID", fire.TriggerID, "fireID", fire.ID, "error", rErr)
@@ -574,7 +574,7 @@ func (d *Dispatcher) parkWaitingFire(
 		}
 		if finished {
 			d.recordFireMetric(act.Type, store.TriggerFireStatusSkipped, ErrFireTargetNotRunning)
-			_ = d.store.RecordTriggerFire(ctx, tr.ID, finishedAt, store.TriggerFireStatusSkipped, ErrFireTargetNotRunning)
+			_ = d.store.FlushTriggerEventCounters(ctx, tr.ID, ev.ID, finishedAt, store.TriggerFireStatusSkipped, ErrFireTargetNotRunning)
 			if d.fireAudit != nil {
 				d.fireAudit.RecordFire(ctx, FireAuditRecord{
 					ProjectID:      tr.ProjectID,
@@ -663,7 +663,7 @@ func (d *Dispatcher) parkWaitingFire(
 		}
 		if finished {
 			d.recordFireMetric(act.Type, store.TriggerFireStatusSkipped, ErrFireOfflineQueueFull)
-			if rErr := d.store.RecordTriggerFire(ctx, tr.ID, finishedAt, store.TriggerFireStatusSkipped, ErrFireOfflineQueueFull); rErr != nil {
+			if rErr := d.store.FlushTriggerEventCounters(ctx, tr.ID, ev.ID, finishedAt, store.TriggerFireStatusSkipped, ErrFireOfflineQueueFull); rErr != nil {
 				d.logger.Warn("trigger: failed to update trigger fire counters on offline queue cap",
 					"triggerID", tr.ID, "fireID", fire.ID, "error", rErr)
 			}
