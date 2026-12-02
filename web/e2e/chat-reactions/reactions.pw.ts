@@ -501,10 +501,13 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       await expect(thumbB.locator('.reaction-count')).toHaveText('1', { timeout: 15_000 });
       await expect(thumbB).toHaveAttribute('aria-pressed', 'true');
 
-      // A adds 🎉 solo, B sees it live, then A removes 🎉 and B sees it disappear live.
+      // A adds 🎉 solo via the trailing add-chip (column 4 of picker on own right-aligned
+      // message with Members sidebar open), B sees it live, then A removes 🎉 and B sees
+      // it disappear live.
+      await expect(ctxA.page.locator('scion-chat-members')).toBeVisible();
       await msgA.locator('.reaction-add-chip').click();
       await expect(msgA.locator('.reaction-picker')).toBeVisible();
-      await msgA.locator('.reaction-picker-btn[data-emoji="🎉"]').click({ timeout: 5_000 });
+      await msgA.locator('.reaction-picker-btn[data-emoji="🎉"]').click();
 
       const tadaA = msgA.locator('.reaction-chip[data-emoji="🎉"]');
       const tadaB = msgB.locator('.reaction-chip[data-emoji="🎉"]');
@@ -516,6 +519,49 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       await expect(tadaB).toHaveCount(0, { timeout: 15_000 });
       await assertNoPageReload(ctxA.page, bootA);
       await assertNoPageReload(ctxB.page, bootB);
+
+      // Picker placement regression: own message toolbar trigger (column 4 🛑),
+      // keyboard ArrowRight + Escape focus return, and another participant's wide
+      // left-aligned message via both toolbar button and trailing add-chip with
+      // the Members sidebar open.
+      const ownTrigger = msgA.locator('.msg-react-btn');
+      await msgA.hover();
+      await ownTrigger.click();
+      await expect(msgA.locator('.reaction-picker')).toBeVisible();
+      await ctxA.page.keyboard.press('ArrowRight');
+      await ctxA.page.keyboard.press('Escape');
+      await expect(msgA.locator('.reaction-picker')).toHaveCount(0);
+      await expect(ownTrigger).toBeFocused();
+
+      await ownTrigger.click();
+      await msgA.locator('.reaction-picker-btn[data-emoji="🛑"]').click();
+      await expect(msgA.locator('.reaction-chip[data-emoji="🛑"]')).toBeVisible({
+        timeout: 15_000,
+      });
+
+      const wideOtherMsg = await sendUserTopicMessage(
+        hub,
+        userB.accessToken,
+        topicId,
+        'A deliberately long message from Bob so the left-aligned bubble spans close to the Members sidebar on desktop widths.'
+      );
+      const otherMsgA = ctxA.page.locator(`scion-chat-message[id="msg-${wideOtherMsg.id}"]`);
+      await expect(otherMsgA).toBeVisible({ timeout: 15_000 });
+
+      await otherMsgA.hover();
+      await otherMsgA.locator('.msg-react-btn').click();
+      await expect(otherMsgA.locator('.reaction-picker')).toBeVisible();
+      await otherMsgA.locator('.reaction-picker-btn[data-emoji="🎉"]').click();
+      await expect(otherMsgA.locator('.reaction-chip[data-emoji="🎉"]')).toBeVisible({
+        timeout: 15_000,
+      });
+
+      await otherMsgA.locator('.reaction-add-chip').click();
+      await expect(otherMsgA.locator('.reaction-picker')).toBeVisible();
+      await otherMsgA.locator('.reaction-picker-btn[data-emoji="✅"]').click();
+      await expect(otherMsgA.locator('.reaction-chip[data-emoji="✅"]')).toBeVisible({
+        timeout: 15_000,
+      });
     } finally {
       await ctxA.context.close();
       await ctxB.context.close();
