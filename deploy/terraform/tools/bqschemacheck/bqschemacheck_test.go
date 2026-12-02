@@ -122,7 +122,7 @@ type expectedField struct {
 
 func collectStructFields(t *testing.T, rt reflect.Type, out map[string]expectedField) {
 	t.Helper()
-	if rt.Kind() == reflect.Ptr {
+	if rt.Kind() == reflect.Pointer {
 		rt = rt.Elem()
 	}
 	if rt.Kind() != reflect.Struct {
@@ -140,7 +140,7 @@ func collectStructFields(t *testing.T, rt reflect.Type, out map[string]expectedF
 		// Embedded struct without an explicit json name promotes its fields.
 		if sf.Anonymous && (tag == "" || strings.HasPrefix(tag, ",")) {
 			ft := sf.Type
-			if ft.Kind() == reflect.Ptr {
+			if ft.Kind() == reflect.Pointer {
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct {
@@ -271,7 +271,7 @@ func checkFieldCompatibility(t *testing.T, path string, ef expectedField, col bq
 			return
 		}
 		elem := gt.Elem()
-		if elem.Kind() == reflect.Ptr {
+		if elem.Kind() == reflect.Pointer {
 			elem = elem.Elem()
 		}
 		checkScalarOrRecordType(t, path, elem, col)
@@ -279,7 +279,7 @@ func checkFieldCompatibility(t *testing.T, path string, ef expectedField, col bq
 	}
 
 	// Pointer or omitempty must be NULLABLE (never REQUIRED).
-	isPtr := gt.Kind() == reflect.Ptr
+	isPtr := gt.Kind() == reflect.Pointer
 	if isPtr {
 		gt = gt.Elem()
 	}
