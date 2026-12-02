@@ -81,12 +81,15 @@ func rmArtifactReviewDraft(ctx context.Context, svc hubclient.ArtifactService, o
 	if !p.RevSet && p.Rev < 0 {
 		return errors.New("--rev must be a positive integer")
 	}
-	id, _, err := artifacts.ParseRef(p.Ref)
+	id, seq, err := artifacts.ParseRef(p.Ref)
 	if err != nil {
 		return err
 	}
+	if seq != 0 {
+		return fmt.Errorf("review drafts are per artifact, not per version; give the reference without @%d", seq)
+	}
 	if err := svc.DeleteReviewDraft(ctx, id, p.Rev); err != nil {
-		return fmt.Errorf("delete review draft: %w%s", err, artifactErrorHint(err, false))
+		return fmt.Errorf("delete review draft: %w%s", err, reviewDraftErrorHint(err, false))
 	}
 	if p.JSON {
 		return writeJSONTo(out, map[string]any{

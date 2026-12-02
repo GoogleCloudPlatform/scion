@@ -175,9 +175,13 @@ func TestArtifactDraftsListFormatting(t *testing.T) {
 	require.NoError(t, listArtifactReviewDrafts(context.Background(), svc, &out, false))
 	assert.Contains(t, out.String(), "No saved review drafts.")
 
-	// Error propagation (e.g. experiment off / 404).
-	svc.listErr = &apiclient.APIError{StatusCode: http.StatusNotFound, Message: "not found"}
-	assert.Error(t, listArtifactReviewDrafts(context.Background(), svc, &out, false))
+	// Error propagation (e.g. experiment off / 404): must mention
+	// hub.artifacts_review_drafts and must not claim an artifact does not exist.
+	svc.listErr = &apiclient.APIError{StatusCode: http.StatusNotFound, Code: apiclient.ErrCodeNotFound, Message: "not found"}
+	err := listArtifactReviewDrafts(context.Background(), svc, &out, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "hub.artifacts_review_drafts")
+	assert.NotContains(t, err.Error(), "The artifact does not exist")
 }
 
 func TestArtifactDraftsPullWritesPrivateFileAndRefusesOverwrite(t *testing.T) {
@@ -267,6 +271,26 @@ func TestArtifactDraftsPullWritesPrivateFileAndRefusesOverwrite(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "forbidden")
+
+	// Experiment-off 404 mentions hub.artifacts_review_drafts.
+	svc.getErr = &apiclient.APIError{StatusCode: http.StatusNotFound, Code: apiclient.ErrCodeNotFound, Message: "not found"}
+	err = pullArtifactReviewDraft(context.Background(), svc, &out, pullArtifactReviewDraftParams{
+		Ref: artID,
+		Out: filepath.Join(dir, "off.md"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "hub.artifacts_review_drafts")
+
+	// @<seq> suffix is rejected explicitly without calling the Hub.
+	svc.getID = ""
+	svc.getErr = nil
+	err = pullArtifactReviewDraft(context.Background(), svc, &out, pullArtifactReviewDraftParams{
+		Ref: "scion://artifact/" + artID + "@2",
+		Out: filepath.Join(dir, "seq.md"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "@2")
+	assert.Empty(t, svc.getID)
 }
 
 func TestArtifactDraftsRm(t *testing.T) {
@@ -310,6 +334,24 @@ func TestArtifactDraftsRm(t *testing.T) {
 		Ref: artID,
 	})
 	require.Error(t, err)
+
+	// Experiment-off 404 mentions hub.artifacts_review_drafts.
+	svc.deleteErr = &apiclient.APIError{StatusCode: http.StatusNotFound, Code: apiclient.ErrCodeNotFound, Message: "not found"}
+	err = rmArtifactReviewDraft(context.Background(), svc, &out, rmArtifactReviewDraftParams{
+		Ref: artID,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "hub.artifacts_review_drafts")
+
+	// @<seq> suffix is rejected explicitly without calling the Hub.
+	callsBefore = svc.deleteCalls
+	svc.deleteErr = nil
+	err = rmArtifactReviewDraft(context.Background(), svc, &out, rmArtifactReviewDraftParams{
+		Ref: "scion://artifact/" + artID + "@3",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "@3")
+	assert.Equal(t, callsBefore, svc.deleteCalls)
 }
 
 func TestArtifactDraftsModes(t *testing.T) {

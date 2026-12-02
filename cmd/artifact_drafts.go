@@ -16,11 +16,14 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"text/tabwriter"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -60,10 +63,24 @@ func init() {
 	artifactCmd.AddCommand(artifactDraftsCmd)
 }
 
+// reviewDraftErrorHint formats an actionable hint for review-draft API errors,
+// distinguishing collection-level 404s (where hub.artifacts_review_drafts is
+// off and there is no target artifact) from per-artifact 404s.
+func reviewDraftErrorHint(err error, collection bool) string {
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && !isArtifactRouteNotFound(apiErr) {
+		if collection {
+			return "\nReview drafts are not enabled on this hub (requires the hub.artifacts_review_drafts experiment)."
+		}
+		return artifactErrorHint(err, false) + " Review drafts also require the hub.artifacts_review_drafts experiment."
+	}
+	return artifactErrorHint(err, false)
+}
+
 func listArtifactReviewDrafts(ctx context.Context, svc hubclient.ArtifactService, out io.Writer, jsonOut bool) error {
 	resp, err := svc.ListReviewDrafts(ctx)
 	if err != nil {
-		return fmt.Errorf("list review drafts: %w%s", err, artifactErrorHint(err, false))
+		return fmt.Errorf("list review drafts: %w%s", err, reviewDraftErrorHint(err, true))
 	}
 	if jsonOut {
 		if resp.Drafts == nil {

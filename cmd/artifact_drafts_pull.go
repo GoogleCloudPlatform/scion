@@ -94,13 +94,16 @@ type pullArtifactReviewDraftResult struct {
 }
 
 func pullArtifactReviewDraft(ctx context.Context, svc hubclient.ArtifactService, out io.Writer, p pullArtifactReviewDraftParams) error {
-	id, _, err := artifacts.ParseRef(p.Ref)
+	id, seq, err := artifacts.ParseRef(p.Ref)
 	if err != nil {
 		return err
 	}
+	if seq != 0 {
+		return fmt.Errorf("review drafts are per artifact, not per version; give the reference without @%d", seq)
+	}
 	resp, err := svc.GetReviewDraft(ctx, id)
 	if err != nil {
-		return fmt.Errorf("get review draft: %w%s", err, artifactErrorHint(err, false))
+		return fmt.Errorf("get review draft: %w%s", err, reviewDraftErrorHint(err, false))
 	}
 	if resp.Draft == nil {
 		return fmt.Errorf("no saved review draft for %s", artifacts.FormatRef(id, 0))
@@ -185,8 +188,28 @@ func writePrivateDraftFile(destPath string, data []byte, force bool) error {
 		}
 		return nil
 	}
-	if err := tree.WriteFile(base, data, privatefs.Private); err != nil {
+	tmpFile, tmpRel, err := tree.CreateTemp("", "."+base+".*.tmp", privatefs.Private)
+	if err != nil {
+		return fmt.Errorf("create temp file for %s: %w", destPath, err)
+	}
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = tree.Remove(tmpRel)
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		cleanup()
 		return fmt.Errorf("write %s: %w", destPath, err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("sync %s: %w", destPath, err)
+	}
+	if err := tree.RenameOpen(tmpFile, base); err != nil {
+		cleanup()
+		return fmt.Errorf("replace %s: %w", destPath, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", destPath, err)
 	}
 	return nil
 }

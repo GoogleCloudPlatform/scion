@@ -2198,7 +2198,12 @@ var projectOperations = []OperationSpec{
 			{Package: "pkg/hub", Function: "TestArtifactsReviewDraftsListRoute"},
 			{Package: "pkg/artifacts", Function: "TestListReviewDraftsMetadataAndAccess"},
 		},
-		Bearer: artifactVersionBearer,
+		Bearer: BearerDisposition{
+			Kind:       BearerAdmit,
+			Target:     BearerTargetArtifactRecord,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub},
+			Pin:        "TestArtifactsReviewDraftsListRoute",
+		},
 	},
 	{
 		ID:          "artifact.review.draft.read",

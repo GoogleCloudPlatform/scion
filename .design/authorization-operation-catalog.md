@@ -5414,7 +5414,7 @@
 
 **Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
 
-**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsReviewDraftsListRoute`)
 
 **Base Permission:** `artifact.create`
 
