@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
 // ErrHarnessNotReady is wrapped alongside ErrAwaitingSession when in-container
@@ -270,12 +272,64 @@ func computeDeliverExecDeadline(ctx context.Context, isInterrupt bool) time.Dura
 	return 0
 }
 
+// deliverExecStatus classifies the outcome of a `sciontool deliver` exec call.
+type deliverExecStatus int
+
+const (
+	deliverExecOK deliverExecStatus = iota
+	deliverExecFailed
+	deliverExecUnavailable
+	deliverExecPreStart
+)
+
+// preStartExecPatterns match runtime exec error lines that provably indicate
+// the container/pod/sandbox was not running or was restarting, so `sciontool
+// deliver` could not have started inside it. Keep this list conservative:
+// misclassifying a started exec as pre-start would allow hold/redrive to
+// produce a duplicate delivery.
+var preStartExecPatterns = []*regexp.Regexp{
+	// Docker/Podman/K8s/Cloud Run Sandbox: "container <id> is not running",
+	// "pod <name> is not running", "sandbox <id> is not running".
+	regexp.MustCompile(`(?i)\b(?:container|pod|sandbox)\b[^\n]*\bis not running\b`),
+	// Docker/K8s/Sandbox: "Container <id> is restarting, wait until the container is running".
+	regexp.MustCompile(`(?i)\b(?:container|pod|sandbox)\b[^\n]*\bis restarting\b`),
+	// Podman: "Error: can only create exec sessions on running containers: container state improper".
+	regexp.MustCompile(`(?i)can only create exec sessions on running containers`),
+	// Kubernetes: "container \"agent\" in pod \"...\" is waiting to start: ...".
+	regexp.MustCompile(`(?i)\bcontainer\b[^\n]*\bis waiting to start\b`),
+	// Kubernetes: "cannot exec into a container in a completed pod".
+	regexp.MustCompile(`(?i)cannot exec into a container in a completed pod`),
+}
+
+// isPreStartDeliverError reports whether a runtime exec failure provably
+// happened before `sciontool deliver` could start inside the container.
+func isPreStartDeliverError(out string, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, runtime.ErrContainerNotFound) {
+		return true
+	}
+	combined := out + "\n" + err.Error()
+	for _, re := range preStartExecPatterns {
+		if re.MatchString(combined) {
+			return true
+		}
+	}
+	return false
+}
+
 // deliverViaSciontool runs `sciontool deliver` inside containerID in a single
 // exec, passing req.Text on stdin and parsing the single JSON Result line on
-// stdout. When ok is false, definitiveUnavailable reports whether the error
-// definitively indicates `sciontool deliver` is absent (unknown command / 127)
-// so the caller can evict a stale capabilities entry and re-probe.
-func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, bool, bool, error) {
+// stdout. The returned deliverExecStatus distinguishes:
+//   - deliverExecOK: valid JSON Result parsed from stdout;
+//   - deliverExecUnavailable: definitive absence of `sciontool deliver`
+//     (unknown command / 127), so the caller can evict stale caps and re-probe;
+//   - deliverExecPreStart: failure provably occurred before `sciontool deliver`
+//     started (ctx already done before execRunner.Run, or container not running
+//     / restarting);
+//   - deliverExecFailed: ambiguous post-start or unparseable-output failure.
+func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, deliverExecStatus, error) {
 	argv := []string{"sciontool", "deliver"}
 	for _, id := range messageIDs {
 		if id != "" {
@@ -298,19 +352,35 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 		argv = append(argv, "--deadline", budget.String())
 	}
 
+	if err := ctx.Err(); err != nil {
+		slog.Warn("sciontool deliver skipped because context is already done",
+			"container_id", containerID, "error", err)
+		return tmuxdeliver.Result{}, deliverExecPreStart, err
+	}
+
 	out, err := m.execRunner(containerID).Run(ctx, argv, strings.NewReader(req.Text))
 	if err != nil {
+		if isDefinitiveDeliverUnavailable(out, err) {
+			slog.Warn("sciontool deliver exited non-zero",
+				"container_id", containerID, "error", err)
+			return tmuxdeliver.Result{}, deliverExecUnavailable, err
+		}
+		if isPreStartDeliverError(out, err) {
+			slog.Warn("sciontool deliver failed before container process start",
+				"container_id", containerID, "error", err)
+			return tmuxdeliver.Result{}, deliverExecPreStart, err
+		}
 		slog.Warn("sciontool deliver exited non-zero",
 			"container_id", containerID, "error", err)
-		return tmuxdeliver.Result{}, false, isDefinitiveDeliverUnavailable(out, err), err
+		return tmuxdeliver.Result{}, deliverExecFailed, err
 	}
 	res, ok := parseDeliverResult(out)
 	if !ok {
 		slog.Warn("sciontool deliver returned unparseable output",
 			"container_id", containerID, "output", strings.TrimSpace(out))
-		return tmuxdeliver.Result{}, false, false, fmt.Errorf("invalid sciontool deliver output")
+		return tmuxdeliver.Result{}, deliverExecFailed, fmt.Errorf("invalid sciontool deliver output")
 	}
-	return res, true, false, nil
+	return res, deliverExecOK, nil
 }
 
 func parseDeliverResult(out string) (tmuxdeliver.Result, bool) {

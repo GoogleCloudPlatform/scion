@@ -1268,3 +1268,314 @@ func TestDeliverExec_CancelledInterruptAndPostStartErrorsReportUnconfirmed(t *te
 		}
 	})
 }
+
+func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
+	const hookCapsJSON = `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n"
+
+	t.Run("ctx already done before execRunner.Run returns not_ready without invoking exec", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			makeCtx func() (context.Context, context.CancelFunc)
+		}{
+			{
+				name: "canceled",
+				makeCtx: func() (context.Context, context.CancelFunc) {
+					ctx, cancel := context.WithCancel(context.Background())
+					cancel()
+					return ctx, cancel
+				},
+			},
+			{
+				name: "deadline exceeded",
+				makeCtx: func() (context.Context, context.CancelFunc) {
+					return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var deliverCalls int
+				var legacyPasteCalls int
+				agentInfo := api.AgentInfo{ID: "hook-ctx", Name: "hook-ctx", ContainerID: "ctr-hook-ctx-" + tc.name, ContainerStatus: "running"}
+				rt := &deliverExecMockRuntime{
+					agents: []api.AgentInfo{agentInfo},
+					execHandler: func(cmd []string, _ string) (string, error) {
+						joined := strings.Join(cmd, " ")
+						if joined == "sciontool deliver --capabilities" {
+							return hookCapsJSON, nil
+						}
+						if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+							deliverCalls++
+							return "", context.Canceled
+						}
+						if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+							legacyPasteCalls++
+						}
+						return "", nil
+					},
+				}
+
+				mgr := NewManager(rt).(*AgentManager)
+				defer mgr.Close()
+				// Seed capabilities cache (steady-state after first delivery) so
+				// probeDeliverSubcommand succeeds without exec and deliverViaSciontool
+				// observes the already-done context.
+				mgr.deliverCaps.set(deliverCapsKeyFor(&agentInfo), deliverCapsEntry{
+					supported:      true,
+					resolvedVerify: "hook",
+				})
+
+				ctx, cancel := tc.makeCtx()
+				defer cancel()
+				var outcomeCalled, successCalled bool
+				ctx = WithDeliveryOutcomeHandler(ctx, func(tmuxdeliver.Result) { outcomeCalled = true })
+				ctx = WithDeliverySuccessHandler(ctx, func() { successCalled = true })
+
+				err := mgr.Message(ctx, "hook-ctx", "", "hello", true)
+				if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+					t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession, got %v", err)
+				}
+				if deliverCalls != 0 {
+					t.Fatalf("expected 0 sciontool deliver exec calls when ctx already done, got %d", deliverCalls)
+				}
+				if outcomeCalled || successCalled {
+					t.Fatalf("expected neither outcome nor success handler to fire (outcome=%v success=%v)", outcomeCalled, successCalled)
+				}
+				if legacyPasteCalls != 0 {
+					t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("container not running or restarting returns not_ready", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			out    string
+			retErr error
+		}{
+			{
+				name:   "docker container not running",
+				out:    "Error response from daemon: container ctr-1 is not running\n",
+				retErr: errors.New("docker failed: exit status 1: Error response from daemon: container ctr-1 is not running"),
+			},
+			{
+				name:   "docker container restarting",
+				out:    "Error response from daemon: Container ctr-1 is restarting, wait until the container is running\n",
+				retErr: errors.New("docker failed: exit status 1: Error response from daemon: Container ctr-1 is restarting, wait until the container is running"),
+			},
+			{
+				name:   "podman container state improper",
+				out:    "Error: can only create exec sessions on running containers: container state improper\n",
+				retErr: errors.New("podman failed: exit status 125: Error: can only create exec sessions on running containers: container state improper"),
+			},
+			{
+				name:   "cloudrun sandbox not running",
+				out:    "Error: sandbox sb-1 is not running\n",
+				retErr: errors.New("exit status 1"),
+			},
+			{
+				name:   "k8s container waiting to start",
+				out:    "",
+				retErr: errors.New(`exec failed: container "agent" in pod "p1" is waiting to start: PodInitializing`),
+			},
+			{
+				name:   "k8s completed pod",
+				out:    "",
+				retErr: errors.New("exec failed: cannot exec into a container in a completed pod; current phase is Succeeded"),
+			},
+			{
+				name:   "runtime ErrContainerNotFound",
+				out:    "",
+				retErr: runtime.ErrContainerNotFound,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var legacyPasteCalls int
+				rt := &deliverExecMockRuntime{
+					agents: []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: "ctr-pre-" + tc.name, ContainerStatus: "running"}},
+					execHandler: func(cmd []string, _ string) (string, error) {
+						joined := strings.Join(cmd, " ")
+						if joined == "sciontool deliver --capabilities" {
+							return hookCapsJSON, nil
+						}
+						if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+							return tc.out, tc.retErr
+						}
+						if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+							legacyPasteCalls++
+						}
+						return "", nil
+					},
+				}
+
+				mgr := NewManager(rt)
+				defer mgr.Close()
+
+				var outcomeCalled, successCalled bool
+				ctx := WithDeliveryOutcomeHandler(context.Background(), func(tmuxdeliver.Result) { outcomeCalled = true })
+				ctx = WithDeliverySuccessHandler(ctx, func() { successCalled = true })
+
+				err := mgr.Message(ctx, "hook-pre", "", "hello", true)
+				if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+					t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession for %q, got %v", tc.name, err)
+				}
+				if outcomeCalled || successCalled {
+					t.Fatalf("expected neither outcome nor success handler to fire (outcome=%v success=%v)", outcomeCalled, successCalled)
+				}
+				if legacyPasteCalls != 0 {
+					t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("buffered flush container not running reports not_ready failure", func(t *testing.T) {
+		var legacyPasteCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "hook-buf-pre", Name: "hook-buf-pre", ContainerID: "ctr-hook-buf-pre", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return hookCapsJSON, nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					return "Error response from daemon: container ctr-hook-buf-pre is not running\n",
+						errors.New("docker failed: exit status 1: Error response from daemon: container ctr-hook-buf-pre is not running")
+				}
+				if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+
+		mgr := NewManager(rt).(*AgentManager)
+		mgr.msgBuffer.Close()
+		mgr.msgBuffer = NewMessageBuffer(10*time.Millisecond, func(agentID, projectID string, message string, interrupt bool) error {
+			return mgr.deliverImmediate(context.Background(), agentID, projectID, message, interrupt)
+		})
+		mgr.msgBuffer.deliverFlush = func(f bufferedFlush) error {
+			return mgr.deliver(context.Background(), deliveryRequest{
+				agentID: f.agentID, projectID: f.projectID, message: f.text,
+				messageIDs: f.messageIDs, partialIDs: f.partialIDs, readyWanted: f.readyWanted,
+				hasAttachments: f.hasAttachments, parts: f.parts, onSuccess: f.onSuccess, onOutcome: f.onOutcome,
+			})
+		}
+		mgr.msgBuffer.waitReady = mgr.waitHarnessReady
+		defer mgr.Close()
+
+		outcomeCh := make(chan tmuxdeliver.Result, 1)
+		failureCh := make(chan error, 1)
+		ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) { outcomeCh <- res })
+		ctx = WithDeliveryFailureHandler(ctx, func(err error) { failureCh <- err })
+
+		if err := mgr.Message(ctx, "hook-buf-pre", "", "buffered hello", false); err != nil {
+			t.Fatalf("Message: %v", err)
+		}
+
+		select {
+		case err := <-failureCh:
+			if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+				t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession, got %v", err)
+			}
+		case res := <-outcomeCh:
+			t.Fatalf("expected not_ready failure, got outcome %+v", res)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for not_ready failure")
+		}
+		if legacyPasteCalls != 0 {
+			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+		}
+	})
+
+	t.Run("ambiguous post-start errors stay unconfirmed", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			out    string
+			retErr error
+		}{
+			{name: "generic exec exit 1", out: "", retErr: errors.New("exit status 1: container exec failed")},
+			{name: "stream closed", out: "", retErr: errors.New("exit status 137: stream closed")},
+			{name: "tmux no server running", out: "no server running on /tmp/tmux-1000/default\n", retErr: errors.New("exit status 1")},
+			{name: "ctx deadline during exec", out: "", retErr: context.DeadlineExceeded},
+			{name: "ctx canceled during exec", out: "", retErr: context.Canceled},
+			{name: "unparseable stdout", out: "not-json\n", retErr: nil},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var legacyPasteCalls int
+				rt := &deliverExecMockRuntime{
+					agents: []api.AgentInfo{{ID: "hook-post", Name: "hook-post", ContainerID: "ctr-post-" + tc.name, ContainerStatus: "running"}},
+					execHandler: func(cmd []string, _ string) (string, error) {
+						joined := strings.Join(cmd, " ")
+						if joined == "sciontool deliver --capabilities" {
+							return hookCapsJSON, nil
+						}
+						if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+							return tc.out, tc.retErr
+						}
+						if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+							legacyPasteCalls++
+						}
+						return "", nil
+					},
+				}
+
+				mgr := NewManager(rt)
+				defer mgr.Close()
+
+				var gotOutcome tmuxdeliver.Result
+				ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) {
+					gotOutcome = res
+				})
+
+				err := mgr.Message(ctx, "hook-post", "", "hello", true)
+				if err != nil {
+					t.Fatalf("expected nil error (unconfirmed) for post-start %q, got %v", tc.name, err)
+				}
+				if gotOutcome.Outcome != tmuxdeliver.OutcomeUnconfirmed || gotOutcome.Verified {
+					t.Fatalf("expected OutcomeUnconfirmed verified=false for %q, got %+v", tc.name, gotOutcome)
+				}
+				if legacyPasteCalls != 0 {
+					t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("success path unchanged", func(t *testing.T) {
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "hook-ok", Name: "hook-ok", ContainerID: "ctr-hook-ok", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+					return hookCapsJSON, nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}` + "\n", nil
+				}
+				return "", errors.New("unexpected exec: " + strings.Join(cmd, " "))
+			},
+		}
+
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		var gotOutcome tmuxdeliver.Result
+		var successCalled bool
+		ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) { gotOutcome = res })
+		ctx = WithDeliverySuccessHandler(ctx, func() { successCalled = true })
+
+		if err := mgr.Message(ctx, "hook-ok", "", "hello", true); err != nil {
+			t.Fatalf("expected nil error on success, got %v", err)
+		}
+		if gotOutcome.Outcome != tmuxdeliver.OutcomeDelivered || !gotOutcome.Verified {
+			t.Fatalf("expected OutcomeDelivered verified=true, got %+v", gotOutcome)
+		}
+		if !successCalled {
+			t.Fatal("expected success handler to fire on delivered")
+		}
+	})
+}
