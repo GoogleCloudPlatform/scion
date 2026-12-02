@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -943,36 +944,34 @@ func TestRuleProposals_ExecArgvRedaction(t *testing.T) {
 	assert.Contains(t, getWithAttach.Body.String(), secretArg, "caller with agent.attach must see exec argv")
 }
 
-// faultRuleProposalStore wraps a store.Store to inject deterministic in-tx
-// faults for O3 (ErrTooManyPendingDecisions) and O4 (CAS 0 rows affected).
-type faultRuleProposalStore struct {
-	store.Store
-	forceDecisionCapErr bool
-	forceCASZeroRows    bool
-}
-
-func (f *faultRuleProposalStore) WithTx(ctx context.Context, fn func(store.Store) error) error {
-	return f.Store.WithTx(ctx, func(tx store.Store) error {
-		return fn(&faultRuleProposalStore{
-			Store:               tx,
-			forceDecisionCapErr: f.forceDecisionCapErr,
-			forceCASZeroRows:    f.forceCASZeroRows,
+// newFaultRuleProposalStore returns a *hubstorefakes.HookStore that injects
+// deterministic in-tx faults for O3 (ErrTooManyPendingDecisions) and O4 (CAS 0
+// rows affected) without introducing a new store.Store embedding in pkg/hub.
+func newFaultRuleProposalStore(base store.Store, forceDecisionCapErr, forceCASZeroRows bool) *hubstorefakes.HookStore {
+	wrap := func(s store.Store) *hubstorefakes.HookStore {
+		h := &hubstorefakes.HookStore{Store: s}
+		if forceDecisionCapErr {
+			h.OnCreateDecisionPrompt = func(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error) {
+				return nil, store.ErrTooManyPendingDecisions
+			}
+		}
+		if forceCASZeroRows {
+			h.OnTransitionRuleProposalStatus = func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error) {
+				if fromStatus == store.RuleProposalStatusPending && toStatus == store.RuleProposalStatusApproved {
+					return nil, false, nil
+				}
+				return s.TransitionRuleProposalStatus(ctx, id, fromStatus, toStatus, tr)
+			}
+		}
+		return h
+	}
+	outer := wrap(base)
+	outer.OnWithTx = func(ctx context.Context, fn func(store.Store) error) error {
+		return base.WithTx(ctx, func(tx store.Store) error {
+			return fn(wrap(tx))
 		})
-	})
-}
-
-func (f *faultRuleProposalStore) CreateDecisionPrompt(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error) {
-	if f.forceDecisionCapErr {
-		return nil, store.ErrTooManyPendingDecisions
 	}
-	return f.Store.CreateDecisionPrompt(ctx, in)
-}
-
-func (f *faultRuleProposalStore) TransitionRuleProposalStatus(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error) {
-	if f.forceCASZeroRows && fromStatus == store.RuleProposalStatusPending && toStatus == store.RuleProposalStatusApproved {
-		return nil, false, nil
-	}
-	return f.Store.TransitionRuleProposalStatus(ctx, id, fromStatus, toStatus, tr)
+	return outer
 }
 
 // TestRuleProposals_ReaderDeniedAndCardCapAndCASZeroRows covers O6, O3, and O4:
@@ -992,7 +991,7 @@ func TestRuleProposals_ReaderDeniedAndCardCapAndCASZeroRows(t *testing.T) {
 
 	// 1. O3: ErrTooManyPendingDecisions refuses submission with 409 and leaves 0 proposals.
 	origStore := f.srv.store
-	f.srv.store = &faultRuleProposalStore{Store: origStore, forceDecisionCapErr: true}
+	f.srv.store = newFaultRuleProposalStore(origStore, true, false)
 	capRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
 		"/api/v1/projects/"+f.projectID+"/triggers",
 		CreateTriggerRequest{
@@ -1039,7 +1038,7 @@ func TestRuleProposals_ReaderDeniedAndCardCapAndCASZeroRows(t *testing.T) {
 
 	// 4. O4 (kills M4b): in-tx GetRuleProposal returns pending, but CAS returns
 	// (nil, false, nil) => 409 and trigger is NOT applied (tx rolled back).
-	f.srv.store = &faultRuleProposalStore{Store: origStore, forceCASZeroRows: true}
+	f.srv.store = newFaultRuleProposalStore(origStore, false, true)
 	casRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
 		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+subResp.Proposal.ID+"/approve",
 		map[string]any{"contentDigest": subResp.Proposal.ContentDigest})

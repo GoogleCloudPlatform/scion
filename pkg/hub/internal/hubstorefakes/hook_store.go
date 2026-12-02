@@ -48,6 +48,7 @@ type HookStore struct {
 	OnCreateAgent                                func(ctx context.Context, agent *store.Agent) error
 	OnCreateAgentDelegatedCredential             func(ctx context.Context, cred *store.AgentDelegatedCredential) error
 	OnCreateAgentDelegationGrant                 func(ctx context.Context, grant *store.AgentDelegationGrant) error
+	OnCreateDecisionPrompt                       func(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error)
 	OnCreateEnvVar                               func(ctx context.Context, envVar *store.EnvVar) error
 	OnCreateFederatedUser                        func(ctx context.Context, user *store.User) error
 	OnCreateHarnessConfig                        func(ctx context.Context, hc *store.HarnessConfig) error
@@ -69,6 +70,7 @@ type HookStore struct {
 	OnDeleteAgent                                func(ctx context.Context, id string) error
 	OnDeleteJiraServiceAccount                   func(ctx context.Context, id string) error
 	OnDeleteUser                                 func(ctx context.Context, id string) error
+	OnTransitionRuleProposalStatus               func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnUpdateJiraServiceAccount                   func(ctx context.Context, sa *store.JiraServiceAccount, expectedUpdated time.Time) error
 	OnEnsureParticipant                          func(ctx context.Context, p *store.ConversationParticipant) error
 	OnFinalizeAgentDeletion                      func(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error)
@@ -1007,4 +1009,18 @@ func (h *HookStore) DeleteJiraServiceAccount(ctx context.Context, id string) err
 		return h.OnDeleteJiraServiceAccount(ctx, id)
 	}
 	return h.Store.DeleteJiraServiceAccount(ctx, id)
+}
+
+func (h *HookStore) CreateDecisionPrompt(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error) {
+	if h.OnCreateDecisionPrompt != nil && h.Fault.Active() {
+		return h.OnCreateDecisionPrompt(ctx, in)
+	}
+	return h.Store.CreateDecisionPrompt(ctx, in)
+}
+
+func (h *HookStore) TransitionRuleProposalStatus(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error) {
+	if h.OnTransitionRuleProposalStatus != nil && h.Fault.Active() {
+		return h.OnTransitionRuleProposalStatus(ctx, id, fromStatus, toStatus, tr)
+	}
+	return h.Store.TransitionRuleProposalStatus(ctx, id, fromStatus, toStatus, tr)
 }
