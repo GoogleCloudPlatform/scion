@@ -26,6 +26,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// reopenProcFDFn opens /proc/self/fd/<fd> (test seam for /proc ENOENT fallback).
+var reopenProcFDFn = func(path string, flags int) (int, error) {
+	return unix.Open(path, flags, 0)
+}
+
 // openPinnedRegularFD opens an existing regular file strictly under dirFD
 // without ever calling open() on a non-regular inode (device node, FIFO,
 // socket, directory, or symlink):
@@ -62,7 +67,7 @@ func openPinnedRegularFD(dirFD int, name string, flags int) (int, unix.Stat_t, e
 	}
 
 	reopenFlags := flags | unix.O_NOCTTY | unix.O_NONBLOCK | unix.O_CLOEXEC
-	fd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", pathFD), reopenFlags, 0)
+	fd, err := reopenProcFDFn(fmt.Sprintf("/proc/self/fd/%d", pathFD), reopenFlags)
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) {
 			// Fallback when /proc is not mounted: openat with O_NOFOLLOW and
