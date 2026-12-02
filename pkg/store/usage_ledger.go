@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -149,9 +150,31 @@ const (
 )
 
 // ErrRunAttributionDigestConflict is returned when a broker resolved-config
-// report attempts to overwrite an already-populated fill-once digest or
-// harness_build on run_attribution with a different non-empty value.
+// report attempts to overwrite one or more already-populated fill-once digest
+// or harness_build fields on run_attribution with a different non-empty value.
+// Non-conflicting unset fields in the same update are still written and
+// committed; conflicting fields are left unchanged.
 var ErrRunAttributionDigestConflict = errors.New("run attribution digest conflict")
+
+// RunAttributionDigestConflictError identifies the specific run_attribution
+// fields that conflicted during FillRunAttributionDigests. Any non-conflicting
+// unset fields in the same call have already been persisted; the named fields
+// were left unchanged. Callers can match it with errors.Is(...,
+// ErrRunAttributionDigestConflict) or extract Fields with errors.As.
+type RunAttributionDigestConflictError struct {
+	RunID  string
+	Fields []string
+}
+
+// Error implements error.
+func (e *RunAttributionDigestConflictError) Error() string {
+	return fmt.Sprintf("%s: run %s conflicting fields %v", ErrRunAttributionDigestConflict, e.RunID, e.Fields)
+}
+
+// Unwrap returns ErrRunAttributionDigestConflict.
+func (e *RunAttributionDigestConflictError) Unwrap() error {
+	return ErrRunAttributionDigestConflict
+}
 
 // SeqRange represents an inclusive missing producer sequence range [Start, End]
 // tracked on meter_health.missing_ranges.
@@ -614,10 +637,13 @@ type UsageLedgerStore interface {
 	// ordered by created_at descending (newest first).
 	ListRunAttributionsByAgent(ctx context.Context, agentID string, limit int) ([]*RunAttribution, error)
 
-	// FillRunAttributionDigests fills nil digest/build columns on an existing
-	// run_attribution row (fill-once: WHERE col IS NULL). Returns
-	// ErrRunAttributionDigestConflict if any requested column already holds a
-	// different non-empty value, or ErrNotFound if runID does not exist.
+	// FillRunAttributionDigests fills nil/empty digest/build columns on an
+	// existing run_attribution row (fill-once per field). Non-conflicting unset
+	// fields are written and committed even when another field in upd conflicts
+	// with an already-populated value; conflicting fields are left unchanged and
+	// reported via *RunAttributionDigestConflictError (wrapping
+	// ErrRunAttributionDigestConflict). Returns ErrNotFound if runID does not
+	// exist.
 	FillRunAttributionDigests(ctx context.Context, runID string, upd RunAttributionDigestUpdate) error
 
 	// SetRunAttributionHarnessBuildIfUnset writes harness_build on run_attribution
