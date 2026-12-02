@@ -2074,10 +2074,11 @@ func TestAgentDeleteHold_10611_RetryTickUsesBoundedWorkerPool(t *testing.T) {
 	proj, _ := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
 	brokerID := api.NewUUID()
 	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
-		ID:     brokerID,
-		Name:   "pool-broker-" + brokerID[:8],
-		Slug:   "pool-broker-" + brokerID[:8],
-		Status: store.BrokerStatusOnline,
+		ID:           brokerID,
+		Name:         "pool-broker-" + brokerID[:8],
+		Slug:         "pool-broker-" + brokerID[:8],
+		Status:       store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{CaptureHold: true},
 	}))
 
 	ids := make([]string, 0, totalAgents)
