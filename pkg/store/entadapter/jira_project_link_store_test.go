@@ -18,6 +18,7 @@ package entadapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -138,13 +139,9 @@ func TestJiraProjectLinkStore_CRUDListAndCount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, byASA1, 2)
 
-	cnt1, err := s.CountJiraProjectLinksByASA(ctx, asa1.ID)
+	byASA2, err := s.ListJiraProjectLinksByASA(ctx, asa2.ID)
 	require.NoError(t, err)
-	assert.Equal(t, 2, cnt1)
-
-	cnt2, err := s.CountJiraProjectLinksByASA(ctx, asa2.ID)
-	require.NoError(t, err)
-	assert.Equal(t, 0, cnt2)
+	assert.Empty(t, byASA2)
 
 	// Delete link removes it; ASA stays.
 	require.NoError(t, s.DeleteJiraProjectLink(ctx, p2.ID))
@@ -180,49 +177,56 @@ func TestJiraProjectLinkStore_OptimisticConcurrencyAndStatusGuard(t *testing.T) 
 	require.NoError(t, s.CreateJiraProjectLink(ctx, link))
 	origUpdated := link.Updated
 
-	// Update status with older/equal checked_at -> skipped (applied=false).
-	t0 := t1.Add(-time.Minute)
-	applied, err := s.UpdateJiraProjectLinkStatus(ctx, p.ID, store.JiraProjectLinkStatusUpdate{
-		Status:    store.JiraProjectLinkStatus{State: store.JiraLinkStateBindingLost, Bindings: map[string]string{"10001": "jira_project_not_visible"}},
-		CheckedAt: t0,
+	// Verify with older or equal checked_at -> ErrVersionConflict (rev3-O2 monotonic guard).
+	staleStatus := store.JiraProjectLinkStatus{
+		State:    store.JiraLinkStateBindingLost,
+		Bindings: map[string]string{"10001": "jira_project_not_visible"},
+	}
+	_, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:      store.JiraLinkMutationVerify,
+		Status:    &staleStatus,
+		CheckedAt: t1.Add(-time.Minute),
 	})
-	require.NoError(t, err)
-	assert.False(t, applied)
+	assert.ErrorIs(t, err, store.ErrVersionConflict, "older checked_at must be rejected")
 
-	applied, err = s.UpdateJiraProjectLinkStatus(ctx, p.ID, store.JiraProjectLinkStatusUpdate{
-		Status:    store.JiraProjectLinkStatus{State: store.JiraLinkStateBindingLost},
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:      store.JiraLinkMutationVerify,
+		Status:    &staleStatus,
 		CheckedAt: t1,
 	})
-	require.NoError(t, err)
-	assert.False(t, applied)
+	assert.ErrorIs(t, err, store.ErrVersionConflict, "equal checked_at must be rejected")
 
-	// Update status with strictly newer checked_at -> applied, Updated preserved.
+	// Verify with strictly newer checked_at -> applied, Updated preserved.
 	t2 := t1.Add(time.Minute)
-	applied, err = s.UpdateJiraProjectLinkStatus(ctx, p.ID, store.JiraProjectLinkStatusUpdate{
-		Status: store.JiraProjectLinkStatus{
-			State:    store.JiraLinkStateBindingLost,
-			Bindings: map[string]string{"10001": "jira_project_not_visible"},
-		},
-		CheckedAt: t2,
+	vRes, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:               store.JiraLinkMutationVerify,
+		CheckBindingSet:    true,
+		ExpectedBindingIDs: nil,
+		Status:             &staleStatus,
+		CheckedAt:          t2,
 	})
 	require.NoError(t, err)
-	assert.True(t, applied)
+	assert.Equal(t, origUpdated, vRes.Link.Updated, "verify must preserve Updated for OCC")
+	assert.Equal(t, store.JiraLinkStateBindingLost, vRes.Link.Status.State)
+	assert.Equal(t, "jira_project_not_visible", vRes.Link.Status.Bindings["10001"])
 
-	afterStatus, err := s.GetJiraProjectLink(ctx, p.ID)
+	// Admin link update via Mutate(Assign) succeeds with origUpdated and preserves status + triggers_enabled when Status is nil.
+	aRes, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:             store.JiraLinkMutationAssign,
+		ServiceAccountID: asa2.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		ExpectedUpdated:  origUpdated,
+	})
 	require.NoError(t, err)
-	assert.Equal(t, origUpdated, afterStatus.Updated, "status update must preserve Updated for OCC")
-	assert.Equal(t, store.JiraLinkStateBindingLost, afterStatus.Status.State)
-	assert.Equal(t, "jira_project_not_visible", afterStatus.Status.Bindings["10001"])
-
-	// Admin link update succeeds with origUpdated and preserves status + triggers_enabled.
-	link.ServiceAccountID = asa2.ID
-	link.AccessLevel = store.JiraAccessLevelReadWrite
-	require.NoError(t, s.UpdateJiraProjectLink(ctx, link, origUpdated))
-	assert.True(t, link.Updated.After(origUpdated))
+	assert.True(t, aRes.Link.Updated.After(origUpdated))
 
 	// Stale expectedUpdated -> ErrVersionConflict.
-	link.AccessLevel = store.JiraAccessLevelRead
-	err = s.UpdateJiraProjectLink(ctx, link, origUpdated)
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:             store.JiraLinkMutationAssign,
+		ServiceAccountID: asa2.ID,
+		AccessLevel:      store.JiraAccessLevelRead,
+		ExpectedUpdated:  origUpdated,
+	})
 	assert.ErrorIs(t, err, store.ErrVersionConflict)
 
 	reloaded, err := s.GetJiraProjectLink(ctx, p.ID)
@@ -233,7 +237,7 @@ func TestJiraProjectLinkStore_OptimisticConcurrencyAndStatusGuard(t *testing.T) 
 	assert.Equal(t, store.JiraLinkStateBindingLost, reloaded.Status.State)
 }
 
-func TestJiraProjectLinkStore_BindingsAndDedup(t *testing.T) {
+func TestJiraProjectLinkStore_BindingsDedupReproofAndCloudCheck(t *testing.T) {
 	client := enttest.NewClient(t)
 	s := NewCompositeStore(client)
 	ctx := context.Background()
@@ -242,11 +246,14 @@ func TestJiraProjectLinkStore_BindingsAndDedup(t *testing.T) {
 	asa := seedJiraLinkTestASA(t, s, "asa-bind", "712020:bind")
 
 	// Binding without a parent link -> ErrNotFound.
-	_, _, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-		ProjectID:      p.ID,
-		CloudID:        "cloud-1",
-		JiraProjectID:  "10001",
-		JiraProjectKey: "ENG",
+	_, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind: store.JiraLinkMutationBind,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-1",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+		},
 	})
 	assert.ErrorIs(t, err, store.ErrNotFound)
 
@@ -257,58 +264,125 @@ func TestJiraProjectLinkStore_BindingsAndDedup(t *testing.T) {
 	}))
 
 	v1 := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
-	b1, created, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-		ProjectID:      p.ID,
-		CloudID:        "cloud-1",
-		JiraProjectID:  "10001",
-		JiraProjectKey: "ENG",
-		VerifiedAt:     v1,
-		CreatedBy:      "user-1",
+	res1, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		ExpectedCloudID:          "cloud-1",
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-1",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+			VerifiedAt:     v1,
+			CreatedBy:      "user-1",
+		},
 	})
 	require.NoError(t, err)
-	assert.True(t, created)
-	assert.Equal(t, "10001", b1.JiraProjectID)
-	assert.Equal(t, "ENG", b1.JiraProjectKey)
+	assert.True(t, res1.Created)
+	assert.False(t, res1.Updated)
+	assert.Equal(t, "10001", res1.Binding.JiraProjectID)
+	assert.Equal(t, "ENG", res1.Binding.JiraProjectKey)
 
-	// Duplicate (project_id, jira_project_id) returns existing row without error.
-	b1Dup, created, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-		ProjectID:      p.ID,
-		CloudID:        "cloud-1",
-		JiraProjectID:  "10001",
-		JiraProjectKey: "ENG",
-		VerifiedAt:     v1.Add(time.Hour),
-		CreatedBy:      "user-2",
+	// Same-cloud duplicate returns existing row (created=false, updated=false).
+	resDup, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		ExpectedCloudID:          "cloud-1",
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-1",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+			VerifiedAt:     v1.Add(time.Hour),
+			CreatedBy:      "user-2",
+		},
 	})
 	require.NoError(t, err)
-	assert.False(t, created)
-	assert.Equal(t, b1.ID, b1Dup.ID)
-	assert.Equal(t, "user-1", b1Dup.CreatedBy)
+	assert.False(t, resDup.Created)
+	assert.False(t, resDup.Updated)
+	assert.Equal(t, res1.Binding.ID, resDup.Binding.ID)
+	assert.Equal(t, "user-1", resDup.Binding.CreatedBy)
 
-	// Second Jira project on same Scion project succeeds.
-	_, created, err = s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-		ProjectID:      p.ID,
-		CloudID:        "cloud-1",
-		JiraProjectID:  "10002",
-		JiraProjectKey: "APP",
-		VerifiedAt:     v1,
+	// Re-proof on a new cloud updates the existing row in place (created=false, updated=true).
+	v2 := v1.Add(2 * time.Hour)
+	resUpd, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		ExpectedCloudID:          "cloud-2",
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-2",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENGNEW",
+			VerifiedAt:     v2,
+			CreatedBy:      "user-2",
+		},
 	})
 	require.NoError(t, err)
-	assert.True(t, created)
+	assert.False(t, resUpd.Created)
+	assert.True(t, resUpd.Updated)
+	assert.Equal(t, res1.Binding.ID, resUpd.Binding.ID)
+	assert.Equal(t, "cloud-2", resUpd.Binding.CloudID)
+	assert.Equal(t, "ENGNEW", resUpd.Binding.JiraProjectKey)
+	assert.Equal(t, v2, resUpd.Binding.VerifiedAt)
+
+	// When persisted hub_settings "jira" holds cloud-2, binding with ExpectedCloudID=cloud-1 returns ErrJiraSiteChanged.
+	_, err = s.UpsertHubSetting(ctx, "jira", json.RawMessage(`{"site_url":"https://new.atlassian.net","cloud_id":"cloud-2"}`), "admin", -1, "managed")
+	require.NoError(t, err)
+
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		ExpectedCloudID:          "cloud-1",
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-1",
+			JiraProjectID:  "10002",
+			JiraProjectKey: "APP",
+			VerifiedAt:     v2,
+		},
+	})
+	assert.ErrorIs(t, err, store.ErrJiraSiteChanged)
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	// Binding with matching ExpectedCloudID=cloud-2 succeeds.
+	res2, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		ExpectedCloudID:          "cloud-2",
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-2",
+			JiraProjectID:  "10002",
+			JiraProjectKey: "APP",
+			VerifiedAt:     v2,
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, res2.Created)
 
 	list, err := s.ListJiraProjectBindings(ctx, p.ID)
 	require.NoError(t, err)
 	require.Len(t, list, 2)
 	assert.Equal(t, "APP", list[0].JiraProjectKey)
-	assert.Equal(t, "ENG", list[1].JiraProjectKey)
+	assert.Equal(t, "ENGNEW", list[1].JiraProjectKey)
 
 	got, err := s.GetJiraProjectBinding(ctx, p.ID, "10001")
 	require.NoError(t, err)
-	assert.Equal(t, b1.ID, got.ID)
+	assert.Equal(t, res1.Binding.ID, got.ID)
 
-	require.NoError(t, s.DeleteJiraProjectBinding(ctx, p.ID, "10001"))
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:          store.JiraLinkMutationUnbind,
+		JiraProjectID: "10001",
+	})
+	require.NoError(t, err)
 	_, err = s.GetJiraProjectBinding(ctx, p.ID, "10001")
 	assert.ErrorIs(t, err, store.ErrNotFound)
-	assert.ErrorIs(t, s.DeleteJiraProjectBinding(ctx, p.ID, "10001"), store.ErrNotFound)
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:          store.JiraLinkMutationUnbind,
+		JiraProjectID: "10001",
+	})
+	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestJiraProjectLinkStore_FKCascadeRestrictAndForceDelete(t *testing.T) {
@@ -337,14 +411,17 @@ func TestJiraProjectLinkStore_FKCascadeRestrictAndForceDelete(t *testing.T) {
 			ServiceAccountID: pair.asa.ID,
 			AccessLevel:      store.JiraAccessLevelReadWrite,
 		}))
-		_, created, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-			ProjectID:      pair.p.ID,
-			CloudID:        "cloud-1",
-			JiraProjectID:  pair.jid,
-			JiraProjectKey: pair.key,
+		bRes, err := s.MutateJiraProjectLink(ctx, pair.p.ID, store.JiraProjectLinkMutation{
+			Kind: store.JiraLinkMutationBind,
+			Binding: &store.JiraProjectBinding{
+				ProjectID:      pair.p.ID,
+				CloudID:        "cloud-1",
+				JiraProjectID:  pair.jid,
+				JiraProjectKey: pair.key,
+			},
 		})
 		require.NoError(t, err)
-		require.True(t, created)
+		require.True(t, bRes.Created)
 	}
 
 	// 1. ON DELETE RESTRICT prevents deleting ASA while linked.
@@ -397,59 +474,6 @@ func TestJiraProjectLinkStore_FKCascadeRestrictAndForceDelete(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
-func TestJiraProjectLinkStore_MarkAllSiteMismatch(t *testing.T) {
-	client := enttest.NewClient(t)
-	s := NewCompositeStore(client)
-	ctx := context.Background()
-
-	p1 := seedJiraLinkTestProject(t, s, "Site1", "site-1")
-	p2 := seedJiraLinkTestProject(t, s, "Site2", "site-2")
-	asa := seedJiraLinkTestASA(t, s, "asa-site", "712020:site")
-
-	futureChecked := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
-	l1 := &store.JiraProjectLink{
-		ProjectID:        p1.ID,
-		ServiceAccountID: asa.ID,
-		AccessLevel:      store.JiraAccessLevelRead,
-		Status: store.JiraProjectLinkStatus{
-			State:     store.JiraLinkStateOK,
-			CheckedAt: &futureChecked,
-		},
-	}
-	l2 := &store.JiraProjectLink{
-		ProjectID:        p2.ID,
-		ServiceAccountID: asa.ID,
-		AccessLevel:      store.JiraAccessLevelReadWrite,
-		Status: store.JiraProjectLinkStatus{
-			State: store.JiraLinkStateUnverified,
-		},
-	}
-	require.NoError(t, s.CreateJiraProjectLink(ctx, l1))
-	require.NoError(t, s.CreateJiraProjectLink(ctx, l2))
-
-	origUpd1 := l1.Updated
-	origUpd2 := l2.Updated
-
-	// Mark all links site_mismatch with a timestamp earlier than l1's checked_at:
-	// l1's checked_at must still advance monotonically past futureChecked.
-	n, err := s.MarkAllJiraProjectLinksSiteMismatch(ctx, futureChecked.Add(-time.Hour))
-	require.NoError(t, err)
-	assert.Equal(t, 2, n)
-
-	got1, err := s.GetJiraProjectLink(ctx, p1.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateSiteMismatch, got1.Status.State)
-	require.NotNil(t, got1.Status.CheckedAt)
-	assert.True(t, got1.Status.CheckedAt.After(futureChecked))
-	assert.Equal(t, origUpd1, got1.Updated)
-
-	got2, err := s.GetJiraProjectLink(ctx, p2.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateSiteMismatch, got2.Status.State)
-	require.NotNil(t, got2.Status.CheckedAt)
-	assert.Equal(t, origUpd2, got2.Updated)
-}
-
 func TestJiraProjectLinkStore_ExpectedASAPredicateAndAtomicUpdate(t *testing.T) {
 	client := enttest.NewClient(t)
 	s := NewCompositeStore(client)
@@ -471,13 +495,16 @@ func TestJiraProjectLinkStore_ExpectedASAPredicateAndAtomicUpdate(t *testing.T) 
 	}
 	require.NoError(t, s.CreateJiraProjectLink(ctx, link))
 
-	// 1. CreateJiraProjectBinding with mismatched ExpectedServiceAccountID fails with ErrJiraLinkServiceAccountChanged.
-	_, _, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-		ProjectID:                p.ID,
-		CloudID:                  "cloud-1",
-		JiraProjectID:            "10001",
-		JiraProjectKey:           "ENG",
+	// 1. Bind with mismatched ExpectedServiceAccountID fails with ErrJiraLinkServiceAccountChanged.
+	_, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
 		ExpectedServiceAccountID: asa2.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-1",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+		},
 	})
 	assert.ErrorIs(t, err, store.ErrJiraLinkServiceAccountChanged)
 	assert.ErrorIs(t, err, store.ErrVersionConflict)
@@ -486,57 +513,68 @@ func TestJiraProjectLinkStore_ExpectedASAPredicateAndAtomicUpdate(t *testing.T) 
 	assert.Empty(t, bindings)
 
 	// Matching ExpectedServiceAccountID succeeds.
-	b, created, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-		ProjectID:                p.ID,
-		CloudID:                  "cloud-1",
-		JiraProjectID:            "10001",
-		JiraProjectKey:           "ENG",
+	bRes, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
 		ExpectedServiceAccountID: asa1.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "cloud-1",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+		},
 	})
 	require.NoError(t, err)
-	assert.True(t, created)
-	assert.Equal(t, "10001", b.JiraProjectID)
+	assert.True(t, bRes.Created)
+	assert.Equal(t, "10001", bRes.Binding.JiraProjectID)
 
-	// 2. UpdateJiraProjectLinkStatus with mismatched ExpectedServiceAccountID returns ErrJiraLinkServiceAccountChanged.
-	applied, err := s.UpdateJiraProjectLinkStatus(ctx, p.ID, store.JiraProjectLinkStatusUpdate{
-		Status:                   store.JiraProjectLinkStatus{State: store.JiraLinkStateBindingLost},
-		CheckedAt:                t1.Add(time.Minute),
+	// 2. Verify with mismatched ExpectedServiceAccountID returns ErrJiraLinkServiceAccountChanged.
+	stLost := store.JiraProjectLinkStatus{State: store.JiraLinkStateBindingLost}
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationVerify,
 		ExpectedServiceAccountID: asa2.ID,
+		Status:                   &stLost,
+		CheckedAt:                t1.Add(time.Minute),
 	})
-	assert.False(t, applied)
 	assert.ErrorIs(t, err, store.ErrJiraLinkServiceAccountChanged)
 
-	// 3. UpdateJiraProjectLinkWithStatus persists reassignment + status atomically.
-	stale := link.Updated.Add(-time.Second)
-	next := *link
-	next.ServiceAccountID = asa2.ID
-	next.AccessLevel = store.JiraAccessLevelReadWrite
-	err = s.UpdateJiraProjectLinkWithStatus(ctx, &next, stale, &store.JiraProjectLinkStatusUpdate{
-		Status: store.JiraProjectLinkStatus{
-			State:    store.JiraLinkStateBindingLost,
-			Bindings: map[string]string{"10001": "jira_project_not_visible"},
-		},
-		CheckedAt: t1.Add(2 * time.Minute),
+	// 3. Assign persists reassignment + status atomically and enforces OCC + ExpectedBindingIDs.
+	stale := bRes.Link.Updated.Add(-time.Second)
+	reassignStatus := store.JiraProjectLinkStatus{
+		State:    store.JiraLinkStateBindingLost,
+		Bindings: map[string]string{"10001": "jira_project_not_visible"},
+	}
+	_, err = s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:               store.JiraLinkMutationAssign,
+		ServiceAccountID:   asa2.ID,
+		AccessLevel:        store.JiraAccessLevelReadWrite,
+		ExpectedUpdated:    stale,
+		CheckBindingSet:    true,
+		ExpectedBindingIDs: []string{"10001"},
+		Status:             &reassignStatus,
+		CheckedAt:          t1.Add(2 * time.Minute),
 	})
 	assert.ErrorIs(t, err, store.ErrVersionConflict)
 
-	require.NoError(t, s.UpdateJiraProjectLinkWithStatus(ctx, &next, link.Updated, &store.JiraProjectLinkStatusUpdate{
-		Status: store.JiraProjectLinkStatus{
-			State:    store.JiraLinkStateBindingLost,
-			Bindings: map[string]string{"10001": "jira_project_not_visible"},
-		},
-		CheckedAt: t1.Add(2 * time.Minute),
-	}))
-	assert.Equal(t, asa2.ID, next.ServiceAccountID)
-	assert.Equal(t, store.JiraLinkStateBindingLost, next.Status.State)
-	assert.Equal(t, "jira_project_not_visible", next.Status.Bindings["10001"])
+	aRes, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:               store.JiraLinkMutationAssign,
+		ServiceAccountID:   asa2.ID,
+		AccessLevel:        store.JiraAccessLevelReadWrite,
+		ExpectedUpdated:    bRes.Link.Updated,
+		CheckBindingSet:    true,
+		ExpectedBindingIDs: []string{"10001"},
+		Status:             &reassignStatus,
+		CheckedAt:          t1.Add(2 * time.Minute),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, asa2.ID, aRes.Link.ServiceAccountID)
+	assert.Equal(t, store.JiraLinkStateBindingLost, aRes.Link.Status.State)
+	assert.Equal(t, "jira_project_not_visible", aRes.Link.Status.Bindings["10001"])
 }
 
 // TestJiraProjectLinkStore_MutateConcurrencyProbe exercises concurrent
-// ForceDelete, MutateJiraProjectLink (Assign/Bind/Unbind/Verify),
-// MarkAllJiraProjectLinksSiteMismatch, and CreateJiraProjectLink to verify
-// deadlock-free global lock ordering (rev2-O1) and FK integrity on both SQLite
-// and PostgreSQL.
+// ForceDelete, MutateJiraProjectLink (Assign/Bind/Unbind/Verify), and
+// CreateJiraProjectLink to verify deadlock-free global lock ordering and FK
+// integrity on both SQLite and PostgreSQL.
 func TestJiraProjectLinkStore_MutateConcurrencyProbe(t *testing.T) {
 	client := enttest.NewClient(t)
 	s := NewCompositeStore(client)
@@ -642,7 +680,6 @@ func TestJiraProjectLinkStore_MutateConcurrencyProbe(t *testing.T) {
 			})
 			return err
 		})
-		run("markall", func() error { _, err := s.MarkAllJiraProjectLinksSiteMismatch(ctx, time.Now()); return err })
 		run("newlink", func() error {
 			p := seedJiraLinkTestProject(t, s, fmt.Sprintf("cn%d", it), fmt.Sprintf("cn%d", it))
 			return s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
@@ -657,8 +694,8 @@ func TestJiraProjectLinkStore_MutateConcurrencyProbe(t *testing.T) {
 		cancel()
 
 		if _, err := s.GetJiraServiceAccount(bg, a.ID); errors.Is(err, store.ErrNotFound) {
-			n, _ := s.CountJiraProjectLinksByASA(bg, a.ID)
-			require.Zero(t, n, "links must never reference a deleted ASA")
+			links, _ := s.ListJiraProjectLinksByASA(bg, a.ID)
+			require.Empty(t, links, "links must never reference a deleted ASA")
 		}
 	}
 

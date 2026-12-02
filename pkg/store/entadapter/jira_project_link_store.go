@@ -16,6 +16,7 @@ package entadapter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubsetting"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
@@ -41,14 +43,14 @@ var (
 // Global PostgreSQL row-lock order (deadlock-free across all Jira store ops):
 //  1. jira_service_accounts row (FOR UPDATE) — acquired first by
 //     DeleteJiraServiceAccount, ForceDeleteJiraServiceAccount,
-//     CreateJiraProjectLink, UpdateJiraProjectLinkWithStatus, and
-//     MutateJiraProjectLink(Assign).
+//     CreateJiraProjectLink, and MutateJiraProjectLink(Assign).
 //  2. jira_project_links row(s) (FOR UPDATE ORDER BY project_id) — acquired
-//     second by ForceDeleteJiraServiceAccount, MarkAllJiraProjectLinksSiteMismatch,
-//     MutateJiraProjectLink, UpdateJiraProjectLinkStatus, and
-//     CreateJiraProjectBinding.
+//     second by ForceDeleteJiraServiceAccount and MutateJiraProjectLink.
 //  3. jira_project_bindings rows — mutated only while holding the parent
 //     jira_project_links row lock.
+//
+// MutateJiraProjectLink is the single write path for all link assignment,
+// binding, and proof-status mutations (including Phase A4's health sweep).
 type JiraProjectLinkStore struct {
 	client *ent.Client
 	inTx   bool
@@ -282,233 +284,6 @@ func (s *JiraProjectLinkStore) ListJiraProjectLinksByASA(ctx context.Context, se
 	return out, nil
 }
 
-// CountJiraProjectLinksByASA returns the number of Jira project links referencing serviceAccountID.
-func (s *JiraProjectLinkStore) CountJiraProjectLinksByASA(ctx context.Context, serviceAccountID string) (int, error) {
-	asaUID, err := uuid.Parse(strings.TrimSpace(serviceAccountID))
-	if err != nil {
-		return 0, nil
-	}
-	n, err := s.client.JiraProjectLink.Query().
-		Where(jiraprojectlink.ServiceAccountIDEQ(asaUID)).
-		Count(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("count jira project links by ASA: %w", err)
-	}
-	return n, nil
-}
-
-// UpdateJiraProjectLink updates service_account_id and access_level with OCC on expectedUpdated.
-func (s *JiraProjectLinkStore) UpdateJiraProjectLink(
-	ctx context.Context,
-	link *store.JiraProjectLink,
-	expectedUpdated time.Time,
-) error {
-	return s.UpdateJiraProjectLinkWithStatus(ctx, link, expectedUpdated, nil)
-}
-
-// UpdateJiraProjectLinkWithStatus atomically updates service_account_id and
-// access_level with OCC on expectedUpdated and optionally applies statusUpdate
-// in the same transaction. Locks the target ASA row (FOR UPDATE on PostgreSQL)
-// to serialize against concurrent ASA deletion.
-func (s *JiraProjectLinkStore) UpdateJiraProjectLinkWithStatus(
-	ctx context.Context,
-	link *store.JiraProjectLink,
-	expectedUpdated time.Time,
-	statusUpdate *store.JiraProjectLinkStatusUpdate,
-) error {
-	if link == nil {
-		return fmt.Errorf("%w: jira project link is required", store.ErrInvalidInput)
-	}
-	if expectedUpdated.IsZero() {
-		return fmt.Errorf("%w: expectedUpdated is required", store.ErrInvalidInput)
-	}
-	projUID, err := uuid.Parse(strings.TrimSpace(link.ProjectID))
-	if err != nil {
-		return store.ErrNotFound
-	}
-	asaUID, err := uuid.Parse(strings.TrimSpace(link.ServiceAccountID))
-	if err != nil {
-		return fmt.Errorf("%w: invalid service_account_id: %v", store.ErrInvalidInput, err)
-	}
-	accessLevel, err := validJiraAccessLevel(strings.TrimSpace(link.AccessLevel))
-	if err != nil {
-		return err
-	}
-
-	expected := expectedUpdated.UTC().Truncate(time.Microsecond)
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	if !now.After(expected) {
-		now = expected.Add(time.Microsecond)
-	}
-
-	run := func(client *ent.Client) (*ent.JiraProjectLink, error) {
-		// Lock target ASA row first so it cannot be deleted concurrently.
-		asaQ := client.JiraServiceAccount.Query().Where(jiraserviceaccount.IDEQ(asaUID))
-		if client.Driver().Dialect() == dialect.Postgres {
-			asaQ = asaQ.ForUpdate()
-		}
-		if _, err := asaQ.Only(ctx); err != nil {
-			if ent.IsNotFound(err) {
-				return nil, store.ErrNotFound
-			}
-			return nil, fmt.Errorf("lock jira service account for link update: %w", err)
-		}
-
-		linkQ := client.JiraProjectLink.Query().Where(jiraprojectlink.ProjectIDEQ(projUID))
-		if client.Driver().Dialect() == dialect.Postgres {
-			linkQ = linkQ.ForUpdate()
-		}
-		row, err := linkQ.Only(ctx)
-		if err != nil {
-			if ent.IsNotFound(err) {
-				return nil, store.ErrNotFound
-			}
-			return nil, fmt.Errorf("lock jira project link for update: %w", err)
-		}
-		if !row.Updated.UTC().Truncate(time.Microsecond).Equal(expected) {
-			return nil, store.ErrVersionConflict
-		}
-		if statusUpdate != nil {
-			if expectedASA := strings.TrimSpace(statusUpdate.ExpectedServiceAccountID); expectedASA != "" && row.ServiceAccountID.String() != expectedASA {
-				return nil, store.ErrJiraLinkServiceAccountChanged
-			}
-		}
-
-		upd := client.JiraProjectLink.UpdateOneID(row.ID).
-			SetServiceAccountID(asaUID).
-			SetAccessLevel(accessLevel).
-			SetUpdated(now)
-
-		if statusUpdate != nil {
-			checkedAt := statusUpdate.CheckedAt.UTC().Truncate(time.Microsecond)
-			if checkedAt.IsZero() {
-				checkedAt = now
-			}
-			if row.Status.CheckedAt != nil {
-				stored := row.Status.CheckedAt.UTC().Truncate(time.Microsecond)
-				if !checkedAt.After(stored) {
-					checkedAt = stored.Add(time.Microsecond)
-				}
-			}
-			nextStatus := normalizeJiraLinkStatus(statusUpdate.Status)
-			t := checkedAt
-			nextStatus.CheckedAt = &t
-			upd.SetStatus(nextStatus)
-		}
-
-		updatedRow, err := upd.Save(ctx)
-		if err != nil {
-			if ent.IsConstraintError(err) {
-				return nil, store.ErrNotFound
-			}
-			return nil, fmt.Errorf("update jira project link: %w", err)
-		}
-		return updatedRow, nil
-	}
-
-	var updatedRow *ent.JiraProjectLink
-	if s.inTx {
-		updatedRow, err = run(s.client)
-	} else {
-		tx, txErr := s.client.Tx(ctx)
-		if txErr != nil {
-			return markTransient(fmt.Errorf("begin update jira project link tx: %w", txErr))
-		}
-		defer func() { _ = tx.Rollback() }()
-
-		updatedRow, err = run(tx.Client())
-		if err != nil {
-			return markTransient(err)
-		}
-		if cErr := tx.Commit(); cErr != nil {
-			return markTransient(fmt.Errorf("commit update jira project link tx: %w", cErr))
-		}
-	}
-	if err != nil {
-		return err
-	}
-
-	*link = *entJiraLinkToStore(updatedRow)
-	return nil
-}
-
-// UpdateJiraProjectLinkStatus applies a status-only update guarded by a monotonic checked_at check.
-func (s *JiraProjectLinkStore) UpdateJiraProjectLinkStatus(
-	ctx context.Context,
-	projectID string,
-	update store.JiraProjectLinkStatusUpdate,
-) (bool, error) {
-	if update.CheckedAt.IsZero() {
-		return false, fmt.Errorf("%w: checked_at is required", store.ErrInvalidInput)
-	}
-	projUID, err := uuid.Parse(strings.TrimSpace(projectID))
-	if err != nil {
-		return false, store.ErrNotFound
-	}
-
-	checkedAt := update.CheckedAt.UTC().Truncate(time.Microsecond)
-	nextStatus := normalizeJiraLinkStatus(update.Status)
-	nextStatus.CheckedAt = &checkedAt
-
-	run := func(client *ent.Client) (bool, error) {
-		q := client.JiraProjectLink.Query().Where(jiraprojectlink.ProjectIDEQ(projUID))
-		if client.Driver().Dialect() == dialect.Postgres {
-			q = q.ForUpdate()
-		}
-		row, err := q.Only(ctx)
-		if err != nil {
-			if ent.IsNotFound(err) {
-				return false, store.ErrNotFound
-			}
-			return false, fmt.Errorf("load jira project link for status update: %w", err)
-		}
-
-		if expectedASA := strings.TrimSpace(update.ExpectedServiceAccountID); expectedASA != "" {
-			if row.ServiceAccountID.String() != expectedASA {
-				return false, store.ErrJiraLinkServiceAccountChanged
-			}
-		}
-
-		if row.Status.CheckedAt != nil {
-			storedChecked := row.Status.CheckedAt.UTC().Truncate(time.Microsecond)
-			if !checkedAt.After(storedChecked) {
-				return false, nil
-			}
-		}
-
-		// Preserve row.Updated so background/status writes do not cause OCC
-		// conflicts with concurrent admin link edits.
-		if _, err := client.JiraProjectLink.UpdateOneID(row.ID).
-			SetStatus(nextStatus).
-			SetUpdated(row.Updated.UTC().Truncate(time.Microsecond)).
-			Save(ctx); err != nil {
-			if ent.IsNotFound(err) {
-				return false, store.ErrNotFound
-			}
-			return false, fmt.Errorf("update jira project link status: %w", err)
-		}
-		return true, nil
-	}
-
-	if s.inTx {
-		return run(s.client)
-	}
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return false, markTransient(fmt.Errorf("begin jira project link status tx: %w", err))
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	applied, err := run(tx.Client())
-	if err != nil {
-		return false, markTransient(err)
-	}
-	if err := tx.Commit(); err != nil {
-		return false, markTransient(fmt.Errorf("commit jira project link status tx: %w", err))
-	}
-	return applied, nil
-}
-
 // DeleteJiraProjectLink deletes a project's Jira link (and its bindings via cascade).
 func (s *JiraProjectLinkStore) DeleteJiraProjectLink(ctx context.Context, projectID string) error {
 	projUID, err := uuid.Parse(strings.TrimSpace(projectID))
@@ -525,65 +300,6 @@ func (s *JiraProjectLinkStore) DeleteJiraProjectLink(ctx context.Context, projec
 		return store.ErrNotFound
 	}
 	return nil
-}
-
-// MarkAllJiraProjectLinksSiteMismatch sets every link's status.state to
-// site_mismatch in one transaction, preserving each row's Updated timestamp.
-func (s *JiraProjectLinkStore) MarkAllJiraProjectLinksSiteMismatch(ctx context.Context, checkedAt time.Time) (int, error) {
-	if checkedAt.IsZero() {
-		checkedAt = time.Now()
-	}
-	baseChecked := checkedAt.UTC().Truncate(time.Microsecond)
-
-	run := func(client *ent.Client) (int, error) {
-		q := client.JiraProjectLink.Query().Order(ent.Asc(jiraprojectlink.FieldProjectID))
-		if client.Driver().Dialect() == dialect.Postgres {
-			q = q.ForUpdate()
-		}
-		rows, err := q.All(ctx)
-		if err != nil {
-			return 0, fmt.Errorf("list jira project links for site_mismatch: %w", err)
-		}
-		for _, row := range rows {
-			nextChecked := baseChecked
-			if row.Status.CheckedAt != nil {
-				stored := row.Status.CheckedAt.UTC().Truncate(time.Microsecond)
-				if !nextChecked.After(stored) {
-					nextChecked = stored.Add(time.Microsecond)
-				}
-			}
-			nextStatus := cloneJiraLinkStatus(row.Status)
-			nextStatus.State = store.JiraLinkStateSiteMismatch
-			t := nextChecked
-			nextStatus.CheckedAt = &t
-
-			if _, err := client.JiraProjectLink.UpdateOneID(row.ID).
-				SetStatus(nextStatus).
-				SetUpdated(row.Updated.UTC().Truncate(time.Microsecond)).
-				Save(ctx); err != nil {
-				return 0, fmt.Errorf("mark jira project link %s site_mismatch: %w", row.ProjectID, err)
-			}
-		}
-		return len(rows), nil
-	}
-
-	if s.inTx {
-		return run(s.client)
-	}
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return 0, markTransient(fmt.Errorf("begin site_mismatch tx: %w", err))
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	updated, err := run(tx.Client())
-	if err != nil {
-		return 0, markTransient(err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, markTransient(fmt.Errorf("commit site_mismatch tx: %w", err))
-	}
-	return updated, nil
 }
 
 // ForceDeleteJiraServiceAccount atomically deletes all links (and their
@@ -611,8 +327,7 @@ func (s *JiraProjectLinkStore) ForceDeleteJiraServiceAccount(ctx context.Context
 			Order(ent.Asc(jiraprojectlink.FieldProjectID))
 		if client.Driver().Dialect() == dialect.Postgres {
 			// Lock referencing links in strictly ascending project_id order
-			// before deleting so ForceDeleteJiraServiceAccount matches
-			// MarkAllJiraProjectLinksSiteMismatch's lock order (rev2-O1).
+			// before deleting to preserve the global PostgreSQL lock order.
 			linkQ = linkQ.ForUpdate()
 		}
 		links, err := linkQ.All(ctx)
@@ -660,137 +375,6 @@ func (s *JiraProjectLinkStore) ForceDeleteJiraServiceAccount(ctx context.Context
 		return nil, markTransient(fmt.Errorf("commit force delete jira ASA tx: %w", err))
 	}
 	return deletedProjectIDs, nil
-}
-
-// CreateJiraProjectBinding inserts a verified binding, returning the existing
-// row (created=false) on duplicate (project_id, jira_project_id). Locks the
-// parent jira_project_links row in the same transaction (FOR UPDATE on
-// PostgreSQL; SQLite tx serialization) and returns
-// store.ErrJiraLinkServiceAccountChanged when ExpectedServiceAccountID is set
-// and no longer matches the link's assigned service_account_id.
-func (s *JiraProjectLinkStore) CreateJiraProjectBinding(
-	ctx context.Context,
-	binding *store.JiraProjectBinding,
-) (*store.JiraProjectBinding, bool, error) {
-	if binding == nil {
-		return nil, false, fmt.Errorf("%w: jira project binding is required", store.ErrInvalidInput)
-	}
-	projUID, err := uuid.Parse(strings.TrimSpace(binding.ProjectID))
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: invalid project_id: %v", store.ErrInvalidInput, err)
-	}
-	cloudID := strings.TrimSpace(binding.CloudID)
-	jiraProjectID := strings.TrimSpace(binding.JiraProjectID)
-	jiraProjectKey := strings.TrimSpace(binding.JiraProjectKey)
-	if cloudID == "" || jiraProjectID == "" || jiraProjectKey == "" {
-		return nil, false, fmt.Errorf("%w: cloud_id, jira_project_id, and jira_project_key are required", store.ErrInvalidInput)
-	}
-	expectedASA := strings.TrimSpace(binding.ExpectedServiceAccountID)
-
-	var uid uuid.UUID
-	if binding.ID != "" {
-		parsed, err := uuid.Parse(binding.ID)
-		if err != nil {
-			return nil, false, fmt.Errorf("%w: invalid binding id: %v", store.ErrInvalidInput, err)
-		}
-		uid = parsed
-	} else {
-		uid = uuid.New()
-	}
-
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	created := now
-	if !binding.Created.IsZero() {
-		created = binding.Created.UTC().Truncate(time.Microsecond)
-	}
-	verifiedAt := now
-	if !binding.VerifiedAt.IsZero() {
-		verifiedAt = binding.VerifiedAt.UTC().Truncate(time.Microsecond)
-	}
-
-	run := func(client *ent.Client) (*store.JiraProjectBinding, bool, error) {
-		linkQ := client.JiraProjectLink.Query().Where(jiraprojectlink.ProjectIDEQ(projUID))
-		if client.Driver().Dialect() == dialect.Postgres {
-			linkQ = linkQ.ForUpdate()
-		}
-		linkRow, err := linkQ.Only(ctx)
-		if err != nil {
-			if ent.IsNotFound(err) {
-				return nil, false, store.ErrNotFound
-			}
-			return nil, false, fmt.Errorf("lock jira project link for binding insert: %w", err)
-		}
-		if expectedASA != "" && linkRow.ServiceAccountID.String() != expectedASA {
-			return nil, false, store.ErrJiraLinkServiceAccountChanged
-		}
-
-		existing, err := client.JiraProjectBinding.Query().
-			Where(
-				jiraprojectbinding.ProjectIDEQ(projUID),
-				jiraprojectbinding.JiraProjectIDEQ(jiraProjectID),
-			).
-			Only(ctx)
-		if err == nil {
-			return entJiraBindingToStore(existing), false, nil
-		}
-		if !ent.IsNotFound(err) {
-			return nil, false, fmt.Errorf("check existing jira project binding: %w", err)
-		}
-
-		row, err := client.JiraProjectBinding.Create().
-			SetID(uid).
-			SetProjectID(projUID).
-			SetCloudID(cloudID).
-			SetJiraProjectID(jiraProjectID).
-			SetJiraProjectKey(jiraProjectKey).
-			SetVerifiedAt(verifiedAt).
-			SetCreatedBy(binding.CreatedBy).
-			SetCreated(created).
-			Save(ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		return entJiraBindingToStore(row), true, nil
-	}
-
-	var (
-		out        *store.JiraProjectBinding
-		wasCreated bool
-	)
-	if s.inTx {
-		out, wasCreated, err = run(s.client)
-	} else {
-		tx, txErr := s.client.Tx(ctx)
-		if txErr != nil {
-			return nil, false, markTransient(fmt.Errorf("begin create jira project binding tx: %w", txErr))
-		}
-		out, wasCreated, err = run(tx.Client())
-		if err != nil {
-			_ = tx.Rollback()
-		} else if cErr := tx.Commit(); cErr != nil {
-			return nil, false, markTransient(fmt.Errorf("commit create jira project binding tx: %w", cErr))
-		}
-	}
-	if err != nil {
-		if ent.IsConstraintError(err) {
-			raced, qErr := s.client.JiraProjectBinding.Query().
-				Where(
-					jiraprojectbinding.ProjectIDEQ(projUID),
-					jiraprojectbinding.JiraProjectIDEQ(jiraProjectID),
-				).
-				Only(ctx)
-			if qErr == nil {
-				return entJiraBindingToStore(raced), false, nil
-			}
-			return nil, false, store.ErrAlreadyExists
-		}
-		return nil, false, markTransient(err)
-	}
-
-	if wasCreated {
-		*binding = *out
-	}
-	return out, wasCreated, nil
 }
 
 // GetJiraProjectBinding retrieves a binding by (projectID, jiraProjectID).
@@ -857,34 +441,9 @@ func (s *JiraProjectLinkStore) ListAllJiraProjectBindings(ctx context.Context) (
 	return out, nil
 }
 
-// DeleteJiraProjectBinding deletes the binding for (projectID, jiraProjectID).
-func (s *JiraProjectLinkStore) DeleteJiraProjectBinding(ctx context.Context, projectID, jiraProjectID string) error {
-	projUID, err := uuid.Parse(strings.TrimSpace(projectID))
-	if err != nil {
-		return store.ErrNotFound
-	}
-	jiraProjectID = strings.TrimSpace(jiraProjectID)
-	if jiraProjectID == "" {
-		return store.ErrNotFound
-	}
-	n, err := s.client.JiraProjectBinding.Delete().
-		Where(
-			jiraprojectbinding.ProjectIDEQ(projUID),
-			jiraprojectbinding.JiraProjectIDEQ(jiraProjectID),
-		).
-		Exec(ctx)
-	if err != nil {
-		return fmt.Errorf("delete jira project binding: %w", err)
-	}
-	if n == 0 {
-		return store.ErrNotFound
-	}
-	return nil
-}
-
 // deriveStatusClearingBinding clears only clearedJiraProjectID from the locked
-// link's status.bindings and re-derives State from the locked status. Never
-// clears site_mismatch (only a verify/re-proof against the current site may).
+// link's status.bindings and re-derives the stored proof State (ok | binding_lost).
+// Site mismatch is derived at read time and is never stored here.
 func deriveStatusClearingBinding(locked store.JiraProjectLinkStatus, clearedJiraProjectID string) store.JiraProjectLinkStatus {
 	var remainingErrors map[string]string
 	for k, v := range locked.Bindings {
@@ -895,12 +454,6 @@ func deriveStatusClearingBinding(locked store.JiraProjectLinkStatus, clearedJira
 			remainingErrors = make(map[string]string)
 		}
 		remainingErrors[k] = v
-	}
-	if locked.State == store.JiraLinkStateSiteMismatch {
-		return store.JiraProjectLinkStatus{
-			State:    store.JiraLinkStateSiteMismatch,
-			Bindings: remainingErrors,
-		}
 	}
 	if len(remainingErrors) > 0 {
 		return store.JiraProjectLinkStatus{
@@ -914,27 +467,11 @@ func deriveStatusClearingBinding(locked store.JiraProjectLinkStatus, clearedJira
 }
 
 func bindingSetMatches(rows []*ent.JiraProjectBinding, expected []string) bool {
-	if len(rows) != len(expected) {
-		// Compare deduplicated sets in case expected has duplicates.
-		expSet := make(map[string]struct{}, len(expected))
-		for _, id := range expected {
-			expSet[id] = struct{}{}
-		}
-		if len(rows) != len(expSet) {
-			return false
-		}
-		for _, r := range rows {
-			if _, ok := expSet[r.JiraProjectID]; !ok {
-				return false
-			}
-		}
-		return true
-	}
 	expSet := make(map[string]struct{}, len(expected))
 	for _, id := range expected {
 		expSet[id] = struct{}{}
 	}
-	if len(expSet) != len(rows) {
+	if len(rows) != len(expSet) {
 		return false
 	}
 	for _, r := range rows {
@@ -943,6 +480,36 @@ func bindingSetMatches(rows []*ent.JiraProjectBinding, expected []string) bool {
 		}
 	}
 	return true
+}
+
+// checkPersistedJiraCloudID compares expectedCloudID against the persisted
+// "jira" operational settings row inside the active transaction. When no
+// "jira" row exists in hub_settings (YAML mode), this check is a no-op.
+func checkPersistedJiraCloudID(ctx context.Context, client *ent.Client, expectedCloudID string) error {
+	expected := strings.ToLower(strings.TrimSpace(expectedCloudID))
+	if expected == "" {
+		return nil
+	}
+	row, err := client.HubSetting.Query().
+		Where(hubsetting.SectionEQ("jira")).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("read persisted jira settings for bind check: %w", err)
+	}
+	var doc struct {
+		CloudID string `json:"cloud_id"`
+	}
+	if err := json.Unmarshal(row.Value, &doc); err != nil {
+		return fmt.Errorf("parse persisted jira settings for bind check: %w", err)
+	}
+	persisted := strings.ToLower(strings.TrimSpace(doc.CloudID))
+	if persisted != expected {
+		return store.ErrJiraSiteChanged
+	}
+	return nil
 }
 
 func nextUpdatedStrict(prev, now time.Time) time.Time {
@@ -1080,9 +647,19 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 
 		switch op.Kind {
 		case store.JiraLinkMutationBind:
+			if err := checkPersistedJiraCloudID(ctx, client, op.ExpectedCloudID); err != nil {
+				return nil, err
+			}
+
+			bVerified := now
+			if !op.Binding.VerifiedAt.IsZero() {
+				bVerified = op.Binding.VerifiedAt.UTC().Truncate(time.Microsecond)
+			}
+
 			var (
 				bindingOut *store.JiraProjectBinding
 				created    bool
+				updated    bool
 			)
 			existing, err := client.JiraProjectBinding.Query().
 				Where(
@@ -1091,18 +668,28 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 				).
 				Only(ctx)
 			if err == nil {
-				bindingOut = entJiraBindingToStore(existing)
-				created = false
+				if existing.CloudID != bindCloudID {
+					// Re-proof on the current site updates the old-cloud row
+					// in place (design §3.3, rev3-R2).
+					uRow, uErr := client.JiraProjectBinding.UpdateOneID(existing.ID).
+						SetCloudID(bindCloudID).
+						SetJiraProjectKey(bindJiraKey).
+						SetVerifiedAt(bVerified).
+						Save(ctx)
+					if uErr != nil {
+						return nil, fmt.Errorf("update jira project binding on re-proof: %w", uErr)
+					}
+					bindingOut = entJiraBindingToStore(uRow)
+					updated = true
+				} else {
+					bindingOut = entJiraBindingToStore(existing)
+				}
 			} else if !ent.IsNotFound(err) {
 				return nil, fmt.Errorf("check existing jira project binding: %w", err)
 			} else {
 				bCreated := now
 				if !op.Binding.Created.IsZero() {
 					bCreated = op.Binding.Created.UTC().Truncate(time.Microsecond)
-				}
-				bVerified := now
-				if !op.Binding.VerifiedAt.IsZero() {
-					bVerified = op.Binding.VerifiedAt.UTC().Truncate(time.Microsecond)
 				}
 				bRow, bErr := client.JiraProjectBinding.Create().
 					SetID(bindUID).
@@ -1137,6 +724,7 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 				Link:    entJiraLinkToStore(updatedLink),
 				Binding: bindingOut,
 				Created: created,
+				Updated: updated,
 			}, nil
 
 		case store.JiraLinkMutationUnbind:
