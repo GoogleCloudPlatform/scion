@@ -467,6 +467,13 @@ func (s *Server) handleProvisionUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.isSCIMProvisioningEnabled() {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"manual user provisioning is disabled while SCIM provisioning is enabled; provision users through your identity provider",
+			map[string]interface{}{"reason": "scim_enabled"})
+		return
+	}
+
 	// Rows 9-12.
 	spec, rerr := decodeProvisionRequest(r)
 	if rerr != nil {

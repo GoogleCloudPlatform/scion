@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/credentialmeta"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -67,7 +68,6 @@ var errSCIMTokenLimitExceeded = errors.New("maximum number of active SCIM tokens
 // SCIMConfigResponse is the API response for GET/PUT /api/v1/admin/scim/config.
 type SCIMConfigResponse struct {
 	Enabled            bool   `json:"enabled"`
-	DefaultRole        string `json:"default_role"`
 	MaxTokens          int    `json:"max_tokens"`
 	TokenMaxExpiryDays int    `json:"token_max_expiry_days"`
 	RateLimitPerMinute int    `json:"rate_limit_per_minute"`
@@ -78,7 +78,6 @@ type SCIMConfigResponse struct {
 // Only non-nil fields are modified.
 type SCIMConfigUpdateRequest struct {
 	Enabled            *bool   `json:"enabled,omitempty"`
-	DefaultRole        *string `json:"default_role,omitempty"`
 	MaxTokens          *int    `json:"max_tokens,omitempty"`
 	TokenMaxExpiryDays *int    `json:"token_max_expiry_days,omitempty"`
 	RateLimitPerMinute *int    `json:"rate_limit_per_minute,omitempty"`
@@ -132,9 +131,8 @@ func (s *Server) scimNow() time.Time {
 func scimServerConfigToEffective(cfg SCIMServerConfig) opsettings.SCIMConfig {
 	en := cfg.Enabled
 	settings := opsettings.SCIMSettings{
-		Enabled:     &en,
-		DefaultRole: cfg.DefaultRole,
-		DeleteMode:  cfg.DeleteMode,
+		Enabled:    &en,
+		DeleteMode: cfg.DeleteMode,
 	}
 	if cfg.MaxTokens != 0 {
 		v := cfg.MaxTokens
@@ -156,6 +154,13 @@ func (s *Server) effectiveSCIMConfig() opsettings.SCIMConfig {
 	cfg := s.config.SCIMConfig
 	s.mu.RUnlock()
 	return scimServerConfigToEffective(cfg)
+}
+
+// isSCIMProvisioningEnabled reports whether SCIM 2.0 all-or-nothing
+// provisioning is active on this Hub (both the hub.scim_provisioning
+// experiment and effective SCIM config enabled flag are true).
+func (s *Server) isSCIMProvisioningEnabled() bool {
+	return s.experimentEnabled(experiments.SCIMProvisioning) && s.effectiveSCIMConfig().Enabled
 }
 
 // scimStoredConfig returns the scim section in effect resolved against the
@@ -191,7 +196,6 @@ func rejectSCIMSettingsWrite(w http.ResponseWriter, rawBody []byte) bool {
 func scimConfigResponseFromEffective(eff opsettings.SCIMConfig) SCIMConfigResponse {
 	return SCIMConfigResponse{
 		Enabled:            eff.Enabled,
-		DefaultRole:        eff.DefaultRole,
 		MaxTokens:          eff.MaxTokens,
 		TokenMaxExpiryDays: eff.TokenMaxExpiryDays,
 		RateLimitPerMinute: eff.RateLimitPerMinute,
@@ -310,16 +314,6 @@ func (s *Server) handleUpdateSCIMConfig(w http.ResponseWriter, r *http.Request) 
 		}
 		next.Enabled = *req.Enabled
 	}
-	if req.DefaultRole != nil {
-		if *req.DefaultRole == "" {
-			ValidationError(w, `default_role must be "member" or "viewer"`, map[string]interface{}{"field": "default_role"})
-			return
-		}
-		if *req.DefaultRole != before.DefaultRole {
-			changedFields = append(changedFields, "default_role")
-		}
-		next.DefaultRole = *req.DefaultRole
-	}
 	if req.MaxTokens != nil {
 		if *req.MaxTokens != before.MaxTokens {
 			changedFields = append(changedFields, "max_tokens")
@@ -355,7 +349,6 @@ func (s *Server) handleUpdateSCIMConfig(w http.ResponseWriter, r *http.Request) 
 	rateLimit := next.RateLimitPerMinute
 	settingsDoc := opsettings.SCIMSettings{
 		Enabled:            &en,
-		DefaultRole:        next.DefaultRole,
 		MaxTokens:          &maxTokens,
 		TokenMaxExpiryDays: &tokenMaxExpiryDays,
 		RateLimitPerMinute: &rateLimit,

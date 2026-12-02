@@ -406,7 +406,6 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.jira.auth_url":                             testAdminPolicyDeny,
 	"server.scim":                                      testAdminPolicyDeny,
 	"server.scim.enabled":                              testAdminPolicyDeny,
-	"server.scim.default_role":                         testAdminPolicyDeny,
 	"server.scim.max_tokens":                           testAdminPolicyDeny,
 	"server.scim.token_max_expiry_days":                testAdminPolicyDeny,
 	"server.scim.rate_limit_per_minute":                testAdminPolicyDeny,

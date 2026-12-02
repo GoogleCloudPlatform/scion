@@ -200,6 +200,10 @@ type AuthConfig struct {
 	// ResolvedBranding returns the current Hub branding snapshot for
 	// unauthenticated plain-text port proxy errors. Nil falls back to defaults.
 	ResolvedBranding func() *config.ResolvedBranding
+	// SCIMAuth configures UnifiedAuthMiddleware Step 0.5 for /scim/v2/*
+	// routes (GoogleCloudPlatform/scion#6159). Nil causes /scim/v2/* requests
+	// to fail closed with RFC 7644 404 without falling through to other arms.
+	SCIMAuth *SCIMAuthConfig
 }
 
 // tokenType represents the type of authentication token.
@@ -365,7 +369,17 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Step 0: Workload-bound issuer delegation (test identities,
+			// Step 0: SCIM 2.0 provisioning surface (/scim/v2 and /scim/v2/*).
+			// Runs BEFORE workload delegation and every other authentication arm
+			// so no non-SCIM credential or delegation header (including
+			// X-Scion-Issuer-Delegation) can bypass SCIM feature gating, auth,
+			// or RFC 7644 error formatting, and never falls through.
+			if isSCIMPath(r.URL.Path) {
+				serveSCIMAuth(w, r, next, cfg, log)
+				return
+			}
+
+			// Step 0.5: Workload-bound issuer delegation (test identities,
 			// ptone/scion#4240). A request that names a delegation, or whose
 			// bearer carries the hub's issuer audience, is handled only by
 			// this arm and never falls through: it runs before every other
@@ -1355,10 +1369,18 @@ func NewProxyUserCache() *ProxyUserCache {
 	}
 }
 
+func normalizeProxyUserCacheKey(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 // Get returns a cached user identity if present and not expired.
 func (c *ProxyUserCache) Get(email string) (UserIdentity, bool) {
+	key := normalizeProxyUserCacheKey(email)
+	if key == "" {
+		return nil, false
+	}
 	c.mu.RLock()
-	entry, ok := c.cache[email]
+	entry, ok := c.cache[key]
 	if !ok {
 		c.mu.RUnlock()
 		return nil, false
@@ -1366,8 +1388,8 @@ func (c *ProxyUserCache) Get(email string) (UserIdentity, bool) {
 	if time.Now().After(entry.expiresAt) {
 		c.mu.RUnlock()
 		c.mu.Lock()
-		if entry, ok = c.cache[email]; ok && time.Now().After(entry.expiresAt) {
-			delete(c.cache, email)
+		if entry, ok = c.cache[key]; ok && time.Now().After(entry.expiresAt) {
+			delete(c.cache, key)
 		}
 		c.mu.Unlock()
 		return nil, false
@@ -1376,24 +1398,46 @@ func (c *ProxyUserCache) Get(email string) (UserIdentity, bool) {
 	return entry.identity, true
 }
 
-// Set stores a user identity in the cache.
+// Set stores a user identity in the cache under its normalized email key.
 func (c *ProxyUserCache) Set(email string, identity UserIdentity) {
+	key := normalizeProxyUserCacheKey(email)
+	if key == "" {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cache[email] = &proxyUserCacheEntry{
+	c.cache[key] = &proxyUserCacheEntry{
 		identity:  identity,
 		expiresAt: time.Now().Add(proxyUserCacheTTL),
 	}
 }
 
+// InvalidateEmail evicts the cached entry for email (case-insensitively).
+func (c *ProxyUserCache) InvalidateEmail(email string) {
+	key := normalizeProxyUserCacheKey(email)
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.cache, key)
+}
+
+// Clear drops all cached proxy user resolutions.
+func (c *ProxyUserCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.cache)
+}
+
 // MakeProxyUserProvisioner creates the ProxyUserProvisioner function that
-// wraps provisionUser with a short-TTL cache. It converts the stored user
-// to the canonical UserIdentity (real UUID/role from the store).
+// wraps provisionUser with the server's short-TTL ProxyUserCache. It converts
+// the stored user to the canonical UserIdentity (real UUID/role from the store).
 func MakeProxyUserProvisioner(server *Server) func(ctx context.Context, info *ProxyUserInfo) (UserIdentity, error) {
-	cache := NewProxyUserCache()
+	cache := server.ensureProxyUserCache()
 
 	return func(ctx context.Context, info *ProxyUserInfo) (UserIdentity, error) {
-		// Check cache first (keyed by verified email)
+		// Check cache first (keyed by normalized verified email)
 		if identity, ok := cache.Get(info.Email); ok {
 			return identity, nil
 		}

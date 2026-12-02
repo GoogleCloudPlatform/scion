@@ -1754,7 +1754,6 @@ type V1JiraConfig struct {
 // Bearer tokens are never stored here — they live in the scim_tokens table as SHA-256 hashes.
 type V1SCIMConfig struct {
 	Enabled            bool   `json:"enabled,omitempty" yaml:"enabled,omitempty" koanf:"enabled"`
-	DefaultRole        string `json:"default_role,omitempty" yaml:"default_role,omitempty" koanf:"default_role"`
 	MaxTokens          *int   `json:"max_tokens,omitempty" yaml:"max_tokens,omitempty" koanf:"max_tokens"`
 	TokenMaxExpiryDays *int   `json:"token_max_expiry_days,omitempty" yaml:"token_max_expiry_days,omitempty" koanf:"token_max_expiry_days"`
 	RateLimitPerMinute *int   `json:"rate_limit_per_minute,omitempty" yaml:"rate_limit_per_minute,omitempty" koanf:"rate_limit_per_minute"`
@@ -5805,7 +5804,6 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 	// SCIM
 	if v1.SCIM != nil {
 		gc.SCIM.Enabled = v1.SCIM.Enabled
-		gc.SCIM.DefaultRole = v1.SCIM.DefaultRole
 		if v1.SCIM.MaxTokens != nil {
 			gc.SCIM.MaxTokens = *v1.SCIM.MaxTokens
 		}
@@ -6357,11 +6355,10 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 	}
 
 	// SCIM config
-	if gc.SCIM.Enabled || gc.SCIM.DefaultRole != "" || gc.SCIM.MaxTokens != 0 || gc.SCIM.TokenMaxExpiryDays != 0 || gc.SCIM.RateLimitPerMinute != 0 || gc.SCIM.DeleteMode != "" {
+	if gc.SCIM.Enabled || gc.SCIM.MaxTokens != 0 || gc.SCIM.TokenMaxExpiryDays != 0 || gc.SCIM.RateLimitPerMinute != 0 || gc.SCIM.DeleteMode != "" {
 		scimCfg := &V1SCIMConfig{
-			Enabled:     gc.SCIM.Enabled,
-			DefaultRole: gc.SCIM.DefaultRole,
-			DeleteMode:  gc.SCIM.DeleteMode,
+			Enabled:    gc.SCIM.Enabled,
+			DeleteMode: gc.SCIM.DeleteMode,
 		}
 		if gc.SCIM.MaxTokens != 0 {
 			v := gc.SCIM.MaxTokens

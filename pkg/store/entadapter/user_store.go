@@ -711,9 +711,13 @@ func (s *UserStore) ListUsers(ctx context.Context, filter store.UserFilter, opts
 		))
 	}
 
-	totalCount, err := query.Clone().Count(ctx)
-	if err != nil {
-		return nil, err
+	var totalCount int
+	if !opts.SkipTotalCount {
+		var err error
+		totalCount, err = query.Clone().Count(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	limit := opts.Limit
@@ -752,7 +756,7 @@ func (s *UserStore) ListUsers(ctx context.Context, filter store.UserFilter, opts
 	}
 
 	users, err := query.
-		Order(order).
+		Order(order, user.ByID(sql.OrderAsc())).
 		Limit(limit + 1).
 		Offset(offset).
 		All(ctx)

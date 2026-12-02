@@ -1075,7 +1075,12 @@ func AuditableBrokerAuthMiddleware(svc *BrokerAuthService, logger AuditLogger, c
 				return
 			}
 
-			// Skip if not a broker-authenticated request
+			// Skip if not a broker-authenticated request, or if targeting SCIM 2.0
+			// (which is authenticated exclusively by UnifiedAuthMiddleware Step 0.5).
+			if isSCIMPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			brokerID := r.Header.Get(HeaderBrokerID)
 			if brokerID == "" {
 				next.ServeHTTP(w, r)
