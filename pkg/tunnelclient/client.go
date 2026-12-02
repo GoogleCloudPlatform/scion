@@ -70,8 +70,10 @@ type Identity struct {
 
 // User is what the hub reports for a credential.
 type User struct {
-	ID    string
-	Email string
+	ID              string
+	Email           string
+	CredentialKind  string
+	CredentialScope string
 }
 
 // Target is a resolved tunnel target.
@@ -360,6 +362,33 @@ type client struct {
 	lost chan error
 }
 
+// ResolveIdentity builds a credential Identity from the hub's Whoami answer
+// and the local credential metadata. It prefers the hub-reported credential
+// kind and scope when present, falling back to cred.Kind and reporter (or
+// DefaultScope) otherwise. It never inspects cred.Token.
+func ResolveIdentity(cred Credential, user User, reporter ScopeReporter) Identity {
+	kind := user.CredentialKind
+	if kind == "" {
+		kind = cred.Kind
+	}
+	scope := user.CredentialScope
+	if scope == "" {
+		if reporter == nil {
+			reporter = DefaultScope{}
+		}
+		scope = reporter.Scope(cred)
+	}
+	return Identity{
+		Kind:    kind,
+		Subject: user.ID,
+		Scope:   scope,
+	}
+}
+
+func (c *client) identityFor(cred Credential, user User) Identity {
+	return ResolveIdentity(cred, user, c.cfg.scope())
+}
+
 // start resolves the credential, its identity and the target, and dials
 // the first session. Nothing reads stdin or prompts.
 func (c *client) start(ctx context.Context) error {
@@ -373,7 +402,7 @@ func (c *client) start(ctx context.Context) error {
 		return c.restError(ctx, err, "checking the credential")
 	}
 	c.user = user
-	c.id = Identity{Kind: cred.Kind, Subject: user.ID, Scope: c.cfg.scope().Scope(cred)}
+	c.id = c.identityFor(cred, user)
 	tgt, err := c.cfg.Hub.ResolveAgent(ctx, cred, c.req.Project, c.req.Agent)
 	if err != nil {
 		var he *HTTPError
