@@ -50,11 +50,17 @@ type messageWithSaveJSON struct {
 }
 
 // formatMessageAttachmentLine formats one attachment line for get-message text
-// output (design §3.4).
+// output (design §3.4). Legacy attachments (no SHA256 and no Ref) omit the
+// scion://attachment/<id> reference so callers are not shown a ref that
+// `scion artifact publish` cannot resolve (ptone/scion#3672).
 func formatMessageAttachmentLine(a store.MessageAttachment) string {
 	ref := a.Ref
-	if ref == "" {
+	if ref == "" && a.Source != "legacy" && a.SHA256 != "" {
 		ref = artifacts.FormatAttachmentRef(a.ID)
+	}
+	if ref == "" {
+		return fmt.Sprintf("Attachment: %s (%s, %s)",
+			a.Name, messaging.FormatAttachmentSize(a.Size), a.ContentType)
 	}
 	return fmt.Sprintf("Attachment: %s (%s, %s) %s",
 		a.Name, messaging.FormatAttachmentSize(a.Size), a.ContentType, ref)
@@ -225,6 +231,13 @@ func saveMessageAttachments(
 				annotations[idx].Skipped = "published"
 			}
 			_, _ = fmt.Fprintf(stderr, "skipped %s: published as %s (use 'scion artifact get', or --include-published)\n", a.Name, a.PublishedAs[0])
+			continue
+		}
+		if a.Source == "legacy" {
+			if idx, ok := indexByID[a.ID]; ok {
+				annotations[idx].Skipped = "legacy"
+			}
+			_, _ = fmt.Fprintf(stderr, "skipped %s: legacy attachment (not downloadable via --save-attachments)\n", a.Name)
 			continue
 		}
 		toDownload = append(toDownload, a)

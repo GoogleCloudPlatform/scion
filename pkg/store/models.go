@@ -4145,6 +4145,7 @@ type MessageAttachment struct {
 	ContentType string   `json:"contentType"`
 	SHA256      string   `json:"sha256,omitempty"`
 	Ref         string   `json:"ref,omitempty"`
+	Source      string   `json:"source,omitempty"`
 	PublishedAs []string `json:"publishedAs,omitempty"`
 }
 

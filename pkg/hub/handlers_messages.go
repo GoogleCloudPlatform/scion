@@ -25,7 +25,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -243,8 +242,8 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		items := []store.Message{*msg}
 		s.noteMessageAttachments(r.Context(), items)
+		s.appendLegacyMessageAttachments(r.Context(), items)
 		*msg = items[0]
-		s.appendLegacyMessageAttachments(r.Context(), msg)
 		writeJSON(w, http.StatusOK, msg)
 		return
 	}
@@ -256,11 +255,14 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// appendLegacyMessageAttachments appends any attachments linked to msg in the
-// legacy WebChatStore that are not already present on msg.Attachments
-// (ptone/scion#3672). Lookup errors are logged and do not fail the GET.
-func (s *Server) appendLegacyMessageAttachments(ctx context.Context, msg *store.Message) {
-	if msg == nil || msg.ID == "" {
+// appendLegacyMessageAttachments appends any attachments linked to each message
+// in items in the legacy WebChatStore that are not already present on
+// item.Attachments (ptone/scion#3672). Legacy entries leave SHA256 and Ref
+// empty because they are not backed by the artifact service (not downloadable
+// via the conversation attachment download route and not resolvable by
+// `scion artifact publish`). Lookup errors are logged and do not fail the read.
+func (s *Server) appendLegacyMessageAttachments(ctx context.Context, items []store.Message) {
+	if len(items) == 0 {
 		return
 	}
 	s.mu.RLock()
@@ -269,30 +271,44 @@ func (s *Server) appendLegacyMessageAttachments(ctx context.Context, msg *store.
 	if wcs == nil {
 		return
 	}
-	atts, err := wcs.GetAttachmentsByMessage(ctx, msg.ID)
+	ids := make([]string, 0, len(items))
+	for i := range items {
+		if items[i].ID != "" {
+			ids = append(ids, items[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	byMsg, err := wcs.GetAttachmentsByMessages(ctx, ids)
 	if err != nil {
-		s.messageLog.Error("Failed to list legacy message attachments",
-			"message_id", msg.ID, "error", err)
+		s.messageLog.Error("Failed to list legacy message attachments", "error", err)
 		return
 	}
-	if len(atts) == 0 {
+	if len(byMsg) == 0 {
 		return
 	}
-	seen := make(map[string]struct{}, len(msg.Attachments))
-	for _, existing := range msg.Attachments {
-		seen[existing.ID] = struct{}{}
-	}
-	for _, a := range atts {
-		if _, dup := seen[a.ID]; dup {
+	for i := range items {
+		atts := byMsg[items[i].ID]
+		if len(atts) == 0 {
 			continue
 		}
-		msg.Attachments = append(msg.Attachments, store.MessageAttachment{
-			ID:          a.ID,
-			Name:        a.Filename,
-			Size:        a.Size,
-			ContentType: a.MimeType,
-			Ref:         artifacts.FormatAttachmentRef(a.ID),
-		})
+		seen := make(map[string]struct{}, len(items[i].Attachments))
+		for _, existing := range items[i].Attachments {
+			seen[existing.ID] = struct{}{}
+		}
+		for _, a := range atts {
+			if _, dup := seen[a.ID]; dup {
+				continue
+			}
+			items[i].Attachments = append(items[i].Attachments, store.MessageAttachment{
+				ID:          a.ID,
+				Name:        a.Filename,
+				Size:        a.Size,
+				ContentType: a.MimeType,
+				Source:      "legacy",
+			})
+		}
 	}
 }
 

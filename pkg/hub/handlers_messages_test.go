@@ -208,6 +208,21 @@ func TestGetMessage_IncludesAttachments(t *testing.T) {
 	require.NoError(t, f.srv.webChatStore.CreateAttachment(ctx, legacyAtt))
 	require.NoError(t, f.srv.webChatStore.LinkAttachmentToMessage(ctx, msgBoth.ID, legacyAtt.ID))
 
+	// Also link a legacy row with the same ID as the artifact-backed attachment
+	// to verify appendLegacyMessageAttachments deduplicates by ID and keeps the
+	// richer artifact-backed entry.
+	dupAtt := AttachmentMeta{
+		ID:         artAttID,
+		Filename:   "duplicate-should-be-skipped.txt",
+		MimeType:   "text/plain",
+		Size:       1,
+		UploadedBy: f.aa.ID,
+		ProjectID:  f.projA.ID,
+		CreatedAt:  now,
+	}
+	require.NoError(t, f.srv.webChatStore.CreateAttachment(ctx, dupAtt))
+	require.NoError(t, f.srv.webChatStore.LinkAttachmentToMessage(ctx, msgBoth.ID, dupAtt.ID))
+
 	// 2. Message without attachments.
 	msgPlain := &store.Message{
 		ID:             uuid.NewString(),
@@ -251,7 +266,22 @@ func TestGetMessage_IncludesAttachments(t *testing.T) {
 		assert.Equal(t, int64(14), got.Attachments[1].Size)
 		assert.Equal(t, "text/markdown", got.Attachments[1].ContentType)
 		assert.Empty(t, got.Attachments[1].SHA256)
-		assert.Equal(t, artifacts.FormatAttachmentRef(legacyAtt.ID), got.Attachments[1].Ref)
+		assert.Empty(t, got.Attachments[1].Ref)
+		assert.Equal(t, "legacy", got.Attachments[1].Source)
+
+		// Verify artifact attachment omits source and legacy attachment omits sha256 and ref.
+		var raw struct {
+			Attachments []map[string]any `json:"attachments"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		require.Len(t, raw.Attachments, 2)
+		_, hasArtSource := raw.Attachments[0]["source"]
+		assert.False(t, hasArtSource, "artifact attachment should omit source")
+		_, hasLegacySHA := raw.Attachments[1]["sha256"]
+		_, hasLegacyRef := raw.Attachments[1]["ref"]
+		assert.False(t, hasLegacySHA, "legacy attachment should omit sha256")
+		assert.False(t, hasLegacyRef, "legacy attachment should omit ref")
+		assert.Equal(t, "legacy", raw.Attachments[1]["source"])
 	})
 
 	t.Run("without_attachments", func(t *testing.T) {

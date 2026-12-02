@@ -621,9 +621,11 @@ func (s *Server) handleConvListMessages(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	// Populate readable artifact-backed attachments (ptone/scion#9579) and
-	// deferred attachment notices (ptone/scion#4596, D15) in one pass.
+	// Populate readable artifact-backed attachments (ptone/scion#9579),
+	// deferred attachment notices (ptone/scion#4596, D15), and legacy
+	// WebChatStore attachments (ptone/scion#3672) in one pass.
 	s.noteMessageAttachments(ctx, result.Items)
+	s.appendLegacyMessageAttachments(ctx, result.Items)
 	// Populate editedAt from webchat_message_ext for edited messages so callers
 	// (including agents comparing reactedAt with editedAt, design §3.1 D6) see it.
 	s.noteMessageEditedAt(ctx, result.Items)
@@ -756,6 +758,7 @@ func (s *Server) handleGetConversationMessage(w http.ResponseWriter, r *http.Req
 
 	items := []store.Message{*msg}
 	s.noteMessageAttachments(ctx, items)
+	s.appendLegacyMessageAttachments(ctx, items)
 	s.noteMessageEditedAt(ctx, items)
 	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), items)
 	*msg = items[0]

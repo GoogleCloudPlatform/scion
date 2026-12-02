@@ -86,7 +86,7 @@ func TestMessageGet_WithAndWithoutAttachments(t *testing.T) {
 				Name:        "notes.md",
 				Size:        512,
 				ContentType: "text/markdown",
-				Ref:         artifacts.FormatAttachmentRef(att2ID),
+				Source:      "legacy",
 			},
 		},
 	}
@@ -157,7 +157,8 @@ func TestMessageGet_WithAndWithoutAttachments(t *testing.T) {
 		assert.Contains(t, out, msgWithAttsID)
 		assert.Contains(t, out, "see attached report")
 		assert.Contains(t, out, "Attachment: report.txt (2.0 KiB, text/plain) scion://attachment/"+att1ID)
-		assert.Contains(t, out, "Attachment: notes.md (512 bytes, text/markdown) scion://attachment/"+att2ID)
+		assert.Contains(t, out, "Attachment: notes.md (512 bytes, text/markdown)\n")
+		assert.NotContains(t, out, "scion://attachment/"+att2ID, "legacy attachment must not render a scion://attachment/ ref")
 	})
 
 	t.Run("json_output_with_attachments", func(t *testing.T) {
@@ -178,7 +179,18 @@ func TestMessageGet_WithAndWithoutAttachments(t *testing.T) {
 		assert.Equal(t, "notes.md", got.Attachments[1].Name)
 		assert.Equal(t, int64(512), got.Attachments[1].Size)
 		assert.Equal(t, "text/markdown", got.Attachments[1].ContentType)
-		assert.Equal(t, artifacts.FormatAttachmentRef(att2ID), got.Attachments[1].Ref)
+		assert.Empty(t, got.Attachments[1].SHA256)
+		assert.Empty(t, got.Attachments[1].Ref)
+
+		var raw struct {
+			Attachments []map[string]any `json:"attachments"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &raw))
+		require.Len(t, raw.Attachments, 2)
+		_, hasLegacySHA := raw.Attachments[1]["sha256"]
+		_, hasLegacyRef := raw.Attachments[1]["ref"]
+		assert.False(t, hasLegacySHA, "legacy attachment should omit sha256 in JSON")
+		assert.False(t, hasLegacyRef, "legacy attachment should omit ref in JSON")
 	})
 
 	t.Run("human_output_without_attachments", func(t *testing.T) {
