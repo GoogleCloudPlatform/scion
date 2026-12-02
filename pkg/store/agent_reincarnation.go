@@ -227,11 +227,13 @@ type AgentReincarnationStore interface {
 
 	// UpdateAgentReincarnationSnapshots rewrites only the
 	// PreviousAppliedConfig and NewAppliedConfig columns of the record with
-	// ID r.ID, and only if that record's CURRENT State equals expectState --
-	// the same single conditional UPDATE as TryAdvanceAgentReincarnation. A
-	// nil snapshot on r leaves that column unchanged. UpdatedAt is left as
-	// stored: a maintenance rewrite is not a lifecycle step. Returns
-	// (false, nil) if no row matched.
+	// ID r.ID, and only if that record's CURRENT State equals expectState and
+	// its UpdatedAt has not changed concurrently between the read and the
+	// conditional UPDATE (so a maintenance rewrite can never rewind UpdatedAt
+	// or overwrite snapshots after a concurrent lifecycle advance). A nil
+	// snapshot on r leaves that column unchanged. UpdatedAt is left as stored:
+	// a maintenance rewrite is not a lifecycle step. Returns (false, nil) if
+	// no row matched (including when State or UpdatedAt changed concurrently).
 	UpdateAgentReincarnationSnapshots(ctx context.Context, r *AgentReincarnation, expectState string) (bool, error)
 
 	// SetAgentReincarnationSourceCleanup records the outcome of a move's

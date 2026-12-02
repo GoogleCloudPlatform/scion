@@ -72,9 +72,8 @@ var agentWriterClasses = map[string]writerEntry{
 	"composite.go:CompositeStore.purgeDeletedAgents via composite.go:CompositeStore.PurgeDeletedAgentsByID": {classObserved, "no event after an observed soft delete; N2 resync; cursor cleanup"},
 
 	// Observed in slice 2 (design 2.8). The pending class is empty.
-	"agent_store.go:buildAgentUpdate via agent_store.go:AgentStore.updateAgentObserved":                                      {classObserved, "configured, metadata_changed, reincarnated, restored, started, stopped (UpdateAgent with an observer)"},
+	"agent_store.go:buildAgentUpdate via agent_store.go:execNonRunningAgentUpdate":                                           {classExempt, "nested helper, called only from updateAgentObserved (observed) and UpdateAgent (observer_off)"},
 	"agent_store.go:AgentStore.updateAgentRunningTx via agent_store.go:AgentStore.updateAgentObserved":                       {classObserved, "UpdateAgent running write with an observer"},
-	"agent_store.go:buildAgentUpdate via agent_store.go:AgentStore.UpdateAgent":                                              {classObserverOff, "UpdateAgent non-running CAS; with an observer UpdateAgent routes every write through updateAgentObserved"},
 	"agent_store.go:buildAgentUpdate via agent_store.go:AgentStore.tryRunningFastPath":                                       {classObserverOff, "UpdateAgent running fast path; with an observer UpdateAgent routes every write through updateAgentObserved"},
 	"agent_store.go:AgentStore.updateAgentRunningTx via agent_store.go:AgentStore.UpdateAgent":                               {classObserverOff, "UpdateAgent running path; with an observer UpdateAgent routes every write through updateAgentObserved"},
 	"agent_store.go:buildAgentUpdate via agent_store.go:AgentStore.updateAgentRunningTx":                                     {classExempt, "nested helper, classified at its caller: updateAgentRunningTx via updateAgentObserved (observed) and via UpdateAgent (observer_off)"},

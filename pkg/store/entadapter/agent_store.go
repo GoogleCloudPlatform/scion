@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -791,13 +792,14 @@ func (s *AgentStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
 		// WP1 design 5.2 (N11): while an observer is installed, both fast
 		// paths take the transactional route, so the observer sees the
 		// locked before row and runs in the write's transaction.
-		effectiveLAE, err := s.updateAgentObserved(ctx, obs, uid, a, expectedVersion, newVersion, now)
+		effectiveLAE, effectivePhase, err := s.updateAgentObserved(ctx, obs, uid, a, expectedVersion, newVersion, now)
 		if err != nil {
 			return err
 		}
 		a.Updated = now
 		a.StateVersion = newVersion
 		a.LastActivityEvent = effectiveLAE
+		a.Phase = effectivePhase
 		return nil
 	}
 
@@ -809,20 +811,14 @@ func (s *AgentStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
 		// buildAgentUpdate reads the row's recorded native Cloud Run
 		// decision first (appliedConfigForWrite), so the write is one read
 		// and one conditional update.
-		update, effectiveLAE, err := buildAgentUpdate(ctx, s.client.Agent, uid, a, expectedVersion, newVersion, now, false)
+		effectiveLAE, effectivePhase, err := execNonRunningAgentUpdate(ctx, s.client.Agent, uid, a, expectedVersion, newVersion, now, false)
 		if err != nil {
 			return err
-		}
-		affected, err := update.Save(ctx)
-		if err != nil {
-			return mapError(err)
-		}
-		if affected == 0 {
-			return agentUpdateConflictError(ctx, s.client.Agent, uid, expectedVersion)
 		}
 		a.Updated = now
 		a.StateVersion = newVersion
 		a.LastActivityEvent = effectiveLAE
+		a.Phase = effectivePhase
 		return nil
 	}
 
@@ -949,7 +945,7 @@ func (s *AgentStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
 // running branch). It reports whether the statement matched a row; it never
 // opens a transaction.
 func (s *AgentStore) tryRunningFastPath(ctx context.Context, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time) (bool, time.Time, error) {
-	update, effectiveLAE, err := buildAgentUpdate(ctx, s.client.Agent, uid, a, expectedVersion, newVersion, now, false)
+	update, effectiveLAE, _, _, err := buildAgentUpdate(ctx, s.client.Agent, uid, a, expectedVersion, newVersion, now, false, false)
 	if err != nil {
 		return false, time.Time{}, err
 	}
@@ -1041,7 +1037,7 @@ func injectAgentRunningRace(point string) {
 // store.ErrNotFound / store.ErrVersionConflict, without touching
 // launch_state, when the CAS did not match a row.
 func (s *AgentStore) updateAgentRunningTx(ctx context.Context, client *ent.Client, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time) (time.Time, error) {
-	update, effectiveLAE, err := buildAgentUpdate(ctx, client.Agent, uid, a, expectedVersion, newVersion, now, s.usesRowLocks())
+	update, effectiveLAE, _, _, err := buildAgentUpdate(ctx, client.Agent, uid, a, expectedVersion, newVersion, now, s.usesRowLocks(), false)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -1080,45 +1076,100 @@ func (s *AgentStore) updateAgentRunningTx(ctx context.Context, client *ent.Clien
 // the running write's conditional launch end, a read of the after row and
 // the observer. A CAS miss returns ErrNotFound / ErrVersionConflict and
 // observes nothing.
-func (s *AgentStore) updateAgentObserved(ctx context.Context, obs store.AgentWriteObserver, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time) (effectiveLAE time.Time, err error) {
+func (s *AgentStore) updateAgentObserved(ctx context.Context, obs store.AgentWriteObserver, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time) (effectiveLAE time.Time, effectivePhase string, err error) {
 	client, tx, done, err := s.lifecycleWriteTx(ctx, obs)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, "", err
 	}
 	defer done()
 	defer markOwnTxErr(&err, tx, s.entTx)
 	before, err := lifecycleBeforeRow(ctx, client, obs, uid)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, "", err
 	}
 	if a.Phase == "running" {
 		effectiveLAE, err = s.updateAgentRunningTx(ctx, client, uid, a, expectedVersion, newVersion, now)
+		effectivePhase = a.Phase
 	} else {
-		var update *ent.AgentUpdate
-		if update, effectiveLAE, err = buildAgentUpdate(ctx, client.Agent, uid, a, expectedVersion, newVersion, now, s.usesRowLocks()); err == nil {
-			var affected int
-			if affected, err = update.Save(ctx); err != nil {
-				err = mapError(err)
-			} else if affected == 0 {
-				err = agentUpdateConflictError(ctx, client.Agent, uid, expectedVersion)
-			}
-		}
+		effectiveLAE, effectivePhase, err = execNonRunningAgentUpdate(ctx, client.Agent, uid, a, expectedVersion, newVersion, now, s.usesRowLocks())
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, "", err
 	}
 	if before != nil {
 		after, err := lifecycleAfterRow(ctx, client, uid)
 		if err != nil {
-			return time.Time{}, err
+			return time.Time{}, "", err
 		}
 		if err := observeAgentWrite(ctx, obs, client, tx, store.AgentWrite{
 			Op: store.AgentWriteUpdate, Before: before, After: after, Now: now,
 		}); err != nil {
-			return time.Time{}, err
+			return time.Time{}, "", err
 		}
 	}
-	return effectiveLAE, commitLifecycleWriteTx(tx, s.entTx)
+	return effectiveLAE, effectivePhase, commitLifecycleWriteTx(tx, s.entTx)
+}
+
+// agentUpdatePhaseRaceHook, when non-nil, is called in execNonRunningAgentUpdate
+// between buildAgentUpdate (when it emitted a PhaseNotIn guard) and update.Save.
+// Tests use it to land a concurrent UpdateAgentStatus advancing phase into a
+// later pre-running launch phase without bumping state_version, proving that
+// the single retry without SetPhase persists non-phase fields without rewinding
+// launch progress (ptone/scion#10606 D4 / R1).
+var agentUpdatePhaseRaceHook func()
+
+func injectAgentUpdatePhaseRace() {
+	if agentUpdatePhaseRaceHook != nil {
+		agentUpdatePhaseRaceHook()
+	}
+}
+
+// execNonRunningAgentUpdate runs the CAS update for non-running writes (shared
+// by UpdateAgent's fast path and updateAgentObserved). When the row's phase is
+// already in a later pre-running launch phase than a.Phase (or advances into
+// one via UpdateAgentStatus between appliedConfigForWrite and Save without
+// bumping state_version), it preserves the row's later phase instead of
+// rewinding it or returning a spurious ErrVersionConflict on a current-version
+// write (ptone/scion#10606 D4).
+func execNonRunningAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time, lock bool) (time.Time, string, error) {
+	update, effectiveLAE, effectivePhase, preservePhase, err := buildAgentUpdate(ctx, ac, uid, a, expectedVersion, newVersion, now, lock, false)
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	later := laterLaunchPhases(a.Phase)
+	if !preservePhase && len(later) > 0 {
+		injectAgentUpdatePhaseRace()
+	}
+	affected, err := update.Save(ctx)
+	if err != nil {
+		return time.Time{}, "", mapError(err)
+	}
+	if affected > 0 {
+		return effectiveLAE, effectivePhase, nil
+	}
+	if !preservePhase && len(later) > 0 {
+		rowPhase, retryPreserve, err := probeAgentUpdateConflict(ctx, ac, uid, expectedVersion, later)
+		if err != nil {
+			return time.Time{}, "", err
+		}
+		if retryPreserve {
+			update, effectiveLAE, effectivePhase, _, err = buildAgentUpdate(ctx, ac, uid, a, expectedVersion, newVersion, now, lock, true)
+			if err != nil {
+				return time.Time{}, "", err
+			}
+			if effectivePhase == a.Phase {
+				effectivePhase = rowPhase
+			}
+			affected, err = update.Save(ctx)
+			if err != nil {
+				return time.Time{}, "", mapError(err)
+			}
+			if affected > 0 {
+				return effectiveLAE, effectivePhase, nil
+			}
+		}
+	}
+	return time.Time{}, "", agentUpdateConflictError(ctx, ac, uid, expectedVersion)
 }
 
 // buildAgentUpdate constructs the CAS update statement shared by both the
@@ -1131,13 +1182,27 @@ func (s *AgentStore) updateAgentObserved(ctx context.Context, obs store.AgentWri
 // row lock for that read inside the caller's transaction). a.AppliedConfig
 // is updated to the row's value, so the caller's copy matches what is
 // written.
-func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time, lock bool) (*ent.AgentUpdate, time.Time, error) {
+//
+// When a.Phase is an earlier pre-running launch phase than prior.Phase (or
+// forcePreservePhase is true after a mid-window PhaseNotIn miss), SetPhase is
+// omitted so the row's later launch phase is preserved while all other fields
+// still land.
+func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time, lock, forcePreservePhase bool) (*ent.AgentUpdate, time.Time, string, bool, error) {
 	appliedRaw, native, keepNative, prior, err := appliedConfigForWrite(ctx, ac, uid, a.AppliedConfig, lock)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, "", false, err
 	}
 	if a.AppliedConfig != nil {
 		a.AppliedConfig.NativeCloudRun = native
+	}
+	later := laterLaunchPhases(a.Phase)
+	preservePhase := forcePreservePhase
+	effectivePhase := a.Phase
+	if prior != nil && len(later) > 0 && slices.Contains(later, prior.Phase) {
+		preservePhase = true
+		effectivePhase = prior.Phase
+	} else if preservePhase && prior != nil {
+		effectivePhase = prior.Phase
 	}
 	preds := []predicate.Agent{
 		agent.IDEQ(uid),
@@ -1145,11 +1210,11 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		agent.DeletedAtIsNil(),
 		keepNative,
 	}
-	if later := laterLaunchPhases(a.Phase); len(later) > 0 {
-		// Never let a stale UpdateAgent rewind launch progress (e.g. a label or
-		// metadata edit loaded at phase=created landing after UpdateAgentStatus
-		// advanced the row to provisioning/starting/running without bumping
-		// state_version; ptone/scion#10606 D4).
+	if !preservePhase && len(later) > 0 {
+		// Guard against a concurrent UpdateAgentStatus advancing phase into a
+		// later pre-running launch phase between appliedConfigForWrite and Save
+		// without bumping state_version (ptone/scion#10606 D4). If that race
+		// lands, execNonRunningAgentUpdate retries once with forcePreservePhase.
 		preds = append(preds, agent.PhaseNotIn(later...))
 	}
 	update := ac.Update().
@@ -1157,7 +1222,6 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		SetSlug(a.Slug).
 		SetName(a.Name).
 		SetTemplate(a.Template).
-		SetPhase(a.Phase).
 		SetActivity(a.Activity).
 		SetToolName(a.ToolName).
 		SetConnectionState(a.ConnectionState).
@@ -1170,11 +1234,16 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		SetRuntimeBrokerID(a.RuntimeBrokerID).
 		SetWebPtyEnabled(a.WebPTYEnabled).
 		SetTaskSummary(a.TaskSummary).
-		SetMessage(a.Message).
 		SetUpdated(now).
 		SetStateVersion(newVersion).
 		SetGeneration(a.Generation).
 		SetReincarnationState(a.ReincarnationState)
+	if !preservePhase {
+		update.SetPhase(a.Phase)
+	}
+	if !preservePhase || a.Message != "" {
+		update.SetMessage(a.Message)
+	}
 	if a.ReincarnationUpdatedAt != nil {
 		update.SetReincarnationUpdatedAt(*a.ReincarnationUpdatedAt)
 	}
@@ -1207,7 +1276,7 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		update.ClearAppliedConfig()
 	}
 	if err := setPendingConfig(update.Mutation(), a.PendingConfig); err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, "", false, err
 	}
 	// Always set, never clear to NULL — see CreateAgent's identical comment
 	// and ReconcileHarnessConfigColumn's doc (ptone/scion#2146).
@@ -1252,7 +1321,7 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 			priorOwnerID = prior.OwnerID.String()
 		}
 		if a.OwnerID != priorOwnerID {
-			return nil, time.Time{}, store.ErrShellAgentOwnerImmutable
+			return nil, time.Time{}, "", false, store.ErrShellAgentOwnerImmutable
 		}
 	}
 	if a.OwnerID == "" {
@@ -1260,7 +1329,7 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 	} else {
 		ownerUID, err := parseUUID(a.OwnerID)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, time.Time{}, "", false, err
 		}
 		update.SetOwnerID(ownerUID)
 	}
@@ -1283,16 +1352,17 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		update.SetLaunchError("").SetLaunchCause("")
 	}
 
-	return update, effectiveLAE, nil
+	return update, effectiveLAE, effectivePhase, preservePhase, nil
 }
 
-// laterLaunchPhases returns the launch phases strictly ahead of phase in the
-// pre-running progression (created -> provisioning -> cloning -> starting, plus
-// running for created). UpdateAgent refuses to overwrite a row in any of those
-// phases with an earlier pre-running phase so a stale snapshot cannot rewind
-// launch progress even when the advancing write (such as UpdateAgentStatus)
-// did not bump state_version. running -> starting (and running -> provisioning)
-// remain allowed for restart and reincarnation transitions.
+// laterLaunchPhases returns the pre-running launch phases strictly ahead of
+// phase in the launch progression (created -> provisioning -> cloning ->
+// starting). UpdateAgent preserves a row in any of those phases rather than
+// rewinding it to an earlier pre-running phase when state_version matches
+// (e.g. after UpdateAgentStatus advanced phase without bumping state_version).
+// PhaseRunning is intentionally excluded so legitimate running -> created
+// (fixture/admin) and running -> starting/provisioning (restart/reincarnation)
+// transitions with a current state_version continue to update phase.
 func laterLaunchPhases(phase string) []string {
 	switch state.Phase(phase) {
 	case state.PhaseCreated:
@@ -1300,7 +1370,6 @@ func laterLaunchPhases(phase string) []string {
 			string(state.PhaseProvisioning),
 			string(state.PhaseCloning),
 			string(state.PhaseStarting),
-			string(state.PhaseRunning),
 		}
 	case state.PhaseProvisioning:
 		return []string{
@@ -1314,6 +1383,40 @@ func laterLaunchPhases(phase string) []string {
 	default:
 		return nil
 	}
+}
+
+type agentVersionDeletedAndPhase struct {
+	StateVersion int64      `sql:"state_version"`
+	DeletedAt    *time.Time `sql:"deleted_at"`
+	Phase        string     `sql:"phase"`
+}
+
+// probeAgentUpdateConflict inspects a zero-row CAS result when PhaseNotIn was
+// present. If state_version still matches on a live row whose phase moved into
+// later, it returns (rowPhase, true, nil) so the caller can retry once without
+// SetPhase; otherwise it returns the terminal ErrNotFound or ErrVersionConflict.
+func probeAgentUpdateConflict(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, expectedVersion int64, later []string) (string, bool, error) {
+	var rows []agentVersionDeletedAndPhase
+	err := ac.Query().
+		Where(agent.IDEQ(uid)).
+		Select(agent.FieldStateVersion, agent.FieldDeletedAt, agent.FieldPhase).
+		Scan(ctx, &rows)
+	if err != nil {
+		return "", false, err
+	}
+	if len(rows) == 0 {
+		return "", false, store.ErrNotFound
+	}
+	if rows[0].StateVersion != expectedVersion {
+		return "", false, store.ErrVersionConflict
+	}
+	if rows[0].DeletedAt != nil {
+		return "", false, store.ErrNotFound
+	}
+	if slices.Contains(later, rows[0].Phase) {
+		return rows[0].Phase, true, nil
+	}
+	return "", false, store.ErrVersionConflict
 }
 
 // agentVersionAndDeletedAt is the projection agentUpdateConflictError and

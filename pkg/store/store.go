@@ -697,6 +697,13 @@ type AgentStore interface {
 	// a concurrent soft delete bumped StateVersion).
 	// Returns ErrNotFound if the agent doesn't exist, or if StateVersion
 	// matches on a soft-deleted row.
+	// When agent.Phase is an earlier pre-running launch phase (created,
+	// provisioning, cloning) than the stored row's pre-running launch phase
+	// (provisioning, cloning, starting) and StateVersion matches, UpdateAgent
+	// preserves the row's later phase (and non-empty stored message when
+	// agent.Message is empty) instead of rewinding it or failing with
+	// ErrVersionConflict, persists all other fields, and updates agent.Phase
+	// to match the stored phase.
 	// It never writes soft_delete_op_id (see SetAgentSoftDeleteOpID),
 	// deleted_at (see UpdateAgentDeletion / FinalizeAgentDeletion / RestoreAgent),
 	// or last_seen (see CreateAgent / UpdateAgentStatus).

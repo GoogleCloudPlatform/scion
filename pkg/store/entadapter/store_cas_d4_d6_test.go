@@ -145,9 +145,10 @@ func TestD4_ApplyLaunchReportProgressBlocksStaleUpdateAgentRewind(t *testing.T) 
 
 // TestD4_UpdateAgentCannotRewindUpdateAgentStatusLaunchProgress verifies that
 // even when UpdateAgentStatus advances launch phase without bumping
-// state_version (created -> provisioning -> starting -> running), a concurrent
-// stale UpdateAgent carrying an earlier pre-running phase is rejected with
-// ErrVersionConflict and leaves both Phase and Message intact.
+// state_version (created -> provisioning -> cloning -> starting), a concurrent
+// UpdateAgent carrying an earlier pre-running phase preserves the row's later
+// launch phase (and stored progress message when the caller's message is empty)
+// while still persisting non-phase fields (ptone/scion#10606 D4 / R1).
 func TestD4_UpdateAgentCannotRewindUpdateAgentStatusLaunchProgress(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -157,7 +158,6 @@ func TestD4_UpdateAgentCannotRewindUpdateAgentStatusLaunchProgress(t *testing.T)
 		{"created to provisioning", state.PhaseCreated, state.PhaseProvisioning},
 		{"created to cloning", state.PhaseCreated, state.PhaseCloning},
 		{"created to starting", state.PhaseCreated, state.PhaseStarting},
-		{"created to running", state.PhaseCreated, state.PhaseRunning},
 		{"provisioning to cloning", state.PhaseProvisioning, state.PhaseCloning},
 		{"provisioning to starting", state.PhaseProvisioning, state.PhaseStarting},
 		{"cloning to starting", state.PhaseCloning, state.PhaseStarting},
@@ -172,23 +172,185 @@ func TestD4_UpdateAgentCannotRewindUpdateAgentStatusLaunchProgress(t *testing.T)
 
 			stale, err := s.GetAgent(ctx, a.ID)
 			require.NoError(t, err)
+			startVersion := stale.StateVersion
 
 			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
 				Phase:   string(tc.advanceTo),
 				Message: "progressing",
 			}))
 
-			stale.Labels = map[string]string{"stale": "yes"}
-			err = s.UpdateAgent(ctx, stale)
-			assert.ErrorIs(t, err, store.ErrVersionConflict)
+			stale.Labels = map[string]string{"kept": "yes"}
+			stale.Image = "dispatched-image"
+			require.NoError(t, s.UpdateAgent(ctx, stale))
+			assert.Equal(t, string(tc.advanceTo), stale.Phase, "caller struct phase updated to preserved stored phase")
+			assert.Equal(t, startVersion+1, stale.StateVersion)
 
 			got, err := s.GetAgent(ctx, a.ID)
 			require.NoError(t, err)
 			assert.Equal(t, string(tc.advanceTo), got.Phase)
 			assert.Equal(t, "progressing", got.Message)
-			assert.NotContains(t, got.Labels, "stale")
+			assert.Equal(t, "yes", got.Labels["kept"])
+			assert.Equal(t, "dispatched-image", got.Image)
+			assert.Equal(t, startVersion+1, got.StateVersion)
 		})
 	}
+}
+
+// TestD4_UpdateAgentFreshVersionEarlierPreRunningPhasePersistsNonPhaseFields
+// covers the R1 store probe: UpdateAgentStatus advances phase to starting or
+// cloning without bumping state_version; a subsequent UpdateAgent carrying the
+// current state_version, Phase=provisioning, and updated Image/AppliedConfig
+// must persist those fields without failing with ErrVersionConflict and leave
+// the stored phase at starting/cloning.
+func TestD4_UpdateAgentFreshVersionEarlierPreRunningPhasePersistsNonPhaseFields(t *testing.T) {
+	for _, targetPhase := range []state.Phase{state.PhaseStarting, state.PhaseCloning} {
+		t.Run("provisioning over "+string(targetPhase), func(t *testing.T) {
+			ctx := context.Background()
+			s, projectID := newTestAgentStore(t)
+			a := makeAgent(projectID, "d4-fresh-"+string(targetPhase))
+			a.Phase = string(state.PhaseCreated)
+			require.NoError(t, s.CreateAgent(ctx, a))
+
+			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+				Phase: string(targetPhase),
+			}))
+
+			fresh, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			startVersion := fresh.StateVersion
+
+			fresh.Phase = string(state.PhaseProvisioning)
+			fresh.Image = "dispatched-image:v1"
+			fresh.AppliedConfig = &store.AgentAppliedConfig{
+				Profile: "cloudrun",
+				Image:   "dispatched-image:v1",
+			}
+			require.NoError(t, s.UpdateAgent(ctx, fresh))
+			assert.Equal(t, string(targetPhase), fresh.Phase)
+			assert.Equal(t, startVersion+1, fresh.StateVersion)
+
+			got, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(targetPhase), got.Phase)
+			assert.Equal(t, "dispatched-image:v1", got.Image)
+			require.NotNil(t, got.AppliedConfig)
+			assert.Equal(t, "cloudrun", got.AppliedConfig.Profile)
+			assert.Equal(t, startVersion+1, got.StateVersion)
+		})
+	}
+}
+
+// TestD4_UpdateAgentMidWindowStatusAdvanceRetriesWithoutRewind exercises the
+// exact race window where UpdateAgentStatus advances phase from provisioning to
+// starting (without bumping state_version) between appliedConfigForWrite and
+// update.Save. The PhaseNotIn predicate blocks the rewind, the probe detects
+// the matching version + later launch phase, and the single retry without
+// SetPhase persists Image/AppliedConfig while preserving phase=starting.
+// A concurrent version-bumping write in the same window still returns
+// ErrVersionConflict.
+func TestD4_UpdateAgentMidWindowStatusAdvanceRetriesWithoutRewind(t *testing.T) {
+	t.Run("status advance without version bump retries and converges", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := makeAgent(projectID, "d4-midwindow-status")
+		a.Phase = string(state.PhaseProvisioning)
+		require.NoError(t, s.CreateAgent(ctx, a))
+
+		fresh, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		startVersion := fresh.StateVersion
+
+		var hookFired bool
+		agentUpdatePhaseRaceHook = func() {
+			if hookFired {
+				return
+			}
+			hookFired = true
+			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+				Phase:   string(state.PhaseStarting),
+				Message: "pre-start hook",
+			}))
+		}
+		t.Cleanup(func() { agentUpdatePhaseRaceHook = nil })
+
+		fresh.Phase = string(state.PhaseProvisioning)
+		fresh.Image = "cloudrun-image:latest"
+		fresh.AppliedConfig = &store.AgentAppliedConfig{Profile: "cloudrun"}
+		require.NoError(t, s.UpdateAgent(ctx, fresh))
+		require.True(t, hookFired, "race hook must have fired")
+		assert.Equal(t, string(state.PhaseStarting), fresh.Phase)
+		assert.Equal(t, startVersion+1, fresh.StateVersion)
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStarting), got.Phase)
+		assert.Equal(t, "pre-start hook", got.Message)
+		assert.Equal(t, "cloudrun-image:latest", got.Image)
+		require.NotNil(t, got.AppliedConfig)
+		assert.Equal(t, "cloudrun", got.AppliedConfig.Profile)
+		assert.Equal(t, startVersion+1, got.StateVersion)
+	})
+
+	t.Run("concurrent version bump in window still conflicts", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := createLaunchableAgent(t, ctx, s, projectID, "d4-midwindow-conflict")
+		launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
+		require.NoError(t, err)
+		_, err = s.MarkLaunchAccepted(ctx, a.ID, launchID, "broker-1")
+		require.NoError(t, err)
+
+		stale, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+
+		var hookFired bool
+		agentUpdatePhaseRaceHook = func() {
+			if hookFired {
+				return
+			}
+			hookFired = true
+			_, _, applyErr := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
+				LaunchID:   launchID,
+				InstanceID: "broker-1",
+				Seq:        1,
+				State:      store.LaunchReportStateProgress,
+				Phase:      string(state.PhaseStarting),
+			})
+			require.NoError(t, applyErr)
+		}
+		t.Cleanup(func() { agentUpdatePhaseRaceHook = nil })
+
+		stale.Phase = string(state.PhaseProvisioning)
+		stale.Image = "should-not-land"
+		err = s.UpdateAgent(ctx, stale)
+		require.True(t, hookFired, "race hook must have fired")
+		assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStarting), got.Phase)
+		assert.NotEqual(t, "should-not-land", got.Image)
+	})
+}
+
+// TestD4_UpdateAgentAllowsRunningToCreatedWithFreshVersion verifies that a
+// fresh-version running -> created write (as used by fixture/admin resets such
+// as TestDeleteAgent_CreatedPhase_*) succeeds and sets phase=created.
+func TestD4_UpdateAgentAllowsRunningToCreatedWithFreshVersion(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	a := makeAgent(projectID, "d4-running-to-created")
+	a.Phase = string(state.PhaseRunning)
+	require.NoError(t, s.CreateAgent(ctx, a))
+
+	fresh, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	fresh.Phase = string(state.PhaseCreated)
+	require.NoError(t, s.UpdateAgent(ctx, fresh))
+
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseCreated), got.Phase)
 }
 
 // TestD5_ClaimAgentReincarnationRefusesDeletedOrDeleteHeld verifies that
