@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -48,15 +47,9 @@ func connectAgentDeliverSession(t *testing.T, f *holdE2EFixture, target *store.A
 	require.NoError(t, err)
 
 	tm := &recordingTmux{}
-	dir := t.TempDir()
 	ctl := control.New(control.Options{
 		KickTokenRefresh: func() {},
-		Deliver: &control.DeliverOptions{
-			Runner:        tm,
-			InitRunPath:   filepath.Join(dir, "init-run"),
-			AgentInfoPath: filepath.Join(dir, "agent-info.json"),
-			LockPath:      filepath.Join(dir, "deliver.lock"),
-		},
+		Deliver:          newHoldDeliverOptions(t, tm),
 	})
 	tok := f.agentToken(t, fresh)
 	admitted := make(chan *conduitv1.Welcome, 4)

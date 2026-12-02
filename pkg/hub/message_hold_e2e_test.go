@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -549,6 +550,33 @@ func (c *connectableControlAgent) stop(t *testing.T) {
 	}
 }
 
+// newHoldDeliverOptions builds isolated control.DeliverOptions rooted in
+// t.TempDir() with a matching init-run and ready marker so hook-strategy
+// readiness holds deterministically without reading host /tmp files.
+func newHoldDeliverOptions(t *testing.T, tm *recordingTmux) *control.DeliverOptions {
+	t.Helper()
+	dir := t.TempDir()
+	const nonce = "holdtest00000001"
+	initRunPath := filepath.Join(dir, "init-run")
+	readyMarkerPath := filepath.Join(dir, "ready")
+	require.NoError(t, os.WriteFile(initRunPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   time.Millisecond,
+		Timeout:  30 * time.Second,
+	})), 0o644))
+	require.NoError(t, os.WriteFile(readyMarkerPath, []byte(state.FormatReadyMarkerAt(nonce, time.Now().Add(-time.Minute))), 0o644))
+	return &control.DeliverOptions{
+		Runner:            tm,
+		Getenv:            func(string) string { return "" },
+		InitRunPath:       initRunPath,
+		ReadyMarkerPath:   readyMarkerPath,
+		ReadyTimedOutPath: filepath.Join(dir, "ready-timed-out"),
+		PromptEventsPath:  filepath.Join(dir, "prompt-events"),
+		AgentInfoPath:     filepath.Join(dir, "agent-info.json"),
+		LockPath:          filepath.Join(dir, "deliver.lock"),
+	}
+}
+
 func (f *holdE2EFixture) connectDeliverSession(t *testing.T, hubURL string, advertise bool, wrap func(conduit.RPCHandler) conduit.RPCHandler) *connectableControlAgent {
 	t.Helper()
 	guardSciontoolLog()
@@ -559,13 +587,7 @@ func (f *holdE2EFixture) connectDeliverSession(t *testing.T, hubURL string, adve
 	tm := &recordingTmux{}
 	var deliverOpts *control.DeliverOptions
 	if advertise {
-		dir := t.TempDir()
-		deliverOpts = &control.DeliverOptions{
-			Runner:        tm,
-			InitRunPath:   filepath.Join(dir, "init-run"),
-			AgentInfoPath: filepath.Join(dir, "agent-info.json"),
-			LockPath:      filepath.Join(dir, "deliver.lock"),
-		}
+		deliverOpts = newHoldDeliverOptions(t, tm)
 	}
 	ctl := control.New(control.Options{KickTokenRefresh: func() {}, Deliver: deliverOpts})
 	h := control.RPCHandler(ctl)
