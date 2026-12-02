@@ -21,6 +21,7 @@ type workloadClass string
 
 const (
 	workloadClassService workloadClass = "service"
+	workloadClassAgent   workloadClass = "agent"
 )
 
 // VisitorIdentity is a user or registered workload of a trusted external
@@ -75,8 +76,8 @@ func NewWorkloadVisitorIdentity(userID, issuerURL, subject, displayName string, 
 // federated workload rather than a person visitor.
 func (v *VisitorIdentity) IsWorkload() bool { return v != nil && v.workload != "" }
 
-// WorkloadClass returns the workload class ("service"), or "" for a person
-// visitor.
+// WorkloadClass returns the workload class ("service" or "agent"), or "" for a
+// person visitor.
 func (v *VisitorIdentity) WorkloadClass() string {
 	if v == nil {
 		return ""
@@ -116,15 +117,23 @@ func isVisitorIdentity(identity Identity) bool {
 // redrive that reconstruct the sender's identity from the database rather than
 // a live federation token). For a workload account it returns a workload
 // VisitorIdentity with an empty email so the synthetic workload marker is
-// never exposed; for a person account it returns a person VisitorIdentity with
-// the account's federated email.
-func visitorIdentityFromUser(u *store.User) *VisitorIdentity {
+// never exposed, deriving the workload class from the account's HomeIssuer
+// configuration (falling back to workloadClassService when the issuer is not
+// currently configured); for a person account it returns a person
+// VisitorIdentity with the account's federated email.
+func (s *Server) visitorIdentityFromUser(u *store.User) *VisitorIdentity {
 	issuer := ""
 	if u.HomeIssuer != nil {
 		issuer = *u.HomeIssuer
 	}
 	if u.IsFederatedWorkload() {
-		return NewWorkloadVisitorIdentity(u.ID, issuer, u.ID, u.DisplayName, workloadClassService)
+		class := workloadClassService
+		if s != nil && issuer != "" {
+			if _, c, ok := s.federatedWorkloadIssuer(store.NormalizeFederatedIssuer(issuer)); ok {
+				class = c
+			}
+		}
+		return NewWorkloadVisitorIdentity(u.ID, issuer, u.ID, u.DisplayName, class)
 	}
 	email := u.Email
 	if u.FederatedEmail != nil && *u.FederatedEmail != "" {

@@ -2913,7 +2913,7 @@
 - **After Fields:** visitor_id, principal, issuer, email (person form only), subject, not_before, expires_at
 - **Atomic:** Yes
 
-**Denial Codes:** `forbidden`, `credential_insufficient`, `principal_ineligible`, `conflict`
+**Denial Codes:** `forbidden`, `credential_insufficient`, `principal_ineligible`, `not_found`, `conflict`, `validation_error`
 
 ### Tests
 
@@ -13844,7 +13844,7 @@
 - **After Fields:** user_id, issuer, subject, display_name, class
 - **Atomic:** Yes
 
-**Denial Codes:** `forbidden`, `not_found`
+**Denial Codes:** `forbidden`, `not_found`, `conflict`, `validation_error`
 
 ### Tests
 
