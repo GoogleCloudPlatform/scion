@@ -18,10 +18,10 @@ package jiraapp_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -69,9 +69,10 @@ func (p *raceTestProber) GetProject(_ context.Context, cloudID, tok, k string) (
 
 type raceTestHookStore struct {
 	*entadapter.CompositeStore
-	mu       sync.Mutex
-	onList   func()
-	onMutate func(op store.JiraProjectLinkMutation)
+	mu            sync.Mutex
+	onList        func()
+	onMutate      func(op store.JiraProjectLinkMutation)
+	onAfterMutate func(op store.JiraProjectLinkMutation)
 }
 
 func (h *raceTestHookStore) ListJiraProjectBindings(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error) {
@@ -90,11 +91,17 @@ func (h *raceTestHookStore) MutateJiraProjectLink(ctx context.Context, projectID
 	h.mu.Lock()
 	fn := h.onMutate
 	h.onMutate = nil
+	after := h.onAfterMutate
+	h.onAfterMutate = nil
 	h.mu.Unlock()
 	if fn != nil {
 		fn(op)
 	}
-	return h.CompositeStore.MutateJiraProjectLink(ctx, projectID, op)
+	res, err := h.CompositeStore.MutateJiraProjectLink(ctx, projectID, op)
+	if after != nil {
+		after(op)
+	}
+	return res, err
 }
 
 type raceTestEnv struct {
@@ -142,7 +149,18 @@ func newRaceTestEnv(t *testing.T) *raceTestEnv {
 		Store:  e.s,
 		Minter: raceTestMinter{},
 		Client: e.prober,
-		SiteConfigFunc: func() jiraapp.SiteConfig {
+		SiteConfigFunc: func(ctx context.Context) jiraapp.SiteConfig {
+			// Mirror production Server.authoritativeJiraConfig: read persisted
+			// hub_settings "jira" row when present, else fall back to in-memory.
+			if row, err := e.s.GetHubSetting(ctx, "jira"); err == nil && row != nil {
+				var doc struct {
+					SiteURL string `json:"site_url"`
+					CloudID string `json:"cloud_id"`
+				}
+				if json.Unmarshal(row.Value, &doc) == nil {
+					return jiraapp.SiteConfig{SiteURL: doc.SiteURL, CloudID: doc.CloudID}
+				}
+			}
 			e.cloudMu.Lock()
 			defer e.cloudMu.Unlock()
 			return jiraapp.SiteConfig{SiteURL: "https://x.atlassian.net", CloudID: e.cloud}
@@ -249,10 +267,10 @@ func TestLinkServiceRace_UnbindPreservesConcurrentReassignBindingLost(t *testing
 	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, link.Status.Bindings["10003"])
 }
 
-// Reproduces rev-2 R3:
-// A forced site change commits while BindProject's proof is in flight.
-// BindProject must abort with ErrVersionConflict (409), insert no stale-site
-// binding, and leave link state=site_mismatch.
+// Reproduces rev-2 R3 + Option B bind commit check:
+// A forced site change persists while BindProject's proof is in flight.
+// BindProject must abort with ErrJiraSiteChanged (409 site_changed), insert no
+// stale-site binding, and the read model must derive site_mismatch.
 func TestLinkServiceRace_SiteChangeDuringBindPreservesSiteMismatch(t *testing.T) {
 	ctx := context.Background()
 	e := newRaceTestEnv(t)
@@ -263,8 +281,8 @@ func TestLinkServiceRace_SiteChangeDuringBindPreservesSiteMismatch(t *testing.T)
 	e.prober.hook = func(_, _, k string) {
 		if k == "Y" {
 			once.Do(func() {
-				_, mErr := e.s.MarkAllJiraProjectLinksSiteMismatch(ctx, time.Now())
-				require.NoError(t, mErr)
+				_, uErr := e.s.UpsertHubSetting(ctx, "jira", json.RawMessage(`{"site_url":"https://new.atlassian.net","cloud_id":"cloud-2"}`), "admin", -1, "managed")
+				require.NoError(t, uErr)
 				e.cloudMu.Lock()
 				e.cloud = "cloud-2"
 				e.cloudMu.Unlock()
@@ -273,14 +291,15 @@ func TestLinkServiceRace_SiteChangeDuringBindPreservesSiteMismatch(t *testing.T)
 	}
 
 	_, err = e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "Y"})
+	require.ErrorIs(t, err, store.ErrJiraSiteChanged)
 	require.ErrorIs(t, err, store.ErrVersionConflict)
 
-	link, err := e.s.GetJiraProjectLink(ctx, e.proj.ID)
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateSiteMismatch, link.Status.State)
-	bs, err := e.s.ListJiraProjectBindings(ctx, e.proj.ID)
-	require.NoError(t, err)
-	assert.Len(t, bs, 1, "stale-site binding Y must not be inserted")
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1, "stale-site binding Y must not be inserted")
+	assert.True(t, rm.Bindings[0].SiteMismatch)
 }
 
 // Bind-vs-verify variant: a new binding commits while VerifyProject is running
@@ -307,4 +326,243 @@ func TestLinkServiceRace_BindDuringVerifyReturnsConflict(t *testing.T) {
 
 	_, err = e.svc.VerifyProject(ctx, e.proj.ID)
 	require.ErrorIs(t, err, store.ErrVersionConflict)
+}
+
+// Reproduces rev3 Appendix A #1 & rev-1 NEW-O1:
+// Verify's proof completes just before a forced site change persists cloud-2 and
+// swaps in-memory config. Because site_mismatch is derived from persisted
+// opsettings and never stored, the verify commit cannot erase site_mismatch.
+func TestLinkServiceRace_VerifyBetweenSitePersistAndSwapDerivesSiteMismatch(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	e.s.onMutate = func(op store.JiraProjectLinkMutation) {
+		if op.Kind == store.JiraLinkMutationVerify {
+			_, uErr := e.s.UpsertHubSetting(ctx, "jira", json.RawMessage(`{"site_url":"https://new.atlassian.net","cloud_id":"cloud-2"}`), "admin", -1, "managed")
+			require.NoError(t, uErr)
+			e.cloudMu.Lock()
+			e.cloud = "cloud-2"
+			e.cloudMu.Unlock()
+		}
+	}
+
+	_, _ = e.svc.VerifyProject(ctx, e.proj.ID)
+
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.True(t, rm.Bindings[0].SiteMismatch)
+}
+
+// Reproduces rev3 Appendix A #2:
+// Reassign commits right as a site change persists cloud-2. Derived state must
+// still be site_mismatch (never erased by Assign's status write).
+func TestLinkServiceRace_ReassignAfterSiteChangeDerivesSiteMismatch(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	e.s.onMutate = func(op store.JiraProjectLinkMutation) {
+		if op.Kind == store.JiraLinkMutationAssign {
+			_, uErr := e.s.UpsertHubSetting(ctx, "jira", json.RawMessage(`{"site_url":"https://new.atlassian.net","cloud_id":"cloud-2"}`), "admin", -1, "managed")
+			require.NoError(t, uErr)
+			e.cloudMu.Lock()
+			e.cloud = "cloud-2"
+			e.cloudMu.Unlock()
+		}
+	}
+
+	_, _ = e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID:        e.proj.ID,
+		ServiceAccountID: e.b.ID,
+		AccessLevel:      store.JiraAccessLevelRead,
+	})
+
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.True(t, rm.Bindings[0].SiteMismatch)
+}
+
+// Reproduces rev3 Appendix A #3:
+// Multi-replica stale in-memory config: replica 1 persisted cloud-2 to
+// hub_settings, while replica 2 still holds cloud-1 in memory.
+//   - Verify on replica 2 cannot clear derived site_mismatch.
+//   - Bind on replica 2 (even with a stale in-memory SiteConfigFunc) is rejected
+//     by the in-transaction persisted cloud_id check with ErrJiraSiteChanged.
+func TestLinkServiceRace_StaleReplicaVerifyAndBind(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	// Replica 1 persists cloud-2 to hub_settings; replica 2's in-memory config stays cloud-1.
+	_, err = e.s.UpsertHubSetting(ctx, "jira", json.RawMessage(`{"site_url":"https://new.atlassian.net","cloud_id":"cloud-2"}`), "admin", -1, "managed")
+	require.NoError(t, err)
+
+	staleReplicaSvc := jiraapp.NewLinkService(jiraapp.LinkServiceConfig{
+		Store:  e.s,
+		Minter: raceTestMinter{},
+		Client: e.prober,
+		SiteConfigFunc: func(context.Context) jiraapp.SiteConfig {
+			return jiraapp.SiteConfig{SiteURL: "https://x.atlassian.net", CloudID: "cloud-1"}
+		},
+	})
+
+	// Even if a stale replica runs VerifyProject, it cannot erase derived site_mismatch.
+	_, err = staleReplicaSvc.VerifyProject(ctx, e.proj.ID)
+	require.NoError(t, err)
+
+	// Authoritative read model derives site_mismatch from persisted cloud-2.
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+
+	// Stale replica BindProject is rejected inside the tx by persisted hub_settings.
+	_, err = staleReplicaSvc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "Y"})
+	require.ErrorIs(t, err, store.ErrJiraSiteChanged)
+	bs, err := e.s.ListJiraProjectBindings(ctx, e.proj.ID)
+	require.NoError(t, err)
+	assert.Len(t, bs, 1, "stale replica must not insert cloud-1 binding after cloud-2 persisted")
+}
+
+// Reproduces rev3 Appendix A #4 (no-links 409 TOCTOU):
+// A project link is created and bound on cloud-1 between a site-change's
+// link-count check (which saw 0 links) and the site-change persisting cloud-2.
+// Under Option B, the read model still derives site_mismatch with no MarkAll needed.
+func TestLinkServiceRace_NoLinks409TOCTOUDerivesSiteMismatch(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+
+	// Bind on cloud-1 right before site change persists cloud-2 (no MarkAll ever called).
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	_, err = e.s.UpsertHubSetting(ctx, "jira", json.RawMessage(`{"site_url":"https://new.atlassian.net","cloud_id":"cloud-2"}`), "admin", -1, "managed")
+	require.NoError(t, err)
+
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.True(t, rm.Bindings[0].SiteMismatch)
+
+	overview, err := e.svc.BuildAdminLinksOverview(ctx)
+	require.NoError(t, err)
+	require.Len(t, overview.Links, 1)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, overview.Links[0].Status.State)
+	assert.False(t, overview.Links[0].EffectiveReady)
+	require.Len(t, overview.Links[0].Bindings, 1)
+	assert.True(t, overview.Links[0].Bindings[0].SiteMismatch)
+}
+
+// Reproduces rev3-R2 (colliding numeric ID re-bind + non-colliding ID per-binding flag):
+//  1. Bind X (10001) and Y (10002) on cloud-1.
+//  2. Site changes to cloud-2. Both bindings are derived site_mismatch=true, link is site_mismatch.
+//  3. Re-bind X (same colliding numeric ID 10001 on cloud-2) -> updated=true, cloud_id=cloud-2.
+//     Now X has site_mismatch=false, Y still has site_mismatch=true, and link derived state is ok
+//     (since at least one binding is on current site) with effective_ready=true.
+//  4. Verify skips old-cloud Y (no proof against cloud-2, no error written for Y).
+func TestLinkServiceRace_RebindAfterSiteChangeCollidingAndNonColliding(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+	_, err = e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "Y"})
+	require.NoError(t, err)
+
+	// Site changes to cloud-2.
+	_, err = e.s.UpsertHubSetting(ctx, "jira", json.RawMessage(`{"site_url":"https://new.atlassian.net","cloud_id":"cloud-2"}`), "admin", -1, "managed")
+	require.NoError(t, err)
+
+	rmBefore, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rmBefore.Status.State)
+	assert.False(t, rmBefore.EffectiveReady)
+	for _, b := range rmBefore.Bindings {
+		assert.True(t, b.SiteMismatch)
+	}
+
+	// Re-bind X (colliding numeric ID 10001 on cloud-2) -> in-place update!
+	rebindRes, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+	assert.False(t, rebindRes.Created)
+	assert.True(t, rebindRes.Updated)
+	assert.Equal(t, "cloud-2", rebindRes.Binding.CloudID)
+	assert.Equal(t, store.JiraLinkStateOK, rebindRes.DerivedStatus.State)
+
+	// Read model: X is current (site_mismatch=false), Y is stale (site_mismatch=true), link is ok & effective_ready=true.
+	rmAfter, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, store.JiraLinkStateOK, rmAfter.Status.State)
+	assert.True(t, rmAfter.EffectiveReady)
+	byID := map[string]jiraapp.ProjectBindingView{}
+	for _, b := range rmAfter.Bindings {
+		byID[b.JiraProjectID] = b
+	}
+	assert.False(t, byID["10001"].SiteMismatch)
+	assert.Equal(t, "cloud-2", byID["10001"].CloudID)
+	assert.True(t, byID["10002"].SiteMismatch)
+	assert.Equal(t, "cloud-1", byID["10002"].CloudID)
+
+	// Verify skips old-cloud Y (10002) and writes no error for it.
+	vRes, err := e.svc.VerifyProject(ctx, e.proj.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.JiraLinkStateOK, vRes.Link.Status.State)
+	assert.NotContains(t, vRes.Link.Status.Bindings, "10002")
+}
+
+// Reproduces rev-2's TestReview_ResidualAssignOverwritesSiteMismatch:
+// Site change persists cloud-2 before AssignLink's MutateJiraProjectLink and
+// swaps in-memory cloud_id after it. Under Option B, AssignLink cannot clear
+// or produce a false non-mismatched status: both the project read model and
+// admin links overview derive site_mismatch and effective_ready=false.
+func TestLinkServiceRace_ResidualAssignOverwritesSiteMismatch(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	e.s.onMutate = func(op store.JiraProjectLinkMutation) {
+		if op.Kind == store.JiraLinkMutationAssign {
+			_, uErr := e.s.UpsertHubSetting(ctx, "jira", json.RawMessage(`{"site_url":"https://new.atlassian.net","cloud_id":"cloud-2"}`), "admin", -1, "managed")
+			require.NoError(t, uErr)
+		}
+	}
+	e.s.onAfterMutate = func(op store.JiraProjectLinkMutation) {
+		if op.Kind == store.JiraLinkMutationAssign {
+			e.cloudMu.Lock()
+			e.cloud = "cloud-2"
+			e.cloudMu.Unlock()
+		}
+	}
+
+	_, _ = e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID:        e.proj.ID,
+		ServiceAccountID: e.b.ID,
+		AccessLevel:      store.JiraAccessLevelRead,
+	})
+
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.True(t, rm.Bindings[0].SiteMismatch)
+
+	ov, err := e.svc.BuildAdminLinksOverview(ctx)
+	require.NoError(t, err)
+	require.Len(t, ov.Links, 1)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, ov.Links[0].Status.State)
+	assert.False(t, ov.Links[0].EffectiveReady)
 }

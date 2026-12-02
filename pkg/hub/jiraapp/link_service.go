@@ -27,6 +27,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+// DerivedLinkStateSiteMismatch is the derived read-model state returned when a
+// Jira project link has one or more bindings and none of them matches the
+// Hub's persisted Jira Cloud site cloud_id (or no site is configured).
+// Site mismatch is derived at read time and is never stored in the database (§3.3).
+const DerivedLinkStateSiteMismatch = "site_mismatch"
+
 // ErrSiteHasLinks is returned by LinkService.DisconnectSite when Jira project
 // links still exist and force is false (mapped to HTTP 409 jira_site_has_links).
 var ErrSiteHasLinks = errors.New("jira site still has linked Scion projects")
@@ -58,10 +64,13 @@ type SiteConfig struct {
 
 // LinkServiceConfig configures a LinkService.
 type LinkServiceConfig struct {
-	Store          LinkStore
-	Minter         TokenMinter
-	Client         ProjectProber
-	SiteConfigFunc func() SiteConfig
+	Store  LinkStore
+	Minter TokenMinter
+	Client ProjectProber
+	// SiteConfigFunc returns the authoritative Jira site configuration for the
+	// request (reading persisted operational settings when DB-backed, or the
+	// in-memory config in YAML mode).
+	SiteConfigFunc func(ctx context.Context) SiteConfig
 	Now            func() time.Time
 }
 
@@ -72,7 +81,7 @@ type LinkService struct {
 	store      LinkStore
 	minter     TokenMinter
 	client     ProjectProber
-	siteConfig func() SiteConfig
+	siteConfig func(ctx context.Context) SiteConfig
 	nowFn      func() time.Time
 }
 
@@ -80,7 +89,7 @@ type LinkService struct {
 func NewLinkService(cfg LinkServiceConfig) *LinkService {
 	siteFn := cfg.SiteConfigFunc
 	if siteFn == nil {
-		siteFn = func() SiteConfig { return SiteConfig{} }
+		siteFn = func(context.Context) SiteConfig { return SiteConfig{} }
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -132,9 +141,11 @@ type BindProjectInput struct {
 
 // BindProjectResult is returned by LinkService.BindProject.
 type BindProjectResult struct {
-	Binding *store.JiraProjectBinding
-	Created bool
-	Link    *store.JiraProjectLink
+	Binding       *store.JiraProjectBinding
+	Created       bool
+	Updated       bool
+	Link          *store.JiraProjectLink
+	DerivedStatus store.JiraProjectLinkStatus
 }
 
 // VerifyProjectResult is returned by LinkService.VerifyProject.
@@ -160,7 +171,8 @@ type AssignedASASummary struct {
 }
 
 // ProjectBindingView is a binding enriched with its per-binding error code
-// (from JiraProjectLink.Status.Bindings) for API read models.
+// (from JiraProjectLink.Status.Bindings) and derived site_mismatch flag for API
+// read models (§3.3).
 type ProjectBindingView struct {
 	ID             string    `json:"id"`
 	CloudID        string    `json:"cloud_id"`
@@ -168,6 +180,7 @@ type ProjectBindingView struct {
 	JiraProjectKey string    `json:"jira_project_key"`
 	VerifiedAt     time.Time `json:"verified_at"`
 	ErrorCode      string    `json:"error_code,omitempty"`
+	SiteMismatch   bool      `json:"site_mismatch,omitempty"`
 }
 
 // ProjectReadModelOptions supplies caller-specific authorization decisions to
@@ -231,7 +244,7 @@ type AdminLinksOverview struct {
 // GET /ex/jira/{cloud_id}/rest/api/3/project/{keyOrId} via the SSRF-safe
 // Atlassian client to prove that the ASA can see the Jira project (§3.7).
 func (s *LinkService) ProveProjectAccess(ctx context.Context, asaID, keyOrID string) (JiraProject, error) {
-	return s.proveProjectAccessOnCloud(ctx, asaID, strings.TrimSpace(s.siteConfig().CloudID), keyOrID)
+	return s.proveProjectAccessOnCloud(ctx, asaID, strings.TrimSpace(s.siteConfig(ctx).CloudID), keyOrID)
 }
 
 func (s *LinkService) proveProjectAccessOnCloud(ctx context.Context, asaID, cloudID, keyOrID string) (JiraProject, error) {
@@ -307,7 +320,7 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 			return nil, pErr
 		}
 		now := s.now()
-		site := s.siteConfig()
+		site := s.siteConfig(ctx)
 		initialState := store.JiraLinkStateOK
 		var checkedAt *time.Time
 		if strings.TrimSpace(site.CloudID) == "" {
@@ -360,16 +373,22 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 			bindingIDs = append(bindingIDs, b.JiraProjectID)
 		}
 		if len(bindings) > 0 {
-			capturedCloud = strings.TrimSpace(s.siteConfig().CloudID)
-			st, evalErr := s.evaluateBindingsWithASAOnCloud(ctx, asa.ID, capturedCloud, bindings)
-			if evalErr != nil {
-				return nil, evalErr
+			capturedCloud = strings.TrimSpace(s.siteConfig(ctx).CloudID)
+			if capturedCloud != "" {
+				st, evalErr := s.evaluateBindingsWithASAOnCloud(ctx, asa.ID, capturedCloud, bindings)
+				if evalErr != nil {
+					return nil, evalErr
+				}
+				if strings.TrimSpace(s.siteConfig(ctx).CloudID) != capturedCloud {
+					return nil, store.ErrVersionConflict
+				}
+				reprovedStatus = &st
+			} else {
+				// No site configured: all bindings are derived site_mismatch;
+				// skip external proofs and clear stale proof errors.
+				st := store.JiraProjectLinkStatus{State: store.JiraLinkStateOK}
+				reprovedStatus = &st
 			}
-			// Abort with retryable conflict if the site changed during re-proof.
-			if strings.TrimSpace(s.siteConfig().CloudID) != capturedCloud {
-				return nil, store.ErrVersionConflict
-			}
-			reprovedStatus = &st
 		}
 	}
 
@@ -416,7 +435,7 @@ func (s *LinkService) BindProject(ctx context.Context, input BindProjectInput) (
 	if err != nil {
 		return nil, err
 	}
-	site := s.siteConfig()
+	site := s.siteConfig(ctx)
 	cloudID := strings.TrimSpace(site.CloudID)
 	if cloudID == "" {
 		return nil, &Error{
@@ -443,16 +462,18 @@ func (s *LinkService) BindProject(ctx context.Context, input BindProjectInput) (
 		return nil, err
 	}
 
-	// Abort with retryable conflict if the site's cloud_id changed while the
-	// proof was in flight so a stale-site binding is never inserted.
-	if strings.TrimSpace(s.siteConfig().CloudID) != cloudID {
-		return nil, store.ErrVersionConflict
+	// Abort with retryable 409 site_changed if the site's cloud_id changed
+	// while the proof was in flight (covers YAML mode; the DB-backed store
+	// also checks the persisted "jira" opsettings row inside the tx).
+	if strings.TrimSpace(s.siteConfig(ctx).CloudID) != cloudID {
+		return nil, store.ErrJiraSiteChanged
 	}
 
 	now := s.now()
 	res, err := s.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
 		Kind:                     store.JiraLinkMutationBind,
 		ExpectedServiceAccountID: link.ServiceAccountID,
+		ExpectedCloudID:          cloudID,
 		Binding: &store.JiraProjectBinding{
 			ProjectID:      projectID,
 			CloudID:        cloudID,
@@ -467,10 +488,15 @@ func (s *LinkService) BindProject(ctx context.Context, input BindProjectInput) (
 	if err != nil {
 		return nil, err
 	}
+
+	bindings, _ := s.store.ListJiraProjectBindings(ctx, projectID)
+	derivedStatus := DeriveLinkStatus(res.Link.Status, bindings, strings.TrimSpace(s.siteConfig(ctx).CloudID))
 	return &BindProjectResult{
-		Binding: res.Binding,
-		Created: res.Created,
-		Link:    res.Link,
+		Binding:       res.Binding,
+		Created:       res.Created,
+		Updated:       res.Updated,
+		Link:          res.Link,
+		DerivedStatus: derivedStatus,
 	}, nil
 }
 
@@ -506,7 +532,7 @@ func (s *LinkService) VerifyProject(ctx context.Context, projectID string) (*Ver
 	if err != nil {
 		return nil, err
 	}
-	cloudID := strings.TrimSpace(s.siteConfig().CloudID)
+	cloudID := strings.TrimSpace(s.siteConfig(ctx).CloudID)
 	if cloudID == "" {
 		return nil, &Error{
 			Code:    ErrCodeSiteNotConfigured,
@@ -527,7 +553,7 @@ func (s *LinkService) VerifyProject(ctx context.Context, projectID string) (*Ver
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(s.siteConfig().CloudID) != cloudID {
+	if strings.TrimSpace(s.siteConfig(ctx).CloudID) != cloudID {
 		return nil, store.ErrVersionConflict
 	}
 
@@ -563,13 +589,12 @@ func (s *LinkService) evaluateBindingsWithASAOnCloud(
 		}
 	}
 	bindingErrors := make(map[string]string)
-	hasSiteMismatch := false
 
 	for _, b := range bindings {
 		// Never re-prove a binding from a different Jira site against the new
-		// site's numeric IDs; keep it flagged as site_mismatch (O2).
+		// site's numeric IDs, and never write an error for it; site_mismatch is
+		// derived at read time (§3.3).
 		if b.CloudID != cloudID {
-			hasSiteMismatch = true
 			continue
 		}
 		if _, err := s.proveProjectAccessOnCloud(ctx, asaID, cloudID, b.JiraProjectID); err != nil {
@@ -585,16 +610,6 @@ func (s *LinkService) evaluateBindingsWithASAOnCloud(
 		}
 	}
 
-	if len(bindingErrors) == 0 {
-		bindingErrors = nil
-	}
-	// site_mismatch stays dominant over binding_lost (O2).
-	if hasSiteMismatch {
-		return store.JiraProjectLinkStatus{
-			State:    store.JiraLinkStateSiteMismatch,
-			Bindings: bindingErrors,
-		}, nil
-	}
 	if len(bindingErrors) > 0 {
 		return store.JiraProjectLinkStatus{
 			State:    store.JiraLinkStateBindingLost,
@@ -616,12 +631,13 @@ func (s *LinkService) BuildProjectJiraReadModel(
 	if s.store == nil {
 		return nil, &Error{Code: ErrCodeInvalidConfig, Message: "store unavailable"}
 	}
-	site := s.siteConfig()
+	site := s.siteConfig(ctx)
+	currentCloudID := strings.TrimSpace(site.CloudID)
 	model := &ProjectJiraReadModel{
 		SiteConfigured:  strings.TrimSpace(site.SiteURL) != "",
-		CloudIDResolved: strings.TrimSpace(site.CloudID) != "",
+		CloudIDResolved: currentCloudID != "",
 		SiteURL:         site.SiteURL,
-		CloudID:         site.CloudID,
+		CloudID:         currentCloudID,
 		Bindings:        []ProjectBindingView{},
 		SharedWith:      []string{},
 		CanBind:         opts.CanBind,
@@ -669,8 +685,8 @@ func (s *LinkService) BuildProjectJiraReadModel(
 	}
 	sort.Strings(sharedNames)
 
-	bindingViews := buildBindingViews(bindings, link.Status.Bindings)
-	statusCopy := link.Status
+	bindingViews := buildBindingViews(bindings, link.Status.Bindings, currentCloudID)
+	derivedStatus := DeriveLinkStatus(link.Status, bindings, currentCloudID)
 	updatedCopy := link.Updated
 
 	mcpAvailable := false
@@ -683,6 +699,7 @@ func (s *LinkService) BuildProjectJiraReadModel(
 		}
 	}
 
+	siteReady := model.SiteConfigured && model.CloudIDResolved
 	model.Linked = true
 	model.ServiceAccount = &AssignedASASummary{
 		ID:          asa.ID,
@@ -694,11 +711,8 @@ func (s *LinkService) BuildProjectJiraReadModel(
 	model.AccessLevel = link.AccessLevel
 	model.MCPAvailable = mcpAvailable
 	model.TriggersEnabled = link.TriggersEnabled
-	model.Status = &statusCopy
-	model.EffectiveReady = model.SiteConfigured &&
-		model.CloudIDResolved &&
-		asa.Status.State == store.JiraASAStateOK &&
-		link.Status.State == store.JiraLinkStateOK
+	model.Status = &derivedStatus
+	model.EffectiveReady = computeEffectiveReady(siteReady, asa.Status.State, link.Status, derivedStatus, bindings, currentCloudID)
 	model.Bindings = bindingViews
 	model.SharedWith = sharedNames
 	model.SharedWithHiddenCount = hiddenCount
@@ -739,8 +753,9 @@ func (s *LinkService) BuildAdminLinksOverview(ctx context.Context) (*AdminLinksO
 	}
 
 	projectMap := s.loadProjectMapForLinks(ctx, links)
-	site := s.siteConfig()
-	siteReady := strings.TrimSpace(site.SiteURL) != "" && strings.TrimSpace(site.CloudID) != ""
+	site := s.siteConfig(ctx)
+	currentCloudID := strings.TrimSpace(site.CloudID)
+	siteReady := strings.TrimSpace(site.SiteURL) != "" && currentCloudID != ""
 
 	out := make([]AdminLinkSummary, 0, len(links))
 	for _, l := range links {
@@ -753,6 +768,8 @@ func (s *LinkService) BuildAdminLinksOverview(ctx context.Context) (*AdminLinksO
 			projSlug = p.Slug
 		}
 		asa := asaByID[l.ServiceAccountID]
+		projBindings := bindingsByProj[l.ProjectID]
+		derivedStatus := DeriveLinkStatus(l.Status, projBindings, currentCloudID)
 		out = append(out, AdminLinkSummary{
 			ProjectID:                 l.ProjectID,
 			ProjectName:               projName,
@@ -764,9 +781,9 @@ func (s *LinkService) BuildAdminLinksOverview(ctx context.Context) (*AdminLinksO
 			ServiceAccountState:       asa.Status.State,
 			AccessLevel:               l.AccessLevel,
 			TriggersEnabled:           l.TriggersEnabled,
-			Status:                    l.Status,
-			EffectiveReady:            siteReady && asa.Status.State == store.JiraASAStateOK && l.Status.State == store.JiraLinkStateOK,
-			Bindings:                  buildBindingViews(bindingsByProj[l.ProjectID], l.Status.Bindings),
+			Status:                    derivedStatus,
+			EffectiveReady:            computeEffectiveReady(siteReady, asa.Status.State, l.Status, derivedStatus, projBindings, currentCloudID),
+			Bindings:                  buildBindingViews(projBindings, l.Status.Bindings, currentCloudID),
 			Created:                   l.Created,
 			Updated:                   l.Updated,
 		})
@@ -890,50 +907,103 @@ func (s *LinkService) ListAllLinkedProjects(ctx context.Context) ([]AssignedProj
 
 // DisconnectSite enforces the 409/force policy for disconnecting the Hub's Jira
 // site (DELETE /api/v1/jira). When links exist and force is false, returns
-// (0, linkedProjects, ErrSiteHasLinks) without invoking persistDisconnected.
-// When links exist and force is true, acquires the health-check lock via
-// withHealthLock (if provided), marks all links site_mismatch BEFORE invoking
-// persistDisconnected (fail-closed O3 ordering), and returns the marked count.
+// (linkedProjects, ErrSiteHasLinks) without invoking persistDisconnected.
+// When allowed, acquires the health-check lock via withHealthLock (if provided)
+// and persists the disconnected site config only — writing no link or binding
+// state because site_mismatch is derived at read time (§3.2, §3.3).
 func (s *LinkService) DisconnectSite(
 	ctx context.Context,
 	force bool,
 	withHealthLock func(ctx context.Context, fn func(context.Context) error) error,
 	persistDisconnected func(ctx context.Context) error,
-) (int, []AssignedProjectRef, error) {
+) ([]AssignedProjectRef, error) {
 	linkedProjects, err := s.ListAllLinkedProjects(ctx)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	if len(linkedProjects) > 0 && !force {
-		return 0, linkedProjects, ErrSiteHasLinks
+		return linkedProjects, ErrSiteHasLinks
 	}
 
-	marked := 0
 	run := func(lockCtx context.Context) error {
-		if len(linkedProjects) > 0 && s.store != nil {
-			n, mErr := s.store.MarkAllJiraProjectLinksSiteMismatch(lockCtx, s.now())
-			if mErr != nil {
-				return mErr
-			}
-			marked = n
-		}
 		if persistDisconnected != nil {
 			return persistDisconnected(lockCtx)
 		}
 		return nil
 	}
 
-	if len(linkedProjects) > 0 && withHealthLock != nil {
+	if withHealthLock != nil {
 		if err := withHealthLock(ctx, run); err != nil {
-			return 0, nil, err
+			return nil, err
 		}
 	} else if err := run(ctx); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	return marked, nil, nil
+	return nil, nil
 }
 
-func buildBindingViews(bindings []store.JiraProjectBinding, errMap map[string]string) []ProjectBindingView {
+// DeriveLinkStatus derives the read-model link status from stored proof results
+// and the link's bindings compared against the authoritative persisted
+// currentCloudID (§3.3). Site mismatch is derived at read time and never stored:
+// a link is derived as site_mismatch iff it has bindings and none matches
+// currentCloudID (or currentCloudID is empty).
+func DeriveLinkStatus(stored store.JiraProjectLinkStatus, bindings []store.JiraProjectBinding, currentCloudID string) store.JiraProjectLinkStatus {
+	out := store.JiraProjectLinkStatus{
+		State: stored.State,
+	}
+	if stored.CheckedAt != nil {
+		t := stored.CheckedAt.UTC()
+		out.CheckedAt = &t
+	}
+	if len(stored.Bindings) > 0 {
+		out.Bindings = make(map[string]string, len(stored.Bindings))
+		for k, v := range stored.Bindings {
+			out.Bindings[k] = v
+		}
+	}
+	currentCloudID = strings.TrimSpace(currentCloudID)
+	if len(bindings) > 0 {
+		currentCount := 0
+		for _, b := range bindings {
+			if currentCloudID != "" && b.CloudID == currentCloudID {
+				currentCount++
+			}
+		}
+		if currentCount == 0 {
+			out.State = DerivedLinkStateSiteMismatch
+		}
+	}
+	return out
+}
+
+func computeEffectiveReady(
+	siteReady bool,
+	asaState string,
+	stored store.JiraProjectLinkStatus,
+	derived store.JiraProjectLinkStatus,
+	bindings []store.JiraProjectBinding,
+	currentCloudID string,
+) bool {
+	if !siteReady || asaState != store.JiraASAStateOK || derived.State == DerivedLinkStateSiteMismatch {
+		return false
+	}
+	if len(bindings) == 0 {
+		return derived.State == store.JiraLinkStateOK
+	}
+	if stored.State != store.JiraLinkStateOK && stored.State != store.JiraLinkStateBindingLost {
+		return false
+	}
+	currentCloudID = strings.TrimSpace(currentCloudID)
+	for _, b := range bindings {
+		if currentCloudID != "" && b.CloudID == currentCloudID && stored.Bindings[b.JiraProjectID] == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func buildBindingViews(bindings []store.JiraProjectBinding, errMap map[string]string, currentCloudID string) []ProjectBindingView {
+	currentCloudID = strings.TrimSpace(currentCloudID)
 	views := make([]ProjectBindingView, 0, len(bindings))
 	for _, b := range bindings {
 		views = append(views, ProjectBindingView{
@@ -943,6 +1013,7 @@ func buildBindingViews(bindings []store.JiraProjectBinding, errMap map[string]st
 			JiraProjectKey: b.JiraProjectKey,
 			VerifiedAt:     b.VerifiedAt,
 			ErrorCode:      errMap[b.JiraProjectID],
+			SiteMismatch:   currentCloudID == "" || b.CloudID != currentCloudID,
 		})
 	}
 	return views
