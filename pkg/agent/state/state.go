@@ -121,6 +121,51 @@ const (
 // FormatReadySpecEnv.
 const HarnessReadyEnv = "SCION_HARNESS_READY"
 
+// HarnessDeliveryEnv names the environment variable that carries the resolved
+// delivery spec from the broker to `sciontool deliver`, in the JSON form
+// written by FormatDeliverySpecEnv.
+const HarnessDeliveryEnv = "SCION_HARNESS_DELIVERY"
+
+// HarnessPromptEventsFile is written by `sciontool hook` on prompt-submit and
+// model-start events and read by `tmuxdeliver.DeliverVerified` to confirm that
+// a pasted prompt was accepted by the harness.
+const HarnessPromptEventsFile = "/tmp/scion-prompt-events"
+
+// HarnessDeliverLockFile serialises in-container deliveries across
+// `sciontool deliver`, the Conduit deliver-message route, and interrupts.
+const HarnessDeliverLockFile = "/tmp/scion-deliver.lock"
+
+// HarnessReadyTimedOutFile records the init-run nonce once a hook-mode
+// readiness wait has timed out under verify=none, so subsequent deliveries
+// in the same run do not re-wait the full deadline (matching broker-side
+// WaitRunTimedOut).
+const HarnessReadyTimedOutFile = "/tmp/scion-ready-timedout"
+
+// Delivery verification modes and limits, shared by harness-config validation
+// and in-container delivery verification.
+const (
+	DeliveryVerifyNone = "none"
+	DeliveryVerifyHook = "hook"
+
+	DeliveryVerifyEventPromptSubmit = "prompt-submit"
+	DeliveryVerifyEventModelStart   = "model-start"
+
+	DefaultDeliveryVerifyTimeout = 10 * time.Second
+	MinDeliveryVerifyTimeout     = 1 * time.Second
+	MaxDeliveryVerifyTimeout     = 60 * time.Second
+	DefaultDeliveryRetries       = 1
+	MaxDeliveryRetries           = 3
+)
+
+// PromptEvents is the JSON schema of HarnessPromptEventsFile.
+type PromptEvents struct {
+	Nonce    string           `json:"nonce"`
+	Seq      int64            `json:"seq"`
+	AtMS     int64            `json:"at_ms"`
+	Event    string           `json:"event,omitempty"`
+	EventSeq map[string]int64 `json:"event_seq,omitempty"`
+}
+
 // HarnessDeliveryDisabledEnv names the broker-written environment variable
 // derived from the resolved harness's DeliverySpec.Disabled. When set to "1"
 // (or "true"), sciontool refuses to register the deliver-message control route
@@ -299,6 +344,89 @@ func ParseReadySpecEnv(raw string) (api.ReadySpec, error) {
 	return spec, nil
 }
 
+// deliverySpecWire is the JSON form of a delivery spec in HarnessDeliveryEnv
+// and `sciontool deliver --spec-json`. Field names and millisecond units are
+// fixed for mixed-version broker/image compatibility.
+type deliverySpecWire struct {
+	Disabled                bool     `json:"disabled,omitempty"`
+	SubmitKeys              []string `json:"submit_keys,omitempty"`
+	ExtraSubmits            int      `json:"extra_submits"`
+	ExtraSubmitDelayMs      int64    `json:"extra_submit_delay_ms"`
+	EscapeJSONSlashCommands bool     `json:"escape_json_slash_commands,omitempty"`
+	Verify                  string   `json:"verify,omitempty"`
+	VerifyEvents            []string `json:"verify_events,omitempty"`
+	VerifyTimeoutMs         int64    `json:"verify_timeout_ms,omitempty"`
+	Retries                 int      `json:"retries"`
+}
+
+// FormatDeliverySpecEnv renders spec as the HarnessDeliveryEnv value.
+func FormatDeliverySpecEnv(spec api.DeliverySpec) string {
+	verify := spec.Verify
+	if verify == "" {
+		verify = DeliveryVerifyNone
+	}
+	b, _ := json.Marshal(deliverySpecWire{
+		Disabled:                spec.Disabled,
+		SubmitKeys:              spec.SubmitKeys,
+		ExtraSubmits:            spec.ExtraSubmits,
+		ExtraSubmitDelayMs:      spec.ExtraSubmitDelay.Milliseconds(),
+		EscapeJSONSlashCommands: spec.EscapeJSONSlashCommands,
+		Verify:                  verify,
+		VerifyEvents:            spec.VerifyEvents,
+		VerifyTimeoutMs:         spec.VerifyTimeout.Milliseconds(),
+		Retries:                 spec.Retries,
+	})
+	return string(b)
+}
+
+// ParseDeliverySpecEnv parses a HarnessDeliveryEnv / --spec-json value.
+// Unknown fields are ignored for forward compatibility.
+func ParseDeliverySpecEnv(raw string) (api.DeliverySpec, error) {
+	var w deliverySpecWire
+	if err := json.Unmarshal([]byte(raw), &w); err != nil {
+		return api.DeliverySpec{}, fmt.Errorf("%s is not valid JSON: %w", HarnessDeliveryEnv, err)
+	}
+	verify := w.Verify
+	if verify == "" {
+		verify = DeliveryVerifyNone
+	}
+	if verify != DeliveryVerifyNone && verify != DeliveryVerifyHook {
+		return api.DeliverySpec{}, fmt.Errorf("%s: unknown verify mode %q", HarnessDeliveryEnv, verify)
+	}
+	verifyTimeout := DefaultDeliveryVerifyTimeout
+	if w.VerifyTimeoutMs < 0 {
+		return api.DeliverySpec{}, fmt.Errorf("%s: verify_timeout_ms=%d must be non-negative", HarnessDeliveryEnv, w.VerifyTimeoutMs)
+	}
+	if w.VerifyTimeoutMs > 0 {
+		verifyTimeout = time.Duration(w.VerifyTimeoutMs) * time.Millisecond
+		if verifyTimeout < MinDeliveryVerifyTimeout || verifyTimeout > MaxDeliveryVerifyTimeout {
+			return api.DeliverySpec{}, fmt.Errorf("%s: verify_timeout_ms=%d out of range", HarnessDeliveryEnv, w.VerifyTimeoutMs)
+		}
+	}
+	retries := w.Retries
+	if retries < 0 || retries > MaxDeliveryRetries {
+		return api.DeliverySpec{}, fmt.Errorf("%s: retries=%d out of range [0, %d]", HarnessDeliveryEnv, retries, MaxDeliveryRetries)
+	}
+	submitKeys := w.SubmitKeys
+	if len(submitKeys) == 0 && !w.Disabled {
+		submitKeys = []string{"Enter"}
+	}
+	if w.ExtraSubmits < 0 || w.ExtraSubmitDelayMs < 0 {
+		return api.DeliverySpec{}, fmt.Errorf("%s: negative extra submit settings", HarnessDeliveryEnv)
+	}
+	return api.DeliverySpec{
+		Disabled:                w.Disabled,
+		SubmitKeys:              submitKeys,
+		ExtraSubmits:            w.ExtraSubmits,
+		ExtraSubmitDelay:        time.Duration(w.ExtraSubmitDelayMs) * time.Millisecond,
+		EscapeJSONSlashCommands: w.EscapeJSONSlashCommands,
+		Verify:                  verify,
+		VerifyEvents:            w.VerifyEvents,
+		VerifyTimeout:           verifyTimeout,
+		Retries:                 retries,
+	}, nil
+}
+
 // FormatInitRunSpec renders the two-line HarnessInitRunFile content for
 // nonce and spec, including the trailing newline. Line 1 is exactly
 // FormatInitRun(nonce, ReadyModeForStrategy(spec.Strategy)); line 2 is
@@ -314,6 +442,14 @@ func FormatInitRunSpec(nonce string, spec api.ReadySpec) string {
 // including the trailing newline.
 func FormatReadyMarker(nonce string) string {
 	return "nonce=" + nonce + "\n"
+}
+
+// FormatReadyMarkerAt renders the HarnessReadyFile content for nonce with a
+// millisecond-precision unix timestamp on line 2. Line 1 stays byte-identical
+// to FormatReadyMarker ("nonce=HEX\n") so older brokers that read `head -n 1`
+// and require a single field continue to parse it.
+func FormatReadyMarkerAt(nonce string, at time.Time) string {
+	return "nonce=" + nonce + "\nat_ms=" + strconv.FormatInt(at.UnixMilli(), 10) + "\n"
 }
 
 // ParseInitRun parses line 1 of HarnessInitRunFile content; any later line
@@ -403,14 +539,49 @@ func parseMillis(s string) (time.Duration, bool) {
 	return time.Duration(n) * time.Millisecond, true
 }
 
-// ParseReadyMarker parses HarnessReadyFile content. ok is false when the
-// content is not exactly one well-formed "nonce=HEX" line.
+// ParseReadyMarker parses line 1 of HarnessReadyFile content. ok is false when
+// line 1 is not a well-formed single-field "nonce=HEX" line. Any optional
+// second line (such as "at_ms=MS") is ignored.
 func ParseReadyMarker(content string) (nonce string, ok bool) {
-	fields, ok := parseReadinessFields(content)
+	line1, _, _ := strings.Cut(content, "\n")
+	fields, ok := parseReadinessFields(line1)
 	if !ok || len(fields) != 1 || !validNonce(fields["nonce"]) {
 		return "", false
 	}
 	return fields["nonce"], true
+}
+
+// ParseReadyMarkerWithTime parses HarnessReadyFile content, returning the
+// nonce from line 1 and, when present on line 2, the unix-millisecond
+// timestamp written by markHarnessReady. Accepts both one-line (old image)
+// and two-line markers.
+func ParseReadyMarkerWithTime(content string) (nonce string, at time.Time, hasTime bool, ok bool) {
+	line1, rest, hasRest := strings.Cut(content, "\n")
+	nonce, ok = ParseReadyMarker(line1)
+	if !ok {
+		return "", time.Time{}, false, false
+	}
+	if !hasRest {
+		return nonce, time.Time{}, false, true
+	}
+	line2, _, _ := strings.Cut(rest, "\n")
+	line2 = strings.TrimSuffix(line2, "\r")
+	if strings.TrimSpace(line2) == "" {
+		return nonce, time.Time{}, false, true
+	}
+	fields, ok2 := parseReadinessFields(line2)
+	if !ok2 || len(fields) != 1 {
+		return nonce, time.Time{}, false, true
+	}
+	rawMS, exists := fields["at_ms"]
+	if !exists {
+		return nonce, time.Time{}, false, true
+	}
+	ms, err := strconv.ParseInt(rawMS, 10, 64)
+	if err != nil || ms <= 0 || strings.HasPrefix(rawMS, "+") {
+		return nonce, time.Time{}, false, true
+	}
+	return nonce, time.UnixMilli(ms), true, true
 }
 
 // maxNonceLen bounds an accepted nonce; writers use 32 hex characters.

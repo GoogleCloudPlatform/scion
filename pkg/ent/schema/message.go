@@ -86,6 +86,9 @@ func (Message) Fields() []ent.Field {
 		field.Time("dispatched_at").
 			Optional().
 			Nillable(),
+		field.Time("delivered_at").
+			Optional().
+			Nillable(),
 		// delivery_id, delivering_at and delivery_outcome bind the row to
 		// one deliver-message flush over the agent's conduit session
 		// (dispatch_state delivering, delivered or partial; design

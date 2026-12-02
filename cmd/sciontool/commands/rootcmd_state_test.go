@@ -66,7 +66,19 @@ func resetFlags(cmd *cobra.Command) error {
 		if firstErr != nil {
 			return
 		}
-		if _, isSlice := f.Value.(pflag.SliceValue); isSlice || strings.HasPrefix(f.Value.Type(), "stringTo") {
+		if sv, isSlice := f.Value.(pflag.SliceValue); isSlice {
+			if f.DefValue == "[]" {
+				if err := sv.Replace(nil); err != nil {
+					firstErr = fmt.Errorf("reset flag --%s (%s) on %q: %w", f.Name, f.Value.Type(), cmd.CommandPath(), err)
+					return
+				}
+				f.Changed = false
+				return
+			}
+			firstErr = fmt.Errorf("reset flag --%s on %q: slice/map flag type %q is not supported by resetCommandFlags; extend it", f.Name, cmd.CommandPath(), f.Value.Type())
+			return
+		}
+		if strings.HasPrefix(f.Value.Type(), "stringTo") {
 			firstErr = fmt.Errorf("reset flag --%s on %q: slice/map flag type %q is not supported by resetCommandFlags; extend it", f.Name, cmd.CommandPath(), f.Value.Type())
 			return
 		}
@@ -176,9 +188,9 @@ func TestResetFlagsRejectsSliceAndMapFlags(t *testing.T) {
 		flag     string
 		typ      string
 	}{
-		{"string slice", func(fs *pflag.FlagSet) { fs.StringSlice("tags", []string{"x"}, "") }, "--tags", "stringSlice"},
-		{"string array", func(fs *pflag.FlagSet) { fs.StringArray("items", nil, "") }, "--items", "stringArray"},
-		{"int slice", func(fs *pflag.FlagSet) { fs.IntSlice("ports", nil, "") }, "--ports", "intSlice"},
+		{"string slice non-empty default", func(fs *pflag.FlagSet) { fs.StringSlice("tags", []string{"x"}, "") }, "--tags", "stringSlice"},
+		{"string array non-empty default", func(fs *pflag.FlagSet) { fs.StringArray("items", []string{"x"}, "") }, "--items", "stringArray"},
+		{"int slice non-empty default", func(fs *pflag.FlagSet) { fs.IntSlice("ports", []int{1}, "") }, "--ports", "intSlice"},
 		{"string to string", func(fs *pflag.FlagSet) { fs.StringToString("labels", nil, "") }, "--labels", "stringToString"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

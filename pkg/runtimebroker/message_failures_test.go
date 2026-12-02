@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 )
 
@@ -430,6 +431,134 @@ func TestSendMessage_DeliveryConfirmationReportedToHub(t *testing.T) {
 		}
 		if _, ok := received["deliveries"]; !ok {
 			t.Fatalf("expected additive deliveries key in JSON body, got %v", received)
+		}
+	})
+}
+
+type outcomeEmittingManager struct {
+	*mockManager
+	emit func(ctx context.Context, interrupt bool) error
+}
+
+func (m *outcomeEmittingManager) Message(ctx context.Context, _, _, _ string, interrupt bool) error {
+	return m.emit(ctx, interrupt)
+}
+
+func TestSendMessage_VerifiedOutcomeWiring(t *testing.T) {
+	newBrokerWithHub := func(t *testing.T, emit func(ctx context.Context, interrupt bool) error) (*Server, *mockRuntimeBrokerService) {
+		t.Helper()
+		srv := newTestServer(t)
+		base := srv.manager.(*mockManager)
+		srv.manager = &outcomeEmittingManager{mockManager: base, emit: emit}
+		hubA := &mockRuntimeBrokerService{}
+		srv.hubMu.Lock()
+		srv.hubConnections["hub-a"] = &HubConnection{Name: "hub-a", BrokerID: "broker-on-a", HubClient: &stubBrokerHubClient{brokers: hubA}}
+		srv.hubMu.Unlock()
+		return srv, hubA
+	}
+
+	t.Run("delivered_outcome_maps_fields_and_dedupes_with_onSuccess", func(t *testing.T) {
+		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
+			if fn := agent.DeliveryOutcomeHandlerFromContext(ctx); fn != nil {
+				fn(tmuxdeliver.Result{
+					V:        1,
+					Outcome:  tmuxdeliver.OutcomeDelivered,
+					Stage:    tmuxdeliver.StageConfirm,
+					Verified: true,
+					Verify:   "hook:prompt-submit",
+					Attempts: 1,
+				})
+			}
+			// Simulate AgentManager invoking both onOutcome and onSuccess; CAS must prevent double-reporting.
+			if fn := agent.DeliverySuccessHandlerFromContext(ctx); fn != nil {
+				fn()
+			}
+			return nil
+		})
+
+		w := postBrokerMessage(t, srv, "hub-a", MessageRequest{Message: "hello", MessageID: "msg-ver-1", ProjectID: "proj-1"})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		reports := waitForReports(t, hubA, 1)
+		time.Sleep(50 * time.Millisecond)
+		if got := len(hubA.getMessageFailureReports()); got != 1 {
+			t.Fatalf("expected exactly 1 report (no double-report), got %d", got)
+		}
+		if len(reports[0].Deliveries) != 1 {
+			t.Fatalf("expected 1 delivery, got %+v", reports[0].Deliveries)
+		}
+		d := reports[0].Deliveries[0]
+		if d.MessageID != "msg-ver-1" || d.Outcome != "delivered" || d.Stage != "confirm" ||
+			d.Verified == nil || !*d.Verified || d.Verify != "hook:prompt-submit" || d.Attempts != 1 {
+			t.Fatalf("unexpected delivery mapping: %+v", d)
+		}
+	})
+
+	t.Run("unconfirmed_outcome_maps_to_delivery_report", func(t *testing.T) {
+		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
+			if fn := agent.DeliveryOutcomeHandlerFromContext(ctx); fn != nil {
+				fn(tmuxdeliver.Result{
+					V:        1,
+					Outcome:  tmuxdeliver.OutcomeUnconfirmed,
+					Stage:    tmuxdeliver.StageConfirm,
+					Verified: false,
+					Attempts: 2,
+				})
+			}
+			return nil
+		})
+
+		w := postBrokerMessage(t, srv, "hub-a", MessageRequest{Message: "hello", MessageID: "msg-unconf-1", ProjectID: "proj-1"})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		reports := waitForReports(t, hubA, 1)
+		d := reports[0].Deliveries[0]
+		if d.Outcome != "unconfirmed" || d.Stage != "confirm" || d.Verified == nil || *d.Verified || d.Attempts != 2 {
+			t.Fatalf("unexpected unconfirmed mapping: %+v", d)
+		}
+	})
+
+	t.Run("buffered_not_ready_reports_exact_not_ready_reason_and_awaiting_session", func(t *testing.T) {
+		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
+			if fn := agent.DeliveryFailureHandlerFromContext(ctx); fn != nil {
+				fn(errors.Join(agent.ErrHarnessNotReady, agent.ErrAwaitingSession))
+			}
+			return nil
+		})
+
+		w := postBrokerMessage(t, srv, "hub-a", MessageRequest{Message: "hello", MessageID: "msg-nr-buf", ProjectID: "proj-1"})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		reports := waitForReports(t, hubA, 1)
+		if len(reports[0].Failures) != 1 {
+			t.Fatalf("expected 1 failure, got %+v", reports[0].Failures)
+		}
+		f := reports[0].Failures[0]
+		if f.Code != hubclient.MessageFailureCodeAwaitingSession || f.Reason != "not_ready" {
+			t.Fatalf("got Code=%q Reason=%q, want awaiting_session / not_ready", f.Code, f.Reason)
+		}
+	})
+
+	t.Run("interrupt_not_ready_reports_exact_not_ready_reason_sync", func(t *testing.T) {
+		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
+			return errors.Join(agent.ErrHarnessNotReady, agent.ErrAwaitingSession)
+		})
+		hubA.messageFailureResp = &hubclient.MessageFailuresResponse{Held: 1}
+
+		w := postBrokerMessage(t, srv, "hub-a", MessageRequest{Message: "urgent", MessageID: "msg-nr-int", ProjectID: "proj-1", Interrupt: true})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 when hub holds interrupt, got %d: %s", w.Code, w.Body.String())
+		}
+		reports := hubA.getMessageFailureReports()
+		if len(reports) != 1 || len(reports[0].Failures) != 1 {
+			t.Fatalf("expected 1 failure report, got %+v", reports)
+		}
+		f := reports[0].Failures[0]
+		if f.Code != hubclient.MessageFailureCodeAwaitingSession || f.Reason != "not_ready" {
+			t.Fatalf("got Code=%q Reason=%q, want awaiting_session / not_ready", f.Code, f.Reason)
 		}
 	})
 }

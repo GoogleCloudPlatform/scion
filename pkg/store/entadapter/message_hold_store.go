@@ -591,10 +591,13 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 			if msgRow.HoldLaunchID == nil || *msgRow.HoldLaunchID == "" {
 				upd = setOrClearHoldLaunchID(upd, agentRow.RunID)
 			}
+			if p.DeliveryOutcome != "" {
+				upd = upd.SetDeliveryOutcome(p.DeliveryOutcome)
+			}
 			n, err = upd.Save(ctx)
 		} else {
 			proofCutoff := now.Add(-p.MaxProofAge)
-			n, err = c.Message.Update().
+			upd := c.Message.Update().
 				Where(
 					message.IDEQ(msgUID),
 					message.RecipientIDEQ(p.AgentID),
@@ -610,8 +613,11 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 				ClearHoldKind().
 				ClearNotReached().
 				ClearNotReachedAt().
-				ClearDispatchedAt().
-				Save(ctx)
+				ClearDispatchedAt()
+			if p.DeliveryOutcome != "" {
+				upd = upd.SetDeliveryOutcome(p.DeliveryOutcome)
+			}
+			n, err = upd.Save(ctx)
 		}
 		if err != nil {
 			return mapError(err)

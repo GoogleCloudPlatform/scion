@@ -382,6 +382,7 @@ func init() {
 				"harness_configs.*.ready.settle",
 				"harness_configs.*.ready.timeout",
 				"harness_configs.*.delivery.extra_submit_delay",
+				"harness_configs.*.delivery.verify_timeout",
 			},
 		},
 		{

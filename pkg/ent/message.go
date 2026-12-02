@@ -48,6 +48,8 @@ type Message struct {
 	DispatchFailureReason *string `json:"dispatch_failure_reason,omitempty"`
 	// DispatchedAt holds the value of the "dispatched_at" field.
 	DispatchedAt *time.Time `json:"dispatched_at,omitempty"`
+	// DeliveredAt holds the value of the "delivered_at" field.
+	DeliveredAt *time.Time `json:"delivered_at,omitempty"`
 	// DeliveryID holds the value of the "delivery_id" field.
 	DeliveryID *string `json:"delivery_id,omitempty"`
 	// DeliveringAt holds the value of the "delivering_at" field.
@@ -102,7 +104,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldHoldKind, message.FieldNotReached, message.FieldChannel, message.FieldThreadID, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID:
 			values[i] = new(sql.NullString)
-		case message.FieldDispatchedAt, message.FieldDeliveringAt, message.FieldHoldUntil, message.FieldNotReachedAt, message.FieldCreated:
+		case message.FieldDispatchedAt, message.FieldDeliveredAt, message.FieldDeliveringAt, message.FieldHoldUntil, message.FieldNotReachedAt, message.FieldCreated:
 			values[i] = new(sql.NullTime)
 		case message.FieldID, message.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -218,6 +220,13 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.DispatchedAt = new(time.Time)
 				*_m.DispatchedAt = value.Time
+			}
+		case message.FieldDeliveredAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field delivered_at", values[i])
+			} else if value.Valid {
+				_m.DeliveredAt = new(time.Time)
+				*_m.DeliveredAt = value.Time
 			}
 		case message.FieldDeliveryID:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -430,6 +439,11 @@ func (_m *Message) String() string {
 	builder.WriteString(", ")
 	if v := _m.DispatchedAt; v != nil {
 		builder.WriteString("dispatched_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.DeliveredAt; v != nil {
+		builder.WriteString("delivered_at=")
 		builder.WriteString(v.Format(time.ANSIC))
 	}
 	builder.WriteString(", ")

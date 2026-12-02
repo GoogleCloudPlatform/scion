@@ -93,6 +93,15 @@ func TestEmbeddedHarnessConfigs_ValuesMatchLegacyTable(t *testing.T) {
 		ExtraSubmitDelay:        300 * time.Millisecond,
 		EscapeJSONSlashCommands: true,
 	}
+	wantClaudeDelivery := api.DeliverySpec{
+		SubmitKeys:       []string{"Enter"},
+		ExtraSubmits:     2,
+		ExtraSubmitDelay: 300 * time.Millisecond,
+		Verify:           "hook",
+		VerifyEvents:     []string{"prompt-submit"},
+		VerifyTimeout:    10 * time.Second,
+		Retries:          1,
+	}
 
 	seen := map[string]bool{}
 	for _, name := range AllHarnessNames() {
@@ -115,6 +124,8 @@ func TestEmbeddedHarnessConfigs_ValuesMatchLegacyTable(t *testing.T) {
 			wantDel := wantDelivery
 			if name == "antigravity" {
 				wantDel = wantAntigravityDelivery
+			} else if name == "claude" {
+				wantDel = wantClaudeDelivery
 			}
 			if got := entry.ResolvedDelivery(); !reflect.DeepEqual(got, wantDel) {
 				t.Errorf("ResolvedDelivery() = %+v, want %+v", got, wantDel)

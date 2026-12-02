@@ -730,7 +730,7 @@ func TestHandleBrokerMessageFailures_Deliveries(t *testing.T) {
 			{
 				name: "already_delivered_before_cas",
 				raceWrite: func(ctx context.Context, inner store.Store, msgID string) error {
-					won, err := inner.MarkMessageDelivered(ctx, msgID)
+					won, err := inner.MarkMessageDelivered(ctx, msgID, "")
 					if err != nil {
 						return err
 					}
@@ -873,9 +873,9 @@ type casLossDeliveryStore struct {
 	calls    atomic.Int32
 }
 
-func (w *casLossDeliveryStore) MarkMessageDelivered(ctx context.Context, id string) (bool, error) {
+func (w *casLossDeliveryStore) MarkMessageDelivered(ctx context.Context, id string, outcome string) (bool, error) {
 	if !w.fault.Active() {
-		return w.Store.MarkMessageDelivered(ctx, id)
+		return w.Store.MarkMessageDelivered(ctx, id, outcome)
 	}
 	w.calls.Add(1)
 	if w.onBefore != nil {
@@ -883,5 +883,5 @@ func (w *casLossDeliveryStore) MarkMessageDelivered(ctx context.Context, id stri
 			return false, err
 		}
 	}
-	return w.Store.MarkMessageDelivered(ctx, id)
+	return w.Store.MarkMessageDelivered(ctx, id, outcome)
 }

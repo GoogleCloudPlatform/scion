@@ -44,6 +44,8 @@ const (
 	FieldDispatchFailureReason = "dispatch_failure_reason"
 	// FieldDispatchedAt holds the string denoting the dispatched_at field in the database.
 	FieldDispatchedAt = "dispatched_at"
+	// FieldDeliveredAt holds the string denoting the delivered_at field in the database.
+	FieldDeliveredAt = "delivered_at"
 	// FieldDeliveryID holds the string denoting the delivery_id field in the database.
 	FieldDeliveryID = "delivery_id"
 	// FieldDeliveringAt holds the string denoting the delivering_at field in the database.
@@ -104,6 +106,7 @@ var Columns = []string{
 	FieldDispatchState,
 	FieldDispatchFailureReason,
 	FieldDispatchedAt,
+	FieldDeliveredAt,
 	FieldDeliveryID,
 	FieldDeliveringAt,
 	FieldDeliveryOutcome,
@@ -255,6 +258,11 @@ func ByDispatchFailureReason(opts ...sql.OrderTermOption) OrderOption {
 // ByDispatchedAt orders the results by the dispatched_at field.
 func ByDispatchedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldDispatchedAt, opts...).ToFunc()
+}
+
+// ByDeliveredAt orders the results by the delivered_at field.
+func ByDeliveredAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDeliveredAt, opts...).ToFunc()
 }
 
 // ByDeliveryID orders the results by the delivery_id field.

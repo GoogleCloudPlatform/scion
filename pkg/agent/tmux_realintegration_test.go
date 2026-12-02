@@ -118,6 +118,9 @@ func TestRealTmuxLoadBufferDeliversLargePayload(t *testing.T) {
 			}, nil
 		},
 		ExecFunc: func(ctx context.Context, id string, cmd []string) (string, error) {
+			if len(cmd) > 0 && cmd[0] == "sciontool" {
+				return "", exec.ErrNotFound
+			}
 			return runTmux(cmd[1:]...)
 		},
 		ExecWithStdinFunc: func(ctx context.Context, id string, cmd []string, stdin io.Reader) (string, error) {

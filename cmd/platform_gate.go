@@ -52,6 +52,7 @@ var windowsAllowed = map[string]bool{
 
 	"message":          true,
 	"message.channels": true,
+	"message.status":   true,
 	"messages":         true,
 	"messages.read":    true,
 

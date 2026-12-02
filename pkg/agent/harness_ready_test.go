@@ -123,6 +123,9 @@ func newFakeReadyRuntime(probe func(n int) (string, error)) *fakeReadyRuntime {
 			}}, nil
 		},
 		ExecFunc: func(ctx context.Context, id string, cmd []string) (string, error) {
+			if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+				return "", fmt.Errorf(`unknown command "deliver"`)
+			}
 			f.mu.Lock()
 			if len(cmd) > 0 && cmd[0] == "sh" {
 				f.probes++

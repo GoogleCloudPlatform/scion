@@ -48,7 +48,11 @@ func TestMessage(t *testing.T) {
 
 	var capturedCmd []string
 	mockRT.ExecFunc = func(ctx context.Context, id string, cmd []string) (string, error) {
-		capturedCmd = append(capturedCmd, strings.Join(cmd, " "))
+		joined := strings.Join(cmd, " ")
+		if joined == "sciontool deliver --capabilities" {
+			return "", fmt.Errorf(`unknown command "deliver"`)
+		}
+		capturedCmd = append(capturedCmd, joined)
 		return "", nil
 	}
 
@@ -149,6 +153,9 @@ func TestBroadcast(t *testing.T) {
 	var capturedCalls []string
 	done := make(chan struct{}, 6)
 	mockRT.ExecFunc = func(ctx context.Context, id string, cmd []string) (string, error) {
+		if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+			return "", fmt.Errorf(`unknown command "deliver"`)
+		}
 		mu.Lock()
 		capturedCalls = append(capturedCalls, fmt.Sprintf("%s: %s", id, strings.Join(cmd, " ")))
 		// Signal done for each bare Enter keypress (two trailing Enters per agent delivery).
@@ -387,6 +394,9 @@ func TestDeliverImmediate_LargeMessageOverStdin(t *testing.T) {
 	var argvCmds [][]string
 	var stdinBody []byte
 	mockRT.ExecFunc = func(ctx context.Context, id string, cmd []string) (string, error) {
+		if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+			return "", fmt.Errorf(`unknown command "deliver"`)
+		}
 		argvCmds = append(argvCmds, cmd)
 		return "", nil
 	}
@@ -778,7 +788,11 @@ func newDeliveryTestManager(spec api.DeliverySpec, calls *[]string) *AgentManage
 		},
 	}
 	mockRT.ExecFunc = func(ctx context.Context, id string, cmd []string) (string, error) {
-		*calls = append(*calls, strings.Join(cmd, " "))
+		joined := strings.Join(cmd, " ")
+		if joined == "sciontool deliver --capabilities" {
+			return "", fmt.Errorf(`unknown command "deliver"`)
+		}
+		*calls = append(*calls, joined)
 		return "", nil
 	}
 	mockRT.ExecWithStdinFunc = func(ctx context.Context, id string, cmd []string, stdin io.Reader) (string, error) {

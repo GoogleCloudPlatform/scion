@@ -202,6 +202,20 @@ func (_c *MessageCreate) SetNillableDispatchedAt(v *time.Time) *MessageCreate {
 	return _c
 }
 
+// SetDeliveredAt sets the "delivered_at" field.
+func (_c *MessageCreate) SetDeliveredAt(v time.Time) *MessageCreate {
+	_c.mutation.SetDeliveredAt(v)
+	return _c
+}
+
+// SetNillableDeliveredAt sets the "delivered_at" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableDeliveredAt(v *time.Time) *MessageCreate {
+	if v != nil {
+		_c.SetDeliveredAt(*v)
+	}
+	return _c
+}
+
 // SetDeliveryID sets the "delivery_id" field.
 func (_c *MessageCreate) SetDeliveryID(v string) *MessageCreate {
 	_c.mutation.SetDeliveryID(v)
@@ -732,6 +746,10 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 		_spec.SetField(message.FieldDispatchedAt, field.TypeTime, value)
 		_node.DispatchedAt = &value
 	}
+	if value, ok := _c.mutation.DeliveredAt(); ok {
+		_spec.SetField(message.FieldDeliveredAt, field.TypeTime, value)
+		_node.DeliveredAt = &value
+	}
 	if value, ok := _c.mutation.DeliveryID(); ok {
 		_spec.SetField(message.FieldDeliveryID, field.TypeString, value)
 		_node.DeliveryID = &value
@@ -1073,6 +1091,24 @@ func (u *MessageUpsert) UpdateDispatchedAt() *MessageUpsert {
 // ClearDispatchedAt clears the value of the "dispatched_at" field.
 func (u *MessageUpsert) ClearDispatchedAt() *MessageUpsert {
 	u.SetNull(message.FieldDispatchedAt)
+	return u
+}
+
+// SetDeliveredAt sets the "delivered_at" field.
+func (u *MessageUpsert) SetDeliveredAt(v time.Time) *MessageUpsert {
+	u.Set(message.FieldDeliveredAt, v)
+	return u
+}
+
+// UpdateDeliveredAt sets the "delivered_at" field to the value that was provided on create.
+func (u *MessageUpsert) UpdateDeliveredAt() *MessageUpsert {
+	u.SetExcluded(message.FieldDeliveredAt)
+	return u
+}
+
+// ClearDeliveredAt clears the value of the "delivered_at" field.
+func (u *MessageUpsert) ClearDeliveredAt() *MessageUpsert {
+	u.SetNull(message.FieldDeliveredAt)
 	return u
 }
 
@@ -1625,6 +1661,27 @@ func (u *MessageUpsertOne) UpdateDispatchedAt() *MessageUpsertOne {
 func (u *MessageUpsertOne) ClearDispatchedAt() *MessageUpsertOne {
 	return u.Update(func(s *MessageUpsert) {
 		s.ClearDispatchedAt()
+	})
+}
+
+// SetDeliveredAt sets the "delivered_at" field.
+func (u *MessageUpsertOne) SetDeliveredAt(v time.Time) *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.SetDeliveredAt(v)
+	})
+}
+
+// UpdateDeliveredAt sets the "delivered_at" field to the value that was provided on create.
+func (u *MessageUpsertOne) UpdateDeliveredAt() *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.UpdateDeliveredAt()
+	})
+}
+
+// ClearDeliveredAt clears the value of the "delivered_at" field.
+func (u *MessageUpsertOne) ClearDeliveredAt() *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.ClearDeliveredAt()
 	})
 }
 
@@ -2383,6 +2440,27 @@ func (u *MessageUpsertBulk) UpdateDispatchedAt() *MessageUpsertBulk {
 func (u *MessageUpsertBulk) ClearDispatchedAt() *MessageUpsertBulk {
 	return u.Update(func(s *MessageUpsert) {
 		s.ClearDispatchedAt()
+	})
+}
+
+// SetDeliveredAt sets the "delivered_at" field.
+func (u *MessageUpsertBulk) SetDeliveredAt(v time.Time) *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.SetDeliveredAt(v)
+	})
+}
+
+// UpdateDeliveredAt sets the "delivered_at" field to the value that was provided on create.
+func (u *MessageUpsertBulk) UpdateDeliveredAt() *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.UpdateDeliveredAt()
+	})
+}
+
+// ClearDeliveredAt clears the value of the "delivered_at" field.
+func (u *MessageUpsertBulk) ClearDeliveredAt() *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.ClearDeliveredAt()
 	})
 }
 

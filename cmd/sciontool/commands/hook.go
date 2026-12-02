@@ -327,6 +327,7 @@ func processHookData(data []byte) error {
 	// stop it. Local file write only; never fails or delays the hook.
 	processor.AddHandler(func(ev *hooks.Event) error {
 		markHarnessReadyFn(ev)
+		recordPromptEventFn(ev)
 		return nil
 	})
 	// Turn-start marker and pending model/tool error, read by sciontool

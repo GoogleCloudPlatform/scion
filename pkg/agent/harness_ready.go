@@ -289,6 +289,14 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 	if skipConduit && m.usesConduitTransport(target) {
 		return
 	}
+	// Only skip the broker-side pre-flush readiness wait (which runs outside
+	// injectionLock) when the container advertises `sciontool deliver` with
+	// resolved verify=hook. For verify=none (and older images), keep the
+	// broker-side wait outside injectionLock so interrupts and Close flushes
+	// never block behind a readiness wait.
+	if probe := m.probeDeliverSubcommand(ctx, target); probe.status == deliverProbeSupported && probe.isVerifyHook() {
+		return
+	}
 
 	probe := func() (readinessProbe, bool, error) {
 		remainingBefore := deadline.Sub(timings.now())
