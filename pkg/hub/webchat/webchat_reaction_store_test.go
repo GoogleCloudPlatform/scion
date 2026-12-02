@@ -18,7 +18,6 @@ package webchat
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -288,6 +287,27 @@ func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), skewDetail.Rev, "GetMessageReactionDetail must read rev before rows so items are at least as new as rev")
 	assert.Len(t, skewDetail.Items, 3)
+
+	// webchat_message_recipient: insert-only with ON CONFLICT DO NOTHING, ordered by agent_id.
+	recipMsg := uuid.NewString()
+	agA := "agent-a-" + uuid.NewString()[:8]
+	agB := "agent-b-" + uuid.NewString()[:8]
+	require.NoError(t, rs.RecordMessageRecipients(ctx, recipMsg, []MessageRecipient{
+		{MessageID: recipMsg, AgentID: agB, Via: "mention"},
+		{MessageID: recipMsg, AgentID: agA, Via: "default-agent"},
+		{MessageID: recipMsg, AgentID: "", Via: "primary"},
+	}))
+	// Duplicate insert for agA with a different via is a no-op (ON CONFLICT DO NOTHING).
+	require.NoError(t, rs.RecordMessageRecipients(ctx, recipMsg, []MessageRecipient{
+		{MessageID: recipMsg, AgentID: agA, Via: "mention"},
+	}))
+	recips, err := rs.ListMessageRecipients(ctx, recipMsg)
+	require.NoError(t, err)
+	require.Len(t, recips, 2)
+	assert.Equal(t, agA, recips[0].AgentID)
+	assert.Equal(t, "default-agent", recips[0].Via)
+	assert.Equal(t, agB, recips[1].AgentID)
+	assert.Equal(t, "mention", recips[1].Via)
 
 	testMessageReactionCleanupContract(t, env)
 }

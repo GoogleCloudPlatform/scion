@@ -123,10 +123,9 @@ const (
 	// Hub-minted: see IsHubMintedType.
 	TypeReaction = "reaction"
 
-	// TypeReactionNotice is reserved for hub-minted per-recipient agent
-	// reaction notices (ptone/scion#1039, P4). Defined here so guards and
-	// search/edit/delete filters reference the constant instead of a bare
-	// string; added to validTypes and IsHubMintedType when P4 lands.
+	// TypeReactionNotice is a hub-minted per-recipient agent notice recording
+	// an emoji reaction add or remove on a message the recipient sent or got
+	// (ptone/scion#1039). Hub-minted: see IsHubMintedType.
 	TypeReactionNotice = "reaction-notice"
 )
 
@@ -137,7 +136,7 @@ func IsHubMintedType(t string) bool {
 	return t == TypeDecisionPrompt || t == TypeDecisionResponse ||
 		t == TypeSecretRequest || t == TypeSecretResponse ||
 		t == TypeCommandRequest || t == TypeCommandResponse ||
-		t == TypeReaction
+		t == TypeReaction || t == TypeReactionNotice
 }
 
 // System message category constants identify the origin of a system message.
@@ -180,6 +179,7 @@ var validTypes = map[string]bool{
 	TypeCommandRequest:   true,
 	TypeCommandResponse:  true,
 	TypeReaction:         true,
+	TypeReactionNotice:   true,
 }
 
 // StructuredMessage represents a formatted Scion message.

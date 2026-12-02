@@ -19,6 +19,7 @@ package entadapter
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -275,6 +276,177 @@ func TestApplyReaction_AddRemoveIdempotentAndSeqActivity(t *testing.T) {
 		Actor:           alice,
 	})
 	assert.ErrorIs(t, err, store.ErrReactionInvalidTarget)
+}
+
+func TestApplyReaction_NoticeMintingFlapThrottleAndFeedExclusion(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	db := clientDB(client)
+	isPG := client.Driver().Dialect() == dialect.Postgres
+	initReactionTablesForTest(t, db, isPG)
+
+	projID := uuid.NewString()
+	require.NoError(t, cs.CreateProject(ctx, &store.Project{
+		ID:   projID,
+		Name: "notice-proj",
+		Slug: "notice-proj-" + projID[:8],
+	}))
+	convID := uuid.NewString()
+	topicID := "topic-notice-" + uuid.NewString()[:8]
+	t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, cs.CreateConversation(ctx, &store.Conversation{
+		ID:             convID,
+		ProjectID:      &projID,
+		Kind:           "group",
+		Surface:        "native",
+		ExternalRef:    "thread:" + projID + ":" + topicID,
+		LastActivityAt: t0,
+	}))
+	if isPG {
+		_, err := db.Exec(`INSERT INTO webchat_topic (id, project_id, name) VALUES ($1, $2, 'notice-topic')`, topicID, projID)
+		require.NoError(t, err)
+	} else {
+		_, err := db.Exec(`INSERT INTO webchat_topic (id, project_id, name) VALUES (?, ?, 'notice-topic')`, topicID, projID)
+		require.NoError(t, err)
+	}
+
+	agentA := uuid.NewString()
+	agentB := uuid.NewString()
+	alice := store.ReactionActor{Kind: "user", ID: uuid.NewString(), Ref: "user:alice@example.com"}
+
+	target := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projID,
+		Sender:         "agent:agent-a",
+		SenderID:       agentA,
+		Recipient:      "thread:" + topicID,
+		Msg:            "Plan: ship P4b",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: convID,
+		CreatedAt:      t0,
+	}
+	require.NoError(t, cs.CreateMessage(ctx, target))
+
+	recipients := []store.ReactionNoticeRecipient{
+		{AgentID: agentA, Recipient: "agent:agent-a", Body: "alice reacted to your message"},
+		{AgentID: agentB, Recipient: "agent:agent-b", Body: "alice reacted to a message you received"},
+	}
+
+	// 1. Six effective changes within 10 minutes each mint notices for both agents.
+	emojis := []string{"👍", "🚀", "🎉"}
+	step := 0
+	for _, em := range emojis {
+		for _, op := range []store.ReactionOp{store.ReactionOpAdd, store.ReactionOpRemove} {
+			step++
+			ch, err := cs.ApplyReaction(ctx, store.ApplyReactionInput{
+				Op:               op,
+				MessageID:        target.ID,
+				ConversationID:   convID,
+				ConversationKey:  topicID,
+				ProjectID:        projID,
+				Emoji:            em,
+				Actor:            alice,
+				HistoryMsgBody:   fmt.Sprintf("step %d", step),
+				NoticeRecipients: recipients,
+				Now:              t0.Add(time.Duration(step) * 30 * time.Second),
+			})
+			require.NoError(t, err)
+			require.True(t, ch.Changed)
+			require.NotEmpty(t, ch.HistoryMessageID)
+			require.Len(t, ch.NoticeRows, 2, "step %d must mint 2 notices", step)
+			assert.Empty(t, ch.ThrottledRecipients)
+			for _, nr := range ch.NoticeRows {
+				assert.Equal(t, messages.TypeReactionNotice, nr.Type)
+				assert.Equal(t, store.MessageDispatchPending, nr.DispatchState)
+				assert.NotEmpty(t, nr.RecipientID)
+				assert.Equal(t, nr.RecipientID, nr.AgentID)
+			}
+		}
+	}
+
+	// 2. 7th change within 10 minutes: history row minted, notices throttled for both.
+	ch7, err := cs.ApplyReaction(ctx, store.ApplyReactionInput{
+		Op:               store.ReactionOpAdd,
+		MessageID:        target.ID,
+		ConversationID:   convID,
+		ConversationKey:  topicID,
+		ProjectID:        projID,
+		Emoji:            "👀",
+		Actor:            alice,
+		HistoryMsgBody:   "step 7",
+		NoticeRecipients: recipients,
+		Now:              t0.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	require.True(t, ch7.Changed)
+	require.NotEmpty(t, ch7.HistoryMessageID, "7th change must still mint history row")
+	assert.Empty(t, ch7.NoticeRows, "7th change within 10m must mint no notices")
+	assert.ElementsMatch(t, []string{agentA, agentB}, ch7.ThrottledRecipients)
+
+	// 3. No-op add mints neither history nor notice.
+	chNoop, err := cs.ApplyReaction(ctx, store.ApplyReactionInput{
+		Op:               store.ReactionOpAdd,
+		MessageID:        target.ID,
+		ConversationID:   convID,
+		ConversationKey:  topicID,
+		ProjectID:        projID,
+		Emoji:            "👀",
+		Actor:            alice,
+		NoticeRecipients: recipients,
+		Now:              t0.Add(6 * time.Minute),
+	})
+	require.NoError(t, err)
+	assert.False(t, chNoop.Changed)
+	assert.Empty(t, chNoop.HistoryMessageID)
+	assert.Empty(t, chNoop.NoticeRows)
+
+	// 4. After the 10-minute window passes, notices are minted again.
+	chAfter, err := cs.ApplyReaction(ctx, store.ApplyReactionInput{
+		Op:               store.ReactionOpRemove,
+		MessageID:        target.ID,
+		ConversationID:   convID,
+		ConversationKey:  topicID,
+		ProjectID:        projID,
+		Emoji:            "👀",
+		Actor:            alice,
+		HistoryMsgBody:   "after window",
+		NoticeRecipients: []store.ReactionNoticeRecipient{recipients[0]},
+		Now:              t0.Add(15 * time.Minute),
+	})
+	require.NoError(t, err)
+	require.True(t, chAfter.Changed)
+	require.Len(t, chAfter.NoticeRows, 1)
+	assert.Empty(t, chAfter.ThrottledRecipients)
+
+	// 5. Reacting to a TypeReactionNotice row -> ErrReactionInvalidTarget.
+	_, err = cs.ApplyReaction(ctx, store.ApplyReactionInput{
+		Op:              store.ReactionOpAdd,
+		MessageID:       chAfter.NoticeRows[0].ID,
+		ConversationID:  convID,
+		ConversationKey: topicID,
+		ProjectID:       projID,
+		Emoji:           "👍",
+		Actor:           alice,
+		Now:             t0.Add(16 * time.Minute),
+	})
+	assert.ErrorIs(t, err, store.ErrReactionInvalidTarget)
+
+	// 6. ListConversationFeed excludes TypeReactionNotice rows while keeping
+	// target and all 8 TypeReaction history rows.
+	feedPage, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
+		ConversationID: convID,
+		AfterSeq:       0,
+		Limit:          50,
+		Filter:         store.ConversationFeedFilterAll,
+	})
+	require.NoError(t, err)
+	require.Len(t, feedPage.Messages, 9, "feed must include target + 8 TypeReaction rows and 0 TypeReactionNotice rows")
+	for _, m := range feedPage.Messages {
+		assert.NotEqual(t, messages.TypeReactionNotice, m.Type)
+	}
 }
 
 func TestApplyReaction_Guards(t *testing.T) {

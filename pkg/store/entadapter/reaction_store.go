@@ -296,8 +296,10 @@ RETURNING rev`), []any{targetIDStr}, func(rows *entsql.Rows) error {
 		return store.ReactionChange{}, markTransient(fmt.Errorf("apply reaction: create history message: %w", err))
 	}
 
-	// Step 6: Insert webchat_reaction_event link for the history row.
-	// (Step 5 agent notices are P4.)
+	// Step 5 & 6: Insert webchat_reaction_event link for the history row, then
+	// mint one TypeReactionNotice row (DispatchState=pending,
+	// SkipConversationActivity=true) and matching webchat_reaction_event link
+	// per unthrottled notice recipient (design §3.3 & §3.9).
 	var evRes sql.Result
 	evQuery := rebind(`
 INSERT INTO webchat_reaction_event
@@ -307,6 +309,97 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`)
 		historyMsg.ID, historyMsg.ID, targetIDStr, in.Emoji, string(in.Op), in.Actor.Kind, in.Actor.ID,
 	}, &evRes); err != nil {
 		return store.ReactionChange{}, markTransient(fmt.Errorf("apply reaction: insert reaction event: %w", err))
+	}
+
+	var (
+		noticeRows          []*store.Message
+		throttledRecipients []string
+	)
+	if len(in.NoticeRecipients) > 0 {
+		throttleLimit := in.FlapThrottleLimit
+		if throttleLimit <= 0 {
+			throttleLimit = store.DefaultReactionFlapThrottleLimit
+		}
+		throttleWindow := in.FlapThrottleWindow
+		if throttleWindow <= 0 {
+			throttleWindow = store.DefaultReactionFlapThrottleWindow
+		}
+		windowStart := now.Add(-throttleWindow)
+		throttleQuery := `
+SELECT COUNT(*)
+  FROM webchat_reaction_event e
+  JOIN messages m ON m.id = e.message_id
+ WHERE e.actor_kind = ?
+   AND e.actor_id = ?
+   AND e.target_message_id = ?
+   AND m.type = ?
+   AND m.recipient_id = ?
+   AND m.created >= ?`
+		if isPG {
+			throttleQuery = `
+SELECT COUNT(*)
+  FROM webchat_reaction_event e
+  JOIN messages m ON m.id::text = e.message_id
+ WHERE e.actor_kind = $1
+   AND e.actor_id = $2
+   AND e.target_message_id = $3
+   AND m.type = $4
+   AND m.recipient_id = $5
+   AND m.created >= $6`
+		}
+		seenRecip := make(map[string]struct{}, len(in.NoticeRecipients))
+		for _, rec := range in.NoticeRecipients {
+			if rec.AgentID == "" || rec.Recipient == "" {
+				continue
+			}
+			if _, dup := seenRecip[rec.AgentID]; dup {
+				continue
+			}
+			seenRecip[rec.AgentID] = struct{}{}
+
+			var recentCount int
+			if _, err := querySingleRow(ctx, drv, throttleQuery, []any{
+				in.Actor.Kind, in.Actor.ID, targetIDStr, messages.TypeReactionNotice, rec.AgentID, timeArg(drv.Dialect(), windowStart),
+			}, func(rows *entsql.Rows) error {
+				return rows.Scan(&recentCount)
+			}); err != nil {
+				return store.ReactionChange{}, markTransient(fmt.Errorf("apply reaction: check flap throttle: %w", err))
+			}
+			if recentCount >= throttleLimit {
+				throttledRecipients = append(throttledRecipients, rec.AgentID)
+				continue
+			}
+
+			noticeBody := rec.Body
+			if noticeBody == "" {
+				noticeBody = historyBody
+			}
+			noticeMsg := &store.Message{
+				ID:                       uuid.NewString(),
+				ProjectID:                historyProjectID,
+				Sender:                   in.Actor.Ref,
+				SenderID:                 in.Actor.ID,
+				Recipient:                rec.Recipient,
+				RecipientID:              rec.AgentID,
+				AgentID:                  rec.AgentID,
+				Msg:                      noticeBody,
+				Type:                     messages.TypeReactionNotice,
+				DispatchState:            store.MessageDispatchPending,
+				Channel:                  "web",
+				ConversationID:           convIDStr,
+				SkipConversationActivity: true,
+				CreatedAt:                now,
+			}
+			if err := txStore.CreateMessage(ctx, noticeMsg); err != nil {
+				return store.ReactionChange{}, markTransient(fmt.Errorf("apply reaction: create notice message: %w", err))
+			}
+			if err := drv.Exec(ctx, evQuery, []any{
+				noticeMsg.ID, historyMsg.ID, targetIDStr, in.Emoji, string(in.Op), in.Actor.Kind, in.Actor.ID,
+			}, &evRes); err != nil {
+				return store.ReactionChange{}, markTransient(fmt.Errorf("apply reaction: insert notice reaction event: %w", err))
+			}
+			noticeRows = append(noticeRows, noticeMsg)
+		}
 	}
 
 	// Read committed-view summary inside the tx.
@@ -320,17 +413,20 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`)
 	}
 
 	// Wake conversation watch subscribers after commit (best-effort; never
-	// publishes a webchat SSE chat.message.* event).
+	// publishes a webchat SSE chat.message.* event). Only the history row is
+	// announced: notice rows are excluded from watch feeds.
 	if c.MessageStore.publisher != nil {
 		_ = c.MessageStore.publisher.PublishUserMessage(ctx, historyMsg)
 	}
 
 	return store.ReactionChange{
-		Changed:          true,
-		Rev:              newRev,
-		HistoryMessageID: historyMsg.ID,
-		HistoryRow:       historyMsg,
-		Summary:          summary,
+		Changed:             true,
+		Rev:                 newRev,
+		HistoryMessageID:    historyMsg.ID,
+		HistoryRow:          historyMsg,
+		NoticeRows:          noticeRows,
+		ThrottledRecipients: throttledRecipients,
+		Summary:             summary,
 	}, nil
 }
 

@@ -128,7 +128,7 @@ func MapLegacyType(oldType, systemCategory string, hasAddressee bool) (MessageKi
 		return KindText, &intent, nil
 
 	case messages.TypeReaction, messages.TypeReactionNotice:
-		// Hub-minted chat reaction history entry (and reserved P4 notice).
+		// Hub-minted chat reaction history entry or per-recipient push notice.
 		return KindReaction, nil, nil
 
 	default:

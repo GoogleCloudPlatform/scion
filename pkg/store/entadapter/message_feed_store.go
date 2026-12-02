@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conversation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -144,6 +145,7 @@ func (s *MessageStore) ListConversationFeed(ctx context.Context, q store.Convers
 			message.ConversationIDEQ(cid),
 			message.ConversationSeqGT(q.AfterSeq),
 			message.ConversationSeqLTE(head),
+			message.TypeNEQ(messages.TypeReactionNotice),
 		)
 
 	switch filter {

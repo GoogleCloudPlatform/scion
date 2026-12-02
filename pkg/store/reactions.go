@@ -32,6 +32,12 @@ type ReactionOp string
 const (
 	ReactionOpAdd    ReactionOp = "add"
 	ReactionOpRemove ReactionOp = "remove"
+
+	// DefaultReactionFlapThrottleLimit is the maximum number of reaction
+	// notices minted per (reactor, target, recipient) within
+	// DefaultReactionFlapThrottleWindow (design §3.9).
+	DefaultReactionFlapThrottleLimit  = 6
+	DefaultReactionFlapThrottleWindow = 10 * time.Minute
 )
 
 // Sentinel errors returned by ReactionWriter.ApplyReaction.
@@ -52,28 +58,41 @@ type ReactionActor struct {
 	Ref  string // display snapshot, e.g. "user:alice@example.com"
 }
 
+// ReactionNoticeRecipient identifies one agent that should receive a
+// hub-minted TypeReactionNotice row when ApplyReaction succeeds (design §3.9).
+type ReactionNoticeRecipient struct {
+	AgentID   string // recipient agent UUID (sets RecipientID and AgentID)
+	Recipient string // canonical recipient ref, e.g. "agent:<slug>"
+	Body      string // stored fallback notice body (contains no target content)
+}
+
 // ApplyReactionInput describes one atomic reaction add or remove.
 type ApplyReactionInput struct {
-	Op              ReactionOp
-	MessageID       string // target message UUID
-	ConversationID  string // expected conversation UUID
-	ConversationKey string // "dm:..." or topic UUID (empty when unknown for group convs)
-	ProjectID       string // empty for cross-project DMs
-	Channel         string // optional channel constraint (empty matches any)
-	Emoji           string // canonical glyph from allowlist
-	EmojiName       string // shortcode name from allowlist
-	Actor           ReactionActor
-	HistoryMsgBody  string    // human-readable body for TypeReaction history row (no target content)
-	Now             time.Time // optional timestamp; defaults to UTC now truncated to microsecond
+	Op                 ReactionOp
+	MessageID          string // target message UUID
+	ConversationID     string // expected conversation UUID
+	ConversationKey    string // "dm:..." or topic UUID (empty when unknown for group convs)
+	ProjectID          string // empty for cross-project DMs
+	Channel            string // optional channel constraint (empty matches any)
+	Emoji              string // canonical glyph from allowlist
+	EmojiName          string // shortcode name from allowlist
+	Actor              ReactionActor
+	HistoryMsgBody     string                    // human-readable body for TypeReaction history row (no target content)
+	NoticeRecipients   []ReactionNoticeRecipient // optional per-recipient notices to mint in step 5
+	FlapThrottleLimit  int                       // max notices per (actor, target, recipient) per window; defaults to DefaultReactionFlapThrottleLimit
+	FlapThrottleWindow time.Duration             // sliding window for flap throttle; defaults to DefaultReactionFlapThrottleWindow
+	Now                time.Time                 // optional timestamp; defaults to UTC now truncated to microsecond
 }
 
 // ReactionChange is the outcome of ApplyReaction.
 type ReactionChange struct {
-	Changed          bool
-	Rev              int64
-	HistoryMessageID string
-	HistoryRow       *Message
-	Summary          MessageReactions
+	Changed             bool
+	Rev                 int64
+	HistoryMessageID    string
+	HistoryRow          *Message
+	NoticeRows          []*Message // newly minted TypeReactionNotice rows (DispatchState=pending)
+	ThrottledRecipients []string   // agent IDs skipped by the flap throttle
+	Summary             MessageReactions
 }
 
 // ReactionWriter persists atomic reaction mutations (state + rev + history row

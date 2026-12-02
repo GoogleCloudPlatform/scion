@@ -560,9 +560,13 @@ func TestClosedEnumSweep_BoundaryAndProjection(t *testing.T) {
 			if mt == messages.TypeSystem {
 				in.Metadata = map[string]string{"system_category": messages.SystemCategoryDeliveryFailed}
 			}
-			if mt == messages.TypeReaction {
+			if mt == messages.TypeReaction || mt == messages.TypeReactionNotice {
+				rt := rulefacts.ReactionTypeAdded
+				if mt == messages.TypeReactionNotice {
+					rt = rulefacts.ReactionTypeNotice
+				}
 				in.Reaction = &rulefacts.ReactionInput{
-					Type:            rulefacts.ReactionTypeAdded,
+					Type:            rt,
 					Emoji:           "👍",
 					EmojiName:       "+1",
 					TargetMessageID: "msg-target-1",
