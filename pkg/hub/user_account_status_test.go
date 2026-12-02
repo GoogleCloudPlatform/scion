@@ -467,6 +467,7 @@ func TestUserAccountActive_MatchesActiveUserPredicate(t *testing.T) {
 		store.UserStatusPending,
 		store.UserStatusDeleting,
 		"disabled",
+		"ACTIVE",
 		"",
 		"status-added-later",
 	} {
