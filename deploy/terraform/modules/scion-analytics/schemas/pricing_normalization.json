@@ -1,0 +1,32 @@
+[
+  {
+    "name": "snapshot_date",
+    "type": "DATE",
+    "mode": "REQUIRED",
+    "description": "Snapshot effective date (YYYY-MM-DD) this normalization rule belongs to."
+  },
+  {
+    "name": "rule_type",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Rule kind: strip_provider_prefix, strip_suffix, or service_tier_synonym."
+  },
+  {
+    "name": "raw_value",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Prefix (ending in '/'), suffix (e.g. '[1m]'), or raw service_tier string (including '')."
+  },
+  {
+    "name": "canonical_value",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Canonical target service_tier for service_tier_synonym rules; NULL for strip rules."
+  },
+  {
+    "name": "rule_order",
+    "type": "INTEGER",
+    "mode": "REQUIRED",
+    "description": "1-based deterministic evaluation order matching the snapshot JSON."
+  }
+]

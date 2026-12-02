@@ -1,0 +1,98 @@
+[
+  {
+    "name": "model_key",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Canonical lowercase model identifier this operator override applies to."
+  },
+  {
+    "name": "provider",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Provider name for the override row."
+  },
+  {
+    "name": "service_tier",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Canonical lowercase service tier (default, priority, flex; never standard)."
+  },
+  {
+    "name": "context_tier_threshold_tokens",
+    "type": "INTEGER",
+    "mode": "REQUIRED",
+    "description": "0 for base tier, or N*1000 matched when context_input_total > threshold."
+  },
+  {
+    "name": "effective_from",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "Inclusive UTC start timestamp of the override window."
+  },
+  {
+    "name": "effective_to",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "Exclusive UTC end timestamp of the override window (NULL = open-ended)."
+  },
+  {
+    "name": "input_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "REQUIRED",
+    "description": "Exact USD per 1,000,000 input tokens."
+  },
+  {
+    "name": "output_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "REQUIRED",
+    "description": "Exact USD per 1,000,000 output tokens."
+  },
+  {
+    "name": "cache_read_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "NULLABLE",
+    "description": "Exact USD per 1,000,000 cache read tokens (NULL when absent; never synthesized)."
+  },
+  {
+    "name": "cache_write_5m_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "NULLABLE",
+    "description": "Exact USD per 1,000,000 5-minute cache write tokens (NULL when absent; never synthesized)."
+  },
+  {
+    "name": "cache_write_1h_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "NULLABLE",
+    "description": "Exact USD per 1,000,000 1-hour cache write tokens (NULL when absent; never synthesized)."
+  },
+  {
+    "name": "speed_multiplier",
+    "type": "BIGNUMERIC",
+    "mode": "NULLABLE",
+    "description": "Optional positive multiplier for speed-tier overrides (NULL treated as 1)."
+  },
+  {
+    "name": "pricing_source",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Pricing source label (operator_override)."
+  },
+  {
+    "name": "priority",
+    "type": "INTEGER",
+    "mode": "REQUIRED",
+    "description": "Override priority (must be >= 100 to take precedence over reported and catalog)."
+  },
+  {
+    "name": "notes",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Optional operator audit note (e.g. negotiated discount or contract reference)."
+  },
+  {
+    "name": "updated_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "Optional operator timestamp when the override row was inserted or updated."
+  }
+]

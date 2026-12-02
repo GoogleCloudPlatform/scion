@@ -426,3 +426,11 @@ variable "warehouse_curated_partition_expiration_ms" {
     error_message = "warehouse_curated_partition_expiration_ms must be null or an integer >= 86400000 (1 day)."
   }
 }
+
+# --- BigQuery pricing layer inputs (P8.3b) ---
+
+variable "pricing_snapshots_dir" {
+  description = "Optional path to the directory containing immutable pricing snapshot JSON files (<YYYY-MM-DD>.json). Defaults to pkg/pricing/snapshots in this repository."
+  type        = string
+  default     = null
+}

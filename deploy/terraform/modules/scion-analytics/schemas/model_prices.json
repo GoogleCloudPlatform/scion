@@ -1,0 +1,80 @@
+[
+  {
+    "name": "snapshot_date",
+    "type": "DATE",
+    "mode": "REQUIRED",
+    "description": "Snapshot effective date (YYYY-MM-DD) this price row belongs to."
+  },
+  {
+    "name": "model_key",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Canonical lowercase model identifier (e.g. claude-sonnet-4-6, gpt-5.4)."
+  },
+  {
+    "name": "provider",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "First-party provider name (anthropic, openai, gemini, vertex_ai, xai, meta)."
+  },
+  {
+    "name": "service_tier",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Canonical service tier (default, priority, flex)."
+  },
+  {
+    "name": "context_tier_threshold_tokens",
+    "type": "INTEGER",
+    "mode": "REQUIRED",
+    "description": "0 for base tier, or N*1000 matched when context_input_total > threshold."
+  },
+  {
+    "name": "input_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "REQUIRED",
+    "description": "Exact USD per 1,000,000 input tokens."
+  },
+  {
+    "name": "output_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "REQUIRED",
+    "description": "Exact USD per 1,000,000 output tokens."
+  },
+  {
+    "name": "cache_read_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "NULLABLE",
+    "description": "Exact USD per 1,000,000 cache read tokens (NULL when absent; never synthesized)."
+  },
+  {
+    "name": "cache_write_5m_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "NULLABLE",
+    "description": "Exact USD per 1,000,000 5-minute cache write tokens (NULL when absent; never synthesized)."
+  },
+  {
+    "name": "cache_write_1h_per_1m",
+    "type": "BIGNUMERIC",
+    "mode": "NULLABLE",
+    "description": "Exact USD per 1,000,000 1-hour cache write tokens (NULL when absent; never synthesized)."
+  },
+  {
+    "name": "speed_multiplier",
+    "type": "BIGNUMERIC",
+    "mode": "NULLABLE",
+    "description": "Optional positive multiplier for speed-tier rows (NULL treated as 1)."
+  },
+  {
+    "name": "pricing_source",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Row pricing source (litellm for snapshot rows)."
+  },
+  {
+    "name": "priority",
+    "type": "INTEGER",
+    "mode": "REQUIRED",
+    "description": "Row precedence priority (10 for snapshot rows)."
+  }
+]

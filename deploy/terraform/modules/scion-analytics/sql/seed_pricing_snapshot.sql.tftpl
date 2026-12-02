@@ -1,0 +1,203 @@
+-- Idempotent per-snapshot seed for BigQuery pricing catalog tables
+-- (contract C6, C7 P8.3b; source of truth: pkg/pricing/snapshots/${snapshot_date}.json).
+--
+-- Generated directly from the immutable snapshot JSON by Terraform templatefile().
+-- Uses scoped MERGE statements inside a single transaction so re-runs are
+-- idempotent, never touch other snapshots, and never touch operator rows in
+-- model_price_overrides.
+
+BEGIN TRANSACTION;
+
+-- 1. pricing_snapshots (provenance & attribution)
+MERGE `${project_id}.${dataset_id}.pricing_snapshots` AS T
+USING (
+  SELECT
+    DATE '${snapshot_date}' AS snapshot_date,
+    ${schema_version} AS schema_version,
+    '${replace(replace(source.name, "\\", "\\\\"), "'", "\\'")}' AS source_name,
+    '${replace(replace(source.repository, "\\", "\\\\"), "'", "\\'")}' AS source_repository,
+    '${replace(replace(source.file, "\\", "\\\\"), "'", "\\'")}' AS source_file,
+    '${replace(replace(source.commit_sha, "\\", "\\\\"), "'", "\\'")}' AS source_commit_sha,
+    '${replace(replace(source.retrieved_at, "\\", "\\\\"), "'", "\\'")}' AS retrieved_at,
+    '${replace(replace(source.license, "\\", "\\\\"), "'", "\\'")}' AS license,
+    '${replace(replace(source.attribution, "\\", "\\\\"), "'", "\\'")}' AS attribution
+) AS S
+ON T.snapshot_date = S.snapshot_date
+WHEN MATCHED THEN
+  UPDATE SET
+    schema_version = S.schema_version,
+    source_name = S.source_name,
+    source_repository = S.source_repository,
+    source_file = S.source_file,
+    source_commit_sha = S.source_commit_sha,
+    retrieved_at = S.retrieved_at,
+    license = S.license,
+    attribution = S.attribution
+WHEN NOT MATCHED BY TARGET THEN
+  INSERT (
+    snapshot_date, schema_version, source_name, source_repository, source_file,
+    source_commit_sha, retrieved_at, license, attribution
+  )
+  VALUES (
+    S.snapshot_date, S.schema_version, S.source_name, S.source_repository, S.source_file,
+    S.source_commit_sha, S.retrieved_at, S.license, S.attribution
+  );
+
+-- 2. model_prices (exact BIGNUMERIC USD per 1M tokens)
+MERGE `${project_id}.${dataset_id}.model_prices` AS T
+USING (
+  SELECT
+    DATE '${snapshot_date}' AS snapshot_date,
+    r.model_key,
+    r.provider,
+    r.service_tier,
+    r.context_tier_threshold_tokens,
+    r.input_per_1m,
+    r.output_per_1m,
+    r.cache_read_per_1m,
+    r.cache_write_5m_per_1m,
+    r.cache_write_1h_per_1m,
+    r.speed_multiplier,
+    r.pricing_source,
+    r.priority
+  FROM UNNEST(ARRAY<STRUCT<
+    model_key STRING,
+    provider STRING,
+    service_tier STRING,
+    context_tier_threshold_tokens INT64,
+    input_per_1m BIGNUMERIC,
+    output_per_1m BIGNUMERIC,
+    cache_read_per_1m BIGNUMERIC,
+    cache_write_5m_per_1m BIGNUMERIC,
+    cache_write_1h_per_1m BIGNUMERIC,
+    speed_multiplier BIGNUMERIC,
+    pricing_source STRING,
+    priority INT64
+  >>[
+%{ for idx, p in prices ~}
+    STRUCT(
+      '${replace(replace(p.model_key, "\\", "\\\\"), "'", "\\'")}',
+      '${replace(replace(p.provider, "\\", "\\\\"), "'", "\\'")}',
+      '${replace(replace(p.service_tier, "\\", "\\\\"), "'", "\\'")}',
+      ${p.context_tier_threshold_tokens},
+      CAST('${p.input}' AS BIGNUMERIC),
+      CAST('${p.output}' AS BIGNUMERIC),
+      %{ if p.cache_read != null }CAST('${p.cache_read}' AS BIGNUMERIC)%{ else }CAST(NULL AS BIGNUMERIC)%{ endif },
+      %{ if p.cache_write_5m != null }CAST('${p.cache_write_5m}' AS BIGNUMERIC)%{ else }CAST(NULL AS BIGNUMERIC)%{ endif },
+      %{ if p.cache_write_1h != null }CAST('${p.cache_write_1h}' AS BIGNUMERIC)%{ else }CAST(NULL AS BIGNUMERIC)%{ endif },
+      %{ if try(p.speed_multiplier, null) != null }CAST('${p.speed_multiplier}' AS BIGNUMERIC)%{ else }CAST(NULL AS BIGNUMERIC)%{ endif },
+      '${replace(replace(p.pricing_source, "\\", "\\\\"), "'", "\\'")}',
+      ${p.priority}
+    )%{ if idx < length(prices) - 1 },%{ endif }
+%{ endfor ~}
+  ]) AS r
+) AS S
+ON T.snapshot_date = S.snapshot_date
+  AND T.model_key = S.model_key
+  AND T.service_tier = S.service_tier
+  AND T.context_tier_threshold_tokens = S.context_tier_threshold_tokens
+  AND T.priority = S.priority
+WHEN MATCHED THEN
+  UPDATE SET
+    provider = S.provider,
+    input_per_1m = S.input_per_1m,
+    output_per_1m = S.output_per_1m,
+    cache_read_per_1m = S.cache_read_per_1m,
+    cache_write_5m_per_1m = S.cache_write_5m_per_1m,
+    cache_write_1h_per_1m = S.cache_write_1h_per_1m,
+    speed_multiplier = S.speed_multiplier,
+    pricing_source = S.pricing_source
+WHEN NOT MATCHED BY TARGET THEN
+  INSERT (
+    snapshot_date, model_key, provider, service_tier, context_tier_threshold_tokens,
+    input_per_1m, output_per_1m, cache_read_per_1m, cache_write_5m_per_1m,
+    cache_write_1h_per_1m, speed_multiplier, pricing_source, priority
+  )
+  VALUES (
+    S.snapshot_date, S.model_key, S.provider, S.service_tier, S.context_tier_threshold_tokens,
+    S.input_per_1m, S.output_per_1m, S.cache_read_per_1m, S.cache_write_5m_per_1m,
+    S.cache_write_1h_per_1m, S.speed_multiplier, S.pricing_source, S.priority
+  )
+WHEN NOT MATCHED BY SOURCE AND T.snapshot_date = DATE '${snapshot_date}' THEN
+  DELETE;
+
+-- 3. model_aliases
+MERGE `${project_id}.${dataset_id}.model_aliases` AS T
+USING (
+  SELECT
+    DATE '${snapshot_date}' AS snapshot_date,
+    r.alias,
+    r.model_key
+  FROM UNNEST(ARRAY<STRUCT<alias STRING, model_key STRING>>[
+%{ for idx, a in model_aliases ~}
+    STRUCT(
+      '${replace(replace(a.alias, "\\", "\\\\"), "'", "\\'")}',
+      '${replace(replace(a.model_key, "\\", "\\\\"), "'", "\\'")}'
+    )%{ if idx < length(model_aliases) - 1 },%{ endif }
+%{ endfor ~}
+  ]) AS r
+) AS S
+ON T.snapshot_date = S.snapshot_date
+  AND T.alias = S.alias
+WHEN MATCHED THEN
+  UPDATE SET model_key = S.model_key
+WHEN NOT MATCHED BY TARGET THEN
+  INSERT (snapshot_date, alias, model_key)
+  VALUES (S.snapshot_date, S.alias, S.model_key)
+WHEN NOT MATCHED BY SOURCE AND T.snapshot_date = DATE '${snapshot_date}' THEN
+  DELETE;
+
+-- 4. pricing_normalization (data-driven prefixes, suffixes, service-tier synonyms)
+MERGE `${project_id}.${dataset_id}.pricing_normalization` AS T
+USING (
+  SELECT
+    DATE '${snapshot_date}' AS snapshot_date,
+    r.rule_type,
+    r.raw_value,
+    r.canonical_value,
+    r.rule_order
+  FROM UNNEST(ARRAY<STRUCT<rule_type STRING, raw_value STRING, canonical_value STRING, rule_order INT64>>[
+%{ for idx, n in normalization_rows ~}
+    STRUCT(
+      '${replace(replace(n.rule_type, "\\", "\\\\"), "'", "\\'")}',
+      '${replace(replace(n.raw_value, "\\", "\\\\"), "'", "\\'")}',
+      %{ if n.canonical_value != null }'${replace(replace(n.canonical_value, "\\", "\\\\"), "'", "\\'")}'%{ else }CAST(NULL AS STRING)%{ endif },
+      ${n.rule_order}
+    )%{ if idx < length(normalization_rows) - 1 },%{ endif }
+%{ endfor ~}
+  ]) AS r
+) AS S
+ON T.snapshot_date = S.snapshot_date
+  AND T.rule_type = S.rule_type
+  AND T.raw_value = S.raw_value
+WHEN MATCHED THEN
+  UPDATE SET
+    canonical_value = S.canonical_value,
+    rule_order = S.rule_order
+WHEN NOT MATCHED BY TARGET THEN
+  INSERT (snapshot_date, rule_type, raw_value, canonical_value, rule_order)
+  VALUES (S.snapshot_date, S.rule_type, S.raw_value, S.canonical_value, S.rule_order)
+WHEN NOT MATCHED BY SOURCE AND T.snapshot_date = DATE '${snapshot_date}' THEN
+  DELETE;
+
+-- 5. unpriceable_models
+MERGE `${project_id}.${dataset_id}.unpriceable_models` AS T
+USING (
+  SELECT
+    DATE '${snapshot_date}' AS snapshot_date,
+    r.model_key
+  FROM UNNEST(ARRAY<STRUCT<model_key STRING>>[
+%{ for idx, m in unpriceable_models ~}
+    STRUCT('${replace(replace(m, "\\", "\\\\"), "'", "\\'")}')%{ if idx < length(unpriceable_models) - 1 },%{ endif }
+%{ endfor ~}
+  ]) AS r
+) AS S
+ON T.snapshot_date = S.snapshot_date
+  AND T.model_key = S.model_key
+WHEN NOT MATCHED BY TARGET THEN
+  INSERT (snapshot_date, model_key)
+  VALUES (S.snapshot_date, S.model_key)
+WHEN NOT MATCHED BY SOURCE AND T.snapshot_date = DATE '${snapshot_date}' THEN
+  DELETE;
+
+COMMIT TRANSACTION;
