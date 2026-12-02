@@ -4829,6 +4829,22 @@ func (s *Server) enrichAgentRuntime(ctx context.Context, agent *store.Agent) {
 	}
 }
 
+// enrichAgentProjectSlug fills agent.ProjectSlug from the project record when
+// none is set. Like enrichAgentRuntime, it is for raw (otherwise unenriched)
+// reads published as SSE events (ptone/scion#3083), since ProjectSlug is not
+// persisted on the agent row.
+func (s *Server) enrichAgentProjectSlug(ctx context.Context, agent *store.Agent) {
+	if agent == nil || agent.ProjectSlug != "" || agent.ProjectID == "" {
+		return
+	}
+	p, err := s.store.GetProject(ctx, agent.ProjectID)
+	if err != nil {
+		s.agentLifecycleLog.Debug("failed to get project for slug enrichment", "agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
+		return
+	}
+	agent.ProjectSlug = p.Slug
+}
+
 // enrichAgent populates Project, ProjectSlug and RuntimeBrokerName fields for a single agent.
 // project and broker parameters are optional pre-fetched values to avoid redundant lookups.
 func (s *Server) enrichAgent(ctx context.Context, agent *store.Agent, project *store.Project, broker *store.RuntimeBroker) {

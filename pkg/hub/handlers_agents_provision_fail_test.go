@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -149,6 +150,15 @@ func TestCreateAgent_ProvisionedFlagAndProjectSlug(t *testing.T) {
 		disp := &skillFailDispatcher{}
 		srv, _, project := setupCreateAgentServer(t, disp)
 
+		pub := NewChannelEventPublisher()
+		srv.SetEventPublisher(pub)
+		t.Cleanup(pub.Close)
+
+		agentCh, unsubAgent := pub.Subscribe("agent.*.created")
+		defer unsubAgent()
+		projectCh, unsubProject := pub.Subscribe("project." + project.ID + ".agent.created")
+		defer unsubProject()
+
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
 			Name:          "po-ok-agent",
 			ProjectID:     project.ID,
@@ -166,6 +176,31 @@ func TestCreateAgent_ProvisionedFlagAndProjectSlug(t *testing.T) {
 		assert.True(t, *resp.Provisioned)
 		require.NotNil(t, resp.Agent)
 		assert.Equal(t, project.Slug, resp.Agent.ProjectSlug)
+
+		// Verify SSE agent.created and project.<id>.agent.created events carry projectSlug (ptone/scion#3083).
+		for _, tc := range []struct {
+			name    string
+			ch      <-chan Event
+			subject string
+		}{
+			{"agent.created", agentCh, "agent." + resp.Agent.ID + ".created"},
+			{"project.agent.created", projectCh, "project." + project.ID + ".agent.created"},
+		} {
+			select {
+			case evt := <-tc.ch:
+				assert.Equal(t, tc.subject, evt.Subject)
+				var rawEvt map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(evt.Data, &rawEvt))
+				assert.Equal(t, `"`+project.Slug+`"`, string(rawEvt["projectSlug"]), "%s raw JSON must carry projectSlug", tc.name)
+
+				var data AgentCreatedEvent
+				require.NoError(t, json.Unmarshal(evt.Data, &data))
+				assert.Equal(t, project.Slug, data.ProjectSlug, tc.name)
+				assert.True(t, data.ProvisionedOnly, tc.name)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timeout waiting for %s event", tc.name)
+			}
+		}
 	})
 
 	t.Run("provision-only failure sets provisioned false and keeps warning", func(t *testing.T) {

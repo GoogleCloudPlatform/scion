@@ -67,6 +67,7 @@ func (s *Server) publishAgentCreatedIfLive(ctx context.Context, agent *store.Age
 		s.agentLifecycleLog.Warn("failed to re-read agent before created publish",
 			"agent_id", agent.ID, "error", err)
 		s.enrichAgentRuntime(ctx, agent)
+		s.enrichAgentProjectSlug(ctx, agent)
 		s.events.PublishAgentCreated(ctx, agent)
 		return true
 	}
@@ -76,7 +77,11 @@ func (s *Server) publishAgentCreatedIfLive(ctx context.Context, agent *store.Age
 			"deletion_state", fresh.DeletionState, "deletion_claim", fresh.DeletionClaim)
 		return false
 	}
+	if fresh.ProjectSlug == "" && agent.ProjectSlug != "" {
+		fresh.ProjectSlug = agent.ProjectSlug
+	}
 	s.enrichAgentRuntime(ctx, fresh)
+	s.enrichAgentProjectSlug(ctx, fresh)
 	s.events.PublishAgentCreated(ctx, fresh)
 	return true
 }
