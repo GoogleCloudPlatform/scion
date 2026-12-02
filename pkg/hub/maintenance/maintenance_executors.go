@@ -860,7 +860,7 @@ func (e *RebuildServerExecutor) persistUnitStatus(ctx context.Context, logger io
 	log := logging.Subsystem("hub.maintenance.rebuild-server")
 	defer func() {
 		if r := recover(); r != nil {
-			log.Warn("Recording the systemd unit status panicked", "panic", fmt.Sprint(r))
+			log.Warn("Recording the systemd unit status panicked", "panic_type", fmt.Sprintf("%T", r))
 			_, _ = fmt.Fprintf(logger, "Warning: could not record the systemd unit status: internal error\n\n")
 		}
 	}()
