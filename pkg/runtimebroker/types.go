@@ -189,6 +189,10 @@ type BrokerCapabilities struct {
 	// dispatch an agent with a matching skill ref to a broker that does not
 	// advertise the provider.
 	SCMSkillProviders []string `json:"scmSkillProviders,omitempty"`
+	// CaptureHold indicates this broker honours the captureHold delete query
+	// parameter and retains agent files with 409 capture_pending when
+	// unshipped trajectory capture remains (ptone/scion#10610).
+	CaptureHold bool `json:"captureHold,omitempty"`
 }
 
 // ProjectInfo is a summary of a project registered on this broker.

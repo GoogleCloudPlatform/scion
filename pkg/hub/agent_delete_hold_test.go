@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -97,6 +98,7 @@ func seedCaptureHoldAgent(t *testing.T, st store.Store, policy string, brokerOnl
 		Slug:          "hold-broker-" + brokerID[:8],
 		Status:        status,
 		LastHeartbeat: time.Now().UTC(),
+		Capabilities:  &store.BrokerCapabilities{CaptureHold: true},
 	}))
 	proj := &store.Project{
 		ID:   api.NewUUID(),
@@ -1749,4 +1751,274 @@ func TestAgentDeleteHold_ReleasesActiveQuotasAndAllowsNewAgentAtLimit(t *testing
 	assert.NoError(t, err, "non-held running agent broker reservation unchanged")
 	_, err = st.GetActiveReservation(ctx, projDef.ID, ag2.ID)
 	assert.NoError(t, err, "non-held running agent project reservation unchanged")
+}
+
+// TestCaptureHold_BrokerCapabilityGate verifies rollout-skew protection
+// (ptone/scion#10610 item 1):
+//   - A capable broker (Capabilities.CaptureHold=true) receives captureHold deletes normally.
+//   - An incapable broker (Capabilities nil or CaptureHold=false) is refused with 412
+//     unsupported_capability without dispatching to the broker, preventing silent hold loss.
+//   - Non-captureHold deletes (experiment off, policy metadata_only, deleteFiles=false,
+//     or authorized force=true) are unaffected.
+//   - Held-delete retries and retained-files purge also refuse to dispatch to an incapable
+//     broker and preserve the hold / soft-deleted record.
+//   - HTTPAgentDispatcher.DispatchAgentDelete enforces the same backstop directly.
+//   - Registration capability string parsing accepts captureHold / capture_hold.
+func TestCaptureHold_BrokerCapabilityGate(t *testing.T) {
+	setBrokerCaptureHold := func(t *testing.T, st store.Store, brokerID string, caps *store.BrokerCapabilities) {
+		t.Helper()
+		b, err := st.GetRuntimeBroker(context.Background(), brokerID)
+		require.NoError(t, err)
+		b.Capabilities = caps
+		require.NoError(t, st.UpdateRuntimeBroker(context.Background(), b))
+	}
+
+	t.Run("incapable broker (nil and false capabilities) refused with 412 and no dispatch", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			caps *store.BrokerCapabilities
+		}{
+			{"nil capabilities", nil},
+			{"captureHold false", &store.BrokerCapabilities{Sync: true, CaptureHold: false}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv, st, disp := newCaptureHoldTestServer(t, true)
+				_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+				setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, tc.caps)
+
+				req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+				req.Header.Set("Authorization", "Bearer "+testDevToken)
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+
+				require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
+				var errResp ErrorResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+				assert.Equal(t, ErrCodeUnsupportedCapability, errResp.Error.Code)
+				assert.Equal(t, "captureHold", errResp.Error.Details["capability"])
+				assert.Equal(t, ag.RuntimeBrokerID, errResp.Error.Details["brokerId"])
+				assert.Equal(t, 0, disp.deleteCalls, "incapable broker must never receive a captureHold delete dispatch")
+
+				after, err := st.GetAgent(context.Background(), ag.ID)
+				require.NoError(t, err)
+				assert.Equal(t, string(state.PhaseRunning), after.Phase)
+				assert.Equal(t, store.DeletionStateNone, after.DeletionState)
+			})
+		}
+	})
+
+	t.Run("capable broker receives captureHold delete normally", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		disp.deleteErr = capturePendingBrokerErr(512, 1, "upload_failed")
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, disp.deleteCalls)
+		assert.True(t, disp.lastCaptureHold)
+	})
+
+	t.Run("non-captureHold deletes on incapable broker are unaffected", func(t *testing.T) {
+		t.Run("experiment off", func(t *testing.T) {
+			srv, st, disp := newCaptureHoldTestServer(t, false)
+			_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+			setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, nil)
+
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+			assert.Equal(t, 1, disp.deleteCalls)
+			assert.False(t, disp.lastCaptureHold)
+		})
+
+		t.Run("policy metadata_only", func(t *testing.T) {
+			srv, st, disp := newCaptureHoldTestServer(t, true)
+			_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyMetadataOnly, true)
+			setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, nil)
+
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+			assert.Equal(t, 1, disp.deleteCalls)
+			assert.False(t, disp.lastCaptureHold)
+		})
+
+		t.Run("deleteFiles false", func(t *testing.T) {
+			srv, st, disp := newCaptureHoldTestServer(t, true)
+			_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+			setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, nil)
+
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?deleteFiles=false", nil)
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+			assert.Equal(t, 1, disp.deleteCalls)
+			assert.False(t, disp.lastCaptureHold)
+		})
+
+		t.Run("authorized force delete records gap and dispatches without captureHold", func(t *testing.T) {
+			srv, st, disp := newCaptureHoldTestServer(t, true)
+			_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+			setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, nil)
+
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true&reason=old_broker", nil)
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+			assert.Equal(t, 1, disp.deleteCalls)
+			assert.False(t, disp.lastCaptureHold)
+			assert.True(t, disp.lastForceDelete)
+
+			gap, err := st.LatestTrajectoryHarvest(context.Background(), ag.ID, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+			require.NoError(t, err)
+			require.NotNil(t, gap)
+			assert.Equal(t, "capture_gap", gap.ErrorCode)
+			assert.Equal(t, "old_broker", gap.Error)
+		})
+	})
+
+	t.Run("held-delete retry keeps hold when broker loses captureHold capability", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		disp.deleteErr = capturePendingBrokerErr(256, 1, "transient")
+
+		// First delete puts the agent under hold while broker is capable.
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		require.Equal(t, 1, disp.deleteCalls)
+
+		// Broker downgrades (loses captureHold), and retry timer becomes due.
+		setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, &store.BrokerCapabilities{CaptureHold: false})
+		past := time.Now().UTC().Add(-time.Minute)
+		n, err := st.UpdateAgentDeletion(context.Background(), ag.ID,
+			store.DeletionPredicate{States: []string{store.DeletionStateHeld}, DeletedAtNull: true},
+			store.DeletionFields{NextRetryAt: &past},
+		)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		disp.deleteErr = nil
+		srv.runDeletionHoldRetryTick(context.Background())
+
+		assert.Equal(t, 1, disp.deleteCalls, "downgraded broker must not be dispatched during hold retry")
+		after, err := st.GetAgent(context.Background(), ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeletionStateHeld, after.DeletionState)
+		assert.Equal(t, store.DeletionCodeCapturePending, after.DeletionCode)
+		assert.Contains(t, after.DeletionError, ErrCodeUnsupportedCapability)
+		assert.Equal(t, 2, after.DeletionRetryCount)
+	})
+
+	t.Run("retained-files purge refuses incapable broker when captureHold applies", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, nil)
+
+		deletedAt := time.Now().UTC().Add(-48 * time.Hour)
+		n, err := st.UpdateAgentDeletion(context.Background(), ag.ID,
+			store.DeletionPredicate{DeletedAtNull: true},
+			store.DeletionFields{DeletedAt: &deletedAt},
+		)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		purged, err := srv.purgeExpiredAgents(context.Background(), time.Now().UTC())
+		require.NoError(t, err)
+		assert.Equal(t, 0, purged)
+		assert.Equal(t, 0, disp.deleteCalls, "retained-files purge must not dispatch captureHold to incapable broker")
+
+		// Still present in store.
+		still, err := st.GetAgent(context.Background(), ag.ID)
+		require.NoError(t, err)
+		assert.False(t, still.DeletedAt.IsZero())
+
+		// Upgrading the broker allows the purge to dispatch with captureHold=true.
+		setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, &store.BrokerCapabilities{CaptureHold: true})
+		purged, err = srv.purgeExpiredAgents(context.Background(), time.Now().UTC())
+		require.NoError(t, err)
+		assert.Equal(t, 1, purged)
+		assert.Equal(t, 1, disp.deleteCalls)
+		assert.True(t, disp.lastCaptureHold)
+	})
+
+	t.Run("HTTPAgentDispatcher backstop refuses captureHold to incapable broker", func(t *testing.T) {
+		_, st, _ := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, nil)
+
+		httpDisp := NewHTTPAgentDispatcher(st, false, nil)
+		err := httpDisp.DispatchAgentDelete(withCaptureHold(context.Background()), ag, true, false, false, time.Time{})
+		var refusal *RuntimeTargetRefusal
+		require.ErrorAs(t, err, &refusal, "expected RuntimeTargetRefusal, got %v", err)
+		assert.Equal(t, http.StatusPreconditionFailed, refusal.Status)
+		assert.Equal(t, ErrCodeUnsupportedCapability, refusal.Code)
+		assert.Equal(t, "captureHold", refusal.Details["capability"])
+	})
+
+	t.Run("missing broker propagates store.ErrNotFound instead of 412 upgrade refusal", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		require.NoError(t, st.DeleteRuntimeBroker(context.Background(), ag.RuntimeBrokerID))
+
+		err := srv.checkBrokerCaptureHoldCapability(context.Background(), ag)
+		require.ErrorIs(t, err, store.ErrNotFound)
+		var refusal *RuntimeTargetRefusal
+		assert.False(t, errors.As(err, &refusal), "missing broker must not be reported as 412 unsupported_capability")
+
+		httpDisp := NewHTTPAgentDispatcher(st, false, nil)
+		dispErr := httpDisp.DispatchAgentDelete(withCaptureHold(context.Background()), ag, true, false, false, time.Time{})
+		require.ErrorIs(t, dispErr, store.ErrNotFound)
+		assert.False(t, errors.As(dispErr, &refusal))
+		assert.Equal(t, 0, disp.deleteCalls)
+	})
+
+	t.Run("execDispatchDelete refuses CaptureHold=true against incapable broker", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		setBrokerCaptureHold(t, st, ag.RuntimeBrokerID, nil)
+
+		rawArgsBytes, err := json.Marshal(&DeleteDispatchArgs{
+			DeleteFiles: true,
+			CaptureHold: true,
+			RunID:       ag.RunID,
+		})
+		require.NoError(t, err)
+
+		_, err = srv.execDispatchDelete(context.Background(), store.BrokerDispatch{
+			ID:       api.NewUUID(),
+			AgentID:  ag.ID,
+			BrokerID: ag.RuntimeBrokerID,
+			Op:       "delete",
+			Args:     string(rawArgsBytes),
+		})
+		var refusal *RuntimeTargetRefusal
+		require.ErrorAs(t, err, &refusal, "expected RuntimeTargetRefusal, got %v", err)
+		assert.Equal(t, http.StatusPreconditionFailed, refusal.Status)
+		assert.Equal(t, ErrCodeUnsupportedCapability, refusal.Code)
+		assert.Equal(t, "captureHold", refusal.Details["capability"])
+		assert.Equal(t, 0, disp.deleteCalls, "incapable broker must not receive cross-node deferred delete dispatch")
+	})
+
+	t.Run("capabilitiesFromStrings parses captureHold and capture_hold", func(t *testing.T) {
+		assert.True(t, capabilitiesFromStrings([]string{"captureHold"}).CaptureHold)
+		assert.True(t, capabilitiesFromStrings([]string{"capture_hold"}).CaptureHold)
+		assert.False(t, capabilitiesFromStrings([]string{"sync", "attach"}).CaptureHold)
+	})
 }

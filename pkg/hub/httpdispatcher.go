@@ -5124,6 +5124,13 @@ func (d *HTTPAgentDispatcher) DispatchAgentDelete(ctx context.Context, agent *st
 	if err := d.placementBackstop(ctx, agent); err != nil {
 		return err
 	}
+	// Rollout-skew backstop (ptone/scion#10610): never send captureHold=true
+	// to a broker that does not advertise Capabilities.CaptureHold.
+	if captureHoldFrom(ctx) {
+		if err := checkBrokerCaptureHoldCapability(ctx, d.store, agent); err != nil {
+			return err
+		}
+	}
 	ctx = withRecordedRuntime(ctx, agent.Runtime)
 	ctx = withDispatchAgentID(ctx, agent.ID)
 

@@ -35,10 +35,11 @@ import (
 // (ptone/scion#9254).
 
 const (
-	deletionHoldRetryJobName     = "deletion-hold-retry"
-	deletionHoldRetryBatchLimit  = 50
-	mutationTypeTrajForceDelete  = "agent_trajectory_force_delete"
-	defaultForceDeleteHoldReason = "force_delete_custody_hold"
+	deletionHoldRetryJobName          = "deletion-hold-retry"
+	deletionHoldRetryBatchLimit       = 50
+	mutationTypeTrajForceDelete       = "agent_trajectory_force_delete"
+	defaultForceDeleteHoldReason      = "force_delete_custody_hold"
+	captureHoldUnsupportedByBrokerMsg = "Runtime broker does not support trajectory capture custody hold (captureHold); upgrade the broker or force-delete with project.trajectory.force_delete permission"
 )
 
 // Backoff bounds for held-delete retries (1m exponential up to 1h).
@@ -77,6 +78,47 @@ func (s *Server) shouldCaptureHold(ctx context.Context, agent *store.Agent, forc
 		proj = p
 	}
 	return s.effectiveTrajectoryCapturePolicy(ctx, proj) == telemetrycontract.TrajectoryCapturePolicyFull
+}
+
+// brokerSupportsCaptureHold reports whether broker advertises the captureHold
+// capability (ptone/scion#10610), meaning it honours api.CaptureHoldQueryParam
+// by running pre-delete trajectory harvest and returning 409 capture_pending
+// while retaining files when unshipped capture remains.
+func brokerSupportsCaptureHold(broker *store.RuntimeBroker) bool {
+	return broker != nil && broker.Capabilities != nil && broker.Capabilities.CaptureHold
+}
+
+// checkBrokerCaptureHoldCapability verifies that agent's runtime broker
+// advertises Capabilities.CaptureHold before dispatching a captureHold delete
+// (ptone/scion#10610). Returns a *RuntimeTargetRefusal (HTTP 412,
+// ErrCodeUnsupportedCapability) when the broker lacks the capability so an
+// older broker never silently ignores captureHold and deletes unharvested
+// trajectory files.
+func checkBrokerCaptureHoldCapability(ctx context.Context, st store.Store, agent *store.Agent) error {
+	if st == nil || agent == nil || agent.RuntimeBrokerID == "" {
+		return nil
+	}
+	broker, err := st.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+	if err != nil {
+		return fmt.Errorf("failed to load runtime broker for captureHold capability check: %w", err)
+	}
+	if !brokerSupportsCaptureHold(broker) {
+		return &RuntimeTargetRefusal{
+			Code:    ErrCodeUnsupportedCapability,
+			Status:  http.StatusPreconditionFailed,
+			Message: captureHoldUnsupportedByBrokerMsg,
+			Details: map[string]interface{}{
+				"agentId":    agent.ID,
+				"brokerId":   agent.RuntimeBrokerID,
+				"capability": "captureHold",
+			},
+		}
+	}
+	return nil
+}
+
+func (s *Server) checkBrokerCaptureHoldCapability(ctx context.Context, agent *store.Agent) error {
+	return checkBrokerCaptureHoldCapability(ctx, s.store, agent)
 }
 
 // capturePendingInfo carries the parsed details from a broker 409
@@ -259,12 +301,19 @@ func formatRetryHoldSummary(err error) string {
 	case isStaleDeleteDispatch(err):
 		code = "stale_dispatch"
 	default:
-		var se *brokerStatusError
-		if errors.As(err, &se) {
-			if c := sanitizeHoldErrorCode(se.brokerErrorCode()); c != "" {
+		var refusal *RuntimeTargetRefusal
+		if errors.As(err, &refusal) && refusal != nil {
+			if c := sanitizeHoldErrorCode(refusal.Code); c != "" {
 				code = c
-			} else if se.StatusCode > 0 {
-				code = fmt.Sprintf("broker_http_%d", se.StatusCode)
+			}
+		} else {
+			var se *brokerStatusError
+			if errors.As(err, &se) {
+				if c := sanitizeHoldErrorCode(se.brokerErrorCode()); c != "" {
+					code = c
+				} else if se.StatusCode > 0 {
+					code = fmt.Sprintf("broker_http_%d", se.StatusCode)
+				}
 			}
 		}
 	}

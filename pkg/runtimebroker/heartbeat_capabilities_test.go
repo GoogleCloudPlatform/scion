@@ -16,8 +16,12 @@ package runtimebroker
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -46,7 +50,7 @@ func TestHeartbeatCapabilities_StaticSetPlusTemplateTiers(t *testing.T) {
 	if StaticCapabilities(nil, "").TemplateTiers {
 		t.Error("the static set (sent at registration) must not carry TemplateTiers")
 	}
-	wantNames := []string{"sync", "attach", "reprovision", "asyncLaunch", "asyncStart", "emptyPerAgentWorkspace", "agentMove", "agentMoveRecreate", "reprovisionEmptyPerAgent", "reprovisionResetHome:docker", "reprovisionResetHome:podman", "reprovisionResetHome:container", "reprovisionResetHome:cloudrun", "reprovisionResetHome:cloudrun-instances", "reprovisionResetHome:kubernetes", "restartingRuntime:cloudrun", "restartingRuntime:cloudrun-instances", "changedFields", "clearedFields", "unlimitedCountLimits", "limitCeilings", "clearedResourceSubfields", "attachmentDelivery", "homeFiles", "githubTokenInstallationOnly", "hubGhCredentialRef", "gitSshKey", "scmSkillProvider:gitlab", "scmSkillProvider:azuredevops", "scmSkillProvider:bitbucket"}
+	wantNames := []string{"sync", "attach", "reprovision", "asyncLaunch", "asyncStart", "emptyPerAgentWorkspace", "agentMove", "agentMoveRecreate", "reprovisionEmptyPerAgent", "reprovisionResetHome:docker", "reprovisionResetHome:podman", "reprovisionResetHome:container", "reprovisionResetHome:cloudrun", "reprovisionResetHome:cloudrun-instances", "reprovisionResetHome:kubernetes", "restartingRuntime:cloudrun", "restartingRuntime:cloudrun-instances", "changedFields", "clearedFields", "unlimitedCountLimits", "limitCeilings", "clearedResourceSubfields", "attachmentDelivery", "homeFiles", "githubTokenInstallationOnly", "hubGhCredentialRef", "gitSshKey", "scmSkillProvider:gitlab", "scmSkillProvider:azuredevops", "scmSkillProvider:bitbucket", "captureHold"}
 	if got := StaticCapabilityNames(nil); !reflect.DeepEqual(got, wantNames) {
 		t.Errorf("registration capability names = %v, want %v", got, wantNames)
 	}
@@ -78,5 +82,35 @@ func TestHeartbeatCapabilities_NodeImageRegistry(t *testing.T) {
 	}
 	if got := StaticCapabilities(nil, "r.example").NodeImageRegistry; got != "r.example" {
 		t.Errorf("StaticCapabilities NodeImageRegistry = %q", got)
+	}
+}
+
+// TestBrokerCapabilities_AdvertiseCaptureHold verifies that this broker
+// advertises the captureHold capability across StaticCapabilities,
+// StaticCapabilityNames, heartbeats, and GET /api/v1/info (ptone/scion#10610).
+func TestBrokerCapabilities_AdvertiseCaptureHold(t *testing.T) {
+	if !StaticCapabilities(nil, "").CaptureHold {
+		t.Error("StaticCapabilities must advertise CaptureHold")
+	}
+	if !slices.Contains(StaticCapabilityNames(nil), "captureHold") {
+		t.Error("StaticCapabilityNames must include captureHold")
+	}
+	if !heartbeatCapabilities(nil, "").CaptureHold {
+		t.Error("heartbeatCapabilities must advertise CaptureHold")
+	}
+
+	srv := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/info", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/info status = %d, want 200", rec.Code)
+	}
+	var info BrokerInfoResponse
+	if err := json.NewDecoder(rec.Body).Decode(&info); err != nil {
+		t.Fatalf("decode /api/v1/info: %v", err)
+	}
+	if info.Capabilities == nil || !info.Capabilities.CaptureHold {
+		t.Errorf("/api/v1/info capabilities.captureHold = false, want true")
 	}
 }

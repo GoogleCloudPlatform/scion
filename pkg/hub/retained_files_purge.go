@@ -198,6 +198,11 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 
 	baseCtx := withPurgeRetained(ctx)
 	if api.DeleteRemovesAgentFiles(true, false, false, true, false) && s.shouldCaptureHold(ctx, row, false) {
+		if !brokerSupportsCaptureHold(broker) {
+			s.releaseRetainedPurgeClaim(ctx, a.ID, claim)
+			log.Warn("Purge: broker does not advertise captureHold capability; refusing retained files purge to avoid silent hold loss")
+			return retainedPurgeKeep
+		}
 		baseCtx = withCaptureHold(baseCtx)
 	}
 	dctx, cancel := context.WithTimeout(baseCtx, retainedPurgeDispatchTimeout)

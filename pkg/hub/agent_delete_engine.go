@@ -1073,6 +1073,22 @@ func (e *deletionEngine) dispatch() (out deletionOutcome, ok bool) {
 	if api.DeleteRemovesAgentFiles(req.DeleteFiles, req.Soft, req.Soft && !req.DeleteFiles, false, false) && s.shouldCaptureHold(ctx, agent, req.Force) {
 		ctx = withCaptureHold(ctx)
 	}
+	if captureHoldFrom(ctx) {
+		if err := s.checkBrokerCaptureHoldCapability(ctx, agent); err != nil {
+			if e.plan.wasHeld && !req.Force {
+				s.agentLifecycleLog.Warn("delete engine: held-delete retry refused because broker lacks captureHold capability; keeping row held with bumped backoff",
+					"agent_id", agent.ID, "claim", e.plan.claim, "broker_id", agent.RuntimeBrokerID, "error", err)
+				return e.holdRetryError(err), false
+			}
+			var refusal *RuntimeTargetRefusal
+			if errors.As(err, &refusal) && refusal != nil {
+				s.agentLifecycleLog.Warn("delete engine: broker lacks captureHold capability; nothing was dispatched, not finalizing",
+					"agent_id", agent.ID, "claim", e.plan.claim, "broker_id", agent.RuntimeBrokerID, "code", refusal.Code)
+				return e.rollbackPlacement(refusal), false
+			}
+			return e.rollback(store.DeletionCodeRuntimeError, "Failed to verify broker captureHold capability: "+err.Error()), false
+		}
+	}
 	s.agentLifecycleLog.Debug("delete engine: dispatching fenced delete",
 		"agent_id", agent.ID, "claim", e.plan.claim, "not_after", notAfter.UTC().Format(time.RFC3339),
 		"capture_hold", captureHoldFrom(ctx))

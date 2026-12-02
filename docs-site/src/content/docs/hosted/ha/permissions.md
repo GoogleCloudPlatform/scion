@@ -430,6 +430,7 @@ The `hub-admin` role is at revision 16 (and `super-admin` is at revision 17). Re
 - **Built-in roles:** granted to `project-owner` (revision 20), `project-admin` (revision 18), `hub-admin` (revision 22), and `super-admin` (revision 23). Not granted to `project-member`, `project-viewer`, `project-visitor`, or agents.
 - **Refusal without permission:** `403` with code `capture_force_delete_forbidden`; no state changes.
 - **Mandatory audit & gap row:** before dispatching the delete with `captureHold=false`, the Hub synchronously records a `MutationAudit` row (`agent_trajectory_force_delete`) and a terminal `trajectory_harvests` row (`trigger=force_delete`, `outcome=forced`, `trajectory=skipped`, `usage=skipped`, copying pending counts from the latest `pre_delete` row if present).
+- **Rollout skew (older Runtime Brokers):** non-forced deletes under `capture_policy=full` require the target Runtime Broker to advertise the `captureHold` capability. If a Runtime Broker lacks `captureHold`, the Hub refuses the delete with `412` (`unsupported_capability`) rather than silently dropping the hold; upgrade the Runtime Broker, or override with `force=true` (requiring `project.trajectory.force_delete`, which records the audit and `capture_gap` rows above).
 
 ### Admin-managed Runtime Brokers (`broker.manage`)
 

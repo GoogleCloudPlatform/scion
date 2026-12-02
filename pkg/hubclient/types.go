@@ -593,6 +593,11 @@ type BrokerCapabilities struct {
 	// GitSSHKey indicates the broker supports ProvisionGitSSH over dispatch
 	// (store.BrokerCapabilities.GitSSHKey is its counterpart).
 	GitSSHKey bool `json:"gitSshKey,omitempty"`
+	// CaptureHold indicates the broker honours the captureHold delete query
+	// parameter and retains agent files with 409 capture_pending when
+	// unshipped trajectory capture remains (ptone/scion#10610;
+	// store.BrokerCapabilities.CaptureHold is its counterpart).
+	CaptureHold bool `json:"captureHold,omitempty"`
 	// NodeImageRegistry is the broker's SCION_IMAGE_REGISTRY, the node env
 	// layer of image_registry that beats every settings value for agents
 	// this broker runs (ptone/scion#3916). It is a node configuration value
