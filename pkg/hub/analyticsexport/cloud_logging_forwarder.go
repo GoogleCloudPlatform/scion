@@ -281,7 +281,7 @@ func (f *CloudLoggingUsageForwarder) RunTick(ctx context.Context, cfg CloudLoggi
 			return report
 		}
 		f.logger.Info("cloud logging usage forwarder: first enable, forwarding only rows received after the cursor start",
-			"cursor_received_at", receivedBefore.Format(time.RFC3339Nano))
+			"cursor_received_at", receivedBefore.UTC().Format(time.RFC3339Nano))
 	}
 
 	// 1. Bounded backlog trimming (age first, then row count). Trimming advances
