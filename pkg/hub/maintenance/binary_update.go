@@ -601,12 +601,15 @@ func (e *BinaryUpdateExecutor) RunWithBeforeRestart(ctx context.Context, logger 
 		"Upgrades go ahead without one; downgrades are refused.")
 
 	// ── Checksum, then download and verify ──────────────────────────────
+	// Cancellation-caused errors already wrap dlCtx.Err() at their origin
+	// (net/http requests and VerifyScionBinary's subprocess kill). Do not
+	// retroactively wrap dlCtx.Err() here: an independent download error
+	// (e.g. HTTP 500) returning after a concurrent snapshot failure canceled
+	// dlCtx must stay distinct from context.Canceled so combineSnapshotError
+	// joins both errors.
 	bin, plugins, tmpDir, dlErr := e.downloadAndVerify(dlCtx, logger, rel, target, assetName, binAsset, sumsAsset)
 	if tmpDir != "" {
 		defer func() { _ = os.RemoveAll(tmpDir) }()
-	}
-	if dlErr != nil && dlCtx.Err() != nil && !errors.Is(dlErr, dlCtx.Err()) {
-		dlErr = fmt.Errorf("%w: %w", dlErr, dlCtx.Err())
 	}
 	cancel()
 

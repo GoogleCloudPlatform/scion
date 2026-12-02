@@ -558,10 +558,12 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 	snap := startUpdateSnapshot(ctx, cancelBuild, e.snapshots, e.current, "hub.maintenance.rebuild-server",
 		"The rebuild goes ahead without one.")
 
+	// Cancellation-caused errors wrap buildCtx.Err() at their origin
+	// (runRebuildSteps, VerifyGitBuild, and runPreflightStage). Do not
+	// retroactively wrap buildCtx.Err() here so an independent build or
+	// verification error is not misclassified as context.Canceled when a
+	// concurrent snapshot failure cancels buildCtx first.
 	buildErr := e.buildAndVerify(buildCtx, logger, plan, commit)
-	if buildErr != nil && buildCtx.Err() != nil && !errors.Is(buildErr, buildCtx.Err()) {
-		buildErr = fmt.Errorf("%w: %w", buildErr, buildCtx.Err())
-	}
 	cancelBuild()
 
 	snapshot, err := snap.finish(ctx, logger, buildErr)
@@ -792,6 +794,12 @@ func runRebuildSteps(ctx context.Context, logger io.Writer, phase rebuildPhase, 
 				"error", err, "stderr", errDetail)
 			if p.pin != nil && !p.pin.Detached && len(step.args) > 0 && step.args[0] == "merge-base" {
 				return fmt.Errorf("the failed run's commit is no longer on %s; review and re-run", p.pin.Branch)
+			}
+			if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+				if errDetail != "" {
+					return fmt.Errorf("%s failed: %s: %w", step.name, errDetail, ctx.Err())
+				}
+				return fmt.Errorf("%s failed: %w: %w", step.name, err, ctx.Err())
 			}
 			if errDetail != "" {
 				return fmt.Errorf("%s failed: %s", step.name, errDetail)
@@ -1927,6 +1935,9 @@ func VerifyScionBinary(ctx context.Context, binaryPath, expectedVersion string, 
 
 	_, _ = fmt.Fprintf(logger, "Running: %s version --format json\n", binaryPath)
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+			return fmt.Errorf("binary version check failed: %w: %w (stderr: %s)", err, ctx.Err(), strings.TrimSpace(stderr.String()))
+		}
 		return fmt.Errorf("binary version check failed: %w (stderr: %s)", err, strings.TrimSpace(stderr.String()))
 	}
 
