@@ -1578,4 +1578,45 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 			t.Fatal("expected success handler to fire on delivered")
 		}
 	})
+
+	t.Run("verify=none container hitting deliverExecPreStart falls through to legacy path", func(t *testing.T) {
+		const noneCapsJSON = `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"none"}` + "\n"
+		var legacyPasteCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "none-pre", Name: "none-pre", ContainerID: "ctr-none-pre", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return noneCapsJSON, nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					return "Error response from daemon: container ctr-none-pre is not running\n",
+						errors.New("docker failed: exit status 1: Error response from daemon: container ctr-none-pre is not running")
+				}
+				if strings.Contains(joined, "paste-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		var gotOutcome tmuxdeliver.Result
+		ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) { gotOutcome = res })
+		err := mgr.Message(ctx, "none-pre", "", "hello", true)
+		if errors.Is(err, ErrHarnessNotReady) {
+			t.Fatalf("verify=none must not return ErrHarnessNotReady on pre-start error, got %v", err)
+		}
+		if err != nil {
+			t.Fatalf("expected legacy fallback to succeed on verify=none, got %v", err)
+		}
+		if legacyPasteCalls != 1 {
+			t.Fatalf("expected 1 legacy paste-buffer call, got %d", legacyPasteCalls)
+		}
+		if gotOutcome.Verify != "legacy" {
+			t.Fatalf("expected legacy verify outcome, got %+v", gotOutcome)
+		}
+	})
 }
