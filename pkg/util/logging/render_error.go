@@ -103,7 +103,7 @@ func cloudAttrValue(v slog.Value) any {
 func tryJSONMarshal(v any) (raw []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic: %v", r)
+			err = fmt.Errorf("panic (%T)", r)
 		}
 	}()
 	return json.Marshal(v)
@@ -112,7 +112,7 @@ func tryJSONMarshal(v any) (raw []byte, err error) {
 func tryMarshalText(tm encoding.TextMarshaler) (raw []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic: %v", r)
+			err = fmt.Errorf("panic (%T)", r)
 		}
 	}()
 	return tm.MarshalText()

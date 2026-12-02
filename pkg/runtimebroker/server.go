@@ -3775,7 +3775,7 @@ func (s *Server) recoveryMiddleware(next http.Handler) http.Handler {
 		defer func() {
 			if err := recover(); err != nil {
 				slog.Error("Panic recovered",
-					slog.Any("error", err),
+					slog.String("panic_type", fmt.Sprintf("%T", err)),
 					slog.String("path", r.URL.Path),
 				)
 				InternalError(w)

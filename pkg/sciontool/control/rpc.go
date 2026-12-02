@@ -65,7 +65,7 @@ func serveRPC(ctx context.Context, h http.Handler, req *conduitv1.RpcRequest) (r
 	w := &responseWriter{header: http.Header{}}
 	defer func() {
 		if r := recover(); r != nil {
-			log.Error("Control: handler panic serving %s %s: %v", method, p, r)
+			log.Error("Control: handler panic serving %s %s: panic_type=%T", method, p, r)
 			resp = statusResponse(http.StatusInternalServerError)
 		}
 	}()

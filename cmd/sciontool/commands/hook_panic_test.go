@@ -5,9 +5,14 @@ Copyright 2026 The Scion Authors.
 package commands
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
 
 // stubHookExit replaces hookExit for the test and returns the recorded exit
@@ -73,5 +78,60 @@ func TestRecoverHookPanic_ProcessExitCode(t *testing.T) {
 	}
 	if code := exitErr.ExitCode(); code != 1 {
 		t.Fatalf("child exit code = %d, want 1", code)
+	}
+}
+
+type hookPanicSecretPayload struct {
+	Token string
+}
+
+func TestRecoverHookPanic_RedactsPanicValueAndOmitsStack(t *testing.T) {
+	const secret = "ghp_SUPERSECRET_HOOK_PANIC_9876543210"
+
+	cases := []struct {
+		name          string
+		val           any
+		wantPanicType string
+	}{
+		{name: "string", val: secret, wantPanicType: "string"},
+		{name: "error", val: errors.New("hook failed: " + secret), wantPanicType: "*errors.errorString"},
+		{name: "struct", val: hookPanicSecretPayload{Token: secret}, wantPanicType: "commands.hookPanicSecretPayload"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			codes := stubHookExit(t)
+			logPath := filepath.Join(t.TempDir(), "agent.log")
+			log.SetLogPath(logPath)
+			t.Cleanup(func() { log.SetLogPath(filepath.Join(sandboxHomeDir, "agent.log")) })
+
+			stderrOut := captureStderr(t, func() {
+				defer recoverHookPanic()
+				panic(tc.val)
+			})
+
+			if len(*codes) != 1 || (*codes)[0] != 1 {
+				t.Fatalf("exit codes = %v, want [1]", *codes)
+			}
+
+			fileBytes, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatalf("reading agent.log: %v", err)
+			}
+			fileOut := string(fileBytes)
+
+			wantSubstr := "Hook panicked: panic_type=" + tc.wantPanicType
+			for sink, got := range map[string]string{"stderr": stderrOut, "file": fileOut} {
+				if !strings.Contains(got, wantSubstr) {
+					t.Errorf("%s log missing %q; got:\n%s", sink, wantSubstr, got)
+				}
+				if strings.Contains(got, secret) {
+					t.Errorf("%s log leaked panic sentinel %q:\n%s", sink, secret, got)
+				}
+				if strings.Contains(got, "goroutine ") {
+					t.Errorf("%s log contained stack trace:\n%s", sink, got)
+				}
+			}
+		})
 	}
 }
