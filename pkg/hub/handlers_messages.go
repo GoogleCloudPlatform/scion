@@ -687,8 +687,9 @@ func (s *Server) handleAgentMessagesStream(w http.ResponseWriter, r *http.Reques
 
 	// Install the message subscription before flushing headers, as the web
 	// events stream does: a client that publishes as soon as it sees the
-	// stream open must not race the subscribe.
-	ch, unsubscribe := ep.Subscribe("agent." + agent.ID + ".message")
+	// stream open must not race the subscribe. Opt into stalled-subscriber
+	// eviction so a hung SSE reader is closed and can reconnect.
+	ch, _, unsubscribe := subscribeEvictable(ep, "agent."+agent.ID+".message")
 	defer unsubscribe()
 
 	w.Header().Set("Content-Type", "text/event-stream")
