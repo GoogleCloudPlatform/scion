@@ -146,6 +146,7 @@ type Layer1Snapshot struct {
 	TelemetryEnforced            bool
 	TelemetryEnforcedInvalid     bool
 	TrajectoryAllowProjectOptOut *bool
+	AnalyticsExport              *opsettings.TelemetryAnalyticsExportSettings
 	TelemetryConfig              *config.V1TelemetryConfig
 
 	// Auto-expose ports
@@ -785,6 +786,14 @@ func (o *OperationalSettings) Snapshot() Layer1Snapshot {
 		} else {
 			if ts.Trajectory != nil {
 				snap.TrajectoryAllowProjectOptOut = copyBoolPtr(ts.Trajectory.AllowProjectOptOut)
+			}
+			if ts.AnalyticsExport != nil {
+				aeCopy := *ts.AnalyticsExport
+				if ts.AnalyticsExport.BatchSize != nil {
+					bs := *ts.AnalyticsExport.BatchSize
+					aeCopy.BatchSize = &bs
+				}
+				snap.AnalyticsExport = &aeCopy
 			}
 			if resolved, err := ts.Resolve(); err != nil {
 				slog.Error("operational settings: ignoring invalid telemetry.enforced in DB row", "error", err)
@@ -1957,6 +1966,14 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		applied = append(applied, "telemetry_trajectory_allow_project_opt_out")
 	}
 	s.config.TrajectoryAllowProjectOptOut = trajectoryAllowOptOut
+	analyticsExport := s.config.AnalyticsExport
+	if snap.FromOperationalSettings {
+		analyticsExport = snap.AnalyticsExport
+	}
+	if !reflect.DeepEqual(s.config.AnalyticsExport, analyticsExport) {
+		applied = append(applied, "telemetry_analytics_export")
+	}
+	s.config.AnalyticsExport = analyticsExport
 	telemetryConfig := s.config.TelemetryConfig
 	if snap.TelemetryConfig != nil {
 		telemetryConfig = config.ConvertV1TelemetryToAPI(snap.TelemetryConfig)

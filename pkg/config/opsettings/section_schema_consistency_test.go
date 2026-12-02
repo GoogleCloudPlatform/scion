@@ -57,8 +57,9 @@ var sectionSchemaDiffAllowList = map[string]string{
 	// Hub opsettings-only keys: not added to V1TelemetryConfig or broker
 	// settings.yaml, so they intentionally have no root schema properties
 	// (ptone/scion#9370, ptone/scion#9250).
-	"telemetry.enforced: missing from root schema":   "opsettings-only hub enforcement flag, not in broker settings.yaml; ptone/scion#9370",
-	"telemetry.trajectory: missing from root schema": "opsettings-only hub trajectory capture policy, not in broker settings.yaml; ptone/scion#9250",
+	"telemetry.enforced: missing from root schema":         "opsettings-only hub enforcement flag, not in broker settings.yaml; ptone/scion#9370",
+	"telemetry.trajectory: missing from root schema":       "opsettings-only hub trajectory capture policy, not in broker settings.yaml; ptone/scion#9250",
+	"telemetry.analytics_export: missing from root schema": "opsettings-only hub analytics export config, not in broker settings.yaml; ptone/scion#9262",
 }
 
 // TestSectionSchemas_MatchRootSchema checks every Layer-1 section schema

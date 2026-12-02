@@ -354,7 +354,7 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	resp.DefaultGCPIdentityServiceAccountID = snap.DefaultGCPIdentityServiceAccountID
 
 	// Telemetry — always set from snapshot (nil = no telemetry configured).
-	if snap.TelemetryConfig != nil || snap.TelemetryEnforced || snap.TrajectoryAllowProjectOptOut != nil {
+	if snap.TelemetryConfig != nil || snap.TelemetryEnforced || snap.TrajectoryAllowProjectOptOut != nil || snap.AnalyticsExport != nil {
 		ts := &opsettings.TelemetrySettings{Enforced: snap.TelemetryEnforced}
 		if snap.TelemetryConfig != nil {
 			ts.V1TelemetryConfig = *snap.TelemetryConfig
@@ -363,6 +363,14 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 			ts.Trajectory = &opsettings.TelemetryTrajectorySettings{
 				AllowProjectOptOut: copyBoolPtr(snap.TrajectoryAllowProjectOptOut),
 			}
+		}
+		if snap.AnalyticsExport != nil {
+			aeCopy := *snap.AnalyticsExport
+			if snap.AnalyticsExport.BatchSize != nil {
+				bs := *snap.AnalyticsExport.BatchSize
+				aeCopy.BatchSize = &bs
+			}
+			ts.AnalyticsExport = &aeCopy
 		}
 		resp.Telemetry = ts
 	} else {
@@ -2060,6 +2068,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		if secName == "telemetry" {
 			errs = append(errs, telemetryTLSSaveErrors(doc, tlsTouched, slog.Default())...)
 			errs = append(errs, opsettings.ValidateTelemetryRetention(doc)...)
+			errs = append(errs, opsettings.ValidateTelemetryAnalyticsExport(doc)...)
 		}
 		if len(errs) > 0 {
 			allValidationErrors[secName] = errs

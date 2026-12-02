@@ -108,8 +108,9 @@ type UsageRetentionSweeper struct {
 	batchYield           time.Duration
 	tickBudget           time.Duration
 	nowFn                func(ctx context.Context) (time.Time, error)
-	isEnabledFn          func() bool
-	exportCursorProvider UsageExportCursorProvider
+	isEnabledFn           func() bool
+	exportCursorProvider  UsageExportCursorProvider
+	exportCursorEnabledFn func() bool
 }
 
 // NewUsageRetentionSweeper constructs a sweeper pre-registered with the six
@@ -139,11 +140,23 @@ func (sw *UsageRetentionSweeper) RegisterTarget(t UsageRetentionTarget) {
 }
 
 // SetExportCursorProvider installs (or clears when nil) the P8 analytics
-// export-cursor guard for usage_events.
+// export-cursor guard for usage_events. Any prior enabled predicate is cleared
+// so direct callers enforce the guard unconditionally.
 func (sw *UsageRetentionSweeper) SetExportCursorProvider(p UsageExportCursorProvider) {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	sw.exportCursorProvider = p
+	sw.exportCursorEnabledFn = nil
+}
+
+// SetGatedExportCursorProvider installs an export-cursor provider that is
+// enforced only while enabledFn returns true. When enabledFn returns false,
+// usage_events is swept by age only (identical to having no provider installed).
+func (sw *UsageRetentionSweeper) SetGatedExportCursorProvider(p UsageExportCursorProvider, enabledFn func() bool) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	sw.exportCursorProvider = p
+	sw.exportCursorEnabledFn = enabledFn
 }
 
 // SetBatchYield overrides the inter-batch yield duration (primarily for tests).
@@ -188,8 +201,9 @@ func (sw *UsageRetentionSweeper) enabled() bool {
 func (sw *UsageRetentionSweeper) resolveExportCursor(ctx context.Context) (*store.UsageExportCursor, bool, error) {
 	sw.mu.RLock()
 	p := sw.exportCursorProvider
+	enabledFn := sw.exportCursorEnabledFn
 	sw.mu.RUnlock()
-	if p == nil {
+	if p == nil || (enabledFn != nil && !enabledFn()) {
 		return nil, false, nil
 	}
 	cur, err := p.UsageExportCursor(ctx)
@@ -603,6 +617,9 @@ func (s *Server) UsageRetentionSweeper() *UsageRetentionSweeper {
 		sw := NewUsageRetentionSweeper(s.store, s.store.DBNow)
 		sw.SetEnabledCheck(func() bool {
 			return s.experimentEnabled(experiments.TokenomicsUsageLedger)
+		})
+		sw.SetGatedExportCursorProvider(s.usageAnalyticsStreamLocked(), func() bool {
+			return s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
 		})
 		s.usageRetention = sw
 	}

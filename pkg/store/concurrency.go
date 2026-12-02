@@ -375,6 +375,11 @@ const (
 	// one replica re-dispatches held agent deletes per tick.
 	LockDeletionHoldRetry AdvisoryLockKey = 0x5C10003B
 
+	// LockAnalyticsExport guards the periodic Hub-to-object-storage analytics
+	// export singleton ("analytics-export", ptone/scion#9262), ensuring at most
+	// one replica exports batches and advances export cursors per tick.
+	LockAnalyticsExport AdvisoryLockKey = 0x5C10003C
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

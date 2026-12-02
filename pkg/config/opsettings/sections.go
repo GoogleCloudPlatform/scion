@@ -65,6 +65,23 @@ type TelemetryTrajectorySettings struct {
 	AllowProjectOptOut *bool `json:"allow_project_opt_out,omitempty"`
 }
 
+// TelemetryAnalyticsExportSettings holds Hub-level analytics export operational
+// settings (DB-only; not in broker settings.yaml). Controls the periodic
+// singleton batch export under {hub_id}/analytics/v1/ when
+// tokenomics.analytics_export is enabled.
+type TelemetryAnalyticsExportSettings struct {
+	// TickInterval is the minimum interval between export ticks per stream
+	// (Go duration string, e.g. "5m"). Default 5m, min 1m, max 24h.
+	TickInterval string `json:"tick_interval,omitempty"`
+	// BatchSize is the maximum number of rows written per export object.
+	// Default 5000, min 1, max 50000.
+	BatchSize *int `json:"batch_size,omitempty"`
+	// LagWindow is the commit-order safety lag for table-tailed streams
+	// (only rows with received_at <= now - lag_window are eligible).
+	// Go duration string, e.g. "2m". Default 2m, min 0s, max 1h.
+	LagWindow string `json:"lag_window,omitempty"`
+}
+
 // TelemetrySettings holds the Layer-1 telemetry configuration.
 // It reuses the existing V1TelemetryConfig to preserve full fidelity.
 type TelemetrySettings struct {
@@ -75,6 +92,9 @@ type TelemetrySettings struct {
 	// Trajectory holds Hub-level Track 2 trajectory capture policy settings
 	// (DB-only opsettings keys; not in broker settings.yaml).
 	Trajectory *TelemetryTrajectorySettings `json:"trajectory,omitempty"`
+	// AnalyticsExport holds Hub-level analytics export settings
+	// (DB-only opsettings keys; not in broker settings.yaml).
+	AnalyticsExport *TelemetryAnalyticsExportSettings `json:"analytics_export,omitempty"`
 }
 
 // Resolve validates the telemetry operational settings and returns the resolved
