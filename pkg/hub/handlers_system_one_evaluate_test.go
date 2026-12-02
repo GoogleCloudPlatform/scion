@@ -613,7 +613,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 	})
 
 	t.Run("delegated_agent_credential_refused", func(t *testing.T) {
-		delegatedIdent := newDelegatedAgentIdentity(
+		delegatedIdent := NewDelegatedAgentIdentity(
 			&store.AgentDelegatedCredential{
 				ID:                   "adt-cred-" + api.NewUUID()[:8],
 				CeilingPermissionIDs: []string{"system_one.evaluate"},

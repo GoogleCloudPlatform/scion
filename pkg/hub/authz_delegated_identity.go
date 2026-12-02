@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -24,7 +25,7 @@ import (
 // DelegatedAgentIdentity is the identity the authentication middleware
 // builds for a request that presents an agent delegated credential
 // (Authorization: Bearer scion_adt_...). It is produced only by
-// newDelegatedAgentIdentity from stored rows.
+// NewDelegatedAgentIdentity from stored rows (pinned in authzInternalSetters).
 //
 // It deliberately implements neither UserIdentity nor AgentIdentity, so no
 // user or agent shortcut (session gates, agent self-access exemptions, agent
@@ -48,7 +49,7 @@ type DelegatedAgentIdentity struct {
 func (d *DelegatedAgentIdentity) ID() string { return d.agentID }
 
 // Type returns "agent_delegated". Type is informational: classification is
-// by concrete type (principalContextForIdentity), never by this string.
+// by concrete type (ClassifyPrincipal), never by this string.
 func (d *DelegatedAgentIdentity) Type() string { return string(PrincipalKindAgentDelegated) }
 
 // AgentProjectID returns the project of the actor agent, as recorded on the
@@ -79,9 +80,10 @@ func (d *DelegatedAgentIdentity) Ceiling() permissions.FrozenPermissionCeiling {
 	}
 }
 
-// newDelegatedAgentIdentity builds the identity for cred, exchanged from
-// grant. Every field comes from the stored rows.
-func newDelegatedAgentIdentity(cred *store.AgentDelegatedCredential, grant *store.AgentDelegationGrant) *DelegatedAgentIdentity {
+// NewDelegatedAgentIdentity builds the identity for cred, exchanged from
+// grant. Every field comes from the stored rows. Pinned to
+// (*Server).authenticateDelegatedAgentCredential in authzInternalSetters.
+func NewDelegatedAgentIdentity(cred *store.AgentDelegatedCredential, grant *store.AgentDelegationGrant) *DelegatedAgentIdentity {
 	return &DelegatedAgentIdentity{
 		agentID:             grant.AgentID,
 		agentProjectID:      grant.AgentProjectID,
@@ -104,12 +106,42 @@ func isDelegatedAgentIdentity(identity Identity) bool {
 	return ok && d != nil
 }
 
-// delegatedRequestState is the request-scoped state the authentication
+// delegatedRouteID names one exact route resolution the delegated-credential
+// admission table can match: an agent sub-route RouteID (agent_routes.go),
+// or one of the exact non-agent resolutions in agent_delegation_routes.go.
+type delegatedRouteID string
+
+// agentDelegationAdmission is one entry of the delegated-credential route
+// admission table (.design/agent-delegation.md §11.1). The table itself,
+// routeGuard, and route metadata stay in pkg/hub.
+type agentDelegationAdmission struct {
+	// Method and RouteID name one exact route resolution, never a prefix.
+	Method  string
+	RouteID delegatedRouteID
+	// Operation is the catalog operation the table supplies for the route.
+	// It must equal the resolved route's operation; an empty resolved
+	// operation never admits.
+	Operation authzop.OperationID
+	// Secondary lists extra permissions a handler on this route may check
+	// with a second Decide. Listing confers nothing: each check still
+	// needs its own permission in the ceiling and the issuer's live
+	// authority.
+	Secondary []string
+	// ItemFilter is the per-item permission of a list route: every item
+	// the list could return is decided for it, and only allowed items are
+	// returned and counted. It is accepted only by the list's item filter
+	// (delegatedListItemRead), never by Decide: a request that asks Decide
+	// for ItemFilter on this route is still refused. Empty on every
+	// route that is not a list.
+	ItemFilter string
+}
+
+// DelegatedRequestState is the request-scoped state the authentication
 // middleware loads once for a delegated request: the credential, grant,
 // issuer, agent and exchange agent credential rows, and the issuer
 // principal built from the stored issuer row. It is held under a private
 // context key; the issuer principal is never placed in the identity slot.
-type delegatedRequestState struct {
+type DelegatedRequestState struct {
 	identity     *DelegatedAgentIdentity
 	credential   *store.AgentDelegatedCredential
 	grant        *store.AgentDelegationGrant
@@ -126,22 +158,67 @@ type delegatedRequestState struct {
 	memo *ProjectAdmissionCache
 }
 
+// NewDelegatedRequestState constructs a DelegatedRequestState from rows loaded
+// by authentication middleware. Pinned to
+// (*Server).authenticateDelegatedAgentCredential in authzInternalSetters.
+func NewDelegatedRequestState(
+	identity *DelegatedAgentIdentity,
+	credential *store.AgentDelegatedCredential,
+	grant *store.AgentDelegationGrant,
+	issuer *store.User,
+	agent *store.Agent,
+	exchangeCred *store.AgentCredential,
+	issuerPC PrincipalContext,
+	memo *ProjectAdmissionCache,
+) *DelegatedRequestState {
+	return &DelegatedRequestState{
+		identity:     identity,
+		credential:   credential,
+		grant:        grant,
+		issuer:       issuer,
+		agent:        agent,
+		exchangeCred: exchangeCred,
+		issuerPC:     issuerPC,
+		memo:         memo,
+	}
+}
+
+// Identity returns the delegated agent identity for this request state.
+func (s *DelegatedRequestState) Identity() *DelegatedAgentIdentity {
+	if s == nil {
+		return nil
+	}
+	return s.identity
+}
+
+// Agent returns the stored agent row loaded for this request state.
+func (s *DelegatedRequestState) Agent() *store.Agent {
+	if s == nil {
+		return nil
+	}
+	return s.agent
+}
+
 type delegatedRequestStateKey struct{}
 
-func contextWithDelegatedState(ctx context.Context, st *delegatedRequestState) context.Context {
+// ContextWithDelegatedState attaches st to ctx under a private context key.
+// Pinned to UnifiedAuthMiddleware in authzInternalSetters.
+func ContextWithDelegatedState(ctx context.Context, st *DelegatedRequestState) context.Context {
 	return context.WithValue(ctx, delegatedRequestStateKey{}, st)
 }
 
-func delegatedStateFromContext(ctx context.Context) *delegatedRequestState {
-	st, _ := ctx.Value(delegatedRequestStateKey{}).(*delegatedRequestState)
+func delegatedStateFromContext(ctx context.Context) *DelegatedRequestState {
+	st, _ := ctx.Value(delegatedRequestStateKey{}).(*DelegatedRequestState)
 	return st
 }
 
-// delegatedRouteAdmission is the admission table entry routeGuard matched
-// for a delegated request. Only routeGuard sets it.
+// delegatedRouteAdmissionKey holds the admission table entry routeGuard
+// matched for a delegated request. Only routeGuard sets it.
 type delegatedRouteAdmissionKey struct{}
 
-func contextWithDelegatedAdmission(ctx context.Context, entry agentDelegationAdmission) context.Context {
+// ContextWithDelegatedAdmission attaches entry to ctx under a private context
+// key. Pinned to (*Server).admitDelegatedRequest in authzInternalSetters.
+func ContextWithDelegatedAdmission(ctx context.Context, entry agentDelegationAdmission) context.Context {
 	return context.WithValue(ctx, delegatedRouteAdmissionKey{}, entry)
 }
 

@@ -179,7 +179,7 @@ func wellFormedDelegatedCredential(token string) bool {
 // (auth.go) records the identity, its credential context and the state on
 // the request. It never decides authorization: decideAgentDelegation does,
 // on every Decide.
-func (s *Server) authenticateDelegatedAgentCredential(ctx context.Context, token string) (*delegatedRequestState, error) {
+func (s *Server) authenticateDelegatedAgentCredential(ctx context.Context, token string) (*DelegatedRequestState, error) {
 	if !s.experimentEnabled(experiments.AgentDelegation) {
 		return nil, errDelegatedCredentialRefused
 	}
@@ -209,30 +209,38 @@ func (s *Server) authenticateDelegatedAgentCredential(ctx context.Context, token
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", errDelegatedCredentialUnavailable, err)
 	}
-	state := &delegatedRequestState{
-		identity:   newDelegatedAgentIdentity(cred, grant),
-		credential: cred,
-		grant:      grant,
-		memo:       &ProjectAdmissionCache{},
-	}
-	if state.issuer, err = optionalRow(st.GetUser(ctx, grant.IssuerUserID)); err != nil {
+	issuer, err := optionalRow(st.GetUser(ctx, grant.IssuerUserID))
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errDelegatedCredentialUnavailable, err)
 	}
-	if state.agent, err = optionalRow(st.GetAgent(ctx, grant.AgentID)); err != nil {
+	agent, err := optionalRow(st.GetAgent(ctx, grant.AgentID))
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errDelegatedCredentialUnavailable, err)
 	}
-	if state.exchangeCred, err = optionalRow(st.GetAgentCredentialByID(ctx, cred.ExchangeAgentCredentialID)); err != nil {
+	exchangeCred, err := optionalRow(st.GetAgentCredentialByID(ctx, cred.ExchangeAgentCredentialID))
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errDelegatedCredentialUnavailable, err)
 	}
-	if state.issuer != nil {
+	var issuerPC PrincipalContext
+	if issuer != nil {
 		// A grant whose issuer is a reserved platform identity is refused
 		// and revoked; a failed revocation still refuses.
-		if s.isTransportIdentity(state.issuer.Email) {
+		if s.isTransportIdentity(issuer.Email) {
 			s.revokeAgentDelegationGrantBySystem(ctx, grant, revokeReasonReservedIdentity)
 			return nil, errDelegatedCredentialRefused
 		}
-		state.issuerPC = issuerPrincipal(state.issuer)
+		issuerPC = issuerPrincipal(issuer)
 	}
+	state := NewDelegatedRequestState(
+		NewDelegatedAgentIdentity(cred, grant),
+		cred,
+		grant,
+		issuer,
+		agent,
+		exchangeCred,
+		issuerPC,
+		&ProjectAdmissionCache{},
+	)
 
 	// last_seen_at is best effort, outside the request, coalesced to one
 	// write per delegatedLastSeenInterval, and never affects the decision.

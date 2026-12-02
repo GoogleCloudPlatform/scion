@@ -237,7 +237,7 @@ func TestAdmitDelegatedHandler_DeniesUnlessAdmittedForThisOperationAndTarget(t *
 
 	type ctxFn func(context.Context) context.Context
 	withEntry := func(e agentDelegationAdmission) ctxFn {
-		return func(ctx context.Context) context.Context { return contextWithDelegatedAdmission(ctx, e) }
+		return func(ctx context.Context) context.Context { return ContextWithDelegatedAdmission(ctx, e) }
 	}
 	withTarget := func(typ, id string) ctxFn {
 		return func(ctx context.Context) context.Context {
@@ -308,7 +308,7 @@ func TestAdmitDelegatedListHandler_DeniesUnlessAdmittedForThisListAndCollection(
 
 	type ctxFn func(context.Context) context.Context
 	withEntry := func(e agentDelegationAdmission) ctxFn {
-		return func(ctx context.Context) context.Context { return contextWithDelegatedAdmission(ctx, e) }
+		return func(ctx context.Context) context.Context { return ContextWithDelegatedAdmission(ctx, e) }
 	}
 	withTarget := func(tg delegatedRouteTarget) ctxFn {
 		return func(ctx context.Context) context.Context { return contextWithDelegatedTarget(ctx, tg) }
@@ -402,7 +402,7 @@ func TestAdmitDelegatedAgentHandler_DeniesUnlessTheRouteNamesTheAgent(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := contextWithIdentity(context.Background(), tc.identity)
 			if tc.entry != nil {
-				ctx = contextWithDelegatedAdmission(ctx, *tc.entry)
+				ctx = ContextWithDelegatedAdmission(ctx, *tc.entry)
 			}
 			if tc.target != nil {
 				ctx = contextWithDelegatedTarget(ctx, *tc.target)

@@ -2851,7 +2851,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		if s.experimentEnabled(experiments.MessagePolicies) {
 			delegated := delegatedAgentIdentityFromContext(ctx)
 			var actorAgent *store.Agent
-			if st := delegatedStateFromContext(ctx); st != nil && st.identity == delegated && st.agent != nil && st.agent.ID == delegated.ID() {
+			if st := delegatedStateFromContext(ctx); st != nil && st.Identity() == delegated && st.Agent() != nil && st.Agent().ID == delegated.ID() {
 				actorAgent = st.agent
 			}
 			if actorAgent == nil {

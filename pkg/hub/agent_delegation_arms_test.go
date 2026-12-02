@@ -109,19 +109,19 @@ func TestAgentDelegation_DecideWithoutRequestStateDenies(t *testing.T) {
 	assert.Equal(t, actorKindAgentDelegated, d.AgentDelegation.ActorKind)
 
 	// State present, but no route admission in the context.
-	ctx := contextWithDelegatedState(context.Background(), &delegatedRequestState{identity: id})
+	ctx := ContextWithDelegatedState(context.Background(), &DelegatedRequestState{identity: id})
 	d = a.Decide(ctx, req)
 	assert.False(t, d.Allowed)
 	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, d.AgentDelegation.AgentDelegationCode)
 
 	// State for another identity object with the same values.
-	ctx = contextWithDelegatedState(context.Background(), &delegatedRequestState{identity: adtTestIdentity("agent-x", "project-x")})
+	ctx = ContextWithDelegatedState(context.Background(), &DelegatedRequestState{identity: adtTestIdentity("agent-x", "project-x")})
 	d = a.Decide(ctx, req)
 	assert.Equal(t, agentDelegationCodeStateMissing, d.AgentDelegation.AgentDelegationCode)
 
 	// Admitted route, but no server hooks (the experiment cannot be read).
-	ctx = contextWithDelegatedState(context.Background(), &delegatedRequestState{identity: id})
-	ctx = contextWithDelegatedAdmission(ctx, agentDelegationAdmittedRoutes[0])
+	ctx = ContextWithDelegatedState(context.Background(), &DelegatedRequestState{identity: id})
+	ctx = ContextWithDelegatedAdmission(ctx, agentDelegationAdmittedRoutes[0])
 	d = a.Decide(ctx, req)
 	assert.Equal(t, agentDelegationCodeExperimentDisabled, d.AgentDelegation.AgentDelegationCode)
 }
@@ -201,7 +201,7 @@ func TestAgentDelegation_CapabilitiesArePrimaryActionOnly(t *testing.T) {
 	// No admission in the context: nothing.
 	assert.Empty(t, a.ComputeCapabilities(context.Background(), id, agentResource(target)).Actions)
 
-	ctx := contextWithDelegatedAdmission(context.Background(), agentDelegationAdmittedRoutes[0])
+	ctx := ContextWithDelegatedAdmission(context.Background(), agentDelegationAdmittedRoutes[0])
 	ctx = contextWithDelegatedTarget(ctx, delegatedRouteTarget{Type: "agent", ID: target.ID})
 	assert.Equal(t, []string{string(ActionRead)}, a.ComputeCapabilities(ctx, id, agentResource(target)).Actions)
 
@@ -372,7 +372,7 @@ func TestAgentDelegationPermissions_NoTokenScopeAndNoRoleButSuperAdmin(t *testin
 // adtChainState returns an AuthzService with complete agent delegation hooks
 // and a request state whose rows pass every chain check up to the issuer's
 // project admission.
-func adtChainState(standing func(context.Context, string) error) (*AuthzService, *delegatedRequestState) {
+func adtChainState(standing func(context.Context, string) error) (*AuthzService, *DelegatedRequestState) {
 	now := time.Now()
 	id := adtTestIdentity("agent-x", "project-x")
 	a := &AuthzService{agentDelegation: AgentDelegationHooks{
@@ -385,7 +385,7 @@ func adtChainState(standing func(context.Context, string) error) (*AuthzService,
 		},
 		Now: func() time.Time { return now },
 	}}
-	st := &delegatedRequestState{
+	st := &DelegatedRequestState{
 		identity: id,
 		credential: &store.AgentDelegatedCredential{ID: id.credentialID, GrantID: id.grantID, AgentID: id.agentID,
 			Audience: "scion-hub:test", ExchangeAgentCredentialID: id.exchangeAgentCredID, ExpiresAt: now.Add(time.Hour)},

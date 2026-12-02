@@ -222,7 +222,7 @@ func TestCredentialIssuingEndpoint_VisitorAndDelegatedRefusedBeforeLookup(t *tes
 	srv, spy := credentialIssuingSpyServer(t, projectID, ownerID)
 
 	visitor := NewVisitorIdentity(ownerID, "https://issuer.test", "sub-1", "v@peer.test", "Visitor")
-	delegated := newDelegatedAgentIdentity(
+	delegated := NewDelegatedAgentIdentity(
 		&store.AgentDelegatedCredential{ID: tid("tcrv-cred")},
 		&store.AgentDelegationGrant{ID: tid("tcrv-grant"), AgentID: tid("tcrv-agent"), AgentProjectID: projectID,
 			IssuerUserID: ownerID, BoundaryKind: string(BoundaryKindHub)},

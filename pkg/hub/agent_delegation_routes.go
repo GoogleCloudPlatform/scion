@@ -23,11 +23,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// delegatedRouteID names one exact route resolution the delegated-credential
-// admission table can match: an agent sub-route RouteID (agent_routes.go),
-// or one of the exact non-agent resolutions below.
-type delegatedRouteID string
-
 // projectResourceRouteID is the exact resolution of the project resource
 // path /api/v1/projects/{id} (no sub-path, no trailing slash). The mux
 // pattern "projects.byId" covers every path under /api/v1/projects/, so the
@@ -131,30 +126,6 @@ type delegatedRoute struct {
 	RouteID     delegatedRouteID
 	OperationID authzop.OperationID
 	Target      delegatedRouteTarget
-}
-
-// agentDelegationAdmission is one entry of the delegated-credential route
-// admission table (.design/agent-delegation.md §11.1).
-type agentDelegationAdmission struct {
-	// Method and RouteID name one exact route resolution, never a prefix.
-	Method  string
-	RouteID delegatedRouteID
-	// Operation is the catalog operation the table supplies for the route.
-	// It must equal the resolved route's operation; an empty resolved
-	// operation never admits.
-	Operation authzop.OperationID
-	// Secondary lists extra permissions a handler on this route may check
-	// with a second Decide. Listing confers nothing: each check still
-	// needs its own permission in the ceiling and the issuer's live
-	// authority.
-	Secondary []string
-	// ItemFilter is the per-item permission of a list route: every item
-	// the list could return is decided for it, and only allowed items are
-	// returned and counted. It is accepted only by the list's item filter
-	// (delegatedListItemRead), never by Decide: a request that asks Decide
-	// for ItemFilter on this route is still refused. Empty on every
-	// route that is not a list.
-	ItemFilter string
 }
 
 // agentDelegationAdmittedRoutes is the code-owned, deny-by-default list of
@@ -343,7 +314,7 @@ func (s *Server) admitDelegatedRequest(w http.ResponseWriter, r *http.Request, m
 	if agentRoute != nil {
 		ctx = withAgentSubRoute(ctx, *agentRoute)
 	}
-	ctx = contextWithDelegatedTarget(contextWithDelegatedAdmission(ctx, entry), route.Target)
+	ctx = contextWithDelegatedTarget(ContextWithDelegatedAdmission(ctx, entry), route.Target)
 	if entry.ItemFilter != "" {
 		ctx = contextWithListFilterCollector(ctx, newListFilterCollector(entry.ItemFilter))
 	}

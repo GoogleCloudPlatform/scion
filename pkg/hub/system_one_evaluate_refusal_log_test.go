@@ -857,7 +857,7 @@ func TestProjectSystemOneEvaluate_DelegatedAgentRefused(t *testing.T) {
 		"inst-hub",
 	)
 
-	delegated := newDelegatedAgentIdentity(
+	delegated := NewDelegatedAgentIdentity(
 		&store.AgentDelegatedCredential{
 			ID:                   "dcred-eval-refusal-1",
 			CeilingPermissionIDs: []string{"system_one.evaluate"},

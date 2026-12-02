@@ -84,6 +84,44 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/authz_decision_audit.go", fn: "isDryRunPreview"},
 		},
 	},
+	"ContextWithDelegatedState": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/auth.go", fn: "UnifiedAuthMiddleware"},
+		},
+	},
+	"delegatedRequestStateKey": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_delegated_identity.go", fn: "ContextWithDelegatedState"},
+			{file: "pkg/hub/authz_delegated_identity.go", fn: "delegatedStateFromContext"},
+		},
+	},
+	"ContextWithDelegatedAdmission": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation_routes.go", fn: "(*Server).admitDelegatedRequest"},
+		},
+	},
+	"delegatedRouteAdmissionKey": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_delegated_identity.go", fn: "ContextWithDelegatedAdmission"},
+			{file: "pkg/hub/authz_delegated_identity.go", fn: "delegatedAdmissionFromContext"},
+		},
+	},
+	"NewDelegatedAgentIdentity": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation.go", fn: "(*Server).authenticateDelegatedAgentCredential"},
+		},
+	},
+	"NewDelegatedRequestState": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation.go", fn: "(*Server).authenticateDelegatedAgentCredential"},
+		},
+	},
 }
 
 // TestAuthzInternalSetters_PinnedToCallers enforces that security-sensitive
@@ -167,6 +205,25 @@ func (s *Server) previewFireAction() { _ = withDryRunPreview(nil) }
 func (a dryRunSourceAuthorizer) AuthorizeEventSource() { _ = withDryRunPreview(nil) }
 func (e dryRunSourceEnricher) Enrich() { _ = withDryRunPreview(nil) }
 func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority() { _ = withDryRunPreview(nil) }
+`,
+					"pkg/hub/authz_delegated_identity.go": `package hub
+type delegatedRequestStateKey struct{}
+type delegatedRouteAdmissionKey struct{}
+func NewDelegatedAgentIdentity(c, g any) any { return nil }
+func NewDelegatedRequestState(a any) any { return nil }
+func ContextWithDelegatedState(ctx, st any) any { _ = delegatedRequestStateKey{}; return ctx }
+func delegatedStateFromContext(ctx any) any { _ = delegatedRequestStateKey{}; return nil }
+func ContextWithDelegatedAdmission(ctx, e any) any { _ = delegatedRouteAdmissionKey{}; return ctx }
+func delegatedAdmissionFromContext(ctx any) any { _ = delegatedRouteAdmissionKey{}; return nil }
+`,
+					"pkg/hub/auth.go": `package hub
+func UnifiedAuthMiddleware() { _ = ContextWithDelegatedState(nil, nil) }
+`,
+					"pkg/hub/agent_delegation_routes.go": `package hub
+func (s *Server) admitDelegatedRequest() { _ = ContextWithDelegatedAdmission(nil, nil) }
+`,
+					"pkg/hub/agent_delegation.go": `package hub
+func (s *Server) authenticateDelegatedAgentCredential() { _ = NewDelegatedRequestState(NewDelegatedAgentIdentity(nil, nil)) }
 `,
 				},
 				wantErr: false,
@@ -323,6 +380,60 @@ func (a *AuthzService) SetDevLocalAuthorityEnabled(enabled bool) {}
 				files: map[string]string{
 					"pkg/hub/authz_dev_local.go": `package hub
 func (a *AuthzService) setDevLocalAuthorityEnabled(enabled bool) {}
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_delegated_state_setter",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func (s *Server) handler() { _ = ContextWithDelegatedState(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_delegated_admission_setter",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func (s *Server) handler() { _ = ContextWithDelegatedAdmission(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_delegated_state_context_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func (s *Server) handler() { _ = delegatedRequestStateKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_delegated_admission_context_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func (s *Server) handler() { _ = delegatedRouteAdmissionKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_delegated_agent_identity",
+				files: map[string]string{
+					"cmd/scion/forged.go": `package main
+func run() { _ = hub.NewDelegatedAgentIdentity(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_delegated_request_state",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = NewDelegatedRequestState(nil) }
 `,
 				},
 				wantErr: true,
