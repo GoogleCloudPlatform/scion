@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	// CatalogSchemaVersion is the current schema version of catalog.json.
+	// CatalogSchemaVersion is the current schema version of snapshot JSON files.
 	CatalogSchemaVersion = 1
 
-	// PriorityCatalog is the default priority for checked-in LiteLLM catalog rows.
+	// PriorityCatalog is the default priority for checked-in LiteLLM snapshot rows.
 	PriorityCatalog = 10
 
 	// PriorityOverride is the minimum priority for operator override rows,
@@ -33,14 +33,32 @@ const (
 	PricingSourceOverride = "operator_override"
 )
 
-// Catalog is the checked-in effective-dated pricing catalog (design §5.6 item 4).
-type Catalog struct {
+// Snapshot is one immutable, dated pricing catalog snapshot stored at
+// pkg/pricing/snapshots/<YYYY-MM-DD>.json (design §5.6 item 4).
+//
+// Effective-dated history is derived across ordered snapshots rather than
+// mutating prior snapshots: rows inside a snapshot carry no effective_from or
+// effective_to fields. Operator overrides carry their own explicit effective
+// date bounds.
+type Snapshot struct {
 	SchemaVersion     int                `json:"schema_version"`
+	EffectiveDate     string             `json:"effective_date"`
 	Source            CatalogSource      `json:"source"`
 	Normalization     NormalizationRules `json:"normalization"`
 	Prices            []PriceRow         `json:"prices"`
 	ModelAliases      map[string]string  `json:"model_aliases"`
 	UnpriceableModels []string           `json:"unpriceable_models"`
+}
+
+// CatalogSource records provenance and license attribution for one snapshot.
+type CatalogSource struct {
+	Name        string `json:"name"`
+	Repository  string `json:"repository"`
+	File        string `json:"file"`
+	CommitSHA   string `json:"commit_sha"`
+	RetrievedAt string `json:"retrieved_at"`
+	License     string `json:"license"`
+	Attribution string `json:"attribution"`
 }
 
 // NormalizationRules exports the model and service-tier normalization rules
@@ -60,7 +78,7 @@ type NormalizationRules struct {
 }
 
 // DefaultNormalizationRules returns a fresh copy of the canonical normalization
-// rules emitted into catalog.json.
+// rules emitted into every snapshot.
 func DefaultNormalizationRules() NormalizationRules {
 	return NormalizationRules{
 		StripProviderPrefixes: []string{
@@ -82,27 +100,21 @@ func DefaultNormalizationRules() NormalizationRules {
 	}
 }
 
-// CatalogSource records provenance and license attribution for the catalog snapshot.
-type CatalogSource struct {
-	Name        string `json:"name"`
-	Repository  string `json:"repository"`
-	File        string `json:"file"`
-	CommitSHA   string `json:"commit_sha"`
-	RetrievedAt string `json:"retrieved_at"`
-	License     string `json:"license"`
-	Attribution string `json:"attribution"`
-}
-
-// PriceRow is one effective-dated pricing row in USD per 1,000,000 tokens.
-// Rates are stored as exact decimal strings so both Go and BigQuery NUMERIC
-// consume identical values without float64 precision loss.
+// PriceRow is one pricing row in USD per 1,000,000 tokens. Rates are stored as
+// exact decimal strings so both Go and BigQuery NUMERIC consume identical values
+// without float64 precision loss.
+//
+// In immutable snapshot JSON files, EffectiveFrom and EffectiveTo are omitted
+// (derived from the ordered snapshot dates). On operator overrides passed to
+// WithOverrides, EffectiveFrom is required and EffectiveTo is an optional
+// exclusive RFC3339 upper bound.
 type PriceRow struct {
 	ModelKey                   string  `json:"model_key"`
 	Provider                   string  `json:"provider"`
 	ServiceTier                string  `json:"service_tier"`
 	ContextTierThresholdTokens int64   `json:"context_tier_threshold_tokens"`
-	EffectiveFrom              string  `json:"effective_from"`
-	EffectiveTo                *string `json:"effective_to"`
+	EffectiveFrom              string  `json:"effective_from,omitempty"`
+	EffectiveTo                *string `json:"effective_to,omitempty"`
 	InputPer1M                 string  `json:"input"`
 	OutputPer1M                string  `json:"output"`
 	CacheReadPer1M             *string `json:"cache_read"`
@@ -113,99 +125,94 @@ type PriceRow struct {
 	Priority                   int     `json:"priority"`
 }
 
-// ParseCatalog parses and validates a JSON-encoded Catalog.
-func ParseCatalog(data []byte) (*Catalog, error) {
-	var c Catalog
-	if err := json.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("pricing: unmarshal catalog: %w", err)
+// ParseSnapshot parses and validates a JSON-encoded Snapshot.
+func ParseSnapshot(data []byte) (*Snapshot, error) {
+	var s Snapshot
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, fmt.Errorf("pricing: unmarshal snapshot: %w", err)
 	}
-	if err := c.Validate(); err != nil {
+	if err := s.Validate(); err != nil {
 		return nil, err
 	}
-	return &c, nil
+	return &s, nil
 }
 
-// Validate checks all structural and semantic invariants of a Catalog:
-//   - schema version and provenance metadata are present
+// EffectiveAt parses s.EffectiveDate ("YYYY-MM-DD") as midnight UTC.
+func (s *Snapshot) EffectiveAt() (time.Time, error) {
+	if s == nil {
+		return time.Time{}, errors.New("pricing: nil snapshot")
+	}
+	t, err := time.Parse("2006-01-02", s.EffectiveDate)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("pricing: invalid effective_date %q: %w", s.EffectiveDate, err)
+	}
+	return t.UTC(), nil
+}
+
+// Validate checks all structural and semantic invariants of a Snapshot:
+//   - schema version, effective_date, provenance metadata, and normalization rules are valid
+//   - snapshot rows carry no per-row effective_from/effective_to
 //   - all required fields and decimal rates are valid and non-negative
-//   - no duplicate keys or overlapping effective ranges for the same
-//     (model_key, service_tier, context_tier_threshold_tokens, priority)
+//   - no duplicate (model_key, service_tier, context_tier_threshold_tokens, priority) keys
 //   - every alias resolves to a model_key present in prices and does not collide
-//     with unpriceable_models
+//     with any model_key in prices or unpriceable_models
 //   - unpriceable_models has no empty entries, duplicates, or overlap with prices
-func (c *Catalog) Validate() error {
-	if c == nil {
-		return errors.New("pricing: nil catalog")
+func (s *Snapshot) Validate() error {
+	if s == nil {
+		return errors.New("pricing: nil snapshot")
 	}
-	if c.SchemaVersion != CatalogSchemaVersion {
-		return fmt.Errorf("pricing: unsupported schema_version %d (want %d)", c.SchemaVersion, CatalogSchemaVersion)
+	if s.SchemaVersion != CatalogSchemaVersion {
+		return fmt.Errorf("pricing: unsupported schema_version %d (want %d)", s.SchemaVersion, CatalogSchemaVersion)
 	}
-	if strings.TrimSpace(c.Source.CommitSHA) == "" {
+	if _, err := time.Parse("2006-01-02", s.EffectiveDate); err != nil {
+		return fmt.Errorf("pricing: invalid effective_date %q (want YYYY-MM-DD): %w", s.EffectiveDate, err)
+	}
+	if strings.TrimSpace(s.Source.CommitSHA) == "" {
 		return errors.New("pricing: source.commit_sha is required")
 	}
-	if strings.TrimSpace(c.Source.RetrievedAt) == "" {
+	if strings.TrimSpace(s.Source.RetrievedAt) == "" {
 		return errors.New("pricing: source.retrieved_at is required")
 	}
-	if strings.TrimSpace(c.Source.License) == "" {
+	if strings.TrimSpace(s.Source.License) == "" {
 		return errors.New("pricing: source.license is required")
 	}
-	if err := validateNormalizationRules(c.Normalization); err != nil {
+	if err := validateNormalizationRules(s.Normalization); err != nil {
 		return err
 	}
 
-	type rangeKey struct {
+	type rowKey struct {
 		modelKey  string
 		tier      string
 		threshold int64
 		priority  int
 	}
-	type effectiveInterval struct {
-		from time.Time
-		to   *time.Time
-		idx  int
-	}
 
-	knownModels := make(map[string]struct{}, len(c.Prices))
-	intervalsByKey := make(map[rangeKey][]effectiveInterval, len(c.Prices))
+	knownModels := make(map[string]struct{}, len(s.Prices))
+	seenRows := make(map[rowKey]struct{}, len(s.Prices))
 
-	for i, row := range c.Prices {
-		from, to, err := validatePriceRow(row)
-		if err != nil {
+	for i, row := range s.Prices {
+		if row.EffectiveFrom != "" || row.EffectiveTo != nil {
+			return fmt.Errorf("pricing: prices[%d] (%s): snapshot rows must not set effective_from or effective_to", i, row.ModelKey)
+		}
+		if err := validatePriceRowFields(row); err != nil {
 			return fmt.Errorf("pricing: prices[%d] (%s): %w", i, row.ModelKey, err)
 		}
-		knownModels[row.ModelKey] = struct{}{}
-		k := rangeKey{
+		k := rowKey{
 			modelKey:  row.ModelKey,
 			tier:      row.ServiceTier,
 			threshold: row.ContextTierThresholdTokens,
 			priority:  row.Priority,
 		}
-		intervalsByKey[k] = append(intervalsByKey[k], effectiveInterval{
-			from: from,
-			to:   to,
-			idx:  i,
-		})
+		if _, dup := seenRows[k]; dup {
+			return fmt.Errorf("pricing: duplicate row key (%s, tier=%s, threshold=%d, priority=%d)",
+				k.modelKey, k.tier, k.threshold, k.priority)
+		}
+		seenRows[k] = struct{}{}
+		knownModels[row.ModelKey] = struct{}{}
 	}
 
-	for k, intervals := range intervalsByKey {
-		if len(intervals) < 2 {
-			continue
-		}
-		sort.Slice(intervals, func(i, j int) bool {
-			return intervals[i].from.Before(intervals[j].from)
-		})
-		for i := 1; i < len(intervals); i++ {
-			prev := intervals[i-1]
-			curr := intervals[i]
-			if prev.to == nil || prev.to.After(curr.from) {
-				return fmt.Errorf("pricing: overlapping effective ranges for (%s, tier=%s, threshold=%d, priority=%d)",
-					k.modelKey, k.tier, k.threshold, k.priority)
-			}
-		}
-	}
-
-	unpriceable := make(map[string]struct{}, len(c.UnpriceableModels))
-	for i, m := range c.UnpriceableModels {
+	unpriceable := make(map[string]struct{}, len(s.UnpriceableModels))
+	for i, m := range s.UnpriceableModels {
 		norm := normalizeModelKey(m)
 		if norm == "" {
 			return fmt.Errorf("pricing: unpriceable_models[%d] is empty", i)
@@ -222,7 +229,7 @@ func (c *Catalog) Validate() error {
 		unpriceable[norm] = struct{}{}
 	}
 
-	for alias, target := range c.ModelAliases {
+	for alias, target := range s.ModelAliases {
 		normAlias := normalizeModelKey(alias)
 		if normAlias == "" {
 			return errors.New("pricing: empty key in model_aliases")
@@ -232,6 +239,9 @@ func (c *Catalog) Validate() error {
 		}
 		if _, isUnpriceable := unpriceable[normAlias]; isUnpriceable {
 			return fmt.Errorf("pricing: alias %q conflicts with unpriceable_models", alias)
+		}
+		if _, isRealModel := knownModels[normAlias]; isRealModel {
+			return fmt.Errorf("pricing: alias %q shadows existing model_key in prices", alias)
 		}
 		if _, ok := knownModels[target]; !ok {
 			return fmt.Errorf("pricing: alias %q targets unknown model_key %q", alias, target)
@@ -244,29 +254,10 @@ func (c *Catalog) Validate() error {
 	return nil
 }
 
-func validatePriceRow(row PriceRow) (time.Time, *time.Time, error) {
-	if strings.TrimSpace(row.ModelKey) == "" {
-		return time.Time{}, nil, errors.New("model_key is required")
+func validateOverrideRow(row PriceRow) (time.Time, *time.Time, error) {
+	if err := validatePriceRowFields(row); err != nil {
+		return time.Time{}, nil, err
 	}
-	if row.ModelKey != normalizeModelKey(row.ModelKey) {
-		return time.Time{}, nil, fmt.Errorf("model_key %q must be lowercase and trimmed", row.ModelKey)
-	}
-	if strings.TrimSpace(row.Provider) == "" {
-		return time.Time{}, nil, errors.New("provider is required")
-	}
-	if strings.TrimSpace(row.ServiceTier) == "" {
-		return time.Time{}, nil, errors.New("service_tier is required")
-	}
-	if row.ContextTierThresholdTokens < 0 {
-		return time.Time{}, nil, fmt.Errorf("context_tier_threshold_tokens %d must be >= 0", row.ContextTierThresholdTokens)
-	}
-	if strings.TrimSpace(row.PricingSource) == "" {
-		return time.Time{}, nil, errors.New("pricing_source is required")
-	}
-	if row.Priority < 0 {
-		return time.Time{}, nil, fmt.Errorf("priority %d must be >= 0", row.Priority)
-	}
-
 	from, err := time.Parse(time.RFC3339, row.EffectiveFrom)
 	if err != nil {
 		return time.Time{}, nil, fmt.Errorf("invalid effective_from %q: %w", row.EffectiveFrom, err)
@@ -282,39 +273,64 @@ func validatePriceRow(row PriceRow) (time.Time, *time.Time, error) {
 		}
 		to = &parsedTo
 	}
+	return from, to, nil
+}
+
+func validatePriceRowFields(row PriceRow) error {
+	if strings.TrimSpace(row.ModelKey) == "" {
+		return errors.New("model_key is required")
+	}
+	if row.ModelKey != normalizeModelKey(row.ModelKey) {
+		return fmt.Errorf("model_key %q must be lowercase and trimmed", row.ModelKey)
+	}
+	if strings.TrimSpace(row.Provider) == "" {
+		return errors.New("provider is required")
+	}
+	if strings.TrimSpace(row.ServiceTier) == "" {
+		return errors.New("service_tier is required")
+	}
+	if row.ContextTierThresholdTokens < 0 {
+		return fmt.Errorf("context_tier_threshold_tokens %d must be >= 0", row.ContextTierThresholdTokens)
+	}
+	if strings.TrimSpace(row.PricingSource) == "" {
+		return errors.New("pricing_source is required")
+	}
+	if row.Priority < 0 {
+		return fmt.Errorf("priority %d must be >= 0", row.Priority)
+	}
 
 	if err := validateNonNegativeRate("input", row.InputPer1M); err != nil {
-		return time.Time{}, nil, err
+		return err
 	}
 	if err := validateNonNegativeRate("output", row.OutputPer1M); err != nil {
-		return time.Time{}, nil, err
+		return err
 	}
 	if row.CacheReadPer1M != nil {
 		if err := validateNonNegativeRate("cache_read", *row.CacheReadPer1M); err != nil {
-			return time.Time{}, nil, err
+			return err
 		}
 	}
 	if row.CacheWrite5mPer1M != nil {
 		if err := validateNonNegativeRate("cache_write_5m", *row.CacheWrite5mPer1M); err != nil {
-			return time.Time{}, nil, err
+			return err
 		}
 	}
 	if row.CacheWrite1hPer1M != nil {
 		if err := validateNonNegativeRate("cache_write_1h", *row.CacheWrite1hPer1M); err != nil {
-			return time.Time{}, nil, err
+			return err
 		}
 	}
 	if row.SpeedMultiplier != nil {
 		r, err := ParseDecimal(*row.SpeedMultiplier)
 		if err != nil {
-			return time.Time{}, nil, fmt.Errorf("invalid speed_multiplier %q: %w", *row.SpeedMultiplier, err)
+			return fmt.Errorf("invalid speed_multiplier %q: %w", *row.SpeedMultiplier, err)
 		}
 		if r.Sign() <= 0 {
-			return time.Time{}, nil, fmt.Errorf("speed_multiplier %q must be > 0", *row.SpeedMultiplier)
+			return fmt.Errorf("speed_multiplier %q must be > 0", *row.SpeedMultiplier)
 		}
 	}
 
-	return from, to, nil
+	return nil
 }
 
 func validateNonNegativeRate(field, val string) error {
@@ -367,4 +383,38 @@ func validateNormalizationRules(n NormalizationRules) error {
 		}
 	}
 	return nil
+}
+
+func validateSnapshotSequence(snapshots []*Snapshot) error {
+	if len(snapshots) == 0 {
+		return errors.New("pricing: at least one snapshot is required")
+	}
+	var prevDate time.Time
+	var prevDateStr string
+	for i, s := range snapshots {
+		if err := s.Validate(); err != nil {
+			return fmt.Errorf("pricing: snapshot[%d]: %w", i, err)
+		}
+		dt, err := s.EffectiveAt()
+		if err != nil {
+			return fmt.Errorf("pricing: snapshot[%d]: %w", i, err)
+		}
+		if i > 0 && !dt.After(prevDate) {
+			return fmt.Errorf("pricing: snapshot dates must be strictly increasing (%s followed by %s)", prevDateStr, s.EffectiveDate)
+		}
+		prevDate = dt
+		prevDateStr = s.EffectiveDate
+	}
+	return nil
+}
+
+// SortSnapshotsByDate returns a shallow-copied slice of snapshots sorted by
+// EffectiveDate ascending.
+func SortSnapshotsByDate(snapshots []*Snapshot) []*Snapshot {
+	out := make([]*Snapshot, len(snapshots))
+	copy(out, snapshots)
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].EffectiveDate < out[j].EffectiveDate
+	})
+	return out
 }

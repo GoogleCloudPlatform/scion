@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,47 +17,30 @@ import (
 )
 
 const (
-	// DefaultEffectiveFrom is the epoch timestamp used for baseline snapshot rows
-	// so historical and current usage events match until superseded by dated rows.
-	DefaultEffectiveFrom = "1970-01-01T00:00:00Z"
-
 	// LiteLLMRepository is the canonical upstream repository URL.
 	LiteLLMRepository = "https://github.com/BerriAI/litellm"
 	// LiteLLMFile is the upstream JSON filename.
 	LiteLLMFile = "model_prices_and_context_window.json"
 	// LiteLLMLicense is the upstream license identifier.
 	LiteLLMLicense = "MIT"
-	// LiteLLMAttribution is the verbatim license attribution recorded in catalog.json.
+	// LiteLLMAttribution is the verbatim license attribution recorded in each snapshot.
 	LiteLLMAttribution = "Derived from BerriAI/litellm model_prices_and_context_window.json — Copyright (c) 2023 Berri AI (MIT License)"
 )
 
-// Options controls deterministic catalog generation from a LiteLLM JSON payload.
+// Options controls deterministic standalone snapshot generation from a LiteLLM JSON payload.
 type Options struct {
 	CommitSHA   string
 	RetrievedAt string
-	// Previous, when non-nil, merges the new snapshot onto an existing catalog
-	// to preserve effective-dated price history.
-	//
-	// Piecewise-equality invariant: over every snapshot k's validity window
-	// [D_k, D_{k+1}), lookups against the merged catalog equal lookups against
-	// the standalone catalog of snapshot k. The sole documented exception is a
-	// model absent entirely from a later snapshot (zero rows for model_key),
-	// whose last open series stay open with their last rates until the model
-	// reappears. Any series that is new or re-added when Previous != nil starts
-	// at D_k (TransitionAt, never 1970-01-01T00:00:00Z); 1970 applies only to
-	// the initial snapshot (Previous == nil).
-	Previous *pricing.Catalog
-	// TransitionAt is the optional RFC3339 UTC timestamp used when closing prior
-	// open rows and opening changed rows against Previous. Ignored when Previous
-	// is nil; defaults to RetrievedAt + "T00:00:00Z".
-	TransitionAt string
+	// EffectiveDate is the YYYY-MM-DD effective date of the snapshot (defaults
+	// to RetrievedAt when empty). Must match the snapshot filename <YYYY-MM-DD>.json.
+	EffectiveDate string
 }
 
 // ProviderRule defines one first-party provider in precedence order.
 type ProviderRule struct {
 	// LiteLLMProvider is the exact litellm_provider value in LiteLLM JSON.
 	LiteLLMProvider string
-	// CanonicalProvider is the provider string recorded in catalog.json.
+	// CanonicalProvider is the provider string recorded in the snapshot.
 	CanonicalProvider string
 	// StripPrefix is an optional provider prefix stripped from LiteLLM keys.
 	StripPrefix string
@@ -159,7 +144,7 @@ var DefaultUnpriceableModels = []string{
 
 // harnessEffortAliases maps Scion harness effort-suffixed model IDs (e.g. from
 // harnesses/antigravity/config.yaml) to their underlying canonical model_key
-// when that model_key is present in the generated catalog.
+// when that model_key is present in the generated snapshot.
 var harnessEffortAliases = map[string]string{
 	"gemini-4-hydrogen-low":    "gemini-4-hydrogen",
 	"gemini-4-hydrogen-medium": "gemini-4-hydrogen",
@@ -178,9 +163,12 @@ var (
 		`^(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|cache_creation_input_token_cost_above_1hr|cache_creation_input_token_cost)(?:_above_(\d+)k_tokens)?(?:_(priority|flex))?$`,
 	)
 
-	// Matches claude-<family>-<major>-<minor> (e.g. claude-haiku-4-5) so we can
-	// emit dot-versioned aliases (claude-haiku-4.5) used by Copilot CLI.
-	claudeDashVersionPattern = regexp.MustCompile(`^(claude-[a-z]+-\d+)-(\d+)$`)
+	// Matches claude-<family>-<major>-<minor> with 1-2 digit minor versions
+	// (e.g. claude-haiku-4-5, NOT dated keys like claude-opus-4-20250514) so we
+	// can emit dot-versioned aliases (claude-haiku-4.5) used by Copilot CLI.
+	claudeDashVersionPattern = regexp.MustCompile(`^(claude-[a-z]+-\d+)-(\d{1,2})$`)
+
+	snapshotFilePattern = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})\.json$`)
 )
 
 type rawCandidate struct {
@@ -209,8 +197,8 @@ type tierRates struct {
 }
 
 // Generate transforms raw LiteLLM model_prices_and_context_window.json bytes
-// into a validated, deterministically sorted pricing.Catalog.
-func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
+// into a validated, deterministically sorted standalone pricing.Snapshot.
+func Generate(litellmJSON []byte, opts Options) (*pricing.Snapshot, error) {
 	if strings.TrimSpace(opts.CommitSHA) == "" {
 		return nil, errors.New("pricinggen: CommitSHA is required")
 	}
@@ -221,24 +209,13 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 	if _, err := time.Parse("2006-01-02", retrievedAt); err != nil {
 		return nil, fmt.Errorf("pricinggen: invalid RetrievedAt %q (want YYYY-MM-DD): %w", retrievedAt, err)
 	}
-	var transitionAt string
-	var transitionTime time.Time
-	if opts.Previous != nil {
-		if err := opts.Previous.Validate(); err != nil {
-			return nil, fmt.Errorf("pricinggen: invalid previous catalog: %w", err)
-		}
-		transitionAt = strings.TrimSpace(opts.TransitionAt)
-		if transitionAt == "" {
-			transitionAt = retrievedAt + "T00:00:00Z"
-		}
-		var err error
-		transitionTime, err = time.Parse(time.RFC3339, transitionAt)
-		if err != nil {
-			return nil, fmt.Errorf("pricinggen: invalid TransitionAt %q: %w", transitionAt, err)
-		}
-		transitionAt = transitionTime.UTC().Format(time.RFC3339)
+	effectiveDate := strings.TrimSpace(opts.EffectiveDate)
+	if effectiveDate == "" {
+		effectiveDate = retrievedAt
 	}
-	effectiveFrom := DefaultEffectiveFrom
+	if _, err := time.Parse("2006-01-02", effectiveDate); err != nil {
+		return nil, fmt.Errorf("pricinggen: invalid EffectiveDate %q (want YYYY-MM-DD): %w", effectiveDate, err)
+	}
 
 	rawTop := make(map[string]json.RawMessage)
 	if err := json.Unmarshal(litellmJSON, &rawTop); err != nil {
@@ -334,7 +311,7 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 
 	for _, canon := range canonKeys {
 		cand := selected[canon]
-		rows, err := extractRows(cand, effectiveFrom)
+		rows, err := extractRows(cand)
 		if err != nil {
 			return nil, fmt.Errorf("pricinggen: entry %q (%s): %w", cand.rawKey, canon, err)
 		}
@@ -343,7 +320,8 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 		}
 		prices = append(prices, rows...)
 
-		// Emit dot-versioned Claude alias (e.g. claude-haiku-4.5 -> claude-haiku-4-5).
+		// Emit dot-versioned Claude alias (e.g. claude-haiku-4.5 -> claude-haiku-4-5)
+		// only if the dot-versioned name is not itself a real model in this snapshot.
 		if m := claudeDashVersionPattern.FindStringSubmatch(canon); m != nil {
 			dotAlias := m[1] + "." + m[2]
 			if _, existsAsModel := selected[dotAlias]; !existsAsModel {
@@ -352,15 +330,8 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 		}
 	}
 
-	// Add explicit [1m] aliases from LiteLLM keys when target exists.
+	// Add explicit [1m] aliases from LiteLLM keys when target exists and alias does not shadow a real model.
 	for alias, target := range explicit1MAliases {
-		if _, ok := selected[target]; ok {
-			aliases[alias] = target
-		}
-	}
-
-	// Add harness effort-suffixed aliases when target exists.
-	for alias, target := range harnessEffortAliases {
 		if _, ok := selected[target]; ok {
 			if _, existsAsModel := selected[alias]; !existsAsModel {
 				aliases[alias] = target
@@ -368,11 +339,12 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 		}
 	}
 
-	if opts.Previous != nil {
-		var err error
-		prices, aliases, err = mergeWithPrevious(opts.Previous, prices, aliases, transitionAt, transitionTime)
-		if err != nil {
-			return nil, err
+	// Add harness effort-suffixed aliases when target exists and alias does not shadow a real model.
+	for alias, target := range harnessEffortAliases {
+		if _, ok := selected[target]; ok {
+			if _, existsAsModel := selected[alias]; !existsAsModel {
+				aliases[alias] = target
+			}
 		}
 	}
 
@@ -387,18 +359,16 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 		if a.ServiceTier != b.ServiceTier {
 			return a.ServiceTier < b.ServiceTier
 		}
-		if a.ContextTierThresholdTokens != b.ContextTierThresholdTokens {
-			return a.ContextTierThresholdTokens < b.ContextTierThresholdTokens
-		}
-		return a.EffectiveFrom < b.EffectiveFrom
+		return a.ContextTierThresholdTokens < b.ContextTierThresholdTokens
 	})
 
 	unpriceable := make([]string, len(DefaultUnpriceableModels))
 	copy(unpriceable, DefaultUnpriceableModels)
 	sort.Strings(unpriceable)
 
-	cat := &pricing.Catalog{
+	snap := &pricing.Snapshot{
 		SchemaVersion: pricing.CatalogSchemaVersion,
+		EffectiveDate: effectiveDate,
 		Source: pricing.CatalogSource{
 			Name:        "LiteLLM",
 			Repository:  LiteLLMRepository,
@@ -414,23 +384,91 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 		UnpriceableModels: unpriceable,
 	}
 
-	if err := cat.Validate(); err != nil {
-		return nil, fmt.Errorf("pricinggen: generated catalog failed validation: %w", err)
+	if err := snap.Validate(); err != nil {
+		return nil, fmt.Errorf("pricinggen: generated snapshot failed validation: %w", err)
 	}
-	return cat, nil
+	return snap, nil
 }
 
-// MarshalCatalog formats a Catalog as deterministic, 2-space-indented JSON
+// MarshalSnapshot formats a Snapshot as deterministic, 2-space-indented JSON
 // with a trailing newline.
-func MarshalCatalog(cat *pricing.Catalog) ([]byte, error) {
+func MarshalSnapshot(snap *pricing.Snapshot) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(cat); err != nil {
-		return nil, fmt.Errorf("pricinggen: marshal catalog: %w", err)
+	if err := enc.Encode(snap); err != nil {
+		return nil, fmt.Errorf("pricinggen: marshal snapshot: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// WriteSnapshot writes snap to <dir>/<snap.EffectiveDate>.json.
+// It refuses to overwrite an existing snapshot file and refuses to write a
+// snapshot whose EffectiveDate is <= the latest existing snapshot in dir.
+func WriteSnapshot(dir string, snap *pricing.Snapshot) (string, error) {
+	if err := snap.Validate(); err != nil {
+		return "", err
+	}
+	newDate, err := snap.EffectiveAt()
+	if err != nil {
+		return "", err
+	}
+
+	outPath := filepath.Join(dir, snap.EffectiveDate+".json")
+
+	if entries, err := os.ReadDir(dir); err == nil {
+		var latestDate time.Time
+		var latestStr string
+		for _, de := range entries {
+			if de.IsDir() {
+				continue
+			}
+			m := snapshotFilePattern.FindStringSubmatch(de.Name())
+			if m == nil {
+				continue
+			}
+			d, parseErr := time.Parse("2006-01-02", m[1])
+			if parseErr != nil {
+				continue
+			}
+			if m[1] == snap.EffectiveDate {
+				return "", fmt.Errorf("pricinggen: snapshot %s already exists (snapshots are immutable)", outPath)
+			}
+			if latestStr == "" || d.After(latestDate) {
+				latestDate = d
+				latestStr = m[1]
+			}
+		}
+		if latestStr != "" && !newDate.After(latestDate) {
+			return "", fmt.Errorf("pricinggen: new snapshot date %s must be strictly after latest existing snapshot %s",
+				snap.EffectiveDate, latestStr)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("pricinggen: read snapshots dir %s: %w", dir, err)
+	}
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("pricinggen: create snapshots dir %s: %w", dir, err)
+	}
+
+	outBytes, err := MarshalSnapshot(snap)
+	if err != nil {
+		return "", err
+	}
+
+	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return "", fmt.Errorf("pricinggen: create %s: %w", outPath, err)
+	}
+	if _, err := f.Write(outBytes); err != nil {
+		_ = f.Close()
+		return "", fmt.Errorf("pricinggen: write %s: %w", outPath, err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("pricinggen: close %s: %w", outPath, err)
+	}
+	return outPath, nil
 }
 
 func canonicalizeKey(rawKey, stripPrefix string) (canon string, hadPrefix, had1M bool) {
@@ -480,7 +518,7 @@ func candidateBetter(a, b rawCandidate) bool {
 	return a.rawKey < b.rawKey
 }
 
-func extractRows(cand rawCandidate, effectiveFrom string) ([]pricing.PriceRow, error) {
+func extractRows(cand rawCandidate) ([]pricing.PriceRow, error) {
 	tiers := make(map[tierKey]*tierRates)
 
 	fieldKeys := make([]string, 0, len(cand.fields))
@@ -563,8 +601,6 @@ func extractRows(cand rawCandidate, effectiveFrom string) ([]pricing.PriceRow, e
 			Provider:                   cand.provider,
 			ServiceTier:                tk.serviceTier,
 			ContextTierThresholdTokens: tk.threshold,
-			EffectiveFrom:              effectiveFrom,
-			EffectiveTo:                nil,
 			InputPer1M:                 tr.input,
 			OutputPer1M:                tr.output,
 			CacheReadPer1M:             tr.cacheRead,
@@ -575,233 +611,4 @@ func extractRows(cand rawCandidate, effectiveFrom string) ([]pricing.PriceRow, e
 		})
 	}
 	return rows, nil
-}
-
-type seriesKey struct {
-	modelKey  string
-	tier      string
-	threshold int64
-	priority  int
-}
-
-type seriesTimeline struct {
-	closed          []pricing.PriceRow
-	open            *pricing.PriceRow
-	latestClosedEnd time.Time
-}
-
-// mergeWithPrevious reconciles each logical series (model_key, service_tier,
-// context_tier_threshold_tokens, priority) as an explicit timeline so the
-// merged catalog satisfies the piecewise-equality invariant:
-//   - Closed historical rows are always preserved verbatim.
-//   - An open row whose rates match nextRows stays open and byte-identical.
-//   - An open row whose rates changed closes at transitionAt and opens a new
-//     row at transitionAt.
-//   - An open row absent from nextRows is closed at transitionAt when its
-//     model_key is still present in nextRows, or stays open when the whole
-//     model is absent (the sole documented exception).
-//   - A series with no open row in prev (either brand-new or re-added after a
-//     closed gap) opens at transitionAt (never 1970) after verifying
-//     transitionAt >= latestClosedEnd.
-func mergeWithPrevious(
-	prev *pricing.Catalog,
-	nextRows []pricing.PriceRow,
-	nextAliases map[string]string,
-	transitionAt string,
-	transitionTime time.Time,
-) ([]pricing.PriceRow, map[string]string, error) {
-	timelines := make(map[seriesKey]*seriesTimeline, len(prev.Prices))
-	allKeys := make(map[seriesKey]struct{}, len(prev.Prices)+len(nextRows))
-
-	for _, pr := range prev.Prices {
-		k := seriesKey{
-			modelKey:  pr.ModelKey,
-			tier:      pr.ServiceTier,
-			threshold: pr.ContextTierThresholdTokens,
-			priority:  pr.Priority,
-		}
-		tl := timelines[k]
-		if tl == nil {
-			tl = &seriesTimeline{}
-			timelines[k] = tl
-		}
-		allKeys[k] = struct{}{}
-
-		if pr.EffectiveTo != nil {
-			endTime, err := time.Parse(time.RFC3339, *pr.EffectiveTo)
-			if err != nil {
-				return nil, nil, fmt.Errorf("pricinggen: parse previous effective_to %q for %s: %w", *pr.EffectiveTo, pr.ModelKey, err)
-			}
-			if endTime.After(tl.latestClosedEnd) {
-				tl.latestClosedEnd = endTime
-			}
-			tl.closed = append(tl.closed, cloneRow(pr))
-			continue
-		}
-		rowCopy := cloneRow(pr)
-		tl.open = &rowCopy
-	}
-
-	nextBySeries := make(map[seriesKey]pricing.PriceRow, len(nextRows))
-	nextModels := make(map[string]bool, len(nextRows))
-	for _, r := range nextRows {
-		k := seriesKey{
-			modelKey:  r.ModelKey,
-			tier:      r.ServiceTier,
-			threshold: r.ContextTierThresholdTokens,
-			priority:  r.Priority,
-		}
-		nextBySeries[k] = r
-		nextModels[r.ModelKey] = true
-		allKeys[k] = struct{}{}
-	}
-
-	sortedKeys := make([]seriesKey, 0, len(allKeys))
-	for k := range allKeys {
-		sortedKeys = append(sortedKeys, k)
-	}
-	sort.Slice(sortedKeys, func(i, j int) bool {
-		a, b := sortedKeys[i], sortedKeys[j]
-		if a.modelKey != b.modelKey {
-			return a.modelKey < b.modelKey
-		}
-		if a.priority != b.priority {
-			return a.priority < b.priority
-		}
-		if a.tier != b.tier {
-			return a.tier < b.tier
-		}
-		return a.threshold < b.threshold
-	})
-
-	merged := make([]pricing.PriceRow, 0, len(prev.Prices)+len(nextRows))
-
-	for _, k := range sortedKeys {
-		tl := timelines[k]
-		nr, existsInNext := nextBySeries[k]
-
-		if tl != nil {
-			// Always preserve already-closed historical rows verbatim.
-			merged = append(merged, tl.closed...)
-		}
-
-		var openRow *pricing.PriceRow
-		var latestClosedEnd time.Time
-		if tl != nil {
-			openRow = tl.open
-			latestClosedEnd = tl.latestClosedEnd
-		}
-
-		switch {
-		case openRow != nil && existsInNext:
-			if priceRowRatesEqual(*openRow, nr) {
-				merged = append(merged, cloneRow(*openRow))
-				continue
-			}
-			prevFrom, err := time.Parse(time.RFC3339, openRow.EffectiveFrom)
-			if err != nil {
-				return nil, nil, fmt.Errorf("pricinggen: parse previous effective_from %q for %s: %w", openRow.EffectiveFrom, openRow.ModelKey, err)
-			}
-			if !transitionTime.After(prevFrom) {
-				return nil, nil, fmt.Errorf("pricinggen: transition_at %q must be after prior effective_from %q for (%s, tier=%s, threshold=%d)",
-					transitionAt, openRow.EffectiveFrom, openRow.ModelKey, openRow.ServiceTier, openRow.ContextTierThresholdTokens)
-			}
-			closed := cloneRow(*openRow)
-			effTo := transitionAt
-			closed.EffectiveTo = &effTo
-			merged = append(merged, closed)
-
-			opened := cloneRow(nr)
-			opened.EffectiveFrom = transitionAt
-			opened.EffectiveTo = nil
-			merged = append(merged, opened)
-
-		case openRow != nil && !existsInNext:
-			if !nextModels[k.modelKey] {
-				// Sole documented exception: whole model absent from next snapshot stays open.
-				merged = append(merged, cloneRow(*openRow))
-				continue
-			}
-			prevFrom, err := time.Parse(time.RFC3339, openRow.EffectiveFrom)
-			if err != nil {
-				return nil, nil, fmt.Errorf("pricinggen: parse previous effective_from %q for %s: %w", openRow.EffectiveFrom, openRow.ModelKey, err)
-			}
-			if !transitionTime.After(prevFrom) {
-				return nil, nil, fmt.Errorf("pricinggen: transition_at %q must be after prior effective_from %q for (%s, tier=%s, threshold=%d)",
-					transitionAt, openRow.EffectiveFrom, openRow.ModelKey, openRow.ServiceTier, openRow.ContextTierThresholdTokens)
-			}
-			closed := cloneRow(*openRow)
-			effTo := transitionAt
-			closed.EffectiveTo = &effTo
-			merged = append(merged, closed)
-
-		case openRow == nil && existsInNext:
-			// New series (brand-new model or newly added tier) or re-added series
-			// after a closed gap: always starts at transitionAt (never 1970).
-			if !latestClosedEnd.IsZero() && transitionTime.Before(latestClosedEnd) {
-				return nil, nil, fmt.Errorf("pricinggen: transition_at %q precedes prior closed effective_to %q for (%s, tier=%s, threshold=%d)",
-					transitionAt, latestClosedEnd.UTC().Format(time.RFC3339), k.modelKey, k.tier, k.threshold)
-			}
-			opened := cloneRow(nr)
-			opened.EffectiveFrom = transitionAt
-			opened.EffectiveTo = nil
-			merged = append(merged, opened)
-		}
-	}
-
-	// Preserve previous aliases whose target still exists in merged prices, then
-	// overlay new aliases.
-	knownModels := make(map[string]struct{}, len(merged))
-	for _, r := range merged {
-		knownModels[r.ModelKey] = struct{}{}
-	}
-	mergedAliases := make(map[string]string, len(prev.ModelAliases)+len(nextAliases))
-	for alias, target := range prev.ModelAliases {
-		if _, ok := knownModels[target]; ok {
-			mergedAliases[alias] = target
-		}
-	}
-	for alias, target := range nextAliases {
-		if _, ok := knownModels[target]; ok {
-			mergedAliases[alias] = target
-		}
-	}
-
-	return merged, mergedAliases, nil
-}
-
-func priceRowRatesEqual(a, b pricing.PriceRow) bool {
-	return a.Provider == b.Provider &&
-		a.InputPer1M == b.InputPer1M &&
-		a.OutputPer1M == b.OutputPer1M &&
-		strPtrEqual(a.CacheReadPer1M, b.CacheReadPer1M) &&
-		strPtrEqual(a.CacheWrite5mPer1M, b.CacheWrite5mPer1M) &&
-		strPtrEqual(a.CacheWrite1hPer1M, b.CacheWrite1hPer1M) &&
-		strPtrEqual(a.SpeedMultiplier, b.SpeedMultiplier) &&
-		a.PricingSource == b.PricingSource
-}
-
-func strPtrEqual(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func cloneRow(r pricing.PriceRow) pricing.PriceRow {
-	out := r
-	out.EffectiveTo = cloneStrPtr(r.EffectiveTo)
-	out.CacheReadPer1M = cloneStrPtr(r.CacheReadPer1M)
-	out.CacheWrite5mPer1M = cloneStrPtr(r.CacheWrite5mPer1M)
-	out.CacheWrite1hPer1M = cloneStrPtr(r.CacheWrite1hPer1M)
-	out.SpeedMultiplier = cloneStrPtr(r.SpeedMultiplier)
-	return out
-}
-
-func cloneStrPtr(p *string) *string {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
 }

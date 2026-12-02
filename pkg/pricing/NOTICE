@@ -1,7 +1,7 @@
 Scion Pricing Catalog — Third-Party Notices
 ===========================================
 
-pkg/pricing/catalog.json is derived from LiteLLM's
+pkg/pricing/snapshots/*.json files are derived from LiteLLM's
 model_prices_and_context_window.json (located at the repository root outside
 litellm/enterprise/, covered by the MIT License portion of BerriAI/litellm):
 

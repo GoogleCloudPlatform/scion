@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing/internal/gen"
 )
 
@@ -21,34 +19,21 @@ var githubRawSHAPattern = regexp.MustCompile(`raw\.githubusercontent\.com/[^/]+/
 func main() {
 	var (
 		input        = flag.String("input", "", "path or HTTP(S) URL to LiteLLM model_prices_and_context_window.json (required)")
-		output       = flag.String("output", "catalog.json", "output path for generated pricing catalog JSON")
-		previous     = flag.String("previous", "", "path to previous catalog.json for effective-dated history merge (defaults to -output if it exists; pass -previous='' to start fresh)")
+		snapshotsDir = flag.String("snapshots-dir", "pkg/pricing/snapshots", "directory where immutable <YYYY-MM-DD>.json snapshots are stored")
+		date         = flag.String("date", "", "effective date YYYY-MM-DD for the new snapshot (defaults to -retrieved-at)")
 		commitSHA    = flag.String("commit", "", "LiteLLM source commit SHA (auto-detected if input is a pinned raw.githubusercontent.com URL)")
 		retrievedAt  = flag.String("retrieved-at", "", "UTC retrieval date YYYY-MM-DD (defaults to today UTC)")
-		transitionAt = flag.String("transition-at", "", "RFC3339 UTC timestamp for price changes when merging with -previous (defaults to <retrieved-at>T00:00:00Z)")
 	)
 	flag.Parse()
-
-	previousSet := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "previous" {
-			previousSet = true
-		}
-	})
 
 	if strings.TrimSpace(*input) == "" {
 		fmt.Fprintln(os.Stderr, "error: -input is required (local file path or HTTP(S) URL)")
 		os.Exit(2)
 	}
 
-	sha := strings.TrimSpace(*commitSHA)
-	if sha == "" {
-		if m := githubRawSHAPattern.FindStringSubmatch(*input); m != nil {
-			sha = m[1]
-		}
-	}
-	if sha == "" {
-		fmt.Fprintln(os.Stderr, "error: -commit is required when not inferable from -input URL")
+	sha, err := resolveCommitSHA(*input, *commitSHA)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(2)
 	}
 
@@ -56,11 +41,9 @@ func main() {
 	if retrieved == "" {
 		retrieved = time.Now().UTC().Format("2006-01-02")
 	}
-
-	prevCatalog, err := loadPreviousCatalog(*previous, previousSet, *output)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error loading previous catalog: %v\n", err)
-		os.Exit(1)
+	effDate := strings.TrimSpace(*date)
+	if effDate == "" {
+		effDate = retrieved
 	}
 
 	data, err := readInput(*input)
@@ -69,54 +52,42 @@ func main() {
 		os.Exit(1)
 	}
 
-	cat, err := gen.Generate(data, gen.Options{
-		CommitSHA:    sha,
-		RetrievedAt:  retrieved,
-		Previous:     prevCatalog,
-		TransitionAt: *transitionAt,
+	snap, err := gen.Generate(data, gen.Options{
+		CommitSHA:     sha,
+		RetrievedAt:   retrieved,
+		EffectiveDate: effDate,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error generating catalog: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error generating snapshot: %v\n", err)
 		os.Exit(1)
 	}
 
-	outBytes, err := gen.MarshalCatalog(cat)
+	outPath, err := gen.WriteSnapshot(*snapshotsDir, snap)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error marshaling catalog: %v\n", err)
-		os.Exit(1)
-	}
-
-	if err := os.WriteFile(*output, outBytes, 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "error writing %s: %v\n", *output, err)
+		fmt.Fprintf(os.Stderr, "error writing snapshot: %v\n", err)
 		os.Exit(1)
 	}
 
 	fmt.Fprintf(os.Stderr, "wrote %s (%d price rows, %d aliases, %d unpriceable models)\n",
-		*output, len(cat.Prices), len(cat.ModelAliases), len(cat.UnpriceableModels))
+		outPath, len(snap.Prices), len(snap.ModelAliases), len(snap.UnpriceableModels))
 }
 
-func loadPreviousCatalog(prevFlag string, prevFlagSet bool, outputPath string) (*pricing.Catalog, error) {
-	path := strings.TrimSpace(prevFlag)
-	if prevFlagSet {
-		if path == "" {
-			return nil, nil
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		return pricing.ParseCatalog(raw)
+func resolveCommitSHA(input, commitFlag string) (string, error) {
+	flagSHA := strings.TrimSpace(commitFlag)
+	var urlSHA string
+	if m := githubRawSHAPattern.FindStringSubmatch(input); m != nil {
+		urlSHA = m[1]
 	}
-
-	// Default: merge with existing output file if present.
-	raw, err := os.ReadFile(outputPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
+	if flagSHA != "" && urlSHA != "" && !strings.EqualFold(flagSHA, urlSHA) {
+		return "", fmt.Errorf("-commit %q disagrees with pinned URL commit SHA %q", flagSHA, urlSHA)
 	}
-	return pricing.ParseCatalog(raw)
+	if flagSHA != "" {
+		return flagSHA, nil
+	}
+	if urlSHA != "" {
+		return urlSHA, nil
+	}
+	return "", fmt.Errorf("-commit is required when not inferable from -input URL")
 }
 
 func readInput(src string) ([]byte, error) {

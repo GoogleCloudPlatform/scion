@@ -6,36 +6,20 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
-func TestDefaultCatalog_Invariants(t *testing.T) {
-	cat, err := DefaultCatalog()
+func TestDefaultSnapshots_Invariants(t *testing.T) {
+	entries, err := DefaultSnapshotEntries()
 	if err != nil {
-		t.Fatalf("DefaultCatalog failed: %v", err)
+		t.Fatalf("DefaultSnapshotEntries failed: %v", err)
 	}
-	if err := cat.Validate(); err != nil {
-		t.Fatalf("DefaultCatalog.Validate failed: %v", err)
-	}
-
-	if len(cat.Prices) == 0 {
-		t.Fatal("catalog has zero price rows")
+	if len(entries) == 0 {
+		t.Fatal("expected at least one embedded snapshot")
 	}
 
-	shaPattern := regexp.MustCompile(`^[0-9a-f]{40}$`)
-	if !shaPattern.MatchString(cat.Source.CommitSHA) {
-		t.Errorf("source.commit_sha %q is not a 40-char lowercase hex SHA", cat.Source.CommitSHA)
-	}
-	if _, err := time.Parse("2006-01-02", cat.Source.RetrievedAt); err != nil {
-		t.Errorf("source.retrieved_at %q is not YYYY-MM-DD: %v", cat.Source.RetrievedAt, err)
-	}
-	if cat.Source.License != "MIT" {
-		t.Errorf("source.license = %q, want MIT", cat.Source.License)
-	}
 	const wantCopyright = "Copyright (c) 2023 Berri AI"
-	if !strings.Contains(cat.Source.Attribution, wantCopyright) || !strings.Contains(cat.Source.Attribution, "MIT") {
-		t.Errorf("source.attribution %q must contain %q and MIT", cat.Source.Attribution, wantCopyright)
-	}
 	noticeBytes, err := os.ReadFile("NOTICE")
 	if err != nil {
 		t.Fatalf("read NOTICE: %v", err)
@@ -45,12 +29,7 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 		t.Errorf("NOTICE must contain verbatim %q and full MIT license text", wantCopyright)
 	}
 
-	// DefaultNormalizationRules must match the embedded catalog and never include
-	// reseller prefixes.
 	defNorm := DefaultNormalizationRules()
-	if !reflect.DeepEqual(cat.Normalization, defNorm) {
-		t.Errorf("embedded catalog normalization %+v != DefaultNormalizationRules() %+v", cat.Normalization, defNorm)
-	}
 	for _, p := range defNorm.StripProviderPrefixes {
 		for _, forbidden := range []string{"bedrock/", "azure/", "openrouter/", "github_copilot/"} {
 			if p == forbidden {
@@ -59,6 +38,7 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 		}
 	}
 
+	shaPattern := regexp.MustCompile(`^[0-9a-f]{40}$`)
 	allowedProviders := map[string]bool{
 		"anthropic": true,
 		"openai":    true,
@@ -73,27 +53,58 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 		ServiceTierFlex:     true,
 	}
 
-	models := make(map[string]bool, len(cat.Prices))
-	for i, row := range cat.Prices {
-		models[row.ModelKey] = true
-		if !allowedProviders[row.Provider] {
-			t.Errorf("prices[%d] (%s) has unexpected provider %q", i, row.ModelKey, row.Provider)
+	for idx, entry := range entries {
+		snap := entry.Snapshot
+		if err := snap.Validate(); err != nil {
+			t.Fatalf("snapshot[%d] (%s) Validate failed: %v", idx, entry.Filename, err)
 		}
-		if !allowedTiers[row.ServiceTier] {
-			t.Errorf("prices[%d] (%s) has unexpected service_tier %q", i, row.ModelKey, row.ServiceTier)
+		if entry.Filename != snap.EffectiveDate+".json" {
+			t.Errorf("snapshot[%d] filename %q != effective_date %q.json", idx, entry.Filename, snap.EffectiveDate)
 		}
-		if strings.Contains(row.ModelKey, "/") {
-			t.Errorf("prices[%d] model_key %q must not contain provider prefix", i, row.ModelKey)
+		if idx > 0 && !entry.EffectiveAt.After(entries[idx-1].EffectiveAt) {
+			t.Errorf("snapshot dates not strictly increasing: %s followed by %s",
+				entries[idx-1].EffectiveDate, entry.EffectiveDate)
 		}
-		if strings.HasSuffix(row.ModelKey, "[1m]") {
-			t.Errorf("prices[%d] model_key %q must strip [1m] suffix into alias", i, row.ModelKey)
+		if len(snap.Prices) == 0 {
+			t.Fatalf("snapshot %s has zero price rows", entry.Filename)
 		}
-	}
+		if !shaPattern.MatchString(snap.Source.CommitSHA) {
+			t.Errorf("snapshot %s source.commit_sha %q is not a 40-char lowercase hex SHA", entry.Filename, snap.Source.CommitSHA)
+		}
+		if _, err := time.Parse("2006-01-02", snap.Source.RetrievedAt); err != nil {
+			t.Errorf("snapshot %s source.retrieved_at %q is not YYYY-MM-DD: %v", entry.Filename, snap.Source.RetrievedAt, err)
+		}
+		if snap.Source.License != "MIT" {
+			t.Errorf("snapshot %s source.license = %q, want MIT", entry.Filename, snap.Source.License)
+		}
+		if !strings.Contains(snap.Source.Attribution, wantCopyright) || !strings.Contains(snap.Source.Attribution, "MIT") {
+			t.Errorf("snapshot %s source.attribution %q must contain %q and MIT", entry.Filename, snap.Source.Attribution, wantCopyright)
+		}
+		if !reflect.DeepEqual(snap.Normalization, defNorm) {
+			t.Errorf("snapshot %s normalization %+v != DefaultNormalizationRules() %+v", entry.Filename, snap.Normalization, defNorm)
+		}
 
-	// Every alias must resolve to an existing model_key in prices.
-	for alias, target := range cat.ModelAliases {
-		if !models[target] {
-			t.Errorf("alias %q targets missing model_key %q", alias, target)
+		models := make(map[string]bool, len(snap.Prices))
+		for i, row := range snap.Prices {
+			models[row.ModelKey] = true
+			if !allowedProviders[row.Provider] {
+				t.Errorf("snapshot %s prices[%d] (%s) has unexpected provider %q", entry.Filename, i, row.ModelKey, row.Provider)
+			}
+			if !allowedTiers[row.ServiceTier] {
+				t.Errorf("snapshot %s prices[%d] (%s) has unexpected service_tier %q", entry.Filename, i, row.ModelKey, row.ServiceTier)
+			}
+			if strings.Contains(row.ModelKey, "/") {
+				t.Errorf("snapshot %s prices[%d] model_key %q must not contain provider prefix", entry.Filename, i, row.ModelKey)
+			}
+			if strings.HasSuffix(row.ModelKey, "[1m]") {
+				t.Errorf("snapshot %s prices[%d] model_key %q must strip [1m] suffix", entry.Filename, i, row.ModelKey)
+			}
+		}
+
+		for alias, target := range snap.ModelAliases {
+			if !models[target] {
+				t.Errorf("snapshot %s alias %q targets missing model_key %q", entry.Filename, alias, target)
+			}
 		}
 	}
 
@@ -139,8 +150,7 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 		}
 	}
 
-	// Reseller-prefixed models must not match first-party catalog entries
-	// (including when the suffix after bedrock/ is an exact canonical model_key).
+	// Reseller-prefixed models must not match first-party snapshot entries.
 	for _, m := range []string{"bedrock/anthropic.claude-opus-4-6", "bedrock/claude-opus-4-6"} {
 		gotBedrock := res.Lookup(LookupRequest{Model: m, At: at})
 		if gotBedrock.Status != LookupStatusNotFound {
@@ -148,7 +158,7 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 		}
 	}
 
-	// Real catalog R1 check: gpt-5.4 has default/flex @272k but priority @0 only.
+	// Real snapshot check: gpt-5.4 has default/flex @272k but priority @0 only.
 	p300k := res.Price(UsageInput{
 		Model:       "gpt-5.4",
 		ServiceTier: ServiceTierPriority,
@@ -181,10 +191,10 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 	}
 }
 
-func TestCatalogValidate_RejectsOverlappingEffectiveRanges(t *testing.T) {
-	t2 := "2026-06-01T00:00:00Z"
-	cat := &Catalog{
+func TestSnapshotValidate_RejectsAliasShadowingRealModel(t *testing.T) {
+	snap := &Snapshot{
 		SchemaVersion: CatalogSchemaVersion,
+		EffectiveDate: "2026-12-02",
 		Source: CatalogSource{
 			CommitSHA:   "0123456789abcdef0123456789abcdef01234567",
 			RetrievedAt: "2026-12-02",
@@ -192,31 +202,80 @@ func TestCatalogValidate_RejectsOverlappingEffectiveRanges(t *testing.T) {
 		},
 		Prices: []PriceRow{
 			{
-				ModelKey:      "test-model",
+				ModelKey:      "claude-haiku-4-5",
 				Provider:      "anthropic",
 				ServiceTier:   ServiceTierDefault,
-				EffectiveFrom: "2026-01-01T00:00:00Z",
-				EffectiveTo:   &t2,
-				InputPer1M:    "3",
-				OutputPer1M:   "15",
+				InputPer1M:    "1",
+				OutputPer1M:   "5",
 				PricingSource: PricingSourceLiteLLM,
 				Priority:      PriorityCatalog,
 			},
 			{
-				ModelKey:      "test-model",
+				ModelKey:      "claude-haiku-4.5",
 				Provider:      "anthropic",
 				ServiceTier:   ServiceTierDefault,
-				EffectiveFrom: "2026-05-01T00:00:00Z",
-				EffectiveTo:   nil,
-				InputPer1M:    "2",
-				OutputPer1M:   "10",
+				InputPer1M:    "7",
+				OutputPer1M:   "35",
 				PricingSource: PricingSourceLiteLLM,
 				Priority:      PriorityCatalog,
 			},
 		},
+		ModelAliases: map[string]string{
+			"claude-haiku-4.5": "claude-haiku-4-5",
+		},
 	}
 
-	if err := cat.Validate(); err == nil {
-		t.Fatal("expected Validate to reject overlapping effective ranges")
+	if err := snap.Validate(); err == nil || !strings.Contains(err.Error(), "shadows") {
+		t.Fatalf("expected alias shadowing error, got %v", err)
+	}
+}
+
+func TestLoadSnapshotsFromFS_RejectsFilenameMismatch(t *testing.T) {
+	fsys := fstest.MapFS{
+		"snapshots/2026-12-02.json": &fstest.MapFile{
+			Data: []byte(`{
+				"schema_version": 1,
+				"effective_date": "2026-12-03",
+				"source": {"commit_sha": "0123456789abcdef0123456789abcdef01234567", "retrieved_at": "2026-12-03", "license": "MIT"},
+				"normalization": {},
+				"prices": [{"model_key": "m1", "provider": "openai", "service_tier": "default", "context_tier_threshold_tokens": 0, "input": "1", "output": "2", "cache_read": null, "cache_write_5m": null, "cache_write_1h": null, "pricing_source": "litellm", "priority": 10}],
+				"model_aliases": {},
+				"unpriceable_models": []
+			}`),
+		},
+	}
+	if _, err := LoadSnapshotsFromFS(fsys, "snapshots"); err == nil || !strings.Contains(err.Error(), "does not match filename") {
+		t.Fatalf("expected filename mismatch error, got %v", err)
+	}
+}
+
+func TestNewResolver_RejectsOverlappingOverrides(t *testing.T) {
+	t2 := "2026-06-01T00:00:00Z"
+	overrides := []PriceRow{
+		{
+			ModelKey:      "model-a",
+			Provider:      "anthropic",
+			ServiceTier:   ServiceTierDefault,
+			EffectiveFrom: "2026-01-01T00:00:00Z",
+			EffectiveTo:   &t2,
+			InputPer1M:    "3",
+			OutputPer1M:   "15",
+			PricingSource: PricingSourceOverride,
+			Priority:      PriorityOverride,
+		},
+		{
+			ModelKey:      "model-a",
+			Provider:      "anthropic",
+			ServiceTier:   ServiceTierDefault,
+			EffectiveFrom: "2026-05-01T00:00:00Z",
+			EffectiveTo:   nil,
+			InputPer1M:    "2",
+			OutputPer1M:   "10",
+			PricingSource: PricingSourceOverride,
+			Priority:      PriorityOverride,
+		},
+	}
+	if _, err := NewResolver(testSnapshots(), WithOverrides(overrides)); err == nil {
+		t.Fatal("expected NewResolver to reject overlapping override effective ranges")
 	}
 }

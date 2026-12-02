@@ -60,6 +60,7 @@ type PricedUsage struct {
 	SummableTokens      int64
 	UnpricedTokens      int64
 	UnpricedReason      string
+	Malformed           bool
 	TotalCostUSD        *big.Rat
 	InputCostUSD        *big.Rat
 	OutputCostUSD       *big.Rat
@@ -70,9 +71,9 @@ type PricedUsage struct {
 }
 
 // GroupCost is the all-or-nothing aggregate cost over a group of PricedUsage rows
-// (design §5.6 item 4): TotalCostUSD is nil whenever any token-bearing row in
-// the group is unpriced, while PricedSubtotalUSD, UnpricedTokens, and
-// CacheSavingsUSD are always populated.
+// (design §5.6 item 4): TotalCostUSD is nil whenever any token-bearing or
+// malformed row in the group is unpriced, while PricedSubtotalUSD,
+// UnpricedTokens, and CacheSavingsUSD are always populated.
 type GroupCost struct {
 	TotalCostUSD      *big.Rat
 	PricedSubtotalUSD *big.Rat
@@ -101,18 +102,24 @@ type tokenBreakdown struct {
 //	Operator Override (priority >= 100) > Provider-Reported USD > Catalog Price > Unpriced (nil)
 func (r *Resolver) Price(u UsageInput) PricedUsage {
 	if u.Calls < 0 {
+		nonNeg := sumNonNegativeTokens(u)
 		return PricedUsage{
 			CostSource:     CostSourceUnpriced,
+			SummableTokens: nonNeg,
+			UnpricedTokens: nonNeg,
 			UnpricedReason: "negative_calls",
+			Malformed:      true,
 		}
 	}
 	tb := extractTokens(u)
 	if tb.negativeTokens {
+		nonNeg := sumNonNegativeTokens(u)
 		return PricedUsage{
 			CostSource:     CostSourceUnpriced,
-			SummableTokens: tb.summable,
-			UnpricedTokens: tb.summable,
+			SummableTokens: nonNeg,
+			UnpricedTokens: nonNeg,
 			UnpricedReason: "negative_tokens",
+			Malformed:      true,
 		}
 	}
 	if tb.overflow {
@@ -121,6 +128,7 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 			SummableTokens: math.MaxInt64,
 			UnpricedTokens: math.MaxInt64,
 			UnpricedReason: "token_count_overflow",
+			Malformed:      true,
 		}
 	}
 	if tb.inconsistentCacheWrite {
@@ -129,6 +137,7 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 			SummableTokens: tb.summable,
 			UnpricedTokens: tb.summable,
 			UnpricedReason: "inconsistent_cache_write",
+			Malformed:      true,
 		}
 	}
 
@@ -149,9 +158,9 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 	hasReportedUSD := u.ReportedCostMicros != nil && *u.ReportedCostMicros >= 0 && isUSDCurrency(u.ReportedCostCurrency)
 
 	// Tier 1: Operator Override (priority >= PriorityOverride).
-	ovRes, ovRow := r.lookupCompiled(req, PriorityOverride, -1)
+	ovRes, ovRow := r.lookupOverride(req)
 	if ovRes.Status == LookupStatusMatched && ovRow != nil {
-		if aggregatedWithoutContext && r.hasActiveContextTiers(ovRes.CanonicalModel, u.EventTS, PriorityOverride, -1) {
+		if aggregatedWithoutContext && r.hasActiveOverrideContextTiers(ovRes.CanonicalModel, u.EventTS) {
 			if !hasReportedUSD {
 				return PricedUsage{
 					CostSource:     CostSourceUnpriced,
@@ -175,7 +184,7 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 	// when a catalog row produces a positive breakdown).
 	if hasReportedUSD {
 		reportedUSD := new(big.Rat).SetFrac64(*u.ReportedCostMicros, 1_000_000)
-		catRes, catRow := r.lookupCompiled(req, 0, PriorityOverride-1)
+		catRes, catRow := r.lookupSnapshot(req)
 
 		out := PricedUsage{
 			CostSource:     CostSourceReported,
@@ -184,7 +193,7 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 			TotalCostUSD:   reportedUSD,
 		}
 		canScale := catRes.Status == LookupStatusMatched && catRow != nil &&
-			(!aggregatedWithoutContext || !r.hasActiveContextTiers(catRes.CanonicalModel, u.EventTS, 0, PriorityOverride-1))
+			(!aggregatedWithoutContext || !r.hasSnapshotContextTiers(catRes.SnapshotDate, catRes.CanonicalModel))
 		if canScale {
 			rowCopy := clonePriceRow(catRow.row)
 			out.MatchedRow = &rowCopy
@@ -204,10 +213,10 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 		return out
 	}
 
-	// Tier 3: Catalog Price (priority < PriorityOverride).
-	catRes, catRow := r.lookupCompiled(req, 0, PriorityOverride-1)
+	// Tier 3: Catalog Price (derived from immutable snapshots).
+	catRes, catRow := r.lookupSnapshot(req)
 	if catRes.Status == LookupStatusMatched && catRow != nil {
-		if aggregatedWithoutContext && r.hasActiveContextTiers(catRes.CanonicalModel, u.EventTS, 0, PriorityOverride-1) {
+		if aggregatedWithoutContext && r.hasSnapshotContextTiers(catRes.SnapshotDate, catRes.CanonicalModel) {
 			return PricedUsage{
 				CostSource:     CostSourceUnpriced,
 				CanonicalModel: catRes.CanonicalModel,
@@ -236,9 +245,9 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 }
 
 // AggregateGroup computes all-or-nothing group cost honesty over items:
-//   - TotalCostUSD is nil if any token-bearing row (SummableTokens > 0) is unpriced;
-//     otherwise TotalCostUSD equals PricedSubtotalUSD.
-//   - Zero-token unpriced rows do not poison TotalCostUSD.
+//   - TotalCostUSD is nil if any token-bearing (SummableTokens > 0) or malformed
+//     row is unpriced; otherwise TotalCostUSD equals PricedSubtotalUSD.
+//   - Valid zero-token unpriced rows do not poison TotalCostUSD.
 //   - PricedSubtotalUSD, UnpricedTokens, and CacheSavingsUSD are always computed.
 func AggregateGroup(items []PricedUsage) GroupCost {
 	subtotal := new(big.Rat)
@@ -256,12 +265,14 @@ func AggregateGroup(items []PricedUsage) GroupCost {
 			}
 			continue
 		}
-		if item.SummableTokens > 0 {
+		if item.SummableTokens > 0 || item.Malformed {
 			unpricedRows++
-			if sum, ok := addInt64Checked(unpricedTokens, item.SummableTokens); ok {
-				unpricedTokens = sum
-			} else {
-				unpricedTokens = math.MaxInt64
+			if item.SummableTokens > 0 {
+				if sum, ok := addInt64Checked(unpricedTokens, item.SummableTokens); ok {
+					unpricedTokens = sum
+				} else {
+					unpricedTokens = math.MaxInt64
+				}
 			}
 		}
 	}
@@ -419,6 +430,20 @@ func extractTokens(u UsageInput) tokenBreakdown {
 	}
 
 	return tb
+}
+
+func sumNonNegativeTokens(u UsageInput) int64 {
+	var total int64
+	for _, p := range []*int64{u.Input, u.Output, u.CacheRead, u.CacheWrite} {
+		if p != nil && *p > 0 {
+			if sum, ok := addInt64Checked(total, *p); ok {
+				total = sum
+			} else {
+				return math.MaxInt64
+			}
+		}
+	}
+	return total
 }
 
 func addInt64Checked(a, b int64) (int64, bool) {
