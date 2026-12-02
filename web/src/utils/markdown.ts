@@ -24,10 +24,11 @@
  * All rendered HTML is sanitized via DOMPurify. A DOMPurify hook
  * ensures anchors open in a new tab with rel="noopener noreferrer".
  *
- * `renderFragment` is the one place where rendered markdown becomes markup:
- * the sanitizer parses it once and hands back DOM nodes. Callers change
- * those nodes with DOM calls only and attach them as nodes, so no step after
- * it parses markup again.
+ * `renderFragment` and `renderInertFragment` are the one place where rendered
+ * markdown becomes markup: the sanitizer parses it once and hands back DOM
+ * nodes (`renderInertFragment` before adopting into `document`, `renderFragment`
+ * already adopted). Callers change those nodes with DOM calls only and attach
+ * or serialize them, so no step after it parses markup again.
  */
 
 import { criticToSentinels, renderCriticSentinels } from './critic.js';
@@ -64,6 +65,14 @@ export interface MarkdownRenderer {
    * from strings) and attach it as nodes.
    */
   renderFragment(markdown: string, options?: MarkdownRenderOptions): DocumentFragment;
+  /**
+   * Renders and sanitizes markdown to nodes in the sanitizer's own inert
+   * document, before they are adopted into the page document. Callers can
+   * rewrite images or links on the returned nodes (or drop them entirely)
+   * before adopting them into `document` or serializing them, with no
+   * premature image fetches and no second parse of markup from a string.
+   */
+  renderInertFragment(markdown: string, options?: MarkdownRenderOptions): DocumentFragment;
 }
 
 /**
@@ -231,6 +240,9 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
         },
         renderFragment(markdown: string, options?: MarkdownRenderOptions): DocumentFragment {
           return document.adoptNode(toInertFragment(markdown, options));
+        },
+        renderInertFragment(markdown: string, options?: MarkdownRenderOptions): DocumentFragment {
+          return toInertFragment(markdown, options);
         },
       };
     })();

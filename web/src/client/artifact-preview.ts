@@ -173,16 +173,18 @@ export const PLACEHOLDER_TEXT: Record<'not-fetched' | 'failed' | 'missing', stri
 };
 
 /**
- * Points every image of sanitized HTML at the version's files, replacing
- * the rest with placeholders. Returns the rewritten HTML.
+ * Points every image of a sanitized inert fragment at the version's files,
+ * replacing the rest with placeholders, and rewrites links per
+ * artifactLinkTarget. Serializes and returns the rewritten HTML from an inert
+ * template without adopting the nodes into the page document or parsing markup
+ * from a string.
  */
 export function rewriteImages(
-  cleanHtml: string,
+  fragment: DocumentFragment,
   ctx: { id: string; seq: number; entryPath: string; files: ArtifactFile[] }
 ): string {
-  const tpl = document.createElement('template');
-  tpl.innerHTML = cleanHtml;
-  for (const img of Array.from(tpl.content.querySelectorAll('img'))) {
+  const doc = fragment.ownerDocument;
+  for (const img of Array.from(fragment.querySelectorAll('img'))) {
     img.removeAttribute('srcset');
     img.removeAttribute('sizes');
     const src = img.getAttribute('src') ?? '';
@@ -194,7 +196,7 @@ export function rewriteImages(
     }
     if (where.kind === 'data') continue;
     const alt = img.getAttribute('alt') ?? '';
-    const span = document.createElement('span');
+    const span = doc.createElement('span');
     span.className = `image-placeholder ${where.kind}`;
     span.textContent = alt
       ? `${PLACEHOLDER_TEXT[where.kind]}: ${alt}`
@@ -204,7 +206,7 @@ export function rewriteImages(
   // Links follow artifactLinkTarget, the rule the review editor uses too.
   // Links open in a new tab (the frame's base target), so a #fragment,
   // which would resolve against the app's own URL, is made plain text.
-  for (const a of Array.from(tpl.content.querySelectorAll('a[href]'))) {
+  for (const a of Array.from(fragment.querySelectorAll('a[href]'))) {
     const target = artifactLinkTarget(a.getAttribute('href') ?? '', ctx);
     if (target.kind === 'external' || target.kind === 'file') {
       a.setAttribute('href', target.href);
@@ -212,6 +214,10 @@ export function rewriteImages(
       a.removeAttribute('href');
     }
   }
+  // Serialize from an inert template, so rewritten images are not requested
+  // before the preview frame loads them.
+  const tpl = document.createElement('template');
+  tpl.content.append(fragment);
   return tpl.innerHTML;
 }
 
