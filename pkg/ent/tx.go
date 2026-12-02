@@ -186,6 +186,8 @@ type Tx struct {
 	RoleBinding *RoleBindingClient
 	// RoleDefinition is the client for interacting with the RoleDefinition builders.
 	RoleDefinition *RoleDefinitionClient
+	// RuleProposal is the client for interacting with the RuleProposal builders.
+	RuleProposal *RuleProposalClient
 	// RunAttribution is the client for interacting with the RunAttribution builders.
 	RunAttribution *RunAttributionClient
 	// RuntimeBroker is the client for interacting with the RuntimeBroker builders.
@@ -490,6 +492,7 @@ func (tx *Tx) init() {
 	tx.RelayInstance = NewRelayInstanceClient(tx.config)
 	tx.RoleBinding = NewRoleBindingClient(tx.config)
 	tx.RoleDefinition = NewRoleDefinitionClient(tx.config)
+	tx.RuleProposal = NewRuleProposalClient(tx.config)
 	tx.RunAttribution = NewRunAttributionClient(tx.config)
 	tx.RuntimeBroker = NewRuntimeBrokerClient(tx.config)
 	tx.RuntimeOrphan = NewRuntimeOrphanClient(tx.config)

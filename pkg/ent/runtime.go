@@ -92,6 +92,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -3301,6 +3302,110 @@ func init() {
 	roledefinitionDescID := roledefinitionFields[0].Descriptor()
 	// roledefinition.DefaultID holds the default value on creation for the id field.
 	roledefinition.DefaultID = roledefinitionDescID.Default.(func() uuid.UUID)
+	ruleproposalFields := schema.RuleProposal{}.Fields()
+	_ = ruleproposalFields
+	// ruleproposalDescConsumer is the schema descriptor for consumer field.
+	ruleproposalDescConsumer := ruleproposalFields[2].Descriptor()
+	// ruleproposal.ConsumerValidator is a validator for the "consumer" field. It is called by the builders before save.
+	ruleproposal.ConsumerValidator = func() func(string) error {
+		validators := ruleproposalDescConsumer.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(consumer string) error {
+			for _, fn := range fns {
+				if err := fn(consumer); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ruleproposalDescContent is the schema descriptor for content field.
+	ruleproposalDescContent := ruleproposalFields[6].Descriptor()
+	// ruleproposal.ContentValidator is a validator for the "content" field. It is called by the builders before save.
+	ruleproposal.ContentValidator = ruleproposalDescContent.Validators[0].(func(string) error)
+	// ruleproposalDescContentDigest is the schema descriptor for content_digest field.
+	ruleproposalDescContentDigest := ruleproposalFields[7].Descriptor()
+	// ruleproposal.ContentDigestValidator is a validator for the "content_digest" field. It is called by the builders before save.
+	ruleproposal.ContentDigestValidator = func() func(string) error {
+		validators := ruleproposalDescContentDigest.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(content_digest string) error {
+			for _, fn := range fns {
+				if err := fn(content_digest); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ruleproposalDescProposerPrincipalKind is the schema descriptor for proposer_principal_kind field.
+	ruleproposalDescProposerPrincipalKind := ruleproposalFields[8].Descriptor()
+	// ruleproposal.ProposerPrincipalKindValidator is a validator for the "proposer_principal_kind" field. It is called by the builders before save.
+	ruleproposal.ProposerPrincipalKindValidator = func() func(string) error {
+		validators := ruleproposalDescProposerPrincipalKind.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(proposer_principal_kind string) error {
+			for _, fn := range fns {
+				if err := fn(proposer_principal_kind); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ruleproposalDescProposerPrincipalID is the schema descriptor for proposer_principal_id field.
+	ruleproposalDescProposerPrincipalID := ruleproposalFields[9].Descriptor()
+	// ruleproposal.ProposerPrincipalIDValidator is a validator for the "proposer_principal_id" field. It is called by the builders before save.
+	ruleproposal.ProposerPrincipalIDValidator = func() func(string) error {
+		validators := ruleproposalDescProposerPrincipalID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(proposer_principal_id string) error {
+			for _, fn := range fns {
+				if err := fn(proposer_principal_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ruleproposalDescApproverPrincipalKind is the schema descriptor for approver_principal_kind field.
+	ruleproposalDescApproverPrincipalKind := ruleproposalFields[11].Descriptor()
+	// ruleproposal.ApproverPrincipalKindValidator is a validator for the "approver_principal_kind" field. It is called by the builders before save.
+	ruleproposal.ApproverPrincipalKindValidator = ruleproposalDescApproverPrincipalKind.Validators[0].(func(string) error)
+	// ruleproposalDescApproverPrincipalID is the schema descriptor for approver_principal_id field.
+	ruleproposalDescApproverPrincipalID := ruleproposalFields[12].Descriptor()
+	// ruleproposal.ApproverPrincipalIDValidator is a validator for the "approver_principal_id" field. It is called by the builders before save.
+	ruleproposal.ApproverPrincipalIDValidator = ruleproposalDescApproverPrincipalID.Validators[0].(func(string) error)
+	// ruleproposalDescDecisionRef is the schema descriptor for decision_ref field.
+	ruleproposalDescDecisionRef := ruleproposalFields[13].Descriptor()
+	// ruleproposal.DecisionRefValidator is a validator for the "decision_ref" field. It is called by the builders before save.
+	ruleproposal.DecisionRefValidator = ruleproposalDescDecisionRef.Validators[0].(func(string) error)
+	// ruleproposalDescCreatedAt is the schema descriptor for created_at field.
+	ruleproposalDescCreatedAt := ruleproposalFields[15].Descriptor()
+	// ruleproposal.DefaultCreatedAt holds the default value on creation for the created_at field.
+	ruleproposal.DefaultCreatedAt = ruleproposalDescCreatedAt.Default.(func() time.Time)
+	// ruleproposalDescUpdatedAt is the schema descriptor for updated_at field.
+	ruleproposalDescUpdatedAt := ruleproposalFields[16].Descriptor()
+	// ruleproposal.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	ruleproposal.DefaultUpdatedAt = ruleproposalDescUpdatedAt.Default.(func() time.Time)
+	// ruleproposal.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	ruleproposal.UpdateDefaultUpdatedAt = ruleproposalDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// ruleproposalDescID is the schema descriptor for id field.
+	ruleproposalDescID := ruleproposalFields[0].Descriptor()
+	// ruleproposal.DefaultID holds the default value on creation for the id field.
+	ruleproposal.DefaultID = ruleproposalDescID.Default.(func() uuid.UUID)
 	runattributionFields := schema.RunAttribution{}.Fields()
 	_ = runattributionFields
 	// runattributionDescLaunchID is the schema descriptor for launch_id field.
