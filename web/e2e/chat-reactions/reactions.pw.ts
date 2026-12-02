@@ -504,7 +504,7 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       // A adds 🎉 solo, B sees it live, then A removes 🎉 and B sees it disappear live.
       await msgA.locator('.reaction-add-chip').click();
       await expect(msgA.locator('.reaction-picker')).toBeVisible();
-      await msgA.locator('.reaction-picker-btn[data-emoji="🎉"]').click();
+      await msgA.locator('.reaction-picker-btn[data-emoji="🎉"]').click({ timeout: 5_000 });
 
       const tadaA = msgA.locator('.reaction-chip[data-emoji="🎉"]');
       const tadaB = msgB.locator('.reaction-chip[data-emoji="🎉"]');
@@ -647,7 +647,7 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       await msgA.hover();
       await msgA.locator('.msg-actions').click();
       const menuItems = ctxA.page.locator(
-        'scion-chat-thread [role="menu"] [role="menuitem"], scion-chat-thread [role="menu"] [role="menuitemcheckbox"]'
+        'scion-chat-thread .context-menu[role="menu"] [role="menuitem"], scion-chat-thread .context-menu[role="menu"] [role="menuitemcheckbox"]'
       );
       await expect(menuItems).toHaveCount(1, { timeout: 10_000 });
       await expect(menuItems.first()).toContainText('Copy link');
@@ -897,7 +897,7 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
     const ctxB = await openUserContext(browser, hub, userB);
     try {
       const chatSubject = `project.${projectId}.chat.>`;
-      // B visits topic1 so it is marked read, then moves to topic2.
+      // B visits topic1 and waits until the hub marks topic1 read, then moves to topic2.
       await openChatAndAwaitSSE(
         ctxB.page,
         `/chat/space/${projectId}/thread/${topic1Id}`,
@@ -906,13 +906,6 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       await expect(ctxB.page.locator(`scion-chat-message[id="msg-${msg.id}"]`)).toBeVisible({
         timeout: 15_000,
       });
-
-      // Mark topic1 read explicitly via the read-state endpoint (or switching away) and switch to topic2.
-      await openChatAndAwaitSSE(
-        ctxB.page,
-        `/chat/space/${projectId}/thread/${topic2Id}`,
-        chatSubject
-      );
 
       const getTopic1Summary = async (): Promise<TopicSummary> => {
         const res = await hubApi<{ threads?: TopicSummary[]; topics?: TopicSummary[] }>(
@@ -928,9 +921,25 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
         return found!;
       };
 
+      await expect
+        .poll(
+          async () => {
+            const s = await getTopic1Summary();
+            return s.hasUnread ?? s.has_unread ?? false;
+          },
+          { timeout: 15_000, message: 'Expected topic1 to be marked read for user B' }
+        )
+        .toBe(false);
+
+      await openChatAndAwaitSSE(
+        ctxB.page,
+        `/chat/space/${projectId}/thread/${topic2Id}`,
+        chatSubject
+      );
+
       const before = await getTopic1Summary();
-      const beforeUnread = before.unreadCount ?? before.unread_count ?? 0;
-      expect(beforeUnread).toBe(0);
+      expect(before.unreadCount ?? before.unread_count ?? 0).toBe(0);
+      expect(before.hasUnread ?? before.has_unread ?? false).toBe(false);
       const beforeLastActivity = before.lastActivityAt ?? before.last_activity_at ?? '';
       const beforeLastMsgId = before.lastMessageId ?? before.last_message_id ?? '';
 
