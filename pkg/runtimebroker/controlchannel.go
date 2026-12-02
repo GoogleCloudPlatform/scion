@@ -179,6 +179,11 @@ type ControlChannelClient struct {
 	// Close against a dial that has just completed.
 	afterDial func()
 
+	// startPTYStream, when set, overrides handlePTYStream in handleStreamOpen.
+	// It is nil in production; tests set it to exercise handleStreamOpen and
+	// the production input queue without launching a container attach.
+	startPTYStream func(handler *StreamHandler, cols, rows int)
+
 	// Connection state
 	connected   bool
 	sessionID   string
@@ -495,9 +500,15 @@ func (c *ControlChannelClient) doConnect() error {
 		return fmt.Errorf("connection handshake failed: %w", err)
 	}
 
-	// Mark connected only after the full handshake succeeds, so that
-	// IsConnected() and the state-change callback reflect reality.
+	// Mark connected only after the full handshake succeeds and the client
+	// has not been closed in the meantime, so that IsConnected() and the
+	// state-change callback reflect reality.
 	c.mu.Lock()
+	if err := c.ctx.Err(); err != nil {
+		c.mu.Unlock()
+		_ = conn.Close()
+		return err
+	}
 	c.connected = true
 	c.connectedAt = time.Now()
 	c.disconnectedSince = time.Time{}
@@ -702,6 +713,10 @@ func (c *ControlChannelClient) waitForConnected() error {
 // loop behind.
 func (c *ControlChannelClient) runMessageLoop() {
 	conn := c.conn
+	// Always mark disconnected on exit — including !c.addTracked(),
+	// <-c.ctx.Done(), and read/deadline errors — so IsConnected,
+	// CommandPathState, OnConnectionStateChange, and open streams never leak.
+	defer c.markDisconnected()
 
 	// If Close has started, it would not wait for a new ping loop, so close
 	// the connection and return instead of starting one.
@@ -734,7 +749,6 @@ func (c *ControlChannelClient) runMessageLoop() {
 	// Set initial read deadline
 	if err := conn.SetReadDeadline(time.Now().Add(c.config.PongWait)); err != nil {
 		c.log.Error("Failed to set read deadline", "error", err)
-		c.markDisconnected()
 		return
 	}
 
@@ -750,7 +764,6 @@ func (c *ControlChannelClient) runMessageLoop() {
 			if wsprotocol.IsUnexpectedCloseError(err, wsprotocol.CloseGoingAway, wsprotocol.CloseNormalClosure) {
 				c.log.Error("Control channel read error", "error", err)
 			}
-			c.markDisconnected()
 			return
 		}
 
@@ -953,11 +966,28 @@ type connContext struct {
 	cancel context.CancelFunc
 }
 
+// clientContext returns the client's lifecycle context if Connect has
+// initialized it, or context.Background() otherwise (e.g. unit tests that do
+// not call Connect).
+func (c *ControlChannelClient) clientContext() context.Context {
+	c.mu.RLock()
+	ctx := c.ctx
+	c.mu.RUnlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
 // connContext returns the shared parent context for conn, creating one on
-// first use. A nil conn falls back to context.Background().
+// first use. Each connection's context is derived from the client's lifecycle
+// context (c.ctx) so Close() cancels all in-flight requests immediately, while
+// cancelRequestsForConn(conn) cancels only that connection's requests. A nil
+// conn falls back to clientContext().
 func (c *ControlChannelClient) connContext(conn *wsprotocol.Connection) context.Context {
+	parent := c.clientContext()
 	if conn == nil {
-		return context.Background()
+		return parent
 	}
 	c.cancelMu.Lock()
 	defer c.cancelMu.Unlock()
@@ -966,7 +996,7 @@ func (c *ControlChannelClient) connContext(conn *wsprotocol.Connection) context.
 	}
 	cc, ok := c.connCtxs[conn]
 	if !ok {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(parent)
 		cc = connContext{ctx: ctx, cancel: cancel}
 		c.connCtxs[conn] = cc
 	}
@@ -1105,7 +1135,14 @@ func (c *ControlChannelClient) handleStreamOpen(data []byte) error {
 		return fmt.Errorf("failed to parse stream open: %w", err)
 	}
 
-	if c.config.Debug {
+	if open.StreamID == "" {
+		if c.log != nil {
+			c.log.Warn("Rejecting stream open with empty stream ID", "type", open.StreamType)
+		}
+		return nil
+	}
+
+	if c.config.Debug && c.log != nil {
 		c.log.Debug("Stream open requested via control channel",
 			"streamID", open.StreamID,
 			"type", open.StreamType,
@@ -1116,6 +1153,38 @@ func (c *ControlChannelClient) handleStreamOpen(data []byte) error {
 	c.mu.RLock()
 	conn := c.conn
 	c.mu.RUnlock()
+
+	// Validate duplicate StreamID and StreamType before inserting into
+	// c.streams or starting input.run. A duplicate ID is rejected without
+	// overwriting the live handler or sending StreamClose (the Hub keys
+	// hc.streams by StreamID, so a StreamClose would tear down the live
+	// stream). An unsupported StreamType is rejected without registration and
+	// answered with StreamClose so the Hub does not hang waiting for it.
+	c.streamMu.Lock()
+	if c.streams == nil {
+		c.streams = make(map[string]*StreamHandler)
+	}
+	if _, exists := c.streams[open.StreamID]; exists {
+		c.streamMu.Unlock()
+		if c.log != nil {
+			c.log.Warn("Ignoring duplicate stream open for active stream",
+				"streamID", open.StreamID,
+				"type", open.StreamType,
+			)
+		}
+		return nil
+	}
+	if open.StreamType != wsprotocol.StreamTypePTY {
+		c.streamMu.Unlock()
+		if c.log != nil {
+			c.log.Warn("Rejecting unsupported stream type",
+				"streamID", open.StreamID,
+				"type", open.StreamType,
+			)
+		}
+		c.reportStreamOpenRejection(conn, open.StreamID, wsprotocol.CloseReasonStreamOpenFailed, wsprotocol.ClosePTYProtocolError)
+		return nil
+	}
 
 	// Create stream handler, recording the opening connection so outbound
 	// frames are never written to a newer connection after a reconnect.
@@ -1131,22 +1200,33 @@ func (c *ControlChannelClient) handleStreamOpen(data []byte) error {
 		closeCh:  make(chan struct{}),
 		input:    newStreamInputQueue(StreamInputLimit),
 	}
-
-	c.streamMu.Lock()
 	c.streams[open.StreamID] = handler
 	c.streamMu.Unlock()
 
 	go handler.input.run(handler.dataCh, handler.closeCh)
 
-	// Start stream handler based on type
-	switch open.StreamType {
-	case wsprotocol.StreamTypePTY:
-		go c.handlePTYStream(handler, open.Cols, open.Rows)
-	default:
-		c.log.Debug("Unknown stream type", "type", open.StreamType)
+	startPTY := c.startPTYStream
+	if startPTY == nil {
+		startPTY = c.handlePTYStream
 	}
+	go startPTY(handler, open.Cols, open.Rows)
 
 	return nil
+}
+
+// reportStreamOpenRejection sends a StreamClose frame to the Hub for a
+// stream_open that was rejected before registration, running asynchronously
+// via goTracked so the read loop never blocks on a write.
+func (c *ControlChannelClient) reportStreamOpenRejection(conn *wsprotocol.Connection, streamID, reason string, code int) {
+	if conn == nil {
+		return
+	}
+	closeMsg := wsprotocol.NewStreamCloseMessage(streamID, reason, code)
+	c.goTracked(func() {
+		if err := conn.WriteJSON(closeMsg); err != nil && c.log != nil {
+			c.log.Warn("Failed to report rejected stream open to Hub", "streamID", streamID, "code", code, "error", err)
+		}
+	})
 }
 
 // handleStreamData processes incoming stream data.
@@ -1526,14 +1606,20 @@ func (c *ControlChannelClient) CloseStream(streamID, reason string, code int) er
 	return conn.WriteJSON(closeMsg)
 }
 
-// markDisconnected updates the connection state.
+// markDisconnected updates the connection state and closes all open streams.
+// It is idempotent: OnConnectionStateChange(false) fires only on a
+// connected -> disconnected transition.
 func (c *ControlChannelClient) markDisconnected() {
 	c.mu.Lock()
-	if c.connected {
+	wasConnected := c.connected
+	if wasConnected {
 		c.disconnectedSince = c.clock()
 	}
 	c.connected = false
-	cb := c.config.OnConnectionStateChange
+	var cb func(bool)
+	if wasConnected {
+		cb = c.config.OnConnectionStateChange
+	}
 	c.mu.Unlock()
 	if cb != nil {
 		cb(false)
@@ -1542,12 +1628,7 @@ func (c *ControlChannelClient) markDisconnected() {
 	// Close all streams
 	c.streamMu.Lock()
 	for _, handler := range c.streams {
-		handler.closeMu.Lock()
-		if !handler.closed {
-			handler.closed = true
-			close(handler.closeCh)
-		}
-		handler.closeMu.Unlock()
+		handler.claimClose()
 	}
 	c.streams = make(map[string]*StreamHandler)
 	c.streamMu.Unlock()
@@ -1559,19 +1640,19 @@ func (c *ControlChannelClient) Close() error {
 	if c.cancel != nil {
 		c.cancel()
 	}
+	conn := c.conn
 	c.mu.Unlock()
 
-	c.wg.Wait()
-
-	// doConnect writes c.conn on the connect goroutine, which Close does not
-	// wait for, so read it under c.mu.
-	c.mu.RLock()
-	conn := c.conn
-	c.mu.RUnlock()
+	// Close the underlying connection before waiting on tracked goroutines so
+	// runMessageLoop unblocks from ReadMessage and any in-flight writes fail
+	// promptly instead of stalling Close until PongWait.
+	var closeErr error
 	if conn != nil {
-		return conn.Close()
+		closeErr = conn.Close()
 	}
-	return nil
+
+	c.wg.Wait()
+	return closeErr
 }
 
 // IsConnected returns whether the control channel is connected.
