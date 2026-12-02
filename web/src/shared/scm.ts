@@ -32,6 +32,8 @@ export interface ScmProviderEntry {
   readonly webHostAliases: readonly string[];
   readonly gitHosts: readonly string[];
   readonly defaultTokenEnv: string;
+  /** Convention secret prefix (e.g. `GH_`, `GL_`, `ADO_`, `BB_`), mirrors `pkg/scmauth.Prefix`. */
+  readonly tokenKeyPrefix: string;
   /** Shoelace / Bootstrap Icons `<sl-icon name="...">` for this provider. */
   readonly icon: string;
 }
@@ -57,6 +59,7 @@ export const SCM_PROVIDERS: readonly ScmProviderEntry[] = [
     webHostAliases: [],
     gitHosts: ['github.com', 'ssh.github.com'],
     defaultTokenEnv: 'GITHUB_TOKEN',
+    tokenKeyPrefix: 'GH_',
     icon: 'github',
   },
   {
@@ -66,6 +69,7 @@ export const SCM_PROVIDERS: readonly ScmProviderEntry[] = [
     webHostAliases: [],
     gitHosts: ['gitlab.com', 'altssh.gitlab.com'],
     defaultTokenEnv: 'GITLAB_TOKEN',
+    tokenKeyPrefix: 'GL_',
     icon: 'gitlab',
   },
   {
@@ -80,6 +84,7 @@ export const SCM_PROVIDERS: readonly ScmProviderEntry[] = [
       'vs-ssh.visualstudio.com',
     ],
     defaultTokenEnv: 'AZURE_DEVOPS_EXT_PAT',
+    tokenKeyPrefix: 'ADO_',
     icon: 'microsoft',
   },
   {
@@ -89,6 +94,7 @@ export const SCM_PROVIDERS: readonly ScmProviderEntry[] = [
     webHostAliases: [],
     gitHosts: ['bitbucket.org', 'altssh.bitbucket.org'],
     defaultTokenEnv: 'BITBUCKET_TOKEN',
+    tokenKeyPrefix: 'BB_',
     icon: 'bucket',
   },
 ];
@@ -449,6 +455,45 @@ export function scmRepoDisplayPath(repo: ParsedScmRepo): string {
 }
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+
+/**
+ * Result of classifying a list of secret metadata keys for a single SCM provider.
+ * Operates strictly on secret key names (metadata only, never values).
+ */
+export interface ProviderSecretStatus {
+  readonly entry: ScmProviderEntry;
+  readonly hasDefault: boolean;
+  readonly conventionKeys: readonly string[];
+}
+
+/**
+ * Classifies a list of secret metadata key names for a given SCM provider into
+ * whether the provider's default key is present and any convention-prefixed
+ * keys (`GH_*`, `GL_*`, `ADO_*`, `BB_*`).
+ */
+export function matchProviderSecretKeys(
+  entry: ScmProviderEntry,
+  secretKeys: readonly string[]
+): ProviderSecretStatus {
+  let hasDefault = false;
+  const conventionSet = new Set<string>();
+  for (const key of secretKeys) {
+    if (key === entry.defaultTokenEnv) {
+      hasDefault = true;
+    } else if (
+      entry.tokenKeyPrefix &&
+      key.startsWith(entry.tokenKeyPrefix) &&
+      key.length > entry.tokenKeyPrefix.length
+    ) {
+      conventionSet.add(key);
+    }
+  }
+  return {
+    entry,
+    hasDefault,
+    conventionKeys: Array.from(conventionSet).sort(),
+  };
+}
 
 /**
  * Builds a provider-native commit-pinned tree URL for a parsed SCM repository.

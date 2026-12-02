@@ -745,6 +745,23 @@ In every scope the first match wins, and with no match the fetch is unauthentica
 
 Reimporting an existing template (`POST /api/v1/templates/{id}/reimport`) or harness-config (`POST /api/v1/harness-configs/{id}/reimport`) uses the same lookup order for the resource's own scope: a project resource's project credentials and App token, a global resource's Hub credentials, and a user resource's credentials only when you are that user. Both the Hub and the CLI resolve the ref (branch, slashed branch, tag, or 40-character commit SHA) via the GitHub API without invoking `git` (and with no `git` fallback). Small folders (up to 64 files and 4 MiB) are fetched per file from `raw.githubusercontent.com` at the resolved commit SHA — with a credential, the `Authorization` header is sent on that initial `raw.githubusercontent.com` hop only (never on redirects). Larger or truncated folders stream the repository tarball: with a credential, the `Authorization` header is sent only to the initial `api.github.com` hop and is stripped on the redirect to `codeload.github.com`; without a credential, the archive is fetched anonymously from `https://github.com/<owner>/<repo>/archive/<sha>.tar.gz`. Neither the Hub nor the CLI reads git config, git credential helpers, `~/.netrc`, or SSH keys — CLI users who previously relied on a git credential helper or SSH for private repositories must set `GITHUB_TOKEN`, `GH_{OWNER}`, or `GH_{OWNER}__{REPO}` in their environment.
 
+### Multi-Provider Git Credentials
+
+When the `scm.multi_provider` experiment is enabled, Scion applies the same default-key and convention-prefix resolution to all built-in SaaS git providers:
+
+| Provider | Default Key | Convention Prefix |
+| :--- | :--- | :--- |
+| **GitHub** | `GITHUB_TOKEN` | `GH_*` |
+| **GitLab** | `GITLAB_TOKEN` | `GL_*` |
+| **Azure DevOps** | `AZURE_DEVOPS_EXT_PAT` | `ADO_*` |
+| **Bitbucket** | `BITBUCKET_TOKEN` | `BB_*` |
+
+In the web dashboard, **Project → Settings → Git access** displays per-provider HTTPS token status (read from secret metadata only, never values) and links directly to the project's **Secrets** tab. **Profile → Access Tokens** similarly lists your user-scoped default keys per provider and links to **Profile → Secrets**.
+
+:::note[Bitbucket access token plans]
+For Bitbucket Cloud, **repository** access tokens work on all Bitbucket plans, whereas **workspace** access tokens require Bitbucket Premium.
+:::
+
 Only SCM folder URLs on a supported provider use a credential. Archive URLs (`.tar.gz`, `.tgz`, `.zip`, including `github.com/.../archive/...` links), rclone sources and other hosts are always fetched without one.
 
 On a hosted Hub, `https://github.com/...` archive URLs (such as `github.com/.../archive/...` links) follow redirects only to `github.com` and `codeload.github.com` (up to 3 hops, anonymously). Redirects to other hosts (such as GitHub release asset redirects to third-party storage) and all redirects on allowlisted non-GitHub `https://` archive URLs are refused; give the final URL when needed.

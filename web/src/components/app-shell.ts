@@ -93,6 +93,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/integrations/chat': 'Integrations',
   '/admin/integrations/github': 'Integrations',
   '/admin/integrations/jira': 'Integrations',
+  '/admin/integrations/scm-providers': 'Integrations',
   '/admin/integrations/skill-registries': 'Integrations',
   '/admin/system-one': 'System One Providers',
   '/admin/roles': 'Roles',

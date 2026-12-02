@@ -14,12 +14,13 @@
  * limitations under the License.
  */
 
-import { jiraIntegrationEnabled } from '../../utils/feature-flags.js';
+import { jiraIntegrationEnabled, scmMultiProviderEnabled } from '../../utils/feature-flags.js';
 
 export interface IntegrationTabContext {
   canReadIntegrations: boolean;
   canReadGitHubApp: boolean;
   canReadJira: boolean;
+  canReadSCMProviders: boolean;
   canRegisterSkills: boolean;
 }
 
@@ -63,6 +64,15 @@ export const INTEGRATION_TABS: readonly IntegrationTab[] = [
     tag: 'scion-admin-integrations-jira',
     load: () => import('./admin-integrations-jira.js'),
     visible: (ctx) => jiraIntegrationEnabled() && ctx.canReadIntegrations && ctx.canReadJira,
+  },
+  {
+    id: 'scm-providers',
+    label: 'Git Providers',
+    icon: 'git',
+    tag: 'scion-admin-integrations-scm-providers',
+    load: () => import('./admin-integrations-scm-providers.js'),
+    visible: (ctx) =>
+      scmMultiProviderEnabled() && ctx.canReadIntegrations && ctx.canReadSCMProviders,
   },
   {
     id: 'skill-registries',

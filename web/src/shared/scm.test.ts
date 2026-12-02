@@ -22,8 +22,10 @@ import { describe, expect, it } from 'vitest';
 import {
   SCM_PROVIDERS,
   detectScmProvider,
+  getScmProviderEntry,
   lookupScmHost,
   lookupScmWebHost,
+  matchProviderSecretKeys,
   parseScmRemote,
   scmCommitTreeUrl,
   scmProviderIcon,
@@ -209,5 +211,35 @@ describe('scm.ts helpers', () => {
     expect(scmCommitTreeUrl(gh.repo, 'not-a-sha')).toBeNull();
     expect(scmCommitTreeUrl(gh.repo, sha.toUpperCase())).toBeNull();
     expect(scmCommitTreeUrl(gh.repo, null)).toBeNull();
+  });
+
+  it('matches default and convention secret keys per provider without cross-provider bleed', () => {
+    const keys = [
+      'GITHUB_TOKEN',
+      'GH_ACME__REPO',
+      'GH_ACME',
+      'GH_',
+      'GL_GRP__SUB__API',
+      'AZURE_DEVOPS_EXT_PAT',
+      'ADO_ORG__PROJ',
+      'BB_WS__REPO',
+      'UNRELATED_SECRET',
+    ];
+
+    const gh = matchProviderSecretKeys(getScmProviderEntry('github'), keys);
+    expect(gh.hasDefault).toBe(true);
+    expect(gh.conventionKeys).toEqual(['GH_ACME', 'GH_ACME__REPO']);
+
+    const gl = matchProviderSecretKeys(getScmProviderEntry('gitlab'), keys);
+    expect(gl.hasDefault).toBe(false);
+    expect(gl.conventionKeys).toEqual(['GL_GRP__SUB__API']);
+
+    const ado = matchProviderSecretKeys(getScmProviderEntry('azuredevops'), keys);
+    expect(ado.hasDefault).toBe(true);
+    expect(ado.conventionKeys).toEqual(['ADO_ORG__PROJ']);
+
+    const bb = matchProviderSecretKeys(getScmProviderEntry('bitbucket'), keys);
+    expect(bb.hasDefault).toBe(false);
+    expect(bb.conventionKeys).toEqual(['BB_WS__REPO']);
   });
 });

@@ -1267,6 +1267,7 @@ describe('scion-page-admin-integrations — tab shell and routing (M2.1)', () =>
       'chat',
       'github',
       'jira',
+      'scm-providers',
       'skill-registries',
     ]);
 
