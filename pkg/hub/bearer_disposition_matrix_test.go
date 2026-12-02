@@ -349,6 +349,22 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "404 while hub.message_policies is off in this fixture, and management also requires active project owner/admin or unscoped local hub admin on the underlying user; the dedicated test enables the experiment and drives the full §4 credential matrix",
 		Pin:    "TestMessagePolicyAuthz_Target7_CredentialMatrix",
 	},
+	{OperationID: "trigger.proposals.read", Method: "GET", Pattern: "/api/v1/projects/{projectId}/rule-proposals"}: {
+		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives GET with project owner/admin, reader/viewer (403), and agent callers",
+		Pin:    "TestRuleProposals_ReadAndLifecycle",
+	},
+	{OperationID: "trigger.proposals.read", Method: "GET", Pattern: "/api/v1/projects/{projectId}/rule-proposals/{id}"}: {
+		Reason: "same as GET /api/v1/projects/{projectId}/rule-proposals above: 404 while hub.rule_proposals is off in this fixture; the dedicated test enables the experiment and drives GET",
+		Pin:    "TestRuleProposals_ReadAndLifecycle",
+	},
+	{OperationID: "trigger.proposals.approve", Method: "POST", Pattern: "/api/v1/projects/{projectId}/rule-proposals/{id}/approve"}: {
+		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives POST approve with authorized users, unauthorized users, and agents",
+		Pin:    "TestRuleProposals_ReadAndLifecycle",
+	},
+	{OperationID: "trigger.proposals.reject", Method: "POST", Pattern: "/api/v1/projects/{projectId}/rule-proposals/{id}/reject"}: {
+		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives POST reject with authorized users, unauthorized users, and agents",
+		Pin:    "TestRuleProposals_ReadAndLifecycle",
+	},
 	{OperationID: "inbox.message.delivery.read", Method: "GET", Pattern: "/api/v1/messages/{id}/delivery"}: {
 		Reason: "the route answers 404 while the hub.message_delivery_status experiment is off, as in this fixture; the dedicated test enables the experiment and drives participant, conversation-reader, DM, scoped-UAT, and agent authz checks",
 		Pin:    "TestMessageDeliveryStatus_AuthzAndExperiment",
@@ -1600,6 +1616,8 @@ var agentProjectReadFixturePending = map[liveInventoryKey]string{
 	{"schedule.event.read", http.MethodGet, "/api/v1/projects/{projectId}/scheduled-events/{id}/output"}:       "requires an exec-type scheduled event with captured output and live agent:attach on the target agent",
 	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies"}:                   "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
 	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies/{policyId}"}:        "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
+	{"trigger.proposals.read", http.MethodGet, "/api/v1/projects/{projectId}/rule-proposals"}:                  "answers 404 while hub.rule_proposals experiment is off in the bearer-matrix fixture",
+	{"trigger.proposals.read", http.MethodGet, "/api/v1/projects/{projectId}/rule-proposals/{id}"}:             "answers 404 while hub.rule_proposals experiment is off in the bearer-matrix fixture",
 	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-key"}:                               "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
 	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-known-hosts"}:                       "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
 	{"chat.reaction.list.group", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:  "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
