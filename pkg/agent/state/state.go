@@ -20,6 +20,7 @@ package state
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -106,14 +107,19 @@ const (
 	// existed for the settle period, and transitions initializing -> idle
 	// rather than working (used by the built-in execution container).
 	ReadyStrategyIdle = "idle"
+	// ReadyCapabilityPane is advertised in `sciontool deliver --capabilities`
+	// `ready` to indicate support for optional ready.pane_pattern gating
+	// (ANDed with ready.strategy; not itself a ready.strategy value).
+	ReadyCapabilityPane = "pane"
 )
 
 // Limits on ready spec values, shared by harness-config validation and by
 // the readers of the init-run file and SCION_HARNESS_READY.
 const (
-	MaxReadySettle  = 60 * time.Second
-	MinReadyTimeout = 10 * time.Second
-	MaxReadyTimeout = 10 * time.Minute
+	MaxReadySettle           = 60 * time.Second
+	MinReadyTimeout          = 10 * time.Second
+	MaxReadyTimeout          = 10 * time.Minute
+	MaxReadyPanePatternBytes = 512
 )
 
 // HarnessReadyEnv names the environment variable that carries the resolved
@@ -164,6 +170,10 @@ type PromptEvents struct {
 	AtMS     int64            `json:"at_ms"`
 	Event    string           `json:"event,omitempty"`
 	EventSeq map[string]int64 `json:"event_seq,omitempty"`
+	// LastHook records the most recent normalized turn/model/tool hook event
+	// (e.g. "model-start", "model-end", "tool-start", "tool-end", "agent-end")
+	// so busy detection can treat an unmatched *-start hook as busy (design §3.3).
+	LastHook string `json:"last_hook,omitempty"`
 }
 
 // HarnessDeliveryDisabledEnv names the broker-written environment variable
@@ -291,6 +301,14 @@ func CheckReadySpec(spec api.ReadySpec) error {
 	if spec.Settle < 0 || spec.Settle > MaxReadySettle {
 		return fmt.Errorf("ready settle %s out of range [0, %s]", spec.Settle, MaxReadySettle)
 	}
+	if spec.PanePattern != "" {
+		if len(spec.PanePattern) > MaxReadyPanePatternBytes {
+			return fmt.Errorf("ready pane_pattern length %d exceeds max %d", len(spec.PanePattern), MaxReadyPanePatternBytes)
+		}
+		if _, err := regexp.Compile(spec.PanePattern); err != nil {
+			return fmt.Errorf("ready pane_pattern is not a valid regex: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -305,18 +323,20 @@ func FormatInitRun(nonce, mode string) string {
 // versions, so the names and units are fixed here rather than taken from the
 // Go type: whole milliseconds, as in the init-run file's line 2.
 type readySpecWire struct {
-	Strategy  string `json:"strategy"`
-	SettleMs  int64  `json:"settle_ms"`
-	TimeoutMs int64  `json:"timeout_ms"`
+	Strategy    string `json:"strategy"`
+	SettleMs    int64  `json:"settle_ms"`
+	TimeoutMs   int64  `json:"timeout_ms"`
+	PanePattern string `json:"pane_pattern,omitempty"`
 }
 
 // FormatReadySpecEnv renders spec as the HarnessReadyEnv value, for example
 // {"strategy":"hook","settle_ms":1500,"timeout_ms":90000}.
 func FormatReadySpecEnv(spec api.ReadySpec) string {
 	b, _ := json.Marshal(readySpecWire{
-		Strategy:  spec.Strategy,
-		SettleMs:  spec.Settle.Milliseconds(),
-		TimeoutMs: spec.Timeout.Milliseconds(),
+		Strategy:    spec.Strategy,
+		SettleMs:    spec.Settle.Milliseconds(),
+		TimeoutMs:   spec.Timeout.Milliseconds(),
+		PanePattern: spec.PanePattern,
 	})
 	return string(b)
 }
@@ -334,9 +354,10 @@ func ParseReadySpecEnv(raw string) (api.ReadySpec, error) {
 		return api.ReadySpec{}, fmt.Errorf("%s values out of range: settle_ms=%d timeout_ms=%d", HarnessReadyEnv, w.SettleMs, w.TimeoutMs)
 	}
 	spec := api.ReadySpec{
-		Strategy: w.Strategy,
-		Settle:   time.Duration(w.SettleMs) * time.Millisecond,
-		Timeout:  time.Duration(w.TimeoutMs) * time.Millisecond,
+		Strategy:    w.Strategy,
+		Settle:      time.Duration(w.SettleMs) * time.Millisecond,
+		Timeout:     time.Duration(w.TimeoutMs) * time.Millisecond,
+		PanePattern: w.PanePattern,
 	}
 	if err := CheckReadySpec(spec); err != nil {
 		return api.ReadySpec{}, err

@@ -275,18 +275,20 @@ ready:
   strategy: hook                    # hook | delay (default delay)
   settle: 1.5s                      # 0 to 60s; default 8s for delay, 1.5s for hook
   timeout: 90s                      # hook only, 10s to 10m; default 90s
+  pane_pattern: ""                  # optional Go RE2 regex (<= 512 bytes) ANDed with strategy
 delivery:
   submit_keys: [Enter]              # 1 to 4 tmux key names; default [Enter]
   extra_submits: 2                  # 0 to 5; default 2
   extra_submit_delay: 300ms         # 0 to 5s; default 300ms
   escape_json_slash_commands: false # escape whitespace-preceded /<letter> as \/ in JSON envelopes; default true for antigravity, false otherwise
-  verify: none                      # none | hook (default none; custom harnesses keep legacy behavior)
+  verify: none                      # none | hook (default none; built-in hook for claude and antigravity; custom harnesses keep legacy behavior)
   verify_events: [prompt-submit]    # normalized hook events that confirm submission: prompt-submit, model-start
   verify_timeout: 10s               # 1s to 60s; default 10s
   retries: 1                        # 0 to 3; default 1 (retried only when harness stays idle)
 ```
 
-**`ready`.** One rule: the tool is ready at *signal time + `settle`*.
+**`ready`.** One rule: the tool is ready at *signal time + `settle`* (and, when
+`pane_pattern` is set, once `tmux capture-pane` matches it).
 
 - `hook`: the signal is the ready marker that a session-start hook writes
   for the current run (with millisecond precision in `/tmp/scion-harness-ready`).
@@ -374,6 +376,39 @@ Write both blocks out in full, even where they equal the defaults, so the
 values are visible to authors. If a value fails validation and the config
 reaches the runtime by a path that skips load-time validation, the runtime
 uses the default for that field and logs a warning.
+
+#### Pane-pattern readiness, built-in Antigravity defaults, and Conduit verification
+
+- **`ready.pane_pattern`:** optional Go RE2 regular expression (at most 512 bytes)
+  ANDed with `ready.strategy` during in-container readiness waits (`sciontool deliver`
+  and the Conduit `deliver-message` route). Once the strategy's signal + `settle`
+  has elapsed, the container polls `tmux capture-pane -p -t scion:0` until the
+  pattern matches or the readiness deadline expires. `pane_pattern` applies even
+  when `delivery.verify` is `none` (if it never matches under `verify: none`, the
+  fallback blind paste happens after `settle + 30s` for `delay` or `timeout` for
+  `hook`). When `delivery.verify` is `hook`, an unmatched `pane_pattern` returns
+  `not_ready_timeout` without pasting and holds the message until ready.
+- **Antigravity built-in defaults (applied in code):** to keep bundled
+  `config.yaml` files compatible with the pre-#3698 settings schema, Antigravity's
+  verification and pane-pattern defaults live in `builtinHarnessDeliveryDefaults`
+  (`pkg/config/settings_v1.go`):
+  - `ready.pane_pattern`: `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}` (matches the
+    horizontal-rule-bounded input box on fresh boot, idle, `-continue` resume,
+    and busy states without matching the `Signing in...` splash screen).
+  - `delivery.verify`: `hook`, `delivery.verify_events`: `[model-start]`,
+    `delivery.verify_timeout`: `10s`, `delivery.retries`: `1`.
+  - Antigravity's `PreInvocation` (`model-start`) also fires with
+    `invocationNum >= 1` for post-tool continuation model calls inside an
+    in-flight turn; `sciontool hook` advances the confirmation counter only when
+    `invocationNum == 0`, while still tracking `model-start`/`model-end` for
+    busy detection.
+- **Conduit-route verification:** when `hub.conduit_deliver` is enabled, the
+  in-container `deliver-message` control route runs the same
+  `tmuxdeliver.DeliverVerified` library as `sciontool deliver` (sharing
+  `/tmp/scion-deliver.lock`, `pane_pattern`, hook confirmation, and retries,
+  bounded within `HubDeliverTimeout`), and reports `verified`, `verify`, and
+  `attempts` back to the Hub (`unconfirmed` maps to `partial`; `not_ready`
+  unbinds and enters the `hold_kind=ready` hold).
 
 ### Capabilities
 

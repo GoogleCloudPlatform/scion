@@ -25,6 +25,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -77,6 +79,9 @@ func (r *recordingTmux) Run(_ context.Context, argv []string, stdin io.Reader) (
 	r.mu.Unlock()
 	if len(argv) >= 3 && argv[0] == "sh" && argv[1] == "-c" && strings.Contains(argv[2], "session=") {
 		return "session=1000\nnow=2000\ninitrun=\ninitspec=\nready=\nreadymtime=\n", nil
+	}
+	if slices.Contains(argv, "display-message") && slices.Contains(argv, "#{session_created}") {
+		return "1000\n", nil
 	}
 	return "", nil
 }
@@ -546,6 +551,33 @@ func (c *connectableControlAgent) stop(t *testing.T) {
 	}
 }
 
+// newHoldDeliverOptions builds isolated control.DeliverOptions rooted in
+// t.TempDir() with a matching init-run and ready marker so hook-strategy
+// readiness holds deterministically without reading host /tmp files.
+func newHoldDeliverOptions(t *testing.T, tm *recordingTmux) *control.DeliverOptions {
+	t.Helper()
+	dir := t.TempDir()
+	const nonce = "0123456789abcdef0123456789abcdef"
+	initRunPath := filepath.Join(dir, "init-run")
+	readyMarkerPath := filepath.Join(dir, "ready")
+	require.NoError(t, os.WriteFile(initRunPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   time.Millisecond,
+		Timeout:  30 * time.Second,
+	})), 0o644))
+	require.NoError(t, os.WriteFile(readyMarkerPath, []byte(state.FormatReadyMarkerAt(nonce, time.Now().Add(-time.Minute))), 0o644))
+	return &control.DeliverOptions{
+		Runner:            tm,
+		Getenv:            func(string) string { return "" },
+		InitRunPath:       initRunPath,
+		ReadyMarkerPath:   readyMarkerPath,
+		ReadyTimedOutPath: filepath.Join(dir, "ready-timed-out"),
+		PromptEventsPath:  filepath.Join(dir, "prompt-events"),
+		AgentInfoPath:     filepath.Join(dir, "agent-info.json"),
+		LockPath:          filepath.Join(dir, "deliver.lock"),
+	}
+}
+
 func (f *holdE2EFixture) connectDeliverSession(t *testing.T, hubURL string, advertise bool, wrap func(conduit.RPCHandler) conduit.RPCHandler) *connectableControlAgent {
 	t.Helper()
 	guardSciontoolLog()
@@ -556,7 +588,7 @@ func (f *holdE2EFixture) connectDeliverSession(t *testing.T, hubURL string, adve
 	tm := &recordingTmux{}
 	var deliverOpts *control.DeliverOptions
 	if advertise {
-		deliverOpts = &control.DeliverOptions{Runner: tm}
+		deliverOpts = newHoldDeliverOptions(t, tm)
 	}
 	ctl := control.New(control.Options{KickTokenRefresh: func() {}, Deliver: deliverOpts})
 	h := control.RPCHandler(ctl)

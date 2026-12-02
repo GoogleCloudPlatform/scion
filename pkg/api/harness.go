@@ -157,4 +157,7 @@ type ReadySpec struct {
 	// Timeout is the deadline from launch for the hook strategy; zero for
 	// delay.
 	Timeout time.Duration
+	// PanePattern is an optional Go RE2 regex that the tmux pane capture must
+	// match before the harness counts as ready (AND-ed with Strategy).
+	PanePattern string
 }
