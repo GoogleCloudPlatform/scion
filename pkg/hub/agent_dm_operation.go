@@ -766,6 +766,14 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	s.logMessageEnteredPending(pendingPathAgentDM, storeMsg)
 	s.recordAdmittedH2PolicyDecisions(ctx, &dmPolicyRes, msgID)
 
+	// 8. (cont.) Link ingested legacy attachments to the persisted message
+	// before publishing SSE, matching the outbound and broker paths
+	// (ptone/scion#3672).
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	linkAttachmentRefs(ctx, wcs, msgID, attachmentRefs, s.messageLog)
+
 	// 8. (cont.) Record the admitted artifact references for the web chat.
 	recordedRefs := s.recordMessageArtifacts(ctx, msgID, artifactRefs)
 

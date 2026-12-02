@@ -256,6 +256,15 @@ func TestExecuteAgentDM_ReadableAttachmentNoWarning(t *testing.T) {
 	require.Nil(t, dmErr)
 	assert.Equal(t, AgentDMAccepted, result.Outcome)
 	assert.Empty(t, result.AttachmentWarnings)
+
+	// ptone/scion#3672: agent DM attachments must be linked to the persisted
+	// message row just like the outbound and broker paths.
+	linked, err := srv.webChatStore.GetAttachmentsByMessage(context.Background(), result.MessageID)
+	require.NoError(t, err)
+	require.Len(t, linked, 1)
+	assert.Equal(t, "notes.md", linked[0].Filename)
+	assert.Equal(t, "text/markdown", linked[0].MimeType)
+	assert.Equal(t, int64(len("# hello\n")), linked[0].Size)
 }
 
 func TestWriteAgentDMResult_IncludesAttachmentWarnings(t *testing.T) {

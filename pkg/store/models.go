@@ -4078,7 +4078,7 @@ type Message struct {
 	DeferredAttachments []DeferredAttachment `json:"deferredAttachments,omitempty"`
 
 	// Attachments lists the attachments of the message the caller may read,
-	// filled on conversation read routes only. Never persisted (ptone/scion#9579).
+	// filled on read routes only. Never persisted (ptone/scion#9579, #3672).
 	Attachments []MessageAttachment `json:"attachments,omitempty"`
 
 	// Reactions summarises reactions on the message (ptone/scion#1039).
@@ -4136,15 +4136,15 @@ type DeferredAttachment struct {
 	Size int64  `json:"size"`
 }
 
-// MessageAttachment describes one artifact-backed attachment of a message
-// returned on conversation read routes (ptone/scion#9579).
+// MessageAttachment describes one attachment of a message returned on
+// message and conversation read routes (ptone/scion#9579, #3672).
 type MessageAttachment struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Size        int64    `json:"size"`
 	ContentType string   `json:"contentType"`
-	SHA256      string   `json:"sha256"`
-	Ref         string   `json:"ref"`
+	SHA256      string   `json:"sha256,omitempty"`
+	Ref         string   `json:"ref,omitempty"`
 	PublishedAs []string `json:"publishedAs,omitempty"`
 }
 
