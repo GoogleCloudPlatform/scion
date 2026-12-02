@@ -304,3 +304,36 @@ func TestManagerShutdown_SelfManagedTracking(t *testing.T) {
 	assert.Empty(t, mgr.selfManaged)
 	mgr.mu.RUnlock()
 }
+
+type infoStubGRPCClient struct {
+	stubGRPCClient
+	info *PluginInfo
+}
+
+func (s *infoStubGRPCClient) GetInfo() (*PluginInfo, error) {
+	return s.info, nil
+}
+
+func TestManager_BrokerPluginInfo_GRPC(t *testing.T) {
+	mgr := NewManager(slog.Default())
+	want := &PluginInfo{
+		Name:            "teams",
+		Version:         "v0.4.0",
+		MinScionVersion: "0.5.0",
+		ChannelID:       "teams",
+		Capabilities:    []string{"inbound", "outbound"},
+	}
+	mgr.mu.Lock()
+	mgr.grpcAdapters["broker:teams"] = &infoStubGRPCClient{info: want}
+	mgr.mu.Unlock()
+
+	got, err := mgr.BrokerPluginInfo("teams")
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	ver, ch, caps, err := mgr.BrokerInfo("teams")
+	require.NoError(t, err)
+	assert.Equal(t, want.Version, ver)
+	assert.Equal(t, want.ChannelID, ch)
+	assert.Equal(t, want.Capabilities, caps)
+}
