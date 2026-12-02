@@ -1198,7 +1198,7 @@ func buildTelemetrySchema(defs map[string]interface{}) map[string]interface{} {
 					},
 					"batch_size": map[string]interface{}{
 						"type":        "integer",
-						"description": "Maximum rows written per export object. Default 5000, min 1, max 50000.",
+						"description": "Maximum rows written per export object. Default 5000, min 500, max 50000.",
 					},
 					"lag_window": map[string]interface{}{
 						"type":        "string",

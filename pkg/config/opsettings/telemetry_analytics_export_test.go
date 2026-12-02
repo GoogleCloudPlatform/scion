@@ -69,6 +69,15 @@ func TestValidate_TelemetryAnalyticsExport(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "batch_size below 500 floor rejected",
+			doc:     `{"analytics_export":{"batch_size":499}}`,
+			wantErr: true,
+		},
+		{
+			name: "batch_size at 500 minimum accepted",
+			doc:  `{"analytics_export":{"batch_size":500}}`,
+		},
+		{
 			name:    "batch_size above max rejected",
 			doc:     `{"analytics_export":{"batch_size":50001}}`,
 			wantErr: true,

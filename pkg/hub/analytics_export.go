@@ -104,15 +104,23 @@ func (s *Server) analyticsExportHandler() func(ctx context.Context) {
 		}
 		exp := s.AnalyticsExporter()
 		if exp == nil {
-			s.recordAnalyticsStorageUnavailable(ctx)
-			slog.Warn("analytics export: enabled but Hub storage is not configured; skipping tick")
+			s.mu.RLock()
+			hasStorage := s.storage != nil
+			s.mu.RUnlock()
+			if !hasStorage {
+				s.recordAnalyticsExportUnavailable(ctx, analyticsexport.StageStorageUnavailable)
+				slog.Warn("analytics export: enabled but Hub storage is not configured; skipping tick")
+			} else {
+				s.recordAnalyticsExportUnavailable(ctx, analyticsexport.StageConfigInvalid)
+				slog.Warn("analytics export: enabled but exporter configuration is invalid (check hub_id); skipping tick")
+			}
 			return
 		}
 		exp.RunTick(ctx, s.analyticsExportConfig())
 	}
 }
 
-func (s *Server) recordAnalyticsStorageUnavailable(ctx context.Context) {
+func (s *Server) recordAnalyticsExportUnavailable(ctx context.Context, stage string) {
 	s.mu.Lock()
 	m := s.analyticsExportMetricsLocked()
 	stream := s.usageAnalyticsStreamLocked()
@@ -121,7 +129,7 @@ func (s *Server) recordAnalyticsStorageUnavailable(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.RecordFailure(ctx, analyticsexport.StreamUsageEvents, analyticsexport.StageStorageUnavailable)
+	m.RecordFailure(ctx, analyticsexport.StreamUsageEvents, stage)
 	if stream != nil && st != nil {
 		now, err := st.DBNow(ctx)
 		if err != nil {

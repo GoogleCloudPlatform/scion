@@ -324,3 +324,60 @@ func TestAnalyticsExport_StorageUnavailableRecordsFailureAndLag(t *testing.T) {
 	assert.True(t, sawStorageUnavailable, "expected failures_total with stage=storage_unavailable")
 	assert.True(t, sawLag, "expected lag_seconds gauge to be recorded when storage is unavailable")
 }
+
+func TestAnalyticsExport_InvalidHubIDRecordsConfigInvalid(t *testing.T) {
+	ctx := context.Background()
+	srv, _ := testServer(t)
+	setAnalyticsExportExperimentsForTest(t, srv, true, true)
+
+	localStore, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = localStore.Close() })
+	srv.SetStorage(localStore)
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	m, err := analyticsexport.NewMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+	srv.mu.Lock()
+	srv.hubID = "invalid/hub id"
+	srv.analyticsExporter = nil
+	srv.analyticsExportMetrics = m
+	srv.mu.Unlock()
+
+	srv.analyticsExportHandler()(ctx)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+
+	var sawConfigInvalid bool
+	var sawStorageUnavailable bool
+	for _, sm := range rm.ScopeMetrics {
+		for _, metricItem := range sm.Metrics {
+			if metricItem.Name != analyticsexport.MetricFailuresTotal {
+				continue
+			}
+			sum, ok := metricItem.Data.(metricdata.Sum[int64])
+			if !ok {
+				continue
+			}
+			for _, dp := range sum.DataPoints {
+				stage, hasStage := dp.Attributes.Value("stage")
+				if !hasStage || dp.Value != 1 {
+					continue
+				}
+				if stage.AsString() == analyticsexport.StageConfigInvalid {
+					sawConfigInvalid = true
+				}
+				if stage.AsString() == analyticsexport.StageStorageUnavailable {
+					sawStorageUnavailable = true
+				}
+			}
+		}
+	}
+	assert.True(t, sawConfigInvalid, "expected failures_total with stage=config_invalid for invalid hub_id")
+	assert.False(t, sawStorageUnavailable, "invalid hub_id must not be misreported as storage_unavailable")
+}

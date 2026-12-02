@@ -19,9 +19,13 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"io"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usageevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -166,5 +170,105 @@ func TestUsageExportRecordFromStore_MapsAllFieldsAndNormalizes(t *testing.T) {
 	}
 	if raw["output"] != nil {
 		t.Fatalf("nil token field output must serialize as null, got %#v", raw["output"])
+	}
+}
+
+// TestUsageExportRecordV1_MatchesEntUsageEventColumns guards against schema
+// drift between the Ent usage_events table and UsageExportRecordV1.
+func TestUsageExportRecordV1_MatchesEntUsageEventColumns(t *testing.T) {
+	var wantCols []string
+	for _, col := range usageevent.Columns {
+		if col == "id" {
+			continue
+		}
+		wantCols = append(wantCols, col)
+	}
+	sort.Strings(wantCols)
+
+	rt := reflect.TypeOf(telemetrycontract.UsageExportRecordV1{})
+	var gotCols []string
+	for i := 0; i < rt.NumField(); i++ {
+		tag := rt.Field(i).Tag.Get("json")
+		name := strings.Split(tag, ",")[0]
+		if name == "" || name == "-" || name == "schema_version" {
+			continue
+		}
+		gotCols = append(gotCols, name)
+	}
+	sort.Strings(gotCols)
+
+	if !reflect.DeepEqual(gotCols, wantCols) {
+		t.Fatalf("UsageExportRecordV1 JSON fields drifted from ent usageevent.Columns:\ngot:  %v\nwant: %v", gotCols, wantCols)
+	}
+}
+
+// TestUsageExportRecordFromStore_AllFieldsPopulatedNonNull uses reflection to
+// populate every field of store.UsageEvent with a non-zero value and asserts
+// that UsageExportRecordFromStore maps every field into a non-null JSON key.
+func TestUsageExportRecordFromStore_AllFieldsPopulatedNonNull(t *testing.T) {
+	var ev store.UsageEvent
+	rv := reflect.ValueOf(&ev).Elem()
+	rt := rv.Type()
+	sampleTime := time.Date(2026, 6, 1, 12, 34, 56, 789000000, time.UTC)
+
+	for i := 0; i < rv.NumField(); i++ {
+		f := rv.Field(i)
+		ft := rt.Field(i)
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString("val-" + ft.Name)
+		case reflect.Int64:
+			f.SetInt(int64(i + 1))
+		case reflect.Bool:
+			f.SetBool(true)
+		case reflect.Slice:
+			if f.Type() == reflect.TypeOf([]string{}) {
+				f.Set(reflect.ValueOf([]string{"item-" + ft.Name}))
+			} else {
+				t.Fatalf("unhandled slice field %s (%s)", ft.Name, f.Type())
+			}
+		case reflect.Struct:
+			if f.Type() == reflect.TypeOf(time.Time{}) {
+				f.Set(reflect.ValueOf(sampleTime))
+			} else {
+				t.Fatalf("unhandled struct field %s (%s)", ft.Name, f.Type())
+			}
+		case reflect.Pointer:
+			elem := reflect.New(f.Type().Elem())
+			switch elem.Elem().Kind() {
+			case reflect.String:
+				elem.Elem().SetString("ptr-" + ft.Name)
+			case reflect.Int64:
+				elem.Elem().SetInt(int64(i + 100))
+			default:
+				t.Fatalf("unhandled pointer field %s (%s)", ft.Name, f.Type())
+			}
+			f.Set(elem)
+		default:
+			t.Fatalf("unhandled field %s (%s)", ft.Name, f.Type())
+		}
+	}
+
+	line, err := UsageExportRecordFromStore(&ev).MarshalNDJSONLine()
+	if err != nil {
+		t.Fatalf("MarshalNDJSONLine: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(line, &m); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if _, hasID := m["id"]; hasID {
+		t.Fatal("exported record must not include internal id")
+	}
+	for k, v := range m {
+		if v == nil {
+			t.Errorf("exported key %q is null despite non-zero store.UsageEvent field", k)
+		}
+		if s, ok := v.(string); ok && s == "" {
+			t.Errorf("exported key %q is empty string despite non-zero store.UsageEvent field", k)
+		}
+		if arr, ok := v.([]any); ok && len(arr) == 0 {
+			t.Errorf("exported key %q is empty array despite non-zero store.UsageEvent field", k)
+		}
 	}
 }

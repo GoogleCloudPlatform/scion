@@ -670,3 +670,162 @@ func TestExporter_BatchReleaseAndStageAckAtLeastOnce(t *testing.T) {
 		assert.Equal(t, 1, st.releaseCalls, "Release must not be called on successful ack")
 	})
 }
+
+type cancelAfterUploadStorage struct {
+	storage.Storage
+	cancel     context.CancelFunc
+	failUpload bool
+}
+
+func (c *cancelAfterUploadStorage) Upload(ctx context.Context, objectPath string, reader io.Reader, opts storage.UploadOptions) (*storage.Object, error) {
+	if c.failUpload {
+		c.cancel()
+		return nil, errors.New("upload failed at deadline")
+	}
+	obj, err := c.Storage.Upload(ctx, objectPath, reader, opts)
+	c.cancel()
+	return obj, err
+}
+
+func TestExporter_ShortTickBudgetSkipsAndDetachAckReleaseOnCancel(t *testing.T) {
+	t.Run("short remaining deadline skips starting a new batch", func(t *testing.T) {
+		localStore, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: t.TempDir()})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = localStore.Close() })
+
+		st := &releaseProbeStream{name: "lifecycle_events", rows: [][]byte{[]byte(`{"id":"1"}`)}}
+		exp, err := analyticsexport.NewExporter("hub-budget", localStore)
+		require.NoError(t, err)
+		exp.RegisterStream(st)
+
+		shortCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		rep := exp.RunTick(shortCtx, analyticsexport.Config{BatchSize: 10})
+		require.Len(t, rep.Streams, 1)
+		assert.NoError(t, rep.Streams[0].Err)
+		assert.True(t, rep.Streams[0].Skipped)
+		assert.Equal(t, "insufficient_tick_budget", rep.Streams[0].SkippedReason)
+		assert.Equal(t, 0, st.ackCalls)
+	})
+
+	t.Run("cancel after Upload still runs Ack with live detached context", func(t *testing.T) {
+		localStore, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: t.TempDir()})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = localStore.Close() })
+
+		tickCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		wrap := &cancelAfterUploadStorage{Storage: localStore, cancel: cancel}
+		var ackCtxErr error
+		var acked bool
+		st := &ctxCheckStream{
+			name: "lifecycle_events",
+			rows: [][]byte{[]byte(`{"id":"ack-live"}`)},
+			onAck: func(ctx context.Context) error {
+				ackCtxErr = ctx.Err()
+				acked = true
+				return nil
+			},
+		}
+		exp, err := analyticsexport.NewExporter("hub-cancel-ack", wrap)
+		require.NoError(t, err)
+		exp.RegisterStream(st)
+
+		rep := exp.RunTick(tickCtx, analyticsexport.Config{BatchSize: 10})
+		require.NoError(t, rep.Streams[0].Err)
+		assert.True(t, acked, "Ack must still execute after Upload even when tick ctx was cancelled")
+		assert.NoError(t, ackCtxErr, "Ack must receive a live detached context")
+	})
+
+	t.Run("cancel during failed Upload still runs Release with live detached context", func(t *testing.T) {
+		localStore, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: t.TempDir()})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = localStore.Close() })
+
+		tickCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		wrap := &cancelAfterUploadStorage{Storage: localStore, cancel: cancel, failUpload: true}
+		var relCtxErr error
+		var released bool
+		st := &ctxCheckStream{
+			name: "lifecycle_events",
+			rows: [][]byte{[]byte(`{"id":"rel-live"}`)},
+			onRelease: func(ctx context.Context, _ error) {
+				relCtxErr = ctx.Err()
+				released = true
+			},
+		}
+		exp, err := analyticsexport.NewExporter("hub-cancel-rel", wrap)
+		require.NoError(t, err)
+		exp.RegisterStream(st)
+
+		rep := exp.RunTick(tickCtx, analyticsexport.Config{BatchSize: 10})
+		require.Error(t, rep.Streams[0].Err)
+		assert.True(t, released, "Release must still execute when Upload fails after ctx cancel")
+		assert.NoError(t, relCtxErr, "Release must receive a live detached context")
+	})
+}
+
+type ctxCheckStream struct {
+	name      string
+	rows      [][]byte
+	onAck     func(context.Context) error
+	onRelease func(context.Context, error)
+}
+
+func (s *ctxCheckStream) Name() string { return s.name }
+func (s *ctxCheckStream) NextBatch(_ context.Context, _ time.Time, _ analyticsexport.Config) (analyticsexport.Batch, error) {
+	return analyticsexport.Batch{
+		Rows: s.rows,
+		Ack: func(ctx context.Context, _ analyticsexport.WriteResult) error {
+			if s.onAck != nil {
+				return s.onAck(ctx)
+			}
+			return nil
+		},
+		Release: s.onRelease,
+	}, nil
+}
+func (s *ctxCheckStream) UnexportedLag(_ context.Context, _ time.Time) (time.Duration, error) {
+	return 0, nil
+}
+
+func TestExporter_TickIntervalTolerance(t *testing.T) {
+	ctx := context.Background()
+	localStore, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = localStore.Close() })
+
+	baseNow := time.Now().UTC().Truncate(time.Second)
+	currentNow := baseNow
+
+	st := &ctxCheckStream{name: "lifecycle_events", rows: [][]byte{[]byte(`{"id":"1"}`)}}
+	exp, err := analyticsexport.NewExporter("hub-tol", localStore,
+		analyticsexport.WithClock(func(context.Context) (time.Time, error) { return currentNow, nil }),
+	)
+	require.NoError(t, err)
+	exp.RegisterStream(st)
+
+	cfg := analyticsexport.Config{BatchSize: 10, TickInterval: 5 * time.Minute}
+
+	// Tick 1 at baseNow runs (partial batch -> steady state).
+	rep1 := exp.RunTick(ctx, cfg)
+	require.NoError(t, rep1.Streams[0].Err)
+	assert.Equal(t, 1, rep1.Streams[0].RowsExported)
+
+	// 4m50s later (10s early, outside 5s tolerance): skipped.
+	currentNow = baseNow.Add(4*time.Minute + 50*time.Second)
+	rep2 := exp.RunTick(ctx, cfg)
+	assert.True(t, rep2.Streams[0].Skipped)
+	assert.Equal(t, "tick_interval_not_elapsed", rep2.Streams[0].SkippedReason)
+
+	// 4m57s later (3s early, inside 5s tolerance): runs!
+	currentNow = baseNow.Add(4*time.Minute + 57*time.Second)
+	rep3 := exp.RunTick(ctx, cfg)
+	require.NoError(t, rep3.Streams[0].Err)
+	assert.False(t, rep3.Streams[0].Skipped)
+	assert.Equal(t, 1, rep3.Streams[0].RowsExported)
+}

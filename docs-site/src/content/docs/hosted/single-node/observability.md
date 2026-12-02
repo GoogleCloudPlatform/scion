@@ -714,7 +714,7 @@ Analytics export settings are stored in the Hub database under `telemetry.analyt
 | Key | Default | Bounds | Description |
 |---|---|---|---|
 | `telemetry.analytics_export.tick_interval` | `5m` | `1m`..`24h` | Minimum interval between export ticks per stream at steady state (~12 objects/hour). Bypassed during catch-up when a batch returns full. |
-| `telemetry.analytics_export.batch_size` | `5000` | `1`..`50000` | Maximum number of rows written per gzipped NDJSON object; primary throughput knob for high-volume hubs. |
+| `telemetry.analytics_export.batch_size` | `5000` | `500`..`50000` | Maximum number of rows written per gzipped NDJSON object; primary throughput knob for high-volume hubs. Smaller batch sizes multiply object counts during catch-up and consume BigQuery DTS's 10,000-file-per-run budget faster. |
 | `telemetry.analytics_export.lag_window` | `2m` | `30s`..`1h` | Commit-order safety lag for table-tailed streams (`received_at <= now - lag_window`). Must exceed replica clock skew plus ingest commit latency. |
 
 ### Object Layout
@@ -732,7 +732,7 @@ Each non-empty batch writes one immutable object using no-overwrite precondition
 - **Throughput & catch-up mode:** At steady state (partial or empty batches), each stream writes at most one object per `tick_interval` (~12 objects/hour at the `5m` default). When a batch returns full (`rows == batch_size`), the exporter enters catch-up mode and drains up to 10 consecutive batches per minute without waiting `tick_interval` until a partial or empty batch is observed, then returns to steady-state cadence. Raise `batch_size` (up to `50000`) on high-volume hubs to increase throughput while keeping object counts well below BigQuery DTS's 10,000-file-per-run limit.
 - **First enablement & off→on gaps:** When `tokenomics.analytics_export` is enabled for the first time, the cursor starts empty and backfills all retained `usage_events` rows from the oldest retained row forward. Any rows already swept by retention while the experiment was off cannot be recovered or exported after turning it back on.
 - **Retention guard:** While `tokenomics.analytics_export` is enabled, the Hub's `usage_events` retention sweeper deletes only rows at or before the committed export cursor (failing closed with `export_cursor_unavailable` if nothing has been exported yet or export is failing). When the experiment is off, retention is unaffected.
-- **Metrics:** Emits `scion.analytics_export.rows_total`, `scion.analytics_export.objects_total`, `scion.analytics_export.failures_total` (labeled by `stream` and `stage`, including `storage_unavailable` when Hub storage is unconfigured), and `scion.analytics_export.lag_seconds` (age of the oldest unexported record, updated on both success and failure paths).
+- **Metrics:** Emits `scion.analytics_export.rows_total`, `scion.analytics_export.objects_total`, `scion.analytics_export.failures_total` (labeled by `stream` and `stage`, including `storage_unavailable` when Hub storage is unconfigured and `config_invalid` when `hub_id` fails validation), and `scion.analytics_export.lag_seconds` (age of the oldest unexported record, updated on both success and failure paths).
 
 ## Related Guides
 

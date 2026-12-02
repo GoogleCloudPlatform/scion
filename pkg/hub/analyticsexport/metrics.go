@@ -41,6 +41,7 @@ const (
 	StageWrite              = "write"
 	StageAck                = "ack"
 	StageStorageUnavailable = "storage_unavailable"
+	StageConfigInvalid      = "config_invalid"
 )
 
 // Metrics holds the OTel instruments for the Hub analytics exporter.

@@ -74,7 +74,7 @@ type TelemetryAnalyticsExportSettings struct {
 	// (Go duration string, e.g. "5m"). Default 5m, min 1m, max 24h.
 	TickInterval string `json:"tick_interval,omitempty"`
 	// BatchSize is the maximum number of rows written per export object.
-	// Default 5000, min 1, max 50000.
+	// Default 5000, min 500, max 50000.
 	BatchSize *int `json:"batch_size,omitempty"`
 	// LagWindow is the commit-order safety lag for table-tailed streams
 	// (only rows with received_at <= now - lag_window are eligible).

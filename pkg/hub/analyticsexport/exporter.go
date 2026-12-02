@@ -36,6 +36,18 @@ const (
 	DefaultBatchSize         = 5000
 	DefaultLagWindow         = 2 * time.Minute
 	DefaultMaxBatchesPerTick = 10
+
+	// minRemainingTickBudget prevents starting a new batch when the tick
+	// context's deadline is too close to complete fetch + upload + ack cleanly.
+	minRemainingTickBudget = 15 * time.Second
+	// finalizeTimeout bounds Ack and Release calls, which run on a detached
+	// context (context.WithoutCancel) so a tick deadline expiring right after
+	// Upload still commits the cursor or releases a lease.
+	finalizeTimeout = 5 * time.Second
+	// tickIntervalTolerance subtracts a small margin from TickInterval so a
+	// 1-minute scheduler landing a few milliseconds early still maintains a
+	// steady ~12 objects/hour cadence at the 5m default.
+	tickIntervalTolerance = 5 * time.Second
 )
 
 // Config controls one export tick across registered streams.
@@ -278,11 +290,16 @@ func (e *Exporter) runStream(ctx context.Context, stream Stream, now time.Time, 
 	name := stream.Name()
 	sr := StreamRunReport{Stream: name}
 
-	// At steady state, honor TickInterval so we emit at most ~12 objects/hour
-	// per stream. While catching up after a full batch, bypass TickInterval so
-	// backlogs drain promptly without waiting a full tick interval per batch.
+	// At steady state, honor TickInterval (minus a small tolerance so a
+	// whole-minute scheduler landing a few ms early keeps ~12 objects/hour).
+	// While catching up after a full batch, bypass TickInterval so backlogs
+	// drain promptly without waiting a full tick interval per batch.
 	if cfg.TickInterval > 0 && !e.isCatchingUp(name) {
-		if last, ok := e.lastTickTime(ctx, stream); ok && now.Sub(last) < cfg.TickInterval {
+		effectiveInterval := cfg.TickInterval
+		if effectiveInterval > tickIntervalTolerance {
+			effectiveInterval -= tickIntervalTolerance
+		}
+		if last, ok := e.lastTickTime(ctx, stream); ok && now.Sub(last) < effectiveInterval {
 			sr.Skipped = true
 			sr.SkippedReason = "tick_interval_not_elapsed"
 			return sr
@@ -291,6 +308,13 @@ func (e *Exporter) runStream(ctx context.Context, stream Stream, now time.Time, 
 
 	for batchIdx := 0; batchIdx < cfg.MaxBatchesPerTick; batchIdx++ {
 		if ctx.Err() != nil {
+			break
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < minRemainingTickBudget {
+			if sr.BatchesExported == 0 {
+				sr.Skipped = true
+				sr.SkippedReason = "insufficient_tick_budget"
+			}
 			break
 		}
 
@@ -377,18 +401,21 @@ func (e *Exporter) runStream(ctx context.Context, stream Stream, now time.Time, 
 			BytesGzip:  len(gzBytes),
 		}
 		if batch.Ack != nil {
-			if err := batch.Ack(ctx, writeRes); err != nil {
-				releaseBatch(ctx, batch, err)
+			ackCtx, ackCancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+			ackErr := batch.Ack(ackCtx, writeRes)
+			ackCancel()
+			if ackErr != nil {
+				releaseBatch(ctx, batch, ackErr)
 				sr.Stage = StageAck
 				sr.ObjectPath = objectPath
-				sr.Err = err
+				sr.Err = ackErr
 				e.metrics.recordFailure(ctx, name, StageAck)
 				e.observeLag(ctx, stream, now, &sr)
 				e.logger.Error("analytics export: cursor/ack commit failed after object write",
 					"stream", name,
 					"object_path", objectPath,
 					"rows", len(batch.Rows),
-					"error", err,
+					"error", ackErr,
 				)
 				return sr
 			}
@@ -430,7 +457,9 @@ func (e *Exporter) runStream(ctx context.Context, stream Stream, now time.Time, 
 
 func releaseBatch(ctx context.Context, batch Batch, err error) {
 	if batch.Release != nil {
-		batch.Release(ctx, err)
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+		defer cancel()
+		batch.Release(relCtx, err)
 	}
 }
 
