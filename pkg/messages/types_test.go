@@ -793,3 +793,73 @@ func TestLogAttrs_TruncatesLargeMessageContent(t *testing.T) {
 		}
 	})
 }
+
+func TestTruncateLogContent(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		maxBytes int
+		want     string
+	}{
+		{
+			name:     "shorter than maxBytes returned unchanged",
+			input:    "hello",
+			maxBytes: 10,
+			want:     "hello",
+		},
+		{
+			name:     "equal to maxBytes returned unchanged",
+			input:    "hello",
+			maxBytes: 5,
+			want:     "hello",
+		},
+		{
+			name:     "empty string with zero maxBytes returned unchanged",
+			input:    "",
+			maxBytes: 0,
+			want:     "",
+		},
+		{
+			name:     "non-empty string with zero maxBytes returns suffix",
+			input:    "hello",
+			maxBytes: 0,
+			want:     logContentTruncatedSuffix,
+		},
+		{
+			name:     "negative maxBytes returns suffix",
+			input:    "hello",
+			maxBytes: -5,
+			want:     logContentTruncatedSuffix,
+		},
+		{
+			name:     "ascii truncated at maxBytes",
+			input:    "hello world",
+			maxBytes: 5,
+			want:     "hello" + logContentTruncatedSuffix,
+		},
+		{
+			name:     "utf8 cut backs up to rune boundary",
+			input:    "世世世", // 9 bytes (3 bytes per rune)
+			maxBytes: 4,     // mid-rune; should back up to 3
+			want:     "世" + logContentTruncatedSuffix,
+		},
+		{
+			name:     "utf8 cut smaller than first rune",
+			input:    "世a", // first rune is 3 bytes
+			maxBytes: 2,
+			want:     logContentTruncatedSuffix,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateLogContent(tc.input, tc.maxBytes)
+			if got != tc.want {
+				t.Errorf("truncateLogContent(%q, %d) = %q, want %q", tc.input, tc.maxBytes, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("truncateLogContent(%q, %d) produced invalid UTF-8: %q", tc.input, tc.maxBytes, got)
+			}
+		})
+	}
+}

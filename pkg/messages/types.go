@@ -461,9 +461,16 @@ const MaxLogContentBytes = 1024
 
 const logContentTruncatedSuffix = "...[truncated]"
 
-// truncateLogContent returns a UTF-8 rune-aligned prefix of s of at most
-// maxBytes bytes followed by logContentTruncatedSuffix.
+// truncateLogContent returns s unchanged when len(s) <= maxBytes; otherwise it
+// returns a UTF-8 rune-aligned prefix of s of at most maxBytes bytes (empty
+// when maxBytes <= 0) followed by logContentTruncatedSuffix.
 func truncateLogContent(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return logContentTruncatedSuffix
+	}
 	cut := maxBytes
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
