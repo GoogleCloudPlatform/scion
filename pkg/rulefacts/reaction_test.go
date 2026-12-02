@@ -243,3 +243,114 @@ func TestReaction_ProjectDefenceInDepth(t *testing.T) {
 		assert.Equal(t, false, msg["body_truncated"], "scope %s", sc)
 	}
 }
+
+// TestReaction_CopyMentionUnitHasNoBody pins Amendment A4 erratum 1 (§1.6):
+// any copy/mention unit derived from a reaction carries kind == "reaction" and
+// NO message.body (absent: has(message.body) == false, direct read yields
+// missing_input rather than evaluating to ""), in every scope.
+func TestReaction_CopyMentionUnitHasNoBody(t *testing.T) {
+	reactor := rulefacts.EndFromUser(rulefacts.UserInput{
+		ID:          "user-uuid-reactor",
+		Slug:        "reactor-alice",
+		DisplayName: "Reactor Alice",
+		ProjectID:   "proj-uuid-1",
+	})
+	recipient := rulefacts.EndFromAgentWithLookup(
+		rulefacts.AgentInput{
+			ID:        "agent-uuid-target",
+			Slug:      "dev-worker",
+			Name:      "Dev Worker",
+			ProjectID: "proj-uuid-1",
+		},
+		nil,
+		func() (string, rulefacts.TemplateLookupStatus) { return "developer", rulefacts.TemplateLookupOK },
+	)
+
+	facts, err := rulefacts.FromMessage(
+		rulefacts.MessageInput{
+			Type:         messages.TypeReaction,
+			Sender:       "user:reactor-alice",
+			SenderID:     reactor.ID,
+			Recipient:    "agent:dev-worker",
+			Body:         "Reactor Alice (user-uuid-reactor) reacted 👍 (+1)",
+			BodySource:   rulefacts.BodySourceCopyBody,
+			SenderEnd:    &reactor,
+			RecipientEnd: &recipient,
+			Reaction: &rulefacts.ReactionInput{
+				Type:            rulefacts.ReactionTypeAdded,
+				Emoji:           "👍",
+				EmojiName:       "+1",
+				TargetMessageID: "msg-target-copy-1",
+			},
+		},
+		&rulefacts.ConversationInfo{
+			Ref:       "conv-group-1",
+			ID:        "conv-group-1",
+			Kind:      "group",
+			Surface:   "native",
+			ProjectID: "proj-uuid-1",
+		},
+		rulefacts.DeliveryInfo{
+			Surface: "mention_delivery",
+			Via:     "body-mention",
+			Copy:    true,
+		},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, rulefacts.KindReaction, facts.Message.Kind)
+	assert.True(t, facts.Delivery.Copy)
+
+	boolKind := celengine.Kind{Name: "check", Result: celengine.Bool()}
+	for _, sc := range rulefacts.AllScopes {
+		m := rulefacts.Project(facts, sc).Map()
+		msg := m["message"].(map[string]any)
+		assert.NotContains(t, msg, "body", "scope %s: copy/mention reaction must omit message.body", sc)
+		assert.NotContains(t, msg, "body_source", "scope %s: copy/mention reaction must omit message.body_source", sc)
+
+		naming := rulefacts.NamingPolicy
+		prefix := "message"
+		delivPrefix := "delivery"
+		if sc == rulefacts.ScopeTriggerChat {
+			naming = rulefacts.NamingTrigger
+			prefix = "event.message"
+			delivPrefix = "event.message.context.delivery"
+		}
+		eng, err := celengine.New(celengine.Environment{
+			Name:      "test_reaction_copy_" + string(sc),
+			Version:   rulefacts.Schema.Version,
+			Types:     rulefacts.TypeSet(sc),
+			Variables: rulefacts.Declarations(sc, naming),
+		}, celengine.DefaultLimits(), celengine.DefaultCacheConfig())
+		require.NoError(t, err)
+
+		act := rulefacts.ProjectObjects(facts, sc)
+		if sc == rulefacts.ScopeTriggerChat {
+			act = map[string]any{"event": act}
+		}
+
+		// has(message.body) == false and delivery.copy == true.
+		progHas, err := eng.Compile(`!has(`+prefix+`.body) && !has(`+prefix+`.body_source) && `+delivPrefix+`.copy && `+prefix+`.kind == "reaction"`, boolKind)
+		require.NoError(t, err)
+		res, _, err := progHas.Eval(context.Background(), act)
+		require.NoError(t, err)
+		b, err := res.Bool()
+		require.NoError(t, err)
+		assert.True(t, b, "scope %s: expected absent body on copy reaction", sc)
+
+		// Direct reference to message.body must error with missing_input (not "").
+		progRead, err := eng.Compile(prefix+`.body == ""`, boolKind)
+		require.NoError(t, err)
+		_, _, err = progRead.Eval(context.Background(), act)
+		var evalErr *celengine.EvalError
+		require.ErrorAs(t, err, &evalErr, "scope %s: direct read of absent message.body must fail with EvalError", sc)
+		assert.Equal(t, celengine.ReasonMissingInput, evalErr.Reason, "scope %s", sc)
+	}
+
+	// policy_in must not leak reactor identity.
+	inMap := rulefacts.Project(facts, rulefacts.ScopePolicyIn).Map()
+	walkStrings("", inMap, func(path, val string) {
+		assert.NotContainsf(t, val, reactor.ID, "policy_in copy reaction leaked reactor ID at %s", path)
+		assert.NotContainsf(t, val, reactor.Slug, "policy_in copy reaction leaked reactor slug at %s", path)
+		assert.NotContainsf(t, val, "Reactor Alice", "policy_in copy reaction leaked reactor name at %s", path)
+	})
+}
