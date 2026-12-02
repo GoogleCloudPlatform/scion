@@ -1452,7 +1452,7 @@ func (s *Server) resolveReplyTarget(ctx context.Context, key, projectID, replyTo
 		return nil, nil, false
 	}
 	refMsg := refMsgs[replyToID]
-	if refMsg == nil {
+	if refMsg == nil || isReactionRowType(refMsg.Type) {
 		return nil, nil, false
 	}
 	// Authorization: the replied-to message must belong to this same

@@ -670,6 +670,14 @@ func (s *Server) validateChatSendInputMode(ctx context.Context, user UserIdentit
 			logReferenceRefused(ctx, chatSendPath(target.Key), "reply target is not a message of this conversation", user)
 			return "", nil, chatSendValidationError("reply_to_id does not refer to a message in this conversation")
 		}
+		refMsg, refErr := s.store.GetMessage(ctx, in.ReplyToID)
+		if refErr != nil && !errors.Is(refErr, store.ErrNotFound) {
+			slog.Warn("chat v2 reply target load failed", "key", target.Key, "error", refErr)
+			return "", nil, newChatSendError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Chat not available", nil)
+		}
+		if refMsg != nil && isReactionRowType(refMsg.Type) {
+			return "", nil, newChatSendError(http.StatusBadRequest, "invalid_target", "cannot reply to a reaction message", nil)
+		}
 	}
 
 	// W7: Validate attachment IDs and collect metadata. An attachment must

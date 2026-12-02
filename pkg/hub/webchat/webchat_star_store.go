@@ -624,10 +624,11 @@ func (s *SqliteWebChatStore) ListStarredHistory(ctx context.Context, q StarHisto
 // ---------------------------------------------------------------------------
 
 // markMessageDeletedTx is the deletion transaction SetMessageDeleted and
-// MarkMessageDeletedAndClearStars share: the extension upsert first (it
+// MarkMessageDeletedAndClearDependents share: the extension upsert first (it
 // takes SQLite's write lock, so a concurrent star add, whose guarded insert
 // is its first statement, is ordered before or after the whole deletion),
-// then mentions, then the stars, whose owners it returns.
+// then mentions, then stars (whose owners it returns), then reactions (with
+// a rev bump when any reaction rows are removed).
 func (s *SqliteWebChatStore) markMessageDeletedTx(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error) {
 	const query = `
 INSERT INTO webchat_message_ext (message_id, deleted_at)

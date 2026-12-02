@@ -19,6 +19,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -81,6 +82,8 @@ const (
 var errChatThreadUnresolved = errors.New("chat thread access: the agent decision needs the thread's conversation id")
 
 // chatThreadWriteActions are the thread actions that need project.chat_post.
+// ChatActionReact is appended dynamically in chatThreadAccess only when the
+// web.chat_reactions experiment is enabled.
 var chatThreadWriteActions = []string{
 	ChatActionPost,
 	ChatActionRename,
@@ -89,7 +92,6 @@ var chatThreadWriteActions = []string{
 	ChatActionSetDefaultAgent,
 	ChatActionAddParticipant,
 	ChatActionEditOwn,
-	ChatActionReact,
 }
 
 // chatSpaceWriteActions are the space actions that need project.chat_post.
@@ -187,8 +189,12 @@ func (s *Server) chatThreadAccess(ctx context.Context, caller Identity, thread c
 	if !ok || thread.Project == nil {
 		return ChatAccess{}, nil
 	}
+	writes := chatThreadWriteActions
+	if s.experimentEnabled(experiments.ChatReactions) {
+		writes = append(slices.Clone(chatThreadWriteActions), ChatActionReact)
+	}
 	return s.chatUserAccess(ctx, user, thread.Project,
-		[]string{ChatActionRead, ChatActionDeleteOwn}, chatThreadWriteActions,
+		[]string{ChatActionRead, ChatActionDeleteOwn}, writes,
 		[]string{ChatActionDeleteOwn}, !thread.skipTokenScope, thread.readAllowed), nil
 }
 

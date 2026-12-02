@@ -93,6 +93,10 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		return
 	}
 
+	if !s.enforceReactionWriteRateLimit(w, "user", user.ID()) {
+		return
+	}
+
 	rw := reactionWriterFrom(s.store)
 	if rw == nil {
 		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Reactions are not available", nil)

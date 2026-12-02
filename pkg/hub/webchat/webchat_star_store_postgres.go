@@ -360,10 +360,11 @@ func pgUUIDText(expr string) string {
 }
 
 // markMessageDeletedTx is the deletion transaction SetMessageDeleted and
-// MarkMessageDeletedAndClearStars share. It first locks the messages row
-// (as AddMessageStar and a promotion's re-key do), so a concurrent star
-// add either commits first and its star is deleted here, or waits and
-// then finds the message deleted; the owners are collected after the lock.
+// MarkMessageDeletedAndClearDependents share. It first locks the messages row
+// (as AddMessageStar, ApplyReaction, and a promotion's re-key do), so a
+// concurrent star or reaction add either commits first and is deleted here,
+// or waits and then finds the message deleted; the star owners are collected
+// after the lock and reactions are cleared with a rev bump.
 func (s *PgWebChatStore) markMessageDeletedTx(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error) {
 	const query = `
 INSERT INTO webchat_message_ext (message_id, deleted_at)

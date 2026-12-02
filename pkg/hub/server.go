@@ -2899,6 +2899,8 @@ type Server struct {
 	// Reuses keysRateLimiter (10 min idle TTL; 10,000-bucket LRU-half cap);
 	// in-memory and per Hub replica (N replicas allow N*30/min aggregate).
 	messagePolicyTestLimiter *keysRateLimiter
+	// reactionWriteLimiter bounds per-actor reaction writes (60/min, design §3.2).
+	reactionWriteLimiter *keysRateLimiter
 
 	// Standalone System One evaluation limiters and OTel metrics
 	// (ptone/scion#10138, design §§4.9, 4.10, D4–D5):
@@ -3990,6 +3992,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.messagePolicyTestLimiter = newKeysRateLimiter(messagePolicyTestRatePerSecond, messagePolicyTestBurst)
 	srv.systemOneEvalCallerLimiter = newKeysRateLimiter(systemOneEvalCallerRatePerSecond, systemOneEvalCallerBurst)
 	srv.systemOneEvalProjectLimiter = newKeysRateLimiter(systemOneEvalProjectRatePerSecond, systemOneEvalProjectBurst)
+	srv.reactionWriteLimiter = newReactionWriteLimiter()
 	srv.systemOneEvalConcurrency = newSystemOneEvalConcurrencyLimiter(systemOneEvalProjectMaxConcurrency)
 	srv.systemOneEvalRefusalLogLimiter = newKeysRateLimiter(systemOneEvalRefusalLogRatePerSecond, systemOneEvalRefusalLogBurst)
 
