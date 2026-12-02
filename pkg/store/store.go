@@ -1250,13 +1250,14 @@ type AgentStore interface {
 
 	// MarkLaunchAccepted records that a broker (owner) has claimed launchID:
 	// if owner is currently empty on the row, sets it, and if phase is
-	// "created", moves it to "provisioning". Returns ErrNotFound if the
-	// agent doesn't exist. Otherwise never returns an error for a stale
-	// caller: if the row's launch_id no longer matches launchID (superseded)
-	// or the launch has already ended, this is a no-op that returns the
-	// current row unchanged, with a nil error — callers detect that case by
-	// comparing the returned Agent's LaunchID/LaunchState against the
-	// launchID they hold. Does not bump state_version.
+	// "created", moves it to "provisioning" (bumping state_version when phase
+	// changes so a concurrent stale UpdateAgent cannot rewind phase). Returns
+	// ErrNotFound if the agent doesn't exist. Otherwise never returns an error
+	// for a stale caller: if the row's launch_id no longer matches launchID
+	// (superseded) or the launch has already ended, this is a no-op that
+	// returns the current row unchanged, with a nil error — callers detect
+	// that case by comparing the returned Agent's LaunchID/LaunchState against
+	// the launchID they hold.
 	MarkLaunchAccepted(ctx context.Context, agentID, launchID, owner string) (Agent, error)
 
 	// EndLaunch ends launchID with the given reason if it is still the
@@ -1274,8 +1275,9 @@ type AgentStore interface {
 
 	// ApplyLaunchReport evaluates a broker's launch report against the
 	// current row and applies the resulting state transition, per the
-	// ordered rule list in design §3.7. Bumps state_version only on a
-	// terminal apply (succeeded/failed) or a reaper-refining apply.
+	// ordered rule list in design §3.7. Bumps state_version on a terminal
+	// apply (succeeded/failed), a reaper-refining apply, or any progress
+	// apply that changes phase or message.
 	ApplyLaunchReport(ctx context.Context, agentID, brokerID string, r LaunchReport) (LaunchReportAnswer, Agent, error)
 
 	// RunLaunchReaperTick runs one tick of the launch deadline/staleness
@@ -1450,10 +1452,12 @@ type AgentStore interface {
 
 	// ClaimAgentReincarnation records a reincarnation as pending (state
 	// pending, reincarnation_updated_at=at) and bumps state_version, when the
-	// row is still at expectedVersion, holds no start claim, and has no
-	// reincarnation in flight. Returns the new state_version.
-	// ErrVersionConflict when the version moved, *ClaimHeldError when a start
-	// claim is held, ErrClaimPredicate when a reincarnation is in flight.
+	// row is live and not delete-held (DeletionHoldsRow), is still at
+	// expectedVersion, holds no start claim, and has no reincarnation in
+	// flight. Returns the new state_version. ErrDeleteInProgress when the row
+	// is soft-deleted or held by a delete, ErrVersionConflict when the
+	// version moved, *ClaimHeldError when a start claim is held,
+	// ErrClaimPredicate when a reincarnation is in flight.
 	ClaimAgentReincarnation(ctx context.Context, agentID string, expectedVersion int64, at time.Time) (int64, error)
 
 	// --- Runtime observations (see start_claim.go) ---

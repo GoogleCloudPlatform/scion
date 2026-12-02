@@ -352,7 +352,11 @@ func (s *AgentStore) MarkLaunchAccepted(ctx context.Context, agentID, launchID, 
 		upd.SetLaunchOwner(owner)
 	}
 	if state.Phase(current.Phase) == state.PhaseCreated {
-		upd.SetPhase(string(state.PhaseProvisioning))
+		// Moving phase created -> provisioning must bump state_version so a
+		// concurrent stale UpdateAgent gets ErrVersionConflict instead of
+		// rewinding Phase back to created (ptone/scion#10606 D4).
+		upd.SetPhase(string(state.PhaseProvisioning)).
+			SetStateVersion(current.StateVersion + 1)
 	}
 	updated, err := upd.Save(ctx)
 	if err != nil {

@@ -1139,8 +1139,21 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 	if a.AppliedConfig != nil {
 		a.AppliedConfig.NativeCloudRun = native
 	}
+	preds := []predicate.Agent{
+		agent.IDEQ(uid),
+		agent.StateVersionEQ(expectedVersion),
+		agent.DeletedAtIsNil(),
+		keepNative,
+	}
+	if later := laterLaunchPhases(a.Phase); len(later) > 0 {
+		// Never let a stale UpdateAgent rewind launch progress (e.g. a label or
+		// metadata edit loaded at phase=created landing after UpdateAgentStatus
+		// advanced the row to provisioning/starting/running without bumping
+		// state_version; ptone/scion#10606 D4).
+		preds = append(preds, agent.PhaseNotIn(later...))
+	}
 	update := ac.Update().
-		Where(agent.IDEQ(uid), agent.StateVersionEQ(expectedVersion), agent.DeletedAtIsNil(), keepNative).
+		Where(preds...).
 		SetSlug(a.Slug).
 		SetName(a.Name).
 		SetTemplate(a.Template).
@@ -1271,6 +1284,36 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 	}
 
 	return update, effectiveLAE, nil
+}
+
+// laterLaunchPhases returns the launch phases strictly ahead of phase in the
+// pre-running progression (created -> provisioning -> cloning -> starting, plus
+// running for created). UpdateAgent refuses to overwrite a row in any of those
+// phases with an earlier pre-running phase so a stale snapshot cannot rewind
+// launch progress even when the advancing write (such as UpdateAgentStatus)
+// did not bump state_version. running -> starting (and running -> provisioning)
+// remain allowed for restart and reincarnation transitions.
+func laterLaunchPhases(phase string) []string {
+	switch state.Phase(phase) {
+	case state.PhaseCreated:
+		return []string{
+			string(state.PhaseProvisioning),
+			string(state.PhaseCloning),
+			string(state.PhaseStarting),
+			string(state.PhaseRunning),
+		}
+	case state.PhaseProvisioning:
+		return []string{
+			string(state.PhaseCloning),
+			string(state.PhaseStarting),
+		}
+	case state.PhaseCloning:
+		return []string{
+			string(state.PhaseStarting),
+		}
+	default:
+		return nil
+	}
 }
 
 // agentVersionAndDeletedAt is the projection agentUpdateConflictError and
