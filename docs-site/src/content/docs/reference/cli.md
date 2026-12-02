@@ -2168,6 +2168,10 @@ available inside agent containers.
 
 **Flags:**
 
+- `--section <name>`: Run only the selected diagnostic section(s): `general`, `hub`, `platform`,
+  or `runtime`. Repeatable or comma-separated (for example `--section platform` or
+  `--section hub,platform`). Defaults to all sections. Selecting `platform` still connects to the
+  Hub and reads its health summary even when `hub` is not selected.
 - `--verbose`: Add the per-runtime-broker and per-Hub-instance tables, agent counts by phase,
   and integration details to the Platform Health section. Text output only: JSON output carries
   the full summary under `healthSummary` instead.
@@ -2286,8 +2290,8 @@ doctor did not learn is omitted, never filled in with a guess.
 |---|---|
 | `formatVersion` | `2`. Raised when the shape changes in a way that breaks consumers. |
 | `generatedAt` | When doctor wrote the report, from this machine's clock, UTC (RFC 3339). |
-| `status` | `fail` when any check in any section failed, `warn` when any warned, `pass` otherwise. It includes the local checks (for example a missing Docker), and does not affect the exit status. |
-| `hub` | The Hub that answered. Omitted when no Hub endpoint is configured. |
+| `status` | `fail` when any check in any section that ran failed, `warn` when any warned, `pass` otherwise. With all sections it includes the local checks (for example a missing Docker); with `--section` it covers only the selected sections. It does not affect the exit status. |
+| `hub` | The Hub that answered. Omitted when no Hub endpoint is configured, or when neither `hub` nor `platform` was selected. |
 | `hub.endpoint` | The configured endpoint's scheme, host, port and path, or `(endpoint not shown: it contains @)` (see "Hub endpoint credentials" below). Its query and fragment are never shown. |
 | `hub.source` | `healthSummary` when `version`, `instanceId` and `summaryGeneratedAt` come from the health summary; `healthz` when the summary could not be read and `version` comes from `/healthz`. Omitted when the Hub gave neither. |
 | `hub.version` | From the summary: the version every live Hub instance reports, or `mixed` when they differ. From `/healthz`: the version of the Hub process that answered. |
@@ -2299,7 +2303,7 @@ doctor did not learn is omitted, never filled in with a guess.
 | `platformHealth.reason` | Only when `state` is not `ok`: a reason code (table below). |
 | `platformHealth.message` | Only when `state` is not `ok`: the reason in one human-readable line. |
 | `platformHealth.httpStatus` | Only when the Hub answered the summary request with an HTTP error. |
-| `general`, `hubHealth`, `runtime` | The checks of the General, Hub Health and Runtime sections. `runtime.name` is the active runtime, omitted when no project was found. |
+| `general`, `hubHealth`, `runtime` | The checks of the General, Hub Health and Runtime sections (empty `checks` arrays when unselected). `runtime.name` is the active runtime, omitted when no project was found or `runtime` was not selected. |
 | `healthSummary` | The Hub's summary response body, byte for byte (the Hub's own snake_case keys); omitted when it was not read. |
 
 Platform Health reason codes. They are stable; a new code may be added, so treat an unknown code
@@ -2312,6 +2316,7 @@ like `error`:
 | `skipped` | `client_unavailable` | Reserved: doctor could not set up a Hub client. Not normally expected. |
 | `skipped` | `permission_denied` | HTTP 403: the caller lacks `hub.health.read`, or is not a user identity (an agent token). |
 | `skipped` | `not_supported` | HTTP 404: the Hub predates the health summary. |
+| `skipped` | `not_selected` | The `platform` section was not included in `--section`. |
 | `unavailable` | `hub_unavailable` | HTTP 503: the Hub instance cannot read its database. |
 | `unavailable` | `error` | Anything else: another HTTP status, a timeout, or a response that is not a summary. |
 
