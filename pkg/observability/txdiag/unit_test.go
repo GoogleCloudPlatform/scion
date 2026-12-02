@@ -1234,3 +1234,203 @@ func TestPastCapOpsDoNotGrowTheRegistry(t *testing.T) {
 		t.Fatal("past-cap op resolution waited for the exclusive lock")
 	}
 }
+
+// TestL2_LockWaitReusesCheckoutOp verifies that on SQLite with a recorder
+// attached, conn.touch populates probe.op from the checkout stack capture so
+// EntDriver.finish reuses it without a second runtime.Callers call; without a
+// recorder, probe.op stays empty and no frames are symbolized; and when a
+// lock_wait crosses LockWaitWarnThreshold, the WARN line still carries the
+// exact op and site.
+func TestL2_LockWaitReusesCheckoutOp(t *testing.T) {
+	t.Run("recorder attached populates probe.op and records exact op", func(t *testing.T) {
+		hs := newHarness(t, DialectSQLite, nil)
+		ed := WrapEntDriver(entsql.OpenDB(dialect.SQLite, hs.db), hs.mon)
+		if err := ed.Exec(context.Background(), "UPDATE", []any{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, waits, _ := hs.rec.Snapshot()
+		if len(waits) != 1 {
+			t.Fatalf("got %d lock_wait records, want 1: %+v", len(waits), waits)
+		}
+		// Inside package txdiag, txdiag.* frames are infrastructure so the
+		// first non-infra frame is testing.tRunner.
+		if waits[0].Op != "testing.tRunner" || waits[0].Outcome != OutcomeAcquired {
+			t.Errorf("wait = %+v, want op=testing.tRunner outcome=%q", waits[0], OutcomeAcquired)
+		}
+
+		// Verify directly that conn.touch populates p.op on SQLite when a
+		// recorder is attached, and that finish reuses p.op verbatim without
+		// re-capturing the stack.
+		p := &probe{requested: hs.clk.Now(), mon: hs.mon}
+		p.waiting.Store(true)
+		hs.mon.pendingInc()
+		ctx := context.WithValue(context.Background(), probeKey{}, p)
+		c := &conn{base: &fullConn{minimalConn{d: newFakeDriver()}}, mon: hs.mon}
+		c.touch(ctx)
+		if p.op != "testing.tRunner" {
+			t.Fatalf("conn.touch populated probe.op = %q, want testing.tRunner", p.op)
+		}
+		c.endCheckout()
+
+		// Substitute a sentinel op on p and confirm finish uses it directly
+		// when below LockWaitWarnThreshold.
+		p.op = "sentinel.reusedOp"
+		ed.finish(p, nil, reqExec)
+		_, waits, _ = hs.rec.Snapshot()
+		if len(waits) != 2 || waits[1].Op != "sentinel.reusedOp" {
+			t.Fatalf("finish did not reuse probe.op: waits = %+v", waits)
+		}
+	})
+
+	t.Run("no recorder leaves probe.op empty and symbolizes nothing", func(t *testing.T) {
+		hs := newHarness(t, DialectSQLite, nil)
+		hs.mon.SetRecorder(nil)
+		p := &probe{requested: hs.clk.Now(), mon: hs.mon}
+		p.waiting.Store(true)
+		hs.mon.pendingInc()
+		ctx := context.WithValue(context.Background(), probeKey{}, p)
+		c := &conn{base: &fullConn{minimalConn{d: newFakeDriver()}}, mon: hs.mon}
+		c.touch(ctx)
+		c.endCheckout()
+		if p.op != "" {
+			t.Fatalf("probe.op = %q without recorder, want empty", p.op)
+		}
+		hs.mon.sites.mu.RLock()
+		n := len(hs.mon.sites.pcs)
+		hs.mon.sites.mu.RUnlock()
+		if n != 0 {
+			t.Fatalf("%d PCs symbolized without recorder, want 0", n)
+		}
+	})
+
+	t.Run("postgres fallback resolves op in finish", func(t *testing.T) {
+		hs := newHarness(t, DialectPostgres, nil)
+		ed := WrapEntDriver(entsql.OpenDB(dialect.Postgres, hs.db), hs.mon)
+		if err := ed.Exec(context.Background(), "UPDATE", []any{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, waits, _ := hs.rec.Snapshot()
+		if len(waits) != 1 || waits[0].Op != "testing.tRunner" {
+			t.Fatalf("postgres waits = %+v, want one record with op=testing.tRunner", waits)
+		}
+	})
+
+	t.Run("slow lock_wait still logs exact op and site", func(t *testing.T) {
+		hs := newHarness(t, DialectSQLite, nil)
+		ed := WrapEntDriver(entsql.OpenDB(dialect.SQLite, hs.db), hs.mon)
+		holder, err := hs.db.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := make(chan error, 1)
+		go func() { res <- ed.Exec(context.Background(), "UPDATE", []any{}, nil) }()
+		waitForWaiters(t, hs.db, 1)
+		hs.clk.Advance(2 * time.Second)
+		_ = holder.Rollback()
+		if err := <-res; err != nil {
+			t.Fatal(err)
+		}
+		hs.flush(t)
+		lines := hs.h.Lines(MsgLockWait)
+		if len(lines) != 1 {
+			t.Fatalf("got %d lock_wait lines, want 1", len(lines))
+		}
+		if l := lines[0]; l.Int("wait_ms") != 2000 || l.Str("op") == "" || l.Str("site") == "" {
+			t.Errorf("slow lock_wait line: %+v", l.Attrs)
+		}
+	})
+}
+
+// TestL4_SubMillisecondConnHoldSkipped verifies that sub-millisecond conn-kind
+// holds are skipped from the hold histogram while >= 1ms conn holds, all tx
+// holds (including sub-millisecond), and all WARN lines remain exact.
+func TestL4_SubMillisecondConnHoldSkipped(t *testing.T) {
+	t.Run("sub-ms conn skipped, >=1ms conn recorded, sub-ms tx always recorded", func(t *testing.T) {
+		hs := newHarness(t, DialectSQLite, nil)
+		ctx := context.Background()
+
+		// Sub-millisecond conn checkout (500us): skipped from histogram.
+		conn, err := hs.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, "UPDATE"); err != nil {
+			t.Fatal(err)
+		}
+		hs.clk.Advance(500 * time.Microsecond)
+		_ = conn.Close()
+
+		// 999us conn checkout: still below 1ms floor, skipped.
+		conn, err = hs.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, "UPDATE"); err != nil {
+			t.Fatal(err)
+		}
+		hs.clk.Advance(999 * time.Microsecond)
+		_ = conn.Close()
+
+		holds, _, _ := hs.rec.Snapshot()
+		if len(holds) != 0 {
+			t.Fatalf("got %d holds for sub-ms conn checkouts, want 0: %+v", len(holds), holds)
+		}
+
+		// Exact 1ms conn checkout: recorded.
+		conn, err = hs.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, "UPDATE"); err != nil {
+			t.Fatal(err)
+		}
+		hs.clk.Advance(time.Millisecond)
+		_ = conn.Close()
+
+		holds, _, _ = hs.rec.Snapshot()
+		if len(holds) != 1 || holds[0].Kind != KindConn || holds[0].Outcome != OutcomeReleased || holds[0].MS != 1 {
+			t.Fatalf("holds after 1ms conn = %+v, want one 1ms conn hold", holds)
+		}
+
+		// Sub-millisecond transaction (200us): KindTx hold and commit are
+		// always recorded; its enclosing sub-ms KindConn is skipped.
+		hs.holdTx(t, 200*time.Microsecond)
+		holds, _, _ = hs.rec.Snapshot()
+		if len(holds) != 2 {
+			t.Fatalf("holds after sub-ms tx = %+v, want 2 (1ms conn + sub-ms tx)", holds)
+		}
+		if holds[1].Kind != KindTx || holds[1].Outcome != OutcomeCommit {
+			t.Errorf("second hold = %+v, want KindTx/OutcomeCommit", holds[1])
+		}
+		commits := hs.rec.CommitsSnapshot()
+		if len(commits) != 1 || commits[0].Outcome != OutcomeCommit {
+			t.Errorf("commits = %+v, want 1 commit", commits)
+		}
+	})
+
+	t.Run("sub-ms conn WARN line still fires when threshold is sub-ms", func(t *testing.T) {
+		hs := newHarness(t, DialectSQLite, func(cfg *Config, _ *fakeDriver) {
+			cfg.HoldWarnThreshold = 100 * time.Microsecond
+		})
+		ctx := context.Background()
+		conn, err := hs.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, "UPDATE"); err != nil {
+			t.Fatal(err)
+		}
+		hs.clk.Advance(500 * time.Microsecond)
+		_ = conn.Close()
+		hs.flush(t)
+
+		// Histogram skipped (< 1ms), but WARN line still emitted.
+		if holds, _, _ := hs.rec.Snapshot(); len(holds) != 0 {
+			t.Fatalf("holds = %+v, want 0 (sub-ms conn histogram skipped)", holds)
+		}
+		lines := hs.h.Lines(MsgHold)
+		if len(lines) != 1 || lines[0].Str("kind") != KindConn || lines[0].Str("site") == "" {
+			t.Fatalf("got %+v, want one conn WARN line with site", lines)
+		}
+	})
+}

@@ -6,6 +6,8 @@ package dbmetrics
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -342,6 +344,94 @@ func TestTxDiagnosticsInstruments(t *testing.T) {
 			t.Errorf("metric %s not collected", n)
 		}
 	}
+}
+
+// TestTxAttrCacheReuseAndBounds verifies that txdiag histogram attribute
+// options are cached with zero allocations on hit, remain bounded by
+// maxTxAttrCache, are safe under concurrent access, and stay empty on a
+// disabled recorder.
+func TestTxAttrCacheReuseAndBounds(t *testing.T) {
+	t.Run("disabled recorder does not populate cache", func(t *testing.T) {
+		r := NewDisabled().(*recorder)
+		ctx := context.Background()
+		r.RecordTxHold(ctx, 1, "hub.f", "tx", "commit")
+		r.RecordTxCommit(ctx, 1, "hub.f", "commit")
+		r.RecordLockWait(ctx, 1, "hub.f", "acquired")
+		r.IncDiagDropped(ctx, 1)
+		r.txAttrMu.RLock()
+		n := len(r.txAttrCache)
+		r.txAttrMu.RUnlock()
+		if n != 0 {
+			t.Fatalf("disabled recorder populated %d cache entries, want 0", n)
+		}
+	})
+
+	t.Run("zero allocs on cache hit and distinct hasKind keys", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+		rec, err := New(mp)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		r := rec.(*recorder)
+		ctx := context.Background()
+
+		// Warm both a hold key (hasKind=true) and a commit/lock_wait key (hasKind=false).
+		r.RecordTxHold(ctx, 2, "hub.op", "tx", "commit")
+		r.RecordTxCommit(ctx, 1, "hub.op", "commit")
+		r.RecordLockWait(ctx, 1, "hub.op", "commit")
+
+		r.txAttrMu.RLock()
+		n := len(r.txAttrCache)
+		r.txAttrMu.RUnlock()
+		if n != 2 {
+			t.Fatalf("cache size = %d, want 2 (one with kind, one without)", n)
+		}
+
+		holdKey := txAttrKey{hasKind: true, op: "hub.op", kind: "tx", outcome: "commit"}
+		waitKey := txAttrKey{op: "hub.op", outcome: "commit"}
+		if allocs := testing.AllocsPerRun(100, func() { _ = r.txAttrs(holdKey) }); allocs != 0 {
+			t.Errorf("txAttrs(holdKey) allocs = %v, want 0", allocs)
+		}
+		if allocs := testing.AllocsPerRun(100, func() { _ = r.txAttrs(waitKey) }); allocs != 0 {
+			t.Errorf("txAttrs(waitKey) allocs = %v, want 0", allocs)
+		}
+	})
+
+	t.Run("bounded by maxTxAttrCache and race-free", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+		rec, err := New(mp)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		r := rec.(*recorder)
+		ctx := context.Background()
+
+		var wg sync.WaitGroup
+		const workers = 4
+		const perWorker = (maxTxAttrCache / workers) + 32
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func(id int) {
+				defer wg.Done()
+				for i := 0; i < perWorker; i++ {
+					op := fmt.Sprintf("hub.w%d.op%d", id, i)
+					r.RecordLockWait(ctx, 1, op, "acquired")
+				}
+			}(w)
+		}
+		wg.Wait()
+
+		r.txAttrMu.RLock()
+		n := len(r.txAttrCache)
+		r.txAttrMu.RUnlock()
+		if n != maxTxAttrCache {
+			t.Fatalf("cache size = %d, want capped at %d", n, maxTxAttrCache)
+		}
+	})
 }
 
 // The hub attaches the dbmetrics recorder to the transaction diagnostics by

@@ -42,6 +42,12 @@ const (
 	queueSize           = 64
 	drainDeadline       = time.Second
 	closeMargin         = 100 * time.Millisecond
+	// connHoldMinDuration is the floor below which connection-kind hold
+	// histogram records are skipped. Sub-millisecond SQLite checkouts fall
+	// into the lowest histogram bucket (<= 1 ms) and are the highest-volume
+	// record on the single-connection serialized path (IsValid). Transaction
+	// holds (KindTx) and WARN lines are always recorded exactly.
+	connHoldMinDuration = time.Millisecond
 )
 
 // Kinds of hold.
@@ -417,11 +423,12 @@ func (m *Monitor) hold(kind, outcome string, pcs []uintptr, start time.Time, beg
 	d := m.now().Sub(start)
 	over := m.cfg.HoldWarnThreshold > 0 && d >= m.cfg.HoldWarnThreshold
 	rec := m.recorder()
-	if rec == nil && !over {
+	recordMetric := rec != nil && (kind != KindConn || d >= connHoldMinDuration)
+	if !recordMetric && !over {
 		return false // nothing to record: skip resolving the op
 	}
 	op := m.op(pcs)
-	if rec != nil {
+	if recordMetric {
 		rec.RecordTxHold(context.Background(), ms(d), op, kind, outcome)
 		if st.committed {
 			rec.RecordTxCommit(context.Background(), ms(st.commitTime), op, outcome)

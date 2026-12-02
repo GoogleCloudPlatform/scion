@@ -41,15 +41,19 @@ type probeKey struct{}
 type probe struct {
 	requested time.Time
 	acquired  atomic.Int64 // UnixNano; 0 until stamped
-	waiting   atomic.Bool  // still counted in Monitor.pending
 	mon       *Monitor
+	op        string      // resolved from the checkout stack when a recorder is attached
+	waiting   atomic.Bool // still counted in Monitor.pending
 }
 
-// stamp marks the probe acquired at now. Only the first call has effect.
-func (p *probe) stamp(now time.Time) {
+// stamp marks the probe acquired at now. Only the first call has effect and
+// returns true.
+func (p *probe) stamp(now time.Time) bool {
 	if p.acquired.CompareAndSwap(0, now.UnixNano()) {
 		p.stopWaiting()
+		return true
 	}
+	return false
 }
 
 func (p *probe) stopWaiting() {
@@ -58,14 +62,18 @@ func (p *probe) stopWaiting() {
 	}
 }
 
-// stampProbe stamps the probe carried by ctx, if any.
-func stampProbe(ctx context.Context, now time.Time) {
+// stampProbe stamps the probe carried by ctx, if any, and returns it along
+// with whether this call performed the first stamp.
+func stampProbe(ctx context.Context, now time.Time) (*probe, bool) {
 	if ctx == nil {
-		return
+		return nil, false
 	}
 	if p, ok := ctx.Value(probeKey{}).(*probe); ok && p.acquired.Load() == 0 {
-		p.stamp(now)
+		if p.stamp(now) {
+			return p, true
+		}
 	}
+	return nil, false
 }
 
 // EntDriver wraps an ent SQL driver so each request records how long it
@@ -174,9 +182,17 @@ func (d *EntDriver) finish(p *probe, err error, req string) {
 	if rec == nil && !over {
 		return // nothing to record: skip the stack capture and op resolution
 	}
-	var pcs [stackDepth]uintptr
-	n := runtime.Callers(3, pcs[:])
-	op := m.op(pcs[:n])
+	var (
+		pcs [stackDepth]uintptr
+		n   int
+		op  string
+	)
+	if !over && p.op != "" {
+		op = p.op
+	} else {
+		n = runtime.Callers(3, pcs[:])
+		op = m.op(pcs[:n])
+	}
 	if rec != nil {
 		rec.RecordLockWait(context.Background(), ms(wait), op, outcome)
 	}
