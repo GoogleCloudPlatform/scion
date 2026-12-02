@@ -144,7 +144,7 @@ Monitor the infrastructure nodes where your agents are executing.
 
 #### Version mismatch
 
-After a Hub upgrade, the **Brokers** page and the **Health** page show which Runtime Brokers run a different Scion version from the Hub. The Hub compares versions and every page shows its result:
+After a Hub upgrade, the **Brokers** page and the **Health** tab of **Monitoring** show which Runtime Brokers run a different Scion version from the Hub. The Hub compares versions and every page shows its result:
 
 - **Version**: a Runtime Broker reports its build version when it joins or registers, and refreshes it with every heartbeat it sends with its own credentials. A co-located Runtime Broker that runs without its own credentials (for example under development authentication) records the server's version each time the server starts, so its version stays current without the heartbeat. The version is the release tag for a tagged build and the first 8 characters of the commit otherwise, the same form the Hub reports for itself.
 - **Hub version**: the version every live Hub instance reports. While Hub instances run different versions (a rolling upgrade), there is no single Hub version, so every Runtime Broker is shown as unknown.

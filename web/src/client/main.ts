@@ -1515,9 +1515,10 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
   // screen read that value once for this user, so only later nav renders
   // see it.
   //
-  // Per-route permission checks: super-admin-only routes (Diagnostics,
-  // Maintenance) require isSuperAdmin; other admin routes require at least
-  // one matching permission from ROUTE_PERMISSION_MAP.
+  // Per-route permission checks: super-admin-only routes (Maintenance)
+  // require isSuperAdmin; Diagnostics is a super-admin tab inside Monitoring
+  // (admin-monitoring-tabs.ts). Other admin routes require at least one
+  // matching permission from ROUTE_PERMISSION_MAP.
   if (ADMIN_ROUTES.has(tag)) {
     // A failed import is reported by the await below; a denied user is
     // redirected first and never reaches it.
