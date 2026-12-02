@@ -230,6 +230,29 @@ export interface ToggleReactionOptions {
   onChange: () => void;
 }
 
+/** Actor metadata carried on a live `chat.message.reactions` SSE event. */
+export interface ChatReactionEventActor {
+  kind: string;
+  id: string;
+  name: string;
+}
+
+/**
+ * Payload of a live `chat.message.reactions` SSE event (design §3.5).
+ * `reactions.items` omits per-viewer `mine`; the client resolves `mine`
+ * locally from `actor.id` and its prior state.
+ */
+export interface ChatMessageReactionsEvent {
+  conversationKey: string;
+  conversationId?: string;
+  messageId: string;
+  rev: number;
+  op: 'add' | 'remove' | 'clear';
+  emoji?: string;
+  actor?: ChatReactionEventActor;
+  reactions: MessageReactions;
+}
+
 /**
  * Thread-level reactions store.
  *
@@ -294,17 +317,81 @@ export class ChatReactionsStore {
 
   /**
    * Apply a server-authoritative `MessageReactions` snapshot if its `rev` is
-   * at least as recent as the last confirmed `rev` for the message.
+   * strictly newer than the last confirmed `rev` for the message, preserving
+   * object identity on same-rev replays and rejecting out-of-order lower revs.
    * Returns `true` if the stored reference changed.
    */
   reconcile(messageId: string, incoming: MessageReactions): boolean {
     const prevRev = this.serverRev.get(messageId);
-    if (prevRev !== undefined && incoming.rev < prevRev) {
+    if (prevRev !== undefined && incoming.rev <= prevRev) {
       return false;
     }
+    const normalized = Array.isArray(incoming.items)
+      ? incoming
+      : { rev: incoming.rev, items: [] };
     this.serverRev.set(messageId, incoming.rev);
-    this.serverSnapshot.set(messageId, incoming);
-    this.byMessage.set(messageId, incoming);
+    this.serverSnapshot.set(messageId, normalized);
+    this.byMessage.set(messageId, normalized);
+    return true;
+  }
+
+  /**
+   * Apply a live `chat.message.reactions` SSE event (design §3.5).
+   *
+   * Rejects any event with `rev <= localRev` so out-of-order events never
+   * regress state and same-rev replays keep object identity. Because the
+   * broadcast payload omits per-viewer `mine`, sets `mine` for `evt.emoji`
+   * when `evt.actor.id === selfUserId` (for human user actors) and keeps the
+   * local `mine` state for all other emojis or actors.
+   *
+   * Returns `true` if the stored reference changed.
+   */
+  applyLiveEvent(evt: ChatMessageReactionsEvent, selfUserId?: string): boolean {
+    if (!evt.messageId || typeof evt.rev !== 'number' || evt.rev <= 0) {
+      return false;
+    }
+    const localRev = this.serverRev.get(evt.messageId) ?? 0;
+    if (evt.rev <= localRev) {
+      return false;
+    }
+
+    const prev = this.byMessage.get(evt.messageId) ?? this.serverSnapshot.get(evt.messageId);
+    const localMineByEmoji = new Map<string, boolean>();
+    if (prev?.items) {
+      for (const item of prev.items) {
+        if (item.mine) {
+          localMineByEmoji.set(item.emoji, true);
+        }
+      }
+    }
+
+    const isSelfActor =
+      Boolean(selfUserId) &&
+      evt.actor?.id === selfUserId &&
+      evt.actor?.kind !== 'agent';
+
+    const rawItems = Array.isArray(evt.reactions?.items) ? evt.reactions.items : [];
+    const nextItems: ReactionSummary[] = rawItems.map((item) => {
+      let mine: boolean;
+      if (isSelfActor && evt.emoji && item.emoji === evt.emoji) {
+        mine = evt.op === 'add';
+      } else {
+        mine = localMineByEmoji.get(item.emoji) ?? false;
+      }
+      return {
+        ...item,
+        mine,
+        actors: Array.isArray(item.actors) ? item.actors : [],
+      };
+    });
+
+    const next: MessageReactions = {
+      rev: evt.rev,
+      items: nextItems,
+    };
+    this.serverRev.set(evt.messageId, evt.rev);
+    this.serverSnapshot.set(evt.messageId, next);
+    this.byMessage.set(evt.messageId, next);
     return true;
   }
 

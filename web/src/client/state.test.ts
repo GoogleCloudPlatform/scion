@@ -471,3 +471,97 @@ describe('StateManager resync on a stale SSE reconnect', () => {
     (sm as unknown as { sseClient: { disconnect(): void } }).sseClient.disconnect();
   });
 });
+
+describe('StateManager chat.message.reactions routing & reaction-row defense in depth', () => {
+  const dispatchUpdate = (sm: StateManager, subject: string, data: unknown): void => {
+    (
+      sm as unknown as { handleUpdate(u: { subject: string; data: unknown }): void }
+    ).handleUpdate({ subject, data });
+  };
+
+  it('routes user.<id>.chat.message.reactions to chat-message-reactions and never chat-message-received', () => {
+    const sm = new StateManager();
+    const reactionsEvents: unknown[] = [];
+    const messageEvents: unknown[] = [];
+    sm.addEventListener('chat-message-reactions', (e) => {
+      reactionsEvents.push((e as CustomEvent).detail.data);
+    });
+    sm.addEventListener('chat-message-received', (e) => {
+      messageEvents.push((e as CustomEvent).detail.data);
+    });
+
+    const payload = {
+      conversationKey: 'dm:u1:u2',
+      conversationId: 'conv-1',
+      messageId: 'msg-1',
+      rev: 3,
+      op: 'add',
+      emoji: '👍',
+      actor: { kind: 'user', id: 'u2', name: 'Bob' },
+      reactions: { rev: 3, items: [] },
+    };
+    dispatchUpdate(sm, 'user.u1.chat.message.reactions', payload);
+
+    expect(reactionsEvents).toEqual([payload]);
+    expect(messageEvents).toHaveLength(0);
+  });
+
+  it('routes project.<id>.chat.message.reactions to chat-message-reactions with projectId and never chat-message-received', () => {
+    const sm = new StateManager();
+    const reactionsEvents: unknown[] = [];
+    const messageEvents: unknown[] = [];
+    sm.addEventListener('chat-message-reactions', (e) => {
+      reactionsEvents.push((e as CustomEvent).detail.data);
+    });
+    sm.addEventListener('chat-message-received', (e) => {
+      messageEvents.push((e as CustomEvent).detail.data);
+    });
+
+    const payload = {
+      conversationKey: 'topic-1',
+      conversationId: 'conv-2',
+      messageId: 'msg-2',
+      rev: 5,
+      op: 'clear',
+      reactions: { rev: 5, items: [] },
+    };
+    dispatchUpdate(sm, 'project.proj-1.chat.message.reactions', payload);
+
+    expect(reactionsEvents).toEqual([{ projectId: 'proj-1', ...payload }]);
+    expect(messageEvents).toHaveLength(0);
+  });
+
+  it('drops reaction and reaction-notice rows on both user and project message events', () => {
+    const sm = new StateManager();
+    const messageEvents: unknown[] = [];
+    sm.addEventListener('chat-message-received', (e) => {
+      messageEvents.push((e as CustomEvent).detail.data);
+    });
+
+    dispatchUpdate(sm, 'user.u1.chat.dm', { id: 'r1', type: 'reaction', msg: 'Alice reacted 👍' });
+    dispatchUpdate(sm, 'user.u1.chat.message', {
+      id: 'r2',
+      type: 'reaction-notice',
+      msg: 'Alice reacted 👍',
+    });
+    dispatchUpdate(sm, 'project.proj-1.chat.message', {
+      id: 'r3',
+      type: 'reaction',
+      msg: 'Alice reacted 👍',
+    });
+    dispatchUpdate(sm, 'project.proj-1.chat.message', {
+      id: 'r4',
+      type: 'reaction-notice',
+      msg: 'Alice reacted 👍',
+    });
+    expect(messageEvents).toHaveLength(0);
+
+    // Ordinary chat messages still pass through.
+    dispatchUpdate(sm, 'project.proj-1.chat.message', {
+      id: 'm1',
+      type: 'chat',
+      msg: 'hello',
+    });
+    expect(messageEvents).toHaveLength(1);
+  });
+});
