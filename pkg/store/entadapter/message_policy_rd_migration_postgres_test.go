@@ -26,10 +26,12 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -453,7 +455,7 @@ func TestMessagePolicyRD_FaultRollbackRaceAndResumability_Postgres(t *testing.T)
 
 		err = cs.MigrateWithSchemaLock(ctx)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "concurrent legacy write detected; restart the hub. Cleaned on next start; no restore needed")
+		assert.Contains(t, err.Error(), "concurrent legacy write detected; no schema change was committed. Restart the hub (it cleans up on the next start); a snapshot restore is not needed even if rollback guidance suggests one")
 
 		// Next run cleans the 1 raced row (total 3 delete audits) and completes cleanly.
 		entc.SetMessagePolicyRDMigrationHooksForTest(nil, nil, nil, nil, nil)
@@ -569,4 +571,164 @@ func TestMessagePolicyRD_ConcurrentReplicasWithSchemaLock_Postgres(t *testing.T)
 	}
 	require.NoError(t, rows.Err())
 	assert.Equal(t, "pg-chain-ordinary,pg-chain-strip-only,pg-chain-strip-partial", strings.Join(remaining, ","))
+}
+
+type pgSQLSpyTx struct {
+	dialect.Tx
+	log       *[]string
+	failQuery func(query string) error
+}
+
+func (s *pgSQLSpyTx) Exec(ctx context.Context, query string, args, v any) error {
+	*s.log = append(*s.log, "EXEC: "+query)
+	return s.Tx.Exec(ctx, query, args, v)
+}
+
+func (s *pgSQLSpyTx) Query(ctx context.Context, query string, args, v any) error {
+	*s.log = append(*s.log, "QUERY: "+query)
+	if s.failQuery != nil {
+		if err := s.failQuery(query); err != nil {
+			return err
+		}
+	}
+	return s.Tx.Query(ctx, query, args, v)
+}
+
+type pgSQLSpyDriver struct {
+	dialect.Driver
+	log       *[]string
+	failQuery func(query string) error
+}
+
+func (s *pgSQLSpyDriver) Tx(ctx context.Context) (dialect.Tx, error) {
+	tx, err := s.Driver.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &pgSQLSpyTx{Tx: tx, log: s.log, failQuery: s.failQuery}, nil
+}
+
+// TestMessagePolicyRD_Step2ScopeSpy_Postgres verifies triggers-arch F-1:
+// on real PostgreSQL across both schema shapes (preview.5 with chain and
+// preview.3 without chain), step 2 touches ONLY message_policies +
+// mutation_audits (plus pg_attribute/to_regclass catalog probes), uses
+// FOR UPDATE and chunked DELETE WHERE id IN (...), and never selects a
+// chain IS NOT NULL row.
+func TestMessagePolicyRD_Step2ScopeSpy_Postgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	for _, tc := range []struct {
+		name           string
+		ddl            string
+		hasChain       bool
+		wantPredicate  string
+		wantSurvivorCt int
+	}{
+		{"preview5_with_chain", preRDMessagePoliciesDDLPostgres + preview3MutationAuditsDDLPostgres, true, "WHERE chain IS NULL", 3},
+		{"preview3_without_chain", preview3MessagePoliciesDDLPostgres + preview3MutationAuditsDDLPostgres, false, "FROM message_policies ORDER BY", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := enttest.NewEmptySchemaURL(t)
+			cs := openMigrateLockStore(t, url)
+			_, err := cs.DB().ExecContext(ctx, tc.ddl)
+			require.NoError(t, err)
+
+			projectID := uuid.NewString()
+			if tc.hasChain {
+				seedPreRDPostgresRows(t, cs.DB(), projectID)
+			} else {
+				_, err = cs.DB().ExecContext(ctx, `
+					INSERT INTO message_policies (
+						id, project_id, name, description, enabled, mode, scope,
+						violation_rule, on_uncertain, on_failed, reject_reason, reject_remediation,
+						revision, created_by, updated_by, created_at, updated_at
+					) VALUES (
+						$1, $2, 'pg-spy-p3-row', '', true, 'enforce', '{"surfaces":["agent_to_user"]}'::jsonb,
+						'true', '', 'reject', '', '', 1, 'u1', 'u1', '2026-11-20T00:00:00Z', '2026-11-20T00:00:00Z'
+					)
+				`, uuid.NewString(), projectID)
+				require.NoError(t, err)
+			}
+
+			var stmts []string
+			spyClient := ent.NewClient(ent.Driver(&pgSQLSpyDriver{
+				Driver: cs.client.Driver(),
+				log:    &stmts,
+			}))
+			require.NoError(t, entc.DeleteLegacyMessagePoliciesBeforeSchemaCreateForTest(ctx, spyClient))
+
+			var sawSelect, sawDeleteByID, sawAuditInsert bool
+			for _, st := range stmts {
+				if strings.HasPrefix(st, "QUERY: ") {
+					assert.True(t,
+						strings.Contains(st, "to_regclass") ||
+							strings.Contains(st, "pg_attribute") ||
+							strings.Contains(st, "FROM message_policies"),
+						"unexpected table queried by step 2 on PG: %s", st)
+					if strings.Contains(st, "FROM message_policies") {
+						sawSelect = true
+						assert.Contains(t, st, tc.wantPredicate)
+						assert.Contains(t, st, "FOR UPDATE")
+					}
+				} else if strings.HasPrefix(st, "EXEC: ") {
+					assert.True(t,
+						strings.Contains(st, "DELETE FROM message_policies WHERE id IN (") ||
+							strings.Contains(st, "INSERT INTO mutation_audits ("),
+						"step 2 on PG must only DELETE message_policies by id list and INSERT into mutation_audits; got: %s", st)
+					if strings.Contains(st, "DELETE FROM message_policies") {
+						sawDeleteByID = true
+						if tc.hasChain {
+							assert.Contains(t, st, "AND chain IS NULL")
+						}
+					}
+					if strings.Contains(st, "INSERT INTO mutation_audits") {
+						sawAuditInsert = true
+					}
+				}
+			}
+			assert.True(t, sawSelect && sawDeleteByID && sawAuditInsert)
+
+			var remaining int
+			require.NoError(t, cs.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM message_policies`).Scan(&remaining))
+			assert.Equal(t, tc.wantSurvivorCt, remaining)
+		})
+	}
+}
+
+// TestMessagePolicyRD_ProbeErrorDeletesNothing_Postgres verifies audit-rd S2-L1:
+// if the pg_attribute catalog probe returns an error on PostgreSQL, step 2
+// fails closed and issues zero DELETE or INSERT statements.
+func TestMessagePolicyRD_ProbeErrorDeletesNothing_Postgres(t *testing.T) {
+	url := enttest.NewEmptySchemaURL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	cs := openMigrateLockStore(t, url)
+	_, err := cs.DB().ExecContext(ctx, preRDMessagePoliciesDDLPostgres+preview3MutationAuditsDDLPostgres)
+	require.NoError(t, err)
+	seedPreRDPostgresRows(t, cs.DB(), uuid.NewString())
+
+	injected := errors.New("injected postgres pg_attribute failure")
+	var stmts []string
+	spyClient := ent.NewClient(ent.Driver(&pgSQLSpyDriver{
+		Driver: cs.client.Driver(),
+		log:    &stmts,
+		failQuery: func(query string) error {
+			if strings.Contains(query, "pg_attribute") {
+				return injected
+			}
+			return nil
+		},
+	}))
+
+	err = entc.DeleteLegacyMessagePoliciesBeforeSchemaCreateForTest(ctx, spyClient)
+	require.ErrorIs(t, err, injected)
+
+	for _, st := range stmts {
+		assert.False(t, strings.HasPrefix(st, "EXEC: "), "failing pg_attribute probe must issue zero DELETE/INSERT statements; got %s", st)
+	}
+	var remaining int
+	require.NoError(t, cs.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM message_policies`).Scan(&remaining))
+	assert.Equal(t, 5, remaining, "all seeded rows must remain untouched on PG probe error")
 }

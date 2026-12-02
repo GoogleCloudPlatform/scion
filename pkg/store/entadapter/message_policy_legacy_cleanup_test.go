@@ -306,3 +306,108 @@ func TestMessagePolicyRoundTrip_NoLegacyColumns(t *testing.T) {
 	assert.Equal(t, "Updated chain reason", reloaded.Chain.RejectReason)
 	assert.Equal(t, int64(2), reloaded.Revision)
 }
+
+// TestMessagePolicyRD_MigrateWithSchemaLock_SQLite verifies review-rd O-2:
+// running the full R-D migration on SQLite through the production startup path
+// CompositeStore.MigrateWithSchemaLock (not only entc.AutoMigrate directly)
+// deletes legacy NULL-chain rows with content-free audits, drops the 4 legacy
+// columns, tightens chain to NOT NULL, strips retired on_failed_reasons["chain_disabled"],
+// and preserves surviving chain rows.
+func TestMessagePolicyRD_MigrateWithSchemaLock_SQLite(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "rd-schema-lock.db")
+	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)", dbPath)
+
+	seedDB, err := sql.Open("sqlite", dsn)
+	require.NoError(t, err)
+	_, err = seedDB.Exec(`
+CREATE TABLE message_policies (
+	id uuid NOT NULL,
+	project_id uuid NOT NULL,
+	name text NOT NULL,
+	description text NOT NULL DEFAULT '',
+	enabled bool NOT NULL DEFAULT true,
+	mode text NOT NULL DEFAULT 'shadow',
+	scope json NOT NULL,
+	violation_rule text NOT NULL,
+	system_one_rule text NULL DEFAULT '',
+	system_one_refs json NULL,
+	chain json NULL,
+	on_uncertain text NOT NULL DEFAULT '',
+	on_failed text NOT NULL DEFAULT 'admit',
+	on_failed_reasons json NULL,
+	reject_reason text NOT NULL DEFAULT '',
+	reject_remediation text NOT NULL DEFAULT '',
+	revision integer NOT NULL DEFAULT 1,
+	created_by text NOT NULL DEFAULT '',
+	updated_by text NOT NULL DEFAULT '',
+	created_at datetime NOT NULL,
+	updated_at datetime NOT NULL,
+	PRIMARY KEY (id)
+);
+CREATE UNIQUE INDEX messagepolicy_project_id_name ON message_policies (project_id, name);
+CREATE TABLE mutation_audits (
+	id uuid NOT NULL,
+	timestamp datetime NOT NULL,
+	mutation_type text NOT NULL,
+	actor_principal_kind text NOT NULL,
+	actor_principal_id text NOT NULL,
+	target_type text NOT NULL,
+	target_id text NOT NULL,
+	before_summary text NULL,
+	after_summary text NULL,
+	PRIMARY KEY (id)
+);
+`)
+	require.NoError(t, err)
+
+	projectID := uuid.NewString()
+	legacyID := uuid.NewString()
+	chainID := uuid.NewString()
+	sampleChain := `{"version":1,"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"false"}],"reject_reason":"Chain reason"}`
+	_, err = seedDB.Exec(`
+		INSERT INTO message_policies (
+			id, project_id, name, description, enabled, mode, scope,
+			violation_rule, system_one_rule, chain, on_uncertain, on_failed,
+			on_failed_reasons, reject_reason, reject_remediation, revision,
+			created_by, updated_by, created_at, updated_at
+		) VALUES
+		(?, ?, 'sqlite-lock-legacy', '', 1, 'enforce', '{"surfaces":["agent_to_user"]}',
+		 'message.body.contains("SECRET-LOCK")', '', NULL, '', 'reject', NULL, '', '', 1, 'u1', 'u1', '2026-12-01 00:00:00+00:00', '2026-12-01 00:00:00+00:00'),
+		(?, ?, 'sqlite-lock-chain', '', 1, 'enforce', '{"surfaces":["agent_to_user"]}',
+		 'true', '', ?, '', 'reject', '{"chain_disabled":"reject","cost_limit":"admit"}', 'sentinel', '', 4, 'u1', 'u1', '2026-12-01 00:00:00+00:00', '2026-12-01 00:00:00+00:00')
+	`, legacyID, projectID, chainID, projectID, sampleChain)
+	require.NoError(t, err)
+	require.NoError(t, seedDB.Close())
+
+	client, err := entc.OpenSQLite(dsn, entc.PoolConfig{MaxOpenConns: 1})
+	require.NoError(t, err)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	require.NoError(t, cs.MigrateWithSchemaLock(ctx))
+
+	// Legacy row deleted; surviving chain row kept with chain_disabled stripped and revision unchanged.
+	_, err = cs.GetMessagePolicy(ctx, legacyID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	got, err := cs.GetMessagePolicy(ctx, chainID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), got.Revision)
+	assert.Equal(t, map[string]string{"cost_limit": "admit"}, got.OnFailedReasons)
+
+	// Audits committed cleanly (1 delete + 1 strip).
+	_, delTotal, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: store.MutationTypeMessagePolicyLegacyDeleted,
+		TargetID:     projectID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, delTotal)
+
+	_, stripTotal, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: store.MutationTypeMessagePolicyRetiredReasonStripped,
+		TargetID:     projectID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stripTotal)
+}

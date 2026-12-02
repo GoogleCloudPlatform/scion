@@ -95,11 +95,11 @@ package version
 //     failed/chain_unsupported through on_failed (which admits when
 //     on_failed=admit), creating a supported-downgrade bypass.
 //
-// Current floor (nightly-20261203):
+// Current floor (nightly-20261204):
 //   - Legacy message-policy column removal (R-D): message_policies drops the
 //     retired violation_rule, system_one_rule, reject_reason, and
 //     reject_remediation columns, tightens chain to NOT NULL, deletes any
 //     remaining legacy NULL-chain rows (with content-free mutation_audits),
 //     and strips the retired on_failed_reasons["chain_disabled"] key. Older
 //     binaries expect those columns and fail to read/write message_policies.
-const DowngradeFloor = "nightly-20261203"
+const DowngradeFloor = "nightly-20261204"

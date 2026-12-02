@@ -511,7 +511,8 @@ func TestMessagePolicyRD_FaultRollbackRaceAndResumability_SQLite(t *testing.T) {
 
 type sqlSpyTx struct {
 	dialect.Tx
-	log *[]string
+	log       *[]string
+	failQuery func(query string) error
 }
 
 func (s *sqlSpyTx) Exec(ctx context.Context, query string, args, v any) error {
@@ -521,12 +522,18 @@ func (s *sqlSpyTx) Exec(ctx context.Context, query string, args, v any) error {
 
 func (s *sqlSpyTx) Query(ctx context.Context, query string, args, v any) error {
 	*s.log = append(*s.log, "QUERY: "+query)
+	if s.failQuery != nil {
+		if err := s.failQuery(query); err != nil {
+			return err
+		}
+	}
 	return s.Tx.Query(ctx, query, args, v)
 }
 
 type sqlSpyDriver struct {
 	dialect.Driver
-	log *[]string
+	log       *[]string
+	failQuery func(query string) error
 }
 
 func (s *sqlSpyDriver) Tx(ctx context.Context) (dialect.Tx, error) {
@@ -534,7 +541,7 @@ func (s *sqlSpyDriver) Tx(ctx context.Context) (dialect.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sqlSpyTx{Tx: tx, log: s.log}, nil
+	return &sqlSpyTx{Tx: tx, log: s.log, failQuery: s.failQuery}, nil
 }
 
 func TestMessagePolicyRD_Step2ScopeSpy_SQLite(t *testing.T) {
@@ -609,6 +616,45 @@ func TestMessagePolicyRD_Step2ScopeSpy_SQLite(t *testing.T) {
 			assert.Equal(t, tc.wantSurvivorCt, remaining)
 		})
 	}
+}
+
+// TestMessagePolicyRD_ProbeErrorDeletesNothing_SQLite verifies audit-rd S2-L1:
+// if the pragma_table_info('message_policies') catalog probe returns an error,
+// step 2 fails closed and issues zero DELETE or INSERT statements.
+func TestMessagePolicyRD_ProbeErrorDeletesNothing_SQLite(t *testing.T) {
+	ctx := context.Background()
+	path, rawDB := openRawSQLiteForRDTest(t, "probe-err.db")
+	_, err := rawDB.Exec(preRDMessagePoliciesDDLSQLite + preview3MutationAuditsDDLSQLite)
+	require.NoError(t, err)
+	seedPreRDMessagePolicyRows(t, rawDB, uuid.New().String())
+	require.NoError(t, rawDB.Close())
+
+	baseClient, err := OpenSQLite(path, PoolConfig{MaxOpenConns: 1})
+	require.NoError(t, err)
+	defer func() { _ = baseClient.Close() }()
+
+	injected := errors.New("injected sqlite pragma_table_info failure")
+	var stmts []string
+	spyClient := ent.NewClient(ent.Driver(&sqlSpyDriver{
+		Driver: baseClient.Driver(),
+		log:    &stmts,
+		failQuery: func(query string) error {
+			if strings.Contains(query, "pragma_table_info('message_policies')") {
+				return injected
+			}
+			return nil
+		},
+	}))
+
+	err = deleteLegacyMessagePoliciesBeforeSchemaCreate(ctx, spyClient)
+	require.ErrorIs(t, err, injected)
+
+	for _, st := range stmts {
+		assert.False(t, strings.HasPrefix(st, "EXEC: "), "failing probe must issue zero DELETE/INSERT statements; got %s", st)
+	}
+	var remaining int
+	require.NoError(t, SQLDB(baseClient.Driver()).QueryRow("SELECT COUNT(*) FROM message_policies").Scan(&remaining))
+	assert.Equal(t, 7, remaining, "all seeded rows must remain untouched on probe error")
 }
 
 func sqliteTableColumns(t *testing.T, db *sql.DB, table string) map[string]bool {

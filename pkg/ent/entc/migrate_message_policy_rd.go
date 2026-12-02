@@ -30,7 +30,7 @@ const (
 	mpRetiredReasonChainDis   = "chain_disabled"
 	pgNotNullViolation        = "23502"
 	sqliteConstraintNotNull   = 1299
-	mpConcurrentRaceErrPrefix = "concurrent legacy write detected; restart the hub. Cleaned on next start; no restore needed"
+	mpConcurrentRaceErrPrefix = "concurrent legacy write detected; no schema change was committed. Restart the hub (it cleans up on the next start); a snapshot restore is not needed even if rollback guidance suggests one"
 )
 
 // Test-only hooks for deterministic fault injection, crash-between-steps, and
@@ -70,6 +70,13 @@ func runMPRDHook(ctx context.Context, get func() func(context.Context) error) er
 		return fn(ctx)
 	}
 	return nil
+}
+
+// DeleteLegacyMessagePoliciesBeforeSchemaCreateForTest exposes step 2 of the
+// R-D migration for cross-package integration tests (e.g. Postgres spy/probe
+// fault injection in pkg/store/entadapter).
+func DeleteLegacyMessagePoliciesBeforeSchemaCreateForTest(ctx context.Context, client *ent.Client) error {
+	return deleteLegacyMessagePoliciesBeforeSchemaCreate(ctx, client)
 }
 
 type legacyPolicyRowMeta struct {
