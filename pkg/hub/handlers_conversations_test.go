@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -522,6 +523,217 @@ func TestConvListMessages_WithPagination(t *testing.T) {
 	var result store.ListResult[store.Message]
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
 	require.Len(t, result.Items, 2)
+}
+
+func TestConvListMessages_ExcludesMentionFanout(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	project, agent, conv := setupConvTestData(t, s)
+	addConvParticipant(t, s, conv.ID, "agent", agent.ID)
+
+	user := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        "member",
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, user))
+	userID := user.ID
+	grantUserProjectAccess(t, s, userID, project.ID)
+	addConvParticipant(t, s, conv.ID, "user", userID)
+
+	bystanderID := api.NewUUID()
+	base := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	primary1 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "Post 1 @bystander",
+		Type:           messages.TypeInstruction,
+		ConversationID: conv.ID,
+		CreatedAt:      base,
+	}
+	mention1 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        bystanderID,
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:bystander",
+		RecipientID:    bystanderID,
+		Msg:            "Post 1 @bystander",
+		Type:           messages.TypeMention,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(10 * time.Millisecond),
+	}
+	primary2 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "agent:" + agent.Slug,
+		SenderID:       agent.ID,
+		Recipient:      "conv:" + conv.ID,
+		RecipientID:    conv.ID,
+		Msg:            "Post 2 @bystander",
+		Type:           messages.TypeInstruction,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(time.Second),
+	}
+	mention2a := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        bystanderID,
+		Sender:         "agent:" + agent.Slug,
+		SenderID:       agent.ID,
+		Recipient:      "agent:bystander",
+		RecipientID:    bystanderID,
+		Msg:            "Post 2 @bystander",
+		Type:           messages.TypeMention,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(time.Second + 10*time.Millisecond),
+	}
+	mention2b := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "agent:" + agent.Slug,
+		SenderID:       agent.ID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "Post 2 @bystander",
+		Type:           messages.TypeMention,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(time.Second + 20*time.Millisecond),
+	}
+	primary3 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "Post 3 reply",
+		Type:           messages.TypeReply,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(2 * time.Second),
+	}
+	reactionNotice := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "reaction notice",
+		Type:           messages.TypeReactionNotice,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(3 * time.Second),
+	}
+	for _, m := range []*store.Message{primary1, mention1, primary2, mention2a, mention2b, primary3, reactionNotice} {
+		require.NoError(t, s.CreateMessage(ctx, m))
+	}
+
+	wantOrder := []string{primary3.ID, primary2.ID, primary1.ID}
+	agentCtx := projectReaderAgentContext(t, s, agent.ID, project.ID)
+	humanCtx := contextWithIdentity(ctx, NewAuthenticatedUser(userID, "alice@example.com", "Alice", "member", "web"))
+
+	t.Run("agent_caller", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages", nil).WithContext(agentCtx)
+		rr := httptest.NewRecorder()
+		srv.handleConvListMessages(rr, req, conv.ID)
+
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+		var result store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+		require.Equal(t, 3, result.TotalCount)
+		require.Len(t, result.Items, 3)
+		gotIDs := []string{result.Items[0].ID, result.Items[1].ID, result.Items[2].ID}
+		require.Equal(t, wantOrder, gotIDs)
+	})
+
+	t.Run("human_caller", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages", nil).WithContext(humanCtx)
+		rr := httptest.NewRecorder()
+		srv.handleConvListMessages(rr, req, conv.ID)
+
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+		var result store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+		require.Equal(t, 3, result.TotalCount)
+		require.Len(t, result.Items, 3)
+		gotIDs := []string{result.Items[0].ID, result.Items[1].ID, result.Items[2].ID}
+		require.Equal(t, wantOrder, gotIDs)
+	})
+
+	t.Run("pagination_and_total_count", func(t *testing.T) {
+		req1 := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages?limit=2", nil).WithContext(agentCtx)
+		rr1 := httptest.NewRecorder()
+		srv.handleConvListMessages(rr1, req1, conv.ID)
+
+		require.Equal(t, http.StatusOK, rr1.Code, "body: %s", rr1.Body.String())
+		var page1 store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr1.Body.Bytes(), &page1))
+		require.Equal(t, 3, page1.TotalCount)
+		require.Len(t, page1.Items, 2)
+		require.NotEmpty(t, page1.NextCursor)
+
+		req2 := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages?limit=2&cursor="+page1.NextCursor, nil).WithContext(agentCtx)
+		rr2 := httptest.NewRecorder()
+		srv.handleConvListMessages(rr2, req2, conv.ID)
+
+		require.Equal(t, http.StatusOK, rr2.Code, "body: %s", rr2.Body.String())
+		var page2 store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr2.Body.Bytes(), &page2))
+		require.Equal(t, 3, page2.TotalCount)
+		require.Len(t, page2.Items, 1)
+		require.Empty(t, page2.NextCursor)
+
+		gotIDs := []string{page1.Items[0].ID, page1.Items[1].ID, page2.Items[0].ID}
+		require.Equal(t, wantOrder, gotIDs)
+	})
+}
+
+func TestGetConversationMessage_MentionRowStillReadableByID(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	project, agent, conv := setupConvTestData(t, s)
+	addConvParticipant(t, s, conv.ID, "agent", agent.ID)
+	grantAgentProjectAccess(t, s, agent.ID, project.ID)
+
+	mentionMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "user:alice@example.com",
+		SenderID:       api.NewUUID(),
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "Mentioned copy",
+		Type:           messages.TypeMention,
+		ConversationID: conv.ID,
+		CreatedAt:      time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC),
+	}
+	require.NoError(t, s.CreateMessage(ctx, mentionMsg))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages/"+mentionMsg.ID, nil)
+	req = req.WithContext(agentContextWithScopes(agent.ID, project.ID, []AgentTokenScope{ScopeProjectRead}))
+	rr := httptest.NewRecorder()
+	srv.handleConversationRoutes(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+	var result store.Message
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+	require.Equal(t, mentionMsg.ID, result.ID)
+	require.Equal(t, messages.TypeMention, result.Type)
+	require.Equal(t, mentionMsg.Msg, result.Msg)
 }
 
 func TestCreateConversation_HappyPath(t *testing.T) {

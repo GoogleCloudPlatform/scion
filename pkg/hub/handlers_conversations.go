@@ -576,7 +576,10 @@ func (s *Server) handleConvListMessages(w http.ResponseWriter, r *http.Request, 
 	q := r.URL.Query()
 	filter := store.MessageFilter{
 		ConversationID: id,
-		ExcludeTypes:   []string{messages.TypeReactionNotice},
+		// Exclude mention fan-out tracking copies (consistent with
+		// nativeDMMessageScope and web chat history; ptone/scion#8303) and
+		// reaction-notice dispatch rows from conversation history listings.
+		ExcludeTypes: []string{messages.TypeMention, messages.TypeReactionNotice},
 	}
 
 	if before := q.Get("before"); before != "" {
