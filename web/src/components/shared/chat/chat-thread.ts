@@ -90,6 +90,7 @@ import {
 } from '../../../client/chat-stars.js';
 import {
   ChatReactionsStore,
+  REACTION_EMOJIS,
   type ChatMessageReactionsEvent,
 } from '../../../client/chat-reactions.js';
 import type { ChatMessageFilter } from '../../../client/chat-routes.js';
@@ -178,7 +179,11 @@ import '../markdown-preview.js';
 import './chat-file-preview.js';
 import type { PreviewTarget } from './chat-file-preview.js';
 import './chat-action-sheet.js';
-import type { ActionSheetSelectDetail } from './chat-action-sheet.js';
+import type {
+  ActionSheetReactDetail,
+  ActionSheetReaction,
+  ActionSheetSelectDetail,
+} from './chat-action-sheet.js';
 import {
   focusedElement,
   MenuFocus,
@@ -4650,17 +4655,25 @@ export class ScionChatThread extends LitElement {
     }
   }
 
-  /** Handle an emoji reaction toggle from a `<scion-chat-message>` chip or picker. */
-  private handleReactionToggle(
-    e: CustomEvent<{ messageId: string; emoji: string }>,
-    msg: Message
-  ): void {
-    e.stopPropagation();
-    if (!chatReactionsEnabled()) return;
-    if (!this.isDM && !this.canReact) return;
-    if (this._pendingIdempotencyKeys.has(msg.id)) return;
-    const ext = this.v2MessageExtMap.get(msg.id);
-    if (ext?.deletedAt) return;
+  /** Whether `msg` has been soft-deleted. */
+  private isMessageDeleted(msg: Message): boolean {
+    return Boolean(
+      this.v2MessageExtMap.get(msg.id)?.deletedAt || (msg as { deletedAt?: string }).deletedAt
+    );
+  }
+
+  /** Whether the viewer can add or remove reactions on `msg`. */
+  private canReactToMessage(msg: Message): boolean {
+    if (!chatReactionsEnabled()) return false;
+    if (!this.isDM && !this.canReact) return false;
+    if (this.isMessageDeleted(msg)) return false;
+    if (this._pendingIdempotencyKeys.has(msg.id)) return false;
+    return true;
+  }
+
+  /** Toggle an emoji reaction on `msg` via the thread reactions store. */
+  private toggleMessageReaction(msg: Message, emoji: string): void {
+    if (!this.canReactToMessage(msg)) return;
     const conversationId = msg.conversationId || this.canonicalConversationId;
     if (!conversationId) return;
     const userId = this.selfUserId();
@@ -4671,10 +4684,19 @@ export class ScionChatThread extends LitElement {
     void this.reactionsStore.toggle({
       conversationId,
       messageId: msg.id,
-      emoji: e.detail.emoji,
+      emoji,
       ...(actor ? { actor } : {}),
       onChange: () => this.requestUpdate(),
     });
+  }
+
+  /** Handle an emoji reaction toggle from a `<scion-chat-message>` chip or picker. */
+  private handleReactionToggle(
+    e: CustomEvent<{ messageId: string; emoji: string }>,
+    msg: Message
+  ): void {
+    e.stopPropagation();
+    this.toggleMessageReaction(msg, e.detail.emoji);
   }
 
   /** SSE handler for message-deleted events. */
@@ -5919,6 +5941,17 @@ export class ScionChatThread extends LitElement {
 
   /** The actions of a message's menu, shared by the popup and the sheet. */
   private messageMenuActions(msg: Message): MenuAction[] {
+    // Deleted messages only expose "Copy link to msg" on both desktop and mobile (#6566).
+    if (this.isMessageDeleted(msg)) {
+      return [
+        {
+          id: 'copy-link',
+          label: 'Copy link to msg',
+          icon: 'link-45deg',
+          run: () => this.handleContextMenuCopyLink(),
+        },
+      ];
+    }
     if (this.filtered) return this.filteredMenuActions(msg);
     const isOwnMessage = msg.senderId === (this._currentUserId || this.currentUserId);
     const canEditDelete = isOwnMessage && !this.hasAgentReplyAfter(msg);
@@ -6412,6 +6445,7 @@ export class ScionChatThread extends LitElement {
     label: string;
     heading: string;
     actions: MenuAction[];
+    quickReactions?: ActionSheetReaction[];
   } | null {
     if (this.contextMenuAgent) {
       const { target } = this.contextMenuAgent;
@@ -6427,13 +6461,29 @@ export class ScionChatThread extends LitElement {
     if (this.contextMenuMessage) {
       const msg = this.contextMenuMessage;
       const sender = this.getSenderDisplayName(msg) || msg.sender;
+      const quickReactions = this.canReactToMessage(msg)
+        ? this.quickReactionsForMessage(msg)
+        : undefined;
       return {
         label: sender ? `Message actions, ${sender}` : 'Message actions',
         heading: sender,
         actions: this.messageMenuActions(msg),
+        ...(quickReactions ? { quickReactions } : {}),
       };
     }
     return null;
+  }
+
+  /** Build the 12 curated quick-react entries for the mobile action sheet. */
+  private quickReactionsForMessage(msg: Message): ActionSheetReaction[] {
+    const mineSet = new Set(
+      (this.reactionsStore.get(msg.id)?.items ?? []).filter((it) => it.mine).map((it) => it.emoji)
+    );
+    return REACTION_EMOJIS.map((entry) => ({
+      emoji: entry.glyph,
+      name: entry.name,
+      mine: mineSet.has(entry.glyph),
+    }));
   }
 
   /** Render the context menu when a message or `@agent` mention is right-clicked or tapped. */
@@ -6463,12 +6513,19 @@ export class ScionChatThread extends LitElement {
     return html`
       <scion-action-sheet
         .items=${menu?.actions ?? []}
+        .quickReactions=${menu?.quickReactions ?? []}
         heading=${menu?.heading ?? ''}
         .open=${menu !== null}
         @action-sheet-select=${(e: CustomEvent<ActionSheetSelectDetail>): void => {
           const current = this.activeContextMenu();
           if (current) {
             runMenuAction(current.actions, e.detail.id);
+          }
+        }}
+        @action-sheet-react=${(e: CustomEvent<ActionSheetReactDetail>): void => {
+          const msg = this.contextMenuMessage;
+          if (msg) {
+            this.toggleMessageReaction(msg, e.detail.emoji);
           }
         }}
         @action-sheet-close=${(): void => this.closeContextMenu()}

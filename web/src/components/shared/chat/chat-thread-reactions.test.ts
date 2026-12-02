@@ -362,4 +362,220 @@ describe('scion-chat-thread reactions (ptone/scion#10495)', () => {
     await settle();
     expect(apiFetch.mock.calls.some(([path]) => path.includes('/reactions/'))).toBe(false);
   });
+
+  it('shows 12-emoji quick-react row in mobile action sheet and toggles via PUT on tap', async () => {
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'm1',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:bob@test.com',
+          senderId: 'u2',
+          recipient: '',
+          recipientId: '',
+          msg: 'Mobile sheet target',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-01T18:00:00Z',
+          reactions: {
+            rev: 1,
+            items: [
+              {
+                emoji: '👍',
+                name: '+1',
+                count: 1,
+                mine: true,
+                actors: [
+                  { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T18:01:00Z' },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const thread = await open('topic-reactions-mobile');
+    const internals = thread as unknown as {
+      contextMenuAsSheet: boolean;
+      contextMenuMessage: unknown;
+      messages: unknown[];
+    };
+    internals.contextMenuAsSheet = true;
+    internals.contextMenuMessage = internals.messages[0];
+    thread.requestUpdate();
+    await thread.updateComplete;
+
+    const sheet = thread.shadowRoot!.querySelector('scion-action-sheet') as HTMLElement & {
+      quickReactions: Array<{ emoji: string; name: string; mine?: boolean }>;
+      updateComplete: Promise<boolean>;
+    };
+    await sheet.updateComplete;
+    expect(sheet.quickReactions).toHaveLength(12);
+    expect(sheet.quickReactions[0]).toMatchObject({ emoji: '👍', name: '+1', mine: true });
+    expect(sheet.quickReactions[9]).toMatchObject({ emoji: '🚀', name: 'rocket', mine: false });
+
+    const rocketBtn = sheet.shadowRoot!.querySelector<HTMLButtonElement>(
+      '.quick-react-btn[data-emoji="🚀"]'
+    );
+    expect(rocketBtn).not.toBeNull();
+    rocketBtn!.click();
+    await settle();
+
+    expect(apiFetch).toHaveBeenCalledWith(
+      `/api/v1/conversations/conv-uuid-1/messages/m1/reactions/${encodeURIComponent('🚀')}`,
+      { method: 'PUT' }
+    );
+  });
+
+  it('hides mobile quick-react row for read-only, deleted, pending messages, and when experiment is off', async () => {
+    const baseMsg = {
+      id: 'm1',
+      conversationId: 'conv-uuid-1',
+      projectId: 'proj-1',
+      sender: 'user:bob@test.com',
+      senderId: 'u2',
+      recipient: '',
+      recipientId: '',
+      msg: 'Guarded message',
+      type: 'chat',
+      agentId: '',
+      createdAt: '2026-12-01T18:00:00Z',
+    };
+
+    const inspectSheet = async (): Promise<number> => {
+      const thread = await open('topic-reactions-sheet-guards');
+      const internals = thread as unknown as {
+        contextMenuAsSheet: boolean;
+        contextMenuMessage: unknown;
+        messages: unknown[];
+        _pendingIdempotencyKeys: Set<string>;
+      };
+      internals.contextMenuAsSheet = true;
+      internals.contextMenuMessage = internals.messages[0];
+      thread.requestUpdate();
+      await thread.updateComplete;
+      const sheet = thread.shadowRoot!.querySelector('scion-action-sheet') as HTMLElement & {
+        quickReactions: unknown[];
+      };
+      const len = sheet.quickReactions.length;
+      thread.remove();
+      return len;
+    };
+
+    // 1. Read-only member
+    history = {
+      _capabilities: { actions: ['read'], reason: 'read_only' },
+      messages: [baseMsg],
+    };
+    expect(await inspectSheet()).toBe(0);
+
+    // 2. Deleted message (via messageExtensions)
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [baseMsg],
+      messageExtensions: { m1: { messageId: 'm1', deletedAt: '2026-12-01T18:05:00Z' } },
+    };
+    expect(await inspectSheet()).toBe(0);
+
+    // 3. Pending optimistic message
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [baseMsg],
+    };
+    const pendingThread = await open('topic-reactions-sheet-pending');
+    const pendingInternals = pendingThread as unknown as {
+      contextMenuAsSheet: boolean;
+      contextMenuMessage: unknown;
+      messages: unknown[];
+      _pendingIdempotencyKeys: Set<string>;
+    };
+    pendingInternals._pendingIdempotencyKeys.add('m1');
+    pendingInternals.contextMenuAsSheet = true;
+    pendingInternals.contextMenuMessage = pendingInternals.messages[0];
+    pendingThread.requestUpdate();
+    await pendingThread.updateComplete;
+    const pendingSheet = pendingThread.shadowRoot!.querySelector(
+      'scion-action-sheet'
+    ) as HTMLElement & { quickReactions: unknown[] };
+    expect(pendingSheet.quickReactions).toHaveLength(0);
+    pendingThread.remove();
+
+    // 4. Experiment off
+    setFeatureFlag(CHAT_REACTIONS_FLAG, false);
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [baseMsg],
+    };
+    expect(await inspectSheet()).toBe(0);
+  });
+
+  it('filters messageMenuActions to only Copy link when a message is deleted (desktop and mobile, #6566)', async () => {
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'm-deleted',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:alice@test.com',
+          senderId: 'u1',
+          recipient: '',
+          recipientId: '',
+          msg: 'Removed content',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-01T18:00:00Z',
+        },
+        {
+          id: 'm-live',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:alice@test.com',
+          senderId: 'u1',
+          recipient: '',
+          recipientId: '',
+          msg: 'Live content',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-01T18:01:00Z',
+        },
+      ],
+      messageExtensions: {
+        'm-deleted': { messageId: 'm-deleted', deletedAt: '2026-12-01T18:02:00Z' },
+      },
+    };
+
+    const thread = await open('topic-deleted-menu');
+    const internals = thread as unknown as {
+      messageMenuActions(msg: unknown): Array<{ id: string; label: string }>;
+      contextMenuAsSheet: boolean;
+      contextMenuMessage: unknown;
+      messages: unknown[];
+    };
+
+    // Deleted message: only copy-link (desktop menu).
+    const deletedActions = internals.messageMenuActions(internals.messages[0]);
+    expect(deletedActions.map((a) => a.id)).toEqual(['copy-link']);
+
+    // Live message: full action set (positive control).
+    const liveActions = internals.messageMenuActions(internals.messages[1]);
+    expect(liveActions.map((a) => a.id)).toContain('reply');
+    expect(liveActions.map((a) => a.id)).toContain('copy-text');
+    expect(liveActions.map((a) => a.id)).toContain('copy-link');
+
+    // Mobile sheet for deleted message: only copy-link and no quickReactions.
+    internals.contextMenuAsSheet = true;
+    internals.contextMenuMessage = internals.messages[0];
+    thread.requestUpdate();
+    await thread.updateComplete;
+    const sheet = thread.shadowRoot!.querySelector('scion-action-sheet') as HTMLElement & {
+      items: Array<{ id: string }>;
+      quickReactions: unknown[];
+    };
+    expect(sheet.items.map((i) => i.id)).toEqual(['copy-link']);
+    expect(sheet.quickReactions).toHaveLength(0);
+  });
 });

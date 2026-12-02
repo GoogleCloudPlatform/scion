@@ -1400,7 +1400,12 @@ export class ScionChatMessage extends LitElement {
   @state()
   private reactionPickerOpen = false;
 
+  @state()
+  private reactionPickerActiveIdx = 0;
+
+  private _reactionPickerTrigger: 'toolbar' | 'chip' | null = null;
   private _reactionPickerAnchorEl: HTMLElement | null = null;
+  private _pendingReactionFocusFallback = false;
   private _boundReactionOutsideClick: ((e: PointerEvent) => void) | null = null;
 
   /**
@@ -2950,7 +2955,7 @@ export class ScionChatMessage extends LitElement {
     .reaction-chip.mine {
       border-color: var(--scion-primary);
       background: var(--scion-primary-tint);
-      color: var(--scion-primary-700);
+      color: var(--scion-badge-primary-text);
       font-weight: 600;
     }
 
@@ -2962,13 +2967,13 @@ export class ScionChatMessage extends LitElement {
 
       .reaction-chip.mine:not(:disabled):hover {
         border-color: var(--scion-primary-hover);
-        background: var(--scion-primary-100);
+        background: var(--scion-badge-primary-bg);
       }
     }
 
     .reaction-chip:disabled {
-      cursor: default;
-      opacity: 0.85;
+      cursor: not-allowed;
+      opacity: 0.65;
     }
 
     .reaction-chip:focus-visible {
@@ -2991,8 +2996,8 @@ export class ScionChatMessage extends LitElement {
     }
 
     .reaction-picker {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      display: flex;
+      flex-direction: column;
       gap: 0.25rem;
       padding: 0.375rem;
       border: 1px solid var(--scion-border);
@@ -3000,6 +3005,16 @@ export class ScionChatMessage extends LitElement {
       background: var(--scion-surface-raised);
       box-shadow: var(--scion-shadow-md);
       z-index: 30;
+    }
+
+    .reaction-picker-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0.25rem;
+    }
+
+    .reaction-picker-cell {
+      display: flex;
     }
 
     .reaction-picker-btn {
@@ -3494,6 +3509,15 @@ export class ScionChatMessage extends LitElement {
   }
 
   override updated(changed: Map<string, unknown>): void {
+    if (this._pendingReactionFocusFallback && changed.has('reactions')) {
+      this._pendingReactionFocusFallback = false;
+      if (!this.reactions?.items?.length) {
+        const fallback =
+          this.renderRoot?.querySelector<HTMLElement>('.msg-react-btn') ??
+          this.renderRoot?.querySelector<HTMLElement>('.msg-actions');
+        fallback?.focus();
+      }
+    }
     const cardMode =
       this.showsDecisionCard || this.showsSecretRequestCard || this.showsCommandRequestCard;
     const codeSpans = codeSpanMentionsEnabled();
@@ -4702,14 +4726,15 @@ export class ScionChatMessage extends LitElement {
   /** Toolbar "Add reaction" button (`emoji-smile`), shown beside `.msg-actions`. */
   private renderReactToolbarButton(): TemplateResult | typeof nothing {
     if (!this.reactionsFeatureEnabled || !this.canReact) return nothing;
+    const expanded = this.reactionPickerOpen && this._reactionPickerTrigger === 'toolbar';
     return html`<button
       type="button"
       class="msg-react-btn"
       aria-label="Add reaction"
-      aria-haspopup="dialog"
-      aria-expanded=${this.reactionPickerOpen ? 'true' : 'false'}
+      aria-haspopup="grid"
+      aria-expanded=${expanded ? 'true' : 'false'}
       title="Add reaction"
-      @click=${this.handleOpenReactionPicker}
+      @click=${(e: MouseEvent) => this.handleOpenReactionPicker(e, 'toolbar')}
     >
       <sl-icon name="emoji-smile" aria-hidden="true"></sl-icon>
     </button>`;
@@ -4720,6 +4745,7 @@ export class ScionChatMessage extends LitElement {
     if (!this.reactionsFeatureEnabled) return nothing;
     const items = this.reactions?.items;
     if (!items || items.length === 0) return nothing;
+    const chipExpanded = this.reactionPickerOpen && this._reactionPickerTrigger === 'chip';
     return html`<div class="reactions" role="group" aria-label="Reactions">
       ${items.map((item) => this.renderReactionChip(item))}
       ${this.canReact
@@ -4727,10 +4753,10 @@ export class ScionChatMessage extends LitElement {
             type="button"
             class="reaction-chip reaction-add-chip"
             aria-label="Add reaction"
-            aria-haspopup="dialog"
-            aria-expanded=${this.reactionPickerOpen ? 'true' : 'false'}
+            aria-haspopup="grid"
+            aria-expanded=${chipExpanded ? 'true' : 'false'}
             title="Add reaction"
-            @click=${this.handleOpenReactionPicker}
+            @click=${(e: MouseEvent) => this.handleOpenReactionPicker(e, 'chip')}
           >
             <sl-icon name="emoji-smile" aria-hidden="true"></sl-icon>
           </button>`
@@ -4760,9 +4786,14 @@ export class ScionChatMessage extends LitElement {
     if (!this.reactionPickerOpen || !this.reactionsFeatureEnabled || !this.canReact) {
       return nothing;
     }
+    const cols = 4;
     const mineSet = new Set(
       (this.reactions?.items ?? []).filter((it) => it.mine).map((it) => it.emoji)
     );
+    const rows: Array<typeof REACTION_EMOJIS> = [];
+    for (let i = 0; i < REACTION_EMOJIS.length; i += cols) {
+      rows.push(REACTION_EMOJIS.slice(i, i + cols));
+    }
     return html`<sl-popup
       active
       placement="top-start"
@@ -4777,21 +4808,32 @@ export class ScionChatMessage extends LitElement {
         role="grid"
         aria-label="Choose a reaction"
         @keydown=${this.handleReactionPickerKeydown}
+        @focusout=${this.handleReactionPickerFocusOut}
       >
-        ${REACTION_EMOJIS.map((entry) => {
-          const mine = mineSet.has(entry.glyph);
-          return html`<button
-            type="button"
-            class="reaction-picker-btn${mine ? ' mine' : ''}"
-            data-emoji=${entry.glyph}
-            aria-label=${entry.name}
-            aria-pressed=${mine ? 'true' : 'false'}
-            title=":${entry.name}:"
-            @click=${(e: MouseEvent) => this.handlePickerEmojiClick(e, entry.glyph)}
-          >
-            ${entry.glyph}
-          </button>`;
-        })}
+        ${rows.map(
+          (row, rowIdx) =>
+            html`<div class="reaction-picker-row" role="row">
+              ${row.map((entry, colIdx) => {
+                const idx = rowIdx * cols + colIdx;
+                const mine = mineSet.has(entry.glyph);
+                return html`<div class="reaction-picker-cell" role="gridcell">
+                  <button
+                    type="button"
+                    class="reaction-picker-btn${mine ? ' mine' : ''}"
+                    data-emoji=${entry.glyph}
+                    data-picker-index=${idx}
+                    tabindex=${idx === this.reactionPickerActiveIdx ? '0' : '-1'}
+                    aria-label="${entry.glyph} ${entry.name}"
+                    aria-pressed=${mine ? 'true' : 'false'}
+                    title=":${entry.name}:"
+                    @click=${(e: MouseEvent) => this.handlePickerEmojiClick(e, entry.glyph)}
+                  >
+                    ${entry.glyph}
+                  </button>
+                </div>`;
+              })}
+            </div>`
+        )}
       </div>
     </sl-popup>`;
   }
@@ -4799,10 +4841,18 @@ export class ScionChatMessage extends LitElement {
   private handleReactionChipClick(e: MouseEvent, emoji: string): void {
     e.stopPropagation();
     if (!this.reactionsFeatureEnabled || !this.canReact) return;
+    const isKeyboardOrFocused =
+      e.detail === 0 || (this.renderRoot as ShadowRoot | null)?.activeElement === e.currentTarget;
+    if (isKeyboardOrFocused && (this.reactions?.items?.length ?? 0) === 1) {
+      const only = this.reactions?.items[0];
+      if (only && only.emoji === emoji && only.mine && only.count <= 1) {
+        this._pendingReactionFocusFallback = true;
+      }
+    }
     this.dispatchReactionToggle(emoji);
   }
 
-  private handleOpenReactionPicker = (e: MouseEvent): void => {
+  private handleOpenReactionPicker(e: MouseEvent, source: 'toolbar' | 'chip'): void {
     e.stopPropagation();
     if (!this.reactionsFeatureEnabled || !this.canReact) return;
     const trigger = e.currentTarget as HTMLElement | null;
@@ -4810,21 +4860,40 @@ export class ScionChatMessage extends LitElement {
       this.closeReactionPicker(false);
       return;
     }
+    this._reactionPickerTrigger = source;
     this._reactionPickerAnchorEl = trigger;
+    this.reactionPickerActiveIdx = 0;
     this.reactionPickerOpen = true;
     this.attachReactionOutsideListener();
     void this.updateComplete.then(() => {
       const firstBtn = this.renderRoot?.querySelector<HTMLButtonElement>('.reaction-picker-btn');
       firstBtn?.focus();
     });
-  };
+  }
+
+  private selectPickerEmoji(emoji: string, restoreFocus: boolean): void {
+    const fromChip = this._reactionPickerTrigger === 'chip';
+    this.closeReactionPicker(restoreFocus);
+    if (!this.reactionsFeatureEnabled || !this.canReact) return;
+    if (restoreFocus && fromChip) {
+      this._pendingReactionFocusFallback = true;
+    }
+    this.dispatchReactionToggle(emoji);
+  }
 
   private handlePickerEmojiClick(e: MouseEvent, emoji: string): void {
     e.stopPropagation();
-    this.closeReactionPicker(false);
-    if (!this.reactionsFeatureEnabled || !this.canReact) return;
-    this.dispatchReactionToggle(emoji);
+    // Restore focus to the trigger on keyboard-initiated click (detail === 0).
+    this.selectPickerEmoji(emoji, e.detail === 0);
   }
+
+  private handleReactionPickerFocusOut = (e: FocusEvent): void => {
+    const picker = this.renderRoot?.querySelector('.reaction-picker');
+    const related = e.relatedTarget as Node | null;
+    if (related && picker && picker.contains(related)) return;
+    if (related && this._reactionPickerAnchorEl && related === this._reactionPickerAnchorEl) return;
+    this.closeReactionPicker(false);
+  };
 
   private handleReactionPickerKeydown = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') {
@@ -4833,23 +4902,37 @@ export class ScionChatMessage extends LitElement {
       this.closeReactionPicker(true);
       return;
     }
+    if (e.key === 'Enter' || e.key === ' ') {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>(
+        '.reaction-picker-btn'
+      );
+      const emoji = target?.dataset.emoji;
+      if (emoji) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.selectPickerEmoji(emoji, true);
+      }
+      return;
+    }
     const cols = 4;
-    let delta: number;
-    if (e.key === 'ArrowRight') delta = 1;
-    else if (e.key === 'ArrowLeft') delta = -1;
-    else if (e.key === 'ArrowDown') delta = cols;
-    else if (e.key === 'ArrowUp') delta = -cols;
-    else return;
-
-    e.preventDefault();
-    e.stopPropagation();
     const buttons = Array.from(
       this.renderRoot?.querySelectorAll<HTMLButtonElement>('.reaction-picker-btn') ?? []
     );
     if (buttons.length === 0) return;
     const activeEl = (this.renderRoot as ShadowRoot | null)?.activeElement as HTMLElement | null;
-    const currentIdx = buttons.indexOf(activeEl as HTMLButtonElement);
-    const nextIdx = currentIdx < 0 ? 0 : (currentIdx + delta + buttons.length) % buttons.length;
+    const currentIdx = Math.max(0, buttons.indexOf(activeEl as HTMLButtonElement));
+    let nextIdx: number;
+    if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % buttons.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + buttons.length) % buttons.length;
+    else if (e.key === 'ArrowDown') nextIdx = (currentIdx + cols) % buttons.length;
+    else if (e.key === 'ArrowUp') nextIdx = (currentIdx - cols + buttons.length) % buttons.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = buttons.length - 1;
+    else return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    this.reactionPickerActiveIdx = nextIdx;
     buttons[nextIdx]?.focus();
   };
 
@@ -4888,6 +4971,7 @@ export class ScionChatMessage extends LitElement {
     if (this.reactionPickerOpen) {
       this.reactionPickerOpen = false;
     }
+    this._reactionPickerTrigger = null;
     this._reactionPickerAnchorEl = null;
     if (restoreFocus && anchor && anchor.isConnected) {
       anchor.focus();

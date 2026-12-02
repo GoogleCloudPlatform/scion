@@ -125,82 +125,6 @@ export interface OptimisticReactionActor {
   name: string;
 }
 
-/**
- * Compute the next optimistic `MessageReactions` for toggling `emoji`.
- * Returns the new immutable `MessageReactions` and whether the toggle is an add
- * (`true`) or a remove (`false`).
- */
-export function computeOptimisticToggle(
-  current: MessageReactions | undefined,
-  emoji: string,
-  actor?: OptimisticReactionActor
-): { next: MessageReactions; adding: boolean } {
-  const rev = current?.rev ?? 0;
-  const items = current?.items ?? [];
-  const idx = items.findIndex((it) => it.emoji === emoji);
-  const existing = idx >= 0 ? items[idx] : undefined;
-  const adding = !existing?.mine;
-
-  if (adding) {
-    const actorEntry: ReactionActorView | null =
-      actor && actor.id
-        ? {
-            kind: 'user',
-            id: actor.id,
-            name: actor.name || 'You',
-            reactedAt: new Date().toISOString(),
-          }
-        : null;
-
-    if (existing) {
-      const hasActor = actorEntry ? existing.actors.some((a) => a.id === actorEntry.id) : false;
-      const nextActors =
-        actorEntry && !hasActor && existing.actors.length < 10
-          ? [...existing.actors, actorEntry]
-          : existing.actors;
-      const nextItem: ReactionSummary = {
-        ...existing,
-        count: existing.count + 1,
-        mine: true,
-        actors: nextActors,
-      };
-      const nextItems = items.map((it, i) => (i === idx ? nextItem : it));
-      return { next: { rev, items: nextItems }, adding: true };
-    }
-
-    const entry = findReactionEmoji(emoji);
-    const nextItem: ReactionSummary = {
-      emoji: entry?.glyph ?? emoji,
-      name: entry?.name ?? '',
-      count: 1,
-      mine: true,
-      actors: actorEntry ? [actorEntry] : [],
-    };
-    return { next: { rev, items: [...items, nextItem] }, adding: true };
-  }
-
-  // Removing caller's own reaction.
-  const nextCount = Math.max(0, existing.count - 1);
-  if (nextCount === 0) {
-    return {
-      next: { rev, items: items.filter((_, i) => i !== idx) },
-      adding: false,
-    };
-  }
-  const nextActors =
-    actor && actor.id ? existing.actors.filter((a) => a.id !== actor.id) : existing.actors;
-  const nextItem: ReactionSummary = {
-    ...existing,
-    count: nextCount,
-    mine: false,
-    actors: nextActors,
-  };
-  return {
-    next: { rev, items: items.map((it, i) => (i === idx ? nextItem : it)) },
-    adding: false,
-  };
-}
-
 /** Format the accessible label for a reaction chip (e.g. "👍 3 reactions, including you"). */
 export function formatReactionAriaLabel(item: ReactionSummary): string {
   const unit = item.count === 1 ? 'reaction' : 'reactions';
@@ -210,16 +134,19 @@ export function formatReactionAriaLabel(item: ReactionSummary): string {
 
 /** Format the tooltip text listing actors who reacted (up to 10 names + "and N others"). */
 export function formatReactionTooltip(item: ReactionSummary): string {
-  const names = item.actors.map((a) => a.name).filter((n) => n.trim().length > 0);
-  const remaining = Math.max(0, item.count - names.length);
-  if (names.length === 0) {
+  const shown = item.actors
+    .map((a) => a.name.trim())
+    .filter((n) => n.length > 0)
+    .slice(0, 10);
+  const remaining = Math.max(0, item.count - shown.length);
+  if (shown.length === 0) {
     return item.count === 1 ? '1 reaction' : `${item.count} reactions`;
   }
   if (remaining > 0) {
     const suffix = remaining === 1 ? '1 other' : `${remaining} others`;
-    return `${names.join(', ')}, and ${suffix}`;
+    return `${shown.join(', ')}, and ${suffix}`;
   }
-  return names.join(', ');
+  return shown.join(', ');
 }
 
 export interface ToggleReactionOptions {
@@ -253,6 +180,81 @@ export interface ChatMessageReactionsEvent {
   reactions: MessageReactions;
 }
 
+interface PendingReactionOp {
+  seq: number;
+  emoji: string;
+  adding: boolean;
+  actor?: OptimisticReactionActor;
+}
+
+function applyOptimisticOp(
+  current: MessageReactions | undefined,
+  op: PendingReactionOp
+): MessageReactions {
+  const rev = current?.rev ?? 0;
+  const items = current?.items ?? [];
+  const idx = items.findIndex((it) => it.emoji === op.emoji);
+  const existing = idx >= 0 ? items[idx] : undefined;
+
+  if (op.adding) {
+    if (existing?.mine) {
+      return current ?? { rev, items };
+    }
+    const actorEntry: ReactionActorView | null =
+      op.actor && op.actor.id
+        ? {
+            kind: 'user',
+            id: op.actor.id,
+            name: op.actor.name || 'You',
+            reactedAt: new Date().toISOString(),
+          }
+        : null;
+    if (existing) {
+      const hasActor = actorEntry ? existing.actors.some((a) => a.id === actorEntry.id) : false;
+      const nextActors =
+        actorEntry && !hasActor && existing.actors.length < 10
+          ? [...existing.actors, actorEntry]
+          : existing.actors;
+      const nextItem: ReactionSummary = {
+        ...existing,
+        count: existing.count + 1,
+        mine: true,
+        actors: nextActors,
+      };
+      return { rev, items: items.map((it, i) => (i === idx ? nextItem : it)) };
+    }
+    const entry = findReactionEmoji(op.emoji);
+    const nextItem: ReactionSummary = {
+      emoji: entry?.glyph ?? op.emoji,
+      name: entry?.name ?? '',
+      count: 1,
+      mine: true,
+      actors: actorEntry ? [actorEntry] : [],
+    };
+    return { rev, items: [...items, nextItem] };
+  }
+
+  // Removing caller's own reaction.
+  if (!existing?.mine) {
+    return current ?? { rev, items };
+  }
+  const nextCount = Math.max(0, existing.count - 1);
+  if (nextCount === 0) {
+    return { rev, items: items.filter((_, i) => i !== idx) };
+  }
+  const nextActors =
+    op.actor && op.actor.id
+      ? existing.actors.filter((a) => a.id !== op.actor!.id)
+      : existing.actors;
+  const nextItem: ReactionSummary = {
+    ...existing,
+    count: nextCount,
+    mine: false,
+    actors: nextActors,
+  };
+  return { rev, items: items.map((it, i) => (i === idx ? nextItem : it)) };
+}
+
 /**
  * Thread-level reactions store.
  *
@@ -264,10 +266,14 @@ export class ChatReactionsStore {
   private readonly byMessage = new Map<string, MessageReactions>();
   /** Highest server-confirmed `rev` observed per message. */
   private readonly serverRev = new Map<string, number>();
-  /** Last server-confirmed `MessageReactions` snapshot per message for rollback. */
+  /** Last server-confirmed `MessageReactions` snapshot per message (confirmed `mine` only). */
   private readonly serverSnapshot = new Map<string, MessageReactions>();
-  /** Monotonic local request sequence per message for out-of-order / rollback safety. */
+  /** In-flight optimistic toggles overlaid on top of `serverSnapshot`. */
+  private readonly pendingOps = new Map<string, PendingReactionOp[]>();
+  /** Monotonic local request sequence per message. */
   private readonly reqSeq = new Map<string, number>();
+  /** Incremented on `clear()` so in-flight responses from a previous conversation are ignored. */
+  private clearGen = 0;
 
   /** Return the stable `MessageReactions` object for a message, or `undefined`. */
   get(messageId: string): MessageReactions | undefined {
@@ -276,9 +282,11 @@ export class ChatReactionsStore {
 
   /** Clear all state (call when switching conversations). */
   clear(): void {
+    this.clearGen += 1;
     this.byMessage.clear();
     this.serverRev.clear();
     this.serverSnapshot.clear();
+    this.pendingOps.clear();
     this.reqSeq.clear();
   }
 
@@ -286,8 +294,43 @@ export class ChatReactionsStore {
   delete(messageId: string): boolean {
     this.serverRev.delete(messageId);
     this.serverSnapshot.delete(messageId);
+    this.pendingOps.delete(messageId);
     this.reqSeq.delete(messageId);
     return this.byMessage.delete(messageId);
+  }
+
+  /** Recompute the visible `byMessage` entry by overlaying `pendingOps` on `serverSnapshot`. */
+  private recompute(messageId: string): void {
+    const base = this.serverSnapshot.get(messageId);
+    const ops = this.pendingOps.get(messageId);
+    if (!ops || ops.length === 0) {
+      if (base === undefined) {
+        this.byMessage.delete(messageId);
+      } else {
+        this.byMessage.set(messageId, base);
+      }
+      return;
+    }
+    let current = base;
+    for (const op of ops) {
+      current = applyOptimisticOp(current, op);
+    }
+    if (current === undefined) {
+      this.byMessage.delete(messageId);
+    } else {
+      this.byMessage.set(messageId, current);
+    }
+  }
+
+  private removePendingOp(messageId: string, seq: number): void {
+    const ops = this.pendingOps.get(messageId);
+    if (!ops) return;
+    const next = ops.filter((op) => op.seq !== seq);
+    if (next.length === 0) {
+      this.pendingOps.delete(messageId);
+    } else {
+      this.pendingOps.set(messageId, next);
+    }
   }
 
   /**
@@ -309,7 +352,7 @@ export class ChatReactionsStore {
         : { rev: msg.reactions.rev, items: [] };
       this.serverRev.set(msg.id, msg.reactions.rev);
       this.serverSnapshot.set(msg.id, normalized);
-      this.byMessage.set(msg.id, normalized);
+      this.recompute(msg.id);
       changed = true;
     }
     return changed;
@@ -329,7 +372,7 @@ export class ChatReactionsStore {
     const normalized = Array.isArray(incoming.items) ? incoming : { rev: incoming.rev, items: [] };
     this.serverRev.set(messageId, incoming.rev);
     this.serverSnapshot.set(messageId, normalized);
-    this.byMessage.set(messageId, normalized);
+    this.recompute(messageId);
     return true;
   }
 
@@ -338,9 +381,10 @@ export class ChatReactionsStore {
    *
    * Rejects any event with `rev <= localRev` so out-of-order events never
    * regress state and same-rev replays keep object identity. Because the
-   * broadcast payload omits per-viewer `mine`, sets `mine` for `evt.emoji`
-   * when `evt.actor.id === selfUserId` (for human user actors) and keeps the
-   * local `mine` state for all other emojis or actors.
+   * broadcast payload omits per-viewer `mine`, carries `mine` over strictly
+   * from the last confirmed `serverSnapshot` (never from unconfirmed optimistic
+   * state), overriding `evt.emoji` when `evt.actor.id === selfUserId` (for
+   * human user actors), then re-overlays any in-flight optimistic toggles.
    *
    * Returns `true` if the stored reference changed.
    */
@@ -353,12 +397,12 @@ export class ChatReactionsStore {
       return false;
     }
 
-    const prev = this.byMessage.get(evt.messageId) ?? this.serverSnapshot.get(evt.messageId);
-    const localMineByEmoji = new Map<string, boolean>();
-    if (prev?.items) {
-      for (const item of prev.items) {
+    const prevConfirmed = this.serverSnapshot.get(evt.messageId);
+    const confirmedMineByEmoji = new Map<string, boolean>();
+    if (prevConfirmed?.items) {
+      for (const item of prevConfirmed.items) {
         if (item.mine) {
-          localMineByEmoji.set(item.emoji, true);
+          confirmedMineByEmoji.set(item.emoji, true);
         }
       }
     }
@@ -372,7 +416,7 @@ export class ChatReactionsStore {
       if (isSelfActor && evt.emoji && item.emoji === evt.emoji) {
         mine = evt.op === 'add';
       } else {
-        mine = localMineByEmoji.get(item.emoji) ?? false;
+        mine = confirmedMineByEmoji.get(item.emoji) ?? false;
       }
       return {
         ...item,
@@ -387,7 +431,7 @@ export class ChatReactionsStore {
     };
     this.serverRev.set(evt.messageId, evt.rev);
     this.serverSnapshot.set(evt.messageId, next);
-    this.byMessage.set(evt.messageId, next);
+    this.recompute(evt.messageId);
     return true;
   }
 
@@ -399,13 +443,23 @@ export class ChatReactionsStore {
     const { conversationId, messageId, emoji, actor, onChange } = opts;
     if (!conversationId || !messageId || !emoji) return;
 
-    const prev = this.byMessage.get(messageId);
-    const prevServerRev = this.serverRev.get(messageId) ?? -1;
+    const gen = this.clearGen;
+    const prevVisible = this.byMessage.get(messageId);
+    const adding = !prevVisible?.items.find((it) => it.emoji === emoji)?.mine;
     const seq = (this.reqSeq.get(messageId) ?? 0) + 1;
     this.reqSeq.set(messageId, seq);
 
-    const { next, adding } = computeOptimisticToggle(prev, emoji, actor);
-    this.byMessage.set(messageId, next);
+    const op: PendingReactionOp = {
+      seq,
+      emoji,
+      adding,
+      ...(actor ? { actor } : {}),
+    };
+    const ops = this.pendingOps.get(messageId) ?? [];
+    ops.push(op);
+    this.pendingOps.set(messageId, ops);
+
+    this.recompute(messageId);
     onChange();
 
     try {
@@ -413,36 +467,22 @@ export class ChatReactionsStore {
         ? await putReaction(conversationId, messageId, emoji)
         : await deleteReaction(conversationId, messageId, emoji);
 
+      if (this.clearGen !== gen) return;
+      this.removePendingOp(messageId, seq);
+
       const latestServerRev = this.serverRev.get(messageId) ?? -1;
-      // Apply only if this response's rev does not regress behind a newer
-      // server-confirmed rev. When another optimistic toggle was started after
-      // this one (reqSeq advanced), still advance serverRev if newer, and only
-      // overwrite the visible state if this response is strictly newer or this
-      // is the latest request.
-      const isLatest = this.reqSeq.get(messageId) === seq;
-      if (
-        res.reactions.rev > latestServerRev ||
-        (isLatest && res.reactions.rev >= latestServerRev)
-      ) {
+      if (res.reactions.rev > latestServerRev) {
         this.serverRev.set(messageId, res.reactions.rev);
         this.serverSnapshot.set(messageId, res.reactions);
-        this.byMessage.set(messageId, res.reactions);
-        onChange();
+      } else if (res.reactions.rev === latestServerRev) {
+        this.serverSnapshot.set(messageId, res.reactions);
       }
+      this.recompute(messageId);
+      onChange();
     } catch (err) {
-      // Roll back to the last server-confirmed snapshot if no newer
-      // server-confirmed rev or newer request has superseded this optimistic
-      // change. Rolling back to `prev` would strand an earlier unconfirmed
-      // optimistic toggle when two overlapping toggles both fail.
-      const currentServerRev = this.serverRev.get(messageId) ?? -1;
-      const isLatest = this.reqSeq.get(messageId) === seq;
-      if (isLatest && currentServerRev <= prevServerRev) {
-        const snapshot = this.serverSnapshot.get(messageId);
-        if (snapshot === undefined) {
-          this.byMessage.delete(messageId);
-        } else {
-          this.byMessage.set(messageId, snapshot);
-        }
+      if (this.clearGen === gen) {
+        this.removePendingOp(messageId, seq);
+        this.recompute(messageId);
         onChange();
       }
       const fallback = adding ? 'Could not add reaction' : 'Could not remove reaction';
