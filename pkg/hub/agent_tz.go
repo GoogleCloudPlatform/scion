@@ -222,7 +222,7 @@ func (d *HTTPAgentDispatcher) resolveStorageTZFor(ctx context.Context, agent *st
 	}
 
 	// The owner's user-scope TZ row not shared with progeny is held to the
-	// owner material chain rule (start_owner_material_chain.go); when it is
+	// owner material chain rule (authz_owner_material_chain.go); when it is
 	// withheld, a lower scope or the hub default supplies TZ.
 	var gate *ownerMaterialGate
 	var check *ownerChainCheck

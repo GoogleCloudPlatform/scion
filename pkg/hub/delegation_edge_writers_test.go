@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The sqlite-only tag: these tests use declReceiverName from authz_sqlite_helpers_test.go.
+// The sqlite-only tag: these tests use declReceiverName from authz_fixtures_pure_test.go.
 //go:build !no_sqlite
 
 package hub

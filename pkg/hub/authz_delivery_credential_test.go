@@ -193,11 +193,11 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 
 	baseIdentity := func() *hubDeliveryIdentity {
 		return &hubDeliveryIdentity{
-			agentID:      validAgentID,
-			projectID:    f.projectAlpha.ID,
-			ancestry:     []string{f.superAdminID},
-			originUserID: f.superAdminID,
-			boundAgentID: validAgentID,
+			agentID:              validAgentID,
+			deliveryProjectID:    f.projectAlpha.ID,
+			deliveryAncestry:     []string{f.superAdminID},
+			deliveryOriginUserID: f.superAdminID,
+			deliveryBoundAgentID: validAgentID,
 		}
 	}
 
@@ -213,14 +213,14 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 	}{
 		{
 			name:       "wrong_bound",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.boundAgentID = otherAgentID; return h }(),
+			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryBoundAgentID = otherAgentID; return h }(),
 			permission: "secret.deliver", action: ActionDeliver,
 			resource:   secretRes,
 			wantReason: "delivery credential is bound to a different agent",
 		},
 		{
 			name:       "empty_bound",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.boundAgentID = ""; return h }(),
+			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryBoundAgentID = ""; return h }(),
 			permission: "secret.deliver", action: ActionDeliver,
 			resource:   secretRes,
 			wantReason: "delivery credential is bound to a different agent",
@@ -240,7 +240,7 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 			name: "identity_agentID_differs_from_bound_and_argument",
 			identity: func() *hubDeliveryIdentity {
 				h := baseIdentity()
-				h.boundAgentID = otherAgentID
+				h.deliveryBoundAgentID = otherAgentID
 				return h
 			}(),
 			agentIDArg: otherAgentID,
@@ -288,7 +288,7 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 		},
 		{
 			name:       "empty_project",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.projectID = ""; return h }(),
+			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryProjectID = ""; return h }(),
 			permission: "secret.deliver", action: ActionDeliver,
 			resource:   secretRes,
 			wantReason: "delivery credential has no project",

@@ -171,7 +171,7 @@ type LaunchDeliveryCensusReport struct {
 	Rows          []LaunchDeliveryCensusRow `json:"rows"`
 
 	// OwnerMaterialChain is the owner material chain rule's part
-	// (start_owner_material_chain.go): the agents whose owner's unshared
+	// (authz_owner_material_chain.go): the agents whose owner's unshared
 	// rows are withheld at start.
 	OwnerMaterialChain OwnerMaterialChainCensus `json:"ownerMaterialChain"`
 

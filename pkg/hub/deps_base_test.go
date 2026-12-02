@@ -66,7 +66,7 @@ func TestBaseDeps_AttestorParity(t *testing.T) {
 		{"typed-nil *peerAgentIdentity", (*peerAgentIdentity)(nil)},
 		{"*explainAgentIdentity", newAgentIdentityFromStore(storeAgent("deps-explain"))},
 		{"typed-nil *explainAgentIdentity", (*explainAgentIdentity)(nil)},
-		{"*hubDeliveryIdentity", &hubDeliveryIdentity{agentID: tid("deps-hd"), projectID: tid("deps-project"), boundAgentID: tid("deps-hd"), evidence: &storedAgentIdentity{agent: storeAgent("deps-hd")}}},
+		{"*hubDeliveryIdentity", &hubDeliveryIdentity{agentID: tid("deps-hd"), deliveryProjectID: tid("deps-project"), deliveryBoundAgentID: tid("deps-hd"), evidence: &storedAgentIdentity{agent: storeAgent("deps-hd")}}},
 		{"typed-nil *hubDeliveryIdentity", (*hubDeliveryIdentity)(nil)},
 		{"*brokerIdentityImpl", NewBrokerIdentity(tid("deps-broker"))},
 		{"typed-nil *brokerIdentityImpl", (*brokerIdentityImpl)(nil)},

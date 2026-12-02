@@ -457,7 +457,7 @@ func TestUATIntrinsic_DeliversOwnerSharedSecrets(t *testing.T) {
 	meta, err := f.Server.secretBackend.GetMeta(ctx, sdAlwaysKey, store.ScopeUser, f.UserID)
 	require.NoError(t, err)
 	var steps []DecisionStep
-	ed, _ := f.Server.authzService.evaluateUserSecretParentCeiling(ctx,
+	ed, _ := f.Server.authzService.evaluateUserSecretParentCeilingDetail(ctx,
 		newFullAgentIdentity(id, f.ProjectID, agent.Ancestry, []AgentTokenScope{ScopeProjectSecretRead}),
 		userSecretResource(meta.ID, meta.ScopeID), &steps)
 	require.True(t, ed.Allowed)

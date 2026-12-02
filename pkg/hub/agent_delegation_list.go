@@ -451,7 +451,7 @@ func (s *Server) flushListFilter(ctx context.Context, c *listFilterCollector) {
 		Allowed:         true,
 		Reason:          "agent delegation: list filter",
 		AlwaysAudit:     true,
-		AgentDelegation: agentDelegationAttribution(d, ""),
+		AgentDelegation: buildAgentDelegationAttribution(d, ""),
 	}
 	decision = decorateDecision(decision, request, request.Principal, request.Credential, auditPermissionID(request))
 	record := BuildDecisionAuditRecord(ctx, request, decision)

@@ -945,7 +945,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 	// stored ancestry.
 	literal := func(id string, ancestry []string) *hubDeliveryIdentity {
 		return &hubDeliveryIdentity{
-			agentID: id, projectID: f.projectAlpha.ID, ancestry: ancestry, originUserID: ancestry[0], boundAgentID: id,
+			agentID: id, deliveryProjectID: f.projectAlpha.ID, deliveryAncestry: ancestry, deliveryOriginUserID: ancestry[0], deliveryBoundAgentID: id,
 			evidence: &storedAgentIdentity{agent: &store.Agent{ID: id, ProjectID: f.projectAlpha.ID, Ancestry: ancestry}},
 		}
 	}
@@ -989,7 +989,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 		{name: "tuple/missing_credential", h: nil, src: src(f.projectOwnerID), wantDetail: "delivery credential is missing"},
 		{name: "tuple/no_evidence", h: func() *hubDeliveryIdentity { x := *h; x.evidence = nil; return &x }(), src: src(f.projectOwnerID),
 			wantDetail: "delivery credential has no stored-agent evidence"},
-		{name: "tuple/wrong_bound", h: func() *hubDeliveryIdentity { x := *h; x.boundAgentID = tid("hd-s4-other"); return &x }(), src: src(f.projectOwnerID),
+		{name: "tuple/wrong_bound", h: func() *hubDeliveryIdentity { x := *h; x.deliveryBoundAgentID = tid("hd-s4-other"); return &x }(), src: src(f.projectOwnerID),
 			wantDetail: "delivery credential is bound to a different agent"},
 		{name: "tuple/action_read", h: h, src: src(f.projectOwnerID), action: ActionRead, wantDetail: "delivery credential is limited to deliver permissions"},
 		{name: "tuple/non_deliver_permission", h: h, src: src(f.projectOwnerID), perm: "secret.use", wantDetail: "delivery credential is limited to deliver permissions"},

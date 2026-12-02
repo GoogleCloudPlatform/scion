@@ -46,7 +46,7 @@ import (
 // access token for it. Each kind answers 404 unless the hub started with
 // its level: --test-mode=admin (or above) for hub-admin,
 // --test-mode=super-admin for super-admin. What either kind may do is
-// limited by the test-admin policy (test_admin_policy.go).
+// limited by the test-admin policy (authz_test_admin_policy.go, test_admin_policy.go).
 // POST /api/v1/test-identities/admin/revoke-all deletes every admin-kind
 // identity, for a human super-admin session.
 //

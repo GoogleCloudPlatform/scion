@@ -307,9 +307,9 @@ func (a *AuthzService) decideAgentDelegation(ctx context.Context, request AuthzR
 	return a.agentDelegationAllow(request, identity, st, eval)
 }
 
-// agentDelegationAttribution is the attribution block of a decision for
+// buildAgentDelegationAttribution is the attribution block of a decision for
 // identity, with code on a deny.
-func agentDelegationAttribution(identity *DelegatedAgentIdentity, code string) *AgentDelegationAttribution {
+func buildAgentDelegationAttribution(identity *DelegatedAgentIdentity, code string) *AgentDelegationAttribution {
 	at := &AgentDelegationAttribution{ActorKind: actorKindAgentDelegated, AgentDelegationCode: code}
 	if identity != nil {
 		at.ActorAgentID = identity.agentID
@@ -328,7 +328,7 @@ func (a *AuthzService) agentDelegationDeny(request AuthzRequest, identity *Deleg
 		Reason:          "agent delegation: " + code,
 		DeniedBy:        DeniedByAgentDelegation,
 		AlwaysAudit:     true,
-		AgentDelegation: agentDelegationAttribution(identity, code),
+		AgentDelegation: buildAgentDelegationAttribution(identity, code),
 	}
 	return decorateDecision(d, request, principalContextForIdentity(request.Principal.Identity),
 		credentialContextForIdentity(request.Principal.Identity), auditPermissionID(request))
@@ -338,7 +338,7 @@ func (a *AuthzService) agentDelegationDeny(request AuthzRequest, identity *Deleg
 // the issuer-authority evaluation eval (nil when the decision has no
 // single target, as for a list scope).
 func (a *AuthzService) agentDelegationAllow(request AuthzRequest, identity *DelegatedAgentIdentity, st *delegatedRequestState, eval *BearerEvaluation) Decision {
-	at := agentDelegationAttribution(identity, "")
+	at := buildAgentDelegationAttribution(identity, "")
 	if eval != nil {
 		at.TargetScope = eval.TargetScope
 		at.AccessSource = eval.AccessSource

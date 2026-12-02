@@ -106,7 +106,7 @@ func (s *deliverySelector) mint(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("material delivery: %w", err)
 	}
-	if h.projectID != s.agent.ProjectID {
+	if h.deliveryProjectID != s.agent.ProjectID {
 		return fmt.Errorf("material delivery: agent %s project changed", s.agent.ID)
 	}
 	s.ident = h
@@ -270,7 +270,7 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *de
 	}
 
 	// The owner material chain rule for the owner's rows not shared with
-	// progeny (start_owner_material_chain.go). Its chain lookups, and the
+	// progeny (authz_owner_material_chain.go). Its chain lookups, and the
 	// dispatch memo they fill, run on the selection's decision context
 	// (sel.decisionContext), as authorize's decisions do: for a start or
 	// restart they complete after the request has ended, and a lookup

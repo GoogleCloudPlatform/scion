@@ -84,7 +84,7 @@ func TestAgentDelegation_ClassificationIsByConcreteType(t *testing.T) {
 	assert.Empty(t, principalContextForIdentity(fake).Kind)
 	assert.Empty(t, credentialContextForIdentity(fake).Kind)
 	a := &AuthzService{}
-	d := a.decide(context.Background(), AuthzRequest{Principal: PrincipalContext{Identity: fake}, Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead})
+	d := a.decideRequest(context.Background(), AuthzRequest{Principal: PrincipalContext{Identity: fake}, Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead})
 	assert.False(t, d.Allowed)
 }
 
@@ -131,12 +131,12 @@ func TestAgentDelegation_DecideWithoutRequestStateDenies(t *testing.T) {
 func TestAgentDelegation_SupplyingTheDelegatedKindToAnotherIdentityDenies(t *testing.T) {
 	a := &AuthzService{}
 	user := NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web")
-	d := a.decide(context.Background(), AuthzRequest{
+	d := a.decideRequest(context.Background(), AuthzRequest{
 		Principal: PrincipalContext{Identity: user}, Credential: CredentialContext{Kind: CredentialKindDelegatedAgent},
 		Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead,
 	})
 	assert.False(t, d.Allowed)
-	d = a.decide(context.Background(), AuthzRequest{
+	d = a.decideRequest(context.Background(), AuthzRequest{
 		Principal: PrincipalContext{Identity: adtTestIdentity("a", "p")}, Credential: CredentialContext{Kind: CredentialKindInteractive},
 		Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead,
 	})

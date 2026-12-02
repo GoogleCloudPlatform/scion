@@ -376,7 +376,7 @@ func (a *AuthzService) EvaluateBearerCeiling(
 
 	b := boundary
 	run := &bearerGateRun{memo: opts.Memo}
-	decision := a.decide(ctx, AuthzRequest{
+	decision := a.decideRequest(ctx, AuthzRequest{
 		Principal: user,
 		Credential: CredentialContext{
 			Kind:     CredentialKindUAT,

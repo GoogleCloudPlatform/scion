@@ -130,7 +130,7 @@ func (a *AuthzService) materialAssociationFact(ctx context.Context, h *hubDelive
 	if h == nil || h.evidence == nil || h.evidence.agent == nil {
 		return false, "delivery credential has no stored-agent evidence"
 	}
-	if h.boundAgentID == "" || h.boundAgentID != h.agentID {
+	if h.deliveryBoundAgentID == "" || h.deliveryBoundAgentID != h.agentID {
 		return false, "delivery credential is bound to a different agent"
 	}
 	agent := h.evidence.agent
@@ -141,7 +141,7 @@ func (a *AuthzService) materialAssociationFact(ctx context.Context, h *hubDelive
 	if item == nil {
 		return false, "delivery item is not named"
 	}
-	if item.TargetAgentID == "" || item.TargetAgentID != h.boundAgentID {
+	if item.TargetAgentID == "" || item.TargetAgentID != h.deliveryBoundAgentID {
 		return false, "delivery item is for a different agent"
 	}
 

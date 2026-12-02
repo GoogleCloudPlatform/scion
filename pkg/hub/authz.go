@@ -405,7 +405,7 @@ type AuthzService struct {
 	legacyDeliveryLog *deliveryLogDedup
 
 	// legacyFallbackUses counts uses of the legacy adopted-agent fallback
-	// for owner user secrets (user_secret_legacy_adopted_fallback.go);
+	// for owner user secrets (authz_user_secret_legacy_adopted_fallback.go);
 	// legacyFallbackMetrics, when set, exports them; legacyFallbackWarn
 	// rate limits their Warn line, created on first use.
 	legacyFallbackUses     atomic.Int64
@@ -419,7 +419,7 @@ type AuthzService struct {
 	uatIntrinsicUses    atomic.Int64
 	uatIntrinsicMetrics uatIntrinsicMetrics
 	// ownerChainWithheld counts start-time owner rows the owner material
-	// chain rule withheld (start_owner_material_chain.go);
+	// chain rule withheld (authz_owner_material_chain.go);
 	// ownerChainMetrics, when set, exports the rule's outcomes.
 	ownerChainWithheld atomic.Int64
 	ownerChainMetrics  ownerMaterialChainMetrics
@@ -523,18 +523,18 @@ func (a *AuthzService) CheckAccessWithEvidence(ctx context.Context, identity Ide
 
 // Decide evaluates an authorization request through the AK1 kernel and emits
 // exactly one decision audit record for the outcome, whichever internal
-// return path inside decide produced it. This is a structural guarantee: no
-// return path inside decide can skip the audit, because decide itself never
-// emits — only this wrapper does, once, after decide returns.
+// return path inside decideRequest produced it. This is a structural guarantee: no
+// return path inside decideRequest can skip the audit, because decideRequest itself never
+// emits — only this wrapper does, once, after decideRequest returns.
 func (a *AuthzService) Decide(ctx context.Context, request AuthzRequest) Decision {
-	decision := a.decide(ctx, request)
+	decision := a.decideRequest(ctx, request)
 	if a.decisionAuditEmitter != nil && !isDryRunPreview(ctx) {
 		a.emitDecisionAudit(ctx, request, decision)
 	}
 	return decision
 }
 
-// decide is Decide's body: the AK1 kernel evaluation itself.
+// decideRequest is Decide's body: the AK1 kernel evaluation itself.
 // All grants are traced to either a RoleBinding or a named relationship grant.
 // All reductions are traced to a named restriction. No undocumented bypasses.
 //
@@ -542,7 +542,7 @@ func (a *AuthzService) Decide(ctx context.Context, request AuthzRequest) Decisio
 // project-admission memo to the bearer gate (step 1) and receives the gate's
 // outcome; nil uses no memo and records nothing. It never changes the
 // authorization result.
-func (a *AuthzService) decide(ctx context.Context, request AuthzRequest) Decision {
+func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) Decision {
 	bearer := request.bearerRun
 	// admissionMemo is the request-scoped project-admission memo shared by
 	// the bearer gate (step 1) and the relationship project-access stage
@@ -749,7 +749,7 @@ func (a *AuthzService) decide(ctx context.Context, request AuthzRequest) Decisio
 		default:
 			if _, ok := hubDeliveryPermissionIDs[permissionID]; !ok {
 				reason = "delivery credential is limited to deliver permissions"
-			} else if h.boundAgentID == "" || h.boundAgentID != principal.ID {
+			} else if h.deliveryBoundAgentID == "" || h.deliveryBoundAgentID != principal.ID {
 				reason = "delivery credential is bound to a different agent"
 			}
 		}

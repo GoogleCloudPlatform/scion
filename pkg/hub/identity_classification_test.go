@@ -392,8 +392,8 @@ func TestIdentityClassification_EveryTypeHasExplicitOutcome(t *testing.T) {
 			{
 				name: "hubDeliveryIdentity",
 				identity: &hubDeliveryIdentity{
-					agentID: tid("classify-hd-agent"), projectID: tid("classify-project"),
-					boundAgentID: tid("classify-hd-agent"), ancestry: []string{tid("classify-user")},
+					agentID: tid("classify-hd-agent"), deliveryProjectID: tid("classify-project"),
+					deliveryBoundAgentID: tid("classify-hd-agent"), deliveryAncestry: []string{tid("classify-user")},
 					evidence: &storedAgentIdentity{agent: &store.Agent{ID: tid("classify-hd-agent"),
 						ProjectID: tid("classify-project"), Ancestry: []string{tid("classify-user")}}},
 				},
@@ -948,7 +948,7 @@ func TestSessionGates_DenyNonSessionCredentials(t *testing.T) {
 	devUser := NewDevUser(DevUserConfig{Username: "dev", DisplayName: "Dev", Email: "dev@localhost"})
 	scopedUAT := NewScopedUserIdentityWithCredentialID(interactiveUser, tid("session-gate-project"), []string{"agent:read"}, tid("session-gate-cred"))
 	agentJWT := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: "agent-1"}}}
-	hubDelivery := &hubDeliveryIdentity{agentID: "session-gate-hub-delivery-agent", boundAgentID: "session-gate-hub-delivery-agent"}
+	hubDelivery := &hubDeliveryIdentity{agentID: "session-gate-hub-delivery-agent", deliveryBoundAgentID: "session-gate-hub-delivery-agent"}
 	delegated := adtTestIdentity("session-gate-delegated-agent", tid("session-gate-project"))
 	unknown := &unclassifiedMockIdentity{id: tid("session-gate-unknown")}
 

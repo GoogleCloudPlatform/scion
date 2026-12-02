@@ -4356,7 +4356,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 	envFilters := envScopeFilters(agent, s.HubID())
 	// An owner's user row the owner material chain rule withholds at start
 	// neither labels a key "user" or "secret" nor counts as stored (decided
-	// without a report; start_owner_material_chain.go). The check decides
+	// without a report; authz_owner_material_chain.go). The check decides
 	// the agent's chain once for the whole response.
 	ownerRows := newOwnerChainCheck(s.authzService, agent)
 

@@ -335,7 +335,7 @@ func (f *uspFixture) eval(t *testing.T) (ParentCeilingDecision, []DecisionStep) 
 func (f *uspFixture) evalFor(t *testing.T, p AgentIdentity, r Resource) (ParentCeilingDecision, []DecisionStep) {
 	t.Helper()
 	var explain []DecisionStep
-	d, _ := f.a.evaluateUserSecretParentCeiling(context.Background(), p, r, &explain)
+	d, _ := f.a.evaluateUserSecretParentCeilingDetail(context.Background(), p, r, &explain)
 	// The exported form must agree with the explained one.
 	exp := f.a.EvaluateUserSecretParentCeiling(context.Background(), p, r)
 	require.Equal(t, d.Allowed, exp.Allowed)
@@ -696,7 +696,7 @@ func TestUserSecretParentCeiling_UnrecordedHopNote(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUSPFixture(t, "note-"+strings.ReplaceAll(tc.name, " ", "-"))
 			f.replaceAgentEdge(t, f.agentID, tc.mutate)
-			d, note := f.a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), nil)
+			d, note := f.a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), nil)
 			require.False(t, d.Allowed)
 			assert.Equal(t, tc.cause, d.DenyCause, "reason %q", d.Reason)
 			assert.Equal(t, tc.adoptable, note.adoptable)
@@ -712,7 +712,7 @@ func TestUserSecretParentCeiling_DuplicateEdgesAmbiguous(t *testing.T) {
 	dup.ID = "usp-dup-edge"
 	a := NewAuthzService(newExtraEdgeStore(f.st.asStore(), f.agentID, &dup), slog.Default())
 	var explain []DecisionStep
-	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
+	d, _ := a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingProvenanceAmbiguous, "duplicate_edges")
 }
 
@@ -747,7 +747,7 @@ func TestUserSecretParentCeiling_TerminalUserMissingOrphaned(t *testing.T) {
 	f := newUSPFixture(t, "nouser")
 	a := NewAuthzService(&userNotFoundStore{Store: f.st.asStore(), id: f.userID}, slog.Default())
 	var explain []DecisionStep
-	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
+	d, _ := a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingOrphaned, "source_not_live")
 }
 
@@ -961,7 +961,7 @@ func TestUserSecretParentCeiling_Applicability(t *testing.T) {
 	require.True(t, hasSecretParentStep(steps), "P0 must show the arm: %+v", steps)
 	require.Equal(t, DenyCauseCeilingResourceMissing, cause)
 
-	delivery := &hubDeliveryIdentity{agentID: f.agentID, projectID: f.projectID, ancestry: []string{f.userID}, originUserID: f.userID, boundAgentID: f.agentID}
+	delivery := &hubDeliveryIdentity{agentID: f.agentID, deliveryProjectID: f.projectID, deliveryAncestry: []string{f.userID}, deliveryOriginUserID: f.userID, deliveryBoundAgentID: f.agentID}
 	rows := []struct {
 		name    string
 		ident   Identity
@@ -1033,7 +1033,7 @@ func TestUserSecretParentProofApplies_Clauses(t *testing.T) {
 		}
 		return r
 	}
-	delivery := &hubDeliveryIdentity{agentID: "a1", projectID: "p1", ancestry: []string{"u1"}, originUserID: "u1", boundAgentID: "a1"}
+	delivery := &hubDeliveryIdentity{agentID: "a1", deliveryProjectID: "p1", deliveryAncestry: []string{"u1"}, deliveryOriginUserID: "u1", deliveryBoundAgentID: "a1"}
 	var typedNilDelivery *hubDeliveryIdentity
 	cases := []struct {
 		name string
@@ -1327,7 +1327,7 @@ func TestUserSecretParentCeiling_HubDeliveryStopsBeforeStep10(t *testing.T) {
 	// the hub_delivery test files call the constructor,
 	// TestHubDelivery_ConstructorCallSites). Step 0b and the arm's
 	// permission check refuse before the stored-agent evidence is read.
-	h := &hubDeliveryIdentity{agentID: f.agentID, projectID: f.projectID, ancestry: []string{f.userID}, originUserID: f.userID, boundAgentID: f.agentID}
+	h := &hubDeliveryIdentity{agentID: f.agentID, deliveryProjectID: f.projectID, deliveryAncestry: []string{f.userID}, deliveryOriginUserID: f.userID, deliveryBoundAgentID: f.agentID}
 
 	d := decidePerm(f.srv.authzService, h, f.resource(), ActionUse, "secret.use", true)
 	assertStep0bDenied(t, d, "delivery credential is limited to deliver permissions", "secret.use")
