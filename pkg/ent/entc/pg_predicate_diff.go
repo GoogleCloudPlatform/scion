@@ -94,6 +94,10 @@ var postgresNormalizedIndexPredicates = map[pgIndexKey]pgPredicatePair{
 		desired: "dispatch_state = 'failed'",
 		current: "((dispatch_state)::text = 'failed'::text)",
 	},
+	{table: "messages", index: "message_non_mention_conv_channel_created_id"}: {
+		desired: "type <> 'mention'",
+		current: "((type)::text <> 'mention'::text)",
+	},
 	{table: "trigger_events", index: "triggerevent_project_id_source_kind_body_sha256"}: {
 		desired: "body_sha256 <> ''",
 		current: "((body_sha256)::text <> ''::text)",
