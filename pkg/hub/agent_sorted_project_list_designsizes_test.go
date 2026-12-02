@@ -40,11 +40,12 @@ import (
 
 // TestListProjectAgentsSorted_DecisionCounts_DesignSizes is the non-waivable
 // decision-count hard gate at the sizes above, all-readable (R=n).
-// n <= 500 can be a complete fit response (fit's valid range is
-// 1..500); n > 500 cannot, so those two sizes exercise the paged formula
+// n <= completeBranchMaxCandidates() (444) can be a complete fit response;
+// n > 444 falls back to the paged branch, exercising the paged formula
 // instead, with limit=25 as the page size P (so 7P = 175).
 func TestListProjectAgentsSorted_DecisionCounts_DesignSizes(t *testing.T) {
-	sizes := []int{25, 100, 500, 501, 1200}
+	completeMax := completeBranchMaxCandidates()
+	sizes := []int{25, 100, completeMax, 500, 501, 1200}
 	for _, n := range sizes {
 		n := n
 		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
@@ -56,16 +57,16 @@ func TestListProjectAgentsSorted_DecisionCounts_DesignSizes(t *testing.T) {
 
 			var query string
 			var want int
-			if n <= 500 {
+			if n <= completeMax {
 				// fit must be >= limit; use limit=n too so a
 				// small fit (e.g. 25) isn't rejected against the default
 				// limit of 500.
 				query = fmt.Sprintf("sort=updated&fit=%d&limit=%d", n, n)
-				want = 5 + 8*n // complete formula "5 + 8n", equal to today's 205/805/4005 at 25/100/500 when every candidate is readable
+				want = 5 + 8*n // complete formula "5 + 8n" when every candidate is readable
 			} else {
 				const limit = 25
-				// fit=500 (the max allowed) is still < n here, so the
-				// response is paged regardless -- matching the real
+				// fit=500 (the max allowed) exceeds completeBranchMaxCandidates
+				// here, so the response is paged -- matching the real
 				// client's first request, which always sends fit.
 				query = fmt.Sprintf("sort=updated&fit=500&limit=%d", limit)
 				want = 5 + n + 7*limit // paged formula "5 + n + 7P"
@@ -74,7 +75,7 @@ func TestListProjectAgentsSorted_DecisionCounts_DesignSizes(t *testing.T) {
 			rec := doRequestAsUser(t, f.srv, f.owner, http.MethodGet, f.listPath(query), nil)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			resp := mustDecodeListAgentsResponse(t, rec.Body)
-			if n <= 500 {
+			if n <= completeMax {
 				require.NotNil(t, resp.Complete)
 				assert.True(t, *resp.Complete)
 				assert.Len(t, resp.Agents, n)
@@ -127,8 +128,8 @@ func TestListProjectAgentsSorted_DecisionCounts_PartialRead_Paged(t *testing.T) 
 }
 
 // TestListProjectAgentsSorted_DecisionCounts_PartialRead_Complete is the
-// partial-read complete decision-count case: n=500, R=200 (complete),
-// exactly 5 + 500 + 7*200 = 1905 decisions.
+// partial-read complete decision-count case: n=completeBranchMaxCandidates()
+// (444), R=200 (complete), exactly 5 + 444 + 7*200 = 1849 decisions.
 func TestListProjectAgentsSorted_DecisionCounts_PartialRead_Complete(t *testing.T) {
 	f := sortedListSetup(t)
 
@@ -140,7 +141,8 @@ func TestListProjectAgentsSorted_DecisionCounts_PartialRead_Complete(t *testing.
 	ensureHubMembership(context.Background(), f.store, caller.ID)
 	grantProjectListOnly(t, f.store, caller.ID, f.project.ID, "sl-list-only-500")
 
-	const n, r = 500, 200
+	n := completeBranchMaxCandidates()
+	const r = 200
 	agents := f.createAgentsBulk(t, n, "pr500", string(state.PhaseStopped), func(i int) string {
 		if i < r {
 			return caller.ID
@@ -151,7 +153,7 @@ func TestListProjectAgentsSorted_DecisionCounts_PartialRead_Complete(t *testing.
 	emitter := &recordingDecisionAuditEmitter{}
 	f.srv.authzService.SetDecisionAuditEmitter(emitter)
 
-	rec := doRequestAsUser(t, f.srv, caller, http.MethodGet, f.listPath(fmt.Sprintf("sort=updated&fit=%d&stats=1", n)), nil)
+	rec := doRequestAsUser(t, f.srv, caller, http.MethodGet, f.listPath(fmt.Sprintf("sort=updated&fit=%d&limit=%d&stats=1", n, n)), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	resp := mustDecodeListAgentsResponse(t, rec.Body)
 	require.NotNil(t, resp.Complete)
@@ -161,8 +163,8 @@ func TestListProjectAgentsSorted_DecisionCounts_PartialRead_Complete(t *testing.
 	assertStatsWithinReadable(t, resp, agents[:r])
 
 	// 5 (gate+scope caps) + n (read pass over every candidate) +
-	// 7*r (remaining-action pass over every readable item) = 5 + 500 + 1400 = 1905.
-	assert.Len(t, emitter.records, 1905)
+	// 7*r (remaining-action pass over every readable item) = 5 + 444 + 1400 = 1849.
+	assert.Len(t, emitter.records, 5+n+7*r)
 }
 
 // --- candidate ceiling: real rows at the ceiling (hard gate) ---------------

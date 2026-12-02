@@ -34,51 +34,50 @@ const sortedProjectDecisionCeiling = 4005
 
 // effectivePagedPageSize keeps the paged branch inside
 // sortedProjectDecisionCeiling at every legal (limit, n) pair even with no
-// race involved: the sorted project endpoint's paged branch costs
-// 5 + n + perRow*pageSize decisions, which breaches the ceiling on its own
-// at legal (limit, n) pairs -- e.g. limit=500 at n=2,000 costs 5,505
-// unraced at perRow=7.
+// race involved: the sorted project endpoint's paged branch costs at most
+// 5 + n + pageRowDecisions*pageSize decisions, which breaches the ceiling on
+// its own at legal (limit, n) pairs -- e.g. limit=500 at n=2,000 costs 5,505
+// unraced for a normal caller and 6,005 for a scoped token without agent.read.
 //
-// perRow is the unraced decision cost of one page row: 7 (the remaining
-// actions; the row's read decision is reused from the list read pass), or
-// 8 for a scoped token without agent.read, whose page rows also get a
-// plain read decision for their read capability (scopedPageRowDecisions).
-// P_eff = min(limit, floor((4000-n)/perRow)) keeps every paged request
-// within 4,005 unraced for every n up to the 2,000 candidate ceiling,
+// Sizing uses a single uniform worst-case per-row cost (pageRowDecisions = 8)
+// for every caller, so page size and complete-vs-paged branching do not vary
+// by token type or grants: a normal caller pays 7 decisions per page row (the
+// remaining actions; read is reused from the list read pass), while a scoped
+// token without agent.read pays 8 (the 7 remaining actions plus a plain read
+// decision for its read capability).
+// P_eff = min(limit, floor((4000-n)/pageRowDecisions)) keeps every paged
+// request within 4,005 unraced for every n up to the 2,000 candidate ceiling,
 // where n is the member-read count (len(members), already capped at
 // authorizedListMaxCandidates by the time this is called), not the
 // ceiling pre-check COUNT. A raced row costs one decision more than its
-// perRow: 8 at perRow=7 (the 8-action re-decision) and 9 at perRow=8 (its
-// plain read, the 7 remaining actions and one list read; read is not
-// re-decided, because a caller at that cost is always denied it). A page
-// or complete response holds at most 500 rows (the largest limit and fit),
-// so a raced request stays within the race allowance (4,505). At
-// perRow=7, P_eff==limit for n<=500 and P_eff<=285 at n=2,000; at
-// perRow=8, P_eff<=250 at n=2,000.
+// unraced cost: 8 for a normal caller (the 8-action re-decision) and 9 for a
+// scoped token without agent.read (its plain read, the 7 remaining actions
+// and one list read; read is not re-decided, because a caller at that cost is
+// always denied it). A page or complete response holds at most 500 rows (the
+// largest limit and fit), so a raced request stays within the race allowance
+// (4,505). At pageRowDecisions=8, P_eff<=437 at n=500 and P_eff<=250 at
+// n=2,000.
 // P_eff is NOT part of the cursor binding, so a later page computing a
-// different P_eff (n or perRow having changed) does not invalidate the
-// cursor -- only the position within the walk is bound, never the page
-// size.
-func effectivePagedPageSize(limit, n, perRow int) int {
-	maxP := (sortedProjectDecisionCeiling - 5 - n) / perRow
+// different P_eff (n having changed) does not invalidate the cursor -- only
+// the position within the walk is bound, never the page size.
+func effectivePagedPageSize(limit, n int) int {
+	maxP := (sortedProjectDecisionCeiling - 5 - n) / pageRowDecisions
 	if maxP < limit {
 		return maxP
 	}
 	return limit
 }
 
-// Unraced decision cost of one paged-branch page row (see
-// effectivePagedPageSize).
-const (
-	pageRowDecisions       = 7
-	scopedPageRowDecisions = 8
-)
+// pageRowDecisions is the uniform worst-case unraced decision cost of one
+// page row (see effectivePagedPageSize): 7 remaining actions plus up to 1
+// plain read decision for a scoped token without agent.read.
+const pageRowDecisions = 8
 
 // completeBranchMaxCandidates is the largest candidate count n for which
-// the complete branch, costing 5 + n*(1+perRow) decisions, fits
-// sortedProjectDecisionCeiling; larger fit requests use the paged branch.
-func completeBranchMaxCandidates(perRow int) int {
-	return (sortedProjectDecisionCeiling - 5) / (1 + perRow)
+// the complete branch, costing up to 5 + n*(1+pageRowDecisions) decisions,
+// fits sortedProjectDecisionCeiling; larger fit requests use the paged branch.
+func completeBranchMaxCandidates() int {
+	return (sortedProjectDecisionCeiling - 5) / (1 + pageRowDecisions)
 }
 
 // This file implements sorted mode on the project agents endpoint: both
@@ -390,13 +389,11 @@ func (s *Server) listProjectAgentsSorted(w http.ResponseWriter, r *http.Request,
 		scopedToken = !scoped.Ceiling().Allows("agent.read")
 	}
 	// Fit requests whose complete branch would exceed the decision budget
-	// are served through the paged branch. Which agents are readable does
-	// not change; the response is an ordinary paged one.
-	perRow := pageRowDecisions
-	if scopedToken {
-		perRow = scopedPageRowDecisions
-	}
-	if complete && n > completeBranchMaxCandidates(perRow) {
+	// are served through the paged branch. The threshold uses the uniform
+	// worst-case per-row cost (pageRowDecisions) so complete-vs-paged
+	// behavior does not vary by token type or grants. Which agents are
+	// readable does not change; the response is an ordinary paged one.
+	if complete && n > completeBranchMaxCandidates() {
 		complete = false
 	}
 
@@ -436,12 +433,12 @@ func (s *Server) listProjectAgentsSorted(w http.ResponseWriter, r *http.Request,
 		// The paged branch's page size is bounded by n (this request's
 		// member-read count, i.e. len(members) above -- not the ceiling
 		// pre-check COUNT, which can be lower if the pool grew in between)
-		// and by the per-row cost, not just the request's limit, so the
-		// per-request decision cost 5+n+perRow*pageSize never exceeds the
-		// decision ceiling. pEff deliberately does not enter the cursor
-		// binding (binding, above, is built before pEff exists): n can
+		// and by the uniform worst-case per-row cost (pageRowDecisions), not
+		// just the request's limit, so the per-request decision cost never
+		// exceeds the decision ceiling. pEff deliberately does not enter the
+		// cursor binding (binding, above, is built before pEff exists): n can
 		// differ from one page to the next without invalidating a cursor.
-		pEff := effectivePagedPageSize(p.limit, n, perRow)
+		pEff := effectivePagedPageSize(p.limit, n)
 		end := start + pEff
 		if end > len(r) {
 			end = len(r)
@@ -529,13 +526,13 @@ func (s *Server) listProjectAgentsSorted(w http.ResponseWriter, r *http.Request,
 			// Race: authorization inputs changed. Re-run the decisions on
 			// the full row's Resource, fail-closed.
 			if scopedToken {
-				// At the higher per-row cost the plain read decision is
-				// always denied (the token ceiling lacks agent.read and
-				// every grant path applies it), so read is not re-decided:
-				// only the remaining actions are, plus the list read that
-				// keeps the row. A raced row costs 1+7+1 = 9 decisions.
-				// The list read runs first, so a row it drops is not
-				// charged for the remaining actions.
+				// For a scoped token without agent.read, the plain read
+				// decision is always denied (the token ceiling lacks
+				// agent.read and every grant path applies it), so read is
+				// not re-decided: only the remaining actions are, plus the
+				// list read that keeps the row. A raced row costs 1+7+1 = 9
+				// decisions. The list read runs first, so a row it drops is
+				// not charged for the remaining actions.
 				relisted, err := s.authzService.AuthorizeListReadBatch(ctx, identity, []Resource{fullRes})
 				if err != nil || !relisted[0] {
 					continue // no longer listed
