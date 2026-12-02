@@ -267,15 +267,72 @@ run "seed_job_id_changes_when_precedence_table_is_replaced_t1" {
     }
   }
 
+  override_resource {
+    target = google_bigquery_job.warehouse_precedence_seed
+    values = {
+      user_email = "initial-apply@example.com"
+    }
+  }
+
   variables {
-    enable_warehouse   = true
-    project_number     = "123456789012"
-    warehouse_location = "US"
+    enable_warehouse    = true
+    project_number      = "123456789012"
+    warehouse_location  = "US"
+    deletion_protection = false
   }
 
   assert {
     condition     = startswith(google_bigquery_job.warehouse_precedence_seed[0].job_id, "scion_seed_prec_")
     error_message = "Seed job_id must carry the scion_seed_prec_ prefix."
+  }
+}
+
+run "seed_job_not_replaced_on_in_place_table_update" {
+  command = apply
+
+  override_resource {
+    target = google_service_account.warehouse_curation
+    values = {
+      email = "sc-hub-prod-1-1f9f78-cur@example-project.iam.gserviceaccount.com"
+      name  = "projects/example-project/serviceAccounts/sc-hub-prod-1-1f9f78-cur@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  override_resource {
+    target = google_service_account.warehouse_transfer
+    values = {
+      email = "sc-hub-prod-1-1f9f78-dts@example-project.iam.gserviceaccount.com"
+      name  = "projects/example-project/serviceAccounts/sc-hub-prod-1-1f9f78-dts@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  override_resource {
+    target = google_bigquery_table.usage_source_precedence
+    values = {
+      creation_time = 1700000000000
+    }
+  }
+
+  override_resource {
+    target = google_bigquery_job.warehouse_precedence_seed
+    values = {
+      user_email = "recreated-on-in-place-update@example.com"
+    }
+  }
+
+  variables {
+    enable_warehouse    = true
+    project_number      = "123456789012"
+    warehouse_location  = "US"
+    deletion_protection = true
+  }
+
+  assert {
+    condition = (
+      google_bigquery_job.warehouse_precedence_seed[0].job_id == run.seed_job_id_changes_when_precedence_table_is_replaced_t1.warehouse_precedence_seed_job_id &&
+      google_bigquery_job.warehouse_precedence_seed[0].user_email == "initial-apply@example.com"
+    )
+    error_message = "An in-place update on usage_source_precedence (toggling deletion_protection with unchanged creation_time) must NOT replace warehouse_precedence_seed (which would collide with HTTP 409 on the unchanged job_id)."
   }
 }
 
@@ -318,6 +375,13 @@ run "seed_job_id_changes_when_precedence_table_is_replaced_t2" {
     }
   }
 
+  override_resource {
+    target = google_bigquery_job.warehouse_precedence_seed
+    values = {
+      user_email = "recreated-after-replace@example.com"
+    }
+  }
+
   variables {
     enable_warehouse   = true
     project_number     = "123456789012"
@@ -325,8 +389,11 @@ run "seed_job_id_changes_when_precedence_table_is_replaced_t2" {
   }
 
   assert {
-    condition     = google_bigquery_job.warehouse_precedence_seed[0].job_id != run.seed_job_id_changes_when_precedence_table_is_replaced_t1.warehouse_precedence_seed_job_id
-    error_message = "Seed job_id must change when usage_source_precedence is replaced (new creation_time) so the table is re-seeded."
+    condition = (
+      google_bigquery_job.warehouse_precedence_seed[0].job_id != run.seed_job_id_changes_when_precedence_table_is_replaced_t1.warehouse_precedence_seed_job_id &&
+      google_bigquery_job.warehouse_precedence_seed[0].user_email == "recreated-after-replace@example.com"
+    )
+    error_message = "Seed job_id must change and recreate the job when usage_source_precedence is replaced (new creation_time) so the table is re-seeded."
   }
 }
 
@@ -353,6 +420,13 @@ run "seed_job_id_changes_when_labels_change" {
     target = google_bigquery_table.usage_source_precedence
     values = {
       creation_time = 1800000000000
+    }
+  }
+
+  override_resource {
+    target = google_bigquery_job.warehouse_precedence_seed
+    values = {
+      user_email = "recreated-after-labels@example.com"
     }
   }
 

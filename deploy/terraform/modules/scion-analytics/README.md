@@ -338,10 +338,10 @@ scheduled materialization cost; pricing views are added in P8.3b).
 |---|---|---|---|
 | `usage_source_precedence` | Data table | `harness` | Per-harness preferred track (`'t1'` or `'t2'`), editable directly in BigQuery without code or Terraform changes. |
 | `usage_source_precedence_effective` | View | `harness` (normalized) | Single choke point over `usage_source_precedence`: normalizes `LOWER(TRIM(...))`, excludes invalid tracks outside `('t1', 't2')`, and deduplicates by latest `updated_at DESC` so duplicate rows can never cause `usage_best` to sum tracks. |
-| `run_aliases` | View | `(hub_id, agent_id, raw_run_id)` | Transitive run-adoption alias resolution (`WITH RECURSIVE`, bounded to 16 hops with cycle protection) mapping every adopted `adopted_from_launch_id` to its terminal `canonical_run_id`. Consumed by `agent_runs`, `usage_best`, and `usage_reconciliation` so chained adoptions and pre-adoption JWT usage rows unify onto one run. |
-| `agent_dim_history` | View | `(hub_id, agent_id, metadata_revision)` | SCD2 history of agent attributes and labels (`[valid_from, valid_to)`, `is_current`) derived from `curated_lifecycle_events` snapshot transitions (`metadata IS NOT NULL`). |
+| `run_aliases` | View | `(hub_id, agent_id, raw_run_id)` | Transitive run-adoption alias resolution (`WITH RECURSIVE`, bounded to 16 hops with visited-set cycle termination) mapping every adopted `adopted_from_launch_id` to its terminal `canonical_run_id`. Consumed by `agent_runs`, `usage_best`, and `usage_reconciliation` so acyclic chained adoptions and pre-adoption JWT usage rows unify onto one run. Known limit: cyclic adoption chains (`A -> B -> A` with both hops emitted) terminate safely without collapsing onto one canonical run (no spend is lost or doubled). |
+| `agent_dim_history` | View | `(hub_id, agent_id, metadata_revision)` | SCD2 history of agent attributes and labels (`[valid_from, valid_to)`, `is_current`) derived from `curated_lifecycle_events` snapshot transitions (`metadata IS NOT NULL`). Ordered by `transition_revision` (backward `event_ts` clock skew can yield `valid_to < valid_from`). |
 | `agent_dim_current` | View | `(hub_id, agent_id)` | Latest agent attribute and label snapshot (`WHERE is_current` over `agent_dim_history`). |
-| `agent_runs` | View | `(hub_id, agent_id, run_id)` | Per-run lifecycle timings over transitively canonicalized `run_id` (`run_aliases`). Pairs each `started` with the first subsequent closure candidate (`stopped`, `halted`, `launch_failed`, or `deleted` with `segment_metadata_revision IS NOT NULL`, per `pkg/lifecycleevents.RunClosureRules`) in `transition_revision` order; closures with no open segment (e.g. a pre-start timeout before a late start) are ignored. Reports `started_at` (first segment start), `stopped_at` (final segment closure, or `NULL` if `has_open_segment = TRUE`), `duration_sec` (sum of closed segment durations, or `NULL` if open / never started), `has_open_segment`, and `task_completed_at` (first `activity_changed` with `activity = 'completed'`). Events without a verified `launch_id` are excluded. |
+| `agent_runs` | View | `(hub_id, agent_id, run_id)` | Per-run lifecycle timings over transitively canonicalized `run_id` (`run_aliases`). Pairs each `started` with the first subsequent closure candidate (`stopped`, `halted`, `launch_failed`, or `deleted` with `segment_metadata_revision IS NOT NULL`, per `pkg/lifecycleevents.RunClosureRules`) in `transition_revision` order; closures with no open segment (e.g. a pre-start timeout before a late start) are ignored. Reports `started_at` (first segment start), `stopped_at` (final segment closure, or `NULL` if `has_open_segment = TRUE`), `duration_sec` (sum of closed segment durations clamped to `>= 0`, or `NULL` if open / never started), `has_open_segment`, and `task_completed_at` (first `activity_changed` with `activity = 'completed'`). Events without a verified `launch_id` are excluded. Known limits: cyclic adoption (`A -> B -> A`) does not collapse into one row (no spend lost or doubled), and an attribution-untrusted closure that omits `launch_id` followed by same-run-id reuse can pair across the unseen gap. |
 | `usage_rows` | View | `(hub_id, track, row_key)` | `UNION ALL` of Track 1 (`curated_usage_events`, `row_key = event_id`) and Track 2 (`curated_usage_records`, `row_key = dedupe_key`) with the exact 22-column contract C7 schema (`harness_config`, `service_tier`, and `context_input_total` are typed `NULL` on Track 1). |
 | `usage_best` | View | `(hub_id, run_id, row_key)` | Authoritative per-run usage mapping `raw_run_id -> run_id` via `run_aliases` and picking strictly ONE track per `(hub_id, canonical run_id)` via `usage_source_precedence_effective` with single-track fallback (`source_fallback = TRUE`). **Never sums Track 1 and Track 2.** |
 | `usage_reconciliation` | View | `(row_grain, hub_id, run_id, model)` | Track 1 vs. Track 2 summable token totals and signed `%` delta at both per-model (`row_grain = 'run_model'`) and per-run roll-up (`row_grain = 'run_total'`, `model IS NULL`) grains, sharing `usage_best`'s `run_aliases` canonicalization and harness/precedence selection rule via `usage_source_precedence_effective`. |
@@ -397,13 +397,18 @@ scheduled materialization cost; pricing views are added in P8.3b).
     ```
   - **Table replacement, label changes & destroy/apply:** `warehouse_precedence_seed`'s
     `job_id` hashes the seed SQL, `usage_source_precedence.creation_time`,
-    `local.warehouse_location`, and `jsonencode(var.labels)` (with
-    `replace_triggered_by` on the table), so replacing the table, changing
-    `var.labels`, or running destroy + re-apply generates a fresh `job_id` and
-    re-seeds idempotently without colliding with BigQuery's job-ID retention
-    window. (Note: changing provider-level `default_labels` outside `var.labels`
-    still forces job replacement; adjust `var.labels` or avoid mutating
-    provider `default_labels` on the seed job.)
+    `local.warehouse_location`, and `jsonencode(var.labels)`, and
+    `replace_triggered_by` references only
+    `google_bigquery_table.usage_source_precedence[0].creation_time` (never the
+    whole table resource). In-place table updates (such as toggling
+    `deletion_protection`) leave the seed job untouched, while replacing the
+    table, changing `var.labels`, or running destroy + re-apply generates a
+    fresh `job_id` and re-seeds idempotently without colliding with BigQuery's
+    job-ID retention window. The seed `MERGE` matches on
+    `LOWER(TRIM(T.harness)) = S.harness`, so case/whitespace-variant operator
+    edits are preserved on re-seed. (Note: changing provider-level
+    `default_labels` outside `var.labels` still forces job replacement; adjust
+    `var.labels` or avoid mutating provider `default_labels` on the seed job.)
   ```sql
   UPDATE `<project>.<dataset>.usage_source_precedence`
   SET preferred_track = 't2', notes = 'Promoted after parser verification', updated_at = CURRENT_TIMESTAMP()
@@ -484,11 +489,12 @@ upstream `GROUP BY`, window `PARTITION BY`, or `COALESCE` expression:
 | View | Underlying Tables & Columns Scanned | Caller Filters That Actually Prune | Full-History Scan Behavior & Order-of-Magnitude Size (per 1M rows) |
 |---|---|---|---|
 | `usage_rows` | `curated_usage_events`, `curated_usage_records` | `WHERE event_ts >= ...` (prunes `DAY` partitions on both `UNION ALL` branches); `project_id`, `model`, `billing_user_id` (clustering) | Pruned cleanly by `event_ts` (~100–250 MB per 1M rows scanned across selected columns). |
-| `usage_best` | `curated_usage_events`, `curated_usage_records`, `usage_source_precedence` | `WHERE event_ts >= ...` prunes **only** the outer `usage_rows` join branch; it cannot push into the `run_tracks` CTE (`GROUP BY hub_id, run_id`). | **Scans full history** of `(hub_id, run_id, harness, track, event_ts, row_key)` across both curated usage tables on every query (~100–250 MB per 1M rows). Materializing a small per-run track-selection table is deferred until live pilot sizing. |
-| `usage_reconciliation` | `curated_usage_events`, `curated_usage_records`, `usage_source_precedence` | `WHERE run_id = ...` / `hub_id = ...` (grouping keys); `first_event_ts` is a `MIN()` output and **never** prunes. | **Scans full history** of the referenced usage columns across both curated usage tables on every query (~150–300 MB per 1M rows). |
+| `run_aliases` | `curated_lifecycle_events` | None (recursive CTE `WITH RECURSIVE` blocks predicate pushdown). | **Scans full history** of `(hub_id, agent_id, launch_id, adopted_from_launch_id, transition_revision, event_ts, event_id)` in `curated_lifecycle_events` on every query (~40–100 MB per 1M lifecycle rows). |
+| `usage_best` | `curated_usage_events`, `curated_usage_records`, `curated_lifecycle_events` (via `run_aliases`), `usage_source_precedence` | `WHERE event_ts >= ...` prunes **only** the outer `usage_rows` join branch; it cannot push into `run_tracks` (`GROUP BY hub_id, run_id`) or into `run_aliases` (`WITH RECURSIVE`). | **Scans full history** of referenced columns across both curated usage tables plus a full-history `run_aliases` pass over `curated_lifecycle_events` on every query (~150–350 MB per 1M rows). Materializing a small per-run track-selection / alias table is deferred until live pilot sizing. |
+| `usage_reconciliation` | `curated_usage_events`, `curated_usage_records`, `curated_lifecycle_events` (via `run_aliases`), `usage_source_precedence` | `WHERE hub_id = ...` (grouping key); `run_id` (`COALESCE(ra.canonical_run_id, u.run_id)`) and `first_event_ts` (`MIN()`) do **not** push into `run_aliases` or base tables. | **Scans full history** of the referenced usage columns across both curated usage tables plus a full-history `run_aliases` pass over `curated_lifecycle_events` on every query (~200–400 MB per 1M rows). |
 | `agent_dim_history` / `agent_dim_current` | `curated_lifecycle_events` | `WHERE agent_id = ...` or `hub_id = ...` (window `PARTITION BY` keys). Filtering on `project_id` alone does **not** push past the window function; do not prune `event_ts` narrowly if agents outlive the window. | Unfiltered or `project_id`-only queries **scan full history** of `curated_lifecycle_events` (~50–150 MB per 1M lifecycle rows). |
-| `agent_runs` | `curated_lifecycle_events` | `WHERE agent_id = ...`, `run_id = ...` (`launch_id`), `hub_id = ...` (`GROUP BY` keys). Filtering on `project_id` alone does **not** push down. | Unfiltered or `project_id`-only queries **scan full history** of referenced lifecycle columns (~50–120 MB per 1M lifecycle rows). |
-| `usage_by_run` / `usage_by_task` | `usage_best`, `agent_dim_current`, `agent_runs` | `WHERE agent_id = ...` / `run_id = ...` on `usage_by_run` can prune `agent_dim_current`/`agent_runs`, but `project_id` (`COALESCE`) and `first_event_ts` (`MIN`) do **not** prune. | **Scans full history** of referenced columns in both curated usage tables plus two full-history passes of `curated_lifecycle_events` (`agent_dim_history` + `agent_runs`) on every query (~300–600 MB per 1M rows). Remains a plain view by default because label updates mutate attribution; materialize only if dashboard query volume justifies scheduled refresh cost. |
+| `agent_runs` | `curated_lifecycle_events` (direct + via `run_aliases`) | `WHERE agent_id = ...` / `hub_id = ...` can prune only the direct `curated_lifecycle_events` branch; `run_id` (`COALESCE(ra.canonical_run_id, e.launch_id)`) does **not** prune, and `agent_id` / `run_id` predicates do **not** push inside the recursive `run_aliases` CTE. Filtering on `project_id` alone does **not** push down. | **Scans full history** of referenced lifecycle columns (direct + `run_aliases` pass) on every query (~90–220 MB per 1M lifecycle rows). |
+| `usage_by_run` / `usage_by_task` | `usage_best`, `agent_dim_current`, `agent_runs` | `WHERE agent_id = ...` on `usage_by_run` can prune `agent_dim_current` and the direct `agent_runs` branch, but `run_id` (`COALESCE`), `project_id` (`COALESCE`), `first_event_ts` (`MIN`), and `run_aliases` (`WITH RECURSIVE`) do **not** prune. | **Scans full history** of referenced columns in both curated usage tables plus three full-history passes of `curated_lifecycle_events` (`agent_dim_history`, `agent_runs`, and `run_aliases` via `usage_best`/`agent_runs`) on every query (~350–700 MB per 1M rows). Remains a plain view by default because label updates mutate attribution; materialize only if dashboard query volume justifies scheduled refresh cost. |
 
 ### BigQuery DTS Constraints
 
@@ -587,8 +593,9 @@ first real GCP apply:
      `agent_dim_history`, `agent_dim_current`, `agent_runs`, `usage_rows`,
      `usage_best`, `usage_reconciliation`, `usage_by_run`, `usage_by_task`),
      explicitly comparing **filtered vs. unfiltered** estimated bytes scanned on
-     `usage_best` (to size whether a materialized per-run track-selection table
-     is warranted in a follow-up).
+     `usage_best` and `run_aliases` (confirming BigQuery accepts `WITH RECURSIVE`
+     in a logical view and sizing whether a materialized per-run track-selection
+     / alias table is warranted in a follow-up).
    - Verify `SELECT COUNT(*) FROM usage_best` matches single-track totals (never
      summing Track 1 + Track 2), inspect `usage_reconciliation` (`row_grain =
      'run_total'` and `'run_model'`) on a Claude run to confirm expected

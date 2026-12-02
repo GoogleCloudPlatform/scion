@@ -75,8 +75,12 @@ resource "google_bigquery_job" "warehouse_precedence_seed" {
   }
 
   lifecycle {
+    # Trigger replacement ONLY when usage_source_precedence is replaced (new
+    # creation_time), never on an in-place table update (such as toggling
+    # deletion_protection or description), which would otherwise recreate the
+    # job with an unchanged job_id and fail with HTTP 409 in BigQuery.
     replace_triggered_by = [
-      google_bigquery_table.usage_source_precedence[0],
+      google_bigquery_table.usage_source_precedence[0].creation_time,
     ]
   }
 

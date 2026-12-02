@@ -3,7 +3,9 @@
 --
 -- One row per (hub_id, agent_id, metadata_revision) with half-open validity
 -- interval [valid_from, valid_to). The current version has valid_to IS NULL
--- and is_current = TRUE.
+-- and is_current = TRUE. Ordering follows transition_revision (metadata_revision),
+-- so backward wall-clock event_ts skew across revisions can yield
+-- valid_to < valid_from.
 --
 -- Labels semantics: every row in agent_dim_history comes from a lifecycle
 -- snapshot (metadata IS NOT NULL), where LifecycleMetadata.Labels always

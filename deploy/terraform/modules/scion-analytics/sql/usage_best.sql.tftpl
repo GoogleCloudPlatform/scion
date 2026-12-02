@@ -51,6 +51,10 @@ WITH canonical_usage AS (
     AND ra.agent_id = u.agent_id
     AND ra.raw_run_id = u.run_id
   WHERE u.run_id IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY u.hub_id, COALESCE(ra.canonical_run_id, u.run_id), u.track, u.row_key
+    ORDER BY (u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC, u.event_ts ASC
+  ) = 1
 ),
 run_tracks AS (
   SELECT

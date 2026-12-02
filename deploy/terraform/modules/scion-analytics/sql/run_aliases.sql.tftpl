@@ -3,7 +3,11 @@
 --
 -- Maps every adopted pre-adoption `raw_run_id` (`adopted_from_launch_id`) to
 -- its final terminal `canonical_run_id` per (hub_id, agent_id) via WITH
--- RECURSIVE (bounded to 16 hops with explicit visited-set cycle protection).
+-- RECURSIVE (bounded to 16 hops with explicit visited-set cycle termination).
+--
+-- Known limit: visited-set cycle protection guarantees termination on cyclic
+-- adoption chains (e.g. A -> B -> A with both hops emitted), but does not
+-- collapse a cycle onto a single canonical run_id.
 --
 -- Consumed by `agent_runs`, `usage_best`, and `usage_reconciliation` so
 -- chained adoptions (R0 -> R1 -> R2) and usage stamped with pre-adoption run

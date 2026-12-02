@@ -347,6 +347,7 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 			after.Updated = curTime
 
 			action := rng.Intn(10)
+			var wErr error
 			switch action {
 			case 0, 1: // StartWrite -> running (either same run or fresh run if stopped)
 				if before.Phase == "stopped" || before.Phase == "halted" || before.Phase == "error" {
@@ -355,7 +356,7 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 					}
 				}
 				after.Phase = "running"
-				_ = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
 					Op: store.AgentWriteStatus, Before: before, After: after, Now: curTime,
 					Hints: store.AgentWriteHints{StartWrite: true},
 				})
@@ -363,7 +364,7 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 
 			case 2: // StopRecord -> stopped
 				after.Phase = "stopped"
-				_ = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
 					Op: store.AgentWriteStatus, Before: before, After: after, Now: curTime,
 					Hints: store.AgentWriteHints{Kind: store.WriteKindStopRecord},
 				})
@@ -371,7 +372,7 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 
 			case 3: // StopRecord -> halted
 				after.Phase = "halted"
-				_ = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
 					Op: store.AgentWriteStatus, Before: before, After: after, Now: curTime,
 					Hints: store.AgentWriteHints{Kind: store.WriteKindStopRecord},
 				})
@@ -383,7 +384,7 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 				if rng.Intn(2) == 0 {
 					reason = telemetrycontract.EndReasonFailed
 				}
-				_ = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
 					Op: store.AgentWriteLaunch, Before: before, After: after, Now: curTime,
 					Hints: store.AgentWriteHints{LaunchEnd: &store.LaunchEndHint{Reason: reason}},
 				})
@@ -391,7 +392,7 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 
 			case 5: // RunAdopt (can chain across multiple steps!)
 				after.RunID = newRun()
-				_ = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
 					Op: store.AgentWriteRunID, Before: before, After: after, Now: curTime,
 					Hints: store.AgentWriteHints{Kind: store.WriteKindRunAdopt, AdoptionSource: store.AdoptionSourceHeartbeat},
 				})
@@ -403,7 +404,7 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 				} else {
 					after.Activity = telemetrycontract.ActivityCompleted
 				}
-				_ = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
 					Op: store.AgentWriteStatus, Before: before, After: after, Now: curTime,
 				})
 				cur = after
@@ -411,7 +412,7 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 			case 7: // CauseCreateFailed
 				after.Phase = "error"
 				cfCtx := lifecycleevents.WithCause(ctx, lifecycleevents.CauseCreateFailed, "provision")
-				_ = obs.ObserveAgentWrite(cfCtx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(cfCtx, tx, store.AgentWrite{
 					Op: store.AgentWriteStatus, Before: before, After: after, Now: curTime,
 				})
 				cur = after
@@ -421,16 +422,19 @@ func generateRandomObserverCorpus(t *testing.T, seed int64, count int) different
 					after.Labels = make(map[string]string)
 				}
 				after.Labels["step"] = fmt.Sprintf("%d", step)
-				_ = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
 					Op: store.AgentWriteUpdate, Before: before, After: after, Now: curTime,
 				})
 				cur = after
 
 			case 9: // HardDelete (while running or after stopped)
-				_ = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
+				wErr = obs.ObserveAgentWrite(ctx, tx, store.AgentWrite{
 					Op: store.AgentWriteHardDelete, Before: before, Now: curTime,
 				})
 				deleted = true
+			}
+			if wErr != nil {
+				t.Fatalf("seq %d step %d action %d: ObserveAgentWrite: %v", i, step, action, wErr)
 			}
 		}
 

@@ -15,7 +15,10 @@
 --      opens a segment when no segment is open, and the first subsequent
 --      closure candidate closes that open segment. Closure candidates emitted
 --      while no segment is open (e.g. a pre-start launch_failed timeout before
---      a late start) NEVER close a segment and NEVER produce stopped_at < started_at.
+--      a late start) NEVER close a segment (preventing pre-start closures from
+--      producing stopped_at < started_at; if wall-clock event_ts skews backward
+--      relative to transition_revision, duration_sec is clamped to >= 0 while
+--      started_at/stopped_at preserve raw event_ts).
 --   3. For runs with >= 1 `started` segment:
 --        - started_at       = MIN(seg_start) (first segment start)
 --        - has_open_segment = TRUE if the final segment has no closure yet
@@ -24,7 +27,16 @@
 --        - stop_kind / end_reason = from the final closed segment (NULL if open)
 --   4. For runs with zero `started` events (e.g. create_failed):
 --        - started_at = NULL, duration_sec = NULL, has_open_segment = FALSE
---        - stopped_at / stop_kind / end_reason = earliest closure candidate.
+--        - stopped_at / stop_kind / end_reason = earliest closure candidate in
+--          (transition_revision ASC, event_ts ASC, event_id ASC) order.
+--
+-- Known limits:
+--   - Cyclic adoption chains (e.g. A -> B -> A with both hops emitted) terminate
+--     safely in run_aliases via visited-set protection, but do not collapse to a
+--     single canonical run row (no spend is lost or doubled).
+--   - Attribution-untrusted closures that omit launch_id followed by a restart
+--     reusing the exact same run_id can pair the earlier start with the later
+--     closure across the unseen gap.
 --
 -- task_completed_at (contract C4 / Q6): first `activity_changed` event with
 -- `activity = 'completed'` within the canonical run, or NULL if never observed.
@@ -63,7 +75,12 @@ run_base AS (
     ARRAY_AGG(project_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
     ARRAY_AGG(broker_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS broker_id,
     MIN(IF(transition = 'activity_changed' AND activity = 'completed', event_ts, NULL)) AS task_completed_at,
-    MIN(IF(is_closure_candidate, event_ts, NULL)) AS first_unopened_closure_at,
+    ARRAY_AGG(
+      IF(is_closure_candidate, event_ts, NULL)
+      IGNORE NULLS
+      ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+      LIMIT 1
+    )[SAFE_OFFSET(0)] AS first_unopened_closure_at,
     ARRAY_AGG(
       IF(is_closure_candidate, stop_kind, NULL)
       IGNORE NULLS

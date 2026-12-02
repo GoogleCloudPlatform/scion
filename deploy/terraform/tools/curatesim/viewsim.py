@@ -1106,6 +1106,34 @@ def run_all() -> None:
         f"({len(diff_corpus['events'])} events, {n_runs} canonical runs, seed={diff_seed})"
     )
 
+    # Scenario 18 (r4 O6 + O7):
+    # (a) O6: seed MERGE ON LOWER(TRIM(T.harness)) = S.harness suppresses seed insert when
+    #     target already contains a case/whitespace-variant operator row (' Claude ', 't2').
+    assert "ON LOWER(TRIM(T.harness)) = S.harness" in sim.seed_sql, "Seed MERGE must match on LOWER(TRIM(T.harness)) = S.harness"
+    existing_target = [{"harness": " Claude ", "preferred_track": "t2", "notes": "operator edit", "updated_at": parse_dt("2026-12-02T09:00:00Z")}]
+    existing_keys = {r["harness"].strip().lower() for r in existing_target}
+    merged_prec = list(existing_target) + [r for r in seed_rows if r["harness"].strip().lower() not in existing_keys]
+    assert sum(1 for r in merged_prec if r["harness"].strip().lower() == "claude") == 1, "Seed MERGE must not insert duplicate claude row"
+    res18_seed, _ = sim.eval_pipeline([], [], [], merged_prec)
+    eff18 = {r["harness"]: r["preferred_track"] for r in res18_seed["usage_source_precedence_effective"]}
+    assert eff18["claude"] == "t2", f"Expected operator ' Claude ' -> t2 preserved, got {eff18['claude']}"
+
+    # (b) O7: Same Track 2 dedupe_key (row_key) harvested under pre-adoption run-da0 and
+    #     post-adoption run-da2 is deduplicated to 1 row in usage_best and usage_reconciliation,
+    #     preferring the row where raw_run_id = run_id (run-da2).
+    s18_t2 = [
+        make_t2("dk-shared-1", "run-da0", "ag-da", "codex", "gpt-5", "2026-12-02T10:02:00Z", 200, 50),
+        make_t2("dk-shared-1", "run-da2", "ag-da", "codex", "gpt-5", "2026-12-02T10:06:00Z", 200, 50),
+    ]
+    res18, _ = sim.eval_pipeline([], s18_t2, sc_da["events"], seed_rows)
+    assert len(res18["usage_best"]) == 1, f"Expected 1 deduped usage_best row, got {res18['usage_best']}"
+    assert res18["usage_best"][0]["run_id"] == "run-da2"
+    assert res18["usage_best"][0]["raw_run_id"] == "run-da2"
+    assert res18["usage_by_run"][0]["total_tokens"] == 250
+    rec18_tot = [r for r in res18["usage_reconciliation"] if r["row_grain"] == "run_total"]
+    assert len(rec18_tot) == 1 and rec18_tot[0]["t2_total_tokens"] == 250 and rec18_tot[0]["t2_rows"] == 1
+    print("[PASS] Scenario 18 (r4 O6+O7): seed MERGE preserves ' Claude ' edit; alias-remapped duplicate row_key counted once (250 tokens)")
+
     # --- Mutation Probes ---
     # Probe A: No-summing guard in usage_best.
     mut_nosum_sql = sim.view_sql["usage_best"].replace("AND rp.selected_track = u.track", "")
@@ -1199,12 +1227,27 @@ def run_all() -> None:
     _, seg_mismatches = check_differential(sql_overrides={"agent_runs": mut_1seg_sql})
     assert seg_mismatches, "Dropping second segment duration did not fail differential test"
 
+    # Probe K (r4 O7 row_key dedupe): Removing QUALIFY dedupe in usage_best doubles remapped duplicate row_key (250 -> 500).
+    mut_o7_sql = sim.view_sql["usage_best"].replace(
+        "QUALIFY ROW_NUMBER() OVER (\n"
+        "    PARTITION BY u.hub_id, COALESCE(ra.canonical_run_id, u.run_id), u.track, u.row_key\n"
+        "    ORDER BY (u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC, u.event_ts ASC\n"
+        "  ) = 1",
+        "",
+    )
+    assert mut_o7_sql != sim.view_sql["usage_best"]
+    mut_res18, _ = sim.eval_pipeline([], s18_t2, sc_da["events"], seed_rows, sql_overrides={"usage_best": mut_o7_sql})
+    assert mut_res18["usage_by_run"][0]["total_tokens"] == 500, (
+        f"O7 mutation probe expected 500 tokens, got {mut_res18['usage_by_run'][0]['total_tokens']}"
+    )
+
     print(
-        "[PASS] Mutation probes caught (11): analysis non-existent col, no-summing (1200 -> 2200), fallback (True -> False), "
+        "[PASS] Mutation probes caught (12): analysis non-existent col, no-summing (1200 -> 2200), fallback (True -> False), "
         "fan-out (1500 -> 6000), r1 R1 subsets (190 -> 220), r1 R2 namespace (2 -> 1 rows), "
         f"r2 R1 precedence dedupe (99 -> {mut_by_run13['run-r1-dup']['total_tokens']}), "
         "r2 R2 launch_failed (diff fail), r3 R1 open-segment guard (diff fail), "
-        "r3 R2 single-hop adoption (diff fail), r3 R1 drop second segment (diff fail)"
+        "r3 R2 single-hop adoption (diff fail), r3 R1 drop second segment (diff fail), "
+        "r4 O7 row_key dedupe (250 -> 500)"
     )
     print("[PASS] All P8.2c view parse, analysis, execution, differential, and mutation checks passed.")
 
