@@ -160,6 +160,11 @@ const UsageRetentionStateSection = "system.usage_retention_state"
 // stream across replicas and restarts (Tokenomics P8, ptone/scion#9262).
 const UsageAnalyticsExportStateSection = "system.analytics_export_usage_events"
 
+// UsageCloudLoggingForwarderStateSection is the internal hub_settings section
+// that persists durable cursor progress for the Cloud Logging agent.usage
+// forwarder across replicas and restarts (Tokenomics P8, ptone/scion#9262).
+const UsageCloudLoggingForwarderStateSection = "system.cloud_logging_usage_forwarder"
+
 // Usage rollup granularities and supported groupBy dimensions.
 const (
 	UsageGranularityHour = "hour"
@@ -805,6 +810,7 @@ type UsageLedgerStore interface {
 	UsageRetentionStore
 	UsageBudgetStore
 	UsageAnalyticsExportStore
+	UsageCloudLoggingForwarderStore
 }
 
 // UsageExportCursor is the analytics export watermark for usage_events (P8).
@@ -851,6 +857,44 @@ type UsageAnalyticsExportStore interface {
 	// the oldest usage_events row strictly after `after` (ignoring the lag window),
 	// or (nil, nil) when no unexported rows exist.
 	OldestUnexportedUsageEventReceivedAt(ctx context.Context, after *UsageExportCursor) (*time.Time, error)
+}
+
+// UsageCloudLoggingForwarderState holds durable state for the Hub Cloud Logging
+// agent.usage forwarder (stored in hub_settings under
+// UsageCloudLoggingForwarderStateSection).
+type UsageCloudLoggingForwarderState struct {
+	// Cursor is the highest (received_at, event_id) durably forwarded (or
+	// trimmed past) to Cloud Logging. Nil until the first event is forwarded
+	// or trimmed.
+	Cursor *UsageExportCursor `json:"cursor,omitempty"`
+	// LastForwardedAt is the UTC timestamp of the last successful forward batch.
+	LastForwardedAt *time.Time `json:"last_forwarded_at,omitempty"`
+}
+
+// UsageCloudLoggingForwarderStore defines durable cursor state and backlog-trim
+// queries for forwarding committed usage_events to Cloud Logging (P8).
+type UsageCloudLoggingForwarderStore interface {
+	// GetUsageCloudLoggingForwarderState loads the persisted forwarder state
+	// from hub_settings. Returns a zero-value state (not an error) when no row
+	// exists yet.
+	GetUsageCloudLoggingForwarderState(ctx context.Context) (*UsageCloudLoggingForwarderState, error)
+
+	// SaveUsageCloudLoggingForwarderState persists the forwarder state in
+	// hub_settings.
+	SaveUsageCloudLoggingForwarderState(ctx context.Context, state *UsageCloudLoggingForwarderState) error
+
+	// TrimUsageEventsBeforeAge computes the cursor and skipped row count for
+	// unforwarded usage_events rows strictly after `after` with
+	// received_at < ageCutoff. Returns (nil, 0, nil) if no rows exceed the age
+	// bound. Does not delete rows from usage_events.
+	TrimUsageEventsBeforeAge(ctx context.Context, after *UsageExportCursor, ageCutoff time.Time) (newCursor *UsageExportCursor, skipped int64, err error)
+
+	// TrimUsageEventsExcessRows computes the cursor and skipped row count when
+	// the number of eligible unforwarded usage_events rows (strictly after
+	// `after` and received_at <= receivedBefore) exceeds maxBacklogRows.
+	// Returns (nil, 0, nil) when the backlog is within maxBacklogRows. Does not
+	// delete rows from usage_events.
+	TrimUsageEventsExcessRows(ctx context.Context, after *UsageExportCursor, receivedBefore time.Time, maxBacklogRows int) (newCursor *UsageExportCursor, skipped int64, err error)
 }
 
 // UsageRetentionState holds durable state for the Hub DB usage-ledger

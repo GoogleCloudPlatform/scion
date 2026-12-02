@@ -1,0 +1,517 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package analyticsexport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
+)
+
+type fakeCloudLoggingSink struct {
+	mu       sync.Mutex
+	payloads [][]byte
+	eventIDs []string
+	emitFn   func(ctx context.Context, eventID string, payload []byte) error
+}
+
+func (s *fakeCloudLoggingSink) Emit(ctx context.Context, payload []byte) error {
+	var head struct {
+		EventID string `json:"event_id"`
+	}
+	_ = json.Unmarshal(payload, &head)
+
+	s.mu.Lock()
+	fn := s.emitFn
+	s.mu.Unlock()
+
+	if fn != nil {
+		if err := fn(ctx, head.EventID, payload); err != nil {
+			return err
+		}
+	}
+
+	s.mu.Lock()
+	s.payloads = append(s.payloads, append([]byte(nil), payload...))
+	s.eventIDs = append(s.eventIDs, head.EventID)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fakeCloudLoggingSink) snapshotIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.eventIDs...)
+}
+
+func (s *fakeCloudLoggingSink) snapshotPayloads() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]byte, len(s.payloads))
+	for i, p := range s.payloads {
+		out[i] = append([]byte(nil), p...)
+	}
+	return out
+}
+
+func newTestForwarderStore(t *testing.T) (*entadapter.CompositeStore, string, string, string) {
+	t.Helper()
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	proj := &store.Project{
+		ID:   uuid.NewString(),
+		Name: "clfwd-" + uuid.NewString()[:8],
+		Slug: "clfwd-" + uuid.NewString()[:8],
+	}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	agentID := uuid.NewString()
+	runID := "run-" + uuid.NewString()
+	billingUser := "user-pii-should-not-leak"
+	_, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		HubID:         "hub-clfwd-1",
+		ProjectID:     proj.ID,
+		AgentID:       agentID,
+		BillingUserID: &billingUser,
+		BrokerID:      "broker-1",
+		Harness:       "claude",
+	})
+	require.NoError(t, err)
+	return cs, proj.ID, agentID, runID
+}
+
+func seedForwarderUsageEvent(
+	t *testing.T,
+	cs *entadapter.CompositeStore,
+	projectID, agentID, runID, eventID string,
+	eventTS, receivedAt time.Time,
+	seq int64,
+	mutate func(*store.UsageEvent),
+) {
+	t.Helper()
+	in := int64(120)
+	out := int64(45)
+	reqID := "rid1:" + eventID
+	sessHash := "deadbeef"
+	billingUser := "user-pii-should-not-leak"
+	costMicros := int64(500)
+	costCurrency := "USD"
+	costSource := "harness"
+	ev := &store.UsageEvent{
+		HubID:                "hub-clfwd-1",
+		EventID:              eventID,
+		RunID:                runID,
+		ProjectID:            projectID,
+		AgentID:              agentID,
+		BillingUserID:        &billingUser,
+		BrokerID:             "broker-1",
+		Harness:              "claude",
+		Model:                "claude-sonnet-4-6",
+		ModelSource:          telemetrycontract.ModelSourceEvent,
+		UsageSource:          store.UsageSourceNative,
+		SourceKind:           "claude.api_request",
+		SourceIdentity:       telemetrycontract.SourceIdentityRequestID,
+		NativeRequestID:      &reqID,
+		SessionIDHash:        &sessHash,
+		Status:               telemetrycontract.StatusSuccess,
+		Calls:                1,
+		Input:                &in,
+		Output:               &out,
+		TokenStatus:          telemetrycontract.TokenStatusReported,
+		ReportedCostMicros:   &costMicros,
+		ReportedCostCurrency: &costCurrency,
+		ReportedCostSource:   &costSource,
+		EventTS:              eventTS,
+		ReceivedAt:           receivedAt,
+		ProducerEpoch:        "ep-1",
+		ProducerSeq:          seq,
+	}
+	if mutate != nil {
+		mutate(ev)
+	}
+	res, err := cs.IngestUsageBatch(context.Background(), &store.UsageIngestBatchInput{
+		Events: []*store.UsageEvent{ev},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Accepted)
+}
+
+func TestCloudLoggingUsageForwarder_OrderingLagPayloadAndRestartResume(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	t1 := now.Add(-10 * time.Minute)
+	t2 := now.Add(-8 * time.Minute) // equal received_at tie
+	t3 := now.Add(-1 * time.Minute) // inside 2m lag window
+
+	// Insert intentionally out of event_id order.
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-1", t1.Add(-time.Second), t1, 1, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-2c", t2.Add(-time.Second), t2, 2, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-2a", t2.Add(-time.Second), t2, 3, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-2b", t2.Add(-time.Second), t2, 4, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-3-lagged", t3.Add(-time.Second), t3, 5, nil)
+
+	sink := &fakeCloudLoggingSink{}
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewCloudLoggingForwarderMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+
+	clockNow := now
+	fwd1, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return clockNow, nil }),
+		WithForwarderMetrics(metrics),
+		WithForwarderProducerBuild("v1.0.0-test"),
+	)
+	require.NoError(t, err)
+
+	// Cursor is nil before any tick.
+	cur0, err := fwd1.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	assert.Nil(t, cur0)
+
+	// First tick: batch size 2, max 1 batch -> forwards evt-1, evt-2a only.
+	cfg := CloudLoggingForwarderConfig{
+		BatchSize:         2,
+		MaxBatchesPerTick: 1,
+		LagWindow:         2 * time.Minute,
+		MaxBacklogAge:     72 * time.Hour,
+		MaxBacklogRows:    100_000,
+	}
+	rep1 := fwd1.RunTick(ctx, cfg)
+	require.NoError(t, rep1.Err)
+	assert.Equal(t, int64(2), rep1.Forwarded)
+	assert.Equal(t, []string{"evt-1", "evt-2a"}, sink.snapshotIDs())
+
+	// Simulate Hub restart: create a brand-new forwarder over the same store.
+	fwd2, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return clockNow, nil }),
+		WithForwarderMetrics(metrics),
+		WithForwarderProducerBuild("v1.0.0-test"),
+	)
+	require.NoError(t, err)
+
+	// Second tick: resumes after evt-2a -> forwards evt-2b, evt-2c; excludes evt-3-lagged.
+	rep2 := fwd2.RunTick(ctx, cfg)
+	require.NoError(t, rep2.Err)
+	assert.Equal(t, int64(2), rep2.Forwarded)
+	assert.Equal(t, []string{"evt-1", "evt-2a", "evt-2b", "evt-2c"}, sink.snapshotIDs())
+	assert.GreaterOrEqual(t, rep2.Lag, 50*time.Second, "lag should reflect evt-3-lagged")
+
+	// Advance clock past lag window -> evt-3-lagged becomes eligible.
+	clockNow = now.Add(2 * time.Minute)
+	rep3 := fwd2.RunTick(ctx, cfg)
+	require.NoError(t, rep3.Err)
+	assert.Equal(t, int64(1), rep3.Forwarded)
+	assert.Equal(t, int64(0), rep3.Trimmed)
+	assert.Equal(t, time.Duration(0), rep3.Lag)
+	assert.Equal(t, []string{"evt-1", "evt-2a", "evt-2b", "evt-2c", "evt-3-lagged"}, sink.snapshotIDs())
+
+	// Validate every emitted payload against telemetrycontract.UsageEvent.
+	payloads := sink.snapshotPayloads()
+	require.Len(t, payloads, 5)
+	for i, raw := range payloads {
+		assert.LessOrEqual(t, len(raw), telemetryemit.MaxCloudLoggingEntryBytes)
+		assert.NotContains(t, string(raw), "user-pii-should-not-leak", "billing_user_id must not leak into agent.usage payload")
+		assert.NotContains(t, string(raw), `"session_id"`, "session_id must be omitted")
+		var decoded telemetrycontract.UsageEvent
+		require.NoError(t, telemetrycontract.Unmarshal(raw, &decoded), "payload %d must satisfy telemetrycontract.UsageEvent", i)
+		assert.Equal(t, telemetrycontract.EventTypeUsage, decoded.EventType)
+		assert.Equal(t, "hub-clfwd-1", decoded.HubID)
+		assert.Equal(t, "v1.0.0-test", decoded.ProducerBuild)
+		assert.Equal(t, runID, decoded.RunID)
+		assert.Equal(t, "claude", decoded.Harness)
+	}
+
+	// Verify OTel forwarded_total == 5 and lag_seconds == 0.
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+	assert.Equal(t, int64(5), sumCounterValue(rm, MetricCloudLoggingForwardedTotal, nil))
+}
+
+func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	for i, id := range []string{"evt-a", "evt-b", "evt-c", "evt-d"} {
+		ts := now.Add(-time.Duration(10-i) * time.Minute)
+		seedForwarderUsageEvent(t, cs, projectID, agentID, runID, id, ts.Add(-time.Second), ts, int64(i+1), nil)
+	}
+
+	var failMode string
+	var sinkCalls int
+	sink := &fakeCloudLoggingSink{
+		emitFn: func(_ context.Context, eventID string, _ []byte) error {
+			sinkCalls++
+			if failMode == "transient_first" && eventID == "evt-a" {
+				return telemetryemit.Transient("unavailable", errors.New("backend unavailable"))
+			}
+			if failMode == "transient_c" && eventID == "evt-c" {
+				return telemetryemit.Transient("unavailable", errors.New("backend unavailable"))
+			}
+			if failMode == "blocked_c" && eventID == "evt-c" {
+				return telemetryemit.Blocked(telemetryemit.ReasonPermission, errors.New("permission denied"))
+			}
+			return nil
+		},
+	}
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewCloudLoggingForwarderMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return now, nil }),
+		WithForwarderMetrics(metrics),
+	)
+	require.NoError(t, err)
+
+	cfg := CloudLoggingForwarderConfig{
+		BatchSize:         10,
+		MaxBatchesPerTick: 2,
+		LagWindow:         2 * time.Minute,
+		MaxBacklogAge:     72 * time.Hour,
+		MaxBacklogRows:    100_000,
+	}
+
+	// 1. Transient failure on very first event -> cursor MUST remain nil (no advance before emit!).
+	failMode = "transient_first"
+	rep0 := fwd.RunTick(ctx, cfg)
+	require.Error(t, rep0.Err)
+	assert.Equal(t, int64(0), rep0.Forwarded)
+	cur0, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	assert.Nil(t, cur0, "cursor must not advance when first emit fails transiently")
+
+	// 2. Succeed on evt-a and evt-b, fail transiently on evt-c -> cursor advances to evt-b ONLY.
+	failMode = "transient_c"
+	rep1 := fwd.RunTick(ctx, cfg)
+	require.Error(t, rep1.Err)
+	assert.Equal(t, int64(2), rep1.Forwarded)
+	assert.Equal(t, []string{"evt-a", "evt-b"}, sink.snapshotIDs())
+
+	cur1, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur1)
+	assert.Equal(t, "evt-b", cur1.EventID, "cursor must stop at last successfully emitted event")
+
+	// 3. Blocked error on evt-c -> stops immediately (1 sink call, not 2), cursor stays at evt-b.
+	sinkCalls = 0
+	failMode = "blocked_c"
+	rep2 := fwd.RunTick(ctx, cfg)
+	require.Error(t, rep2.Err)
+	assert.Equal(t, 1, sinkCalls, "blocked sink must stop tick immediately")
+	cur2, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur2)
+	assert.Equal(t, "evt-b", cur2.EventID)
+
+	// 4. Sink recovers -> evt-c and evt-d are delivered without loss.
+	failMode = ""
+	rep3 := fwd.RunTick(ctx, cfg)
+	require.NoError(t, rep3.Err)
+	assert.Equal(t, int64(2), rep3.Forwarded)
+	assert.Equal(t, []string{"evt-a", "evt-b", "evt-c", "evt-d"}, sink.snapshotIDs())
+
+	cur3, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur3)
+	assert.Equal(t, "evt-d", cur3.EventID)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+	assert.Equal(t, int64(2), sumCounterValue(rm, MetricCloudLoggingFailuresTotal, map[string]string{"class": "transient", "reason": "unavailable"}))
+	assert.Equal(t, int64(1), sumCounterValue(rm, MetricCloudLoggingFailuresTotal, map[string]string{"class": "blocked", "reason": "permission"}))
+}
+
+func TestCloudLoggingUsageForwarder_PermanentFailureAndSizeCap(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-ok-1", now.Add(-10*time.Minute), now.Add(-10*time.Minute), 1, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-perm-reject", now.Add(-9*time.Minute), now.Add(-9*time.Minute), 2, nil)
+	// Oversized event: malformed_fields pushing payload past 250 KiB.
+	hugeField := strings.Repeat("x", telemetryemit.MaxCloudLoggingEntryBytes)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-too-large", now.Add(-8*time.Minute), now.Add(-8*time.Minute), 3, func(ev *store.UsageEvent) {
+		ev.TokenStatus = telemetrycontract.TokenStatusMalformed
+		ev.MalformedFields = []string{hugeField}
+	})
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-ok-2", now.Add(-7*time.Minute), now.Add(-7*time.Minute), 4, nil)
+
+	sink := &fakeCloudLoggingSink{
+		emitFn: func(_ context.Context, eventID string, _ []byte) error {
+			if eventID == "evt-perm-reject" {
+				return telemetryemit.Permanent(telemetryemit.ReasonInvalidArgument, errors.New("bad argument"))
+			}
+			if eventID == "evt-too-large" {
+				t.Errorf("oversized event should be rejected before calling sink")
+			}
+			return nil
+		},
+	}
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewCloudLoggingForwarderMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return now, nil }),
+		WithForwarderMetrics(metrics),
+	)
+	require.NoError(t, err)
+
+	rep := fwd.RunTick(ctx, DefaultCloudLoggingForwarderConfig())
+	require.NoError(t, rep.Err)
+	assert.Equal(t, int64(2), rep.Forwarded)
+	assert.Equal(t, int64(2), rep.PermanentFailures)
+	assert.Equal(t, int64(2), rep.Trimmed)
+	assert.Equal(t, []string{"evt-ok-1", "evt-ok-2"}, sink.snapshotIDs())
+
+	cur, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur)
+	assert.Equal(t, "evt-ok-2", cur.EventID)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+	assert.Equal(t, int64(1), sumCounterValue(rm, MetricCloudLoggingTrimmedTotal, map[string]string{"reason": CLTrimReasonPermanentFailure}))
+	assert.Equal(t, int64(1), sumCounterValue(rm, MetricCloudLoggingTrimmedTotal, map[string]string{"reason": CLTrimReasonTooLarge}))
+}
+
+func TestCloudLoggingUsageForwarder_BacklogBoundAndTrimVisibility(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	// 2 events older than 1h (age bound), 4 events within 1h (exceeding row bound of 2).
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-old-1", now.Add(-3*time.Hour), now.Add(-3*time.Hour), 1, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-old-2", now.Add(-2*time.Hour), now.Add(-2*time.Hour), 2, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-rec-1", now.Add(-30*time.Minute), now.Add(-30*time.Minute), 3, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-rec-2", now.Add(-20*time.Minute), now.Add(-20*time.Minute), 4, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-rec-3", now.Add(-10*time.Minute), now.Add(-10*time.Minute), 5, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-rec-4", now.Add(-5*time.Minute), now.Add(-5*time.Minute), 6, nil)
+
+	sinkDown := true
+	sink := &fakeCloudLoggingSink{
+		emitFn: func(_ context.Context, _ string, _ []byte) error {
+			if sinkDown {
+				return telemetryemit.Transient("unavailable", errors.New("cloud logging outage"))
+			}
+			return nil
+		},
+	}
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewCloudLoggingForwarderMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return now, nil }),
+		WithForwarderMetrics(metrics),
+	)
+	require.NoError(t, err)
+
+	cfg := CloudLoggingForwarderConfig{
+		BatchSize:         10,
+		MaxBatchesPerTick: 2,
+		LagWindow:         2 * time.Minute,
+		MaxBacklogAge:     1 * time.Hour,
+		MaxBacklogRows:    2,
+	}
+
+	// While sink is down, age trim skips evt-old-1..2 (2 rows) and row trim skips evt-rec-1..2 (2 rows),
+	// advancing cursor to evt-rec-2 so backlog is bounded to evt-rec-3..4.
+	repDown := fwd.RunTick(ctx, cfg)
+	require.Error(t, repDown.Err)
+	assert.Equal(t, int64(0), repDown.Forwarded)
+	assert.Equal(t, int64(4), repDown.Trimmed)
+
+	cur, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur)
+	assert.Equal(t, "evt-rec-2", cur.EventID)
+
+	// Sink recovers -> only the bounded remaining 2 events (evt-rec-3, evt-rec-4) are forwarded.
+	sinkDown = false
+	repRecover := fwd.RunTick(ctx, cfg)
+	require.NoError(t, repRecover.Err)
+	assert.Equal(t, int64(2), repRecover.Forwarded)
+	assert.Equal(t, int64(0), repRecover.Trimmed)
+	assert.Equal(t, []string{"evt-rec-3", "evt-rec-4"}, sink.snapshotIDs())
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+	assert.Equal(t, int64(2), sumCounterValue(rm, MetricCloudLoggingTrimmedTotal, map[string]string{"reason": CLTrimReasonAge}))
+	assert.Equal(t, int64(2), sumCounterValue(rm, MetricCloudLoggingTrimmedTotal, map[string]string{"reason": CLTrimReasonMaxRows}))
+}
+
+func sumCounterValue(rm metricdata.ResourceMetrics, name string, wantAttrs map[string]string) int64 {
+	var total int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				continue
+			}
+			for _, dp := range sum.DataPoints {
+				matched := true
+				for k, v := range wantAttrs {
+					got, ok := dp.Attributes.Value(attributeKey(k))
+					if !ok || got.AsString() != v {
+						matched = false
+						break
+					}
+				}
+				if matched {
+					total += dp.Value
+				}
+			}
+		}
+	}
+	return total
+}
+
+func attributeKey(k string) attribute.Key { return attribute.Key(k) }

@@ -125,6 +125,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockUsageGroupSeedReconcile,
 		LockDeletionHoldRetry,
 		LockAnalyticsExport,
+		LockCloudLoggingUsageForwarder,
 	}
 
 	seen := make(map[AdvisoryLockKey]bool, len(singletonKeys)+2)
@@ -252,6 +253,7 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockUsageGroupSeedReconcile", LockUsageGroupSeedReconcile},
 		{"LockDeletionHoldRetry", LockDeletionHoldRetry},
 		{"LockAnalyticsExport", LockAnalyticsExport},
+		{"LockCloudLoggingUsageForwarder", LockCloudLoggingUsageForwarder},
 		{"LockPendingSecretOwnerWrite", LockPendingSecretOwnerWrite},
 		{"LockScheduledEventQuota", LockScheduledEventQuota},
 		{"LockScheduledExecOverlap", LockScheduledExecOverlap},

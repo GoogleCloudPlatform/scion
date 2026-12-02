@@ -85,4 +85,11 @@ func wireLifecycleEventsSink(hubSrv *hub.Server, cfg *config.GlobalConfig, devAu
 		sink = telemetryemit.NewStdoutSink(os.Stdout)
 	}
 	hubSrv.SetLifecycleEventsSink(sink, counters)
+	if lifecycleCloudHandler != nil {
+		clSink := sink
+		if telemetryemit.KindOf(clSink) != telemetryemit.SinkKindCloudLogging {
+			clSink = newLifecycleCloudSink(lifecycleCloudHandler.Client(), lifecycleCloudHandler.CircuitOpen)
+		}
+		hubSrv.SetUsageCloudLoggingSink(clSink)
+	}
 }

@@ -814,6 +814,14 @@ const TokenomicsTrajectoryCapture = "tokenomics.trajectory_capture"
 // Server-only; default off.
 const TokenomicsAnalyticsExport = "tokenomics.analytics_export"
 
+// TokenomicsCloudLoggingUsageForwarder gates the Hub's Cloud Logging
+// agent.usage forwarder (ptone/scion#9262): a periodic singleton that tails
+// committed usage_events rows and emits validated telemetrycontract.UsageEvent
+// records to the shared Cloud Logging scion-analytics sink, with bounded
+// backlog trimming and a usage_events retention cursor guard.
+// Server-only; default off; requires Cloud Logging to be configured.
+const TokenomicsCloudLoggingUsageForwarder = "tokenomics.cloud_logging_usage_forwarder"
+
 // AccessConstraints gates the access constraints management API and Web UI
 // (ptone/scion#9080). Server layer: while off, /api/v1/admin/access-constraints*
 // and /api/v1/admin/access-constraint-previews* answer 404. Stored access
@@ -909,6 +917,17 @@ var compiled = []Experiment{
 		Name:        TokenomicsAnalyticsExport,
 		Title:       "Tokenomics analytics export",
 		Description: "Enables Hub-to-object-storage analytics export of operational tables (starting with usage_events) as gzipped NDJSON batches under {hub_id}/analytics/v1/, and guards usage_events retention so unexported rows are never swept.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#9262",
+		Owner:       "tokenomics",
+		ReviewBy:    "2027-06-02",
+	},
+	{
+		Name:        TokenomicsCloudLoggingUsageForwarder,
+		Title:       "Tokenomics Cloud Logging usage forwarder",
+		Description: "Enables the Hub Cloud Logging forwarder that emits committed usage_events rows as validated agent.usage events to the scion-analytics Cloud Logging sink, and participates in the usage_events retention export-cursor guard. Requires Cloud Logging to be configured.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
