@@ -1,0 +1,640 @@
+package pricing
+
+import (
+	"fmt"
+	"math/big"
+	"sort"
+	"strings"
+	"time"
+)
+
+// LookupStatus classifies the outcome of a model pricing lookup.
+type LookupStatus string
+
+const (
+	// LookupStatusMatched indicates a matching PriceRow was found.
+	LookupStatusMatched LookupStatus = "matched"
+	// LookupStatusUnpriceable indicates the model is explicitly listed in
+	// unpriceable_models (e.g. bare family names like "opus" or "sonnet").
+	LookupStatusUnpriceable LookupStatus = "unpriceable"
+	// LookupStatusNotFound indicates no matching model, service tier, context
+	// tier, or effective date range was found.
+	LookupStatusNotFound LookupStatus = "not_found"
+)
+
+// LookupRequest specifies the lookup key for effective-dated pricing resolution.
+type LookupRequest struct {
+	// Model is the raw model string from a usage record (may include aliases,
+	// [1m] suffix, or a first-party provider prefix).
+	Model string
+	// ServiceTier is the requested service tier; normalized via the active
+	// snapshot's normalization.service_tier_synonyms (e.g. "" / "standard" -> "default").
+	ServiceTier string
+	// ContextInputTotal is the request's total prompt context tokens
+	// (input + cache_read + cache_write) used to match context-tiered rows
+	// (threshold == 0 || *ContextInputTotal > threshold). When nil, only base
+	// tier (threshold == 0) rows match.
+	ContextInputTotal *int64
+	// At is the event timestamp (event_ts) used to select the active snapshot
+	// and match operator override [effective_from, effective_to) intervals.
+	At time.Time
+}
+
+// LookupResult is the outcome of Resolver.Lookup.
+type LookupResult struct {
+	Status         LookupStatus
+	CanonicalModel string
+	// SnapshotDate is the YYYY-MM-DD effective_date of the snapshot that
+	// satisfied the lookup (empty when matched by an operator override or unmatched).
+	SnapshotDate string
+	Row          *PriceRow
+}
+
+// ResolverOption configures a Resolver.
+type ResolverOption func(*resolverConfig)
+
+type resolverConfig struct {
+	overrides []PriceRow
+	aliases   map[string]string
+}
+
+// WithOverrides adds operator override rows on top of the immutable snapshot
+// sequence. Every override row must have Priority >= PriorityOverride (100),
+// a canonical lowercase ServiceTier (e.g. "default", "priority", "flex", not
+// "standard"), and explicit RFC3339 EffectiveFrom (and optional EffectiveTo).
+func WithOverrides(rows []PriceRow) ResolverOption {
+	return func(cfg *resolverConfig) {
+		cfg.overrides = append(cfg.overrides, rows...)
+	}
+}
+
+// WithAliases adds or overrides model aliases (alias -> canonical model_key).
+func WithAliases(aliases map[string]string) ResolverOption {
+	return func(cfg *resolverConfig) {
+		if cfg.aliases == nil {
+			cfg.aliases = make(map[string]string, len(aliases))
+		}
+		for k, v := range aliases {
+			cfg.aliases[k] = v
+		}
+	}
+}
+
+type compiledRow struct {
+	row             PriceRow
+	effectiveFrom   time.Time
+	effectiveTo     *time.Time
+	inputPer1M      *big.Rat
+	outputPer1M     *big.Rat
+	cacheReadPer1M  *big.Rat
+	cacheWrite5m1M  *big.Rat
+	cacheWrite1h1M  *big.Rat
+	speedMultiplier *big.Rat
+}
+
+type compiledSnapshot struct {
+	effectiveDate       string
+	effectiveAt         time.Time
+	rowsByModel         map[string][]compiledRow
+	aliases             map[string]string
+	unpriceable         map[string]struct{}
+	stripPrefixes       []string
+	stripSuffixes       []string
+	serviceTierSynonyms map[string]string
+}
+
+// Resolver performs effective-dated, context-tiered, priority-aware pricing
+// lookups and cost calculations over an ordered sequence of immutable dated
+// snapshots plus optional operator overrides and aliases.
+//
+// Derived history rule:
+//   - For an event at time t, the active snapshot is the latest snapshot with
+//     effective_date <= t (events before the first snapshot use the first snapshot).
+//   - If the resolved model is present in the active snapshot, it is priced
+//     only from the active snapshot.
+//   - If the resolved model is absent from the active snapshot (not in its
+//     prices, aliases, or unpriceable_models), lookup falls back to the most
+//     recent earlier snapshot containing it.
+type Resolver struct {
+	snapshots        []compiledSnapshot
+	overridesByModel map[string][]compiledRow
+	extraAliases     map[string]string
+}
+
+// NewDefaultResolver constructs a Resolver over all embedded snapshots in
+// pkg/pricing/snapshots/.
+func NewDefaultResolver(opts ...ResolverOption) (*Resolver, error) {
+	snaps, err := DefaultSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	return NewResolver(snaps, opts...)
+}
+
+// NewResolver validates snapshots (must be non-empty and strictly ascending by
+// EffectiveDate) and any supplied overrides/aliases, pre-compiling all rates
+// for deterministic lookup and cost evaluation.
+func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, error) {
+	if err := validateSnapshotSequence(snapshots); err != nil {
+		return nil, err
+	}
+
+	var cfg resolverConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	compiled := make([]compiledSnapshot, len(snapshots))
+	allKnownModels := make(map[string]struct{})
+	allUnpriceable := make(map[string]struct{})
+
+	for i, s := range snapshots {
+		effAt, err := s.EffectiveAt()
+		if err != nil {
+			return nil, err
+		}
+		cs := compiledSnapshot{
+			effectiveDate:       s.EffectiveDate,
+			effectiveAt:         effAt,
+			rowsByModel:         make(map[string][]compiledRow, len(s.Prices)),
+			aliases:             make(map[string]string, len(s.ModelAliases)),
+			unpriceable:         make(map[string]struct{}, len(s.UnpriceableModels)),
+			stripPrefixes:       append([]string(nil), s.Normalization.StripProviderPrefixes...),
+			stripSuffixes:       append([]string(nil), s.Normalization.StripSuffixes...),
+			serviceTierSynonyms: make(map[string]string, len(s.Normalization.ServiceTierSynonyms)),
+		}
+		for _, row := range s.Prices {
+			cr, err := compileSnapshotRow(row)
+			if err != nil {
+				return nil, fmt.Errorf("pricing: snapshot %s row %s: %w", s.EffectiveDate, row.ModelKey, err)
+			}
+			cs.rowsByModel[row.ModelKey] = append(cs.rowsByModel[row.ModelKey], cr)
+			allKnownModels[row.ModelKey] = struct{}{}
+		}
+		for k, v := range s.ModelAliases {
+			cs.aliases[normalizeModelKey(k)] = normalizeModelKey(v)
+		}
+		for _, m := range s.UnpriceableModels {
+			nm := normalizeModelKey(m)
+			cs.unpriceable[nm] = struct{}{}
+			allUnpriceable[nm] = struct{}{}
+		}
+		for k, v := range s.Normalization.ServiceTierSynonyms {
+			cs.serviceTierSynonyms[k] = v
+		}
+		compiled[i] = cs
+	}
+
+	overridesByModel := make(map[string][]compiledRow, len(cfg.overrides))
+	for i, row := range cfg.overrides {
+		if _, isUnpriceable := allUnpriceable[normalizeModelKey(row.ModelKey)]; isUnpriceable {
+			return nil, fmt.Errorf("pricing: override[%d] (%s): targets unpriceable model", i, row.ModelKey)
+		}
+		cr, err := compileOverrideRow(row)
+		if err != nil {
+			return nil, fmt.Errorf("pricing: override[%d] (%s): %w", i, row.ModelKey, err)
+		}
+		overridesByModel[row.ModelKey] = append(overridesByModel[row.ModelKey], cr)
+		allKnownModels[row.ModelKey] = struct{}{}
+	}
+	if err := checkOverlaps(overridesByModel); err != nil {
+		return nil, err
+	}
+
+	extraAliases := make(map[string]string, len(cfg.aliases))
+	for k, v := range cfg.aliases {
+		nk := normalizeModelKey(k)
+		nv := normalizeModelKey(v)
+		if nk == "" || nv == "" {
+			return nil, fmt.Errorf("pricing: invalid override alias %q -> %q", k, v)
+		}
+		if _, exists := allKnownModels[nv]; !exists {
+			return nil, fmt.Errorf("pricing: override alias %q targets unknown model_key %q", k, v)
+		}
+		extraAliases[nk] = nv
+	}
+
+	return &Resolver{
+		snapshots:        compiled,
+		overridesByModel: overridesByModel,
+		extraAliases:     extraAliases,
+	}, nil
+}
+
+// Lookup resolves req.Model at req.At, checking operator overrides first and
+// then derived snapshot history (active snapshot, with whole-model-absent
+// fallback to the most recent earlier snapshot containing the model).
+func (r *Resolver) Lookup(req LookupRequest) LookupResult {
+	if ovRes, ovRow := r.lookupOverride(req); ovRes.Status == LookupStatusMatched && ovRow != nil {
+		return ovRes
+	}
+	snapRes, _ := r.lookupSnapshot(req)
+	return snapRes
+}
+
+func (r *Resolver) activeSnapshotIndex(at time.Time) int {
+	// Latest snapshot with effectiveAt <= at; events before the first snapshot
+	// use snapshot 0.
+	idx := 0
+	for i := 1; i < len(r.snapshots); i++ {
+		if !at.Before(r.snapshots[i].effectiveAt) {
+			idx = i
+		} else {
+			break
+		}
+	}
+	return idx
+}
+
+func (r *Resolver) lookupOverride(req LookupRequest) (LookupResult, *compiledRow) {
+	if len(r.overridesByModel) == 0 {
+		return LookupResult{Status: LookupStatusNotFound}, nil
+	}
+	active := &r.snapshots[r.activeSnapshotIndex(req.At)]
+	canonical, status := r.resolveModelIn(active, req.Model, r.overridesByModel)
+	if status != LookupStatusMatched {
+		return LookupResult{Status: status, CanonicalModel: canonical}, nil
+	}
+
+	tier := active.normalizeServiceTier(req.ServiceTier)
+	candidates := r.overridesByModel[canonical]
+
+	var best *compiledRow
+	for i := range candidates {
+		c := &candidates[i]
+		if c.row.Priority < PriorityOverride {
+			continue
+		}
+		if c.row.ServiceTier != tier {
+			continue
+		}
+		if req.At.Before(c.effectiveFrom) {
+			continue
+		}
+		if c.effectiveTo != nil && !req.At.Before(*c.effectiveTo) {
+			continue
+		}
+		if c.row.ContextTierThresholdTokens > 0 {
+			if req.ContextInputTotal == nil || *req.ContextInputTotal <= c.row.ContextTierThresholdTokens {
+				continue
+			}
+		}
+		if best == nil || compiledRowBetter(c, best) {
+			best = c
+		}
+	}
+
+	if best == nil {
+		return LookupResult{Status: LookupStatusNotFound, CanonicalModel: canonical}, nil
+	}
+
+	// Cross-tier context guard within the winning override priority.
+	if req.ContextInputTotal != nil {
+		var maxTriggered int64
+		for i := range candidates {
+			c := &candidates[i]
+			if c.row.Priority != best.row.Priority {
+				continue
+			}
+			if req.At.Before(c.effectiveFrom) {
+				continue
+			}
+			if c.effectiveTo != nil && !req.At.Before(*c.effectiveTo) {
+				continue
+			}
+			if c.row.ContextTierThresholdTokens > 0 && *req.ContextInputTotal > c.row.ContextTierThresholdTokens {
+				if c.row.ContextTierThresholdTokens > maxTriggered {
+					maxTriggered = c.row.ContextTierThresholdTokens
+				}
+			}
+		}
+		if best.row.ContextTierThresholdTokens < maxTriggered {
+			return LookupResult{Status: LookupStatusNotFound, CanonicalModel: canonical}, nil
+		}
+	}
+
+	rowCopy := clonePriceRow(best.row)
+	return LookupResult{
+		Status:         LookupStatusMatched,
+		CanonicalModel: canonical,
+		Row:            &rowCopy,
+	}, best
+}
+
+func (r *Resolver) lookupSnapshot(req LookupRequest) (LookupResult, *compiledRow) {
+	activeIdx := r.activeSnapshotIndex(req.At)
+
+	// Walk from the active snapshot backward only when the entire model is
+	// absent from the active snapshot (whole-model-absent fallback).
+	for idx := activeIdx; idx >= 0; idx-- {
+		snap := &r.snapshots[idx]
+		canonical, status := r.resolveModelIn(snap, req.Model, snap.rowsByModel)
+		if status == LookupStatusNotFound {
+			continue
+		}
+		if status == LookupStatusUnpriceable {
+			return LookupResult{
+				Status:         LookupStatusUnpriceable,
+				CanonicalModel: canonical,
+				SnapshotDate:   snap.effectiveDate,
+			}, nil
+		}
+		// Model is present in snap: price ONLY from snap (no fallback to earlier snapshots).
+		return matchInSnapshot(snap, canonical, req)
+	}
+
+	return LookupResult{Status: LookupStatusNotFound}, nil
+}
+
+func matchInSnapshot(snap *compiledSnapshot, canonical string, req LookupRequest) (LookupResult, *compiledRow) {
+	tier := snap.normalizeServiceTier(req.ServiceTier)
+	candidates := snap.rowsByModel[canonical]
+
+	var best *compiledRow
+	for i := range candidates {
+		c := &candidates[i]
+		if c.row.ServiceTier != tier {
+			continue
+		}
+		if c.row.ContextTierThresholdTokens > 0 {
+			if req.ContextInputTotal == nil || *req.ContextInputTotal <= c.row.ContextTierThresholdTokens {
+				continue
+			}
+		}
+		if best == nil || compiledRowBetter(c, best) {
+			best = c
+		}
+	}
+
+	if best == nil {
+		return LookupResult{
+			Status:         LookupStatusNotFound,
+			CanonicalModel: canonical,
+			SnapshotDate:   snap.effectiveDate,
+		}, nil
+	}
+
+	// Cross-tier context guard: if any row of this model in this snapshot at the
+	// winning priority has threshold T > 0 triggered by ContextInputTotal > T,
+	// the requested tier must have a row with threshold >= T; otherwise unpriced.
+	if req.ContextInputTotal != nil {
+		var maxTriggered int64
+		for i := range candidates {
+			c := &candidates[i]
+			if c.row.Priority != best.row.Priority {
+				continue
+			}
+			if c.row.ContextTierThresholdTokens > 0 && *req.ContextInputTotal > c.row.ContextTierThresholdTokens {
+				if c.row.ContextTierThresholdTokens > maxTriggered {
+					maxTriggered = c.row.ContextTierThresholdTokens
+				}
+			}
+		}
+		if best.row.ContextTierThresholdTokens < maxTriggered {
+			return LookupResult{
+				Status:         LookupStatusNotFound,
+				CanonicalModel: canonical,
+				SnapshotDate:   snap.effectiveDate,
+			}, nil
+		}
+	}
+
+	rowCopy := clonePriceRow(best.row)
+	return LookupResult{
+		Status:         LookupStatusMatched,
+		CanonicalModel: canonical,
+		SnapshotDate:   snap.effectiveDate,
+		Row:            &rowCopy,
+	}, best
+}
+
+func (r *Resolver) hasActiveOverrideContextTiers(canonical string, at time.Time) bool {
+	for i := range r.overridesByModel[canonical] {
+		c := &r.overridesByModel[canonical][i]
+		if c.row.Priority < PriorityOverride {
+			continue
+		}
+		if at.Before(c.effectiveFrom) {
+			continue
+		}
+		if c.effectiveTo != nil && !at.Before(*c.effectiveTo) {
+			continue
+		}
+		if c.row.ContextTierThresholdTokens > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Resolver) hasSnapshotContextTiers(snapshotDate, canonical string) bool {
+	for i := range r.snapshots {
+		if r.snapshots[i].effectiveDate != snapshotDate {
+			continue
+		}
+		for j := range r.snapshots[i].rowsByModel[canonical] {
+			if r.snapshots[i].rowsByModel[canonical][j].row.ContextTierThresholdTokens > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (r *Resolver) resolveModelIn(snap *compiledSnapshot, raw string, rows map[string][]compiledRow) (string, LookupStatus) {
+	norm := normalizeModelKey(raw)
+	if norm == "" {
+		return "", LookupStatusNotFound
+	}
+
+	if canonical, status, ok := r.tryResolveExact(snap, norm, rows); ok {
+		return canonical, status
+	}
+
+	// Try stripping snapshot-declared suffixes (e.g. "[1m]").
+	for _, suf := range snap.stripSuffixes {
+		if stripped, ok := strings.CutSuffix(norm, suf); ok {
+			if canonical, status, found := r.tryResolveExact(snap, stripped, rows); found {
+				return canonical, status
+			}
+		}
+	}
+
+	// Try stripping snapshot-declared first-party provider prefixes (and optional suffixes).
+	for _, p := range snap.stripPrefixes {
+		if after, ok := strings.CutPrefix(norm, p); ok {
+			if canonical, status, found := r.tryResolveExact(snap, after, rows); found {
+				return canonical, status
+			}
+			for _, suf := range snap.stripSuffixes {
+				if stripped, hasSuf := strings.CutSuffix(after, suf); hasSuf {
+					if canonical, status, found := r.tryResolveExact(snap, stripped, rows); found {
+						return canonical, status
+					}
+				}
+			}
+		}
+	}
+
+	return "", LookupStatusNotFound
+}
+
+func (r *Resolver) tryResolveExact(snap *compiledSnapshot, name string, rows map[string][]compiledRow) (string, LookupStatus, bool) {
+	if _, isUnpriceable := snap.unpriceable[name]; isUnpriceable {
+		return name, LookupStatusUnpriceable, true
+	}
+	if target, ok := r.extraAliases[name]; ok {
+		if _, hasRows := rows[target]; hasRows {
+			return target, LookupStatusMatched, true
+		}
+	}
+	if _, hasRows := rows[name]; hasRows {
+		return name, LookupStatusMatched, true
+	}
+	if target, ok := snap.aliases[name]; ok {
+		if _, hasRows := rows[target]; hasRows {
+			return target, LookupStatusMatched, true
+		}
+	}
+	return "", LookupStatusNotFound, false
+}
+
+func (cs *compiledSnapshot) normalizeServiceTier(tier string) string {
+	t := strings.ToLower(strings.TrimSpace(tier))
+	if mapped, ok := cs.serviceTierSynonyms[t]; ok {
+		return mapped
+	}
+	if t == "" {
+		return ServiceTierDefault
+	}
+	return t
+}
+
+func compiledRowBetter(a, b *compiledRow) bool {
+	if a.row.Priority != b.row.Priority {
+		return a.row.Priority > b.row.Priority
+	}
+	if a.row.ContextTierThresholdTokens != b.row.ContextTierThresholdTokens {
+		return a.row.ContextTierThresholdTokens > b.row.ContextTierThresholdTokens
+	}
+	return a.effectiveFrom.After(b.effectiveFrom)
+}
+
+func compileSnapshotRow(row PriceRow) (compiledRow, error) {
+	if err := validatePriceRowFields(row); err != nil {
+		return compiledRow{}, err
+	}
+	return compileRates(row, time.Time{}, nil)
+}
+
+func compileOverrideRow(row PriceRow) (compiledRow, error) {
+	from, to, err := validateOverrideRow(row)
+	if err != nil {
+		return compiledRow{}, err
+	}
+	return compileRates(row, from, to)
+}
+
+func compileRates(row PriceRow, from time.Time, to *time.Time) (compiledRow, error) {
+	inRat, err := ParseDecimal(row.InputPer1M)
+	if err != nil {
+		return compiledRow{}, err
+	}
+	outRat, err := ParseDecimal(row.OutputPer1M)
+	if err != nil {
+		return compiledRow{}, err
+	}
+	cr := compiledRow{
+		row:           clonePriceRow(row),
+		effectiveFrom: from,
+		effectiveTo:   to,
+		inputPer1M:    inRat,
+		outputPer1M:   outRat,
+	}
+	if row.CacheReadPer1M != nil {
+		v, err := ParseDecimal(*row.CacheReadPer1M)
+		if err != nil {
+			return compiledRow{}, err
+		}
+		cr.cacheReadPer1M = v
+	}
+	if row.CacheWrite5mPer1M != nil {
+		v, err := ParseDecimal(*row.CacheWrite5mPer1M)
+		if err != nil {
+			return compiledRow{}, err
+		}
+		cr.cacheWrite5m1M = v
+	}
+	if row.CacheWrite1hPer1M != nil {
+		v, err := ParseDecimal(*row.CacheWrite1hPer1M)
+		if err != nil {
+			return compiledRow{}, err
+		}
+		cr.cacheWrite1h1M = v
+	}
+	if row.SpeedMultiplier != nil {
+		v, err := ParseDecimal(*row.SpeedMultiplier)
+		if err != nil {
+			return compiledRow{}, err
+		}
+		cr.speedMultiplier = v
+	}
+	return cr, nil
+}
+
+func checkOverlaps(rowsByModel map[string][]compiledRow) error {
+	type key struct {
+		tier      string
+		threshold int64
+		priority  int
+	}
+	for model, rows := range rowsByModel {
+		grouped := make(map[key][]compiledRow)
+		for _, r := range rows {
+			k := key{
+				tier:      r.row.ServiceTier,
+				threshold: r.row.ContextTierThresholdTokens,
+				priority:  r.row.Priority,
+			}
+			grouped[k] = append(grouped[k], r)
+		}
+		for k, list := range grouped {
+			if len(list) < 2 {
+				continue
+			}
+			sort.Slice(list, func(i, j int) bool {
+				return list[i].effectiveFrom.Before(list[j].effectiveFrom)
+			})
+			for i := 1; i < len(list); i++ {
+				prev := list[i-1]
+				curr := list[i]
+				if prev.effectiveTo == nil || prev.effectiveTo.After(curr.effectiveFrom) {
+					return fmt.Errorf("pricing: overlapping effective ranges for (%s, tier=%s, threshold=%d, priority=%d)",
+						model, k.tier, k.threshold, k.priority)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func clonePriceRow(r PriceRow) PriceRow {
+	out := r
+	out.EffectiveTo = cloneStringPtr(r.EffectiveTo)
+	out.CacheReadPer1M = cloneStringPtr(r.CacheReadPer1M)
+	out.CacheWrite5mPer1M = cloneStringPtr(r.CacheWrite5mPer1M)
+	out.CacheWrite1hPer1M = cloneStringPtr(r.CacheWrite1hPer1M)
+	out.SpeedMultiplier = cloneStringPtr(r.SpeedMultiplier)
+	return out
+}
+
+func cloneStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
