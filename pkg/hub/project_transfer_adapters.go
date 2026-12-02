@@ -596,15 +596,24 @@ func (s *Server) validatePlannedSkills(plan *projecttransfer.ImportPlan) {
 func (s *Server) validatePlannedSkillInjections(plan *projecttransfer.ImportPlan) {
 	seen := make(map[string]bool, len(plan.SkillInjections))
 	for _, si := range plan.SkillInjections {
-		if seen[si.URI] {
+		normalized, err := api.NormalizeSkillURI(si.URI)
+		if err != nil {
 			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
 				ItemID:  "skill-injection/" + si.URI,
 				Code:    ErrCodeValidationError,
-				Message: fmt.Sprintf("duplicate skill injection URI %q", si.URI),
+				Message: fmt.Sprintf("invalid skill injection URI: %v", err),
 			})
 			continue
 		}
-		seen[si.URI] = true
+		if seen[normalized] {
+			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+				ItemID:  "skill-injection/" + normalized,
+				Code:    ErrCodeValidationError,
+				Message: fmt.Sprintf("duplicate skill injection URI %q", normalized),
+			})
+			continue
+		}
+		seen[normalized] = true
 	}
 }
 

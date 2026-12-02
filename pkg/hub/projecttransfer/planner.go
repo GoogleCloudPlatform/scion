@@ -395,12 +395,10 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 				Name: si.URI,
 				Mode: "full",
 			})
-			if !strings.HasPrefix(si.URI, api.PlatformSkillScheme+"://") {
-				if u, parseErr := api.ParseSkillURI(si.URI); parseErr == nil && u.Scope == "project" && u.ScopeID == "" {
-					if !bundledSkillSatisfiesVersion(bundledSkills[u.Name], u.Version) {
-						plan.Warnings = append(plan.Warnings,
-							fmt.Sprintf("skill injection %q does not resolve to any bundled version of skill %q", si.URI, u.Name))
-					}
+			if u, parseErr := api.ParseSkillURI(si.URI); parseErr == nil && u.Scope == "project" && u.ScopeID == "" {
+				if !bundledSkillSatisfiesVersion(bundledSkills[u.Name], u.Version) {
+					plan.Warnings = append(plan.Warnings,
+						fmt.Sprintf("skill injection %q does not resolve to any bundled version of skill %q", si.URI, u.Name))
 				}
 			}
 		}

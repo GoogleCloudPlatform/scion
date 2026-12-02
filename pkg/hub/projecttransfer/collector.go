@@ -826,9 +826,6 @@ func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewr
 	if trimmed == "" {
 		return "", false, "empty skill injection URI was omitted"
 	}
-	if strings.HasPrefix(trimmed, api.PlatformSkillScheme+"://") {
-		return trimmed, true, ""
-	}
 	// GitHub skill sources (gh:// and https://github.com/...) are not portable
 	// in v1; omit with an accurate warning and never echo query tokens.
 	lower := strings.ToLower(trimmed)
@@ -840,17 +837,21 @@ func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewr
 	// Strip any authority userinfo (skill://user:pass@host/...) before parsing
 	// or exporting so embedded credentials can never leak into a bundle (S12).
 	sanitized := stripSkillURIUserinfo(trimmed)
-	u, err := api.ParseSkillURI(sanitized)
+	normalized, err := api.NormalizeSkillURI(sanitized)
+	if err != nil {
+		return "", false, fmt.Sprintf("unsupported or unparseable skill injection URI was omitted: %v", err)
+	}
+	u, err := api.ParseSkillURI(normalized)
 	if err != nil {
 		return "", false, fmt.Sprintf("unparseable skill injection URI was omitted: %v", err)
 	}
 	switch u.Scope {
 	case "user":
-		return "", false, fmt.Sprintf("user-scoped skill injection %q is not portable and was omitted", sanitized)
+		return "", false, fmt.Sprintf("user-scoped skill injection %q is not portable and was omitted", normalized)
 	case "project":
 		ownProject := u.ScopeID == "" || u.ScopeID == project.ID || (project.Slug != "" && u.ScopeID == project.Slug)
 		if !ownProject {
-			return "", false, fmt.Sprintf("skill injection %q references another project and was omitted", sanitized)
+			return "", false, fmt.Sprintf("skill injection %q references another project and was omitted", normalized)
 		}
 		out := "skill://project/" + u.Name
 		if u.Version != "" && u.Version != "latest" {
@@ -859,8 +860,8 @@ func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewr
 		return out, false, ""
 	default:
 		// Global, registry, or search-order URIs are external and kept verbatim
-		// (with any authority userinfo already stripped).
-		return sanitized, true, ""
+		// (normalized, with any authority userinfo already stripped).
+		return normalized, true, ""
 	}
 }
 

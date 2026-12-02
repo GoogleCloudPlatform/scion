@@ -493,6 +493,47 @@ skillInjections:
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
+			name: "scion-platform skillInjection URI required",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: scion-platform://scion/builtin
+    optional: false
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "scion-platform skillInjection URI optional",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: scion-platform://scion/builtin
+    optional: true
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "malformed scion-platform skillInjection URI",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: "scion-platform://../../ anything goes ?token=x#frag"
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
 			name: "file requiredSecret with dotdot target",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1

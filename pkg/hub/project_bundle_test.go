@@ -1143,6 +1143,8 @@ func TestProjectBundle_FullRoundTrip_ACF1(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, skills.Items, 1)
 	assert.Equal(t, "lint-helper", skills.Items[0].Slug)
+	assert.Equal(t, DevUserID, skills.Items[0].CreatedBy)
+	assert.Equal(t, DevUserID, skills.Items[0].UpdatedBy)
 	vers, err := s2.ListSkillVersions(ctx, skills.Items[0].ID, store.SkillVersionFilter{}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, vers.Items, 1)
@@ -2126,4 +2128,59 @@ func TestProjectBundle_PreservesHubRoleDefaultsWithSettings_R1(t *testing.T) {
 	var sysPlan projecttransfer.ImportPlan
 	require.NoError(t, json.NewDecoder(drySysOne.Body).Decode(&sysPlan))
 	require.NotEmpty(t, sysPlan.Violations, "SYSTEMONE_INSTANCE_* env var must be refused in dry run")
+}
+
+// TestProjectBundle_SkillInjectionNormalization_R1 verifies that unsupported
+// skill-injection schemes (including scion-platform:// optional/required and
+// malformed traversal URIs rejected by api.NormalizeSkillURI) are refused at
+// read/dry-run time and never written by a real import.
+func TestProjectBundle_SkillInjectionNormalization_R1(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	cases := []struct {
+		name     string
+		uri      string
+		optional bool
+	}{
+		{"platform_required", "scion-platform://scion/builtin", false},
+		{"platform_optional", "scion-platform://scion/builtin", true},
+		{"platform_malformed", "scion-platform://../../ anything goes ?token=x#frag", false},
+	}
+
+	// 1. Direct validatePlannedSkillInjections check.
+	plan := &projecttransfer.ImportPlan{}
+	for _, tc := range cases {
+		plan.SkillInjections = append(plan.SkillInjections, projectbundle.SkillInjectionEntry{
+			URI: tc.uri, Optional: tc.optional,
+		})
+	}
+	srv.validatePlannedSkillInjections(plan)
+	require.Len(t, plan.Violations, len(cases), "every NormalizeSkillURI-rejected URI must produce a plan violation")
+
+	// 2. End-to-end HTTP refusal (dryRun + real import) with raw crafted archive.
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manifestYAML := fmt.Sprintf("apiVersion: scion.dev/v1alpha1\nkind: ProjectTemplateBundle\nmetadata:\n  name: bad-inj\nskillInjections:\n  - uri: %q\n    optional: %t\n", tc.uri, tc.optional)
+			var tgzBuf bytes.Buffer
+			gzw := gzip.NewWriter(&tgzBuf)
+			tw := tar.NewWriter(gzw)
+			require.NoError(t, tw.WriteHeader(&tar.Header{
+				Name: "bad-inj/scion-project.yaml", Mode: 0o644, Size: int64(len(manifestYAML)), Typeflag: tar.TypeReg,
+			}))
+			_, err := tw.Write([]byte(manifestYAML))
+			require.NoError(t, err)
+			require.NoError(t, tw.Close())
+			require.NoError(t, gzw.Close())
+
+			dryRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, tgzBuf.Bytes(), "")
+			assert.Equal(t, http.StatusUnprocessableEntity, dryRec.Code, dryRec.Body.String())
+
+			slug := "refused-inj-" + strings.ReplaceAll(tc.name, "_", "-")
+			realRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{Name: "Refused", Slug: slug}, tgzBuf.Bytes(), "")
+			assert.Equal(t, http.StatusUnprocessableEntity, realRec.Code, realRec.Body.String())
+			_, err = s.GetProjectBySlug(ctx, slug)
+			assert.ErrorIs(t, err, store.ErrNotFound, "real import must write nothing for rejected skill injection URI")
+		})
+	}
 }

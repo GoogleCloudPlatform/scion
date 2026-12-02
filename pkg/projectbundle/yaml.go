@@ -349,17 +349,17 @@ func validateManifest(m *Manifest, l Limits) error {
 			return newError(ErrCodeInvalidBundle, ManifestFilename,
 				fmt.Sprintf("skillInjections[%d] is missing required field uri", i), nil)
 		}
-		if seenInjectionURIs[si.URI] {
+		normalized, err := api.NormalizeSkillURI(si.URI)
+		if err != nil {
 			return newError(ErrCodeInvalidBundle, ManifestFilename,
-				fmt.Sprintf("duplicate skillInjection uri %q", si.URI), nil)
+				fmt.Sprintf("skillInjections[%d] has invalid uri: %v", i, err), nil)
 		}
-		seenInjectionURIs[si.URI] = true
-		if !strings.HasPrefix(si.URI, api.PlatformSkillScheme+"://") {
-			if _, err := api.ParseSkillURI(si.URI); err != nil {
-				return newError(ErrCodeInvalidBundle, ManifestFilename,
-					fmt.Sprintf("skillInjections[%d] has invalid uri %q: %v", i, si.URI, err), nil)
-			}
+		if seenInjectionURIs[normalized] {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("duplicate skillInjection uri %q", normalized), nil)
 		}
+		seenInjectionURIs[normalized] = true
+		m.SkillInjections[i].URI = normalized
 	}
 
 	seenEnvKeys := make(map[string]bool, len(m.EnvVars))

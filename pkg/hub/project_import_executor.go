@@ -649,6 +649,7 @@ func (s *Server) importProjectSkills(
 			Tags:          append([]string(nil), ps.Entry.Tags...),
 			OwnerID:       callerID,
 			CreatedBy:     callerID,
+			UpdatedBy:     callerID,
 			StoragePath:   storagePath,
 			StorageBucket: stor.Bucket(),
 			StorageURI:    storage.StorageURIForPath(stor.Bucket(), storagePath),
@@ -749,16 +750,18 @@ func (s *Server) importProjectSkillInjections(
 	return nil
 }
 
-// rebindSkillInjectionForImport rewrites scope-relative project URIs
-// (skill://project/<name>[@<version>]) to bind explicitly to the newly imported
-// project's ID, leaving external URIs verbatim.
+// rebindSkillInjectionForImport normalizes rawURI via api.NormalizeSkillURI
+// and rewrites scope-relative project URIs (skill://project/<name>[@<version>])
+// to bind explicitly to the newly imported project's ID, leaving external URIs
+// normalized.
 func rebindSkillInjectionForImport(rawURI, newProjectID string) string {
-	if strings.HasPrefix(rawURI, api.PlatformSkillScheme+"://") {
-		return rawURI
-	}
-	u, err := api.ParseSkillURI(rawURI)
+	normalized, err := api.NormalizeSkillURI(rawURI)
 	if err != nil {
 		return rawURI
+	}
+	u, err := api.ParseSkillURI(normalized)
+	if err != nil {
+		return normalized
 	}
 	if u.Scope == "project" && u.ScopeID == "" {
 		out := "skill://project/" + newProjectID + "/" + u.Name
@@ -767,7 +770,7 @@ func rebindSkillInjectionForImport(rawURI, newProjectID string) string {
 		}
 		return out
 	}
-	return rawURI
+	return normalized
 }
 
 func (s *Server) importProjectEnvVars(
