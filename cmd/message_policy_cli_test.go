@@ -133,22 +133,22 @@ func TestMessagePolicyCLI_CreateListGetDelete_TextAndJSON(t *testing.T) {
 
 	samplePolicy := hubclient.MessagePolicyResponse{
 		MessagePolicy: store.MessagePolicy{
-			ID:                "pol-uuid-1",
-			ProjectID:         "proj-1",
-			Name:              "no-prose-choices",
-			Description:       "Forbid prose choices",
-			Enabled:           true,
-			Mode:              "enforce",
-			Scope:             store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
-			OnFailed:          "reject",
-			RejectReason:      "Prose choices are not permitted.",
-			RejectRemediation: "Revise the message.",
-			Revision:          1,
-			CreatedAt:         now,
-			UpdatedAt:         now,
+			ID:          "pol-uuid-1",
+			ProjectID:   "proj-1",
+			Name:        "no-prose-choices",
+			Description: "Forbid prose choices",
+			Enabled:     true,
+			Mode:        "enforce",
+			Scope:       store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
+			OnFailed:    "reject",
+			Revision:    1,
+			CreatedAt:   now,
+			UpdatedAt:   now,
 		},
-		Steps:    sampleSteps,
-		Coverage: cov,
+		Steps:             sampleSteps,
+		RejectReason:      "Prose choices are not permitted.",
+		RejectRemediation: "Revise the message.",
+		Coverage:          cov,
 	}
 
 	installMockMessagePolicyServer(t, func(w http.ResponseWriter, r *http.Request) {
