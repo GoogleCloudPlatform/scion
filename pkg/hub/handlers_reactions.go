@@ -70,6 +70,10 @@ func (s *Server) recordMessageRecipient(ctx context.Context, messageID, agentID,
 	}
 }
 
+// reactionPushedEntry reports one notice recipient. State is the state at
+// response time: "pending" for a notice delivered in the background after the
+// response, "failed" for an unreachable (stopped/suspended) agent, and
+// "unauthorized"/"throttled" for filtered recipients.
 type reactionPushedEntry struct {
 	Agent string `json:"agent"`
 	State string `json:"state"`
@@ -115,7 +119,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 
 	if !s.experimentEnabled(experiments.ChatReactions) {
 		writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled,
-			"experiment_disabled: "+experiments.ChatReactions+" is off; chat reactions are not enabled on this hub", nil)
+			experiments.ChatReactions+" is off; chat reactions are not enabled on this hub", nil)
 		return
 	}
 
@@ -412,6 +416,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		return
 	}
 
+	var noticeJobs []reactionNoticeJob
 	pushed := make([]reactionPushedEntry, 0, len(unauthorizedPushed)+len(change.ThrottledRecipients)+len(change.NoticeRows))
 	if change.Changed {
 		pushed = append(pushed, unauthorizedPushed...)
@@ -424,16 +429,30 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		for _, noticeRow := range change.NoticeRows {
 			s.logMessageEnteredPending(pendingPathReactionNotice, noticeRow)
 			ag := recipientAgents[noticeRow.RecipientID]
-			ev := &webchat.ReactionEventRecord{
-				MessageID:       noticeRow.ID,
-				EventID:         change.HistoryMessageID,
-				TargetMessageID: targetMsg.ID,
-				Emoji:           glyph,
-				Op:              string(op),
-				ActorKind:       actor.Kind,
-				ActorID:         actor.ID,
+			state := store.MessageDispatchPending
+			// A user-stopped or user-suspended recipient is refused here, as
+			// an ordinary chat send refuses it; an agent the hub can wake is
+			// not refused. The refusal is synchronous so pushed[] reports it.
+			if unreachable, why := s.isAgentUnreachable(ag); unreachable && !s.canAutoWakeActionAsker(ctx, ag) {
+				fctx, fcancel := finalizationContext(ctx)
+				_ = s.markFailed(fctx, noticeRow.ID, agentUnreachableReason(why))
+				fcancel()
+				state = store.MessageDispatchFailed
+			} else {
+				noticeJobs = append(noticeJobs, reactionNoticeJob{
+					agent: ag,
+					row:   noticeRow,
+					event: &webchat.ReactionEventRecord{
+						MessageID:       noticeRow.ID,
+						EventID:         change.HistoryMessageID,
+						TargetMessageID: targetMsg.ID,
+						Emoji:           glyph,
+						Op:              string(op),
+						ActorKind:       actor.Kind,
+						ActorID:         actor.ID,
+					},
+				})
 			}
-			state := s.deliverReactionNotice(ctx, conv, ag, noticeRow, ev)
 			pushed = append(pushed, reactionPushedEntry{
 				Agent: reactionAgentLabel(ag, noticeRow.RecipientID),
 				State: state,
@@ -469,6 +488,40 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		Pushed:           pushed,
 	}
 	writeJSON(w, http.StatusOK, resp)
+
+	// Notices are delivered after the response: a slow or unreachable broker
+	// must not delay the committed write's response or its SSE update. The
+	// rows are already persisted pending; a hub that cannot start the work
+	// (shutting down) leaves them for the stuck-pending sweep.
+	s.dispatchReactionNoticesAsync(conv, noticeJobs)
+}
+
+// reactionNoticeJob is one persisted pending notice row awaiting delivery.
+type reactionNoticeJob struct {
+	agent *store.Agent
+	row   *store.Message
+	event *webchat.ReactionEventRecord
+}
+
+// dispatchReactionNoticesAsync delivers each notice on its own tracked
+// background goroutine (joined at shutdown with the auto-wake work), so
+// recipients behind an unreachable broker do not wait on one another.
+func (s *Server) dispatchReactionNoticesAsync(conv *store.Conversation, jobs []reactionNoticeJob) {
+	for _, job := range jobs {
+		started := s.autoWakeWork.goTracked(func(ctx context.Context) {
+			// Delivery is best effort: a panic must not take the hub down.
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("reactions: panic delivering reaction notice",
+						"message_id", job.row.ID, "panic_type", fmt.Sprintf("%T", r))
+				}
+			}()
+			s.deliverReactionNotice(ctx, conv, job.agent, job.row, job.event)
+		})
+		if !started {
+			slog.Warn("reactions: hub shutting down; notice left pending", "message_id", job.row.ID)
+		}
+	}
 }
 
 // authorizeAgentDMPeer mirrors authorizeDMPeer for an agent caller in a direct
@@ -550,7 +603,7 @@ func (s *Server) handleGetConversationMessageReactions(w http.ResponseWriter, r 
 
 	if !s.experimentEnabled(experiments.ChatReactions) {
 		writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled,
-			"experiment_disabled: "+experiments.ChatReactions+" is off; chat reactions are not enabled on this hub", nil)
+			experiments.ChatReactions+" is off; chat reactions are not enabled on this hub", nil)
 		return
 	}
 
@@ -684,6 +737,7 @@ func (s *Server) noteMessageReactions(ctx context.Context, viewer Identity, item
 			}
 		}
 
+		userNames := &reactionUserNameCache{ctx: ctx, s: s}
 		for i := range items {
 			ev, ok := events[items[i].ID]
 			if !ok {
@@ -702,11 +756,37 @@ func (s *Server) noteMessageReactions(ctx context.Context, viewer Identity, item
 				tMsg.ConversationID == items[i].ConversationID &&
 				extsOK && (exts[ev.TargetMessageID] == nil || exts[ev.TargetMessageID].DeletedAt == nil) {
 				view.TargetSender = tMsg.Sender
+				if strings.HasPrefix(tMsg.Sender, "user:") && tMsg.SenderID != "" {
+					view.TargetSenderName = userNames.name(tMsg.SenderID)
+				}
 				view.TargetExcerpt = truncateReactionExcerpt(tMsg.Msg, reactionTargetExcerptMaxRunes)
 			}
 			items[i].ReactionEvent = view
 		}
 	}
+}
+
+// reactionUserNameCache resolves user display names once per distinct user
+// within one read.
+type reactionUserNameCache struct {
+	ctx   context.Context
+	s     *Server
+	names map[string]string
+}
+
+func (c *reactionUserNameCache) name(userID string) string {
+	if n, ok := c.names[userID]; ok {
+		return n
+	}
+	if c.names == nil {
+		c.names = make(map[string]string)
+	}
+	n := ""
+	if u, err := c.s.store.GetUser(c.ctx, userID); err == nil && u != nil {
+		n = u.DisplayName
+	}
+	c.names[userID] = n
+	return n
 }
 
 // enrichReactionSummaries fills shortcode names and resolves live display names

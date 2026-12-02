@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -1624,6 +1625,10 @@ type dispatchedReactionNotice struct {
 
 type reactionNoticeSpyDispatcher struct {
 	noopDispatcher
+	// srv, when set, makes take wait for background reaction-notice delivery
+	// (notices are dispatched after the response).
+	srv      *Server
+	t        *testing.T
 	mu       sync.Mutex
 	messages []dispatchedReactionNotice
 }
@@ -1651,7 +1656,18 @@ func (d *reactionNoticeSpyDispatcher) DispatchAgentMessage(_ context.Context, ag
 	return nil
 }
 
+// waitReactionNoticeWork blocks until the server's background notice delivery
+// is idle.
+func waitReactionNoticeWork(t *testing.T, srv *Server) {
+	t.Helper()
+	require.Eventually(t, func() bool { return srv.autoWakeWork.runningCount() == 0 },
+		10*time.Second, 5*time.Millisecond, "background reaction notice delivery did not finish")
+}
+
 func (d *reactionNoticeSpyDispatcher) take() []dispatchedReactionNotice {
+	if d.srv != nil {
+		waitReactionNoticeWork(d.t, d.srv)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := append([]dispatchedReactionNotice(nil), d.messages...)
@@ -1702,7 +1718,7 @@ func TestChatReactions_PushRecipients_DMThreadsMentionsSelfAndUnauthorized(t *te
 	ctx := context.Background()
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
-	spy := &reactionNoticeSpyDispatcher{}
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetDispatcher(spy)
 
 	defaultAg := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "default-bot", store.MessageModeProject)
@@ -1735,7 +1751,7 @@ func TestChatReactions_PushRecipients_DMThreadsMentionsSelfAndUnauthorized(t *te
 	require.True(t, ch1.Changed)
 	require.Len(t, ch1.Pushed, 1)
 	assert.Equal(t, defaultAg.Slug, ch1.Pushed[0].Agent)
-	assert.Equal(t, store.MessageDispatchDispatched, ch1.Pushed[0].State)
+	assert.Equal(t, store.MessageDispatchPending, ch1.Pushed[0].State, "pushed reports the state at response time")
 	notices := spy.noticesForType(messages.TypeReactionNotice)
 	require.Len(t, notices, 1)
 	assert.Equal(t, defaultAg.ID, notices[0].AgentID)
@@ -1861,7 +1877,7 @@ func TestChatReactions_PushAddRemoveNoopAndFlapThrottle(t *testing.T) {
 	ctx := context.Background()
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
-	spy := &reactionNoticeSpyDispatcher{}
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetDispatcher(spy)
 
 	ag := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "throttle-bot", store.MessageModeProject)
@@ -1927,7 +1943,7 @@ func TestChatReactions_HeldNoticeRedriveAndDeletedExcerptOmission(t *testing.T) 
 	ctx := context.Background()
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
-	spy := &reactionNoticeSpyDispatcher{}
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetDispatcher(spy)
 
 	ag := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "redrive-bot", store.MessageModeProject)
@@ -1968,7 +1984,7 @@ func TestChatReactions_HeldNoticeRedriveAndDeletedExcerptOmission(t *testing.T) 
 	var ch1 reactionChangeResponse
 	require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &ch1))
 	require.Len(t, ch1.Pushed, 1)
-	assert.Equal(t, store.MessageDispatchAwaitingSession, ch1.Pushed[0].State)
+	assert.Equal(t, store.MessageDispatchPending, ch1.Pushed[0].State)
 	assert.Empty(t, spy.noticesForType(messages.TypeReactionNotice), "held notice must not dispatch before redrive")
 
 	// Verify the persisted notice row is awaiting_session and carries no target content in stored Msg.
@@ -2058,7 +2074,7 @@ func TestChatReactions_NoticesExcludedFromCanonicalWatchAndWebHistory(t *testing
 	ctx := context.Background()
 	f := setupReactionTest(t)
 	setReactionAndWatchExperiments(t, f.srv)
-	spy := &reactionNoticeSpyDispatcher{}
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetDispatcher(spy)
 
 	ag := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "filter-bot", store.MessageModeProject)
@@ -2346,7 +2362,7 @@ func TestChatReactions_PushRecipients_EndToEndSendPaths(t *testing.T) {
 	ctx := context.Background()
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
-	spy := &reactionNoticeSpyDispatcher{}
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetDispatcher(spy)
 
 	senderAg := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "sender-bot", store.MessageModeProject)
@@ -2533,7 +2549,7 @@ func TestChatReactions_NoticeFailureSkipsSenderWarnings(t *testing.T) {
 	// the dispatcher (dispatchMarkedAgentMessage), not the event bus.
 	bus := eventbus.NewInProcessEventBus(slog.Default())
 	t.Cleanup(func() { _ = bus.Close() })
-	dispSpy := &reactionNoticeSpyDispatcher{}
+	dispSpy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetMessageBrokerProxy(NewMessageBrokerProxy(bus, f.s, pub, func() AgentDispatcher { return dispSpy }, slog.Default()))
 
 	// Subscribe to the actual subject PublishUserMessage emits on for an agent-addressed
@@ -2591,7 +2607,7 @@ func TestChatReactions_NoticesExcludedFromInteragentPanel(t *testing.T) {
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
 
-	spy := &reactionNoticeSpyDispatcher{}
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetDispatcher(spy)
 
 	agA := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "interagent-a", store.MessageModeProject)
@@ -2677,7 +2693,7 @@ func TestChatReactions_FallbackExcludesFailedAndNoRecipientTargets(t *testing.T)
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
 
-	spy := &reactionNoticeSpyDispatcher{}
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetDispatcher(spy)
 
 	ag := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "fallback-target-bot", store.MessageModeProject)
@@ -2865,7 +2881,7 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
 
-	spy := &reactionNoticeSpyDispatcher{}
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
 	f.srv.SetDispatcher(spy)
 
 	doAsAgent := func(ag *store.Agent, method, path string) *httptest.ResponseRecorder {
@@ -3025,7 +3041,7 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &openResp))
 	require.Len(t, openResp.Pushed, 1)
 	assert.Equal(t, openSender.Slug, openResp.Pushed[0].Agent)
-	assert.Equal(t, store.MessageDispatchDispatched, openResp.Pushed[0].State)
+	assert.Equal(t, store.MessageDispatchPending, openResp.Pushed[0].State)
 	openNotices := spy.noticesForType(messages.TypeReactionNotice)
 	require.Len(t, openNotices, 1)
 	assert.Equal(t, openSender.ID, openNotices[0].AgentID)
@@ -3056,4 +3072,167 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 	assert.Equal(t, "unauthorized", closedResp.Pushed[0].State)
 	assert.Empty(t, spy.noticesForType(messages.TypeReactionNotice),
 		"agent reactor must not dispatch reaction notice to an agent it may not message")
+}
+
+// reactionBlockingDispatcher blocks every message dispatch until release is
+// closed (or the dispatch context ends), then fails it: a stand-in for
+// recipients behind an unreachable broker.
+type reactionBlockingDispatcher struct {
+	noopDispatcher
+	release chan struct{}
+	started chan string
+}
+
+func (d *reactionBlockingDispatcher) DispatchAgentMessage(ctx context.Context, agent *store.Agent, _ string, _ bool, _ *messages.StructuredMessage) error {
+	d.started <- agent.ID
+	select {
+	case <-d.release:
+	case <-ctx.Done():
+	}
+	return errors.New("broker unreachable after deadline")
+}
+
+func TestChatReactions_WriteDoesNotWaitOnNoticeDelivery(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	f.srv.SetEventPublisher(pub)
+	evCh, unsub := pub.Subscribe(">")
+	defer unsub()
+
+	disp := &reactionBlockingDispatcher{release: make(chan struct{}), started: make(chan string, 8)}
+	f.srv.SetDispatcher(disp)
+	t.Cleanup(func() {
+		select {
+		case <-disp.release:
+		default:
+			close(disp.release)
+		}
+		waitReactionNoticeWork(t, f.srv)
+	})
+
+	ag1 := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "slow-bot-1", store.MessageModeProject)
+	ag2 := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "slow-bot-2", store.MessageModeProject)
+	target := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.bob.Email,
+		SenderID:       f.bob.ID,
+		Recipient:      "thread:" + f.topicID,
+		Msg:            "@slow-bot-1 @slow-bot-2 status?",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchDispatched,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		ThreadID:       f.topicID,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, target))
+	rs := webchat.MessageReactionStoreFrom(f.wcs)
+	require.NotNil(t, rs)
+	require.NoError(t, rs.RecordMessageRecipients(ctx, target.ID, []webchat.MessageRecipient{
+		{MessageID: target.ID, AgentID: ag1.ID, Via: "mention"},
+		{MessageID: target.ID, AgentID: ag2.ID, Via: "mention"},
+	}))
+
+	begin := time.Now()
+	rec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+target.ID+"/reactions/+1", nil)
+	elapsed := time.Since(begin)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Less(t, elapsed, 5*time.Second, "the write must not wait on notice delivery")
+
+	var resp reactionChangeResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Pushed, 2)
+	for _, p := range resp.Pushed {
+		assert.Equal(t, store.MessageDispatchPending, p.State)
+	}
+
+	// The SSE update was published while delivery is still blocked.
+	sawSSE := false
+drain:
+	for {
+		select {
+		case ev := <-evCh:
+			if strings.HasSuffix(ev.Subject, ".chat.message.reactions") {
+				sawSSE = true
+			}
+		default:
+			break drain
+		}
+	}
+	assert.True(t, sawSSE, "reactions SSE event must be published before notices are delivered")
+
+	// Both deliveries run concurrently, and each row still settles.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-disp.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("notice delivery did not start in the background for every recipient")
+		}
+	}
+	close(disp.release)
+	waitReactionNoticeWork(t, f.srv)
+	all, err := f.s.ListMessages(ctx, store.MessageFilter{ConversationID: f.conv.ID}, store.ListOptions{Limit: 100})
+	require.NoError(t, err)
+	notices := 0
+	for _, m := range all.Items {
+		if m.Type == messages.TypeReactionNotice {
+			notices++
+			assert.Equal(t, store.MessageDispatchFailed, m.DispatchState)
+		}
+	}
+	assert.Equal(t, 2, notices)
+}
+
+func TestChatReactions_NoticeToStoppedOrSuspendedAgentIsRefused(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+	spy := &reactionNoticeSpyDispatcher{srv: f.srv, t: t}
+	f.srv.SetDispatcher(spy)
+
+	for _, phase := range []state.Phase{state.PhaseStopped, state.PhaseSuspended} {
+		t.Run(string(phase), func(t *testing.T) {
+			ag := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "gone-bot-"+string(phase), store.MessageModeProject)
+			require.NoError(t, f.s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(phase)}))
+			target := &store.Message{
+				ID:             api.NewUUID(),
+				ProjectID:      f.project.ID,
+				Sender:         "agent:" + ag.Slug,
+				SenderID:       ag.ID,
+				Recipient:      "thread:" + f.topicID,
+				Msg:            "posted before stop",
+				Type:           messages.TypeChat,
+				DispatchState:  store.MessageDispatchNoRecipient,
+				Channel:        "web",
+				ConversationID: f.conv.ID,
+			}
+			require.NoError(t, f.s.CreateMessage(ctx, target))
+
+			rec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+				"/api/v1/conversations/"+f.conv.ID+"/messages/"+target.ID+"/reactions/+1", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var resp reactionChangeResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			require.Len(t, resp.Pushed, 1)
+			assert.Equal(t, store.MessageDispatchFailed, resp.Pushed[0].State)
+
+			assert.Empty(t, spy.noticesForType(messages.TypeReactionNotice), "an unreachable agent must not be dispatched to")
+			all, err := f.s.ListMessages(ctx, store.MessageFilter{ConversationID: f.conv.ID, AgentID: ag.ID}, store.ListOptions{Limit: 100})
+			require.NoError(t, err)
+			var row *store.Message
+			for i := range all.Items {
+				if all.Items[i].Type == messages.TypeReactionNotice {
+					row = &all.Items[i]
+				}
+			}
+			require.NotNil(t, row)
+			assert.Equal(t, store.MessageDispatchFailed, row.DispatchState)
+			require.NotNil(t, row.DispatchFailureReason)
+			assert.Equal(t, agentUnreachableReason(string(phase)), *row.DispatchFailureReason)
+		})
+	}
 }
