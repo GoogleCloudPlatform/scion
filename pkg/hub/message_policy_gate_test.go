@@ -2167,6 +2167,7 @@ func TestMessagePolicyGate_DeriveH2FactSnapshot_Classification(t *testing.T) {
 			routing: &routingResult{
 				Recipient:   "user:alice@example.com",
 				RecipientID: "t-conv",
+				ThreadID:    "t-conv",
 			},
 		})
 		assert.Equal(t, messagepolicy.SurfaceAgentToConversation, groupByThread.surface)

@@ -99,6 +99,7 @@ func TestUserMeInboxSummary_DecisionsFlagOffAndParity(t *testing.T) {
 	p1MsgID, p1 := seedPrompt(f.projA, dmKeyA, "user:"+f.member, f.agentA,
 		`[{"id":"D1","question":"Pick deploy target?","choices":[{"id":"prod","label":"Production"},{"id":"stg","label":"Staging"}],"allow_other":true}]`,
 		now.Add(-40*time.Minute))
+	require.NoError(t, f.wcs.SetReadState(ctx, f.member, dmKeyA, p1MsgID))
 
 	// 2. Second oldest: single decision in thread with a >200-rune question.
 	longQ := strings.Repeat("α", 220)

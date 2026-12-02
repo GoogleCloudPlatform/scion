@@ -3422,16 +3422,16 @@ func TestDEF96_PromoteDM_ProceedsOnErrNotFound(t *testing.T) {
 			Sender:         "user:dev@localhost",
 			SenderID:       DevUserID,
 			Recipient:      "agent:" + agentID,
-			Msg:            fmt.Sprintf("legacy msg %d", i),
-			Type:           "chat",
-			Channel:        "web",
-			ConversationID: testEnsureConvForKey(t, s, proj.ID, dmKey),
-			DispatchState:  "dispatched",
-			CreatedAt:      baseTime.Add(time.Duration(i) * time.Second),
+			Msg:           fmt.Sprintf("legacy msg %d", i),
+			Type:          "chat",
+			Channel:       "web",
+			DispatchState: "dispatched",
+			CreatedAt:     baseTime.Add(time.Duration(i) * time.Second),
 		}
 		if err := s.CreateMessage(ctx, msg); err != nil {
 			t.Fatalf("CreateMessage[%d]: %v", i, err)
 		}
+		testSetLegacyMessageThreadID(t, s, id, dmKey)
 	}
 
 	// Register DM.

@@ -192,7 +192,7 @@ func TestLiveChatArtifacts_ChatV2SendMatchesHistory(t *testing.T) {
 	newChatV2WebChatStore(t, f.srv, f.s)
 	pub := NewChannelEventPublisher()
 	t.Cleanup(pub.Close)
-	f.srv.events = pub
+	f.srv.SetEventPublisher(pub)
 
 	key, err := messages.DMConversationKey("agent", f.target.ID, "user", f.owner.ID)
 	require.NoError(t, err)
@@ -261,6 +261,7 @@ func TestLiveChatArtifacts_BrokerDeliveryCarriesRecordedRefsOnly(t *testing.T) {
 	f := newArtifactSiteFixture(t)
 	events := NewChannelEventPublisher()
 	t.Cleanup(events.Close)
+	f.srv.SetEventPublisher(events)
 	proxy := NewMessageBrokerProxy(nil, f.s, events, func() AgentDispatcher { return f.dispatcher }, slog.Default())
 	proxy.recordArtifactRefs = f.srv.recordMessageArtifacts
 	// The member fan-out hook gets the same references as the event.
@@ -413,6 +414,7 @@ func TestLiveChatArtifacts_AgentDM(t *testing.T) {
 				srv.SetArtifactStore(failingMessageRefsStore{st})
 			}
 			topicID := api.NewUUID()
+			topicConvID := testEnsureConvForKey(t, s, project.ID, topicID)
 			chatCh, unsubChat := events.Subscribe("project." + project.ID + ".chat.message")
 			t.Cleanup(unsubChat)
 			agentCh, unsubAgent := events.Subscribe("agent." + sender.ID + ".message")
@@ -427,9 +429,10 @@ func TestLiveChatArtifacts_AgentDM(t *testing.T) {
 				Type:           messages.TypeInstruction,
 				Metadata: map[string]string{artifacts.MessageMetadataKey: refsValue(
 					artifacts.MessageRef{ArtifactID: own}, artifacts.MessageRef{ArtifactID: unreadable})},
-				Channel:   "web",
-				ThreadID:  topicID,
-				ProjectID: project.ID,
+				Channel:        "web",
+				ThreadID:       topicID,
+				ConversationID: topicConvID,
+				ProjectID:      project.ID,
 			})
 			require.Nil(t, dmErr)
 
@@ -458,7 +461,7 @@ func TestLiveChatArtifacts_UnrecordedRefsAreNotPublished(t *testing.T) {
 	newChatV2WebChatStore(t, f.srv, f.s)
 	pub := NewChannelEventPublisher()
 	t.Cleanup(pub.Close)
-	f.srv.events = pub
+	f.srv.SetEventPublisher(pub)
 
 	refs := []artifacts.MessageRef{{ArtifactID: f.userOwned}}
 	assert.Equal(t, refs, f.srv.recordMessageArtifacts(context.Background(), "msg-ok", refs))

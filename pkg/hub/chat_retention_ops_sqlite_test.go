@@ -51,6 +51,9 @@ func (f *chatRetentionHubFixture) seedPreviewSQLite() (otherProject string, keep
 			Recipient: "agent:bot", Msg: "hello", Type: "chat", Channel: sd.channel,
 			ConversationID: sd.conv, DispatchState: sd.state, CreatedAt: sd.created}
 		require.NoError(f.t, f.s.CreateMessage(f.ctx, m))
+		if sd.thread != "" {
+			testSetLegacyMessageThreadID(f.t, f.s, m.ID, sd.thread)
+		}
 		f.dependents(m.ID)
 		return m.ID
 	}

@@ -477,19 +477,7 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		CreatedAt:      now,
 	}))
 
-	// 2. DM thread message (ThreadID starts with "dm:").
-	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID:             msgDMThreadID,
-		ProjectID:      projID,
-		Sender:         "user:u1",
-		Recipient:      "user:u2",
-		Msg:            "hello dm",
-		Type:           "instruction",
-		ConversationID: testEnsureConvForKey(t, s, projID, dmKey),
-		CreatedAt:      now,
-	}))
-
-	// 3. Direct conversation without ThreadID.
+	// 2. DM thread message (pre-P5e DM conversation).
 	convDM := &store.Conversation{
 		ID:          convDMID,
 		Kind:        "direct",
@@ -498,6 +486,18 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		CreatedAt:   now,
 	}
 	require.NoError(t, s.CreateConversation(ctx, convDM))
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID:             msgDMThreadID,
+		ProjectID:      projID,
+		Sender:         "user:u1",
+		Recipient:      "user:u2",
+		Msg:            "hello dm",
+		Type:           "instruction",
+		ConversationID: convDM.ID,
+		CreatedAt:      now,
+	}))
+
+	// 3. Direct conversation without ThreadID.
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:             msgConvDMID,
 		ProjectID:      projID,
