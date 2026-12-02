@@ -486,9 +486,12 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 			name: "dedupe_key_uniqueness_and_quarantine",
 			required: []string{
 				"GROUP BY run_id, parser_version, release_seq, dedupe_key",
-				"HAVING dedupe_key IS NULL OR dedupe_key = '' OR COUNT(*) > 1",
-				"WHERE has_duplicate_dedupe_key OR has_invalid_timestamp",
-				"WHERE NOT has_duplicate_dedupe_key",
+				"HAVING COUNT(*) > 1",
+				"missing_dedupe_key",
+				"duplicate_dedupe_key",
+				"WHERE has_missing_dedupe_key OR has_duplicate_dedupe_key OR has_invalid_timestamp",
+				"WHERE NOT has_missing_dedupe_key",
+				"AND NOT has_duplicate_dedupe_key",
 				"MERGE `example-project.example_dataset.run_release_quarantine`",
 			},
 		},
@@ -498,6 +501,16 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 				"LEFT JOIN `example-project.example_dataset.run_release_active` AS act",
 				"parser_version_num(inv.parser_version) > parser_version_num(act.parser_version)",
 				"inv.inventory_seq > act.inventory_seq",
+				"S.inventory_seq > T.inventory_seq",
+			},
+		},
+		{
+			name: "bounded_event_merges",
+			required: []string{
+				"IF min_ue_event_ts IS NOT NULL THEN",
+				"AND T.event_ts >= min_ue_event_ts",
+				"IF min_le_event_ts IS NOT NULL THEN",
+				"AND T.event_ts >= min_le_event_ts",
 			},
 		},
 		{

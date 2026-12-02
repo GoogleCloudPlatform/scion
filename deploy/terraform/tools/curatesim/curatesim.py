@@ -13,24 +13,38 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline ZetaSQL parser + reference-evaluator harness for curate.sql.tftpl.
+"""Offline ZetaSQL parser, per-statement analyzer, and reference-evaluator
+harness for curate.sql.tftpl.
 
-Dev-time verification tool (not a CI dependency). Requires `pip install zetasql`
-in a temporary virtualenv (e.g. `/tmp/zetasql-venv`).
+Dev-time verification tool (not a CI dependency). Pin `zetasql==0.1.5` in a
+temporary virtualenv (e.g. `/tmp/zetasql-venv`):
 
-What this harness executes vs. parses vs. simulates:
+    python3 -m venv /tmp/zetasql-venv
+    /tmp/zetasql-venv/bin/pip install -q "zetasql==0.1.5"
+    /tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/curatesim.py
+
+Note on version pin (`zetasql==0.1.5`): `_run_select` calls the private
+`pq._service.wasm_client.call_grpc_func` API to preserve
+`google.protobuf.Timestamp` seconds/nanos because `zetasql==0.1.5`'s
+`ProtoModel` wrapper drops them on `EvaluateQueryResponse`.
+
+What this harness parses vs. analyzes vs. executes vs. simulates:
   1. PARSED (real ZetaSQL parser, maximum_features): the entire rendered
      `curate.sql.tftpl` script (all top-level statements), plus an AST check
-     that every `DECLARE` precedes all non-`DECLARE` statements (C1).
-  2. EXECUTED (real ZetaSQL PreparedQuery reference evaluator): all 12
-     release-selection, deduplication, completeness, timestamp-parsing,
-     validation, quarantine, and valid-release `CREATE TEMP TABLE ... AS
-     <SELECT>` queries extracted verbatim from `curate.sql.tftpl` (zero
-     hand-maintained SQL copy).
-  3. SIMULATED IN PYTHON (driver): DML `MERGE` statements (`curated_usage_records`
-     with `WHEN NOT MATCHED BY SOURCE ... THEN DELETE`, `run_release_active`,
-     `run_release_quarantine`) and `BEGIN TRANSACTION ... COMMIT TRANSACTION`,
-     because ZetaSQL's `PreparedQuery` executes queries rather than DML/scripts.
+     that every `DECLARE` precedes all non-`DECLARE` statements.
+  2. ANALYZED (real ZetaSQL Analyzer, maximum_features): every `CREATE TEMP
+     TABLE`, `SET`, `IF` guard, and all 7 DML `MERGE` statements (both
+     top-level and inside `BEGIN ... END;`) against the checked-in schemas and
+     analyzed temp-table output columns.
+  3. EXECUTED (real ZetaSQL PreparedQuery reference evaluator): all 12
+     release-swap temp-table queries, the in-transaction `changed_run_ids`
+     strictly-newer recheck query, the `curation_watermarks` `USING (...)`
+     source query, and `staged_usage_events` / `staged_lifecycle_events` —
+     all extracted verbatim from `curate.sql.tftpl` (zero hand-maintained SQL).
+  4. SIMULATED IN PYTHON (driver): DML `MERGE` writes (`curated_usage_records`,
+     `run_release_active`, `run_release_quarantine`) and `BEGIN TRANSACTION ...
+     COMMIT TRANSACTION`, because ZetaSQL's `PreparedQuery` executes queries
+     rather than DML/transactions.
 """
 
 from __future__ import annotations
@@ -42,6 +56,8 @@ import re
 import sys
 from typing import Any
 
+import zetasql
+from zetasql.api.analyzer import Analyzer
 from zetasql.api.builders import CatalogBuilder, TableBuilder
 from zetasql.api.parser import Parser
 from zetasql.api.prepared_query import PreparedQuery
@@ -58,6 +74,8 @@ from zetasql.types import (
 )
 from zetasql.types import Value as ProtoValue
 from zetasql.wasi._pb2.zetasql.local_service import local_service_pb2
+
+PINNED_ZETASQL_VERSION = "0.1.5"
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 MODULE_DIR = REPO_ROOT / "deploy/terraform/modules/scion-analytics"
@@ -117,11 +135,34 @@ def extract_temp_tables(sql: str) -> dict[str, str]:
     return tables
 
 
+def extract_in_tx_changed_run_ids_query(sql: str) -> str:
+    """Extract the in-transaction SET changed_run_ids = ARRAY(<SELECT>); query verbatim."""
+    clean = strip_comments(sql)
+    m = re.search(
+        r"SET\s+changed_run_ids\s*=\s*ARRAY\s*\((.*?)\)\s*;",
+        clean,
+        re.IGNORECASE | re.DOTALL,
+    )
+    assert m is not None, "Could not extract in-transaction SET changed_run_ids = ARRAY(...) query"
+    return m.group(1).strip()
+
+
+def extract_watermark_using_query(sql: str) -> str:
+    """Extract the curation_watermarks MERGE USING (<SELECT>) source query verbatim."""
+    clean = strip_comments(sql)
+    m = re.search(
+        r"MERGE\s+`[^`]+\.curation_watermarks`\s+AS\s+T\s+USING\s*\((.*?)\)\s+AS\s+S",
+        clean,
+        re.IGNORECASE | re.DOTALL,
+    )
+    assert m is not None, "Could not extract curation_watermarks MERGE USING (...) query"
+    return m.group(1).strip()
+
+
 def inline_temp_functions(query: str, funcs: dict[str, tuple[str, str]]) -> str:
-    """Inline single-arg TEMP FUNCTION calls into a standalone SELECT for PreparedQuery."""
+    """Inline single-arg TEMP FUNCTION calls into a standalone SQL statement."""
     out = query
     for fname, (param, body) in funcs.items():
-        # Match fname(arg_expr) where arg_expr has no nested parens.
         call_re = re.compile(rf"\b{re.escape(fname)}\s*\(([^()]+)\)")
         while True:
             new_out, count = call_re.subn(
@@ -258,10 +299,13 @@ def ts_literal(ts_val: Any) -> str:
 
 class CurateSimulator:
     def __init__(self, rendered_sql: str):
+        self.rendered_sql = rendered_sql
         self.lang = LanguageOptions.maximum_features()
         self.opts = AnalyzerOptions(language_options=self.lang)
         self.funcs = extract_temp_functions(rendered_sql)
         self.temp_queries = extract_temp_tables(rendered_sql)
+        self.in_tx_changed_query = extract_in_tx_changed_run_ids_query(rendered_sql)
+        self.watermark_using_query = extract_watermark_using_query(rendered_sql)
         self.schemas: dict[str, list[tuple[str, Any]]] = {}
         for p in SCHEMAS_DIR.glob("*.json"):
             name = p.stem
@@ -278,27 +322,27 @@ class CurateSimulator:
         ]
         return TableContent(table_data=TableData(row=proto_rows))
 
+    def _build_catalog(self, table_cols: dict[str, list[tuple[str, Any]]]):
+        cb = CatalogBuilder("sim").with_builtin_functions(
+            ZetaSQLBuiltinFunctionOptions(language_options=self.lang)
+        )
+        for tname, cols in table_cols.items():
+            tb = TableBuilder(tname)
+            for cname, ctype in cols:
+                tb.add_column(cname, ctype)
+            cb.add_table(tb.build())
+        return cb.build()
+
     def _run_select(
         self,
         sql: str,
         tables: dict[str, tuple[list[tuple[str, Any]], TableContent]],
     ) -> tuple[list[tuple[str, Any]], TableContent, list[dict[str, Any]]]:
-        # Rewrite qualified table references `project.dataset.tbl` -> tbl for the flat SimpleCatalog.
         rewritten = sql.replace(QUALIFIED_PREFIX, "`")
         rewritten = inline_temp_functions(rewritten, self.funcs)
 
-        cb = CatalogBuilder("sim").with_builtin_functions(
-            ZetaSQLBuiltinFunctionOptions(language_options=self.lang)
-        )
-        tc_map: dict[str, TableContent] = {}
-        for tname, (cols, tc) in tables.items():
-            tb = TableBuilder(tname)
-            for cname, ctype in cols:
-                tb.add_column(cname, ctype)
-            cb.add_table(tb.build())
-            tc_map[tname] = tc
-
-        cat = cb.build()
+        cat = self._build_catalog({k: v[0] for k, v in tables.items()})
+        tc_map = {k: v[1] for k, v in tables.items()}
         with (
             PreparedQuery.builder()
             .set_sql(rewritten)
@@ -307,8 +351,8 @@ class CurateSimulator:
             .set_table_content(tc_map)
             .prepare()
         ) as pq:
-            # Call the raw WASM EvaluateQuery RPC so google.protobuf.Timestamp
-            # seconds/nanos are preserved (zetasql-py 0.1.5 ProtoModel drops them).
+            # Private WASM RPC workaround targeting zetasql==0.1.5 so
+            # google.protobuf.Timestamp seconds/nanos are preserved.
             raw_resp = pq._service.wasm_client.call_grpc_func(
                 "ZetaSqlLocalService_EvaluateQuery",
                 EvaluateQueryRequest(prepared_query_id=pq._prepared_id).to_proto(),
@@ -323,6 +367,89 @@ class CurateSimulator:
                 out_rows.append(d)
         return out_cols, self._rows_to_tc(out_cols, out_rows), out_rows
 
+    def verify_all_statements_analyze(self) -> None:
+        """Analyze every CREATE TEMP TABLE, SET, IF guard, and DML MERGE
+        statement in curate.sql.tftpl via ZetaSQL Analyzer.analyze_statement."""
+        clean = strip_comments(self.rendered_sql)
+        ts = "TIMESTAMP '2026-12-02 00:00:00 UTC'"
+        vars_map = {
+            "target_hub_id": f"'{HUB_ID}'",
+            "overlap_hours": str(OVERLAP_HOURS),
+            "chunk_lookback_days": str(CHUNK_LOOKBACK_DAYS),
+            "run_ts": ts,
+            "epoch_ts": ts,
+            "inv_watermark": ts,
+            "rec_watermark": ts,
+            "ue_watermark": ts,
+            "le_watermark": ts,
+            "max_inv_pt": ts,
+            "max_rec_pt": ts,
+            "max_ue_pt": ts,
+            "max_le_pt": ts,
+            "min_ue_event_ts": ts,
+            "min_le_event_ts": ts,
+            "candidate_run_ids": "['run-1']",
+            "eligible_run_ids": "['run-1']",
+            "changed_run_ids": "['run-1']",
+            "min_eligible_inv_pt": ts,
+        }
+
+        def prep(stmt: str) -> str:
+            q = stmt.replace(QUALIFIED_PREFIX, "`")
+            q = inline_temp_functions(q, self.funcs)
+            for k, v in vars_map.items():
+                q = re.sub(rf"\b{k}\b", v, q)
+            return q
+
+        table_cols: dict[str, list[tuple[str, Any]]] = dict(self.schemas)
+
+        # 1. Analyze every CREATE TEMP TABLE in order and register its output schema.
+        temp_count = 0
+        for m in re.finditer(r"CREATE\s+TEMP\s+TABLE\s+([a-z0-9_]+)\s+AS\s+(.*?);", clean, re.S | re.I):
+            name, q = m.group(1), prep(m.group(2))
+            with (
+                PreparedQuery.builder()
+                .set_sql(q)
+                .set_catalog(self._build_catalog(table_cols))
+                .set_analyzer_options(self.opts)
+                .prepare()
+            ) as pq:
+                table_cols[name] = [(c.name, c.type) for c in pq.columns]
+            temp_count += 1
+
+        # 2. Analyze every SET statement expression (both top-level and inside BEGIN).
+        set_count = 0
+        for m in re.finditer(r"(?m)^\s*SET\s+([a-z0-9_]+)\s*=\s*(.*?);", clean, re.S):
+            q = prep("SELECT " + m.group(2))
+            Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(q)
+            set_count += 1
+
+        # 3. Analyze every IF <cond> THEN guard condition.
+        if_count = 0
+        for m in re.finditer(r"(?m)^\s*IF\s+(.*?)\s+THEN\b", clean, re.S):
+            q = prep("SELECT " + m.group(1))
+            Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(q)
+            if_count += 1
+
+        # 4. Analyze every DML MERGE statement (all 7 targets inside BEGIN TRANSACTION).
+        merge_targets: list[str] = []
+        for m in re.finditer(r"(MERGE\s+`.*?);", clean, re.S):
+            q = prep(m.group(1))
+            tgt_m = re.search(r"MERGE\s+`([a-z0-9_]+)`", q)
+            assert tgt_m is not None
+            Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(q)
+            merge_targets.append(tgt_m.group(1))
+
+        assert temp_count == 14, f"Expected 14 temp tables, analyzed {temp_count}"
+        assert set_count == 14, f"Expected 14 SET statements, analyzed {set_count}"
+        assert if_count >= 5, f"Expected >= 5 IF guards, analyzed {if_count}"
+        assert len(merge_targets) == 7, f"Expected 7 MERGE statements, analyzed {len(merge_targets)}"
+        print(
+            f"[PASS] Full per-statement ZetaSQL analysis: {temp_count} temp tables, "
+            f"{set_count} SETs, {if_count} IF guards, {len(merge_targets)} DML MERGEs "
+            f"({', '.join(merge_targets)})"
+        )
+
     def run_pass(
         self,
         raw_inventories: list[dict[str, Any]],
@@ -330,6 +457,7 @@ class CurateSimulator:
         active: list[dict[str, Any]],
         quarantine: list[dict[str, Any]],
         curated_records: list[dict[str, Any]],
+        concurrent_active_override: list[dict[str, Any]] | None = None,
         run_ts: str = "2026-12-02 10:00:00 UTC",
         inv_watermark: str = "1970-01-01 00:00:00 UTC",
         rec_watermark: str = "1970-01-01 00:00:00 UTC",
@@ -378,16 +506,13 @@ class CurateSimulator:
             tables[name] = (cols, tc)
             return rows
 
-        # Execute the exact 12 temp-table queries extracted from curate.sql.tftpl.
+        # Execute the exact 12 release-swap temp-table queries extracted from curate.sql.tftpl.
         recent_inv = exec_temp("recent_inventory_runs")
         exec_temp("recent_record_runs")
 
         inv_pts = [r["pt"] for r in recent_inv if r["pt"] is not None]
         if inv_pts:
-            max_pt = max(inv_pts)
-            vars_map["max_inv_pt"] = ts_literal(
-                max_pt.strftime("%Y-%m-%d %H:%M:%S UTC") if isinstance(max_pt, dt.datetime) else str(max_pt)
-            )
+            vars_map["max_inv_pt"] = ts_literal(max(inv_pts))
 
         cand_rows = exec_temp("candidate_runs")
         vars_map["candidate_run_ids"] = sql_literal([r["run_id"] for r in cand_rows])
@@ -396,10 +521,7 @@ class CurateSimulator:
         vars_map["eligible_run_ids"] = sql_literal(sorted({r["run_id"] for r in elig_rows}))
         elig_pts = [r["inv_pt"] for r in elig_rows if r["inv_pt"] is not None]
         if elig_pts:
-            min_pt = min(elig_pts)
-            vars_map["min_eligible_inv_pt"] = ts_literal(
-                min_pt.strftime("%Y-%m-%d %H:%M:%S UTC") if isinstance(min_pt, dt.datetime) else str(min_pt)
-            )
+            vars_map["min_eligible_inv_pt"] = ts_literal(min(elig_pts))
 
         exec_temp("deduped_raw_usage_records")
         exec_temp("chunk_actual_counts")
@@ -409,6 +531,17 @@ class CurateSimulator:
         quarantined_rows = exec_temp("quarantined_releases")
         valid_rows = exec_temp("valid_releases")
         staged_rows = exec_temp("staged_valid_usage_records")
+
+        # O2: Simulate concurrent commit to run_release_active between staging
+        # and transaction start, then execute the verbatim in-transaction
+        # changed_run_ids strictly-newer recheck query in ZetaSQL.
+        live_active = concurrent_active_override if concurrent_active_override is not None else active
+        tables["run_release_active"] = (
+            self.schemas["run_release_active"],
+            self._rows_to_tc(self.schemas["run_release_active"], live_active),
+        )
+        _, _, changed_rows = self._run_select(subst_vars(self.in_tx_changed_query), tables)
+        changed_run_ids = {r["run_id"] for r in changed_rows}
 
         # Driver-applied MERGE state transitions (matching Part 4a & 4b of curate.sql.tftpl).
         new_quarantine = list(quarantine)
@@ -422,28 +555,26 @@ class CurateSimulator:
                 existing_q.add(key)
                 new_quarantine.append({**q, "detected_at": run_ts})
 
-        changed_run_ids = {v["run_id"] for v in valid_rows}
         new_curated = list(curated_records)
-        new_active = list(active)
+        new_active = list(live_active)
         if changed_run_ids:
-            # MERGE WHEN NOT MATCHED BY SOURCE AND hub_id=HUB_ID AND run_id IN changed_run_ids THEN DELETE
-            # + MATCHED UPDATE + NOT MATCHED INSERT
             new_curated = [
                 r
                 for r in new_curated
                 if not (r["hub_id"] == HUB_ID and r["run_id"] in changed_run_ids)
             ]
-            new_curated.extend(staged_rows)
+            new_curated.extend(r for r in staged_rows if r["run_id"] in changed_run_ids)
 
             active_by_key = {(a["hub_id"], a["run_id"]): a for a in new_active}
             for v in valid_rows:
-                active_by_key[(v["hub_id"], v["run_id"])] = {
-                    "hub_id": v["hub_id"],
-                    "run_id": v["run_id"],
-                    "parser_version": v["parser_version"],
-                    "inventory_seq": v["inventory_seq"],
-                    "activated_at": run_ts,
-                }
+                if v["run_id"] in changed_run_ids:
+                    active_by_key[(v["hub_id"], v["run_id"])] = {
+                        "hub_id": v["hub_id"],
+                        "run_id": v["run_id"],
+                        "parser_version": v["parser_version"],
+                        "inventory_seq": v["inventory_seq"],
+                        "activated_at": run_ts,
+                    }
             new_active = list(active_by_key.values())
 
         return {
@@ -452,7 +583,61 @@ class CurateSimulator:
             "run_release_quarantine": new_quarantine,
             "valid_releases": valid_rows,
             "quarantined_releases": quarantined_rows,
+            "changed_run_ids": changed_run_ids,
         }
+
+    def run_watermark_source(
+        self,
+        max_inv_pt: str | None,
+        max_rec_pt: str | None,
+        max_ue_pt: str | None,
+        max_le_pt: str | None,
+    ) -> list[dict[str, Any]]:
+        q = self.watermark_using_query
+        repls = {
+            "target_hub_id": sql_literal(HUB_ID),
+            "max_inv_pt": ts_literal(max_inv_pt),
+            "max_rec_pt": ts_literal(max_rec_pt),
+            "max_ue_pt": ts_literal(max_ue_pt),
+            "max_le_pt": ts_literal(max_le_pt),
+        }
+        for k, v in repls.items():
+            q = re.sub(rf"\b{k}\b", v, q)
+        _, _, rows = self._run_select(q, {})
+        return rows
+
+    def run_event_staging(
+        self,
+        raw_usage_events: list[dict[str, Any]],
+        raw_lifecycle_events: list[dict[str, Any]],
+        ue_watermark: str = "1970-01-01 00:00:00 UTC",
+        le_watermark: str = "1970-01-01 00:00:00 UTC",
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        tables: dict[str, tuple[list[tuple[str, Any]], TableContent]] = {
+            "raw_usage_events": (
+                self.schemas["raw_usage_events"],
+                self._rows_to_tc(self.schemas["raw_usage_events"], raw_usage_events),
+            ),
+            "raw_lifecycle_events": (
+                self.schemas["raw_lifecycle_events"],
+                self._rows_to_tc(self.schemas["raw_lifecycle_events"], raw_lifecycle_events),
+            ),
+        }
+        repls = {
+            "target_hub_id": sql_literal(HUB_ID),
+            "overlap_hours": str(OVERLAP_HOURS),
+            "ue_watermark": ts_literal(ue_watermark),
+            "le_watermark": ts_literal(le_watermark),
+        }
+
+        def subst(q: str) -> str:
+            for k, v in repls.items():
+                q = re.sub(rf"\b{k}\b", v, q)
+            return q
+
+        _, _, ue_rows = self._run_select(subst(self.temp_queries["staged_usage_events"]), tables)
+        _, _, le_rows = self._run_select(subst(self.temp_queries["staged_lifecycle_events"]), tables)
+        return ue_rows, le_rows
 
 
 def make_inv(
@@ -482,7 +667,7 @@ def make_rec(
     seq: int,
     chunk_id: str,
     ordinal: int,
-    dedupe_key: str,
+    dedupe_key: str | None,
     event_ts: str = "2026-12-02T09:00:00.123456789Z",
     capture_ts: str = "2026-12-02T09:05:00.987654321Z",
     pt: str = "2026-12-02 00:00:00 UTC",
@@ -493,7 +678,7 @@ def make_rec(
         "parser_version": parser_version,
         "session_id": "sess-1",
         "dedupe_key": dedupe_key,
-        "native_request_id": f"rid1:{dedupe_key}",
+        "native_request_id": f"rid1:{dedupe_key or 'none'}",
         "event_ts": event_ts,
         "capture_ts": capture_ts,
         "model": "claude-sonnet-4",
@@ -537,20 +722,107 @@ def make_rec(
     }
 
 
+def make_usage_event(
+    event_id: str,
+    event_ts: str = "2026-12-02T09:10:00.123456789Z",
+    received_at: str = "2026-12-02T09:10:01.000000123Z",
+    pt: str = "2026-12-02 00:00:00 UTC",
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "hub_id": HUB_ID,
+        "event_id": event_id,
+        "run_id": "run-1",
+        "project_id": "proj-1",
+        "agent_id": "agent-1",
+        "billing_user_id": "user-1",
+        "broker_id": "broker-1",
+        "harness": "claude",
+        "model": "claude-sonnet-4",
+        "model_source": "response",
+        "usage_source": "otel",
+        "source_kind": "container",
+        "source_identity": "src-1",
+        "native_request_id": None,
+        "session_id_hash": None,
+        "status": "ok",
+        "calls": 1,
+        "input": 10,
+        "output": 5,
+        "cache_read": 0,
+        "cache_write": 0,
+        "cache_write_1h": 0,
+        "reasoning": 0,
+        "token_status": "complete",
+        "malformed_fields": [],
+        "reported_cost_micros": None,
+        "reported_cost_currency": None,
+        "reported_cost_source": None,
+        "event_ts": event_ts,
+        "received_at": received_at,
+        "producer_epoch": "ep-1",
+        "producer_seq": 1,
+        "anomalous": False,
+        "charged_group_ids": [],
+        "relocated_from_hub_id": None,
+        "_PARTITIONTIME": pt,
+    }
+
+
+def make_lifecycle_event(
+    event_id: str,
+    event_ts: str = "2026-12-02T09:12:00.123456789Z",
+    observed_ts: str = "2026-12-02T09:12:00.500000000Z",
+    pt: str = "2026-12-02 00:00:00 UTC",
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "event_type": "agent.lifecycle",
+        "event_id": event_id,
+        "producer_namespace": "hub",
+        "event_ts": event_ts,
+        "observed_ts": observed_ts,
+        "hub_id": HUB_ID,
+        "project_id": "proj-1",
+        "agent_id": "agent-1",
+        "incarnation_id": "inc-1",
+        "launch_id": "launch-1",
+        "broker_id": "broker-1",
+        "producer_build": "v0.1.0",
+        "harness_version": "1.0",
+        "transition": "started",
+        "transition_revision": 1,
+        "metadata_revision": 1,
+        "async_launch_id": None,
+        "launch_owner": "user-1",
+        "end_reason": None,
+        "error_code": None,
+        "cause": None,
+        "gap": False,
+        "stop_kind": None,
+        "delete_mode": None,
+        "run_changed_at": None,
+        "segment_metadata_revision": None,
+        "adopted_from_launch_id": None,
+        "adopted_at": None,
+        "adoption_source": None,
+        "metadata": None,
+        "_PARTITIONTIME": pt,
+    }
+
+
 def verify_full_script_parse_and_c1(rendered_sql: str) -> None:
     lang = LanguageOptions.maximum_features()
     script = Parser.parse_script_static(rendered_sql, lang)
     stmts = script.statement_list_node.statement_list
     assert len(stmts) > 0, "ZetaSQL parsed 0 statements"
 
-    # C1: verify all ASTVariableDeclaration nodes appear before any non-DECLARE statement.
     seen_non_declare = False
     decl_count = 0
     for idx, stmt in enumerate(stmts, 1):
         is_decl = type(stmt).__name__ == "ASTVariableDeclaration" or (
             hasattr(stmt, "node") and "VariableDeclaration" in type(stmt).__name__
         )
-        # In zetasql-py, ASTStatement is a union wrapper; check variable_declaration_node.
         if hasattr(stmt, "ast_variable_declaration") and stmt.ast_variable_declaration is not None:
             is_decl = True
         elif hasattr(stmt, "variable_declaration") and stmt.variable_declaration is not None:
@@ -566,7 +838,7 @@ def verify_full_script_parse_and_c1(rendered_sql: str) -> None:
 
     print(
         f"[PASS] Full script ZetaSQL parse_script_static: {len(stmts)} top-level statements, "
-        f"{decl_count} leading DECLAREs (C1 verified)"
+        f"{decl_count} leading DECLAREs"
     )
 
 
@@ -600,7 +872,6 @@ def run_scenarios(sim: CurateSimulator) -> None:
             make_rec("run-1", "claude-1", 1, "ch-a", 0, "dk-1"),
             make_rec("run-1", "claude-1", 1, "ch-a", 1, "dk-2"),
             make_rec("run-1", "claude-1", 1, "ch-b", 0, "dk-3"),
-            # claude-2 has only 1 of 2 rows in ch-c, and 0 of 1 in ch-d
             make_rec("run-1", "claude-2", 1, "ch-c", 0, "dk-10"),
         ],
         active=s1["run_release_active"],
@@ -630,7 +901,7 @@ def run_scenarios(sim: CurateSimulator) -> None:
     ]
     print("[PASS] Scenario 3: zero-row v3 release drops all prior facts and updates active release")
 
-    # Scenario 4: Older release arrives late (claude-2 arrives while claude-3 is active; also claude-10 > claude-2)
+    # Scenario 4: Older release arrives late
     s4 = sim.run_pass(
         raw_inventories=[make_inv("run-1", "claude-2", 1, [("ch-c", 1)])],
         raw_records=[make_rec("run-1", "claude-2", 1, "ch-c", 0, "dk-old")],
@@ -669,11 +940,11 @@ def run_scenarios(sim: CurateSimulator) -> None:
     s6 = sim.run_pass(
         raw_inventories=[
             make_inv("run-2", "claude-1", 1, [("ch-1", 2)]),
-            make_inv("run-2", "claude-1", 1, [("ch-1", 2)]),  # duplicate inventory
+            make_inv("run-2", "claude-1", 1, [("ch-1", 2)]),
         ],
         raw_records=[
             dup_rec,
-            dup_rec,  # duplicate row from re-loaded object
+            dup_rec,
             make_rec("run-2", "claude-1", 1, "ch-1", 1, "dk-b"),
             make_rec("run-2", "claude-1", 1, "ch-1", 1, "dk-b"),
         ],
@@ -730,14 +1001,10 @@ def run_scenarios(sim: CurateSimulator) -> None:
     ]
     print("[PASS] Scenario 8 (A1): unparseable timestamp quarantines release and keeps prior active release")
 
-    # Scenario 9 (R1): Cross-day partition skew within lookback (5d) activates; beyond lookback (45d) bounded out
+    # Scenario 9 (R1): Cross-day partition skew within lookback (5d) activates; beyond lookback (48d) bounded out
     s9_within = sim.run_pass(
-        raw_inventories=[
-            make_inv("run-skew", "claude-1", 1, [("ch-old", 1)], pt="2026-12-02 00:00:00 UTC"),
-        ],
-        raw_records=[
-            make_rec("run-skew", "claude-1", 1, "ch-old", 0, "dk-skew", pt="2026-11-27 00:00:00 UTC"),
-        ],
+        raw_inventories=[make_inv("run-skew", "claude-1", 1, [("ch-old", 1)], pt="2026-12-02 00:00:00 UTC")],
+        raw_records=[make_rec("run-skew", "claude-1", 1, "ch-old", 0, "dk-skew", pt="2026-11-27 00:00:00 UTC")],
         active=[],
         quarantine=[],
         curated_records=[],
@@ -748,12 +1015,8 @@ def run_scenarios(sim: CurateSimulator) -> None:
     ]
 
     s9_beyond = sim.run_pass(
-        raw_inventories=[
-            make_inv("run-ancient", "claude-1", 1, [("ch-anc", 1)], pt="2026-12-02 00:00:00 UTC"),
-        ],
-        raw_records=[
-            make_rec("run-ancient", "claude-1", 1, "ch-anc", 0, "dk-anc", pt="2026-10-15 00:00:00 UTC"),
-        ],
+        raw_inventories=[make_inv("run-ancient", "claude-1", 1, [("ch-anc", 1)], pt="2026-12-02 00:00:00 UTC")],
+        raw_records=[make_rec("run-ancient", "claude-1", 1, "ch-anc", 0, "dk-anc", pt="2026-10-15 00:00:00 UTC")],
         active=[],
         quarantine=[],
         curated_records=[],
@@ -762,13 +1025,98 @@ def run_scenarios(sim: CurateSimulator) -> None:
     assert len(s9_beyond["run_release_active"]) == 0
     print("[PASS] Scenario 9 (R1): 5-day chunk skew within 30d lookback activates; 48-day chunk bounded out")
 
+    # Scenario 10 (O2): Concurrent run advances run_release_active from (claude-1, 1)
+    # to (claude-2, 2) between staging (claude-2, 1) and transaction start -> no change!
+    concurrent_active = [
+        {
+            "hub_id": HUB_ID,
+            "run_id": "run-1",
+            "parser_version": "claude-2",
+            "inventory_seq": 2,
+            "activated_at": "2026-12-02 09:59:00 UTC",
+        }
+    ]
+    s10 = sim.run_pass(
+        raw_inventories=[make_inv("run-1", "claude-2", 1, [("ch-stale", 1)])],
+        raw_records=[make_rec("run-1", "claude-2", 1, "ch-stale", 0, "dk-stale")],
+        active=s1["run_release_active"],
+        quarantine=[],
+        curated_records=s1["curated_usage_records"],
+        concurrent_active_override=concurrent_active,
+    )
+    assert s10["changed_run_ids"] == set()
+    assert [(a["run_id"], a["parser_version"], a["inventory_seq"]) for a in s10["run_release_active"]] == [
+        ("run-1", "claude-2", 2)
+    ]
+    assert len(s10["curated_usage_records"]) == 3  # untouched
+    print("[PASS] Scenario 10 (O2): in-transaction strictly-newer recheck blocks stale overlapping release")
+
+    # Scenario 11 (Nit): NULL/empty dedupe_key quarantined under reason='missing_dedupe_key'
+    s11 = sim.run_pass(
+        raw_inventories=[make_inv("run-1", "claude-2", 1, [("ch-miss", 1)])],
+        raw_records=[make_rec("run-1", "claude-2", 1, "ch-miss", 0, None)],
+        active=s1["run_release_active"],
+        quarantine=[],
+        curated_records=s1["curated_usage_records"],
+    )
+    assert [(q["run_id"], q["parser_version"], q["reason"]) for q in s11["run_release_quarantine"]] == [
+        ("run-1", "claude-2", "missing_dedupe_key")
+    ]
+    assert [(a["run_id"], a["parser_version"], a["inventory_seq"]) for a in s11["run_release_active"]] == [
+        ("run-1", "claude-1", 1)
+    ]
+    print("[PASS] Scenario 11 (Nit): NULL/empty dedupe_key quarantined with reason='missing_dedupe_key'")
+
+    # Scenario 12 (C1): Watermark MERGE USING source — all-NULL (0 rows) and all-4 present (4 rows)
+    wm_empty = sim.run_watermark_source(None, None, None, None)
+    assert wm_empty == [], f"Expected 0 watermark rows when all NULL, got {wm_empty}"
+    wm_full = sim.run_watermark_source(
+        "2026-12-02 00:00:00 UTC",
+        "2026-12-02 00:00:00 UTC",
+        "2026-12-02 00:00:00 UTC",
+        "2026-12-02 00:00:00 UTC",
+    )
+    assert sorted(r["stream_name"] for r in wm_full) == [
+        "raw_lifecycle_events",
+        "raw_run_inventories",
+        "raw_usage_events",
+        "raw_usage_records",
+    ]
+    print("[PASS] Scenario 12 (C1): curation_watermarks USING source returns 0 rows (all-NULL) and 4 rows (first run)")
+
+    # Scenario 13 (O3): Execute staged_usage_events and staged_lifecycle_events verbatim
+    ue_rows, le_rows = sim.run_event_staging(
+        raw_usage_events=[
+            make_usage_event("ev-1"),
+            make_usage_event("ev-1"),  # duplicate event_id
+            make_usage_event("ev-bad", event_ts="bad-ts"),
+        ],
+        raw_lifecycle_events=[
+            make_lifecycle_event("le-1"),
+            make_lifecycle_event("le-1"),  # duplicate event_id
+            make_lifecycle_event("le-bad", event_ts="bad-ts"),
+        ],
+    )
+    assert len(ue_rows) == 2
+    assert {r["event_id"]: r["ts_invalid"] for r in ue_rows} == {"ev-1": False, "ev-bad": True}
+    assert len(le_rows) == 2
+    assert {r["event_id"]: r["ts_invalid"] for r in le_rows} == {"le-1": False, "le-bad": True}
+    print("[PASS] Scenario 13 (O3): staged_usage_events & staged_lifecycle_events dedupe + A1 timestamp flagging")
+
 
 def main() -> int:
+    ver = getattr(zetasql, "__version__", "unknown")
+    if ver != PINNED_ZETASQL_VERSION:
+        print(
+            f"[WARN] curatesim targets zetasql=={PINNED_ZETASQL_VERSION}, running {ver}",
+            file=sys.stderr,
+        )
     rendered = render_sql()
     verify_full_script_parse_and_c1(rendered)
     sim = CurateSimulator(rendered)
+    sim.verify_all_statements_analyze()
     run_scenarios(sim)
-    print("\nALL 9 ZETASQL SCENARIOS PASSED.")
+    print("\nALL PER-STATEMENT ANALYSES AND 13 ZETASQL SCENARIOS PASSED.")
     return 0
 
 

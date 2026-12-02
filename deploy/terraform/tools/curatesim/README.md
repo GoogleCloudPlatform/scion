@@ -1,30 +1,48 @@
-# `curatesim` — Offline ZetaSQL Verification Harness (Dev-Time Tool)
+# `curatesim` — Offline ZetaSQL Analysis & Execution Harness (Dev-Time Tool)
 
-Executes the release-selection, deduplication, completeness, timestamp-parsing,
-validation, and quarantine queries extracted verbatim from
+Parses, **analyzes** (every temp-table query, `SET` expression, `IF` guard, and
+DML `MERGE` statement), and **executes** the release-selection, deduplication,
+completeness, timestamp-parsing, validation, quarantine, watermark-source, and
+event-staging queries extracted verbatim from
 `deploy/terraform/modules/scion-analytics/sql/curate.sql.tftpl` using the
-open-source GoogleSQL/ZetaSQL Python WASM build (`zetasql`).
+open-source GoogleSQL/ZetaSQL Python WASM build (`zetasql==0.1.5`).
 
 This is a **dev-time verification tool** (not a CI dependency) because it
-requires installing `zetasql` in a temporary Python virtualenv.
+requires installing `zetasql==0.1.5` in a temporary Python virtualenv.
+
+> **Version pin (`zetasql==0.1.5`):** `curatesim.py` calls the private
+> `pq._service.wasm_client.call_grpc_func` API to work around a `zetasql==0.1.5`
+> `ProtoModel` bug that drops `google.protobuf.Timestamp` seconds/nanos on
+> `EvaluateQueryResponse`. Pin `zetasql==0.1.5` when creating the virtualenv.
 
 ## Usage
 
 ```bash
 python3 -m venv /tmp/zetasql-venv
-/tmp/zetasql-venv/bin/pip install -q zetasql
+/tmp/zetasql-venv/bin/pip install -q "zetasql==0.1.5"
 /tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/curatesim.py
 ```
 
-## What Is Executed vs. Parsed vs. Simulated
+## What Is Analyzed vs. Executed vs. Simulated
 
 - **Parsed (ZetaSQL `Parser.parse_script_static`, `maximum_features`):** the
   entire rendered `curate.sql.tftpl` script, plus an AST check that every
   top-level `DECLARE` precedes all non-`DECLARE` statements (C1).
-- **Executed (ZetaSQL `PreparedQuery` reference evaluator):** all 12
-  release-swap `CREATE TEMP TABLE ... AS <SELECT>` queries extracted verbatim
-  from `curate.sql.tftpl` against in-memory tables matching the checked-in JSON
-  schemas under `deploy/terraform/modules/scion-analytics/schemas/`.
+- **Analyzed (ZetaSQL `Analyzer.analyze_statement`, `maximum_features`):**
+  every `CREATE TEMP TABLE`, `SET`, `IF` condition, and all 7 DML `MERGE`
+  statements (both top-level and inside `BEGIN ... END;`) against a catalog
+  built from the checked-in JSON schemas under
+  `deploy/terraform/modules/scion-analytics/schemas/` plus each analyzed temp
+  table's output columns.
+- **Executed (ZetaSQL `PreparedQuery` reference evaluator):**
+  - All 12 release-swap `CREATE TEMP TABLE ... AS <SELECT>` queries extracted
+    verbatim from `curate.sql.tftpl`.
+  - The in-transaction `SET changed_run_ids = ARRAY(...)` strictly-newer
+    recheck query (O2) extracted verbatim from `curate.sql.tftpl`.
+  - The `curation_watermarks` `MERGE` `USING (...)` query extracted verbatim
+    for both empty (all-NULL) and populated (all-4) streams (C1).
+  - Both `staged_usage_events` and `staged_lifecycle_events` queries extracted
+    verbatim (O3).
 - **Simulated in Python (driver):** DML `MERGE` writes (`curated_usage_records`,
   `run_release_active`, `run_release_quarantine`) and `BEGIN TRANSACTION ...
   COMMIT TRANSACTION`, because ZetaSQL's `PreparedQuery` evaluates queries

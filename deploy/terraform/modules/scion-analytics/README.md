@@ -239,12 +239,20 @@ running under a dedicated curation service account:
     satisfy count-verified completeness. To activate such a historical release,
     temporarily increase `warehouse_curation_chunk_lookback_days` for a backfill
     run or re-emit the chunk objects.
-  - **Curated `MERGE` target scan:** `curated_usage_records` is partitioned on
-    `DATE(event_ts)` and clustered on `project_id, harness_config, model, billing_user_id`
-    (contract C7), not on `run_id`. When `ARRAY_LENGTH(changed_run_ids) > 0`,
-    `MERGE ... WHEN NOT MATCHED BY SOURCE AND T.run_id IN UNNEST(changed_run_ids) THEN DELETE`
-    therefore scans the target `curated_usage_records` table. Passes with no
-    changed runs skip the `MERGE` completely via `IF ARRAY_LENGTH(changed_run_ids) > 0`.
+  - **Curated `MERGE` target scans:**
+    - `curated_usage_events` and `curated_lifecycle_events` `MERGE`s are
+      skipped via `IF min_*_event_ts IS NOT NULL` when no valid events were
+      staged in the scan window, and when active they prune target partitions
+      via `T.event_ts >= min_*_event_ts` (bounded by the oldest staged event's
+      `event_ts`; an older backfilled event widens that run's target scan).
+    - `curated_usage_records` is partitioned on `DATE(event_ts)` and clustered
+      on `project_id, harness_config, model, billing_user_id` (contract C7),
+      not on `run_id`. When `ARRAY_LENGTH(changed_run_ids) > 0`,
+      `MERGE ... WHEN NOT MATCHED BY SOURCE AND T.run_id IN UNNEST(changed_run_ids) THEN DELETE`
+      scans the full `curated_usage_records` target table (adding a partition
+      bound to `ON` would wrongly delete older rows via `NOT MATCHED BY SOURCE`).
+      Passes with no changed runs skip the `MERGE` completely via
+      `IF ARRAY_LENGTH(changed_run_ids) > 0`.
 - **Curation IAM (table-level least privilege):**
   - The dedicated curation SA (`warehouse_curation_service_account_email`) holds
     table-level `roles/bigquery.dataViewer` on the 4 `raw_*` tables (read-only;
@@ -254,11 +262,13 @@ running under a dedicated curation service account:
     It has zero GCS roles and no dataset-wide editor role.
 - **Quarantine meaning and how to inspect:**
   - A row in `run_release_quarantine` means a complete Track 2 candidate release
-    violated `(run_id, dedupe_key)` uniqueness (`reason = 'duplicate_dedupe_key'`),
-    contained an unparseable timestamp (`reason = 'invalid_timestamp'`), or both.
-    The prior active release in `curated_usage_records` and `run_release_active`
-    is left untouched; a subsequent fixed release (higher `parser_version` or
-    `inventory_seq`) will activate automatically.
+    had a NULL/empty `dedupe_key` (`reason = 'missing_dedupe_key'`), violated
+    `(run_id, dedupe_key)` uniqueness (`reason = 'duplicate_dedupe_key'`),
+    contained an unparseable timestamp (`reason = 'invalid_timestamp'`), or a
+    comma-separated combination. The prior active release in
+    `curated_usage_records` and `run_release_active` is left untouched; a
+    subsequent fixed release (higher `parser_version` or `inventory_seq`) will
+    activate automatically.
   - A row in `curation_event_quarantine` means a `usage_events` or
     `lifecycle_events` row had an unparseable timestamp and was excluded from
     its curated table rather than failing the scheduled query.
@@ -294,7 +304,7 @@ running under a dedicated curation service account:
   | Older release arrives late | `v2, seq=1` already active; `v1, seq=1` arrives later | Filtered out by `eligible_inventories` (`strictly newer` guard); `v2` remains active, no changes to curated rows. |
   | Duplicate raw objects (DTS at-least-once) | Same chunk object loaded twice into `raw_usage_records` (10 raw rows for 5 ordinals) | Collapsed by `(run_id, parser_version, release_seq, chunk_id, row_ordinal)` to 5 rows; count check sees 5 == 5; curated has 5 rows, no false duplicate quarantine. |
   | Unparseable timestamp (A1) | Row in `v2` has `event_ts = 'not-a-ts'` | `SAFE.TIMESTAMP` returns `NULL`; `v2` quarantined with `reason = 'invalid_timestamp'`; script succeeds and preserves `v1`. |
-  | Idempotent re-run | Script runs again with no new raw rows | `eligible_inventories` is empty; `changed_run_ids` is empty; zero mutations to curated/active/quarantine tables. |
+  | Idempotent re-run | Script runs again with no new raw rows | `eligible_inventories` is empty; `changed_run_ids` is empty; zero mutations to curated/active/quarantine tables (note: event streams re-scan their 24h raw overlap window and `T.event_ts >= min_*_event_ts` target partitions, inserting 0 duplicate rows). |
 
 ### BigQuery DTS Constraints
 
@@ -379,7 +389,8 @@ first real GCP apply:
    `"every 1 hours"`), run a BigQuery dry-run byte estimate on the rendered
    curation script to confirm partition + cluster pruning bounds scanned bytes
    on `raw_usage_records`, then trigger one manual scheduled-query run against
-   populated `raw_*` tables and confirm: (a) `BEGIN TRANSACTION ... COMMIT
+   populated `raw_*` tables, record actual bytes billed on a real run (and as
+   the curated/raw tables grow), and confirm: (a) `BEGIN TRANSACTION ... COMMIT
    TRANSACTION` completes without error, (b) `curation_watermarks` populates for
    all four raw streams, (c) a complete release activates in `run_release_active`
    and `curated_usage_records`, and (d) an immediate second manual run is a no-op.
