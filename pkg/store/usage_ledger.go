@@ -22,23 +22,60 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
+var canonicalHarnessNameFn atomic.Pointer[func(string) string]
+
+// RegisterCanonicalHarnessNameFunc installs the harness-registry canonicalizer
+// (registered by pkg/harness init) so CanonicalHarnessName derives its mapping
+// from the live harness registry without introducing a pkg/store -> pkg/harness
+// dependency. Passing nil restores the built-in fallback.
+func RegisterCanonicalHarnessNameFunc(fn func(string) string) {
+	if fn == nil {
+		canonicalHarnessNameFn.Store(nil)
+		return
+	}
+	canonicalHarnessNameFn.Store(&fn)
+}
+
 // CanonicalHarnessName normalizes a known harness name to its canonical
 // identifier, or returns "" when name is not one of the built-in harness names.
-// Parity with config.ShellHarnessConfigName is pinned by a test in pkg/hub so
-// pkg/store stays free of a dependency on pkg/config.
+// When pkg/harness is linked (Hub, CLI, broker), this delegates to
+// harness.CanonicalName, which derives the set dynamically from the embedded
+// harness registry. Otherwise it falls back to the built-in table below so
+// pkg/store stays free of dependencies on pkg/harness, pkg/config, and the
+// embedded harnesses filesystem.
 func CanonicalHarnessName(name string) string {
+	if fn := canonicalHarnessNameFn.Load(); fn != nil {
+		return (*fn)(name)
+	}
+	return defaultCanonicalHarnessName(name)
+}
+
+func defaultCanonicalHarnessName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "antigravity":
+		return "antigravity"
 	case "claude":
 		return "claude"
-	case "gemini", "gemini-cli":
-		return "gemini-cli"
-	case "opencode":
-		return "opencode"
 	case "codex":
 		return "codex"
+	case "copilot":
+		return "copilot"
+	case "gemini", "gemini-cli":
+		return "gemini-cli"
+	case "grok-build":
+		return "grok-build"
+	case "hermes":
+		return "hermes"
+	case "muse-code":
+		return "muse-code"
+	case "opencode":
+		return "opencode"
+	case "pi":
+		return "pi"
 	case "generic":
 		return "generic"
 	case "shell":
