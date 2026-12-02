@@ -505,6 +505,7 @@ func (c *ControlChannelClient) doConnect() error {
 	// state-change callback reflect reality.
 	c.mu.Lock()
 	if err := c.ctx.Err(); err != nil {
+		c.conn = nil
 		c.mu.Unlock()
 		_ = conn.Close()
 		return err

@@ -455,6 +455,12 @@ func TestControlChannel_D2_CloseAndExitPathsMarkDisconnectedAndCloseStreams(t *t
 		if client.IsConnected() {
 			t.Error("IsConnected() = true after cancelled handshake, want false")
 		}
+		client.mu.RLock()
+		gotConn := client.conn
+		client.mu.RUnlock()
+		if gotConn != nil {
+			t.Error("c.conn != nil after cancelled handshake, want nil")
+		}
 		stateMu.Lock()
 		got := append([]bool(nil), transitions...)
 		stateMu.Unlock()
