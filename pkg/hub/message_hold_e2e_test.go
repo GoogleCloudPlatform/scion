@@ -556,7 +556,7 @@ func (c *connectableControlAgent) stop(t *testing.T) {
 func newHoldDeliverOptions(t *testing.T, tm *recordingTmux) *control.DeliverOptions {
 	t.Helper()
 	dir := t.TempDir()
-	const nonce = "holdtest00000001"
+	const nonce = "0123456789abcdef0123456789abcdef"
 	initRunPath := filepath.Join(dir, "init-run")
 	readyMarkerPath := filepath.Join(dir, "ready")
 	require.NoError(t, os.WriteFile(initRunPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
