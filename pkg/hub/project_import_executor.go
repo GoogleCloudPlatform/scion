@@ -320,7 +320,15 @@ func (s *Server) executeProjectImport(
 		hookScriptSHA256 = plan.PreStartHook.SHA256
 	}
 
-	// ── Step 10: Workspace init (mirrors clone §4.9) ─────────────────────
+	// ── Step 10: Auto-associate GitHub App installation before clone ───────
+	// Must run before cloneSharedWorkspaceProject so resolveCloneToken can
+	// mint a GitHub App installation token for private repositories (mirrors
+	// project_clone.go and createProject).
+	if project.GitRemote != "" && project.GitHubInstallationID == nil {
+		s.autoAssociateGitHubInstallation(ctx, project)
+	}
+
+	// ── Step 11: Workspace init (mirrors clone §4.9) ─────────────────────
 	if project.IsSharedWorkspace() {
 		if err := s.cloneSharedWorkspaceProject(ctx, project); err != nil {
 			slog.Error("project import: shared workspace init failed",
@@ -349,10 +357,7 @@ func (s *Server) executeProjectImport(
 		s.ensureSharedProjectIdentityBestEffort(project)
 	}
 
-	// ── Step 11: Best-effort post-commit steps (mirrors clone) ───────────
-	if project.GitRemote != "" && project.GitHubInstallationID == nil {
-		s.autoAssociateGitHubInstallation(ctx, project)
-	}
+	// ── Step 12: Best-effort post-commit steps (mirrors clone) ───────────
 	s.autoLinkClonedProviders(ctx, project)
 	if !req.AsTemplate {
 		s.ensureProjectGeneralTopic(ctx, project)

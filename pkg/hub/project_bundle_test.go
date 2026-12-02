@@ -31,16 +31,22 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
+	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -2183,4 +2189,154 @@ func TestProjectBundle_SkillInjectionNormalization_R1(t *testing.T) {
 			assert.ErrorIs(t, err, store.ErrNotFound, "real import must write nothing for rejected skill injection URI")
 		})
 	}
+}
+
+// TestProjectBundle_SharedModeGitHubAppAutoAssociateBeforeClone_R1 verifies
+// that executeProjectImport runs autoAssociateGitHubInstallation BEFORE
+// cloneSharedWorkspaceProject (matching project_clone.go and createProject), so
+// resolveCloneToken mints and passes a GitHub App installation token during the
+// shared-workspace clone instead of seeing GitHubInstallationID == nil.
+func TestProjectBundle_SharedModeGitHubAppAutoAssociateBeforeClone_R1(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// Configure shared NFS workspace backend so cloneSharedWorkspaceProject
+	// exercises provisionSharedWorkspace -> resolveCloneToken -> provisionSharedClone.
+	mountRoot := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(mountRoot, "share1"), 0o755))
+	srv.config.ProjectStorageConfig = projectStorageFromWorkspace(nfsConfig(mountRoot))
+
+	const (
+		installID      int64 = 7701
+		creatorToken         = "ghp_creator_verify_only"
+		mintedAppToken       = "ghs_minted_installation_token"
+		owner                = "acme"
+		repo                 = "private-repo"
+		ownerRepo            = owner + "/" + repo
+	)
+
+	// Fake GitHub API serving /app, /repos/{owner}/{repo} (creator access
+	// verification), and /app/installations/{id}/access_tokens (token mint).
+	var (
+		ghMu      sync.Mutex
+		mintCalls int
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":          1,
+			"slug":        "fake-scion-app",
+			"permissions": map[string]string{"contents": "write", "metadata": "read"},
+		})
+	})
+	mux.HandleFunc("/repos/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+creatorToken {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"full_name":   ownerRepo,
+			"permissions": githubapp.RepoAccess{Pull: true, Push: true},
+		})
+	})
+	mux.HandleFunc("/app/installations/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			http.NotFound(w, r)
+			return
+		}
+		ghMu.Lock()
+		mintCalls++
+		ghMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":      mintedAppToken,
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+	})
+	ghSrv := httptest.NewServer(mux)
+	t.Cleanup(ghSrv.Close)
+
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig.APIBaseURL = ghSrv.URL
+	srv.config.GitHubAppConfig.AppID = 1
+	srv.config.GitHubAppConfig.PrivateKey = generateTestGitHubAppKey(t)
+	srv.mu.Unlock()
+
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: installID,
+		AccountLogin:   owner,
+		AccountType:    "Organization",
+		AppID:          1,
+		Repositories:   []string{ownerRepo},
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+
+	// Store only a creator user-scope token for authorizeGitHubAppAssociation
+	// (no project secret). If auto-association ran after clone, resolveCloneToken
+	// would NOT mint mintedAppToken and stored.GitHubInstallationID at clone
+	// time would be nil.
+	require.NoError(t, s.CreateSecret(ctx, &store.Secret{
+		ID:             api.NewUUID(),
+		Key:            "GITHUB_TOKEN",
+		EncryptedValue: creatorToken,
+		SecretType:     store.SecretTypeEnvironment,
+		Target:         "GITHUB_TOKEN",
+		Scope:          store.ScopeUser,
+		ScopeID:        DevUserID,
+	}))
+	srv.SetSecretBackend(secret.NewLocalBackend(s, "test-hub-id", "test-secret"))
+
+	// Intercept provisionSharedClone to record the clone token and persisted
+	// project.GitHubInstallationID at the exact moment the clone runs.
+	var (
+		cloneCalls           int
+		cloneTokenSeen       string
+		installIDAtCloneTime *int64
+		mintCallsAtCloneTime int
+	)
+	origClone := provisionSharedClone
+	provisionSharedClone = func(in provision.ProvisionInput) error {
+		cloneCalls++
+		cloneTokenSeen = in.CloneToken
+		ghMu.Lock()
+		mintCallsAtCloneTime = mintCalls
+		ghMu.Unlock()
+		if p, err := s.GetProject(context.Background(), in.ProjectID); err == nil && p.GitHubInstallationID != nil {
+			v := *p.GitHubInstallationID
+			installIDAtCloneTime = &v
+		}
+		return nil
+	}
+	t.Cleanup(func() { provisionSharedClone = origClone })
+
+	remote := "https://" + strings.TrimPrefix(ghSrv.URL, "http://") + "/" + ownerRepo
+	now := time.Now().UTC().Truncate(time.Second)
+	var buf bytes.Buffer
+	_, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "shared-gh-app", ExportedAt: &now},
+		Project: &projectbundle.ProjectSpec{
+			Workspace: &projectbundle.WorkspaceSpec{
+				Mode:          "shared",
+				GitRemote:     remote,
+				DefaultBranch: "main",
+			},
+		},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name: "Shared GitHub App Import",
+		Slug: "shared-gh-app-import",
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	assert.Equal(t, 1, cloneCalls, "shared workspace clone must run once")
+	require.NotNil(t, installIDAtCloneTime, "GitHubInstallationID must already be associated when cloneSharedWorkspaceProject runs")
+	assert.Equal(t, installID, *installIDAtCloneTime)
+	assert.Equal(t, 1, mintCallsAtCloneTime, "GitHub App installation token must be minted before/during clone")
+	assert.Equal(t, mintedAppToken, cloneTokenSeen, "clone must receive the minted GitHub App installation token, not the personal token")
+	assert.NotEqual(t, creatorToken, cloneTokenSeen)
 }

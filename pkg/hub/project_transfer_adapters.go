@@ -712,11 +712,12 @@ func (s *Server) validatePlannedPreStartHook(ctx context.Context, plan *projectt
 		})
 	}
 	limits := s.projectBundleLimits()
-	if int64(len(plan.PreStartHook.Script)) > limits.MaxHookFileBytes {
+	maxHookBytes := min(limits.MaxHookFileBytes, int64(projectPreStartHookScriptMaxBytes))
+	if int64(len(plan.PreStartHook.Script)) > maxHookBytes {
 		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
 			ItemID:  itemID,
 			Code:    projectbundle.ErrCodeBundleTooLarge,
-			Message: fmt.Sprintf("pre-start hook exceeds %d byte limit", limits.MaxHookFileBytes),
+			Message: fmt.Sprintf("pre-start hook exceeds %d byte limit", maxHookBytes),
 		})
 	}
 	// Mirror authorizePreStartHookWrite in dry run so preview matches real import (C1).
