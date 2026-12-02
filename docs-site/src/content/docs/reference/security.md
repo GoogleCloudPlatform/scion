@@ -421,7 +421,7 @@ Every policy refusal returns HTTP `403` with code `broker_policy_admin_managed_o
 
 ### 7.5 Rollout order
 
-1. Enable the `hub.admin_managed_brokers` experiment (**Admin → Server Config → Experiments** or `scion hub experiments enable hub.admin_managed_brokers`).
+1. Enable the `hub.admin_managed_brokers` experiment (**Admin → Operations Settings → Experiments** or `scion hub experiments enable hub.admin_managed_brokers`).
 2. Review existing Runtime Brokers in the web UI or via `scion hub brokers` and approve the ones that should remain usable (`scion runtime-broker update <broker> --admin-managed=true` or the **Approve** action in the Brokers view). Embedded and auto-provide Runtime Brokers are already eligible.
 3. Enable `broker_policy.admin_managed_only` (**Admin → Server Config → Runtime Broker Policy**, `PUT /api/v1/admin/server-config`, `settings.yaml`, or `SCION_SERVER_BROKERPOLICY_ADMINMANAGEDONLY=true`). Changes apply live on all replicas.
 

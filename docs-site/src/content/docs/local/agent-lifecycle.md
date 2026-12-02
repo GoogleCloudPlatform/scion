@@ -426,7 +426,7 @@ retracts a harness error that the harness itself reported.
 To reclaim resources from agents that are no longer making progress, the Hub can
 automatically suspend agents that have **stalled**. Auto-suspend is **off by
 default**; turn it on with `server.hub.auto_suspend_stalled` (or **Auto-suspend
-stalled agents** in **Admin > Server Config**).
+stalled agents** in **Admin > Operations Settings > Lifecycle & Retention**).
 
 An agent is marked `stalled` by the platform when it is `running`, its heartbeat
 arrived within the last 2 minutes (the process is alive), but no activity events
@@ -507,7 +507,7 @@ Idle auto-suspend needs **both**:
 - the [`lifecycle.idle_suspend`](/scion/reference/experiments/#server-experiments-with-notes)
   experiment (alpha, off by default), and
 - `server.hub.auto_suspend_idle: true` (off by default; **Auto-suspend idle
-  agents** in **Admin > Server Config**).
+  agents** in **Admin > Operations Settings > Lifecycle & Retention**).
 
 Every 5 minutes, the Hub suspends each `running` agent that meets all of these:
 
