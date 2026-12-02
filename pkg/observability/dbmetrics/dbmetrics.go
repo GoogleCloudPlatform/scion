@@ -142,6 +142,20 @@ type PoolStats struct {
 	WaitDuration time.Duration
 }
 
+// maxTxAttrCache bounds the cached metric.RecordOption entries for the
+// transaction diagnostics histograms. txdiag caps distinct ops at 257, so
+// the steady-state cardinality across (hasKind, op, kind, outcome) is well
+// below this cap; the bound guards against direct callers passing unbounded
+// op strings.
+const maxTxAttrCache = 4096
+
+type txAttrKey struct {
+	hasKind bool
+	op      string
+	kind    string
+	outcome string
+}
+
 // recorder is the OpenTelemetry-backed implementation of Recorder.
 type recorder struct {
 	enabled bool
@@ -164,6 +178,12 @@ type recorder struct {
 	txLockWait  metric.Float64Histogram
 	txCommit    metric.Float64Histogram
 	diagDropped metric.Int64Counter
+
+	// txAttrCache caches pre-built attribute-set RecordOptions for the
+	// transaction diagnostics histograms so RecordTxHold, RecordTxCommit
+	// and RecordLockWait do not reallocate attribute slices on every call.
+	txAttrMu    sync.RWMutex
+	txAttrCache map[txAttrKey][]metric.RecordOption
 
 	// lastWaitCount and lastWaitDur hold the previous PoolStats.WaitCount
 	// and WaitDuration per attribute set, so ObservePoolStats can add only
@@ -192,7 +212,12 @@ func New(mp metric.MeterProvider) (Recorder, error) {
 	}
 
 	meter := mp.Meter(instrumentationName)
-	r := &recorder{enabled: enabled, lastWaitCount: map[attribute.Distinct]int64{}, lastWaitDur: map[attribute.Distinct]int64{}}
+	r := &recorder{
+		enabled:       enabled,
+		txAttrCache:   make(map[txAttrKey][]metric.RecordOption),
+		lastWaitCount: map[attribute.Distinct]int64{},
+		lastWaitDur:   map[attribute.Distinct]int64{},
+	}
 
 	var err error
 
@@ -399,41 +424,88 @@ func (r *recorder) waitDurDelta(key attribute.Distinct, cur int64) int64 {
 	return cur - prev
 }
 
+// txAttrs returns a cached single-element []metric.RecordOption carrying the
+// pre-built attribute.Set for key, avoiding per-call slice and set allocations.
+func (r *recorder) txAttrs(key txAttrKey) []metric.RecordOption {
+	r.txAttrMu.RLock()
+	opts, ok := r.txAttrCache[key]
+	r.txAttrMu.RUnlock()
+	if ok {
+		return opts
+	}
+	var set attribute.Set
+	if key.hasKind {
+		set = attribute.NewSet(
+			attribute.String(AttrOp, key.op),
+			attribute.String(AttrKind, key.kind),
+			attribute.String(AttrOutcome, key.outcome),
+			attribute.String(AttrPool, PoolStore),
+		)
+	} else {
+		set = attribute.NewSet(
+			attribute.String(AttrOp, key.op),
+			attribute.String(AttrOutcome, key.outcome),
+			attribute.String(AttrPool, PoolStore),
+		)
+	}
+	opts = []metric.RecordOption{metric.WithAttributeSet(set)}
+	r.txAttrMu.Lock()
+	if existing, ok := r.txAttrCache[key]; ok {
+		r.txAttrMu.Unlock()
+		return existing
+	}
+	if len(r.txAttrCache) < maxTxAttrCache {
+		r.txAttrCache[key] = opts
+	}
+	r.txAttrMu.Unlock()
+	return opts
+}
+
 // RecordTxHold records how long a transaction (kind "tx") or connection
 // checkout (kind "conn") held its connection, in milliseconds. It implements
 // txdiag.Recorder. op is bounded by the caller (at most 257 values).
 func (r *recorder) RecordTxHold(ctx context.Context, ms float64, op, kind, outcome string) {
-	r.txHold.Record(ctx, ms, metric.WithAttributes(
-		attribute.String(AttrOp, op),
-		attribute.String(AttrKind, kind),
-		attribute.String(AttrOutcome, outcome),
-		attribute.String(AttrPool, PoolStore),
-	))
+	if !r.enabled {
+		return
+	}
+	r.txHold.Record(ctx, ms, r.txAttrs(txAttrKey{
+		hasKind: true,
+		op:      op,
+		kind:    kind,
+		outcome: outcome,
+	})...)
 }
 
 // RecordTxCommit records how long a transaction's driver Commit took, in
 // milliseconds. It implements txdiag.Recorder.
 func (r *recorder) RecordTxCommit(ctx context.Context, ms float64, op, outcome string) {
-	r.txCommit.Record(ctx, ms, metric.WithAttributes(
-		attribute.String(AttrOp, op),
-		attribute.String(AttrOutcome, outcome),
-		attribute.String(AttrPool, PoolStore),
-	))
+	if !r.enabled {
+		return
+	}
+	r.txCommit.Record(ctx, ms, r.txAttrs(txAttrKey{
+		op:      op,
+		outcome: outcome,
+	})...)
 }
 
 // RecordLockWait records how long a request waited for a connection, in
 // milliseconds. It implements txdiag.Recorder.
 func (r *recorder) RecordLockWait(ctx context.Context, ms float64, op, outcome string) {
-	r.txLockWait.Record(ctx, ms, metric.WithAttributes(
-		attribute.String(AttrOp, op),
-		attribute.String(AttrOutcome, outcome),
-		attribute.String(AttrPool, PoolStore),
-	))
+	if !r.enabled {
+		return
+	}
+	r.txLockWait.Record(ctx, ms, r.txAttrs(txAttrKey{
+		op:      op,
+		outcome: outcome,
+	})...)
 }
 
 // IncDiagDropped counts WARN records the diagnostics dropped. It implements
 // txdiag.Recorder.
 func (r *recorder) IncDiagDropped(ctx context.Context, n int64) {
+	if !r.enabled {
+		return
+	}
 	r.diagDropped.Add(ctx, n)
 }
 

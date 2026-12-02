@@ -104,7 +104,7 @@ func (c *conn) Unwrap() driver.Conn { return c.base }
 // request's probe (once) and opens a checkout if none is open.
 func (c *conn) touch(ctx context.Context) {
 	now := c.mon.now()
-	stampProbe(ctx, now)
+	p, stamped := stampProbe(ctx, now)
 	c.mu.Lock()
 	if !c.open {
 		c.open = true
@@ -122,6 +122,13 @@ func (c *conn) touch(ctx context.Context) {
 		if c.mon.sqlite {
 			c.mon.checkoutStarted()
 			c.mon.holders.opened(now, pcs, n)
+			// Reuse the checkout stack for the lock-wait op when a
+			// recorder is attached, avoiding a second runtime.Callers
+			// in EntDriver.finish without adding a PC array to probe or
+			// symbolizing frames on the metrics-off path.
+			if stamped && n > 0 && c.mon.recorder() != nil {
+				p.op = c.mon.op(pcs[:n])
+			}
 		}
 		return
 	}
