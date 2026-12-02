@@ -34,9 +34,15 @@ var curatedSchemaFiles = map[string]bool{
 }
 
 // referenceSchemaFiles are non-raw, non-curation-script data tables (such as
-// operator-editable reference/seed tables owned by P8.2c views).
+// operator-editable reference/seed tables owned by P8.2c views and P8.3b pricing).
 var referenceSchemaFiles = map[string]bool{
 	"usage_source_precedence.json": true,
+	"pricing_snapshots.json":       true,
+	"model_prices.json":            true,
+	"model_aliases.json":           true,
+	"pricing_normalization.json":   true,
+	"unpriceable_models.json":      true,
+	"model_price_overrides.json":   true,
 }
 
 func sqlTemplatePath(t *testing.T) string {

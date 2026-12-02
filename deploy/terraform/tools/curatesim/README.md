@@ -22,6 +22,7 @@ python3 -m venv /tmp/zetasql-venv
 /tmp/zetasql-venv/bin/pip install -q "zetasql==0.1.5"
 /tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/curatesim.py
 /tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/viewsim.py
+/tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/pricingsim.py
 ```
 
 `viewsim.py` uses the same pinned `zetasql==0.1.5` virtualenv to parse, analyze,
@@ -31,6 +32,12 @@ analytical views (`usage_source_precedence_effective`, `run_aliases`,
 `agent_dim_history`, `agent_dim_current`, `agent_runs`, `usage_rows`,
 `usage_best`, `usage_reconciliation`, `usage_by_run`, `usage_by_task`) and
 `seed_usage_source_precedence.sql.tftpl`.
+
+`pricingsim.py` uses the same virtualenv plus the Go oracle helper
+(`deploy/terraform/tools/pricingoracle`) to parse, analyze, execute, and
+mutation-probe the P8.3b pricing seed script (`seed_pricing_snapshot.sql.tftpl`)
+and pricing views (`usage_priced`, `usage_priced_by_run`, `usage_priced_by_task`)
+for exact decimal parity against Go `pkg/pricing.Resolver` and `AggregateGroup`.
 
 ## What Is Analyzed vs. Executed vs. Simulated
 
