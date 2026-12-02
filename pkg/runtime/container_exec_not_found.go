@@ -61,6 +61,18 @@ var (
 			return `Error: no container with (?:name or ID "` + id + `" found|ID ` + id + ` found in database): no such container`
 		},
 	}
+	// podmanExecStdinNotFound is podmanExecNotFound's strictly pre-start
+	// counterpart for ExecWithStdin. It matches only the initial name/ID
+	// lookup failure ("no container with name or ID ... found"), excluding
+	// the "found in database" error that libpod's (*Container).exec can emit
+	// post-start (via post-exec syncContainer / deferred ExecRemove) if the
+	// container is removed mid-exec (ptone/scion#10631).
+	podmanExecStdinNotFound = containerExecNotFound{
+		exitCode: 125,
+		line: func(id string) string {
+			return `Error: no container with name or ID "` + id + `" found: no such container`
+		},
+	}
 	// Apple `container exec`: ContainerizationError(.notFound) from the
 	// client's get ("get failed: container <id> not found") or, if the
 	// container went away after it, the API server ("container with ID
