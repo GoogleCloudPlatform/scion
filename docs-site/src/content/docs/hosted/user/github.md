@@ -310,7 +310,7 @@ scion trigger github settings --unmatched-command-reply=true \
 ### Advanced rules and recent activity
 
 - **Advanced rules**: GitHub triggers authored with hand-written CEL (outside the preset forms) appear read-only under **Advanced rules** with a **View CEL** disclosure and **Edit on Triggers page** / **Open Triggers page** links.
-- **Recent trigger events and delivery history**: click **View trigger events** to open the **Events** tab (`/projects/{id}/triggers?tab=events`) for received events, attributes, and match/fire counts; switch to the adjacent **History** tab for detailed per-fire outcomes.
+- **Recent trigger events and delivery history**: click **View trigger events** to open the **Events** tab pre-filtered to GitHub events (`/projects/{id}/triggers?tab=events&source=github`) for received events, attributes, and match/fire counts; switch to the adjacent **History** tab for detailed per-fire outcomes.
 
 ### How GitHub rules appear on the Triggers page
 

@@ -38,6 +38,7 @@ import { formatRelative } from '../../../utils/time.js';
 import { resourceStyles } from '../../shared/resource-styles.js';
 import { getTriggerActions, type TriggerDefinition, type TriggerMatchRuleSpec } from '../types.js';
 import '../where-editor.js';
+import { GITHUB_SOURCE_KIND } from './constants.js';
 
 @customElement('scion-github-advanced-rules')
 export class ScionGithubAdvancedRules extends LitElement {
@@ -198,7 +199,7 @@ export class ScionGithubAdvancedRules extends LitElement {
   }
 
   private get recentActivityHref(): string {
-    return `/projects/${encodeURIComponent(this.projectId)}/triggers?tab=events`;
+    return `/projects/${encodeURIComponent(this.projectId)}/triggers?tab=events&source=${encodeURIComponent(GITHUB_SOURCE_KIND)}`;
   }
 
   private extractCelRules(tr: TriggerDefinition): TriggerMatchRuleSpec[] {
