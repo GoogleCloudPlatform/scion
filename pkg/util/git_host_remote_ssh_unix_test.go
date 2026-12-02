@@ -761,3 +761,399 @@ func TestHostGitCommand_SSHAutoCleanupViaCombinedOutputOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestHostGitRemoteEnvSSH_DevShmPreferenceAndFallback(t *testing.T) {
+	key := fakesshd.GenerateEd25519Key(t)
+	ident := &SSHIdentity{
+		PrivateKey: key.PrivateKeyPEM,
+		KnownHosts: []byte("github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"),
+	}
+
+	origDevShm := devShmCandidateDir
+	origIsTmpfs := isTmpfsDirFn
+	t.Cleanup(func() {
+		devShmCandidateDir = origDevShm
+		isTmpfsDirFn = origIsTmpfs
+	})
+
+	t.Setenv("XDG_RUNTIME_DIR", "")
+
+	t.Run("prefers-sticky-tmpfs-devshm", func(t *testing.T) {
+		fakeShm := t.TempDir()
+		if err := os.Chmod(fakeShm, 0o777|os.ModeSticky); err != nil {
+			t.Fatalf("chmod sticky: %v", err)
+		}
+		devShmCandidateDir = fakeShm
+		isTmpfsDirFn = func(dir string) bool { return dir == fakeShm }
+
+		env, cleanup, err := HostGitRemoteEnvSSH(hostAuthEnv(), "git@github.com:org/repo.git", ident)
+		if err != nil {
+			t.Fatalf("HostGitRemoteEnvSSH: %v", err)
+		}
+		defer cleanup()
+
+		sshDir := extractSSHIdentityDir(t, env)
+		if filepath.Dir(sshDir) != fakeShm {
+			t.Errorf("temp dir %q not under sticky tmpfs %q", sshDir, fakeShm)
+		}
+	})
+
+	t.Run("skips-non-sticky-devshm", func(t *testing.T) {
+		fakeShm := t.TempDir()
+		if err := os.Chmod(fakeShm, 0o755); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		devShmCandidateDir = fakeShm
+		isTmpfsDirFn = func(string) bool { return true }
+
+		env, cleanup, err := HostGitRemoteEnvSSH(hostAuthEnv(), "git@github.com:org/repo.git", ident)
+		if err != nil {
+			t.Fatalf("HostGitRemoteEnvSSH: %v", err)
+		}
+		defer cleanup()
+
+		sshDir := extractSSHIdentityDir(t, env)
+		if filepath.Dir(sshDir) == fakeShm {
+			t.Errorf("should not use non-sticky dir %q", fakeShm)
+		}
+	})
+
+	t.Run("skips-symlink-devshm", func(t *testing.T) {
+		target := t.TempDir()
+		if err := os.Chmod(target, 0o777|os.ModeSticky); err != nil {
+			t.Fatalf("chmod sticky: %v", err)
+		}
+		link := filepath.Join(t.TempDir(), "shm-link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		devShmCandidateDir = link
+		isTmpfsDirFn = func(string) bool { return true }
+
+		env, cleanup, err := HostGitRemoteEnvSSH(hostAuthEnv(), "git@github.com:org/repo.git", ident)
+		if err != nil {
+			t.Fatalf("HostGitRemoteEnvSSH: %v", err)
+		}
+		defer cleanup()
+
+		sshDir := extractSSHIdentityDir(t, env)
+		if filepath.Dir(sshDir) == link || filepath.Dir(sshDir) == target {
+			t.Errorf("should not follow symlinked /dev/shm %q", sshDir)
+		}
+	})
+
+	t.Run("skips-non-tmpfs-devshm", func(t *testing.T) {
+		fakeShm := t.TempDir()
+		if err := os.Chmod(fakeShm, 0o777|os.ModeSticky); err != nil {
+			t.Fatalf("chmod sticky: %v", err)
+		}
+		devShmCandidateDir = fakeShm
+		isTmpfsDirFn = func(string) bool { return false }
+
+		env, cleanup, err := HostGitRemoteEnvSSH(hostAuthEnv(), "git@github.com:org/repo.git", ident)
+		if err != nil {
+			t.Fatalf("HostGitRemoteEnvSSH: %v", err)
+		}
+		defer cleanup()
+
+		sshDir := extractSSHIdentityDir(t, env)
+		if filepath.Dir(sshDir) == fakeShm {
+			t.Errorf("should not use non-tmpfs dir %q", fakeShm)
+		}
+	})
+}
+
+func TestSweepStaleHostGitSSHDirs(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	staleTime := now.Add(-15 * time.Minute)
+	freshTime := now.Add(-30 * time.Second)
+
+	// 1. Stale 0700 dir owned by current uid -> MUST be removed.
+	staleDir := filepath.Join(root, "scion-ssh-stale1")
+	if err := os.Mkdir(staleDir, 0o700); err != nil {
+		t.Fatalf("mkdir stale: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "id"), []byte("dummy"), 0o600); err != nil {
+		t.Fatalf("write dummy id: %v", err)
+	}
+	if err := os.Chtimes(staleDir, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes stale: %v", err)
+	}
+
+	// 2. Fresh 0700 dir -> MUST be preserved.
+	freshDir := filepath.Join(root, "scion-ssh-fresh1")
+	if err := os.Mkdir(freshDir, 0o700); err != nil {
+		t.Fatalf("mkdir fresh: %v", err)
+	}
+	if err := os.Chtimes(freshDir, freshTime, freshTime); err != nil {
+		t.Fatalf("chtimes fresh: %v", err)
+	}
+
+	// 3. Symlink named scion-ssh-* pointing to a real 0700 dir -> neither symlink nor target touched.
+	victimDir := t.TempDir()
+	if err := os.Chmod(victimDir, 0o700); err != nil {
+		t.Fatalf("chmod victim: %v", err)
+	}
+	symlinkPath := filepath.Join(root, "scion-ssh-symlink")
+	if err := os.Symlink(victimDir, symlinkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	// 4. Stale dir with non-0700 mode (0755) -> MUST be preserved.
+	wideDir := filepath.Join(root, "scion-ssh-wide")
+	if err := os.Mkdir(wideDir, 0o755); err != nil {
+		t.Fatalf("mkdir wide: %v", err)
+	}
+	if err := os.Chmod(wideDir, 0o755); err != nil {
+		t.Fatalf("chmod wide: %v", err)
+	}
+	if err := os.Chtimes(wideDir, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes wide: %v", err)
+	}
+
+	// 5. Stale regular file with scion-ssh- prefix -> MUST be preserved.
+	regFile := filepath.Join(root, "scion-ssh-file")
+	if err := os.WriteFile(regFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := os.Chtimes(regFile, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes file: %v", err)
+	}
+
+	// 6. Unrelated stale 0700 dir -> MUST be preserved.
+	otherDir := filepath.Join(root, "other-dir")
+	if err := os.Mkdir(otherDir, 0o700); err != nil {
+		t.Fatalf("mkdir other: %v", err)
+	}
+	if err := os.Chtimes(otherDir, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes other: %v", err)
+	}
+
+	// First pass with a DIFFERENT uid must remove nothing.
+	otherUID := uint32(os.Getuid()) + 1
+	removed, failed := sweepStaleSSHDirsInRoots([]string{root, root}, 5*time.Minute, now, otherUID)
+	if removed != 0 || failed != 0 {
+		t.Fatalf("other-uid sweep = (%d, %d), want (0, 0)", removed, failed)
+	}
+	if _, err := os.Lstat(staleDir); err != nil {
+		t.Fatalf("other-uid sweep removed staleDir: %v", err)
+	}
+
+	// Second pass with current uid removes ONLY staleDir.
+	removed, failed = sweepStaleSSHDirsInRoots([]string{root, root}, 5*time.Minute, now, uint32(os.Getuid()))
+	if removed != 1 || failed != 0 {
+		t.Fatalf("current-uid sweep = (%d, %d), want (1, 0)", removed, failed)
+	}
+	if _, err := os.Lstat(staleDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("staleDir should have been removed: err=%v", err)
+	}
+	for _, keep := range []string{freshDir, symlinkPath, victimDir, wideDir, regFile, otherDir} {
+		if _, err := os.Lstat(keep); err != nil {
+			t.Errorf("expected %q to be preserved, got err=%v", keep, err)
+		}
+	}
+}
+
+func TestWriteHostTmpfsGitSSHDir_StrictTmpfsAndSweep(t *testing.T) {
+	origDevShm := devShmCandidateDir
+	origIsTmpfs := isTmpfsDirFn
+	t.Cleanup(func() {
+		devShmCandidateDir = origDevShm
+		isTmpfsDirFn = origIsTmpfs
+	})
+
+	keyPEM := "-----BEGIN OPENSSH PRIVATE KEY-----\ntest-key\n-----END OPENSSH PRIVATE KEY-----\n"
+	kh := "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest\n"
+	remote := "git@github.com:org/repo.git"
+
+	t.Run("fails_closed_when_no_tmpfs_available", func(t *testing.T) {
+		nonTmpfs := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", nonTmpfs)
+		devShmCandidateDir = t.TempDir()
+		isTmpfsDirFn = func(string) bool { return false }
+
+		dir, err := WriteHostTmpfsGitSSHDir(keyPEM, kh, remote)
+		if !errors.Is(err, ErrNoHostTmpfs) {
+			t.Fatalf("err = %v, want ErrNoHostTmpfs (dir=%q)", err, dir)
+		}
+		if entries, _ := os.ReadDir(nonTmpfs); len(entries) != 0 {
+			t.Errorf("expected nothing written to non-tmpfs XDG_RUNTIME_DIR, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("writes_to_verified_tmpfs_and_covered_by_sweep", func(t *testing.T) {
+		tmpfsRoot := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", tmpfsRoot)
+		devShmCandidateDir = ""
+		isTmpfsDirFn = func(p string) bool { return filepath.Clean(p) == filepath.Clean(tmpfsRoot) }
+
+		dir, err := WriteHostTmpfsGitSSHDir(keyPEM, kh, remote)
+		if err != nil {
+			t.Fatalf("WriteHostTmpfsGitSSHDir: %v", err)
+		}
+		if !strings.HasPrefix(filepath.Base(dir), containerSSHStageDirPrefix) {
+			t.Errorf("base dir = %q, want prefix %q", filepath.Base(dir), containerSSHStageDirPrefix)
+		}
+		idInfo, err := os.Stat(filepath.Join(dir, "id"))
+		if err != nil || idInfo.Mode().Perm() != 0o400 {
+			t.Fatalf("id stat = (%v, %v), want perm 0400", idInfo, err)
+		}
+		khInfo, err := os.Stat(filepath.Join(dir, "known_hosts"))
+		if err != nil || khInfo.Mode().Perm() != 0o444 {
+			t.Fatalf("known_hosts stat = (%v, %v), want perm 0444", khInfo, err)
+		}
+		remInfo, err := os.Stat(filepath.Join(dir, "remote"))
+		if err != nil || remInfo.Mode().Perm() != 0o444 {
+			t.Fatalf("remote stat = (%v, %v), want perm 0444", remInfo, err)
+		}
+
+		// Age the directory and confirm SweepStaleHostGitSSHDirs covers it.
+		oldTime := time.Now().Add(-10 * time.Minute)
+		if err := os.Chtimes(dir, oldTime, oldTime); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+		removed, failed := sweepStaleSSHDirsInRoots([]string{tmpfsRoot}, 5*time.Minute, time.Now(), uint32(os.Getuid()))
+		if removed != 1 || failed != 0 {
+			t.Fatalf("sweep = (%d, %d), want (1, 0)", removed, failed)
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected swept dir to be removed, got err=%v", err)
+		}
+	})
+}
+
+func TestRemoveHostTmpfsGitSSHDir_Guards(t *testing.T) {
+	// Locate a real tmpfs root on the host so the production statfs check runs
+	// unmocked. Skip cleanly where no tmpfs is available.
+	var tmpfsBase string
+	for _, candidate := range []string{os.Getenv("XDG_RUNTIME_DIR"), "/dev/shm"} {
+		if candidate != "" && isRealTmpfsDir(candidate) {
+			tmpfsBase = candidate
+			break
+		}
+	}
+	if tmpfsBase == "" {
+		t.Skip("no host tmpfs directory available")
+	}
+
+	tmpfsSandbox, err := os.MkdirTemp(tmpfsBase, "scion-remove-guard-test-")
+	if err != nil {
+		t.Fatalf("MkdirTemp in %s: %v", tmpfsBase, err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpfsSandbox) })
+
+	nonTmpfsRoot := t.TempDir()
+
+	type testCase struct {
+		name         string
+		setup        func(t *testing.T) (argPath string, checkPaths []string)
+		expectRemove bool
+	}
+
+	cases := []testCase{
+		{
+			name: "dir_without_prefix_survives",
+			setup: func(t *testing.T) (string, []string) {
+				d := filepath.Join(tmpfsSandbox, "other-dir-0700")
+				if err := os.Mkdir(d, 0o700); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				return d, []string{d}
+			},
+			expectRemove: false,
+		},
+		{
+			name: "prefixed_symlink_to_victim_dir_both_survive",
+			setup: func(t *testing.T) (string, []string) {
+				victim := filepath.Join(tmpfsSandbox, "victim-dir")
+				if err := os.Mkdir(victim, 0o700); err != nil {
+					t.Fatalf("mkdir victim: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("keep"), 0o600); err != nil {
+					t.Fatalf("write victim file: %v", err)
+				}
+				link := filepath.Join(tmpfsSandbox, containerSSHStageDirPrefix+"symlink")
+				if err := os.Symlink(victim, link); err != nil {
+					t.Fatalf("symlink: %v", err)
+				}
+				return link, []string{link, victim, filepath.Join(victim, "keep.txt")}
+			},
+			expectRemove: false,
+		},
+		{
+			name: "dir_mode_0755_survives",
+			setup: func(t *testing.T) (string, []string) {
+				d := filepath.Join(tmpfsSandbox, containerSSHStageDirPrefix+"wide-0755")
+				if err := os.Mkdir(d, 0o755); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				if err := os.Chmod(d, 0o755); err != nil {
+					t.Fatalf("chmod: %v", err)
+				}
+				return d, []string{d}
+			},
+			expectRemove: false,
+		},
+		{
+			name: "non_tmpfs_dir_survives",
+			setup: func(t *testing.T) (string, []string) {
+				if isTmpfsDirFn(nonTmpfsRoot) {
+					t.Skip("temp dir is on tmpfs; cannot test non-tmpfs rejection without a non-tmpfs mount")
+				}
+				d := filepath.Join(nonTmpfsRoot, containerSSHStageDirPrefix+"disk")
+				if err := os.Mkdir(d, 0o700); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				return d, []string{d}
+			},
+			expectRemove: false,
+		},
+		{
+			name: "dotdot_traversal_survives",
+			setup: func(t *testing.T) (string, []string) {
+				victim := filepath.Join(tmpfsSandbox, "traversal-victim")
+				if err := os.Mkdir(victim, 0o700); err != nil {
+					t.Fatalf("mkdir victim: %v", err)
+				}
+				// Uncleaned path with a prefixed segment followed by ../victim.
+				arg := tmpfsSandbox + "/" + containerSSHStageDirPrefix + "x/../traversal-victim"
+				return arg, []string{victim}
+			},
+			expectRemove: false,
+		},
+		{
+			name: "valid_staging_dir_removed",
+			setup: func(t *testing.T) (string, []string) {
+				d := filepath.Join(tmpfsSandbox, containerSSHStageDirPrefix+"valid")
+				if err := os.Mkdir(d, 0o700); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(d, "id"), []byte("dummy"), 0o400); err != nil {
+					t.Fatalf("write id: %v", err)
+				}
+				return d, []string{d}
+			},
+			expectRemove: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			argPath, checkPaths := tc.setup(t)
+			RemoveHostTmpfsGitSSHDir(argPath)
+			for _, p := range checkPaths {
+				_, err := os.Lstat(p)
+				if tc.expectRemove {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("expected %q to be removed, got Lstat err=%v", p, err)
+					}
+				} else {
+					if err != nil {
+						t.Errorf("expected %q to survive RemoveHostTmpfsGitSSHDir(%q), got Lstat err=%v", p, argPath, err)
+					}
+				}
+			}
+		})
+	}
+}

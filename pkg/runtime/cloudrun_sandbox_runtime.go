@@ -2269,6 +2269,12 @@ var sandboxLaunchReturnedHook func(name string)
 var sandboxAfterLaunchHook func(name string)
 
 func (r *CloudRunSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, error) {
+	// Project SSH git keys cannot be delivered strictly in-memory on
+	// cloudrun-sandbox (no tmpfs volume; env is passed via CLI flags).
+	// Fail fast with a typed failure before locking, state writes, or launch.
+	if hasGitSSH(cfg.GitSSH) {
+		return "", newGitSSHUnsupportedByRuntimeFailure("cloudrun-sandbox")
+	}
 	slug := sanitizeSandboxName(cfg.Name)
 	runID := cfg.Labels[api.LabelRunID]
 

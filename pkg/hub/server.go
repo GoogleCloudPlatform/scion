@@ -86,6 +86,7 @@ import (
 	systemoneruntime "github.com/GoogleCloudPlatform/scion/pkg/systemone/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/asyncwrite"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/GoogleCloudPlatform/scion/resources"
@@ -1240,6 +1241,9 @@ type StartExtras struct {
 	// RemoteCreateAgentRequest.GitHubTokenInstallationOnly on start and restart
 	// (wire key githubTokenInstallationOnly). False sends nothing.
 	GitHubTokenInstallationOnly bool
+	// GitSSH carries the project's verified SSH key and pinned known_hosts for
+	// an SSH project remote (wire key git_ssh; design §3.9.3). Nil sends nothing.
+	GitSSH *api.ProvisionGitSSH
 }
 
 // applyStartExtras writes extras onto payload as flat top-level wire keys.
@@ -1283,6 +1287,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if extras.GitHubTokenInstallationOnly {
 		payload["githubTokenInstallationOnly"] = true
+	}
+	if extras.GitSSH != nil {
+		payload["git_ssh"] = extras.GitSSH
 	}
 	if extras.HubAgentDefaults != nil {
 		payload["hubAgentDefaults"] = extras.HubAgentDefaults
@@ -2057,6 +2064,10 @@ type RemoteCreateAgentRequest struct {
 	// passthrough and non-Hub config/bundle injection for blocked GitHub token
 	// env keys (Stage 2 §5.1a, ptone/scion#8058).
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+	// GitSSH carries the project's verified SSH private key and pinned
+	// known_hosts lines when dispatching an SSH-remote project with
+	// git.project_ssh_key enabled (design §3.9.3). Omitted when nil.
+	GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
 }
 
 // ResolvedSecret represents a secret resolved by the Hub for projection into an agent container.
@@ -3484,6 +3495,11 @@ type Server struct {
 	// its cleanup goroutine.
 	githubAppSetupRateLimiter *githubAppSetupRateLimiter
 
+	// Project Git SSH known_hosts scan rate limiter & global concurrency cap
+	// (git_ssh_scan_ratelimit.go). Kept here so StartBackgroundServices runs
+	// its cleanup goroutines.
+	sshKeyScanRateLimiter *sshKeyScanRateLimiter
+
 	// cspReports is the browser policy report endpoint (csp_reports.go),
 	// and cspReportLimiter its rate limit, kept here so Start can run its
 	// cleanup goroutine. Both are set by New; nil on a Server built
@@ -4717,6 +4733,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.externalBearerRateLimiter = newExternalBearerRateLimiter(cfg.TrustedProxies)
 	srv.authConfig.ExternalBearerLimiter = srv.externalBearerRateLimiter
 	srv.githubAppSetupRateLimiter = newGitHubAppSetupRateLimiter(cfg.TrustedProxies)
+	srv.sshKeyScanRateLimiter = newSSHKeyScanRateLimiter()
 
 	srv.cspReportLimiter = newCSPReportLimiter(cfg.TrustedProxies)
 
@@ -5362,6 +5379,7 @@ func (s *Server) SetDispatcher(d AgentDispatcher) {
 		hd.SetShutdownGate(s.dispatchShutdownGate)
 		hd.SetLifecycleCounters(s.lifecycleCounters)
 		hd.SetAttachmentIssuer(s.attachmentDelivery())
+		hd.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -6640,6 +6658,7 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	dispatcher.SetAutoExposePortsDefaultProvider(s.autoExposePortsDefault)
 	dispatcher.SetDispatchExperimentsProvider(s.dispatchExperiments)
 	dispatcher.SetAgentSecretsEnabledProvider(func() bool { return s.experimentEnabled(experiments.AgentSecrets) })
+	dispatcher.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
 	dispatcher.SetConduitPolicyProvider(s.conduitAgentPolicy)
 
 	// Set image registry so bare image names are rewritten before dispatch.
@@ -8299,6 +8318,12 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 		}
 	}
 
+	// Sweep any stale host-side SSH git temp key directories left behind by a
+	// previous crashed Hub process (best-effort; counts only).
+	if removed, failed := util.SweepStaleHostGitSSHDirs(util.DefaultStaleHostGitSSHDirAge); removed > 0 || failed > 0 {
+		slog.Info("swept stale host git ssh temp directories", "removed", removed, "failed", failed)
+	}
+
 	// Reap abandoned pending artifact versions (exits when ctx is cancelled).
 	s.startArtifactReaper(ctx)
 
@@ -8324,6 +8349,9 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	}
 	if s.githubAppSetupRateLimiter != nil {
 		s.githubAppSetupRateLimiter.StartCleanup(ctx)
+	}
+	if s.sshKeyScanRateLimiter != nil {
+		s.sshKeyScanRateLimiter.StartCleanup(ctx)
 	}
 	if s.cspReportLimiter != nil {
 		s.cspReportLimiter.StartCleanup(ctx)

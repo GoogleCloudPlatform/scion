@@ -533,6 +533,12 @@ func cloudRunOwnerIDs(cfg RunConfig) (uid, gid int) {
 }
 
 func (r *CloudRunRuntime) Run(ctx context.Context, cfg RunConfig) (string, error) {
+	// Project SSH git keys cannot be delivered strictly in-memory on Cloud Run
+	// (the instance API stores env vars in the persistent control-plane spec).
+	// Fail fast with a typed failure before any provisioning or API call.
+	if hasGitSSH(cfg.GitSSH) {
+		return "", newGitSSHUnsupportedByRuntimeFailure("cloudrun")
+	}
 	// Checked before anything is resolved or provisioned: other than a
 	// clone-per-agent agent, which mounts its own workspace on the share,
 	// this runtime mounts the project's shared NFS workspace (see

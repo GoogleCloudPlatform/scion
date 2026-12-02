@@ -586,6 +586,9 @@ type BrokerCapabilities struct {
 	// older broker. Sent only on the heartbeat
 	// (store.BrokerCapabilities.WITargetsV1 is its counterpart).
 	WITargetsV1 bool `json:"wiTargetsV1,omitempty"`
+	// GitSSHKey indicates the broker supports ProvisionGitSSH over dispatch
+	// (store.BrokerCapabilities.GitSSHKey is its counterpart).
+	GitSSHKey bool `json:"gitSshKey,omitempty"`
 	// NodeImageRegistry is the broker's SCION_IMAGE_REGISTRY, the node env
 	// layer of image_registry that beats every settings value for agents
 	// this broker runs (ptone/scion#3916). It is a node configuration value
