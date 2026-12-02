@@ -4052,6 +4052,7 @@ describe('conversation header More menu', () => {
     const conv = {
       conversationKey: 'dm:agent:a:user:u',
       projectId: 'p1',
+      peerProjectId: 'p1',
       isDM: true,
       peerKind: 'agent',
       peerId: 'a',
