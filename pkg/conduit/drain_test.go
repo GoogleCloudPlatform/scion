@@ -17,6 +17,7 @@ package conduit
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -249,5 +250,110 @@ func TestGoAwayRacingInboundOpen(t *testing.T) {
 			t.Fatalf("iteration %d: GoAway refuses stream 1 but it got %v", i, verdict)
 		}
 		_ = relay.Close()
+	}
+}
+
+type closedWriteNotifyConn struct {
+	transport.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *closedWriteNotifyConn) WriteFrame(b []byte) error {
+	err := c.Conn.WriteFrame(b)
+	if errors.Is(err, transport.ErrClosed) {
+		c.once.Do(func() { close(c.closed) })
+	}
+	return err
+}
+
+// TestWriteClosedWaitsForReaderToDrainFinalFrames: when the peer writes final
+// frames (RpcResponse, GoAway) and closes the transport while our writer hits
+// transport.ErrClosed (e.g. writing a Pong), readLoop must still drain the
+// already-delivered frames before the session ends.
+func TestWriteClosedWaitsForReaderToDrainFinalFrames(t *testing.T) {
+	a, b := transport.Pipe(transport.MemoryOptions{Buffer: 64})
+	writeClosed := make(chan struct{})
+	wrappedA := &closedWriteNotifyConn{Conn: a, closed: writeClosed}
+	raw := &rawPeer{t: t, conn: b}
+
+	respAtReader := make(chan struct{})
+	releaseResp := make(chan struct{})
+	peerClosed := make(chan struct{})
+	var respOnce sync.Once
+	var releaseOnce sync.Once
+	var peerCloseOnce sync.Once
+	ic := func(dir Direction, f *conduitv1.Frame) []*conduitv1.Frame {
+		if dir == Outbound && f.GetPong() != nil {
+			<-peerClosed
+		}
+		if dir == Inbound && f.GetRpcResponse() != nil {
+			respOnce.Do(func() {
+				close(respAtReader)
+				<-releaseResp
+			})
+		}
+		return []*conduitv1.Frame{f}
+	}
+	defer peerCloseOnce.Do(func() { close(peerClosed) })
+	defer releaseOnce.Do(func() { close(releaseResp) })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h := raw.recv()
+		if h.GetHello() == nil {
+			t.Errorf("want hello, got %v", h)
+			return
+		}
+		raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_Welcome{Welcome: &conduitv1.Welcome{SessionId: "raw", ConnectionEpoch: 1}}})
+	}()
+	ds, _, err := Dial(context.Background(), transport.DialerFunc(func(context.Context) (transport.Conn, error) { return wrappedA, nil }), Config{Interceptor: ic}, testHello())
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	<-done
+	s := ds.(*session)
+	t.Cleanup(func() { _ = s.Close(); _ = b.Close() })
+
+	call := goCall(s)
+	req := raw.recvType("rpc_request").GetRpcRequest()
+
+	// Peer sends Ping, then the final RpcResponse and GoAway, then closes the
+	// transport (as a draining relay does once its last reply is written).
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_Ping{Ping: &conduitv1.Ping{Nonce: 1}}})
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_RpcResponse{RpcResponse: &conduitv1.RpcResponse{
+		RequestId: req.GetRequestId(),
+		Status:    200,
+		Body:      []byte("final-ok"),
+	}}})
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_GoAway{GoAway: &conduitv1.GoAway{
+		Code:   CloseRelayRestart,
+		Reason: "draining",
+	}}})
+	_ = raw.conn.Close()
+	peerCloseOnce.Do(func() { close(peerClosed) })
+
+	// Wait until readLoop has dispatched Ping (queuing Pong) and paused on
+	// RpcResponse, AND writeLoop has received transport.ErrClosed writing Pong.
+	select {
+	case <-respAtReader:
+	case <-time.After(waitTimeout):
+		t.Fatal("RpcResponse did not reach reader")
+	}
+	select {
+	case <-writeClosed:
+	case <-time.After(waitTimeout):
+		t.Fatal("writer did not observe transport.ErrClosed")
+	}
+
+	releaseOnce.Do(func() { close(releaseResp) })
+
+	r := waitCall(t, call)
+	if r.err != nil || r.resp.GetStatus() != 200 || string(r.resp.GetBody()) != "final-ok" {
+		t.Fatalf("call = %v, %v; want 200 final-ok", r.resp, r.err)
+	}
+	if err := waitDone(t, s); CodeOf(err, 0) != CloseRelayRestart {
+		t.Fatalf("session err = %v, want CloseRelayRestart (4503)", err)
 	}
 }
