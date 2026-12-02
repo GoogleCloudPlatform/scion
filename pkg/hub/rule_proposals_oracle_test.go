@@ -243,13 +243,18 @@ func oracleCreateWebhookEndpoint(t *testing.T, f *ruleProposalTestFixture, owner
 		})
 	require.Equal(t, http.StatusCreated, rec.Code, "create webhook endpoint %s failed: %s", name, rec.Body.String())
 	var resp struct {
+		ID       string `json:"id"`
 		Endpoint struct {
 			ID string `json:"id"`
 		} `json:"endpoint"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	require.NotEmpty(t, resp.Endpoint.ID)
-	return resp.Endpoint.ID
+	id := resp.ID
+	if id == "" {
+		id = resp.Endpoint.ID
+	}
+	require.NotEmpty(t, id, "webhook endpoint response: %s", rec.Body.String())
+	return id
 }
 
 type oracleProposalSubmitResp struct {
