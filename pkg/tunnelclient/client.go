@@ -518,7 +518,8 @@ func (c *client) shutdown() {
 
 // tunnelEntry is one open tunnel of this process.
 type tunnelEntry struct {
-	sess *session
+	sess     *session
+	streamID uint32
 	// ended is closed by conduit when the stream has ended; for a stream
 	// we close, once its StreamClose has been written.
 	ended    <-chan struct{}
@@ -543,6 +544,29 @@ func (c *client) addTunnel(t *tunnelEntry) {
 	c.tunnels[t] = struct{}{}
 	c.mu.Unlock()
 	c.publish()
+}
+
+// updateTunnelDeadline updates the reported authorization deadline of the
+// tunnel matching (sessionID, streamID) when deadline moves it forward, and
+// republishes the local status record asynchronously so the conduit frame
+// reader is never blocked on disk I/O.
+func (c *client) updateTunnelDeadline(sessionID string, streamID uint32, deadline time.Time) {
+	c.mu.Lock()
+	updated := false
+	for t := range c.tunnels {
+		if t.sess != nil && t.sess.id == sessionID && t.streamID == streamID {
+			d := deadline.UTC()
+			if t.deadline == nil || d.After(*t.deadline) {
+				t.deadline = &d
+				updated = true
+			}
+			break
+		}
+	}
+	c.mu.Unlock()
+	if updated {
+		go c.publish()
+	}
 }
 
 // removeTunnel forgets an ended tunnel and releases its session.

@@ -115,6 +115,15 @@ func (c *client) dial(ctx context.Context, cred Credential) (*session, error) {
 	box := newStreamBox(c.cfg.streamWait())
 	scfg := c.cfg.Session
 	scfg.RPCHandler = nil
+	scfg.OnStreamRenewal = func(ctx context.Context, streamID uint32, credential []byte) {
+		deadline, ok := conduit.DecodeStreamDeadline(credential)
+		if !ok {
+			return
+		}
+		if ls := conduit.LocalSessionFromContext(ctx); ls != nil {
+			c.updateTunnelDeadline(ls.Info().SessionID, streamID, deadline)
+		}
+	}
 	scfg.StreamHandler = conduit.StreamHandlerFunc(func(ctx context.Context, _ *conduitv1.StreamOpen, ps conduit.PendingStream) error {
 		if ps.ID()%2 != 0 {
 			return conduit.Reject(conduit.CloseProtocolError, "bad_frame")
@@ -394,7 +403,7 @@ func (c *client) tryOpen(ctx context.Context, s *session, body []byte) (conduit.
 		return nil, nil, outFail, "", Errorf(ExitError, "the hub did not open the tunnel stream: %v", err)
 	}
 	keep = true
-	return ps.st, &tunnelEntry{sess: s, ended: ps.ended, openedAt: c.cfg.now(), deadline: tr.AuthzDeadline}, outOK, "", nil
+	return ps.st, &tunnelEntry{sess: s, streamID: tr.StreamID, ended: ps.ended, openedAt: c.cfg.now(), deadline: tr.AuthzDeadline}, outOK, "", nil
 }
 
 // reresolve resolves the credential once more, without prompting, before

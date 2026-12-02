@@ -19,7 +19,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -512,5 +514,99 @@ func TestStreamRecheckNeitherFieldNeverCloses(t *testing.T) {
 	clk.Advance(time.Minute + 59*time.Second)
 	if c := rec.closes(); len(c) != 0 {
 		t.Fatalf("closes %v before the deadline, want none", c)
+	}
+}
+
+type failingRenewer struct{ err error }
+
+func (f failingRenewer) Renew([]byte) error { return f.err }
+
+// TestStreamRenewalLogsInfoAndCallsOnRenewed verifies that delivering a
+// renewal to the target logs an INFO line and invokes OnRenewed with the
+// updated authorization deadline.
+func TestStreamRenewalLogsInfoAndCallsOnRenewed(t *testing.T) {
+	hub := newFakeHub(t)
+	clk := clock.NewFake(t0)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ro, err := New(Config{Hub: hub.client(), Clock: clk, RecheckInterval: time.Minute, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUntil := t0.Add(20 * time.Minute)
+	hub.setAnswer(renewAnswer("renewed-grant", wantUntil))
+	rec := &streamRecorder{}
+	var gotDeadlines []time.Time
+	defer ro.Streams.Track(TrackedStream{
+		UserSessionID: "user-s1",
+		Target:        relay.TargetStream{SessionID: "agent-s1", StreamID: 7},
+		OpenJTI:       "jti-1",
+		LatestGrant:   []byte("open-grant"),
+		AuthzUntil:    t0.Add(10 * time.Minute),
+		Interval:      10 * time.Minute,
+		Renewer:       rec,
+		OnRenewed:     func(d time.Time) { gotDeadlines = append(gotDeadlines, d) },
+		Close:         rec.close,
+	})()
+
+	clk.Advance(8 * time.Minute)
+
+	if len(gotDeadlines) != 1 || !gotDeadlines[0].Equal(wantUntil) {
+		t.Fatalf("OnRenewed deadlines = %v, want [%v]", gotDeadlines, wantUntil)
+	}
+	logged := logBuf.String()
+	for _, want := range []string{
+		"level=INFO",
+		"Conduit relay: renewal delivered to the target",
+		"session_id=user-s1",
+		"target_session_id=agent-s1",
+		"target_stream_id=7",
+		"trigger=" + TriggerInterval,
+		"authz_until=",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected %q in relay log:\n%s", want, logged)
+		}
+	}
+}
+
+// TestStreamRenewalDeliveryFailureNoInfoOrCallback verifies that when
+// delivering a renewal to the target fails, only a WARN is logged (no INFO
+// delivery log) and OnRenewed is not called.
+func TestStreamRenewalDeliveryFailureNoInfoOrCallback(t *testing.T) {
+	hub := newFakeHub(t)
+	clk := clock.NewFake(t0)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ro, err := New(Config{Hub: hub.client(), Clock: clk, RecheckInterval: time.Minute, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.setAnswer(renewAnswer("renewed-grant", t0.Add(20*time.Minute)))
+	rec := &streamRecorder{}
+	called := false
+	defer ro.Streams.Track(TrackedStream{
+		UserSessionID: "user-s1",
+		Target:        relay.TargetStream{SessionID: "agent-s1", StreamID: 7},
+		OpenJTI:       "jti-1",
+		LatestGrant:   []byte("open-grant"),
+		AuthzUntil:    t0.Add(10 * time.Minute),
+		Interval:      10 * time.Minute,
+		Renewer:       failingRenewer{err: errors.New("broken pipe")},
+		OnRenewed:     func(time.Time) { called = true },
+		Close:         rec.close,
+	})()
+
+	clk.Advance(8 * time.Minute)
+
+	if called {
+		t.Fatal("OnRenewed should not be called when renewal delivery to target fails")
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "level=WARN") || !strings.Contains(logged, "renewal not delivered to the target") {
+		t.Fatalf("expected WARN delivery failure log, got:\n%s", logged)
+	}
+	if strings.Contains(logged, "renewal delivered to the target") {
+		t.Fatalf("unexpected INFO delivery log on failure:\n%s", logged)
 	}
 }

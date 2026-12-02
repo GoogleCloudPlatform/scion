@@ -241,7 +241,11 @@ func (a *conduitStreamAuthz) renewStream(ctx context.Context, st *conduitUserStr
 	// authz_until is written under st.mu (a renewal), so it is read for the
 	// log before the lock is released.
 	until := st.AuthzUntil
+	onRenewed := st.OnRenewed
 	st.mu.Unlock()
+	if outcome == conduitAuthzOutcomeRenewed && onRenewed != nil && !until.IsZero() {
+		onRenewed(until)
+	}
 	a.logRenewal(ctx, st, outcome, detail, start, now, until, enforced)
 }
 

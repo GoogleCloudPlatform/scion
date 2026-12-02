@@ -181,6 +181,10 @@ type conduitUserStream struct {
 	// the renewal driver; otherwise the interval check sends a nil grant as
 	// the advisory notice. It must not block on the tracker.
 	Renew func(grant []byte) error
+	// OnRenewed, when set, is called after a renewal moves the stream's
+	// authorization deadline forward, so a user-facing tunnel can report
+	// the updated deadline to its client. It must not block on the tracker.
+	OnRenewed func(deadline time.Time)
 	// Grant, OpenJTI, AuthzUntil and AuthzInterval describe a stream whose
 	// open grant carried a target-side deadline (design v2.21.36 §3.5,
 	// Target-side deadlines): its latest hub-signed grant, the open
@@ -576,6 +580,11 @@ func (a *conduitStreamAuthz) check(ctx context.Context, trigger string, st *cond
 				detail = joinDetail(detail, "renewal notice: "+err.Error())
 			} else {
 				notice = conduitAuthzNoticeLocal
+			}
+		}
+		if st.OnRenewed != nil {
+			if d := st.Deadline(); !d.IsZero() {
+				st.OnRenewed(d)
 			}
 		}
 	}

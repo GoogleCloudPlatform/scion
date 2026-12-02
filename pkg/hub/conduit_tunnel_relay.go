@@ -201,12 +201,17 @@ func (ts *conduitTunnelSession) mintRelayTunnel(ctx context.Context, log *slog.L
 		}
 	}
 	log.Info("Conduit tunnel authorized for a relay-held session", "target_session_id", res.Record.SessionID, "owner_relay", res.Record.RelayInstanceID)
-	return &conduitTunnelResponse{
+	resp := &conduitTunnelResponse{
 		SessionID: sessionID,
 		AgentID:   agent.ID,
 		ProjectID: agent.ProjectID,
 		Kind:      kind,
-	}, open, nil
+	}
+	if claims != nil && !claims.AuthzUntil.IsZero() {
+		d := claims.AuthzUntil
+		resp.AuthzDeadline = &d
+	}
+	return resp, open, nil
 }
 
 // conduitRelayTunnelsMessage refuses POST /v1/tunnels forwarded by a relay

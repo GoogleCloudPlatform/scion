@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -257,6 +258,11 @@ func (ro *Role) openTunnel(ctx context.Context, userSessionID string, accepted *
 		Interval:       interval,
 		FirstRecheckAt: firstRecheck,
 		Renewer:        renewer,
+		OnRenewed: func(deadline time.Time) {
+			if payload := conduit.EncodeStreamDeadline(deadline); len(payload) > 0 {
+				_ = ls.RefreshAuth(payload, user.ID())
+			}
+		},
 		Close: func(code uint32, reason string) {
 			_ = user.CloseWithCode(code, reason)
 			_ = target.CloseWithCode(code, reason)

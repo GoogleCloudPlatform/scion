@@ -70,15 +70,18 @@ func grantDeadlineClaims(t *testing.T, tok []byte) (until, intervalS int64) {
 func TestRelayTunnel_HintsCopiedFromMintedClaims(t *testing.T) {
 	cf := newConduitFixture(t)
 	ts := newConduitTunnelSession(cf.srv, cf.owner, time.Time{})
-	_, open, err := ts.mintRelayTunnel(context.Background(), slog.Default(), "user-session", cf.agent, "pty",
+	resp, open, err := ts.mintRelayTunnel(context.Background(), slog.Default(), "user-session", cf.agent, "pty",
 		map[string]string{"cols": "80", "rows": "24", "session": conduitPTYSession}, relayTunnelResolution(cf, conduit.FeatureStreamRenewal), true)
 	require.NoError(t, err)
+	require.NotNil(t, resp)
 	require.NotNil(t, open)
 	until, intervalS := grantDeadlineClaims(t, open.Grant)
 	require.NotZero(t, until, "the open grant to a renewal-capable target carries a deadline")
 	assert.Equal(t, until, open.AuthzUntil)
 	assert.Equal(t, intervalS, open.AuthzIntervalS)
 	assert.Equal(t, int64(cf.srv.conduitUserStreamAuthzInterval().Truncate(time.Second)/time.Second), open.AuthzIntervalS)
+	require.NotNil(t, resp.AuthzDeadline, "relay-carried tunnel response reports the initial authorization deadline")
+	assert.True(t, resp.AuthzDeadline.Equal(time.Unix(until, 0)), "resp.AuthzDeadline = %v, want %v", *resp.AuthzDeadline, time.Unix(until, 0))
 }
 
 // TestRelayTunnel_NoHintsWithoutDeadline: for a target without renewal the
@@ -86,15 +89,17 @@ func TestRelayTunnel_HintsCopiedFromMintedClaims(t *testing.T) {
 func TestRelayTunnel_NoHintsWithoutDeadline(t *testing.T) {
 	cf := newConduitFixture(t)
 	ts := newConduitTunnelSession(cf.srv, cf.owner, time.Time{})
-	_, open, err := ts.mintRelayTunnel(context.Background(), slog.Default(), "user-session", cf.agent, "pty",
+	resp, open, err := ts.mintRelayTunnel(context.Background(), slog.Default(), "user-session", cf.agent, "pty",
 		map[string]string{"cols": "80", "rows": "24", "session": conduitPTYSession}, relayTunnelResolution(cf), true)
 	require.NoError(t, err)
+	require.NotNil(t, resp)
 	require.NotNil(t, open)
 	until, intervalS := grantDeadlineClaims(t, open.Grant)
 	assert.Zero(t, until)
 	assert.Zero(t, intervalS)
 	assert.Zero(t, open.AuthzUntil)
 	assert.Zero(t, open.AuthzIntervalS)
+	assert.Nil(t, resp.AuthzDeadline, "unstamped relay-carried tunnel response omits authzDeadline")
 }
 
 // TestRelayTunnel_HintsNeverFromTheRequest: no request field can carry a
