@@ -2845,7 +2845,7 @@ type unreachableAgentOverride struct {
 // response body of the persisted message, or the error the send handler
 // answers with.
 func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, user UserIdentity,
-	content, senderLabel string, isDM, noRecipient bool, mentionNames []string, attachmentRefs []AttachmentRef, now time.Time, replyToID string,
+	content, senderLabel string, isDM, noRecipient bool, mentionNames []string, attachmentRefs []AttachmentRef, now time.Time, replyToID string, clientMetadata map[string]string,
 	unreachable *unreachableAgentOverride, humanMembersSource func() ([]chatMemberEntry, error)) (*chatMessageResponse, *chatSendError) {
 
 	s.mu.RLock()
@@ -2853,6 +2853,7 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	s.mu.RUnlock()
 
 	var recipient, recipientID string
+	var artifactTo artifactRecipient
 	switch {
 	case unreachable != nil:
 		recipient = "agent:" + unreachable.AgentSlug
@@ -2867,8 +2868,15 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		recipientID = peerID
 		// Look up the peer to get their email for a better recipient label.
 		if peerID != "" && peerEmail == "" {
-			if peerUser, err := s.store.GetUser(ctx, peerID); err == nil {
+			if peerUser, err := s.store.GetUser(ctx, peerID); err == nil && peerUser != nil {
 				recipient = "user:" + peerUser.Email
+				if dmPeerIsUser(key, user.ID(), peerID) {
+					artifactTo = artifactRecipient{
+						kind:  artifacts.PrincipalKindUser,
+						id:    peerID,
+						label: peerUser.Email,
+					}
+				}
 			}
 		}
 	default:
@@ -2993,6 +3001,12 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		return nil, newChatSendError(http.StatusInternalServerError, "INTERNAL", "failed to persist message", nil)
 	}
 
+	// Admit and record client-supplied artifact references under the sender's
+	// request credential (ptone/scion#4905), using the same rules as
+	// sendAgentRouted. sendChatMessage has already authorized the send.
+	_, artifactRefs, artifactWarning := s.admitMessageArtifacts(ctx, clientMetadata, artifactTo)
+	recordedRefs := s.recordMessageArtifacts(ctx, storeMsg.ID, artifactRefs)
+
 	// Phase-3: Store reply-to reference if provided.
 	if replyToID != "" && wcs != nil {
 		if err := wcs.SetMessageReplyTo(ctx, storeMsg.ID, replyToID); err != nil {
@@ -3041,7 +3055,7 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	// Publish SSE event. For the unreachable-default override, this carries
 	// the row's actual failed state so other open tabs see "Agent
 	// unreachable" too, not a false "Delivered".
-	s.events.PublishUserMessage(ctx, storeMsg, attachmentRefs, nil)
+	s.events.PublishUserMessage(ctx, storeMsg, attachmentRefs, recordedRefs)
 
 	// Thread membership, then the member fan-out, in one background job, so
 	// new members (the sender, mentioned humans) receive the message.
@@ -3057,7 +3071,7 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 			ConversationID:   storeMsg.ConversationID,
 			UserID:           user.ID(),
 			MentionedUserIDs: mentionedHumans,
-		}, storeMsg, attachmentRefs, nil)
+		}, storeMsg, attachmentRefs, recordedRefs)
 	}
 
 	resp := chatMessageResponse{
@@ -3069,6 +3083,10 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		CreatedAt:          now,
 		Attachments:        s.filterReadableAttachments(ctx, storeMsg.ID, attachmentRefs),
 		AttachmentWarnings: attachmentWarnings,
+		ArtifactWarning:    artifactWarning,
+	}
+	if len(recordedRefs) > 0 {
+		resp.Artifacts = s.chatArtifactViews(ctx, recordedRefs)
 	}
 	if storeMsg.ConversationID != "" && storeMsg.ConversationSeq > 0 {
 		resp.Cursor = string(eventfeed.EncodeCursor(storeMsg.ConversationID, storeMsg.ConversationSeq))
@@ -6207,6 +6225,23 @@ func (s *Server) resolveDMPeerPrincipal(ctx context.Context, key, callerID strin
 		return peerKind, peerID, true
 	default:
 		return peerKind, peerID, false
+	}
+}
+
+// dmPeerIsUser reports whether key is a canonical user-to-user DM key naming
+// callerID and peerID as its two user slots.
+func dmPeerIsUser(key, callerID, peerID string) bool {
+	kindA, idA, kindB, idB, err := messages.ParseDMKey(key)
+	if err != nil {
+		return false
+	}
+	switch {
+	case kindA == "user" && idA == callerID && kindB == "user" && idB == peerID:
+		return true
+	case kindB == "user" && idB == callerID && kindA == "user" && idA == peerID:
+		return true
+	default:
+		return false
 	}
 }
 
