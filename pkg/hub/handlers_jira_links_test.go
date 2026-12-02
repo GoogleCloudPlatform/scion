@@ -668,9 +668,12 @@ func TestJiraSiteAPI_DeleteSite409Force(t *testing.T) {
 		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
 		_, asaRW, _, projA, _ := seedJiraLinksFixture(t, srv, s)
 
-		// Assign a link.
+		// Assign a link and bind ENG so disconnect derives site_mismatch on the read model.
 		require.Equal(t, http.StatusOK, doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
 			"service_account_id": asaRW.ID, "access_level": "read",
+		}).Code)
+		require.Equal(t, http.StatusCreated, doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+			"jira_project_key": "ENG",
 		}).Code)
 
 		// Invalid ?force returns 400.
@@ -704,9 +707,20 @@ func TestJiraSiteAPI_DeleteSite409Force(t *testing.T) {
 		assert.False(t, afterCfg.WebhooksEnabled)
 		assert.False(t, afterCfg.MCPEnabled)
 
+		// Stored link state is unchanged; read model derives site_mismatch.
 		link, err := s.GetJiraProjectLink(context.Background(), projA.ID)
 		require.NoError(t, err)
-		assert.Equal(t, store.JiraLinkStateSiteMismatch, link.Status.State)
+		assert.Equal(t, store.JiraLinkStateOK, link.Status.State)
+
+		rmRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+		require.Equal(t, http.StatusOK, rmRec.Code, rmRec.Body.String())
+		var rm jiraapp.ProjectJiraReadModel
+		require.NoError(t, json.Unmarshal(rmRec.Body.Bytes(), &rm))
+		require.NotNil(t, rm.Status)
+		assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rm.Status.State)
+		assert.False(t, rm.EffectiveReady)
+		require.Len(t, rm.Bindings, 1)
+		assert.True(t, rm.Bindings[0].SiteMismatch)
 	})
 
 	t.Run("file_yaml_mode_without_links", func(t *testing.T) {

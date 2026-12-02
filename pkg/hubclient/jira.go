@@ -358,6 +358,7 @@ type JiraProjectBinding struct {
 	JiraProjectKey string    `json:"jira_project_key"`
 	VerifiedAt     time.Time `json:"verified_at"`
 	ErrorCode      string    `json:"error_code,omitempty"`
+	SiteMismatch   bool      `json:"site_mismatch,omitempty"`
 }
 
 // JiraAdminLinkSummary is one row in GET /api/v1/jira/links.
@@ -423,6 +424,7 @@ type BindProjectJiraRequest struct {
 type BindProjectJiraResponse struct {
 	Binding JiraProjectBinding    `json:"binding"`
 	Created bool                  `json:"created"`
+	Updated bool                  `json:"updated"`
 	Status  JiraProjectLinkStatus `json:"status"`
 }
 

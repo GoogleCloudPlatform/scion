@@ -161,6 +161,57 @@ func (s *Server) effectiveJiraConfig() JiraServerConfig {
 	return withJiraDefaults(cfg)
 }
 
+// authoritativeJiraConfig returns the authoritative Jira Cloud site
+// configuration for security decisions (bind commit, derived site_mismatch in
+// read models, and future delivery/Authorizer checks, §3.3). When DB-backed
+// OperationalSettings is active, it reads the persisted "jira" section from
+// hub_settings so a stale replica never serves or commits against an outdated
+// in-memory cloud_id. On DB or parse failure it fails closed with an empty
+// site/cloud_id. In YAML mode (OperationalSettings == nil) or before any "jira"
+// DB row has been persisted, the in-memory config is authoritative.
+func (s *Server) authoritativeJiraConfig(ctx context.Context) JiraServerConfig {
+	if s.GetOperationalSettings() == nil || s.store == nil {
+		return s.effectiveJiraConfig()
+	}
+	setting, err := s.store.GetHubSetting(ctx, "jira")
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return s.effectiveJiraConfig()
+		}
+		slog.Warn("authoritativeJiraConfig: failed to read persisted jira settings, failing closed", "error", err)
+		return withJiraDefaults(JiraServerConfig{})
+	}
+	var js opsettings.JiraSettings
+	if err := json.Unmarshal(setting.Value, &js); err != nil {
+		slog.Warn("authoritativeJiraConfig: failed to parse persisted jira settings, failing closed", "error", err)
+		return withJiraDefaults(JiraServerConfig{})
+	}
+	cloudID, err := opsettings.NormalizeJiraCloudID(js.CloudID)
+	if err != nil {
+		slog.Warn("authoritativeJiraConfig: invalid persisted cloud_id, failing closed", "error", err)
+		cloudID = ""
+	}
+	cfg := s.effectiveJiraConfig()
+	cfg.SiteURL = strings.TrimSpace(js.SiteURL)
+	cfg.CloudID = cloudID
+	if js.WebhooksEnabled != nil {
+		cfg.WebhooksEnabled = *js.WebhooksEnabled
+	}
+	if js.MCPEnabled != nil {
+		cfg.MCPEnabled = *js.MCPEnabled
+	}
+	if js.MCPURL != "" {
+		cfg.MCPURL = js.MCPURL
+	}
+	if js.APIBaseURL != "" {
+		cfg.APIBaseURL = js.APIBaseURL
+	}
+	if js.AuthURL != "" {
+		cfg.AuthURL = js.AuthURL
+	}
+	return withJiraDefaults(cfg)
+}
+
 func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConfig, cloudIDError string) JiraConfigResponse {
 	cfg = withJiraDefaults(cfg)
 	secretSet := s.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret)
@@ -315,9 +366,11 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 
 	// Enforce 409 / ?force=true when changing the configured Jira site or
 	// cloud_id while Scion projects hold Jira links (§3.2, §3.3, §3.7).
+	// Under the derived site-mismatch model (Option B), persisting the new
+	// site config writes no link or binding state; old-cloud bindings become
+	// site-mismatched by derivation at read time.
 	prevSiteConfigured := prevSiteURL != "" || prevCloudID != ""
 	siteOrCloudChanged := prevSiteConfigured && (next.SiteURL != prevSiteURL || (prevCloudID != "" && next.CloudID != prevCloudID))
-	markSiteMismatch := false
 	if siteOrCloudChanged && s.store != nil {
 		linkedProjects, err := s.JiraLinkService().ListAllLinkedProjects(ctx)
 		if err != nil {
@@ -326,44 +379,28 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 				"Failed to check linked Jira projects", nil)
 			return
 		}
-		if len(linkedProjects) > 0 {
-			if !force {
-				writeError(w, http.StatusConflict, ErrCodeJiraSiteHasLinks,
-					"changing the Jira Cloud site while Scion projects are linked requires ?force=true",
-					map[string]interface{}{
-						"linked_project_count": len(linkedProjects),
-						"linked_projects":      linkedProjects,
-					})
-				return
-			}
-			markSiteMismatch = true
+		if len(linkedProjects) > 0 && !force {
+			writeError(w, http.StatusConflict, ErrCodeJiraSiteHasLinks,
+				"changing the Jira Cloud site while Scion projects are linked requires ?force=true",
+				map[string]interface{}{
+					"linked_project_count": len(linkedProjects),
+					"linked_projects":      linkedProjects,
+				})
+			return
 		}
 	}
 
-	if markSiteMismatch {
+	// Serialize site changes with LockJiraHealthCheck so concurrent site
+	// updates and future health-check sweeps do not interleave opsettings writes.
+	if siteOrCloudChanged {
 		releaseLock, err := s.acquireJiraHealthCheckLock(ctx)
 		if err != nil {
-			slog.Error("Failed to acquire Jira health check lock for forced site change", "error", err)
+			slog.Error("Failed to acquire Jira health check lock for site change", "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 				"Failed to lock Jira health state for site change", nil)
 			return
 		}
 		defer releaseLock()
-
-		// Fail-closed ordering (O3): mark all links site_mismatch BEFORE
-		// persisting or swapping the new site config so a failed mark never
-		// leaves links falsely "ok" under the new site.
-		marked, err := s.store.MarkAllJiraProjectLinksSiteMismatch(ctx, s.jiraNow())
-		if err != nil {
-			slog.Error("Failed to mark Jira project links site_mismatch before forced site change", "error", err)
-			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-				"Failed to mark existing project links as site_mismatch before site change", nil)
-			return
-		}
-		slog.Info("Marked Jira project links site_mismatch for forced site change",
-			"user", userID,
-			"marked_links", marked,
-		)
 	}
 
 	// Persist first when OperationalSettings is wired so a failed DB write

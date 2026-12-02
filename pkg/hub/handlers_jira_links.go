@@ -57,10 +57,13 @@ type JiraProjectBindingCreateRequest struct {
 }
 
 // JiraProjectBindingCreateResponse is the response body for POST /api/v1/projects/{id}/jira/bindings.
-// HTTP status is 201 Created when Created is true, or 200 OK when deduplicated against an existing row.
+// HTTP status is 201 Created when Created is true, or 200 OK when deduplicated
+// against an existing same-cloud row (Created=false, Updated=false) or when an
+// old-cloud binding was re-proved and updated in place (Created=false, Updated=true).
 type JiraProjectBindingCreateResponse struct {
 	Binding jiraapp.ProjectBindingView  `json:"binding"`
 	Created bool                        `json:"created"`
+	Updated bool                        `json:"updated"`
 	Status  store.JiraProjectLinkStatus `json:"status"`
 }
 
@@ -89,9 +92,9 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 		updatedBy = user.Email()
 	}
 
-	prevCfg := s.effectiveJiraConfig()
+	prevCfg := s.authoritativeJiraConfig(ctx)
 
-	marked, blockingProjects, err := s.DisconnectJiraSite(ctx, force, updatedBy)
+	blockingProjects, err := s.DisconnectJiraSite(ctx, force, updatedBy)
 	if err != nil {
 		if errors.Is(err, ErrJiraSiteHasLinks) {
 			writeError(w, http.StatusConflict, ErrCodeJiraSiteHasLinks,
@@ -113,10 +116,9 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 	}
 
 	beforeSummary, _ := json.Marshal(map[string]any{
-		"site_url":     prevCfg.SiteURL,
-		"cloud_id":     prevCfg.CloudID,
-		"force":        force,
-		"marked_links": marked,
+		"site_url": prevCfg.SiteURL,
+		"cloud_id": prevCfg.CloudID,
+		"force":    force,
 	})
 	s.emitMutationAudit(ctx, &store.MutationAuditRecord{
 		MutationType:  "jira.site.disconnect",
@@ -128,7 +130,6 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Jira Cloud site disconnected via admin API",
 		"user", userID,
 		"force", force,
-		"marked_links", marked,
 	)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -469,6 +470,7 @@ func (s *Server) handleCreateProjectJiraBinding(w http.ResponseWriter, r *http.R
 		"jira_project_id":  res.Binding.JiraProjectID,
 		"jira_project_key": res.Binding.JiraProjectKey,
 		"created":          res.Created,
+		"updated":          res.Updated,
 	})
 	s.emitMutationAudit(r.Context(), &store.MutationAuditRecord{
 		MutationType: "project.jira.binding.write",
@@ -482,10 +484,11 @@ func (s *Server) handleCreateProjectJiraBinding(w http.ResponseWriter, r *http.R
 		"jira_project_id", res.Binding.JiraProjectID,
 		"jira_project_key", res.Binding.JiraProjectKey,
 		"created", res.Created,
+		"updated", res.Updated,
 	)
 
-	var linkStatus store.JiraProjectLinkStatus
-	if res.Link != nil {
+	linkStatus := res.DerivedStatus
+	if linkStatus.State == "" && res.Link != nil {
 		linkStatus = res.Link.Status
 	}
 	view := jiraapp.ProjectBindingView{
@@ -503,6 +506,7 @@ func (s *Server) handleCreateProjectJiraBinding(w http.ResponseWriter, r *http.R
 	writeJSON(w, statusCode, JiraProjectBindingCreateResponse{
 		Binding: view,
 		Created: res.Created,
+		Updated: res.Updated,
 		Status:  linkStatus,
 	})
 }
@@ -579,6 +583,11 @@ func (s *Server) handleVerifyProjectJira(w http.ResponseWriter, r *http.Request,
 func (s *Server) writeJiraLinkServiceError(w http.ResponseWriter, err error, op string) {
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, ErrCodeNotFound, "resource not found", nil)
+		return
+	}
+	if errors.Is(err, store.ErrJiraSiteChanged) {
+		writeError(w, http.StatusConflict, "site_changed",
+			"Jira Cloud site changed while proving project access; retry the request", nil)
 		return
 	}
 	if errors.Is(err, store.ErrVersionConflict) {

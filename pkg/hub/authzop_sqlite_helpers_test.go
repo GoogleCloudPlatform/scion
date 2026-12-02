@@ -1016,12 +1016,15 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 		AccessLevel:      store.JiraAccessLevelRead,
 		Status:           store.JiraProjectLinkStatus{State: store.JiraLinkStateOK},
 	}))
-	_, _, err = s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-		ProjectID:      f.project,
-		CloudID:        "11111111-2222-3333-4444-555555555555",
-		JiraProjectID:  "10001",
-		JiraProjectKey: "ENG",
-		VerifiedAt:     time.Now().UTC(),
+	_, err = s.MutateJiraProjectLink(ctx, f.project, store.JiraProjectLinkMutation{
+		Kind: store.JiraLinkMutationBind,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      f.project,
+			CloudID:        "11111111-2222-3333-4444-555555555555",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+			VerifiedAt:     time.Now().UTC(),
+		},
 	})
 	require.NoError(t, err)
 	jiraLinkDelProj := &store.Project{

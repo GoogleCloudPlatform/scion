@@ -134,8 +134,8 @@ func (s *Server) JiraLinkService() *jiraapp.LinkService {
 		Store:  s.store,
 		Minter: s.JiraMinter(),
 		Client: s.JiraClient(),
-		SiteConfigFunc: func() jiraapp.SiteConfig {
-			cfg := s.effectiveJiraConfig()
+		SiteConfigFunc: func(ctx context.Context) jiraapp.SiteConfig {
+			cfg := s.authoritativeJiraConfig(ctx)
 			return jiraapp.SiteConfig{
 				SiteURL:    cfg.SiteURL,
 				CloudID:    cfg.CloudID,
@@ -213,7 +213,7 @@ func (s *Server) DisconnectJiraSite(
 	ctx context.Context,
 	force bool,
 	updatedBy string,
-) (int, []jiraapp.AssignedProjectRef, error) {
+) ([]jiraapp.AssignedProjectRef, error) {
 	withLock := func(lockCtx context.Context, fn func(context.Context) error) error {
 		release, err := s.acquireJiraHealthCheckLock(lockCtx)
 		if err != nil {

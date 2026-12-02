@@ -2084,8 +2084,11 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 					ServiceAccountID: env.asaID,
 					AccessLevel:      store.JiraAccessLevelReadWrite,
 				}))
-				_, _, err := env.s.CreateJiraProjectBinding(context.Background(), &store.JiraProjectBinding{
-					ProjectID: proj.ID, CloudID: "cloud-1", JiraProjectID: "10001", JiraProjectKey: "ENG",
+				_, err := env.s.MutateJiraProjectLink(context.Background(), proj.ID, store.JiraProjectLinkMutation{
+					Kind: store.JiraLinkMutationBind,
+					Binding: &store.JiraProjectBinding{
+						ProjectID: proj.ID, CloudID: "cloud-1", JiraProjectID: "10001", JiraProjectKey: "ENG",
+					},
 				})
 				require.NoError(t, err)
 				env.fb.failDeleteFn = func(name string) error {
@@ -2128,8 +2131,11 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 					ServiceAccountID: env.asaID,
 					AccessLevel:      store.JiraAccessLevelRead,
 				}))
-				_, _, err := env.s.CreateJiraProjectBinding(context.Background(), &store.JiraProjectBinding{
-					ProjectID: proj.ID, CloudID: "cloud-1", JiraProjectID: "10002", JiraProjectKey: "OPS",
+				_, err := env.s.MutateJiraProjectLink(context.Background(), proj.ID, store.JiraProjectLinkMutation{
+					Kind: store.JiraLinkMutationBind,
+					Binding: &store.JiraProjectBinding{
+						ProjectID: proj.ID, CloudID: "cloud-1", JiraProjectID: "10002", JiraProjectKey: "OPS",
+					},
 				})
 				require.NoError(t, err)
 				env.fb.onAfterDelete = func(name string) {
@@ -2553,11 +2559,14 @@ func TestJiraASAAPI_AssignedProjectsAndDeleteForce(t *testing.T) {
 			ServiceAccountID: created.ID,
 			AccessLevel:      store.JiraAccessLevelReadWrite,
 		}))
-		_, _, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-			ProjectID:      p.ID,
-			CloudID:        "a1b2c3d4-0000-4000-8000-000000000001",
-			JiraProjectID:  "10001",
-			JiraProjectKey: "ENG",
+		_, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+			Kind: store.JiraLinkMutationBind,
+			Binding: &store.JiraProjectBinding{
+				ProjectID:      p.ID,
+				CloudID:        "a1b2c3d4-0000-4000-8000-000000000001",
+				JiraProjectID:  "10001",
+				JiraProjectKey: "ENG",
+			},
 		})
 		require.NoError(t, err)
 	}
@@ -2639,6 +2648,16 @@ func TestJiraSiteAPI_SiteChangeAndDisconnect409Force(t *testing.T) {
 		AccessLevel:      store.JiraAccessLevelReadWrite,
 		Status:           store.JiraProjectLinkStatus{State: store.JiraLinkStateOK, CheckedAt: &now},
 	}))
+	_, err := s.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+		Kind: store.JiraLinkMutationBind,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:      proj.ID,
+			CloudID:        "11111111-2222-3333-4444-555555555555",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+		},
+	})
+	require.NoError(t, err)
 
 	// 1. Non-site-changing PUT (toggling webhooks_enabled) succeeds without force
 	// and leaves link status ok.
@@ -2646,9 +2665,10 @@ func TestJiraSiteAPI_SiteChangeAndDisconnect409Force(t *testing.T) {
 		"webhooks_enabled": true,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	link, err := s.GetJiraProjectLink(ctx, proj.ID)
+	rm1, err := srv.JiraLinkService().BuildProjectJiraReadModel(ctx, proj.ID, jiraapp.ProjectReadModelOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateOK, link.Status.State)
+	assert.Equal(t, store.JiraLinkStateOK, rm1.Status.State)
+	assert.True(t, rm1.EffectiveReady)
 
 	// 2. Site change (new cloud_id) without ?force=true -> 409 jira_site_has_links.
 	newCloudID := "b2c3d4e5-0000-4000-8000-000000000002"
@@ -2661,7 +2681,8 @@ func TestJiraSiteAPI_SiteChangeAndDisconnect409Force(t *testing.T) {
 	assert.Contains(t, recConflict.Body.String(), "LinkedProj")
 	assert.Equal(t, "https://acme.atlassian.net", srv.effectiveJiraConfig().SiteURL)
 
-	// 3. Site change with ?force=true updates config and marks all links site_mismatch.
+	// 3. Site change with ?force=true persists config without mutating link rows;
+	// read model derives site_mismatch for the old-cloud binding.
 	recForce := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
 		"site_url": "https://other.atlassian.net",
 		"cloud_id": newCloudID,
@@ -2672,31 +2693,34 @@ func TestJiraSiteAPI_SiteChangeAndDisconnect409Force(t *testing.T) {
 
 	linkAfterForce, err := s.GetJiraProjectLink(ctx, proj.ID)
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateSiteMismatch, linkAfterForce.Status.State)
+	assert.Equal(t, store.JiraLinkStateOK, linkAfterForce.Status.State, "site_mismatch is derived, never stored")
+
+	rmAfterForce, err := srv.JiraLinkService().BuildProjectJiraReadModel(ctx, proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rmAfterForce.Status.State)
+	assert.False(t, rmAfterForce.EffectiveReady)
+	require.Len(t, rmAfterForce.Bindings, 1)
+	assert.True(t, rmAfterForce.Bindings[0].SiteMismatch)
 
 	// 4. DisconnectJiraSite without force returns ErrJiraSiteHasLinks without clearing site.
-	_, blocking, err := srv.DisconnectJiraSite(ctx, false, "admin@example.com")
+	blocking, err := srv.DisconnectJiraSite(ctx, false, "admin@example.com")
 	require.ErrorIs(t, err, ErrJiraSiteHasLinks)
 	require.Len(t, blocking, 1)
 	assert.Equal(t, "LinkedProj", blocking[0].Name)
 	assert.Equal(t, "https://other.atlassian.net", srv.effectiveJiraConfig().SiteURL)
 
-	// Reset link to ok to confirm DisconnectJiraSite(force=true) marks it site_mismatch.
-	_, err = s.UpdateJiraProjectLinkStatus(ctx, proj.ID, store.JiraProjectLinkStatusUpdate{
-		Status:    store.JiraProjectLinkStatus{State: store.JiraLinkStateOK},
-		CheckedAt: time.Now().UTC().Add(time.Minute),
-	})
+	// 5. DisconnectJiraSite with force clears site; read model derives site_mismatch.
+	_, err = srv.DisconnectJiraSite(ctx, true, "admin@example.com")
 	require.NoError(t, err)
-
-	marked, _, err := srv.DisconnectJiraSite(ctx, true, "admin@example.com")
-	require.NoError(t, err)
-	assert.Equal(t, 1, marked)
 	assert.Empty(t, srv.effectiveJiraConfig().SiteURL)
 	assert.Empty(t, srv.effectiveJiraConfig().CloudID)
 
-	linkAfterDisconnect, err := s.GetJiraProjectLink(ctx, proj.ID)
+	rmAfterDisconnect, err := srv.JiraLinkService().BuildProjectJiraReadModel(ctx, proj.ID, jiraapp.ProjectReadModelOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateSiteMismatch, linkAfterDisconnect.Status.State)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rmAfterDisconnect.Status.State)
+	assert.False(t, rmAfterDisconnect.EffectiveReady)
+	require.Len(t, rmAfterDisconnect.Bindings, 1)
+	assert.True(t, rmAfterDisconnect.Bindings[0].SiteMismatch)
 }
 
 // R2 regression test: concurrent reassign between BindProject's access proof
@@ -2967,4 +2991,128 @@ func TestJiraLinksAPI_BindDuringReassignReproofReturns409(t *testing.T) {
 	link, err := s.GetJiraProjectLink(ctx, proj.ID)
 	require.NoError(t, err)
 	assert.Equal(t, asaRW.ID, link.ServiceAccountID, "aborted reassign must leave link on asaRW")
+}
+
+// Option B / rev3-R2 HTTP-level regression test:
+// Forced site change leaves bindings derived site_mismatch (per-binding and link-level);
+// re-binding a colliding numeric ID on the new cloud returns 200 updated=true and clears
+// mismatch for that binding while keeping non-colliding old bindings flagged site_mismatch=true;
+// a concurrent site change during bind returns 409 site_changed.
+func TestJiraLinksAPI_ForceSiteChangeRebindUpdatedAndSiteChanged409(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	var midProofSiteSwap func()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok-site","expires_in":3600,"scope":"read:jira-work"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/rest/api/3/project/ENG"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"10001","key":"ENG","name":"Engineering"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/rest/api/3/project/OPS"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"10002","key":"OPS","name":"Operations"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/rest/api/3/project/RACE"):
+			if midProofSiteSwap != nil {
+				fn := midProofSiteSwap
+				midProofSiteSwap = nil
+				fn()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"10003","key":"RACE","name":"Race"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	configureJiraTestSite(srv, ts)
+
+	ctx := context.Background()
+	asa := &store.JiraServiceAccount{
+		Name: "asa-site-rebind", ClientID: "cid-sr", AccountID: "712020:sr", DisplayName: "SR",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldClientSecret, "sec-sr", "admin"))
+
+	proj := &store.Project{ID: uuid.New().String(), Name: "SiteRebindProj", Slug: "site-rebind-proj"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	_, err := srv.JiraLinkService().AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: proj.ID, ServiceAccountID: asa.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+
+	// Bind ENG (10001) and OPS (10002) on cloud-1.
+	for _, key := range []string{"ENG", "OPS"} {
+		rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/jira/bindings", map[string]any{
+			"jira_project_key": key,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	}
+
+	// Forced site change to cloud-2.
+	cloud2 := "b2c3d4e5-0000-4000-8000-000000000002"
+	recForce := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+		"site_url": "https://other.atlassian.net",
+		"cloud_id": cloud2,
+	})
+	require.Equal(t, http.StatusOK, recForce.Code, recForce.Body.String())
+
+	// GET /api/v1/jira/links derives site_mismatch on link and both bindings.
+	ovRec := doJiraASAAdminReq(t, srv, http.MethodGet, "/api/v1/jira/links", nil)
+	require.Equal(t, http.StatusOK, ovRec.Code, ovRec.Body.String())
+	var ov jiraapp.AdminLinksOverview
+	require.NoError(t, json.Unmarshal(ovRec.Body.Bytes(), &ov))
+	require.Len(t, ov.Links, 1)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, ov.Links[0].Status.State)
+	assert.False(t, ov.Links[0].EffectiveReady)
+	require.Len(t, ov.Links[0].Bindings, 2)
+	for _, b := range ov.Links[0].Bindings {
+		assert.True(t, b.SiteMismatch)
+	}
+
+	// Re-bind ENG (colliding ID 10001 on cloud-2) -> 200 OK, created=false, updated=true.
+	rebindRec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ENG",
+	})
+	require.Equal(t, http.StatusOK, rebindRec.Code, rebindRec.Body.String())
+	var rebindResp JiraProjectBindingCreateResponse
+	require.NoError(t, json.Unmarshal(rebindRec.Body.Bytes(), &rebindResp))
+	assert.False(t, rebindResp.Created)
+	assert.True(t, rebindResp.Updated)
+	assert.Equal(t, cloud2, rebindResp.Binding.CloudID)
+	assert.False(t, rebindResp.Binding.SiteMismatch)
+	assert.Equal(t, store.JiraLinkStateOK, rebindResp.Status.State)
+
+	// Project read model: ENG is current, OPS still flagged site_mismatch=true, link is ok & effective_ready=true.
+	rmRec := doJiraASAAdminReq(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, rmRec.Code, rmRec.Body.String())
+	var rm jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(rmRec.Body.Bytes(), &rm))
+	assert.Equal(t, store.JiraLinkStateOK, rm.Status.State)
+	assert.True(t, rm.EffectiveReady)
+	byKey := map[string]jiraapp.ProjectBindingView{}
+	for _, b := range rm.Bindings {
+		byKey[b.JiraProjectKey] = b
+	}
+	assert.False(t, byKey["ENG"].SiteMismatch)
+	assert.True(t, byKey["OPS"].SiteMismatch)
+
+	// Site change mid-proof during bind -> 409 site_changed.
+	cloud3 := "c3d4e5f6-0000-4000-8000-000000000003"
+	midProofSiteSwap = func() {
+		r := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+			"site_url": "https://third.atlassian.net",
+			"cloud_id": cloud3,
+		})
+		require.Equal(t, http.StatusOK, r.Code, r.Body.String())
+	}
+	raceRec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "RACE",
+	})
+	require.Equal(t, http.StatusConflict, raceRec.Code, raceRec.Body.String())
+	assert.Contains(t, raceRec.Body.String(), "site_changed")
 }

@@ -64,7 +64,9 @@ func runProjectJiraBind(ctx context.Context, svc hubclient.JiraService, projectI
 		return writeStructured(out, format, resp)
 	}
 	verb := "Bound"
-	if !resp.Created {
+	if resp.Updated {
+		verb = "Updated"
+	} else if !resp.Created {
 		verb = "Already bound"
 	}
 	_, _ = fmt.Fprintf(out, "%s Jira project %s (id: %s). Link status: %s.\n",

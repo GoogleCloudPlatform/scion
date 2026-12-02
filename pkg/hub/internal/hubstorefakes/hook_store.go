@@ -72,8 +72,6 @@ type HookStore struct {
 	OnDeleteHubSetting                                 func(ctx context.Context, section string) error
 	OnDeleteJiraServiceAccount                         func(ctx context.Context, id string) error
 	OnForceDeleteJiraServiceAccount                    func(ctx context.Context, serviceAccountID string) ([]string, error)
-	OnCreateJiraProjectBinding                         func(ctx context.Context, binding *store.JiraProjectBinding) (*store.JiraProjectBinding, bool, error)
-	OnUpdateJiraProjectLinkStatus                      func(ctx context.Context, projectID string, update store.JiraProjectLinkStatusUpdate) (bool, error)
 	OnMutateJiraProjectLink                            func(ctx context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error)
 	OnListJiraProjectBindings                          func(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error)
 	OnDeleteUser                                       func(ctx context.Context, id string) error
@@ -1153,20 +1151,6 @@ func (h *HookStore) ForceDeleteJiraServiceAccount(ctx context.Context, serviceAc
 		return h.OnForceDeleteJiraServiceAccount(ctx, serviceAccountID)
 	}
 	return h.Store.ForceDeleteJiraServiceAccount(ctx, serviceAccountID)
-}
-
-func (h *HookStore) CreateJiraProjectBinding(ctx context.Context, binding *store.JiraProjectBinding) (*store.JiraProjectBinding, bool, error) {
-	if h.OnCreateJiraProjectBinding != nil && h.Fault.Active() {
-		return h.OnCreateJiraProjectBinding(ctx, binding)
-	}
-	return h.Store.CreateJiraProjectBinding(ctx, binding)
-}
-
-func (h *HookStore) UpdateJiraProjectLinkStatus(ctx context.Context, projectID string, update store.JiraProjectLinkStatusUpdate) (bool, error) {
-	if h.OnUpdateJiraProjectLinkStatus != nil && h.Fault.Active() {
-		return h.OnUpdateJiraProjectLinkStatus(ctx, projectID, update)
-	}
-	return h.Store.UpdateJiraProjectLinkStatus(ctx, projectID, update)
 }
 
 func (h *HookStore) MutateJiraProjectLink(ctx context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error) {
