@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -81,6 +82,9 @@ func VerifyGitBuild(ctx context.Context, bin, commit string, logger io.Writer) e
 	cmd.Stderr = &stderr
 	_, _ = fmt.Fprintf(logger, "Running: %s version --format json\n", bin)
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+			return fmt.Errorf("binary version check failed: %w: %w (stderr: %s)", err, ctx.Err(), strings.TrimSpace(stderr.String()))
+		}
 		return fmt.Errorf("binary version check failed: %w (stderr: %s)", err, strings.TrimSpace(stderr.String()))
 	}
 	var out struct {

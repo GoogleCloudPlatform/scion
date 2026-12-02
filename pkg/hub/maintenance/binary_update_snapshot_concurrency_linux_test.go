@@ -308,39 +308,92 @@ func TestBinaryUpdate_DownloadFailureCancelsAndCleansSnapshot(t *testing.T) {
 
 // TestBinaryUpdate_IndependentErrorsBothReported verifies that when both the
 // download and the snapshot fail with independent non-cancellation errors,
-// both errors are reported in the returned error.
+// both errors are reported in the returned error regardless of which branch's
+// peer cancellation fires first.
 func TestBinaryUpdate_IndependentErrorsBothReported(t *testing.T) {
-	gh := newFakeGitHub(t)
-	gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
+	t.Run("snapshot_cancels_peer_before_download_returns", func(t *testing.T) {
+		gh := newFakeGitHub(t)
+		gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
 
-	downloadFailed := make(chan struct{})
+		downloadReached := make(chan struct{})
 
-	inst := &fakeInstaller{}
-	e := newTestExecutor(gh, inst, "nightly-20261022")
-	interceptTarball(e, "nightly-20261023", func(_ *http.Request, _ http.RoundTripper) (*http.Response, error) {
-		close(downloadFailed)
-		return &http.Response{
-			StatusCode: http.StatusInternalServerError,
-			Status:     "500 Internal Server Error",
-			Body:       io.NopCloser(strings.NewReader("mirror error")),
-		}, nil
+		inst := &fakeInstaller{}
+		e := newTestExecutor(gh, inst, "nightly-20261022")
+		interceptTarball(e, "nightly-20261023", func(r *http.Request, _ http.RoundTripper) (*http.Response, error) {
+			close(downloadReached)
+			// Wait until the snapshot failure has already canceled dlCtx before
+			// returning an independent HTTP 500 error. Even with dlCtx canceled,
+			// the independent HTTP failure must not be misclassified as a
+			// secondary context.Canceled error.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+				return nil, errors.New("timed out waiting for snapshot failure to cancel download context")
+			}
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Status:     "500 Internal Server Error",
+				Body:       io.NopCloser(strings.NewReader("mirror error")),
+			}, nil
+		})
+		e.snapshots = &hookSnapshotter{
+			fn: func(ctx context.Context, _ string, _ io.Writer) (string, error) {
+				select {
+				case <-downloadReached:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				return "", errors.New("disk I/O error")
+			},
+		}
+
+		var log bytes.Buffer
+		err := e.Run(context.Background(), &log, map[string]string{"target_version": "nightly-20261023"})
+		if err == nil {
+			t.Fatal("expected error when both download and snapshot fail")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "download failed") || !strings.Contains(msg, "disk I/O error") {
+			t.Fatalf("err = %q, want both download and snapshot errors", msg)
+		}
 	})
-	e.snapshots = &hookSnapshotter{
-		fn: func(_ context.Context, _ string, _ io.Writer) (string, error) {
-			<-downloadFailed
-			return "", errors.New("disk I/O error")
-		},
-	}
 
-	var log bytes.Buffer
-	err := e.Run(context.Background(), &log, map[string]string{"target_version": "nightly-20261023"})
-	if err == nil {
-		t.Fatal("expected error when both download and snapshot fail")
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "download failed") || !strings.Contains(msg, "disk I/O error") {
-		t.Fatalf("err = %q, want both download and snapshot errors", msg)
-	}
+	t.Run("download_cancels_snapshot_before_snapshot_returns", func(t *testing.T) {
+		gh := newFakeGitHub(t)
+		gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
+
+		inst := &fakeInstaller{}
+		e := newTestExecutor(gh, inst, "nightly-20261022")
+		interceptTarball(e, "nightly-20261023", func(_ *http.Request, _ http.RoundTripper) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Status:     "500 Internal Server Error",
+				Body:       io.NopCloser(strings.NewReader("mirror error")),
+			}, nil
+		})
+		e.snapshots = &hookSnapshotter{
+			fn: func(ctx context.Context, _ string, _ io.Writer) (string, error) {
+				// Wait until the download failure has canceled snapCtx before
+				// returning an independent non-cancellation I/O error.
+				select {
+				case <-ctx.Done():
+				case <-time.After(2 * time.Second):
+					return "", errors.New("timed out waiting for download failure to cancel snapshot context")
+				}
+				return "", errors.New("disk I/O error")
+			},
+		}
+
+		var log bytes.Buffer
+		err := e.Run(context.Background(), &log, map[string]string{"target_version": "nightly-20261023"})
+		if err == nil {
+			t.Fatal("expected error when both download and snapshot fail")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "download failed") || !strings.Contains(msg, "disk I/O error") {
+			t.Fatalf("err = %q, want both download and snapshot errors", msg)
+		}
+	})
 }
 
 // TestBinaryUpdate_SnapshotFailureDuringVerifyReportsOnlySnapshotError verifies
