@@ -24,46 +24,124 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestPostgresPredicatesEquivalent_All13DriftingSchemaPredicates exercises
+// every partial index in pkg/ent/schema that PostgreSQL 17.12 pg_get_expr
+// normalized differently from Atlas's sqlx.MayWrap check.
+func TestPostgresPredicatesEquivalent_All13DriftingSchemaPredicates(t *testing.T) {
+	cases := []struct {
+		index    string
+		current  string
+		desired  string
+		textCols map[string]bool
+	}{
+		{
+			index:    "agent_harness_config_reconcile_pending",
+			current:  "((harness_config IS NULL) AND (applied_config IS NOT NULL))",
+			desired:  "harness_config IS NULL AND applied_config IS NOT NULL",
+			textCols: map[string]bool{"harness_config": true},
+		},
+		{
+			index:    "agent_launch_deadline",
+			current:  "((launch_state)::text = 'active'::text)",
+			desired:  "launch_state = 'active'",
+			textCols: map[string]bool{"launch_state": true},
+		},
+		{
+			index:    "agent_running_active",
+			current:  "((deleted_at IS NULL) AND ((phase)::text = 'running'::text))",
+			desired:  "deleted_at IS NULL AND phase = 'running'",
+			textCols: map[string]bool{"phase": true},
+		},
+		{
+			index:    "conversation_surface_external_ref",
+			current:  "(((external_ref)::text <> ''::text) AND (deleted_at IS NULL))",
+			desired:  "external_ref <> '' AND deleted_at IS NULL",
+			textCols: map[string]bool{"external_ref": true},
+		},
+		{
+			index:    "delegationadoption_adopted_edge_id",
+			current:  "((status)::text = 'adopted'::text)",
+			desired:  "status = 'adopted'",
+			textCols: map[string]bool{"status": true},
+		},
+		{
+			index:    "externalidentity_user_id_federation",
+			current:  "((provider)::text = 'federation'::text)",
+			desired:  "provider = 'federation'",
+			textCols: map[string]bool{"provider": true},
+		},
+		{
+			index:    "message_awaiting_session_created_id",
+			current:  "((dispatch_state)::text = 'awaiting_session'::text)",
+			desired:  "dispatch_state = 'awaiting_session'",
+			textCols: map[string]bool{"dispatch_state": true},
+		},
+		{
+			index:    "message_awaiting_session_recipient_created_id",
+			current:  "((dispatch_state)::text = 'awaiting_session'::text)",
+			desired:  "dispatch_state = 'awaiting_session'",
+			textCols: map[string]bool{"dispatch_state": true},
+		},
+		{
+			index:    "message_created_id",
+			current:  "((dispatch_state)::text = 'pending'::text)",
+			desired:  "dispatch_state = 'pending'",
+			textCols: map[string]bool{"dispatch_state": true},
+		},
+		{
+			index:    "message_delivering_at",
+			current:  "((dispatch_state)::text = 'delivering'::text)",
+			desired:  "dispatch_state = 'delivering'",
+			textCols: map[string]bool{"dispatch_state": true},
+		},
+		{
+			index:    "message_failed_created_id",
+			current:  "((dispatch_state)::text = 'failed'::text)",
+			desired:  "dispatch_state = 'failed'",
+			textCols: map[string]bool{"dispatch_state": true},
+		},
+		{
+			index:    "triggerevent_project_id_source_kind_body_sha256",
+			current:  "((body_sha256)::text <> ''::text)",
+			desired:  "body_sha256 <> ''",
+			textCols: map[string]bool{"body_sha256": true},
+		},
+		{
+			index:    "user_home_issuer_federated_email",
+			current:  "((kind)::text = 'federated'::text)",
+			desired:  "kind = 'federated'",
+			textCols: map[string]bool{"kind": true},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.index, func(t *testing.T) {
+			assert.True(t, postgresPredicatesEquivalent(tc.current, tc.desired, tc.textCols))
+			assert.True(t, postgresPredicatesEquivalent(tc.desired, tc.current, tc.textCols))
+		})
+	}
+}
+
 func TestPostgresPredicatesEquivalent(t *testing.T) {
+	textCols := map[string]bool{
+		"external_ref": true,
+		"phase":        true,
+		"name":         true,
+		"col":          true,
+		"a":            true,
+		"b":            true,
+		"other_ref":    true,
+	}
+
 	equivalent := []struct {
 		name    string
 		current string
 		desired string
 	}{
 		{
-			name:    "conversation_surface_external_ref",
-			current: "(((external_ref)::text <> ''::text) AND (deleted_at IS NULL))",
-			desired: "external_ref <> '' AND deleted_at IS NULL",
-		},
-		{
 			name:    "conversation_deleted_at",
 			current: "(deleted_at IS NOT NULL)",
 			desired: "deleted_at IS NOT NULL",
-		},
-		{
-			name:    "agent_harness_config_reconcile_pending",
-			current: "((harness_config IS NULL) AND (applied_config IS NOT NULL))",
-			desired: "harness_config IS NULL AND applied_config IS NOT NULL",
-		},
-		{
-			name:    "agent_launch_deadline",
-			current: "((launch_state)::text = 'active'::text)",
-			desired: "launch_state = 'active'",
-		},
-		{
-			name:    "agent_running_active",
-			current: "((deleted_at IS NULL) AND ((phase)::text = 'running'::text))",
-			desired: "deleted_at IS NULL AND phase = 'running'",
-		},
-		{
-			name:    "triggerevent_body_sha256",
-			current: "((body_sha256)::text <> ''::text)",
-			desired: "body_sha256 <> ''",
-		},
-		{
-			name:    "character_varying_cast",
-			current: "((status)::character varying = 'adopted'::character varying)",
-			desired: "status = 'adopted'",
 		},
 		{
 			name:    "not_equal_bang_vs_angle",
@@ -109,8 +187,8 @@ func TestPostgresPredicatesEquivalent(t *testing.T) {
 
 	for _, tc := range equivalent {
 		t.Run("equivalent/"+tc.name, func(t *testing.T) {
-			assert.True(t, postgresPredicatesEquivalent(tc.current, tc.desired))
-			assert.True(t, postgresPredicatesEquivalent(tc.desired, tc.current))
+			assert.True(t, postgresPredicatesEquivalent(tc.current, tc.desired, textCols))
+			assert.True(t, postgresPredicatesEquivalent(tc.desired, tc.current, textCols))
 		})
 	}
 
@@ -221,12 +299,69 @@ func TestPostgresPredicatesEquivalent(t *testing.T) {
 			current: `"External_Ref" <> ''`,
 			desired: "external_ref <> ''",
 		},
+		// review-1 verify Required #1: conservative ::text stripping only on string literals & varchar/text columns.
+		{
+			name:    "number_text_cast_vs_uncast",
+			current: "1::text = '01'",
+			desired: "1 = '01'",
+		},
+		{
+			name:    "number_text_cast_gt_vs_uncast",
+			current: "10::text > '2'",
+			desired: "10 > '2'",
+		},
+		{
+			name:    "bool_text_cast_vs_uncast",
+			current: "true::text = 't'",
+			desired: "true = 't'",
+		},
+		{
+			name:    "compound_expr_text_cast_vs_uncast",
+			current: "(a = 1)::text = 't'",
+			desired: "(a = 1) = 't'",
+		},
+		{
+			name:    "null_text_cast_vs_uncast",
+			current: "NULL::text IS NULL",
+			desired: "NULL IS NULL",
+		},
+		{
+			name:    "bpchar_cast_vs_text_cast",
+			current: "col::bpchar = 'a '",
+			desired: "col::text = 'a '",
+		},
+		{
+			name:    "bpchar_cast_vs_uncast",
+			current: "col::bpchar = 'a '",
+			desired: "col = 'a '",
+		},
+		{
+			name:    "varchar_cast_fails_closed",
+			current: "col::varchar = 'a'",
+			desired: "col = 'a'",
+		},
+		{
+			name:    "non_text_column_text_cast_fails_closed",
+			current: "((retries)::text = '01'::text)",
+			desired: "retries = '01'",
+		},
+		// review-1 verify Optional #1: unquoted reserved keywords rejected in atom position.
+		{
+			name:    "unquoted_and_vs_quoted_and",
+			current: "and = 1",
+			desired: `"and" = 1`,
+		},
+		{
+			name:    "unquoted_is_vs_quoted_is",
+			current: "is = 1",
+			desired: `"is" = 1`,
+		},
 	}
 
 	for _, tc := range different {
 		t.Run("different/"+tc.name, func(t *testing.T) {
-			assert.False(t, postgresPredicatesEquivalent(tc.current, tc.desired))
-			assert.False(t, postgresPredicatesEquivalent(tc.desired, tc.current))
+			assert.False(t, postgresPredicatesEquivalent(tc.current, tc.desired, textCols))
+			assert.False(t, postgresPredicatesEquivalent(tc.desired, tc.current, textCols))
 		})
 	}
 }
@@ -314,5 +449,61 @@ func TestNormalizePostgresIndexPredicates_DiffHook(t *testing.T) {
 		_, err := hook.Diff(current, desired)
 		require.NoError(t, err)
 		assert.Equal(t, "hash", seenType, "non-predicate index attributes must remain untouched so Atlas still diffs them")
+	})
+
+	t.Run("does_not_align_text_cast_on_integer_column", func(t *testing.T) {
+		makeIntSchema := func(pred string) *atlasschema.Schema {
+			col := atlasschema.NewIntColumn("retries", "integer")
+			idx := atlasschema.NewIndex("jobs_retries").
+				AddParts(atlasschema.NewColumnPart(col)).
+				AddAttrs(&postgres.IndexPredicate{P: pred})
+			tbl := atlasschema.NewTable("jobs").AddColumns(col).AddIndexes(idx)
+			return atlasschema.New("public").AddTables(tbl)
+		}
+
+		current := makeIntSchema("((retries)::text = '01'::text)")
+		desired := makeIntSchema("retries = '01'")
+
+		var seenCurPred string
+		hook := normalizePostgresIndexPredicates(entschema.DiffFunc(func(cur, _ *atlasschema.Schema) ([]atlasschema.Change, error) {
+			ct, ok := cur.Table("jobs")
+			require.True(t, ok)
+			ci, ok := ct.Index("jobs_retries")
+			require.True(t, ok)
+			seenCurPred, _ = indexPredicateValue(ci.Attrs)
+			return nil, nil
+		}))
+
+		_, err := hook.Diff(current, desired)
+		require.NoError(t, err)
+		assert.Equal(t, "((retries)::text = '01'::text)", seenCurPred, "text cast on integer column must not be stripped")
+	})
+
+	t.Run("does_not_align_text_cast_on_bpchar_column", func(t *testing.T) {
+		makeCharSchema := func(pred string) *atlasschema.Schema {
+			col := atlasschema.NewStringColumn("code", "bpchar")
+			idx := atlasschema.NewIndex("items_code").
+				AddParts(atlasschema.NewColumnPart(col)).
+				AddAttrs(&postgres.IndexPredicate{P: pred})
+			tbl := atlasschema.NewTable("items").AddColumns(col).AddIndexes(idx)
+			return atlasschema.New("public").AddTables(tbl)
+		}
+
+		current := makeCharSchema("((code)::text = 'a '::text)")
+		desired := makeCharSchema("code = 'a '")
+
+		var seenCurPred string
+		hook := normalizePostgresIndexPredicates(entschema.DiffFunc(func(cur, _ *atlasschema.Schema) ([]atlasschema.Change, error) {
+			ct, ok := cur.Table("items")
+			require.True(t, ok)
+			ci, ok := ct.Index("items_code")
+			require.True(t, ok)
+			seenCurPred, _ = indexPredicateValue(ci.Attrs)
+			return nil, nil
+		}))
+
+		_, err := hook.Diff(current, desired)
+		require.NoError(t, err)
+		assert.Equal(t, "((code)::text = 'a '::text)", seenCurPred, "text cast on bpchar column must not be stripped")
 	})
 }

@@ -26,12 +26,12 @@ import (
 
 // normalizePostgresIndexPredicates is an Ent schema DiffHook for Postgres that
 // prevents spurious DROP+CREATE index plans caused by Postgres storing partial
-// index predicates in pg_get_expr normalized form (extra parentheses and
-// implicit ::text / ::character varying casts) while Ent declares them in
-// portable SQL.
+// index predicates in pg_get_expr normalized form (extra grouping parentheses
+// and implicit ::text casts on varchar/text columns and string literals) while
+// Ent declares them in portable SQL.
 //
 // Before delegating to next.Diff, any inspected index in current whose
-// IndexPredicate is semantically equivalent to the desired index's predicate
+// IndexPredicate is structurally equivalent to the desired index's predicate
 // has its current IndexPredicate aligned to desired's string (on a cloned
 // Attrs slice; desired is never mutated). All other index attributes (Unique,
 // Parts, IndexType, Include, storage params, etc.) and genuine predicate
@@ -44,6 +44,7 @@ func normalizePostgresIndexPredicates(next entschema.Differ) entschema.Differ {
 				if !ok {
 					continue
 				}
+				textCols := sharedTextCastableColumns(curTable, desTable)
 				for _, desIdx := range desTable.Indexes {
 					desPred, ok := indexPredicateValue(desIdx.Attrs)
 					if !ok {
@@ -57,7 +58,7 @@ func normalizePostgresIndexPredicates(next entschema.Differ) entschema.Differ {
 					if !ok || curPred == desPred {
 						continue
 					}
-					if postgresPredicatesEquivalent(curPred, desPred) {
+					if postgresPredicatesEquivalent(curPred, desPred, textCols) {
 						curIdx.Attrs = replaceIndexPredicate(curIdx.Attrs, desPred)
 					}
 				}
@@ -65,6 +66,48 @@ func normalizePostgresIndexPredicates(next entschema.Differ) entschema.Differ {
 		}
 		return next.Diff(current, desired)
 	})
+}
+
+// sharedTextCastableColumns returns the column names that are varchar /
+// character varying / text in both curTable and desTable. Postgres pg_get_expr
+// emits implicit ::text casts on these columns in string comparisons, where
+// ::text is an identity coercion. Non-string columns (integer, boolean, etc.)
+// and blank-padded char/bpchar columns are excluded so casts on them are never
+// stripped.
+func sharedTextCastableColumns(curTable, desTable *atlasschema.Table) map[string]bool {
+	desText := textCastableColumns(desTable)
+	if len(desText) == 0 {
+		return nil
+	}
+	curText := textCastableColumns(curTable)
+	shared := make(map[string]bool, len(desText))
+	for name := range desText {
+		if curText[name] {
+			shared[name] = true
+		}
+	}
+	return shared
+}
+
+func textCastableColumns(t *atlasschema.Table) map[string]bool {
+	if t == nil {
+		return nil
+	}
+	cols := make(map[string]bool)
+	for _, c := range t.Columns {
+		if c == nil || c.Type == nil {
+			continue
+		}
+		st, ok := c.Type.Type.(*atlasschema.StringType)
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(st.T) {
+		case "varchar", "character varying", "text":
+			cols[c.Name] = true
+		}
+	}
+	return cols
 }
 
 func indexPredicateValue(attrs []atlasschema.Attr) (string, bool) {
@@ -93,24 +136,28 @@ func replaceIndexPredicate(attrs []atlasschema.Attr, pred string) []atlasschema.
 }
 
 // postgresPredicatesEquivalent reports whether two SQL partial-index WHERE
-// predicates are structurally equivalent after stripping Postgres pg_get_expr
-// formatting artifacts (redundant grouping parentheses, implicit string type
-// casts such as ::text / ::character varying, != vs <>, unquoted keyword
-// casing, and whitespace).
+// predicates are structurally equivalent after stripping only the conservative
+// Postgres pg_get_expr formatting artifacts observed on our schema:
+//   - redundant grouping parentheses
+//   - implicit ::text casts on single-quoted string literals ('...'::text) and
+//     on columns listed in textCols (varchar / character varying / text)
+//   - != vs <> spelling, unquoted keyword/identifier casing, and whitespace
 //
 // Comparison uses direct structural AST equality (never flattened string
 // comparison), preserves string literal contents and casing, distinguishes
 // quoted identifiers from SQL keywords, and fails closed (returns false) for
-// syntax it cannot parse, so genuine predicate changes are never suppressed.
-func postgresPredicatesEquivalent(a, b string) bool {
+// any other cast (including ::bpchar, ::varchar, ::integer, or ::text on
+// non-string columns, numbers, booleans, NULL, or compound expressions) and
+// for any syntax it cannot parse.
+func postgresPredicatesEquivalent(a, b string, textCols map[string]bool) bool {
 	if a == b {
 		return true
 	}
-	ea, ok := parsePostgresPredicate(a)
+	ea, ok := parsePostgresPredicate(a, textCols)
 	if !ok {
 		return false
 	}
-	eb, ok := parsePostgresPredicate(b)
+	eb, ok := parsePostgresPredicate(b, textCols)
 	if !ok {
 		return false
 	}
@@ -307,16 +354,17 @@ func (e *predExpr) equal(other *predExpr) bool {
 }
 
 type predParser struct {
-	toks []predTok
-	pos  int
+	toks     []predTok
+	pos      int
+	textCols map[string]bool
 }
 
-func parsePostgresPredicate(s string) (*predExpr, bool) {
+func parsePostgresPredicate(s string, textCols map[string]bool) (*predExpr, bool) {
 	toks, ok := tokenizePredicate(s)
 	if !ok {
 		return nil, false
 	}
-	p := &predParser{toks: toks}
+	p := &predParser{toks: toks, textCols: textCols}
 	expr, ok := p.parseOr()
 	if !ok || p.peek().kind != tokEOF {
 		return nil, false
@@ -455,53 +503,63 @@ func (p *predParser) parsePrimary() (*predExpr, bool) {
 		expr = &predExpr{kind: exprAtom, atomKind: atomNumber, val: t.val}
 	case tokIdent:
 		p.next()
-		if !t.quoted && (strings.EqualFold(t.val, "TRUE") || strings.EqualFold(t.val, "FALSE") || strings.EqualFold(t.val, "NULL")) {
-			expr = &predExpr{kind: exprAtom, atomKind: atomKeyword, val: strings.ToUpper(t.val)}
-		} else {
-			val := t.val
-			if !t.quoted {
+		if !t.quoted {
+			switch strings.ToUpper(t.val) {
+			case "AND", "OR", "IS", "NOT":
+				// Reject unquoted reserved keywords in atom position so they
+				// cannot be conflated with quoted identifiers like "and" / "is".
+				return nil, false
+			case "TRUE", "FALSE", "NULL":
+				expr = &predExpr{kind: exprAtom, atomKind: atomKeyword, val: strings.ToUpper(t.val)}
+			default:
 				// Postgres folds unquoted identifiers to lowercase.
-				val = strings.ToLower(val)
+				expr = &predExpr{kind: exprAtom, atomKind: atomIdent, val: strings.ToLower(t.val)}
 			}
-			expr = &predExpr{kind: exprAtom, atomKind: atomIdent, val: val}
+		} else {
+			expr = &predExpr{kind: exprAtom, atomKind: atomIdent, val: t.val}
 		}
 	default:
 		return nil, false
 	}
-	// Strip implicit string-coercion casts that Postgres pg_get_expr adds
-	// around varchar columns and string literals (e.g. (col)::text,
-	// 'active'::text, 'active'::character varying).
-	for p.peek().kind == tokCast {
-		if !p.consumeImplicitStringCast() {
+	// Conservatively strip only the exact ::text cast Postgres pg_get_expr
+	// adds to single-quoted string literals ('...'::text) and varchar/text
+	// columns ((col)::text). Any other cast — or ::text on a non-string
+	// column, number, boolean, NULL, or compound expression — fails closed.
+	if p.peek().kind == tokCast {
+		if !p.canStripTextCast(expr) || !p.consumeTextCast() {
+			return nil, false
+		}
+		// Reject chained casts (e.g. col::text::bpchar or col::text::integer).
+		if p.peek().kind == tokCast {
 			return nil, false
 		}
 	}
 	return expr, true
 }
 
-// consumeImplicitStringCast consumes "::text", "::varchar", "::bpchar", or
-// "::character varying". Any other cast (e.g. ::integer, ::jsonb) returns
-// false so the parser fails closed rather than erasing a meaningful cast.
-func (p *predParser) consumeImplicitStringCast() bool {
+func (p *predParser) canStripTextCast(expr *predExpr) bool {
+	if expr == nil || expr.kind != exprAtom {
+		return false
+	}
+	switch expr.atomKind {
+	case atomString:
+		return true
+	case atomIdent:
+		return p.textCols[expr.val]
+	default:
+		return false
+	}
+}
+
+func (p *predParser) consumeTextCast() bool {
 	if p.peek().kind != tokCast {
 		return false
 	}
 	p.next()
 	t := p.peek()
-	if t.kind != tokIdent || t.quoted {
+	if t.kind != tokIdent || t.quoted || !strings.EqualFold(t.val, "text") {
 		return false
 	}
-	switch strings.ToLower(t.val) {
-	case "text", "varchar", "bpchar":
-		p.next()
-		return true
-	case "character":
-		p.next()
-		if p.matchKeyword("varying") {
-			return true
-		}
-		return false
-	default:
-		return false
-	}
+	p.next()
+	return true
 }
