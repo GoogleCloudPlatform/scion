@@ -1444,15 +1444,18 @@ export class ScionInjectedSkillsPanel extends LitElement {
         return;
       }
       // Validate client-side for immediate actionable hints (such as the nested
-      // GitLab '//' hint), then submit the trimmed raw input so the Hub's
-      // NormalizeSkillURI remains authoritative for what is stored.
+      // GitLab '//' hint). Project and user scopes submit the trimmed raw input
+      // so the Hub's NormalizeSkillURI remains authoritative. Hub scope PUTs
+      // into `user_defined` verbatim without server-side normalization, so hub
+      // scope submits the client-canonicalized form.
+      let result: { canonical: string; transformed: boolean };
       try {
-        normalizeSkillURIClient(raw);
+        result = normalizeSkillURIClient(raw);
       } catch (normErr) {
         this.dialogError = normErr instanceof Error ? normErr.message : 'Invalid skill URI';
         return;
       }
-      uri = raw;
+      uri = this.scope === 'hub' ? result.canonical : raw;
     }
 
     this.dialogLoading = true;

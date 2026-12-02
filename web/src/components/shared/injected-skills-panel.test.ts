@@ -1606,4 +1606,22 @@ describe('injected-skills-panel — multi-provider UI & discovery (experiment on
     expect(postCalls).toHaveLength(1);
     expect(postCalls[0].body.skillUri).toBe(rawUrl);
   });
+
+  it.each([false, true])(
+    'hub scope PUTs the canonical URI for a GitHub blob URL (scm.multi_provider=%s)',
+    async (multiProvider) => {
+      setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, multiProvider);
+      const calls: Call[] = [];
+      const el = await createPanel('hub', calls);
+      await openUriDialog(el, 'https://github.com/o/r/blob/main/skills/s/SKILL.md');
+
+      await el.handleAddSkill(new Event('submit'));
+      await el.updateComplete;
+
+      const putCalls = calls.filter((c) => c.method === 'PUT');
+      expect(putCalls).toHaveLength(1);
+      const uris: string[] = putCalls[0].body.user_defined.map((r: any) => r.uri);
+      expect(uris).toContain('gh://o/r/s@main');
+    }
+  );
 });
