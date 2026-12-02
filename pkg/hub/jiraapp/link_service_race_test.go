@@ -22,6 +22,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -260,11 +261,15 @@ func TestLinkServiceRace_UnbindPreservesConcurrentReassignBindingLost(t *testing
 	_, err := e.svc.UnbindProject(ctx, e.proj.ID, "10001")
 	require.NoError(t, err)
 
-	link, err := e.s.GetJiraProjectLink(ctx, e.proj.ID)
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, e.b.ID, link.ServiceAccountID)
-	assert.Equal(t, store.JiraLinkStateBindingLost, link.Status.State, "unbind must not erase concurrent reassign's binding_lost")
-	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, link.Status.Bindings["10003"])
+	assert.Equal(t, e.b.ID, rm.ServiceAccount.ID)
+	assert.Equal(t, jiraapp.DerivedLinkStateReproofRequired, rm.Status.State, "unbind must not erase concurrent reassign's failed proof on Z")
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.Equal(t, "10003", rm.Bindings[0].JiraProjectID)
+	assert.Equal(t, jiraapp.DerivedBindingStateReproofRequired, rm.Bindings[0].State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, rm.Bindings[0].LastErrorCode)
 }
 
 // Reproduces rev-2 R3 + Option B bind commit check:
@@ -518,8 +523,11 @@ func TestLinkServiceRace_RebindAfterSiteChangeCollidingAndNonColliding(t *testin
 	// Verify skips old-cloud Y (10002) and writes no error for it.
 	vRes, err := e.svc.VerifyProject(ctx, e.proj.ID)
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateOK, vRes.Link.Status.State)
-	assert.NotContains(t, vRes.Link.Status.Bindings, "10002")
+	for _, b := range vRes.Bindings {
+		if b.JiraProjectID == "10002" {
+			assert.Empty(t, b.LastErrorCode)
+		}
+	}
 }
 
 // Reproduces rev-2's TestReview_ResidualAssignOverwritesSiteMismatch:
@@ -565,4 +573,266 @@ func TestLinkServiceRace_ResidualAssignOverwritesSiteMismatch(t *testing.T) {
 	require.Len(t, ov.Links, 1)
 	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, ov.Links[0].Status.State)
 	assert.False(t, ov.Links[0].EffectiveReady)
+}
+
+func raceSetSite(t *testing.T, e *raceTestEnv, siteURL, cloudID string) {
+	t.Helper()
+	payload, err := json.Marshal(map[string]string{
+		"site_url": siteURL,
+		"cloud_id": cloudID,
+	})
+	require.NoError(t, err)
+	_, err = e.s.UpsertHubSetting(context.Background(), "jira", payload, "admin", -1, "managed")
+	require.NoError(t, err)
+	e.cloudMu.Lock()
+	e.cloud = cloudID
+	e.cloudMu.Unlock()
+}
+
+// Reproduces rev3-fixverify NEW-1 / rev1-fixverify-3 NEW-R2 (site switch-back):
+// Bind Z under ASA a (b cannot see Z) -> switch site A->B -> reassign to b ->
+// switch site back B->A. Z must derive reproof_required and effective_ready=false.
+func TestLinkServiceRace_NEW1_ReassignWhileSiteAwayThenSwitchBack(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "Z"})
+	require.NoError(t, err)
+
+	raceSetSite(t, e, "https://b.atlassian.net", "cloud-2")
+	_, err = e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: e.proj.ID, ServiceAccountID: e.b.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateReproofRequired, rm.Status.State)
+	assert.False(t, rm.EffectiveReady, "Z was never proven by ASA b")
+	require.Len(t, rm.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateReproofRequired, rm.Bindings[0].State)
+	assert.Equal(t, e.a.ID, rm.Bindings[0].VerifiedServiceAccountID)
+}
+
+// Reproduces rev3-fixverify NEW-1 / rev1-fixverify-3 NEW-R2 (disconnect/reconnect):
+// Bind Z under a -> disconnect (no site) -> reassign to b -> reconnect cloud-1.
+// Z must derive reproof_required and effective_ready=false.
+func TestLinkServiceRace_NEW1_ReassignWhileDisconnectedThenReconnect(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "Z"})
+	require.NoError(t, err)
+
+	raceSetSite(t, e, "", "")
+	_, err = e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: e.proj.ID, ServiceAccountID: e.b.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+
+	// While disconnected, derived state is site_mismatch and not ready.
+	rmDisc, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateSiteMismatch, rmDisc.Status.State)
+	assert.False(t, rmDisc.EffectiveReady)
+
+	// Reconnecting cloud-1 must expose reproof_required, never ok.
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+	rmBack, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateReproofRequired, rmBack.Status.State)
+	assert.False(t, rmBack.EffectiveReady)
+	require.Len(t, rmBack.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateReproofRequired, rmBack.Bindings[0].State)
+}
+
+// Reproduces rev3-fixverify NEW-1 / rev1-fixverify-3 NEW-R2 (verify while away):
+// X is proven by b, then b loses visibility to X (proof_failed + last_error_code).
+// Switching site to cloud-2, running VerifyProject (which skips old-cloud X),
+// and switching back to cloud-1 must preserve X's last_error_code and proof_failed.
+func TestLinkServiceRace_NEW1_VerifyWhileSiteAwayPreservesError(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	// Reassign to b and bind X (b can see X).
+	_, err := e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: e.proj.ID, ServiceAccountID: e.b.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+	_, err = e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	// Revoke b's access to X and verify -> proof_failed with last_error_code.
+	delete(e.prober.visible["tok-"+e.b.ID], "10001")
+	_, err = e.svc.VerifyProject(ctx, e.proj.ID)
+	require.NoError(t, err)
+
+	rmFail, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateProofFailed, rmFail.Status.State)
+	assert.False(t, rmFail.EffectiveReady)
+	require.Len(t, rmFail.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateProofFailed, rmFail.Bindings[0].State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, rmFail.Bindings[0].LastErrorCode)
+
+	// Switch to cloud-2, run VerifyProject (old-cloud X is untouched), switch back.
+	raceSetSite(t, e, "https://b.atlassian.net", "cloud-2")
+	_, err = e.svc.VerifyProject(ctx, e.proj.ID)
+	require.NoError(t, err)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	rmBack, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateProofFailed, rmBack.Status.State, "verify while away must not erase X's recorded error")
+	assert.False(t, rmBack.EffectiveReady)
+	require.Len(t, rmBack.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateProofFailed, rmBack.Bindings[0].State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, rmBack.Bindings[0].LastErrorCode)
+}
+
+// Stale old-ASA proof committing after a reassign can only stamp the old ASA
+// it ran with, so the binding still derives reproof_required under the new ASA.
+func TestLinkServiceRace_StaleOldASAProofAfterReassignDerivesReproofRequired(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "Z"})
+	require.NoError(t, err)
+
+	// Reassign to b (cannot see Z).
+	_, err = e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: e.proj.ID, ServiceAccountID: e.b.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+
+	// Even if a late store-level proof for old ASA a commits without ExpectedServiceAccountID,
+	// it can only stamp verified_service_account_id=a, which != b -> still reproof_required.
+	bRow, err := e.s.GetJiraProjectBinding(ctx, e.proj.ID, "10003")
+	require.NoError(t, err)
+	require.NotNil(t, bRow.CheckedAt)
+	_, err = e.s.MutateJiraProjectLink(ctx, e.proj.ID, store.JiraProjectLinkMutation{
+		Kind:                  store.JiraLinkMutationVerify,
+		ProofServiceAccountID: e.a.ID,
+		BindingProofs: []store.JiraBindingProofResult{
+			{JiraProjectID: "10003", CloudID: "cloud-1", Succeeded: true},
+		},
+		CheckedAt: bRow.CheckedAt.Add(time.Minute),
+	})
+	require.NoError(t, err)
+
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateReproofRequired, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateReproofRequired, rm.Bindings[0].State)
+}
+
+// Assigning a project when no Jira site is configured must report effective_ready=false.
+func TestLinkServiceRace_NoSiteAssignNotReady(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "", "")
+
+	p2 := &store.Project{ID: uuid.New().String(), Name: "NoSiteProj", Slug: "no-site-proj-" + uuid.NewString()[:8]}
+	require.NoError(t, e.s.CreateProject(ctx, p2))
+
+	_, err := e.svc.AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: p2.ID, ServiceAccountID: e.a.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, p2.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.False(t, rm.SiteConfigured)
+	assert.False(t, rm.EffectiveReady)
+	assert.Equal(t, jiraapp.DerivedLinkStateNoBindings, rm.Status.State)
+}
+
+// Reproduces rev4-R3:
+// Verify V1 starts its proof at t1 seeing X ok; while V1 is in flight, V2 runs
+// at t2 > t1 seeing X 404 and commits proof_failed with checked_at=t2. When V1
+// attempts to commit with its proof-start timestamp t1, the per-row monotonic
+// checked_at guard must reject V1 (ErrVersionConflict) and leave X proof_failed.
+func TestLinkServiceRace_Rev4_StaleVerifyErasesNewerError(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	// V1 starts its proof at t1 seeing X ok; right before V1 commits, V2 runs
+	// at t2 > t1 seeing X 404 and commits proof_failed.
+	e.s.onMutate = func(op store.JiraProjectLinkMutation) {
+		if op.Kind == store.JiraLinkMutationVerify {
+			e.prober.mu.Lock()
+			delete(e.prober.visible["tok-"+e.a.ID], "10001")
+			e.prober.mu.Unlock()
+			time.Sleep(2 * time.Millisecond)
+			_, v2Err := e.svc.VerifyProject(ctx, e.proj.ID)
+			require.NoError(t, v2Err)
+		}
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	_, v1Err := e.svc.VerifyProject(ctx, e.proj.ID)
+	require.ErrorIs(t, v1Err, store.ErrVersionConflict, "stale verify V1 must be rejected by per-row checked_at guard")
+
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateProofFailed, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateProofFailed, rm.Bindings[0].State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, rm.Bindings[0].LastErrorCode)
+}
+
+// Reproduces rev4-R3 (bind variant):
+// Bind starts proof at t1 seeing X ok; before Bind commits, Verify runs at
+// t2 > t1 seeing X 404 and records proof_failed with checked_at=t2. Bind must
+// not clear the newer error (returns ErrVersionConflict) and X stays proof_failed.
+func TestLinkServiceRace_Rev4_StaleBindDoesNotClearNewerError(t *testing.T) {
+	ctx := context.Background()
+	e := newRaceTestEnv(t)
+	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
+
+	_, err := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.NoError(t, err)
+
+	// Mark X failed via Verify first so a subsequent re-bind would normally update it.
+	delete(e.prober.visible["tok-"+e.a.ID], "10001")
+	time.Sleep(2 * time.Millisecond)
+	_, err = e.svc.VerifyProject(ctx, e.proj.ID)
+	require.NoError(t, err)
+
+	// Restore X for Bind's proof, then have a newer Verify fail right before Bind commits.
+	e.prober.visible["tok-"+e.a.ID]["10001"] = jiraapp.JiraProject{ID: "10001", Key: "X"}
+	e.s.onMutate = func(op store.JiraProjectLinkMutation) {
+		if op.Kind == store.JiraLinkMutationBind {
+			e.prober.mu.Lock()
+			delete(e.prober.visible["tok-"+e.a.ID], "10001")
+			e.prober.mu.Unlock()
+			time.Sleep(2 * time.Millisecond)
+			_, vErr := e.svc.VerifyProject(ctx, e.proj.ID)
+			require.NoError(t, vErr)
+		}
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	_, bErr := e.svc.BindProject(ctx, jiraapp.BindProjectInput{ProjectID: e.proj.ID, JiraProjectKey: "X"})
+	require.ErrorIs(t, bErr, store.ErrVersionConflict, "stale bind must not clear a newer proof_failed error")
+
+	rm, err := e.svc.BuildProjectJiraReadModel(ctx, e.proj.ID, jiraapp.ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, jiraapp.DerivedLinkStateProofFailed, rm.Status.State)
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateProofFailed, rm.Bindings[0].State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, rm.Bindings[0].LastErrorCode)
 }

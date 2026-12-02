@@ -2724,7 +2724,7 @@ func TestJiraSiteAPI_SiteChangeAndDisconnect409Force(t *testing.T) {
 }
 
 // R2 regression test: concurrent reassign between BindProject's access proof
-// (under asaRW, which can see OPS) and CreateJiraProjectBinding must fail with
+// (under asaRW, which can see OPS) and MutateJiraProjectLink(Bind) must fail with
 // 409 and leave OPS unbound under asaRO (which cannot see OPS).
 func TestJiraLinksAPI_BindReassignRaceReturns409AndDoesNotBindInvisible(t *testing.T) {
 	var hooks *hubstorefakes.HookStore
@@ -2893,11 +2893,14 @@ func TestJiraLinksAPI_VerifyReassignRaceReturns409AndPreservesNewASAStatus(t *te
 	_, verifyErr := srv.JiraLinkService().VerifyProject(ctx, proj.ID)
 	require.ErrorIs(t, verifyErr, store.ErrJiraLinkServiceAccountChanged)
 
-	link, err := s.GetJiraProjectLink(ctx, proj.ID)
+	rm, err := srv.JiraLinkService().BuildProjectJiraReadModel(ctx, proj.ID, jiraapp.ProjectReadModelOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, asaRO.ID, link.ServiceAccountID)
-	assert.Equal(t, store.JiraLinkStateBindingLost, link.Status.State, "stale verify under asaRW must not overwrite asaRO's binding_lost status")
-	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, link.Status.Bindings["10002"])
+	assert.Equal(t, asaRO.ID, rm.ServiceAccount.ID)
+	assert.Equal(t, jiraapp.DerivedLinkStateReproofRequired, rm.Status.State, "stale verify under asaRW must not overwrite asaRO's failed proof on OPS")
+	assert.False(t, rm.EffectiveReady)
+	require.Len(t, rm.Bindings, 1)
+	assert.Equal(t, jiraapp.DerivedBindingStateReproofRequired, rm.Bindings[0].State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, rm.Bindings[0].LastErrorCode)
 }
 
 // R2 residual regression test (rev-1 fixverify probe): a bind under the old ASA

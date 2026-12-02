@@ -596,11 +596,20 @@ func TestJiraLinksAPI_AssignBindVerifyUnbindUnassign(t *testing.T) {
 	var reassigned jiraapp.ProjectJiraReadModel
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reassigned))
 	require.NotNil(t, reassigned.Status)
-	assert.Equal(t, store.JiraLinkStateBindingLost, reassigned.Status.State)
+	// Per §3.3 per-row proof model: ENG is ok under asaRO so link derives ok and
+	// EffectiveReady is true; OPS failed proof under asaRO (stamped asaRW + last_error_code)
+	// so OPS derives reproof_required with last_error_code=jira_project_not_visible.
+	assert.Equal(t, jiraapp.DerivedLinkStateOK, reassigned.Status.State)
 	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, reassigned.Status.Bindings["10002"])
-	// Per §3.3, EffectiveReady remains true while at least one current-cloud binding (ENG) has no error.
 	assert.True(t, reassigned.EffectiveReady)
-	assert.Len(t, reassigned.Bindings, 2)
+	require.Len(t, reassigned.Bindings, 2)
+	byReassignedID := map[string]jiraapp.ProjectBindingView{}
+	for _, b := range reassigned.Bindings {
+		byReassignedID[b.JiraProjectID] = b
+	}
+	assert.Equal(t, jiraapp.DerivedBindingStateOK, byReassignedID["10001"].State)
+	assert.Equal(t, jiraapp.DerivedBindingStateReproofRequired, byReassignedID["10002"].State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, byReassignedID["10002"].LastErrorCode)
 
 	// 9. Verify re-proves bindings without calling /myself (does not re-verify ASA itself).
 	fake.mu.Lock()
@@ -612,7 +621,8 @@ func TestJiraLinksAPI_AssignBindVerifyUnbindUnassign(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var verified jiraapp.ProjectJiraReadModel
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &verified))
-	assert.Equal(t, store.JiraLinkStateBindingLost, verified.Status.State)
+	assert.Equal(t, jiraapp.DerivedLinkStateOK, verified.Status.State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, verified.Status.Bindings["10002"])
 
 	fake.mu.Lock()
 	assert.Equal(t, myselfBefore, fake.myselfHits, "project verify must not re-verify ASA via /myself")
@@ -731,11 +741,7 @@ func TestJiraSiteAPI_DeleteSite409Force(t *testing.T) {
 		assert.False(t, afterCfg.WebhooksEnabled)
 		assert.False(t, afterCfg.MCPEnabled)
 
-		// Stored link state is unchanged; read model derives site_mismatch.
-		link, err := s.GetJiraProjectLink(context.Background(), projA.ID)
-		require.NoError(t, err)
-		assert.Equal(t, store.JiraLinkStateOK, link.Status.State)
-
+		// Read model derives site_mismatch on disconnect (never stored on link).
 		rmRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
 		require.Equal(t, http.StatusOK, rmRec.Code, rmRec.Body.String())
 		var rm jiraapp.ProjectJiraReadModel

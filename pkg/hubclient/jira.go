@@ -352,13 +352,17 @@ type JiraAssignedASASummary struct {
 
 // JiraProjectBinding is a Jira Cloud project binding returned by the Hub API.
 type JiraProjectBinding struct {
-	ID             string    `json:"id"`
-	CloudID        string    `json:"cloud_id"`
-	JiraProjectID  string    `json:"jira_project_id"`
-	JiraProjectKey string    `json:"jira_project_key"`
-	VerifiedAt     time.Time `json:"verified_at"`
-	ErrorCode      string    `json:"error_code,omitempty"`
-	SiteMismatch   bool      `json:"site_mismatch,omitempty"`
+	ID                       string     `json:"id"`
+	CloudID                  string     `json:"cloud_id"`
+	JiraProjectID            string     `json:"jira_project_id"`
+	JiraProjectKey           string     `json:"jira_project_key"`
+	VerifiedAt               time.Time  `json:"verified_at"`
+	VerifiedServiceAccountID string     `json:"verified_service_account_id,omitempty"`
+	CheckedAt                *time.Time `json:"checked_at,omitempty"`
+	State                    string     `json:"state,omitempty"`
+	LastErrorCode            string     `json:"last_error_code,omitempty"`
+	ErrorCode                string     `json:"error_code,omitempty"`
+	SiteMismatch             bool       `json:"site_mismatch,omitempty"`
 }
 
 // JiraAdminLinkSummary is one row in GET /api/v1/jira/links.
@@ -374,10 +378,13 @@ type JiraAdminLinkSummary struct {
 	AccessLevel               string                `json:"access_level"`
 	TriggersEnabled           bool                  `json:"triggers_enabled"`
 	Status                    JiraProjectLinkStatus `json:"status"`
-	EffectiveReady            bool                  `json:"effective_ready"`
-	Bindings                  []JiraProjectBinding  `json:"bindings"`
-	Created                   time.Time             `json:"created"`
-	Updated                   time.Time             `json:"updated"`
+	// EffectiveReady reports delivery/configuration readiness (site configured,
+	// ASA ok, and either at least one ok binding or no bindings yet — not
+	// webhook fan-out readiness, which requires at least one ok binding).
+	EffectiveReady bool                 `json:"effective_ready"`
+	Bindings       []JiraProjectBinding `json:"bindings"`
+	Created        time.Time            `json:"created"`
+	Updated        time.Time            `json:"updated"`
 }
 
 // ListJiraLinksResponse is the response payload for GET /api/v1/jira/links.
@@ -389,23 +396,26 @@ type ListJiraLinksResponse struct {
 // ProjectJiraStatus is the unified read model returned by
 // GET/PUT /api/v1/projects/{id}/jira and POST /api/v1/projects/{id}/jira/verify.
 type ProjectJiraStatus struct {
-	SiteConfigured        bool                    `json:"site_configured"`
-	CloudIDResolved       bool                    `json:"cloud_id_resolved"`
-	SiteURL               string                  `json:"site_url,omitempty"`
-	CloudID               string                  `json:"cloud_id,omitempty"`
-	Linked                bool                    `json:"linked"`
-	ServiceAccount        *JiraAssignedASASummary `json:"service_account,omitempty"`
-	AccessLevel           string                  `json:"access_level,omitempty"`
-	MCPAvailable          bool                    `json:"mcp_available"`
-	TriggersEnabled       bool                    `json:"triggers_enabled"`
-	Status                *JiraProjectLinkStatus  `json:"status,omitempty"`
-	EffectiveReady        bool                    `json:"effective_ready"`
-	Bindings              []JiraProjectBinding    `json:"bindings"`
-	SharedWith            []string                `json:"shared_with"`
-	SharedWithHiddenCount int                     `json:"shared_with_hidden_count"`
-	CanBind               bool                    `json:"can_bind"`
-	CanAssign             bool                    `json:"can_assign"`
-	Updated               *time.Time              `json:"updated,omitempty"`
+	SiteConfigured  bool                    `json:"site_configured"`
+	CloudIDResolved bool                    `json:"cloud_id_resolved"`
+	SiteURL         string                  `json:"site_url,omitempty"`
+	CloudID         string                  `json:"cloud_id,omitempty"`
+	Linked          bool                    `json:"linked"`
+	ServiceAccount  *JiraAssignedASASummary `json:"service_account,omitempty"`
+	AccessLevel     string                  `json:"access_level,omitempty"`
+	MCPAvailable    bool                    `json:"mcp_available"`
+	TriggersEnabled bool                    `json:"triggers_enabled"`
+	Status          *JiraProjectLinkStatus  `json:"status,omitempty"`
+	// EffectiveReady reports delivery/configuration readiness (site configured,
+	// ASA ok, and either at least one ok binding or no bindings yet — not
+	// webhook fan-out readiness, which requires at least one ok binding).
+	EffectiveReady        bool                 `json:"effective_ready"`
+	Bindings              []JiraProjectBinding `json:"bindings"`
+	SharedWith            []string             `json:"shared_with"`
+	SharedWithHiddenCount int                  `json:"shared_with_hidden_count"`
+	CanBind               bool                 `json:"can_bind"`
+	CanAssign             bool                 `json:"can_assign"`
+	Updated               *time.Time           `json:"updated,omitempty"`
 }
 
 // AssignProjectJiraRequest is the request body for PUT /api/v1/projects/{id}/jira.

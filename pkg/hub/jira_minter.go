@@ -223,9 +223,7 @@ func (s *Server) DisconnectJiraSite(
 		return fn(lockCtx)
 	}
 	persistDisconnected := func(pCtx context.Context) error {
-		s.mu.RLock()
-		next := s.config.JiraConfig
-		s.mu.RUnlock()
+		next := s.authoritativeJiraConfig(pCtx)
 
 		next.SiteURL = ""
 		next.CloudID = ""

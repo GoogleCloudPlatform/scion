@@ -70,7 +70,8 @@ type JiraProjectBindingCreateResponse struct {
 // handleDeleteJira handles DELETE /api/v1/jira[?force=true].
 // Disconnects the Hub's Jira Cloud site configuration (both DB opsettings and
 // YAML mode). Returns 409 jira_site_has_links while Scion projects hold Jira
-// links unless ?force=true, in which case all links are marked site_mismatch.
+// links unless ?force=true; force persists the disconnected config only and
+// writes no link or binding state (site_mismatch is derived at read time).
 func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 	force := false
 	if rawForce := r.URL.Query().Get("force"); rawForce != "" {
@@ -492,12 +493,16 @@ func (s *Server) handleCreateProjectJiraBinding(w http.ResponseWriter, r *http.R
 		linkStatus = res.Link.Status
 	}
 	view := jiraapp.ProjectBindingView{
-		ID:             res.Binding.ID,
-		CloudID:        res.Binding.CloudID,
-		JiraProjectID:  res.Binding.JiraProjectID,
-		JiraProjectKey: res.Binding.JiraProjectKey,
-		VerifiedAt:     res.Binding.VerifiedAt,
-		ErrorCode:      linkStatus.Bindings[res.Binding.JiraProjectID],
+		ID:                       res.Binding.ID,
+		CloudID:                  res.Binding.CloudID,
+		JiraProjectID:            res.Binding.JiraProjectID,
+		JiraProjectKey:           res.Binding.JiraProjectKey,
+		VerifiedAt:               res.Binding.VerifiedAt,
+		VerifiedServiceAccountID: res.Binding.VerifiedServiceAccountID,
+		CheckedAt:                res.Binding.CheckedAt,
+		State:                    jiraapp.DerivedBindingStateOK,
+		LastErrorCode:            res.Binding.LastErrorCode,
+		ErrorCode:                res.Binding.LastErrorCode,
 	}
 	statusCode := http.StatusOK
 	if res.Created {

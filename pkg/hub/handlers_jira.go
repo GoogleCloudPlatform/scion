@@ -269,9 +269,9 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		updatedBy = user.Email()
 	}
 
-	s.mu.RLock()
-	next := s.config.JiraConfig
-	s.mu.RUnlock()
+	// Read authoritative persisted site config (rev4-O1) so a stale replica
+	// cannot misclassify a site change or revert other persisted Jira settings.
+	next := s.authoritativeJiraConfig(ctx)
 
 	prevSiteURL := next.SiteURL
 	if normPrev, err := opsettings.NormalizeJiraSiteURL(prevSiteURL); err == nil {

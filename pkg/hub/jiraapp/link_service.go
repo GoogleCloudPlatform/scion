@@ -27,11 +27,25 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// DerivedLinkStateSiteMismatch is the derived read-model state returned when a
-// Jira project link has one or more bindings and none of them matches the
-// Hub's persisted Jira Cloud site cloud_id (or no site is configured).
-// Site mismatch is derived at read time and is never stored in the database (§3.3).
-const DerivedLinkStateSiteMismatch = "site_mismatch"
+// Derived per-binding states (never stored, §3.3). First match wins:
+// site_mismatch > reproof_required > proof_failed > ok.
+const (
+	DerivedBindingStateSiteMismatch    = "site_mismatch"
+	DerivedBindingStateReproofRequired = "reproof_required"
+	DerivedBindingStateProofFailed     = "proof_failed"
+	DerivedBindingStateOK              = "ok"
+)
+
+// Derived link states (never stored, §3.3).
+// no_bindings when a link has no bindings; ok when at least one binding is ok;
+// otherwise the most severe binding state (site_mismatch > reproof_required > proof_failed).
+const (
+	DerivedLinkStateNoBindings      = "no_bindings"
+	DerivedLinkStateOK              = "ok"
+	DerivedLinkStateProofFailed     = "proof_failed"
+	DerivedLinkStateReproofRequired = "reproof_required"
+	DerivedLinkStateSiteMismatch    = "site_mismatch"
+)
 
 // ErrSiteHasLinks is returned by LinkService.DisconnectSite when Jira project
 // links still exist and force is false (mapped to HTTP 409 jira_site_has_links).
@@ -108,17 +122,6 @@ func (s *LinkService) now() time.Time {
 	return s.nowFn().UTC().Truncate(time.Microsecond)
 }
 
-func (s *LinkService) nextMonotonicCheckedAt(existing *time.Time) time.Time {
-	now := s.now()
-	if existing != nil {
-		prev := existing.UTC().Truncate(time.Microsecond)
-		if !now.After(prev) {
-			return prev.Add(time.Microsecond)
-		}
-	}
-	return now
-}
-
 // AssignLinkInput is the input to LinkService.AssignLink.
 type AssignLinkInput struct {
 	ProjectID        string
@@ -170,17 +173,21 @@ type AssignedASASummary struct {
 	Status      store.JiraServiceAccountStatus `json:"status"`
 }
 
-// ProjectBindingView is a binding enriched with its per-binding error code
-// (from JiraProjectLink.Status.Bindings) and derived site_mismatch flag for API
-// read models (§3.3).
+// ProjectBindingView is a binding enriched with its derived per-binding state
+// (site_mismatch > reproof_required > proof_failed > ok), last_error_code, and
+// proof stamp metadata for API read models (§3.3).
 type ProjectBindingView struct {
-	ID             string    `json:"id"`
-	CloudID        string    `json:"cloud_id"`
-	JiraProjectID  string    `json:"jira_project_id"`
-	JiraProjectKey string    `json:"jira_project_key"`
-	VerifiedAt     time.Time `json:"verified_at"`
-	ErrorCode      string    `json:"error_code,omitempty"`
-	SiteMismatch   bool      `json:"site_mismatch,omitempty"`
+	ID                       string     `json:"id"`
+	CloudID                  string     `json:"cloud_id"`
+	JiraProjectID            string     `json:"jira_project_id"`
+	JiraProjectKey           string     `json:"jira_project_key"`
+	VerifiedAt               time.Time  `json:"verified_at"`
+	VerifiedServiceAccountID string     `json:"verified_service_account_id,omitempty"`
+	CheckedAt                *time.Time `json:"checked_at,omitempty"`
+	State                    string     `json:"state"`
+	LastErrorCode            string     `json:"last_error_code,omitempty"`
+	ErrorCode                string     `json:"error_code,omitempty"`
+	SiteMismatch             bool       `json:"site_mismatch,omitempty"`
 }
 
 // ProjectReadModelOptions supplies caller-specific authorization decisions to
@@ -196,23 +203,27 @@ type ProjectReadModelOptions struct {
 
 // ProjectJiraReadModel is the unified read model for GET /api/v1/projects/{id}/jira (§3.7).
 type ProjectJiraReadModel struct {
-	SiteConfigured        bool                         `json:"site_configured"`
-	CloudIDResolved       bool                         `json:"cloud_id_resolved"`
-	SiteURL               string                       `json:"site_url,omitempty"`
-	CloudID               string                       `json:"cloud_id,omitempty"`
-	Linked                bool                         `json:"linked"`
-	ServiceAccount        *AssignedASASummary          `json:"service_account,omitempty"`
-	AccessLevel           string                       `json:"access_level,omitempty"`
-	MCPAvailable          bool                         `json:"mcp_available"`
-	TriggersEnabled       bool                         `json:"triggers_enabled"`
-	Status                *store.JiraProjectLinkStatus `json:"status,omitempty"`
-	EffectiveReady        bool                         `json:"effective_ready"`
-	Bindings              []ProjectBindingView         `json:"bindings"`
-	SharedWith            []string                     `json:"shared_with"`
-	SharedWithHiddenCount int                          `json:"shared_with_hidden_count"`
-	CanBind               bool                         `json:"can_bind"`
-	CanAssign             bool                         `json:"can_assign"`
-	Updated               *time.Time                   `json:"updated,omitempty"`
+	SiteConfigured  bool                         `json:"site_configured"`
+	CloudIDResolved bool                         `json:"cloud_id_resolved"`
+	SiteURL         string                       `json:"site_url,omitempty"`
+	CloudID         string                       `json:"cloud_id,omitempty"`
+	Linked          bool                         `json:"linked"`
+	ServiceAccount  *AssignedASASummary          `json:"service_account,omitempty"`
+	AccessLevel     string                       `json:"access_level,omitempty"`
+	MCPAvailable    bool                         `json:"mcp_available"`
+	TriggersEnabled bool                         `json:"triggers_enabled"`
+	Status          *store.JiraProjectLinkStatus `json:"status,omitempty"`
+	// EffectiveReady reports delivery/configuration readiness: true when the
+	// site is configured, ASA state is ok, and either at least one binding is
+	// ok or no bindings exist yet (not webhook fan-out readiness, which
+	// requires at least one ok binding).
+	EffectiveReady        bool                 `json:"effective_ready"`
+	Bindings              []ProjectBindingView `json:"bindings"`
+	SharedWith            []string             `json:"shared_with"`
+	SharedWithHiddenCount int                  `json:"shared_with_hidden_count"`
+	CanBind               bool                 `json:"can_bind"`
+	CanAssign             bool                 `json:"can_assign"`
+	Updated               *time.Time           `json:"updated,omitempty"`
 }
 
 // AdminLinkSummary is one row in the GET /api/v1/jira/links admin overview (§3.7).
@@ -228,10 +239,11 @@ type AdminLinkSummary struct {
 	AccessLevel               string                      `json:"access_level"`
 	TriggersEnabled           bool                        `json:"triggers_enabled"`
 	Status                    store.JiraProjectLinkStatus `json:"status"`
-	EffectiveReady            bool                        `json:"effective_ready"`
-	Bindings                  []ProjectBindingView        `json:"bindings"`
-	Created                   time.Time                   `json:"created"`
-	Updated                   time.Time                   `json:"updated"`
+	// EffectiveReady reports delivery/configuration readiness (see ProjectJiraReadModel.EffectiveReady).
+	EffectiveReady bool                 `json:"effective_ready"`
+	Bindings       []ProjectBindingView `json:"bindings"`
+	Created        time.Time            `json:"created"`
+	Updated        time.Time            `json:"updated"`
 }
 
 // AdminLinksOverview is the response model for GET /api/v1/jira/links (§3.7).
@@ -326,23 +338,14 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 			return nil, pErr
 		}
 		now := s.now()
-		site := s.siteConfig(ctx)
-		initialState := store.JiraLinkStateOK
-		var checkedAt *time.Time
-		if strings.TrimSpace(site.CloudID) == "" {
-			initialState = store.JiraLinkStateUnverified
-		} else {
-			t := now
-			checkedAt = &t
-		}
+		t := now
 		link := &store.JiraProjectLink{
 			ProjectID:        projectID,
 			ServiceAccountID: asa.ID,
 			AccessLevel:      accessLevel,
 			TriggersEnabled:  false,
 			Status: store.JiraProjectLinkStatus{
-				State:     initialState,
-				CheckedAt: checkedAt,
+				CheckedAt: &t,
 			},
 			CreatedBy: input.CreatedBy,
 			Created:   now,
@@ -365,9 +368,10 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 
 	asaChanged := existing.ServiceAccountID != asa.ID
 	var (
-		reprovedStatus *store.JiraProjectLinkStatus
-		bindingIDs     []string
-		capturedCloud  string
+		bindingProofs []store.JiraBindingProofResult
+		bindingIDs    []string
+		capturedCloud string
+		proofStart    time.Time
 	)
 	if asaChanged {
 		bindings, bErr := s.store.ListJiraProjectBindings(ctx, projectID)
@@ -381,25 +385,30 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 		if len(bindings) > 0 {
 			capturedCloud = strings.TrimSpace(s.siteConfig(ctx).CloudID)
 			if capturedCloud != "" {
-				st, evalErr := s.evaluateBindingsWithASAOnCloud(ctx, asa.ID, capturedCloud, bindings)
+				// Capture proof-start timestamp BEFORE the first external proof
+				// (rev4-R3) so a slow reassign proof never overwrites a newer error.
+				proofStart = s.now()
+				proofs, evalErr := s.evaluateBindingsWithASAOnCloud(ctx, asa.ID, capturedCloud, bindings)
 				if evalErr != nil {
 					return nil, evalErr
 				}
 				if strings.TrimSpace(s.siteConfig(ctx).CloudID) != capturedCloud {
 					return nil, store.ErrVersionConflict
 				}
-				reprovedStatus = &st
-			} else {
-				// No site configured: all bindings are derived site_mismatch;
-				// skip external proofs and clear stale proof errors.
-				st := store.JiraProjectLinkStatus{State: store.JiraLinkStateOK}
-				reprovedStatus = &st
+				bindingProofs = proofs
 			}
+			// With no site configured (capturedCloud == ""), re-prove nothing;
+			// old-cloud rows stay untouched and derive site_mismatch (and
+			// reproof_required if the old site later returns).
 		}
 	}
 
+	if proofStart.IsZero() {
+		proofStart = s.now()
+	}
+
 	// Commit reassignment, binding-set check (including empty sets!), OCC, and
-	// re-proved status atomically under the locked ASA + link rows.
+	// per-row binding proof results atomically under the locked ASA + link rows.
 	res, err := s.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
 		Kind:               store.JiraLinkMutationAssign,
 		ServiceAccountID:   asa.ID,
@@ -407,8 +416,8 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 		ExpectedUpdated:    expectedUpdated,
 		CheckBindingSet:    asaChanged,
 		ExpectedBindingIDs: bindingIDs,
-		Status:             reprovedStatus,
-		CheckedAt:          s.nextMonotonicCheckedAt(existing.Status.CheckedAt),
+		BindingProofs:      bindingProofs,
+		CheckedAt:          proofStart,
 	})
 	if err != nil {
 		return nil, err
@@ -461,6 +470,10 @@ func (s *LinkService) BindProject(ctx context.Context, input BindProjectInput) (
 		return nil, err
 	}
 
+	// Capture proof-start timestamp BEFORE the external access proof (rev4-R3)
+	// so a slow bind proof cannot clear a newer error recorded after proofStart.
+	proofStart := s.now()
+
 	// Security-critical access proof with a read-scoped token from the assigned
 	// ASA against the captured cloudID (never re-reading site config).
 	jp, err := s.proveProjectAccessOnCloud(ctx, link.ServiceAccountID, cloudID, key)
@@ -475,28 +488,28 @@ func (s *LinkService) BindProject(ctx context.Context, input BindProjectInput) (
 		return nil, store.ErrJiraSiteChanged
 	}
 
-	now := s.now()
 	res, err := s.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
 		Kind:                     store.JiraLinkMutationBind,
 		ExpectedServiceAccountID: link.ServiceAccountID,
 		ExpectedCloudID:          cloudID,
 		Binding: &store.JiraProjectBinding{
-			ProjectID:      projectID,
-			CloudID:        cloudID,
-			JiraProjectID:  jp.ID,
-			JiraProjectKey: jp.Key,
-			VerifiedAt:     now,
-			CreatedBy:      input.CreatedBy,
-			Created:        now,
+			ProjectID:                projectID,
+			CloudID:                  cloudID,
+			JiraProjectID:            jp.ID,
+			JiraProjectKey:           jp.Key,
+			VerifiedAt:               proofStart,
+			VerifiedServiceAccountID: link.ServiceAccountID,
+			CreatedBy:                input.CreatedBy,
+			Created:                  proofStart,
 		},
-		CheckedAt: now,
+		CheckedAt: proofStart,
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	bindings, _ := s.store.ListJiraProjectBindings(ctx, projectID)
-	derivedStatus := DeriveLinkStatus(res.Link.Status, bindings, strings.TrimSpace(s.siteConfig(ctx).CloudID))
+	derivedStatus := DeriveLinkStatus(*res.Link, bindings, strings.TrimSpace(s.siteConfig(ctx).CloudID))
 	return &BindProjectResult{
 		Binding:       res.Binding,
 		Created:       res.Created,
@@ -555,7 +568,11 @@ func (s *LinkService) VerifyProject(ctx context.Context, projectID string) (*Ver
 		bindingIDs = append(bindingIDs, b.JiraProjectID)
 	}
 
-	nextStatus, err := s.evaluateBindingsWithASAOnCloud(ctx, link.ServiceAccountID, cloudID, bindings)
+	// Capture proof-start timestamp BEFORE the first external proof (rev4-R3)
+	// and write it raw as each row's checked_at so a stale verify whose proof
+	// ran before a newer failure is rejected by the per-row monotonic guard.
+	proofStart := s.now()
+	proofs, err := s.evaluateBindingsWithASAOnCloud(ctx, link.ServiceAccountID, cloudID, bindings)
 	if err != nil {
 		return nil, err
 	}
@@ -563,17 +580,21 @@ func (s *LinkService) VerifyProject(ctx context.Context, projectID string) (*Ver
 		return nil, store.ErrVersionConflict
 	}
 
-	checkedAt := s.nextMonotonicCheckedAt(link.Status.CheckedAt)
 	res, err := s.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
 		Kind:                     store.JiraLinkMutationVerify,
 		ExpectedServiceAccountID: link.ServiceAccountID,
+		ProofServiceAccountID:    link.ServiceAccountID,
 		CheckBindingSet:          true,
 		ExpectedBindingIDs:       bindingIDs,
-		Status:                   &nextStatus,
-		CheckedAt:                checkedAt,
+		BindingProofs:            proofs,
+		CheckedAt:                proofStart,
 	})
 	if err != nil {
 		return nil, err
+	}
+	reloadedBindings, _ := s.store.ListJiraProjectBindings(ctx, projectID)
+	if reloadedBindings != nil {
+		bindings = reloadedBindings
 	}
 	return &VerifyProjectResult{
 		Link:     res.Link,
@@ -586,45 +607,49 @@ func (s *LinkService) evaluateBindingsWithASAOnCloud(
 	asaID string,
 	cloudID string,
 	bindings []store.JiraProjectBinding,
-) (store.JiraProjectLinkStatus, error) {
+) ([]store.JiraBindingProofResult, error) {
 	cloudID = strings.TrimSpace(cloudID)
 	if cloudID == "" {
-		return store.JiraProjectLinkStatus{}, &Error{
+		return nil, &Error{
 			Code:    ErrCodeSiteNotConfigured,
 			Message: "Jira Cloud site must be configured with a resolved cloud_id before verifying bindings",
 		}
 	}
-	bindingErrors := make(map[string]string)
+	proofs := make([]store.JiraBindingProofResult, 0, len(bindings))
 
 	for _, b := range bindings {
 		// Never re-prove a binding from a different Jira site against the new
-		// site's numeric IDs, and never write an error for it; site_mismatch is
-		// derived at read time (§3.3).
+		// site's numeric IDs, and never touch its stored row; site_mismatch and
+		// reproof_required are derived at read time (§3.3).
 		if b.CloudID != cloudID {
 			continue
 		}
-		if _, err := s.proveProjectAccessOnCloud(ctx, asaID, cloudID, b.JiraProjectID); err != nil {
+		jp, err := s.proveProjectAccessOnCloud(ctx, asaID, cloudID, b.JiraProjectID)
+		if err != nil {
 			// Only definitive per-binding invisibility (403/404) marks a binding
-			// lost (O1). Transient or ASA-level errors (5xx, timeout, network,
-			// asa_auth_failed, invalid_scope) return as request errors without
-			// flipping bindings to binding_lost.
+			// proof_failed (O1). Transient or ASA-level errors (5xx, timeout,
+			// network, asa_auth_failed, invalid_scope) return as request errors
+			// without setting a binding error.
 			if ErrorCodeOf(err) == ErrCodeProjectNotVisible {
-				bindingErrors[b.JiraProjectID] = ErrCodeProjectNotVisible
+				proofs = append(proofs, store.JiraBindingProofResult{
+					JiraProjectID: b.JiraProjectID,
+					CloudID:       cloudID,
+					Succeeded:     false,
+					LastErrorCode: ErrCodeProjectNotVisible,
+				})
 				continue
 			}
-			return store.JiraProjectLinkStatus{}, err
+			return nil, err
 		}
+		proofs = append(proofs, store.JiraBindingProofResult{
+			JiraProjectID:  b.JiraProjectID,
+			CloudID:        cloudID,
+			Succeeded:      true,
+			JiraProjectKey: jp.Key,
+		})
 	}
 
-	if len(bindingErrors) > 0 {
-		return store.JiraProjectLinkStatus{
-			State:    store.JiraLinkStateBindingLost,
-			Bindings: bindingErrors,
-		}, nil
-	}
-	return store.JiraProjectLinkStatus{
-		State: store.JiraLinkStateOK,
-	}, nil
+	return proofs, nil
 }
 
 // BuildProjectJiraReadModel builds the unified read model for
@@ -691,8 +716,8 @@ func (s *LinkService) BuildProjectJiraReadModel(
 	}
 	sort.Strings(sharedNames)
 
-	bindingViews := buildBindingViews(bindings, link.Status.Bindings, currentCloudID)
-	derivedStatus := DeriveLinkStatus(link.Status, bindings, currentCloudID)
+	bindingViews := buildBindingViews(bindings, link.ServiceAccountID, currentCloudID)
+	derivedStatus := DeriveLinkStatus(*link, bindings, currentCloudID)
 	updatedCopy := link.Updated
 
 	mcpAvailable := false
@@ -718,7 +743,7 @@ func (s *LinkService) BuildProjectJiraReadModel(
 	model.MCPAvailable = mcpAvailable
 	model.TriggersEnabled = link.TriggersEnabled
 	model.Status = &derivedStatus
-	model.EffectiveReady = computeEffectiveReady(siteReady, asa.Status.State, link.Status, derivedStatus, bindings, currentCloudID)
+	model.EffectiveReady = computeEffectiveReady(siteReady, asa.Status.State, link.ServiceAccountID, bindings, currentCloudID)
 	model.Bindings = bindingViews
 	model.SharedWith = sharedNames
 	model.SharedWithHiddenCount = hiddenCount
@@ -775,7 +800,7 @@ func (s *LinkService) BuildAdminLinksOverview(ctx context.Context) (*AdminLinksO
 		}
 		asa := asaByID[l.ServiceAccountID]
 		projBindings := bindingsByProj[l.ProjectID]
-		derivedStatus := DeriveLinkStatus(l.Status, projBindings, currentCloudID)
+		derivedStatus := DeriveLinkStatus(l, projBindings, currentCloudID)
 		out = append(out, AdminLinkSummary{
 			ProjectID:                 l.ProjectID,
 			ProjectName:               projName,
@@ -788,8 +813,8 @@ func (s *LinkService) BuildAdminLinksOverview(ctx context.Context) (*AdminLinksO
 			AccessLevel:               l.AccessLevel,
 			TriggersEnabled:           l.TriggersEnabled,
 			Status:                    derivedStatus,
-			EffectiveReady:            computeEffectiveReady(siteReady, asa.Status.State, l.Status, derivedStatus, projBindings, currentCloudID),
-			Bindings:                  buildBindingViews(projBindings, l.Status.Bindings, currentCloudID),
+			EffectiveReady:            computeEffectiveReady(siteReady, asa.Status.State, l.ServiceAccountID, projBindings, currentCloudID),
+			Bindings:                  buildBindingViews(projBindings, l.ServiceAccountID, currentCloudID),
 			Created:                   l.Created,
 			Updated:                   l.Updated,
 		})
@@ -948,36 +973,88 @@ func (s *LinkService) DisconnectSite(
 	return nil, nil
 }
 
-// DeriveLinkStatus derives the read-model link status from stored proof results
-// and the link's bindings compared against the authoritative persisted
-// currentCloudID (§3.3). Site mismatch is derived at read time and never stored:
-// a link is derived as site_mismatch iff it has bindings and none matches
-// currentCloudID (or currentCloudID is empty).
-func DeriveLinkStatus(stored store.JiraProjectLinkStatus, bindings []store.JiraProjectBinding, currentCloudID string) store.JiraProjectLinkStatus {
-	out := store.JiraProjectLinkStatus{
-		State: stored.State,
+// DeriveBindingState computes the derived state of a single binding row
+// (never stored, §3.3). First match wins:
+//  1. cloud mismatch or no site configured -> site_mismatch
+//  2. verified_service_account_id != linkASAID -> reproof_required
+//  3. last_error_code is set -> proof_failed
+//  4. otherwise -> ok
+func DeriveBindingState(b store.JiraProjectBinding, linkASAID, currentCloudID string) string {
+	currentCloudID = strings.TrimSpace(currentCloudID)
+	if currentCloudID == "" || b.CloudID != currentCloudID {
+		return DerivedBindingStateSiteMismatch
 	}
-	if stored.CheckedAt != nil {
-		t := stored.CheckedAt.UTC()
+	if b.VerifiedServiceAccountID != strings.TrimSpace(linkASAID) {
+		return DerivedBindingStateReproofRequired
+	}
+	if strings.TrimSpace(b.LastErrorCode) != "" {
+		return DerivedBindingStateProofFailed
+	}
+	return DerivedBindingStateOK
+}
+
+func bindingStateSeverity(state string) int {
+	switch state {
+	case DerivedBindingStateSiteMismatch:
+		return 3
+	case DerivedBindingStateReproofRequired:
+		return 2
+	case DerivedBindingStateProofFailed:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// DeriveLinkStatus derives the read-model link status from per-row binding
+// proof stamps compared against link.ServiceAccountID and the authoritative
+// persisted currentCloudID (§3.3). Never stored:
+//   - no_bindings when len(bindings) == 0;
+//   - ok when at least one binding derives ok;
+//   - otherwise the most severe binding state (site_mismatch > reproof_required > proof_failed).
+func DeriveLinkStatus(link store.JiraProjectLink, bindings []store.JiraProjectBinding, currentCloudID string) store.JiraProjectLinkStatus {
+	var out store.JiraProjectLinkStatus
+	if link.Status.CheckedAt != nil {
+		t := link.Status.CheckedAt.UTC()
 		out.CheckedAt = &t
 	}
-	if len(stored.Bindings) > 0 {
-		out.Bindings = make(map[string]string, len(stored.Bindings))
-		for k, v := range stored.Bindings {
-			out.Bindings[k] = v
-		}
+	if len(bindings) == 0 {
+		out.State = DerivedLinkStateNoBindings
+		return out
 	}
-	currentCloudID = strings.TrimSpace(currentCloudID)
-	if len(bindings) > 0 {
-		currentCount := 0
-		for _, b := range bindings {
-			if currentCloudID != "" && b.CloudID == currentCloudID {
-				currentCount++
+
+	hasOK := false
+	worstState := DerivedBindingStateOK
+	worstSev := -1
+	var errMap map[string]string
+
+	for i := range bindings {
+		b := bindings[i]
+		if b.CheckedAt != nil {
+			if out.CheckedAt == nil || b.CheckedAt.After(*out.CheckedAt) {
+				t := b.CheckedAt.UTC()
+				out.CheckedAt = &t
 			}
 		}
-		if currentCount == 0 {
-			out.State = DerivedLinkStateSiteMismatch
+		if b.LastErrorCode != "" {
+			if errMap == nil {
+				errMap = make(map[string]string)
+			}
+			errMap[b.JiraProjectID] = b.LastErrorCode
 		}
+		st := DeriveBindingState(b, link.ServiceAccountID, currentCloudID)
+		if st == DerivedBindingStateOK {
+			hasOK = true
+		} else if sev := bindingStateSeverity(st); sev > worstSev {
+			worstSev = sev
+			worstState = st
+		}
+	}
+	out.Bindings = errMap
+	if hasOK {
+		out.State = DerivedLinkStateOK
+	} else {
+		out.State = worstState
 	}
 	return out
 }
@@ -985,41 +1062,40 @@ func DeriveLinkStatus(stored store.JiraProjectLinkStatus, bindings []store.JiraP
 func computeEffectiveReady(
 	siteReady bool,
 	asaState string,
-	stored store.JiraProjectLinkStatus,
-	derived store.JiraProjectLinkStatus,
+	linkASAID string,
 	bindings []store.JiraProjectBinding,
 	currentCloudID string,
 ) bool {
-	if !siteReady || asaState != store.JiraASAStateOK || derived.State == DerivedLinkStateSiteMismatch {
+	if !siteReady || asaState != store.JiraASAStateOK {
 		return false
 	}
 	if len(bindings) == 0 {
-		return derived.State == store.JiraLinkStateOK
+		return true
 	}
-	if stored.State != store.JiraLinkStateOK && stored.State != store.JiraLinkStateBindingLost {
-		return false
-	}
-	currentCloudID = strings.TrimSpace(currentCloudID)
 	for _, b := range bindings {
-		if currentCloudID != "" && b.CloudID == currentCloudID && stored.Bindings[b.JiraProjectID] == "" {
+		if DeriveBindingState(b, linkASAID, currentCloudID) == DerivedBindingStateOK {
 			return true
 		}
 	}
 	return false
 }
 
-func buildBindingViews(bindings []store.JiraProjectBinding, errMap map[string]string, currentCloudID string) []ProjectBindingView {
-	currentCloudID = strings.TrimSpace(currentCloudID)
+func buildBindingViews(bindings []store.JiraProjectBinding, linkASAID, currentCloudID string) []ProjectBindingView {
 	views := make([]ProjectBindingView, 0, len(bindings))
 	for _, b := range bindings {
+		st := DeriveBindingState(b, linkASAID, currentCloudID)
 		views = append(views, ProjectBindingView{
-			ID:             b.ID,
-			CloudID:        b.CloudID,
-			JiraProjectID:  b.JiraProjectID,
-			JiraProjectKey: b.JiraProjectKey,
-			VerifiedAt:     b.VerifiedAt,
-			ErrorCode:      errMap[b.JiraProjectID],
-			SiteMismatch:   currentCloudID == "" || b.CloudID != currentCloudID,
+			ID:                       b.ID,
+			CloudID:                  b.CloudID,
+			JiraProjectID:            b.JiraProjectID,
+			JiraProjectKey:           b.JiraProjectKey,
+			VerifiedAt:               b.VerifiedAt,
+			VerifiedServiceAccountID: b.VerifiedServiceAccountID,
+			CheckedAt:                b.CheckedAt,
+			State:                    st,
+			LastErrorCode:            b.LastErrorCode,
+			ErrorCode:                b.LastErrorCode,
+			SiteMismatch:             st == DerivedBindingStateSiteMismatch,
 		})
 	}
 	return views

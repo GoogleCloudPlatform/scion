@@ -284,22 +284,6 @@ func (f *fakeLinkStore) MutateJiraProjectLink(_ context.Context, projectID strin
 	if op.ExpectedServiceAccountID != "" && cur.ServiceAccountID != op.ExpectedServiceAccountID {
 		return nil, store.ErrJiraLinkServiceAccountChanged
 	}
-	deriveClearing := func(locked store.JiraProjectLinkStatus, clearedID string) store.JiraProjectLinkStatus {
-		var rem map[string]string
-		for k, v := range locked.Bindings {
-			if k == clearedID {
-				continue
-			}
-			if rem == nil {
-				rem = make(map[string]string)
-			}
-			rem[k] = v
-		}
-		if len(rem) > 0 {
-			return store.JiraProjectLinkStatus{State: store.JiraLinkStateBindingLost, Bindings: rem}
-		}
-		return store.JiraProjectLinkStatus{State: store.JiraLinkStateOK}
-	}
 	setMatches := func(expected []string) bool {
 		curMap := f.bindings[projectID]
 		expSet := make(map[string]struct{}, len(expected))
@@ -326,20 +310,62 @@ func (f *fakeLinkStore) MutateJiraProjectLink(_ context.Context, projectID strin
 		}
 		return c
 	}
+	applyProofs := func(proofASA string, checkedAt time.Time, proofs []store.JiraBindingProofResult, enforceMonotonic bool) error {
+		for _, pr := range proofs {
+			b, ok := f.bindings[projectID][pr.JiraProjectID]
+			if !ok || b.CloudID != pr.CloudID {
+				continue
+			}
+			rc := checkedAt.UTC().Truncate(time.Microsecond)
+			if b.CheckedAt != nil && !rc.After(b.CheckedAt.UTC().Truncate(time.Microsecond)) {
+				if enforceMonotonic {
+					return store.ErrVersionConflict
+				}
+				continue
+			}
+			b.CheckedAt = &rc
+			if pr.Succeeded {
+				b.VerifiedServiceAccountID = proofASA
+				b.VerifiedAt = rc
+				b.LastErrorCode = ""
+				if pr.JiraProjectKey != "" {
+					b.JiraProjectKey = pr.JiraProjectKey
+				}
+			} else {
+				b.LastErrorCode = pr.LastErrorCode
+			}
+			f.bindings[projectID][pr.JiraProjectID] = b
+		}
+		return nil
+	}
 
 	switch op.Kind {
 	case store.JiraLinkMutationBind:
 		if f.bindings[projectID] == nil {
 			f.bindings[projectID] = make(map[string]store.JiraProjectBinding)
 		}
+		bindASA := op.Binding.VerifiedServiceAccountID
+		if bindASA == "" {
+			bindASA = cur.ServiceAccountID
+		}
 		var bOut store.JiraProjectBinding
 		created := false
 		updated := false
 		if existing, exists := f.bindings[projectID][op.Binding.JiraProjectID]; exists {
-			if existing.CloudID != op.Binding.CloudID {
+			needsUpdate := existing.CloudID != op.Binding.CloudID ||
+				existing.VerifiedServiceAccountID != bindASA ||
+				existing.LastErrorCode != ""
+			if needsUpdate {
+				rc := op.CheckedAt.UTC().Truncate(time.Microsecond)
+				if existing.CheckedAt != nil && !rc.After(existing.CheckedAt.UTC().Truncate(time.Microsecond)) {
+					return nil, store.ErrVersionConflict
+				}
 				existing.CloudID = op.Binding.CloudID
 				existing.JiraProjectKey = op.Binding.JiraProjectKey
 				existing.VerifiedAt = op.Binding.VerifiedAt
+				existing.VerifiedServiceAccountID = bindASA
+				existing.LastErrorCode = ""
+				existing.CheckedAt = &rc
 				f.bindings[projectID][existing.JiraProjectID] = existing
 				bOut = existing
 				updated = true
@@ -352,15 +378,16 @@ func (f *fakeLinkStore) MutateJiraProjectLink(_ context.Context, projectID strin
 			if bOut.ID == "" {
 				bOut.ID = fmt.Sprintf("bind-%d", f.nextID)
 			}
+			bOut.VerifiedServiceAccountID = bindASA
+			rc := bumpChecked(nil, op.CheckedAt)
+			bOut.CheckedAt = &rc
 			f.bindings[projectID][bOut.JiraProjectID] = bOut
 			created = true
 		}
-		st := deriveClearing(cur.Status, bOut.JiraProjectID)
-		c := bumpChecked(cur.Status.CheckedAt, op.CheckedAt)
-		st.CheckedAt = &c
-		cur.Status = st
-		cur.Updated = cur.Updated.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
-		f.links[projectID] = cur
+		if created || updated {
+			cur.Updated = cur.Updated.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+			f.links[projectID] = cur
+		}
 		cpLink := cur
 		return &store.JiraProjectLinkMutationResult{Link: &cpLink, Binding: &bOut, Created: created, Updated: updated}, nil
 
@@ -369,10 +396,6 @@ func (f *fakeLinkStore) MutateJiraProjectLink(_ context.Context, projectID strin
 			return nil, store.ErrNotFound
 		}
 		delete(f.bindings[projectID], op.JiraProjectID)
-		st := deriveClearing(cur.Status, op.JiraProjectID)
-		c := bumpChecked(cur.Status.CheckedAt, op.CheckedAt)
-		st.CheckedAt = &c
-		cur.Status = st
 		cur.Updated = cur.Updated.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
 		f.links[projectID] = cur
 		cpLink := cur
@@ -382,14 +405,13 @@ func (f *fakeLinkStore) MutateJiraProjectLink(_ context.Context, projectID strin
 		if op.CheckBindingSet && !setMatches(op.ExpectedBindingIDs) {
 			return nil, store.ErrVersionConflict
 		}
-		c := op.CheckedAt.UTC().Truncate(time.Microsecond)
-		if cur.Status.CheckedAt != nil && !c.After(cur.Status.CheckedAt.UTC().Truncate(time.Microsecond)) {
-			return nil, store.ErrVersionConflict
+		proofASA := op.ProofServiceAccountID
+		if proofASA == "" {
+			proofASA = cur.ServiceAccountID
 		}
-		st := *op.Status
-		st.CheckedAt = &c
-		cur.Status = st
-		f.links[projectID] = cur
+		if err := applyProofs(proofASA, op.CheckedAt, op.BindingProofs, true); err != nil {
+			return nil, err
+		}
 		cpLink := cur
 		return &store.JiraProjectLinkMutationResult{Link: &cpLink}, nil
 
@@ -406,13 +428,10 @@ func (f *fakeLinkStore) MutateJiraProjectLink(_ context.Context, projectID strin
 		cur.ServiceAccountID = op.ServiceAccountID
 		cur.AccessLevel = op.AccessLevel
 		cur.Updated = cur.Updated.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
-		if op.Status != nil {
-			st := *op.Status
-			c := bumpChecked(cur.Status.CheckedAt, op.CheckedAt)
-			st.CheckedAt = &c
-			cur.Status = st
-		}
 		f.links[projectID] = cur
+		if err := applyProofs(op.ServiceAccountID, op.CheckedAt, op.BindingProofs, false); err != nil {
+			return nil, err
+		}
 		cpLink := cur
 		return &store.JiraProjectLinkMutationResult{Link: &cpLink}, nil
 	}
@@ -501,6 +520,7 @@ func TestLinkService_AssignBindReassignVerifyUnbind(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	tick := now
 	svc := NewLinkService(LinkServiceConfig{
 		Store:  st,
 		Minter: minter,
@@ -508,7 +528,10 @@ func TestLinkService_AssignBindReassignVerifyUnbind(t *testing.T) {
 		SiteConfigFunc: func(context.Context) SiteConfig {
 			return SiteConfig{SiteURL: "https://acme.atlassian.net", CloudID: "cloud-1", MCPEnabled: true}
 		},
-		Now: func() time.Time { return now },
+		Now: func() time.Time {
+			tick = tick.Add(time.Second)
+			return tick
+		},
 	})
 
 	ctx := context.Background()
@@ -535,19 +558,21 @@ func TestLinkService_AssignBindReassignVerifyUnbind(t *testing.T) {
 		CreatedBy:        "admin",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateOK, link.Status.State)
+	assert.Equal(t, "asa-rw", link.ServiceAccountID)
 
 	// 4. Bind ENG and OPS; verify minter used AccessLevelRead for access proof.
 	res1, err := svc.BindProject(ctx, BindProjectInput{ProjectID: "proj-1", JiraProjectKey: "ENG", CreatedBy: "pm"})
 	require.NoError(t, err)
 	assert.True(t, res1.Created)
 	assert.Equal(t, "10001", res1.Binding.JiraProjectID)
+	assert.Equal(t, "asa-rw", res1.Binding.VerifiedServiceAccountID)
 	assert.Contains(t, minter.calls, "asa-rw:read")
 
-	// Duplicate bind returns existing row (created=false).
+	// Duplicate bind returns existing row (created=false, updated=false).
 	res1Dup, err := svc.BindProject(ctx, BindProjectInput{ProjectID: "proj-1", JiraProjectKey: "ENG"})
 	require.NoError(t, err)
 	assert.False(t, res1Dup.Created)
+	assert.False(t, res1Dup.Updated)
 	assert.Equal(t, res1.Binding.ID, res1Dup.Binding.ID)
 
 	res2, err := svc.BindProject(ctx, BindProjectInput{ProjectID: "proj-1", JiraProjectKey: "OPS"})
@@ -572,7 +597,8 @@ func TestLinkService_AssignBindReassignVerifyUnbind(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrVersionConflict)
 
 	// 6. Reassign to asa-ro (access=read) re-proves ENG (ok) and OPS (fails).
-	// Failing binding OPS is KEPT, recorded in status.bindings, link state=binding_lost.
+	// Failing binding OPS is KEPT with last_error_code=jira_project_not_visible
+	// and verified_service_account_id still asa-rw -> derived state reproof_required.
 	updatedLink, err := svc.AssignLink(ctx, AssignLinkInput{
 		ProjectID:        "proj-1",
 		ServiceAccountID: "asa-ro",
@@ -581,25 +607,35 @@ func TestLinkService_AssignBindReassignVerifyUnbind(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "asa-ro", updatedLink.ServiceAccountID)
-	assert.Equal(t, store.JiraLinkStateBindingLost, updatedLink.Status.State)
-	assert.Equal(t, ErrCodeProjectNotVisible, updatedLink.Status.Bindings["10002"])
-	assert.NotContains(t, updatedLink.Status.Bindings, "10001")
 
 	bindings, err := st.ListJiraProjectBindings(ctx, "proj-1")
 	require.NoError(t, err)
 	assert.Len(t, bindings, 2, "failing binding must be kept")
 
-	// 7. VerifyProject re-proves with asa-ro; still binding_lost on 10002.
+	rmAfterReassign, err := svc.BuildProjectJiraReadModel(ctx, "proj-1", ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, DerivedLinkStateOK, rmAfterReassign.Status.State, "ENG is ok so link derives ok")
+	assert.True(t, rmAfterReassign.EffectiveReady)
+	assert.Equal(t, ErrCodeProjectNotVisible, rmAfterReassign.Status.Bindings["10002"])
+	assert.NotContains(t, rmAfterReassign.Status.Bindings, "10001")
+
+	// 7. VerifyProject re-proves with asa-ro; 10002 still carries last_error_code.
 	vRes, err := svc.VerifyProject(ctx, "proj-1")
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateBindingLost, vRes.Link.Status.State)
-	assert.Equal(t, ErrCodeProjectNotVisible, vRes.Link.Status.Bindings["10002"])
+	bByID := map[string]store.JiraProjectBinding{}
+	for _, b := range vRes.Bindings {
+		bByID[b.JiraProjectID] = b
+	}
+	assert.Equal(t, ErrCodeProjectNotVisible, bByID["10002"].LastErrorCode)
+	assert.Empty(t, bByID["10001"].LastErrorCode)
 
-	// 8. Unbind 10002 clears its error and restores state=ok.
-	afterUnbind, err := svc.UnbindProject(ctx, "proj-1", "10002")
+	// 8. Unbind 10002 leaves only ENG (ok).
+	_, err = svc.UnbindProject(ctx, "proj-1", "10002")
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateOK, afterUnbind.Status.State)
-	assert.Empty(t, afterUnbind.Status.Bindings)
+	rmAfterUnbind, err := svc.BuildProjectJiraReadModel(ctx, "proj-1", ProjectReadModelOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, DerivedLinkStateOK, rmAfterUnbind.Status.State)
+	assert.Empty(t, rmAfterUnbind.Status.Bindings)
 
 	// 9. Unassign removes link and bindings; ASA remains.
 	require.NoError(t, svc.UnassignLink(ctx, "proj-1"))
@@ -790,6 +826,7 @@ func TestLinkService_DerivedSiteMismatchSkipsOldSiteProofAndImmutableByWriters(t
 		Binding: &store.JiraProjectBinding{
 			ProjectID: "p1", CloudID: "cloud-old", JiraProjectID: "10000", JiraProjectKey: "OLD", VerifiedAt: now,
 		},
+		CheckedAt: now,
 	})
 	require.NoError(t, err)
 	_, err = st.MutateJiraProjectLink(ctx, "p1", store.JiraProjectLinkMutation{
@@ -797,6 +834,7 @@ func TestLinkService_DerivedSiteMismatchSkipsOldSiteProofAndImmutableByWriters(t
 		Binding: &store.JiraProjectBinding{
 			ProjectID: "p1", CloudID: "cloud-new", JiraProjectID: "10002", JiraProjectKey: "NEW", VerifiedAt: now,
 		},
+		CheckedAt: now,
 	})
 	require.NoError(t, err)
 
@@ -822,25 +860,30 @@ func TestLinkService_DerivedSiteMismatchSkipsOldSiteProofAndImmutableByWriters(t
 	// Verify skips 10000 (cloud-old) and probes only 10002 (cloud-new -> 404).
 	res, err := svc.VerifyProject(ctx, "p1")
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateBindingLost, res.Link.Status.State, "stored state holds only proof result")
-	assert.Equal(t, ErrCodeProjectNotVisible, res.Link.Status.Bindings["10002"])
-	assert.NotContains(t, res.Link.Status.Bindings, "10000")
+	bMap := map[string]store.JiraProjectBinding{}
+	for _, b := range res.Bindings {
+		bMap[b.JiraProjectID] = b
+	}
+	assert.Equal(t, ErrCodeProjectNotVisible, bMap["10002"].LastErrorCode)
+	assert.Empty(t, bMap["10000"].LastErrorCode)
 	assert.Equal(t, []string{"tok-asa-1-read:10002"}, prober.calls)
 
-	// Read model flags 10000 as site_mismatch=true and 10002 as error=not_visible;
-	// link derived state is binding_lost (not site_mismatch) because 10002 is on cloud-new.
+	// Read model flags 10000 as site_mismatch and 10002 as proof_failed;
+	// neither binding is ok, so link derived state is the most severe (site_mismatch).
 	rm, err := svc.BuildProjectJiraReadModel(ctx, "p1", ProjectReadModelOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateBindingLost, rm.Status.State)
+	assert.Equal(t, DerivedLinkStateSiteMismatch, rm.Status.State)
 	assert.False(t, rm.EffectiveReady)
 	byID := map[string]ProjectBindingView{}
 	for _, b := range rm.Bindings {
 		byID[b.JiraProjectID] = b
 	}
+	assert.Equal(t, DerivedBindingStateSiteMismatch, byID["10000"].State)
 	assert.True(t, byID["10000"].SiteMismatch)
-	assert.Empty(t, byID["10000"].ErrorCode)
+	assert.Empty(t, byID["10000"].LastErrorCode)
+	assert.Equal(t, DerivedBindingStateProofFailed, byID["10002"].State)
 	assert.False(t, byID["10002"].SiteMismatch)
-	assert.Equal(t, ErrCodeProjectNotVisible, byID["10002"].ErrorCode)
+	assert.Equal(t, ErrCodeProjectNotVisible, byID["10002"].LastErrorCode)
 
 	// Unbinding 10002 leaves only 10000 (cloud-old): read model now derives site_mismatch.
 	_, err = svc.UnbindProject(ctx, "p1", "10002")
