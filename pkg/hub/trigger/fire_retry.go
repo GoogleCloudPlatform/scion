@@ -504,12 +504,11 @@ func (d *Dispatcher) returnFiringFireToWaiting(ctx context.Context, fireID, errM
 	for attempt := 0; attempt < returnWaitingMaxAttempts; attempt++ {
 		if attempt > 0 {
 			delay := returnWaitingBaseBackoff << (attempt - 1)
-			timer := time.NewTimer(delay)
-			select {
-			case <-writeCtx.Done():
-				timer.Stop()
+			delayCtx, cancelDelay := context.WithTimeout(writeCtx, delay)
+			<-delayCtx.Done()
+			cancelDelay()
+			if writeCtx.Err() != nil {
 				return false, lastErr
-			case <-timer.C:
 			}
 		}
 		returned, err := d.store.ReturnFiringTriggerFireToWaiting(writeCtx, fireID, errMsg)
