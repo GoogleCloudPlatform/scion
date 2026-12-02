@@ -77,10 +77,9 @@ var rawSchemaContracts = []schemaContractCase{
 	},
 	{
 		schemaFile: "raw_usage_events.json",
-		// TODO(p8-export): once telemetrycontract.UsageExportRecordV1 merges to
-		// main, replace nil with:
-		//   []reflect.Type{reflect.TypeOf(telemetrycontract.UsageExportRecordV1{})}
-		goTypes: nil,
+		goTypes: []reflect.Type{
+			reflect.TypeOf(telemetrycontract.UsageExportRecordV1{}),
+		},
 	},
 }
 
