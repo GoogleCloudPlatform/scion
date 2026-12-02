@@ -1,0 +1,32 @@
+[
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Scion run identifier."
+  },
+  {
+    "name": "parser_version",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Active trajectory converter parser version for this run."
+  },
+  {
+    "name": "inventory_seq",
+    "type": "INTEGER",
+    "mode": "REQUIRED",
+    "description": "Active release inventory sequence number for this run."
+  },
+  {
+    "name": "activated_at",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "UTC timestamp when this release was atomically activated."
+  }
+]

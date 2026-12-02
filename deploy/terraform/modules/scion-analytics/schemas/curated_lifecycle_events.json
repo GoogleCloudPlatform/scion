@@ -1,0 +1,324 @@
+[
+  {
+    "name": "schema_version",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Analytics envelope schema version."
+  },
+  {
+    "name": "event_type",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Closed analytics event_type enum (agent.lifecycle)."
+  },
+  {
+    "name": "event_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Stable event UUID; primary key with producer_namespace."
+  },
+  {
+    "name": "producer_namespace",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Stable logical producer identity."
+  },
+  {
+    "name": "event_ts",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "UTC timestamp when the transition occurred (parsed from RFC3339/RFC3339Nano, truncated to microseconds)."
+  },
+  {
+    "name": "observed_ts",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "UTC timestamp when the producer observed the transition (parsed from RFC3339/RFC3339Nano, truncated to microseconds)."
+  },
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "project_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion project identifier."
+  },
+  {
+    "name": "agent_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion agent identifier."
+  },
+  {
+    "name": "incarnation_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Agent incarnation identifier."
+  },
+  {
+    "name": "launch_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Authoritative launch identifier, omitted when unverified."
+  },
+  {
+    "name": "broker_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Runtime broker identifier."
+  },
+  {
+    "name": "producer_build",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Emitting binary build identity."
+  },
+  {
+    "name": "harness_version",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Harness version, when applicable."
+  },
+  {
+    "name": "transition",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Lifecycle transition name."
+  },
+  {
+    "name": "transition_revision",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Per-agent monotonic transition revision."
+  },
+  {
+    "name": "metadata_revision",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Per-agent metadata snapshot revision."
+  },
+  {
+    "name": "async_launch_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Async launch correlation identifier."
+  },
+  {
+    "name": "launch_owner",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Principal or subsystem owning the launch."
+  },
+  {
+    "name": "end_reason",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Reason a launch or run ended."
+  },
+  {
+    "name": "error_code",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Error code on failure transitions."
+  },
+  {
+    "name": "cause",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Transition cause code."
+  },
+  {
+    "name": "gap",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "True only on resynced(unobserved_change) when prior revisions were skipped."
+  },
+  {
+    "name": "stop_kind",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Stop classification (stopped, suspended, error, superseded)."
+  },
+  {
+    "name": "delete_mode",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Deletion classification (soft, hard, create_rolled_back, project_deleted, purged)."
+  },
+  {
+    "name": "run_changed_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "Commit time of the run-ID write that superseded a run (parsed from RFC3339/RFC3339Nano, truncated to microseconds)."
+  },
+  {
+    "name": "segment_metadata_revision",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Metadata revision frozen at an older segment's started transition."
+  },
+  {
+    "name": "adopted_from_launch_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Prior launch ID when a run segment was adopted."
+  },
+  {
+    "name": "adopted_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "UTC timestamp when the run segment was adopted (parsed from RFC3339/RFC3339Nano, truncated to microseconds)."
+  },
+  {
+    "name": "adoption_source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Adoption provenance (cas or heartbeat_adopt)."
+  },
+  {
+    "name": "activity",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "New agent activity carried on activity_changed transitions (e.g. completed)."
+  },
+  {
+    "name": "previous_activity",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Prior agent activity carried on activity_changed transitions, when known."
+  },
+  {
+    "name": "metadata",
+    "type": "RECORD",
+    "mode": "NULLABLE",
+    "description": "Full agent metadata snapshot carried on snapshot transitions.",
+    "fields": [
+      {
+        "name": "name",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "slug",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "requested_template",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "requested_template_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "requested_template_hash",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "requested_model",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "requested_model_alias",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "harness",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "harness_config",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "profile",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "runtime",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "creator_principal_type",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "creator_principal_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "parent_agent_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "effective_template",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "effective_template_hash",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "effective_model",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "effective_harness",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "harness_config_revision",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "harness_config_source",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "effective_broker_build",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "labels",
+        "type": "RECORD",
+        "mode": "REPEATED",
+        "fields": [
+          {
+            "name": "key",
+            "type": "STRING",
+            "mode": "NULLABLE"
+          },
+          {
+            "name": "value",
+            "type": "STRING",
+            "mode": "NULLABLE"
+          }
+        ]
+      }
+    ]
+  }
+]

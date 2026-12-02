@@ -369,3 +369,60 @@ variable "warehouse_raw_partition_expiration_ms" {
     error_message = "warehouse_raw_partition_expiration_ms must be null or an integer >= 86400000 (1 day)."
   }
 }
+
+# --- BigQuery curated layer & scheduled query inputs (P8.2b) ---
+
+variable "warehouse_curation_service_account_id" {
+  description = "Optional override for the dedicated BigQuery curation scheduled query service account ID (6-30 chars). Defaults to a hub-scoped name."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.warehouse_curation_service_account_id == null || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.warehouse_curation_service_account_id))
+    error_message = "warehouse_curation_service_account_id must be 6-30 lowercase letters, digits, or hyphens starting with a letter."
+  }
+}
+
+variable "warehouse_curation_schedule" {
+  description = "BigQuery Data Transfer Service schedule expression for the curation scheduled query (defaults to 'every 1 hours from 00:30 to 23:30', a fixed :30 UTC hourly start-time interval offset from synchronized top-of-hour DTS loads; release activation also remains count-verified)."
+  type        = string
+  default     = "every 1 hours from 00:30 to 23:30"
+
+  validation {
+    condition     = length(trimspace(var.warehouse_curation_schedule)) > 0
+    error_message = "warehouse_curation_schedule must be non-empty."
+  }
+}
+
+variable "warehouse_curation_overlap_hours" {
+  description = "Lookback overlap window in hours subtracted from each stream's stored _PARTITIONTIME watermark when scanning raw DAY-partitioned tables incrementally (defaults to 24 so at least the prior UTC day partition is always re-checked)."
+  type        = number
+  default     = 24
+
+  validation {
+    condition     = var.warehouse_curation_overlap_hours >= 1 && floor(var.warehouse_curation_overlap_hours) == var.warehouse_curation_overlap_hours
+    error_message = "warehouse_curation_overlap_hours must be a positive integer (>= 1)."
+  }
+}
+
+variable "warehouse_curation_chunk_lookback_days" {
+  description = "Maximum partition lookback in days prior to an eligible release's inventory partition when reading clustered raw_usage_records and raw_run_inventories (bounds hourly scan cost; chunks older than this lookback relative to their inventory will not satisfy completeness until the lookback is raised or chunks are re-emitted)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.warehouse_curation_chunk_lookback_days >= 1 && floor(var.warehouse_curation_chunk_lookback_days) == var.warehouse_curation_chunk_lookback_days
+    error_message = "warehouse_curation_chunk_lookback_days must be a positive integer (>= 1)."
+  }
+}
+
+variable "warehouse_curated_partition_expiration_ms" {
+  description = "Optional partition expiration in milliseconds for partitioned curated and quarantine tables (null = never expire)."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.warehouse_curated_partition_expiration_ms == null ? true : (var.warehouse_curated_partition_expiration_ms >= 86400000 && floor(var.warehouse_curated_partition_expiration_ms) == var.warehouse_curated_partition_expiration_ms)
+    error_message = "warehouse_curated_partition_expiration_ms must be null or an integer >= 86400000 (1 day)."
+  }
+}
