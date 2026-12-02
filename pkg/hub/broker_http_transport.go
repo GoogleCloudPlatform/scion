@@ -70,9 +70,13 @@ func (s *hmacBrokerSigner) Sign(ctx context.Context, req *http.Request, brokerID
 // Optional signing is injected through brokerRequestSigner.
 type brokerHTTPTransport struct {
 	client *http.Client
-	// keysClient is a redirect-refusing variant of client, sharing the same
-	// connection pool. Keys dispatch must never follow an HTTP redirect
-	// replay (.design/agent-keys-contract.md §4.3, agentkeys.
+	// keysClient is a redirect-refusing variant of client with its own cloned
+	// http.Transport (and therefore its own connection pool) configured with a
+	// short dial timeout (brokerKeysDialTimeout) so a keys request to a broker
+	// whose HTTP endpoint never accepts connections fails fast with
+	// keys_unavailable instead of waiting out http.DefaultTransport's 30s dial
+	// timeout (ptone/scion#3051). Keys dispatch must never follow an HTTP
+	// redirect replay (.design/agent-keys-contract.md §4.3, agentkeys.
 	// ClassifyDispatchError's "no automatic replay" rule): a 3xx response is
 	// treated as the final response, not a cue to resend the request body to
 	// a different URL.
@@ -127,8 +131,30 @@ func checkBrokerRedirect(req *http.Request, via []*http.Request) error {
 // configurable.
 const brokerRequestTimeout = 180 * time.Second
 
+// brokerKeysDialTimeout bounds TCP connection establishment for broker keys
+// HTTP dispatch (ptone/scion#3051). A broker that only dials out over the
+// control channel may still have an unreachable HTTP endpoint on record; a
+// short connect timeout makes keys fail fast with keys_unavailable instead of
+// waiting out http.DefaultTransport's 30s dial timeout. Because a failed dial
+// never sends any request bytes, classifyKeysSendError classifies it as
+// agentkeys.ErrNotDispatched.
+const brokerKeysDialTimeout = 5 * time.Second
+
 func newBrokerHTTPTransport(debug bool, signer brokerRequestSigner) *brokerHTTPTransport {
 	transport := otelhttp.NewTransport(http.DefaultTransport)
+
+	var keysBaseTransport *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		keysBaseTransport = dt.Clone()
+	} else {
+		keysBaseTransport = &http.Transport{}
+	}
+	keysBaseTransport.DialContext = (&net.Dialer{
+		Timeout:   brokerKeysDialTimeout,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	keysTransport := otelhttp.NewTransport(keysBaseTransport)
+
 	return &brokerHTTPTransport{
 		client: &http.Client{
 			Transport:     transport,
@@ -136,7 +162,7 @@ func newBrokerHTTPTransport(debug bool, signer brokerRequestSigner) *brokerHTTPT
 			CheckRedirect: checkBrokerRedirect,
 		},
 		keysClient: &http.Client{
-			Transport: transport,
+			Transport: keysTransport,
 			Timeout:   brokerRequestTimeout,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse
