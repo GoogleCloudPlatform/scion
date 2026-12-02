@@ -1677,3 +1677,163 @@ describe('composer — large uploads (hub.large_uploads)', () => {
     ]);
   });
 });
+
+describe('composer — attachment filename deduplication (#10709)', () => {
+  /** Extract uploaded File names from FormData passed to apiFetch. */
+  function uploadedFileNamesFromCall(callIndex: number): string[] {
+    const call = apiFetch.mock.calls[callIndex] as unknown as [string, RequestInit];
+    const fd = call[1].body as FormData;
+    return fd.getAll('files').map((entry) => (entry as File).name);
+  }
+
+  function mockEchoUpload(): void {
+    let seq = 0;
+    apiFetch.mockImplementation((_url: string, init?: RequestInit) => {
+      const fd = init?.body as FormData;
+      const files = fd.getAll('files') as File[];
+      const attachments = files.map((file) => {
+        seq += 1;
+        return {
+          id: `att-${seq}`,
+          name: file.name,
+          mime: file.type || 'application/octet-stream',
+          size: file.size,
+          url: `/api/v1/chat/attachments/att-${seq}`,
+        };
+      });
+      return Promise.resolve(
+        new Response(JSON.stringify({ attachments, failures: [] }), { status: 201 })
+      );
+    });
+  }
+
+  function makeImagePasteEvent(file: File): ClipboardEvent {
+    return {
+      preventDefault: vi.fn(),
+      clipboardData: {
+        items: [{ type: file.type, getAsFile: () => file }],
+        getData: () => '',
+      },
+    } as unknown as ClipboardEvent;
+  }
+
+  it('renames repeated pasted image.png files to unique names before upload', async () => {
+    mockEchoUpload();
+    const el = createComposer();
+
+    for (let i = 0; i < 3; i++) {
+      const file = new File([`png-${i}`], 'image.png', { type: 'image/png' });
+      el.handlePaste(makeImagePasteEvent(file));
+      await vi.waitFor(() => {
+        expect(el.pendingFiles).toHaveLength(i + 1);
+      });
+    }
+
+    expect(uploadedFileNamesFromCall(0)).toEqual(['image.png']);
+    expect(uploadedFileNamesFromCall(1)).toEqual(['image (2).png']);
+    expect(uploadedFileNamesFromCall(2)).toEqual(['image (3).png']);
+    expect(el.pendingFiles.map((f: { name: string }) => f.name)).toEqual([
+      'image.png',
+      'image (2).png',
+      'image (3).png',
+    ]);
+  });
+
+  it('deduplicates colliding and case-insensitive names in a dropped batch', async () => {
+    mockEchoUpload();
+    const el = createComposer();
+
+    const dropEvent = {
+      preventDefault: vi.fn(),
+      dataTransfer: {
+        files: [
+          new File(['1'], 'image.png', { type: 'image/png' }),
+          new File(['2'], 'image.png', { type: 'image/png' }),
+          new File(['3'], 'IMAGE.PNG', { type: 'image/png' }),
+        ],
+      },
+    } as unknown as DragEvent;
+
+    el.handleDrop(dropEvent);
+    await vi.waitFor(() => {
+      expect(el.pendingFiles).toHaveLength(3);
+    });
+
+    expect(uploadedFileNamesFromCall(0)).toEqual(['image.png', 'image (2).png', 'IMAGE (3).PNG']);
+  });
+
+  it('deduplicates names that collide after hub delivered-name mapping', async () => {
+    mockEchoUpload();
+    const el = createComposer();
+    el.pendingFiles = [
+      {
+        id: 'att-existing',
+        name: 'my file.png',
+        mime: 'image/png',
+        size: 10,
+        url: '/api/v1/chat/attachments/att-existing',
+      },
+    ];
+
+    await el.uploadFiles([new File(['2'], 'my_file.png', { type: 'image/png' })]);
+
+    expect(uploadedFileNamesFromCall(0)).toEqual(['my_file (2).png']);
+  });
+
+  it('deduplicates concurrent rapid pastes while the first upload is still in flight', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let callNum = 0;
+
+    apiFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+      callNum += 1;
+      const myCall = callNum;
+      const fd = init?.body as FormData;
+      const files = fd.getAll('files') as File[];
+      if (myCall === 1) {
+        await firstGate;
+      }
+      return new Response(
+        JSON.stringify({
+          attachments: files.map((file, idx) => ({
+            id: `att-${myCall}-${idx}`,
+            name: file.name,
+            mime: file.type,
+            size: file.size,
+            url: `/api/v1/chat/attachments/att-${myCall}-${idx}`,
+          })),
+          failures: [],
+        }),
+        { status: 201 }
+      );
+    });
+
+    const el = createComposer();
+    const first = el.uploadFiles([new File(['a'], 'image.png', { type: 'image/png' })]);
+    await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+
+    const second = el.uploadFiles([new File(['b'], 'image.png', { type: 'image/png' })]);
+
+    await second;
+    releaseFirst();
+    await first;
+
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    const uploadedNames = [uploadedFileNamesFromCall(0)[0], uploadedFileNamesFromCall(1)[0]].sort();
+    expect(uploadedNames).toEqual(['image (2).png', 'image.png']);
+  });
+
+  it('keeps non-colliding file names unchanged', async () => {
+    mockEchoUpload();
+    const el = createComposer();
+
+    await el.uploadFiles([
+      new File(['a'], 'report.pdf', { type: 'application/pdf' }),
+      new File(['b'], 'diagram.png', { type: 'image/png' }),
+    ]);
+
+    expect(uploadedFileNamesFromCall(0)).toEqual(['report.pdf', 'diagram.png']);
+  });
+});

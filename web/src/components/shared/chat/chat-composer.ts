@@ -62,6 +62,7 @@ import type { ArtifactPickerSelectDetail, PendingArtifact } from './artifact-pic
 import './artifact-picker.js';
 import { findDefaultAgent } from './default-agent.js';
 import { hasStandaloneMentionToken } from './prose-mentions.js';
+import { deduplicateAttachmentFiles } from './attachment-name.js';
 
 /** The touch presentation of the send button's right-click menu. */
 const SEND_SHEET_INTERRUPT: ActionSheetItem = {
@@ -328,6 +329,9 @@ export class ScionChatComposer extends LitElement {
 
   /** Active legacy upload IDs for the current conversation. */
   @state() private _legacyUploadIds: number[] = [];
+
+  /** Filenames currently in flight, keyed by upload batch ID, for collision deduplication. */
+  private _inFlightUploadNames = new Map<number, string[]>();
 
   /** Artifacts picked with "Attach artifact", sent as references. */
   @state() private pendingArtifacts: PendingArtifact[] = [];
@@ -2039,7 +2043,17 @@ export class ScionChatComposer extends LitElement {
     }
     this._uploadBatches = [];
     this._legacyUploadIds = [];
+    this._inFlightUploadNames.clear();
     this.uploading = false;
+  }
+
+  /** Names already queued or currently uploading in this composer. */
+  private getOccupiedAttachmentNames(): string[] {
+    const names = this.pendingFiles.map((f) => f.name);
+    for (const batchNames of this._inFlightUploadNames.values()) {
+      names.push(...batchNames);
+    }
+    return names;
   }
 
   /** Cancel an in-progress large attachment upload batch (by ID, or latest if omitted). */
@@ -2083,10 +2097,20 @@ export class ScionChatComposer extends LitElement {
       this.uploadFailures = [];
     }
 
+    // Give colliding files unique names before upload (case-insensitively and
+    // after the hub's delivered-name reduction) so repeated clipboard pastes
+    // like Windows' `image.png` are not rejected at send time (#10709).
+    const dedupedFiles = deduplicateAttachmentFiles(files, this.getOccupiedAttachmentNames());
+    const batchId = ++this._nextUploadBatchId;
+    this._inFlightUploadNames.set(
+      batchId,
+      dedupedFiles.map((f) => f.name)
+    );
+
     if (isFeatureEnabled('hub.large_uploads')) {
-      const batchId = ++this._nextUploadBatchId;
       const controller = new AbortController();
-      const label = files.length === 1 ? files[0].name : `${files.length} files`;
+      const label =
+        dedupedFiles.length === 1 ? dedupedFiles[0].name : `${dedupedFiles.length} files`;
       this._uploadBatches = [
         ...this._uploadBatches,
         { id: batchId, label, percent: 0, controller },
@@ -2105,7 +2129,7 @@ export class ScionChatComposer extends LitElement {
         // (the chunked / artifact limit, not the 100 MiB legacy clamp).
         const failures: UploadFailure[] = [];
         const accepted: File[] = [];
-        for (const file of files) {
+        for (const file of dedupedFiles) {
           if (file.size > limits.maxAttachmentSize) {
             failures.push({
               name: file.name,
@@ -2152,6 +2176,7 @@ export class ScionChatComposer extends LitElement {
           })
         );
       } finally {
+        this._inFlightUploadNames.delete(batchId);
         this._uploadBatches = this._uploadBatches.filter((b) => b.id !== batchId);
         if (!switchedAway()) {
           this.syncUploadingState();
@@ -2160,7 +2185,7 @@ export class ScionChatComposer extends LitElement {
       return;
     }
 
-    const legacyId = ++this._nextUploadBatchId;
+    const legacyId = batchId;
     this._legacyUploadIds = [...this._legacyUploadIds, legacyId];
     this.syncUploadingState();
     try {
@@ -2174,7 +2199,7 @@ export class ScionChatComposer extends LitElement {
       // before anything is sent.
       const failures: UploadFailure[] = [];
       const accepted: File[] = [];
-      for (const file of files) {
+      for (const file of dedupedFiles) {
         if (file.size > limits.maxAttachmentSize) {
           failures.push({
             name: file.name,
@@ -2249,6 +2274,7 @@ export class ScionChatComposer extends LitElement {
     } finally {
       // Remove only this upload's own ID so a settle from an earlier
       // conversation cannot corrupt an active upload in the current one.
+      this._inFlightUploadNames.delete(batchId);
       this._legacyUploadIds = this._legacyUploadIds.filter((id) => id !== legacyId);
       if (!switchedAway()) this.syncUploadingState();
     }
