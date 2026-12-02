@@ -47,7 +47,7 @@ func sqlTemplatePath(t *testing.T) string {
 	return abs
 }
 
-func renderCurateSQL(t *testing.T, projectID, datasetID, hubID, overlapHours string) string {
+func renderCurateSQL(t *testing.T, projectID, datasetID, hubID, overlapHours, chunkLookbackDays string) string {
 	t.Helper()
 	raw, err := os.ReadFile(sqlTemplatePath(t))
 	if err != nil {
@@ -58,6 +58,7 @@ func renderCurateSQL(t *testing.T, projectID, datasetID, hubID, overlapHours str
 		"${dataset_id}", datasetID,
 		"${hub_id}", hubID,
 		"${overlap_hours}", overlapHours,
+		"${chunk_lookback_days}", chunkLookbackDays,
 	)
 	return replacer.Replace(string(raw))
 }
@@ -254,13 +255,14 @@ func loadAllSchemasByTable(t *testing.T) map[string]map[string]bqSchemaField {
 
 func TestCurateSQLTemplateRenderingAndSchemaAlignment(t *testing.T) {
 	const (
-		projectID    = "example-project"
-		datasetID    = "scion_analytics_hub_prod_1_abc123"
-		hubID        = "hub-prod-1"
-		overlapHours = "2"
+		projectID         = "example-project"
+		datasetID         = "scion_analytics_hub_prod_1_abc123"
+		hubID             = "hub-prod-1"
+		overlapHours      = "24"
+		chunkLookbackDays = "30"
 	)
 
-	rendered := renderCurateSQL(t, projectID, datasetID, hubID, overlapHours)
+	rendered := renderCurateSQL(t, projectID, datasetID, hubID, overlapHours, chunkLookbackDays)
 
 	// 1. No unresolved Terraform templatefile placeholders.
 	if unresolved := regexp.MustCompile(`\$\{[^}]+\}`).FindAllString(rendered, -1); len(unresolved) > 0 {
@@ -386,7 +388,7 @@ func TestCurateSQLForbiddenPatterns(t *testing.T) {
 		t.Fatalf("read template: %v", err)
 	}
 	rawTemplate := string(rawBytes)
-	rendered := renderCurateSQL(t, "example-project", "example_dataset", "hub-1", "2")
+	rendered := renderCurateSQL(t, "example-project", "example_dataset", "hub-1", "24", "30")
 
 	// Strip single-line SQL comments before scanning executable SQL.
 	stripComments := regexp.MustCompile(`(?m)--.*$`)
@@ -440,7 +442,7 @@ func TestCurateSQLForbiddenPatterns(t *testing.T) {
 }
 
 func TestCurateSQLSafetyInvariants(t *testing.T) {
-	rendered := renderCurateSQL(t, "example-project", "example_dataset", "hub-1", "2")
+	rendered := renderCurateSQL(t, "example-project", "example_dataset", "hub-1", "24", "30")
 	stripComments := regexp.MustCompile(`(?m)--.*$`)
 	execSQL := stripComments.ReplaceAllString(rendered, "")
 
@@ -456,6 +458,14 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 				"EXCEPTION WHEN ERROR THEN",
 				"ROLLBACK TRANSACTION;",
 				"RAISE;",
+			},
+		},
+		{
+			name: "bounded_clustered_raw_reads",
+			required: []string{
+				"WHERE run_id IN UNNEST(candidate_run_ids)",
+				"WHERE run_id IN UNNEST(eligible_run_ids)",
+				"INTERVAL chunk_lookback_days DAY",
 			},
 		},
 		{
@@ -527,6 +537,134 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCurateSQLDeclareOrdering enforces GoogleSQL scripting's ParsedScript rule
+// (C1): all top-level DECLARE statements must appear at the start of the script
+// before CREATE TEMP FUNCTION or any other statement.
+func TestCurateSQLDeclareOrdering(t *testing.T) {
+	rendered := renderCurateSQL(t, "example-project", "example_dataset", "hub-1", "24", "30")
+	stripComments := regexp.MustCompile(`(?m)--.*$`)
+	execSQL := stripComments.ReplaceAllString(rendered, "")
+
+	stmts := splitTopLevelStatements(execSQL)
+	if len(stmts) == 0 {
+		t.Fatal("splitTopLevelStatements returned 0 statements")
+	}
+
+	seenNonDeclare := false
+	declareCount := 0
+	for i, stmt := range stmts {
+		upper := strings.ToUpper(strings.TrimSpace(stmt))
+		isDeclare := strings.HasPrefix(upper, "DECLARE ") || strings.HasPrefix(upper, "DECLARE\n") || strings.HasPrefix(upper, "DECLARE\t")
+		if isDeclare {
+			declareCount++
+			if seenNonDeclare {
+				firstLine := strings.SplitN(strings.TrimSpace(stmt), "\n", 2)[0]
+				t.Errorf("top-level statement #%d is a DECLARE after a non-DECLARE statement (rejected by BigQuery ParsedScript): %s", i+1, firstLine)
+			}
+		} else {
+			seenNonDeclare = true
+		}
+	}
+	if declareCount == 0 {
+		t.Fatal("expected at least one top-level DECLARE statement in curate.sql.tftpl")
+	}
+}
+
+// splitTopLevelStatements splits a GoogleSQL script into top-level statements
+// separated by ';', ignoring semicolons inside single-quoted / raw strings and
+// inside BEGIN ... END blocks.
+func splitTopLevelStatements(sql string) []string {
+	var stmts []string
+	var cur strings.Builder
+	inSingle := false
+	blockDepth := 0
+
+	flush := func() {
+		s := strings.TrimSpace(cur.String())
+		if s != "" {
+			stmts = append(stmts, s)
+		}
+		cur.Reset()
+	}
+
+	n := len(sql)
+	for i := 0; i < n; i++ {
+		ch := sql[i]
+		if inSingle {
+			cur.WriteByte(ch)
+			if ch == '\\' && i+1 < n {
+				i++
+				cur.WriteByte(sql[i])
+			} else if ch == '\'' {
+				if i+1 < n && sql[i+1] == '\'' {
+					i++
+					cur.WriteByte(sql[i])
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		if ch == '\'' {
+			inSingle = true
+			cur.WriteByte(ch)
+			continue
+		}
+
+		// Track standalone BEGIN / END block nesting (ignoring BEGIN TRANSACTION).
+		if isWordAt(sql, i, "BEGIN") && !isFollowedByWord(sql, i+len("BEGIN"), "TRANSACTION") {
+			blockDepth++
+		} else if isWordAt(sql, i, "END") && !isFollowedByWord(sql, i+len("END"), "IF") && !isPrecededByCase(cur.String()) {
+			if blockDepth > 0 {
+				blockDepth--
+			}
+		}
+
+		if ch == ';' && blockDepth == 0 {
+			flush()
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	flush()
+	return stmts
+}
+
+func isIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isWordAt(s string, pos int, word string) bool {
+	if pos+len(word) > len(s) {
+		return false
+	}
+	if !strings.EqualFold(s[pos:pos+len(word)], word) {
+		return false
+	}
+	if pos > 0 && isIdentChar(s[pos-1]) {
+		return false
+	}
+	if pos+len(word) < len(s) && isIdentChar(s[pos+len(word)]) {
+		return false
+	}
+	return true
+}
+
+func isFollowedByWord(s string, pos int, word string) bool {
+	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r') {
+		pos++
+	}
+	return isWordAt(s, pos, word)
+}
+
+func isPrecededByCase(prefix string) bool {
+	// Heuristic: if an unclosed CASE appears after the last semicolon, this END
+	// closes CASE rather than BEGIN.
+	lastSemi := strings.LastIndexByte(prefix, ';')
+	tail := prefix[lastSemi+1:]
+	return strings.Contains(strings.ToUpper(tail), "CASE")
 }
 
 func TestTimestampTruncationRegex(t *testing.T) {

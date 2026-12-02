@@ -2,31 +2,61 @@
 -- warehouse (contract C7, Amendment A1, design §5.6 item 2).
 --
 -- Rendered via Terraform templatefile() with:
---   project_id    - GCP project ID
---   dataset_id    - Per-hub BigQuery dataset ID
---   hub_id        - Scion hub identifier (constant for streams lacking hub_id)
---   overlap_hours - Incremental watermark overlap window in hours
+--   project_id          - GCP project ID
+--   dataset_id          - Per-hub BigQuery dataset ID
+--   hub_id              - Scion hub identifier (constant for streams lacking hub_id)
+--   overlap_hours       - Incremental watermark overlap window in hours (>= 24h recommended for DAY partitions)
+--   chunk_lookback_days - Partition lookback bound in days for raw_usage_records / raw_run_inventories reads
 --
 -- Properties enforced:
---   1. Timestamps (A1): RFC3339/RFC3339Nano strings are truncated to
+--   1. GoogleSQL script ordering (C1): all top-level DECLARE statements appear
+--      at the start of the script before CREATE TEMP FUNCTION or any other
+--      statement.
+--   2. Bounded & clustered raw reads (R1): candidate runs are discovered from
+--      windowed partitions, materialized into ARRAY<STRING> script variables,
+--      and read via IN UNNEST(...) (enabling cluster pruning on run_id) plus a
+--      _PARTITIONTIME lookback bound of chunk_lookback_days.
+--   3. Timestamps (A1): RFC3339/RFC3339Nano strings are truncated to
 --      microseconds and parsed via SAFE.TIMESTAMP; unparseable timestamps
 --      quarantine the release (usage_records) or event (usage_events /
 --      lifecycle_events) rather than failing the script.
---   2. Atomic per-run release swap: for each run_id with new raw inventories
---      or raw usage records, select the highest (parser_version, inventory_seq)
---      strictly newer than run_release_active whose every listed chunk_id has
---      COUNT(*) == expected_row_count (valid for zero-row releases).
---   3. Deduplication: raw_usage_records are deduped on
+--   4. Atomic per-run release swap (O1): for each candidate run_id, validate
+--      every complete eligible (parser_version, inventory_seq) strictly newer
+--      than run_release_active (count-verified COUNT(*) == expected_row_count
+--      for every listed chunk_id, valid for zero-row releases), quarantine all
+--      invalid candidates, and activate the highest VALID complete release in
+--      the same pass.
+--   5. Deduplication: raw_usage_records are deduped on
 --      (run_id, parser_version, release_seq, chunk_id, row_ordinal) before
 --      counting and uniqueness checks; curated_usage_events and
 --      curated_lifecycle_events are deduped on (hub_id, event_id).
---   4. Uniqueness & quarantine: (run_id, dedupe_key) duplicates or invalid
---      timestamps record the candidate release in run_release_quarantine and
---      leave the prior active release intact.
---   5. Transactional swap: curated_usage_records MERGE (with WHEN NOT MATCHED
+--   6. Transactional swap: curated_usage_records MERGE (with WHEN NOT MATCHED
 --      BY SOURCE scoped to changed_run_ids) and run_release_active upsert
 --      execute together inside BEGIN TRANSACTION ... COMMIT TRANSACTION with
 --      EXCEPTION WHEN ERROR THEN ROLLBACK TRANSACTION; RAISE;.
+
+-- All top-level variable declarations MUST precede CREATE TEMP FUNCTION and
+-- all other procedural statements per GoogleSQL scripting rules.
+DECLARE target_hub_id STRING DEFAULT '${hub_id}';
+DECLARE overlap_hours INT64 DEFAULT ${overlap_hours};
+DECLARE chunk_lookback_days INT64 DEFAULT ${chunk_lookback_days};
+DECLARE epoch_ts TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00 UTC';
+DECLARE run_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
+
+DECLARE inv_watermark TIMESTAMP DEFAULT epoch_ts;
+DECLARE rec_watermark TIMESTAMP DEFAULT epoch_ts;
+DECLARE ue_watermark TIMESTAMP DEFAULT epoch_ts;
+DECLARE le_watermark TIMESTAMP DEFAULT epoch_ts;
+
+DECLARE max_inv_pt TIMESTAMP DEFAULT NULL;
+DECLARE max_rec_pt TIMESTAMP DEFAULT NULL;
+DECLARE max_ue_pt TIMESTAMP DEFAULT NULL;
+DECLARE max_le_pt TIMESTAMP DEFAULT NULL;
+
+DECLARE candidate_run_ids ARRAY<STRING> DEFAULT [];
+DECLARE eligible_run_ids ARRAY<STRING> DEFAULT [];
+DECLARE min_eligible_inv_pt TIMESTAMP DEFAULT NULL;
+DECLARE changed_run_ids ARRAY<STRING> DEFAULT [];
 
 -- Parse RFC3339 / RFC3339Nano strings by truncating sub-microsecond digits
 -- (7..9 fractional digits) to 6 digits before calling SAFE.TIMESTAMP.
@@ -56,23 +86,6 @@ RETURNS INT64
 AS (
   COALESCE(SAFE_CAST(REGEXP_EXTRACT(pv, r'-([0-9]+)$') AS INT64), -1)
 );
-
-DECLARE target_hub_id STRING DEFAULT '${hub_id}';
-DECLARE overlap_hours INT64 DEFAULT ${overlap_hours};
-DECLARE epoch_ts TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00 UTC';
-DECLARE run_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
-
-DECLARE inv_watermark TIMESTAMP DEFAULT epoch_ts;
-DECLARE rec_watermark TIMESTAMP DEFAULT epoch_ts;
-DECLARE ue_watermark TIMESTAMP DEFAULT epoch_ts;
-DECLARE le_watermark TIMESTAMP DEFAULT epoch_ts;
-
-DECLARE max_inv_pt TIMESTAMP DEFAULT NULL;
-DECLARE max_rec_pt TIMESTAMP DEFAULT NULL;
-DECLARE max_ue_pt TIMESTAMP DEFAULT NULL;
-DECLARE max_le_pt TIMESTAMP DEFAULT NULL;
-
-DECLARE changed_run_ids ARRAY<STRING> DEFAULT [];
 
 -- Load stored incremental watermarks (defaulting to epoch on first run).
 SET inv_watermark = COALESCE(
@@ -119,9 +132,11 @@ SET le_watermark = COALESCE(
 -- Part 1: Track 2 usage_records — count-verified atomic per-run release swap
 -- ============================================================================
 
--- Scan recently loaded partitions (with overlap window) of both
--- raw_run_inventories and raw_usage_records so a release whose inventory
--- arrived before its final chunk is reconsidered once the chunk lands.
+-- Discover candidate runs from only the recent ingestion partition window
+-- (bounded by overlap_hours) of raw_run_inventories and raw_usage_records
+-- (reading only run_id + _PARTITIONTIME). Including windowed raw_usage_records
+-- ensures a run whose inventory landed before its final chunk is reconsidered
+-- as soon as that chunk arrives.
 CREATE TEMP TABLE recent_inventory_runs AS
 SELECT
   run_id,
@@ -149,9 +164,12 @@ SELECT DISTINCT run_id FROM recent_inventory_runs
 UNION DISTINCT
 SELECT DISTINCT run_id FROM recent_record_runs;
 
--- Deduplicate raw_run_inventories per (run_id, parser_version, inventory_seq)
--- and retain only releases strictly newer than run_release_active and not
--- already recorded in run_release_quarantine.
+SET candidate_run_ids = ARRAY(SELECT run_id FROM candidate_runs);
+
+-- Deduplicate raw_run_inventories for candidate_run_ids using IN UNNEST(...)
+-- (enabling cluster pruning on run_id) plus a bounded partition lookback, and
+-- retain only releases strictly newer than run_release_active and not already
+-- recorded in run_release_quarantine.
 CREATE TEMP TABLE eligible_inventories AS
 WITH deduped_inventories AS (
   SELECT
@@ -159,9 +177,11 @@ WITH deduped_inventories AS (
     parser_version,
     inventory_seq,
     chunks,
-    final
+    final,
+    _PARTITIONTIME AS inv_pt
   FROM `${project_id}.${dataset_id}.raw_run_inventories`
-  WHERE run_id IN (SELECT run_id FROM candidate_runs)
+  WHERE run_id IN UNNEST(candidate_run_ids)
+    AND (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(COALESCE(max_inv_pt, run_ts), INTERVAL chunk_lookback_days DAY))
     AND parser_version IS NOT NULL
     AND parser_version != ''
     AND inventory_seq IS NOT NULL
@@ -175,7 +195,8 @@ SELECT
   inv.parser_version,
   inv.inventory_seq,
   inv.chunks,
-  inv.final
+  inv.final,
+  inv.inv_pt
 FROM deduped_inventories AS inv
 LEFT JOIN `${project_id}.${dataset_id}.run_release_active` AS act
   ON act.hub_id = target_hub_id
@@ -206,10 +227,15 @@ WHERE q.run_id IS NULL
     )
   );
 
--- Deduplicate raw_usage_records for eligible runs on the deterministic row
--- identity (run_id, parser_version, release_seq, chunk_id, row_ordinal) so
--- at-least-once DTS loads or duplicate objects never inflate chunk counts or
--- produce duplicate curated rows.
+SET eligible_run_ids = ARRAY(SELECT DISTINCT run_id FROM eligible_inventories);
+SET min_eligible_inv_pt = (SELECT MIN(inv_pt) FROM eligible_inventories WHERE inv_pt IS NOT NULL);
+
+-- Deduplicate raw_usage_records for eligible_run_ids using IN UNNEST(...)
+-- (enabling cluster pruning on run_id, chunk_id) plus a bounded partition
+-- lookback of chunk_lookback_days prior to the oldest eligible inventory.
+-- Deduplicating on (run_id, parser_version, release_seq, chunk_id, row_ordinal)
+-- ensures at-least-once DTS loads or duplicate objects never inflate chunk
+-- counts or produce duplicate curated rows.
 CREATE TEMP TABLE deduped_raw_usage_records AS
 SELECT
   schema_version,
@@ -258,7 +284,8 @@ SELECT
   row_ordinal,
   trajectory_gcs_uri
 FROM `${project_id}.${dataset_id}.raw_usage_records`
-WHERE run_id IN (SELECT DISTINCT run_id FROM eligible_inventories)
+WHERE run_id IN UNNEST(eligible_run_ids)
+  AND (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(COALESCE(min_eligible_inv_pt, run_ts), INTERVAL chunk_lookback_days DAY))
   AND COALESCE(hub_id, target_hub_id) = target_hub_id
 QUALIFY ROW_NUMBER() OVER (
   PARTITION BY run_id, parser_version, release_seq, chunk_id, row_ordinal
@@ -277,8 +304,9 @@ GROUP BY run_id, parser_version, release_seq, chunk_id;
 
 -- Count-verified completeness check: every listed chunk_id in an inventory must
 -- match COUNT(*) == expected_row_count in deduped_raw_usage_records. Empty
--- chunks arrays (zero-row releases) satisfy completeness vacuously. Choose the
--- highest complete (parser_version, inventory_seq) per run_id.
+-- chunks arrays (zero-row releases) satisfy completeness vacuously. Retain ALL
+-- complete eligible candidates so every one is validated before choosing the
+-- highest valid release (O1).
 CREATE TEMP TABLE complete_candidates AS
 WITH chunk_checks AS (
   SELECT
@@ -307,18 +335,10 @@ SELECT
   inventory_seq
 FROM chunk_checks
 GROUP BY run_id, parser_version, inventory_seq
-HAVING LOGICAL_AND(chunk_ok)
-QUALIFY ROW_NUMBER() OVER (
-  PARTITION BY run_id
-  ORDER BY
-    parser_version_prefix(parser_version) DESC,
-    parser_version_num(parser_version) DESC,
-    parser_version DESC,
-    inventory_seq DESC
-) = 1;
+HAVING LOGICAL_AND(chunk_ok);
 
 -- Materialize the candidate release rows restricted to chunks explicitly listed
--- in each selected inventory, parsing timestamps per Amendment A1.
+-- in each complete inventory, parsing timestamps per Amendment A1.
 CREATE TEMP TABLE selected_release_rows AS
 WITH selected_chunks AS (
   SELECT
@@ -394,9 +414,9 @@ JOIN selected_chunks AS sc
   AND sc.inventory_seq = r.release_seq
   AND sc.chunk_id = r.chunk_id;
 
--- Assert (run_id, dedupe_key) uniqueness and valid timestamps within each
--- selected candidate release. Violations quarantine the release and preserve
--- the prior active release.
+-- Assert (run_id, dedupe_key) uniqueness and valid timestamps for EVERY
+-- complete candidate release. Invalid candidates are quarantined; the highest
+-- VALID complete release per run activates in the same pass.
 CREATE TEMP TABLE release_validation AS
 WITH dedupe_violations AS (
   SELECT
@@ -465,7 +485,15 @@ SELECT
   inventory_seq
 FROM release_validation
 WHERE NOT has_duplicate_dedupe_key
-  AND NOT has_invalid_timestamp;
+  AND NOT has_invalid_timestamp
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY run_id
+  ORDER BY
+    parser_version_prefix(parser_version) DESC,
+    parser_version_num(parser_version) DESC,
+    parser_version DESC,
+    inventory_seq DESC
+) = 1;
 
 CREATE TEMP TABLE staged_valid_usage_records AS
 SELECT

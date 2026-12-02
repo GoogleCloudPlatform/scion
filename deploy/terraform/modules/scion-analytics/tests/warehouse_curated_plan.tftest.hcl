@@ -1,21 +1,24 @@
 # Plan and mock-apply coverage for the BigQuery curated tables, curation
-# scheduled query, and least-privilege curation IAM in modules/scion-analytics
-# (contract C7, P8.2b).
+# scheduled query, and table-level least-privilege curation IAM in
+# modules/scion-analytics (contract C7, P8.2b).
 #
 # Proves:
 #   - enable_warehouse = false (default) adds zero curated tables, zero
 #     curation SA / IAM resources, and zero scheduled query configs.
 #   - enable_warehouse = true provisions all 7 curated/state tables with exact
-#     partitioning, clustering, schemas, and deletion_protection propagation.
+#     partitioning, clustering, schemas, and deletion_protection propagation,
+#     plus raw_usage_records / raw_run_inventories clustering for bounded reads.
 #   - Scheduled query uses data_source_id = "scheduled_query", renders
-#     sql/curate.sql.tftpl with zero unresolved placeholders, uses the offset
-#     hourly schedule, and omits destination_dataset_id /
+#     sql/curate.sql.tftpl with zero unresolved placeholders, uses the hourly
+#     schedule, and omits destination_dataset_id /
 #     destination_table_name_template.
-#   - Dedicated curation SA receives dataset-scoped bigquery.dataEditor,
-#     project bigquery.jobUser, and DTS token-creator binding — with zero GCS
-#     bucket roles and zero BigQuery roles on converter/scheduler SAs.
-#   - Variable validations reject invalid curation SA IDs, empty schedules, and
-#     non-positive overlap hours.
+#   - Dedicated curation SA receives table-level bigquery.dataViewer on raw_*,
+#     table-level bigquery.dataEditor on curated/state tables, project
+#     bigquery.jobUser, and DTS token-creator binding — with zero GCS bucket
+#     roles, zero dataset-wide editor roles, and zero BigQuery roles on
+#     converter/scheduler SAs.
+#   - Variable validations reject invalid curation SA IDs, empty schedules,
+#     non-positive overlap hours, and non-positive chunk lookback days.
 
 mock_provider "google" {}
 
@@ -51,8 +54,13 @@ run "curated_disabled_by_default_creates_no_curated_resources" {
   }
 
   assert {
-    condition     = length(google_bigquery_dataset_iam_member.warehouse_curation_data_editor) == 0
-    error_message = "Curation dataset dataEditor grant must not be created when enable_warehouse = false."
+    condition     = length(google_bigquery_table_iam_member.warehouse_curation_raw_viewer) == 0
+    error_message = "Curation raw table dataViewer grants must not be created when enable_warehouse = false."
+  }
+
+  assert {
+    condition     = length(google_bigquery_table_iam_member.warehouse_curation_curated_editor) == 0
+    error_message = "Curation curated table dataEditor grants must not be created when enable_warehouse = false."
   }
 
   assert {
@@ -78,6 +86,15 @@ run "curated_enabled_provisions_tables_partitioning_clustering_and_scheduled_que
     project_number      = "123456789012"
     warehouse_location  = "US"
     deletion_protection = true
+  }
+
+  # --- Raw table clustering for bounded curation reads (R1) ---
+  assert {
+    condition = (
+      google_bigquery_table.raw["raw_usage_records"].clustering == tolist(["run_id", "chunk_id"]) &&
+      google_bigquery_table.raw["raw_run_inventories"].clustering == tolist(["run_id"])
+    )
+    error_message = "raw_usage_records must cluster on [run_id, chunk_id] and raw_run_inventories on [run_id] for bounded curation reads."
   }
 
   # --- All 7 curated/state tables created ---
@@ -179,11 +196,11 @@ run "curated_enabled_provisions_tables_partitioning_clustering_and_scheduled_que
     condition = (
       google_bigquery_data_transfer_config.curate[0].data_source_id == "scheduled_query" &&
       google_bigquery_data_transfer_config.curate[0].location == "US" &&
-      google_bigquery_data_transfer_config.curate[0].schedule == "every 1 hours from 00:20 to 23:59" &&
+      google_bigquery_data_transfer_config.curate[0].schedule == "every 1 hours" &&
       google_bigquery_data_transfer_config.curate[0].destination_dataset_id == null &&
       !contains(keys(google_bigquery_data_transfer_config.curate[0].params), "destination_table_name_template")
     )
-    error_message = "Curation config must be a multi-statement scheduled_query at US with offset hourly schedule and no single-table destination."
+    error_message = "Curation config must be a multi-statement scheduled_query at US with hourly schedule and no single-table destination."
   }
 
   assert {
@@ -193,9 +210,11 @@ run "curated_enabled_provisions_tables_partitioning_clustering_and_scheduled_que
       strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "BEGIN TRANSACTION;") &&
       strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "COMMIT TRANSACTION;") &&
       strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "ROLLBACK TRANSACTION;") &&
+      strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "DECLARE overlap_hours INT64 DEFAULT 24;") &&
+      strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "DECLARE chunk_lookback_days INT64 DEFAULT 30;") &&
       strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "hub-prod-1")
     )
-    error_message = "Rendered curation SQL must have zero unresolved placeholders and include transactional release-swap statements for var.hub_id."
+    error_message = "Rendered curation SQL must have zero unresolved placeholders and include transactional release-swap statements with default lookback/overlap for var.hub_id."
   }
 
   # --- Dedicated curation SA ---
@@ -241,11 +260,12 @@ run "curated_enabled_iam_grantees_and_least_privilege" {
   }
 
   variables {
-    enable_warehouse                 = true
-    project_number                   = "123456789012"
-    warehouse_location               = "US"
-    warehouse_curation_schedule      = "every 1 hours from 00:30 to 23:59"
-    warehouse_curation_overlap_hours = 4
+    enable_warehouse                       = true
+    project_number                         = "123456789012"
+    warehouse_location                     = "US"
+    warehouse_curation_schedule            = "every 2 hours"
+    warehouse_curation_overlap_hours       = 48
+    warehouse_curation_chunk_lookback_days = 14
   }
 
   # --- Scheduled query runs as dedicated curation SA (not transfer SA) ---
@@ -253,10 +273,11 @@ run "curated_enabled_iam_grantees_and_least_privilege" {
     condition = (
       google_bigquery_data_transfer_config.curate[0].service_account_name == google_service_account.warehouse_curation[0].email &&
       google_bigquery_data_transfer_config.curate[0].service_account_name != google_service_account.warehouse_transfer[0].email &&
-      google_bigquery_data_transfer_config.curate[0].schedule == "every 1 hours from 00:30 to 23:59" &&
-      strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "DECLARE overlap_hours INT64 DEFAULT 4;")
+      google_bigquery_data_transfer_config.curate[0].schedule == "every 2 hours" &&
+      strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "DECLARE overlap_hours INT64 DEFAULT 48;") &&
+      strcontains(google_bigquery_data_transfer_config.curate[0].params["query"], "DECLARE chunk_lookback_days INT64 DEFAULT 14;")
     )
-    error_message = "Scheduled query must run as the dedicated curation SA with configured schedule and overlap_hours."
+    error_message = "Scheduled query must run as the dedicated curation SA with configured schedule, overlap_hours, and chunk_lookback_days."
   }
 
   # --- DTS token-creator targets curation SA ---
@@ -269,14 +290,49 @@ run "curated_enabled_iam_grantees_and_least_privilege" {
     error_message = "DTS service agent must receive roles/iam.serviceAccountTokenCreator on the curation SA."
   }
 
-  # --- Dataset-only bigquery.dataEditor granted to curation SA ---
+  # --- Table-level bigquery.dataViewer on all 4 raw_* tables (read-only) ---
   assert {
     condition = (
-      google_bigquery_dataset_iam_member.warehouse_curation_data_editor[0].member == "serviceAccount:${google_service_account.warehouse_curation[0].email}" &&
-      google_bigquery_dataset_iam_member.warehouse_curation_data_editor[0].role == "roles/bigquery.dataEditor" &&
-      google_bigquery_dataset_iam_member.warehouse_curation_data_editor[0].dataset_id == google_bigquery_dataset.warehouse[0].dataset_id
+      length(google_bigquery_table_iam_member.warehouse_curation_raw_viewer) == 4 &&
+      toset(keys(google_bigquery_table_iam_member.warehouse_curation_raw_viewer)) == toset([
+        "raw_usage_records",
+        "raw_run_inventories",
+        "raw_usage_events",
+        "raw_lifecycle_events",
+      ]) &&
+      alltrue([
+        for k, m in google_bigquery_table_iam_member.warehouse_curation_raw_viewer :
+        m.table_id == k &&
+        m.dataset_id == google_bigquery_dataset.warehouse[0].dataset_id &&
+        m.role == "roles/bigquery.dataViewer" &&
+        m.member == "serviceAccount:${google_service_account.warehouse_curation[0].email}"
+      ])
     )
-    error_message = "Curation SA must receive dataset-scoped roles/bigquery.dataEditor."
+    error_message = "Curation SA must receive table-level roles/bigquery.dataViewer on all 4 raw_* tables."
+  }
+
+  # --- Table-level bigquery.dataEditor ONLY on the 7 curated/state tables ---
+  assert {
+    condition = (
+      length(google_bigquery_table_iam_member.warehouse_curation_curated_editor) == 7 &&
+      toset(keys(google_bigquery_table_iam_member.warehouse_curation_curated_editor)) == toset([
+        "curated_usage_records",
+        "run_release_active",
+        "run_release_quarantine",
+        "curated_usage_events",
+        "curated_lifecycle_events",
+        "curation_watermarks",
+        "curation_event_quarantine",
+      ]) &&
+      alltrue([
+        for k, m in google_bigquery_table_iam_member.warehouse_curation_curated_editor :
+        m.table_id == k &&
+        m.dataset_id == google_bigquery_dataset.warehouse[0].dataset_id &&
+        m.role == "roles/bigquery.dataEditor" &&
+        m.member == "serviceAccount:${google_service_account.warehouse_curation[0].email}"
+      ])
+    )
+    error_message = "Curation SA must receive table-level roles/bigquery.dataEditor only on the 7 curated/state tables."
   }
 
   # --- Project bigquery.jobUser granted to curation SA ---
@@ -289,14 +345,15 @@ run "curated_enabled_iam_grantees_and_least_privilege" {
     error_message = "Curation SA must receive project roles/bigquery.jobUser."
   }
 
-  # --- Curation SA has zero GCS access; converter/scheduler SAs have zero BQ access ---
+  # --- Curation SA has zero GCS access and no dataset-wide editor role; converter/scheduler SAs have zero BQ access ---
   assert {
     condition = (
       google_storage_bucket_iam_member.warehouse_transfer_object_viewer[0].member != "serviceAccount:${google_service_account.warehouse_curation[0].email}" &&
-      google_bigquery_dataset_iam_member.warehouse_curation_data_editor[0].member != "serviceAccount:${google_service_account.converter.email}" &&
-      google_bigquery_dataset_iam_member.warehouse_curation_data_editor[0].member != "serviceAccount:${google_service_account.scheduler[0].email}"
+      google_bigquery_dataset_iam_member.warehouse_transfer_data_editor[0].member != "serviceAccount:${google_service_account.warehouse_curation[0].email}" &&
+      google_project_iam_member.warehouse_curation_job_user[0].member != "serviceAccount:${google_service_account.converter.email}" &&
+      google_project_iam_member.warehouse_curation_job_user[0].member != "serviceAccount:${google_service_account.scheduler[0].email}"
     )
-    error_message = "Curation SA must not receive GCS roles, and converter/scheduler SAs must not receive BigQuery roles."
+    error_message = "Curation SA must not receive GCS or dataset-wide editor roles, and converter/scheduler SAs must not receive BigQuery roles."
   }
 }
 
@@ -326,6 +383,20 @@ run "rejects_invalid_warehouse_curation_overlap_hours" {
 
   expect_failures = [
     var.warehouse_curation_overlap_hours,
+  ]
+}
+
+run "rejects_invalid_warehouse_curation_chunk_lookback_days" {
+  command = plan
+
+  variables {
+    enable_warehouse                       = true
+    project_number                         = "123456789012"
+    warehouse_curation_chunk_lookback_days = 0
+  }
+
+  expect_failures = [
+    var.warehouse_curation_chunk_lookback_days,
   ]
 }
 

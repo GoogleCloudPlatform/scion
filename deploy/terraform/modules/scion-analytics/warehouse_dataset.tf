@@ -23,24 +23,28 @@ locals {
       file_glob   = "dt=*/project=*/*.jsonl.gz"
       schema_file = "${path.module}/schemas/raw_usage_records.json"
       description = "Raw Tier A converter usage_records (UsageRecord + Hub manifest stamped fields)."
+      clustering  = tolist(["run_id", "chunk_id"])
     }
     raw_run_inventories = {
       prefix      = "run_inventories"
       file_glob   = "dt=*/project=*/*.inventory.json"
       schema_file = "${path.module}/schemas/raw_run_inventories.json"
       description = "Raw Tier A converter run_inventories (cumulative per-release chunk manifests)."
+      clustering  = tolist(["run_id"])
     }
     raw_usage_events = {
       prefix      = "usage_events"
       file_glob   = "dt=*/*.jsonl.gz"
       schema_file = "${path.module}/schemas/raw_usage_events.json"
       description = "Raw Hub-exported usage_events (Track 1 UsageExportRecordV1)."
+      clustering  = tolist([])
     }
     raw_lifecycle_events = {
       prefix      = "lifecycle_events"
       file_glob   = "dt=*/*.jsonl.gz"
       schema_file = "${path.module}/schemas/raw_lifecycle_events.json"
       description = "Raw Hub-exported agent.lifecycle events (telemetrycontract.LifecycleEvent)."
+      clustering  = tolist([])
     }
   }
 }
@@ -68,6 +72,7 @@ resource "google_bigquery_table" "raw" {
   deletion_protection = var.deletion_protection
   labels              = var.labels
   schema              = file(each.value.schema_file)
+  clustering          = length(each.value.clustering) > 0 ? each.value.clustering : null
 
   # Ingestion-time DAY partitioning (no field attribute -> exposes _PARTITIONTIME).
   time_partitioning {

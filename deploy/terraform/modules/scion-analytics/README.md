@@ -23,8 +23,11 @@ Service) can be added alongside without restructuring existing state:
   (`run_release_active`, `run_release_quarantine`, `curation_watermarks`,
   `curation_event_quarantine`) backed by checked-in JSON schemas under `schemas/`.
 - `warehouse_curated_iam.tf` — Dedicated curation service account with
-  dataset-scoped `roles/bigquery.dataEditor`, project `roles/bigquery.jobUser`,
-  and DTS service agent `roles/iam.serviceAccountTokenCreator` (zero GCS access).
+  table-level `roles/bigquery.dataViewer` on `raw_*`, table-level
+  `roles/bigquery.dataEditor` on curated/state tables, project
+  `roles/bigquery.jobUser`, and DTS service agent
+  `roles/iam.serviceAccountTokenCreator` (zero GCS access, no dataset-wide
+  editor role).
 - `warehouse_curated_schedule.tf` — Scheduled multi-statement GoogleSQL curation
   query rendering `sql/curate.sql.tftpl` via `templatefile()`.
 
@@ -181,18 +184,23 @@ running under a dedicated curation service account:
     whose timestamps failed parsing (`DAY`-partitioned on `detected_at`).
 - **What curation does:**
   1. **Track 2 atomic per-run release activation:** for each `run_id` with
-     recent rows in `raw_run_inventories` or `raw_usage_records`, deduplicates
-     `raw_usage_records` on `(run_id, parser_version, release_seq, chunk_id, row_ordinal)`,
-     finds the highest `(parser_version, inventory_seq)` strictly newer than
-     `run_release_active` (with numeric-aware parser version ordering so
-     `claude-10 > claude-2`) whose every listed `chunk_id` has
-     `COUNT(*) == expected_row_count` (valid for empty `chunks = []` zero-row
-     releases), verifies `(run_id, dedupe_key)` uniqueness and timestamp
-     parseability, and inside `BEGIN TRANSACTION ... COMMIT TRANSACTION` (with
-     `EXCEPTION WHEN ERROR THEN ROLLBACK TRANSACTION; RAISE;`) atomically
-     replaces the run's rows in `curated_usage_records` via
+     recent rows in `raw_run_inventories` or `raw_usage_records`, reads
+     clustered `raw_run_inventories` and `raw_usage_records` via
+     `IN UNNEST(...)` bounded by `warehouse_curation_chunk_lookback_days`,
+     deduplicates `raw_usage_records` on
+     `(run_id, parser_version, release_seq, chunk_id, row_ordinal)`, checks
+     count-verified completeness (`COUNT(*) == expected_row_count` for every
+     listed `chunk_id`, valid for empty `chunks = []` zero-row releases),
+     validates `(run_id, dedupe_key)` uniqueness and microsecond-truncated
+     timestamp parsing for **every** complete eligible candidate strictly newer
+     than `run_release_active` (with numeric-aware parser version ordering so
+     `claude-10 > claude-2`), quarantines all invalid candidates in
+     `run_release_quarantine`, and inside `BEGIN TRANSACTION ... COMMIT TRANSACTION`
+     (with `EXCEPTION WHEN ERROR THEN ROLLBACK TRANSACTION; RAISE;`) atomically
+     activates the highest **valid** complete release per run by replacing its
+     rows in `curated_usage_records` via
      `MERGE ... WHEN NOT MATCHED BY SOURCE AND T.hub_id = target_hub_id AND T.run_id IN UNNEST(changed_run_ids) THEN DELETE`
-     and upserts `run_release_active`.
+     and upserting `run_release_active`.
   2. **Track 1 & lifecycle deduplication:** incrementally scans
      `raw_usage_events` and `raw_lifecycle_events` from
      `watermark - warehouse_curation_overlap_hours`, deduplicates on
@@ -200,14 +208,50 @@ running under a dedicated curation service account:
      microseconds via `SAFE.TIMESTAMP`, routes unparseable rows to
      `curation_event_quarantine`, and merges valid rows into
      `curated_usage_events` / `curated_lifecycle_events`.
-- **Schedule and end-to-end latency:**
-  - `warehouse_curation_schedule` defaults to
-    `"every 1 hours from 00:20 to 23:59"` (hourly at `:20` past the hour,
-    offset from top-of-hour DTS GCS loads).
+- **Schedule, overlap window, and end-to-end latency:**
+  - `warehouse_curation_schedule` defaults to `"every 1 hours"`. BigQuery DTS
+    anchors simple `"every N hours"` schedules to config creation time rather
+    than top-of-hour; release activation relies on count-verified completeness
+    rather than a fixed minute offset between DTS loads and curation. Operators
+    who need a custom schedule can override `warehouse_curation_schedule`.
+  - `warehouse_curation_overlap_hours` defaults to `24`. Because `raw_*` tables
+    use `DAY` ingestion-time partitions (`_PARTITIONTIME` is truncated to UTC
+    midnight), an overlap of at least 24 hours ensures the prior UTC day's
+    partition is always re-scanned for late writes or backfills.
   - Typical end-to-end latency from GCS landing to curated visibility is up to
-    ~1–2 hours (DTS load interval + curation schedule offset; longer if a run's
-    chunks span two DTS runs, in which case the release waits until all chunks
+    ~1–2 hours (DTS load interval + curation interval; longer if a run's chunks
+    span multiple DTS runs, in which case the release waits until all chunks
     match `expected_row_count`).
+- **Cost model & bounded scan guarantees:**
+  - **Raw reads:** candidate discovery scans only `run_id` and `_PARTITIONTIME`
+    within `watermark - warehouse_curation_overlap_hours` (default 24h). Full
+    row reads of `raw_run_inventories` (clustered on `run_id`) and
+    `raw_usage_records` (clustered on `run_id, chunk_id`) filter by script
+    `ARRAY<STRING>` variables (`run_id IN UNNEST(candidate_run_ids)` /
+    `run_id IN UNNEST(eligible_run_ids)`) — enabling BigQuery clustered-block
+    pruning — AND by `_PARTITIONTIME >= min_eligible_inv_pt - INTERVAL chunk_lookback_days DAY`
+    (`warehouse_curation_chunk_lookback_days`, default `30` days). Hourly raw
+    scan cost therefore stays bounded rather than growing with warehouse age.
+  - **Chunks older than `warehouse_curation_chunk_lookback_days`:** if a
+    release's chunk object was loaded into a raw partition more than
+    `warehouse_curation_chunk_lookback_days` earlier than its inventory, those
+    chunk rows fall outside the partition lookback bound so the release will not
+    satisfy count-verified completeness. To activate such a historical release,
+    temporarily increase `warehouse_curation_chunk_lookback_days` for a backfill
+    run or re-emit the chunk objects.
+  - **Curated `MERGE` target scan:** `curated_usage_records` is partitioned on
+    `DATE(event_ts)` and clustered on `project_id, harness_config, model, billing_user_id`
+    (contract C7), not on `run_id`. When `ARRAY_LENGTH(changed_run_ids) > 0`,
+    `MERGE ... WHEN NOT MATCHED BY SOURCE AND T.run_id IN UNNEST(changed_run_ids) THEN DELETE`
+    therefore scans the target `curated_usage_records` table. Passes with no
+    changed runs skip the `MERGE` completely via `IF ARRAY_LENGTH(changed_run_ids) > 0`.
+- **Curation IAM (table-level least privilege):**
+  - The dedicated curation SA (`warehouse_curation_service_account_email`) holds
+    table-level `roles/bigquery.dataViewer` on the 4 `raw_*` tables (read-only;
+    cannot modify or truncate raw replay data), table-level
+    `roles/bigquery.dataEditor` on the 7 curated/state tables, project
+    `roles/bigquery.jobUser`, and DTS `roles/iam.serviceAccountTokenCreator`.
+    It has zero GCS roles and no dataset-wide editor role.
 - **Quarantine meaning and how to inspect:**
   - A row in `run_release_quarantine` means a complete Track 2 candidate release
     violated `(run_id, dedupe_key)` uniqueness (`reason = 'duplicate_dedupe_key'`),
@@ -246,6 +290,7 @@ running under a dedicated curation service account:
   | Incomplete release | `v2, seq=1` expects 5 rows in chunk A, only 3 rows loaded so far | `v2` is not selected (`COUNT(*) != expected_row_count`); prior active `v1` stays intact until chunk A reaches 5 rows. |
   | Zero-row v3 dropping all facts | `v2` active with 4 rows; `v3, seq=1` arrives with `chunks = []` | `ARRAY_LENGTH(chunks) = 0` passes completeness; `MERGE ... WHEN NOT MATCHED BY SOURCE AND T.run_id IN UNNEST(changed_run_ids) THEN DELETE` deletes all 4 rows; `run_release_active` = `(v3, 1)`. |
   | Duplicate `dedupe_key` quarantine | `v2, seq=1` complete, but 2 rows share `(run_id, dedupe_key)` | `v2` recorded in `run_release_quarantine` (`reason = 'duplicate_dedupe_key'`); `curated_usage_records` and `run_release_active` keep `v1` untouched. |
+  | Single-pass v1 active / v2 valid / v3 dup-dedupe | `v1` active; both `v2` (valid) and `v3` (duplicate `dedupe_key`) complete in the same pass | `v3` quarantined (`duplicate_dedupe_key`); `v2` activates in the same pass, replacing `v1` in `curated_usage_records` and `run_release_active`. |
   | Older release arrives late | `v2, seq=1` already active; `v1, seq=1` arrives later | Filtered out by `eligible_inventories` (`strictly newer` guard); `v2` remains active, no changes to curated rows. |
   | Duplicate raw objects (DTS at-least-once) | Same chunk object loaded twice into `raw_usage_records` (10 raw rows for 5 ordinals) | Collapsed by `(run_id, parser_version, release_seq, chunk_id, row_ordinal)` to 5 rows; count check sees 5 == 5; curated has 5 rows, no false duplicate quarantine. |
   | Unparseable timestamp (A1) | Row in `v2` has `event_ts = 'not-a-ts'` | `SAFE.TIMESTAMP` returns `NULL`; `v2` quarantined with `reason = 'invalid_timestamp'`; script succeeds and preserves `v1`. |
@@ -331,12 +376,13 @@ first real GCP apply:
    running `terraform apply` also has `iam.serviceAccounts.actAs` on the
    dedicated curation SA (`warehouse_curation_service_account_email`), verify
    BigQuery DTS accepts `warehouse_curation_schedule` (default
-   `"every 1 hours from 00:20 to 23:59"`), trigger one manual scheduled-query
-   run against populated `raw_*` tables, and confirm: (a) `BEGIN TRANSACTION ...
-   COMMIT TRANSACTION` completes without error, (b) `curation_watermarks`
-   populates for all four raw streams, (c) a complete release activates in
-   `run_release_active` and `curated_usage_records`, and (d) an immediate
-   second manual run is a no-op.
+   `"every 1 hours"`), run a BigQuery dry-run byte estimate on the rendered
+   curation script to confirm partition + cluster pruning bounds scanned bytes
+   on `raw_usage_records`, then trigger one manual scheduled-query run against
+   populated `raw_*` tables and confirm: (a) `BEGIN TRANSACTION ... COMMIT
+   TRANSACTION` completes without error, (b) `curation_watermarks` populates for
+   all four raw streams, (c) a complete release activates in `run_release_active`
+   and `curated_usage_records`, and (d) an immediate second manual run is a no-op.
 
 ## Usage
 

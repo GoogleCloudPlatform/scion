@@ -384,9 +384,9 @@ variable "warehouse_curation_service_account_id" {
 }
 
 variable "warehouse_curation_schedule" {
-  description = "BigQuery Data Transfer Service schedule expression for the curation scheduled query (defaults to hourly at :20 past the hour, offset from top-of-hour GCS DTS loads)."
+  description = "BigQuery Data Transfer Service schedule expression for the curation scheduled query (defaults to 'every 1 hours'; DTS anchors simple intervals to creation time and release activation relies on count-verified completeness rather than a fixed minute offset)."
   type        = string
-  default     = "every 1 hours from 00:20 to 23:59"
+  default     = "every 1 hours"
 
   validation {
     condition     = length(trimspace(var.warehouse_curation_schedule)) > 0
@@ -395,13 +395,24 @@ variable "warehouse_curation_schedule" {
 }
 
 variable "warehouse_curation_overlap_hours" {
-  description = "Lookback overlap window in hours subtracted from each stream's stored _PARTITIONTIME watermark when scanning raw tables incrementally."
+  description = "Lookback overlap window in hours subtracted from each stream's stored _PARTITIONTIME watermark when scanning raw DAY-partitioned tables incrementally (defaults to 24 so at least the prior UTC day partition is always re-checked)."
   type        = number
-  default     = 2
+  default     = 24
 
   validation {
     condition     = var.warehouse_curation_overlap_hours >= 1 && floor(var.warehouse_curation_overlap_hours) == var.warehouse_curation_overlap_hours
     error_message = "warehouse_curation_overlap_hours must be a positive integer (>= 1)."
+  }
+}
+
+variable "warehouse_curation_chunk_lookback_days" {
+  description = "Maximum partition lookback in days prior to an eligible release's inventory partition when reading clustered raw_usage_records and raw_run_inventories (bounds hourly scan cost; chunks older than this lookback relative to their inventory will not satisfy completeness until the lookback is raised or chunks are re-emitted)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.warehouse_curation_chunk_lookback_days >= 1 && floor(var.warehouse_curation_chunk_lookback_days) == var.warehouse_curation_chunk_lookback_days
+    error_message = "warehouse_curation_chunk_lookback_days must be a positive integer (>= 1)."
   }
 }
 

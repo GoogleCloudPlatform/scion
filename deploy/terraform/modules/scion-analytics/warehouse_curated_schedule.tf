@@ -19,10 +19,11 @@ resource "google_bigquery_data_transfer_config" "curate" {
 
   params = {
     query = templatefile("${path.module}/sql/curate.sql.tftpl", {
-      project_id    = var.project_id
-      dataset_id    = google_bigquery_dataset.warehouse[0].dataset_id
-      hub_id        = var.hub_id
-      overlap_hours = var.warehouse_curation_overlap_hours
+      project_id          = var.project_id
+      dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+      hub_id              = var.hub_id
+      overlap_hours       = var.warehouse_curation_overlap_hours
+      chunk_lookback_days = var.warehouse_curation_chunk_lookback_days
     })
   }
 
@@ -30,7 +31,8 @@ resource "google_bigquery_data_transfer_config" "curate" {
     google_bigquery_table.raw,
     google_bigquery_table.curated,
     google_service_account_iam_member.warehouse_curation_dts_token_creator,
-    google_bigquery_dataset_iam_member.warehouse_curation_data_editor,
+    google_bigquery_table_iam_member.warehouse_curation_raw_viewer,
+    google_bigquery_table_iam_member.warehouse_curation_curated_editor,
     google_project_iam_member.warehouse_curation_job_user,
   ]
 }
