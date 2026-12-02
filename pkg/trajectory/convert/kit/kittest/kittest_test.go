@@ -686,3 +686,192 @@ func TestVerifyConverterStream_RejectsATIFByteCapDegradation(t *testing.T) {
 		kittest.ValidateOutputLines(tb, "claude", lines, nil)
 	})
 }
+
+func TestCheckConformance_VariesWorkDir(t *testing.T) {
+	// A converter that embeds in.WorkDir into output must fail CheckConformance
+	// both when makeInput supplies WorkDir and when makeInput leaves it empty.
+	leakingConv := &fnConverter{
+		fn: func(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
+			return emit(convert.Record{
+				Type: convert.RecordTypeSessionMeta,
+				SessionMeta: &convert.SessionMeta{
+					SessionID:          "s-wd",
+					NativeRelativePath: ".claude/projects/-w/s-wd.jsonl",
+					Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.0"},
+					Stats: map[string]any{
+						"parse_error": map[string]any{
+							"count":       1,
+							"first_error": "leaked " + in.WorkDir,
+						},
+					},
+				},
+			})
+		},
+	}
+
+	expectKitTestFailure(t, "non-deterministic", func(tb testing.TB) {
+		kittest.CheckConformance(tb, leakingConv, func() convert.Input {
+			return convert.Input{
+				WorkDir: t.TempDir(),
+				Files: []convert.File{{
+					NativeRelativePath: ".claude/projects/-w/s-wd.jsonl",
+					Reader:             strings.NewReader("ok\n"),
+				}},
+			}
+		}, nil)
+	})
+
+	expectKitTestFailure(t, "non-deterministic", func(tb testing.TB) {
+		kittest.CheckConformance(tb, leakingConv, func() convert.Input {
+			return convert.Input{
+				Files: []convert.File{{
+					NativeRelativePath: ".claude/projects/-w/s-wd.jsonl",
+					Reader:             strings.NewReader("ok\n"),
+				}},
+			}
+		}, nil)
+	})
+
+	// A kit.Emitter-backed converter with WorkDir set passes CheckConformance
+	// even when RecordParseError includes in.WorkDir and >256 runes of detail.
+	sanitizedConv := &fnConverter{
+		fn: func(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
+			em, err := kit.NewEmitter(kit.Config{
+				Harness:       "claude",
+				ParserVersion: "claude-1",
+				AgentName:     "claude-code",
+				WorkDir:       in.WorkDir,
+			}, emit)
+			if err != nil {
+				return err
+			}
+			sess := em.Sessions().Ensure("s-wd-ok", ".claude/projects/-w/s-wd-ok.jsonl", false, "", "")
+			sess.RecordParseError("open " + in.WorkDir + "/tmp/file.db: " + strings.Repeat("x", 300))
+			return em.EmitAllSessionMeta("2.1.0", nil)
+		},
+	}
+	res := kittest.CheckConformance(t, sanitizedConv, func() convert.Input {
+		return convert.Input{
+			WorkDir: t.TempDir(),
+			Files: []convert.File{{
+				NativeRelativePath: ".claude/projects/-w/s-wd-ok.jsonl",
+				Reader:             strings.NewReader("ok\n"),
+			}},
+		}
+	}, nil)
+	if len(res.Metas) != 1 {
+		t.Fatalf("got %d metas, want 1", len(res.Metas))
+	}
+}
+
+func TestCheckConformance_NonSeekableAndProductionWrapping(t *testing.T) {
+	// A converter that fails when given a non-seekable reader must be rejected.
+	seekOnlyConv := &fnConverter{
+		fn: func(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
+			for _, f := range in.Files {
+				if _, ok := f.Reader.(io.ReadSeeker); !ok {
+					return fmt.Errorf("expected io.ReadSeeker")
+				}
+			}
+			return emit(convert.Record{
+				Type: convert.RecordTypeSessionMeta,
+				SessionMeta: &convert.SessionMeta{
+					SessionID:          "s-seek",
+					NativeRelativePath: ".claude/projects/-w/s-seek.jsonl",
+					Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.0"},
+				},
+			})
+		},
+	}
+	expectKitTestFailure(t, "expected io.ReadSeeker", func(tb testing.TB) {
+		kittest.CheckConformance(tb, seekOnlyConv, func() convert.Input {
+			return convert.Input{
+				Files: []convert.File{{
+					NativeRelativePath: ".claude/projects/-w/s-seek.jsonl",
+					Reader:             strings.NewReader("ok\n"),
+				}},
+			}
+		}, nil)
+	})
+
+	// A converter that rejects production SeekableLineTracker wrapping must fail.
+	noTrackerConv := &fnConverter{
+		fn: func(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
+			for _, f := range in.Files {
+				if _, isTracker := f.Reader.(*convert.SeekableLineTracker); isTracker {
+					return fmt.Errorf("unexpected SeekableLineTracker")
+				}
+			}
+			return emit(convert.Record{
+				Type: convert.RecordTypeSessionMeta,
+				SessionMeta: &convert.SessionMeta{
+					SessionID:          "s-trk",
+					NativeRelativePath: ".claude/projects/-w/s-trk.jsonl",
+					Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.0"},
+				},
+			})
+		},
+	}
+	expectKitTestFailure(t, "unexpected SeekableLineTracker", func(tb testing.TB) {
+		kittest.CheckConformance(tb, noTrackerConv, func() convert.Input {
+			return convert.Input{
+				Files: []convert.File{{
+					NativeRelativePath: ".claude/projects/-w/s-trk.jsonl",
+					Reader:             strings.NewReader("ok\n"),
+				}},
+			}
+		}, nil)
+	})
+
+	// MakeLargeInput exercises a non-seekable reader larger than in-memory
+	// buffers (here tested with a 256 KiB threshold for fast unit execution
+	// while confirming the reader is non-seekable and reads >= minBytes).
+	var sawNonSeekableLarge bool
+	largeConv := &fnConverter{
+		fn: func(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
+			var total int64
+			for _, f := range in.Files {
+				if f.Reader == nil {
+					continue
+				}
+				n, err := io.Copy(io.Discard, f.Reader)
+				if err != nil {
+					return err
+				}
+				total += n
+				if _, ok := f.Reader.(io.Seeker); !ok && total >= 256<<10 {
+					sawNonSeekableLarge = true
+				}
+			}
+			return emit(convert.Record{
+				Type: convert.RecordTypeSessionMeta,
+				SessionMeta: &convert.SessionMeta{
+					SessionID:          "s-large",
+					NativeRelativePath: ".claude/projects/-w/s-large.jsonl",
+					Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.0"},
+				},
+			})
+		},
+	}
+	kittest.CheckConformance(t, largeConv, func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".claude/projects/-w/s-large.jsonl",
+				Reader:             strings.NewReader("small\n"),
+			}},
+		}
+	}, &kittest.ConformanceOptions{
+		LargeNonSeekableMinBytes: 256 << 10,
+		MakeLargeInput: func(minBytes int64) convert.Input {
+			return convert.Input{
+				Files: []convert.File{{
+					NativeRelativePath: ".claude/projects/-w/s-large.jsonl",
+					Reader:             &repeatingLineReader{target: minBytes},
+				}},
+			}
+		},
+	})
+	if !sawNonSeekableLarge {
+		t.Fatal("expected MakeLargeInput to exercise a non-seekable reader >= LargeNonSeekableMinBytes")
+	}
+}

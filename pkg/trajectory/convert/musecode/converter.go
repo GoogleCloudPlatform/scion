@@ -960,7 +960,7 @@ func (fs *fileState) decodeUsage(
 		modelSource = telemetrycontract.ModelSourceEvent
 	} else if fallback := kit.FirstNonEmpty(fs.currentModel, sess.DefaultModel); fallback != "" {
 		model = fallback
-		modelSource = telemetrycontract.ModelSourceUnknown
+		modelSource = telemetrycontract.ModelSourceConfigured
 	} else {
 		model = "unknown"
 		modelSource = telemetrycontract.ModelSourceUnknown

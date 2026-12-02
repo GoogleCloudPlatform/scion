@@ -829,4 +829,80 @@ func TestPiConverter_ConformanceSuite(t *testing.T) {
 			}
 		}, nil)
 	})
+
+	t.Run("non_seekable_over_4MiB_conformance", func(t *testing.T) {
+		data := buildBranchedOver4MiBSession(5000)
+		if len(data) <= 4<<20 {
+			t.Fatalf("fixture size = %d bytes, want > 4 MiB", len(data))
+		}
+		kittest.CheckConformance(t, pi.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.3.0",
+				Files: []convert.File{{
+					NativeRelativePath: ".pi/agent/sessions/--workspace--/small.jsonl",
+					Reader:             bytes.NewReader(mainRaw),
+				}},
+			}
+		}, &kittest.ConformanceOptions{
+			LargeNonSeekableMinBytes: 4<<20 + 1,
+			MakeLargeInput: func(_ int64) convert.Input {
+				return convert.Input{
+					HarnessVersion: "1.3.0",
+					Files: []convert.File{{
+						NativeRelativePath: ".pi/agent/sessions/--workspace--/big-branched.jsonl",
+						Reader:             bytes.NewReader(data),
+					}},
+				}
+			},
+		})
+	})
+}
+
+// TestPiConverter_CrossPathReplayDedupe_LargeHeaderAndLeadingBlankLines
+// verifies that the first-line session pre-scan agrees with Pass 1 for session
+// headers > 64 KiB and files with > 16 leading blank lines, so cross-path ATIF
+// replay dedupe remains active on both seekable and non-seekable readers.
+func TestPiConverter_CrossPathReplayDedupe_LargeHeaderAndLeadingBlankLines(t *testing.T) {
+	const sharedSID = "sess-large-hdr-dedupe"
+	padding := strings.Repeat("p", 72*1024) // > 64 KiB header line
+	leadingBlanks := strings.Repeat("\n", 25)
+
+	file1 := leadingBlanks + strings.Join([]string{
+		`{"type":"session","id":"` + sharedSID + `","cwd":"` + padding + `","timestamp":"2026-11-29T18:00:00Z"}`,
+		`{"type":"message","id":"m1","parentId":"","timestamp":"2026-11-29T18:00:01Z","message":{"role":"user","content":"hello"}}`,
+		`{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-11-29T18:00:02Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"world","usage":{"input":10,"output":5}}}`,
+	}, "\n") + "\n"
+
+	file2 := leadingBlanks + strings.Join([]string{
+		`{"type":"session","id":"` + sharedSID + `","cwd":"` + padding + `","timestamp":"2026-11-29T18:00:00Z"}`,
+		`{"type":"message","id":"m1","parentId":"","timestamp":"2026-11-29T18:00:01Z","message":{"role":"user","content":"hello"}}`,
+		`{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-11-29T18:00:02Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"world","usage":{"input":10,"output":5}}}`,
+		`{"type":"message","id":"m3","parentId":"m2","timestamp":"2026-11-29T18:00:03Z","message":{"role":"user","content":"follow-up"}}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, pi.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "1.3.0",
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".pi/agent/sessions/--workspace--/a.jsonl",
+					Generation:         0,
+					Reader:             strings.NewReader(file1),
+				},
+				{
+					NativeRelativePath: ".pi/agent/sessions/--workspace--/b.jsonl",
+					Generation:         0,
+					Reader:             strings.NewReader(file2),
+				},
+			},
+		}
+	}, nil)
+
+	// m1 and m2 replayed in b.jsonl must be deduped, leaving exactly 3 steps (m1, m2, m3).
+	if len(res.Steps) != 3 {
+		t.Fatalf("ATIF steps = %d, want 3 (cross-path replay dedupe must deduplicate m1 and m2)", len(res.Steps))
+	}
+	if len(res.Metas) != 1 || res.Metas[0].SessionID != sharedSID {
+		t.Fatalf("unexpected session_meta: %+v", res.Metas)
+	}
 }

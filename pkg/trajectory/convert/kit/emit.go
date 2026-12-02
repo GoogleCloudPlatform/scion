@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,6 +48,12 @@ type Config struct {
 	// AgentName is the ATIF agent.name used for session_meta and degraded
 	// fallback records (defaults to Harness).
 	AgentName string
+	// WorkDir is the optional per-run scratch directory (convert.Input.WorkDir).
+	// When set, Emitter strips WorkDir-prefixed paths (along with any other
+	// absolute filesystem paths) from session_meta.stats.parse_error.first_error
+	// before truncation so per-run temp paths never leak into output or break
+	// determinism across reconverts.
+	WorkDir string
 	// MaxLineBytes caps the full encoded JSONL envelope size (defaults to
 	// telemetrycontract.MaxNormalizerLineBytes = 1 MiB).
 	MaxLineBytes int
@@ -270,7 +277,13 @@ func (e *Emitter) EmitSessionMeta(meta *convert.SessionMeta) error {
 // the SessionTracker in deterministic first-seen order.
 func (e *Emitter) EmitAllSessionMeta(fallbackAgentVersion string, defaultZeroStatKeys []string) error {
 	for _, sess := range e.sessions.Sessions() {
-		meta := BuildSessionMeta(sess, e.cfg.AgentName, e.cfg.ParserVersion, fallbackAgentVersion, defaultZeroStatKeys)
+		s := sess
+		if sess.ParseErrors > 0 && sess.FirstParseError != "" {
+			sessCopy := *sess
+			sessCopy.FirstParseError = SanitizeParseError(sess.FirstParseError, e.cfg.WorkDir)
+			s = &sessCopy
+		}
+		meta := BuildSessionMeta(s, e.cfg.AgentName, e.cfg.ParserVersion, fallbackAgentVersion, defaultZeroStatKeys)
 		if err := e.EmitSessionMeta(meta); err != nil {
 			return err
 		}
@@ -401,6 +414,7 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 		if e.emittedMeta[normSID] {
 			return fmt.Errorf("kit.Emitter: duplicate session_meta for session %q (call EmitAllSessionMeta once at end of run)", normSID)
 		}
+		e.sanitizeSessionMetaParseError(&m)
 		rec.SessionMeta = &m
 		line, err := convert.MarshalRecord(rec)
 		if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeSessionMeta, line, e.cfg.Harness, 0) != nil {
@@ -1208,6 +1222,7 @@ func (e *Emitter) degradeSessionMeta(orig convert.SessionMeta) convert.SessionMe
 		if pe, ok := orig.Stats["parse_error"].(map[string]any); ok {
 			cnt, _ := pe["count"].(int)
 			fe, _ := pe["first_error"].(string)
+			fe = SanitizeParseError(fe, e.cfg.WorkDir)
 			compactStats["parse_error"] = map[string]any{
 				"count":       cnt,
 				"first_error": TruncateRunes(fe, MaxParseErrorFirstErrorRunes),
@@ -1248,5 +1263,194 @@ func (e *Emitter) minimalSessionMeta(deg convert.SessionMeta) convert.SessionMet
 			Version: "unknown",
 		},
 		Stats: map[string]any{"degraded_records": 1},
+	}
+}
+
+func (e *Emitter) sanitizeSessionMetaParseError(m *convert.SessionMeta) {
+	if m == nil || m.Stats == nil {
+		return
+	}
+	pe, ok := m.Stats["parse_error"].(map[string]any)
+	if !ok || pe == nil {
+		return
+	}
+	fe, ok := pe["first_error"].(string)
+	if !ok || fe == "" {
+		return
+	}
+	sanitized := TruncateRunes(SanitizeParseError(fe, e.cfg.WorkDir), MaxParseErrorFirstErrorRunes)
+	if sanitized == fe {
+		return
+	}
+	statsCopy := make(map[string]any, len(m.Stats))
+	for k, v := range m.Stats {
+		statsCopy[k] = v
+	}
+	peCopy := make(map[string]any, len(pe))
+	for k, v := range pe {
+		peCopy[k] = v
+	}
+	peCopy["first_error"] = sanitized
+	statsCopy["parse_error"] = peCopy
+	m.Stats = statsCopy
+}
+
+// SanitizeParseError strips WorkDir-prefixed paths and absolute filesystem
+// paths (Unix /a/b..., file:///..., Windows C:\..., UNC \\server\share...)
+// from an error string before truncation so per-run scratch paths never leak
+// into session_meta.stats.parse_error.first_error or break determinism across
+// distinct WorkDirs.
+func SanitizeParseError(msg, workDir string) string {
+	if msg == "" {
+		return ""
+	}
+	out := stripWorkDirPaths(msg, workDir)
+	return stripAbsolutePaths(out)
+}
+
+func stripWorkDirPaths(msg, workDir string) string {
+	wd := strings.TrimSpace(workDir)
+	if wd == "" {
+		return msg
+	}
+	rawCandidates := []string{wd}
+	if cleaned := filepath.Clean(wd); cleaned != "" {
+		rawCandidates = append(rawCandidates, cleaned)
+	}
+	if abs, err := filepath.Abs(wd); err == nil && abs != "" {
+		rawCandidates = append(rawCandidates, abs)
+	}
+	seen := make(map[string]struct{}, len(rawCandidates)*2)
+	candidates := make([]string, 0, len(rawCandidates)*2)
+	addCandidate := func(c string) {
+		if c == "" || c == "." || c == "/" || c == "\\" || c == string(filepath.Separator) {
+			return
+		}
+		if _, ok := seen[c]; ok {
+			return
+		}
+		seen[c] = struct{}{}
+		candidates = append(candidates, c)
+	}
+	for _, c := range rawCandidates {
+		addCandidate(c)
+		if slashed := filepath.ToSlash(c); slashed != c {
+			addCandidate(slashed)
+		}
+	}
+	// Replace longest variants first so a shorter prefix cannot partially match.
+	sort.Slice(candidates, func(i, j int) bool {
+		if len(candidates[i]) != len(candidates[j]) {
+			return len(candidates[i]) > len(candidates[j])
+		}
+		return candidates[i] < candidates[j]
+	})
+
+	out := msg
+	for _, c := range candidates {
+		for {
+			idx := strings.Index(out, c)
+			if idx < 0 {
+				break
+			}
+			end := idx + len(c)
+			for end < len(out) && isPathTokenChar(out[end]) {
+				end++
+			}
+			out = out[:idx] + "<workdir>" + out[end:]
+		}
+	}
+	return out
+}
+
+func stripAbsolutePaths(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		atBoundary := i == 0 || isPathBoundary(s[i-1])
+		if atBoundary {
+			// Skip non-file URLs (e.g. https://example.com/a/b) intact;
+			// strip file:///... URIs as absolute paths.
+			if strings.HasPrefix(s[i:], "file:///") {
+				end := i + len("file:///")
+				for end < len(s) && isPathTokenChar(s[end]) {
+					end++
+				}
+				b.WriteString("<path>")
+				i = end
+				continue
+			}
+			// Windows drive path: C:\... or C:/...
+			if i+2 < len(s) && isASCIIAlpha(s[i]) && s[i+1] == ':' && (s[i+2] == '\\' || s[i+2] == '/') {
+				end := i + 3
+				for end < len(s) && isPathTokenChar(s[end]) {
+					end++
+				}
+				b.WriteString("<path>")
+				i = end
+				continue
+			}
+			// Windows UNC path: \\server\share...
+			if i+2 < len(s) && s[i] == '\\' && s[i+1] == '\\' && isPathTokenChar(s[i+2]) {
+				end := i + 2
+				for end < len(s) && isPathTokenChar(s[end]) {
+					end++
+				}
+				if strings.IndexByte(s[i+2:end], '\\') >= 0 {
+					b.WriteString("<path>")
+					i = end
+					continue
+				}
+			}
+			// Unix absolute path with at least two segments: /seg1/seg2...
+			if s[i] == '/' && i+1 < len(s) && isPathTokenChar(s[i+1]) && s[i+1] != '/' {
+				end := i + 1
+				for end < len(s) && isPathTokenChar(s[end]) {
+					end++
+				}
+				if strings.IndexByte(s[i+1:end], '/') >= 0 {
+					b.WriteString("<path>")
+					i = end
+					continue
+				}
+			}
+		} else if s[i] == ':' && i+2 < len(s) && s[i+1] == '/' && s[i+2] == '/' {
+			// URL scheme delimiter (e.g. https://...): copy the rest of the
+			// URL token verbatim so its path portion is not mistaken for a
+			// Unix filesystem path.
+			end := i + 3
+			for end < len(s) && isPathTokenChar(s[end]) {
+				end++
+			}
+			b.WriteString(s[i:end])
+			i = end
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isPathBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '"', '\'', '`', '(', '[', '{', '=', ':', ',', ';', '<', '>':
+		return true
+	default:
+		return false
+	}
+}
+
+func isPathTokenChar(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '"', '\'', '`', '(', ')', '[', ']', '{', '}', ',', ';', ':', '<', '>':
+		return false
+	default:
+		return true
 	}
 }
