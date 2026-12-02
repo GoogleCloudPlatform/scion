@@ -1232,12 +1232,18 @@ func TestIsProjectOwner_MemoAuthzEquivalenceAndScoping(t *testing.T) {
 	assert.True(t, f.srv.isProjectOwner(freshMemoCtx, nonOwner.ID, f.projectID),
 		"fresh request memo must see newly granted owner binding")
 
-	// 3. Query-count and maskAuthzInputs: repeated calls on one memo hit the
-	//    store once; masked ctx bypasses the memo on every call.
+	// 3. Query-count, maskAuthzInputs, and transient-error non-caching:
+	//    repeated calls on one memo hit the store once; masked ctx bypasses
+	//    the memo on every call; a transient store fault on any of the three
+	//    memoized reads fails closed and is never cached, so a later call in
+	//    the same memo retries and succeeds.
 	var (
-		listDirect atomic.Int32
-		getUser    atomic.Int32
-		getRoleDef atomic.Int32
+		listDirect     atomic.Int32
+		getUser        atomic.Int32
+		getRoleDef     atomic.Int32
+		failNextDirect atomic.Bool
+		failNextUser   atomic.Bool
+		failNextRole   atomic.Bool
 	)
 	_, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
 		return &hubstorefakes.HookStore{
@@ -1245,14 +1251,23 @@ func TestIsProjectOwner_MemoAuthzEquivalenceAndScoping(t *testing.T) {
 			Fault: fault,
 			OnListRoleBindingsForPrincipal: func(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error) {
 				listDirect.Add(1)
+				if failNextDirect.Swap(false) {
+					return nil, errors.New("transient ListRoleBindingsForPrincipal error")
+				}
 				return inner.ListRoleBindingsForPrincipal(ctx, principalType, principalID)
 			},
 			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
 				getUser.Add(1)
+				if failNextUser.Swap(false) {
+					return nil, errors.New("transient GetUser error")
+				}
 				return inner.GetUser(ctx, id)
 			},
 			OnGetRoleDefinition: func(ctx context.Context, id string) (*store.RoleDefinition, error) {
 				getRoleDef.Add(1)
+				if failNextRole.Swap(false) {
+					return nil, errors.New("transient GetRoleDefinition error")
+				}
 				return inner.GetRoleDefinition(ctx, id)
 			},
 		}
@@ -1277,4 +1292,40 @@ func TestIsProjectOwner_MemoAuthzEquivalenceAndScoping(t *testing.T) {
 	assert.Equal(t, int32(3), listDirect.Load(), "maskAuthzInputs must bypass direct bindings memo")
 	assert.Equal(t, int32(3), getUser.Load(), "maskAuthzInputs must bypass user memo")
 	assert.Equal(t, int32(3), getRoleDef.Load(), "maskAuthzInputs must bypass role def memo")
+
+	// Transient store error on ListRoleBindingsForPrincipal must fail closed
+	// and not be cached in directUserBindings.
+	t.Run("transient_ListRoleBindingsForPrincipal_not_cached", func(t *testing.T) {
+		listDirect.Store(0)
+		failNextDirect.Store(true)
+		mctx := withAuthzInputMemo(ctx)
+		assert.False(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "transient direct-bindings error must fail closed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "subsequent call in same memo must retry and succeed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "third call must reuse memoized success")
+		assert.Equal(t, int32(2), listDirect.Load(), "1 failed + 1 retried load, then cached")
+	})
+
+	// Transient store error on GetUser must fail closed and not be cached in
+	// memo.users (nor poison directUserBindings).
+	t.Run("transient_GetUser_not_cached", func(t *testing.T) {
+		getUser.Store(0)
+		failNextUser.Store(true)
+		mctx := withAuthzInputMemo(ctx)
+		assert.False(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "transient GetUser error must fail closed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "subsequent call in same memo must retry and succeed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "third call must reuse memoized success")
+		assert.Equal(t, int32(2), getUser.Load(), "1 failed + 1 retried load, then cached")
+	})
+
+	// Transient store error on GetRoleDefinition must fail closed and not be
+	// cached in roleDefsByID.
+	t.Run("transient_GetRoleDefinition_not_cached", func(t *testing.T) {
+		getRoleDef.Store(0)
+		failNextRole.Store(true)
+		mctx := withAuthzInputMemo(ctx)
+		assert.False(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "transient GetRoleDefinition error must fail closed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "subsequent call in same memo must retry and succeed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "third call must reuse memoized success")
+		assert.Equal(t, int32(2), getRoleDef.Load(), "1 failed + 1 retried load, then cached")
+	})
 }

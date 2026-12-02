@@ -696,9 +696,10 @@ func (c *testFixtureGrantClamp) ListRoleBindingsForPrincipal(ctx context.Context
 // inside its own transaction). The admin tier switch and clock come from
 // authz's clamp, so an admin-kind identity is evaluated exactly as the
 // authorization service evaluates it; a nil authz, or one without the
-// wiring, leaves every admin kind off. Kind reads go through st, uncached.
-// principals must be the list the bindings were read for. A kind-read error
-// is returned.
+// wiring, leaves every admin kind off. Kind reads go through st, reusing the
+// request-local authzInputMemo in ctx when present and unmasked (and uncached
+// otherwise). principals must be the list the bindings were read for. A
+// kind-read error is returned.
 func clampTestIdentityBindings(ctx context.Context, st store.Store, authz *AuthzService, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
 	cache := &testFixtureClampCache{}
 	if src := authz.kindCache(); src != nil {
