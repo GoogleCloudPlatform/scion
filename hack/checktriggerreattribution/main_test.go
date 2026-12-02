@@ -470,7 +470,7 @@ func (s *Server) updateSchedule() {
 
 	t.Run("R1_review1_O2_stale_all_tables_and_sink_without_helper", func(t *testing.T) {
 		// Adopted from review-1 probe (kills mutants m5, m6, m7):
-		// allow-listed updateTrigger without calling reattributeTriggerRevision
+		// allow-listed updateTriggerCore without calling reattributeTriggerRevision
 		// must still be flagged, and stale entries in triggerCeilingLiteralAllowed
 		// and triggerUpdateWithAttrAllowed must be reported.
 		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
@@ -479,17 +479,17 @@ import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (s *Server) updateTrigger(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, a store.InitiatorAttribution) {
+func (s *Server) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, a store.InitiatorAttribution) {
 	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &a)
 }`,
 		}, nil)
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), true)
 		joined := strings.Join(violations, "\n")
 		for _, want := range []string{
-			"UpdateTrigger with non-nil attribution in handlers_triggers.go:(*Server).updateTrigger",
-			"stale triggerCeilingLiteralAllowed allow-list entry handlers_triggers.go:(*Server).createTrigger",
-			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(*Server).updateTrigger",
-			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(*Server).resumeTrigger",
+			"UpdateTrigger with non-nil attribution in handlers_triggers.go:(*Server).updateTriggerCore",
+			"stale triggerCeilingLiteralAllowed allow-list entry handlers_triggers.go:(*Server).createTriggerCore",
+			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(*Server).updateTriggerCore",
+			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(*Server).resumeTriggerCore",
 		} {
 			assert.Contains(t, joined, want)
 		}
@@ -502,10 +502,10 @@ import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (s *Server) createTrigger(id string, ceiling store.EffectCeiling) {
+func (s *Server) createTriggerCore(id string, ceiling store.EffectCeiling) {
 	_ = &store.Trigger{ID: id, AuthorityCeiling: ceiling}
 }
-func (s *Server) updateTrigger(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, ceiling store.EffectCeiling) {
+func (s *Server) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, ceiling store.EffectCeiling) {
 	attr, _ := s.reattributeTriggerRevision(tr, ceiling)
 	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &attr)
 }`,
@@ -519,7 +519,7 @@ func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerSto
 }`,
 		}, nil)
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
-		assert.Empty(t, violations, "legitimate create literal, guarded updateTrigger, and nil-attr UpdateTrigger must pass")
+		assert.Empty(t, violations, "legitimate create literal, guarded updateTriggerCore, and nil-attr UpdateTrigger must pass")
 	})
 }
 

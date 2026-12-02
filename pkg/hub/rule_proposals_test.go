@@ -73,8 +73,8 @@ func TestRuleProposals_ExperimentOffMatchesToday(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s must 404 when experiment is off", tc.method, tc.path)
 	}
 
-	// Agent A creating a trigger targeting Agent B still goes through the direct
-	// path (not 202 proposal) when hub.rule_proposals is off.
+	// Agent A creating a non-keep_direct trigger targeting Agent B still goes
+	// through the direct path (201, not 202 proposal) when hub.rule_proposals is off.
 	epID := oracleCreateWebhookEndpoint(t, f, f.agentAAuth, "exp-off-ep")
 	rec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
 		"/api/v1/projects/"+f.projectID+"/triggers",
@@ -82,9 +82,9 @@ func TestRuleProposals_ExperimentOffMatchesToday(t *testing.T) {
 			Name:   "exp-off-direct",
 			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: epID},
 			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
-			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentA.ID, Message: "hi"},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentB.ID, Message: "hi B"},
 		})
-	assert.Equal(t, http.StatusCreated, rec.Code, "direct create must remain 201 when experiment is off: %s", rec.Body.String())
+	require.Equal(t, http.StatusCreated, rec.Code, "direct create targeting agent B must remain 201 when experiment is off: %s", rec.Body.String())
 
 	// Agent PATCH is still refused with 403 when experiment is off.
 	tr, err := f.store.GetTriggerByName(context.Background(), f.projectID, "exp-off-direct")
@@ -94,6 +94,19 @@ func TestRuleProposals_ExperimentOffMatchesToday(t *testing.T) {
 		"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID,
 		UpdateTriggerRequest{Description: &newDesc})
 	assert.Equal(t, http.StatusForbidden, patchRec.Code, "agent PATCH must remain 403 when experiment is off")
+
+	// Flag-off pause, resume, and delete of a non-keep_direct held trigger stay direct (200/200/204).
+	pauseRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/pause", nil)
+	assert.Equal(t, http.StatusOK, pauseRec.Code, "flag-off pause must remain 200: %s", pauseRec.Body.String())
+
+	resumeRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/resume", nil)
+	assert.Equal(t, http.StatusOK, resumeRec.Code, "flag-off resume must remain 200: %s", resumeRec.Body.String())
+
+	delRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodDelete,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID, nil)
+	assert.Equal(t, http.StatusNoContent, delRec.Code, "flag-off delete must remain 204: %s", delRec.Body.String())
 
 	// R-A: with experiment OFF, PATCH /webhook-endpoints/{id} carrying
 	// defaultTrigger/trigger silently ignores it (200, applies other fields,
@@ -115,10 +128,10 @@ func TestRuleProposals_ExperimentOffMatchesToday(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "agent-updated-flag-off", epA.Description)
 
-	// Confirm no extra trigger was created by the ignored defaultTrigger.
+	// Confirm no trigger was created by the ignored defaultTrigger.
 	allTrs, err := f.store.ListTriggers(context.Background(), store.TriggerFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	assert.Len(t, allTrs.Items, 1, "only exp-off-direct may exist; ignored defaultTrigger must create 0 triggers")
+	assert.Empty(t, allTrs.Items, "ignored defaultTrigger must create 0 triggers")
 
 	// Also verify user PATCH with defaultTrigger stays 200 even when experiment is ON (R-A).
 	enableExperimentForRuleProposalTest(t, f.srv, experiments.RuleProposals, true)
