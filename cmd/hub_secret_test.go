@@ -812,3 +812,90 @@ func TestHubSecretUpdateArgs_TypeAndOnDemandValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestHubSecretCmds_FlagUsagesClean(t *testing.T) {
+	for _, cmd := range []*cobra.Command{hubSecretSetCmd, hubSecretGetCmd, hubSecretListCmd, hubSecretClearCmd, hubSecretUpdateCmd} {
+		t.Run(cmd.Name(), func(t *testing.T) {
+			usages := cmd.Flags().FlagUsages()
+			assert.NotContains(t, usages, "\x00", "FlagUsages must not contain NUL bytes")
+			assert.Contains(t, usages, `--project string[="<inferred>"]`)
+			assert.Contains(t, usages, `--broker string[="<inferred>"]`)
+			assert.Contains(t, usages, `--scope string`)
+		})
+	}
+}
+
+func TestHubSecretFlagParsing_BareAndExplicit(t *testing.T) {
+	settings := &config.Settings{
+		Hub: &config.HubClientConfig{
+			ProjectID: "proj-inferred-id",
+			BrokerID:  "broker-inferred-id",
+		},
+	}
+
+	makeCmd := func(args ...string) (*cobra.Command, error) {
+		secretScope = ""
+		secretProjectScope = ""
+		secretBrokerScope = ""
+		secretAgentScope = ""
+		c := newHubSecretSetTestCmd()
+		return c, c.ParseFlags(args)
+	}
+
+	t.Run("omitted defaults to user scope", func(t *testing.T) {
+		orig := saveSecretTestState()
+		defer orig.restore()
+		c, err := makeCmd()
+		require.NoError(t, err)
+		target, err := resolveSecretScope(c, settings)
+		require.NoError(t, err)
+		assert.Equal(t, "user", target.scope)
+		assert.Empty(t, target.id)
+	})
+
+	t.Run("bare --project infers project from settings", func(t *testing.T) {
+		orig := saveSecretTestState()
+		defer orig.restore()
+		t.Chdir(t.TempDir())
+		projectPath = ""
+		c, err := makeCmd("--project")
+		require.NoError(t, err)
+		target, err := resolveSecretScope(c, settings)
+		require.NoError(t, err)
+		assert.Equal(t, "project", target.scope)
+		assert.Equal(t, "proj-inferred-id", target.id)
+	})
+
+	t.Run("explicit --project=value uses provided value", func(t *testing.T) {
+		orig := saveSecretTestState()
+		defer orig.restore()
+		c, err := makeCmd("--project=my-project")
+		require.NoError(t, err)
+		target, err := resolveSecretScope(c, settings)
+		require.NoError(t, err)
+		assert.Equal(t, "project", target.scope)
+		assert.Equal(t, "my-project", target.id)
+	})
+
+	t.Run("bare --broker infers broker from settings", func(t *testing.T) {
+		orig := saveSecretTestState()
+		defer orig.restore()
+		c, err := makeCmd("--broker")
+		require.NoError(t, err)
+		target, err := resolveSecretScope(c, settings)
+		require.NoError(t, err)
+		assert.Equal(t, "runtime_broker", target.scope)
+		assert.Equal(t, "broker-inferred-id", target.id)
+	})
+
+	t.Run("explicit --broker=value uses provided value", func(t *testing.T) {
+		orig := saveSecretTestState()
+		defer orig.restore()
+		c, err := makeCmd("--broker=my-broker")
+		require.NoError(t, err)
+		target, err := resolveSecretScope(c, settings)
+		require.NoError(t, err)
+		assert.Equal(t, "runtime_broker", target.scope)
+		assert.Equal(t, "my-broker", target.id)
+	})
+}

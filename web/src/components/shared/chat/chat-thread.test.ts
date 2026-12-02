@@ -6244,6 +6244,39 @@ describe('scion-chat-thread touch tap-to-open context menu', () => {
     expect(el.shadowRoot?.querySelector('.context-menu')).toBeNull();
   });
 
+  it('ignores taps and contextmenu events originating inside an sl-dialog overlay', async () => {
+    mockHoverCapability(true);
+    const { el, bubble } = await mountWithMessage();
+
+    const dialog = document.createElement('sl-dialog');
+    const checkbox = document.createElement('sl-checkbox');
+    dialog.appendChild(checkbox);
+    bubble.shadowRoot!.querySelector('.bubble')!.appendChild(dialog);
+
+    const clickEv = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 20,
+    });
+    checkbox.dispatchEvent(clickEv);
+    expect(clickEv.defaultPrevented).toBe(false);
+
+    const ctxEv = new MouseEvent('contextmenu', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 20,
+    });
+    dialog.dispatchEvent(ctxEv);
+    expect(ctxEv.defaultPrevented).toBe(false);
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('.context-menu')).toBeNull();
+  });
+
   it('shows actions for a newly tapped message and hides the previous one', async () => {
     mockHoverCapability(true);
     apiFetch.mockReset();
@@ -10519,6 +10552,7 @@ describe('scion-chat-thread stopStream listener cleanup', () => {
         'chat-read-state-updated',
         'chat-message-edited',
         'chat-message-deleted',
+        'chat-message-reactions',
       ])
     );
     expect(unsubSpy).toHaveBeenCalledTimes(1);
@@ -10613,5 +10647,237 @@ describe('scion-chat-thread P5d wire cleanup', () => {
     expect(body.structured_message).toEqual({ msg: 'hello legacy' });
     expect('plain' in body.structured_message).toBe(false);
     expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('scion-chat-thread live reactions & reconnect', () => {
+  const jsonResponse = (body: unknown): Response =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  beforeEach(() => {
+    apiFetch.mockReset();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    delete (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> })
+      .__SCION_FEATURES__;
+  });
+
+  it('applies live chat-message-reactions SSE events (add, mine resolution, clear) and ignores stale revs', async () => {
+    (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
+      'web.chat_reactions': true,
+    };
+    const msg = {
+      id: 'msg-react-1',
+      conversationId: 'conv-uuid-react',
+      projectId: 'proj-1',
+      sender: 'user:alice@test.com',
+      senderId: 'user-alice',
+      recipient: `thread:${CONVERSATION_KEY}`,
+      msg: 'ship it',
+      type: 'chat',
+      createdAt: '2026-12-01T10:00:00Z',
+    };
+    apiFetch.mockImplementation((url: string) => {
+      if (url.includes('/messages?')) {
+        return Promise.resolve(
+          jsonResponse({
+            messages: [msg],
+            canPost: true,
+            _capabilities: { actions: ['read', 'post', 'react'] },
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    const el = await mount();
+    el.currentUserId = 'user-alice';
+    await el.updateComplete;
+    const reactionsStore = (el as unknown as { reactionsStore: { get(id: string): unknown } })
+      .reactionsStore;
+
+    // Live add from Bob at rev 1.
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-reactions', {
+        detail: {
+          data: {
+            conversationKey: CONVERSATION_KEY,
+            conversationId: 'conv-uuid-react',
+            messageId: 'msg-react-1',
+            rev: 1,
+            op: 'add',
+            emoji: '👍',
+            actor: { kind: 'user', id: 'user-bob', name: 'Bob' },
+            reactions: {
+              rev: 1,
+              items: [
+                {
+                  emoji: '👍',
+                  name: '+1',
+                  count: 1,
+                  actors: [
+                    {
+                      kind: 'user',
+                      id: 'user-bob',
+                      name: 'Bob',
+                      reactedAt: '2026-12-01T10:00:01Z',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      })
+    );
+    await el.updateComplete;
+    const atRev1 = reactionsStore.get('msg-react-1');
+    expect(atRev1).toMatchObject({
+      rev: 1,
+      items: [{ emoji: '👍', count: 1, mine: false }],
+    });
+
+    // Same-rev replay preserves object identity.
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-reactions', {
+        detail: {
+          data: {
+            conversationKey: CONVERSATION_KEY,
+            messageId: 'msg-react-1',
+            rev: 1,
+            op: 'add',
+            emoji: '👍',
+            actor: { kind: 'user', id: 'user-bob', name: 'Bob' },
+            reactions: { rev: 1, items: [] },
+          },
+        },
+      })
+    );
+    expect(reactionsStore.get('msg-react-1')).toBe(atRev1);
+
+    // Self reacts from another tab at rev 2 -> mine becomes true.
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-reactions', {
+        detail: {
+          data: {
+            conversationKey: CONVERSATION_KEY,
+            messageId: 'msg-react-1',
+            rev: 2,
+            op: 'add',
+            emoji: '👍',
+            actor: { kind: 'user', id: 'user-alice', name: 'Alice' },
+            reactions: {
+              rev: 2,
+              items: [
+                {
+                  emoji: '👍',
+                  name: '+1',
+                  count: 2,
+                  actors: [
+                    {
+                      kind: 'user',
+                      id: 'user-bob',
+                      name: 'Bob',
+                      reactedAt: '2026-12-01T10:00:01Z',
+                    },
+                    {
+                      kind: 'user',
+                      id: 'user-alice',
+                      name: 'Alice',
+                      reactedAt: '2026-12-01T10:00:02Z',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      })
+    );
+    expect(reactionsStore.get('msg-react-1')).toMatchObject({
+      rev: 2,
+      items: [{ emoji: '👍', count: 2, mine: true }],
+    });
+
+    // Soft-delete op=clear at rev 3 clears chips live.
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-reactions', {
+        detail: {
+          data: {
+            conversationKey: CONVERSATION_KEY,
+            messageId: 'msg-react-1',
+            rev: 3,
+            op: 'clear',
+            reactions: { rev: 3, items: [] },
+          },
+        },
+      })
+    );
+    expect(reactionsStore.get('msg-react-1')).toEqual({ rev: 3, items: [] });
+  });
+
+  it('re-seeds reactions on SSE reconnect, including the empty {rev, items: []} case', async () => {
+    (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
+      'web.chat_reactions': true,
+    };
+    const msg = {
+      id: 'msg-reconn-1',
+      conversationId: 'conv-uuid-reconn',
+      projectId: 'proj-1',
+      sender: 'user:alice@test.com',
+      senderId: 'user-alice',
+      recipient: `thread:${CONVERSATION_KEY}`,
+      msg: 'hello reconnect',
+      type: 'chat',
+      createdAt: '2026-12-01T10:00:00Z',
+      reactions: {
+        rev: 1,
+        items: [
+          {
+            emoji: '👍',
+            name: '+1',
+            count: 1,
+            mine: false,
+            actors: [
+              { kind: 'user', id: 'user-bob', name: 'Bob', reactedAt: '2026-12-01T10:00:01Z' },
+            ],
+          },
+        ],
+      },
+    };
+    let historyFetchCount = 0;
+    apiFetch.mockImplementation((url: string) => {
+      if (url.includes('/messages?')) {
+        historyFetchCount += 1;
+        if (historyFetchCount === 1) {
+          return Promise.resolve(jsonResponse({ messages: [msg] }));
+        }
+        return Promise.resolve(
+          jsonResponse({ messages: [{ ...msg, reactions: { rev: 2, items: [] } }] })
+        );
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    const el = await mount();
+    el.currentUserId = 'user-alice';
+    await el.updateComplete;
+    const reactionsStore = (el as unknown as { reactionsStore: { get(id: string): unknown } })
+      .reactionsStore;
+    expect(reactionsStore.get('msg-reconn-1')).toMatchObject({
+      rev: 1,
+      items: [{ emoji: '👍', count: 1 }],
+    });
+
+    // Simulate initial SSE connect (marks _sawSseConnect = true), then a
+    // reconnect whose history fetch returns { rev: 2, items: [] }.
+    fakeStateManager.dispatchEvent(new CustomEvent('connected'));
+    fakeStateManager.dispatchEvent(new CustomEvent('connected'));
+    await vi.waitFor(() => {
+      expect(reactionsStore.get('msg-reconn-1')).toEqual({ rev: 2, items: [] });
+    });
   });
 });

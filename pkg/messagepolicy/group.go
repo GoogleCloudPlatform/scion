@@ -200,6 +200,18 @@ func GroupKey(compiled *spec.Compiled, req systemone.Request, cfg GroupKeyConfig
 //   - clears Usage (only the primary member carries provider usage).
 //
 // Returns nil when primary is nil.
+// CloneEvaluationForBatchMember clones a shared read-only *systemone.Evaluation
+// for a distinct non-secondary batch member (Part I (B)(iii), P2): fresh EvalID,
+// member's own RuleID/Revision, Usage cleared, CacheHit=false, no SourceEvalID,
+// without mutating src.
+func CloneEvaluationForBatchMember(src *systemone.Evaluation, policyID string, revision int64) *systemone.Evaluation {
+	cp := CloneEvaluationForSecondary(src, policyID, revision)
+	if cp != nil {
+		cp.CacheHit = false
+	}
+	return cp
+}
+
 func CloneEvaluationForSecondary(primary *systemone.Evaluation, policyID string, revision int64) *systemone.Evaluation {
 	if primary == nil {
 		return nil

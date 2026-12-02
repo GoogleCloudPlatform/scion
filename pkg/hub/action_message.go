@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -91,7 +92,21 @@ func (a *messageAction) Permission() string {
 }
 
 func (a *messageAction) Detaches(req hubfire.FireRequest) bool {
-	return scheduledPayloadWakes(req.Payload)
+	if req.NoWake {
+		return false
+	}
+	if scheduledPayloadWakes(req.Payload) {
+		return true
+	}
+	if a == nil || a.srv == nil || !a.srv.experimentEnabled(experiments.IdleSuspend) {
+		return false
+	}
+	// When lifecycle.idle_suspend is enabled, a wake:false message can still
+	// enter the detached wake path via hub auto-wake (at Authorize time or
+	// mid-dispatch via withSyncAutoWakeHook). Claim provisional "firing"
+	// status so shutdown abandonment cannot leave an undelivered fire "fired".
+	_, err := unmarshalMessageFirePayload(req.Payload)
+	return err == nil
 }
 
 // Validate runs the shared HTTP-free message authoring target rule in strict

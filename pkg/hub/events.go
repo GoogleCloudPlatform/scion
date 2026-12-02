@@ -112,6 +112,9 @@ type EventPublisher interface {
 	// PublishChatMessageDeleted publishes a message-deleted event so SSE
 	// subscribers can show the "[deleted]" placeholder in real time.
 	PublishChatMessageDeleted(ctx context.Context, projectID, conversationKey string, evt ChatMessageDeletedEvent)
+	// PublishChatMessageReactions publishes a message-reactions event so SSE
+	// subscribers update reaction chips in real time (ptone/scion#1039, design §3.5).
+	PublishChatMessageReactions(ctx context.Context, projectID, conversationKey string, evt ChatMessageReactionsEvent)
 	// PublishDMPromotedEvent publishes a DM-promoted event to each user
 	// participant of the DM on user.<id>.chat.dm.promoted so the client
 	// can close the DM view and navigate to the new thread.
@@ -140,11 +143,50 @@ type EventPublisher interface {
 	// Subscribe returns a channel that receives events matching the given
 	// subject patterns, along with an unsubscribe function. Patterns use
 	// NATS-style wildcards: '*' matches a single token, '>' matches the
-	// remainder. The returned channel is buffered; implementations may drop
-	// events on a full buffer (backpressure).
+	// remainder. The returned channel is buffered; implementations drop
+	// events on a full buffer (backpressure) and never evict or close the
+	// channel because of a full buffer — it is closed only when Close() is
+	// called on the publisher. Long-lived internal background workers
+	// (NotificationDispatcher, LifecycleHookEvaluator, MessageBrokerProxy,
+	// trigger dispatch, webhook cache invalidation, operational settings,
+	// conduit receivers) MUST use Subscribe so transient stalls drop events
+	// rather than permanently shutting down the worker.
+	//
+	// Request-scoped streaming handlers (SSE endpoints whose clients
+	// reconnect and resync on EOF) may opt into stalled-subscriber eviction
+	// via EvictableEventPublisher.SubscribeEvictable (see subscribeEvictable).
 	Subscribe(patterns ...string) (<-chan Event, func())
 	PublishRaw(subject string, data interface{})
 	Close()
+}
+
+// EvictableEventPublisher is an optional interface implemented by
+// EventPublisher backends that support evicting stalled request-scoped
+// subscribers (such as ChannelEventPublisher).
+//
+// Callers should prefer subscribeEvictable, which uses SubscribeEvictable when
+// supported and falls back to drop-only Subscribe otherwise.
+type EvictableEventPublisher interface {
+	// SubscribeEvictable registers a subscription that may be evicted (removed
+	// and its channel closed) if its buffer remains full past the publisher's
+	// backpressure thresholds. Only request-scoped stream handlers whose
+	// clients reconnect and resync should opt in.
+	//
+	// wasEvicted reports whether ch was closed due to stalled-subscriber
+	// eviction (as opposed to publisher shutdown). It is safe to call after
+	// observing !ok on ch.
+	SubscribeEvictable(patterns ...string) (ch <-chan Event, wasEvicted func() bool, unsubscribe func())
+}
+
+// subscribeEvictable subscribes with stalled-subscriber eviction enabled when
+// ep implements EvictableEventPublisher, and falls back to drop-only Subscribe
+// (with wasEvicted returning false) otherwise.
+func subscribeEvictable(ep EventPublisher, patterns ...string) (<-chan Event, func() bool, func()) {
+	if ev, ok := ep.(EvictableEventPublisher); ok {
+		return ev.SubscribeEvictable(patterns...)
+	}
+	ch, unsub := ep.Subscribe(patterns...)
+	return ch, func() bool { return false }, unsub
 }
 
 // noopEventPublisher is a zero-value EventPublisher where all methods are no-ops.
@@ -180,6 +222,8 @@ func (noopEventPublisher) PublishChatMemberMessage(_ context.Context, _ *store.M
 func (noopEventPublisher) PublishChatMessageEdited(_ context.Context, _ string, _ string, _ ChatMessageEditedEvent) {
 }
 func (noopEventPublisher) PublishChatMessageDeleted(_ context.Context, _ string, _ string, _ ChatMessageDeletedEvent) {
+}
+func (noopEventPublisher) PublishChatMessageReactions(_ context.Context, _ string, _ string, _ ChatMessageReactionsEvent) {
 }
 func (noopEventPublisher) PublishDMPromotedEvent(_ context.Context, _ string, _ WebChatTopic) {}
 func (noopEventPublisher) PublishChatDMLifecycleEvent(_ context.Context, _, _, _ string)      {}
@@ -263,6 +307,7 @@ type AgentStatusEvent struct {
 type AgentCreatedEvent struct {
 	AgentID         string   `json:"agentId"`
 	ProjectID       string   `json:"projectId"`
+	ProjectSlug     string   `json:"projectSlug,omitempty"`
 	Name            string   `json:"name"`
 	Slug            string   `json:"slug"`
 	Template        string   `json:"template,omitempty"`
@@ -602,14 +647,116 @@ func (p *eventBuilder) statusSink(ctx context.Context) func(subject string, even
 	return p.sink
 }
 
+const (
+	// DefaultSubscriberBufferSize is the channel buffer capacity for each
+	// ChannelEventPublisher subscriber.
+	DefaultSubscriberBufferSize = 64
+	// DefaultMaxConsecutiveDrops is the number of consecutive dropped events
+	// before a stalled subscriber is evicted and its channel closed. At 4x the
+	// 64-slot buffer, transient bursts can recover while a truly stalled
+	// subscriber under heavy event traffic is evicted promptly.
+	DefaultMaxConsecutiveDrops = 256
+	// DefaultMaxFullDuration is how long a subscriber's buffer may remain
+	// continuously full (receiving drops without draining) before the
+	// subscriber is evicted and its channel closed. Matches the 30s SSE
+	// heartbeat interval so low-traffic stalled subscribers are still evicted
+	// and reconnect to resync.
+	DefaultMaxFullDuration = 30 * time.Second
+	// DefaultDropLogInterval is the minimum interval between aggregated drop
+	// summary log lines for a single subscriber.
+	DefaultDropLogInterval = 30 * time.Second
+)
+
+// ChannelEventPublisherOption configures a ChannelEventPublisher.
+type ChannelEventPublisherOption func(*ChannelEventPublisher)
+
+// WithMaxConsecutiveDrops sets the consecutive dropped-event threshold for
+// evicting a stalled subscriber. Non-positive values use DefaultMaxConsecutiveDrops.
+func WithMaxConsecutiveDrops(n int) ChannelEventPublisherOption {
+	return func(p *ChannelEventPublisher) {
+		if n > 0 {
+			p.maxConsecutiveDrops = n
+		}
+	}
+}
+
+// WithMaxFullDuration sets how long a subscriber's buffer may stay continuously
+// full before eviction. Non-positive values use DefaultMaxFullDuration.
+func WithMaxFullDuration(d time.Duration) ChannelEventPublisherOption {
+	return func(p *ChannelEventPublisher) {
+		if d > 0 {
+			p.maxFullDuration = d
+		}
+	}
+}
+
+// WithDropLogInterval sets the minimum interval between aggregated drop log
+// summaries per subscriber. Non-positive values use DefaultDropLogInterval.
+func WithDropLogInterval(d time.Duration) ChannelEventPublisherOption {
+	return func(p *ChannelEventPublisher) {
+		if d > 0 {
+			p.dropLogInterval = d
+		}
+	}
+}
+
+// channelSubscriber holds the channel and backpressure tracking state for one
+// Subscribe registration on ChannelEventPublisher.
+type channelSubscriber struct {
+	ch       chan Event
+	patterns []string
+
+	// evictable opts this subscription into stalled-subscriber eviction.
+	// Immutable after construction.
+	evictable bool
+
+	// evicted is set to true immediately before closing ch during eviction so
+	// stream handlers can distinguish eviction from publisher shutdown.
+	evicted atomic.Bool
+
+	// dropping is true when consecutiveDrops > 0, allowing the healthy send
+	// fast path to skip dropMu.
+	dropping atomic.Bool
+
+	// dropMu guards drop-tracking fields updated under p.mu.RLock (where
+	// concurrent publishes may deliver to the same subscriber).
+	// Lock ordering: always acquire p.mu before dropMu; never acquire p.mu
+	// while holding dropMu.
+	dropMu           sync.Mutex
+	consecutiveDrops int
+	fullSince        time.Time
+	pendingLogDrops  int
+	lastDropLog      time.Time
+
+	// removed and closed are guarded exclusively by ChannelEventPublisher.mu.
+	removed bool
+	closed  bool
+}
+
+type evictionCandidate struct {
+	sub    *channelSubscriber
+	reason string
+}
+
+type evictionLog struct {
+	patterns         []string
+	reason           string
+	consecutiveDrops int
+	fullDuration     time.Duration
+}
+
 // ChannelEventPublisher is an in-process event publisher that fans out events
 // to Go channel subscribers using NATS-style subject matching.
 type ChannelEventPublisher struct {
 	eventBuilder
-	mu          sync.RWMutex
-	subscribers map[string][]chan Event
-	closed      bool
-	log         *slog.Logger
+	mu                  sync.RWMutex
+	subscribers         map[string][]*channelSubscriber
+	closed              bool
+	log                 *slog.Logger
+	maxConsecutiveDrops int
+	maxFullDuration     time.Duration
+	dropLogInterval     time.Duration
+	nowFn               func() time.Time
 }
 
 // logger returns the events subsystem logger, falling back to slog.Default()
@@ -622,11 +769,54 @@ func (p *ChannelEventPublisher) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// NewChannelEventPublisher creates a new ChannelEventPublisher.
+func (p *ChannelEventPublisher) now() time.Time {
+	if p.nowFn != nil {
+		return p.nowFn()
+	}
+	return time.Now()
+}
+
+func (p *ChannelEventPublisher) effectiveMaxConsecutiveDrops() int {
+	if p.maxConsecutiveDrops > 0 {
+		return p.maxConsecutiveDrops
+	}
+	return DefaultMaxConsecutiveDrops
+}
+
+func (p *ChannelEventPublisher) effectiveMaxFullDuration() time.Duration {
+	if p.maxFullDuration > 0 {
+		return p.maxFullDuration
+	}
+	return DefaultMaxFullDuration
+}
+
+func (p *ChannelEventPublisher) effectiveDropLogInterval() time.Duration {
+	if p.dropLogInterval > 0 {
+		return p.dropLogInterval
+	}
+	return DefaultDropLogInterval
+}
+
+// NewChannelEventPublisher creates a new ChannelEventPublisher with default
+// subscriber buffer and eviction thresholds.
 func NewChannelEventPublisher() *ChannelEventPublisher {
+	return NewChannelEventPublisherWithOptions()
+}
+
+// NewChannelEventPublisherWithOptions creates a new ChannelEventPublisher with
+// the supplied options applied.
+func NewChannelEventPublisherWithOptions(opts ...ChannelEventPublisherOption) *ChannelEventPublisher {
 	p := &ChannelEventPublisher{
-		subscribers: make(map[string][]chan Event),
-		log:         logging.Subsystem("hub.events"),
+		subscribers:         make(map[string][]*channelSubscriber),
+		log:                 logging.Subsystem("hub.events"),
+		maxConsecutiveDrops: DefaultMaxConsecutiveDrops,
+		maxFullDuration:     DefaultMaxFullDuration,
+		dropLogInterval:     DefaultDropLogInterval,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
 	}
 	p.sink = p.publish
 	p.heartbeatSink = func(subject string, event interface{}) {
@@ -636,35 +826,89 @@ func NewChannelEventPublisher() *ChannelEventPublisher {
 }
 
 // Subscribe returns a channel that receives events matching the given patterns,
-// and an unsubscribe function. The channel is buffered with capacity 64.
+// and an unsubscribe function. The channel is buffered with capacity
+// DefaultSubscriberBufferSize (64). Events are dropped when the buffer is full
+// (with aggregated drop logs and metrics), and the channel is never evicted on
+// backpressure — it is closed only when Close() is called on the publisher.
 // Patterns use NATS-style wildcards: * matches a single token, > matches the remainder.
 func (p *ChannelEventPublisher) Subscribe(patterns ...string) (<-chan Event, func()) {
-	ch := make(chan Event, 64)
+	ch, _, unsub := p.subscribe(false, patterns...)
+	return ch, unsub
+}
+
+// SubscribeEvictable registers a subscription that opts into stalled-subscriber
+// eviction: if its buffer remains full past the consecutive-drop or
+// full-duration thresholds, the subscriber is removed and its channel is
+// closed. Only request-scoped stream handlers whose clients reconnect and
+// resync should use this method.
+//
+// wasEvicted reports whether ch was closed due to eviction (as opposed to
+// publisher Close()). It is safe to call after observing !ok on ch.
+func (p *ChannelEventPublisher) SubscribeEvictable(patterns ...string) (<-chan Event, func() bool, func()) {
+	return p.subscribe(true, patterns...)
+}
+
+func (p *ChannelEventPublisher) subscribe(evictable bool, patterns ...string) (<-chan Event, func() bool, func()) {
+	ch := make(chan Event, DefaultSubscriberBufferSize)
+	copiedPatterns := append([]string(nil), patterns...)
+	sub := &channelSubscriber{
+		ch:        ch,
+		patterns:  copiedPatterns,
+		evictable: evictable,
+	}
 
 	p.mu.Lock()
-	for _, pattern := range patterns {
-		p.subscribers[pattern] = append(p.subscribers[pattern], ch)
+	if p.closed {
+		sub.removed = true
+		sub.closed = true
+		close(ch)
+		p.mu.Unlock()
+		return ch, func() bool { return false }, func() {}
+	}
+	if p.subscribers == nil {
+		p.subscribers = make(map[string][]*channelSubscriber)
+	}
+	for _, pattern := range copiedPatterns {
+		p.subscribers[pattern] = append(p.subscribers[pattern], sub)
 	}
 	p.mu.Unlock()
 
-	p.logger().Info("subscriber added", "patterns", patterns)
+	p.logger().Info("subscriber added", "patterns", copiedPatterns)
 
 	unsubscribe := func() {
 		p.mu.Lock()
-		defer p.mu.Unlock()
-		for _, pattern := range patterns {
-			subs := p.subscribers[pattern]
-			for i, s := range subs {
-				if s == ch {
-					p.subscribers[pattern] = append(subs[:i], subs[i+1:]...)
-					break
-				}
-			}
+		if sub.removed {
+			p.mu.Unlock()
+			return
 		}
-		p.logger().Info("subscriber removed", "patterns", patterns)
+		sub.removed = true
+		p.removeSubscriberLocked(sub)
+		p.mu.Unlock()
+		p.logger().Info("subscriber removed", "patterns", copiedPatterns)
 	}
 
-	return ch, unsubscribe
+	return ch, sub.evicted.Load, unsubscribe
+}
+
+// removeSubscriberLocked removes sub from every pattern slice it was
+// registered under. Caller must hold p.mu.Lock().
+func (p *ChannelEventPublisher) removeSubscriberLocked(sub *channelSubscriber) {
+	for _, pattern := range sub.patterns {
+		subs := p.subscribers[pattern]
+		for i, s := range subs {
+			if s == sub {
+				copy(subs[i:], subs[i+1:])
+				subs[len(subs)-1] = nil
+				subs = subs[:len(subs)-1]
+				if len(subs) == 0 {
+					delete(p.subscribers, pattern)
+				} else {
+					p.subscribers[pattern] = subs
+				}
+				break
+			}
+		}
+	}
 }
 
 // publish marshals the event to JSON and fans out to matching subscribers.
@@ -684,32 +928,170 @@ func (p *ChannelEventPublisher) publishTriggered(subject string, event interface
 
 	evt := Event{Subject: subject, Data: data}
 
+	matched, toEvict := p.fanOut(subject, evt, trigger)
+
+	if len(toEvict) > 0 {
+		p.evictSubscribers(toEvict)
+	}
+
+	if matched > 0 && !isAgentStatusSubject(subject) {
+		p.logger().Debug("event published", "subject", subject, "subscribers", matched)
+	}
+}
+
+// fanOut delivers evt to all matching subscribers under a defer-protected read
+// lock and returns the number of delivered sends plus any opt-in subscribers
+// that crossed eviction thresholds. Using a helper with defer p.mu.RUnlock()
+// ensures a panic inside fan-out never leaks the read lock.
+func (p *ChannelEventPublisher) fanOut(subject string, evt Event, trigger string) (matched int, toEvict []evictionCandidate) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
 	if p.closed {
-		return
+		return 0, nil
 	}
 	p.published.Count(subject, trigger)
 
-	matched := 0
+	// Deduplicate multi-pattern subscribers so overlapping or repeated patterns
+	// deliver each published event at most once and never inflate drop or
+	// eviction counters. Single-pattern subscribers appear under only one key,
+	// so the common path avoids allocating the visited set.
+	var visited map[*channelSubscriber]struct{}
 	for pattern, subs := range p.subscribers {
 		if subjectMatchesPattern(pattern, subject) {
-			for _, ch := range subs {
+			for _, sub := range subs {
+				if len(sub.patterns) > 1 {
+					if visited == nil {
+						visited = make(map[*channelSubscriber]struct{})
+					} else if _, seen := visited[sub]; seen {
+						continue
+					}
+					visited[sub] = struct{}{}
+				}
 				select {
-				case ch <- evt:
+				case sub.ch <- evt:
 					matched++
+					if sub.dropping.Load() {
+						sub.dropMu.Lock()
+						sub.consecutiveDrops = 0
+						sub.fullSince = time.Time{}
+						sub.dropping.Store(false)
+						sub.dropMu.Unlock()
+					}
 				default:
-					// Drop event on full buffer (backpressure)
-					p.logger().Debug("event dropped (subscriber buffer full)",
-						"subject", subject, "pattern", pattern)
+					// Drop event on full buffer (backpressure); track stall
+					// duration/count and aggregate drop logs. Never close
+					// sub.ch under RLock: queue opt-in eviction for after RUnlock.
+					now := p.now()
+					var (
+						evictReason     string
+						shouldLogDrop   bool
+						logDroppedCount int
+						logConsecDrops  int
+						logFullDuration time.Duration
+					)
+					sub.dropMu.Lock()
+					sub.dropping.Store(true)
+					if sub.fullSince.IsZero() {
+						sub.fullSince = now
+					}
+					sub.consecutiveDrops++
+					sub.pendingLogDrops++
+					fullDuration := now.Sub(sub.fullSince)
+					if sub.evictable {
+						if sub.consecutiveDrops >= p.effectiveMaxConsecutiveDrops() {
+							evictReason = ssemetrics.EvictReasonConsecutiveDrops
+						} else if fullDuration >= p.effectiveMaxFullDuration() {
+							evictReason = ssemetrics.EvictReasonFullDuration
+						}
+					}
+					if evictReason == "" {
+						if sub.lastDropLog.IsZero() || now.Sub(sub.lastDropLog) >= p.effectiveDropLogInterval() {
+							shouldLogDrop = true
+							logDroppedCount = sub.pendingLogDrops
+							logConsecDrops = sub.consecutiveDrops
+							logFullDuration = fullDuration
+							sub.pendingLogDrops = 0
+							sub.lastDropLog = now
+						}
+					}
+					sub.dropMu.Unlock()
+
+					p.published.CountDropped(subject)
+
+					if evictReason != "" {
+						toEvict = append(toEvict, evictionCandidate{sub: sub, reason: evictReason})
+					} else if shouldLogDrop {
+						p.logger().Debug("events dropped (subscriber buffer full)",
+							"subject", subject,
+							"pattern", pattern,
+							"dropped", logDroppedCount,
+							"consecutive_drops", logConsecDrops,
+							"full_duration", logFullDuration,
+						)
+					}
 				}
 			}
 		}
 	}
 
-	if matched > 0 && !isAgentStatusSubject(subject) {
-		p.logger().Debug("event published", "subject", subject, "subscribers", matched)
+	return matched, toEvict
+}
+
+// evictSubscribers removes stalled opt-in subscribers and closes their channels
+// under the exclusive write lock so no concurrent publishTriggered can send to
+// a closed channel and no concurrent unsubscribe/Close can double-close it.
+// Each candidate is rechecked under the write lock so a subscriber that drained
+// and recovered between RUnlock and Lock is not evicted.
+func (p *ChannelEventPublisher) evictSubscribers(candidates []evictionCandidate) {
+	var evicted []evictionLog
+
+	p.mu.Lock()
+	now := p.now()
+	for _, c := range candidates {
+		sub := c.sub
+		if !sub.evictable || sub.removed || sub.closed {
+			continue
+		}
+
+		sub.dropMu.Lock()
+		consec := sub.consecutiveDrops
+		var fullDur time.Duration
+		if !sub.fullSince.IsZero() {
+			fullDur = now.Sub(sub.fullSince)
+		}
+		stillOverThreshold := consec >= p.effectiveMaxConsecutiveDrops() ||
+			(!sub.fullSince.IsZero() && fullDur >= p.effectiveMaxFullDuration())
+		if !stillOverThreshold {
+			sub.dropMu.Unlock()
+			continue
+		}
+		sub.pendingLogDrops = 0
+		sub.dropMu.Unlock()
+
+		sub.removed = true
+		sub.closed = true
+		sub.evicted.Store(true)
+		p.removeSubscriberLocked(sub)
+		close(sub.ch)
+
+		evicted = append(evicted, evictionLog{
+			patterns:         sub.patterns,
+			reason:           c.reason,
+			consecutiveDrops: consec,
+			fullDuration:     fullDur,
+		})
+	}
+	p.mu.Unlock()
+
+	for _, ev := range evicted {
+		p.published.CountSubscriberEvicted(ev.reason)
+		p.logger().Warn("evicted stalled event subscriber (buffer full)",
+			"patterns", ev.patterns,
+			"reason", ev.reason,
+			"consecutive_drops", ev.consecutiveDrops,
+			"full_duration", ev.fullDuration,
+		)
 	}
 }
 
@@ -735,25 +1117,28 @@ func (p *ChannelEventPublisher) PublishRaw(subject string, data interface{}) {
 // Close marks the publisher as closed and closes all subscriber channels.
 func (p *ChannelEventPublisher) Close() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	if p.closed {
+		p.mu.Unlock()
 		return
 	}
 	p.closed = true
 
 	// Close all unique subscriber channels
-	seen := make(map[chan Event]bool)
+	closedCount := 0
 	for _, subs := range p.subscribers {
-		for _, ch := range subs {
-			if !seen[ch] {
-				close(ch)
-				seen[ch] = true
+		for _, sub := range subs {
+			if !sub.closed {
+				sub.closed = true
+				sub.removed = true
+				close(sub.ch)
+				closedCount++
 			}
 		}
 	}
+	p.subscribers = make(map[string][]*channelSubscriber)
+	p.mu.Unlock()
 
-	p.logger().Info("event publisher closed", "subscriber_channels", len(seen))
+	p.logger().Info("event publisher closed", "subscriber_channels", closedCount)
 }
 
 // agentStatusEvent builds the status event of agent, with the computed
@@ -885,6 +1270,7 @@ func newAgentCreatedEvent(agent *store.Agent) AgentCreatedEvent {
 	evt := AgentCreatedEvent{
 		AgentID:         agent.ID,
 		ProjectID:       agent.ProjectID,
+		ProjectSlug:     agent.ProjectSlug,
 		Name:            agent.Name,
 		Slug:            agent.Slug,
 		Template:        agent.Template,
@@ -1366,6 +1752,19 @@ func (p *eventBuilder) PublishChatMessageDeleted(_ context.Context, projectID, c
 		}
 	} else if projectID != "" {
 		p.sink("project."+projectID+".chat.message.deleted", evt)
+	}
+}
+
+// PublishChatMessageReactions publishes a message-reactions event on the
+// project or DM user subjects so SSE subscribers can update reaction chips in
+// real time (ptone/scion#1039, design §3.5).
+func (p *eventBuilder) PublishChatMessageReactions(_ context.Context, projectID, conversationKey string, evt ChatMessageReactionsEvent) {
+	if strings.HasPrefix(conversationKey, "dm:") {
+		for _, participantID := range dmUserParticipants(conversationKey) {
+			p.sink("user."+participantID+".chat.message.reactions", evt)
+		}
+	} else if projectID != "" {
+		p.sink("project."+projectID+".chat.message.reactions", evt)
 	}
 }
 

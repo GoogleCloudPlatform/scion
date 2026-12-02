@@ -512,6 +512,7 @@ func runUseSelect(cmd *cobra.Command, ref string) error {
 
 	var chosen *useMatch
 	var candidates []useMatch
+	var candidatesFromCache bool
 	var checkNote string
 	// unverified: the chosen known project could not be checked on its hub.
 	var unverified bool
@@ -533,6 +534,7 @@ func runUseSelect(cmd *cobra.Command, ref string) error {
 				unverified = verdict == useUnchecked
 			}
 		case len(known) > 1:
+			candidatesFromCache = true
 			for _, k := range known {
 				candidates = append(candidates, useMatch{Hub: useHub{Name: k.Hub, Endpoint: c.Hubs[k.Hub].Endpoint},
 					ID: k.ID, Slug: k.Slug, Name: k.Name})
@@ -577,6 +579,18 @@ func runUseSelect(cmd *cobra.Command, ref string) error {
 			if err != nil {
 				l.saveLearned()
 				return err
+			}
+			if candidatesFromCache {
+				verdict, note := l.verify(m)
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if verdict == useGone {
+					l.saveLearned()
+					return fmt.Errorf("project '%s' was not found on hub '%s' (removed from cache)", m.shown(), m.Hub.label())
+				}
+				checkNote = note
+				unverified = verdict == useUnchecked
 			}
 			chosen = m
 		}

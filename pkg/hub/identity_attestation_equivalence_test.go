@@ -87,7 +87,7 @@ func TestAncestryIsHubAttested_EquivalenceTable(t *testing.T) {
 		{"typed-nil *peerAgentIdentity", (*peerAgentIdentity)(nil), false},
 		{"*explainAgentIdentity", newAgentIdentityFromStore(storeAgent("attest-explain")), true},
 		{"typed-nil *explainAgentIdentity", (*explainAgentIdentity)(nil), false},
-		{"*hubDeliveryIdentity", &hubDeliveryIdentity{agentID: tid("attest-hd"), projectID: tid("attest-project"), boundAgentID: tid("attest-hd"), evidence: &storedAgentIdentity{agent: storeAgent("attest-hd")}}, false},
+		{"*hubDeliveryIdentity", &hubDeliveryIdentity{agentID: tid("attest-hd"), deliveryProjectID: tid("attest-project"), deliveryBoundAgentID: tid("attest-hd"), evidence: &storedAgentIdentity{agent: storeAgent("attest-hd")}}, false},
 		{"typed-nil *hubDeliveryIdentity", (*hubDeliveryIdentity)(nil), false},
 		{"*brokerIdentityImpl", NewBrokerIdentity(tid("attest-broker")), false},
 		{"typed-nil *brokerIdentityImpl", (*brokerIdentityImpl)(nil), false},

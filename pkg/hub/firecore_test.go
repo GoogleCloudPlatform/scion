@@ -870,6 +870,7 @@ type fireCoreScheduleStore struct {
 	*mockScheduledEventStore
 	advanceCalls        int
 	afterRunCalls       int
+	recordRunCalls      int
 	completeCalls       int
 	unadmittedExecCalls int
 	lastRunErr          string
@@ -889,7 +890,7 @@ func (s *fireCoreScheduleStore) AdvanceScheduleNextRun(_ context.Context, id str
 	return nil
 }
 
-func (s *fireCoreScheduleStore) UpdateScheduleAfterRun(_ context.Context, id string, ranAt time.Time, nextRunAt time.Time, errMsg string) error {
+func (s *fireCoreScheduleStore) UpdateScheduleAfterRun(_ context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.afterRunCalls++
@@ -900,13 +901,54 @@ func (s *fireCoreScheduleStore) UpdateScheduleAfterRun(_ context.Context, id str
 		sc.LastRunAt = &cpRan
 		sc.NextRunAt = &cpNext
 		sc.RunCount++
-		if errMsg != "" {
+		runStatus := status
+		if runStatus == "" {
+			if errMsg != "" {
+				runStatus = store.ScheduleRunError
+			} else {
+				runStatus = store.ScheduleRunSuccess
+			}
+		}
+		if runStatus == store.ScheduleRunError {
 			sc.ErrorCount++
-			sc.LastRunStatus = store.ScheduleRunError
+		}
+		sc.LastRunStatus = runStatus
+		if errMsg != "" && runStatus != store.ScheduleRunSuccess {
 			sc.LastRunError = errMsg
 		} else {
-			sc.LastRunStatus = store.ScheduleRunSuccess
 			sc.LastRunError = ""
+		}
+	}
+	return nil
+}
+
+func (s *fireCoreScheduleStore) RecordScheduleRun(_ context.Context, id string, ranAt time.Time, status string, errMsg string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordRunCalls++
+	s.lastRunErr = errMsg
+	if sc, ok := s.schedules[id]; ok {
+		sc.RunCount++
+		runStatus := status
+		if runStatus == "" {
+			if errMsg != "" {
+				runStatus = store.ScheduleRunError
+			} else {
+				runStatus = store.ScheduleRunSuccess
+			}
+		}
+		if runStatus == store.ScheduleRunError {
+			sc.ErrorCount++
+		}
+		if sc.LastRunAt == nil || sc.LastRunAt.Before(ranAt) {
+			cpRan := ranAt
+			sc.LastRunAt = &cpRan
+			sc.LastRunStatus = runStatus
+			if errMsg != "" && runStatus != store.ScheduleRunSuccess {
+				sc.LastRunError = errMsg
+			} else {
+				sc.LastRunError = ""
+			}
 		}
 	}
 	return nil
@@ -1608,6 +1650,7 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 		wantEvtErrSub  string
 		wantAdvance    int
 		wantAfterRun   int
+		wantRecordRun  int
 		wantComplete   int
 		wantRunCount   int
 		wantNextRunSet bool
@@ -1621,6 +1664,7 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 			wantEvtStatus:  store.ScheduledEventFiring,
 			wantAdvance:    1,
 			wantAfterRun:   0,
+			wantRecordRun:  0,
 			wantComplete:   0,
 			wantRunCount:   0,
 			wantNextRunSet: true,
@@ -1633,18 +1677,20 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 			wantEvtStatus:  store.ScheduledEventFired,
 			wantAdvance:    1,
 			wantAfterRun:   0,
+			wantRecordRun:  0,
 			wantComplete:   1,
 			wantRunCount:   1,
 			wantNextRunSet: true,
 		},
 		{
-			name:           "3. recurring detaches=false Detached=false uses synchronous UpdateScheduledEventStatus and UpdateScheduleAfterRun",
+			name:           "3. recurring detaches=false Detached=false pre-advances next_run_at and uses synchronous UpdateScheduledEventStatus and RecordScheduleRun",
 			recurring:      true,
 			detaches:       false,
 			outDetached:    false,
 			wantEvtStatus:  store.ScheduledEventFired,
-			wantAdvance:    0,
-			wantAfterRun:   1,
+			wantAdvance:    1,
+			wantAfterRun:   0,
+			wantRecordRun:  1,
 			wantComplete:   0,
 			wantRunCount:   1,
 			wantNextRunSet: true,
@@ -1656,8 +1702,9 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 			outDetached:    true,
 			wantEvtStatus:  store.ScheduledEventFailed,
 			wantEvtErrSub:  "detached fire outcome without pre-fire Detaches declaration",
-			wantAdvance:    0,
-			wantAfterRun:   1,
+			wantAdvance:    1,
+			wantAfterRun:   0,
+			wantRecordRun:  1,
 			wantComplete:   0,
 			wantRunCount:   1,
 			wantNextRunSet: true,
@@ -1759,6 +1806,7 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 				fs.mu.Lock()
 				assert.Equal(t, tc.wantAdvance, fs.advanceCalls, "AdvanceScheduleNextRun calls")
 				assert.Equal(t, tc.wantAfterRun, fs.afterRunCalls, "UpdateScheduleAfterRun calls")
+				assert.Equal(t, tc.wantRecordRun, fs.recordRunCalls, "RecordScheduleRun calls")
 				assert.Equal(t, tc.wantComplete, fs.completeCalls, "CompleteFiringScheduledEvent calls")
 				require.Len(t, ms.events, 1)
 				var gotEvt *store.ScheduledEvent

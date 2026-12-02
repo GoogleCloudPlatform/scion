@@ -32,7 +32,6 @@ func newMessagePolicyCreateCmd() *cobra.Command {
 		surfaces          []string
 		senderAgentIDs    []string
 		allAgents         bool
-		recipientKinds    []string
 		rule              string
 		ruleFile          string
 		onUncertain       string
@@ -124,9 +123,6 @@ Examples:
 			if cmd.Flags().Changed("all-agents") {
 				req.Scope.Sender.AllAgents = allAgents
 			}
-			if cmd.Flags().Changed("recipient-kind") {
-				req.Scope.Recipient.Kinds = cleanStringSlice(recipientKinds)
-			}
 			if stepsFile != "" {
 				loaded, err := loadMessagePolicyStepsFile(cmd, stepsFile)
 				if err != nil {
@@ -212,7 +208,6 @@ Examples:
 	cmd.Flags().StringSliceVar(&surfaces, "surface", nil, "Covered surface(s) to evaluate on this Hub (agent_to_user, agent_to_conversation, agent_dm, mention_delivery)")
 	cmd.Flags().StringSliceVar(&senderAgentIDs, "sender-agent", nil, "Restrict policy to specific project sender agent UUID(s)")
 	cmd.Flags().BoolVar(&allAgents, "all-agents", false, "Match all sender agents in the project")
-	cmd.Flags().StringSliceVar(&recipientKinds, "recipient-kind", nil, "Restrict recipient kind(s): user, conversation, agent")
 	cmd.Flags().StringVar(&rule, "rule", "", "Shorthand for a one-step CEL violation chain (true means violation)")
 	cmd.Flags().StringVar(&ruleFile, "rule-file", "", "Read shorthand one-step CEL violation expression from file (- for stdin)")
 	cmd.Flags().StringVar(&onUncertain, "on-uncertain", "", "Fallback outcome on uncertain evaluation: admit or reject")

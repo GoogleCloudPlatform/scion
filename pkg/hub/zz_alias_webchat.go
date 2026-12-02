@@ -31,6 +31,8 @@ type (
 	ChatDMLifecycleEvent         = webchat.ChatDMLifecycleEvent
 	ChatMessageDeletedEvent      = webchat.ChatMessageDeletedEvent
 	ChatMessageEditedEvent       = webchat.ChatMessageEditedEvent
+	ChatMessageReactionsEvent    = webchat.ChatMessageReactionsEvent
+	ChatReactionEventActor       = webchat.ChatReactionEventActor
 	ChatReadStateEvent           = webchat.ChatReadStateEvent
 	ChatSearchFilter             = webchat.ChatSearchFilter
 	ChatSearchResult             = webchat.ChatSearchResult
@@ -110,6 +112,10 @@ var (
 
 func messageStarStoreFrom(p0 webchat.WebChatStore) webchat.MessageStarStore {
 	return webchat.MessageStarStoreFrom(p0)
+}
+
+func messageReactionStoreFrom(p0 webchat.WebChatStore) webchat.MessageReactionStore {
+	return webchat.MessageReactionStoreFrom(p0)
 }
 
 func parseStarActivityKey(p0 string) (time.Time, error) {

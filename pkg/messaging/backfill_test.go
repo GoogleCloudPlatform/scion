@@ -17,6 +17,7 @@ package messaging
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -159,7 +160,7 @@ func (m *mockMessageStore) latestBy(ids []string, opts store.LatestMessageOption
 		msg := m.messages[i]
 		k := key(&msg)
 		if !want[k] || (opts.Channel != "" && msg.Channel != opts.Channel) ||
-			(opts.ExcludeType != "" && msg.Type == opts.ExcludeType) {
+			slices.Contains(opts.ExcludeTypes, msg.Type) {
 			continue
 		}
 		cur := out[k]

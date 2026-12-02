@@ -423,3 +423,37 @@ func TestFormatForDelivery_ForwardsDecisionOtherText(t *testing.T) {
 		t.Errorf("delivery lacks decision_comment:\n%s", result)
 	}
 }
+
+func TestFormatForDelivery_IncludesMessageIDWhenStoredMessageIDSet(t *testing.T) {
+	const msgID = "11111111-2222-3333-4444-555555555555"
+	msg := &StructuredMessage{
+		Version:         Version,
+		Timestamp:       "2026-12-01T10:00:00Z",
+		Sender:          "user:alice@example.com",
+		Recipient:       "agent:dev",
+		Msg:             "hello with id",
+		Type:            TypeInstruction,
+		StoredMessageID: msgID,
+	}
+
+	result := FormatForDelivery(msg)
+	if !strings.Contains(result, `"message_id": "`+msgID+`"`) {
+		t.Fatalf("expected FormatForDelivery to include message_id %q, got:\n%s", msgID, result)
+	}
+
+	// StoredMessageID stays json:"-" on StructuredMessage itself.
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal StructuredMessage: %v", err)
+	}
+	if strings.Contains(string(raw), msgID) {
+		t.Fatalf("StoredMessageID must remain json:\"-\" on StructuredMessage, got: %s", string(raw))
+	}
+
+	// Empty StoredMessageID omits message_id for backward compatibility.
+	msg.StoredMessageID = ""
+	noID := FormatForDelivery(msg)
+	if strings.Contains(noID, `"message_id"`) {
+		t.Fatalf("expected message_id omitted when StoredMessageID is empty, got:\n%s", noID)
+	}
+}

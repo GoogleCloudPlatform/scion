@@ -684,28 +684,38 @@ func (s *ScheduleStore) UpdateScheduleStatus(ctx context.Context, id string, sta
 	return nil
 }
 
+func normalizeScheduleRunStatus(status, errMsg string) string {
+	if status != "" {
+		return status
+	}
+	if errMsg != "" {
+		return store.ScheduleRunError
+	}
+	return store.ScheduleRunSuccess
+}
+
 // UpdateScheduleAfterRun updates a schedule after a run completes. It performs a
 // read-modify-write of the run/error counters atomically via Ent's Add* setters.
-func (s *ScheduleStore) UpdateScheduleAfterRun(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, errMsg string) error {
+func (s *ScheduleStore) UpdateScheduleAfterRun(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
 	}
 
+	runStatus := normalizeScheduleRunStatus(status, errMsg)
 	update := s.client.Schedule.UpdateOneID(uid).
 		SetLastRunAt(ranAt).
 		SetNextRunAt(nextRunAt).
+		SetLastRunStatus(runStatus).
 		AddRunCount(1)
 
-	if errMsg != "" {
-		update.
-			SetLastRunStatus(store.ScheduleRunError).
-			SetLastRunError(errMsg).
-			AddErrorCount(1)
+	if runStatus == store.ScheduleRunError {
+		update.AddErrorCount(1)
+	}
+	if errMsg != "" && runStatus != store.ScheduleRunSuccess {
+		update.SetLastRunError(errMsg)
 	} else {
-		update.
-			SetLastRunStatus(store.ScheduleRunSuccess).
-			ClearLastRunError()
+		update.ClearLastRunError()
 	}
 
 	if err := update.Exec(ctx); err != nil {
@@ -727,24 +737,16 @@ func (s *ScheduleStore) AdvanceScheduleNextRun(ctx context.Context, id string, n
 }
 
 // RecordScheduleRun records a run's outcome without changing next_run_at.
-// The counters always count the run; the last-run fields are written only
-// for a run later than the stored last run. The two writes are separate: a
-// reader can see the counters before the last-run fields, never a rewound
-// outcome.
-func (s *ScheduleStore) RecordScheduleRun(ctx context.Context, id string, ranAt time.Time, errMsg string) error {
+// The counters always count the run (error_count only for ScheduleRunError);
+// the last-run fields are written only for a run later than the stored last
+// run. The two writes are separate: a reader can see the counters before the
+// last-run fields, never a rewound outcome.
+func (s *ScheduleStore) RecordScheduleRun(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
 	}
-	return recordScheduleRunOnClient(ctx, s.client, uid, ranAt, errMsg)
-}
-
-func recordScheduleRunOnClient(ctx context.Context, client *ent.Client, uid uuid.UUID, ranAt time.Time, errMsg string) error {
-	status := store.ScheduleRunSuccess
-	if errMsg != "" {
-		status = store.ScheduleRunError
-	}
-	return recordScheduleRunStatusOnClient(ctx, client, uid, ranAt, status, errMsg)
+	return recordScheduleRunStatusOnClient(ctx, s.client, uid, ranAt, normalizeScheduleRunStatus(status, errMsg), errMsg)
 }
 
 func recordScheduleRunStatusOnClient(ctx context.Context, client *ent.Client, uid uuid.UUID, ranAt time.Time, status string, errMsg string) error {

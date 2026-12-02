@@ -607,12 +607,12 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	defer func() {
 		if p := recover(); p != nil {
 			s.agentLifecycleLog.Error("reincarnation worker panicked",
-				"agent_id", agentID, "reincarnation_id", reincarnationID, "panic", p)
+				"agent_id", agentID, "reincarnation_id", reincarnationID, "panic_type", fmt.Sprintf("%T", p))
 			// Unknown how far the worker got, so fromState is unknowable too —
 			// tryAdvanceReincarnationUnknownState reads the record and only
 			// proceeds if it is still non-terminal. Leave AppliedConfig as it
 			// stands rather than risk restoring over a real gen N+1.
-			s.failReincarnationUnknownState(ctx, agentID, reincarnationID, fmt.Sprintf("worker panic: %v", p), nil)
+			s.failReincarnationUnknownState(ctx, agentID, reincarnationID, "worker panic", nil)
 		}
 	}()
 

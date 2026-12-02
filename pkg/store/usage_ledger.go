@@ -19,25 +19,63 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
+var canonicalHarnessNameFn atomic.Pointer[func(string) string]
+
+// RegisterCanonicalHarnessNameFunc installs the harness-registry canonicalizer
+// (registered by pkg/harness init) so CanonicalHarnessName derives its mapping
+// from the live harness registry without introducing a pkg/store -> pkg/harness
+// dependency. Passing nil restores the built-in fallback.
+func RegisterCanonicalHarnessNameFunc(fn func(string) string) {
+	if fn == nil {
+		canonicalHarnessNameFn.Store(nil)
+		return
+	}
+	canonicalHarnessNameFn.Store(&fn)
+}
+
 // CanonicalHarnessName normalizes a known harness name to its canonical
 // identifier, or returns "" when name is not one of the built-in harness names.
-// Parity with config.ShellHarnessConfigName is pinned by a test in pkg/hub so
-// pkg/store stays free of a dependency on pkg/config.
+// When pkg/harness is linked (Hub, CLI, broker), this delegates to
+// harness.CanonicalName, which derives the set dynamically from the embedded
+// harness registry. Otherwise it falls back to the built-in table below so
+// pkg/store stays free of dependencies on pkg/harness, pkg/config, and the
+// embedded harnesses filesystem.
 func CanonicalHarnessName(name string) string {
+	if fn := canonicalHarnessNameFn.Load(); fn != nil {
+		return (*fn)(name)
+	}
+	return defaultCanonicalHarnessName(name)
+}
+
+func defaultCanonicalHarnessName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "antigravity":
+		return "antigravity"
 	case "claude":
 		return "claude"
-	case "gemini", "gemini-cli":
-		return "gemini-cli"
-	case "opencode":
-		return "opencode"
 	case "codex":
 		return "codex"
+	case "copilot":
+		return "copilot"
+	case "gemini", "gemini-cli":
+		return "gemini-cli"
+	case "grok-build":
+		return "grok-build"
+	case "hermes":
+		return "hermes"
+	case "muse-code":
+		return "muse-code"
+	case "opencode":
+		return "opencode"
+	case "pi":
+		return "pi"
 	case "generic":
 		return "generic"
 	case "shell":
@@ -117,6 +155,11 @@ const (
 // watermark across replicas and restarts.
 const UsageRetentionStateSection = "system.usage_retention_state"
 
+// UsageAnalyticsExportStateSection is the internal hub_settings section that
+// persists durable export cursor progress for the usage_events analytics export
+// stream across replicas and restarts (Tokenomics P8, ptone/scion#9262).
+const UsageAnalyticsExportStateSection = "system.analytics_export_usage_events"
+
 // Usage rollup granularities and supported groupBy dimensions.
 const (
 	UsageGranularityHour = "hour"
@@ -149,9 +192,31 @@ const (
 )
 
 // ErrRunAttributionDigestConflict is returned when a broker resolved-config
-// report attempts to overwrite an already-populated fill-once digest or
-// harness_build on run_attribution with a different non-empty value.
+// report attempts to overwrite one or more already-populated fill-once digest
+// or harness_build fields on run_attribution with a different non-empty value.
+// Non-conflicting unset fields in the same update are still written and
+// committed; conflicting fields are left unchanged.
 var ErrRunAttributionDigestConflict = errors.New("run attribution digest conflict")
+
+// RunAttributionDigestConflictError identifies the specific run_attribution
+// fields that conflicted during FillRunAttributionDigests. Any non-conflicting
+// unset fields in the same call have already been persisted; the named fields
+// were left unchanged. Callers can match it with errors.Is(...,
+// ErrRunAttributionDigestConflict) or extract Fields with errors.As.
+type RunAttributionDigestConflictError struct {
+	RunID  string
+	Fields []string
+}
+
+// Error implements error.
+func (e *RunAttributionDigestConflictError) Error() string {
+	return fmt.Sprintf("%s: run %s conflicting fields %v", ErrRunAttributionDigestConflict, e.RunID, e.Fields)
+}
+
+// Unwrap returns ErrRunAttributionDigestConflict.
+func (e *RunAttributionDigestConflictError) Unwrap() error {
+	return ErrRunAttributionDigestConflict
+}
 
 // SeqRange represents an inclusive missing producer sequence range [Start, End]
 // tracked on meter_health.missing_ranges.
@@ -239,6 +304,14 @@ type UsageEvent struct {
 	Anomalous            bool      `json:"anomalous"`
 	ChargedGroupIDs      []string  `json:"chargedGroupIds,omitempty"`
 	RelocatedFromHubID   *string   `json:"relocatedFromHubId,omitempty"`
+
+	// Source provenance persisted at ingest. nil means "not recorded" (rows
+	// ingested before these columns existed, legacy conversions); it is never
+	// equivalent to "", false or 0.
+	InputDerivation   *string `json:"inputDerivation,omitempty"`
+	IdentityAmbiguous *bool   `json:"identityAmbiguous,omitempty"`
+	SourceOccurrence  *int64  `json:"sourceOccurrence,omitempty"`
+	SourceEventID     *string `json:"sourceEventId,omitempty"`
 }
 
 // UsageRollupDaily is one row in usage_rollups_daily. BillingUserID uses ""
@@ -614,10 +687,13 @@ type UsageLedgerStore interface {
 	// ordered by created_at descending (newest first).
 	ListRunAttributionsByAgent(ctx context.Context, agentID string, limit int) ([]*RunAttribution, error)
 
-	// FillRunAttributionDigests fills nil digest/build columns on an existing
-	// run_attribution row (fill-once: WHERE col IS NULL). Returns
-	// ErrRunAttributionDigestConflict if any requested column already holds a
-	// different non-empty value, or ErrNotFound if runID does not exist.
+	// FillRunAttributionDigests fills nil/empty digest/build columns on an
+	// existing run_attribution row (fill-once per field). Non-conflicting unset
+	// fields are written and committed even when another field in upd conflicts
+	// with an already-populated value; conflicting fields are left unchanged and
+	// reported via *RunAttributionDigestConflictError (wrapping
+	// ErrRunAttributionDigestConflict). Returns ErrNotFound if runID does not
+	// exist.
 	FillRunAttributionDigests(ctx context.Context, runID string, upd RunAttributionDigestUpdate) error
 
 	// SetRunAttributionHarnessBuildIfUnset writes harness_build on run_attribution
@@ -728,6 +804,7 @@ type UsageLedgerStore interface {
 
 	UsageRetentionStore
 	UsageBudgetStore
+	UsageAnalyticsExportStore
 }
 
 // UsageExportCursor is the analytics export watermark for usage_events (P8).
@@ -735,10 +812,45 @@ type UsageLedgerStore interface {
 // are eligible for retention deletion; rows newer than the cursor are kept
 // until exported.
 type UsageExportCursor struct {
-	ReceivedAt time.Time
+	ReceivedAt time.Time `json:"received_at"`
 	// EventID is an optional tie-breaker matching the (received_at, event_id)
 	// index. When empty, all rows with received_at <= ReceivedAt are eligible.
-	EventID string
+	EventID string `json:"event_id,omitempty"`
+}
+
+// UsageAnalyticsExportState holds durable state for the Hub analytics exporter's
+// usage_events stream (stored in hub_settings under UsageAnalyticsExportStateSection).
+type UsageAnalyticsExportState struct {
+	// Cursor is the highest (received_at, event_id) durably exported to object
+	// storage. Nil until the first batch has been written and acknowledged.
+	Cursor *UsageExportCursor `json:"cursor,omitempty"`
+	// LastExportAt is the UTC timestamp of the last non-empty object write.
+	LastExportAt *time.Time `json:"last_export_at,omitempty"`
+	// LastObjectKey is the object storage key of the last written batch.
+	LastObjectKey string `json:"last_object_key,omitempty"`
+}
+
+// UsageAnalyticsExportStore defines durable cursor state and commit-order-safe
+// paging queries for exporting usage_events to object storage (P8).
+type UsageAnalyticsExportStore interface {
+	// GetUsageAnalyticsExportState loads the persisted usage_events export state
+	// from hub_settings. Returns a zero-value state (not an error) when no row
+	// exists yet.
+	GetUsageAnalyticsExportState(ctx context.Context) (*UsageAnalyticsExportState, error)
+
+	// SaveUsageAnalyticsExportState persists the usage_events export state in
+	// hub_settings.
+	SaveUsageAnalyticsExportState(ctx context.Context, state *UsageAnalyticsExportState) error
+
+	// ListUsageEventsForExport returns up to limit usage_events rows ordered by
+	// (received_at ASC, event_id ASC) strictly after `after` (when non-nil) and
+	// with received_at <= receivedBefore (commit-order safety lag window).
+	ListUsageEventsForExport(ctx context.Context, after *UsageExportCursor, receivedBefore time.Time, limit int) ([]*UsageEvent, error)
+
+	// OldestUnexportedUsageEventReceivedAt returns the received_at timestamp of
+	// the oldest usage_events row strictly after `after` (ignoring the lag window),
+	// or (nil, nil) when no unexported rows exist.
+	OldestUnexportedUsageEventReceivedAt(ctx context.Context, after *UsageExportCursor) (*time.Time, error)
 }
 
 // UsageRetentionState holds durable state for the Hub DB usage-ledger

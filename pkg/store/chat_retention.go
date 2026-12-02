@@ -105,15 +105,22 @@ type ChatRetentionCounts struct {
 	// Failed counts failed agent messages deleted by the failed-message
 	// purge (messaging.failed_message_retention_days).
 	Failed int64 `json:"failed,omitempty"`
-	// Addressees, Mentions, Stars, Ext and Attachments count the
-	// dependent rows deleted with those messages: message_addressees,
-	// webchat_mention, webchat_message_star, webchat_message_ext and
+	// Addressees, Mentions, Stars, Reactions, ReactionRevs, ReactionEvents,
+	// MessageRecipients, Ext and Attachments count the dependent rows deleted
+	// with those messages: message_addressees, webchat_mention,
+	// webchat_message_star, webchat_message_reaction,
+	// webchat_message_reaction_rev, webchat_reaction_event,
+	// webchat_message_recipient, webchat_message_ext and
 	// webchat_message_attachment (links).
-	Addressees  int64 `json:"addressees,omitempty"`
-	Mentions    int64 `json:"mentions,omitempty"`
-	Stars       int64 `json:"stars,omitempty"`
-	Ext         int64 `json:"ext,omitempty"`
-	Attachments int64 `json:"attachments,omitempty"`
+	Addressees        int64 `json:"addressees,omitempty"`
+	Mentions          int64 `json:"mentions,omitempty"`
+	Stars             int64 `json:"stars,omitempty"`
+	Reactions         int64 `json:"reactions,omitempty"`
+	ReactionRevs      int64 `json:"reaction_revs,omitempty"`
+	ReactionEvents    int64 `json:"reaction_events,omitempty"`
+	MessageRecipients int64 `json:"message_recipients,omitempty"`
+	Ext               int64 `json:"ext,omitempty"`
+	Attachments       int64 `json:"attachments,omitempty"`
 	// UnlinkedAttachments counts attachments left with no message link
 	// by the purge.
 	UnlinkedAttachments int64 `json:"unlinked_attachments,omitempty"`
@@ -134,6 +141,10 @@ func (c *ChatRetentionCounts) Add(o ChatRetentionCounts) {
 	c.Addressees += o.Addressees
 	c.Mentions += o.Mentions
 	c.Stars += o.Stars
+	c.Reactions += o.Reactions
+	c.ReactionRevs += o.ReactionRevs
+	c.ReactionEvents += o.ReactionEvents
+	c.MessageRecipients += o.MessageRecipients
 	c.Ext += o.Ext
 	c.Attachments += o.Attachments
 	c.UnlinkedAttachments += o.UnlinkedAttachments

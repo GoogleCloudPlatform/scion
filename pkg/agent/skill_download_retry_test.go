@@ -347,10 +347,10 @@ func TestInstallOneSkill_RejectedCredentialNamesSource(t *testing.T) {
 		},
 		{
 			name:       "cache hit, ?token= secret",
-			ctx:        installCtx(fakeRejectedToken, map[string]string{"NAMED": "invalid-named-token"}),
+			ctx:        installCtx(fakeRejectedToken, map[string]string{"NAMED": "ghp_invalidNamedToken0000000000000000"}),
 			skill:      skill("gh://owner/repo/s?token=NAMED"),
 			wantSource: "the credential NAMED named by ?token=",
-			token:      "invalid-named-token",
+			token:      "ghp_invalidNamedToken0000000000000000",
 		},
 		{
 			name: "lookup without a source label",

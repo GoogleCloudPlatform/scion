@@ -31,6 +31,8 @@ func TestNewDisabledIsNoop(t *testing.T) {
 	r.AddBytesWritten(ctx, "view", 10)
 	r.IncCapReached(ctx, "view")
 	r.IncPublished(ctx, "agent.status", TriggerHeartbeat)
+	r.IncDropped(ctx, "project.agent.status")
+	r.IncSubscribersEvicted(ctx, EvictReasonConsecutiveDrops)
 }
 
 func collect(t *testing.T, reader *sdkmetric.ManualReader) map[string]metricdata.Metrics {
@@ -118,6 +120,10 @@ func TestRecordedMetricsCarryDocumentedAttributes(t *testing.T) {
 	r.IncPublished(ctx, "agent.status", TriggerHeartbeat)
 	r.IncPublished(ctx, "agent.status", TriggerHeartbeat)
 	r.IncPublished(ctx, "project.created", TriggerChange)
+	r.IncDropped(ctx, "project.agent.status")
+	r.IncDropped(ctx, "project.agent.status")
+	r.IncSubscribersEvicted(ctx, EvictReasonConsecutiveDrops)
+	r.IncSubscribersEvicted(ctx, EvictReasonFullDuration)
 
 	got := collect(t, reader)
 	view := map[string]string{AttrKind: "view"}
@@ -135,6 +141,9 @@ func TestRecordedMetricsCarryDocumentedAttributes(t *testing.T) {
 		{MetricCapReached, map[string]string{AttrKind: "agent-feed"}, 1},
 		{MetricEventsPublished, map[string]string{AttrSubjectClass: "agent.status", AttrTrigger: TriggerHeartbeat}, 2},
 		{MetricEventsPublished, map[string]string{AttrSubjectClass: "project.created", AttrTrigger: TriggerChange}, 1},
+		{MetricEventsDropped, map[string]string{AttrSubjectClass: "project.agent.status"}, 2},
+		{MetricSubscribersEvicted, map[string]string{AttrReason: EvictReasonConsecutiveDrops}, 1},
+		{MetricSubscribersEvicted, map[string]string{AttrReason: EvictReasonFullDuration}, 1},
 	}
 	for _, c := range cases {
 		m, ok := got[c.name]

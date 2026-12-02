@@ -74,6 +74,10 @@ type PodmanRuntime struct {
 
 	hostGatewayOnce      sync.Once
 	hostGatewaySupported bool
+
+	// gitSSHDirs tracks host tmpfs staging directories by container ID/name so
+	// Stop and Delete remove them promptly.
+	gitSSHDirs hostGitSSHTracker
 }
 
 // NewPodmanRuntime creates a new PodmanRuntime after verifying that the podman
@@ -583,6 +587,21 @@ func (r *PodmanRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 	}
 	config.RuntimeName = r.Name()
 
+	var hostGitSSHDir string
+	if hasGitSSH(config.GitSSH) {
+		var err error
+		hostGitSSHDir, err = stageHostGitSSHDir(r.Name(), config.GitSSH)
+		if err != nil {
+			return "", err
+		}
+		config.gitSSHHostStagingDir = hostGitSSHDir
+		defer func() {
+			if hostGitSSHDir != "" {
+				_ = os.RemoveAll(hostGitSSHDir)
+			}
+		}()
+	}
+
 	// Capture host.containers.internal loopback intent before
 	// filterPodmanExtraHosts may drop host.containers.internal:host-gateway on
 	// Podman < 4.7.
@@ -730,6 +749,10 @@ func (r *PodmanRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 			return "", fmt.Errorf("metadata network setup failed: %w", err)
 		}
 	}
+	if hostGitSSHDir != "" {
+		r.gitSSHDirs.Track(id, config.Name, hostGitSSHDir)
+		hostGitSSHDir = ""
+	}
 	reportContainerCreated(hooks, config.Name, id)
 	return id, nil
 }
@@ -741,6 +764,7 @@ var podmanContainerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // Stop stops the container ref.ID. The engine container ID is already
 // unique per run, so ref.RunID needs no further check here.
 func (r *PodmanRuntime) Stop(ctx context.Context, ref RunRef) error {
+	defer r.gitSSHDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
 	args := append([]string{"stop"}, stopTimeoutArgs(ref)...)
 	out, err := runSimpleCommand(ctx, r.Command, append(args, ref.ID)...)
 	if err != nil && out != "" {
@@ -756,6 +780,7 @@ func (r *PodmanRuntime) Stop(ctx context.Context, ref RunRef) error {
 // netns-setup containers labelled for it. The engine container ID is already
 // unique per run, so ref.RunID needs no further check here.
 func (r *PodmanRuntime) Delete(ctx context.Context, ref RunRef) error {
+	r.gitSSHDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
 	removeNetnsSetupContainers(ctx, r.Command, ref.ID)
 	_, err := runSimpleCommand(ctx, r.Command, "rm", "-f", ref.ID)
 	return err
@@ -1010,7 +1035,11 @@ func (r *PodmanRuntime) ExecWithStdin(ctx context.Context, id string, cmd []stri
 	args := append([]string{"exec", "-i"}, r.execUserArgs()...)
 	args = append(args, id)
 	args = append(args, cmd...)
-	return runSimpleCommandWithStdin(ctx, stdin, r.Command, args...)
+	out, err := runSimpleCommandWithStdin(ctx, stdin, r.Command, args...)
+	// Classify only strictly pre-start not-found errors as
+	// ErrContainerNotFound; mid-exec removals ("found in database") pass
+	// through unchanged (ptone/scion#10631).
+	return out, podmanExecStdinNotFound.classifyExecErr(ctx, err, out, id, r.List)
 }
 
 // GetWorkspacePath returns the host path to the container's /workspace mount.

@@ -121,9 +121,12 @@ func runRealTmuxDelayedReader(t *testing.T, nonce, initRunContent string, timing
 			}}, nil
 		},
 		ExecFunc: func(ctx context.Context, id string, cmd []string) (string, error) {
-			if cmd[0] == "sh" {
+			if len(cmd) > 0 && cmd[0] == "sh" {
 				out, err := exec.CommandContext(ctx, "sh", "-c", rewriteProbe(cmd[2])).CombinedOutput()
 				return string(out), err
+			}
+			if len(cmd) > 0 && cmd[0] == "sciontool" {
+				return "", exec.ErrNotFound
 			}
 			return runTmux(nil, cmd[1:]...)
 		},

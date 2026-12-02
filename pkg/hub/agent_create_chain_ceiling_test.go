@@ -372,7 +372,7 @@ func TestAgentCreateDeliverIDs_MultiHop(t *testing.T) {
 		parent := devCreatedChild(t, mf, "chain-multi-dev-p")
 		token, err := mf.srv.issueAgentTokenForTest(context.Background(), parent)
 		require.NoError(t, err)
-		mf.srv.authzService.setDevLocalAuthorityEnabled(false)
+		mf.srv.setDevLocalAuthorityEnabled(false)
 
 		writesBefore := countCreateWrites(t, mf.store, mf.projectID)
 		rec := doRequestWithAgentToken(t, mf.srv, http.MethodPost, "/api/v1/projects/"+mf.projectID+"/agents",
@@ -403,7 +403,7 @@ func TestParentDeliverEligibility_SourceNotAllowedGivesNone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, sortedUniqueIDs(hubDeliveryPermissionList), sortedUniqueIDs(ids), "dev-local authority on")
 
-	mf.srv.authzService.setDevLocalAuthorityEnabled(false)
+	mf.srv.setDevLocalAuthorityEnabled(false)
 	ids, err = mf.srv.authzService.parentDeliverEligibility(ctx, parent)
 	assert.NoError(t, err)
 	assert.Nil(t, ids)

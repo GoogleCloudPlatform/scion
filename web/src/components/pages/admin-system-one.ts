@@ -2055,6 +2055,7 @@ export class ScionPageAdminSystemOne extends LitElement {
     const notes = ev?.notes ?? [];
     const modelUnreported = notes.includes('model_unreported') || !ev?.resolved_model;
     const modelAliasReported = notes.includes('model_alias_reported');
+    const servedVersionMismatch = notes.includes('served_version_mismatch');
     const usageUnreported = notes.includes('usage_unreported') || !ev?.usage;
 
     const badgeVariant =
@@ -2094,7 +2095,9 @@ export class ScionPageAdminSystemOne extends LitElement {
           <div class="detail-value mono">
             ${modelUnreported
               ? 'Model unreported'
-              : `${ev?.resolved_model}${modelAliasReported ? ' (alias)' : ''}`}
+              : `${ev?.resolved_model}${modelAliasReported ? ' (alias)' : ''}`}${servedVersionMismatch
+              ? ' (served version mismatch — batching reverted)'
+              : ''}
           </div>
 
           <div class="detail-label">Token Usage</div>

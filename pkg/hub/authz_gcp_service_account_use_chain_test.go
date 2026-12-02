@@ -134,8 +134,8 @@ func TestMissingOwnEdgeNotHubAttestedDeniesGCPServiceAccountUse(t *testing.T) {
 	d := authz.applyResourceParentCeiling(context.Background(), m, unattested, gcpUseResource(saX), allowed)
 	requireUseDeniedWithCause(t, d, "")
 	require.Equal(t, missingEdgeReason(agentID), d.Reason)
-	require.NotNil(t, d.parentProof)
-	assert.Equal(t, ParentProofKindParentPermission, d.parentProof.Kind, "the chain-deny proof names its kind")
+	require.NotNil(t, d.ParentProof())
+	assert.Equal(t, ParentProofKindParentPermission, d.ParentProof().Kind, "the chain-deny proof names its kind")
 }
 
 // seedDevLocalDelegationEdge records delegateID's edge from the
@@ -197,8 +197,8 @@ func TestDevLocalEdgeProvenanceGCPServiceAccountUse(t *testing.T) {
 		{"ancestor edge, another delegator", true, false, true, false, devLocalOtherDelegatorReason},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			authz, s := authzTestSetup(t)
-			authz.setDevLocalAuthorityEnabled(tc.devEnabled)
+			authz, s, setDevLocal := authzTestSetupWithDevLocal(t)
+			setDevLocal(tc.devEnabled)
 			saX := tid("devlocal-use-sa")
 			agentID, projectID := tid("devlocal-use-agent"), tid("devlocal-use-project")
 			parentID := tid("devlocal-use-parent")

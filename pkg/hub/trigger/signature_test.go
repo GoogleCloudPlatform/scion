@@ -54,6 +54,9 @@ func TestVerifyScionV1SignatureWithWindow(t *testing.T) {
 }
 
 func TestSourceReplayProtected(t *testing.T) {
+	RegisterTestSourceKind(t, store.TriggerSourceKindGitHub, SourceKindPolicy{
+		ReplayProtected: true,
+	})
 	cases := []struct {
 		name       string
 		sourceKind string
@@ -132,6 +135,9 @@ func TestSourceReplayProtected(t *testing.T) {
 }
 
 func TestFireReplaySafe(t *testing.T) {
+	RegisterTestSourceKind(t, store.TriggerSourceKindGitHub, SourceKindPolicy{
+		ReplayProtected: true,
+	})
 	cases := []struct {
 		name       string
 		sourceKind string

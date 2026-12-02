@@ -615,9 +615,14 @@ func (s *Server) postProcessWatchEvents(ctx context.Context, authorizedConv *sto
 		}
 	}
 	s.noteDeferredAttachments(ctx, msgs)
+	s.noteMessageEditedAt(ctx, msgs)
+	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), msgs)
 	for i := range events {
 		if events[i].Data != nil {
 			events[i].Data.DeferredAttachments = msgs[i].DeferredAttachments
+			events[i].Data.EditedAt = msgs[i].EditedAt
+			events[i].Data.Reactions = msgs[i].Reactions
+			events[i].Data.ReactionEvent = msgs[i].ReactionEvent
 		}
 	}
 }

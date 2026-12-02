@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1327,6 +1328,48 @@ func TestListCmd_RelationshipFlagsNoOptDefVal(t *testing.T) {
 		require.NotNilf(t, f, "list command should have a --%s flag", name)
 		assert.Equalf(t, scopeInferSentinel, f.NoOptDefVal,
 			"--%s should have NoOptDefVal set to the sentinel so bare usage works", name)
+	}
+}
+
+func TestListCmd_FlagUsagesClean(t *testing.T) {
+	usages := listCmd.Flags().FlagUsages()
+	assert.NotContains(t, usages, "\x00", "FlagUsages must not contain NUL bytes")
+	assert.Contains(t, usages, `--descendants string[="<inferred>"]`)
+	assert.Contains(t, usages, `--ancestors string[="<inferred>"]`)
+	assert.Contains(t, usages, `--lineage string[="<inferred>"]`)
+}
+
+func TestListCmd_RelationshipFlagParsing_BareAndExplicit(t *testing.T) {
+	for _, flagName := range []string{"descendants", "ancestors", "lineage"} {
+		t.Run("bare --"+flagName, func(t *testing.T) {
+			t.Setenv("SCION_CLI_MODE", "agent")
+			t.Setenv("SCION_AGENT_ID", "agent-self-123")
+			var val string
+			c := &cobra.Command{Use: "test"}
+			c.Flags().StringVar(&val, flagName, "", "")
+			c.Flags().Lookup(flagName).NoOptDefVal = scopeInferSentinel
+			require.NoError(t, c.ParseFlags([]string{"--" + flagName}))
+			assert.Equal(t, scopeInferSentinel, val)
+
+			agentRef, userID, err := resolveRelationshipReference(context.Background(), nil, val)
+			require.NoError(t, err)
+			assert.Equal(t, "agent-self-123", agentRef)
+			assert.Empty(t, userID)
+		})
+
+		t.Run("explicit --"+flagName+"=value", func(t *testing.T) {
+			var val string
+			c := &cobra.Command{Use: "test"}
+			c.Flags().StringVar(&val, flagName, "", "")
+			c.Flags().Lookup(flagName).NoOptDefVal = scopeInferSentinel
+			require.NoError(t, c.ParseFlags([]string{"--" + flagName + "=target-agent"}))
+			assert.Equal(t, "target-agent", val)
+
+			agentRef, userID, err := resolveRelationshipReference(context.Background(), nil, val)
+			require.NoError(t, err)
+			assert.Equal(t, "target-agent", agentRef)
+			assert.Empty(t, userID)
+		})
 	}
 }
 

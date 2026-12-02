@@ -53,6 +53,9 @@ type Planned struct {
 	EndReason  string
 	ErrorCode  string
 	DeleteMode string
+	// Activity and PreviousActivity are set on activity_changed.
+	Activity         string
+	PreviousActivity string
 	// LaunchOwner is set on launch_accepted.
 	LaunchOwner string
 	// Gap is set on resynced(unobserved_change).
@@ -187,8 +190,9 @@ type Facts struct {
 	Cause Cause
 	Hint  Hint
 
-	BeforePhase, AfterPhase string
-	BeforeRunID, AfterRunID string
+	BeforePhase, AfterPhase       string
+	BeforeActivity, AfterActivity string
+	BeforeRunID, AfterRunID       string
 	// Generations of the two rows.
 	BeforeGeneration, AfterGeneration int
 	// AfterReincarnationInFlight: the committed row's reincarnation state
@@ -254,10 +258,11 @@ var transitionOrder = map[string]int{
 	telemetrycontract.TransitionMetadataChanged: 6,
 	telemetrycontract.TransitionReincarnated:    7,
 	telemetrycontract.TransitionStarted:         8,
-	telemetrycontract.TransitionLaunchFailed:    9,
-	telemetrycontract.TransitionStopped:         10,
-	telemetrycontract.TransitionHalted:          11,
-	telemetrycontract.TransitionDeleted:         12,
+	telemetrycontract.TransitionActivityChanged: 9,
+	telemetrycontract.TransitionLaunchFailed:    10,
+	telemetrycontract.TransitionStopped:         11,
+	telemetrycontract.TransitionHalted:          12,
+	telemetrycontract.TransitionDeleted:         13,
 }
 
 func orderKey(p Planned) int {
@@ -516,9 +521,10 @@ func Derive(f Facts) Plan {
 	}
 	f.finishMetadata(&plan)
 
-	// Step 3 (hints), else step 4 (phase rules).
+	// Step 3 (hints), else step 4 (phase rules + running activity transitions).
 	if !f.deriveHint(&plan, s) {
 		f.derivePhase(&plan, s)
+		f.deriveActivity(&plan)
 	}
 	return finish(f, plan)
 }
@@ -717,6 +723,38 @@ func (f Facts) derivePhase(plan *Plan, s bool) {
 	case ap == groupWind: // P11
 	case ap == groupPre: // P12
 	}
+}
+
+// isEmittedActivity reports whether entering activity emits an
+// activity_changed lifecycle event. Only low-frequency milestone activities
+// are emitted (currently telemetrycontract.ActivityCompleted) to avoid
+// flooding the lifecycle outbox, cursor table, and analytics log with
+// high-frequency working/thinking/executing/idle/blocked churn.
+func isEmittedActivity(activity string) bool {
+	return activity == telemetrycontract.ActivityCompleted
+}
+
+// deriveActivity emits activity_changed on status writes when a running
+// agent's activity transitions into an emitted milestone activity.
+// PreviousActivity is populated only when the prior stored activity is a
+// valid state.Activity value; unvalidated free-text values are omitted.
+func (f Facts) deriveActivity(plan *Plan) {
+	if f.Op != store.AgentWriteStatus || groupOf(f.AfterPhase) != groupRun {
+		return
+	}
+	if f.AfterActivity == f.BeforeActivity || !isEmittedActivity(f.AfterActivity) {
+		return
+	}
+	prev := ""
+	if state.Activity(f.BeforeActivity).IsValid() {
+		prev = f.BeforeActivity
+	}
+	plan.Events = append(plan.Events, Planned{
+		Transition:       telemetrycontract.TransitionActivityChanged,
+		Row:              RowAfter,
+		Activity:         f.AfterActivity,
+		PreviousActivity: prev,
+	})
 }
 
 // generationTag is the incarnation a new segment of the committed row's

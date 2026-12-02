@@ -948,3 +948,145 @@ func assertKeptForResend(t *testing.T, path string, attempts int) {
 		t.Fatalf("a terminal_pending record must carry no clean-up scope: %s", raw)
 	}
 }
+
+type ctxBlockingCleanupManager struct {
+	*recFakeManager
+	cleanupStarted   chan struct{}
+	cleanupCancelled chan struct{}
+	cleanupRelease   chan struct{}
+	startOnce        sync.Once
+	cancelOnce       sync.Once
+}
+
+func (m *ctxBlockingCleanupManager) CleanupLaunch(ctx context.Context, handles []agent.ResourceHandle) error {
+	m.startOnce.Do(func() { close(m.cleanupStarted) })
+	<-ctx.Done()
+	m.cancelOnce.Do(func() { close(m.cleanupCancelled) })
+	if m.cleanupRelease != nil {
+		<-m.cleanupRelease
+	}
+	return ctx.Err()
+}
+
+// TestDrainLaunches_CancelsRecoveryCleanupAndWaitsForExit covers D3
+// (ptone/scion#10605): DrainLaunches cancels recoveryCtx (which cancels
+// cleanupLaunchResources and cleanupLaunchFiles) and waits (bounded) on
+// launchDrain.recoveryWG so recovery goroutines exit and release dead-instance
+// journal flocks before DrainLaunches returns.
+func TestDrainLaunches_CancelsRecoveryCleanupAndWaitsForExit(t *testing.T) {
+	t.Run("cleanupLaunchResources cancelled and DrainLaunches waits for recoveryWG", func(t *testing.T) {
+		mgr := &ctxBlockingCleanupManager{
+			recFakeManager:   newRecFakeManager(),
+			cleanupStarted:   make(chan struct{}),
+			cleanupCancelled: make(chan struct{}),
+			cleanupRelease:   make(chan struct{}),
+		}
+		srv, _ := newAsyncTestServer(t, mgr)
+		jr := launchingRecord("L-d3-res")
+		jr.State = journalCleanupPending.String()
+		jr.CleanupScope = cleanupScopeResources
+		path := writeDeadRecord(t, srv, jr)
+
+		srv.recoverLaunches()
+		select {
+		case <-mgr.cleanupStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("recovery CleanupLaunch never started")
+		}
+
+		drainDone := make(chan struct{})
+		go func() {
+			srv.DrainLaunches(context.Background(), 5*time.Second)
+			close(drainDone)
+		}()
+
+		// CleanupLaunch's context must be cancelled promptly by DrainLaunches.
+		select {
+		case <-mgr.cleanupCancelled:
+		case <-time.After(2 * time.Second):
+			close(mgr.cleanupRelease)
+			t.Fatal("recovery CleanupLaunch context was not cancelled by DrainLaunches")
+		}
+
+		// DrainLaunches must still be waiting on recoveryWG while cleanupRelease is held.
+		select {
+		case <-drainDone:
+			close(mgr.cleanupRelease)
+			t.Fatal("DrainLaunches returned before recovery goroutine exited")
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		close(mgr.cleanupRelease)
+		select {
+		case <-drainDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("DrainLaunches did not return after recovery goroutine exited")
+		}
+
+		// The dead-instance flock must be released by the time DrainLaunches returns.
+		lock, err := lockJournalInstance(srv.launchJournal.root, deadInstance, false)
+		if err != nil {
+			t.Fatalf("dead-instance journal lock still held after DrainLaunches returned: %v", err)
+		}
+		unlockJournalInstance(lock)
+
+		// Because shutdown interrupted recovery, the journal record stays on disk for the next boot.
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("expected journal record to remain on disk after shutdown interruption: %v", err)
+		}
+	})
+
+	t.Run("cleanupLaunchFiles respects recoveryCtx while waiting on agent files lock", func(t *testing.T) {
+		mgr := newRecFakeManager()
+		srv, _ := newAsyncTestServer(t, mgr)
+		srv.agentFilesLockWait = 10 * time.Second
+
+		projectDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(projectDir, ".scion", "agents", "agent-d3-files"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeLaunchMarker(projectDir, false, "agent-d3-files", "L-d3-files"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold the agent files lock so recovery's cleanupLaunchFiles blocks on lockAgentFiles.
+		unlock, err := srv.lockAgentFiles(context.Background(), projectDir, "agent-d3-files")
+		if err != nil {
+			t.Fatalf("lockAgentFiles: %v", err)
+		}
+		defer unlock()
+
+		jr := launchingRecord("L-d3-files")
+		jr.State = journalCleanupPending.String()
+		jr.AgentName = "agent-d3-files"
+		jr.Slug = "agent-d3-files"
+		jr.ProjectPath = projectDir
+		jr.RunID = ""
+		jr.Handles = nil
+		path := writeDeadRecord(t, srv, jr)
+
+		srv.recoverLaunches()
+		// Wait until recovery holds the dead-instance flock and has entered recoveryNameCleanup.
+		if !waitUntil(t, 2*time.Second, func() bool {
+			return srv.launchRegistry.anyInFlight(jr.key())
+		}) {
+			t.Fatal("recovery never entered recoveryNameCleanup")
+		}
+
+		start := time.Now()
+		srv.DrainLaunches(context.Background(), 3*time.Second)
+		if elapsed := time.Since(start); elapsed >= 2*time.Second {
+			t.Fatalf("DrainLaunches took %v; cleanupLaunchFiles did not cancel promptly on recoveryCtx", elapsed)
+		}
+
+		// The dead-instance flock must be released and the journal record preserved.
+		lock, err := lockJournalInstance(srv.launchJournal.root, deadInstance, false)
+		if err != nil {
+			t.Fatalf("dead-instance journal lock still held after DrainLaunches: %v", err)
+		}
+		unlockJournalInstance(lock)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("expected journal record to remain on disk: %v", err)
+		}
+	})
+}

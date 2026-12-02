@@ -113,7 +113,7 @@ func TestWebChatStore_Postgres_MessagesInOtherSchema(t *testing.T) {
 
 	const messagesDDL = `CREATE TABLE %s.messages (
     id uuid PRIMARY KEY, created timestamptz NOT NULL, channel text, thread_id text,
-    conversation_id uuid, conversation_seq bigint,
+    conversation_id uuid, conversation_seq bigint, type text NOT NULL DEFAULT 'chat',
     project_id text, msg text, sender text, sender_id text, recipient text, recipient_id text)`
 	// The columns the store's conversation statements use (the real table
 	// is created by the Ent migration).

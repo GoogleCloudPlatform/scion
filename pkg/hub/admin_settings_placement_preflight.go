@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -82,7 +83,7 @@ var placementPreflightTimeout = 10 * time.Second
 func (s *Server) placementPreflight(ctx context.Context, ops *OperationalSettings) (view *PlacementPreflightView) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("GET server-config: placement pre-upgrade report failed", "panic", r)
+			slog.Error("GET server-config: placement pre-upgrade report failed", "panic_type", fmt.Sprintf("%T", r))
 			view = placementPreflightView(config.SettingsPlacementReport{Unreadable: true},
 				config.PlacementPreflightReport{RecordsUnreadable: true})
 		}
@@ -92,7 +93,11 @@ func (s *Server) placementPreflight(ctx context.Context, ops *OperationalSetting
 			config.PlacementPreflightReport{RecordsUnreadable: true})
 	}
 	snap := ops.Snapshot()
-	settings := config.ScanSettingsPlacement(snap.Runtimes, snap.Profiles)
+	scan := config.ScanSettingsPlacement
+	if s.scanSettingsPlacementFn != nil {
+		scan = s.scanSettingsPlacementFn
+	}
+	settings := scan(snap.Runtimes, snap.Profiles)
 	for _, section := range []string{"runtimes", "profiles"} {
 		raw, ok := ops.rawSection(section)
 		if !ok {
@@ -171,7 +176,7 @@ func placementConfiguredRuntimes(ops *OperationalSettings) func(string) bool {
 func (s *Server) scanColocatedPlacement(ctx context.Context, brokerID, globalDir string, policy agent.PlacementPolicyFunc) (agents config.PlacementPreflightReport) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("GET server-config: placement pre-upgrade scan failed", "panic", r)
+			slog.Error("GET server-config: placement pre-upgrade scan failed", "panic_type", fmt.Sprintf("%T", r))
 			agents = config.PlacementPreflightReport{RecordsUnreadable: true}
 		}
 	}()

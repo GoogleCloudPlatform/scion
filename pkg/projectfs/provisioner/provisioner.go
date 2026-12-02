@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -114,6 +115,7 @@ type SharedWorkspace struct {
 	// SSH identity reaches only an SSH clone bound to CloneSSHRemote (D11).
 	CloneSSHIdentity *util.SSHIdentity
 	CloneSSHRemote   string
+	CloneProvider    scm.Provider
 }
 
 // ProvisionSharedWorkspace provisions a project's shared-plain workspace on
@@ -176,6 +178,7 @@ func (p Provisioner) ProvisionSharedWorkspace(in SharedWorkspace) (createdRoot b
 		CloneTokenRemote: in.CloneTokenRemote,
 		CloneSSHIdentity: in.CloneSSHIdentity,
 		CloneSSHRemote:   in.CloneSSHRemote,
+		CloneProvider:    in.CloneProvider,
 		HostGitHardened:  true,
 		NFSUID:           provision.DefaultOwnerID(l.UID),
 		NFSGID:           provision.DefaultOwnerID(l.GID),

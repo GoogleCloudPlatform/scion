@@ -178,7 +178,7 @@ func TestListMessagesExcludeTypeAndSkipCount(t *testing.T) {
 		msg.CreatedAt = time.Now().Add(time.Duration(i) * time.Second)
 		require.NoError(t, s.CreateMessage(ctx, msg))
 	}
-	filter := store.MessageFilter{ExcludeType: "mention"}
+	filter := store.MessageFilter{ExcludeTypes: []string{"mention"}}
 	page, err := s.ListMessages(ctx, filter, store.ListOptions{Limit: 1, SkipTotalCount: true})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)

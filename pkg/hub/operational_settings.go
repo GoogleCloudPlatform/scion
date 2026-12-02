@@ -146,6 +146,7 @@ type Layer1Snapshot struct {
 	TelemetryEnforced            bool
 	TelemetryEnforcedInvalid     bool
 	TrajectoryAllowProjectOptOut *bool
+	AnalyticsExport              *opsettings.TelemetryAnalyticsExportSettings
 	TelemetryConfig              *config.V1TelemetryConfig
 
 	// Auto-expose ports
@@ -368,6 +369,9 @@ type OperationalSettings struct {
 	// stopPropagation cancels the propagation goroutines (subscriber + poll ticker).
 	stopPropagation context.CancelFunc
 	propagationWg   sync.WaitGroup
+
+	// profileRefWorkerFn overrides server.runProfileReferenceWorker in tests.
+	profileRefWorkerFn func(context.Context)
 
 	// revision is the highest operational-settings revision
 	// (store.HubSettingsRevisionSection) seen by Refresh, Update or
@@ -783,6 +787,14 @@ func (o *OperationalSettings) Snapshot() Layer1Snapshot {
 			if ts.Trajectory != nil {
 				snap.TrajectoryAllowProjectOptOut = copyBoolPtr(ts.Trajectory.AllowProjectOptOut)
 			}
+			if ts.AnalyticsExport != nil {
+				aeCopy := *ts.AnalyticsExport
+				if ts.AnalyticsExport.BatchSize != nil {
+					bs := *ts.AnalyticsExport.BatchSize
+					aeCopy.BatchSize = &bs
+				}
+				snap.AnalyticsExport = &aeCopy
+			}
 			if resolved, err := ts.Resolve(); err != nil {
 				slog.Error("operational settings: ignoring invalid telemetry.enforced in DB row", "error", err)
 				if ts.Enforced {
@@ -939,6 +951,19 @@ func (o *OperationalSettings) updateInternal(
 	origin string,
 	skipAgentLimitsCrossSection bool,
 ) (int64, bool, error) {
+	return o.updateInternalWithTxHook(ctx, section, doc, updatedBy, expectedRevision, origin, skipAgentLimitsCrossSection, nil)
+}
+
+func (o *OperationalSettings) updateInternalWithTxHook(
+	ctx context.Context,
+	section string,
+	doc json.RawMessage,
+	updatedBy string,
+	expectedRevision int64,
+	origin string,
+	skipAgentLimitsCrossSection bool,
+	txHook func(ctx context.Context, tx store.Store) error,
+) (int64, bool, error) {
 	if err := o.checkWriteGuard(ctx, section); err != nil {
 		return 0, false, err
 	}
@@ -957,7 +982,24 @@ func (o *OperationalSettings) updateInternal(
 		}
 	}
 
-	result, err := o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+	var result *store.HubSetting
+	var err error
+	if txHook != nil {
+		if txStore, ok := o.store.(store.Store); ok {
+			err = txStore.WithTx(ctx, func(tx store.Store) error {
+				var uErr error
+				result, uErr = tx.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+				if uErr != nil {
+					return uErr
+				}
+				return txHook(ctx, tx)
+			})
+		} else {
+			result, err = o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+		}
+	} else {
+		result, err = o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+	}
 	if err != nil {
 		return 0, false, err
 	}
@@ -1228,7 +1270,7 @@ func (o *OperationalSettings) StartPropagation(ctx context.Context, server *Serv
 		defer unsub()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("Settings propagation subscription loop panicked — propagation stopped on this replica", "panic", r)
+				slog.Error("Settings propagation subscription loop panicked — propagation stopped on this replica", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		o.runSubscriptionLoop(propCtx, ch, server)
@@ -1240,22 +1282,26 @@ func (o *OperationalSettings) StartPropagation(ctx context.Context, server *Serv
 		defer o.propagationWg.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("Settings propagation poll backstop panicked — propagation stopped on this replica", "panic", r)
+				slog.Error("Settings propagation poll backstop panicked — propagation stopped on this replica", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		o.runPollBackstop(propCtx, server)
 	}()
 
 	// --- Built-in profile reference counts (ptone/scion#5113) ---
+	profileRefWorker := server.runProfileReferenceWorker
+	if o.profileRefWorkerFn != nil {
+		profileRefWorker = o.profileRefWorkerFn
+	}
 	o.propagationWg.Add(1)
 	go func() {
 		defer o.propagationWg.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("Built-in profile reference worker panicked — reference counts stopped on this replica", "panic", r)
+				slog.Error("Built-in profile reference worker panicked — reference counts stopped on this replica", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
-		server.runProfileReferenceWorker(propCtx)
+		profileRefWorker(propCtx)
 	}()
 
 	// --- Reconnect refresh callback (§3.6 reconnect) ---
@@ -1920,6 +1966,14 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		applied = append(applied, "telemetry_trajectory_allow_project_opt_out")
 	}
 	s.config.TrajectoryAllowProjectOptOut = trajectoryAllowOptOut
+	analyticsExport := s.config.AnalyticsExport
+	if snap.FromOperationalSettings {
+		analyticsExport = snap.AnalyticsExport
+	}
+	if !reflect.DeepEqual(s.config.AnalyticsExport, analyticsExport) {
+		applied = append(applied, "telemetry_analytics_export")
+	}
+	s.config.AnalyticsExport = analyticsExport
 	telemetryConfig := s.config.TelemetryConfig
 	if snap.TelemetryConfig != nil {
 		telemetryConfig = config.ConvertV1TelemetryToAPI(snap.TelemetryConfig)
@@ -2118,6 +2172,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	// the role definition (and fall back with a warning if missing/ineligible).
 	// When the experiment is off, normalize anything other than member/viewer
 	// to member (design D6). "" stays unset here (clear semantics).
+	prevDefaultRole := s.config.DefaultUserRole
 	defaultRole := snap.DefaultUserRole
 	if defaultRole != "" && !s.experimentEnabled(experiments.CustomDefaultUserRole) {
 		if n := normalizedDefaultRole(defaultRole); n != defaultRole {
@@ -2133,6 +2188,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		s.config.DefaultUserRole = ""
 		applied = append(applied, "default_user_role")
 	}
+	defaultRoleChanged := s.config.DefaultUserRole != prevDefaultRole
 
 	// GitHub App non-sensitive config. In a DB-backed snapshot without an
 	// app_id the startup values are used, so clearing the section reverts
@@ -2513,11 +2569,16 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		"secrets.backend",
 	}
 
-	// hub.lifecycle_events, hub.triggers, and tokenomics.usage_ledger are read on every apply.
+	// hub.lifecycle_events, hub.triggers, and tokenomics.usage_ledger are read on every apply;
+	// hub-members default role is reconciled only when the effective default_user_role changed
+	// (including when hub.custom_default_user_role toggles a custom role on or off).
 	s.reconcileLifecycleEvents(context.Background())
 	s.reconcileTriggerDrainer(context.Background())
 	s.reconcileUsageLedgerAsync(context.Background())
 	s.reconcileTokenBudgets(context.Background())
+	if defaultRoleChanged {
+		s.reconcileHubMembersDefaultRole(context.Background())
+	}
 
 	return map[string]interface{}{
 		"applied":          applied,

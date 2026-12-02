@@ -84,6 +84,10 @@ type ProjectVisitor struct {
 	Email string `json:"email,omitempty"`
 	// Subject is the issuer subject for a workload visitor; empty for persons.
 	Subject string `json:"subject,omitempty"`
+	// WorkloadClass is the workload class ("service" or "agent") derived from
+	// the workload's trusted issuer when currently accepted; empty for persons
+	// or when the issuer is no longer configured.
+	WorkloadClass string `json:"workloadClass,omitempty"`
 	// DisplayName is the account's display name.
 	DisplayName string `json:"displayName,omitempty"`
 	Issuer      string `json:"issuer"`
@@ -263,6 +267,20 @@ func (s *Server) handleListProjectVisitors(w http.ResponseWriter, r *http.Reques
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	var workloadIDs []string
+	for _, b := range bindings {
+		if u, ok := users[b.PrincipalID]; ok && u.IsFederatedWorkload() {
+			workloadIDs = append(workloadIDs, u.ID)
+		}
+	}
+	var workloadSubjects map[string]string
+	if len(workloadIDs) > 0 {
+		workloadSubjects, err = s.store.GetFederationSubjectsByUserIDs(ctx, workloadIDs)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+	}
 	resp := ListProjectVisitorsResponse{Visitors: make([]ProjectVisitor, 0, len(bindings))}
 	for _, b := range bindings {
 		u, ok := users[b.PrincipalID]
@@ -271,11 +289,7 @@ func (s *Server) handleListProjectVisitors(w http.ResponseWriter, r *http.Reques
 		}
 		var subject string
 		if u.IsFederatedWorkload() {
-			subject, err = federationSubjectOf(ctx, s.store, u.ID)
-			if err != nil {
-				writeErrorFromErr(w, err, "")
-				return
-			}
+			subject = workloadSubjects[u.ID]
 		}
 		resp.Visitors = append(resp.Visitors, s.projectVisitorResponse(u, b, subject))
 	}
@@ -793,7 +807,11 @@ func projectVisitorView(u *store.User, rb *store.RoleBinding, subject string) Pr
 func (s *Server) projectVisitorResponse(u *store.User, rb *store.RoleBinding, subject string) ProjectVisitor {
 	v := projectVisitorView(u, rb, subject)
 	if u.IsFederatedWorkload() {
-		_, _, v.IssuerAccepted = s.federatedWorkloadIssuer(v.Issuer)
+		_, class, accepted := s.federatedWorkloadIssuer(v.Issuer)
+		v.IssuerAccepted = accepted
+		if accepted {
+			v.WorkloadClass = string(class)
+		}
 	} else {
 		_, v.IssuerAccepted = s.visitorGrantIssuer(v.Issuer)
 	}

@@ -19,11 +19,16 @@ package entadapter
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,12 +99,12 @@ func TestLatestMessagesByConversationIDs_MatchesListMessages(t *testing.T) {
 	// A shared thread ID across conversations must not leak between them.
 	seedLatestMessageMix(t, s, keys, func(m *store.Message, k string) { m.ConversationID = k; m.ThreadID = "shared" })
 
-	opts := store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
+	opts := store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention}}
 	got, err := s.LatestMessagesByConversationIDs(ctx, keys, opts)
 	require.NoError(t, err)
 	for _, k := range keys {
 		want, err := s.ListMessages(ctx, store.MessageFilter{Channel: opts.Channel,
-			ExcludeType: opts.ExcludeType, ConversationID: k}, store.ListOptions{Limit: 1, SkipTotalCount: true})
+			ExcludeTypes: opts.ExcludeTypes, ConversationID: k}, store.ListOptions{Limit: 1, SkipTotalCount: true})
 		require.NoError(t, err)
 		if len(want.Items) == 0 {
 			assert.NotContains(t, got, k)
@@ -113,6 +118,226 @@ func TestLatestMessagesByConversationIDs_MatchesListMessages(t *testing.T) {
 
 	_, err = s.LatestMessagesByConversationIDs(ctx, []string{"not-a-uuid"}, opts)
 	assert.Error(t, err, "a malformed conversation ID is rejected, as ListMessages rejects it")
+}
+
+// TestLatestMessagesByConversationIDs_InterleavedMentions verifies that
+// interleaved mention rows (before, between, after, and sharing the exact
+// timestamp of non-mention messages) never shadow or displace the latest
+// non-mention message in each conversation (ptone/scion#10548).
+func TestLatestMessagesByConversationIDs_InterleavedMentions(t *testing.T) {
+	s := newTestMessageStore(t)
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+
+	add := func(convID, channel, kind, body string, at time.Time) string {
+		m := &store.Message{
+			ID:             uuid.NewString(),
+			ProjectID:      projectID,
+			ConversationID: convID,
+			Sender:         "agent:a",
+			Recipient:      "user:u",
+			RecipientID:    "u",
+			Msg:            body,
+			Type:           kind,
+			Channel:        channel,
+			CreatedAt:      at,
+		}
+		require.NoError(t, s.CreateMessage(ctx, m))
+		return m.ID
+	}
+
+	// Conversation A: chat -> mention -> chat (expected winner) -> mention -> mention.
+	convA := uuid.NewString()
+	add(convA, "web", messages.TypeChat, "first", base)
+	add(convA, "web", messages.TypeMention, "m1", base.Add(time.Second))
+	wantA := add(convA, "web", messages.TypeInstruction, "second-non-mention", base.Add(2*time.Second))
+	add(convA, "web", messages.TypeMention, "m2", base.Add(3*time.Second))
+	add(convA, "web", messages.TypeMention, "m3", base.Add(4*time.Second))
+
+	// Conversation B: mention and non-mention at the exact same timestamp, plus an older non-mention.
+	convB := uuid.NewString()
+	add(convB, "web", messages.TypeChat, "older", base)
+	add(convB, "web", messages.TypeMention, "same-ts-mention-1", base.Add(5*time.Second))
+	wantB := add(convB, "web", messages.TypeChat, "same-ts-chat", base.Add(5*time.Second))
+	add(convB, "web", messages.TypeMention, "same-ts-mention-2", base.Add(5*time.Second))
+
+	// Conversation C: only mentions on web -> must be omitted when excluding mentions.
+	convC := uuid.NewString()
+	add(convC, "web", messages.TypeMention, "only-m1", base)
+	add(convC, "web", messages.TypeMention, "only-m2", base.Add(time.Second))
+
+	// Conversation D: mention on web, non-mention on another channel -> omitted for web.
+	convD := uuid.NewString()
+	add(convD, "web", messages.TypeMention, "web-mention", base)
+	add(convD, "discord", messages.TypeChat, "discord-chat", base.Add(time.Second))
+
+	opts := store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention}}
+	got, err := s.LatestMessagesByConversationIDs(ctx, []string{convA, convB, convC, convD}, opts)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Contains(t, got, convA)
+	assert.Equal(t, wantA, got[convA].ID)
+	require.Contains(t, got, convB)
+	assert.Equal(t, wantB, got[convB].ID)
+	assert.NotContains(t, got, convC)
+	assert.NotContains(t, got, convD)
+
+	// Adding a reaction row newer than wantA must not shadow wantA when both
+	// mentions and reactions are excluded.
+	add(convA, "web", messages.TypeReaction, "reacted 👍", base.Add(10*time.Second))
+	gotNoRx, err := s.LatestMessagesByConversationIDs(ctx, []string{convA, convB}, store.LatestMessageOptions{
+		Channel:      "web",
+		ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction},
+	})
+	require.NoError(t, err)
+	require.Len(t, gotNoRx, 2)
+	assert.Equal(t, wantA, gotNoRx[convA].ID)
+	assert.Equal(t, wantB, gotNoRx[convB].ID)
+
+	// Without ExcludeTypes, the newest row (reaction on convA, mention on convC) wins.
+	allGot, err := s.LatestMessagesByConversationIDs(ctx, []string{convA, convC}, store.LatestMessageOptions{Channel: "web"})
+	require.NoError(t, err)
+	require.Len(t, allGot, 2)
+	assert.Equal(t, "reacted 👍", allGot[convA].Msg)
+	assert.Equal(t, "only-m2", allGot[convC].Msg)
+}
+
+const (
+	messageNonMentionConvChannelCreatedIDIndex = "message_non_mention_conv_channel_created_id"
+	messageConvChannelCreatedIDIndex           = "message_conversation_id_channel_created_id"
+)
+
+// TestLatestMessagesByConversationIDs_UsesIndexPlan verifies that
+// latestMessagesPerGroup resolves each conversation's latest message from the
+// message index (the partial non-mention index when ExcludeTypes includes
+// "mention", and the full index otherwise) with no full scan of messages on
+// SQLite or Postgres (ptone/scion#10548).
+func TestLatestMessagesByConversationIDs_UsesIndexPlan(t *testing.T) {
+	ctx := context.Background()
+	base := enttest.NewClient(t)
+	rec := &planRecordingDriver{Driver: base.Driver()}
+	client := ent.NewClient(ent.Driver(rec))
+	ms := NewMessageStore(client)
+
+	projectID := uuid.NewString()
+	baseAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	convIDs := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		cid := uuid.NewString()
+		convIDs = append(convIDs, cid)
+		for j := 0; j < 20; j++ {
+			kind := messages.TypeChat
+			if j%3 == 0 {
+				kind = messages.TypeMention
+			}
+			m := &store.Message{
+				ID:             uuid.NewString(),
+				ProjectID:      projectID,
+				ConversationID: cid,
+				Sender:         "agent:a",
+				Recipient:      "user:u",
+				RecipientID:    "u",
+				Msg:            fmt.Sprintf("m-%d-%d", i, j),
+				Type:           kind,
+				Channel:        "web",
+				CreatedAt:      baseAt.Add(time.Duration(j) * time.Second),
+			}
+			require.NoError(t, ms.CreateMessage(ctx, m))
+		}
+	}
+
+	cases := []struct {
+		name      string
+		opts      store.LatestMessageOptions
+		wantIndex string
+	}{
+		{
+			name:      "exclude_mention_uses_partial_index",
+			opts:      store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention}},
+			wantIndex: messageNonMentionConvChannelCreatedIDIndex,
+		},
+		{
+			name:      "exclude_mention_and_reaction_uses_partial_index",
+			opts:      store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction}},
+			wantIndex: messageNonMentionConvChannelCreatedIDIndex,
+		},
+		{
+			name:      "exclude_mention_reaction_and_notice_uses_partial_index",
+			opts:      store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction, "reaction-notice"}},
+			wantIndex: messageNonMentionConvChannelCreatedIDIndex,
+		},
+		{
+			name:      "no_exclude_type_uses_full_index",
+			opts:      store.LatestMessageOptions{Channel: "web"},
+			wantIndex: messageConvChannelCreatedIDIndex,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec.mu.Lock()
+			rec.queries = nil
+			rec.mu.Unlock()
+
+			got, err := ms.LatestMessagesByConversationIDs(ctx, convIDs, tc.opts)
+			require.NoError(t, err)
+			require.Len(t, got, len(convIDs))
+
+			rec.mu.Lock()
+			var q *recordedQuery
+			for i := range rec.queries {
+				if strings.Contains(rec.queries[i].sql, "messages") {
+					q = &rec.queries[i]
+					break
+				}
+			}
+			rec.mu.Unlock()
+			require.NotNil(t, q, "expected a SELECT against messages")
+
+			if base.Driver().Dialect() == dialect.Postgres {
+				require.NoError(t, base.Driver().Exec(ctx, "ANALYZE messages", []any{}, nil))
+				tx, err := base.Driver().Tx(ctx)
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				require.NoError(t, tx.Exec(ctx, "SET LOCAL enable_seqscan = off", []any{}, nil))
+				require.NoError(t, tx.Exec(ctx, "SET LOCAL plan_cache_mode = force_generic_plan", []any{}, nil))
+				rows := &entsql.Rows{}
+				require.NoError(t, tx.Query(ctx, "EXPLAIN "+q.sql, q.args, rows))
+				var plan strings.Builder
+				for rows.Next() {
+					var line string
+					require.NoError(t, rows.Scan(&line))
+					plan.WriteString(line)
+					plan.WriteByte('\n')
+				}
+				require.NoError(t, rows.Err())
+				require.NoError(t, rows.Close())
+				t.Logf("Postgres EXPLAIN for %s:\n%s\nSQL: %s", tc.name, plan.String(), q.sql)
+				assert.Contains(t, plan.String(), tc.wantIndex)
+				assert.NotContains(t, plan.String(), "Seq Scan on messages")
+				return
+			}
+
+			rows := &entsql.Rows{}
+			require.NoError(t, base.Driver().Query(ctx, "EXPLAIN QUERY PLAN "+q.sql, q.args, rows))
+			var plan strings.Builder
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+				plan.WriteString(detail)
+				plan.WriteByte('\n')
+			}
+			require.NoError(t, rows.Err())
+			require.NoError(t, rows.Close())
+			t.Logf("SQLite EXPLAIN QUERY PLAN for %s:\n%s\nSQL: %s", tc.name, plan.String(), q.sql)
+			assert.Contains(t, plan.String(), "COVERING INDEX "+tc.wantIndex)
+			assert.NotContains(t, plan.String(), "SCAN messages")
+			assert.NotContains(t, plan.String(), "SCAN latest_message")
+			assert.NotContains(t, plan.String(), "TEMP B-TREE")
+		})
+	}
 }
 
 func TestGetConversationsByExternalRefs(t *testing.T) {

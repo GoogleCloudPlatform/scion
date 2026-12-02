@@ -23,6 +23,7 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { registrySchemaResponse } from './__fixtures__/settings-registry.js';
 import { START_TIMINGS } from './admin-server-config.js';
+import './admin-operations-settings.js';
 
 function makeConfig(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -76,7 +77,8 @@ let element: PageElement | null = null;
 
 async function createPage(config: Record<string, unknown>): Promise<PageElement & Internals> {
   vi.stubGlobal('fetch', vi.fn(fetchHandler(config)));
-  const el = document.createElement('scion-page-admin-server-config') as PageElement & Internals;
+  const el = document.createElement('scion-page-admin-operations-settings') as PageElement &
+    Internals;
   document.body.appendChild(el);
   element = el;
   await vi.waitFor(() => {

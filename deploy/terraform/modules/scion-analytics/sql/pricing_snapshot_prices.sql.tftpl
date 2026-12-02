@@ -1,0 +1,34 @@
+-- Immutable per-snapshot literal view for model_prices (${snapshot_date}).
+-- Scans 0 bytes in BigQuery; rendered directly from pkg/pricing/snapshots/${snapshot_date}.json.
+SELECT
+  DATE ${jsonencode(snapshot_date)} AS snapshot_date,
+  r.model_key,
+  r.provider,
+  r.service_tier,
+  r.context_tier_threshold_tokens,
+  r.input_per_1m,
+  r.output_per_1m,
+  r.cache_read_per_1m,
+  r.cache_write_5m_per_1m,
+  r.cache_write_1h_per_1m,
+  r.speed_multiplier,
+  r.pricing_source,
+  r.priority
+FROM UNNEST(ARRAY<STRUCT<
+  model_key STRING,
+  provider STRING,
+  service_tier STRING,
+  context_tier_threshold_tokens INT64,
+  input_per_1m BIGNUMERIC,
+  output_per_1m BIGNUMERIC,
+  cache_read_per_1m BIGNUMERIC,
+  cache_write_5m_per_1m BIGNUMERIC,
+  cache_write_1h_per_1m BIGNUMERIC,
+  speed_multiplier BIGNUMERIC,
+  pricing_source STRING,
+  priority INT64
+>>[
+%{ for idx, p in prices ~}
+(${jsonencode(p.model_key)},${jsonencode(p.provider)},${jsonencode(p.service_tier)},${p.context_tier_threshold_tokens},BIGNUMERIC ${jsonencode(p.input)},BIGNUMERIC ${jsonencode(p.output)},%{ if p.cache_read != null }BIGNUMERIC ${jsonencode(p.cache_read)}%{ else }NULL%{ endif },%{ if p.cache_write_5m != null }BIGNUMERIC ${jsonencode(p.cache_write_5m)}%{ else }NULL%{ endif },%{ if p.cache_write_1h != null }BIGNUMERIC ${jsonencode(p.cache_write_1h)}%{ else }NULL%{ endif },%{ if try(p.speed_multiplier, null) != null }BIGNUMERIC ${jsonencode(p.speed_multiplier)}%{ else }NULL%{ endif },${jsonencode(p.pricing_source)},${p.priority})%{ if idx < length(prices) - 1 },%{ endif }
+%{ endfor ~}
+]) AS r

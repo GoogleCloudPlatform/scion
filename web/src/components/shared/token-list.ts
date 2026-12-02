@@ -773,6 +773,20 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'project:export',
+    label: 'project:export',
+    description: 'Export projects as portable template bundles',
+    resource: 'project',
+    isAlias: false,
+  },
+  {
+    value: 'project:import',
+    label: 'project:import',
+    description: 'Import portable project template bundles',
+    resource: 'project',
+    isAlias: false,
+  },
+  {
     value: 'project:create',
     label: 'project:create',
     description:

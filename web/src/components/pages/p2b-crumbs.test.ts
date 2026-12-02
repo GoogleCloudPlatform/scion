@@ -294,7 +294,11 @@ describe('Phase 2b breadcrumb trails', () => {
       ['scion-page-skill-detail', 'Skills', '/skills'],
       ['scion-page-admin-group-detail', 'Groups', '/admin/groups'],
       ['scion-page-admin-role-detail', 'Roles', '/admin/roles'],
-      ['scion-page-admin-skill-registry-detail', 'Skill Registries', '/admin/skill-registries'],
+      [
+        'scion-page-admin-skill-registry-detail',
+        'Skill Registries',
+        '/admin/integrations/skill-registries',
+      ],
     ])('%s renders ancestor-only trail while loading', (tag, label, href) => {
       const host = renderPage(tag, { loading: true });
       expect(crumbTuples(host)).toEqual([[label, href]]);

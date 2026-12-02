@@ -20,10 +20,20 @@
 package scmauth
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 )
+
+// validSecretNameRe matches uppercase env-var-style secret names: [A-Z][A-Z0-9_]*.
+var validSecretNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+
+// ValidSecretName reports whether name is a valid uppercase env-var-style
+// secret name matching [A-Z][A-Z0-9_]*.
+func ValidSecretName(name string) bool {
+	return validSecretNameRe.MatchString(name)
+}
 
 // NormalizeName uppercases a namespace or repository segment and replaces
 // hyphens and dots with underscores, producing a valid env-var-style key

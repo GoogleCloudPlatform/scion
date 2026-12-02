@@ -131,6 +131,22 @@ type ParentCeilingDecision struct {
 	uatIntrinsic bool
 }
 
+// LegacyFallback returns a copy of the legacy adopted-agent fallback note when
+// S3c allowed the user secret through the legacy adopted-agent fallback, or nil.
+func (d ParentCeilingDecision) LegacyFallback() *legacyAdoptedFallback {
+	if d.legacyFallback == nil {
+		return nil
+	}
+	cp := *d.legacyFallback
+	return &cp
+}
+
+// UATIntrinsic reports whether S3c allowed the user secret at a token-recorded
+// hop only through the intrinsic rule.
+func (d ParentCeilingDecision) UATIntrinsic() bool {
+	return d.uatIntrinsic
+}
+
 func parentCeilingDeny(cause DenyCause, reason string, proof ParentProof) ParentCeilingDecision {
 	return ParentCeilingDecision{
 		DeniedBy:  DeniedByDelegationCeiling,
@@ -326,7 +342,7 @@ func (a *AuthzService) EvaluateServiceAccountParentCeiling(ctx context.Context, 
 	// full; only the decision audit wrapper is skipped, since the caller
 	// records the one decision for gcp_service_account.use.
 	evalCtx := maskAuthzInputs(ctx)
-	decision := a.decide(evalCtx, AuthzRequest{
+	decision := a.decideRequest(evalCtx, AuthzRequest{
 		Principal:  principalContextForIdentity(source),
 		Credential: credentialContextForIdentity(source),
 		Resource:   gcpServiceAccountResource(sa),
@@ -879,41 +895,41 @@ func secretParentStep(explain *[]DecisionStep, step, detail string) {
 // error, writes nothing and emits no audit record. The stored agent row is
 // the only source of the agent's project and ancestry.
 func (a *AuthzService) EvaluateUserSecretParentCeiling(ctx context.Context, principal AgentIdentity, resource Resource) ParentCeilingDecision {
-	d, _ := a.evaluateUserSecretParentCeiling(ctx, principal, resource, nil)
+	d, _ := a.evaluateUserSecretParentCeilingDetail(ctx, principal, resource, nil)
 	return d
 }
 
-// evaluateUserSecretParentCeiling is EvaluateUserSecretParentCeiling with
+// evaluateUserSecretParentCeilingDetail is EvaluateUserSecretParentCeiling with
 // explain steps and the unrecorded-hop note.
-func (a *AuthzService) evaluateUserSecretParentCeiling(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep) (ParentCeilingDecision, unrecordedHopNote) {
+func (a *AuthzService) evaluateUserSecretParentCeilingDetail(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep) (ParentCeilingDecision, unrecordedHopNote) {
 	return a.evaluateUserSecretParentCeilingWithChain(ctx, principal, resource, explain, nil)
 }
 
-// precomputedUserSecretChain is a chain verdict (userSecretChainVerdict) a
+// PrecomputedUserSecretChain is a chain verdict (userSecretChainVerdict) a
 // caller computed for an agent before calling Decide: the runtime read
 // computes it to choose its rule, and passes it on the request
-// (AuthzRequest.userSecretChain) so step 10 does not compute it again. It
+// (AuthzRequest.WithUserSecretChain) so step 10 does not compute it again. It
 // grants nothing by itself: the verdict is the one step 10 would compute,
 // for the same agent, at the same point of the same request.
-type precomputedUserSecretChain struct {
+type PrecomputedUserSecretChain struct {
 	agentID   string
 	projectID string
 	chain     userSecretChain
 }
 
-// newPrecomputedUserSecretChain records chain as principal's verdict. It
+// NewPrecomputedUserSecretChain records chain as principal's verdict. It
 // returns nil for an invalid principal, so step 10 computes the verdict.
-func newPrecomputedUserSecretChain(principal AgentIdentity, chain userSecretChain) *precomputedUserSecretChain {
+func NewPrecomputedUserSecretChain(principal AgentIdentity, chain userSecretChain) *PrecomputedUserSecretChain {
 	if isNilIdentity(principal) || principal.ID() == "" {
 		return nil
 	}
-	return &precomputedUserSecretChain{agentID: principal.ID(), projectID: principal.ProjectID(), chain: chain}
+	return &PrecomputedUserSecretChain{agentID: principal.ID(), projectID: principal.ProjectID(), chain: chain}
 }
 
 // verdictFor returns the recorded verdict when it is principal's and no
 // explain trace is being collected (a trace needs the verdict's own steps).
 // Otherwise ok is false and the caller computes the verdict.
-func (p *precomputedUserSecretChain) verdictFor(principal AgentIdentity, explain *[]DecisionStep) (userSecretChain, bool) {
+func (p *PrecomputedUserSecretChain) verdictFor(principal AgentIdentity, explain *[]DecisionStep) (userSecretChain, bool) {
 	if p == nil || explain != nil || isNilIdentity(principal) {
 		return userSecretChain{}, false
 	}
@@ -923,10 +939,10 @@ func (p *precomputedUserSecretChain) verdictFor(principal AgentIdentity, explain
 	return p.chain, true
 }
 
-// evaluateUserSecretParentCeilingWithChain is evaluateUserSecretParentCeiling
+// evaluateUserSecretParentCeilingWithChain is evaluateUserSecretParentCeilingDetail
 // that uses pre, when it holds principal's verdict, instead of computing the
 // chain verdict again.
-func (a *AuthzService) evaluateUserSecretParentCeilingWithChain(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep, pre *precomputedUserSecretChain) (ParentCeilingDecision, unrecordedHopNote) {
+func (a *AuthzService) evaluateUserSecretParentCeilingWithChain(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep, pre *PrecomputedUserSecretChain) (ParentCeilingDecision, unrecordedHopNote) {
 	proof := ParentProof{Kind: ParentProofKindOwnershipFact, Permission: secretUsePermission, ResourceID: resource.ID}
 	if a == nil || a.store == nil || isNilIdentity(principal) || principal.ID() == "" {
 		secretParentStep(explain, "error", "invalid parent ceiling request")
@@ -1082,7 +1098,7 @@ func (a *AuthzService) userSecretChainVerdict(ctx context.Context, principal Age
 			}
 		}
 		// S3c, with the legacy adopted-agent fallback (see
-		// user_secret_legacy_adopted_fallback.go). A hop recorded from a user
+		// authz_user_secret_legacy_adopted_fallback.go). A hop recorded from a user
 		// access token applies uatHopEffectCeiling: secret.use is intrinsic
 		// to it, and every other clause, on every hop and on the terminal
 		// user, still applies.

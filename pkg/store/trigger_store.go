@@ -533,6 +533,10 @@ type TriggerStore interface {
 	ProjectsWithTriggersBySourceKind(ctx context.Context, projectIDs []string, sourceKind string) (map[string]bool, error)
 	UpdateTrigger(ctx context.Context, tr *Trigger, fields TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *InitiatorAttribution) error
 	UpdateTriggerStatus(ctx context.Context, id, status, reason string) error
+	// RecordTriggerFire is a low-level unconditional counter increment on a
+	// trigger row. All event-scoped fire lifecycle paths must use
+	// FlushTriggerEventCounters so trigger_fires.counter_flushed prevents
+	// double-counting across revivals and multi-action siblings.
 	RecordTriggerFire(ctx context.Context, id string, firedAt time.Time, status, errMsg string) error
 	// FlushTriggerEventCounters atomically updates a trigger's fire_count,
 	// error_count, and last_fire_* once per matched (trigger_id, event_id)

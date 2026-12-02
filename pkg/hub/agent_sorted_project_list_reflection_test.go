@@ -187,6 +187,7 @@ var reflectFillStoreAgentSkipFields = map[string]bool{
 	"DeletionState": true, "DeletionClaim": true, "DeletionLeaseAt": true,
 	"DeletionStartedAt": true, "DeletionFailedAt": true, "DeletionCode": true,
 	"DeletionError": true, "DeletionPrior": true, "DeletionRequest": true,
+	"DeletionRetryCount": true, "DeletionNextRetryAt": true,
 	"Deletion": true,
 	// run_id is written only through SetAgentRunID and the run-ID swaps
 	// (ptone/scion#2550): CreateAgent and UpdateAgent never write it, so it

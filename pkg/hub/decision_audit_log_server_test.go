@@ -279,11 +279,11 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 	// newHubDeliveryIdentity's callers are pinned to its own files by
 	// TestHubDelivery_ConstructorCallSites.
 	hubDelivery := &hubDeliveryIdentity{
-		agentID:      liveAgent,
-		projectID:    dcProject,
-		ancestry:     []string{dcOwner},
-		originUserID: dcOwner,
-		boundAgentID: liveAgent,
+		agentID:              liveAgent,
+		deliveryProjectID:    dcProject,
+		deliveryAncestry:     []string{dcOwner},
+		deliveryOriginUserID: dcOwner,
+		deliveryBoundAgentID: liveAgent,
 	}
 
 	// UAT bearer fixtures: a project-scoped token on its own project.
@@ -498,7 +498,7 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 		req.Permission = res.Type + ".read" // in-domain mapping path for the project case
 		req.Actor = &DecisionActor{Kind: PrincipalKindUser, ID: member.ID}
 		req.Purpose = "parity-check"
-		dec := srv.authzService.decide(c, req)
+		dec := srv.authzService.decideRequest(c, req)
 		dec.ExplainTrace = []DecisionStep{{Step: "s", Detail: "d"}}
 		dec.Actor = &DecisionActor{Kind: PrincipalKindUser, ID: member.ID}
 		snapshot := func() string {

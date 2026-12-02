@@ -32,6 +32,7 @@ import { readInitialPageData, setInitialPageData, takeInitialPageData } from './
 import { configureReadinessMarks, readinessNavigationStarted } from './readiness-marks.js';
 import { legacyAgentRedirect } from './agent-routes.js';
 import { legacyIntegrationRedirect } from '../components/pages/admin-integrations-tabs.js';
+import { legacyMonitoringRedirect } from '../components/pages/admin-monitoring-tabs.js';
 import { CHAT_DM_ROUTE, CHAT_SPACE_ROUTE, CHAT_THREAD_ROUTE } from './chat-routes.js';
 import { chatUnread, startChatUnreadIfEligible } from './chat-unread.js';
 import type { TerminalCoordinator } from './terminal-coordinator.js';
@@ -529,16 +530,6 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/skill-detail.js'),
   },
   {
-    pattern: /^\/admin\/skill-registries$/,
-    tag: 'scion-page-admin-skill-registries',
-    load: () => import('../components/pages/admin-skill-registries.js'),
-  },
-  {
-    pattern: /^\/admin\/skill-registries\/[^/]+$/,
-    tag: 'scion-page-admin-skill-registry-detail',
-    load: () => import('../components/pages/admin-skill-registry-detail.js'),
-  },
-  {
     pattern: /^\/admin\/scheduler$/,
     tag: 'scion-page-admin-scheduler',
     load: () => import('../components/pages/admin-scheduler.js'),
@@ -599,29 +590,9 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-group-detail.js'),
   },
   {
-    pattern: /^\/health$/,
-    tag: 'scion-page-health-dashboard',
-    load: () => import('../components/pages/health-dashboard.js'),
-  },
-  {
-    pattern: /^\/admin\/health$/,
-    tag: 'scion-page-health-dashboard',
-    load: () => import('../components/pages/health-dashboard.js'),
-  },
-  {
-    pattern: /^\/metrics$/,
-    tag: 'scion-page-metrics',
-    load: () => import('../components/pages/metrics-dashboard.js'),
-  },
-  {
-    pattern: /^\/admin\/metrics$/,
-    tag: 'scion-page-metrics',
-    load: () => import('../components/pages/metrics-dashboard.js'),
-  },
-  {
-    pattern: /^\/admin\/diagnostics$/,
-    tag: 'scion-page-diagnostics',
-    load: () => import('../components/pages/diagnostics.js'),
+    pattern: /^\/admin\/monitoring(?:\/(?:health|metrics|diagnostics))?$/,
+    tag: 'scion-page-admin-monitoring',
+    load: () => import('../components/pages/admin-monitoring.js'),
   },
   {
     pattern: /^\/admin\/maintenance$/,
@@ -629,7 +600,8 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-maintenance.js'),
   },
   {
-    pattern: /^\/admin\/integrations(?:\/(?:chat(?:\/[^/]+)?|github))?$/,
+    pattern:
+      /^\/admin\/integrations(?:\/(?:chat(?:\/[^/]+)?|github|jira|skill-registries(?:\/[^/]+)?))?$/,
     tag: 'scion-page-admin-integrations',
     load: () => import('../components/pages/admin-integrations.js'),
   },
@@ -642,6 +614,11 @@ const ROUTES: RouteConfig[] = [
     pattern: /^\/admin\/server-config$/,
     tag: 'scion-page-admin-server-config',
     load: () => import('../components/pages/admin-server-config.js'),
+  },
+  {
+    pattern: /^\/admin\/operations-settings$/,
+    tag: 'scion-page-admin-operations-settings',
+    load: () => import('../components/pages/admin-operations-settings.js'),
   },
   {
     pattern: /^\/admin\/branding$/,
@@ -981,15 +958,12 @@ const ADMIN_ROUTES = new Set([
   'scion-page-admin-group-detail',
   'scion-page-admin-quotas',
   'scion-page-admin-server-config',
+  'scion-page-admin-operations-settings',
   'scion-page-admin-branding',
   'scion-page-admin-federation',
   'scion-page-admin-integrations',
   'scion-page-admin-system-one',
-  'scion-page-admin-skill-registries',
-  'scion-page-admin-skill-registry-detail',
-  'scion-page-diagnostics',
-  'scion-page-health-dashboard',
-  'scion-page-metrics',
+  'scion-page-admin-monitoring',
 ]);
 
 setAdminPathChecker((pathname) => ADMIN_ROUTES.has(resolveRoute(pathname).tag));
@@ -1289,6 +1263,10 @@ function startRouteLoads(route: RouteConfig, shellType: ShellType): Promise<unkn
   return Promise.all(loads);
 }
 
+function legacyAdminRedirect(pathname: string): string | null {
+  return legacyIntegrationRedirect(pathname) ?? legacyMonitoringRedirect(pathname);
+}
+
 /**
  * Fetches the initial path's page chunk while the boot requests are in
  * flight (ptone/scion#5307). Nothing is rendered: renderRoute starts the same
@@ -1305,7 +1283,7 @@ function preloadInitialRoute(pathname: string): void {
     return;
   }
   const route = resolveRoute(
-    legacyAgentRedirect(pathname) ?? legacyIntegrationRedirect(pathname) ?? pathname
+    legacyAgentRedirect(pathname) ?? legacyAdminRedirect(pathname) ?? pathname
   );
   startRouteLoads(route, getShellType(route)).catch(() => undefined);
 }
@@ -1347,7 +1325,7 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
     window.history.replaceState({}, '', browserPath(path));
     noteShownEntry();
   }
-  const redirected = legacyAgentRedirect(pathname) ?? legacyIntegrationRedirect(pathname);
+  const redirected = legacyAgentRedirect(pathname) ?? legacyAdminRedirect(pathname);
   if (redirected) {
     pathname = redirected;
     path = redirected;
@@ -1535,9 +1513,10 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
   // screen read that value once for this user, so only later nav renders
   // see it.
   //
-  // Per-route permission checks: super-admin-only routes (Diagnostics,
-  // Maintenance) require isSuperAdmin; other admin routes require at least
-  // one matching permission from ROUTE_PERMISSION_MAP.
+  // Per-route permission checks: super-admin-only routes (Maintenance)
+  // require isSuperAdmin; Diagnostics is a super-admin tab inside Monitoring
+  // (admin-monitoring-tabs.ts). Other admin routes require at least one
+  // matching permission from ROUTE_PERMISSION_MAP.
   if (ADMIN_ROUTES.has(tag)) {
     // A failed import is reported by the await below; a denied user is
     // redirected first and never reaches it.

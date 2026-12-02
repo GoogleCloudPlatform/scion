@@ -30,12 +30,9 @@ import (
 func execExportWithFsizeLimit(exePath string, argv []string, maxBytes int64) error {
 	if maxBytes > 0 {
 		capBytes := uint64(maxBytes) + 1
-		lim := &unix.Rlimit{
-			Cur: capBytes,
-			Max: capBytes,
-		}
+		lim := newRlimit(capBytes, capBytes)
 		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, lim); err != nil {
-			return fmt.Errorf("set RLIMIT_FSIZE=%d: %w", capBytes, err)
+			return fmt.Errorf("set RLIMIT_FSIZE=%d: %w", lim.Cur, err)
 		}
 	}
 	return syscall.Exec(exePath, argv, os.Environ())

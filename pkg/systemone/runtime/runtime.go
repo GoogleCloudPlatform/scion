@@ -180,6 +180,15 @@ type Config struct {
 	DefaultInstance string
 	// Logger receives content-free debug provenance lines. Defaults to slog.Default().
 	Logger *slog.Logger
+	// BatchReverts optionally supplies a caller-owned, process-lifetime
+	// BatchRevertStore so served_version_mismatch reverts survive Runtime
+	// rebuilds (Part G O-4(b), arch-policy-chain R1). When nil, New allocates
+	// an internal per-Runtime store.
+	BatchReverts *BatchRevertStore
+	// OnBatchAttestationRevert is optionally invoked when a post-response
+	// served_version_mismatch reverts a pre-dispatch attestation key to
+	// singleton evaluation (Part G O-4(b), Part D O-7).
+	OnBatchAttestationRevert func(key provider.BatchAttestationKey, expectedServed, observedServed string)
 }
 
 // Option configures test seams on New. Production callers pass no options.
@@ -388,20 +397,26 @@ func markPreCallAuthFailed(ctx context.Context) {
 // Runtime executes compiled System One rules under bounded deadlines and
 // content-free provenance records (runtime-design §§6, 7.1, 7.7, 8.1).
 type Runtime struct {
-	registry           *provider.Registry
-	instances          InstanceSource
-	projectAllowlist   ProjectAllowlistSource
-	credentials        CredentialSource
-	tokenSource        CredentialSource
-	allowedSecretNames func(provider.Adapter) []string
-	maxEvalTime        time.Duration
-	admission          *admissionController
-	defaultInstance    string
-	logger             *slog.Logger
-	egressOpts         []egress.Option
+	registry                 *provider.Registry
+	instances                InstanceSource
+	projectAllowlist         ProjectAllowlistSource
+	credentials              CredentialSource
+	tokenSource              CredentialSource
+	allowedSecretNames       func(provider.Adapter) []string
+	maxEvalTime              time.Duration
+	admission                *admissionController
+	defaultInstance          string
+	logger                   *slog.Logger
+	egressOpts               []egress.Option
+	batchReverts             *BatchRevertStore
+	onBatchAttestationRevert func(key provider.BatchAttestationKey, expectedServed, observedServed string)
 
 	transportMu sync.Mutex
 	transports  map[transportKey]provider.Transport
+
+	batchCfgMu    sync.RWMutex
+	batchCfgCache map[*spec.Compiled]batchConfigCacheEntry
+	nowFn         func() time.Time
 }
 
 // New constructs a Runtime from cfg and optional test-seam options.
@@ -433,22 +448,28 @@ func New(cfg Config, opts ...Option) *Runtime {
 	}
 
 	r := &Runtime{
-		registry:           reg,
-		instances:          cfg.Instances,
-		projectAllowlist:   cfg.ProjectAllowlist,
-		credentials:        cfg.Credentials,
-		tokenSource:        cfg.TokenSource,
-		allowedSecretNames: allowedNames,
-		maxEvalTime:        maxEval,
-		admission:          newAdmissionController(maxPerProject, admissionWait),
-		defaultInstance:    cfg.DefaultInstance,
-		logger:             logger,
-		transports:         make(map[transportKey]provider.Transport),
+		registry:                 reg,
+		instances:                cfg.Instances,
+		projectAllowlist:         cfg.ProjectAllowlist,
+		credentials:              cfg.Credentials,
+		tokenSource:              cfg.TokenSource,
+		allowedSecretNames:       allowedNames,
+		maxEvalTime:              maxEval,
+		admission:                newAdmissionController(maxPerProject, admissionWait),
+		defaultInstance:          cfg.DefaultInstance,
+		logger:                   logger,
+		batchReverts:             cfg.BatchReverts,
+		onBatchAttestationRevert: cfg.OnBatchAttestationRevert,
+		transports:               make(map[transportKey]provider.Transport),
+		batchCfgCache:            make(map[*spec.Compiled]batchConfigCacheEntry),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(r)
 		}
+	}
+	if r.batchReverts == nil {
+		r.batchReverts = NewBatchRevertStore()
 	}
 	return r
 }
@@ -1444,15 +1465,28 @@ func (r *Runtime) resolveBinding(
 		return Instance{}, nil, provider.Capabilities{}, provider.FailNoEligibleInstance
 	}
 
-	spCopy := cloneSpec(compiled.Spec)
-	if err := spec.ValidatePortable(&spCopy, caps.SpecLimits()); err != nil {
-		return Instance{}, nil, provider.Capabilities{}, provider.FailNoEligibleInstance
-	}
-	if err := adapter.Validate(view, spCopy); err != nil {
+	if !validateSpecForInstance(compiled, adapter, view, caps) {
 		return Instance{}, nil, provider.Capabilities{}, provider.FailNoEligibleInstance
 	}
 
 	return inst, adapter, caps, ""
+}
+
+// validateSpecForInstance checks the spec-dependent instance eligibility rules
+// shared by resolveBinding (singleton), ResolveBatchConfig (batch planning),
+// and EvaluateBatch (defensive per-member verification before I/O).
+func validateSpecForInstance(compiled *spec.Compiled, adapter provider.Adapter, view provider.InstanceView, caps provider.Capabilities) bool {
+	if compiled == nil || strings.TrimSpace(compiled.Spec.Binding.Pool) != "" {
+		return false
+	}
+	spCopy := cloneSpec(compiled.Spec)
+	if err := spec.ValidatePortable(&spCopy, caps.SpecLimits()); err != nil {
+		return false
+	}
+	if err := adapter.Validate(view, spCopy); err != nil {
+		return false
+	}
+	return true
 }
 
 func canonicalScopesKey(scopes []string) string {

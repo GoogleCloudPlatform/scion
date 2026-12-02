@@ -27,20 +27,22 @@ const (
 	TrajectoryHarvestMaxIDBytes        = 128
 )
 
-// Broker harvest trigger values (P6.1 contract §3).
+// Broker harvest trigger values (P6.1 contract §3, P6.2 H4).
 const (
-	TrajectoryHarvestTriggerPostExit  = "post_exit"
-	TrajectoryHarvestTriggerPreDelete = "pre_delete"
-	TrajectoryHarvestTriggerPreReset  = "pre_reset"
+	TrajectoryHarvestTriggerPostExit    = "post_exit"
+	TrajectoryHarvestTriggerPreDelete   = "pre_delete"
+	TrajectoryHarvestTriggerPreReset    = "pre_reset"
+	TrajectoryHarvestTriggerForceDelete = "force_delete"
 )
 
-// Broker harvest outcome values (P6.1 contract §3).
+// Broker harvest outcome values (P6.1 contract §3, P6.2 H4).
 const (
 	TrajectoryHarvestOutcomeComplete       = "complete"
 	TrajectoryHarvestOutcomeNothingPending = "nothing_pending"
 	TrajectoryHarvestOutcomePartial        = "partial"
 	TrajectoryHarvestOutcomeFailed         = "failed"
 	TrajectoryHarvestOutcomeUnavailable    = "unavailable"
+	TrajectoryHarvestOutcomeForced         = "forced"
 )
 
 // Broker harvest trajectory sub-status values (P6.1 contract §3).
@@ -62,7 +64,9 @@ const (
 	TrajectoryHarvestUsageSkipped        = "skipped"
 )
 
-// IsValidTrajectoryHarvestTrigger reports whether s is a valid P6.1 harvest trigger.
+// IsValidTrajectoryHarvestTrigger reports whether s is a valid broker-reported
+// harvest trigger (P6.1 contract §3). Hub-only triggers such as force_delete
+// are intentionally rejected on the broker harvest route.
 func IsValidTrajectoryHarvestTrigger(s string) bool {
 	switch s {
 	case TrajectoryHarvestTriggerPostExit,
@@ -74,7 +78,9 @@ func IsValidTrajectoryHarvestTrigger(s string) bool {
 	}
 }
 
-// IsValidTrajectoryHarvestOutcome reports whether s is a valid P6.1 harvest outcome.
+// IsValidTrajectoryHarvestOutcome reports whether s is a valid broker-reported
+// harvest outcome (P6.1 contract §3). Hub-only outcomes such as forced are
+// intentionally rejected on the broker harvest route.
 func IsValidTrajectoryHarvestOutcome(s string) bool {
 	switch s {
 	case TrajectoryHarvestOutcomeComplete,
@@ -143,6 +149,14 @@ type TrajectoryHarvestReportRequest struct {
 	Error              string  `json:"error,omitempty"`
 	StartedAt          string  `json:"started_at"`
 	FinishedAt         string  `json:"finished_at"`
+
+	// In-process harvest diagnostics (never serialized on the wire). Used by
+	// the broker pre-delete custody-hold predicate (P6.2 O1, O5) so trajectory
+	// and usage error classes are evaluated independently and unknown pending
+	// byte counts (e.g. LoadState / shipper.New failures) fail closed.
+	TrajectoryErrorCode string `json:"-"`
+	UsageErrorCode      string `json:"-"`
+	PendingUnknown      bool   `json:"-"`
 }
 
 // TrajectoryHarvestReportResponse is returned by

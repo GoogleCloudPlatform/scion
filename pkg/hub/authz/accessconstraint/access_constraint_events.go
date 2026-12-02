@@ -174,7 +174,7 @@ func (bus *InvalidationEventBus) Publish(event InvalidationEvent) {
 					bus.logger.Error("panic in event handler",
 						"subscription_id", sub.ID,
 						"event_type", event.Type,
-						"panic", r,
+						"panic_type", fmt.Sprintf("%T", r),
 					)
 				}
 			}()

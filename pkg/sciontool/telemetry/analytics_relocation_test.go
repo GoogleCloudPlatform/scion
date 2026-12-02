@@ -475,6 +475,109 @@ func TestRelocationDualRunHubOutboxRequiresConfirm(t *testing.T) {
 	}
 }
 
+// TestRelocationDualRunSecondaryReResolveBackoff pins the exponential backoff
+// (1s .. 5m) and recovery reset when the secondary Hub outbox's confirmation
+// re-resolve fails in dual-run mode.
+func TestRelocationDualRunSecondaryReResolveBackoff(t *testing.T) {
+	gcpOutbox := testOutbox(t) // unpinned fresh primary
+	hubOutbox := testOutbox(t)
+	if _, err := hubOutbox.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev := draftFor("agent-A", "rid1:dual-backoff", outboxTestTS)
+	ev.RunID = "run-A"
+	mustAppend(t, hubOutbox, ev, AppendWritten)
+	if _, err := hubOutbox.finalize(context.Background(), "hub-A"); err != nil {
+		t.Fatal(err)
+	}
+
+	var resolveCalls int
+	var resolveErr error
+	resolveHub := "hub-B"
+	resolve := func(context.Context) (string, error) {
+		resolveCalls++
+		if resolveErr != nil {
+			return "", resolveErr
+		}
+		return resolveHub, nil
+	}
+
+	sink := NewHubUsageSink(hubOutbox, HubUsageSinkConfig{
+		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		},
+		RunID: "run-B",
+	})
+	d := NewDualAnalyticsDrainer(gcpOutbox, (&capture{}).send, sink, resolve)
+	clock := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return clock }
+
+	// Tick 1: primary pins to hub-B; secondary enters 5-minute confirmation.
+	d.RunOnce(context.Background())
+	if resolveCalls != 1 {
+		t.Fatalf("initial resolveCalls = %d, want 1", resolveCalls)
+	}
+	if d.hubPinConfirmed {
+		t.Fatal("hubPinConfirmed should be false while awaiting 5-minute confirmation")
+	}
+
+	// Advance past 5-minute confirmation window and inject resolve failures.
+	// Expected backoff sequence: 1s, 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 300s (capped), 300s.
+	clock = clock.Add(analyticsRelocationConfirm)
+	resolveErr = errors.New("transient healthz timeout")
+
+	wantBackoffs := []time.Duration{
+		1 * time.Second,
+		2 * time.Second,
+		4 * time.Second,
+		8 * time.Second,
+		16 * time.Second,
+		32 * time.Second,
+		64 * time.Second,
+		128 * time.Second,
+		256 * time.Second,
+		5 * time.Minute, // capped at analyticsBackoffMax
+		5 * time.Minute, // remains capped on subsequent failures
+	}
+	for i, wantBackoff := range wantBackoffs {
+		before := resolveCalls
+		d.RunOnce(context.Background())
+		if resolveCalls != before+1 {
+			t.Fatalf("failure %d: resolveCalls = %d, want %d", i+1, resolveCalls, before+1)
+		}
+		if d.hubResolveBackoff != wantBackoff {
+			t.Fatalf("failure %d: hubResolveBackoff = %v, want %v", i+1, d.hubResolveBackoff, wantBackoff)
+		}
+
+		// Calling RunOnce 1ms before backoff elapses must NOT invoke resolve.
+		clock = clock.Add(wantBackoff - time.Millisecond)
+		d.RunOnce(context.Background())
+		if resolveCalls != before+1 {
+			t.Fatalf("failure %d (before backoff %v elapsed): resolveCalls = %d, want %d", i+1, wantBackoff, resolveCalls, before+1)
+		}
+
+		// Advance the final 1ms so the next iteration is due.
+		clock = clock.Add(time.Millisecond)
+	}
+
+	// Clear the error: the next due tick succeeds, resets backoff, and relocates hubOutbox.
+	resolveErr = nil
+	before := resolveCalls
+	d.RunOnce(context.Background())
+	if resolveCalls != before+1 {
+		t.Fatalf("recovery: resolveCalls = %d, want %d", resolveCalls, before+1)
+	}
+	if d.hubResolveBackoff != 0 {
+		t.Fatalf("recovery: hubResolveBackoff = %v, want 0", d.hubResolveBackoff)
+	}
+	if !d.hubPinConfirmed {
+		t.Fatal("recovery: hubPinConfirmed = false, want true")
+	}
+	if l := ledger(t, hubOutbox); l.PinnedHubID != "hub-B" || l.RelocatedUndelivered != 1 || l.RelocatedHubCount != 1 {
+		t.Fatalf("hubOutbox after recovery = %+v, want pin=hub-B undelivered=1 hubs=1", l)
+	}
+}
+
 // TestRelocationParkedErrorDoesNotBlockActiveDrain verifies O2: a local error
 // confined to a parked directory does not prevent the active outbox from
 // draining new-period usage events.
@@ -671,6 +774,13 @@ func TestRelocationParkedCountReadErrorSkipsCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parkDir removed despite read error: %v", err)
 	}
+	// Verify both that the unreadable data file survived AND that removable
+	// bookkeeping (hub_id) was not deleted — otherwise a mutant that drops the
+	// countErr guard in cleanupParkedUnit would still leave finalizing-* intact
+	// via file classification while silently deleting hub_id.
+	if _, err := os.Stat(filepath.Join(parkDir, "hub_id")); err != nil {
+		t.Fatalf("removable bookkeeping hub_id was deleted despite countErr: %v", err)
+	}
 	foundData := false
 	for _, e := range entries {
 		if e.Name() == "staging.jsonl" || (len(e.Name()) > 11 && e.Name()[:11] == "finalizing-") {
@@ -681,6 +791,39 @@ func TestRelocationParkedCountReadErrorSkipsCleanup(t *testing.T) {
 	if !foundData {
 		t.Fatalf("unreadable parked data file was deleted; entries=%v", entries)
 	}
+
+	// Direct cleanupParkedUnit check without po.finalize masking the returned error:
+	// an unreadable ready-1.jsonl must cause cleanupParkedUnit itself to return
+	// countErr and leave removable bookkeeping (hub_id) untouched.
+	t.Run("direct_cleanupParkedUnit_propagates_countErr", func(t *testing.T) {
+		o2 := testOutbox(t)
+		if _, err := o2.PinHubID("hub-A"); err != nil {
+			t.Fatal(err)
+		}
+		parkDir2 := filepath.Join(o2.Dir(), "relocated", "hub-A")
+		if err := os.MkdirAll(parkDir2, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(parkDir2, "hub_id"), []byte("hub-A"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		readyPath := filepath.Join(parkDir2, "ready-1.jsonl")
+		if err := os.WriteFile(readyPath, []byte("{\"event_id\":\"keep\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(readyPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(readyPath, 0o600) })
+
+		po := newOutboxHandle(parkDir2, o2.owner)
+		if err := o2.cleanupParkedUnit(po, parkDir2, parkDir2); err == nil {
+			t.Fatal("cleanupParkedUnit with unreadable ready-1.jsonl = nil, want countErr")
+		}
+		if _, err := os.Stat(filepath.Join(parkDir2, "hub_id")); err != nil {
+			t.Fatalf("removable bookkeeping hub_id was deleted despite countErr: %v", err)
+		}
+	})
 }
 
 // TestRelocationPeriodDirsSortedNumerically verifies round-2 O3: period-2 is
@@ -989,5 +1132,199 @@ func TestRelocationPartialRenameFailureDoesNotLoseParkedEvents(t *testing.T) {
 	}
 	if !gotIDs[ev1.EventID] || !gotIDs[ev2.EventID] {
 		t.Fatalf("delivered IDs = %v, want %s and %s", gotIDs, ev1.EventID, ev2.EventID)
+	}
+}
+
+// TestHubUsageSink_RelocatedGaugeOnlyOnCurrentEpoch verifies that
+// relocated_undelivered and relocated_hub_count are sent only on current-epoch
+// groups and heartbeats, never on old-epoch batches (such as relink drains),
+// so old-epoch meter_health rows are not left with stale gauges.
+func TestHubUsageSink_RelocatedGaugeOnlyOnCurrentEpoch(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	evOld := mustAppend(t, o, draftFor("agent-A", "rid1:old", outboxTestTS), AppendWritten)
+	epochOld := evOld.ProducerEpoch
+
+	// Relocate to hub-B so hub-A's event is parked (RelocatedUndelivered=1, RelocatedHubCount=1)
+	// and the active outbox rotates to a new epoch.
+	if _, err := o.relocateToHub("hub-B"); err != nil {
+		t.Fatalf("relocateToHub: %v", err)
+	}
+	if err := o.EnsureRunEpoch("run-cur"); err != nil {
+		t.Fatalf("EnsureRunEpoch: %v", err)
+	}
+	l := ledger(t, o)
+	if l.Epoch == epochOld || l.RelocatedUndelivered != 1 || l.RelocatedHubCount != 1 {
+		t.Fatalf("unexpected ledger after relocation: %+v", l)
+	}
+
+	evCurDraft := draftFor("agent-B", "rid1:cur", outboxTestTS.Add(time.Second))
+	evCurDraft.RunID = "run-cur"
+	evCur := mustAppend(t, o, evCurDraft, AppendWritten)
+	if evCur.ProducerEpoch != l.Epoch {
+		t.Fatalf("current event epoch = %q, want %q", evCur.ProducerEpoch, l.Epoch)
+	}
+
+	var reqs []telemetrycontract.UsageIngestRequest
+	sink := NewHubUsageSink(o, HubUsageSinkConfig{
+		RunID: "run-cur",
+		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			reqs = append(reqs, req)
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		},
+	})
+
+	oldLine, err := telemetrycontract.Marshal(evOld)
+	if err != nil {
+		t.Fatalf("marshal old event: %v", err)
+	}
+	curLine, err := telemetrycontract.Marshal(evCur)
+	if err != nil {
+		t.Fatalf("marshal cur event: %v", err)
+	}
+
+	if _, err := sink.SendBatch(context.Background(), [][]byte{oldLine, curLine}); err != nil {
+		t.Fatalf("SendBatch: %v", err)
+	}
+	if err := sink.SendHeartbeat(context.Background(), ""); err != nil {
+		t.Fatalf("SendHeartbeat: %v", err)
+	}
+
+	if len(reqs) != 3 {
+		t.Fatalf("got %d requests, want 3 (old-epoch batch, current-epoch batch, heartbeat)", len(reqs))
+	}
+	if reqs[0].ProducerEpoch != epochOld {
+		t.Fatalf("req[0].ProducerEpoch = %q, want %q", reqs[0].ProducerEpoch, epochOld)
+	}
+	if reqs[0].RelocatedUndelivered != 0 || reqs[0].RelocatedHubCount != 0 {
+		t.Errorf("old-epoch batch carried relocated gauge (%d, %d); want (0, 0)",
+			reqs[0].RelocatedUndelivered, reqs[0].RelocatedHubCount)
+	}
+	if reqs[1].ProducerEpoch != l.Epoch {
+		t.Fatalf("req[1].ProducerEpoch = %q, want %q", reqs[1].ProducerEpoch, l.Epoch)
+	}
+	if reqs[1].RelocatedUndelivered != 1 || reqs[1].RelocatedHubCount != 1 {
+		t.Errorf("current-epoch batch relocated gauge = (%d, %d); want (1, 1)",
+			reqs[1].RelocatedUndelivered, reqs[1].RelocatedHubCount)
+	}
+	if reqs[2].ProducerEpoch != l.Epoch || len(reqs[2].Events) != 0 {
+		t.Fatalf("req[2] not current-epoch heartbeat: epoch=%q events=%d", reqs[2].ProducerEpoch, len(reqs[2].Events))
+	}
+	if reqs[2].RelocatedUndelivered != 1 || reqs[2].RelocatedHubCount != 1 {
+		t.Errorf("heartbeat relocated gauge = (%d, %d); want (1, 1)",
+			reqs[2].RelocatedUndelivered, reqs[2].RelocatedHubCount)
+	}
+}
+
+// TestRelocationParkedUnitWithKeptFileDoesNotRefinalize verifies that a parked
+// unit left holding a non-allow-listed file does not keep hasParkedForHub true
+// or re-run finalize/drain on subsequent ticks, while a genuine finalize
+// failure still leaves hasParkedForHub true and retries on the next tick.
+func TestRelocationParkedUnitWithKeptFileDoesNotRefinalize(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev1 := mustAppend(t, o, draftFor("agent-A", "rid1:kept-1", outboxTestTS), AppendWritten)
+	if _, err := o.relocateToHub("hub-B"); err != nil {
+		t.Fatalf("relocateToHub hub-B: %v", err)
+	}
+
+	// Place a non-allow-listed file in the parked unit (period-1 or parkRoot)
+	// so cleanupParkedUnit cannot rmdir it after draining.
+	parkRoot := filepath.Join(o.dir, relocatedDirName, "hub-A")
+	period1 := filepath.Join(parkRoot, "period-1")
+	if _, err := os.Stat(period1); err == nil {
+		if err := os.WriteFile(filepath.Join(period1, "custom-kept.txt"), []byte("keep me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.WriteFile(filepath.Join(parkRoot, "custom-kept.txt"), []byte("keep me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Also add a period-2 with an unfinalized staging.jsonl to verify retry
+	// when finalize fails, then succeeds.
+	period2 := filepath.Join(parkRoot, "period-2")
+	po2, err := OpenAnalyticsOutbox(period2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := po2.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev2 := mustAppend(t, po2, draftFor("agent-A", "rid1:kept-2", outboxTestTS.Add(time.Second)), AppendWritten)
+
+	// Make period-2 fail finalize before creating ready-*.jsonl via link hook.
+	origLink := o.link
+	failPeriod2 := true
+	o.link = func(oldname, newname string) error {
+		if failPeriod2 && filepath.Dir(newname) == period2 {
+			return errors.New("injected finalize failure on period-2")
+		}
+		return origLink(oldname, newname)
+	}
+
+	if !o.hasParkedForHub("hub-A") {
+		t.Fatal("hasParkedForHub(hub-A) = false before drain, want true")
+	}
+
+	c := &capture{}
+	var drainedUnits []string
+	drainFn := func(po *AnalyticsOutbox) (int, error) {
+		drainedUnits = append(drainedUnits, po.dir)
+		return po.Drain(context.Background(), c.send)
+	}
+	sent, drainErr := o.drainParkedUnits(context.Background(), "hub-A", drainFn)
+	if drainErr == nil {
+		t.Fatal("expected error from injected period-2 finalize failure")
+	}
+	if sent != 1 || len(c.lines) != 1 || decodeUsage(t, c.lines[0]).EventID != ev1.EventID {
+		t.Fatalf("first drain sent=%d lines=%d, want 1 (%s)", sent, len(c.lines), ev1.EventID)
+	}
+	// period-2 still has pending files, so hasParkedForHub must remain true.
+	if !o.hasParkedForHub("hub-A") {
+		t.Fatal("hasParkedForHub(hub-A) = false after finalize failure, want true for retry")
+	}
+
+	// Clear the injected failure and track whether the already-drained unit
+	// (holding only custom-kept.txt) is finalized/drained again.
+	failPeriod2 = false
+	keptUnit := parkRoot
+	if _, err := os.Stat(period1); err == nil {
+		keptUnit = period1
+	}
+	drainedUnits = nil
+
+	sent, drainErr = o.drainParkedUnits(context.Background(), "hub-A", drainFn)
+	if drainErr != nil {
+		t.Fatalf("second drain failed: %v", drainErr)
+	}
+	if sent != 1 || len(c.lines) != 2 || decodeUsage(t, c.lines[1]).EventID != ev2.EventID {
+		t.Fatalf("second drain sent=%d total=%d, want 1 more (%s)", sent, len(c.lines), ev2.EventID)
+	}
+	for _, u := range drainedUnits {
+		if u == keptUnit {
+			t.Errorf("already-drained parked unit %s was re-drained on retry tick (units=%v)", keptUnit, drainedUnits)
+		}
+	}
+
+	// Now only custom-kept.txt remains: hasParkedForHub must be false and the
+	// kept file must survive untouched.
+	if o.hasParkedForHub("hub-A") {
+		t.Errorf("hasParkedForHub(hub-A) = true when only non-allow-listed file remains; want false")
+	}
+	if _, err := os.Stat(filepath.Join(keptUnit, "custom-kept.txt")); err != nil {
+		t.Errorf("custom-kept.txt missing: %v", err)
+	}
+
+	// Calling drainParkedUnits again must be a no-op.
+	drainedUnits = nil
+	sent, drainErr = o.drainParkedUnits(context.Background(), "hub-A", drainFn)
+	if drainErr != nil || sent != 0 || len(drainedUnits) != 0 {
+		t.Errorf("third drain: sent=%d err=%v drainedUnits=%v; want 0, nil, []", sent, drainErr, drainedUnits)
 	}
 }

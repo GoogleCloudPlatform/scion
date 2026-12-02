@@ -1452,7 +1452,7 @@ func (s *Server) resolveReplyTarget(ctx context.Context, key, projectID, replyTo
 		return nil, nil, false
 	}
 	refMsg := refMsgs[replyToID]
-	if refMsg == nil {
+	if refMsg == nil || isReactionRowType(refMsg.Type) {
 		return nil, nil, false
 	}
 	// Authorization: the replied-to message must belong to this same
@@ -1652,6 +1652,9 @@ type chatSendOptions struct {
 	// transient auto-resume progress SSE events (user.<id>.send-progress)
 	// to the sender's optimistic message bubble. Empty for non-interactive callers.
 	IdempotencyKey string
+	// PrimaryVia records how the primary agent was selected for
+	// webchat_message_recipient ("direct", "default-agent", or "primary").
+	PrimaryVia string
 	// ClientTimezone is an optional client-detected IANA time zone name used
 	// when the sender has no pinned profile time zone (ptone/scion#10366).
 	ClientTimezone string
@@ -1671,6 +1674,10 @@ type chatSendOptions struct {
 	// project agent for recording human mention dots.
 	HumanMentionNames     []string
 	HumanMentionsResolved bool
+	// HumanMembers, when non-nil, supplies the human participants in scope
+	// (project members plus conversation participants) for mention translation
+	// and recording, avoiding a narrower project-only lookup.
+	HumanMembers []chatMemberEntry
 }
 
 const (
@@ -1789,11 +1796,13 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// The member list is also reused below to record human @mentions.
 	agentContent := content
 	var humanMembers []chatMemberEntry
-	if projectID != "" {
+	if opts.HumanMembers != nil {
+		humanMembers = opts.HumanMembers
+	} else if projectID != "" {
 		humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
-		if len(humanMembers) > 0 {
-			agentContent = translateMentionsOutbound(content, humanMembers)
-		}
+	}
+	if len(humanMembers) > 0 {
+		agentContent = translateMentionsOutbound(content, humanMembers)
 	}
 
 	// Build the structured message for the primary agent.
@@ -2147,6 +2156,15 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		s.messageLog.Error("Failed to persist agent-routed message", "error", err)
 		return nil, prePersistErr(newChatSendError(http.StatusInternalServerError, "INTERNAL", "failed to persist message", nil))
 	}
+	primaryVia := opts.PrimaryVia
+	if primaryVia == "" {
+		if strings.HasPrefix(key, "dm:") {
+			primaryVia = "direct"
+		} else {
+			primaryVia = "primary"
+		}
+	}
+	s.recordMessageRecipient(ctx, storeMsg.ID, primaryAgent.ID, primaryVia)
 	if opts.OnPersisted != nil {
 		opts.OnPersisted(storeMsg.ID)
 	}
@@ -2615,6 +2633,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				s.messageLog.Error("Failed to persist mention message", "slug", mentionAgent.Slug, "error", err)
 				mentionPersisted = false
 			} else {
+				s.recordMessageRecipient(ctx, storeMsg.ID, mentionAgent.ID, "mention")
 				if affinityWcs != nil && user.ID() != "" && mentionAgent.ProjectID != "" && mentionAgent.ID != "" {
 					if err := affinityWcs.RecordChannel(ctx, user.ID(), mentionAgent.ProjectID, mentionAgent.ID, "web", now); err != nil {
 						s.messageLog.Error("Failed to record web channel affinity for mentioned agent",
@@ -2839,14 +2858,15 @@ type unreachableAgentOverride struct {
 // response body of the persisted message, or the error the send handler
 // answers with.
 func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, user UserIdentity,
-	content, senderLabel string, isDM, noRecipient bool, mentionNames []string, attachmentRefs []AttachmentRef, now time.Time, replyToID string,
-	unreachable *unreachableAgentOverride) (*chatMessageResponse, *chatSendError) {
+	content, senderLabel string, isDM, noRecipient bool, mentionNames []string, attachmentRefs []AttachmentRef, now time.Time, replyToID string, clientMetadata map[string]string,
+	unreachable *unreachableAgentOverride, humanMembersSource func() ([]chatMemberEntry, error)) (*chatMessageResponse, *chatSendError) {
 
 	s.mu.RLock()
 	wcs := s.webChatStore
 	s.mu.RUnlock()
 
 	var recipient, recipientID string
+	var artifactTo artifactRecipient
 	switch {
 	case unreachable != nil:
 		recipient = "agent:" + unreachable.AgentSlug
@@ -2861,8 +2881,15 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		recipientID = peerID
 		// Look up the peer to get their email for a better recipient label.
 		if peerID != "" && peerEmail == "" {
-			if peerUser, err := s.store.GetUser(ctx, peerID); err == nil {
+			if peerUser, err := s.store.GetUser(ctx, peerID); err == nil && peerUser != nil {
 				recipient = "user:" + peerUser.Email
+				if dmPeerIsUser(key, user.ID(), peerID) {
+					artifactTo = artifactRecipient{
+						kind:  artifacts.PrincipalKindUser,
+						id:    peerID,
+						label: peerUser.Email,
+					}
+				}
 			}
 		}
 	default:
@@ -2888,7 +2915,11 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 
 	var humanMembers []chatMemberEntry
 	if projectID != "" && (len(mentionNames) > 0 || strings.Contains(content, "@")) {
-		humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
+		if humanMembersSource != nil {
+			humanMembers, _ = humanMembersSource()
+		} else {
+			humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
+		}
 	}
 	displayContent := content
 	if len(humanMembers) > 0 {
@@ -2983,6 +3014,12 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		return nil, newChatSendError(http.StatusInternalServerError, "INTERNAL", "failed to persist message", nil)
 	}
 
+	// Admit and record client-supplied artifact references under the sender's
+	// request credential (ptone/scion#4905), using the same rules as
+	// sendAgentRouted. sendChatMessage has already authorized the send.
+	_, artifactRefs, artifactWarning := s.admitMessageArtifacts(ctx, clientMetadata, artifactTo)
+	recordedRefs := s.recordMessageArtifacts(ctx, storeMsg.ID, artifactRefs)
+
 	// Phase-3: Store reply-to reference if provided.
 	if replyToID != "" && wcs != nil {
 		if err := wcs.SetMessageReplyTo(ctx, storeMsg.ID, replyToID); err != nil {
@@ -3031,7 +3068,7 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	// Publish SSE event. For the unreachable-default override, this carries
 	// the row's actual failed state so other open tabs see "Agent
 	// unreachable" too, not a false "Delivered".
-	s.events.PublishUserMessage(ctx, storeMsg, attachmentRefs, nil)
+	s.events.PublishUserMessage(ctx, storeMsg, attachmentRefs, recordedRefs)
 
 	// Thread membership, then the member fan-out, in one background job, so
 	// new members (the sender, mentioned humans) receive the message.
@@ -3047,7 +3084,7 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 			ConversationID:   storeMsg.ConversationID,
 			UserID:           user.ID(),
 			MentionedUserIDs: mentionedHumans,
-		}, storeMsg, attachmentRefs, nil)
+		}, storeMsg, attachmentRefs, recordedRefs)
 	}
 
 	resp := chatMessageResponse{
@@ -3059,6 +3096,10 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		CreatedAt:          now,
 		Attachments:        s.filterReadableAttachments(ctx, storeMsg.ID, attachmentRefs),
 		AttachmentWarnings: attachmentWarnings,
+		ArtifactWarning:    artifactWarning,
+	}
+	if len(recordedRefs) > 0 {
+		resp.Artifacts = s.chatArtifactViews(ctx, recordedRefs)
 	}
 	if storeMsg.ConversationID != "" && storeMsg.ConversationSeq > 0 {
 		resp.Cursor = string(eventfeed.EncodeCursor(storeMsg.ConversationID, storeMsg.ConversationSeq))
@@ -3126,6 +3167,13 @@ func (s *Server) handleMessageEdit(w http.ResponseWriter, r *http.Request, key, 
 	// Verify the caller is the message sender.
 	if msg.SenderID != user.ID() {
 		Forbidden(w)
+		return
+	}
+
+	// Hub-minted reaction rows are immutable history records and cannot be
+	// edited through the chat edit route.
+	if isReactionRowType(msg.Type) {
+		writeError(w, http.StatusBadRequest, "invalid_target", "cannot edit a reaction message", nil)
 		return
 	}
 
@@ -3266,6 +3314,13 @@ func (s *Server) handleMessageDelete(w http.ResponseWriter, r *http.Request, key
 		return
 	}
 
+	// Hub-minted reaction rows are immutable history records and cannot be
+	// soft-deleted through the chat delete route.
+	if isReactionRowType(msg.Type) {
+		writeError(w, http.StatusBadRequest, "invalid_target", "cannot delete a reaction message", nil)
+		return
+	}
+
 	// A token is re-checked against the conversation the message is in.
 	if !s.authorizeChatTokenMessageTarget(w, r, token, wcs, key) {
 		return
@@ -3302,9 +3357,9 @@ func (s *Server) handleMessageDelete(w http.ResponseWriter, r *http.Request, key
 	// Soft-delete: set deleted_at in extension table and redact content
 	// in the main messages table so no other component can read it.
 	now := time.Now().UTC()
-	// The stars of the message go in the same transaction; their owners
-	// are told to refetch after the commit (markChatMessageDeleted).
-	starOwners, err := markChatMessageDeleted(ctx, wcs, messageID, now)
+	// The stars and reactions of the message go in the same transaction;
+	// star owners and live reaction viewers are notified after the commit.
+	starOwners, clearedReactionRev, err := markChatMessageDeleted(ctx, wcs, messageID, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete message", nil)
 		return
@@ -3321,6 +3376,31 @@ func (s *Server) handleMessageDelete(w http.ResponseWriter, r *http.Request, key
 		MessageID:       messageID,
 		DeletedAt:       now.Format(time.RFC3339Nano),
 	})
+	if clearedReactionRev > 0 && s.experimentEnabled(experiments.ChatReactions) {
+		displayActor := user.DisplayName()
+		if displayActor == "" {
+			displayActor = user.Email()
+		}
+		if displayActor == "" {
+			displayActor = "user:" + user.ID()
+		}
+		s.events.PublishChatMessageReactions(ctx, projectID, key, ChatMessageReactionsEvent{
+			ConversationKey: key,
+			ConversationID:  convID,
+			MessageID:       messageID,
+			Rev:             clearedReactionRev,
+			Op:              "clear",
+			Actor: &ChatReactionEventActor{
+				Kind: "user",
+				ID:   user.ID(),
+				Name: displayActor,
+			},
+			Reactions: store.MessageReactions{
+				Rev:   clearedReactionRev,
+				Items: []store.ReactionSummary{},
+			},
+		})
+	}
 	s.publishStarsChangedTo(ctx, starOwners)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -3346,6 +3426,7 @@ func hasAgentReplyAfter(ctx context.Context, s store.Store, conversationID strin
 		Channel:        "web",
 		ConversationID: conversationID,
 		After:          after,
+		ExcludeTypes:   []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 	const pageSize = 50
 	cursor := ""
@@ -3360,6 +3441,9 @@ func hasAgentReplyAfter(ctx context.Context, s store.Store, conversationID strin
 			return true // fail-closed: deny edit/delete when we can't verify
 		}
 		for _, msg := range result.Items {
+			if isReactionRowType(msg.Type) {
+				continue
+			}
 			if strings.HasPrefix(msg.Sender, "agent:") {
 				return true
 			}
@@ -3494,6 +3578,7 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	filter := target.Filter
+	filter.ExcludeTypes = append(filter.ExcludeTypes, messages.TypeReaction, messages.TypeReactionNotice)
 	// historyConvID is the conversation the page is listed by; reply
 	// previews are matched against it.
 	historyConvID := target.ConversationID
@@ -3532,7 +3617,8 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if (filter.Channel != "" && anchor.Channel != filter.Channel) ||
-			filter.ConversationID == "" || anchor.ConversationID != filter.ConversationID {
+			filter.ConversationID == "" || anchor.ConversationID != filter.ConversationID ||
+			isReactionRowType(anchor.Type) {
 			writeAroundMessageUnavailable(w)
 			return
 		}
@@ -3754,6 +3840,8 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 		}
 	}
 
+	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), result.Items)
+
 	resp := chatHistoryResponse{
 		Messages:                    result.Items,
 		NextCursor:                  result.NextCursor,
@@ -3900,6 +3988,7 @@ func (s *Server) handleConversationInteragent(w http.ResponseWriter, r *http.Req
 		ParticipantID: agentID,
 		Before:        before,
 		After:         after,
+		ExcludeTypes:  []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 
 	result, err := s.store.ListMessages(ctx, filter, opts)
@@ -3914,10 +4003,11 @@ func (s *Server) handleConversationInteragent(w http.ResponseWriter, r *http.Req
 	// direction that ParticipantID misses for older data.
 	agentSender := "agent:" + agent.Slug
 	senderFilter := store.MessageFilter{
-		ProjectID: agent.ProjectID,
-		Sender:    agentSender,
-		Before:    before,
-		After:     after,
+		ProjectID:    agent.ProjectID,
+		Sender:       agentSender,
+		Before:       before,
+		After:        after,
+		ExcludeTypes: []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 	senderResult, err := s.store.ListMessages(ctx, senderFilter, opts)
 	if err != nil {
@@ -3981,6 +4071,9 @@ const interagentPreviewRunes = 300
 // pre-SenderID legacy slug matching within the agent's project).
 func interagentMessageInvolvesAgent(m *store.Message, agent *store.Agent) bool {
 	if m == nil || agent == nil {
+		return false
+	}
+	if isReactionRowType(m.Type) {
 		return false
 	}
 	if !strings.HasPrefix(m.Sender, "agent:") || !strings.HasPrefix(m.Recipient, "agent:") {
@@ -4267,7 +4360,7 @@ func (s *Server) conversationRecentMessages(
 		filter = store.MessageFilter{
 			Channel:        nativeDMMessageScope.Channel,
 			ConversationID: conv.ConversationID,
-			ExcludeType:    nativeDMMessageScope.ExcludeType,
+			ExcludeTypes:   nativeDMMessageScope.ExcludeTypes,
 		}
 	} else {
 		if wcs == nil {
@@ -4288,7 +4381,11 @@ func (s *Server) conversationRecentMessages(
 		if convResult == nil {
 			return nil, nil
 		}
-		filter = store.MessageFilter{Channel: "web", ConversationID: convResult.ConversationID}
+		filter = store.MessageFilter{
+			Channel:        "web",
+			ConversationID: convResult.ConversationID,
+			ExcludeTypes:   []string{messages.TypeReaction, messages.TypeReactionNotice},
+		}
 	}
 
 	result, err := s.store.ListMessages(ctx, filter, store.ListOptions{Limit: limit, SkipTotalCount: true})
@@ -4984,7 +5081,10 @@ func (s *Server) handleSpaceEmoji(w http.ResponseWriter, r *http.Request, projec
 // nativeDMLastMessagesFromConversations (the DM list's "unread compared to what") both build
 // their filters from it, so a mention-exclusion fix cannot reach only one
 // of them and let a mention row mask mark-unread's effect.
-var nativeDMMessageScope = store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
+var nativeDMMessageScope = store.LatestMessageOptions{
+	Channel:      "web",
+	ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction, messages.TypeReactionNotice},
+}
 
 // resolveDMConversations normalizes a slice of DM conversation keys to their
 // canonical native external refs and batch-loads the corresponding
@@ -5093,6 +5193,12 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, chatDMListResponse{DMs: []chatDMEntry{}})
 		return
 	}
+
+	releaseDMs, ok := s.allowChatDMs(w, user.ID())
+	if !ok {
+		return
+	}
+	defer releaseDMs()
 
 	dms, err := wcs.ListDMs(ctx, user.ID())
 	if err != nil {
@@ -5421,7 +5527,7 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 			Activity:      a.Activity,
 			SuspendReason: a.SuspendReason,
 			Message:       truncatePreview(a.Message, spaceMembersMessageRunes),
-			Deletion:      deletionViewForCaller(a, now, seesDeletionDetail),
+			Deletion:      s.agentDeletionViewForCaller(ctx, a, now, seesDeletionDetail),
 		}
 		// Whether this viewer may open a terminal on this agent. The PTY
 		// route gates on authorizeAgentLifecycle, which decides
@@ -6169,6 +6275,23 @@ func (s *Server) resolveDMPeerPrincipal(ctx context.Context, key, callerID strin
 	}
 }
 
+// dmPeerIsUser reports whether key is a canonical user-to-user DM key naming
+// callerID and peerID as its two user slots.
+func dmPeerIsUser(key, callerID, peerID string) bool {
+	kindA, idA, kindB, idB, err := messages.ParseDMKey(key)
+	if err != nil {
+		return false
+	}
+	switch {
+	case kindA == "user" && idA == callerID && kindB == "user" && idB == peerID:
+		return true
+	case kindB == "user" && idB == callerID && kindA == "user" && idA == peerID:
+		return true
+	default:
+		return false
+	}
+}
+
 // resolveDMPeer extracts the peer's ID from a DM key given the caller's ID.
 // The caller can be either a user or an agent.
 func resolveDMPeer(key, callerID string) (peerEmail, peerID string) {
@@ -6333,7 +6456,7 @@ func (s *Server) recordThreadMembersAsync(ctx context.Context, m threadMembershi
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.messageLog.Error("thread membership: panic recording members",
-					"thread", m.ThreadKey, "panic", fmt.Sprint(rec))
+					"thread", m.ThreadKey, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, threadMembershipTimeout)

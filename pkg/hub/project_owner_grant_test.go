@@ -189,13 +189,14 @@ func TestOwnerGrantCoverageCheck(t *testing.T) {
 
 // The call sites are pinned structurally, so that every path that writes an
 // owner binding runs the check whatever credential reaches it. In each of
-// createProject, handleProjectRegister and handleProjectClone, a statement
+// createProject, handleProjectRegister, handleProjectClone, and
+// executeProjectImport, a statement
 // "if !s.authorizeProjectOwnerGrant(w, ctx) { return }" must come before every
 // createProjectWithOwner call, in a block that encloses that call. These
-// three functions are the only production callers of createProjectWithOwner.
+// four functions are the only production callers of createProjectWithOwner.
 func TestOwnerGrantCheckPrecedesOwnerWrite(t *testing.T) {
 	fset, files := parseHubProduction(t)
-	callers := []string{"Server.createProject", "Server.handleProjectRegister", "Server.handleProjectClone"}
+	callers := []string{"Server.createProject", "Server.handleProjectRegister", "Server.handleProjectClone", "Server.executeProjectImport"}
 	var got []string
 	for fn := range callsIn(files, "createProjectWithOwner") {
 		got = append(got, fn)

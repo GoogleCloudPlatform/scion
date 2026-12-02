@@ -236,31 +236,64 @@ func (s *BrokerDispatchStore) FinishMessageDelivery(ctx context.Context, deliver
 	if err != nil {
 		return 0, err
 	}
-	n, err := s.client.Message.Update().
+	upd := s.client.Message.Update().
 		Where(
 			message.IDIn(uids...),
 			message.DispatchStateEQ(store.MessageDispatchDelivering),
 			message.DeliveryIDEQ(deliveryID),
 		).
 		SetDispatchState(state).
-		SetDeliveryOutcome(outcome).
-		Save(ctx)
+		SetDeliveryOutcome(outcome)
+	if state == store.MessageDispatchDelivered {
+		upd = upd.SetDeliveredAt(time.Now().UTC().Truncate(time.Microsecond))
+	}
+	n, err := upd.Save(ctx)
 	return n, mapError(err)
 }
 
 // MarkMessageDelivered implements store.BrokerDispatchStore.
-func (s *BrokerDispatchStore) MarkMessageDelivered(ctx context.Context, id string) (bool, error) {
+func (s *BrokerDispatchStore) MarkMessageDelivered(ctx context.Context, id string, outcome string) (bool, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return false, err
 	}
-	n, err := s.client.Message.Update().
+	upd := s.client.Message.Update().
 		Where(
 			message.IDEQ(uid),
 			message.DispatchStateIn(store.MessageDispatchPending, store.MessageDispatchDispatched),
 		).
 		SetDispatchState(store.MessageDispatchDelivered).
-		Save(ctx)
+		SetDeliveredAt(time.Now().UTC().Truncate(time.Microsecond))
+	if outcome != "" {
+		upd = upd.SetDeliveryOutcome(outcome)
+	} else {
+		upd = upd.ClearDeliveryOutcome()
+	}
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n > 0, nil
+}
+
+// MarkMessageUnconfirmed implements store.BrokerDispatchStore.
+func (s *BrokerDispatchStore) MarkMessageUnconfirmed(ctx context.Context, id string, outcome string) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, err
+	}
+	upd := s.client.Message.Update().
+		Where(
+			message.IDEQ(uid),
+			message.DispatchStateIn(store.MessageDispatchPending, store.MessageDispatchDispatched),
+		).
+		SetDispatchState(store.MessageDispatchPartial)
+	if outcome != "" {
+		upd = upd.SetDeliveryOutcome(outcome)
+	} else {
+		upd = upd.ClearDeliveryOutcome()
+	}
+	n, err := upd.Save(ctx)
 	if err != nil {
 		return false, mapError(err)
 	}

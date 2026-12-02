@@ -261,18 +261,24 @@ func (m *mockScheduledEventStore) CompleteFiringScheduledEvent(_ context.Context
 	evt.Error = errMsg
 	if scheduleID != "" {
 		if sc, ok := m.schedules[scheduleID]; ok {
+			runStatus := store.ScheduleRunSuccess
+			switch {
+			case status == store.ScheduledEventSkipped:
+				runStatus = store.ScheduleRunSkipped
+			case status == store.ScheduledEventFailed || errMsg != "":
+				runStatus = store.ScheduleRunError
+			}
 			sc.RunCount++
-			if errMsg != "" {
+			if runStatus == store.ScheduleRunError {
 				sc.ErrorCount++
 			}
 			if sc.LastRunAt == nil || sc.LastRunAt.Before(ranAt) {
 				cpRan := ranAt
 				sc.LastRunAt = &cpRan
-				if errMsg != "" {
-					sc.LastRunStatus = store.ScheduleRunError
+				sc.LastRunStatus = runStatus
+				if errMsg != "" && runStatus != store.ScheduleRunSuccess {
 					sc.LastRunError = errMsg
 				} else {
-					sc.LastRunStatus = store.ScheduleRunSuccess
 					sc.LastRunError = ""
 				}
 			}

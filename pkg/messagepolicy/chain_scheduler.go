@@ -23,7 +23,6 @@ import (
 	"errors"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
@@ -510,11 +509,16 @@ func (e *Evaluator) RunChainPartition(
 		})
 	}
 
-	// Round loop (P4+P5 §1.3).
+	// Round loop (P4+P5 §1.3, A2 §3, O-5 Option b).
 	type pendingEntry struct {
 		ar      *activeRun
 		pending *ruleengine.PendingStep
 	}
+	type roundMember struct {
+		ar      *activeRun
+		stepIdx int
+	}
+	var roundHistory [][]roundMember
 
 	for {
 		var roundPending []pendingEntry
@@ -548,67 +552,47 @@ func (e *Evaluator) RunChainPartition(
 			break
 		}
 
-		// Partition roundPending by GroupKey (empty GroupKey -> singleton).
-		var groups [][]pendingEntry
-		groupIdxByKey := make(map[string]int)
-		for _, pe := range roundPending {
+		// Sort deterministically by candidateLess order: PolicyName, PolicyID, Index.
+		// This ensures deterministic leader selection for both same-GroupKey
+		// clusters and multi-item batches inside Engine.EvaluateBatch.
+		sort.Slice(roundPending, func(a, b int) bool {
+			pa, pb := roundPending[a].ar.pol, roundPending[b].ar.pol
+			if pa.PolicyName != pb.PolicyName {
+				return pa.PolicyName < pb.PolicyName
+			}
+			if pa.PolicyID != pb.PolicyID {
+				return pa.PolicyID < pb.PolicyID
+			}
+			return pa.Index < pb.Index
+		})
+
+		// Pre-record secondary group provenance for non-leader members sharing
+		// a non-empty GroupKey (matching planBatches Phase 1 collapse order).
+		seenGroupKey := make(map[string]struct{}, len(roundPending))
+		pendingSteps := make([]*ruleengine.PendingStep, len(roundPending))
+		members := make([]roundMember, len(roundPending))
+		for i, pe := range roundPending {
+			pendingSteps[i] = pe.pending
+			members[i] = roundMember{ar: pe.ar, stepIdx: pe.pending.Index()}
 			gk := pe.pending.GroupKey()
 			if gk == "" {
-				groups = append(groups, []pendingEntry{pe})
 				continue
 			}
-			if gi, ok := groupIdxByKey[gk]; ok {
-				groups[gi] = append(groups[gi], pe)
-			} else {
-				groupIdxByKey[gk] = len(groups)
-				groups = append(groups, []pendingEntry{pe})
-			}
-		}
-
-		// Execute distinct groups concurrently.
-		var wg sync.WaitGroup
-		for _, grp := range groups {
-			grp := grp
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if len(grp) == 1 {
-					_ = e.engine.EvaluatePending(grp[0].pending)
-					return
-				}
-				// Sort deterministically by candidateLess order: PolicyName, PolicyID, Index.
-				sort.Slice(grp, func(a, b int) bool {
-					pa, pb := grp[a].ar.pol, grp[b].ar.pol
-					if pa.PolicyName != pb.PolicyName {
-						return pa.PolicyName < pb.PolicyName
-					}
-					if pa.PolicyID != pb.PolicyID {
-						return pa.PolicyID < pb.PolicyID
-					}
-					return pa.Index < pb.Index
-				})
-				leader := grp[0].pending
-				others := make([]*ruleengine.PendingStep, len(grp)-1)
-				for k := 1; k < len(grp); k++ {
-					others[k-1] = grp[k].pending
-				}
-				_, _ = e.engine.EvaluateGroup(leader, others)
-			}()
-		}
-		wg.Wait()
-
-		// Record secondary group provenance for non-leader members before Resume.
-		for _, grp := range groups {
-			if len(grp) <= 1 {
-				continue
-			}
-			// Leader is grp[0] (sorted in-place above).
-			for k := 1; k < len(grp); k++ {
-				grp[k].ar.groupProv[grp[k].pending.Index()] = stepGroupProvenance{
+			if _, seen := seenGroupKey[gk]; seen {
+				pe.ar.groupProv[pe.pending.Index()] = stepGroupProvenance{
 					isSecondary: true,
 				}
+			} else {
+				seenGroupKey[gk] = struct{}{}
 			}
 		}
+		roundHistory = append(roundHistory, members)
+
+		// Always dispatch via Engine.EvaluateBatch (O-5 Option b: flag-free
+		// scheduler; distinct units execute concurrently; nil/false gate
+		// reduces identically to EvaluateGroup / EvaluatePending).
+		report, _ := e.engine.EvaluateBatch(pendingSteps)
+		e.notifyBatchReport(soCtx, report)
 
 		// Resume every run that had a pending step in this round.
 		for _, pe := range roundPending {
@@ -628,8 +612,55 @@ func (e *Evaluator) RunChainPartition(
 		}
 	}
 
+	// Collect completed ChainResults and detect any *systemone.Evaluation
+	// pointer shared across distinct non-secondary members in the same round
+	// (Part I (B)(iii), P2) so classifyChainResultWithMeta clones deterministically
+	// without mutating any shared source.
+	runResults := make([]ruleengine.ChainResult, len(runs))
+	stepEvalByRun := make(map[*activeRun]map[int]*systemone.Evaluation, len(runs))
+	for i, ar := range runs {
+		if ar.errCls != nil {
+			continue
+		}
+		res, _ := ar.run.Result()
+		runResults[i] = res
+		evalMap := make(map[int]*systemone.Evaluation, len(res.Steps))
+		for _, s := range res.Steps {
+			var ev *systemone.Evaluation
+			if s.Judgment != nil {
+				ev, _ = s.Judgment.Detail.(*systemone.Evaluation)
+			}
+			if ev == nil && s.Err != nil {
+				ev, _ = systemone.EvaluationFrom(s.Err)
+			}
+			if ev != nil {
+				evalMap[s.Index] = ev
+			}
+		}
+		stepEvalByRun[ar] = evalMap
+	}
+	for _, members := range roundHistory {
+		seenPtr := make(map[*systemone.Evaluation]struct{}, len(members))
+		for _, m := range members {
+			if gp := m.ar.groupProv[m.stepIdx]; gp.isSecondary {
+				continue
+			}
+			ev := stepEvalByRun[m.ar][m.stepIdx]
+			if ev == nil {
+				continue
+			}
+			if _, dup := seenPtr[ev]; dup {
+				gp := m.ar.groupProv[m.stepIdx]
+				gp.sharedBatchEval = true
+				m.ar.groupProv[m.stepIdx] = gp
+			} else {
+				seenPtr[ev] = struct{}{}
+			}
+		}
+	}
+
 	// Finalize classifications for every run.
-	for _, ar := range runs {
+	for i, ar := range runs {
 		elapsed := time.Since(ar.start)
 		if ar.errCls != nil {
 			results[ar.pos] = ChainPartitionResult{
@@ -639,7 +670,7 @@ func (e *Evaluator) RunChainPartition(
 			}
 			continue
 		}
-		res, _ := ar.run.Result()
+		res := runResults[i]
 		cls := classifyChainResultWithMeta(
 			res,
 			ar.pol.Steps,

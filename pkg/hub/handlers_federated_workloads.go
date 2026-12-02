@@ -32,15 +32,18 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// Federated workload registration (ptone/scion#10377).
+// Federated workload registration and listing (ptone/scion#10377, ptone/scion#10379).
 //
 //	POST /api/v1/admin/federated-workloads
+//	GET  /api/v1/admin/federated-workloads
+//	GET  /api/v1/admin/federated-workloads/{id}
 //
-// Registers a (trusted issuer, subject) pair as an active federated workload
-// account carrying a deterministic reserved marker in FederatedEmail. Only hub
-// admins (hub.config.update on system scope, interactive session or UAT) may
-// register workloads; project owners grant access separately via the subject
-// form of POST /api/v1/projects/{id}/visitors.
+// Registers or reads (trusted issuer, subject) pairs represented as active
+// federated workload accounts carrying a deterministic reserved marker in
+// FederatedEmail. Only hub admins (hub.config.read for GET, hub.config.update
+// for POST on system scope, interactive session or UAT) may manage workloads;
+// project owners grant access separately via the subject form of
+// POST /api/v1/projects/{id}/visitors.
 //
 // Note on packaging: kept in pkg/hub alongside handlers_project_visitors.go
 // rather than a separate pkg/hub/fedworkload area subpackage because the
@@ -64,22 +67,28 @@ type RegisterFederatedWorkloadRequest struct {
 	DisplayName string `json:"display_name"`
 }
 
-// FederatedWorkloadResponse is the 201 response of
-// POST /api/v1/admin/federated-workloads.
+// FederatedWorkloadResponse is the representation returned by
+// POST/GET /api/v1/admin/federated-workloads[/{id}].
 type FederatedWorkloadResponse struct {
 	ID          string    `json:"id"`
 	Issuer      string    `json:"issuer"`
 	Subject     string    `json:"subject"`
 	DisplayName string    `json:"displayName"`
-	Class       string    `json:"class"`
+	Class       string    `json:"class,omitempty"`
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
+// ListFederatedWorkloadsResponse is the 200 response of
+// GET /api/v1/admin/federated-workloads.
+type ListFederatedWorkloadsResponse struct {
+	Workloads []FederatedWorkloadResponse `json:"workloads"`
+}
+
 // federatedWorkloadIssuer returns the trusted issuer configuration and workload
 // class for issuer when the hub accepts federated workload registrations from
-// it. P7.1 supports issuer_type "service_account" only (class "service"); P7.2
-// adds peer-hub agent issuers ("hub"/empty).
+// it. "service_account" issuers map to workloadClassService; "hub" (or empty,
+// which defaults to "hub") issuers map to workloadClassAgent.
 func (s *Server) federatedWorkloadIssuer(issuer string) (config.TrustedIssuerConfig, workloadClass, bool) {
 	fa := s.federationAuth.Load()
 	if fa == nil {
@@ -92,9 +101,26 @@ func (s *Server) federatedWorkloadIssuer(issuer string) (config.TrustedIssuerCon
 	switch cfg.IssuerType {
 	case "service_account":
 		return cfg, workloadClassService, true
+	case "hub", "":
+		return cfg, workloadClassAgent, true
 	default:
 		return config.TrustedIssuerConfig{}, "", false
 	}
+}
+
+// checkFederatedAgentGroupMemberships checks whether a peer-hub agent subject
+// already holds agent-type group memberships that linking would silently shadow
+// (P7 addendum §3.1, §3.3 step 7, Q1).
+//
+// Q1 is answered NO: group_memberships.agent_id is a UUID foreign key to local
+// agents, and both AddGroupMember and GetEffectiveGroupsForAgent require a
+// local agent row. A federated agent keyed "issuer:agentID" therefore cannot
+// hold agent-type group memberships today, so this check is a guarded no-op
+// that returns (false, nil). If federated agent group memberships are ever
+// added, implement the lookup here and return true so registration refuses
+// with 409 Conflict.
+func (s *Server) checkFederatedAgentGroupMemberships(_ context.Context, _, _ string) (bool, error) {
+	return false, nil
 }
 
 func validateWorkloadSubject(subject string) string {
@@ -107,6 +133,14 @@ func validateWorkloadSubject(subject string) string {
 	for _, r := range subject {
 		if unicode.IsControl(r) {
 			return "subject must not contain control characters"
+		}
+	}
+	if strings.Contains(subject, "refs/pull/") {
+		return "pull_request subjects are not allowed; scope the workload to a branch, tag, or environment"
+	}
+	for _, seg := range strings.Split(subject, ":") {
+		if seg == "pull_request" {
+			return "pull_request subjects are not allowed; scope the workload to a branch, tag, or environment"
 		}
 	}
 	return ""
@@ -137,12 +171,14 @@ func writeWorkloadConflict(w http.ResponseWriter, existing *store.User) {
 		"A federated account is already registered for that issuer and subject", details)
 }
 
-// handleAdminFederatedWorkloads serves POST /api/v1/admin/federated-workloads.
+// handleAdminFederatedWorkloads serves GET and POST /api/v1/admin/federated-workloads.
 func (s *Server) handleAdminFederatedWorkloads(w http.ResponseWriter, r *http.Request) {
 	// Check method first so unsupported methods answer 405 regardless of
 	// experiment state (matches handleAdminChatRetention).
-	if r.Method != http.MethodPost {
-		MethodNotAllowed(w, http.MethodPost)
+	switch r.Method {
+	case http.MethodGet, http.MethodPost:
+	default:
+		MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 		return
 	}
 	if !s.experimentEnabled(experiments.FederationProjectVisitors) {
@@ -152,7 +188,26 @@ func (s *Server) handleAdminFederatedWorkloads(w http.ResponseWriter, r *http.Re
 	ctx := r.Context()
 	// Defense-in-depth credential boundary: interactive session, dev, or UAT
 	// only. Refuses federation, agent, broker, and delegated credentials.
-	if _, _, ok := s.sessionOrUserTokenCredential(w, ctx, authzop.ReasonGovernancePending); !ok {
+	actor, _, ok := s.sessionOrUserTokenCredential(w, ctx, authzop.ReasonGovernancePending)
+	if !ok {
+		return
+	}
+
+	if r.Method == http.MethodGet {
+		s.handleListFederatedWorkloads(w, r)
+		return
+	}
+
+	// The route guard checks hub.config.read; POST elevates to hub.config.update.
+	decision := s.authzService.Decide(ctx, AuthzRequest{
+		Principal:  principalContextForIdentity(actor),
+		Credential: credentialContextForIdentity(actor),
+		Resource:   Resource{Type: "hub", ID: "hub"},
+		Action:     Action("update"),
+		Permission: "hub.config.update",
+	})
+	if !decision.Allowed {
+		Forbidden(w)
 		return
 	}
 
@@ -192,6 +247,19 @@ func (s *Server) handleAdminFederatedWorkloads(w http.ResponseWriter, r *http.Re
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeErrorFromErr(w, err, "")
 		return
+	}
+
+	if class == workloadClassAgent {
+		hasMemberships, err := s.checkFederatedAgentGroupMemberships(ctx, issuer, subject)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		if hasMemberships {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"Peer-hub agent already has agent group memberships and cannot be linked as a workload", nil)
+			return
+		}
 	}
 
 	resp, err := s.registerFederatedWorkload(ctx, issuer, subject, displayName, class)
@@ -265,4 +333,83 @@ func (s *Server) registerFederatedWorkload(ctx context.Context, issuer, subject,
 		return nil
 	})
 	return out, err
+}
+
+func (s *Server) federatedWorkloadView(u *store.User, subject string) FederatedWorkloadResponse {
+	var issuer string
+	if u.HomeIssuer != nil {
+		issuer = *u.HomeIssuer
+	}
+	var classStr string
+	if _, class, ok := s.federatedWorkloadIssuer(issuer); ok {
+		classStr = string(class)
+	}
+	return FederatedWorkloadResponse{
+		ID:          u.ID,
+		Issuer:      issuer,
+		Subject:     subject,
+		DisplayName: u.DisplayName,
+		Class:       classStr,
+		Status:      u.Status,
+		CreatedAt:   u.Created,
+	}
+}
+
+// handleListFederatedWorkloads serves GET /api/v1/admin/federated-workloads.
+func (s *Server) handleListFederatedWorkloads(w http.ResponseWriter, r *http.Request) {
+	workloads, err := s.store.ListFederatedWorkloads(r.Context())
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	resp := ListFederatedWorkloadsResponse{
+		Workloads: make([]FederatedWorkloadResponse, 0, len(workloads)),
+	}
+	for _, fw := range workloads {
+		if fw.User == nil {
+			continue
+		}
+		resp.Workloads = append(resp.Workloads, s.federatedWorkloadView(fw.User, fw.Subject))
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleAdminFederatedWorkloadByID serves GET /api/v1/admin/federated-workloads/{id}.
+func (s *Server) handleAdminFederatedWorkloadByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if !s.experimentEnabled(experiments.FederationProjectVisitors) {
+		NotFound(w, "route")
+		return
+	}
+	ctx := r.Context()
+	if _, _, ok := s.sessionOrUserTokenCredential(w, ctx, authzop.ReasonGovernancePending); !ok {
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/v1/admin/federated-workloads/")
+	if id == "" || strings.Contains(id, "/") {
+		NotFound(w, "Federated workload")
+		return
+	}
+	u, err := s.store.GetUser(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Federated workload")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if !u.IsFederatedWorkload() {
+		NotFound(w, "Federated workload")
+		return
+	}
+	subject, err := federationSubjectOf(ctx, s.store, u.ID)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.federatedWorkloadView(u, subject))
 }

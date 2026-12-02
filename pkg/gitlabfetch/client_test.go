@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -1078,4 +1079,88 @@ func TestListTree_RejectsCrossHostLinkEvenWhenAllowlistedInDoer(t *testing.T) {
 	if otherHit {
 		t.Fatalf("validateNextTreeURL failed to block cross-host Link before Doer contacted other.gitlab.example")
 	}
+}
+
+func TestResolveRef_PrefixSearchIgnores1500NonPrefixMatches(t *testing.T) {
+	const (
+		branchSHA = "3333333333333333333333333333333333333333"
+		tagSHA    = "4444444444444444444444444444444444444444"
+		otherSHA  = "5555555555555555555555555555555555555555"
+	)
+
+	branches := map[string]string{
+		"feature/x": branchSHA,
+	}
+	tags := map[string]string{
+		"release/v1": tagSHA,
+	}
+	for i := 0; i < 1500; i++ {
+		branches[fmt.Sprintf("other/feature-%04d", i)] = otherSHA
+		tags[fmt.Sprintf("archive/release-%04d", i)] = otherSHA
+	}
+
+	fake := gitlabfake.New()
+	defer fake.Close()
+	fake.AddRepo(&gitlabfake.Repo{
+		Path:          "grp/proj",
+		DefaultBranch: "main",
+		Branches:      branches,
+		Tags:          tags,
+		Commits: map[string]*gitlabfake.Commit{
+			branchSHA: {Files: map[string]gitlabfake.FileEntry{"tmpl/a.txt": {Content: []byte("b")}}},
+			tagSHA:    {Files: map[string]gitlabfake.FileEntry{"tmpl/a.txt": {Content: []byte("t")}}},
+		},
+	})
+
+	client := newTestClient(fake)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	t.Run("branch prefix search with 1500 non-prefix matches", func(t *testing.T) {
+		fake.ResetRequests()
+		src, err := gitlabfetch.ParseWebURL("https://gitlab.com/grp/proj/-/tree/feature/x/tmpl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, resolved, err := client.ResolveRef(ctx, src, scmfetch.Credential{Kind: scmfetch.CredAnonymous})
+		if err != nil {
+			t.Fatalf("ResolveRef failed: %v", err)
+		}
+		if res.CommitSHA != branchSHA || resolved.Ref != "feature/x" || resolved.Path != "tmpl" || res.Kind != scmfetch.RefBranch {
+			t.Fatalf("got res=%+v resolved=%+v, want sha=%s ref=feature/x path=tmpl kind=branch", res, resolved, branchSHA)
+		}
+		sawPrefixSearch := false
+		for _, req := range fake.Requests() {
+			if strings.HasSuffix(req.Path, "/repository/branches") && req.RawQuery == "search=%5Efeature&per_page=100&page=1" {
+				sawPrefixSearch = true
+			}
+		}
+		if !sawPrefixSearch {
+			t.Fatalf("expected branch search with ^feature prefix; requests=%+v", fake.Requests())
+		}
+	})
+
+	t.Run("tag prefix search with 1500 non-prefix matches", func(t *testing.T) {
+		fake.ResetRequests()
+		src, err := gitlabfetch.ParseWebURL("https://gitlab.com/grp/proj/-/tree/release/v1/tmpl?ref_type=tags")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, resolved, err := client.ResolveRef(ctx, src, scmfetch.Credential{Kind: scmfetch.CredAnonymous})
+		if err != nil {
+			t.Fatalf("ResolveRef failed: %v", err)
+		}
+		if res.CommitSHA != tagSHA || resolved.Ref != "release/v1" || resolved.Path != "tmpl" || res.Kind != scmfetch.RefTag {
+			t.Fatalf("got res=%+v resolved=%+v, want sha=%s ref=release/v1 path=tmpl kind=tag", res, resolved, tagSHA)
+		}
+		sawPrefixSearch := false
+		for _, req := range fake.Requests() {
+			if strings.HasSuffix(req.Path, "/repository/tags") && req.RawQuery == "search=%5Erelease&per_page=100&page=1" {
+				sawPrefixSearch = true
+			}
+		}
+		if !sawPrefixSearch {
+			t.Fatalf("expected tag search with ^release prefix; requests=%+v", fake.Requests())
+		}
+	})
 }

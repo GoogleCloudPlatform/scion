@@ -1179,4 +1179,257 @@ describe('scion-page-project-message-policies', () => {
     });
     expect(listRequests.at(-1)).not.toContain('cursor=');
   });
+
+  it('Observations manual Refresh re-fetches with active filters, disables button during loading (preventing duplicates), and shows failure state', async () => {
+    const decisionUrls: string[] = [];
+    let pendingResolve: ((res: Response) => void) | null = null;
+    let callCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (!url.includes('/message-policies/decisions')) {
+          return Promise.resolve(jsonResponse({}));
+        }
+        decisionUrls.push(url);
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve(
+            jsonResponse({
+              decisions: [
+                {
+                  id: 'dec-initial',
+                  policy_id: 'pol-1',
+                  policy_name: 'Policy One',
+                  policy_revision: 1,
+                  mode: 'enforce',
+                  surface: 'agent_to_user',
+                  sender_kind: 'agent',
+                  sender_id: 'a1',
+                  recipient_kind: 'user',
+                  recipient_id: 'u1',
+                  class: 'violation',
+                  action: 'rejected',
+                  elapsed_ms: 5,
+                  created_at: '2026-12-01T21:00:00Z',
+                },
+              ],
+              total_count: 1,
+            })
+          );
+        }
+        if (callCount === 2) {
+          // Mode filter change
+          return Promise.resolve(
+            jsonResponse({
+              decisions: [
+                {
+                  id: 'dec-filtered',
+                  policy_id: 'pol-1',
+                  policy_name: 'Policy One',
+                  policy_revision: 1,
+                  mode: 'enforce',
+                  surface: 'agent_to_user',
+                  sender_kind: 'agent',
+                  sender_id: 'a1',
+                  recipient_kind: 'user',
+                  recipient_id: 'u1',
+                  class: 'violation',
+                  action: 'rejected',
+                  elapsed_ms: 4,
+                  created_at: '2026-12-01T21:00:05Z',
+                },
+              ],
+              total_count: 1,
+            })
+          );
+        }
+        if (callCount === 3) {
+          // Deferred refresh to assert loading / disabled / duplicate click suppression
+          return new Promise<Response>((resolve) => {
+            pendingResolve = resolve;
+          });
+        }
+        // Call 4: simulated failure
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: { message: 'Temporary hub error' } }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const outcomesEl = document.createElement(
+      'scion-message-policy-outcomes'
+    ) as ScionMessagePolicyOutcomes;
+    outcomesEl.projectId = 'proj-1';
+    outcomesEl.initialPolicyId = 'pol-1';
+    document.body.appendChild(outcomesEl);
+
+    await vi.waitFor(() => {
+      expect(outcomesEl.shadowRoot?.querySelector('[data-outcome-row="dec-initial"]')).toBeTruthy();
+    });
+
+    // Apply mode=enforce filter
+    const modeSel = outcomesEl.shadowRoot!.querySelector(
+      '[data-outcome-filter-mode]'
+    ) as HTMLSelectElement;
+    modeSel.value = 'enforce';
+    modeSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await vi.waitFor(() => {
+      expect(
+        outcomesEl.shadowRoot?.querySelector('[data-outcome-row="dec-filtered"]')
+      ).toBeTruthy();
+    });
+
+    // Click Refresh -> starts deferred fetch with preserved filters, disables button, ignores duplicate click
+    const refreshBtn = outcomesEl.shadowRoot!.querySelector(
+      '[data-outcomes-refresh]'
+    ) as HTMLButtonElement;
+    expect(refreshBtn).not.toBeNull();
+    expect(refreshBtn.hasAttribute('disabled')).toBe(false);
+
+    refreshBtn.click();
+    await outcomesEl.updateComplete;
+
+    expect(refreshBtn.hasAttribute('disabled')).toBe(true);
+    expect(refreshBtn.hasAttribute('loading')).toBe(true);
+    expect(outcomesEl.shadowRoot?.querySelector('.loading-state')).toBeTruthy();
+
+    // Duplicate click while loading must not fire a second request
+    refreshBtn.click();
+    await outcomesEl.updateComplete;
+    expect(callCount).toBe(3);
+
+    // Resolve refresh with a newly arrived decision
+    pendingResolve!(
+      jsonResponse({
+        decisions: [
+          {
+            id: 'dec-refreshed',
+            policy_id: 'pol-1',
+            policy_name: 'Policy One',
+            policy_revision: 1,
+            mode: 'enforce',
+            surface: 'agent_to_user',
+            sender_kind: 'agent',
+            sender_id: 'a1',
+            recipient_kind: 'user',
+            recipient_id: 'u1',
+            class: 'violation',
+            action: 'rejected',
+            elapsed_ms: 3,
+            created_at: '2026-12-01T21:00:10Z',
+          },
+        ],
+        total_count: 1,
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        outcomesEl.shadowRoot?.querySelector('[data-outcome-row="dec-refreshed"]')
+      ).toBeTruthy();
+    });
+    expect(refreshBtn.hasAttribute('disabled')).toBe(false);
+    expect(decisionUrls[2]).toContain('policy_id=pol-1');
+    expect(decisionUrls[2]).toContain('mode=enforce');
+    expect(decisionUrls[2]).not.toContain('cursor=');
+
+    // Click Refresh again -> failure shows error alert and re-enables Refresh
+    refreshBtn.click();
+    await vi.waitFor(() => {
+      const errBox = outcomesEl.shadowRoot?.querySelector('[data-outcomes-error]');
+      expect(errBox?.textContent).toContain('Temporary hub error');
+    });
+    expect(refreshBtn.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('Observations manual Refresh resets pagination back to page 0 while preserving active filters', async () => {
+    const decisionUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (!url.includes('/message-policies/decisions')) {
+          return Promise.resolve(jsonResponse({}));
+        }
+        decisionUrls.push(url);
+        const isPage2 = url.includes('cursor=cur-page-2');
+        return Promise.resolve(
+          jsonResponse({
+            decisions: [
+              {
+                id: isPage2 ? 'dec-page-2' : 'dec-page-1',
+                policy_id: 'pol-1',
+                policy_name: 'Policy One',
+                policy_revision: 1,
+                mode: 'enforce',
+                surface: 'agent_to_user',
+                sender_kind: 'agent',
+                sender_id: 'a1',
+                recipient_kind: 'user',
+                recipient_id: 'u1',
+                class: 'violation',
+                action: 'rejected',
+                elapsed_ms: 4,
+                created_at: '2026-12-01T21:00:00Z',
+              },
+            ],
+            total_count: 2,
+            next_cursor: isPage2 ? '' : 'cur-page-2',
+          })
+        );
+      })
+    );
+
+    const outcomesEl = document.createElement(
+      'scion-message-policy-outcomes'
+    ) as ScionMessagePolicyOutcomes;
+    outcomesEl.projectId = 'proj-1';
+    outcomesEl.initialPolicyId = 'pol-1';
+    document.body.appendChild(outcomesEl);
+
+    await vi.waitFor(() => {
+      expect(outcomesEl.shadowRoot?.querySelector('[data-outcome-row="dec-page-1"]')).toBeTruthy();
+    });
+
+    // Apply mode=enforce filter
+    const modeSel = outcomesEl.shadowRoot!.querySelector(
+      '[data-outcome-filter-mode]'
+    ) as HTMLSelectElement;
+    modeSel.value = 'enforce';
+    modeSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await outcomesEl.updateComplete;
+    await vi.waitFor(() => {
+      expect(decisionUrls.at(-1)).toContain('mode=enforce');
+      expect(
+        outcomesEl.shadowRoot?.querySelector('[data-outcomes-refresh]')?.hasAttribute('disabled')
+      ).toBe(false);
+      expect(outcomesEl.shadowRoot?.querySelector('[data-outcomes-next]')).toBeTruthy();
+    });
+
+    // Page forward to page 2 -> cursor=cur-page-2, Previous becomes enabled
+    (outcomesEl.shadowRoot!.querySelector('[data-outcomes-next]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(outcomesEl.shadowRoot?.querySelector('[data-outcome-row="dec-page-2"]')).toBeTruthy();
+    });
+    expect(decisionUrls.at(-1)).toContain('cursor=cur-page-2');
+    expect(
+      outcomesEl.shadowRoot!.querySelector('[data-outcomes-prev]')?.hasAttribute('disabled')
+    ).toBe(false);
+
+    // Click Refresh -> resets to page 0 (no cursor= param, Previous disabled) while keeping policy_id & mode
+    (outcomesEl.shadowRoot!.querySelector('[data-outcomes-refresh]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(outcomesEl.shadowRoot?.querySelector('[data-outcome-row="dec-page-1"]')).toBeTruthy();
+    });
+    const refreshUrl = decisionUrls.at(-1)!;
+    expect(refreshUrl).not.toContain('cursor=');
+    expect(refreshUrl).toContain('policy_id=pol-1');
+    expect(refreshUrl).toContain('mode=enforce');
+    expect(
+      outcomesEl.shadowRoot!.querySelector('[data-outcomes-prev]')?.hasAttribute('disabled')
+    ).toBe(true);
+  });
 });

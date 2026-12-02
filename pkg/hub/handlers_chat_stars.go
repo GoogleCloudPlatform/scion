@@ -441,10 +441,25 @@ func (s *Server) handleStarPut(w http.ResponseWriter, r *http.Request, call star
 	if !ok {
 		return
 	}
+	sel := target.starSelector()
+	msg, msgErr := s.store.GetMessage(ctx, messageID)
+	if msgErr != nil && !errors.Is(msgErr, store.ErrNotFound) && !errors.Is(msgErr, store.ErrInvalidInput) {
+		slog.Error("chat stars: target message lookup failed", "error", msgErr)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to star message", nil)
+		return
+	}
+	if msgErr == nil && msg != nil && isReactionRowType(msg.Type) {
+		inTarget := (sel.ConversationID != "" && msg.ConversationID == sel.ConversationID) ||
+			(sel.ConversationKey != "" && msg.ThreadID == sel.ConversationKey)
+		if inTarget {
+			writeError(w, http.StatusBadRequest, "invalid_target", "cannot star a reaction message", nil)
+			return
+		}
+	}
 	rec, changed, err := call.stars.AddMessageStar(ctx, call.user.ID(), StarTarget{
 		MessageID: messageID,
 		ProjectID: target.ProjectID,
-		Selector:  target.starSelector(),
+		Selector:  sel,
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeStarNotFound(w)
@@ -996,13 +1011,14 @@ func (s *Server) validateMessageStarStore() {
 }
 
 // markChatMessageDeleted soft-deletes a chat message. With a star-capable
-// store, the message's stars go in the same transaction and their owners
-// are returned; otherwise it is SetMessageDeleted and there are none.
-func markChatMessageDeleted(ctx context.Context, wcs WebChatStore, messageID string, at time.Time) ([]string, error) {
+// store, the message's stars and current reactions go in the same transaction
+// and star owners plus any bumped reaction rev are returned; otherwise it is
+// SetMessageDeleted and neither is returned.
+func markChatMessageDeleted(ctx context.Context, wcs WebChatStore, messageID string, at time.Time) ([]string, int64, error) {
 	if stars := messageStarStoreFrom(wcs); stars != nil {
-		return stars.MarkMessageDeletedAndClearStars(ctx, messageID, at)
+		return stars.MarkMessageDeletedAndClearDependents(ctx, messageID, at)
 	}
-	return nil, wcs.SetMessageDeleted(ctx, messageID, at)
+	return nil, 0, wcs.SetMessageDeleted(ctx, messageID, at)
 }
 
 // publishStarsChangedTo sends the content-free stars invalidation to each

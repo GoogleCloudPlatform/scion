@@ -115,6 +115,7 @@ var hubSeamOnlyFiles = []string{
 	"pkg/hub/github_app_route.go",
 	"pkg/hub/github_webhook_ingress.go",
 	"pkg/hub/action_provider_fire.go",
+	"pkg/hub/credential_injector.go",
 }
 
 // TestImportBoundaryGuard_HubSeamFiles enforces app-shaped-source-seams.md §1

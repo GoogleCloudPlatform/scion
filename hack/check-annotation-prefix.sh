@@ -124,6 +124,23 @@ allowed_paths=(
   # canonical registry of all project-level scion.io/ keys.
   "^pkg/hub/project_settings_handlers.go$"
 
+  # Project transfer settings portability table: classifies the existing
+  # hub-owned scion.io/* project setting keys (enforced 1:1 against
+  # pkg/hub/project_settings_handlers.go by TestProjectSettingPortability_MatchesProjectSettingKeys)
+  # for bundle export/import. No new scion.io/ keys are introduced.
+  "^pkg/hub/projecttransfer/settings_portability.go$"
+
+  # Project template bundle export/import (ptone/scion#10270, design-1174.md):
+  # - pkg/projectbundle/yaml.go & pkg/hub/projecttransfer/collector.go strip/reject
+  #   scion.io/* system labels from portable bundles.
+  # - pkg/hub/project_transfer_adapters.go defines the server-managed
+  #   scion.io/bundle-* provenance and bundle-requirements annotations (§4.6, §4.11.1).
+  # - pkg/hub/handlers_projects_core.go protects scion.io/bundle-* on Project PATCH (AC-S8).
+  "^pkg/projectbundle/yaml.go$"
+  "^pkg/hub/projecttransfer/collector.go$"
+  "^pkg/hub/project_transfer_adapters.go$"
+  "^pkg/hub/handlers_projects_core.go$"
+
   # --- pkg/hubclient/ ---
   # Client types: documents scion.io/ annotation key format in comment.
   "^pkg/hubclient/types.go$"

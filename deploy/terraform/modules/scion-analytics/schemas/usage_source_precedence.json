@@ -1,0 +1,26 @@
+[
+  {
+    "name": "harness",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Harness identifier (e.g. claude, codex, copilot, gemini-cli)."
+  },
+  {
+    "name": "preferred_track",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Preferred usage track for this harness ('t1' for curated_usage_events or 't2' for curated_usage_records)."
+  },
+  {
+    "name": "notes",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Human-readable rationale for the precedence choice."
+  },
+  {
+    "name": "updated_at",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "UTC timestamp when this precedence row was seeded or last updated."
+  }
+]

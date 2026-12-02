@@ -35,10 +35,7 @@ func setProcessFsizeLimit(maxBytes int64) (hitFsize func() bool, cleanup func(),
 	}
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGXFSZ)
-	lim := &unix.Rlimit{
-		Cur: uint64(maxBytes),
-		Max: uint64(maxBytes),
-	}
+	lim := newRlimit(uint64(maxBytes), uint64(maxBytes))
 	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, lim); err != nil {
 		signal.Stop(sigCh)
 		return nil, nil, err

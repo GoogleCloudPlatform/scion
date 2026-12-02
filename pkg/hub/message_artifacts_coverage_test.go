@@ -63,6 +63,7 @@ var artifactAdmittingSites = map[stripSiteKey]string{
 	{"handlers_agent_messaging.go", "handleAgentMessage"}:         "sending user or caller on the non-agent branch",
 	{"handlers_agent_messaging.go", "handleAgentOutboundMessage"}: "sending agent, to a user or conversation",
 	{"handlers_chat_v2.go", "sendAgentRouted"}:                    "sending web chat user",
+	{"handlers_chat_v2.go", "sendHumanToHuman"}:                   "sending web chat user (human-to-human DM/thread or unreachable default agent)",
 }
 
 // artifactRefRecorders are the only functions that may call
@@ -74,6 +75,7 @@ var artifactRefRecorders = map[string]map[stripSiteKey]bool{
 		{"handlers_agent_messaging.go", "handleAgentMessage"}:         true,
 		{"handlers_agent_messaging.go", "handleAgentOutboundMessage"}: true,
 		{"handlers_chat_v2.go", "sendAgentRouted"}:                    true,
+		{"handlers_chat_v2.go", "sendHumanToHuman"}:                   true,
 	},
 	"recordArtifactRefs": {
 		{"messagebroker.go", "deliverToUser"}: true,
@@ -564,6 +566,19 @@ func TestArtifactRefsAdmittedAfterAuthzAtEverySite(t *testing.T) {
 		}
 		if authz < 0 || call < authz {
 			t.Errorf("%s:%s calls handleAgentMessage without authorizing the request first; handleAgentMessage admits artifact references and has no authorization step of its own",
+				key.file, key.function)
+		}
+	}
+
+	h2hCallers := hubCallSites(t, "sendHumanToHuman")["sendHumanToHuman"]
+	if len(h2hCallers) == 0 {
+		t.Fatal("found no sendHumanToHuman callers: scanner broken")
+	}
+	for key := range h2hCallers {
+		call := firstCallOffset(t, key.file, key.function, "sendHumanToHuman")
+		authz := firstCallOffset(t, key.file, key.function, "authorizeChatSend")
+		if authz < 0 || call < authz {
+			t.Errorf("%s:%s calls sendHumanToHuman without calling authorizeChatSend first; sendHumanToHuman admits artifact references and has no authorization step of its own",
 				key.file, key.function)
 		}
 	}

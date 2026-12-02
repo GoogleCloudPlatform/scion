@@ -349,6 +349,11 @@ func (s *AgentReincarnationStore) ListAgentReincarnationsPage(ctx context.Contex
 	return out, nil
 }
 
+// reincarnationSnapshotRaceHook, when non-nil, is called between the initial
+// Get and the conditional Update in UpdateAgentReincarnationSnapshots. Tests
+// use it to land a concurrent update in that exact window.
+var reincarnationSnapshotRaceHook func()
+
 // UpdateAgentReincarnationSnapshots is the state-guarded snapshot rewrite
 // described on store.AgentReincarnationStore. Snapshots go through
 // marshalAppliedConfigSnapshot, the same serialization path as every other
@@ -365,14 +370,21 @@ func (s *AgentReincarnationStore) UpdateAgentReincarnationSnapshots(ctx context.
 		}
 		return false, mapError(err)
 	}
+	if reincarnationSnapshotRaceHook != nil {
+		reincarnationSnapshotRaceHook()
+	}
 
 	builder := s.client.AgentReincarnation.Update().
 		Where(
 			agentreincarnation.IDEQ(uid),
 			agentreincarnation.StateEQ(agentreincarnation.State(expectState)),
+			agentreincarnation.UpdatedAtEQ(current.UpdatedAt),
 		).
 		// Pin updated_at to its stored value so ent's UpdateDefault does not
-		// move the lifecycle clock the replica-safe sweep reads.
+		// move the lifecycle clock the replica-safe sweep reads. The
+		// UpdatedAtEQ guard above ensures a concurrent update that moved
+		// updated_at between the read and this UPDATE is never rewound
+		// (ptone/scion#10606 D6).
 		SetUpdatedAt(current.UpdatedAt)
 	if cfg := marshalAppliedConfigSnapshot(r.PreviousAppliedConfig); cfg != "" {
 		builder.SetPreviousAppliedConfig(cfg)

@@ -89,6 +89,9 @@ const (
 	// ActionTrajectoryRead covers listing and downloading unredacted Track 2
 	// raw agent trajectory segments for a project (project.trajectory.read).
 	ActionTrajectoryRead Action = "trajectory_read"
+	// ActionTrajectoryForceDelete covers force-deleting an agent when Track 2
+	// trajectory capture custody hold applies (project.trajectory.force_delete).
+	ActionTrajectoryForceDelete Action = "trajectory_force_delete"
 	// ActionAdmin covers access constraint administration
 	// (access_constraint.admin).
 	ActionAdmin Action = "admin"

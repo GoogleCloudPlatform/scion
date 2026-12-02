@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -698,5 +699,152 @@ func TestBrokerConnection_OpenStreamCloseRace(t *testing.T) {
 			require.ErrorAs(t, readErr, &sce, "stream opened concurrently with Close must receive 4503")
 			require.Equal(t, wsprotocol.ClosePTYUpstreamUnavailable, sce.Code)
 		}
+	}
+}
+
+// TestControlChannelManager_PingFailureClosesConnection verifies that when
+// pingLoop fails to write a ping (e.g., half-open write failure), it closes
+// the broker connection immediately instead of only cancelling hc.ctx and
+// leaving handleConnection blocked in ReadMessage until PongWait expires.
+func TestControlChannelManager_PingFailureClosesConnection(t *testing.T) {
+	cfg := DefaultControlChannelConfig()
+	cfg.PingInterval = 25 * time.Millisecond
+	cfg.PongWait = 30 * time.Second
+	cfg.WriteWait = 100 * time.Millisecond
+
+	mgr := NewControlChannelManager(cfg, slog.Default())
+	defer mgr.Shutdown()
+
+	disconnected := make(chan struct{})
+	var once sync.Once
+	mgr.SetOnDisconnect(func(_, _ string) {
+		once.Do(func() { close(disconnected) })
+	})
+
+	brokerID := tid("broker-ping-fail")
+	wsURL, results := upgradeServer(t, mgr, brokerID)
+	_, _ = connectBroker(t, wsURL, results)
+
+	hc := mgr.GetConnection(brokerID)
+	require.NotNil(t, hc, "expected broker connection to be registered")
+
+	stream, err := mgr.OpenStream(context.Background(), brokerID, wsprotocol.StreamTypePTY, "agent-1", "proj-1", 80, 24)
+	require.NoError(t, err)
+
+	// Simulate a half-open write-side failure (SHUT_WR on the server TCP socket):
+	// WritePing() fails immediately, while clientConn keeps its send half open
+	// so ReadMessage() would stay blocked until PongWait (30s) unless pingLoop
+	// closes the connection.
+	tcpConn, ok := hc.conn.Underlying().NetConn().(*net.TCPConn)
+	require.True(t, ok, "expected *net.TCPConn, got %T", hc.conn.Underlying().NetConn())
+	require.NoError(t, tcpConn.CloseWrite())
+
+	// Teardown must complete promptly (well before PongWait=30s).
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for onDisconnect after ping write failure")
+	}
+
+	require.False(t, mgr.IsConnected(brokerID), "broker must be unregistered after ping failure")
+
+	readCtx, readCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, readErr := stream.Read(readCtx)
+	readCancel()
+	var sce *StreamClosedError
+	require.ErrorAs(t, readErr, &sce, "open stream must close with 4503 after ping failure")
+	require.Equal(t, wsprotocol.ClosePTYUpstreamUnavailable, sce.Code)
+}
+
+// TestControlChannelManager_ShutdownWaitsForOnDisconnect verifies that
+// Shutdown waits for in-flight onDisconnect callbacks started before Shutdown
+// to finish before returning.
+func TestControlChannelManager_ShutdownWaitsForOnDisconnect(t *testing.T) {
+	mgr := NewControlChannelManager(DefaultControlChannelConfig(), slog.Default())
+
+	inCallback := make(chan struct{})
+	releaseCallback := make(chan struct{})
+	var callbackFinished atomic.Bool
+	var once sync.Once
+
+	mgr.SetOnDisconnect(func(_, _ string) {
+		once.Do(func() { close(inCallback) })
+		<-releaseCallback
+		callbackFinished.Store(true)
+	})
+
+	brokerID := tid("broker-shutdown-wait")
+	wsURL, results := upgradeServer(t, mgr, brokerID)
+	clientConn, _ := connectBroker(t, wsURL, results)
+
+	// Drop the broker connection so handleConnection -> removeConnection launches onDisconnect.
+	_ = clientConn.Close()
+	select {
+	case <-inCallback:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for onDisconnect callback to start")
+	}
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		mgr.Shutdown()
+		close(shutdownDone)
+	}()
+
+	// Shutdown must wait while the in-flight onDisconnect callback is still running.
+	select {
+	case <-shutdownDone:
+		t.Fatal("Shutdown returned while onDisconnect callback was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseCallback)
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Shutdown to return after onDisconnect finished")
+	}
+	require.True(t, callbackFinished.Load(), "onDisconnect callback must have completed before Shutdown returned")
+}
+
+// TestControlChannelManager_ShutdownOnDisconnectWaitIsBounded verifies that
+// Shutdown does not block indefinitely if an in-flight onDisconnect callback hangs.
+func TestControlChannelManager_ShutdownOnDisconnectWaitIsBounded(t *testing.T) {
+	cfg := DefaultControlChannelConfig()
+	cfg.ShutdownCallbackTimeout = 50 * time.Millisecond
+	mgr := NewControlChannelManager(cfg, slog.Default())
+
+	inCallback := make(chan struct{})
+	releaseCallback := make(chan struct{})
+	t.Cleanup(func() { close(releaseCallback) })
+	var once sync.Once
+
+	mgr.SetOnDisconnect(func(_, _ string) {
+		once.Do(func() { close(inCallback) })
+		<-releaseCallback
+	})
+
+	brokerID := tid("broker-shutdown-bounded")
+	wsURL, results := upgradeServer(t, mgr, brokerID)
+	clientConn, _ := connectBroker(t, wsURL, results)
+
+	_ = clientConn.Close()
+	select {
+	case <-inCallback:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for onDisconnect callback to start")
+	}
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		mgr.Shutdown()
+		close(shutdownDone)
+	}()
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown did not return within bounded timeout for stuck onDisconnect callback")
 	}
 }

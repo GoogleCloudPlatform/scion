@@ -138,6 +138,8 @@ func (s *Server) recheckRelayStream(ctx context.Context, peer string, relayGen i
 	switch ClassifyConduitRenewal(err) {
 	case ConduitRenewalDeny:
 		return refuse(conduit.CloseUnauthenticated, conduitReasonAuthzExpired)
+	case ConduitRenewalForbidden:
+		return refuse(conduit.CloseForbidden, relay.ReasonForbidden)
 	case ConduitRenewalTargetGone:
 		return refuse(relay.CloseTargetNotFound, relay.ReasonTargetNotFound)
 	default:

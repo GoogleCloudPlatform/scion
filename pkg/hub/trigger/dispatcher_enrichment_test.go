@@ -152,6 +152,7 @@ func newPRCommentEvent(projectID string) *store.TriggerEvent {
 }
 
 func TestDispatcherEnrichment_HappyPathOrderingPersistenceAndListsCEL(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	st := newMemTriggerStore()
 	rules, err := triggerrule.NewDefault()
@@ -235,6 +236,7 @@ func TestDispatcherEnrichment_HappyPathOrderingPersistenceAndListsCEL(t *testing
 }
 
 func TestDispatcherEnrichment_FailureLogsOnceAndRulesStillEvaluateFailClosed(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	st := newMemTriggerStore()
 	rules, err := triggerrule.NewDefault()
@@ -318,6 +320,7 @@ func TestDispatcherEnrichment_FailureLogsOnceAndRulesStillEvaluateFailClosed(t *
 }
 
 func TestDispatcherEnrichment_NoCandidateOrUnauthorizedMakesZeroEnrichCalls(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	rules, err := triggerrule.NewDefault()
 	require.NoError(t, err)
@@ -383,6 +386,7 @@ func TestDispatcherEnrichment_NoCandidateOrUnauthorizedMakesZeroEnrichCalls(t *t
 }
 
 func TestDispatcherEnrichment_IdempotentLostLeaseRehandle(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	st := newMemTriggerStore()
 	rules, err := triggerrule.NewDefault()

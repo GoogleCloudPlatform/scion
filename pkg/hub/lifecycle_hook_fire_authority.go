@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecyclehooks"
@@ -247,63 +246,3 @@ func (r *rateLimitedActAsAuditSink) RecordSAAssignment(ctx context.Context, even
 // the same refusal cause for the same hook. A refusal with a different
 // cause than the last recorded one is recorded at once.
 const hookRefusalAuditInterval = 10 * time.Minute
-
-// hookRefusalLimiterMaxEntries bounds the limiter's memory; past it, entries
-// older than the interval are pruned. The prune scans the whole map, so it
-// runs at most once per interval (an entry cannot expire sooner). A scan
-// keeps the entries recorded within the interval before it, and the next
-// scan is an interval later, so at worst the map holds the hooks first
-// refused within about two intervals.
-const hookRefusalLimiterMaxEntries = 1024
-
-// hookRefusalLimiter rate limits refusal audit records per hook. It is safe
-// for concurrent use.
-type hookRefusalLimiter struct {
-	interval time.Duration
-	now      func() time.Time
-
-	mu      sync.Mutex
-	entries map[string]*hookRefusalEntry
-	// lastPrune is when the last prune scan ran (zero: never).
-	lastPrune time.Time
-}
-
-type hookRefusalEntry struct {
-	cause      string
-	recorded   time.Time
-	suppressed int
-}
-
-func newHookRefusalLimiter(interval time.Duration, now func() time.Time) *hookRefusalLimiter {
-	if now == nil {
-		now = time.Now
-	}
-	return &hookRefusalLimiter{interval: interval, now: now, entries: make(map[string]*hookRefusalEntry)}
-}
-
-// admit reports whether a refusal of hookID with cause should be recorded
-// now, and how many refusals of that hook were suppressed since the last
-// record (meaningful only when record is true).
-func (l *hookRefusalLimiter) admit(hookID, cause string) (record bool, suppressed int) {
-	now := l.now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	e, ok := l.entries[hookID]
-	if ok && e.cause == cause && now.Sub(e.recorded) < l.interval {
-		e.suppressed++
-		return false, 0
-	}
-	if ok {
-		suppressed = e.suppressed
-	}
-	if !ok && len(l.entries) >= hookRefusalLimiterMaxEntries && now.Sub(l.lastPrune) >= l.interval {
-		l.lastPrune = now
-		for id, old := range l.entries {
-			if now.Sub(old.recorded) >= l.interval {
-				delete(l.entries, id)
-			}
-		}
-	}
-	l.entries[hookID] = &hookRefusalEntry{cause: cause, recorded: now}
-	return true, suppressed
-}

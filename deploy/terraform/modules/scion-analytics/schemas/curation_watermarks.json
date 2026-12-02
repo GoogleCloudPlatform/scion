@@ -1,0 +1,26 @@
+[
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "stream_name",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Raw table stream name tracked by the curation watermark."
+  },
+  {
+    "name": "watermark_partition_time",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "High-water mark of raw _PARTITIONTIME processed by the curation script."
+  },
+  {
+    "name": "updated_at",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "UTC timestamp when the watermark row was last updated."
+  }
+]

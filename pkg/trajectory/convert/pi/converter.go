@@ -212,7 +212,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			if files[i].Reader == nil {
 				continue
 			}
-			rawSID, err := peekFileSessionID(&files[i])
+			rawSID, err := peekFileSessionID(ctx, &files[i])
 			if err != nil {
 				return err
 			}
@@ -260,13 +260,16 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
 }
 
-// peekFileSessionID inspects only the first non-empty line (up to 64 KiB) of f
-// to extract its session header id (falling back to deriveSessionIDFromPath).
-// Seekable readers are rewound to their original offset; non-seekable readers
-// have only the peeked bytes prepended via io.MultiReader so no full-file
-// buffer is retained.
-func peekFileSessionID(f *convert.File) (string, error) {
-	const maxPeekBytes = 64 * 1024
+// peekFileSessionID inspects the first non-blank line of f using the exact
+// same rules as Pass 1 (unlimited leading blank lines and maxLineReadBytes for
+// seekable readers; bounded by maxNonSeekableBufferBytes for non-seekable
+// readers, which are usage-only beyond that size) to extract its session
+// header id, falling back to deriveSessionIDFromPath. Seekable readers are
+// rewound to their original offset; non-seekable readers retain up to
+// maxNonSeekableBufferBytes+1 (4 MiB) of peeked prefix per file via
+// io.MultiReader until that path group is processed (production inputs are
+// seekable via OpenSpooledFile).
+func peekFileSessionID(ctx context.Context, f *convert.File) (string, error) {
 	fallback := deriveSessionIDFromPath(f.NativeRelativePath)
 
 	if rs, ok := f.Reader.(io.ReadSeeker); ok {
@@ -274,36 +277,48 @@ func peekFileSessionID(f *convert.File) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("pi converter: seek %s (header peek): %w", f.NativeRelativePath, err)
 		}
-		sid := readHeaderSessionID(io.LimitReader(rs, maxPeekBytes), fallback)
+		sid, readErr := readHeaderSessionID(ctx, rs, fallback, maxLineReadBytes)
 		if _, err := rs.Seek(startPos, io.SeekStart); err != nil {
 			return "", fmt.Errorf("pi converter: rewind %s (header peek): %w", f.NativeRelativePath, err)
+		}
+		if readErr != nil {
+			return "", fmt.Errorf("pi converter: read %s (header peek): %w", f.NativeRelativePath, readErr)
 		}
 		return sid, nil
 	}
 
 	var buf bytes.Buffer
-	tee := io.TeeReader(io.LimitReader(f.Reader, maxPeekBytes), &buf)
-	sid := readHeaderSessionID(tee, fallback)
+	tee := io.TeeReader(io.LimitReader(f.Reader, maxNonSeekableBufferBytes+1), &buf)
+	sid, readErr := readHeaderSessionID(ctx, tee, fallback, maxNonSeekableBufferBytes)
 	f.Reader = io.MultiReader(bytes.NewReader(buf.Bytes()), f.Reader)
+	if readErr != nil {
+		return "", fmt.Errorf("pi converter: read %s (header peek): %w", f.NativeRelativePath, readErr)
+	}
 	return sid, nil
 }
 
-func readHeaderSessionID(r io.Reader, fallback string) string {
+func readHeaderSessionID(ctx context.Context, r io.Reader, fallback string, maxLineBytes int) (string, error) {
 	br := bufio.NewReaderSize(r, 4096)
-	for attempts := 0; attempts < 16; attempts++ {
-		line, _, tooLong, err := readLine(br, 64*1024)
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		line, _, tooLong, err := readLine(br, maxLineBytes)
+		if err == io.EOF && len(line) == 0 {
+			return fallback, nil
+		}
 		if err != nil && err != io.EOF {
-			return fallback
+			return "", err
 		}
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
 			if err == io.EOF {
-				return fallback
+				return fallback, nil
 			}
 			continue
 		}
 		if tooLong {
-			return fallback
+			return fallback, nil
 		}
 		var hdr struct {
 			Type kit.FlexString `json:"type"`
@@ -312,12 +327,11 @@ func readHeaderSessionID(r io.Reader, fallback string) string {
 		if json.Unmarshal(trimmed, &hdr) == nil &&
 			strings.TrimSpace(string(hdr.Type)) == "session" {
 			if id := kit.CapIdentifier(strings.TrimSpace(string(hdr.ID)), kit.DefaultMaxIdentifierBytes); id != "" {
-				return id
+				return id, nil
 			}
 		}
-		return fallback
+		return fallback, nil
 	}
-	return fallback
 }
 
 type genCandidate struct {

@@ -651,6 +651,15 @@ export interface RenderCommandConfirmDialogOptions {
   onConfirm: () => void;
 }
 
+/**
+ * Keep touches on the confirm dialog from reaching underlying panel-swipe or
+ * pull-to-refresh handlers. Passive because nothing here calls preventDefault.
+ */
+const stopDialogTouch = {
+  handleEvent: (e: TouchEvent): void => e.stopPropagation(),
+  passive: true,
+};
+
 export function renderCommandConfirmDialog(
   opts: RenderCommandConfirmDialogOptions
 ): TemplateResult {
@@ -661,6 +670,10 @@ export function renderCommandConfirmDialog(
       class="confirm-dialog"
       label=${opts.label ?? 'Approve & run command'}
       ?open=${opts.open}
+      @touchstart=${stopDialogTouch}
+      @touchmove=${stopDialogTouch}
+      @touchend=${stopDialogTouch}
+      @touchcancel=${stopDialogTouch}
       @sl-request-close=${(e: CustomEvent): void => {
         if (e.target !== e.currentTarget) return;
         if (opts.submitting) {

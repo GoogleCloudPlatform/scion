@@ -37,6 +37,7 @@ const DEST = resolve(ROOT, 'public/shoelace/assets/icons');
 
 /** Icons referenced via <sl-icon name="..."> across the app. */
 const USED_ICONS = [
+  'activity',
   'archive',
   'arrow-clockwise',
   'arrow-counterclockwise',
@@ -218,6 +219,7 @@ const USED_ICONS = [
   'terminal',
   'three-dots',
   'three-dots-vertical',
+  'toggles',
   'trash',
   'tree',
   'upload',

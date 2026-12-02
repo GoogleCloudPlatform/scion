@@ -1878,13 +1878,35 @@ func (o *AnalyticsOutbox) recomputeRelocatedUndeliveredLocked() error {
 	return o.writeFileAtomic(relocatedUndeliveredName, []byte(strconv.FormatInt(undelivered, 10)))
 }
 
-// hasParkedForHub reports whether relocated/<hubID>/ exists as a directory.
+// hasParkedForHub reports whether relocated/<hubID>/ or any of its period-*
+// subdirectories contains pending outbox files or mergeable retained files
+// awaiting drain/cleanup. A directory left behind solely because it holds a
+// non-allow-listed kept file returns false so subsequent ticks do not
+// repeatedly re-run finalize and drain on an empty unit.
 func (o *AnalyticsOutbox) hasParkedForHub(hubID string) bool {
 	if o == nil || hubID == "" || validHubID(hubID) != nil {
 		return false
 	}
-	info, err := os.Lstat(filepath.Join(o.dir, relocatedDirName, hubID))
-	return err == nil && info.IsDir()
+	parkRoot := filepath.Join(o.dir, relocatedDirName, hubID)
+	info, err := os.Lstat(parkRoot)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	if dirHasParkedWork(parkRoot) {
+		return true
+	}
+	entries, err := os.ReadDir(parkRoot)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "period-") {
+			if dirHasParkedWork(filepath.Join(parkRoot, e.Name())) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // drainParkedForHub finalizes and drains any parked events under
@@ -1920,7 +1942,10 @@ func (o *AnalyticsOutbox) drainParkedUnits(ctx context.Context, verifiedHub stri
 		var periods []string
 		for _, e := range entries {
 			if e.IsDir() && strings.HasPrefix(e.Name(), "period-") {
-				periods = append(periods, filepath.Join(parkRoot, e.Name()))
+				subDir := filepath.Join(parkRoot, e.Name())
+				if dirHasParkedWork(subDir) {
+					periods = append(periods, subDir)
+				}
 			}
 		}
 		sort.Slice(periods, func(i, j int) bool {

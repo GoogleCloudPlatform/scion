@@ -1,0 +1,72 @@
+-- Transitive run-adoption alias resolution view over curated_lifecycle_events
+-- (contract C7, P8.2c; r3 R2).
+--
+-- Maps every adopted pre-adoption `raw_run_id` (`adopted_from_launch_id`) to
+-- its final terminal `canonical_run_id` per (hub_id, agent_id) via WITH
+-- RECURSIVE (bounded to 16 hops with explicit visited-set cycle termination).
+--
+-- Known limit: visited-set cycle protection guarantees termination on cyclic
+-- adoption chains (e.g. A -> B -> A with both hops emitted), but does not
+-- collapse a cycle onto a single canonical run_id.
+--
+-- Consumed by `agent_runs`, `usage_best`, and `usage_reconciliation` so
+-- chained adoptions (R0 -> R1 -> R2) and usage stamped with pre-adoption run
+-- IDs (e.g. agent JWT run_id in handlers_usage_ingest.go /
+-- handlers_trajectory_segments.go) unify cleanly onto one canonical run.
+
+WITH RECURSIVE direct_links AS (
+  SELECT
+    hub_id,
+    agent_id,
+    adopted_from_launch_id AS from_run_id,
+    launch_id AS to_run_id
+  FROM `${project_id}.${dataset_id}.curated_lifecycle_events`
+  WHERE launch_id IS NOT NULL
+    AND launch_id != ''
+    AND adopted_from_launch_id IS NOT NULL
+    AND adopted_from_launch_id != ''
+    AND adopted_from_launch_id != launch_id
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY hub_id, agent_id, adopted_from_launch_id
+    ORDER BY transition_revision DESC, event_ts DESC, event_id DESC
+  ) = 1
+),
+chain AS (
+  SELECT
+    hub_id,
+    agent_id,
+    from_run_id AS raw_run_id,
+    to_run_id AS canonical_run_id,
+    1 AS hop_count,
+    [from_run_id, to_run_id] AS visited
+  FROM direct_links
+
+  UNION ALL
+
+  SELECT
+    c.hub_id,
+    c.agent_id,
+    c.raw_run_id,
+    l.to_run_id AS canonical_run_id,
+    c.hop_count + 1 AS hop_count,
+    ARRAY_CONCAT(c.visited, [l.to_run_id]) AS visited
+  FROM chain AS c
+  INNER JOIN direct_links AS l
+    ON l.hub_id = c.hub_id
+    AND l.agent_id = c.agent_id
+    AND l.from_run_id = c.canonical_run_id
+  WHERE c.hop_count < 16
+    AND NOT (l.to_run_id IN UNNEST(c.visited))
+)
+SELECT
+  hub_id,
+  agent_id,
+  raw_run_id,
+  canonical_run_id,
+  hop_count
+FROM chain
+WHERE TRUE
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY hub_id, agent_id, raw_run_id
+  ORDER BY hop_count DESC, canonical_run_id ASC
+) = 1

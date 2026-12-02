@@ -1,0 +1,30 @@
+-- Normalized, deduplicated, single-choke-point track precedence view
+-- (contract C6, P8.2c).
+--
+-- BigQuery does not enforce primary keys on `usage_source_precedence`. This
+-- view guarantees at most ONE valid row per normalized harness so downstream
+-- views (`usage_best` and `usage_reconciliation`) can NEVER fan out or sum
+-- Track 1 + Track 2 when an operator accidentally inserts a duplicate or
+-- case/whitespace-variant row:
+--   1. Normalizes harness and preferred_track via LOWER(TRIM(...)).
+--   2. Excludes NULL/blank harness rows and invalid preferred_track values
+--      outside ('t1', 't2').
+--   3. Resolves duplicates by latest `updated_at DESC` (tie-breaking on
+--      `preferred_track ASC` for determinism).
+--
+-- No other view may read `usage_source_precedence` directly (enforced by
+-- bqschemacheck).
+
+SELECT
+  LOWER(TRIM(harness)) AS harness,
+  LOWER(TRIM(preferred_track)) AS preferred_track,
+  notes,
+  updated_at
+FROM `${project_id}.${dataset_id}.usage_source_precedence`
+WHERE harness IS NOT NULL
+  AND TRIM(harness) != ''
+  AND LOWER(TRIM(preferred_track)) IN ('t1', 't2')
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY LOWER(TRIM(harness))
+  ORDER BY updated_at DESC, LOWER(TRIM(preferred_track)) ASC
+) = 1

@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -465,7 +468,15 @@ const (
 func (r *GitHubSkillResolver) lookupToken(ref *GitHubSkillRef) (githubfetch.Credential, tokenSource, error) {
 	// Priority 1: Explicit ?token= override.
 	if ref.TokenSecretName != "" {
+		if foreign, ok := scmauth.ForeignProviderForSecretName(scm.GitHub, ref.TokenSecretName); ok {
+			return githubfetch.Credential{}, tokenSourceNone, fmt.Errorf("secret %q belongs to provider %s and cannot be used with %s skill refs", ref.TokenSecretName, foreign, scm.GitHub)
+		}
 		if val := r.provisionCredentials[ref.TokenSecretName]; val != "" {
+			if !strings.HasPrefix(ref.TokenSecretName, scmauth.Prefix(scm.GitHub)) &&
+				ref.TokenSecretName != scmauth.DefaultKey(scm.GitHub) &&
+				!scmauth.TokenParamAllowed(scm.GitHub, ref.TokenSecretName, val) {
+				return githubfetch.Credential{}, tokenSourceNone, fmt.Errorf("secret %q is not a %s credential", ref.TokenSecretName, scm.GitHub)
+			}
 			return brokerCredential(val), tokenSourceSecretParam, nil
 		}
 		return githubfetch.Credential{}, tokenSourceNone, fmt.Errorf("secret %q not found in ProvisionCredentials; ensure it is set at project scope", ref.TokenSecretName)

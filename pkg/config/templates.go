@@ -233,7 +233,7 @@ func FindTemplateWithContext(ctx context.Context, name string) (*Template, error
 
 		// Fetch the remote template to local cache
 		cachedPath, err := FetchRemoteTemplateWithOptions(ctx, name, FetchOptions{
-			GitHubCredential: EnvGitHubCredential(name),
+			SCMCredential: EnvSCMCredentialForURL(name),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch remote template: %w", err)

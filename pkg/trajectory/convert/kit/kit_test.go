@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -1105,5 +1106,236 @@ func TestSortFiles_TransitiveForMixedKinds(t *testing.T) {
 			t.Errorf("permutation %d: got [(%s,%d), (%s,%d), (%s,%d)], want [(jsonl_append,1), (snapshot,2), (snapshot,0)]",
 				i, got[0].Kind, got[0].Generation, got[1].Kind, got[1].Generation, got[2].Kind, got[2].Generation)
 		}
+	}
+}
+
+func TestSanitizeParseError(t *testing.T) {
+	tests := []struct {
+		name    string
+		msg     string
+		workDir string
+		want    string
+	}{
+		{
+			name:    "empty",
+			msg:     "",
+			workDir: "/tmp/wd",
+			want:    "",
+		},
+		{
+			name:    "workdir_absolute_prefix_with_subpath",
+			msg:     "open /tmp/TestRun123/001/snap-999/state.vscdb: no such file",
+			workDir: "/tmp/TestRun123/001",
+			want:    "open <workdir>: no such file",
+		},
+		{
+			name:    "workdir_relative_prefix",
+			msg:     "read scratch/wd-42/foo.db: permission denied",
+			workDir: "scratch/wd-42",
+			want:    "read <workdir>: permission denied",
+		},
+		{
+			name:    "unix_absolute_path_without_workdir",
+			msg:     "open /var/folders/ab/cd/T/snap.db: permission denied",
+			workDir: "",
+			want:    "open <path>: permission denied",
+		},
+		{
+			name:    "file_uri",
+			msg:     "sqlite: unable to open file:///tmp/wd/a.db?mode=ro: err",
+			workDir: "",
+			want:    "sqlite: unable to open <path>: err",
+		},
+		{
+			name:    "windows_drive_path",
+			msg:     `open C:\Users\runner\AppData\Local\Temp\snap.db: access denied`,
+			workDir: "",
+			want:    "open <path>: access denied",
+		},
+		{
+			name:    "windows_unc_path",
+			msg:     `open \\server\share\dir\snap.db: access denied`,
+			workDir: "",
+			want:    "open <path>: access denied",
+		},
+		{
+			name:    "preserves_http_url_and_relative_path",
+			msg:     "see https://example.com/docs/v1 for relative/file.jsonl error",
+			workDir: "",
+			want:    "see https://example.com/docs/v1 for relative/file.jsonl error",
+		},
+		{
+			name:    "preserves_json_slash_error",
+			msg:     "line 5: invalid character '/' looking for beginning of value",
+			workDir: "/tmp/wd",
+			want:    "line 5: invalid character '/' looking for beginning of value",
+		},
+		{
+			name:    "relative_workdir_substring_of_placeholder_leaves_word_intact",
+			msg:     "read x: is a directory",
+			workDir: "dir",
+			want:    "read x: is a directory",
+		},
+		{
+			name:    "relative_workdir_substring_of_placeholder_replaces_path_without_looping",
+			msg:     "open work/a: denied",
+			workDir: "work",
+			want:    "open <workdir>: denied",
+		},
+		{
+			name:    "relative_workdir_unanchored_substring_preserved",
+			msg:     "network unreachable",
+			workDir: "work",
+			want:    "network unreachable",
+		},
+		{
+			name:    "relative_workdir_exact_placeholder_name_replaces_and_is_idempotent",
+			msg:     "open workdir/a: denied",
+			workDir: "workdir",
+			want:    "open <workdir>: denied",
+		},
+		{
+			name:    "relative_workdir_multiple_occurrences",
+			msg:     "copy work/a to work/b: failed",
+			workDir: "work",
+			want:    "copy <workdir> to <workdir>: failed",
+		},
+		{
+			name:    "workdir_prefix_does_not_match_sibling_dir_name",
+			msg:     "open /tmp/wd-other/a.db: denied",
+			workDir: "/tmp/wd",
+			want:    "open <path>: denied",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan string, 1)
+			go func() {
+				first := kit.SanitizeParseError(tc.msg, tc.workDir)
+				// Also assert idempotency: a second pass (e.g. EmitAllSessionMeta
+				// followed by EmitRecord) must never nest placeholders or loop.
+				second := kit.SanitizeParseError(first, tc.workDir)
+				if second != first {
+					done <- fmt.Sprintf("NOT_IDEMPOTENT: first=%q second=%q", first, second)
+					return
+				}
+				done <- first
+			}()
+			select {
+			case got := <-done:
+				if got != tc.want {
+					t.Fatalf("SanitizeParseError(%q, %q) = %q, want %q", tc.msg, tc.workDir, got, tc.want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("SanitizeParseError(%q, %q) timed out (possible infinite loop)", tc.msg, tc.workDir)
+			}
+		})
+	}
+}
+
+func TestEmitter_SanitizesParseErrorBeforeTruncation(t *testing.T) {
+	// A >256-rune error containing two different WorkDir lengths must produce
+	// byte-identical session_meta lines because WorkDir is stripped BEFORE
+	// truncating first_error to MaxParseErrorFirstErrorRunes (256).
+	detail := strings.Repeat("d", 300)
+	runWithWorkDir := func(workDir string) []byte {
+		var metaLine []byte
+		em, err := kit.NewEmitter(kit.Config{
+			Harness:       "claude",
+			ParserVersion: "claude-1",
+			AgentName:     "claude-code",
+			WorkDir:       workDir,
+		}, func(r convert.Record) error {
+			if r.Type == convert.RecordTypeSessionMeta {
+				b, err := convert.MarshalRecord(r)
+				if err != nil {
+					return err
+				}
+				metaLine = b
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("NewEmitter: %v", err)
+		}
+		sess := em.Sessions().Ensure("s1", ".claude/projects/-w/s1.jsonl", false, "", "")
+		sess.RecordParseError("open " + workDir + "/sub-123/snap.db: " + detail)
+		if err := em.EmitAllSessionMeta("2.1.0", nil); err != nil {
+			t.Fatalf("EmitAllSessionMeta: %v", err)
+		}
+		return metaLine
+	}
+
+	shortLine := runWithWorkDir("/tmp/w")
+	longLine := runWithWorkDir("/tmp/very-long-per-run-workdir-prefix-0123456789abcdef0123456789")
+	if string(shortLine) != string(longLine) {
+		t.Fatalf("session_meta diverged across WorkDirs:\nshort: %s\nlong:  %s", shortLine, longLine)
+	}
+	if strings.Contains(string(shortLine), "/tmp/") {
+		t.Fatalf("session_meta leaked WorkDir path: %s", shortLine)
+	}
+	var shortDecoded struct {
+		Stats struct {
+			ParseError struct {
+				FirstError string `json:"first_error"`
+			} `json:"parse_error"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(shortLine, &shortDecoded); err != nil {
+		t.Fatalf("unmarshal shortLine: %v", err)
+	}
+	if !strings.Contains(shortDecoded.Stats.ParseError.FirstError, "<workdir>") {
+		t.Fatalf("expected <workdir> placeholder in first_error, got %q", shortDecoded.Stats.ParseError.FirstError)
+	}
+
+	// Direct EmitSessionMeta must also sanitize before truncation without
+	// mutating the caller's Stats map.
+	var directLine []byte
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+		WorkDir:       "/tmp/direct-wd",
+	}, func(r convert.Record) error {
+		b, err := convert.MarshalRecord(r)
+		if err != nil {
+			return err
+		}
+		directLine = b
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	origFirstErr := "failed reading /tmp/direct-wd/a.db and /var/tmp/other/b.db: " + detail
+	origPE := map[string]any{"count": 1, "first_error": origFirstErr}
+	origStats := map[string]any{"parse_error": origPE}
+	if err := em.EmitSessionMeta(&convert.SessionMeta{
+		SessionID:          "s-direct",
+		NativeRelativePath: ".claude/projects/-w/s-direct.jsonl",
+		Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.0"},
+		Stats:              origStats,
+	}); err != nil {
+		t.Fatalf("EmitSessionMeta: %v", err)
+	}
+	if origPE["first_error"] != origFirstErr {
+		t.Fatalf("EmitSessionMeta mutated caller's parse_error map")
+	}
+	if strings.Contains(string(directLine), "/tmp/direct-wd") || strings.Contains(string(directLine), "/var/tmp/other") {
+		t.Fatalf("direct EmitSessionMeta leaked path: %s", directLine)
+	}
+	var directDecoded struct {
+		Stats struct {
+			ParseError struct {
+				FirstError string `json:"first_error"`
+			} `json:"parse_error"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(directLine, &directDecoded); err != nil {
+		t.Fatalf("unmarshal directLine: %v", err)
+	}
+	fe := directDecoded.Stats.ParseError.FirstError
+	if !strings.Contains(fe, "<workdir>") || !strings.Contains(fe, "<path>") {
+		t.Fatalf("expected <workdir> and <path> in direct first_error, got %q", fe)
 	}
 }

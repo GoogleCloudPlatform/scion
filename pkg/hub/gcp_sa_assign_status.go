@@ -138,21 +138,18 @@ func (s *Server) resolveAssignStatusBroker(ctx context.Context, projectID, reque
 		}
 		return assignStatusBroker{broker: b}
 	}
-	// findProvider matches ref against the providers by id or name, then by
-	// the broker's slug.
+	// findProvider matches ref against the providers by exact id, then by the
+	// live broker record's name and slug (ptone/scion#10491).
 	findProvider := func(ref string) (assignStatusBroker, bool) {
-		for _, p := range providers {
-			if p.BrokerID == ref || strings.EqualFold(p.BrokerName, ref) {
-				return load(p.BrokerID), true
-			}
+		id, b, err, ok := s.matchProjectProviderBroker(ctx, providers, ref)
+		if !ok {
+			return assignStatusBroker{}, false
 		}
-		for _, p := range providers {
-			b, err := s.store.GetRuntimeBroker(ctx, p.BrokerID)
-			if err == nil && b != nil && b.Slug != "" && strings.EqualFold(b.Slug, ref) {
-				return assignStatusBroker{broker: b}, true
-			}
+		if err != nil || b == nil {
+			slog.Debug("assign status: broker unavailable", "broker", id, "error", err)
+			return assignStatusBroker{missingMessage: "The broker could not be read."}, true
 		}
-		return assignStatusBroker{}, false
+		return assignStatusBroker{broker: b}, true
 	}
 	if requested != "" {
 		if b, ok := findProvider(requested); ok {

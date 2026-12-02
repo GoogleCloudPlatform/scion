@@ -41,10 +41,11 @@ import (
 // Federated workload linking — P7.1 service-account vertical slice (ptone/scion#10377).
 
 const (
-	workloadTestSAIssuer   = "https://sa-issuer.example.com"
-	workloadTestUserIssuer = "https://user-issuer.example.com"
-	workloadTestHubIssuer  = "https://peer-hub.example.com"
-	workloadTestAudience   = "https://hub-local.example.com"
+	workloadTestSAIssuer         = "https://sa-issuer.example.com"
+	workloadTestUserIssuer       = "https://user-issuer.example.com"
+	workloadTestHubIssuer        = "https://peer-hub.example.com"
+	workloadTestDefaultHubIssuer = "https://peer-hub-default.example.com"
+	workloadTestAudience         = "https://hub-local.example.com"
 )
 
 func newWorkloadWriteCountingHookStore(inner store.Store, f *storeFaultSwitch, writes *atomic.Int64) *hubstorefakes.HookStore {
@@ -111,6 +112,12 @@ func setupWorkloadIssuers(t *testing.T, srv *Server) {
 				JWKSURL:          jwksSrv.URL,
 				ExpectedAudience: workloadTestAudience,
 			},
+			{
+				IssuerURL:        workloadTestDefaultHubIssuer,
+				IssuerType:       "", // defaults to hub
+				JWKSURL:          jwksSrv.URL,
+				ExpectedAudience: workloadTestAudience,
+			},
 		},
 	}
 	fa, err := NewFederationAuthenticator(cfg, workloadTestAudience, &http.Client{Timeout: 5 * time.Second}, "dev", slog.Default())
@@ -143,8 +150,9 @@ func seedLinkedWorkload(t *testing.T, st store.Store, issuer, subject, displayNa
 }
 
 // Test 2: Resolver table across {service, agent} × {unlinked, linked workload
-// active, suspended, deleting, linked person account, project_visitors off},
-// asserting zero store writes on every row.
+// active, suspended, deleting, linked person account, project_visitors off,
+// issuer not trusted, issuer class mismatch}, asserting zero store writes on
+// every row.
 func TestResolveWorkloadVisitor_TableAndZeroWrites(t *testing.T) {
 	type tc struct {
 		name            string
@@ -152,14 +160,21 @@ func TestResolveWorkloadVisitor_TableAndZeroWrites(t *testing.T) {
 		setup           func(t *testing.T, st store.Store) (expectedID string)
 		visitorsEnabled bool
 		wantVisitor     bool
+		wantClass       string
+		wantDisplay     string
 		wantErr         error
 	}
 
 	const sub = "112233445566778899001"
+	const peerAgentSub = "peer-agent-1"
 	svcID := NewFederatedServiceIdentity(workloadTestSAIssuer, sub, "deploy@proj.iam.gserviceaccount.com", nil)
 	agentID := &FederatedAgentIdentity{
 		issuerURL: workloadTestHubIssuer,
-		agentID:   "peer-agent-1",
+		agentID:   peerAgentSub,
+	}
+	defaultHubAgentID := &FederatedAgentIdentity{
+		issuerURL: workloadTestDefaultHubIssuer,
+		agentID:   peerAgentSub,
 	}
 
 	cases := []tc{
@@ -176,6 +191,8 @@ func TestResolveWorkloadVisitor_TableAndZeroWrites(t *testing.T) {
 			},
 			visitorsEnabled: true,
 			wantVisitor:     true,
+			wantClass:       "service",
+			wantDisplay:     "Deploy SA",
 		},
 		{
 			name:     "service/linked_suspended",
@@ -220,12 +237,109 @@ func TestResolveWorkloadVisitor_TableAndZeroWrites(t *testing.T) {
 			visitorsEnabled: false,
 		},
 		{
-			name:     "agent/not_resolved_in_p7_1",
-			identity: agentID,
+			name:     "service/issuer_not_trusted",
+			identity: NewFederatedServiceIdentity("https://removed-sa.example.com", sub, "deploy@proj.iam.gserviceaccount.com", nil),
 			setup: func(t *testing.T, st store.Store) string {
-				return seedLinkedWorkload(t, st, workloadTestHubIssuer, "peer-agent-1", "Peer Agent", store.UserStatusActive).ID
+				return seedLinkedWorkload(t, st, "https://removed-sa.example.com", sub, "Removed SA", store.UserStatusActive).ID
 			},
 			visitorsEnabled: true,
+			wantErr:         errFederatedVisitorIssuerNotAccepted,
+		},
+		{
+			name:     "service/issuer_class_mismatch",
+			identity: NewFederatedServiceIdentity(workloadTestHubIssuer, sub, "deploy@proj.iam.gserviceaccount.com", nil),
+			setup: func(t *testing.T, st store.Store) string {
+				return seedLinkedWorkload(t, st, workloadTestHubIssuer, sub, "Mismatched SA", store.UserStatusActive).ID
+			},
+			visitorsEnabled: true,
+			wantErr:         errFederatedVisitorIssuerNotAccepted,
+		},
+		{
+			name:            "agent/unlinked",
+			identity:        agentID,
+			visitorsEnabled: true,
+		},
+		{
+			name:     "agent/linked_active",
+			identity: agentID,
+			setup: func(t *testing.T, st store.Store) string {
+				return seedLinkedWorkload(t, st, workloadTestHubIssuer, peerAgentSub, "Peer Agent", store.UserStatusActive).ID
+			},
+			visitorsEnabled: true,
+			wantVisitor:     true,
+			wantClass:       "agent",
+			wantDisplay:     "Peer Agent",
+		},
+		{
+			name:     "agent/linked_active_default_hub_type",
+			identity: defaultHubAgentID,
+			setup: func(t *testing.T, st store.Store) string {
+				return seedLinkedWorkload(t, st, workloadTestDefaultHubIssuer, peerAgentSub, "Default Hub Agent", store.UserStatusActive).ID
+			},
+			visitorsEnabled: true,
+			wantVisitor:     true,
+			wantClass:       "agent",
+			wantDisplay:     "Default Hub Agent",
+		},
+		{
+			name:     "agent/linked_suspended",
+			identity: agentID,
+			setup: func(t *testing.T, st store.Store) string {
+				return seedLinkedWorkload(t, st, workloadTestHubIssuer, peerAgentSub, "Peer Agent", store.UserStatusSuspended).ID
+			},
+			visitorsEnabled: true,
+			wantErr:         errFederatedVisitorRefused,
+		},
+		{
+			name:     "agent/linked_deleting",
+			identity: agentID,
+			setup: func(t *testing.T, st store.Store) string {
+				return seedLinkedWorkload(t, st, workloadTestHubIssuer, peerAgentSub, "Peer Agent", store.UserStatusDeleting).ID
+			},
+			visitorsEnabled: true,
+		},
+		{
+			name:     "agent/linked_person_account",
+			identity: agentID,
+			setup: func(t *testing.T, st store.Store) string {
+				ctx := context.Background()
+				iss, email := workloadTestHubIssuer, "bob@corp.example"
+				u := &store.User{
+					DisplayName: "Bob", Kind: store.UserKindFederated, Status: store.UserStatusActive,
+					HomeIssuer: &iss, FederatedEmail: &email,
+				}
+				require.NoError(t, st.CreateFederatedUser(ctx, u))
+				_, err := st.LinkFederatedIdentity(ctx, u.ID, iss, peerAgentSub, email)
+				require.NoError(t, err)
+				return u.ID
+			},
+			visitorsEnabled: true,
+		},
+		{
+			name:     "agent/experiment_off",
+			identity: agentID,
+			setup: func(t *testing.T, st store.Store) string {
+				return seedLinkedWorkload(t, st, workloadTestHubIssuer, peerAgentSub, "Peer Agent", store.UserStatusActive).ID
+			},
+			visitorsEnabled: false,
+		},
+		{
+			name:     "agent/issuer_not_trusted",
+			identity: &FederatedAgentIdentity{issuerURL: "https://removed-hub.example.com", agentID: peerAgentSub},
+			setup: func(t *testing.T, st store.Store) string {
+				return seedLinkedWorkload(t, st, "https://removed-hub.example.com", peerAgentSub, "Removed Peer", store.UserStatusActive).ID
+			},
+			visitorsEnabled: true,
+			wantErr:         errFederatedVisitorIssuerNotAccepted,
+		},
+		{
+			name:     "agent/issuer_class_mismatch",
+			identity: &FederatedAgentIdentity{issuerURL: workloadTestSAIssuer, agentID: peerAgentSub},
+			setup: func(t *testing.T, st store.Store) string {
+				return seedLinkedWorkload(t, st, workloadTestSAIssuer, peerAgentSub, "Mismatched Peer", store.UserStatusActive).ID
+			},
+			visitorsEnabled: true,
+			wantErr:         errFederatedVisitorIssuerNotAccepted,
 		},
 	}
 
@@ -261,9 +375,9 @@ func TestResolveWorkloadVisitor_TableAndZeroWrites(t *testing.T) {
 			assert.Equal(t, expectedID, v.ID())
 			assert.Equal(t, "visitor", v.Type())
 			assert.True(t, v.IsWorkload())
-			assert.Equal(t, "service", v.WorkloadClass())
+			assert.Equal(t, c.wantClass, v.WorkloadClass())
 			assert.Empty(t, v.Email(), "workload VisitorIdentity must never expose an email")
-			assert.Equal(t, "Deploy SA", v.DisplayName())
+			assert.Equal(t, c.wantDisplay, v.DisplayName())
 		})
 	}
 }
@@ -389,7 +503,7 @@ func TestRegisterFederatedWorkload_ValidationAndAuthz(t *testing.T) {
 
 	// Unsupported method answers 405 even when experiment is off.
 	visitorSetExperiment(t, srv, false)
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/admin/federated-workloads", nil)
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 
 	// 404 when federation.project_visitors is off.
@@ -433,10 +547,10 @@ func TestRegisterFederatedWorkload_ValidationAndAuthz(t *testing.T) {
 		{"empty issuer", RegisterFederatedWorkloadRequest{Subject: "s", DisplayName: "n"}, "issuer"},
 		{"untrusted issuer", RegisterFederatedWorkloadRequest{Issuer: "https://untrusted.example", Subject: "s", DisplayName: "n"}, "issuer"},
 		{"user-type issuer", RegisterFederatedWorkloadRequest{Issuer: workloadTestUserIssuer, Subject: "s", DisplayName: "n"}, "issuer"},
-		{"hub-type issuer (P7.2)", RegisterFederatedWorkloadRequest{Issuer: workloadTestHubIssuer, Subject: "s", DisplayName: "n"}, "issuer"},
 		{"empty subject", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "   ", DisplayName: "n"}, "subject"},
 		{"long subject", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: strings.Repeat("a", 513), DisplayName: "n"}, "subject"},
 		{"control char subject", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "sub\n1", DisplayName: "n"}, "subject"},
+		{"pull_request subject", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "repo:org/repo:pull_request", DisplayName: "n"}, "subject"},
 		{"empty display_name", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "sub-1", DisplayName: "   "}, "display_name"},
 		{"long display_name", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "sub-1", DisplayName: strings.Repeat("x", 101)}, "display_name"},
 		{"control char display_name", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "sub-1", DisplayName: "bad\tname"}, "display_name"},
@@ -504,6 +618,76 @@ func TestRegisterFederatedWorkload_ValidationAndAuthz(t *testing.T) {
 	}
 	wg.Wait()
 	assert.ElementsMatch(t, []int{http.StatusCreated, http.StatusConflict}, codes)
+
+	// Happy path registration for peer-hub agent workloads (explicit "hub" and
+	// default empty issuer_type).
+	for _, tc := range []struct {
+		name   string
+		issuer string
+		sub    string
+		disp   string
+	}{
+		{"explicit_hub", workloadTestHubIssuer, "peer-agent-uuid-1", "Peer Agent 1"},
+		{"default_hub", workloadTestDefaultHubIssuer, "peer-agent-uuid-2", "Peer Agent 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+				Issuer:      tc.issuer,
+				Subject:     tc.sub,
+				DisplayName: tc.disp,
+			})
+			require.Equal(t, http.StatusCreated, r.Code, r.Body.String())
+			assert.NotContains(t, r.Body.String(), "fed+wl-", "marker must never appear in response")
+
+			var agentCreated FederatedWorkloadResponse
+			require.NoError(t, json.Unmarshal(r.Body.Bytes(), &agentCreated))
+			assert.NotEmpty(t, agentCreated.ID)
+			assert.Equal(t, tc.issuer, agentCreated.Issuer)
+			assert.Equal(t, tc.sub, agentCreated.Subject)
+			assert.Equal(t, tc.disp, agentCreated.DisplayName)
+			assert.Equal(t, "agent", agentCreated.Class)
+			assert.Equal(t, store.UserStatusActive, agentCreated.Status)
+
+			agentAudits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+				MutationType: mutationTypeFederatedWorkloadRegistered,
+				TargetID:     agentCreated.ID,
+			})
+			require.NoError(t, err)
+			require.Len(t, agentAudits, 1)
+			var agentSummary map[string]string
+			require.NoError(t, json.Unmarshal([]byte(agentAudits[0].AfterSummary), &agentSummary))
+			assert.Equal(t, "agent", agentSummary["class"])
+			assert.Equal(t, tc.issuer, agentSummary["issuer"])
+			assert.Equal(t, tc.sub, agentSummary["subject"])
+
+			// Registration creates no grants (no role bindings).
+			bindings, err := st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, agentCreated.ID)
+			require.NoError(t, err)
+			assert.Empty(t, bindings, "registration must not grant any role bindings")
+		})
+	}
+}
+
+// Q1: checkFederatedAgentGroupMemberships is a guarded no-op because
+// group_memberships.agent_id is a UUID FK to local agents. Verify it neither
+// errors nor grants for non-UUID or UUID peer subjects.
+func TestCheckFederatedAgentGroupMemberships_GuardedNoOp(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+
+	// Even when a local agent row exists with a UUID that happens to match a
+	// peer agent subject, the guarded no-op neither errors nor mistakes it for
+	// a federated-agent membership.
+	project := &store.Project{ID: tid("q1-proj"), Name: "Q1 Proj", Slug: "q1-proj"}
+	require.NoError(t, st.CreateProject(ctx, project))
+	localAgent := &store.Agent{ID: uuid.NewString(), Name: "local", Slug: "local", ProjectID: project.ID}
+	require.NoError(t, st.CreateAgent(ctx, localAgent))
+
+	for _, sub := range []string{"non-uuid-peer-agent", localAgent.ID} {
+		has, err := srv.checkFederatedAgentGroupMemberships(ctx, workloadTestHubIssuer, sub)
+		require.NoError(t, err)
+		assert.False(t, has)
+	}
 }
 
 // Test 7: Subject form of POST /api/v1/projects/{id}/visitors, guard W2,
@@ -631,17 +815,31 @@ func TestProjectVisitorGrant_SubjectFormAndMarkerSuppression(t *testing.T) {
 	}
 }
 
-// Test 10: stampVisitorSender for a workload VisitorIdentity.
+// Test 10: stampVisitorSender for service and agent workload VisitorIdentities.
 func TestStampVisitorSender_Workload(t *testing.T) {
-	v := NewWorkloadVisitorIdentity("wl-id-1", "https://accounts.google.com", "112233", "Deploy SA", workloadClassService)
-	md := stampVisitorSender(map[string]string{"foo": "bar"}, v)
-	assert.Equal(t, "bar", md["foo"])
-	assert.Equal(t, "true", md[messages.MetadataSenderVisitor])
-	assert.Equal(t, "accounts.google.com", md[messages.MetadataSenderIssuer])
-	assert.Equal(t, "Deploy SA (workload via accounts.google.com)", md[messages.MetadataSenderDisplay])
-	assert.Equal(t, "service", md[messages.MetadataSenderWorkload])
-	_, hasEmail := md[messages.MetadataSenderEmail]
-	assert.False(t, hasEmail, "workload sender stamp must leave sender_email unset")
+	t.Run("service", func(t *testing.T) {
+		v := NewWorkloadVisitorIdentity("wl-id-1", "https://accounts.google.com", "112233", "Deploy SA", workloadClassService)
+		md := stampVisitorSender(map[string]string{"foo": "bar"}, v)
+		assert.Equal(t, "bar", md["foo"])
+		assert.Equal(t, "true", md[messages.MetadataSenderVisitor])
+		assert.Equal(t, "accounts.google.com", md[messages.MetadataSenderIssuer])
+		assert.Equal(t, "Deploy SA (workload via accounts.google.com)", md[messages.MetadataSenderDisplay])
+		assert.Equal(t, "service", md[messages.MetadataSenderWorkload])
+		_, hasEmail := md[messages.MetadataSenderEmail]
+		assert.False(t, hasEmail, "workload sender stamp must leave sender_email unset")
+	})
+
+	t.Run("agent", func(t *testing.T) {
+		v := NewWorkloadVisitorIdentity("wl-id-2", "https://peer-hub.example.com", "peer-agent-1", "Peer Agent", workloadClassAgent)
+		md := stampVisitorSender(map[string]string{"foo": "bar"}, v)
+		assert.Equal(t, "bar", md["foo"])
+		assert.Equal(t, "true", md[messages.MetadataSenderVisitor])
+		assert.Equal(t, "peer-hub.example.com", md[messages.MetadataSenderIssuer])
+		assert.Equal(t, "Peer Agent (workload via peer-hub.example.com)", md[messages.MetadataSenderDisplay])
+		assert.Equal(t, "agent", md[messages.MetadataSenderWorkload])
+		_, hasEmail := md[messages.MetadataSenderEmail]
+		assert.False(t, hasEmail, "workload sender stamp must leave sender_email unset")
+	})
 }
 
 // AT2 Hub-side: raw FederatedServiceIdentity and FederatedAgentIdentity are
@@ -678,20 +876,40 @@ func TestAuthorizeMessage_RawWorkloadIdentityRefused(t *testing.T) {
 	}
 }
 
-// R2: visitorIdentityFromUser returns a workload VisitorIdentity (empty Email)
-// for workload rows and a person VisitorIdentity (FederatedEmail) for person rows.
+// R2 / P7.2: visitorIdentityFromUser returns a workload VisitorIdentity (empty
+// Email) with class derived from the account's HomeIssuer for workload rows,
+// and a person VisitorIdentity (FederatedEmail) for person rows.
 func TestVisitorIdentityFromUser_WorkloadVsPerson(t *testing.T) {
-	_, st := testServer(t)
+	srv, st := testServer(t)
 	ctx := context.Background()
+	setupWorkloadIssuers(t, srv)
 
-	wl := seedLinkedWorkload(t, st, workloadTestSAIssuer, "rebuilt-wl-sub", "Rebuilt SA", store.UserStatusActive)
-	wlIdent := visitorIdentityFromUser(wl)
-	require.NotNil(t, wlIdent)
-	assert.True(t, wlIdent.IsWorkload())
-	assert.Equal(t, "service", wlIdent.WorkloadClass())
-	assert.Empty(t, wlIdent.Email(), "rebuilt workload identity must never expose marker email")
-	assert.Equal(t, "Rebuilt SA", wlIdent.DisplayName())
-	assert.Equal(t, workloadTestSAIssuer, wlIdent.IssuerURL())
+	wlSvc := seedLinkedWorkload(t, st, workloadTestSAIssuer, "rebuilt-wl-sub", "Rebuilt SA", store.UserStatusActive)
+	wlSvcIdent := srv.visitorIdentityFromUser(wlSvc)
+	require.NotNil(t, wlSvcIdent)
+	assert.True(t, wlSvcIdent.IsWorkload())
+	assert.Equal(t, "service", wlSvcIdent.WorkloadClass())
+	assert.Empty(t, wlSvcIdent.Email(), "rebuilt workload identity must never expose marker email")
+	assert.Equal(t, "Rebuilt SA", wlSvcIdent.DisplayName())
+	assert.Equal(t, workloadTestSAIssuer, wlSvcIdent.IssuerURL())
+
+	wlAgent := seedLinkedWorkload(t, st, workloadTestHubIssuer, "rebuilt-agent-sub", "Rebuilt Peer Agent", store.UserStatusActive)
+	wlAgentIdent := srv.visitorIdentityFromUser(wlAgent)
+	require.NotNil(t, wlAgentIdent)
+	assert.True(t, wlAgentIdent.IsWorkload())
+	assert.Equal(t, "agent", wlAgentIdent.WorkloadClass())
+	assert.Empty(t, wlAgentIdent.Email(), "rebuilt agent workload identity must never expose marker email")
+	assert.Equal(t, "Rebuilt Peer Agent", wlAgentIdent.DisplayName())
+	assert.Equal(t, workloadTestHubIssuer, wlAgentIdent.IssuerURL())
+
+	// Unconfigured issuer still returns a workload VisitorIdentity with empty
+	// Email (never leaks marker), falling back to service class.
+	wlUnknown := seedLinkedWorkload(t, st, "https://removed-issuer.example.com", "rebuilt-removed-sub", "Removed Issuer WL", store.UserStatusActive)
+	wlUnknownIdent := srv.visitorIdentityFromUser(wlUnknown)
+	require.NotNil(t, wlUnknownIdent)
+	assert.True(t, wlUnknownIdent.IsWorkload())
+	assert.Equal(t, "service", wlUnknownIdent.WorkloadClass())
+	assert.Empty(t, wlUnknownIdent.Email(), "rebuilt workload identity with unconfigured issuer must never expose marker email")
 
 	iss, email := workloadTestUserIssuer, "person@corp.example"
 	person := &store.User{
@@ -699,7 +917,7 @@ func TestVisitorIdentityFromUser_WorkloadVsPerson(t *testing.T) {
 		HomeIssuer: &iss, FederatedEmail: &email,
 	}
 	require.NoError(t, st.CreateFederatedUser(ctx, person))
-	personIdent := visitorIdentityFromUser(person)
+	personIdent := srv.visitorIdentityFromUser(person)
 	require.NotNil(t, personIdent)
 	assert.False(t, personIdent.IsWorkload())
 	assert.Equal(t, email, personIdent.Email())
@@ -904,4 +1122,281 @@ func TestHeldMessageRedrive_WorkloadSenderContainsNoMarker(t *testing.T) {
 	allowedOff, err := srv.revalidateHeldMessageSender(ctx, heldRow, agent)
 	require.NoError(t, err)
 	assert.False(t, allowedOff, "workload must not pass revalidation when experiment is off")
+}
+
+// TestListAndGetFederatedWorkloads_AuthzAndResponses covers GET
+// /api/v1/admin/federated-workloads[/{id}]: method checks, experiment gate,
+// hub-admin & credential-class authz, empty list, populated list excluding
+// person/human rows, single-item read, 404 on non-workload/missing IDs, and
+// zero marker leaks.
+func TestListAndGetFederatedWorkloads_AuthzAndResponses(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setupWorkloadIssuers(t, srv)
+
+	// Unsupported methods answer 405 even when experiment is off.
+	visitorSetExperiment(t, srv, false)
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads/"+tid("wl-id"), nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+
+	// 404 when federation.project_visitors is off.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads/"+tid("wl-id"), nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	visitorSetExperiment(t, srv, true)
+
+	// Non-admin member refused (403) on both list and get.
+	member := &store.User{ID: tid("wl-list-member"), Email: "wl-list-member@test.com", DisplayName: "Member", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	require.NoError(t, st.CreateUser(ctx, member))
+	rec = doRequestAsUser(t, srv, member, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	rec = doRequestAsUser(t, srv, member, http.MethodGet, "/api/v1/admin/federated-workloads/"+tid("wl-id"), nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Disallowed credential classes refused (403) even for an admin user.
+	devUser := getDevUser(t, srv, st)
+	for _, kind := range []CredentialKind{CredentialKindFederation, CredentialKindAgentJWT, CredentialKindBroker} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+		rctx := contextWithIdentity(req.Context(), NewAuthenticatedUser(devUser.ID, devUser.Email, devUser.DisplayName, devUser.Role, "web"))
+		rctx = contextWithCredentialContext(rctx, CredentialContext{Kind: kind})
+		w := httptest.NewRecorder()
+		srv.handleAdminFederatedWorkloads(w, req.WithContext(rctx))
+		assert.Equal(t, http.StatusForbidden, w.Code, "list: credential kind %s must be refused", kind)
+
+		req2 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/federated-workloads/"+tid("wl-id"), nil)
+		rctx2 := contextWithIdentity(req2.Context(), NewAuthenticatedUser(devUser.ID, devUser.Email, devUser.DisplayName, devUser.Role, "web"))
+		rctx2 = contextWithCredentialContext(rctx2, CredentialContext{Kind: kind})
+		w2 := httptest.NewRecorder()
+		srv.handleAdminFederatedWorkloadByID(w2, req2.WithContext(rctx2))
+		assert.Equal(t, http.StatusForbidden, w2.Code, "get: credential kind %s must be refused", kind)
+	}
+
+	// Empty list returns {"workloads":[]}, not null.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"workloads":[]`)
+
+	// Seed a person federated visitor (must not appear in workload list or get).
+	personIssuer := workloadTestUserIssuer
+	personEmail := "person-visitor@example.com"
+	person := &store.User{
+		ID:             uuid.NewString(),
+		DisplayName:    "Person Visitor",
+		Kind:           store.UserKindFederated,
+		Status:         store.UserStatusActive,
+		HomeIssuer:     &personIssuer,
+		FederatedEmail: &personEmail,
+	}
+	require.NoError(t, st.CreateFederatedUser(ctx, person))
+	_, err := st.LinkFederatedIdentity(ctx, person.ID, personIssuer, "person-sub-list", personEmail)
+	require.NoError(t, err)
+
+	// Register two service-class workloads and one peer-hub agent-class workload.
+	reg1 := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     "100000000000000000001",
+		DisplayName: "Deploy SA 1",
+	})
+	require.Equal(t, http.StatusCreated, reg1.Code, reg1.Body.String())
+	var wl1 FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(reg1.Body.Bytes(), &wl1))
+
+	reg2 := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     "repo:org/repo:ref:refs/heads/main",
+		DisplayName: "CI Deploy",
+	})
+	require.Equal(t, http.StatusCreated, reg2.Code, reg2.Body.String())
+	var wl2 FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(reg2.Body.Bytes(), &wl2))
+
+	reg3 := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestHubIssuer,
+		Subject:     "peer-agent-uuid-1",
+		DisplayName: "Peer Coordinator",
+	})
+	require.Equal(t, http.StatusCreated, reg3.Code, reg3.Body.String())
+	var wl3 FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(reg3.Body.Bytes(), &wl3))
+	assert.Equal(t, "agent", wl3.Class)
+
+	// List returns only the three workloads, with subjects and classes, and no marker.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "fed+wl-")
+	var listResp ListFederatedWorkloadsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Workloads, 3)
+	byID := map[string]FederatedWorkloadResponse{}
+	for _, w := range listResp.Workloads {
+		byID[w.ID] = w
+	}
+	assert.Equal(t, wl1.Subject, byID[wl1.ID].Subject)
+	assert.Equal(t, "service", byID[wl1.ID].Class)
+	assert.Equal(t, "Deploy SA 1", byID[wl1.ID].DisplayName)
+	assert.Equal(t, wl2.Subject, byID[wl2.ID].Subject)
+	assert.Equal(t, "service", byID[wl2.ID].Class)
+	assert.Equal(t, "CI Deploy", byID[wl2.ID].DisplayName)
+	assert.Equal(t, wl3.Subject, byID[wl3.ID].Subject)
+	assert.Equal(t, "agent", byID[wl3.ID].Class)
+	assert.Equal(t, "Peer Coordinator", byID[wl3.ID].DisplayName)
+
+	// Get by ID returns 200 for both service and agent workloads, with no marker.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads/"+wl2.ID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "fed+wl-")
+	var got FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, wl2.ID, got.ID)
+	assert.Equal(t, wl2.Subject, got.Subject)
+	assert.Equal(t, "service", got.Class)
+	assert.Equal(t, store.UserStatusActive, got.Status)
+
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads/"+wl3.ID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "fed+wl-")
+	var gotAgent FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotAgent))
+	assert.Equal(t, wl3.ID, gotAgent.ID)
+	assert.Equal(t, wl3.Subject, gotAgent.Subject)
+	assert.Equal(t, "agent", gotAgent.Class)
+	assert.Equal(t, store.UserStatusActive, gotAgent.Status)
+
+	// Grant the peer-hub agent workload on a project and verify ProjectVisitor.WorkloadClass == "agent".
+	proj := &store.Project{ID: tid("wl-list-proj"), Name: "WL List Proj", Slug: "wl-list-proj"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	grantRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/visitors", AddProjectVisitorRequest{
+		Issuer:  workloadTestHubIssuer,
+		Subject: wl3.Subject,
+	})
+	require.Equal(t, http.StatusCreated, grantRec.Code, grantRec.Body.String())
+	listVisRec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/visitors", nil)
+	require.Equal(t, http.StatusOK, listVisRec.Code, listVisRec.Body.String())
+	assert.NotContains(t, listVisRec.Body.String(), "fed+wl-")
+	var visResp ListProjectVisitorsResponse
+	require.NoError(t, json.Unmarshal(listVisRec.Body.Bytes(), &visResp))
+	require.Len(t, visResp.Visitors, 1)
+	assert.Equal(t, projectVisitorPrincipalWorkload, visResp.Visitors[0].Principal)
+	assert.Equal(t, "agent", visResp.Visitors[0].WorkloadClass)
+	assert.Equal(t, wl3.Subject, visResp.Visitors[0].Subject)
+	assert.Empty(t, visResp.Visitors[0].Email)
+
+	// Get by ID returns 404 for unknown ID, human user, person visitor, empty or nested path.
+	for _, path := range []string{
+		"/api/v1/admin/federated-workloads/" + uuid.NewString(),
+		"/api/v1/admin/federated-workloads/" + member.ID,
+		"/api/v1/admin/federated-workloads/" + person.ID,
+		"/api/v1/admin/federated-workloads/",
+		"/api/v1/admin/federated-workloads/" + wl1.ID + "/extra",
+	} {
+		r := doRequest(t, srv, http.MethodGet, path, nil)
+		assert.Equal(t, http.StatusNotFound, r.Code, "path %s should return 404", path)
+	}
+}
+
+// TestValidateWorkloadSubject_PullRequestRefusal verifies R1: any ':'-separated
+// "pull_request" segment (suffix, mid-string, bare) or "refs/pull/" reference
+// is refused, while benign look-alikes are accepted.
+func TestValidateWorkloadSubject_PullRequestRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		subject    string
+		wantRefuse bool
+	}{
+		{"suffix pull_request", "repo:org/repo:pull_request", true},
+		{"mid-string pull_request in custom template", "repo:o/r:pull_request:job_workflow_ref:o/r/.github/workflows/ci.yml@refs/heads/main", true},
+		{"bare pull_request", "pull_request", true},
+		{"ref-template merge ref", "repository_owner_id:123:repository_id:456:ref:refs/pull/42/merge", true},
+		{"ref-template head ref", "repo:o/r:ref:refs/pull/7/head", true},
+		{"benign repo name pull_requests-bot", "repo:org/pull_requests-bot:ref:refs/heads/main", false},
+		{"benign repo name my_pull_request_tool", "repo:org/my_pull_request_tool:ref:refs/heads/main", false},
+		{"benign uppercase branch name", "repo:org/repo:ref:refs/heads/PULL_REQUEST", false},
+		{"benign hardened custom template", "repository_owner_id:123:repository_id:456:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := validateWorkloadSubject(tc.subject)
+			if tc.wantRefuse {
+				assert.NotEmpty(t, msg, "subject %q should be refused", tc.subject)
+			} else {
+				assert.Empty(t, msg, "subject %q should be accepted, got: %s", tc.subject, msg)
+			}
+		})
+	}
+}
+
+// TestFederatedWorkloads_ReadOnlyAuthzCannotRegister verifies R2: the in-handler
+// hub.config.update elevation on POST /api/v1/admin/federated-workloads refuses
+// callers that hold only hub.config.read (both a read-only UAT and a custom
+// read-only system role) while admitting them on GET list and GET by ID.
+func TestFederatedWorkloads_ReadOnlyAuthzCannotRegister(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setupWorkloadIssuers(t, srv)
+	visitorSetExperiment(t, srv, true)
+
+	// Seed one existing workload so GET by ID exercises a 200 hit.
+	seedRec := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     "seed-sub-readonly-test",
+		DisplayName: "Seed Workload",
+	})
+	require.Equal(t, http.StatusCreated, seedRec.Code, seedRec.Body.String())
+	var seed FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(seedRec.Body.Bytes(), &seed))
+
+	// Case 1: Hub-bounded UAT with hub_config:read only.
+	adminID := hubConfigTokenUser(t, st, "wl-uat-admin", store.SystemRoleHubAdmin)
+	readOnlyUAT := mintHubConfigToken(t, srv, adminID, hubBoundary(), "hub_config:read")
+
+	rec := doRequestWithToken(t, srv, readOnlyUAT, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "read-only UAT must list workloads: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, readOnlyUAT, http.MethodGet, "/api/v1/admin/federated-workloads/"+seed.ID, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "read-only UAT must read workload by ID: %s", rec.Body.String())
+
+	const uatBlockedSub = "sub-blocked-by-readonly-uat"
+	rec = doRequestWithToken(t, srv, readOnlyUAT, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     uatBlockedSub,
+		DisplayName: "Should Not Register",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "read-only UAT must be refused on POST: %s", rec.Body.String())
+	_, err := st.GetFederatedUserBySubject(ctx, workloadTestSAIssuer, uatBlockedSub)
+	assert.ErrorIs(t, err, store.ErrNotFound, "refused POST must not create a workload account")
+
+	// Case 2: Interactive session whose custom system role grants hub.config.read only.
+	readRoleUserID := tid("wl-readonly-role-user")
+	systemRoleUserWithPermissions(t, st, readRoleUserID, []string{"hub.config.read"})
+	readRoleUser, err := st.GetUser(ctx, readRoleUserID)
+	require.NoError(t, err)
+
+	rec = doRequestAsUser(t, srv, readRoleUser, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "read-only role must list workloads: %s", rec.Body.String())
+
+	rec = doRequestAsUser(t, srv, readRoleUser, http.MethodGet, "/api/v1/admin/federated-workloads/"+seed.ID, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "read-only role must read workload by ID: %s", rec.Body.String())
+
+	const roleBlockedSub = "sub-blocked-by-readonly-role"
+	rec = doRequestAsUser(t, srv, readRoleUser, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     roleBlockedSub,
+		DisplayName: "Should Not Register",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "read-only role must be refused on POST: %s", rec.Body.String())
+	_, err = st.GetFederatedUserBySubject(ctx, workloadTestSAIssuer, roleBlockedSub)
+	assert.ErrorIs(t, err, store.ErrNotFound, "refused POST must not create a workload account")
+
+	// Control: Hub-bounded UAT with both hub_config:read and hub_config:update succeeds.
+	readWriteUAT := mintHubConfigToken(t, srv, adminID, hubBoundary(), "hub_config:read", "hub_config:update")
+	rec = doRequestWithToken(t, srv, readWriteUAT, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     "sub-allowed-by-rw-uat",
+		DisplayName: "Allowed RW UAT",
+	})
+	assert.Equal(t, http.StatusCreated, rec.Code, "read+write UAT must be allowed on POST: %s", rec.Body.String())
 }

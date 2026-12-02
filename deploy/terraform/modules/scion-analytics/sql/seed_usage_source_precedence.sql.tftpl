@@ -1,0 +1,33 @@
+-- Idempotent initial seed for usage_source_precedence (contract C6).
+--
+-- Uses WHEN NOT MATCHED BY TARGET so operator edits made directly in BigQuery
+-- (without Terraform/code changes) are preserved across re-runs.
+--
+-- Binding C6 defaults:
+--   t1: claude (Track 2 excludes Claude helper calls), copilot, gemini-cli
+--   t2: codex, pi, muse-code, grok-build, antigravity, opencode
+-- Unknown harnesses default to 't1' in usage_best and usage_reconciliation.
+
+MERGE `${project_id}.${dataset_id}.usage_source_precedence` AS T
+USING (
+  SELECT
+    harness,
+    preferred_track,
+    notes,
+    CURRENT_TIMESTAMP() AS updated_at
+  FROM UNNEST([
+    STRUCT('claude' AS harness, 't1' AS preferred_track, 'Track 1 preferred (C6): Track 2 excludes Claude helper calls' AS notes),
+    STRUCT('copilot' AS harness, 't1' AS preferred_track, 'Track 1 preferred (C6) until Track 2 parser is verified' AS notes),
+    STRUCT('gemini-cli' AS harness, 't1' AS preferred_track, 'Track 1 preferred (C6) until Track 2 parser is verified' AS notes),
+    STRUCT('codex' AS harness, 't2' AS preferred_track, 'Track 2 preferred (C6)' AS notes),
+    STRUCT('pi' AS harness, 't2' AS preferred_track, 'Track 2 preferred (C6)' AS notes),
+    STRUCT('muse-code' AS harness, 't2' AS preferred_track, 'Track 2 preferred (C6)' AS notes),
+    STRUCT('grok-build' AS harness, 't2' AS preferred_track, 'Track 2 preferred (C6)' AS notes),
+    STRUCT('antigravity' AS harness, 't2' AS preferred_track, 'Track 2 preferred (C6)' AS notes),
+    STRUCT('opencode' AS harness, 't2' AS preferred_track, 'Track 2 preferred (C6)' AS notes)
+  ])
+) AS S
+ON LOWER(TRIM(T.harness)) = S.harness
+WHEN NOT MATCHED BY TARGET THEN
+  INSERT (harness, preferred_track, notes, updated_at)
+  VALUES (S.harness, S.preferred_track, S.notes, S.updated_at);

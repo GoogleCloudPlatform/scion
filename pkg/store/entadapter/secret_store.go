@@ -15,8 +15,10 @@
 package entadapter
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -753,7 +755,12 @@ func (s *SecretStore) DeleteEnvVarsByScope(ctx context.Context, scope, scopeID s
 }
 
 // ListProgenyEnvVars returns user-scoped env vars with allowProgeny=true and
-// injectionMode="always" whose createdBy is in the given set of ancestor IDs.
+// injectionMode="always" whose createdBy is in the given ancestorIDs chain.
+// ancestorIDs follows store.Agent.Ancestry order (root-first: [root, ..., parent]),
+// so higher indices represent nearer ancestors. Results are stably ordered by
+// Key ascending and, for duplicate keys, nearest ancestor first (highest index
+// in ancestorIDs) so first-match callers resolve the nearest ancestor
+// deterministically regardless of DB row order.
 func (s *SecretStore) ListProgenyEnvVars(ctx context.Context, ancestorIDs []string) ([]store.EnvVar, error) {
 	if len(ancestorIDs) == 0 {
 		return nil, nil
@@ -776,6 +783,19 @@ func (s *SecretStore) ListProgenyEnvVars(ctx context.Context, ancestorIDs []stri
 	for _, e := range rows {
 		envVars = append(envVars, entEnvVarToStore(e))
 	}
+
+	ancestorRank := make(map[string]int, len(ancestorIDs))
+	for i, id := range ancestorIDs {
+		ancestorRank[id] = i
+	}
+	slices.SortStableFunc(envVars, func(a, b store.EnvVar) int {
+		if c := cmp.Compare(a.Key, b.Key); c != 0 {
+			return c
+		}
+		// Higher index in root-first ancestorIDs is nearer and comes first.
+		return cmp.Compare(ancestorRank[b.CreatedBy], ancestorRank[a.CreatedBy])
+	})
+
 	return envVars, nil
 }
 

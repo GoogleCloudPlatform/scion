@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 )
 
 // initLinkedProjectDir initializes the .scion directory of a provider's
@@ -46,22 +47,40 @@ func linkedProjectScionDir(localPath string) string {
 
 // linkedProjectInitDir returns the .scion directory the hub initializes for
 // an embedded broker's provider local path, and false when the path must not
-// be initialized: the machine's global scion directory, or a home directory
-// whose .scion is that directory, is set up by global init, not by
-// linked-project init. It skips paths isBrokerGlobalDirPath matches. Because
-// the embedded broker shares the hub's filesystem, it also skips this
-// process's own global directory and the home directory that contains it
-// (config.IsGlobalProjectDir, resolving symbolic links). This covers homes
-// outside the shapes that check recognizes.
+// be initialized: the machine's global scion directory, a home directory
+// whose .scion is that directory, or an externalized config directory under
+// the global project-configs tree (which is already initialized by scion
+// init). It skips paths isBrokerGlobalDirPath matches. Because the embedded
+// broker shares the hub's filesystem, it also skips this process's own global
+// directory and the home directory that contains it
+// (config.IsGlobalProjectDir, resolving symbolic links), as well as any path
+// inside this process's global project-configs tree (resolving symbolic
+// links). This covers homes outside the shapes that check recognizes.
 func linkedProjectInitDir(localPath string) (string, bool) {
 	if isBrokerGlobalDirPath(localPath) {
 		return "", false
 	}
 	scionDir := linkedProjectScionDir(localPath)
-	if config.IsGlobalProjectDir(scionDir) {
+	if config.IsGlobalProjectDir(scionDir) || isProjectConfigsPath(scionDir) {
 		return "", false
 	}
 	return scionDir, true
+}
+
+// isProjectConfigsPath reports whether dir lies inside this process's
+// external project-configs tree (<globalDir>/project-configs). Paths there
+// are externalized config directories already initialized by scion init;
+// running InitProject on them treats <slug>__<id>/.scion as an old-style
+// in-place non-git .scion directory and logs a spurious "outdated directory
+// format" warning (ptone/scion#7523).
+func isProjectConfigsPath(dir string) bool {
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		return false
+	}
+	projectConfigsDir := filepath.Join(globalDir, config.ProjectConfigsDir)
+	within, err := pathcanon.Within(projectConfigsDir, dir)
+	return err == nil && within
 }
 
 // globalProjectSlug is the slug of a broker's global project

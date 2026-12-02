@@ -38,7 +38,7 @@ func TestCreateOutput_HubProvisionedOnlyPhase(t *testing.T) {
 		var buf bytes.Buffer
 		writeHubCreateText(&buf, "po-agent", &hubclient.CreateAgentResponse{
 			Agent: &hubclient.Agent{Slug: "po-agent", Phase: "created", ProvisionedOnly: tc.provisionedOnly},
-		}, "")
+		}, "", "")
 		assert.Contains(t, buf.String(), tc.want)
 	}
 }

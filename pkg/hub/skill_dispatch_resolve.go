@@ -144,7 +144,7 @@ func (s *Server) resolveRegistrySkillRef(
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("panic incrementing skill version download count",
-					"version_id", versionID, "panic", r)
+					"version_id", versionID, "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		_ = s.store.IncrementSkillVersionDownloadCount(context.Background(), versionID)

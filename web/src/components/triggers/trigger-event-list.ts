@@ -42,6 +42,8 @@ import {
   getEventColumns,
   getEventColumnsRegistration,
   getEventDetail,
+  getRegisteredSourceKinds,
+  getSourceKind,
   renderEventColumnCell,
   renderEventDetail,
   type EventColumnDef,
@@ -57,6 +59,9 @@ export class ScionTriggerEventList extends LitElement {
   @property({ type: Array })
   endpoints: WebhookEndpoint[] = [];
 
+  @property({ type: String })
+  initialSourceKind = '';
+
   @state() private events: TriggerEventSummary[] = [];
   @state() private nextCursor = '';
   @state() private totalCount = 0;
@@ -65,6 +70,7 @@ export class ScionTriggerEventList extends LitElement {
   @state() private error: string | null = null;
 
   // Filters
+  @state() private filterSourceKind = '';
   @state() private filterSourceId = '';
   @state() private filterStatus = '';
   @state() private filterSince = '';
@@ -175,13 +181,25 @@ export class ScionTriggerEventList extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    if (this.initialSourceKind && !this.filterSourceKind) {
+      this.filterSourceKind = this.initialSourceKind;
+    }
     if (this.projectId) {
       void this.loadEvents(false);
     }
   }
 
+  override willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('initialSourceKind')) {
+      this.filterSourceKind = this.initialSourceKind;
+      if (this.filterSourceKind && this.filterSourceKind !== 'webhook') {
+        this.filterSourceId = '';
+      }
+    }
+  }
+
   override updated(changed: Map<string, unknown>): void {
-    if (changed.has('projectId') && this.projectId) {
+    if ((changed.has('projectId') || changed.has('initialSourceKind')) && this.projectId) {
       void this.loadEvents(false);
     }
   }
@@ -212,6 +230,7 @@ export class ScionTriggerEventList extends LitElement {
     }
     try {
       const params = new URLSearchParams({ limit: '50' });
+      if (this.filterSourceKind) params.set('source', this.filterSourceKind);
       if (this.filterSourceId) params.set('sourceId', this.filterSourceId);
       if (this.filterStatus) params.set('status', this.filterStatus);
       const sinceIso = this.computeSinceIso();
@@ -396,6 +415,33 @@ export class ScionTriggerEventList extends LitElement {
     return html`
       <div class="filter-bar">
         <sl-select
+          label="Source kind"
+          size="small"
+          hoist
+          clearable
+          .value=${this.filterSourceKind}
+          data-filter-event-source-kind
+          @sl-change=${(e: Event) => {
+            this.filterSourceKind = (e.target as HTMLSelectElement).value;
+            if (this.filterSourceKind && this.filterSourceKind !== 'webhook') {
+              this.filterSourceId = '';
+            }
+            void this.loadEvents(false);
+          }}
+        >
+          <sl-option value="webhook">Webhook endpoint</sl-option>
+          ${getRegisteredSourceKinds().map(
+            ({ sourceKind, entry }) =>
+              html`<sl-option value=${sourceKind}>${entry.label}</sl-option>`
+          )}
+          ${this.filterSourceKind &&
+          this.filterSourceKind !== 'webhook' &&
+          !getSourceKind(this.filterSourceKind)
+            ? html`<sl-option value=${this.filterSourceKind}>${this.filterSourceKind}</sl-option>`
+            : nothing}
+        </sl-select>
+
+        <sl-select
           label="Source endpoint"
           size="small"
           hoist
@@ -404,6 +450,13 @@ export class ScionTriggerEventList extends LitElement {
           data-filter-event-source
           @sl-change=${(e: Event) => {
             this.filterSourceId = (e.target as HTMLSelectElement).value;
+            if (
+              this.filterSourceId &&
+              this.filterSourceKind &&
+              this.filterSourceKind !== 'webhook'
+            ) {
+              this.filterSourceKind = '';
+            }
             void this.loadEvents(false);
           }}
         >

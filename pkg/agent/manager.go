@@ -183,6 +183,10 @@ type AgentManager struct {
 	// See readyMemoStore.
 	readyMemos readyMemoStore
 
+	// deliverCaps caches per-container `sciontool deliver --capabilities`
+	// probe results.
+	deliverCaps deliverCapsStore
+
 	// newHarness constructs the harness deliverImmediate uses for its
 	// interrupt and delivery keys; nil uses harness.New. Tests set it.
 	newHarness func(name string) api.Harness
@@ -261,7 +265,7 @@ func NewManager(rt runtime.Runtime) Manager {
 		return mgr.deliver(context.Background(), deliveryRequest{
 			agentID: f.agentID, projectID: f.projectID, message: f.text,
 			messageIDs: f.messageIDs, partialIDs: f.partialIDs, readyWanted: f.readyWanted,
-			hasAttachments: f.hasAttachments, parts: f.parts, onSuccess: f.onSuccess,
+			hasAttachments: f.hasAttachments, parts: f.parts, onSuccess: f.onSuccess, onOutcome: f.onOutcome,
 		})
 	}
 	mgr.msgBuffer.waitReady = mgr.waitHarnessReady
@@ -675,6 +679,9 @@ func (m *AgentManager) Message(ctx context.Context, agentID, projectID string, m
 		if onSuccess := DeliverySuccessHandlerFromContext(ctx); onSuccess != nil {
 			req.onSuccess = []DeliverySuccessHandler{onSuccess}
 		}
+		if onOutcome := DeliveryOutcomeHandlerFromContext(ctx); onOutcome != nil {
+			req.onOutcome = []DeliveryOutcomeHandler{onOutcome}
+		}
 		err := m.deliver(ctx, req)
 		if err == nil && deferredSuffix != "" {
 			m.msgBuffer.Send(agentID, projectID, deferredSuffix)
@@ -700,7 +707,7 @@ func (m *AgentManager) Message(ctx context.Context, agentID, projectID string, m
 	// A failure handler on ctx (set by the runtime broker) is invoked if the
 	// buffered delivery later fails, so the hub can mark the message failed
 	// rather than leave it "dispatched" (#1820).
-	m.msgBuffer.sendWithSuffix(agentID, projectID, message, deliveryMessageIDFromContext(ctx), ResumeSuffixFromContext(ctx), DeliveryFailureHandlerFromContext(ctx), DeliverySuccessHandlerFromContext(ctx), PreDeliveryFromContext(ctx))
+	m.msgBuffer.sendWithOutcome(agentID, projectID, message, deliveryMessageIDFromContext(ctx), ResumeSuffixFromContext(ctx), DeliveryFailureHandlerFromContext(ctx), DeliverySuccessHandlerFromContext(ctx), DeliveryOutcomeHandlerFromContext(ctx), PreDeliveryFromContext(ctx))
 	return nil
 }
 
@@ -1481,6 +1488,9 @@ type deliveryRequest struct {
 	// onSuccess holds per-message callbacks invoked when exec session
 	// injection succeeds (skipped when conduit already finalized delivery).
 	onSuccess []DeliverySuccessHandler
+	// onOutcome holds per-message callbacks invoked on the exec path with
+	// the structured delivery result (delivered or unconfirmed).
+	onOutcome []DeliveryOutcomeHandler
 }
 
 // deliver is deliverImmediate for a deliveryRequest: it chooses the
@@ -1675,7 +1685,115 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		}
 	}
 
-	// 5. Execute over exec. Once the paste succeeds the message is in the
+	// 5. Execute over exec. Prefer the single-exec `sciontool deliver`
+	// subcommand when the container advertises it (ptone/scion#4484); fall
+	// back to the legacy multi-exec tmux sequence for containers that
+	// definitively lack the subcommand, or on tool errors when the container
+	// reported verify!=hook. All broker decisions use the container-reported
+	// verify mode from --capabilities rather than broker-side ds.Verify, so
+	// brokers without scion-agent.json (e.g. K8s) never downgrade verify=hook
+	// containers to blind legacy paste.
+	probe := m.probeDeliverSubcommand(ctx, agent)
+	if probe.status == deliverProbeTransientError {
+		return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
+	}
+	if probe.status == deliverProbeSupported {
+		// For verify=hook, readiness waits in-container (never pass
+		// --no-ready-wait). For verify=none (or older images omitting
+		// resolved_verify), the broker already ran waitHarnessReady outside
+		// injectionLock when d.readyWanted was true, and must not wait when
+		// d.readyWanted is false (MessageBuffer.Close flushes, interrupts),
+		// so pass --no-ready-wait.
+		noReadyWait := !probe.isVerifyHook()
+		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
+		if execStatus == deliverExecOK {
+			switch res.Outcome {
+			case tmuxdeliver.OutcomeDelivered:
+				for _, fn := range d.onOutcome {
+					if fn != nil {
+						fn(res)
+					}
+				}
+				for _, fn := range d.onSuccess {
+					if fn != nil {
+						fn()
+					}
+				}
+				return nil
+			case tmuxdeliver.OutcomeUnconfirmed:
+				for _, fn := range d.onOutcome {
+					if fn != nil {
+						fn(res)
+					}
+				}
+				return nil
+			case tmuxdeliver.OutcomeNotReadyTimeout:
+				return &finalDeliveryError{Err: fmt.Errorf("harness not ready (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
+			case tmuxdeliver.OutcomeDisabled:
+				return &finalDeliveryError{Err: fmt.Errorf("agent %q does not support message delivery", agent.Name)}
+			default:
+				return &finalDeliveryError{Err: fmt.Errorf("paste failed (stage %s)", res.Stage)}
+			}
+		}
+		reportUnconfirmed := func() {
+			unconf := tmuxdeliver.Result{
+				V:        1,
+				Outcome:  tmuxdeliver.OutcomeUnconfirmed,
+				Stage:    tmuxdeliver.StageConfirm,
+				Verified: false,
+				Attempts: 1,
+			}
+			for _, fn := range d.onOutcome {
+				if fn != nil {
+					fn(unconf)
+				}
+			}
+		}
+		if execStatus == deliverExecUnavailable {
+			// The cached capability no longer matches the running container
+			// (e.g. an older image restarted under a reused ContainerID).
+			// Evict the stale entry and re-probe once so delivery heals
+			// instead of holding every message not_ready forever.
+			wasVerifyHook := probe.isVerifyHook()
+			m.deliverCaps.delete(deliverCapsKeyFor(agent))
+			reprobe := m.probeDeliverSubcommand(ctx, agent)
+			switch reprobe.status {
+			case deliverProbeTransientError:
+				return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
+			case deliverProbeUnsupported, deliverProbeEmptyOutput:
+				if d.readyWanted && wasVerifyHook {
+					m.waitHarnessReadyNow(ctx, agentID, projectID)
+				}
+			default:
+				if reprobe.isVerifyHook() {
+					reportUnconfirmed()
+					return nil
+				}
+			}
+		} else if execStatus == deliverExecPreStart && probe.isVerifyHook() {
+			// Provably pre-start failure (ctx already done before exec or
+			// container not running / restarting): `sciontool deliver` never
+			// started, so no paste could have occurred. Hold as not_ready so
+			// redrive can deliver once the container/harness is ready.
+			slog.Warn("sciontool deliver failed before start on verify=hook; holding not_ready",
+				"container_id", agent.ContainerID, "error", toolErr)
+			return &finalDeliveryError{Err: fmt.Errorf("harness delivery exec did not start (%w): %w: %v", ErrHarnessNotReady, ErrAwaitingSession, toolErr)}
+		} else if probe.isVerifyHook() {
+			// Ambiguous failure after `sciontool deliver` started (ctx
+			// cancellation, exec stream failure, non-zero exit, or unparsable
+			// output): the paste may already have occurred in-container. Report
+			// unconfirmed (partial: no hold, no redrive) rather than not_ready
+			// so P2A redrive cannot produce a duplicate paste.
+			slog.Warn("sciontool deliver ended ambiguously on verify=hook; reporting unconfirmed",
+				"container_id", agent.ContainerID, "error", toolErr)
+			reportUnconfirmed()
+			return nil
+		}
+		// Tool error (exit!=0 or unparseable JSON) on verify!=hook, or
+		// confirmed old image after eviction + re-probe: fall back to legacy path.
+	}
+
+	// Legacy exec path: once the paste succeeds the message is in the
 	// agent's input, so a later failure is a PartialDeliveryError, which
 	// the message buffer never retries (ptone/scion#1866).
 	err = tmuxdeliver.Deliver(ctx, m.execRunner(agent.ContainerID), req)
@@ -1685,6 +1803,19 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		return &finalDeliveryError{Err: fmt.Errorf("%w (conduit not used: %v)", execDeliveryError(ctx, agent.Name, ds.SubmitKeys, err), conduitReason)}
 	}
 	if err == nil {
+		legacyRes := tmuxdeliver.Result{
+			V:        1,
+			Outcome:  tmuxdeliver.OutcomeDelivered,
+			Stage:    tmuxdeliver.StageSubmit,
+			Verified: false,
+			Verify:   "legacy",
+			Attempts: 1,
+		}
+		for _, fn := range d.onOutcome {
+			if fn != nil {
+				fn(legacyRes)
+			}
+		}
 		for _, fn := range d.onSuccess {
 			if fn != nil {
 				fn()

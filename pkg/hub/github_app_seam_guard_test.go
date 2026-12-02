@@ -19,6 +19,8 @@ import (
 	"go/ast"
 	"go/types"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -152,6 +154,12 @@ type seamGuardScanResult struct {
 // into, and same-package helpers with provider-free signatures are permitted.
 func scanGitHubRouteAndIngressSeamBoundaries(t *testing.T, overlay map[string][]byte, patterns ...string) seamGuardScanResult {
 	t.Helper()
+	prevGOGC := debug.SetGCPercent(25)
+	defer func() {
+		debug.SetGCPercent(prevGOGC)
+		runtime.GC()
+		debug.FreeOSMemory()
+	}()
 
 	if len(patterns) == 0 {
 		dirs := mustGuardScanDirs(t, ".")
@@ -187,8 +195,9 @@ func scanGitHubRouteAndIngressSeamBoundaries(t *testing.T, overlay map[string][]
 		seamAccessors: make(map[string]bool),
 	}
 
-	for _, pkg := range pkgs {
+	for i, pkg := range pkgs {
 		if pkg.TypesInfo == nil {
+			pkgs[i] = nil
 			continue
 		}
 		for _, f := range pkg.Syntax {
@@ -248,7 +257,13 @@ func scanGitHubRouteAndIngressSeamBoundaries(t *testing.T, overlay map[string][]
 				return true
 			})
 		}
+		pkg.Syntax = nil
+		pkg.TypesInfo = nil
+		pkg.Types = nil
+		pkg.Fset = nil
+		pkgs[i] = nil
 	}
+	pkgs = nil
 
 	sort.Strings(res.violations)
 	return res

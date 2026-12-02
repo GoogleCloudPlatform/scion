@@ -27,8 +27,26 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authz/accessconstraint"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// ErrCodeManagedByDefaultUserRole is the 409 Conflict error code returned when
+// a caller attempts to create, replace, or delete a system-scope RoleBinding
+// on the canonical hub-members group via the Role Bindings API.
+const ErrCodeManagedByDefaultUserRole = "managed_by_default_user_role"
+
+// writeHubMembersBindingManagedError writes the 409 managed_by_default_user_role
+// refusal for Role Bindings API mutations targeting the hub-members group's
+// system-scope binding.
+func writeHubMembersBindingManagedError(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, ErrCodeManagedByDefaultUserRole,
+		"The hub-members system role binding is managed by the Default User Role setting (server.auth.default_user_role). Change it in Admin > Server Config.",
+		map[string]interface{}{
+			"managed_by":    "server.auth.default_user_role",
+			"settings_path": "/admin/server-config",
+		})
+}
 
 // DefaultUserRoleWarningCode identifies why a configured custom
 // server.auth.default_user_role is currently falling back to "member".
@@ -413,25 +431,357 @@ func (s *Server) configuredCustomDefaultUserRole() string {
 	return configured
 }
 
-// roleHasSystemDefaultRoleBindings reports whether any system-scope
-// RoleBinding referencing roleDefID carries the SystemDefaultRoleCreatedBy
-// provenance sentinel. Used by updateRoleDefinition to keep the #7779
-// unsupported-permission guard active even after a role is renamed away or
-// server.auth.default_user_role is changed to another role.
-func roleHasSystemDefaultRoleBindings(ctx context.Context, st store.Store, roleDefID string) (bool, error) {
+// roleIsBoundToHubMembers reports whether roleDefID is currently bound to the
+// canonical hub-members group at system scope. Used by updateRoleDefinition to
+// keep the #7779 unsupported-permission guard active even if the role is
+// renamed away from server.auth.default_user_role.
+func roleIsBoundToHubMembers(ctx context.Context, st store.Store, roleDefID string) (bool, error) {
 	if st == nil {
 		return false, nil
 	}
-	bindings, err := st.ListRoleBindingsForScope(ctx, store.RoleScopeSystem, "")
+	group, err := st.GetGroupBySlug(ctx, hubMembersSlug)
 	if err != nil {
-		return false, fmt.Errorf("list system role bindings: %w", err)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("lookup hub-members group: %w", err)
+	}
+	bindings, err := st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalGroup, group.ID)
+	if err != nil {
+		return false, fmt.Errorf("list hub-members role bindings: %w", err)
 	}
 	for _, b := range bindings {
-		if b.RoleDefinitionID == roleDefID && b.CreatedBy == store.SystemDefaultRoleCreatedBy {
+		if b.ScopeType == store.RoleScopeSystem && b.RoleDefinitionID == roleDefID {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// resolveHubMembersTargetRole resolves the system-scope RoleDefinition that the
+// canonical hub-members group should hold for the given default_user_role
+// setting and hub.custom_default_user_role experiment state.
+//   - When configured resolves to an eligible custom role, returns that role.
+//   - On transient store lookup error, returns an error so callers do not
+//     clobber the existing group binding.
+//   - Otherwise ("", "member", "viewer", experiment disabled, or missing /
+//     ineligible custom role fallback), returns the built-in hub-member role.
+func resolveHubMembersTargetRole(ctx context.Context, st store.Store, configured string, customEnabled, logWarning bool) (*store.RoleDefinition, error) {
+	res := resolveDefaultUserRole(ctx, st, configured, customEnabled, logWarning)
+	if res.Warning != nil && res.Warning.Code == DefaultUserRoleWarningLookupError {
+		return nil, fmt.Errorf("resolve custom default user role %q: %s", configured, res.Warning.Message)
+	}
+	if res.CustomRole != nil {
+		return res.CustomRole, nil
+	}
+	rd, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubMember, store.RoleScopeSystem)
+	if err != nil {
+		return nil, fmt.Errorf("hub-member role definition lookup: %w", err)
+	}
+	return rd, nil
+}
+
+// reconcileHubMembersGroupBindingTx converges the canonical hub-members group's
+// system-scope role bindings inside an active transaction (tx) to exactly one
+// unconditional binding pointing to targetRD.
+//
+// When replacing an existing binding and gs is non-nil, it delegates to
+// GovernanceService.ReplaceRoleBindingTx so the replacement shares the exact
+// atomic replace, invited-user guard, constraint-admin lockout check, and
+// audit hook path used by POST /api/v1/admin/role-bindings/replace.
+func reconcileHubMembersGroupBindingTx(
+	ctx context.Context,
+	tx store.Store,
+	gs *accessconstraint.GovernanceService,
+	hubMembersGroupID string,
+	targetRD *store.RoleDefinition,
+	createdBy string,
+	auditHook func(ctx context.Context, tx store.Store, existing, created *store.RoleBinding, oldRD, newRD *store.RoleDefinition) error,
+) (bool, error) {
+	bindings, err := tx.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalGroup, hubMembersGroupID)
+	if err != nil {
+		return false, fmt.Errorf("list hub-members role bindings: %w", err)
+	}
+
+	var sysBindings []*store.RoleBinding
+	for _, b := range bindings {
+		if b != nil && b.ScopeType == store.RoleScopeSystem {
+			sysBindings = append(sysBindings, b)
+		}
+	}
+
+	// Fast path: already holds exactly one unconditional binding to targetRD.
+	if len(sysBindings) == 1 &&
+		sysBindings[0].RoleDefinitionID == targetRD.ID &&
+		sysBindings[0].NotBefore == nil &&
+		sysBindings[0].ExpiresAt == nil {
+		return false, nil
+	}
+
+	newBinding := &store.RoleBinding{
+		RoleDefinitionID: targetRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalGroup,
+		PrincipalID:      hubMembersGroupID,
+		ScopeType:        store.RoleScopeSystem,
+		ScopeID:          "",
+		CreatedBy:        createdBy,
+	}
+
+	createOne := func() (*store.RoleBinding, error) {
+		return tx.CreateRoleBinding(ctx, newBinding)
+	}
+	deleteOne := func(id string) error {
+		if err := tx.DeleteRoleBinding(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return nil
+	}
+
+	// Zero existing system bindings: create the single binding.
+	if len(sysBindings) == 0 {
+		created, err := createOne()
+		if err != nil {
+			if errors.Is(err, store.ErrAlreadyExists) {
+				return false, nil
+			}
+			return false, fmt.Errorf("create hub-members role binding: %w", err)
+		}
+		if auditHook != nil {
+			if err := auditHook(ctx, tx, nil, created, nil, targetRD); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+
+	// If an unconditional binding to targetRD already exists among multiple
+	// system bindings (e.g. an older binary re-seeded hub-member alongside a
+	// custom binding), keep it and delete all other system bindings.
+	var keepID string
+	for _, b := range sysBindings {
+		if b.RoleDefinitionID == targetRD.ID && b.NotBefore == nil && b.ExpiresAt == nil {
+			keepID = b.ID
+			break
+		}
+	}
+	if keepID != "" {
+		for _, b := range sysBindings {
+			if b.ID == keepID {
+				continue
+			}
+			if err := deleteOne(b.ID); err != nil {
+				return false, fmt.Errorf("delete extra hub-members role binding %s: %w", b.ID, err)
+			}
+		}
+		return true, nil
+	}
+
+	// If a windowed (NotBefore/ExpiresAt) binding to targetRD exists, delete it
+	// first because the unique index covers (role, principal, scope) regardless
+	// of lifecycle window.
+	var remaining []*store.RoleBinding
+	for _, b := range sysBindings {
+		if b.RoleDefinitionID == targetRD.ID {
+			if err := deleteOne(b.ID); err != nil {
+				return false, fmt.Errorf("delete windowed hub-members role binding %s: %w", b.ID, err)
+			}
+			continue
+		}
+		remaining = append(remaining, b)
+	}
+
+	if len(remaining) == 0 {
+		created, err := createOne()
+		if err != nil {
+			return false, fmt.Errorf("create hub-members role binding: %w", err)
+		}
+		if auditHook != nil {
+			if err := auditHook(ctx, tx, nil, created, nil, targetRD); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+
+	// Replace the primary existing binding atomically.
+	primary := remaining[0]
+	if gs != nil {
+		if _, err := gs.ReplaceRoleBindingTx(ctx, tx, primary.ID, newBinding, accessconstraint.ReplaceRoleBindingOptions{
+			AuditHook: auditHook,
+		}); err != nil {
+			return false, err
+		}
+	} else {
+		created, err := createOne()
+		if err != nil {
+			return false, fmt.Errorf("create replacement hub-members role binding: %w", err)
+		}
+		if err := deleteOne(primary.ID); err != nil {
+			return false, fmt.Errorf("delete old hub-members role binding %s: %w", primary.ID, err)
+		}
+		if auditHook != nil {
+			oldRD, _ := tx.GetRoleDefinition(ctx, primary.RoleDefinitionID)
+			if err := auditHook(ctx, tx, primary, created, oldRD, targetRD); err != nil {
+				return false, err
+			}
+		}
+	}
+
+	// Delete any additional divergent system bindings so exactly one remains.
+	for _, extra := range remaining[1:] {
+		if err := deleteOne(extra.ID); err != nil {
+			return false, fmt.Errorf("delete extra hub-members role binding %s: %w", extra.ID, err)
+		}
+	}
+	return true, nil
+}
+
+// syncHubMembersBindingForDefaultRoleTx reconciles the canonical hub-members
+// group's system-scope binding inside an active transaction (tx) to match
+// newDefaultRole (custom role when customEnabled is true and eligible,
+// otherwise built-in hub-member), writing a role-binding audit record in the
+// same transaction.
+func (s *Server) syncHubMembersBindingForDefaultRoleTx(
+	ctx context.Context,
+	tx store.Store,
+	newDefaultRole string,
+	customEnabled bool,
+	actorID string,
+) (bool, error) {
+	if tx == nil {
+		return false, nil
+	}
+	group, err := tx.GetGroupBySlug(ctx, hubMembersSlug)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("lookup hub-members group: %w", err)
+	}
+	targetRD, err := resolveHubMembersTargetRole(ctx, tx, newDefaultRole, customEnabled, true)
+	if err != nil {
+		return false, err
+	}
+	createdBy := actorID
+	if createdBy == "" {
+		createdBy = store.AdminAPICreatedBy
+	}
+	return reconcileHubMembersGroupBindingTx(ctx, tx, s.governanceService, group.ID, targetRD, createdBy,
+		func(ctx context.Context, tx store.Store, existing, created *store.RoleBinding, _, _ *store.RoleDefinition) error {
+			if existing != nil {
+				return s.writeRoleBindingAuditTx(ctx, tx, &store.MutationAuditRecord{
+					MutationType:      "role_binding_replace",
+					TargetType:        "role_binding",
+					TargetID:          created.ID,
+					BeforeSummary:     roleBindingSummary(existing),
+					AfterSummary:      roleBindingSummary(created),
+					CanDelegateResult: "allow",
+					CanDelegateReason: "server.auth.default_user_role update",
+				})
+			}
+			return s.writeRoleBindingAuditTx(ctx, tx, &store.MutationAuditRecord{
+				MutationType:      "role_binding_create",
+				TargetType:        "role_binding",
+				TargetID:          created.ID,
+				AfterSummary:      roleBindingSummary(created),
+				CanDelegateResult: "allow",
+				CanDelegateReason: "server.auth.default_user_role update",
+			})
+		},
+	)
+}
+
+// reconcileHubMembersDefaultRole converges the canonical hub-members group's
+// system-scope role binding to match the server's current effective
+// default_user_role and hub.custom_default_user_role experiment state.
+//
+// It performs a fast read-only check first so unrelated settings applies do not
+// open a write transaction. Safe when s.store is nil or hub-members is absent.
+func (s *Server) reconcileHubMembersDefaultRole(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	defaultRole := s.DefaultUserRole()
+	if ops := s.GetOperationalSettings(); ops != nil {
+		defaultRole = ops.Snapshot().DefaultUserRole
+	}
+	s.reconcileHubMembersDefaultRoleFor(ctx, defaultRole)
+}
+
+func (s *Server) reconcileHubMembersDefaultRoleFor(ctx context.Context, defaultRole string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	group, err := s.store.GetGroupBySlug(ctx, hubMembersSlug)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("reconcile hub-members default role: lookup group failed", "error", err)
+		}
+		return
+	}
+	customEnabled := s.experimentEnabled(experiments.CustomDefaultUserRole)
+	targetRD, err := resolveHubMembersTargetRole(ctx, s.store, defaultRole, customEnabled, false)
+	if err != nil {
+		slog.Warn("reconcile hub-members default role: resolve target role failed", "error", err)
+		return
+	}
+	bindings, err := s.store.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalGroup, group.ID)
+	if err != nil {
+		slog.Warn("reconcile hub-members default role: list bindings failed", "error", err)
+		return
+	}
+	var sysCount int
+	var matchesTarget bool
+	for _, b := range bindings {
+		if b != nil && b.ScopeType == store.RoleScopeSystem {
+			sysCount++
+			if b.RoleDefinitionID == targetRD.ID && b.NotBefore == nil && b.ExpiresAt == nil {
+				matchesTarget = true
+			}
+		}
+	}
+	if sysCount == 1 && matchesTarget {
+		return
+	}
+
+	var changed bool
+	if err := s.store.WithTx(ctx, func(tx store.Store) error {
+		var txErr error
+		changed, txErr = s.syncHubMembersBindingForDefaultRoleTx(ctx, tx, defaultRole, customEnabled, store.SystemReconcileCreatedBy)
+		return txErr
+	}); err != nil {
+		slog.Warn("reconcile hub-members default role: failed to update binding",
+			"default_role", defaultRole, "target_role", targetRD.Name, "error", err)
+		return
+	}
+	if changed {
+		s.publishConduitAuthzChanged(conduitAuthzMatch{})
+		slog.Info("reconciled hub-members role binding after runtime config change",
+			"group_id", group.ID, "role", targetRD.Name, "role_definition_id", targetRD.ID)
+	}
+}
+
+// reconcileHubMembersIfRoleMatchesDefault reconciles the canonical hub-members
+// group binding when a system-scope role definition write (create, update,
+// duplicate, or import) touches a role whose old or new name matches the
+// configured custom server.auth.default_user_role.
+func (s *Server) reconcileHubMembersIfRoleMatchesDefault(ctx context.Context, scopeType string, names ...string) {
+	if s == nil || scopeType != store.RoleScopeSystem {
+		return
+	}
+	configured := s.DefaultUserRole()
+	if ops := s.GetOperationalSettings(); ops != nil {
+		configured = ops.Snapshot().DefaultUserRole
+	}
+	if isBuiltinDefaultUserRole(configured) || configured == store.UserRoleAdmin {
+		return
+	}
+	for _, n := range names {
+		if n == configured {
+			s.reconcileHubMembersDefaultRole(ctx)
+			return
+		}
+	}
 }
 
 // startupDefaultUserRoleConfig determines the effective default_user_role and

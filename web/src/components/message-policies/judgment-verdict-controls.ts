@@ -832,7 +832,20 @@ export class ScionJudgmentVerdictControls extends LitElement {
         ${this.renderAvailabilityBadges()}
 
         <div class="vm-header">
-          <span class="vm-title">Direct verdict mapping (optional)</span>
+          <div style="display: inline-flex; align-items: center; gap: 0.25rem;">
+            <span class="vm-title">Direct verdict mapping (optional)</span>
+            <sl-tooltip hoist data-vm-info-tooltip>
+              <div slot="content" data-vm-info-content style="text-align: left;">
+                Without a verdict mapping, this judgment step enriches downstream CEL steps via
+                <code>chain.&lt;step_id&gt;</code>.
+              </div>
+              <sl-icon-button
+                name="info-circle"
+                label="About direct verdict mapping"
+                data-vm-info-btn
+              ></sl-icon-button>
+            </sl-tooltip>
+          </div>
           ${!this.readonly
             ? html`
                 <sl-checkbox
@@ -851,12 +864,7 @@ export class ScionJudgmentVerdictControls extends LitElement {
 
         ${this.renderFieldError('')}
         ${!vm
-          ? html`
-              <p class="meta-note">
-                Without a verdict mapping, this judgment step enriches downstream CEL steps via
-                <span class="mono">chain.&lt;step_id&gt;</span>.
-              </p>
-            `
+          ? nothing
           : html`
               <div class="vm-grid">
                 <div>

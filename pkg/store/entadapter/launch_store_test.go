@@ -77,19 +77,27 @@ func TestLaunchStore_S1_ProgressWritesDoNotBump(t *testing.T) {
 	v0 := got.StateVersion
 	assert.Equal(t, vPreLaunch, v0, "BeginLaunch must not bump state_version")
 
-	// MarkLaunchAccepted: no bump.
+	// MarkLaunchAccepted moves phase created -> provisioning, so it bumps
+	// state_version to prevent a stale UpdateAgent from rewinding phase
+	// (ptone/scion#10606 D4). A repeat acceptance when already provisioning
+	// does not change phase and must not bump.
 	accepted, err := s.MarkLaunchAccepted(ctx, a.ID, launchID, "instance-1")
 	require.NoError(t, err)
-	assert.Equal(t, v0, accepted.StateVersion, "MarkLaunchAccepted must not bump state_version")
+	assert.Equal(t, v0+1, accepted.StateVersion, "MarkLaunchAccepted must bump state_version when moving phase created -> provisioning")
+	vAccepted := accepted.StateVersion
 
-	// A progress report: no bump.
+	acceptedAgain, err := s.MarkLaunchAccepted(ctx, a.ID, launchID, "instance-1")
+	require.NoError(t, err)
+	assert.Equal(t, vAccepted, acceptedAgain.StateVersion, "repeat MarkLaunchAccepted with no phase change must not bump state_version")
+
+	// A step-only progress report (same phase, empty message): no bump.
 	answer, updated, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 		LaunchID: launchID, InstanceID: "instance-1", Seq: 1,
 		State: store.LaunchReportStateProgress, Phase: "provisioning", Step: "cloning-repo",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, store.LaunchReportResultApplied, answer.Result)
-	assert.Equal(t, v0, updated.StateVersion, "a progress apply must not bump state_version")
+	assert.Equal(t, vAccepted, updated.StateVersion, "a step-only progress apply without phase/message change must not bump state_version")
 
 	// Terminal apply: bumps.
 	answer, updated, err = s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
@@ -98,7 +106,7 @@ func TestLaunchStore_S1_ProgressWritesDoNotBump(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, store.LaunchReportResultApplied, answer.Result)
-	assert.Greater(t, updated.StateVersion, v0, "a terminal apply must bump state_version")
+	assert.Greater(t, updated.StateVersion, vAccepted, "a terminal apply must bump state_version")
 
 	// EndLaunch on an already-ended launch: no-op, no bump (nothing to end).
 	v1 := updated.StateVersion

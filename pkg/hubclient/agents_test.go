@@ -738,3 +738,62 @@ func TestSendStructuredMessageWithOptions_ThreadRefSerialization(t *testing.T) {
 
 	assert.NotContains(t, captured[1], "thread_ref")
 }
+
+func TestCreateAgentResponse_ProvisionedAndProjectSlug(t *testing.T) {
+	tests := []struct {
+		name            string
+		body            string
+		wantProvisioned *bool
+		wantProjectSlug string
+	}{
+		{
+			name:            "provisioned true with projectSlug",
+			body:            `{"agent":{"id":"a1","slug":"a1","name":"a1","projectSlug":"my-proj"},"provisioned":true}`,
+			wantProvisioned: ptrBool(true),
+			wantProjectSlug: "my-proj",
+		},
+		{
+			name:            "provisioned false with warnings",
+			body:            `{"agent":{"id":"a2","slug":"a2","name":"a2","projectSlug":"my-proj"},"provisioned":false,"warnings":["Failed to provision on runtime broker: dial error"]}`,
+			wantProvisioned: ptrBool(false),
+			wantProjectSlug: "my-proj",
+		},
+		{
+			name:            "older hub omits provisioned and projectSlug",
+			body:            `{"agent":{"id":"a3","slug":"a3","name":"a3"}}`,
+			wantProvisioned: nil,
+			wantProjectSlug: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			client, err := New(server.URL)
+			require.NoError(t, err)
+
+			resp, err := client.Agents().Create(context.Background(), &CreateAgentRequest{
+				Name:          "a1",
+				ProjectID:     "proj-1",
+				ProvisionOnly: true,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, resp.Agent)
+			assert.Equal(t, tc.wantProjectSlug, resp.Agent.ProjectSlug)
+			if tc.wantProvisioned == nil {
+				assert.Nil(t, resp.Provisioned)
+			} else {
+				require.NotNil(t, resp.Provisioned)
+				assert.Equal(t, *tc.wantProvisioned, *resp.Provisioned)
+			}
+		})
+	}
+}
+
+func ptrBool(v bool) *bool { return &v }

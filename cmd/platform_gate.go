@@ -52,6 +52,7 @@ var windowsAllowed = map[string]bool{
 
 	"message":          true,
 	"message.channels": true,
+	"message.status":   true,
 	"messages":         true,
 	"messages.read":    true,
 
@@ -70,6 +71,8 @@ var windowsAllowed = map[string]bool{
 	"conversation.leave":        true,
 	"conversation.catch-up":     true,
 	"conversation.watch":        true,
+	"conversation.react":        true,
+	"conversation.reactions":    true,
 	"conversation.group":        true,
 	"conversation.group.list":   true,
 	"conversation.group.get":    true,
@@ -165,10 +168,11 @@ var windowsAllowed = map[string]bool{
 	"message-policy.test":      true,
 	"message-policy.decisions": true,
 
-	// Standalone System One evaluation (ptone/scion#10138, D7(a)): pure Hub API
-	// call and read-only user input files (--spec, --input); no local writes.
-	"system-one":          true,
-	"system-one.evaluate": true,
+	// Standalone System One evaluation (ptone/scion#10138, ptone/scion#10139, D7(a)):
+	// pure Hub API calls and read-only user input files (--spec, --input); no local writes.
+	"system-one":           true,
+	"system-one.evaluate":  true,
+	"system-one.instances": true,
 
 	// 'scion use' and its alias 'scion project use' run on Windows. Their
 	// local writes all go through the private-file primitives:
@@ -197,6 +201,11 @@ var windowsAllowed = map[string]bool{
 	// and the leave), no local writes. The parent 'project' stays gated, as
 	// for project.use.
 	"project.leave": true,
+	// Project template bundle export and import (ptone/scion#1174): pure Hub
+	// API calls plus privatefs owner-only file write on export. The parent
+	// 'project' stays gated, as for project.use.
+	"project.export": true,
+	"project.import": true,
 	// Project GitHub App integration (ptone/scion#9327): pure Hub API calls,
 	// no local writes. The parent 'project' stays gated, as for project.use.
 	"project.github":                   true,
@@ -270,12 +279,19 @@ var windowsAllowed = map[string]bool{
 	"hub.experiments.enable":     true,
 	"hub.experiments.disable":    true,
 	"hub.experiments.reset":      true,
-	// Jira Cloud integration admin commands (ptone/scion#10054, Phase A1):
+	// Jira Cloud integration admin commands (ptone/scion#10054, Phases A1-A2):
 	// pure Hub API calls, no local writes.
-	"hub.jira":                       true,
-	"hub.jira.show":                  true,
-	"hub.jira.set":                   true,
-	"hub.jira.rotate-webhook-secret": true,
+	"hub.jira":                        true,
+	"hub.jira.show":                   true,
+	"hub.jira.set":                    true,
+	"hub.jira.rotate-webhook-secret":  true,
+	"hub.jira.service-account":        true,
+	"hub.jira.service-account.list":   true,
+	"hub.jira.service-account.show":   true,
+	"hub.jira.service-account.add":    true,
+	"hub.jira.service-account.update": true,
+	"hub.jira.service-account.verify": true,
+	"hub.jira.service-account.remove": true,
 	// hub.secret.migrate and hub.secret.migrate-names are deliberately
 	// absent: they are hub-server-host admin tools that open the local hub
 	// database read-write (schema migration, WAL) and can write a foreign-key

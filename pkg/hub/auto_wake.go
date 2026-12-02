@@ -69,7 +69,7 @@ const (
 // auto-suspend tracked on this replica) and is not deleted, deleting, or
 // reincarnating. Plain user/creator stops and suspends return false.
 func (s *Server) isHubAutoSuspending(agent *store.Agent) bool {
-	if agent == nil || !agent.DeletedAt.IsZero() || deletionActive(agent) || reincarnationInFlight(agent) {
+	if agent == nil || !agent.DeletedAt.IsZero() || agent.DeletionHoldsRow(time.Now()) || reincarnationInFlight(agent) {
 		return false
 	}
 	if agent.IdleSuspendClaimActive {

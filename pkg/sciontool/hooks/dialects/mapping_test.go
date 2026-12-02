@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1027,5 +1028,169 @@ func TestMappingDialect_MeasuredZeroTokensAndPresence(t *testing.T) {
 		assert.True(t, ev.Data.HasCacheWriteTokens())
 		assert.Equal(t, int64(0), ev.Data.ReasoningTokens)
 		assert.True(t, ev.Data.HasReasoningTokens())
+	})
+}
+
+func TestMappingDialect_Parse_FailedFlag(t *testing.T) {
+	md, err := LoadMappingDialect(writeSpec(t, `
+dialect: test
+event_name_field: hook_event_name
+mappings:
+  PostToolUse:
+    event: tool-end
+    fields:
+      tool_name: toolName
+      error: error
+  PostToolUseFailure:
+    event: tool-end
+    failed: true
+    fields:
+      tool_name: toolName
+      error: error
+`))
+	require.NoError(t, err)
+
+	tests := []struct {
+		name        string
+		payload     map[string]interface{}
+		wantFailed  bool
+		wantSuccess bool
+		wantError   string
+	}{
+		{
+			name: "failure event with empty error string",
+			payload: map[string]interface{}{
+				"hook_event_name": "PostToolUseFailure",
+				"toolName":        "Bash",
+				"error":           "",
+			},
+			wantFailed:  true,
+			wantSuccess: false,
+			wantError:   "",
+		},
+		{
+			name: "failure event with missing error field",
+			payload: map[string]interface{}{
+				"hook_event_name": "PostToolUseFailure",
+				"toolName":        "Bash",
+			},
+			wantFailed:  true,
+			wantSuccess: false,
+			wantError:   "",
+		},
+		{
+			name: "failure event with non-empty error",
+			payload: map[string]interface{}{
+				"hook_event_name": "PostToolUseFailure",
+				"toolName":        "Bash",
+				"error":           "exit status 1",
+			},
+			wantFailed:  true,
+			wantSuccess: false,
+			wantError:   "exit status 1",
+		},
+		{
+			name: "failure event overrides top-level success true",
+			payload: map[string]interface{}{
+				"hook_event_name": "PostToolUseFailure",
+				"toolName":        "Bash",
+				"success":         true,
+			},
+			wantFailed:  true,
+			wantSuccess: false,
+		},
+		{
+			name: "normal event without success or error",
+			payload: map[string]interface{}{
+				"hook_event_name": "PostToolUse",
+				"toolName":        "Bash",
+				"error":           "",
+			},
+			wantFailed:  false,
+			wantSuccess: false,
+		},
+		{
+			name: "normal event with explicit success true",
+			payload: map[string]interface{}{
+				"hook_event_name": "PostToolUse",
+				"toolName":        "Bash",
+				"success":         true,
+			},
+			wantFailed:  false,
+			wantSuccess: true,
+		},
+		{
+			name: "normal event with explicit success false",
+			payload: map[string]interface{}{
+				"hook_event_name": "PostToolUse",
+				"toolName":        "Bash",
+				"success":         false,
+			},
+			wantFailed:  true,
+			wantSuccess: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, err := md.Parse(tc.payload)
+			require.NoError(t, err)
+			assert.Equal(t, hooks.EventToolEnd, ev.Name)
+			assert.Equal(t, "Bash", ev.Data.ToolName)
+			assert.Equal(t, tc.wantFailed, ev.Data.Failed)
+			assert.Equal(t, tc.wantSuccess, ev.Data.Success)
+			assert.Equal(t, tc.wantError, ev.Data.Error)
+		})
+	}
+}
+
+func TestBundledDialects_FailureEvents(t *testing.T) {
+	t.Run("grok-build PostToolUseFailure with empty error", func(t *testing.T) {
+		md, err := LoadMappingDialect(testutil.HarnessDialectPath(t, "grok-build"))
+		require.NoError(t, err)
+
+		ev, err := md.Parse(map[string]interface{}{
+			"hook_event_name": "PostToolUseFailure",
+			"toolName":        "Bash",
+			"error":           "",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hooks.EventToolEnd, ev.Name)
+		assert.Equal(t, "Bash", ev.Data.ToolName)
+		assert.True(t, ev.Data.Failed)
+		assert.False(t, ev.Data.Success)
+		assert.Empty(t, ev.Data.Error)
+
+		okEv, err := md.Parse(map[string]interface{}{
+			"hook_event_name": "PostToolUse",
+			"toolName":        "Bash",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hooks.EventToolEnd, okEv.Name)
+		assert.False(t, okEv.Data.Failed)
+
+		stopFailEv, err := md.Parse(map[string]interface{}{
+			"hook_event_name": "StopFailure",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hooks.EventAgentError, stopFailEv.Name)
+		assert.True(t, stopFailEv.Data.Failed)
+		assert.False(t, stopFailEv.Data.Success)
+	})
+
+	t.Run("copilot errorOccurred with empty error message", func(t *testing.T) {
+		md, err := LoadMappingDialect(testutil.HarnessDialectPath(t, "copilot"))
+		require.NoError(t, err)
+
+		ev, err := md.Parse(map[string]interface{}{
+			"hook_event_name": "errorOccurred",
+			"errorContext":    "model_call",
+			"error":           map[string]interface{}{"message": ""},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hooks.EventModelEnd, ev.Name)
+		assert.True(t, ev.Data.Uncounted)
+		assert.True(t, ev.Data.Failed)
+		assert.False(t, ev.Data.Success)
 	})
 }

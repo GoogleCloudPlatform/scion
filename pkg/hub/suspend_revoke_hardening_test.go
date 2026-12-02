@@ -50,6 +50,12 @@ type suspendRevokeHardeningStore struct {
 	sawWithTxDeadline atomic.Bool
 	credRevokeCalled  atomic.Bool
 	withTxCalled      atomic.Bool
+	injectedPanic     atomic.Value // string; last injected panic text fired by this fake
+}
+
+func (w *suspendRevokeHardeningStore) firePanic(msg string) {
+	w.injectedPanic.Store(msg)
+	panic(msg)
 }
 
 func (w *suspendRevokeHardeningStore) RevokeAgentCredentialsByAgent(ctx context.Context, agentID, revokedBy, reason string) (int, error) {
@@ -58,7 +64,7 @@ func (w *suspendRevokeHardeningStore) RevokeAgentCredentialsByAgent(ctx context.
 	}
 	w.credRevokeCalled.Store(true)
 	if w.panicOnCredRevoke.Load() {
-		panic("injected credential revoke panic")
+		w.firePanic("injected credential revoke panic")
 	}
 	if w.blockOnCredRevoke.Load() {
 		if _, ok := ctx.Deadline(); ok {
@@ -80,7 +86,7 @@ func (w *suspendRevokeHardeningStore) WithTx(ctx context.Context, fn func(store.
 	}
 	if w.panicOnNextWithTx.CompareAndSwap(true, false) {
 		w.withTxCalled.Store(true)
-		panic("injected delegation revoke panic")
+		w.firePanic("injected delegation revoke panic")
 	}
 	if w.blockOnWithTx.Load() {
 		w.withTxCalled.Store(true)
@@ -218,7 +224,9 @@ func TestSuspendRevoke_CredentialPanicRecoversAndContinues(t *testing.T) {
 			assert.Empty(t, audits, "panicked credential revoke must not emit a revoke audit")
 
 			logStr := logs.String()
-			assertHasWarnLog(t, logStr, "Recovered panic revoking agent credentials on suspend", agent.ID, "injected credential revoke panic")
+			assert.Equal(t, "injected credential revoke panic", wrapped.injectedPanic.Load())
+			assertHasWarnLog(t, logStr, "Recovered panic revoking agent credentials on suspend", agent.ID, `"panic_type":"string"`)
+			assert.NotContains(t, logStr, "injected credential revoke panic", "recovered panic value must not appear in logs")
 			assert.NotContains(t, logStr, token, "token secret must not appear in logs")
 		})
 	}
@@ -269,7 +277,9 @@ func TestSuspendRevoke_DelegationPanicRecoversAndContinues(t *testing.T) {
 			require.NotNil(t, cred.RevokedAt, "credential must remain revoked")
 
 			logStr := logs.String()
-			assertHasWarnLog(t, logStr, "Recovered panic revoking agent delegation grants", agent.ID, "injected delegation revoke panic")
+			assert.Equal(t, "injected delegation revoke panic", wrapped.injectedPanic.Load())
+			assertHasWarnLog(t, logStr, "Recovered panic revoking agent delegation grants", agent.ID, `"panic_type":"string"`)
+			assert.NotContains(t, logStr, "injected delegation revoke panic", "recovered panic value must not appear in logs")
 			assert.NotContains(t, logStr, token, "token secret must not appear in logs")
 		})
 	}

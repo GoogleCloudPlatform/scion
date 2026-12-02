@@ -80,6 +80,7 @@ var routeAuthzManifest = map[string]string{
 	// ── Projects ───────────────────────────────────────────────────────
 	"/api/v1/projects":          "authenticated", // List/create projects
 	"/api/v1/projects/register": "authenticated", // Project registration
+	"/api/v1/projects/import":   "authenticated", // Project template bundle import
 	"/api/v1/projects/":         "authenticated", // Project routes (by-id, nested resources)
 
 	// ── Runtime brokers ────────────────────────────────────────────────
@@ -211,7 +212,8 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/scheduler":                    "admin", // Scheduler status
 	"/api/v1/admin/allow-list":                   "admin", // Allow list management
 	"/api/v1/admin/allow-list/":                  "admin", // Allow list by email
-	"/api/v1/admin/federated-workloads":          "admin", // Federated workload registration
+	"/api/v1/admin/federated-workloads":          "admin", // Federated workload registration and listing
+	"/api/v1/admin/federated-workloads/":         "admin", // Federated workload read by ID
 	"/api/v1/admin/users/invite/bulk":            "admin", // Bulk user invite
 	"/api/v1/admin/users/invite":                 "admin", // User invite
 	"/api/v1/admin/invites":                      "admin", // List invites
@@ -284,7 +286,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/messages/":             "authenticated", // Message routes
 	"/api/v1/message-channels":      "authenticated", // Message channels
 	"/api/v1/conversations":         "authenticated", // List/create conversations
-	"/api/v1/conversations/":        "authenticated", // Conversation routes (GET, DELETE/archive/unarchive behind hub.conversation_lifecycle, messages, watch, default-agent, participants, leave, attachment download)
+	"/api/v1/conversations/":        "authenticated", // Conversation routes (GET, DELETE/archive/unarchive behind hub.conversation_lifecycle, messages, reactions behind web.chat_reactions, watch, default-agent, participants, leave, attachment download)
 	"/api/v1/conversations/resolve": "authenticated", // Resolve a conversation reference
 	"/api/v1/conversations/bulk":    "authenticated", // Bulk archive/delete inactive conversations (behind hub.conversation_lifecycle)
 	"/api/v1/thread-groups":         "authenticated", // List/create thread groups
@@ -367,9 +369,14 @@ var routeAuthzManifest = map[string]string{
 	"POST /api/v1/trigger-presets/compile":                  "authenticated", // Compile trigger rule preset form (stateless; 404 when hub.github_triggers is off)
 
 	// ── Jira Cloud integration (method-scoped, gated by hub.jira_integration) ──
-	"GET /api/v1/jira":                        "authenticated", // Get Jira Cloud site config and readiness
-	"PUT /api/v1/jira":                        "authenticated", // Update Jira Cloud site config
-	"POST /api/v1/jira/webhook-secret/rotate": "authenticated", // Rotate Jira Cloud webhook signing secret
+	"GET /api/v1/jira":                               "authenticated", // Get Jira Cloud site config and readiness
+	"PUT /api/v1/jira":                               "authenticated", // Update Jira Cloud site config
+	"POST /api/v1/jira/webhook-secret/rotate":        "authenticated", // Rotate Jira Cloud webhook signing secret
+	"GET /api/v1/jira/service-accounts":              "authenticated", // List Hub-pool Jira Atlassian service accounts
+	"POST /api/v1/jira/service-accounts":             "authenticated", // Register a Hub-pool Jira Atlassian service account
+	"PUT /api/v1/jira/service-accounts/{id}":         "authenticated", // Update a Hub-pool Jira Atlassian service account
+	"DELETE /api/v1/jira/service-accounts/{id}":      "authenticated", // Delete a Hub-pool Jira Atlassian service account
+	"POST /api/v1/jira/service-accounts/{id}/verify": "authenticated", // Verify a Hub-pool Jira Atlassian service account
 
 	// ── Hub test identities (test_identity.issue; 404 unless enabled) ──
 	"POST /api/v1/test-identities":                     "authenticated", // Issue a test identity

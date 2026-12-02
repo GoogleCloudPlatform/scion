@@ -355,15 +355,19 @@ func TestEncryptionAudit_CountsAuthenticatedKeysOnly(t *testing.T) {
 }
 
 // Verify fails every row that is not a readable enc:v2 value under an
-// allowed (policy) kid, the planted kid-label lie included, and lists
-// only identities.
+// allowed (policy) kid, the planted kid-label lie included, and streams
+// only identities to onFailure.
 func TestVerifyEncryption_PolicyAllowedSet(t *testing.T) {
 	for backend, open := range scanBackends {
 		t.Run(backend, func(t *testing.T) {
 			st := open(t)
 			rows := seedScanFixture(t, st)
 			ksSeedPolicy(t, st, "k1")
-			r, err := VerifyEncryption(context.Background(), st, scanRing(t))
+			var failures []VerifyFailure
+			r, err := VerifyEncryption(context.Background(), st, scanRing(t), func(f VerifyFailure) error {
+				failures = append(failures, f)
+				return nil
+			})
 			require.NoError(t, err)
 			assert.False(t, r.OK)
 			assert.Equal(t, VerifyAllowedFromPolicy, r.AllowedSource)
@@ -374,29 +378,41 @@ func TestVerifyEncryption_PolicyAllowedSet(t *testing.T) {
 
 			wantReasons := map[string]int{}
 			wantFailed := map[string]string{}
+			var wantOrder []string
 			for i, row := range rows {
 				if row.verifyReason != "" {
 					wantReasons[row.verifyReason]++
-					wantFailed[scanRowID(i)] = row.verifyReason
+					id := scanRowID(i)
+					wantFailed[id] = row.verifyReason
+					wantOrder = append(wantOrder, id)
 				}
 			}
 			assert.Equal(t, len(rows)-len(wantFailed), r.Passed)
 			assert.Equal(t, len(wantFailed), r.Failed)
 			assert.Equal(t, wantReasons, r.FailedByReason)
 			gotFailed := map[string]string{}
-			for _, f := range r.Failures {
+			gotOrder := make([]string, 0, len(failures))
+			for _, f := range failures {
 				gotFailed[f.ID] = f.Reason
+				gotOrder = append(gotOrder, f.ID)
 				assert.Equal(t, scanTestScopeID, f.ScopeID)
 			}
 			assert.Equal(t, wantFailed, gotFailed)
+			assert.Equal(t, wantOrder, gotOrder, "stored failures stream in ascending ID order")
 			// The label lie is a failure even though its label is allowed.
 			assert.Equal(t, secret.FailureDecrypt, gotFailed[scanRowID(2)])
+
+			// A nil callback returns identical aggregate counts.
+			rNil, err := VerifyEncryption(context.Background(), st, scanRing(t), nil)
+			require.NoError(t, err)
+			assert.Equal(t, r, rNil)
 		})
 	}
 }
 
 // Verify passes only when every payload row is enc:v2 under an allowed
-// kid; reference-only rows pass without a decrypt.
+// kid; reference-only rows pass without a decrypt and onFailure is never
+// called.
 func TestVerifyEncryption_AllV2Passes(t *testing.T) {
 	for backend, open := range scanBackends {
 		t.Run(backend, func(t *testing.T) {
@@ -410,14 +426,18 @@ func TestVerifyEncryption_AllV2Passes(t *testing.T) {
 				require.NoError(t, err)
 			}
 			ksSeedPolicy(t, st, "k1")
-			r, err := VerifyEncryption(context.Background(), st, c)
+			called := 0
+			r, err := VerifyEncryption(context.Background(), st, c, func(f VerifyFailure) error {
+				called++
+				return nil
+			})
 			require.NoError(t, err)
 			assert.True(t, r.OK)
 			assert.Equal(t, 2, r.Scanned)
 			assert.Equal(t, 2, r.Passed)
 			assert.Equal(t, 1, r.ReferenceOnly)
 			assert.Zero(t, r.Failed)
-			assert.Empty(t, r.Failures)
+			assert.Zero(t, called)
 		})
 	}
 }
@@ -434,7 +454,7 @@ func TestVerifyEncryption_NoPolicyAllowedSet(t *testing.T) {
 		Scope: store.ScopeHub, ScopeID: scanTestScopeID, SecretType: store.SecretTypeEnvironment})
 	require.NoError(t, err)
 
-	r, err := VerifyEncryption(ctx, st, writer)
+	r, err := VerifyEncryption(ctx, st, writer, nil)
 	require.NoError(t, err)
 	assert.True(t, r.OK)
 	assert.Equal(t, VerifyAllowedFromKeyring, r.AllowedSource)
@@ -442,7 +462,7 @@ func TestVerifyEncryption_NoPolicyAllowedSet(t *testing.T) {
 
 	v1Writer := ciphertest.Cipher(t, ciphertest.Ring{Active: keyring.LegacyID, IDs: []string{keyring.LegacyID, "k1"},
 		WriteFormat: keyring.WriteV1, V1Readers: []string{keyring.LegacyID}})
-	r, err = VerifyEncryption(ctx, st, v1Writer)
+	r, err = VerifyEncryption(ctx, st, v1Writer, nil)
 	require.NoError(t, err)
 	assert.False(t, r.OK, "a readable v2 row fails when nothing is allowed")
 	assert.Equal(t, VerifyAllowedNone, r.AllowedSource)
@@ -460,7 +480,7 @@ func TestVerifyEncryption_LegacyModePlaintextFails(t *testing.T) {
 			Scope: store.ScopeHub, ScopeID: scanTestScopeID, SecretType: store.SecretTypeEnvironment})
 		require.NoError(t, err)
 	}
-	r, err := VerifyEncryption(ctx, st, ciphertest.Legacy())
+	r, err := VerifyEncryption(ctx, st, ciphertest.Legacy(), nil)
 	require.NoError(t, err)
 	assert.False(t, r.OK)
 	assert.Equal(t, VerifyAllowedNone, r.AllowedSource)
@@ -538,13 +558,85 @@ func TestEncryptionScan_IncludesPendingSecrets(t *testing.T) {
 				"a pending row's flag does not match a stored secret of the same name")
 
 			ksSeedPolicy(t, st, "k1")
-			r, err := VerifyEncryption(ctx, st, c)
+			var failures []VerifyFailure
+			r, err := VerifyEncryption(ctx, st, c, func(f VerifyFailure) error {
+				failures = append(failures, f)
+				return nil
+			})
 			require.NoError(t, err)
 			assert.False(t, r.OK)
 			assert.Equal(t, 4, r.Scanned)
-			require.Len(t, r.Failures, 1)
+			assert.Equal(t, 1, r.Failed)
+			require.Len(t, failures, 1)
 			assert.Equal(t, VerifyFailure{ID: pendingIDs["PENDING_PLAINTEXT"], Key: "PENDING_PLAINTEXT", Scope: store.ScopeUser,
-				ScopeID: scanTestScopeID, Pending: true, Reason: secret.FailurePlaintextNotAdmitted}, r.Failures[0])
+				ScopeID: scanTestScopeID, Pending: true, Reason: secret.FailurePlaintextNotAdmitted}, failures[0])
 		})
 	}
+}
+
+// VerifyEncryption streams stored failures in ascending ID order followed
+// by pending failures in ascending ID order (without re-sorting across
+// the two passes), and stops immediately when onFailure returns an error.
+func TestVerifyEncryption_StreamsOrderAndStopsOnSinkError(t *testing.T) {
+	ctx := context.Background()
+	st := encStore(t)
+	c := scanRing(t)
+
+	// Plant two stored failures with high IDs (ffff...) so they would sort
+	// after pending IDs if VerifyEncryption still re-sorted globally.
+	storedIDs := []string{
+		"ffffffff-ffff-4fff-8fff-000000000001",
+		"ffffffff-ffff-4fff-8fff-000000000002",
+	}
+	for i, id := range storedIDs {
+		_, err := st.UpsertSecret(ctx, &store.Secret{
+			ID: id, Key: fmt.Sprintf("STORED_BAD_%d", i), EncryptedValue: "scan-synthetic-plaintext",
+			Scope: store.ScopeHub, ScopeID: scanTestScopeID, SecretType: store.SecretTypeEnvironment,
+		})
+		require.NoError(t, err)
+	}
+	for i := 0; i < 2; i++ {
+		_, err := st.CreateOrReplacePendingSecret(ctx, &store.PendingSecret{
+			Key: fmt.Sprintf("PENDING_BAD_%d", i), SecretType: store.SecretTypeEnvironment,
+			Scope: store.ScopeUser, ScopeID: scanTestScopeID,
+			ValueRef: "scan-synthetic-pending-plaintext", ValueLen: 1,
+			AgentID: "agent-1", AgentSlug: "agent-1", ProjectID: "project-1", ProjectName: "project-1",
+		}, time.Now())
+		require.NoError(t, err)
+	}
+	ksSeedPolicy(t, st, "k1")
+
+	var got []VerifyFailure
+	r, err := VerifyEncryption(ctx, st, c, func(f VerifyFailure) error {
+		got = append(got, f)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.False(t, r.OK)
+	assert.Equal(t, 4, r.Scanned)
+	assert.Equal(t, 4, r.Failed)
+	require.Len(t, got, 4)
+
+	// Stored failures come first in ascending ID order, then pending failures
+	// in ascending ID order, even though stored IDs are lexicographically larger.
+	assert.False(t, got[0].Pending)
+	assert.False(t, got[1].Pending)
+	assert.Equal(t, storedIDs[0], got[0].ID)
+	assert.Equal(t, storedIDs[1], got[1].ID)
+	assert.True(t, got[2].Pending)
+	assert.True(t, got[3].Pending)
+	assert.Less(t, got[2].ID, got[3].ID)
+
+	// Returning an error from onFailure aborts the scan immediately.
+	sinkErr := errors.New("report sink failed")
+	calls := 0
+	_, err = VerifyEncryption(ctx, st, c, func(f VerifyFailure) error {
+		calls++
+		if calls == 2 {
+			return sinkErr
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, sinkErr)
+	assert.Equal(t, 2, calls, "scan must stop as soon as onFailure returns an error")
 }

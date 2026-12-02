@@ -79,6 +79,7 @@ const (
 	doctorPHReasonPermissionDenied  = "permission_denied"
 	doctorPHReasonNotSupported      = "not_supported"
 	doctorPHReasonHubUnavailable    = "hub_unavailable"
+	doctorPHReasonNotSelected       = "not_selected"
 	doctorPHReasonError             = "error"
 )
 
@@ -481,6 +482,9 @@ func healthSummaryIntegrationsLine(s *hubclient.HealthSummary, verbose bool) str
 		}
 		if it.Version != "" {
 			row += ", version " + it.Version
+		}
+		if it.MinScionVersion != "" {
+			row += ", requires scion >=" + it.MinScionVersion
 		}
 		if it.Reason != "" {
 			row += ", " + it.Reason

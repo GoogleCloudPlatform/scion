@@ -71,27 +71,30 @@ func (d *recordingWorkloadDispatcher) lastMessage() *messages.StructuredMessage 
 }
 
 type workloadTestFixture struct {
-	hubSrv         *hub.Server
-	st             *entadapter.CompositeStore
-	dispatcher     *recordingWorkloadDispatcher
-	mcpEndpoint    string
-	adminJWT       string
-	ownerJWT       string
-	agentClient    hubclient.Client
-	projID         string
-	agent          *store.Agent
-	issuerURL      string
-	signSAJWT      func(sub, email string) string
-	setExperiments func(projectVisitors, mcpEnabled bool)
+	hubSrv           *hub.Server
+	st               *entadapter.CompositeStore
+	dispatcher       *recordingWorkloadDispatcher
+	mcpEndpoint      string
+	adminJWT         string
+	ownerJWT         string
+	agentClient      hubclient.Client
+	projID           string
+	agent            *store.Agent
+	issuerURL        string
+	peerHubIssuerURL string
+	signSAJWT        func(sub, email string) string
+	signPeerAgentJWT func(agentID, projectID, agentName, rootUser string) string
+	setExperiments   func(projectVisitors, mcpEnabled bool)
 }
 
 func newWorkloadTestFixture(t *testing.T, ctx context.Context) *workloadTestFixture {
 	t.Helper()
 
 	const (
-		issuerURL = "https://sa-mcp-workload.example.com"
-		audience  = "https://hub-mcp-workload.example.com"
-		kid       = "mcp-workload-key-1"
+		issuerURL        = "https://sa-mcp-workload.example.com"
+		peerHubIssuerURL = "https://peer-hub-mcp-workload.example.com"
+		audience         = "https://hub-mcp-workload.example.com"
+		kid              = "mcp-workload-key-1"
 	)
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -125,18 +128,50 @@ func newWorkloadTestFixture(t *testing.T, ctx context.Context) *workloadTestFixt
 		}
 		now := time.Now()
 		claims := map[string]any{
-			"iss":            issuerURL,
-			"sub":            sub,
-			"aud":            audience,
-			"iat":            jwt.NewNumericDate(now.Add(-time.Minute)),
-			"nbf":            jwt.NewNumericDate(now.Add(-time.Minute)),
-			"exp":            jwt.NewNumericDate(now.Add(5 * time.Minute)),
-			"email":          email,
-			"email_verified": true,
+			"iss": issuerURL,
+			"sub": sub,
+			"aud": audience,
+			"iat": jwt.NewNumericDate(now.Add(-time.Minute)),
+			"nbf": jwt.NewNumericDate(now.Add(-time.Minute)),
+			"exp": jwt.NewNumericDate(now.Add(5 * time.Minute)),
+		}
+		if email != "" {
+			claims["email"] = email
+			claims["email_verified"] = true
 		}
 		raw, err := jwt.Signed(signer).Claims(claims).Serialize()
 		if err != nil {
 			t.Fatalf("Sign JWT: %v", err)
+		}
+		return raw
+	}
+
+	signPeerAgentJWT := func(agentID, projectID, agentName, rootUser string) string {
+		t.Helper()
+		signer, err := jose.NewSigner(
+			jose.SigningKey{Algorithm: jose.RS256, Key: privKey},
+			(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid),
+		)
+		if err != nil {
+			t.Fatalf("NewSigner: %v", err)
+		}
+		now := time.Now()
+		claims := map[string]any{
+			"iss":              peerHubIssuerURL,
+			"sub":              agentID,
+			"aud":              audience,
+			"iat":              jwt.NewNumericDate(now.Add(-time.Minute)),
+			"nbf":              jwt.NewNumericDate(now.Add(-time.Minute)),
+			"exp":              jwt.NewNumericDate(now.Add(5 * time.Minute)),
+			"scion_token_kind": "agent",
+			"project_id":       projectID,
+			"agent_name":       agentName,
+			"root_user":        rootUser,
+			"ancestry":         []string{rootUser},
+		}
+		raw, err := jwt.Signed(signer).Claims(claims).Serialize()
+		if err != nil {
+			t.Fatalf("Sign peer agent JWT: %v", err)
 		}
 		return raw
 	}
@@ -159,12 +194,20 @@ func newWorkloadTestFixture(t *testing.T, ctx context.Context) *workloadTestFixt
 		Mode:        "dev",
 		Federation: config.FederationConfig{
 			Enabled: true,
-			TrustedIssuers: []config.TrustedIssuerConfig{{
-				IssuerURL:        issuerURL,
-				IssuerType:       "service_account",
-				JWKSURL:          jwksSrv.URL,
-				ExpectedAudience: audience,
-			}},
+			TrustedIssuers: []config.TrustedIssuerConfig{
+				{
+					IssuerURL:        issuerURL,
+					IssuerType:       "service_account",
+					JWKSURL:          jwksSrv.URL,
+					ExpectedAudience: audience,
+				},
+				{
+					IssuerURL:        peerHubIssuerURL,
+					IssuerType:       "hub",
+					JWKSURL:          jwksSrv.URL,
+					ExpectedAudience: audience,
+				},
+			},
 		},
 	}, st)
 	if err != nil {
@@ -355,18 +398,20 @@ func newWorkloadTestFixture(t *testing.T, ctx context.Context) *workloadTestFixt
 	})
 
 	return &workloadTestFixture{
-		hubSrv:         hubSrv,
-		st:             st,
-		dispatcher:     dispatcher,
-		mcpEndpoint:    "http://" + ln.Addr().String() + "/mcp",
-		adminJWT:       adminJWT,
-		ownerJWT:       ownerJWT,
-		agentClient:    agentClient,
-		projID:         proj.ID,
-		agent:          agent,
-		issuerURL:      issuerURL,
-		signSAJWT:      signSAJWT,
-		setExperiments: setExperiments,
+		hubSrv:           hubSrv,
+		st:               st,
+		dispatcher:       dispatcher,
+		mcpEndpoint:      "http://" + ln.Addr().String() + "/mcp",
+		adminJWT:         adminJWT,
+		ownerJWT:         ownerJWT,
+		agentClient:      agentClient,
+		projID:           proj.ID,
+		agent:            agent,
+		issuerURL:        issuerURL,
+		peerHubIssuerURL: peerHubIssuerURL,
+		signSAJWT:        signSAJWT,
+		signPeerAgentJWT: signPeerAgentJWT,
+		setExperiments:   setExperiments,
 	}
 }
 
@@ -397,8 +442,13 @@ func (f *workloadTestFixture) hubDo(t *testing.T, method, path, bearer, fedToken
 
 func (f *workloadTestFixture) registerAndGrantWorkload(t *testing.T, sub, displayName string) string {
 	t.Helper()
+	return f.registerAndGrantWorkloadForIssuer(t, f.issuerURL, sub, displayName, "service")
+}
+
+func (f *workloadTestFixture) registerAndGrantWorkloadForIssuer(t *testing.T, issuerURL, sub, displayName, wantClass string) string {
+	t.Helper()
 	regRec := f.hubDo(t, http.MethodPost, "/api/v1/admin/federated-workloads", f.adminJWT, "", map[string]string{
-		"issuer":       f.issuerURL,
+		"issuer":       issuerURL,
 		"subject":      sub,
 		"display_name": displayName,
 	})
@@ -406,14 +456,18 @@ func (f *workloadTestFixture) registerAndGrantWorkload(t *testing.T, sub, displa
 		t.Fatalf("register workload status=%d body=%s", regRec.Code, regRec.Body.String())
 	}
 	var regResp struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Class string `json:"class"`
 	}
 	if err := json.Unmarshal(regRec.Body.Bytes(), &regResp); err != nil {
 		t.Fatalf("unmarshal register resp: %v", err)
 	}
+	if wantClass != "" && regResp.Class != wantClass {
+		t.Fatalf("register workload class=%q, want %q", regResp.Class, wantClass)
+	}
 
 	grantRec := f.hubDo(t, http.MethodPost, "/api/v1/projects/"+f.projID+"/visitors", f.ownerJWT, "", map[string]string{
-		"issuer":  f.issuerURL,
+		"issuer":  issuerURL,
 		"subject": sub,
 	})
 	if grantRec.Code != http.StatusCreated {
@@ -484,145 +538,180 @@ func (f *workloadTestFixture) openEventsStream(t *testing.T, ctx context.Context
 	return resp, startStreamReader(resp.Body)
 }
 
-// AT1 (service class): a registered and granted service-account workload sends
-// a message through MCP send_message, verifies /api/v1/auth/me kind=visitor,
-// receives agent replies via wait_for_messages and events/stream, and stamps
-// workload sender metadata with no marker leak.
+// AT1 (service class) and AT1b (peer-hub agent class): a registered and granted
+// workload sends a message through MCP send_message, verifies /api/v1/auth/me
+// kind=visitor, receives agent replies via wait_for_messages and events/stream,
+// and stamps workload sender metadata with no marker leak.
 func TestIntegration_WorkloadSendAndWatchOwnDM(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	f := newWorkloadTestFixture(t, ctx)
-	const sub = "112233445566778899001"
-	workloadID := f.registerAndGrantWorkload(t, sub, "Deploy SA")
-	saToken := f.signSAJWT(sub, "deploy@proj.iam.gserviceaccount.com")
-
-	// /api/v1/auth/me reports principalKind "visitor".
-	meRec := f.hubDo(t, http.MethodGet, "/api/v1/auth/me", "", saToken, nil)
-	if meRec.Code != http.StatusOK {
-		t.Fatalf("/api/v1/auth/me status=%d body=%s", meRec.Code, meRec.Body.String())
-	}
-	var meResp struct {
-		PrincipalKind string `json:"principalKind"`
-		ID            string `json:"id"`
-	}
-	if err := json.Unmarshal(meRec.Body.Bytes(), &meResp); err != nil {
-		t.Fatalf("unmarshal /me: %v", err)
-	}
-	if meResp.PrincipalKind != "visitor" || meResp.ID != workloadID {
-		t.Fatalf("/api/v1/auth/me = %+v, want principalKind=visitor id=%s", meResp, workloadID)
+	type tc struct {
+		name            string
+		wantClass       string
+		displayName     string
+		wantDisplayPart string
+		setup           func(t *testing.T, f *workloadTestFixture) (workloadID, token string)
 	}
 
-	sess := f.connectMCP(t, ctx, saToken)
-
-	// send_message lands in canonical DM dm:user:<workloadID>:agent:<agentID>.
-	sendRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
-		Name: "send_message",
-		Arguments: map[string]any{
-			"project": f.projID,
-			"agent":   f.agent.Slug,
-			"text":    "hello from deploy workload",
+	cases := []tc{
+		{
+			name:            "service",
+			wantClass:       "service",
+			displayName:     "Deploy SA",
+			wantDisplayPart: "Deploy SA (workload via sa-mcp-workload.example.com)",
+			setup: func(t *testing.T, f *workloadTestFixture) (string, string) {
+				const sub = "112233445566778899001"
+				id := f.registerAndGrantWorkloadForIssuer(t, f.issuerURL, sub, "Deploy SA", "service")
+				return id, f.signSAJWT(sub, "deploy@proj.iam.gserviceaccount.com")
+			},
 		},
-	})
-	if err != nil || sendRes.IsError {
-		t.Fatalf("send_message failed: err=%v res=%+v", err, sendRes)
-	}
-	var sendOut mcpserver.SendResult
-	if err := json.Unmarshal([]byte(sendRes.Content[0].(*mcp.TextContent).Text), &sendOut); err != nil {
-		t.Fatalf("unmarshal sendOut: %v", err)
-	}
-	wantDMKey, err := messages.DMConversationKey("agent", f.agent.ID, "user", workloadID)
-	if err != nil {
-		t.Fatalf("DMConversationKey: %v", err)
-	}
-	conv, err := f.st.GetConversation(ctx, sendOut.ConversationID)
-	if err != nil {
-		t.Fatalf("GetConversation: %v", err)
-	}
-	if conv.Kind != "direct" || conv.ExternalRef != wantDMKey {
-		t.Fatalf("conversation = (kind=%s, ref=%s), want (direct, %s)", conv.Kind, conv.ExternalRef, wantDMKey)
-	}
-
-	// Verify delivered message carries sender_workload and display, never marker.
-	dispatched := f.dispatcher.lastMessage()
-	if dispatched == nil {
-		t.Fatal("expected dispatched StructuredMessage")
-	}
-	if dispatched.Metadata[messages.MetadataSenderWorkload] != "service" {
-		t.Fatalf("sender_workload = %q, want service", dispatched.Metadata[messages.MetadataSenderWorkload])
-	}
-	if dispatched.Metadata[messages.MetadataSenderVisitor] != "true" {
-		t.Fatalf("sender_visitor = %q, want true", dispatched.Metadata[messages.MetadataSenderVisitor])
-	}
-	if !strings.Contains(dispatched.Metadata[messages.MetadataSenderDisplay], "Deploy SA (workload via ") {
-		t.Fatalf("sender_display = %q", dispatched.Metadata[messages.MetadataSenderDisplay])
-	}
-	if _, hasEmail := dispatched.Metadata[messages.MetadataSenderEmail]; hasEmail {
-		t.Fatalf("sender_email should be unset for workload, got %q", dispatched.Metadata[messages.MetadataSenderEmail])
-	}
-	if strings.Contains(dispatched.DeliveryText, "fed+wl-") {
-		t.Fatalf("DeliveryText leaked workload marker: %s", dispatched.DeliveryText)
-	}
-
-	// Agent replies into the DM; wait_for_messages returns it.
-	if _, err := f.agentClient.Agents().SendOutboundMessage(ctx, f.agent.ID, &hubclient.OutboundMessageRequest{
-		Recipient:      "user:" + workloadID,
-		ConversationID: sendOut.ConversationID,
-		Msg:            "ack from agent 1",
-		Type:           messages.TypeReply,
-	}); err != nil {
-		t.Fatalf("agent reply 1: %v", err)
-	}
-
-	waitRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
-		Name: "wait_for_messages",
-		Arguments: map[string]any{
-			"conversation_id": sendOut.ConversationID,
-			"cursor":          sendOut.Cursor,
-			"timeout_seconds": 5,
+		{
+			name:            "agent",
+			wantClass:       "agent",
+			displayName:     "Peer Agent",
+			wantDisplayPart: "Peer Agent (workload via peer-hub-mcp-workload.example.com)",
+			setup: func(t *testing.T, f *workloadTestFixture) (string, string) {
+				const peerAgentID = "peer-agent-id-42"
+				id := f.registerAndGrantWorkloadForIssuer(t, f.peerHubIssuerURL, peerAgentID, "Peer Agent", "agent")
+				return id, f.signPeerAgentJWT(peerAgentID, "remote-proj-1", "remote-worker", "remote-user-1")
+			},
 		},
-	})
-	if err != nil || waitRes.IsError {
-		t.Fatalf("wait_for_messages failed: err=%v res=%+v", err, waitRes)
-	}
-	var waitOut struct {
-		Messages   []mcpserver.MessageDTO `json:"messages"`
-		NextCursor string                 `json:"next_cursor"`
-		TimedOut   bool                   `json:"timed_out"`
-	}
-	if err := json.Unmarshal([]byte(waitRes.Content[0].(*mcp.TextContent).Text), &waitOut); err != nil {
-		t.Fatalf("unmarshal waitOut: %v", err)
-	}
-	if len(waitOut.Messages) != 1 || waitOut.Messages[0].Text != "ack from agent 1" {
-		t.Fatalf("wait_for_messages = %+v, want 'ack from agent 1'", waitOut.Messages)
 	}
 
-	// events/stream over the same conversation receives the agent's second reply.
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	defer streamCancel()
-	resp, sr := f.openEventsStream(t, streamCtx, saToken, sendOut.ConversationID, waitOut.NextCursor)
-	defer func() { _ = resp.Body.Close() }()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
 
-	first := readNonHeartbeatIntSSEFrame(t, sr, 5*time.Second, "active")
-	if first.Method != "notifications/events/active" {
-		t.Fatalf("expected active notification, got %+v", first)
-	}
+			f := newWorkloadTestFixture(t, ctx)
+			workloadID, fedToken := c.setup(t, f)
 
-	if _, err := f.agentClient.Agents().SendOutboundMessage(ctx, f.agent.ID, &hubclient.OutboundMessageRequest{
-		Recipient:      "user:" + workloadID,
-		ConversationID: sendOut.ConversationID,
-		Msg:            "ack from agent 2",
-		Type:           messages.TypeReply,
-	}); err != nil {
-		t.Fatalf("agent reply 2: %v", err)
-	}
+			// /api/v1/auth/me reports principalKind "visitor".
+			meRec := f.hubDo(t, http.MethodGet, "/api/v1/auth/me", "", fedToken, nil)
+			if meRec.Code != http.StatusOK {
+				t.Fatalf("/api/v1/auth/me status=%d body=%s", meRec.Code, meRec.Body.String())
+			}
+			var meResp struct {
+				PrincipalKind string `json:"principalKind"`
+				ID            string `json:"id"`
+			}
+			if err := json.Unmarshal(meRec.Body.Bytes(), &meResp); err != nil {
+				t.Fatalf("unmarshal /me: %v", err)
+			}
+			if meResp.PrincipalKind != "visitor" || meResp.ID != workloadID {
+				t.Fatalf("/api/v1/auth/me = %+v, want principalKind=visitor id=%s", meResp, workloadID)
+			}
 
-	ev := readNonHeartbeatIntSSEFrame(t, sr, 5*time.Second, "event")
-	if ev.Method != "notifications/events/event" {
-		t.Fatalf("expected event notification, got %+v", ev)
-	}
-	if !strings.Contains(string(ev.Params), "ack from agent 2") {
-		t.Fatalf("event params did not contain reply 2: %s", string(ev.Params))
+			sess := f.connectMCP(t, ctx, fedToken)
+
+			// send_message lands in canonical DM dm:user:<workloadID>:agent:<agentID>.
+			sendRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name: "send_message",
+				Arguments: map[string]any{
+					"project": f.projID,
+					"agent":   f.agent.Slug,
+					"text":    "hello from " + c.name + " workload",
+				},
+			})
+			if err != nil || sendRes.IsError {
+				t.Fatalf("send_message failed: err=%v res=%+v", err, sendRes)
+			}
+			var sendOut mcpserver.SendResult
+			if err := json.Unmarshal([]byte(sendRes.Content[0].(*mcp.TextContent).Text), &sendOut); err != nil {
+				t.Fatalf("unmarshal sendOut: %v", err)
+			}
+			wantDMKey, err := messages.DMConversationKey("agent", f.agent.ID, "user", workloadID)
+			if err != nil {
+				t.Fatalf("DMConversationKey: %v", err)
+			}
+			conv, err := f.st.GetConversation(ctx, sendOut.ConversationID)
+			if err != nil {
+				t.Fatalf("GetConversation: %v", err)
+			}
+			if conv.Kind != "direct" || conv.ExternalRef != wantDMKey {
+				t.Fatalf("conversation = (kind=%s, ref=%s), want (direct, %s)", conv.Kind, conv.ExternalRef, wantDMKey)
+			}
+
+			// Verify delivered message carries sender_workload and display, never marker.
+			dispatched := f.dispatcher.lastMessage()
+			if dispatched == nil {
+				t.Fatal("expected dispatched StructuredMessage")
+			}
+			if dispatched.Metadata[messages.MetadataSenderWorkload] != c.wantClass {
+				t.Fatalf("sender_workload = %q, want %s", dispatched.Metadata[messages.MetadataSenderWorkload], c.wantClass)
+			}
+			if dispatched.Metadata[messages.MetadataSenderVisitor] != "true" {
+				t.Fatalf("sender_visitor = %q, want true", dispatched.Metadata[messages.MetadataSenderVisitor])
+			}
+			if dispatched.Metadata[messages.MetadataSenderDisplay] != c.wantDisplayPart {
+				t.Fatalf("sender_display = %q, want %q", dispatched.Metadata[messages.MetadataSenderDisplay], c.wantDisplayPart)
+			}
+			if _, hasEmail := dispatched.Metadata[messages.MetadataSenderEmail]; hasEmail {
+				t.Fatalf("sender_email should be unset for workload, got %q", dispatched.Metadata[messages.MetadataSenderEmail])
+			}
+			if strings.Contains(dispatched.DeliveryText, "fed+wl-") {
+				t.Fatalf("DeliveryText leaked workload marker: %s", dispatched.DeliveryText)
+			}
+
+			// Agent replies into the DM; wait_for_messages returns it.
+			if _, err := f.agentClient.Agents().SendOutboundMessage(ctx, f.agent.ID, &hubclient.OutboundMessageRequest{
+				Recipient:      "user:" + workloadID,
+				ConversationID: sendOut.ConversationID,
+				Msg:            "ack from agent 1",
+				Type:           messages.TypeReply,
+			}); err != nil {
+				t.Fatalf("agent reply 1: %v", err)
+			}
+
+			waitRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name: "wait_for_messages",
+				Arguments: map[string]any{
+					"conversation_id": sendOut.ConversationID,
+					"cursor":          sendOut.Cursor,
+					"timeout_seconds": 5,
+				},
+			})
+			if err != nil || waitRes.IsError {
+				t.Fatalf("wait_for_messages failed: err=%v res=%+v", err, waitRes)
+			}
+			var waitOut struct {
+				Messages   []mcpserver.MessageDTO `json:"messages"`
+				NextCursor string                 `json:"next_cursor"`
+				TimedOut   bool                   `json:"timed_out"`
+			}
+			if err := json.Unmarshal([]byte(waitRes.Content[0].(*mcp.TextContent).Text), &waitOut); err != nil {
+				t.Fatalf("unmarshal waitOut: %v", err)
+			}
+			if len(waitOut.Messages) != 1 || waitOut.Messages[0].Text != "ack from agent 1" {
+				t.Fatalf("wait_for_messages = %+v, want 'ack from agent 1'", waitOut.Messages)
+			}
+
+			// events/stream over the same conversation receives the agent's second reply.
+			streamCtx, streamCancel := context.WithCancel(ctx)
+			defer streamCancel()
+			resp, sr := f.openEventsStream(t, streamCtx, fedToken, sendOut.ConversationID, waitOut.NextCursor)
+			defer func() { _ = resp.Body.Close() }()
+
+			first := readNonHeartbeatIntSSEFrame(t, sr, 5*time.Second, "active")
+			if first.Method != "notifications/events/active" {
+				t.Fatalf("expected active notification, got %+v", first)
+			}
+
+			if _, err := f.agentClient.Agents().SendOutboundMessage(ctx, f.agent.ID, &hubclient.OutboundMessageRequest{
+				Recipient:      "user:" + workloadID,
+				ConversationID: sendOut.ConversationID,
+				Msg:            "ack from agent 2",
+				Type:           messages.TypeReply,
+			}); err != nil {
+				t.Fatalf("agent reply 2: %v", err)
+			}
+
+			ev := readNonHeartbeatIntSSEFrame(t, sr, 5*time.Second, "event")
+			if ev.Method != "notifications/events/event" {
+				t.Fatalf("expected event notification, got %+v", ev)
+			}
+			if !strings.Contains(string(ev.Params), "ack from agent 2") {
+				t.Fatalf("event params did not contain reply 2: %s", string(ev.Params))
+			}
+		})
 	}
 }
 
@@ -668,23 +757,30 @@ func TestIntegration_WorkloadUnlinkedRefused(t *testing.T) {
 		}
 	}
 
-	// 1. Unregistered SA token.
+	// 1. Unregistered SA token and unregistered peer-hub agent token.
 	unregToken := f.signSAJWT("unregistered-sub-999", "unreg@proj.iam.gserviceaccount.com")
-	assertRefused(t, "unregistered", unregToken)
+	assertRefused(t, "unregistered_sa", unregToken)
+	unregAgentToken := f.signPeerAgentJWT("unregistered-peer-agent-999", "remote-proj-1", "remote-worker", "remote-user-1")
+	assertRefused(t, "unregistered_agent", unregAgentToken)
 
-	// 2. Registered & granted SA token with federation.project_visitors off.
+	// 2. Registered & granted SA and peer-hub agent tokens with federation.project_visitors off.
 	const regSub = "registered-sub-off"
+	const regAgentSub = "registered-peer-agent-off"
 	f.registerAndGrantWorkload(t, regSub, "Off SA")
+	f.registerAndGrantWorkloadForIssuer(t, f.peerHubIssuerURL, regAgentSub, "Off Peer Agent", "agent")
 	f.setExperiments(false, true)
 
 	regToken := f.signSAJWT(regSub, "off@proj.iam.gserviceaccount.com")
-	assertRefused(t, "experiment_off", regToken)
+	assertRefused(t, "experiment_off_sa", regToken)
+	regAgentToken := f.signPeerAgentJWT(regAgentSub, "remote-proj-1", "remote-worker", "remote-user-1")
+	assertRefused(t, "experiment_off_agent", regAgentToken)
 }
 
-// AT3: revoking a linked workload's grant or suspending its account terminates
-// an open events/stream with forbidden and refuses the next send_message.
+// AT3: revoking a linked workload's grant, suspending its account, or deleting
+// its account terminates an open events/stream with forbidden and refuses the
+// next send_message.
 func TestIntegration_WorkloadRevocationMidStream(t *testing.T) {
-	for _, mode := range []string{"grant_revoked", "account_suspended"} {
+	for _, mode := range []string{"grant_revoked", "account_suspended", "account_deleted"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -723,18 +819,24 @@ func TestIntegration_WorkloadRevocationMidStream(t *testing.T) {
 				t.Fatalf("expected active notification, got %+v", first)
 			}
 
-			// Trigger revocation or suspension.
-			if mode == "grant_revoked" {
+			// Trigger revocation, suspension, or deletion.
+			switch mode {
+			case "grant_revoked":
 				delRec := f.hubDo(t, http.MethodDelete, "/api/v1/projects/"+f.projID+"/visitors/"+workloadID, f.ownerJWT, "", nil)
 				if delRec.Code != http.StatusNoContent {
 					t.Fatalf("revoke grant status=%d body=%s", delRec.Code, delRec.Body.String())
 				}
-			} else {
+			case "account_suspended":
 				patchRec := f.hubDo(t, http.MethodPatch, "/api/v1/users/"+workloadID, f.adminJWT, "", map[string]string{
 					"status": store.UserStatusSuspended,
 				})
 				if patchRec.Code != http.StatusOK {
 					t.Fatalf("suspend account status=%d body=%s", patchRec.Code, patchRec.Body.String())
+				}
+			case "account_deleted":
+				delRec := f.hubDo(t, http.MethodDelete, "/api/v1/users/"+workloadID+"?force=true", f.adminJWT, "", nil)
+				if delRec.Code != http.StatusNoContent {
+					t.Fatalf("delete account status=%d body=%s", delRec.Code, delRec.Body.String())
 				}
 			}
 
@@ -766,5 +868,145 @@ func TestIntegration_WorkloadRevocationMidStream(t *testing.T) {
 				t.Fatalf("expected send_message refusal after %s, got %+v", mode, afterRes)
 			}
 		})
+	}
+}
+
+// AT4 (P7.3 / D4): a CI OIDC token with no email claim and a GitHub-style
+// subject ("repo:o/r:ref:refs/heads/main"), once registered and granted,
+// passes the full AT1 flow (auth/me, send_message, wait_for_messages,
+// events/stream, sender metadata, no marker leak).
+func TestIntegration_WorkloadCI_NoEmailPath(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	f := newWorkloadTestFixture(t, ctx)
+	const sub = "repo:o/r:ref:refs/heads/main"
+	workloadID := f.registerAndGrantWorkload(t, sub, "deploy (o/r@main)")
+	ciToken := f.signSAJWT(sub, "")
+
+	// /api/v1/auth/me reports principalKind "visitor" and omits email.
+	meRec := f.hubDo(t, http.MethodGet, "/api/v1/auth/me", "", ciToken, nil)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("/api/v1/auth/me status=%d body=%s", meRec.Code, meRec.Body.String())
+	}
+	if strings.Contains(meRec.Body.String(), "fed+wl-") {
+		t.Fatalf("/api/v1/auth/me leaked workload marker: %s", meRec.Body.String())
+	}
+	var meResp struct {
+		PrincipalKind string `json:"principalKind"`
+		ID            string `json:"id"`
+	}
+	if err := json.Unmarshal(meRec.Body.Bytes(), &meResp); err != nil {
+		t.Fatalf("unmarshal /me: %v", err)
+	}
+	if meResp.PrincipalKind != "visitor" || meResp.ID != workloadID {
+		t.Fatalf("/api/v1/auth/me = %+v, want principalKind=visitor id=%s", meResp, workloadID)
+	}
+
+	sess := f.connectMCP(t, ctx, ciToken)
+
+	// send_message lands in canonical DM dm:user:<workloadID>:agent:<agentID>.
+	sendRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "send_message",
+		Arguments: map[string]any{
+			"project": f.projID,
+			"agent":   f.agent.Slug,
+			"text":    "hello from CI OIDC workflow",
+		},
+	})
+	if err != nil || sendRes.IsError {
+		t.Fatalf("send_message failed: err=%v res=%+v", err, sendRes)
+	}
+	var sendOut mcpserver.SendResult
+	if err := json.Unmarshal([]byte(sendRes.Content[0].(*mcp.TextContent).Text), &sendOut); err != nil {
+		t.Fatalf("unmarshal sendOut: %v", err)
+	}
+	wantDMKey, err := messages.DMConversationKey("agent", f.agent.ID, "user", workloadID)
+	if err != nil {
+		t.Fatalf("DMConversationKey: %v", err)
+	}
+	conv, err := f.st.GetConversation(ctx, sendOut.ConversationID)
+	if err != nil {
+		t.Fatalf("GetConversation: %v", err)
+	}
+	if conv.Kind != "direct" || conv.ExternalRef != wantDMKey {
+		t.Fatalf("conversation = (kind=%s, ref=%s), want (direct, %s)", conv.Kind, conv.ExternalRef, wantDMKey)
+	}
+
+	// Verify delivered message carries sender_workload and display, no email, no marker.
+	dispatched := f.dispatcher.lastMessage()
+	if dispatched == nil {
+		t.Fatal("expected dispatched StructuredMessage")
+	}
+	if dispatched.Metadata[messages.MetadataSenderWorkload] != "service" {
+		t.Fatalf("sender_workload = %q, want service", dispatched.Metadata[messages.MetadataSenderWorkload])
+	}
+	if dispatched.Metadata[messages.MetadataSenderVisitor] != "true" {
+		t.Fatalf("sender_visitor = %q, want true", dispatched.Metadata[messages.MetadataSenderVisitor])
+	}
+	if !strings.Contains(dispatched.Metadata[messages.MetadataSenderDisplay], "deploy (o/r@main) (workload via ") {
+		t.Fatalf("sender_display = %q", dispatched.Metadata[messages.MetadataSenderDisplay])
+	}
+	if _, hasEmail := dispatched.Metadata[messages.MetadataSenderEmail]; hasEmail {
+		t.Fatalf("sender_email should be unset for workload, got %q", dispatched.Metadata[messages.MetadataSenderEmail])
+	}
+	if strings.Contains(dispatched.DeliveryText, "fed+wl-") {
+		t.Fatalf("DeliveryText leaked workload marker: %s", dispatched.DeliveryText)
+	}
+
+	// Agent replies into the DM; wait_for_messages returns it.
+	if _, err := f.agentClient.Agents().SendOutboundMessage(ctx, f.agent.ID, &hubclient.OutboundMessageRequest{
+		Recipient:      "user:" + workloadID,
+		ConversationID: sendOut.ConversationID,
+		Msg:            "ack to CI 1",
+		Type:           messages.TypeReply,
+	}); err != nil {
+		t.Fatalf("agent reply 1: %v", err)
+	}
+
+	waitRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "wait_for_messages",
+		Arguments: map[string]any{
+			"conversation_id": sendOut.ConversationID,
+			"cursor":          sendOut.Cursor,
+			"timeout_seconds": 5,
+		},
+	})
+	if err != nil || waitRes.IsError {
+		t.Fatalf("wait_for_messages failed: err=%v res=%+v", err, waitRes)
+	}
+	var waitOut struct {
+		Messages   []mcpserver.MessageDTO `json:"messages"`
+		NextCursor string                 `json:"next_cursor"`
+		TimedOut   bool                   `json:"timed_out"`
+	}
+	if err := json.Unmarshal([]byte(waitRes.Content[0].(*mcp.TextContent).Text), &waitOut); err != nil {
+		t.Fatalf("unmarshal waitOut: %v", err)
+	}
+	if len(waitOut.Messages) != 1 || waitOut.Messages[0].Text != "ack to CI 1" {
+		t.Fatalf("wait_for_messages = %+v, want 1 message 'ack to CI 1'", waitOut.Messages)
+	}
+
+	// events/stream delivers a subsequent agent reply.
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
+	resp, sr := f.openEventsStream(t, streamCtx, ciToken, sendOut.ConversationID, waitOut.NextCursor)
+	defer func() { _ = resp.Body.Close() }()
+
+	first := readNonHeartbeatIntSSEFrame(t, sr, 5*time.Second, "active")
+	if first.Method != "notifications/events/active" {
+		t.Fatalf("expected active notification, got %+v", first)
+	}
+	if _, err := f.agentClient.Agents().SendOutboundMessage(ctx, f.agent.ID, &hubclient.OutboundMessageRequest{
+		Recipient:      "user:" + workloadID,
+		ConversationID: sendOut.ConversationID,
+		Msg:            "ack to CI 2",
+		Type:           messages.TypeReply,
+	}); err != nil {
+		t.Fatalf("agent reply 2: %v", err)
+	}
+	ev := readNonHeartbeatIntSSEFrame(t, sr, 10*time.Second, "event")
+	if ev.Method != "notifications/events/event" || !strings.Contains(string(ev.Params), "ack to CI 2") {
+		t.Fatalf("unexpected SSE event frame: %+v", ev)
 	}
 }

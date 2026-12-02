@@ -245,6 +245,11 @@ const ProjectSSHKey = "git.project_ssh_key"
 // every artifact surface.
 const Artifacts = "hub.artifacts"
 
+// ProjectTemplateBundles gates portable project template bundle export and
+// import (ptone/scion#1174): while it is off, the project export and import
+// endpoints answer 404 (experiment_disabled).
+const ProjectTemplateBundles = "project.template_bundles"
+
 // AttachmentArtifacts gates storing web-chat attachments as message-scoped
 // artifacts (ptone/scion#4595): while it is on, POST /api/v1/chat/attachments
 // stores each file through the artifact service, which must be installed
@@ -309,11 +314,23 @@ const ConversationWatch = "hub.conversation_watch"
 // answer 404.
 const ConversationLifecycle = "hub.conversation_lifecycle"
 
+// ChatReactions gates semantic emoji reactions on native chat messages
+// (ptone/scion#1039). It has both layers: the hub enforces it on the
+// reaction routes, read enrichment, and agent notice minting; the web
+// layer hides reaction chips and picker affordances while it is off.
+const ChatReactions = "web.chat_reactions"
+
 // SCMMultiProvider gates multi-provider SCM support (GitLab, Azure DevOps,
 // Bitbucket) in the Hub (ptone/scion#1421): default-allowing their SaaS web
-// hosts in CheckHubImportSource and routing their import URLs through the
-// scmfetch.Registry with provider-scoped credentials. While off, only GitHub
-// is default-allowed and routed through the SCM fetcher.
+// hosts in CheckHubImportSource, routing their import URLs through the
+// scmfetch.Registry with provider-scoped credentials, and resolving
+// per-provider git HTTPS credentials (GITLAB_TOKEN, AZURE_DEVOPS_EXT_PAT,
+// BITBUCKET_TOKEN, or provider convention keys) for Hub-side shared-workspace
+// clone and pull. While on, a project GITHUB_TOKEN is not offered to non-GitHub
+// remotes, self-hosted/non-SaaS hosts outside the built-in table (other than a
+// configured GHES host) get no token, and in-container git still uses
+// GITHUB_TOKEN. While off, only GitHub is default-allowed and routed through
+// the SCM fetcher, and git credential resolution stays unchanged.
 const SCMMultiProvider = "scm.multi_provider"
 
 // PortView gates the page view mode of the agent port proxy
@@ -397,6 +414,10 @@ const AsyncAgentLaunch = "hub.async_agent_launch"
 // override and wait launch_timeout plus 15 seconds before downgrading any
 // node.
 const AsyncAgentStart = "hub.async_agent_start"
+
+// MessageDeliveryStatus gates GET /api/v1/messages/{id}/delivery and
+// `scion message status` (ptone/scion#10318, #4484).
+const MessageDeliveryStatus = "hub.message_delivery_status"
 
 // AgentBadges gates the agent badges (ptone/scion#5503): a harness vendor
 // mark and a model size chip in the upper-left of agent cards, table rows
@@ -667,6 +688,12 @@ const SystemOne = "hub.system_one"
 // standalone evaluation route answers 404.
 const SystemOneEvaluate = "hub.system_one_evaluate"
 
+// SystemOneBatching gates multi-question batching of reached System One
+// judgment steps across compatible message policies on attested model
+// configurations (ptone/scion#10061). Default off; server-only and checked
+// dynamically via Engine.SetBatchingEnabled without restart.
+const SystemOneBatching = "hub.system_one_batching"
+
 // GitHubTriggers gates routing GitHub App webhook deliveries into the trigger
 // system, GitHub trigger presets, App readiness reporting, and repository
 // primary-project routing (ptone/scion#836). Requires hub.triggers to be
@@ -780,6 +807,13 @@ const TokenomicsTokenBudgets = "tokenomics.token_budgets"
 // deletion custody holds, project.trajectory.read, and ATIF export. Default off.
 const TokenomicsTrajectoryCapture = "tokenomics.trajectory_capture"
 
+// TokenomicsAnalyticsExport gates Hub-to-object-storage analytics export
+// (ptone/scion#9262): periodic singleton batch export of operational analytics
+// streams (starting with usage_events) as gzipped NDJSON objects under
+// {hub_id}/analytics/v1/ and the usage_events retention export-cursor guard.
+// Server-only; default off.
+const TokenomicsAnalyticsExport = "tokenomics.analytics_export"
+
 // AccessConstraints gates the access constraints management API and Web UI
 // (ptone/scion#9080). Server layer: while off, /api/v1/admin/access-constraints*
 // and /api/v1/admin/access-constraint-previews* answer 404. Stored access
@@ -870,6 +904,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#9141",
 		Owner:       "tokenomics",
 		ReviewBy:    "2027-05-25",
+	},
+	{
+		Name:        TokenomicsAnalyticsExport,
+		Title:       "Tokenomics analytics export",
+		Description: "Enables Hub-to-object-storage analytics export of operational tables (starting with usage_events) as gzipped NDJSON batches under {hub_id}/analytics/v1/, and guards usage_events retention so unexported rows are never swept.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#9262",
+		Owner:       "tokenomics",
+		ReviewBy:    "2027-06-02",
 	},
 	{
 		Name:        TemplateDriftWarning,
@@ -1013,6 +1058,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#5900",
 		Owner:       "telemetry",
 		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        MessageDeliveryStatus,
+		Title:       "Message delivery status endpoint",
+		Description: "Enables GET /api/v1/messages/{id}/delivery and `scion message status` so senders (users and agents), recipients, and conversation readers can query a body-free delivery status projection by bare message ID. While off, the endpoint answers 404.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10318",
+		Owner:       "lifecycle",
+		ReviewBy:    "2027-06-01",
 	},
 	{
 		Name:        AsyncAgentStart,
@@ -1537,6 +1593,17 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-05-31",
 	},
 	{
+		Name:        SystemOneBatching,
+		Title:       "System One multi-question batching",
+		Description: "Enables fusing compatible reached System One judgment steps across message policies into single multi-question provider requests on attested model configurations. Default off; server-only and evaluated dynamically via Engine.SetBatchingEnabled without restart. While off, all judgment steps execute via singleton/group evaluation.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10061",
+		Owner:       "system-one",
+		ReviewBy:    "2027-06-30",
+	},
+	{
 		Name:        GitHubTriggers,
 		Title:       "GitHub App events as triggers",
 		Description: "Routes GitHub App webhook deliveries into the trigger system and enables GitHub trigger authoring, presets, App readiness reporting, and primary-project repository routing. Requires hub.triggers to be enabled as well: the hub checks both flags server-side, while the web flag affects presentation only. While off, the webhook route keeps returning ignored for content events, github triggers cannot be created, presets/status/settings/repo-routing routes answer 404, the web section is hidden, and existing github triggers and queued events wait.",
@@ -1682,7 +1749,7 @@ var compiled = []Experiment{
 	{
 		Name:        SCMMultiProvider,
 		Title:       "Multi-provider SCM",
-		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket) and provider-scoped credential resolution (ptone/scion#1421). While off, only GitHub is default-allowed and routed through the SCM fetcher.",
+		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket) and Hub-side per-provider git HTTPS clone/pull credentials (GITLAB_TOKEN, AZURE_DEVOPS_EXT_PAT, BITBUCKET_TOKEN, or convention keys; ptone/scion#1421). While on, GITHUB_TOKEN is no longer offered to non-GitHub or self-hosted/non-SaaS remotes on Hub-side git operations; in-container git still uses GITHUB_TOKEN until a follow-up. While off, only GitHub is default-allowed and git credential resolution is unchanged.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
@@ -1695,11 +1762,33 @@ var compiled = []Experiment{
 		Title:       "Project SSH git keys",
 		Description: "Enables dedicated project-scoped SSH keys and pinned known_hosts management (/api/v1/projects/{id}/git/ssh-key and ssh-known-hosts) for SSH git remotes (ptone/scion#1421). While off, SSH key endpoints answer 404 and SSH remotes stay refused.",
 		Default:     false,
-		Layers:      []Layer{LayerServer},
+		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#1421",
 		Owner:       "auth",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        ProjectTemplateBundles,
+		Title:       "Project template bundles",
+		Description: "Enables exporting projects as portable .scion-project.tgz template bundles and importing them as new projects or Hub project templates (ptone/scion#1174). While off, export and import endpoints answer 404.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#1174",
+		Owner:       "@ptone",
+		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        ChatReactions,
+		Title:       "Native chat emoji reactions",
+		Description: "Enables semantic, agent-readable emoji reactions on native chat messages (ptone/scion#1039). While off, reaction routes answer 404 experiment_disabled, read enrichment is omitted, and reaction UI stays hidden.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#1039",
+		Owner:       "chat-reactions-owner",
+		ReviewBy:    "2027-03-01",
 	},
 }
 

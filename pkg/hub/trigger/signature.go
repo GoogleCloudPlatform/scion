@@ -215,16 +215,14 @@ func verifyScionV1SignatureWithWindowReason(secret string, now time.Time, window
 //   - webhook endpoints with auth_mode = hub_token (authenticated live hub
 //     credential over TLS; no captured HMAC signature to replay);
 //   - webhook endpoints in scion_v1 or stripe_v1 signature mode;
-//   - github App sources (Stage 3 §4.4: per-project X-GitHub-Delivery dedup +
-//     signed-body freshness window).
+//   - registered app-shaped sources declaring SourceKindPolicy.ReplayProtected
+//     (e.g. GitHub App sources: per-project delivery dedup + signed-body
+//     freshness window).
 //
 // Body-only / github_v1 webhook modes with hmac auth do not authenticate
 // timestamps or delivery headers and therefore return false.
 func SourceReplayProtected(sourceKind string, ep *store.WebhookEndpoint) bool {
-	switch sourceKind {
-	case store.TriggerSourceKindGitHub:
-		return true
-	case store.TriggerSourceKindWebhook:
+	if sourceKind == store.TriggerSourceKindWebhook {
 		if ep == nil {
 			return false
 		}
@@ -237,9 +235,9 @@ func SourceReplayProtected(sourceKind string, ep *store.WebhookEndpoint) bool {
 		default:
 			return false
 		}
-	default:
-		return false
 	}
+	p, ok := LookupSourceKind(sourceKind)
+	return ok && p.ReplayProtected
 }
 
 // Closed-set refusal reasons returned by FireReplaySafe.

@@ -33,6 +33,7 @@ leaf        internal/hubdeps        # imports internal/principal
 leaf        internal/keymaterial
 leaf        internal/portview
 leaf        internal/principal      # imports permissions
+leaf        jiraapp
 leaf        permissions             # imported by internal/principal
 leaf        rebuildpreflight        # imported by maintenance
 leaf        trigger/github          # imports trigger/source
@@ -40,9 +41,11 @@ leaf        trigger/jira            # imports trigger/source
 leaf        trigger/source          # imports hubfire
 leaf        unitdrift               # imported by maintenance
 
+area        analyticsexport
 area        authz/accessconstraint
 area        maintenance
 area        oidckeys
+area        projecttransfer
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        webchat
 

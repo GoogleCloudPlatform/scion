@@ -303,6 +303,147 @@ func truncateButtonLabel(label string) string {
 	return string(r[:maxButtonLabelRunes-1]) + "…"
 }
 
+// inputNeededChoiceList returns the non-blank choices that should be appended
+// as a numbered list to the message text or embed description, or nil when no
+// list is needed. A list is added only when choices are present and either a
+// button label is truncated or the choices fall back to Reply/Dismiss.
+func inputNeededChoiceList(msg *messages.StructuredMessage) []string {
+	if msg == nil || msg.Metadata["choices"] == "" {
+		return nil
+	}
+	var raw []string
+	if err := json.Unmarshal([]byte(msg.Metadata["choices"]), &raw); err != nil || len(raw) == 0 {
+		return nil
+	}
+
+	if buttonChoices := inputNeededChoices(msg); buttonChoices != nil {
+		for _, c := range buttonChoices {
+			if utf8.RuneCountInString(c) > maxButtonLabelRunes {
+				return buttonChoices
+			}
+		}
+		return nil
+	}
+
+	// Fallback to Reply/Dismiss: preserve non-blank choices for display.
+	nonBlank := make([]string, 0, len(raw))
+	for _, c := range raw {
+		if strings.TrimSpace(c) != "" {
+			nonBlank = append(nonBlank, c)
+		}
+	}
+	if len(nonBlank) == 0 {
+		return nil
+	}
+	return nonBlank
+}
+
+// appendInputNeededChoices appends a numbered list of full choices to base when
+// button labels are truncated or choices fall back to Reply/Dismiss. It stays
+// within maxRunes by truncating only the appended list, never base.
+func appendInputNeededChoices(base string, msg *messages.StructuredMessage, maxRunes int) string {
+	choices := inputNeededChoiceList(msg)
+	if len(choices) == 0 {
+		return base
+	}
+	return appendNumberedChoiceList(base, choices, maxRunes)
+}
+
+func appendNumberedChoiceList(base string, choices []string, maxRunes int) string {
+	remaining := maxRunes - utf8.RuneCountInString(base)
+	if remaining <= 0 {
+		return base
+	}
+
+	sep := ""
+	if base != "" {
+		sep = "\n\n"
+	}
+	sepRunes := utf8.RuneCountInString(sep)
+	if remaining <= sepRunes {
+		return base
+	}
+
+	lines := make([]string, len(choices))
+	totalRunes := sepRunes
+	for i, c := range choices {
+		lines[i] = fmt.Sprintf("%d. %s", i+1, c)
+		if i > 0 {
+			totalRunes++ // '\n'
+		}
+		totalRunes += utf8.RuneCountInString(lines[i])
+	}
+	if totalRunes <= remaining {
+		return base + sep + strings.Join(lines, "\n")
+	}
+
+	budget := remaining - sepRunes
+	var kept []string
+	used := 0
+	for i, line := range lines {
+		lineRunes := utf8.RuneCountInString(line)
+		addRunes := lineRunes
+		if len(kept) > 0 {
+			addRunes++ // '\n'
+		}
+		omittedAfter := len(lines) - (i + 1)
+		suffixRunes := 0
+		if omittedAfter > 0 {
+			suffixRunes = utf8.RuneCountInString(fmt.Sprintf("\n… and %d more", omittedAfter))
+		}
+		if used+addRunes+suffixRunes <= budget {
+			kept = append(kept, line)
+			used += addRunes
+			continue
+		}
+		break
+	}
+
+	// If no full lines fit, or only the last line overflows, truncate that next
+	// line with an ellipsis so the user sees as much of it as fits.
+	nextIdx := len(kept)
+	if nextIdx == 0 || nextIdx == len(lines)-1 {
+		prefix := ""
+		if len(kept) > 0 {
+			prefix = strings.Join(kept, "\n") + "\n"
+		}
+		remAfterNext := len(lines) - (nextIdx + 1)
+		tail := "…"
+		if remAfterNext > 0 {
+			tail = fmt.Sprintf("…\n… and %d more", remAfterNext)
+		}
+		avail := budget - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(tail)
+		minPrefixRunes := utf8.RuneCountInString(fmt.Sprintf("%d. ", nextIdx+1)) + 1
+		if avail >= minPrefixRunes {
+			return base + sep + prefix + truncateRunes(lines[nextIdx], avail) + tail
+		}
+	}
+
+	if len(kept) > 0 {
+		suffix := fmt.Sprintf("\n… and %d more", len(lines)-len(kept))
+		return base + sep + strings.Join(kept, "\n") + suffix
+	}
+
+	fallback := fmt.Sprintf("… (%d choices)", len(lines))
+	if utf8.RuneCountInString(fallback) <= budget {
+		return base + sep + fallback
+	}
+	if budget >= 1 {
+		return base + sep + "…"
+	}
+	return base
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	return string([]rune(s)[:maxRunes])
+}
+
 // formatAskResponded builds the edit shown after a choice is answered,
 // shortening the choice so the content fits Discord's message limit.
 func formatAskResponded(choice string) string {
@@ -326,6 +467,7 @@ func RenderInputNeeded(msg *messages.StructuredMessage, agentSlug, requestID str
 	if len(description) > maxEmbedDescriptionLength {
 		description = truncateForDiscord(description, maxEmbedDescriptionLength)
 	}
+	description = appendInputNeededChoices(description, msg, maxEmbedDescriptionLength)
 
 	embed := &discordgo.MessageEmbed{
 		Title:       fmt.Sprintf("Input Needed — %s", agentSlug),

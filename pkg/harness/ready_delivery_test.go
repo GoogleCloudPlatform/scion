@@ -142,6 +142,8 @@ func TestResolve_BuiltInNameWithoutDirKeepsBundleReady(t *testing.T) {
 		want := config.DefaultReadySpec(config.ReadyStrategyDelay)
 		if legacyHook[name] {
 			want = config.DefaultReadySpec(config.ReadyStrategyHook)
+		} else if name == "antigravity" {
+			want.PanePattern = config.AntigravityReadyPanePattern
 		}
 		if got := resolved.Harness.ReadySpec(); got != want {
 			t.Errorf("%s: ReadySpec() = %+v, want %+v", name, got, want)
@@ -167,6 +169,8 @@ func TestEffectiveConfig_ReadyFromBundleMatchesLegacyTable(t *testing.T) {
 		want := config.DefaultReadySpec(config.ReadyStrategyDelay)
 		if legacyHook[name] {
 			want = config.DefaultReadySpec(config.ReadyStrategyHook)
+		} else if name == "antigravity" {
+			want.PanePattern = config.AntigravityReadyPanePattern
 		}
 		if got := entry.ResolvedReady(); got != want {
 			t.Errorf("%s: ResolvedReady() = %+v, want %+v", name, got, want)

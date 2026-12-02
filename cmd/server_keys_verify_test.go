@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"entgo.io/ent/dialect"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
@@ -188,11 +189,13 @@ func TestServerKeysVerify_FailuresAreExit1WithPrivateReport(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = f.Close() }()
 	reasons := map[string]string{}
+	var order []string
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		var rec hub.VerifyFailure
 		require.NoError(t, json.Unmarshal(sc.Bytes(), &rec))
 		reasons[rec.ID] = rec.Reason
+		order = append(order, rec.ID)
 		assert.True(t, strings.HasPrefix(rec.Key, verifyKeyPrefix))
 		assert.NotContains(t, sc.Text(), "cmd-verify-synthetic", "the report never holds a payload")
 	}
@@ -203,6 +206,7 @@ func TestServerKeysVerify_FailuresAreExit1WithPrivateReport(t *testing.T) {
 		verifyIDLie:   secret.FailureDecrypt,
 		verifyIDEmpty: secret.FailurePlaintextNotAdmitted,
 	}, reasons)
+	assert.Equal(t, []string{verifyIDPlain, verifyIDV1, verifyIDLie, verifyIDEmpty}, order, "stored failures stream in ascending ID order")
 }
 
 // --report-file never overwrites: an existing file and a symlink (even a
@@ -382,11 +386,89 @@ func TestPrintKeysVerify_CountsOnly(t *testing.T) {
 	printKeysVerify(&b, hub.EncryptionVerifyReport{
 		AllowedSource: hub.VerifyAllowedFromPolicy, AllowedWriteKIDs: []string{"enc2"}, Scanned: 3, Passed: 1, Failed: 2,
 		FailedByReason: map[string]int{"v1": 2},
-		Failures:       []hub.VerifyFailure{{ID: verifyIDV1, Key: verifyKeyPrefix + "V1", Reason: "v1"}},
 	}, "/tmp/report.jsonl")
 	out := b.String()
 	assert.Contains(t, out, "failed by reason: v1=2")
-	assert.Contains(t, out, "Failing record identifiers: 1 written to /tmp/report.jsonl")
+	assert.Contains(t, out, "Failing record identifiers: 2 written to /tmp/report.jsonl")
 	assert.Contains(t, out, "Verify: FAILED")
 	assertNoVerifyIdentities(t, out)
 }
+
+// Streamed report files list stored secret failures (ascending ID) before
+// pending secret failures (ascending ID), and abandon removes a partially
+// written file if streaming fails before close.
+func TestServerKeysVerify_StreamedReportOrderAndAbandon(t *testing.T) {
+	home := keysTestEnv(t)
+	path := verifyKeyring(t)
+	// Stored failure has a high ID (ffff...) to confirm stored rows precede
+	// pending rows without a global re-sort. Seed the policy after planting
+	// pending rows so CreateOrReplacePendingSecret accepts plaintext fixtures.
+	storedID := "ffffffff-ffff-4fff-8fff-00000000c001"
+	dbPath := verifyDBFixture(t, home, []verifyRow{
+		{id: storedID, key: verifyKeyPrefix + "STORED_BAD", value: "cmd-verify-synthetic-plaintext"},
+	}, false)
+
+	// Add two failing pending secrets and then the encryption policy.
+	ctx := context.Background()
+	client, err := entc.OpenSQLite("file:"+dbPath, entc.PoolConfig{})
+	require.NoError(t, err)
+	cs := entadapter.NewCompositeStore(client)
+	for _, key := range []string{verifyKeyPrefix + "PENDING_A", verifyKeyPrefix + "PENDING_B"} {
+		_, err := cs.CreateOrReplacePendingSecret(ctx, &store.PendingSecret{
+			Key: key, SecretType: store.SecretTypeEnvironment,
+			Scope: store.ScopeUser, ScopeID: "cmd-verify-user",
+			ValueRef: "cmd-verify-synthetic-pending", ValueLen: 1,
+			AgentID: "agent-1", AgentSlug: "agent-1", ProjectID: "project-1", ProjectName: "project-1",
+		}, time.Now())
+		require.NoError(t, err)
+	}
+	applied, err := cs.UpdateEncryptionPolicy(ctx, 0, store.EncryptionPolicy{
+		Generation: 1, MinReaderVersion: store.EncryptionPolicyMinReaderVersion,
+		AllowedWriteKIDs: []string{"enc2"}, RequiredReadKIDs: []string{"enc2"}, State: store.EncryptionPolicyPrepared,
+	})
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.NoError(t, cs.Close())
+
+	reportPath := filepath.Join(t.TempDir(), "streamed.jsonl")
+	out, code, err := runKeys(t, "verify", "--keyring-file", path, "--db", dbPath, "--report-file", reportPath)
+	require.Error(t, err)
+	assert.Equal(t, keysExitFailure, code)
+	assert.Contains(t, out, "Failing record identifiers: 3 written to "+reportPath)
+	assertNoVerifyIdentities(t, out)
+
+	f, err := os.Open(reportPath)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	var recs []hub.VerifyFailure
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var rec hub.VerifyFailure
+		require.NoError(t, json.Unmarshal(sc.Bytes(), &rec))
+		recs = append(recs, rec)
+	}
+	require.NoError(t, sc.Err())
+	require.Len(t, recs, 3)
+	assert.False(t, recs[0].Pending)
+	assert.Equal(t, storedID, recs[0].ID)
+	assert.True(t, recs[1].Pending)
+	assert.True(t, recs[2].Pending)
+	assert.Less(t, recs[1].ID, recs[2].ID)
+
+	// If writing fails mid-stream, abandon removes the partial file.
+	partialPath := filepath.Join(t.TempDir(), "partial.jsonl")
+	rf, err := createVerifyReportFile(partialPath)
+	require.NoError(t, err)
+	require.NoError(t, rf.writeFailure(hub.VerifyFailure{ID: storedID, Key: "K", Reason: "plaintext"}))
+	rf.enc = json.NewEncoder(errWriter{err: os.ErrClosed})
+	err = rf.writeFailure(hub.VerifyFailure{ID: storedID, Key: "K2", Reason: "plaintext"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "writing --report-file")
+	rf.abandon()
+	_, statErr := os.Lstat(partialPath)
+	assert.True(t, os.IsNotExist(statErr), "an abandoned partial report file must be removed")
+}
+
+type errWriter struct{ err error }
+
+func (w errWriter) Write([]byte) (int, error) { return 0, w.err }

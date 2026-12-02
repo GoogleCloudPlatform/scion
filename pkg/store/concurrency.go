@@ -370,6 +370,16 @@ const (
 	// ensuring at most one replica scans for missing/incomplete seeds at a time.
 	LockUsageGroupSeedReconcile AdvisoryLockKey = 0x5C10003A
 
+	// LockDeletionHoldRetry guards the 1-minute deletion custody-hold retry
+	// singleton ("deletion-hold-retry", ptone/scion#9254), ensuring at most
+	// one replica re-dispatches held agent deletes per tick.
+	LockDeletionHoldRetry AdvisoryLockKey = 0x5C10003B
+
+	// LockAnalyticsExport guards the periodic Hub-to-object-storage analytics
+	// export singleton ("analytics-export", ptone/scion#9262), ensuring at most
+	// one replica exports batches and advances export cursors per tick.
+	LockAnalyticsExport AdvisoryLockKey = 0x5C10003C
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid
@@ -439,6 +449,23 @@ const (
 	// ExecuteUsageGroupEpisodeSeedPass. In the per-object range; not taken
 	// through AdvisoryLocker.
 	LockUsageGroupEpisode AdvisoryLockKey = 0x5C10100C
+
+	// LockJiraASAMutation is the CLASS ID for per-ASA credential and row
+	// mutation serialization (ptone/scion#10054, Phase A2): taken through
+	// AdvisoryLocker.TryAdvisoryLockObject(ctx, LockJiraASAMutation,
+	// StableProjectHash(asaID)) by PUT and DELETE handlers across Hub replicas
+	// so secret writes/deletes and row OCC checks/deletes cannot interleave.
+	LockJiraASAMutation AdvisoryLockKey = 0x5C10100D
+
+	// LockTrajectoryGeneration is the CLASS ID for per-generation snapshot/export
+	// metadata consistency serialization (ptone/scion#10613): a transaction-scoped
+	// pg_advisory_xact_lock(classid, objid) with objid derived from
+	// (agent_id, run_id, harness, native_relative_path, generation), taken by
+	// PrepareTrajectorySegment so concurrent prepares for the same generation
+	// cannot record inconsistent artifact_size, artifact_sha256, or
+	// snapshot_method under PostgreSQL READ COMMITTED. In the per-object range;
+	// not taken through AdvisoryLocker.
+	LockTrajectoryGeneration AdvisoryLockKey = 0x5C10100E
 )
 
 // AdvisoryLocker is implemented by backends that can take a cluster-wide

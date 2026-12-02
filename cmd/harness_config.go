@@ -326,8 +326,37 @@ func harnessConfigSyncArgs(cmd *cobra.Command, args []string) error {
 	return err
 }
 
+// harnessConfigSyncPathSource reports whether arg names a harness-config
+// directory by path rather than by bare name: "." or "..", an absolute path,
+// or one containing a path separator such as ./name. For a path it loads and
+// validates the directory with config.LoadHarnessConfigDir.
+func harnessConfigSyncPathSource(arg string) (hcDir *config.HarnessConfigDir, isPath bool, err error) {
+	if !isSyncPathArg(arg) {
+		return nil, false, nil
+	}
+	abs, err := filepath.Abs(arg)
+	if err != nil {
+		return nil, true, fmt.Errorf("cannot resolve harness-config path %q: %w", arg, err)
+	}
+	hcDir, err = config.LoadHarnessConfigDir(abs)
+	if err != nil {
+		return nil, true, err
+	}
+	return hcDir, true, nil
+}
+
+// checkDerivedHarnessConfigName refuses a Hub name derived from a
+// harness-config directory that cannot serve as a harness-config name
+// (empty or no usable characters).
+func checkDerivedHarnessConfigName(hcDir *config.HarnessConfigDir) error {
+	if hcDir.Name == "" || api.Slugify(hcDir.Name) == "" {
+		return newUsageError("cannot derive a harness-config name from directory %s; set one with --name", hcDir.Path)
+	}
+	return nil
+}
+
 var harnessConfigSyncCmd = &cobra.Command{
-	Use:   "sync <name>",
+	Use:   "sync <name-or-path>",
 	Short: "Sync a local harness-config to the Hub",
 	Long: `Uploads a local harness-config directory to the Hub for use by remote Runtime Brokers.
 
@@ -337,7 +366,27 @@ the global scope (requires hub admin rights). Root --global both reads from the
 global directory (~/.scion/harness-configs) and targets the global Hub scope;
 --global conflicts with --scope project.
 An existing config with the same name in the target scope is updated to mirror
-the local directory: files deleted locally are removed from the Hub.`,
+the local directory: files deleted locally are removed from the Hub.
+
+The harness-config may also be given as a directory path: . or .., an absolute
+path, or one containing a path separator (such as ./name). The directory is
+validated and synced as is, and the Hub name defaults to config.yaml's name
+field or the directory's base name (--name overrides it). An argument containing
+a separator is therefore read relative to the current directory, not looked up
+in the harness-configs directories.
+
+Examples:
+  # Sync a local harness-config by name (project scope by default)
+  scion harness-config sync my-claude
+
+  # Sync a harness-config directory by path
+  scion harness-config sync ./harness-configs/my-claude
+
+  # Sync the harness-config in the current directory
+  scion harness-config sync .
+
+  # Sync with a different name on the Hub
+  scion harness-config sync ./harness-configs/my-claude --name team-claude`,
 	Args: harnessConfigSyncArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		rawScope, _ := cmd.Flags().GetString("scope")
@@ -346,14 +395,34 @@ the local directory: files deleted locally are removed from the Hub.`,
 			return err
 		}
 
-		name := args[0]
+		hubName, _ := cmd.Flags().GetString("name")
 
-		gp := localProjectDir()
-
-		// Find the local harness-config
-		hcDir, err := config.FindHarnessConfigDir(name, gp)
+		// A directory path argument is resolved and validated before contacting
+		// the Hub, so a bad path, invalid config.yaml, or unusable derived name
+		// fails fast.
+		hcDir, isPath, err := harnessConfigSyncPathSource(args[0])
 		if err != nil {
-			return fmt.Errorf("harness-config %q not found: %w", name, err)
+			return err
+		}
+		if isPath {
+			if hubName == "" {
+				if err := checkDerivedHarnessConfigName(hcDir); err != nil {
+					return err
+				}
+				hubName = hcDir.Name
+			}
+		} else {
+			name := args[0]
+			gp := localProjectDir()
+
+			// Find the local harness-config
+			hcDir, err = config.FindHarnessConfigDir(name, gp)
+			if err != nil {
+				return fmt.Errorf("harness-config %q not found: %w", name, err)
+			}
+			if hubName == "" {
+				hubName = name
+			}
 		}
 
 		hubCtx, err := requireHubWith(projectPath, destScope != "project")
@@ -362,20 +431,18 @@ the local directory: files deleted locally are removed from the Hub.`,
 		}
 		PrintUsingHub(hubCtx.Endpoint)
 
-		hubName, _ := cmd.Flags().GetString("name")
-		if hubName == "" {
-			hubName = name
-		}
-
 		return syncLocalHarnessConfigToHubScope(hubCtx, hubName, hcDir.Path, hcDir.Config.Harness, destScope)
 	},
 }
 
 var harnessConfigPushCmd = &cobra.Command{
-	Use:   "push <name>",
+	Use:   "push <name-or-path>",
 	Short: "Push a local harness-config to the Hub (alias for sync)",
-	Args:  harnessConfigSyncArgs,
-	RunE:  harnessConfigSyncCmd.RunE,
+	Long: `Push a local harness-config to the Hub. This is an alias for 'sync'.
+
+The harness-config may also be given as a directory path; see 'scion harness-config sync --help'.`,
+	Args: harnessConfigSyncArgs,
+	RunE: harnessConfigSyncCmd.RunE,
 }
 
 var harnessConfigPullCmd = &cobra.Command{

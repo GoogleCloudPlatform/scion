@@ -620,6 +620,59 @@ func TestMessageLog_Broadcast_NoRecipients_SummaryIsRecord(t *testing.T) {
 	assert.Equal(t, "broadcast message published", recs[0]["msg"])
 }
 
+// Regression test for ptone/scion#10624: a large broadcast body must never
+// emit an unbounded message_content log line (either in the broadcast summary
+// or in per-recipient delivery records).
+func TestMessageLog_Broadcast_LargeBodyBounded(t *testing.T) {
+	const (
+		maxLogLineBytes = 4096
+		sentinel        = "BROADCAST_TAIL_SENTINEL_NEVER_LOGGED"
+	)
+	largeBody := strings.Repeat("a", 256*1024-len(sentinel)) + sentinel
+
+	assertBounded := func(t *testing.T, buf *syncBuffer) {
+		t.Helper()
+		raw := strings.TrimSpace(buf.String())
+		require.NotEmpty(t, raw)
+		lines := strings.Split(raw, "\n")
+		for i, line := range lines {
+			assert.LessOrEqual(t, len(line), maxLogLineBytes, "log line %d length %d exceeds bound %d", i, len(line), maxLogLineBytes)
+			assert.NotContains(t, line, sentinel, "log line %d leaked untruncated message tail", i)
+			assert.NotContains(t, line, largeBody, "log line %d leaked full message body", i)
+		}
+		entries := messageLogEntries(t, buf)
+		summary := findMessageLogEntry(t, entries, "broadcast message published")
+		assert.Equal(t, true, summary["message_content_truncated"])
+		assert.EqualValues(t, len(largeBody), summary["message_content_len"])
+	}
+
+	t.Run("no recipients", func(t *testing.T) {
+		srv, s := testServer(t)
+		projectID, _ := setupGroupTest(t, s, "10624-bcast-none", map[string]string{
+			"bcast-stopped": string(state.PhaseStopped),
+		})
+		srv.SetDispatcher(&brokerMockDispatcher{})
+		logger, buf := newJSONMessageLogger()
+		srv.SetMessageLogger(logger)
+
+		postBroadcast(t, srv, projectID, largeBody)
+		assertBounded(t, buf)
+	})
+
+	t.Run("running recipient direct fan-out", func(t *testing.T) {
+		srv, s := testServer(t)
+		projectID, _ := setupGroupTest(t, s, "10624-bcast-run", map[string]string{
+			"bcast-running": string(state.PhaseRunning),
+		})
+		srv.SetDispatcher(&brokerMockDispatcher{})
+		logger, buf := newJSONMessageLogger()
+		srv.SetMessageLogger(logger)
+
+		postBroadcast(t, srv, projectID, largeBody)
+		assertBounded(t, buf)
+	})
+}
+
 // Broadcast through the broker proxy: one record per recipient from the
 // proxy's delivery; the summary is an event.
 func TestMessageLog_BroadcastProxy_RecordPerRecipient(t *testing.T) {

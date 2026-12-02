@@ -24,8 +24,10 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -117,11 +119,11 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "sourceUrl is required", nil)
 		return
 	}
-	// Skills are only resolvable from GitHub, so anything else is a mistake or an
-	// attack. config.IsRemoteURI is deliberately not used here: it also admits
-	// rclone connection strings (":local:/" would have the hub copy its own
-	// filesystem) and bare http:// URLs (an SSRF vector against hub-internal
-	// hosts). Neither can ever yield a usable skill URI.
+	// Skills are only resolvable from supported SCM web hosts, so anything else
+	// is a mistake or an attack. config.IsRemoteURI is deliberately not used
+	// here: it also admits rclone connection strings (":local:/" would have the
+	// hub copy its own filesystem) and bare http:// URLs (an SSRF vector against
+	// hub-internal hosts). Neither can ever yield a usable skill URI.
 	//
 	// The host check is also load-bearing for not echoing credentials. A
 	// pasted credential written with a confused delimiter lands in the host
@@ -129,15 +131,19 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 	// (a parse error, or Host "github.com:<digits>" for an all-digit one), and
 	// "https://github.com:SECRET@other.example/..." moves the real host after
 	// the '@'. The check rejects these before base is built, logged or echoed:
-	// only a host equal to "github.com" under strings.EqualFold (any case, no
-	// port) gets through, and userinfo is dropped below. Do not widen it (a
-	// host allowlist, a pattern, other forges). If it is replaced or widened,
-	// for example by a shared source-URL validator, whoever lands second must
-	// re-derive the skills-discover rows of the shared URL redaction table
-	// (pkg/util/urlredact) against the new check and update their expected
-	// values; moving this comment is not enough.
+	// LookupWebHost matches u.Host (exact built-in web host, any case, no port)
+	// and userinfo is dropped below. With scm.multi_provider disabled, only
+	// github.com is accepted (byte-identical to main). If this span changes,
+	// keep pkg/util/urlredact/hub_skills_discover_copy_test.go in sync.
+	multiProvider := s.experimentEnabled(experiments.SCMMultiProvider)
 	u, parseErr := url.Parse(req.SourceURL)
-	if parseErr != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") {
+	if parseErr != nil || u.Scheme != "https" || u.Opaque != "" {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"sourceUrl must be an https://github.com/... URL", nil)
+		return
+	}
+	hostEntry, hostOK := scm.DefaultHostTable().LookupWebHost(u.Host)
+	if !hostOK || (!multiProvider && hostEntry.Provider != scm.GitHub) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			"sourceUrl must be an https://github.com/... URL", nil)
 		return
@@ -145,10 +151,10 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 
 	// Canonicalize before anything downstream sees the URL:
 	//
-	//   - Lowercase the host. The gate above is case-insensitive (hostnames are),
-	//     but config.DetectRemoteType matches "github.com" exactly, so a
-	//     "https://GitHub.com/..." URL would otherwise sail past this check and
-	//     die later with a generic fetch error.
+	//   - Lowercase the host via hostEntry.WebHost so downstream host matching
+	//     always sees the canonical lowercase host. For Azure DevOps (including
+	//     legacy *.visualstudio.com URLs), canonicalize via scm.ParseRemote and
+	//     keep only validated path/version query parameters.
 	//   - Split off a ?token=SECRET_NAME suffix. A skill URI may name the secret
 	//     used to resolve it, but discoverResourceDirs builds child URLs by plain
 	//     concatenation ("<sourceURL>/<child>"), which would bury the query
@@ -156,8 +162,8 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 	//     skill below. It is also irrelevant to the fetch itself, which
 	//     authenticates from project credentials, so the fetch gets the bare URL.
 	//     Only the supported query parameter (token) is kept; every other
-	//     parameter is dropped here, so nothing else the caller put in the
-	//     query is copied onto the returned URIs.
+	//     parameter (including GitLab's ?ref_type=heads|tags) is dropped here, so
+	//     nothing else the caller put in the query is copied onto the returned URIs.
 	//   - Drop any #fragment, for the same concatenation reason: ".../skills#notes"
 	//     would yield child URLs like ".../skills#notes/alpha-skill".
 	//   - Drop any userinfo. "https://x-access-token:SECRET@github.com/..." parses
@@ -182,26 +188,70 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 	if hasToken {
 		tokenSuffix = "?token=" + tokenName
 	}
-	u.Host = "github.com"
 	u.User = nil
-	u.RawQuery = ""
 	// A bare trailing '?' (".../skills?" or ".../skills?#notes") parses with an
 	// empty RawQuery but ForceQuery set, and u.String() would still write the
 	// '?': base and every child URL would carry it.
 	u.ForceQuery = false
 	u.Fragment = ""
+	if hostEntry.Provider == scm.AzureDevOps {
+		if repo, rerr := scm.ParseRemote("https://"+strings.ToLower(u.Hostname())+u.EscapedPath(), scm.DefaultHostTable()); rerr == nil && repo.Provider == scm.AzureDevOps && len(repo.Path) == 3 {
+			u.Host = hostEntry.WebHost
+			u.Path = "/" + repo.Path[0] + "/" + repo.Path[1] + "/_git/" + repo.Path[2]
+			u.RawPath = ""
+		} else {
+			u.Host = hostEntry.WebHost
+		}
+		cleanQuery := url.Values{}
+		if u.RawQuery != "" && !strings.Contains(u.RawQuery, ";") {
+			if q, qerr := url.ParseQuery(u.RawQuery); qerr == nil {
+				if p := q.Get("path"); p != "" {
+					cleanQuery.Set("path", p)
+				}
+				if v := q.Get("version"); v != "" {
+					cleanQuery.Set("version", v)
+				}
+			}
+		}
+		u.RawQuery = cleanQuery.Encode()
+	} else {
+		u.Host = hostEntry.WebHost
+		u.RawQuery = ""
+	}
 	base := u.String()
 
-	// api.NormalizeSkillURI requires the /tree/<ref>/ path form. A bare-repo URL
-	// ("https://github.com/acme/repo") would pass the host check, trigger a full
-	// tarball fetch, and then fail normalization for every child — surfacing as a
-	// misleading "no skills found" for a repo that plainly has skills. Reject it
-	// up front with an actionable message instead.
-	if !strings.Contains(u.Path, "/tree/") {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-			"sourceUrl must point to a directory in a GitHub repository "+
-				"(e.g. https://github.com/org/repo/tree/main/skills)", nil)
-		return
+	// Require a directory ref form so bare-repo URLs fail up front with an
+	// actionable message instead of triggering a full archive fetch and failing
+	// child normalization.
+	switch hostEntry.Provider {
+	case scm.GitHub:
+		if !strings.Contains(u.Path, "/tree/") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				"sourceUrl must point to a directory in a GitHub repository "+
+					"(e.g. https://github.com/org/repo/tree/main/skills)", nil)
+			return
+		}
+	case scm.GitLab:
+		if !strings.Contains(u.Path, "/-/tree/") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				"sourceUrl must point to a directory in a GitLab repository "+
+					"(e.g. https://gitlab.com/group/project/-/tree/main/skills)", nil)
+			return
+		}
+	case scm.AzureDevOps:
+		if !strings.Contains(u.Path, "/_git/") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				"sourceUrl must point to a directory in an Azure DevOps repository "+
+					"(e.g. https://dev.azure.com/org/project/_git/repo?path=/skills&version=GBmain)", nil)
+			return
+		}
+	case scm.Bitbucket:
+		if !strings.Contains(u.Path, "/src/") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				"sourceUrl must point to a directory in a Bitbucket repository "+
+					"(e.g. https://bitbucket.org/workspace/repo/src/main/skills)", nil)
+			return
+		}
 	}
 
 	cachePath, err := s.fetchRemoteForImport(ctx, store.TemplateScopeProject, req.ProjectID, base)
@@ -211,9 +261,9 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 		if errors.As(err, &ife) {
 			kind = string(ife.Kind)
 		} else {
-			var ghe *githubfetch.Error
-			if errors.As(err, &ghe) {
-				kind = string(ghe.Kind)
+			var scme *scmfetch.Error
+			if errors.As(err, &scme) {
+				kind = string(scme.Kind)
 			}
 		}
 		s.resourceLog.Warn("skill discovery fetch failed",
@@ -257,19 +307,32 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 		// normalizing first and appending gives the same URI as normalizing
 		// the URI with the suffix.
 		candidate := api.SkillURIWithoutQuery(d.sourceURL)
+		if hostEntry.Provider == scm.AzureDevOps {
+			// ADO encodes the skill path and ref in ?path=...&version=...;
+			// base already stripped token and all other caller query params.
+			candidate = d.sourceURL
+		}
 		uri, normErr := discoverNormalizeSkillURI(candidate)
 		if normErr != nil {
-			// Defence in depth. The /tree/ check above means a well-formed GitHub
-			// URL should always normalize, so this branch is not reachable from
-			// validated input — but a directory whose URL cannot be expressed as a
-			// skill URI is not addressable and so cannot be added. Drop it rather
-			// than failing the whole discovery.
+			// Defence in depth. The registry check above means a well-formed
+			// SCM directory URL should always normalize, so this branch is
+			// not reachable from validated input — but a directory whose URL
+			// cannot be expressed as a skill URI is not addressable and so
+			// cannot be added. Drop it rather than failing the whole discovery.
 			s.resourceLog.Warn("skipping discovered skill with unnormalizable URI",
-				"sourceURL", candidate, "error", normErr)
+				"sourceURL", api.SkillURIWithoutQuery(candidate), "error", normErr)
 			droppedNames = append(droppedNames, d.name)
 			continue
 		}
-		skills = append(skills, DiscoveredSkill{URI: uri + tokenSuffix, Name: d.name})
+		fullURI := uri
+		if hasToken {
+			if strings.Contains(uri, "?") {
+				fullURI = uri + "&token=" + tokenName
+			} else {
+				fullURI = uri + tokenSuffix
+			}
+		}
+		skills = append(skills, DiscoveredSkill{URI: fullURI, Name: d.name})
 	}
 
 	if len(skills) == 0 {

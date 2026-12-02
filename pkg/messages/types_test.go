@@ -16,8 +16,10 @@ package messages
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestValidateType(t *testing.T) {
@@ -695,5 +697,399 @@ func TestMentionedUserIDs_JSONIgnored(t *testing.T) {
 	}
 	if len(decoded.MentionedUserIDs) != 0 {
 		t.Fatalf("decoded MentionedUserIDs = %v; want empty", decoded.MentionedUserIDs)
+	}
+}
+
+func TestLogAttrs_TruncatesLargeMessageContent(t *testing.T) {
+	const maxBound = 1024
+	const suffix = "...[truncated]"
+
+	attrsMap := func(attrs []any) map[string]any {
+		kv := make(map[string]any, len(attrs)/2)
+		for i := 0; i+1 < len(attrs); i += 2 {
+			if k, ok := attrs[i].(string); ok {
+				kv[k] = attrs[i+1]
+			}
+		}
+		return kv
+	}
+
+	t.Run("at bound is kept verbatim", func(t *testing.T) {
+		body := strings.Repeat("a", maxBound)
+		m := &StructuredMessage{
+			Version:   Version,
+			Sender:    "user:alice",
+			Recipient: "agent:dev",
+			Msg:       body,
+			Type:      TypeInstruction,
+		}
+		kv := attrsMap(m.LogAttrs())
+		if got, _ := kv["message_content"].(string); got != body {
+			t.Fatalf("message_content len = %d, want exact %d", len(got), len(body))
+		}
+		if _, hasTrunc := kv["message_content_truncated"]; hasTrunc {
+			t.Errorf("message_content_truncated should be omitted when within bound")
+		}
+		if _, hasLen := kv["message_content_len"]; hasLen {
+			t.Errorf("message_content_len should be omitted when within bound")
+		}
+	})
+
+	t.Run("large 1 MiB body is bounded and drops tail", func(t *testing.T) {
+		const sentinel = "TAIL_SENTINEL_MUST_NOT_APPEAR"
+		body := strings.Repeat("a", 1024*1024-len(sentinel)) + sentinel
+		m := &StructuredMessage{
+			Version:     Version,
+			Sender:      "user:alice",
+			Recipient:   "all",
+			Msg:         body,
+			Type:        TypeInstruction,
+			Broadcasted: true,
+		}
+		kv := attrsMap(m.LogAttrs())
+		got, ok := kv["message_content"].(string)
+		if !ok {
+			t.Fatalf("message_content missing or non-string: %T", kv["message_content"])
+		}
+		if len(got) > maxBound+len(suffix) {
+			t.Fatalf("message_content len = %d exceeds bound %d", len(got), maxBound+len(suffix))
+		}
+		if strings.Contains(got, sentinel) {
+			t.Errorf("message_content must not contain tail sentinel")
+		}
+		if !strings.HasSuffix(got, suffix) {
+			t.Errorf("message_content = %q, want suffix %q", got[max(0, len(got)-32):], suffix)
+		}
+		if kv["message_content_truncated"] != true {
+			t.Errorf("message_content_truncated = %v, want true", kv["message_content_truncated"])
+		}
+		if kv["message_content_len"] != len(body) {
+			t.Errorf("message_content_len = %v, want %d", kv["message_content_len"], len(body))
+		}
+	})
+
+	t.Run("multi-byte UTF-8 rune boundary preserved", func(t *testing.T) {
+		// 3-byte UTF-8 runes crossing the 1024-byte boundary (1024 % 3 == 1).
+		body := strings.Repeat("世", maxBound)
+		m := &StructuredMessage{
+			Version:   Version,
+			Sender:    "user:alice",
+			Recipient: "agent:dev",
+			Msg:       body,
+			Type:      TypeInstruction,
+		}
+		kv := attrsMap(m.LogAttrs())
+		got, _ := kv["message_content"].(string)
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncated message_content is not valid UTF-8")
+		}
+		if len(got) > maxBound+len(suffix) {
+			t.Fatalf("message_content len = %d exceeds bound %d", len(got), maxBound+len(suffix))
+		}
+		if kv["message_content_truncated"] != true {
+			t.Errorf("message_content_truncated = %v, want true", kv["message_content_truncated"])
+		}
+		if kv["message_content_len"] != len(body) {
+			t.Errorf("message_content_len = %v, want %d", kv["message_content_len"], len(body))
+		}
+	})
+}
+
+func TestTruncateLogContent(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		maxBytes int
+		want     string
+	}{
+		{
+			name:     "shorter than maxBytes returned unchanged",
+			input:    "hello",
+			maxBytes: 10,
+			want:     "hello",
+		},
+		{
+			name:     "equal to maxBytes returned unchanged",
+			input:    "hello",
+			maxBytes: 5,
+			want:     "hello",
+		},
+		{
+			name:     "empty string with zero maxBytes returned unchanged",
+			input:    "",
+			maxBytes: 0,
+			want:     "",
+		},
+		{
+			name:     "non-empty string with zero maxBytes returns suffix",
+			input:    "hello",
+			maxBytes: 0,
+			want:     logContentTruncatedSuffix,
+		},
+		{
+			name:     "negative maxBytes returns suffix",
+			input:    "hello",
+			maxBytes: -5,
+			want:     logContentTruncatedSuffix,
+		},
+		{
+			name:     "ascii truncated at maxBytes",
+			input:    "hello world",
+			maxBytes: 5,
+			want:     "hello" + logContentTruncatedSuffix,
+		},
+		{
+			name:     "utf8 cut backs up to rune boundary",
+			input:    "世世世", // 9 bytes (3 bytes per rune)
+			maxBytes: 4,     // mid-rune; should back up to 3
+			want:     "世" + logContentTruncatedSuffix,
+		},
+		{
+			name:     "utf8 cut smaller than first rune",
+			input:    "世a", // first rune is 3 bytes
+			maxBytes: 2,
+			want:     logContentTruncatedSuffix,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateLogContent(tc.input, tc.maxBytes)
+			if got != tc.want {
+				t.Errorf("truncateLogContent(%q, %d) = %q, want %q", tc.input, tc.maxBytes, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("truncateLogContent(%q, %d) produced invalid UTF-8: %q", tc.input, tc.maxBytes, got)
+			}
+		})
+	}
+}
+
+func TestLogAttrs_BoundsAttributesAndMetadata(t *testing.T) {
+	const (
+		sentinel  = "TAIL_SENTINEL_NEVER_LOGGED"
+		suffix    = "...[truncated]"
+		keySuffix = "_trunc"
+	)
+
+	attrsToPairs := func(attrs []any) ([]string, map[string]any) {
+		keys := make([]string, 0, len(attrs)/2)
+		kv := make(map[string]any, len(attrs)/2)
+		for i := 0; i+1 < len(attrs); i += 2 {
+			if k, ok := attrs[i].(string); ok {
+				keys = append(keys, k)
+				kv[k] = attrs[i+1]
+			}
+		}
+		return keys, kv
+	}
+
+	t.Run("short values and metadata kept verbatim", func(t *testing.T) {
+		m := &StructuredMessage{
+			Version:        Version,
+			Sender:         "user:alice",
+			SenderID:       "user-1",
+			Recipient:      "agent:dev",
+			RecipientID:    "agent-1",
+			Recipients:     "group[agent:dev,agent:qa]",
+			Channel:        "web",
+			ConversationID: "conv-1",
+			Msg:            "short body",
+			Type:           TypeInstruction,
+			Metadata: map[string]string{
+				"source": "cli",
+				"tag":    "v1",
+			},
+		}
+		_, kv := attrsToPairs(m.LogAttrs())
+		if kv["sender"] != "user:alice" || kv["sender_id"] != "user-1" ||
+			kv["recipient"] != "agent:dev" || kv["recipient_id"] != "agent-1" ||
+			kv["recipients"] != "group[agent:dev,agent:qa]" ||
+			kv["channel"] != "web" || kv["conversation_id"] != "conv-1" ||
+			kv["msg_type"] != TypeInstruction ||
+			kv["meta_source"] != "cli" || kv["meta_tag"] != "v1" {
+			t.Fatalf("short attributes should be verbatim, got %v", kv)
+		}
+		if _, hasTrunc := kv["meta_truncated"]; hasTrunc {
+			t.Errorf("meta_truncated should be omitted when within total bound")
+		}
+		if _, hasOmitted := kv["meta_omitted_count"]; hasOmitted {
+			t.Errorf("meta_omitted_count should be omitted when within total bound")
+		}
+	})
+
+	t.Run("exact per-attribute and total bounds kept verbatim", func(t *testing.T) {
+		exactVal := strings.Repeat("a", MaxLogAttrValueBytes)
+		exactKey := strings.Repeat("k", MaxLogAttrKeyBytes)
+		m := &StructuredMessage{
+			Version:   Version,
+			Sender:    exactVal,
+			Recipient: exactVal,
+			Type:      TypeInstruction,
+			Msg:       "ok",
+			Metadata: map[string]string{
+				exactKey: exactVal,
+			},
+		}
+		_, kv := attrsToPairs(m.LogAttrs())
+		if kv["sender"] != exactVal {
+			t.Errorf("sender at exact bound should be verbatim, got len %d", len(kv["sender"].(string)))
+		}
+		if kv["meta_"+exactKey] != exactVal {
+			t.Errorf("meta key/value at exact bound should be verbatim")
+		}
+		if _, hasTrunc := kv["meta_truncated"]; hasTrunc {
+			t.Errorf("meta_truncated should be omitted when within total bound")
+		}
+	})
+
+	cases := []struct {
+		name                 string
+		msg                  *StructuredMessage
+		wantTruncatedKey     string
+		wantTruncatedMetaKey bool
+		wantMetaTruncated    bool
+		wantMinOmitted       int
+		checkTotalMetaCap    bool
+	}{
+		{
+			name: "oversized non-content string fields are bounded",
+			msg: &StructuredMessage{
+				Version:        Version,
+				Sender:         strings.Repeat("s", 1024) + sentinel,
+				SenderID:       strings.Repeat("i", 1024) + sentinel,
+				Recipient:      strings.Repeat("r", 1024) + sentinel,
+				RecipientID:    strings.Repeat("d", 1024) + sentinel,
+				Recipients:     strings.Repeat("g", 1024) + sentinel,
+				Channel:        strings.Repeat("c", 1024) + sentinel,
+				ConversationID: strings.Repeat("v", 1024) + sentinel,
+				Type:           strings.Repeat("t", 1024) + sentinel,
+				Msg:            "ok",
+			},
+		},
+		{
+			name: "oversized metadata value is bounded and drops tail",
+			msg: &StructuredMessage{
+				Version:   Version,
+				Sender:    "user:alice",
+				Recipient: "agent:dev",
+				Type:      TypeInstruction,
+				Msg:       "ok",
+				Metadata: map[string]string{
+					"payload": strings.Repeat("x", 4096) + sentinel,
+				},
+			},
+			wantTruncatedKey: "meta_payload",
+		},
+		{
+			name: "oversized metadata key is bounded and drops tail",
+			msg: &StructuredMessage{
+				Version:   Version,
+				Sender:    "user:alice",
+				Recipient: "agent:dev",
+				Type:      TypeInstruction,
+				Msg:       "ok",
+				Metadata: map[string]string{
+					strings.Repeat("k", 512) + sentinel: "val",
+				},
+			},
+			wantTruncatedMetaKey: true,
+		},
+		{
+			name: "multi-byte UTF-8 metadata key and value stay valid UTF-8",
+			msg: &StructuredMessage{
+				Version:   Version,
+				Sender:    strings.Repeat("世", 200),
+				Recipient: "agent:dev",
+				Type:      TypeInstruction,
+				Msg:       "ok",
+				Metadata: map[string]string{
+					strings.Repeat("鍵", 100): strings.Repeat("値", 200),
+				},
+			},
+		},
+		{
+			name: "many metadata entries hit total cap and emit truncation marker",
+			msg: func() *StructuredMessage {
+				meta := make(map[string]string, 40)
+				for i := 0; i < 40; i++ {
+					meta[fmt.Sprintf("key_%02d", i)] = strings.Repeat("v", 200)
+				}
+				return &StructuredMessage{
+					Version:   Version,
+					Sender:    "user:alice",
+					Recipient: "agent:dev",
+					Type:      TypeInstruction,
+					Msg:       "ok",
+					Metadata:  meta,
+				}
+			}(),
+			wantMetaTruncated: true,
+			wantMinOmitted:    1,
+			checkTotalMetaCap: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			keys, kv := attrsToPairs(tc.msg.LogAttrs())
+			metaBytes := 0
+			for _, k := range keys {
+				if !utf8.ValidString(k) {
+					t.Errorf("key %q is not valid UTF-8", k)
+				}
+				if strings.Contains(k, sentinel) {
+					t.Errorf("key %q leaked sentinel", k)
+				}
+				v := kv[k]
+				s, isStr := v.(string)
+				if isStr {
+					if !utf8.ValidString(s) {
+						t.Errorf("value for %q is not valid UTF-8", k)
+					}
+					if strings.Contains(s, sentinel) {
+						t.Errorf("value for %q leaked sentinel", k)
+					}
+					if k != "message_content" && len(s) > MaxLogAttrValueBytes+len(suffix) {
+						t.Errorf("value for %q has len %d, exceeds bound %d", k, len(s), MaxLogAttrValueBytes+len(suffix))
+					}
+				}
+				if strings.HasPrefix(k, "meta_") && k != "meta_truncated" && k != "meta_omitted_count" {
+					if len(k) > len("meta_")+MaxLogAttrKeyBytes+len(keySuffix) {
+						t.Errorf("meta key %q has len %d, exceeds bound %d", k, len(k), len("meta_")+MaxLogAttrKeyBytes+len(keySuffix))
+					}
+					if strings.ContainsAny(k, ".[]") {
+						t.Errorf("meta key %q contains characters unsafe for structured log backends", k)
+					}
+					if tc.wantTruncatedMetaKey && !strings.HasSuffix(k, keySuffix) {
+						t.Errorf("truncated meta key %q does not end with %q", k, keySuffix)
+					}
+					if isStr {
+						metaBytes += len(k) + len(s)
+					}
+				}
+			}
+			if tc.wantTruncatedKey != "" {
+				got, ok := kv[tc.wantTruncatedKey].(string)
+				if !ok {
+					t.Fatalf("expected key %q in LogAttrs", tc.wantTruncatedKey)
+				}
+				if !strings.HasSuffix(got, suffix) {
+					t.Errorf("%q = %q, want suffix %q", tc.wantTruncatedKey, got, suffix)
+				}
+			}
+			if tc.wantMetaTruncated {
+				if kv["meta_truncated"] != true {
+					t.Errorf("meta_truncated = %v, want true", kv["meta_truncated"])
+				}
+				omitted, ok := kv["meta_omitted_count"].(int)
+				if !ok || omitted < tc.wantMinOmitted {
+					t.Errorf("meta_omitted_count = %v, want >= %d", kv["meta_omitted_count"], tc.wantMinOmitted)
+				}
+			}
+			if tc.checkTotalMetaCap && metaBytes > MaxLogMetaTotalBytes {
+				t.Errorf("total meta bytes = %d, exceeds MaxLogMetaTotalBytes (%d)", metaBytes, MaxLogMetaTotalBytes)
+			}
+		})
 	}
 }

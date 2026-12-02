@@ -616,7 +616,10 @@ func (s *Server) reconcileMissingAgents(ctx context.Context, brokerID string, pr
 		if report.present[a.ID] || report.unresolvedSlugs[a.Slug] {
 			continue
 		}
-		if reincarnationInFlight(a) || s.lifecycleOps.active(a.ID) {
+		if reincarnationInFlight(a) || s.lifecycleOps.active(a.ID) ||
+			a.DeletionState == store.DeletionStateDeleting ||
+			a.DeletionState == store.DeletionStateFinalizing ||
+			a.DeletionState == store.DeletionStateHeld {
 			continue
 		}
 		target := reconcileTarget(a, hb, flat)
@@ -725,7 +728,10 @@ func (s *Server) reconcileExecAgentNotFound(ctx context.Context, observed *store
 	if observed == nil || observed.Phase != string(state.PhaseRunning) || observed.RuntimeBrokerID == "" {
 		return
 	}
-	if reincarnationInFlight(observed) || s.lifecycleOps.active(observed.ID) {
+	if reincarnationInFlight(observed) || s.lifecycleOps.active(observed.ID) ||
+		observed.DeletionState == store.DeletionStateDeleting ||
+		observed.DeletionState == store.DeletionStateFinalizing ||
+		observed.DeletionState == store.DeletionStateHeld {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), execReconcileTimeout)

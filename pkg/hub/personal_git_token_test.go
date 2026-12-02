@@ -440,7 +440,8 @@ func TestResolveCloneToken_PersonalTokenOnlyToGitHubHost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newPersonalCloneTokenServer(t, tc.apiBase)
 			project := &store.Project{ID: tc.projectID, GitRemote: tc.remote, CreatedBy: "victim-user"}
-			assert.Equal(t, tc.want, srv.resolveCloneToken(context.Background(), project))
+			_, got := srv.resolveGitCredential(context.Background(), project)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

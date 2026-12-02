@@ -535,14 +535,27 @@ func writeWatchOnceTimeout(params watchParams, nextCursor string, truncated bool
 
 func writeWatchEventPlain(stdout io.Writer, evt hubclient.WatchEvent) error {
 	ts := clitime.Format(evt.OccurredAt, clitime.Full)
-	sender, recipient, body := "", "", ""
-	if evt.Data != nil {
-		sender = evt.Data.Sender
-		recipient = evt.Data.Recipient
-		body = evt.Data.Msg
-	}
-	if _, err := fmt.Fprintf(stdout, "[%s] %s -> %s\n%s\n", ts, sender, recipient, body); err != nil {
-		return err
+	if isReactionHistoryMessage(evt.Data) {
+		if _, err := fmt.Fprintf(stdout, "[%s] %s\n", ts, formatReactionHistoryLine(evt.Data)); err != nil {
+			return err
+		}
+	} else {
+		sender, recipient, body := "", "", ""
+		if evt.Data != nil {
+			sender = evt.Data.Sender
+			recipient = evt.Data.Recipient
+			body = evt.Data.Msg
+		}
+		if _, err := fmt.Fprintf(stdout, "[%s] %s -> %s\n%s\n", ts, sender, recipient, body); err != nil {
+			return err
+		}
+		if evt.Data != nil {
+			if summary := formatReactionSummaryLine(evt.Data.Reactions); summary != "" {
+				if _, err := fmt.Fprintf(stdout, "  %s\n", summary); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if flusher, ok := stdout.(interface{ Flush() error }); ok {
 		return flusher.Flush()

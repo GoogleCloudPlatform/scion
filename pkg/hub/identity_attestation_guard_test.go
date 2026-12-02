@@ -884,7 +884,7 @@ var principalContextSetterFiles = map[string]map[string]bool{
 		// Authentication middleware.
 		"auth.go": true, "auth_external_bearer.go": true, "brokerauth.go": true,
 		// In-process identity substitution for deferred or internal work.
-		"authz.go": true, "capabilities.go": true, "chat_scheduled_send.go": true,
+		"authz.go": true, "authz_capabilities.go": true, "chat_scheduled_send.go": true,
 		"passthrough_translation_review.go": true, "pty_handlers.go": true,
 		// Headless agent creation (extracted from server.go in ptone/scion#8029):
 		// createAgentHeadless substitutes the already-verified fire revision

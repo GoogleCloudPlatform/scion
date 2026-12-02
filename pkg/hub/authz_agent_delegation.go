@@ -93,29 +93,29 @@ type AgentDelegationAttribution struct {
 	AccessSource ProjectAccessSource
 }
 
-// agentDelegationHooks are the server facts decideAgentDelegation needs
-// that AuthzService does not own. Server.wireAgentDelegation sets them; a
-// missing hook denies.
-type agentDelegationHooks struct {
-	// enabled reports whether hub.agent_delegation is on right now.
-	enabled func() bool
-	// audience returns this hub's delegated-credential audience.
-	audience func() string
-	// reservedIdentity reports whether email is a reserved platform
+// AgentDelegationHooks are the server facts decideAgentDelegation needs
+// that AuthzService does not own. Server.authzWiring passes them at
+// construction; a missing hook denies.
+type AgentDelegationHooks struct {
+	// Enabled reports whether hub.agent_delegation is on right now.
+	Enabled func() bool
+	// Audience returns this hub's delegated-credential audience.
+	Audience func() string
+	// ReservedIdentity reports whether email is a reserved platform
 	// identity (isReservedPlatformIdentity).
-	reservedIdentity func(email string) bool
-	// standing returns nil only when the agent is in good standing
+	ReservedIdentity func(email string) bool
+	// Standing returns nil only when the agent is in good standing
 	// (Server.agentStanding).
-	standing func(ctx context.Context, agentID string) error
-	// policy returns the hub's narrowing of the agent-delegation policy
+	Standing func(ctx context.Context, agentID string) error
+	// Policy returns the hub's narrowing of the agent-delegation policy
 	// (the agent_delegation_policy settings section). An error denies.
-	policy func() (opsettings.AgentDelegationPolicySettings, error)
-	// now returns the current time.
-	now func() time.Time
+	Policy func() (opsettings.AgentDelegationPolicySettings, error)
+	// Now returns the current time.
+	Now func() time.Time
 }
 
-func (h agentDelegationHooks) complete() bool {
-	return h.enabled != nil && h.audience != nil && h.reservedIdentity != nil && h.standing != nil && h.policy != nil && h.now != nil
+func (h AgentDelegationHooks) complete() bool {
+	return h.Enabled != nil && h.Audience != nil && h.ReservedIdentity != nil && h.Standing != nil && h.Policy != nil && h.Now != nil
 }
 
 // catalogOperationByID returns the catalog operation with id.
@@ -156,7 +156,7 @@ func issuerControlsAgent(agent *store.Agent, userID string) bool {
 // agent delegation code of the first failure otherwise.
 func (a *AuthzService) delegatedChainCode(ctx context.Context, st *delegatedRequestState) string {
 	h := a.agentDelegation
-	now := h.now()
+	now := h.Now()
 	c, g := st.credential, st.grant
 	if c == nil || g == nil {
 		return agentDelegationCodeStateMissing
@@ -166,7 +166,7 @@ func (a *AuthzService) delegatedChainCode(ctx context.Context, st *delegatedRequ
 	if c.RevokedAt != nil || !now.Before(c.ExpiresAt) {
 		return agentDelegationCodeCredentialInactive
 	}
-	if aud := h.audience(); aud == "" || c.Audience != aud {
+	if aud := h.Audience(); aud == "" || c.Audience != aud {
 		return agentDelegationCodeInvalidAudience
 	}
 	// 2. The grant is the credential's, bound to the same agent, active,
@@ -190,7 +190,7 @@ func (a *AuthzService) delegatedChainCode(ctx context.Context, st *delegatedRequ
 	if st.issuer.Status != store.UserStatusActive {
 		return agentDelegationCodeIssuerSuspended
 	}
-	if h.reservedIdentity(st.issuer.Email) {
+	if h.ReservedIdentity(st.issuer.Email) {
 		return agentDelegationCodeReservedIdentity
 	}
 	// A test identity never holds delegation: this path does not run the
@@ -205,7 +205,7 @@ func (a *AuthzService) delegatedChainCode(ctx context.Context, st *delegatedRequ
 	if agent == nil || agent.ID != g.AgentID || !agent.DeletedAt.IsZero() {
 		return agentDelegationCodeGrantAgentChanged
 	}
-	if err := h.standing(ctx, agent.ID); err != nil {
+	if err := h.Standing(ctx, agent.ID); err != nil {
 		if errors.Is(err, errAgentNotInStanding) {
 			return agentDelegationCodeGrantAgentChanged
 		}
@@ -307,9 +307,9 @@ func (a *AuthzService) decideAgentDelegation(ctx context.Context, request AuthzR
 	return a.agentDelegationAllow(request, identity, st, eval)
 }
 
-// agentDelegationAttribution is the attribution block of a decision for
+// buildAgentDelegationAttribution is the attribution block of a decision for
 // identity, with code on a deny.
-func agentDelegationAttribution(identity *DelegatedAgentIdentity, code string) *AgentDelegationAttribution {
+func buildAgentDelegationAttribution(identity *DelegatedAgentIdentity, code string) *AgentDelegationAttribution {
 	at := &AgentDelegationAttribution{ActorKind: actorKindAgentDelegated, AgentDelegationCode: code}
 	if identity != nil {
 		at.ActorAgentID = identity.agentID
@@ -328,7 +328,7 @@ func (a *AuthzService) agentDelegationDeny(request AuthzRequest, identity *Deleg
 		Reason:          "agent delegation: " + code,
 		DeniedBy:        DeniedByAgentDelegation,
 		AlwaysAudit:     true,
-		AgentDelegation: agentDelegationAttribution(identity, code),
+		AgentDelegation: buildAgentDelegationAttribution(identity, code),
 	}
 	return decorateDecision(d, request, principalContextForIdentity(request.Principal.Identity),
 		credentialContextForIdentity(request.Principal.Identity), auditPermissionID(request))
@@ -338,7 +338,7 @@ func (a *AuthzService) agentDelegationDeny(request AuthzRequest, identity *Deleg
 // the issuer-authority evaluation eval (nil when the decision has no
 // single target, as for a list scope).
 func (a *AuthzService) agentDelegationAllow(request AuthzRequest, identity *DelegatedAgentIdentity, st *delegatedRequestState, eval *BearerEvaluation) Decision {
-	at := agentDelegationAttribution(identity, "")
+	at := buildAgentDelegationAttribution(identity, "")
 	if eval != nil {
 		at.TargetScope = eval.TargetScope
 		at.AccessSource = eval.AccessSource
@@ -384,7 +384,7 @@ func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity 
 	if listed, ok := agentDelegationAdmissionFor(entry.Method, entry.RouteID); !ok || listed.Operation != entry.Operation {
 		return nil, spec, entry, agentDelegationCodeCredentialNotAdmitted
 	}
-	if !a.agentDelegation.complete() || !a.agentDelegation.enabled() {
+	if !a.agentDelegation.complete() || !a.agentDelegation.Enabled() {
 		return nil, spec, entry, agentDelegationCodeExperimentDisabled
 	}
 
@@ -431,7 +431,7 @@ func (a *AuthzService) agentDelegationPermissionChecks(identity *DelegatedAgentI
 	// 9. The hub agent-delegation policy holds it for the grant's boundary
 	// kind, and the hub setting has not removed it. A setting the hub
 	// cannot read denies.
-	narrowing, err := a.agentDelegation.policy()
+	narrowing, err := a.agentDelegation.Policy()
 	if err != nil {
 		return agentDelegationCodeLookupError
 	}

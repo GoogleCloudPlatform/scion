@@ -17,7 +17,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import './chat-action-sheet.js';
-import type { ActionSheetItem, ScionActionSheet } from './chat-action-sheet.js';
+import type {
+  ActionSheetItem,
+  ActionSheetReactDetail,
+  ActionSheetReaction,
+  ScionActionSheet,
+} from './chat-action-sheet.js';
 
 const ITEMS: ActionSheetItem[] = [
   { id: 'reply', label: 'Reply', icon: 'reply' },
@@ -230,5 +235,52 @@ describe('scion-action-sheet', () => {
     await el.updateComplete;
     expect(dialog.open).toBe(false);
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('omits the quick-react bar when quickReactions is empty', async () => {
+    const el = await mount();
+    expect(el.shadowRoot!.querySelector('.quick-reactions')).toBeNull();
+  });
+
+  it('renders quickReactions above menu items, marks mine, and emits action-sheet-react then closes', async () => {
+    const reactions: ActionSheetReaction[] = [
+      { emoji: '👍', name: '+1', mine: true },
+      { emoji: '🚀', name: 'rocket', mine: false },
+    ];
+    const el = await mount();
+    el.quickReactions = reactions;
+    await el.updateComplete;
+
+    const dialog = await openSheet(el);
+    const quickBar = el.shadowRoot!.querySelector('.quick-reactions')!;
+    const itemsContainer = el.shadowRoot!.querySelector('.items')!;
+    expect(quickBar).not.toBeNull();
+    expect(quickBar.getAttribute('role')).toBe('group');
+    expect(quickBar.getAttribute('aria-label')).toBe('Quick reactions');
+    // Quick-react bar precedes the menu items in DOM order.
+    expect(
+      quickBar.compareDocumentPosition(itemsContainer) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    const btns = Array.from(quickBar.querySelectorAll<HTMLButtonElement>('.quick-react-btn'));
+    expect(btns).toHaveLength(2);
+    expect(btns[0].getAttribute('aria-pressed')).toBe('true');
+    expect(btns[0].classList.contains('mine')).toBe(true);
+    expect(btns[0].getAttribute('aria-label')).toBe('👍 +1');
+    expect(btns[1].getAttribute('aria-pressed')).toBe('false');
+    expect(btns[1].classList.contains('mine')).toBe(false);
+
+    const events: string[] = [];
+    el.addEventListener('action-sheet-react', (e) =>
+      events.push(`react:${(e as CustomEvent<ActionSheetReactDetail>).detail.emoji}`)
+    );
+    el.addEventListener('action-sheet-close', () => events.push('close'));
+
+    btns[1].click();
+    await el.updateComplete;
+
+    expect(events).toEqual(['react:🚀', 'close']);
+    expect(el.open).toBe(false);
+    expect(dialog.open).toBe(false);
   });
 });

@@ -131,6 +131,12 @@ func (f *chatRetentionHubFixture) dependents(id string) {
 	f.exec(`INSERT INTO webchat_mention (user_id, conversation_key, message_id) VALUES (?, ?, ?)`, f.alice.ID, "topic:x", id)
 	f.exec(`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES (?, ?, ?, ?, ?)`,
 		f.alice.ID, id, "topic:x", f.project.ID, time.Now().UTC().Format(time.RFC3339))
+	f.exec(`INSERT INTO webchat_message_reaction (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at) VALUES (?, '👍', 'user', ?, 'user:alice', 'topic:x', 'conv:x', ?, ?)`,
+		id, f.alice.ID, f.project.ID, time.Now().UTC().Format(time.RFC3339))
+	f.exec(`INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, 1)`, id)
+	f.exec(`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES (?, ?, ?, '👍', 'add', 'user', ?)`,
+		id, id, id, f.alice.ID)
+	f.exec(`INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES (?, 'agent-1', 'primary')`, id)
 	att := api.NewUUID()
 	f.exec(`INSERT INTO webchat_attachment (id, project_id, filename, mime_type, size, uploaded_by, created_at) VALUES (?, ?, 'a.txt', 'text/plain', 1, ?, ?)`,
 		att, f.project.ID, f.alice.ID, time.Now().UTC().Format(time.RFC3339))
@@ -154,14 +160,22 @@ func chatRetentionCount(t *testing.T, db *sql.DB, query string, args ...any) int
 func chatRetentionOrphans(t *testing.T, db *sql.DB) map[string]int {
 	t.Helper()
 	out := map[string]int{}
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment", "webchat_message_star"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment",
+		"webchat_message_star", "webchat_message_reaction", "webchat_message_reaction_rev",
+		"webchat_reaction_event", "webchat_message_recipient",
+	} {
 		out[table] = chatRetentionCount(t, db, `SELECT COUNT(*) FROM `+table+` d WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = d.message_id)`)
 	}
 	return out
 }
 
 func chatRetentionNoOrphans() map[string]int {
-	return map[string]int{"message_addressees": 0, "webchat_message_ext": 0, "webchat_mention": 0, "webchat_message_attachment": 0, "webchat_message_star": 0}
+	return map[string]int{
+		"message_addressees": 0, "webchat_message_ext": 0, "webchat_mention": 0, "webchat_message_attachment": 0,
+		"webchat_message_star": 0, "webchat_message_reaction": 0, "webchat_message_reaction_rev": 0,
+		"webchat_reaction_event": 0, "webchat_message_recipient": 0,
+	}
 }
 
 func (f *chatRetentionHubFixture) exists(id string) bool {
@@ -219,7 +233,7 @@ func TestChatRetention_SweepSQLite(t *testing.T) {
 	assert.Equal(t, store.ChatRetentionStatusOK, run.Status)
 	assert.Equal(t, 30, run.Policy.MessagesRetentionDays)
 	assert.Equal(t, store.ChatRetentionCounts{
-		Main: 5, Addressees: 5, Mentions: 5, Stars: 5, Ext: 5, Attachments: 5, UnlinkedAttachments: 5,
+		Main: 5, Addressees: 5, Mentions: 5, Stars: 5, Reactions: 5, ReactionRevs: 5, ReactionEvents: 5, MessageRecipients: 5, Ext: 5, Attachments: 5, UnlinkedAttachments: 5,
 	}, run.Counts[f.project.ID])
 
 	// The stored run row holds no message ID and no content.

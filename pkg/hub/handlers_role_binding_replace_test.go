@@ -574,7 +574,7 @@ func TestAdminRoleBindingReplace_SystemScopeAndInvariants(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	})
 
-	t.Run("hub-members group refuses custom role with unsupported bare catalog permissions", func(t *testing.T) {
+	t.Run("hub-members group system binding refuses direct create/replace/delete with 409 managed_by_default_user_role", func(t *testing.T) {
 		srv, s := testServer(t)
 		admin := replaceTestSuperAdmin(t, s, "sa-hm-cat-1", "sa-hm-cat-1@test.com")
 		now := time.Now().UTC()
@@ -583,37 +583,54 @@ func TestAdminRoleBindingReplace_SystemScopeAndInvariants(t *testing.T) {
 		require.NoError(t, err)
 		bindings, err := s.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalGroup, hubMembersGrp.ID)
 		require.NoError(t, err)
-		require.NotEmpty(t, bindings)
+		require.Len(t, bindings, 1)
 		existing := bindings[0]
 
-		unsafeRD, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
-			ID: tid("rd-hm-unsafe"), Name: "hm-unsafe-clone", ScopeType: store.RoleScopeSystem,
-			Permissions: []string{"agent.read", "skill.create", "template.update"}, CreatedAt: now, UpdatedAt: now,
-		})
-		require.NoError(t, err)
 		safeRD, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
 			ID: tid("rd-hm-safe"), Name: "hm-safe-custom", ScopeType: store.RoleScopeSystem,
 			Permissions: []string{"agent.read", "project.read", "skill.read", "template.list"}, CreatedAt: now, UpdatedAt: now,
 		})
 		require.NoError(t, err)
 
-		// Unsafe custom role carrying bare catalog write permissions -> 422.
+		// Replace on hub-members system binding -> 409 managed_by_default_user_role.
 		rec := doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
-			"existingBindingId": existing.ID, "newRoleDefinitionId": unsafeRD.ID,
+			"existingBindingId": existing.ID, "newRoleDefinitionId": safeRD.ID,
 		})
-		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "hub_members_unsupported_catalog_permissions")
-		assert.Contains(t, rec.Body.String(), "skill.create")
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeManagedByDefaultUserRole)
+		assert.Contains(t, rec.Body.String(), "/admin/server-config")
 
-		// Existing binding remains intact.
+		// Create on hub-members at system scope -> 409 managed_by_default_user_role.
+		rec = doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings", map[string]interface{}{
+			"roleDefinitionId": safeRD.ID,
+			"principalType":    store.RoleBindingPrincipalGroup,
+			"principalId":      hubMembersGrp.ID,
+			"scopeType":        store.RoleScopeSystem,
+		})
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeManagedByDefaultUserRole)
+
+		// Delete on hub-members system binding -> 409 managed_by_default_user_role.
+		rec = doReplaceSessionRequest(t, srv, admin, http.MethodDelete, "/api/v1/admin/role-bindings/"+existing.ID, nil)
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeManagedByDefaultUserRole)
+
+		// Existing binding remains intact and is marked managedBy=default_user_role in GET list.
 		_, err = s.GetRoleBinding(ctx, existing.ID)
 		require.NoError(t, err)
 
-		// Safe custom role without unsupported catalog permissions -> 200 OK.
-		rec = doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
-			"existingBindingId": existing.ID, "newRoleDefinitionId": safeRD.ID,
-		})
-		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		rec = doReplaceSessionRequest(t, srv, admin, http.MethodGet, "/api/v1/admin/role-bindings", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var listResp listRoleBindingsResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+		foundManaged := false
+		for _, item := range listResp.Items {
+			if item.ID == existing.ID {
+				assert.Equal(t, "default_user_role", item.ManagedBy)
+				foundManaged = true
+			}
+		}
+		assert.True(t, foundManaged, "expected hub-members system binding in GET /api/v1/admin/role-bindings")
 	})
 
 	t.Run("partial validity window override preserves unspecified bound and validates resolved window", func(t *testing.T) {

@@ -581,10 +581,10 @@ func (f *spcFixture) eval(t *testing.T) ParentCeilingDecision {
 
 // authzOver builds an AuthzService over s wired like the fixture's.
 func (f *spcFixture) authzOver(s store.Store) *AuthzService {
-	a := NewAuthzService(s, slog.Default())
-	a.saIAMCheckMode = f.srv.saAssignCheckModeValue
-	a.setDevLocalAuthorityEnabled(f.srv.authzService.devLocalAuthorityEnabled())
-	return a
+	return newAuthzServiceWith(s, slog.Default(), authzWiring{
+		DevLocalAuthority: f.srv.authzService.devLocalAuthorityEnabled,
+		SAIAMCheckMode:    f.srv.saAssignCheckModeValue,
+	})
 }
 
 // setAppliedSA points the agent's applied identity at saID.

@@ -1286,6 +1286,7 @@ exit 0
 			t.Fatal(err)
 		}
 		want := []string{
+			fmt.Sprintf(`inspect --format {{index .Config.Labels %q}} deadbeef1234`, labelGitSSHStagingDir),
 			"ps -aq --no-trunc --filter label=scion.netns-setup=deadbeef1234",
 			"rm -f fedcba987654",
 			"rm -f deadbeef1234",
@@ -1319,6 +1320,7 @@ exit 0
 			t.Fatal(err)
 		}
 		want := []string{
+			fmt.Sprintf(`inspect --format {{index .Config.Labels %q}} %s`, labelGitSSHStagingDir, mockPodmanID),
 			"ps -aq --no-trunc --filter label=scion.netns-setup=" + mockPodmanID,
 			"rm -f 112233445566",
 			"rm -f " + mockPodmanID,

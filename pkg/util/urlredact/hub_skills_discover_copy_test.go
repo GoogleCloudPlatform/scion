@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact/urlredacttest"
 )
 
@@ -45,11 +46,18 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	req := struct{ SourceURL string }{SourceURL: sourceURL}
 	var w http.ResponseWriter
 	const ErrCodeInvalidRequest = "invalid_request"
+	const multiProvider = true
 	writeError := func(_ http.ResponseWriter, _ int, _, _ string, _ map[string]interface{}) {
 		out = hubSkillsRejected
 	}
 	u, parseErr := url.Parse(req.SourceURL)
-	if parseErr != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") {
+	if parseErr != nil || u.Scheme != "https" || u.Opaque != "" {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"sourceUrl must be an https://github.com/... URL", nil)
+		return
+	}
+	hostEntry, hostOK := scm.DefaultHostTable().LookupWebHost(u.Host)
+	if !hostOK || (!multiProvider && hostEntry.Provider != scm.GitHub) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			"sourceUrl must be an https://github.com/... URL", nil)
 		return
@@ -57,10 +65,10 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 
 	// Canonicalize before anything downstream sees the URL:
 	//
-	//   - Lowercase the host. The gate above is case-insensitive (hostnames are),
-	//     but config.DetectRemoteType matches "github.com" exactly, so a
-	//     "https://GitHub.com/..." URL would otherwise sail past this check and
-	//     die later with a generic fetch error.
+	//   - Lowercase the host via hostEntry.WebHost so downstream host matching
+	//     always sees the canonical lowercase host. For Azure DevOps (including
+	//     legacy *.visualstudio.com URLs), canonicalize via scm.ParseRemote and
+	//     keep only validated path/version query parameters.
 	//   - Split off a ?token=SECRET_NAME suffix. A skill URI may name the secret
 	//     used to resolve it, but discoverResourceDirs builds child URLs by plain
 	//     concatenation ("<sourceURL>/<child>"), which would bury the query
@@ -68,8 +76,8 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	//     skill below. It is also irrelevant to the fetch itself, which
 	//     authenticates from project credentials, so the fetch gets the bare URL.
 	//     Only the supported query parameter (token) is kept; every other
-	//     parameter is dropped here, so nothing else the caller put in the
-	//     query is copied onto the returned URIs.
+	//     parameter (including GitLab's ?ref_type=heads|tags) is dropped here, so
+	//     nothing else the caller put in the query is copied onto the returned URIs.
 	//   - Drop any #fragment, for the same concatenation reason: ".../skills#notes"
 	//     would yield child URLs like ".../skills#notes/alpha-skill".
 	//   - Drop any userinfo. "https://x-access-token:SECRET@github.com/..." parses
@@ -94,14 +102,36 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	if hasToken {
 		tokenSuffix = "?token=" + tokenName
 	}
-	u.Host = "github.com"
 	u.User = nil
-	u.RawQuery = ""
 	// A bare trailing '?' (".../skills?" or ".../skills?#notes") parses with an
 	// empty RawQuery but ForceQuery set, and u.String() would still write the
 	// '?': base and every child URL would carry it.
 	u.ForceQuery = false
 	u.Fragment = ""
+	if hostEntry.Provider == scm.AzureDevOps {
+		if repo, rerr := scm.ParseRemote("https://"+strings.ToLower(u.Hostname())+u.EscapedPath(), scm.DefaultHostTable()); rerr == nil && repo.Provider == scm.AzureDevOps && len(repo.Path) == 3 {
+			u.Host = hostEntry.WebHost
+			u.Path = "/" + repo.Path[0] + "/" + repo.Path[1] + "/_git/" + repo.Path[2]
+			u.RawPath = ""
+		} else {
+			u.Host = hostEntry.WebHost
+		}
+		cleanQuery := url.Values{}
+		if u.RawQuery != "" && !strings.Contains(u.RawQuery, ";") {
+			if q, qerr := url.ParseQuery(u.RawQuery); qerr == nil {
+				if p := q.Get("path"); p != "" {
+					cleanQuery.Set("path", p)
+				}
+				if v := q.Get("version"); v != "" {
+					cleanQuery.Set("version", v)
+				}
+			}
+		}
+		u.RawQuery = cleanQuery.Encode()
+	} else {
+		u.Host = hostEntry.WebHost
+		u.RawQuery = ""
+	}
 	base := u.String()
 	_ = tokenSuffix
 	return base

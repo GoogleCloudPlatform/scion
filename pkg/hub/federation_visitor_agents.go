@@ -86,7 +86,9 @@ const visitorMessageableParam = "messageable"
 // ignored. admitVisitorSubRoute has already checked the grant and
 // agent.list for this request.
 func (s *Server) listProjectAgentsForVisitor(w http.ResponseWriter, r *http.Request, projectID string) {
-	ctx := r.Context()
+	// The listing performs no authorization-state writes, so one input memo
+	// serves every per-agent messageability check this request makes.
+	ctx := withAuthzInputMemo(r.Context())
 	visitor, _ := GetIdentityFromContext(ctx).(*VisitorIdentity)
 	messageableOnly := r.URL.Query().Get(visitorMessageableParam) == "true"
 	views := []VisitorAgentView{}
@@ -133,7 +135,7 @@ func (s *Server) visitorMayMessageAgent(ctx context.Context, visitor *VisitorIde
 // already checked the grant and agent.read for this request.
 func (s *Server) getProjectAgentForVisitor(w http.ResponseWriter, r *http.Request, projectID, agentID string) {
 	agent, err := s.resolveProjectAgent(r.Context(), projectID, agentID)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && !agent.DeletedAt.IsZero()) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (agent == nil || !agent.DeletedAt.IsZero())) {
 		writeVisitorRefusal(w)
 		return
 	}
@@ -175,7 +177,7 @@ func (s *Server) visitorMayListProjectAgents(ctx context.Context, visitor *Visit
 // grant on the agent's project (visitorHoldsActiveGrant) and agent.read on
 // the agent. The agent's message mode does not matter.
 func (s *Server) visitorMayReadAgent(ctx context.Context, visitor *VisitorIdentity, agent *store.Agent) (bool, error) {
-	if !agent.DeletedAt.IsZero() {
+	if agent == nil || !agent.DeletedAt.IsZero() {
 		return false, nil
 	}
 	granted, err := s.visitorHoldsActiveGrant(ctx, visitor.ID(), agent.ProjectID)
@@ -380,8 +382,13 @@ func (s *Server) handleUserMeVisitorDMs(w http.ResponseWriter, r *http.Request) 
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	dms := []VisitorOwnDM{}
-	projectSlugs := map[string]string{}
+	type visitorDMCandidate struct {
+		conv    *store.Conversation
+		agentID string
+	}
+	candidates := make([]visitorDMCandidate, 0, len(convs))
+	agentIDs := make([]string, 0, len(convs))
+	seenAgentIDs := make(map[string]struct{}, len(convs))
 	for i := range convs {
 		conv := &convs[i]
 		if conv.Surface != "native" || conv.DeletedAt != nil {
@@ -391,39 +398,51 @@ func (s *Server) handleUserMeVisitorDMs(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			continue
 		}
-		agent, err := s.store.GetAgent(ctx, agentID)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
+		candidates = append(candidates, visitorDMCandidate{conv: conv, agentID: agentID})
+		if _, seen := seenAgentIDs[agentID]; !seen {
+			seenAgentIDs[agentID] = struct{}{}
+			agentIDs = append(agentIDs, agentID)
 		}
+	}
+	dms := []VisitorOwnDM{}
+	if len(agentIDs) > 0 {
+		agentsByID, err := s.store.GetAgentsByIDs(ctx, agentIDs)
 		if err != nil {
 			writeErrorFromErr(w, err, "")
 			return
 		}
-		if !agent.DeletedAt.IsZero() {
-			continue
-		}
-		if allowed, _, _ := s.authorizeAgentMessage(ctx, visitor, agent, false); !allowed {
-			continue
-		}
-		slug, ok := projectSlugs[agent.ProjectID]
-		if !ok {
-			project, err := s.store.GetProject(ctx, agent.ProjectID)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				writeErrorFromErr(w, err, "")
-				return
+		// The DM list performs no authorization-state writes, so one input memo
+		// serves every per-conversation authorization check this request makes.
+		ctx = withAuthzInputMemo(ctx)
+		projectSlugs := map[string]string{}
+		for _, c := range candidates {
+			agent := agentsByID[c.agentID]
+			if agent == nil || !agent.DeletedAt.IsZero() {
+				continue
 			}
-			if project != nil && err == nil {
-				slug = project.Slug
+			if allowed, _, _ := s.authorizeAgentMessage(ctx, visitor, agent, false); !allowed {
+				continue
 			}
-			projectSlugs[agent.ProjectID] = slug
+			slug, ok := projectSlugs[agent.ProjectID]
+			if !ok {
+				project, err := s.store.GetProject(ctx, agent.ProjectID)
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					writeErrorFromErr(w, err, "")
+					return
+				}
+				if project != nil && err == nil {
+					slug = project.Slug
+				}
+				projectSlugs[agent.ProjectID] = slug
+			}
+			dms = append(dms, VisitorOwnDM{
+				ConversationID:  c.conv.ID,
+				ConversationKey: c.conv.ExternalRef,
+				ProjectSlug:     slug,
+				AgentSlug:       agent.Slug,
+				LastActivityAt:  c.conv.LastActivityAt,
+			})
 		}
-		dms = append(dms, VisitorOwnDM{
-			ConversationID:  conv.ID,
-			ConversationKey: conv.ExternalRef,
-			ProjectSlug:     slug,
-			AgentSlug:       agent.Slug,
-			LastActivityAt:  conv.LastActivityAt,
-		})
 	}
 	sort.SliceStable(dms, func(i, j int) bool { return dms[i].LastActivityAt.After(dms[j].LastActivityAt) })
 	writeJSON(w, http.StatusOK, ListVisitorOwnDMsResponse{DMs: dms})

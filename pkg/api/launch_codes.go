@@ -116,6 +116,14 @@ const (
 	// fleet-wide, but the target runtime broker does not report the
 	// templateTiers capability required to apply TelemetryPolicy.
 	LaunchCodeTelemetryEnforcementUnsupported = "telemetry_enforcement_unsupported"
+	// LaunchCodeGitSSHUnsupportedByBroker: the Hub would send a project's SSH
+	// git key for an SSH remote, but the target runtime broker does not
+	// advertise the gitSshKey capability (design §3.9.3, §9).
+	LaunchCodeGitSSHUnsupportedByBroker = "git_ssh_unsupported_by_broker"
+	// LaunchCodeGitSSHUnsupportedByRuntime: the broker received a project's
+	// SSH git key, but the target container runtime cannot deliver it to
+	// in-memory storage (design §3.9.4, D10(a)).
+	LaunchCodeGitSSHUnsupportedByRuntime = "git_ssh_unsupported_by_runtime"
 
 	// LaunchCodeImagePullFailed: the agent image could not be pulled
 	// (Kubernetes ImagePullBackOff or ErrImagePull, or a failed local
@@ -187,4 +195,9 @@ const (
 	// agent config, template, project default, or hub default) failed strict
 	// duration parsing on the runtime broker.
 	LaunchCodeInvalidMaxDuration = "invalid_max_duration"
+	// LaunchCodeSkillSchemeUnsupportedByBroker: the agent's merged skill
+	// references include a multi-provider SCM skill scheme (gl://, ado://, or
+	// bb://, or its web URL) that the target runtime broker does not advertise
+	// in Capabilities.SCMSkillProviders (ptone/scion#1421).
+	LaunchCodeSkillSchemeUnsupportedByBroker = "skill_scheme_unsupported_by_broker"
 )

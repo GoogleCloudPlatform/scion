@@ -560,6 +560,33 @@ func TestClosedEnumSweep_BoundaryAndProjection(t *testing.T) {
 			if mt == messages.TypeSystem {
 				in.Metadata = map[string]string{"system_category": messages.SystemCategoryDeliveryFailed}
 			}
+			if mt == messages.TypeReaction || mt == messages.TypeReactionNotice {
+				rt := rulefacts.ReactionTypeAdded
+				if mt == messages.TypeReactionNotice {
+					rt = rulefacts.ReactionTypeNotice
+				}
+				in.Reaction = &rulefacts.ReactionInput{
+					Type:            rt,
+					Emoji:           "👍",
+					EmojiName:       "+1",
+					TargetMessageID: "msg-target-1",
+				}
+			}
+			f, err := rulefacts.FromMessage(in, conv, deliv)
+			require.NoError(t, err)
+			assertProjectedNoLeak(t, f)
+		})
+	}
+	for _, rt := range rulefacts.ExportValidReactionTypes() {
+		t.Run("valid_enum_ReactionType_"+rt, func(t *testing.T) {
+			in, conv, deliv := validBase()
+			in.Type = messages.TypeReaction
+			in.Reaction = &rulefacts.ReactionInput{
+				Type:            rulefacts.ReactionType(rt),
+				Emoji:           "👍",
+				EmojiName:       "+1",
+				TargetMessageID: "msg-target-1",
+			}
 			f, err := rulefacts.FromMessage(in, conv, deliv)
 			require.NoError(t, err)
 			assertProjectedNoLeak(t, f)

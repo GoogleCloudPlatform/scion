@@ -16,6 +16,7 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { setServerFlags } from '../../utils/feature-flags.js';
+import { clearSourceExtensionsForTests, registerSourceKind } from './source-extensions.js';
 import './trigger-event-list.js';
 import type { ScionTriggerEventList } from './trigger-event-list.js';
 import type { ScionTriggerMatchTrace } from './trigger-match-trace.js';
@@ -29,6 +30,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('scion-trigger-event-list', () => {
   afterEach(() => {
+    clearSourceExtensionsForTests();
     setServerFlags({});
     vi.restoreAllMocks();
     document.body.innerHTML = '';
@@ -547,5 +549,120 @@ describe('scion-trigger-event-list', () => {
     await el.updateComplete;
 
     expect((el as unknown as { detailEvent: { id: string } | null }).detailEvent?.id).toBe('ev-b');
+  });
+
+  it('filters events by source kind via initialSourceKind and Source kind select', async () => {
+    registerSourceKind('github', { label: 'GitHub', sourceIdMode: 'none' });
+
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        fetchedUrls.push(url);
+        return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    el.endpoints = [
+      {
+        id: 'ep-1',
+        projectId: 'proj-1',
+        name: 'ci-hook',
+        provider: 'generic',
+        status: 'active',
+        createdAt: '2026-11-20T10:00:00Z',
+        updatedAt: '2026-11-20T10:00:00Z',
+      },
+    ];
+    el.initialSourceKind = 'github';
+    document.body.appendChild(el);
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      expect(fetchedUrls.length).toBeGreaterThan(0);
+    });
+
+    // Every initial request carries source=github (never an unfiltered request).
+    expect(
+      fetchedUrls.every(
+        (u) => new URL(u, 'http://localhost').searchParams.get('source') === 'github'
+      )
+    ).toBe(true);
+
+    const kindSelect = el.shadowRoot?.querySelector(
+      '[data-filter-event-source-kind]'
+    ) as HTMLSelectElement;
+    expect(kindSelect).toBeTruthy();
+    expect(kindSelect.value).toBe('github');
+    const options = Array.from(kindSelect.querySelectorAll('sl-option')).map((o) => ({
+      value: o.getAttribute('value'),
+      label: o.textContent?.trim(),
+    }));
+    expect(options).toEqual([
+      { value: 'webhook', label: 'Webhook endpoint' },
+      { value: 'github', label: 'GitHub' },
+    ]);
+
+    // Selecting a webhook endpoint clears the non-webhook source kind so filters do not conflict.
+    fetchedUrls.length = 0;
+    const epSelect = el.shadowRoot?.querySelector(
+      '[data-filter-event-source]'
+    ) as HTMLSelectElement;
+    epSelect.value = 'ep-1';
+    epSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      expect(fetchedUrls.length).toBe(1);
+    });
+    const afterEpParams = new URL(fetchedUrls[0], 'http://localhost').searchParams;
+    expect(afterEpParams.get('sourceId')).toBe('ep-1');
+    expect(afterEpParams.get('source')).toBeNull();
+    expect(kindSelect.value).toBe('');
+
+    // Switching source kind back to github clears the webhook endpoint filter.
+    fetchedUrls.length = 0;
+    kindSelect.value = 'github';
+    kindSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      expect(fetchedUrls.length).toBe(1);
+    });
+    const afterKindParams = new URL(fetchedUrls[0], 'http://localhost').searchParams;
+    expect(afterKindParams.get('source')).toBe('github');
+    expect(afterKindParams.get('sourceId')).toBeNull();
+    expect(epSelect.value).toBe('');
+
+    // Clearing source kind omits the source query param.
+    fetchedUrls.length = 0;
+    kindSelect.value = '';
+    kindSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      expect(fetchedUrls.length).toBe(1);
+    });
+    expect(new URL(fetchedUrls[0], 'http://localhost').searchParams.get('source')).toBeNull();
+  });
+
+  it('renders a fallback option when initialSourceKind is not registered', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ events: [], totalCount: 0 })))
+    );
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    el.initialSourceKind = 'custom-src';
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const kindSelect = el.shadowRoot?.querySelector(
+      '[data-filter-event-source-kind]'
+    ) as HTMLSelectElement;
+    expect(kindSelect.value).toBe('custom-src');
+    const values = Array.from(kindSelect.querySelectorAll('sl-option')).map((o) =>
+      o.getAttribute('value')
+    );
+    expect(values).toContain('custom-src');
   });
 });

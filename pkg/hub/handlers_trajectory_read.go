@@ -372,6 +372,9 @@ func (s *Server) handleAgentTrajectorySegmentsList(w http.ResponseWriter, r *htt
 			CompressedSHA256:   seg.CompressedSHA256,
 			IncompleteTail:     seg.IncompleteTail,
 			SessionID:          seg.SessionID,
+			ArtifactSize:       copyOptionalInt64(seg.ArtifactSize),
+			ArtifactSHA256:     seg.ArtifactSHA256,
+			SnapshotMethod:     seg.SnapshotMethod,
 			CommittedAt:        committedAt,
 		})
 	}

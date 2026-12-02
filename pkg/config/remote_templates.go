@@ -39,9 +39,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
-	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
@@ -61,7 +66,7 @@ type RemoteTemplateType int
 
 const (
 	RemoteTypeUnknown RemoteTemplateType = iota
-	RemoteTypeGitHub
+	RemoteTypeSCM
 	RemoteTypeArchive
 	RemoteTypeRclone
 )
@@ -70,6 +75,7 @@ const (
 type RemoteTemplate struct {
 	URI       string
 	Type      RemoteTemplateType
+	Provider  scm.Provider
 	CachePath string
 }
 
@@ -154,28 +160,43 @@ func IsRemoteURI(s string) bool {
 
 // DetectRemoteType determines the type of remote template source.
 func DetectRemoteType(uri string) RemoteTemplateType {
+	typ, _ := DetectRemoteSource(uri)
+	return typ
+}
+
+// DetectRemoteSource determines the type of remote template source and, when
+// the type is RemoteTypeSCM, the SCM provider that can dispatch it.
+func DetectRemoteSource(uri string) (RemoteTemplateType, scm.Provider) {
+	return detectRemoteSourceWithRegistry(uri, activeDetectionRegistry())
+}
+
+func detectRemoteSourceWithRegistry(uri string, reg *scmfetch.Registry) (RemoteTemplateType, scm.Provider) {
 	// rclone connection string
 	if strings.HasPrefix(uri, ":") {
-		return RemoteTypeRclone
+		return RemoteTypeRclone, ""
 	}
 
 	// Parse URL
 	u, err := url.Parse(uri)
 	if err != nil {
-		return RemoteTypeUnknown
+		return RemoteTypeUnknown, ""
 	}
 
-	// GitHub folder URL
-	if strings.EqualFold(u.Hostname(), "github.com") && !isArchiveURL(uri) {
-		return RemoteTypeGitHub
-	}
-
-	// Archive URL
+	// Archive URL (takes precedence over SCM web hosts for all providers)
 	if isArchiveURL(uri) {
-		return RemoteTypeArchive
+		return RemoteTypeArchive, ""
 	}
 
-	return RemoteTypeUnknown
+	// SCM folder URL: dispatched by any provider registered in the registry
+	if reg != nil {
+		if entry, ok := reg.HostTable().LookupWebHost(u.Hostname()); ok {
+			if _, registered := reg.Fetcher(entry.Provider); registered {
+				return RemoteTypeSCM, entry.Provider
+			}
+		}
+	}
+
+	return RemoteTypeUnknown, ""
 }
 
 // isArchiveURL checks if the URL points to a compressed archive.
@@ -206,38 +227,49 @@ func FetchRemoteTemplate(ctx context.Context, uri string, authToken ...string) (
 type RemoteDownloadFunc func(ctx context.Context, rawURL, authorization string) ([]byte, error)
 
 // FetchOptions configures FetchRemoteTemplateWithOptions. The zero value
-// fetches GitHub folders via pkg/githubfetch with NetworkSystem and
-// ImportLocalLimits, and non-GitHub archive URLs via http.DefaultClient.
+// fetches SCM folders via scmfetch.Registry (GitHub, GitLab, and any other
+// registered local providers) with NetworkSystem and ImportLocalLimits, and
+// non-SCM archive URLs via http.DefaultClient.
 type FetchOptions struct {
-	// AuthToken authenticates GitHub folder fetches when GitHubCredential is
-	// zero. "" fetches unauthenticated.
+	// AuthToken authenticates SCM folder fetches when SCMCredential and
+	// GitHubCredential are zero. "" fetches unauthenticated.
 	AuthToken string
-	// GitHubCredential, when non-zero, supplies the full githubfetch.Credential
-	// (token, principal scope, kind, and diagnostic hint) for GitHub folder
-	// fetches.
+	// SCMCredential, when non-zero, supplies the full scmfetch.Credential
+	// (token, principal scope, kind, and diagnostic hint) for SCM folder
+	// fetches. Takes precedence over GitHubCredential.
+	SCMCredential scmfetch.Credential
+	// GitHubCredential, when non-zero (and SCMCredential is zero), supplies
+	// the credential for SCM folder fetches. Retained for compatibility with
+	// existing GitHub callers.
 	GitHubCredential githubfetch.Credential
-	// GitHubClient, when non-nil, is used for GitHub folder fetches instead of
-	// the default local NetworkSystem client.
+	// SCMRegistry, when non-nil, is used for SCM folder detection and fetch
+	// dispatch instead of the default local NetworkSystem registry.
+	SCMRegistry *scmfetch.Registry
+	// GitHubClient, when non-nil (and SCMRegistry is nil), overrides the
+	// GitHub fetcher in the local SCM registry.
 	GitHubClient *githubfetch.Client
-	// GitHubLimits optionally overrides the limits for GitHub folder fetches
-	// (defaults to githubfetch.ImportLocalLimits() when nil).
+	// SCMLimits optionally overrides the limits for SCM folder fetches
+	// (defaults to GitHubLimits when set, else scmfetch.ImportLocalLimits()).
+	SCMLimits *scmfetch.Limits
+	// GitHubLimits optionally overrides the limits for SCM folder fetches when
+	// SCMLimits is nil.
 	GitHubLimits *githubfetch.Limits
-	// Download, when set, performs non-GitHub HTTP archive downloads instead
+	// Download, when set, performs non-SCM HTTP archive downloads instead
 	// of http.DefaultClient.
 	Download RemoteDownloadFunc
 	// MaxBytes, when positive, caps the bytes of file content written while
-	// fetching non-GitHub sources (archives, rclone).
+	// fetching non-SCM sources (archives, rclone).
 	MaxBytes int64
 	// MaxFiles, when positive, caps the files and directories written while
-	// fetching non-GitHub sources.
+	// fetching non-SCM sources.
 	MaxFiles int
 	// MaxUnpackedBytes, when positive, caps the decompressed bytes read from
-	// a non-GitHub archive in each pass over it (a gzip bomb stops here even
+	// a non-SCM archive in each pass over it (a gzip bomb stops here even
 	// when most of its entries are skipped).
 	MaxUnpackedBytes int64
 	// PrivateCacheDir fetches into a new directory of this fetch's own
 	// under the cache, instead of the per-URI directory, so concurrent
-	// fetches of one URI do not share a tree. GitHub folder fetches always
+	// fetches of one URI do not share a tree. SCM folder fetches always
 	// use a private per-call staging directory. The caller removes it.
 	PrivateCacheDir bool
 }
@@ -420,8 +452,11 @@ func FetchRemoteTemplateWithResult(ctx context.Context, uri string, opts FetchOp
 	stableCachePath := filepath.Join(cacheDir, cacheKey)
 	templateCachePath := stableCachePath
 
-	isGitHub := DetectRemoteType(uri) == RemoteTypeGitHub
-	usePrivateStaging := opts.PrivateCacheDir || isGitHub
+	lim := resolveSCMLimits(opts)
+	scmReg := resolveSCMRegistry(opts, lim)
+	remoteType, remoteProvider := detectRemoteSourceWithRegistry(uri, scmReg)
+	isSCM := remoteType == RemoteTypeSCM
+	usePrivateStaging := opts.PrivateCacheDir || isSCM
 	if usePrivateStaging {
 		// Stage into a private directory of this fetch's own, so concurrent
 		// fetches of the same URI cannot remove or mix each other's trees.
@@ -445,12 +480,12 @@ func FetchRemoteTemplateWithResult(ctx context.Context, uri string, opts FetchOp
 		}
 	}
 
-	cred := resolveFetchCredential(opts)
+	cred := resolveFetchCredential(opts, remoteProvider)
 	f := &remoteFetcher{
-		download: opts.Download,
-		budget:   budget,
-		ghClient: opts.GitHubClient,
-		ghLimits: opts.GitHubLimits,
+		download:    opts.Download,
+		budget:      budget,
+		scmRegistry: scmReg,
+		scmLimits:   &lim,
 	}
 	if err := f.fetchInto(ctx, uri, templateCachePath, cred); err != nil {
 		if budget != nil || usePrivateStaging {
@@ -467,7 +502,7 @@ func FetchRemoteTemplateWithResult(ctx context.Context, uri string, opts FetchOp
 	}
 
 	finalPath := templateCachePath
-	if isGitHub && !opts.PrivateCacheDir {
+	if isSCM && !opts.PrivateCacheDir {
 		// Non-private callers (such as FindTemplateWithContext) do not remove
 		// the returned cache directory; swap the private staging dir into the
 		// stable per-URI cache directory so repeated resolutions do not leak
@@ -530,71 +565,112 @@ func swapRemoteCacheDir(stablePath, stagingPath string) (string, error) {
 	return stablePath, nil
 }
 
-func resolveFetchCredential(opts FetchOptions) githubfetch.Credential {
-	c := opts.GitHubCredential
-	if c.Token != "" || c.Scope != "" || c.Hint != "" || c.Kind != githubfetch.CredAnonymous {
-		return c
+func isNonZeroCredential(c scmfetch.Credential) bool {
+	return c.Token != "" || c.Scope != "" || c.Hint != "" || c.Kind != scmfetch.CredAnonymous
+}
+
+func envCredentialScope(provider scm.Provider, token string) string {
+	fp := scmfetch.TokenFingerprint(token)[:32]
+	if provider == "" || provider == scm.GitHub {
+		return "env:" + fp
 	}
-	if opts.AuthToken != "" {
-		return githubfetch.Credential{
-			Token: opts.AuthToken,
-			Scope: "env:" + githubfetch.TokenFingerprint(opts.AuthToken)[:32],
-			Kind:  githubfetch.CredEnv,
+	return string(provider) + ":env:" + fp
+}
+
+func resolveFetchCredential(opts FetchOptions, provider scm.Provider) scmfetch.Credential {
+	if isNonZeroCredential(opts.SCMCredential) {
+		return opts.SCMCredential
+	}
+	// Legacy GitHub-only credential fields apply only to GitHub fetches so a
+	// GitHub token can never cross onto another provider's wire.
+	if provider == "" || provider == scm.GitHub {
+		if isNonZeroCredential(opts.GitHubCredential) {
+			return opts.GitHubCredential
+		}
+		if opts.AuthToken != "" {
+			return scmfetch.Credential{
+				Token: opts.AuthToken,
+				Scope: envCredentialScope(provider, opts.AuthToken),
+				Kind:  scmfetch.CredEnv,
+			}
 		}
 	}
-	return githubfetch.Credential{
-		Scope: githubfetch.AnonScope,
-		Kind:  githubfetch.CredAnonymous,
+	return scmfetch.Credential{
+		Scope: scmfetch.AnonScope,
+		Kind:  scmfetch.CredAnonymous,
 	}
 }
 
-// EnvGitHubCredential resolves the local CLI/process environment credential
-// for sourceURL in the unified order GH_{OWNER}__{REPO} > GH_{OWNER} >
-// GITHUB_TOKEN, returning a githubfetch.Credential. Non-GitHub sources return
-// an anonymous credential without reading environment variables.
-func EnvGitHubCredential(sourceURL string) githubfetch.Credential {
-	cred, _ := EnvGitHubCredentialWithName(sourceURL)
+// EnvSCMCredential resolves the local CLI/process environment credential for
+// repo in deepest-first scmauth convention key order followed by the
+// provider's default key (e.g. GH_{OWNER}__{REPO} > GH_{OWNER} > GITHUB_TOKEN
+// for GitHub; GL_{GRP}__{SUB}__{PROJ} > ... > GL_{GRP} > GITLAB_TOKEN for
+// GitLab). Keys are read only for repo's own provider. Unknown providers or
+// empty paths return an anonymous credential without reading environment
+// variables.
+func EnvSCMCredential(repo scm.Repo) scmfetch.Credential {
+	cred, _ := EnvSCMCredentialWithName(repo)
 	return cred
 }
 
-// EnvGitHubCredentialWithName is EnvGitHubCredential returning the environment
+// EnvSCMCredentialWithName is EnvSCMCredential returning the environment
 // variable name that supplied the token (or "" when anonymous), so callers can
 // log the variable name without ever logging its value.
-func EnvGitHubCredentialWithName(sourceURL string) (githubfetch.Credential, string) {
-	owner, repo, ok := GitHubRepoForURL(sourceURL)
-	if !ok {
-		return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}, ""
+func EnvSCMCredentialWithName(repo scm.Repo) (scmfetch.Credential, string) {
+	if !repo.Provider.Valid() || len(repo.Path) == 0 {
+		return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}, ""
 	}
-	val, name := ghauth.Lookup(owner, repo, os.Getenv)
+	val, name := scmauth.Lookup(repo, os.Getenv)
 	if val == "" {
-		val, name = os.Getenv(ghauth.DefaultKey), ghauth.DefaultKey
+		return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}, ""
 	}
-	if val == "" {
-		return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}, ""
-	}
-	return githubfetch.Credential{
+	return scmfetch.Credential{
 		Token: val,
-		Scope: "env:" + githubfetch.TokenFingerprint(val)[:32],
-		Kind:  githubfetch.CredEnv,
+		Scope: envCredentialScope(repo.Provider, val),
+		Kind:  scmfetch.CredEnv,
 	}, name
 }
 
-// remoteFetcher carries the download hook, GitHub client, and budget of one
+// EnvSCMCredentialForURL resolves the local CLI/process environment credential
+// for sourceURL via SCMRepoForURL and EnvSCMCredential. Non-SCM sources
+// (archives, rclone, unregistered providers, invalid URLs) return an anonymous
+// credential without reading environment variables.
+func EnvSCMCredentialForURL(sourceURL string) scmfetch.Credential {
+	cred, _ := EnvSCMCredentialForURLWithName(sourceURL)
+	return cred
+}
+
+// EnvSCMCredentialForURLWithName is EnvSCMCredentialForURL returning the
+// environment variable name that supplied the token (or "" when anonymous).
+func EnvSCMCredentialForURLWithName(sourceURL string) (scmfetch.Credential, string) {
+	repo, ok := SCMRepoForURL(sourceURL)
+	if !ok {
+		return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}, ""
+	}
+	return EnvSCMCredentialWithName(repo)
+}
+
+// remoteFetcher carries the download hook, SCM registry, and budget of one
 // fetch.
 type remoteFetcher struct {
 	download     RemoteDownloadFunc
 	budget       *fetchBudget
-	ghClient     *githubfetch.Client
-	ghLimits     *githubfetch.Limits
+	scmRegistry  *scmfetch.Registry
+	scmLimits    *scmfetch.Limits
 	sourceCommit string
 }
 
 // fetchInto fetches uri into the existing directory destPath.
-func (f *remoteFetcher) fetchInto(ctx context.Context, uri, destPath string, cred githubfetch.Credential) error {
-	switch DetectRemoteType(uri) {
-	case RemoteTypeGitHub:
-		if err := f.fetchGitHubFolder(ctx, uri, destPath, cred); err != nil {
-			return fmt.Errorf("failed to fetch GitHub folder: %w", err)
+func (f *remoteFetcher) fetchInto(ctx context.Context, uri, destPath string, cred scmfetch.Credential) error {
+	reg := f.scmRegistry
+	if reg == nil {
+		reg = activeDetectionRegistry()
+	}
+	remoteType, remoteProvider := detectRemoteSourceWithRegistry(uri, reg)
+	switch remoteType {
+	case RemoteTypeSCM:
+		if err := f.fetchSCMFolder(ctx, uri, destPath, cred); err != nil {
+			return fmt.Errorf("failed to fetch %s folder: %w", remoteProvider.DisplayName(), err)
 		}
 	case RemoteTypeArchive:
 		if err := f.fetchArchive(ctx, uri, destPath); err != nil {
@@ -703,6 +779,31 @@ func generateCacheKey(uri string) string {
 	return fmt.Sprintf("%x", hash[:8]) // Use first 8 bytes (16 hex chars)
 }
 
+// LocalSCMProviderBuilder constructs an scmfetch.Fetcher for a local CLI
+// (NetworkSystem) fetch with the given limits.
+type LocalSCMProviderBuilder func(lim scmfetch.Limits) scmfetch.Fetcher
+
+var (
+	localSCMProvidersMu gosync.RWMutex
+	localSCMProviders   = map[scm.Provider]LocalSCMProviderBuilder{
+		scm.GitHub:      defaultLocalGitHubFetcher,
+		scm.GitLab:      defaultLocalGitLabFetcher,
+		scm.AzureDevOps: defaultLocalADOFetcher,
+		scm.Bitbucket:   defaultLocalBitbucketFetcher,
+	}
+)
+
+// registerLocalSCMProvider registers a provider builder used by
+// NewLocalSCMRegistry for local CLI remote template fetches.
+func registerLocalSCMProvider(p scm.Provider, build LocalSCMProviderBuilder) {
+	if !p.Valid() || build == nil {
+		return
+	}
+	localSCMProvidersMu.Lock()
+	defer localSCMProvidersMu.Unlock()
+	localSCMProviders[p] = build
+}
+
 // defaultGitHubClientForTest, when non-nil, overrides defaultLocalGitHubClient
 // so tests in pkg/config, cmd, and pkg/hub can inject an httptest-backed
 // githubfetch.Client without contacting the network.
@@ -710,7 +811,8 @@ var defaultGitHubClientForTest *githubfetch.Client
 
 // SetGitHubClientForTest replaces the default githubfetch.Client used by
 // FetchRemoteTemplate for GitHub folder fetches when FetchOptions.GitHubClient
-// is nil, and returns a func that restores the previous client.
+// and FetchOptions.SCMRegistry are nil, and returns a func that restores the
+// previous client.
 //
 // TEST-ONLY: never call this from production code. It mutates package-global
 // state and is not safe for use from parallel tests.
@@ -718,6 +820,81 @@ func SetGitHubClientForTest(c *githubfetch.Client) (restore func()) {
 	prev := defaultGitHubClientForTest
 	defaultGitHubClientForTest = c
 	return func() { defaultGitHubClientForTest = prev }
+}
+
+// defaultSCMRegistryForTest, when non-nil, overrides NewLocalSCMRegistry for
+// detection, URL parsing, and fetching when FetchOptions.SCMRegistry is nil.
+var defaultSCMRegistryForTest *scmfetch.Registry
+
+// SetSCMRegistryForTest replaces the default *scmfetch.Registry used by
+// DetectRemoteSource, SCMRepoForURL, ValidateRemoteURI, and
+// FetchRemoteTemplate* when FetchOptions.SCMRegistry is nil, and returns a
+// func that restores the previous registry.
+//
+// TEST-ONLY: never call this from production code. It mutates package-global
+// state and is not safe for use from parallel tests.
+func SetSCMRegistryForTest(r *scmfetch.Registry) (restore func()) {
+	prev := defaultSCMRegistryForTest
+	defaultSCMRegistryForTest = r
+	return func() { defaultSCMRegistryForTest = prev }
+}
+
+func resolveSCMLimits(opts FetchOptions) scmfetch.Limits {
+	if opts.SCMLimits != nil {
+		return *opts.SCMLimits
+	}
+	if opts.GitHubLimits != nil {
+		return *opts.GitHubLimits
+	}
+	return scmfetch.ImportLocalLimits()
+}
+
+func resolveSCMRegistry(opts FetchOptions, lim scmfetch.Limits) *scmfetch.Registry {
+	if opts.SCMRegistry != nil {
+		return opts.SCMRegistry
+	}
+	if defaultSCMRegistryForTest != nil && opts.GitHubClient == nil {
+		return defaultSCMRegistryForTest
+	}
+	reg := NewLocalSCMRegistry(lim)
+	if opts.GitHubClient != nil {
+		reg.Register(githubfetch.NewFetcher(opts.GitHubClient))
+	}
+	return reg
+}
+
+// NewLocalSCMRegistry builds an *scmfetch.Registry populated with every
+// registered local SCM provider (GitHub, GitLab, Azure DevOps, and Bitbucket
+// by default), each configured with remotefetch.NetworkSystem and lim.
+func NewLocalSCMRegistry(lim scmfetch.Limits) *scmfetch.Registry {
+	localSCMProvidersMu.RLock()
+	builders := make([]LocalSCMProviderBuilder, 0, len(localSCMProviders))
+	for _, b := range localSCMProviders {
+		builders = append(builders, b)
+	}
+	localSCMProvidersMu.RUnlock()
+
+	reg := scmfetch.NewRegistry(nil)
+	for _, build := range builders {
+		if f := build(lim); f != nil {
+			reg.Register(f)
+		}
+	}
+	return reg
+}
+
+// activeDetectionRegistry returns the registry used for URI detection,
+// validation, and repo extraction: defaultSCMRegistryForTest when installed in
+// tests, otherwise a fresh local registry built with NewLocalSCMRegistry.
+func activeDetectionRegistry() *scmfetch.Registry {
+	if defaultSCMRegistryForTest != nil {
+		return defaultSCMRegistryForTest
+	}
+	return NewLocalSCMRegistry(scmfetch.ImportLocalLimits())
+}
+
+func defaultLocalGitHubFetcher(lim scmfetch.Limits) scmfetch.Fetcher {
+	return githubfetch.NewFetcher(defaultLocalGitHubClient(lim))
 }
 
 func defaultLocalGitHubClient(lim githubfetch.Limits) *githubfetch.Client {
@@ -738,27 +915,88 @@ func defaultLocalGitHubClient(lim githubfetch.Limits) *githubfetch.Client {
 	})
 }
 
-// fetchGitHubFolder fetches a folder from a GitHub repository via
-// pkg/githubfetch into destPath opened as an *os.Root. No git binary is
+func defaultLocalGitLabFetcher(lim scmfetch.Limits) scmfetch.Fetcher {
+	ep := gitlabfetch.DefaultEndpoint()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	doer := scmfetch.NewDoer(ep.AllowedHosts(), remotefetch.NetworkSystem, lim.MaxDownload, reqTimeout, slog.Default())
+	return gitlabfetch.NewFetcher(gitlabfetch.New(gitlabfetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		MaxRetries: 3,
+	}))
+}
+
+func defaultLocalADOFetcher(lim scmfetch.Limits) scmfetch.Fetcher {
+	ep := adofetch.DefaultEndpoint()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	doer := scmfetch.NewNoRedirectDoer(ep.AllowedHosts(), remotefetch.NetworkSystem, lim.MaxDownload, reqTimeout, slog.Default())
+	return adofetch.NewFetcher(adofetch.New(adofetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		MaxRetries: 3,
+	}))
+}
+
+func defaultLocalBitbucketFetcher(lim scmfetch.Limits) scmfetch.Fetcher {
+	ep := bitbucketfetch.DefaultEndpoint()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	doer := scmfetch.NewDoer(ep.AllowedHosts(), remotefetch.NetworkSystem, lim.MaxDownload, reqTimeout, slog.Default())
+	return bitbucketfetch.NewFetcher(bitbucketfetch.New(bitbucketfetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		MaxRetries: 3,
+	}))
+}
+
+// parseSCMURLWithRegistry dispatches uri directly to the detected provider's
+// ParseWebURL when its host is registered in reg, so provider-specific errors
+// (such as GitHub's "invalid GitHub source URL (...)" for http://, non-443
+// ports, and userinfo) retain their provider name rather than falling back to
+// scmfetch.Registry.ForURL's generic "SCM" pre-check errors.
+func parseSCMURLWithRegistry(reg *scmfetch.Registry, uri string) (scmfetch.Fetcher, scmfetch.Source, error) {
+	if reg != nil {
+		if u, err := url.Parse(uri); err == nil {
+			if entry, ok := reg.HostTable().LookupWebHost(u.Hostname()); ok {
+				if f, registered := reg.Fetcher(entry.Provider); registered {
+					src, perr := f.ParseWebURL(uri)
+					return f, src, perr
+				}
+			}
+		}
+	}
+	return reg.ForURL(uri)
+}
+
+// fetchSCMFolder fetches a folder from a registered SCM repository via
+// scmfetch.Registry into destPath opened as an *os.Root. No git binary is
 // invoked.
-func (f *remoteFetcher) fetchGitHubFolder(ctx context.Context, uri, destPath string, cred githubfetch.Credential) error {
-	src, err := githubfetch.ParseURL(uri)
+func (f *remoteFetcher) fetchSCMFolder(ctx context.Context, uri, destPath string, cred scmfetch.Credential) error {
+	lim := scmfetch.ImportLocalLimits()
+	if f.scmLimits != nil {
+		lim = *f.scmLimits
+	}
+	reg := f.scmRegistry
+	if reg == nil {
+		reg = resolveSCMRegistry(FetchOptions{}, lim)
+	}
+	fetcher, src, err := parseSCMURLWithRegistry(reg, uri)
 	if err != nil {
 		return err
-	}
-	lim := githubfetch.ImportLocalLimits()
-	if f.ghLimits != nil {
-		lim = *f.ghLimits
-	}
-	client := f.ghClient
-	if client == nil {
-		client = defaultLocalGitHubClient(lim)
 	}
 	root, err := os.OpenRoot(destPath)
 	if err != nil {
 		return fmt.Errorf("failed to open staging directory: %w", err)
 	}
-	res, fetchErr := client.FetchFolder(ctx, src, cred, root, lim)
+	res, fetchErr := fetcher.FetchFolder(ctx, src, cred, root, lim)
 	closeErr := root.Close()
 	if fetchErr != nil {
 		return fetchErr
@@ -788,19 +1026,24 @@ func redactedRepoName(repoURL string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), ".git")
 }
 
-// GitHubRepoForURL returns the owner and repository of uri when
-// FetchRemoteTemplate would fetch it as a GitHub folder (the only remote type
-// that sends a credential). ok is false for archive, rclone and other URLs,
-// and for GitHub URLs without an owner/repo path.
-func GitHubRepoForURL(uri string) (owner, repo string, ok bool) {
-	if DetectRemoteType(uri) != RemoteTypeGitHub {
-		return "", "", false
+// SCMRepoForURL returns the canonical SCM repository identity of uri when
+// FetchRemoteTemplate would fetch it as an SCM folder (a remote type that
+// dispatches through scmfetch.Registry and sends a provider credential).
+// ok is false for archive, rclone, unregistered providers, and invalid URLs.
+func SCMRepoForURL(uri string) (scm.Repo, bool) {
+	return scmRepoForURLWithRegistry(uri, activeDetectionRegistry())
+}
+
+func scmRepoForURLWithRegistry(uri string, reg *scmfetch.Registry) (scm.Repo, bool) {
+	typ, _ := detectRemoteSourceWithRegistry(uri, reg)
+	if typ != RemoteTypeSCM {
+		return scm.Repo{}, false
 	}
-	src, err := githubfetch.ParseURL(uri)
-	if err != nil || src.Owner == "" || src.Repo == "" {
-		return "", "", false
+	_, src, err := reg.ForURL(uri)
+	if err != nil || !src.Repo.Provider.Valid() || len(src.Repo.Path) == 0 {
+		return scm.Repo{}, false
 	}
-	return src.Owner, src.Repo, true
+	return src.Repo, true
 }
 
 // writeFileInRoot creates (or truncates) the regular file name inside root,
@@ -1400,9 +1643,10 @@ func ValidateRemoteURI(uri string) error {
 	remoteType := DetectRemoteType(uri)
 
 	switch remoteType {
-	case RemoteTypeGitHub:
-		// Validate GitHub URL format
-		_, err := githubfetch.ParseURL(uri)
+	case RemoteTypeSCM:
+		// Validate SCM URL format via the detected provider's ParseWebURL
+		// so provider-specific error wording (including GitHub parity) is preserved.
+		_, _, err := parseSCMURLWithRegistry(activeDetectionRegistry(), uri)
 		return err
 
 	case RemoteTypeArchive:

@@ -85,6 +85,14 @@ const (
 	FieldChargedGroupIds = "charged_group_ids"
 	// FieldRelocatedFromHubID holds the string denoting the relocated_from_hub_id field in the database.
 	FieldRelocatedFromHubID = "relocated_from_hub_id"
+	// FieldInputDerivation holds the string denoting the input_derivation field in the database.
+	FieldInputDerivation = "input_derivation"
+	// FieldIdentityAmbiguous holds the string denoting the identity_ambiguous field in the database.
+	FieldIdentityAmbiguous = "identity_ambiguous"
+	// FieldSourceOccurrence holds the string denoting the source_occurrence field in the database.
+	FieldSourceOccurrence = "source_occurrence"
+	// FieldSourceEventID holds the string denoting the source_event_id field in the database.
+	FieldSourceEventID = "source_event_id"
 	// EdgeRunAttribution holds the string denoting the run_attribution edge name in mutations.
 	EdgeRunAttribution = "run_attribution"
 	// RunAttributionFieldID holds the string denoting the ID field of the RunAttribution.
@@ -138,6 +146,10 @@ var Columns = []string{
 	FieldAnomalous,
 	FieldChargedGroupIds,
 	FieldRelocatedFromHubID,
+	FieldInputDerivation,
+	FieldIdentityAmbiguous,
+	FieldSourceOccurrence,
+	FieldSourceEventID,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -364,6 +376,26 @@ func ByAnomalous(opts ...sql.OrderTermOption) OrderOption {
 // ByRelocatedFromHubID orders the results by the relocated_from_hub_id field.
 func ByRelocatedFromHubID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRelocatedFromHubID, opts...).ToFunc()
+}
+
+// ByInputDerivation orders the results by the input_derivation field.
+func ByInputDerivation(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldInputDerivation, opts...).ToFunc()
+}
+
+// ByIdentityAmbiguous orders the results by the identity_ambiguous field.
+func ByIdentityAmbiguous(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIdentityAmbiguous, opts...).ToFunc()
+}
+
+// BySourceOccurrence orders the results by the source_occurrence field.
+func BySourceOccurrence(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSourceOccurrence, opts...).ToFunc()
+}
+
+// BySourceEventID orders the results by the source_event_id field.
+func BySourceEventID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSourceEventID, opts...).ToFunc()
 }
 
 // ByRunAttributionField orders the results by run_attribution field.

@@ -204,6 +204,12 @@ const (
 	// deleteBlocksStart).
 	ErrCodeDeleteInProgress = "delete_in_progress"
 
+	// ErrCodeCaptureForceDeleteForbidden is returned (403) when a caller
+	// requests force=true on a delete subject to a Tokenomics P6.2 trajectory
+	// capture custody hold (or already in deletion_state=held) without holding
+	// project.trajectory.force_delete (ptone/scion#9254).
+	ErrCodeCaptureForceDeleteForbidden = "capture_force_delete_forbidden"
+
 	// ErrCodeEncryptionPolicyMismatch is returned (409) when the database
 	// encryption policy refuses a secret payload write from this hub's
 	// encryption keyring (ptone/scion#1530 §6). Nothing was written; there

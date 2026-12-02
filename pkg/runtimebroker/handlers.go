@@ -33,11 +33,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -480,6 +482,12 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			GitHubTokenInstallationOnly: true,
 			// Broker-side GH_* credential lookup for PAT-resolved Hub gh:// skills (ptone/scion#9549).
 			HubGHCredentialRef: true,
+			// Project SSH key delivery over dispatch without host SSH fallback (ptone/scion#1421).
+			GitSSHKey: true,
+			// Broker-direct multi-provider SCM skill resolution (ptone/scion#1421).
+			SCMSkillProviders: SCMSkillProviders(),
+			// Custody hold on captureHold deletes (ptone/scion#10610).
+			CaptureHold: true,
 		},
 		Profiles:         s.buildInfoProfiles(runtimeType),
 		WorkspaceStorage: s.workspaceStorageDescriptor(),
@@ -886,7 +894,8 @@ func (s *Server) attachSkillResolver(ctx context.Context, r *http.Request, in sk
 			}, nil
 		}
 
-		router := buildSkillRouter(hubResolver, ghResolver, agent.NewGCPSkillResolver(gcpLookup))
+		scmResolver := agent.NewSCMSkillResolver(nil, in.ResolvedEnv, in.ProvisionCredentials, s.ghResolutionCache)
+		router := buildSkillRouter(hubResolver, ghResolver, agent.NewGCPSkillResolver(gcpLookup), scmResolver)
 
 		var resolver agent.SkillResolver = router
 		if s.skCache != nil {
@@ -1920,6 +1929,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Operation:                   opCreate,
 		OwnedAbandon:                ownedAbandon,
 		GitHubTokenInstallationOnly: req.GitHubTokenInstallationOnly,
+		GitSSH:                      req.GitSSH,
 		// Threaded only for the workspace-source checks; the download
 		// itself runs after buildStartContext (below, or in runLaunch).
 		WorkspaceStoragePath: req.WorkspaceStoragePath,
@@ -2366,6 +2376,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		unusableErr, isUnusable := unusableProvisionerFrom(err)
 		hostedErr, isHostedRefusal := hostedConfigRefusalFrom(err)
 		agentPolicyErr, isAgentPolicyRefusal := agentPolicyErrorFrom(err)
+		hostNetRefusalMsg, isHostNetRefusal := agent.HostNetworkRefusalMessage(err)
 		isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
@@ -2379,6 +2390,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			markAttemptFailed(http.StatusBadRequest, hostedErr.Error())
 		case isAgentPolicyRefusal:
 			markAttemptFailed(agentPolicyRefusedStatus, agentPolicyErr.PublicMessage())
+		case isHostNetRefusal:
+			markAttemptFailed(agentPolicyRefusedStatus, hostNetRefusalMsg)
 		case isWorkspaceNotPermitted:
 			markAttemptFailed(http.StatusBadRequest, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
 		case isStorageRefusal:
@@ -2481,6 +2494,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			writeHostedConfigRefusalDetails(w, hostedErr, nil)
 		case isAgentPolicyRefusal:
 			writeAgentPolicyRefused(w, agentPolicyErr, opCreateAgent, nil)
+		case isHostNetRefusal:
+			writeAgentPolicyRefusedMessage(w, hostNetRefusalMsg, opCreateAgent, nil)
 		case isWorkspaceNotPermitted:
 			writeWorkspaceNotPermitted(w, nil)
 		case isStorageRefusal:
@@ -3310,6 +3325,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	removeBranch := query.Get("removeBranch") == "true"
 	softDelete := query.Get("softDelete") == "true"
 	forceDelete := query.Get(api.ForceDeleteQueryParam) == "true"
+	captureHold := query.Get(api.CaptureHoldQueryParam) == "true"
 	// localOnly removes only this broker's own state for the agent (its
 	// container, broker-local agent directory and home): never the agent's
 	// files on the shared NFS export and never its branch. The hub sends it
@@ -3748,19 +3764,75 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 		}
 	}
 
-	// Tokenomics P6.1 pre_delete harvest: runs before ownership transitions
-	// and file removal whenever files will be deleted (including purgeRetained)
-	// and at soft-delete time — skipped for localOnly deletes (where a moved
-	// agent's shared NFS home is now owned by another broker).
+	// Tokenomics P6.1/P6.2 pre_delete harvest: runs before ownership
+	// transitions and file removal whenever files will be deleted (including
+	// purgeRetained) and at soft-delete time — skipped for localOnly deletes
+	// (where a moved agent's shared NFS home is now owned by another broker).
 	//
 	// Bounded by the delete's notAfter fence (if set), and the fence is
 	// rechecked immediately after harvest before beginOwnedDelete/DeleteTarget
 	// so a slow harvest never pushes file deletion past the Hub's deadline.
-	// [P6.2 hook]: returns *harvest.Report for future custody-hold checks; in
-	// P6.1 the delete proceeds unless the fence has expired.
-	if (filesToDelete || softDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")) && !filesOfOtherRun && !localOnly {
-		_ = s.runPreDeleteHarvest(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
+	//
+	// When captureHold=true and the delete will actually remove agent files
+	// (hard delete, soft delete with retain_files=false, NFS home delete, or
+	// purgeRetained; never soft delete with retained files or localOnly), a
+	// harvest leaving pending capture or failing to run refuses with
+	// 409 capture_pending while leaving the container stopped and all files
+	// intact (P6.2 H2/R1).
+	willRemoveFiles := filesToDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")
+	if (willRemoveFiles || softDelete) && !filesOfOtherRun && !localOnly {
+		rep, harvestStopFailed := s.runPreDeleteHarvestWithStopStatus(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
 		if s.refuseStaleDelete(w, fence, "harvested", id, projectID, runID) {
+			return
+		}
+		retainFiles := softDelete && !deleteFiles
+		if captureHold && api.DeleteRemovesAgentFiles(willRemoveFiles, softDelete, retainFiles, purgeRetained, localOnly) && shouldHoldPreDelete(rep) {
+			span.SetStatus(codes.Error, "capture pending custody hold")
+			if rep == nil {
+				// H2 ("the container stays stopped"): runPreDeleteHarvest
+				// returned nil before reaching StopTarget (fence budget <= 0
+				// or no harvest engine/hub client resolvable). Perform a
+				// bounded stop before refusing so the container does not keep
+				// running while held; report stop failure in 409 details so
+				// the Hub does not falsely record phase=stopped (P6.2 O2).
+				stopFailed := false
+				if target.containerID != "" && target.mgr != nil {
+					stopTimeout := 5 * time.Second
+					skipStop := false
+					if fence.set {
+						remaining := fence.notAfter.Sub(s.deleteNow())
+						if remaining <= 0 {
+							skipStop = true
+							stopFailed = true
+							s.agentLifecycleLog.Warn("Agent delete held (harvest_not_run): skipped container stop because notAfter fence already elapsed",
+								"agent_id", id, "project_id", agentProjectID, "run_id", runID)
+						} else if remaining < stopTimeout {
+							stopTimeout = remaining
+						}
+					}
+					if !skipStop {
+						stopCtx, stopCancel := context.WithTimeout(ctx, stopTimeout)
+						stopErr := target.mgr.StopTarget(stopCtx, deleteRunRef(target, runID))
+						stopCancel()
+						if stopErr != nil {
+							stopFailed = true
+							s.agentLifecycleLog.Warn("Agent delete held (harvest_not_run): failed to stop container before 409",
+								"agent_id", id, "project_id", agentProjectID, "run_id", runID, "error", stopErr)
+						}
+					}
+				}
+				s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest did not run under captureHold; files kept intact",
+					"agent_id", id, "project_id", agentProjectID, "run_id", runID,
+					"error_code", errCodeHarvestNotRun, "container_stop_failed", stopFailed)
+				CapturePendingWithStopStatus(w, 0, nil, 0, errCodeHarvestNotRun, stopFailed)
+				return
+			}
+			s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest left capture pending; files kept intact",
+				"agent_id", id, "project_id", agentProjectID, "run_id", runID,
+				"outcome", rep.Outcome, "trajectory", rep.Trajectory, "usage", rep.Usage,
+				"pending_bytes", rep.PendingBytes, "usage_events_pending", rep.UsageEventsPending,
+				"error_code", rep.ErrorCode, "container_stop_failed", harvestStopFailed)
+			CapturePendingWithStopStatus(w, rep.PendingBytes, rep.OldestPendingAt, rep.UsageEventsPending, rep.ErrorCode, harvestStopFailed)
 			return
 		}
 	}
@@ -4122,6 +4194,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		NoAuth bool `json:"noAuth,omitempty"`
 		// GitHubTokenInstallationOnly mirrors CreateAgentRequest.GitHubTokenInstallationOnly.
 		GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+		// GitSSH mirrors CreateAgentRequest.GitSSH.
+		GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
 		// AsyncLaunch, LaunchID, LaunchTimeoutSeconds and
 		// LaunchKeepaliveSeconds request an async start, under the same
 		// wire keys and meaning as a create's (CreateAgentRequest; design
@@ -4349,6 +4423,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		HTTPRequest:                 r,
 		Operation:                   opHTTPStart,
 		GitHubTokenInstallationOnly: startReq.GitHubTokenInstallationOnly,
+		GitSSH:                      startReq.GitSSH,
 	})
 	if err != nil {
 		if s.refuseCancelledStart(w, span, ss, id, projectID, trackedRunID) {
@@ -4650,6 +4725,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		ue, unusable := unusableProvisionerFrom(err)
 		hostedErr, isHostedRefusal := hostedConfigRefusalFrom(err)
 		agentPolicyErr, isAgentPolicyRefusal := agentPolicyErrorFrom(err)
+		hostNetRefusalMsg, isHostNetRefusal := agent.HostNetworkRefusalMessage(err)
 		isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
 		gitRefusal, isGitRefusal := util.StartRefusalText(err)
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
@@ -4662,6 +4738,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			writeHostedConfigRefusalDetails(w, hostedErr, details)
 		case isAgentPolicyRefusal:
 			writeAgentPolicyRefused(w, agentPolicyErr, "start agent", details)
+		case isHostNetRefusal:
+			writeAgentPolicyRefusedMessage(w, hostNetRefusalMsg, "start agent", details)
 		case isWorkspaceNotPermitted:
 			writeWorkspaceNotPermitted(w, details)
 		case isStorageRefusal:
@@ -5282,6 +5360,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		NoAuth bool `json:"noAuth,omitempty"`
 		// GitHubTokenInstallationOnly mirrors CreateAgentRequest.GitHubTokenInstallationOnly.
 		GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+		// GitSSH mirrors CreateAgentRequest.GitSSH.
+		GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
 		// TemplateName mirrors the same field on the start path.
 		TemplateName string `json:"templateName,omitempty"`
 		// Profile mirrors the same field on the start path.
@@ -5476,6 +5556,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		TemplateID:                  restartReq.TemplateID,
 		TemplateHash:                restartReq.TemplateHash,
 		GitHubTokenInstallationOnly: restartReq.GitHubTokenInstallationOnly,
+		GitSSH:                      restartReq.GitSSH,
 		// The Hub-supplied project ID (the request's projectId) locates a
 		// shared-workspace agent's broker-side external state root, as on
 		// start; never the project-id marker inside the workspace.
@@ -5701,6 +5782,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 			writeAgentPolicyRefused(w, pe, "restart agent", details)
 			return
 		}
+		if msg, ok := agent.HostNetworkRefusalMessage(err); ok {
+			writeAgentPolicyRefusedMessage(w, msg, "restart agent", details)
+			return
+		}
 		if workspaceNotPermittedFrom(err) {
 			writeWorkspaceNotPermitted(w, details)
 			return
@@ -5862,7 +5947,13 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 	} else if req.StructuredMessage != nil && req.StructuredMessage.DeliveryText != "" {
 		deliveryText = req.StructuredMessage.DeliveryText
 	} else if req.StructuredMessage != nil {
-		deliveryText = messages.FormatForDelivery(req.StructuredMessage)
+		sm := req.StructuredMessage
+		if sm.StoredMessageID == "" && req.MessageID != "" {
+			cp := *sm
+			cp.StoredMessageID = req.MessageID
+			sm = &cp
+		}
+		deliveryText = messages.FormatForDelivery(sm)
 	} else {
 		deliveryText = req.Message
 	}
@@ -5878,17 +5969,34 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 		if projID == "" {
 			projID = req.ProjectID
 		}
-		// Report successful session injection back to the hub so the
-		// message moves from "dispatched" (Accepted) to "delivered"
-		// (ptone/scion#9015). AgentManager only invokes this on the exec
-		// injection path, never on conduit deliveries which the hub
-		// already finalizes directly.
+		// Report delivery outcomes back to the hub so the message moves from
+		// "dispatched" (Accepted) to "delivered" (with outcome/verified) or
+		// "partial" (unconfirmed) (ptone/scion#9015, #4484). AgentManager only
+		// invokes this on the exec injection path, never on conduit deliveries
+		// which the hub already finalizes directly.
 		delivery := hubclient.MessageDelivery{
 			MessageID: req.MessageID,
 			AgentID:   id,
 			ProjectID: projID,
 		}
+		var deliveryReported atomic.Bool
+		msgCtx = agent.WithDeliveryOutcomeHandler(msgCtx, func(res tmuxdeliver.Result) {
+			if !deliveryReported.CompareAndSwap(false, true) {
+				return
+			}
+			d := delivery
+			d.Outcome = res.Outcome
+			d.Stage = res.Stage
+			v := res.Verified
+			d.Verified = &v
+			d.Verify = res.Verify
+			d.Attempts = res.Attempts
+			go s.reportMessageDelivery(connName, d)
+		})
 		msgCtx = agent.WithDeliverySuccessHandler(msgCtx, func() {
+			if !deliveryReported.CompareAndSwap(false, true) {
+				return
+			}
 			go s.reportMessageDelivery(connName, delivery)
 		})
 		if !req.Interrupt {
@@ -5906,7 +6014,11 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 				if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
 					f.Code = hubclient.MessageFailureCodeAwaitingSession
 				}
-				f.Reason = "broker delivery failed: " + deliveryErr.Error()
+				if errors.Is(deliveryErr, agent.ErrHarnessNotReady) {
+					f.Reason = "not_ready"
+				} else {
+					f.Reason = "broker delivery failed: " + deliveryErr.Error()
+				}
 				go s.reportMessageFailure(connName, f)
 			})
 		}
@@ -5936,12 +6048,16 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 			if projID == "" {
 				projID = req.ProjectID
 			}
+			reason := "broker delivery failed: " + err.Error()
+			if errors.Is(err, agent.ErrHarnessNotReady) {
+				reason = "not_ready"
+			}
 			if _, held := s.reportMessageFailureSync(connName, hubclient.MessageFailure{
 				MessageID: req.MessageID,
 				AgentID:   id,
 				ProjectID: projID,
 				Code:      hubclient.MessageFailureCodeAwaitingSession,
-				Reason:    "broker delivery failed: " + err.Error(),
+				Reason:    reason,
 			}); held {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -7235,11 +7351,13 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 			required[k] = struct{}{}
 		}
 
-		// Get harness config env keys
-		for _, hcfg := range settings.HarnessConfigs {
-			for k, v := range hcfg.Env {
-				if v == "" {
-					required[k] = struct{}{}
+		// Get harness config env keys for the selected harness config only.
+		if harnessConfigName != "" {
+			if hcfg, ok := settings.HarnessConfigs[harnessConfigName]; ok {
+				for k, v := range hcfg.Env {
+					if v == "" {
+						required[k] = struct{}{}
+					}
 				}
 			}
 		}

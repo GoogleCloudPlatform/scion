@@ -208,10 +208,11 @@ type Config struct {
 // uploads them through an Uploader, and maintains durable watermarks under an
 // exclusive inter-process lock.
 type Shipper struct {
-	mu   sync.RWMutex
-	cfg  Config
-	spec HarnessSpec
-	now  func() time.Time
+	mu                sync.RWMutex
+	cfg               Config
+	spec              HarnessSpec
+	now               func() time.Time
+	snapshotHashCache map[string]cachedSnapshotHash
 }
 
 func (s *Shipper) noCreate() bool {

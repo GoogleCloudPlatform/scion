@@ -3635,6 +3635,12 @@ func wireHubCoreMetrics(hubSrv *hub.Server, mp metric.MeterProvider) dbmetrics.R
 		hubSrv.SetSystemOneEvaluateMetrics(evalRec)
 	}
 
+	if batchRec, err := hub.NewOTelSystemOneBatchMetrics(mp); err != nil {
+		log.Printf("WARNING: hub system one batch metrics disabled: %v", err)
+	} else {
+		hubSrv.SetSystemOneBatchMetrics(batchRec)
+	}
+
 	if refreshRec, err := hub.NewOTelConduitAgentRefreshMetrics(mp); err != nil {
 		log.Printf("WARNING: hub conduit agent refresh metrics disabled: %v", err)
 	} else {

@@ -868,7 +868,7 @@ Each KSA must exist in its namespace, carry the `iam.gke.io/gcp-service-account`
 
 Starting an agent pod can take several minutes when the cluster has to add a node first, for example a GKE Autopilot cold start followed by a multi-minute image pull. A synchronous Hub create is bounded by the CLI's 30-second HTTP timeout and the Hub's `write_timeout`, so it is not suited to these starts.
 
-Use asynchronous create, the `hub.async_agent_launch` [experiment](/scion/reference/experiments/). It is on by default; check that it has not been turned off in **Admin → Server Config → Experiments** (no restart needed to change it). Then raise the launch budget above your slowest expected start:
+Use asynchronous create, the `hub.async_agent_launch` [experiment](/scion/reference/experiments/). It is on by default; check that it has not been turned off in **Admin → Operations Settings → Experiments** (no restart needed to change it). Then raise the launch budget above your slowest expected start:
 
 ```yaml
 server:

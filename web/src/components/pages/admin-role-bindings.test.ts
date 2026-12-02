@@ -686,4 +686,63 @@ describe('scion-page-admin-role-bindings replace dialog', () => {
     expect(projOptions).not.toContain('rd-pc');
     expect(projOptions).not.toContain('rd-pm');
   });
+
+  it('marks hub-members binding as managed by Default User Role and links to Server Config', async () => {
+    const managedBinding = {
+      id: 'rb-hub-members',
+      roleDefinitionId: 'rd-hm',
+      principalType: 'group',
+      principalId: 'grp-hub-members',
+      principalDisplayName: 'Hub Members',
+      scopeType: 'system',
+      scopeId: '',
+      createdBy: 'system-reconcile',
+      createdAt: '2026-04-01T00:00:00Z',
+      managedBy: 'default_user_role',
+    };
+    const handler = (input: RequestInfo | URL): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const path = new URL(url, 'http://localhost').pathname;
+      if (path.includes('/api/v1/admin/role-bindings')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [managedBinding], totalCount: 1 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (path.includes('/api/v1/admin/roles')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(REPLACE_ROLES), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    };
+    const el = await createComponent(handler);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const comp = el as any;
+
+    const badge = el.shadowRoot?.querySelector('.managed-binding-badge');
+    expect(badge?.textContent).toContain('Managed by Default User Role');
+
+    const link = el.shadowRoot?.querySelector('.managed-binding-link') as HTMLAnchorElement | null;
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute('href')).toBe('/admin/server-config');
+
+    expect(el.shadowRoot?.querySelector('sl-icon-button[label="Replace role"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('sl-icon-button[label="Delete binding"]')).toBeNull();
+
+    comp.openReplaceDialog(managedBinding);
+    expect(comp.showReplaceDialog).toBe(false);
+    comp.openDeleteDialog(managedBinding);
+    expect(comp.showDeleteDialog).toBe(false);
+  });
 });

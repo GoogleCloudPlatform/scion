@@ -56,3 +56,39 @@ export const invitedStatusTagStyles = css`
     border: 1px solid var(--sl-color-primary-200, #bfdbfe);
   }
 `;
+
+/**
+ * Shared styled monospace multiline `<textarea>` rules used by both
+ * `<scion-system-one-spec-editor>` and `<scion-step-list-editor>` step body
+ * renderers (e.g. CEL expressions).
+ */
+export const specTextareaStyles = css`
+  .spec-textarea {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 7rem;
+    padding: 0.5rem 0.625rem;
+    font-family: var(--scion-font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--scion-text);
+    background: var(--scion-surface);
+    border: 1px solid var(--scion-border);
+    border-radius: var(--scion-radius-sm);
+    resize: vertical;
+  }
+
+  .spec-textarea:focus {
+    outline: 2px solid var(--scion-border-active);
+    outline-offset: 1px;
+  }
+
+  .spec-textarea[readonly] {
+    background: var(--scion-bg-subtle);
+    color: var(--scion-text-secondary);
+  }
+
+  .spec-textarea.has-error {
+    border-color: var(--sl-color-danger-500);
+  }
+`;

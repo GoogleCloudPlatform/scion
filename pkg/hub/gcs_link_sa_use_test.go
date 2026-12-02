@@ -98,8 +98,8 @@ func TestGCSLink_SAUse_RecordedSourceWithAssignAdmitted(t *testing.T) {
 	requireGCSFetchAllowed(t, f, sc.fetch(t, f), sc.sa)
 	d := sc.useDecision(t, f)
 	require.True(t, d.Allowed, "cause=%q reason=%q", d.DenyCause, d.Reason)
-	require.NotNil(t, d.parentProof)
-	assert.Equal(t, gcsAssignerID(sc.agent), d.parentProof.SourcePrincipal.ID)
+	require.NotNil(t, d.ParentProof())
+	assert.Equal(t, gcsAssignerID(sc.agent), d.ParentProof().SourcePrincipal.ID)
 	assert.Contains(t, d.Reason, "parent proof: gcp_service_account.assign")
 }
 
@@ -219,7 +219,7 @@ func TestGCSLink_SAUse_AccessConstraint(t *testing.T) {
 			require.False(t, d.Allowed, "reason %q", d.Reason)
 			assert.Empty(t, d.DenyCause, "reason %q", d.Reason)
 			assert.Equal(t, "restriction removed permission: access_constraint - permission removed by access_constraint", d.Reason)
-			assert.Nil(t, d.parentProof, "the constraint denies before step 10")
+			assert.Nil(t, d.ParentProof(), "the constraint denies before step 10")
 		})
 	}
 }
@@ -283,7 +283,7 @@ func TestGCSLink_SAUse_AccessConstraintFailuresDeny(t *testing.T) {
 			require.False(t, d.Allowed, "reason %q", d.Reason)
 			assert.Equal(t, DenyCauseResolutionError, d.DenyCause, "reason %q", d.Reason)
 			assert.Equal(t, tc.reason, d.Reason)
-			assert.Nil(t, d.parentProof, "the failure denies before step 10")
+			assert.Nil(t, d.ParentProof(), "the failure denies before step 10")
 		})
 	}
 }

@@ -235,6 +235,8 @@ var (
 		{Name: "deletion_error", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "deletion_prior", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "deletion_request", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "deletion_retry_count", Type: field.TypeInt, Default: 0},
+		{Name: "deletion_next_retry_at", Type: field.TypeTime, Nullable: true},
 		{Name: "run_intent", Type: field.TypeString, Nullable: true},
 		{Name: "run_intent_at", Type: field.TypeTime, Nullable: true},
 		{Name: "run_intent_marked_at", Type: field.TypeTime, Nullable: true},
@@ -263,7 +265,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "agents_projects_agents",
-				Columns:    []*schema.Column{AgentsColumns[103]},
+				Columns:    []*schema.Column{AgentsColumns[105]},
 				RefColumns: []*schema.Column{ProjectsColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -282,17 +284,17 @@ var (
 			{
 				Name:    "agent_slug_project_id",
 				Unique:  true,
-				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[103]},
+				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[105]},
 			},
 			{
 				Name:    "agent_project_id_owner_id",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[103], AgentsColumns[8]},
+				Columns: []*schema.Column{AgentsColumns[105], AgentsColumns[8]},
 			},
 			{
 				Name:    "agent_project_id_created_by",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[103], AgentsColumns[7]},
+				Columns: []*schema.Column{AgentsColumns[105], AgentsColumns[7]},
 			},
 			{
 				Name:    "agent_owner_id_phase_activity",
@@ -315,12 +317,12 @@ var (
 			{
 				Name:    "agent_runtime_broker_id_run_intent",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[29], AgentsColumns[85]},
+				Columns: []*schema.Column{AgentsColumns[29], AgentsColumns[87]},
 			},
 			{
 				Name:    "agent_start_claim_state_start_claim_lease_until",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[90], AgentsColumns[94]},
+				Columns: []*schema.Column{AgentsColumns[92], AgentsColumns[96]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "start_claim_id IS NOT NULL",
 				},
@@ -2413,6 +2415,29 @@ var (
 			},
 		},
 	}
+	// JiraServiceAccountsColumns holds the columns for the "jira_service_accounts" table.
+	JiraServiceAccountsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "name", Type: field.TypeString, Unique: true},
+		{Name: "client_id", Type: field.TypeString},
+		{Name: "account_id", Type: field.TypeString, Unique: true},
+		{Name: "display_name", Type: field.TypeString, Default: ""},
+		{Name: "granted_scopes", Type: field.TypeJSON, Nullable: true},
+		{Name: "mcp_key_present", Type: field.TypeBool, Default: false},
+		{Name: "mcp_read_key_present", Type: field.TypeBool, Default: false},
+		{Name: "mcp_key_set_at", Type: field.TypeTime, Nullable: true},
+		{Name: "mcp_read_key_set_at", Type: field.TypeTime, Nullable: true},
+		{Name: "status", Type: field.TypeJSON, Nullable: true},
+		{Name: "created_by", Type: field.TypeString, Nullable: true},
+		{Name: "created", Type: field.TypeTime},
+		{Name: "updated", Type: field.TypeTime},
+	}
+	// JiraServiceAccountsTable holds the schema information for the "jira_service_accounts" table.
+	JiraServiceAccountsTable = &schema.Table{
+		Name:       "jira_service_accounts",
+		Columns:    JiraServiceAccountsColumns,
+		PrimaryKey: []*schema.Column{JiraServiceAccountsColumns[0]},
+	}
 	// LaunchReaperStatesColumns holds the columns for the "launch_reaper_states" table.
 	LaunchReaperStatesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeString},
@@ -2597,6 +2622,7 @@ var (
 		{Name: "dispatch_state", Type: field.TypeString, Default: "pending"},
 		{Name: "dispatch_failure_reason", Type: field.TypeString, Nullable: true},
 		{Name: "dispatched_at", Type: field.TypeTime, Nullable: true},
+		{Name: "delivered_at", Type: field.TypeTime, Nullable: true},
 		{Name: "delivery_id", Type: field.TypeString, Nullable: true, Size: 64},
 		{Name: "delivering_at", Type: field.TypeTime, Nullable: true},
 		{Name: "delivery_outcome", Type: field.TypeString, Nullable: true, Size: 256},
@@ -2636,52 +2662,60 @@ var (
 			{
 				Name:    "message_created",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[34]},
+				Columns: []*schema.Column{MessagesColumns[35]},
 			},
 			{
 				Name:    "message_conversation_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[27]},
+				Columns: []*schema.Column{MessagesColumns[28]},
 			},
 			{
 				Name:    "message_conversation_id_conversation_seq",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[27], MessagesColumns[28]},
+				Columns: []*schema.Column{MessagesColumns[28], MessagesColumns[29]},
 			},
 			{
 				Name:    "message_conversation_id_channel_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[27], MessagesColumns[25], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[28], MessagesColumns[26], MessagesColumns[35], MessagesColumns[0]},
+			},
+			{
+				Name:    "message_non_mention_conv_channel_created_id",
+				Unique:  false,
+				Columns: []*schema.Column{MessagesColumns[28], MessagesColumns[26], MessagesColumns[35], MessagesColumns[0], MessagesColumns[7]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "type <> 'mention'",
+				},
 			},
 			{
 				Name:    "message_thread_id_channel_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[26], MessagesColumns[25], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[27], MessagesColumns[26], MessagesColumns[35], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_project_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[35], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_sender_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[35], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_recipient_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[35], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_project_id_sender_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[2], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[2], MessagesColumns[35], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[35], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'pending'",
 				},
@@ -2689,7 +2723,7 @@ var (
 			{
 				Name:    "message_failed_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[35], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'failed'",
 				},
@@ -2697,7 +2731,7 @@ var (
 			{
 				Name:    "message_delivering_at",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[17]},
+				Columns: []*schema.Column{MessagesColumns[18]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'delivering'",
 				},
@@ -2705,7 +2739,7 @@ var (
 			{
 				Name:    "message_awaiting_session_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[35], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'awaiting_session'",
 				},
@@ -2713,7 +2747,7 @@ var (
 			{
 				Name:    "message_awaiting_session_recipient_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[35], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'awaiting_session'",
 				},
@@ -2721,7 +2755,7 @@ var (
 			{
 				Name:    "message_sender_id_recipient_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[5], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[5], MessagesColumns[35], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "recipient_id IS NOT NULL",
 				},
@@ -2729,7 +2763,7 @@ var (
 			{
 				Name:    "message_thread_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[26], MessagesColumns[34], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[27], MessagesColumns[35], MessagesColumns[0]},
 			},
 		},
 	}
@@ -3501,6 +3535,60 @@ var (
 				Name:    "roledefinition_name_scope_type",
 				Unique:  true,
 				Columns: []*schema.Column{RoleDefinitionsColumns[1], RoleDefinitionsColumns[3]},
+			},
+		},
+	}
+	// RuleProposalsColumns holds the columns for the "rule_proposals" table.
+	RuleProposalsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "consumer", Type: field.TypeString, Size: 32},
+		{Name: "target_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "base_revision", Type: field.TypeInt64, Nullable: true},
+		{Name: "verb", Type: field.TypeEnum, Enums: []string{"create", "update", "delete", "enable", "mode_change"}},
+		{Name: "content", Type: field.TypeString, Size: 2147483647},
+		{Name: "content_digest", Type: field.TypeString, Size: 71},
+		{Name: "proposer_principal_kind", Type: field.TypeString, Size: 32},
+		{Name: "proposer_principal_id", Type: field.TypeString, Size: 128},
+		{Name: "status", Type: field.TypeEnum, Enums: []string{"pending", "approved", "rejected", "withdrawn", "stale", "expired"}, Default: "pending"},
+		{Name: "approver_principal_kind", Type: field.TypeString, Nullable: true, Size: 32},
+		{Name: "approver_principal_id", Type: field.TypeString, Nullable: true, Size: 128},
+		{Name: "decision_ref", Type: field.TypeString, Nullable: true, Size: 256},
+		{Name: "decided_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+	}
+	// RuleProposalsTable holds the schema information for the "rule_proposals" table.
+	RuleProposalsTable = &schema.Table{
+		Name:       "rule_proposals",
+		Columns:    RuleProposalsColumns,
+		PrimaryKey: []*schema.Column{RuleProposalsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "ruleproposal_project_id_consumer_status_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[1], RuleProposalsColumns[2], RuleProposalsColumns[10], RuleProposalsColumns[15]},
+			},
+			{
+				Name:    "ruleproposal_project_id_proposer_principal_id_status",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[1], RuleProposalsColumns[9], RuleProposalsColumns[10]},
+			},
+			{
+				Name:    "ruleproposal_status_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[10], RuleProposalsColumns[17]},
+			},
+			{
+				Name:    "ruleproposal_project_id_consumer_target_id_status",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[1], RuleProposalsColumns[2], RuleProposalsColumns[3], RuleProposalsColumns[10]},
+			},
+			{
+				Name:    "ruleproposal_decision_ref",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[13]},
 			},
 		},
 	}
@@ -4906,6 +4994,10 @@ var (
 		{Name: "anomalous", Type: field.TypeBool, Default: false},
 		{Name: "charged_group_ids", Type: field.TypeJSON, Nullable: true},
 		{Name: "relocated_from_hub_id", Type: field.TypeString, Nullable: true},
+		{Name: "input_derivation", Type: field.TypeString, Nullable: true},
+		{Name: "identity_ambiguous", Type: field.TypeBool, Nullable: true},
+		{Name: "source_occurrence", Type: field.TypeInt64, Nullable: true},
+		{Name: "source_event_id", Type: field.TypeString, Nullable: true},
 		{Name: "run_id", Type: field.TypeString},
 	}
 	// UsageEventsTable holds the schema information for the "usage_events" table.
@@ -4916,7 +5008,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "usage_events_run_attribution_usage_events",
-				Columns:    []*schema.Column{UsageEventsColumns[35]},
+				Columns:    []*schema.Column{UsageEventsColumns[39]},
 				RefColumns: []*schema.Column{RunAttributionColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -4950,7 +5042,7 @@ var (
 			{
 				Name:    "usageevent_run_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageEventsColumns[35]},
+				Columns: []*schema.Column{UsageEventsColumns[39]},
 			},
 			{
 				Name:    "usageevent_event_ts",
@@ -5583,6 +5675,7 @@ var (
 		IntegrationConfigsTable,
 		IntegrationUpdatesTable,
 		InviteCodesTable,
+		JiraServiceAccountsTable,
 		LaunchReaperStatesTable,
 		LifecycleHooksTable,
 		LifecycleHookAgentPhasesTable,
@@ -5611,6 +5704,7 @@ var (
 		RelayInstancesTable,
 		RoleBindingsTable,
 		RoleDefinitionsTable,
+		RuleProposalsTable,
 		RunAttributionTable,
 		RuntimeBrokersTable,
 		RuntimeOrphansTable,
@@ -5815,6 +5909,9 @@ func init() {
 	InviteCodesTable.Annotation = &entsql.Annotation{
 		Table: "invite_codes",
 	}
+	JiraServiceAccountsTable.Annotation = &entsql.Annotation{
+		Table: "jira_service_accounts",
+	}
 	LifecycleHookAgentPhasesTable.Annotation = &entsql.Annotation{
 		Table: "lifecycle_hook_agent_phases",
 	}
@@ -5881,6 +5978,9 @@ func init() {
 		Table: "relay_instances",
 	}
 	RoleBindingsTable.ForeignKeys[0].RefTable = RoleDefinitionsTable
+	RuleProposalsTable.Annotation = &entsql.Annotation{
+		Table: "rule_proposals",
+	}
 	RunAttributionTable.Annotation = &entsql.Annotation{
 		Table: "run_attribution",
 	}

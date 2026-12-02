@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/imagecheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -314,6 +315,10 @@ func (s *Server) createHarnessConfig(w http.ResponseWriter, r *http.Request) {
 	createScope := req.Scope
 	if createScope == "" {
 		createScope = store.HarnessConfigScopeGlobal
+	}
+	if createScope == store.HarnessConfigScopeProject && req.ScopeID == "" {
+		ValidationError(w, "scopeId is required for project-scoped harness configs", nil)
+		return
 	}
 	// A user-scope harness config belongs to the caller: its scope and
 	// owner are the caller for every caller, never a request field.
@@ -991,18 +996,40 @@ func validRecordedSourceURL(s string) bool {
 }
 
 // validReimportSourceURL reports whether a reimport sourceUrl override is
-// acceptable. It applies validRecordedSourceURL, and additionally accepts the
-// documented scheme-less "github.com/..." shorthand when its https:// form
-// passes the same check (NormalizeTemplateSourceURL adds the scheme).
+// acceptable with scm.multi_provider disabled. It applies validRecordedSourceURL,
+// and additionally accepts the documented scheme-less "github.com/..." shorthand
+// when its https:// form passes the same check (NormalizeTemplateSourceURL adds
+// the scheme).
 func validReimportSourceURL(s string) bool {
+	return validReimportSourceURLWithOptions(s, false)
+}
+
+// validReimportSourceURLWithOptions applies validReimportSourceURL and, when
+// multiProvider is true, also accepts scheme-less shorthands for any built-in
+// SCM web host (e.g. "gitlab.com/...").
+func validReimportSourceURLWithOptions(s string, multiProvider bool) bool {
 	if len(s) > maxRecordedSourceURLBytes {
 		return false
 	}
 	if validRecordedSourceURL(s) {
 		return true
 	}
-	if len(s) >= len("github.com/") && strings.EqualFold(s[:len("github.com/")], "github.com/") {
-		return validRecordedSourceURL("https://" + s)
+	if idx := strings.IndexByte(s, '/'); idx > 0 {
+		host := s[:idx]
+		// Only ASCII hostnames may match built-in SCM hosts so Unicode
+		// case-folding (e.g. 'İ' -> 'i') is refused.
+		ascii := true
+		for i := 0; i < len(host); i++ {
+			if host[i] >= 0x80 {
+				ascii = false
+				break
+			}
+		}
+		if ascii {
+			if _, ok := config.DefaultAllowedSCMWebHost(host, multiProvider); ok {
+				return validRecordedSourceURL("https://" + s)
+			}
+		}
 	}
 	return false
 }
@@ -1172,8 +1199,9 @@ func (s *Server) handleHarnessConfigCheckImage(w http.ResponseWriter, r *http.Re
 // bare local name and longImage as a registry-qualified name; either may be
 // empty. It returns false when no source can be asked.
 func (s *Server) localImagePresent(ctx context.Context, shortImage, longImage string) bool {
+	brokerClient := s.getBrokerClient()
 	var nodeBound []*store.RuntimeBroker
-	if s.brokerClient != nil {
+	if brokerClient != nil {
 		brokerResult, err := s.store.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{}, store.ListOptions{Limit: 100})
 		if err != nil {
 			slog.Warn("image check: failed to list brokers", "error", err)
@@ -1217,7 +1245,7 @@ func (s *Server) localImagePresent(ctx context.Context, shortImage, longImage st
 			defer wg.Done()
 			brokerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
-			imgResp, err := s.brokerClient.ImageStatus(brokerCtx, broker.ID, broker.Endpoint, shortImage, longImage)
+			imgResp, err := brokerClient.ImageStatus(brokerCtx, broker.ID, broker.Endpoint, shortImage, longImage)
 			if err != nil || imgResp == nil {
 				return
 			}
@@ -1348,6 +1376,13 @@ func (s *Server) handleHarnessConfigClone(w http.ResponseWriter, r *http.Request
 	}
 	if destScope == "" {
 		destScope = store.HarnessConfigScopeGlobal
+	}
+	if destScope == store.HarnessConfigScopeProject && scopeID == "" && source.Scope == store.HarnessConfigScopeProject {
+		scopeID = source.ScopeID
+	}
+	if destScope == store.HarnessConfigScopeProject && scopeID == "" {
+		ValidationError(w, "scopeId is required for project-scoped harness configs", nil)
+		return
 	}
 	switch destScope {
 	case store.HarnessConfigScopeGlobal:
@@ -1583,9 +1618,17 @@ func (s *Server) handleHarnessConfigReimport(w http.ResponseWriter, r *http.Requ
 	// A sourceUrl override gets the same validation as finalize, before it
 	// is normalized or fetched.
 	sourceURL := strings.TrimSpace(req.SourceURL)
-	if sourceURL != "" && !validReimportSourceURL(sourceURL) {
-		ValidationError(w, invalidSourceURLMessage, nil)
-		return
+	if sourceURL != "" {
+		var validOverride bool
+		if s.experimentEnabled(experiments.SCMMultiProvider) {
+			validOverride = validReimportSourceURLWithOptions(sourceURL, true)
+		} else {
+			validOverride = validReimportSourceURL(sourceURL)
+		}
+		if !validOverride {
+			ValidationError(w, invalidSourceURLMessage, nil)
+			return
+		}
 	}
 	if sourceURL == "" {
 		sourceURL = hc.SourceURL
@@ -1695,7 +1738,8 @@ func (s *Server) handleHarnessConfigImageStatus(w http.ResponseWriter, r *http.R
 
 	registryStatus := s.checkRegistryImage(ctx, longImage)
 
-	if s.brokerClient == nil {
+	brokerClient := s.getBrokerClient()
+	if brokerClient == nil {
 		if mgr := s.getImageManager(); mgr != nil {
 			entry := s.buildLocalImageEntry(ctx, mgr, shortImage, longImage, registryStatus)
 			writeJSON(w, http.StatusOK, AggregatedImageStatusResponse{
@@ -1760,7 +1804,7 @@ func (s *Server) handleHarnessConfigImageStatus(w http.ResponseWriter, r *http.R
 			brokerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 
-			imgResp, err := s.brokerClient.ImageStatus(brokerCtx, b.ID, b.Endpoint, shortImage, longImage)
+			imgResp, err := brokerClient.ImageStatus(brokerCtx, b.ID, b.Endpoint, shortImage, longImage)
 			if err != nil {
 				var unsupported *BrokerUnsupportedError
 				if errors.As(err, &unsupported) {
@@ -1875,7 +1919,8 @@ func (s *Server) handleHarnessConfigDeleteLocalImage(w http.ResponseWriter, r *h
 
 	brokerID := r.URL.Query().Get("broker_id")
 	if brokerID != "" {
-		if s.brokerClient == nil {
+		brokerClient := s.getBrokerClient()
+		if brokerClient == nil {
 			writeError(w, http.StatusServiceUnavailable, "no_broker_client", "Broker routing not available", nil)
 			return
 		}
@@ -1896,7 +1941,7 @@ func (s *Server) handleHarnessConfigDeleteLocalImage(w http.ResponseWriter, r *h
 			writeError(w, http.StatusBadRequest, "invalid_broker", "Image operations are only supported on node-bound brokers", nil)
 			return
 		}
-		if err := s.brokerClient.DeleteImage(ctx, broker.ID, broker.Endpoint, image); err != nil {
+		if err := brokerClient.DeleteImage(ctx, broker.ID, broker.Endpoint, image); err != nil {
 			writeError(w, http.StatusInternalServerError, "remove_failed", fmt.Sprintf("Failed to remove image on broker %s: %v", broker.Name, err), nil)
 			return
 		}
@@ -1949,7 +1994,8 @@ func (s *Server) handleHarnessConfigPullImage(w http.ResponseWriter, r *http.Req
 
 	brokerID := r.URL.Query().Get("broker_id")
 	if brokerID != "" {
-		if s.brokerClient == nil {
+		brokerClient := s.getBrokerClient()
+		if brokerClient == nil {
 			writeError(w, http.StatusServiceUnavailable, "no_broker_client", "Broker routing not available", nil)
 			return
 		}
@@ -1970,7 +2016,7 @@ func (s *Server) handleHarnessConfigPullImage(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusBadRequest, "invalid_broker", "Image operations are only supported on node-bound brokers", nil)
 			return
 		}
-		if err := s.brokerClient.PullImage(ctx, broker.ID, broker.Endpoint, pullImage); err != nil {
+		if err := brokerClient.PullImage(ctx, broker.ID, broker.Endpoint, pullImage); err != nil {
 			writeError(w, http.StatusInternalServerError, "pull_failed", fmt.Sprintf("Failed to pull image on broker %s: %v", broker.Name, err), nil)
 			return
 		}

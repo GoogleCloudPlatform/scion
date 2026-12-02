@@ -18,13 +18,14 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { html, render } from 'lit';
 import './step-list-editor.js';
 import {
+  ScionStepListEditor,
   StepListEditorController,
   renderStepListEditor,
-  type ScionStepListEditor,
   type StepDialectAdmission,
   type StepDialectRenderers,
   type StepListStep,
 } from './step-list-editor.js';
+import { specTextareaStyles } from './styles.js';
 
 interface TestExprStep extends StepListStep {
   expr?: string;
@@ -688,5 +689,27 @@ describe('scion-step-list-editor', () => {
       true
     );
     expect(seenErrors[1]).toBe('glob error');
+  });
+
+  it('default layout keeps order-badge inside .step-row-top with no [data-step-ordinal-row]', async () => {
+    const el = document.createElement('scion-step-list-editor') as ScionStepListEditor;
+    el.admittedDialects = ADMITTED_TWO;
+    el.renderers = TEST_RENDERERS;
+    el.steps = [{ dialect: 'cel', expr: 'true' } as TestExprStep];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.ordinalTopRow).toBe(false);
+    expect(el.shadowRoot!.querySelector('[data-step-ordinal-row]')).toBeNull();
+    const topRow = el.shadowRoot!.querySelector('.step-row-top');
+    expect(topRow?.querySelector('.order-badge')).not.toBeNull();
+  });
+
+  it('includes shared specTextareaStyles in elementStyles so step-body .spec-textarea is styled', () => {
+    const styles = ScionStepListEditor.elementStyles;
+    expect(styles).toContain(specTextareaStyles);
+    const combinedCss = styles.map((s) => ('cssText' in s ? s.cssText : '')).join('\n');
+    expect(combinedCss).toContain('.spec-textarea');
+    expect(combinedCss).toContain('var(--scion-font-mono)');
   });
 });

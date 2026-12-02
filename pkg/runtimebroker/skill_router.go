@@ -31,12 +31,20 @@ import (
 //     transport errors and per-URI failures.
 //   - gcp-skill:// goes straight to the GCP resolver; the Hub has no cache for
 //     it, so there is nothing to gain from routing it through the Hub.
+//   - gl://, ado://, and bb:// (and their full HTTPS web URLs) go straight to
+//     the broker-direct SCM resolver via Register, not RegisterFallback.
 //
 // Extracted from provisioning so the routing policy — in particular the
-// Hub-first behaviour of gh:// — is assertable in isolation.
-func buildSkillRouter(hub, gh, gcp agent.SkillResolver) *agent.RoutingSkillResolver {
+// Hub-first behaviour of gh:// and broker-direct routing of gl/ado/bb — is
+// assertable in isolation.
+func buildSkillRouter(hub, gh, gcp, scmResolver agent.SkillResolver) *agent.RoutingSkillResolver {
 	router := agent.NewRoutingSkillResolver(hub)
 	router.RegisterFallback("gh", gh)
 	router.Register("gcp-skill", gcp)
+	if scmResolver != nil {
+		router.Register("gl", scmResolver)
+		router.Register("ado", scmResolver)
+		router.Register("bb", scmResolver)
+	}
 	return router
 }

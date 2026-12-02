@@ -281,9 +281,10 @@ func (s *Server) chainAuthoringScope() messagepolicy.ChainAuthoringScopeInfo {
 
 func toMessagePolicyResponse(pol store.MessagePolicy, chainScope messagepolicy.ChainAuthoringScopeInfo, _ bool) MessagePolicyResponse {
 	cp := pol.Clone()
-	if cp.Scope.Surfaces == nil {
-		cp.Scope.Surfaces = []string{}
-	}
+	// F1: project effective surfaces narrowed by any stored recipient.kinds and
+	// omit scope.recipient.kinds from GET/list responses without rewriting storage.
+	cp.Scope.Surfaces = messagepolicy.EffectiveSurfaces(cp.Scope.Surfaces, cp.Scope.Recipient.Kinds)
+	cp.Scope.Recipient.Kinds = nil
 	var steps []store.MessagePolicyStep
 	if cp.HasChain() {
 		steps = cloneStoreSteps(cp.Chain.Steps)
@@ -772,7 +773,6 @@ func authoringScopeFromStore(sc store.MessagePolicyScope) messagepolicy.Scope {
 			AllAgents: sc.Sender.AllAgents,
 		},
 		Recipient: messagepolicy.RecipientSelector{
-			Kinds:    sc.Recipient.Kinds,
 			AgentIDs: sc.Recipient.AgentIDs,
 		},
 	}
@@ -998,8 +998,9 @@ func (s *Server) handleGetMessagePolicy(w http.ResponseWriter, r *http.Request, 
 }
 
 type messagePolicyBodyCheck struct {
-	hasDirection bool
-	legacyField  string
+	hasDirection      bool
+	hasRecipientKinds bool
+	legacyField       string
 }
 
 // readMessagePolicyBody decodes the bounded JSON request body into dst while
@@ -1055,14 +1056,41 @@ func inspectMessagePolicyBody(raw []byte, allowNestedPolicy bool) messagePolicyB
 		}
 		return false
 	}
+	hasRecipKinds := func(scopeRaw json.RawMessage) bool {
+		if len(scopeRaw) == 0 {
+			return false
+		}
+		var scopeObj map[string]json.RawMessage
+		if err := json.Unmarshal(scopeRaw, &scopeObj); err != nil {
+			return false
+		}
+		for k, v := range scopeObj {
+			if strings.EqualFold(k, "recipient") && isNonNull(v) {
+				var recipObj map[string]json.RawMessage
+				if err := json.Unmarshal(v, &recipObj); err == nil {
+					for rk, rv := range recipObj {
+						if strings.EqualFold(rk, "kinds") && isNonNull(rv) {
+							return true
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
 
 	var res messagePolicyBodyCheck
 	if lf := findLegacyKey(top, ""); lf != "" {
 		res.legacyField = lf
 	}
 	for k, v := range top {
-		if strings.EqualFold(k, "scope") && hasDir(v) {
-			res.hasDirection = true
+		if strings.EqualFold(k, "scope") {
+			if hasDir(v) {
+				res.hasDirection = true
+			}
+			if hasRecipKinds(v) {
+				res.hasRecipientKinds = true
+			}
 		}
 		if allowNestedPolicy && strings.EqualFold(k, "policy") {
 			var polObj map[string]json.RawMessage
@@ -1073,8 +1101,13 @@ func inspectMessagePolicyBody(raw []byte, allowNestedPolicy bool) messagePolicyB
 					}
 				}
 				for pk, pv := range polObj {
-					if strings.EqualFold(pk, "scope") && hasDir(pv) {
-						res.hasDirection = true
+					if strings.EqualFold(pk, "scope") {
+						if hasDir(pv) {
+							res.hasDirection = true
+						}
+						if hasRecipKinds(pv) {
+							res.hasRecipientKinds = true
+						}
 					}
 				}
 			}
@@ -1105,6 +1138,12 @@ func writeScopeDirectionUnsupported(w http.ResponseWriter) {
 		map[string]interface{}{"field": "scope.direction"})
 }
 
+func writeRecipientKindsRejected(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, ErrCodeValidationError,
+		"scope.recipient.kinds is no longer supported; recipient kind is determined by scope.surfaces",
+		map[string]interface{}{"field": "scope.recipient.kinds"})
+}
+
 func writeLegacyFieldRejected(w http.ResponseWriter, field string) {
 	writeError(w, http.StatusBadRequest, ErrCodeValidationError,
 		fmt.Sprintf("%s is no longer supported; author message policies using steps", field),
@@ -1126,6 +1165,10 @@ func (s *Server) handleCreateMessagePolicy(w http.ResponseWriter, r *http.Reques
 	}
 	if check.hasDirection {
 		writeScopeDirectionUnsupported(w)
+		return
+	}
+	if check.hasRecipientKinds {
+		writeRecipientKindsRejected(w)
 		return
 	}
 
@@ -1241,6 +1284,10 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 	}
 	if check.hasDirection {
 		writeScopeDirectionUnsupported(w)
+		return
+	}
+	if check.hasRecipientKinds {
+		writeRecipientKindsRejected(w)
 		return
 	}
 
@@ -1475,6 +1522,10 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 	}
 	if check.hasDirection {
 		writeScopeDirectionUnsupported(w)
+		return
+	}
+	if check.hasRecipientKinds {
+		writeRecipientKindsRejected(w)
 		return
 	}
 

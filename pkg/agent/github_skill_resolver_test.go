@@ -986,7 +986,7 @@ func TestGitHubSkillResolver_TokenForRef(t *testing.T) {
 		r := &GitHubSkillResolver{
 			token: "default-token",
 			provisionCredentials: map[string]string{
-				"MY_SECRET": "secret-value",
+				"MY_SECRET": "ghp_secretValue000000000000000000000",
 			},
 		}
 		ref := &GitHubSkillRef{TokenSecretName: "MY_SECRET"}
@@ -994,8 +994,8 @@ func TestGitHubSkillResolver_TokenForRef(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got.Token != "secret-value" {
-			t.Errorf("expected secret-value, got %q", got.Token)
+		if got.Token != "ghp_secretValue000000000000000000000" {
+			t.Errorf("expected ghp_secretValue, got %q", got.Token)
 		}
 	})
 
@@ -1070,7 +1070,7 @@ func TestGitHubSkillResolver_PerURIToken(t *testing.T) {
 		apiBase:    server.URL,
 		rawBase:    server.URL + "/raw",
 		provisionCredentials: map[string]string{
-			"SKILLS_TOKEN": "per-uri-token",
+			"SKILLS_TOKEN": "ghp_perUriToken0000000000000000000000",
 		},
 	}
 
@@ -1084,8 +1084,8 @@ func TestGitHubSkillResolver_PerURIToken(t *testing.T) {
 	if len(result.Errors) != 0 {
 		t.Fatalf("unexpected errors: %v", result.Errors)
 	}
-	if gotAuth != "Bearer per-uri-token" {
-		t.Errorf("expected per-uri-token to be used, got Authorization: %q", gotAuth)
+	if gotAuth != "Bearer ghp_perUriToken0000000000000000000000" {
+		t.Errorf("expected ghp_perUriToken to be used, got Authorization: %q", gotAuth)
 	}
 }
 
@@ -1148,7 +1148,7 @@ func TestGitHubSkillResolver_CacheHitCredentialCheck(t *testing.T) {
 			apiBase:    server.URL,
 			rawBase:    server.URL + "/raw",
 			provisionCredentials: map[string]string{
-				"SKILLS_TOKEN": "valid-secret-value",
+				"SKILLS_TOKEN": "ghp_validSecretValue000000000000000",
 			},
 			resolutionCache: cache,
 		}
@@ -1724,7 +1724,7 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		r := &GitHubSkillResolver{
 			token: "default-token",
 			provisionCredentials: map[string]string{
-				"MY_EXPLICIT":    "explicit-value",
+				"MY_EXPLICIT":    "ghp_explicitValue0000000000000000000",
 				"GH_OWNER__REPO": "convention-repo-value",
 				"GH_OWNER":       "convention-owner-value",
 			},
@@ -1738,8 +1738,8 @@ func TestTokenForRef_ConventionKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got.Token != "explicit-value" {
-			t.Errorf("expected explicit-value, got %q", got.Token)
+		if got.Token != "ghp_explicitValue0000000000000000000" {
+			t.Errorf("expected ghp_explicitValue, got %q", got.Token)
 		}
 	})
 
@@ -1974,7 +1974,7 @@ func TestTokenForRef_ExplicitTokenWinsOverConvention(t *testing.T) {
 		apiBase:    server.URL,
 		rawBase:    server.URL + "/raw",
 		provisionCredentials: map[string]string{
-			"MY_EXPLICIT_TOKEN":                      "explicit-token-value",
+			"MY_EXPLICIT_TOKEN":                      "ghp_explicitTokenValue0000000000000",
 			"GH_SCION_FRONTIERS__SCION_REPO_CONTRIB": "convention-token-value",
 			"GH_SCION_FRONTIERS":                     "owner-token-value",
 		},
@@ -1990,7 +1990,7 @@ func TestTokenForRef_ExplicitTokenWinsOverConvention(t *testing.T) {
 	if len(result.Errors) != 0 {
 		t.Fatalf("unexpected errors: %v", result.Errors)
 	}
-	if gotAuth != "Bearer explicit-token-value" {
+	if gotAuth != "Bearer ghp_explicitTokenValue0000000000000" {
 		t.Errorf("expected explicit ?token= to win over convention key, got Authorization: %q", gotAuth)
 	}
 }

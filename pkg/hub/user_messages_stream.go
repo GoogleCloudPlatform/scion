@@ -208,12 +208,12 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 		unsubscribe func()
 	)
 	if visitor != nil {
-		ch, unsubscribe = ep.Subscribe(
+		ch, _, unsubscribe = subscribeEvictable(ep,
 			"user."+userID+".chat.dm",
 			"user."+userID+".message",
 		)
 	} else {
-		ch, unsubscribe = ep.Subscribe(
+		ch, _, unsubscribe = subscribeEvictable(ep,
 			"user."+userID+".chat.message",
 			"user."+userID+".chat.dm",
 			"user."+userID+".message",

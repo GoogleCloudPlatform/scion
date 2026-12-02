@@ -1,0 +1,128 @@
+-- Per-run priced usage built on usage_best keys + usage_priced with
+-- all-or-nothing cost honesty and saturating INT64 token sums
+-- (contract C6, C7 P8.3b; design §5.6 item 4; pkg/pricing.AggregateGroup).
+--
+-- Track selection (O5):
+--   Joins usage_best to usage_priced on the natural row key
+--   (hub_id, track, run_id, row_key, event_ts) rather than reading
+--   usage_source_precedence directly, so single-track precedence and
+--   source_fallback stay strictly aligned with usage_best.
+--
+-- Overflow safety (R1):
+--   All INT64 token/call sums are accumulated in BIGNUMERIC and saturated at
+--   INT64 bounds (matching Go pkg/pricing.AggregateGroup's addInt64Checked
+--   saturation at math.MaxInt64 = 9223372036854775807) so a single corrupt
+--   overflow row never aborts hub-wide queries.
+--
+-- All-or-nothing cost honesty (matches pkg/pricing.AggregateGroup):
+--   - total_cost_usd is NULL whenever any token-bearing (summable_tokens > 0)
+--     or malformed row in the run is unpriced; otherwise equals priced_subtotal_usd.
+--   - Valid zero-token unpriced rows do not poison total_cost_usd.
+--   - priced_subtotal_usd, priced_rows, unpriced_rows, unpriced_tokens, and
+--     cache_savings_usd are always populated.
+
+WITH selected_rows AS (
+  SELECT
+    u.hub_id,
+    u.track,
+    u.row_key,
+    b.run_id AS run_id,
+    u.project_id,
+    u.agent_id,
+    u.billing_user_id,
+    u.harness,
+    u.harness_config,
+    u.event_ts,
+    u.calls,
+    u.input,
+    u.output,
+    u.cache_read,
+    u.cache_write,
+    u.cache_write_1h,
+    u.reasoning,
+    u.summable_tokens,
+    u.cost_source,
+    u.malformed,
+    u.total_cost_usd,
+    u.cache_savings_usd,
+    b.track AS selected_track,
+    b.source_fallback
+  FROM `${project_id}.${dataset_id}.usage_best` AS b
+  INNER JOIN `${project_id}.${dataset_id}.usage_priced` AS u
+    ON u.hub_id = b.hub_id
+    AND u.track = b.track
+    AND u.run_id = b.raw_run_id
+    AND u.row_key = b.row_key
+    AND u.event_ts = b.event_ts
+),
+run_agg AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
+    ARRAY_AGG(project_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
+    ARRAY_AGG(billing_user_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS billing_user_id,
+    ARRAY_AGG(harness IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS harness,
+    ARRAY_AGG(harness_config IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS harness_config,
+    ANY_VALUE(selected_track) AS selected_track,
+    LOGICAL_OR(source_fallback) AS source_fallback,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(calls, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS calls,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(input, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS input,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(output, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS output,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(cache_read, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_read,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(cache_write, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_write,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(cache_write_1h, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_write_1h,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(COALESCE(reasoning, 0) AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS reasoning,
+    CAST(LEAST(COALESCE(SUM(CAST(summable_tokens AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC)) AS INT64) AS summable_tokens,
+    COUNT(*) AS total_rows,
+    COUNTIF(cost_source != 'unpriced' AND total_cost_usd IS NOT NULL) AS priced_rows,
+    COUNTIF(cost_source = 'unpriced' AND (summable_tokens > 0 OR malformed)) AS unpriced_rows,
+    COUNTIF(cost_source = 'unpriced' AND summable_tokens = 0 AND NOT malformed) AS zero_token_unpriced_rows,
+    CAST(
+      LEAST(
+        COALESCE(SUM(IF(cost_source = 'unpriced' AND summable_tokens > 0, CAST(summable_tokens AS BIGNUMERIC), CAST(0 AS BIGNUMERIC))), CAST(0 AS BIGNUMERIC)),
+        CAST(9223372036854775807 AS BIGNUMERIC)
+      ) AS INT64
+    ) AS unpriced_tokens,
+    COALESCE(
+      SUM(IF(cost_source != 'unpriced' AND total_cost_usd IS NOT NULL, total_cost_usd, CAST(0 AS BIGNUMERIC))),
+      CAST(0 AS BIGNUMERIC)
+    ) AS priced_subtotal_usd,
+    COALESCE(
+      SUM(IF(cost_source != 'unpriced' AND cache_savings_usd IS NOT NULL, cache_savings_usd, CAST(0 AS BIGNUMERIC))),
+      CAST(0 AS BIGNUMERIC)
+    ) AS cache_savings_usd,
+    MIN(event_ts) AS first_event_ts,
+    MAX(event_ts) AS last_event_ts
+  FROM selected_rows
+  GROUP BY hub_id, agent_id, run_id
+)
+SELECT
+  hub_id,
+  project_id,
+  agent_id,
+  run_id,
+  billing_user_id,
+  harness,
+  harness_config,
+  selected_track,
+  source_fallback,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  summable_tokens,
+  total_rows,
+  priced_rows,
+  unpriced_rows,
+  zero_token_unpriced_rows,
+  unpriced_tokens,
+  IF(unpriced_rows = 0, priced_subtotal_usd, CAST(NULL AS BIGNUMERIC)) AS total_cost_usd,
+  priced_subtotal_usd,
+  cache_savings_usd,
+  first_event_ts,
+  last_event_ts
+FROM run_agg

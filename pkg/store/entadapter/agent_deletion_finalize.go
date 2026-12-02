@@ -76,6 +76,9 @@ func (c *CompositeStore) finalizeAgentDeletionOnce(ctx context.Context, uid uuid
 	if !pred.Matches(current) {
 		return 0, false, nil
 	}
+	if current.IsUnderCaptureHold() && !set.HoldExit.Valid() {
+		return 0, false, fmt.Errorf("finalize agent deletion %s: %w: agent is under trajectory capture hold without an explicit hold exit", uid, store.ErrInvalidInput)
+	}
 	txStore := c.newTxStore(tx)
 	obs := c.lifecycle.load()
 

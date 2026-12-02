@@ -71,6 +71,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehookagentphase"
@@ -99,6 +100,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -261,6 +263,7 @@ func checkColumn(t, c string) error {
 			integrationconfig.Table:             integrationconfig.ValidColumn,
 			integrationupdate.Table:             integrationupdate.ValidColumn,
 			invitecode.Table:                    invitecode.ValidColumn,
+			jiraserviceaccount.Table:            jiraserviceaccount.ValidColumn,
 			launchreaperstate.Table:             launchreaperstate.ValidColumn,
 			lifecyclehook.Table:                 lifecyclehook.ValidColumn,
 			lifecyclehookagentphase.Table:       lifecyclehookagentphase.ValidColumn,
@@ -289,6 +292,7 @@ func checkColumn(t, c string) error {
 			relayinstance.Table:                 relayinstance.ValidColumn,
 			rolebinding.Table:                   rolebinding.ValidColumn,
 			roledefinition.Table:                roledefinition.ValidColumn,
+			ruleproposal.Table:                  ruleproposal.ValidColumn,
 			runattribution.Table:                runattribution.ValidColumn,
 			runtimebroker.Table:                 runtimebroker.ValidColumn,
 			runtimeorphan.Table:                 runtimeorphan.ValidColumn,

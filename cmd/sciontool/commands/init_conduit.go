@@ -166,13 +166,24 @@ func (r authRefreshingAgent) Run(ctx context.Context) error {
 // when the route must not be registered (design v2.22 §1.5): the agent was
 // launched without hub.conduit_deliver, tmux is not on PATH, or the child
 // does not run the harness in the "scion" tmux session the route pastes
-// into. Commands run as the PTY user, which owns that tmux server.
-func conduitDeliverOptions(getenv func(string) string, lookPath func(string) (string, error), childArgs []string, u conduit.PTYUser) *control.DeliverOptions {
+// into. Commands run as the PTY user, which owns that tmux server; agentHome
+// and u.UID/u.GID are wired into DeliverOptions so busy detection reads the
+// harness user's agent-info.json and /tmp delivery files are owned by the
+// harness user rather than root.
+func conduitDeliverOptions(getenv func(string) string, lookPath func(string) (string, error), childArgs []string, u conduit.PTYUser, agentHome string) *control.DeliverOptions {
 	_, err := lookPath("tmux")
 	if !control.DeliverEnabled(getenv, err == nil) || !childRunsScionTmux(childArgs) {
 		return nil
 	}
-	return &control.DeliverOptions{Runner: control.NewLocalRunner(u.UID, u.GID, u.Username, u.RequirePrivilegeDrop)}
+	opts := &control.DeliverOptions{
+		Runner:       control.NewLocalRunner(u.UID, u.GID, u.Username, u.RequirePrivilegeDrop),
+		FileOwnerUID: u.UID,
+		FileOwnerGID: u.GID,
+	}
+	if agentHome != "" {
+		opts.AgentInfoPath = filepath.Join(agentHome, "agent-info.json")
+	}
+	return opts
 }
 
 // conduitExecOptions returns the exec route options (exec-start and

@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -49,6 +50,9 @@ type PgWebChatStore struct {
 	// Sticky once true so hot-path reads (GetTopic, ListTopics) avoid a
 	// catalog query per call.
 	hasConversations atomic.Bool
+	// beforeReactionRowsRead is a test-only hook invoked between reading
+	// webchat_message_reaction_rev and reading webchat_message_reaction.
+	beforeReactionRowsRead func()
 	// hasConvArchivedAt caches whether conversations.archived_at exists
 	// (an isolated test or pre-migration schema may have conversations
 	// without archived_at).
@@ -310,6 +314,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_webchat_topic_project_name
 
 	// Starred messages (webchat_star_store*.go).
 	if err := s.initMessageStars(); err != nil {
+		return err
+	}
+
+	// Emoji reactions and message recipients (webchat_reaction_store*.go).
+	if err := s.initMessageReactions(); err != nil {
 		return err
 	}
 
@@ -1773,6 +1782,9 @@ func (s *PgWebChatStore) SearchChatMessages(ctx context.Context, filter ChatSear
 	argIdx := 1
 
 	conditions = append(conditions, "m.channel = 'web'")
+	// Hub-minted reaction history and notice rows are never web chat bubbles
+	// and must not appear in web chat search results.
+	conditions = append(conditions, "m.type NOT IN ('"+messages.TypeReaction+"', '"+messages.TypeReactionNotice+"')")
 	// The term is matched literally (EscapeLikeTerm; design v3 section 9 item 3).
 	conditions = append(conditions, fmt.Sprintf(`m.msg ILIKE '%%' || $%d || '%%' ESCAPE '\'`, argIdx))
 	args = append(args, EscapeLikeTerm(filter.Query))
@@ -2799,7 +2811,7 @@ DO UPDATE SET edited_at = EXCLUDED.edited_at
 // removing its mentions and stars in the same transaction
 // (markMessageDeletedTx).
 func (s *PgWebChatStore) SetMessageDeleted(ctx context.Context, messageID string, deletedAt time.Time) error {
-	_, err := s.markMessageDeletedTx(ctx, messageID, deletedAt)
+	_, _, err := s.markMessageDeletedTx(ctx, messageID, deletedAt)
 	return err
 }
 
@@ -3106,6 +3118,19 @@ func (s *PgWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, keys
 		 WHERE message_id IN (SELECT id::text FROM `+messagesTable+` WHERE thread_id = $3)`,
 		topic.ID, NullableString(topic.ProjectID), topic.ID); err != nil {
 		return nil, fmt.Errorf("webchat store: move stars in promote: %w", err)
+	}
+
+	// Step 2c: Reactions follow the messages actually moved in the same
+	// transaction so denormalized conversation_key, conversation_id, and
+	// project_id stay aligned with the promoted topic.
+	if _, err = tx.ExecContext(ctx,
+		`UPDATE webchat_message_reaction
+		 SET conversation_key = $1,
+		     conversation_id = CASE WHEN $2 <> '' THEN $2 ELSE conversation_id END,
+		     project_id = $3
+		 WHERE message_id IN (SELECT id::text FROM `+messagesTable+` WHERE thread_id = $4)`,
+		topic.ID, topic.ConversationID, NullableString(topic.ProjectID), topic.ID); err != nil {
+		return nil, fmt.Errorf("webchat store: move reactions in promote: %w", err)
 	}
 
 	// Step 3: Migrate read state

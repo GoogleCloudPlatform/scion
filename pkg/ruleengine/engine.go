@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -423,7 +424,9 @@ func (e *Engine) SetBatchingEnabled(fn func() bool) {
 	e.batchingEnabled.Store(&fn)
 }
 
-func (e *Engine) isBatchingEnabled() bool {
+var batchingPredicatePanicLogOnce sync.Once
+
+func (e *Engine) isBatchingEnabled() (enabled bool) {
 	if e == nil {
 		return false
 	}
@@ -431,6 +434,17 @@ func (e *Engine) isBatchingEnabled() bool {
 	if p == nil || *p == nil {
 		return false
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			enabled = false
+			batchingPredicatePanicLogOnce.Do(func() {
+				slog.Warn(
+					"ruleengine: batching predicate panicked; failing safe to singleton",
+					"recovered_type", fmt.Sprintf("%T", r),
+				)
+			})
+		}
+	}()
 	return (*p)()
 }
 

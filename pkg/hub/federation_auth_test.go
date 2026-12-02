@@ -851,45 +851,133 @@ func TestFederationAuth_ServiceAccount_ValidToken(t *testing.T) {
 	}
 }
 
-// SA Test 2: SA token missing email -> reject
+// SA Test 2 (P7.3 / D4): service_account token without email (CI OIDC) ->
+// succeeds with empty email when allowed_emails is unset; fails closed when
+// allowed_emails is set; missing sub still fails.
 func TestFederationAuth_ServiceAccount_MissingEmail(t *testing.T) {
 	t.Parallel()
 	privKey, jwksSrv, kid := setupFederationTestServer(t)
-	issuer := "https://accounts.google.com"
+	issuer := "https://token.actions.githubusercontent.com"
 	audience := "https://hub-b.example.com"
+	sub := "repo:org/repo:ref:refs/heads/main"
 
-	cfg := config.FederationConfig{
-		Enabled: true,
-		TrustedIssuers: []config.TrustedIssuerConfig{
-			{
-				IssuerURL:        issuer,
-				JWKSURL:          jwksSrv.URL,
-				ExpectedAudience: audience,
-				IssuerType:       "service_account",
+	t.Run("no email allowed when allowed_emails unset", func(t *testing.T) {
+		cfg := config.FederationConfig{
+			Enabled: true,
+			TrustedIssuers: []config.TrustedIssuerConfig{
+				{
+					IssuerURL:        issuer,
+					JWKSURL:          jwksSrv.URL,
+					ExpectedAudience: audience,
+					IssuerType:       "service_account",
+				},
 			},
-		},
-	}
-	auth := newTestAuthenticatorWithConfig(t, cfg, audience)
+		}
+		auth := newTestAuthenticatorWithConfig(t, cfg, audience)
 
-	now := time.Now()
-	claims := map[string]interface{}{
-		"iss": issuer,
-		"sub": "123456789",
-		"aud": audience,
-		"iat": now.Add(-1 * time.Minute).Unix(),
-		"exp": now.Add(5 * time.Minute).Unix(),
-		"nbf": now.Add(-1 * time.Minute).Unix(),
-		// no email claim
-	}
-	token := signGenericToken(t, privKey, kid, claims)
+		now := time.Now()
+		claims := map[string]interface{}{
+			"iss": issuer,
+			"sub": sub,
+			"aud": audience,
+			"iat": now.Add(-1 * time.Minute).Unix(),
+			"exp": now.Add(5 * time.Minute).Unix(),
+			"nbf": now.Add(-1 * time.Minute).Unix(),
+		}
+		token := signGenericToken(t, privKey, kid, claims)
 
-	_, err := auth.Authenticate(token)
-	if err == nil {
-		t.Fatal("expected error for missing email, got nil")
-	}
-	if !strings.Contains(err.Error(), "missing email claim") {
-		t.Errorf("expected 'missing email claim' in error, got: %v", err)
-	}
+		identity, err := auth.Authenticate(token)
+		if err != nil {
+			t.Fatalf("expected success for email-less CI OIDC token, got error: %v", err)
+		}
+		sid, ok := identity.(*FederatedServiceIdentity)
+		if !ok {
+			t.Fatalf("expected *FederatedServiceIdentity, got %T", identity)
+		}
+		if sid.Subject() != sub {
+			t.Errorf("Subject() = %q, want %q", sid.Subject(), sub)
+		}
+		if sid.Email() != "" {
+			t.Errorf("Email() = %q, want empty", sid.Email())
+		}
+		if len(sid.Scopes()) != 0 {
+			t.Errorf("Scopes() = %v, want empty", sid.Scopes())
+		}
+	})
+
+	t.Run("no email refused when allowed_emails set", func(t *testing.T) {
+		for _, patterns := range [][]string{
+			{"deploy@example.com"},
+			{"*@example.com"},
+			{"*"},
+		} {
+			cfg := config.FederationConfig{
+				Enabled: true,
+				TrustedIssuers: []config.TrustedIssuerConfig{
+					{
+						IssuerURL:        issuer,
+						JWKSURL:          jwksSrv.URL,
+						ExpectedAudience: audience,
+						IssuerType:       "service_account",
+						AllowedEmails:    patterns,
+					},
+				},
+			}
+			auth := newTestAuthenticatorWithConfig(t, cfg, audience)
+
+			now := time.Now()
+			claims := map[string]interface{}{
+				"iss": issuer,
+				"sub": sub,
+				"aud": audience,
+				"iat": now.Add(-1 * time.Minute).Unix(),
+				"exp": now.Add(5 * time.Minute).Unix(),
+				"nbf": now.Add(-1 * time.Minute).Unix(),
+			}
+			token := signGenericToken(t, privKey, kid, claims)
+
+			_, err := auth.Authenticate(token)
+			if err == nil {
+				t.Fatalf("allowed_emails=%v: expected error for email-less token, got nil", patterns)
+			}
+			if !strings.Contains(err.Error(), "not in allowed_emails") {
+				t.Errorf("allowed_emails=%v: expected 'not in allowed_emails', got: %v", patterns, err)
+			}
+		}
+	})
+
+	t.Run("missing sub still refused", func(t *testing.T) {
+		cfg := config.FederationConfig{
+			Enabled: true,
+			TrustedIssuers: []config.TrustedIssuerConfig{
+				{
+					IssuerURL:        issuer,
+					JWKSURL:          jwksSrv.URL,
+					ExpectedAudience: audience,
+					IssuerType:       "service_account",
+				},
+			},
+		}
+		auth := newTestAuthenticatorWithConfig(t, cfg, audience)
+
+		now := time.Now()
+		claims := map[string]interface{}{
+			"iss": issuer,
+			"aud": audience,
+			"iat": now.Add(-1 * time.Minute).Unix(),
+			"exp": now.Add(5 * time.Minute).Unix(),
+			"nbf": now.Add(-1 * time.Minute).Unix(),
+		}
+		token := signGenericToken(t, privKey, kid, claims)
+
+		_, err := auth.Authenticate(token)
+		if err == nil {
+			t.Fatal("expected error for missing sub, got nil")
+		}
+		if !strings.Contains(err.Error(), "missing sub claim") {
+			t.Errorf("expected 'missing sub claim', got: %v", err)
+		}
+	})
 }
 
 // SA Test 3: SA token with email not in allowed_emails -> reject

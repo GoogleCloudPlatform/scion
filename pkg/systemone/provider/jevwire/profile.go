@@ -57,6 +57,15 @@ const (
 
 	// TypeSafeProviderRetention documents the unverified retention status (U6).
 	TypeSafeProviderRetention = "UNKNOWN — not stated in fetched docs"
+
+	// AttestedModelJev1140 is the pinned Jev model version attested for
+	// multi-question batching at n=16 (A2.1 §9.4, Part G O-4(c)). Aliases such
+	// as jev-latest and jev-preview are intentionally NOT attested and run singleton.
+	AttestedModelJev1140 = "jev-1.14.0"
+
+	// BatchAttestationManifestJev1140 is the verified benchmark report
+	// MANIFEST.sha256 for Jev 1.14.0 multi-question batching at n=16 (ptone/scion#10061).
+	BatchAttestationManifestJev1140 = "2782189eaf5c33bd9da39005308f35932e0c6eed509f28f7cf4ffd832f1adb96"
 )
 
 // Profile configures a specific Jev-wire implementation profile (such as
@@ -76,6 +85,7 @@ type Profile struct {
 	ChoiceNullOnTie         bool
 	AllowReportedTruncation bool
 	Capabilities            provider.Capabilities
+	BatchAttestations       []provider.BatchAttestation
 }
 
 // TypeSafeProfile returns the authoritative PV1 capability and wire profile for
@@ -125,6 +135,19 @@ func TypeSafeProfile() Profile {
 			SideEffectFree:         true,
 			AuthScheme:             provider.AuthBearer,
 			ProviderRetention:      TypeSafeProviderRetention,
+		},
+		BatchAttestations: []provider.BatchAttestation{
+			{
+				Key: provider.BatchAttestationKey{
+					Adapter:        AdapterNameTypeSafe,
+					AdapterVersion: AdapterVersionTypeSafe,
+					Model:          AttestedModelJev1140,
+					Endpoint:       DefaultTypeSafeEndpoint,
+				},
+				MaxQuestions:        16,
+				ManifestSHA256:      BatchAttestationManifestJev1140,
+				ExpectedServedModel: AttestedModelJev1140,
+			},
 		},
 	}
 }

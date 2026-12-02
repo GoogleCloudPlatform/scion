@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/GoogleCloudPlatform/scion/internal/pinnedfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 	"golang.org/x/sys/unix"
@@ -202,9 +203,9 @@ func openStateLockFile(homeDir string, create bool) (*os.File, error) {
 		if err == nil {
 			created = true
 		} else if errors.Is(err, syscall.EEXIST) {
-			fd, st, err = openPinnedRegularFD(dirFD, LockFileName, unix.O_RDWR, "lock file "+lockPath)
+			fd, st, err = pinnedfd.OpenRegularFD(dirFD, LockFileName, unix.O_RDWR, "lock file "+lockPath)
 			if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
-				fd, st, err = openPinnedRegularFD(dirFD, LockFileName, unix.O_RDONLY, "lock file "+lockPath)
+				fd, st, err = pinnedfd.OpenRegularFD(dirFD, LockFileName, unix.O_RDONLY, "lock file "+lockPath)
 			}
 		} else if errors.Is(err, syscall.ELOOP) {
 			return nil, fmt.Errorf("refusing lock file %s: %w", lockPath, privatefs.ErrReparsePoint)
@@ -212,9 +213,9 @@ func openStateLockFile(homeDir string, create bool) (*os.File, error) {
 			return nil, fmt.Errorf("openat lock file %s: %w", lockPath, err)
 		}
 	} else {
-		fd, st, err = openPinnedRegularFD(dirFD, LockFileName, unix.O_RDWR, "lock file "+lockPath)
+		fd, st, err = pinnedfd.OpenRegularFD(dirFD, LockFileName, unix.O_RDWR, "lock file "+lockPath)
 		if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
-			fd, st, err = openPinnedRegularFD(dirFD, LockFileName, unix.O_RDONLY, "lock file "+lockPath)
+			fd, st, err = pinnedfd.OpenRegularFD(dirFD, LockFileName, unix.O_RDONLY, "lock file "+lockPath)
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("%w: %w", ErrNoState, os.ErrNotExist)
@@ -287,7 +288,7 @@ func readStateFile(homeDir string) ([]byte, bool, error) {
 	defer func() { _ = unix.Close(dirFD) }()
 
 	statePath := StatePath(homeDir)
-	fd, st, err := openPinnedRegularFD(dirFD, StateFileName, unix.O_RDONLY, "state file "+statePath)
+	fd, st, err := pinnedfd.OpenRegularFD(dirFD, StateFileName, unix.O_RDONLY, "state file "+statePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil

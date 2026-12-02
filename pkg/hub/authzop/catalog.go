@@ -473,8 +473,8 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/authz/accessconstraint/access_constraint_governance_auditevent.go", Function: "CreateAccessConstraintWithAudit", Symbol: "CreateAccessConstraint", OperationID: "access.constraint.create"},
 	{File: "pkg/hub/authz/accessconstraint/access_constraint_governance_auditevent.go", Function: "updateAccessConstraintWithAudit", Symbol: "UpdateAccessConstraint", OperationID: "access.constraint.update"},
 	{File: "pkg/hub/authz/accessconstraint/access_constraint_governance.go", Function: "CommitBoundaryChange", Symbol: "DeleteAccessConstraint", OperationID: "access.constraint.delete"},
-	{File: "pkg/hub/authz/accessconstraint/access_constraint_governance.go", Function: "ReplaceRoleBindingWithOptions", Symbol: "CreateRoleBinding", OperationID: "role.binding.replace"},
-	{File: "pkg/hub/authz/accessconstraint/access_constraint_governance.go", Function: "ReplaceRoleBindingWithOptions", Symbol: "DeleteRoleBinding", OperationID: "role.binding.replace"},
+	{File: "pkg/hub/authz/accessconstraint/access_constraint_governance.go", Function: "ReplaceRoleBindingTx", Symbol: "CreateRoleBinding", OperationID: "role.binding.replace"},
+	{File: "pkg/hub/authz/accessconstraint/access_constraint_governance.go", Function: "ReplaceRoleBindingTx", Symbol: "DeleteRoleBinding", OperationID: "role.binding.replace"},
 
 	// -----------------------------------------------------------------------
 	// pkg/hub/authz/accessconstraint/access_constraint_recovery.go — constraint recovery operations
@@ -656,6 +656,13 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/project_clone.go", Function: "cloneProjectGCPServiceAccounts", Symbol: "DeleteGCPServiceAccount", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project clone rollback, deletes cloned GCP service accounts on failure", Scope: "pkg/hub/project_clone.go"}},
 
 	// -----------------------------------------------------------------------
+	// pkg/hub/project_import_executor.go
+	// -----------------------------------------------------------------------
+	{File: "pkg/hub/project_import_executor.go", Function: "executeProjectImport", Symbol: "DeleteGroup", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project import rollback, cleans up project groups on failure", Scope: "pkg/hub/project_import_executor.go"}},
+	{File: "pkg/hub/project_import_executor.go", Function: "executeProjectImport", Symbol: "DeleteProject", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project import rollback, deletes on failure", Scope: "pkg/hub/project_import_executor.go"}},
+	{File: "pkg/hub/project_import_executor.go", Function: "executeProjectImport", Symbol: "DeleteRoleBindingsForScope", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project import rollback, cleans up bindings on failure", Scope: "pkg/hub/project_import_executor.go"}},
+
+	// -----------------------------------------------------------------------
 	// pkg/hub/handlers_auth.go — auth flow user provisioning
 	// -----------------------------------------------------------------------
 	{File: "pkg/hub/handlers_auth.go", Function: "provisionUser", Symbol: "CreateUser", Exemption: &MutationExemption{Kind: ExemptionAuthenticationOnly, Reason: "User provisioning during auth login flow, pre-authorization", Scope: "pkg/hub/handlers_auth.go"}},
@@ -727,6 +734,7 @@ var MutationClassifications = []MutationClassification{
 	// pkg/hub/hub_secrets.go — shared Hub-scoped secret persistence
 	// -----------------------------------------------------------------------
 	{File: "pkg/hub/hub_secrets.go", Function: "setHubSecret", Symbol: "UpsertSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Shared Hub-scoped secret persistence, called only from route-guarded chat integration and GitHub App admin paths", Scope: "pkg/hub/hub_secrets.go"}},
+	{File: "pkg/hub/jira_secrets.go", Function: "deleteJiraHubSecret", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub-scoped Jira ASA internal secret cleanup (fallback when no secretBackend is wired), called only from route-guarded hub.jira.update admin paths", Scope: "pkg/hub/jira_secrets.go"}},
 
 	// -----------------------------------------------------------------------
 	// pkg/hub/invite_service.go — invite code creation
@@ -740,8 +748,9 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/seed.go", Function: "reconcileSuperAdminBindings", Symbol: "DeleteRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: reconcile super-admin role bindings", Scope: "pkg/hub/seed.go"}},
 	{File: "pkg/hub/seed.go", Function: "reconcileSuperAdminBindings", Symbol: "UpdateUser", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: promote/demote super-admin users", Scope: "pkg/hub/seed.go"}},
 	{File: "pkg/hub/seed.go", Function: "reconcileSuperAdminBindings", Symbol: "UpdateUser", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: promote/demote super-admin users", Scope: "pkg/hub/seed.go"}},
-	{File: "pkg/hub/seed.go", Function: "applyDefaultUserRoleGrants", Symbol: "CreateRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub default user role grant (applyDefaultUserRoleGrants): unconditional direct system-scope custom default role binding tagged with SystemDefaultRoleCreatedBy on user creation, invite activation, or admin demotion; runtime rechecks eligibility before creation; caller authorizes", Scope: "pkg/hub/seed.go"}},
-	{File: "pkg/hub/seed.go", Function: "deleteSystemDefaultRoleBindingsTx", Symbol: "DeleteRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub role grant reconciliation (syncHubRoleGrants / applyDefaultUserRoleGrants): removal of SystemDefaultRoleCreatedBy bindings on admin override, role change, or default-role replacement; caller authorizes", Scope: "pkg/hub/seed.go"}},
+	{File: "pkg/hub/seed.go", Function: "migrateSystemDefaultRoleBindings", Symbol: "DeleteRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup migration (ptone/scion#10376): remove legacy per-user SystemDefaultRoleCreatedBy bindings after re-adding member users to hub-members", Scope: "pkg/hub/seed.go"}},
+	{File: "pkg/hub/default_user_role.go", Function: "reconcileHubMembersGroupBindingTx", Symbol: "CreateRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub-members group binding reconciliation (startup seeding and PUT /admin/server-config default_user_role update); caller authorizes (server startup or admin settings PUT with eligibility + CanDelegate)", Scope: "pkg/hub/default_user_role.go"}},
+	{File: "pkg/hub/default_user_role.go", Function: "reconcileHubMembersGroupBindingTx", Symbol: "DeleteRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub-members group binding reconciliation (startup seeding and PUT /admin/server-config default_user_role update): remove divergent or extra system-scope bindings so exactly one binding remains; caller authorizes", Scope: "pkg/hub/default_user_role.go"}},
 	{File: "pkg/hub/seed.go", Function: "clearProjectMembersGroupOwners", Symbol: "UpdateGroup", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: clear legacy Group.OwnerID on project members groups (ptone/scion#2599); only ever removes an owner, never grants", Scope: "pkg/hub/seed.go"}},
 	{File: "pkg/hub/seed.go", Function: "backfillProjectOwnerRoleBindings", Symbol: "CreateRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: backfill project owner role bindings", Scope: "pkg/hub/seed.go"}},
 	{File: "pkg/hub/seed.go", Function: "backfillSuperAdminBinding", Symbol: "CreateRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: backfill super-admin role binding for admin users (hub-members/hub-viewer grants go through syncHubRoleGrants)", Scope: "pkg/hub/seed.go"}},
@@ -757,9 +766,8 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/seed.go", Function: "renameCustomRolesHoldingBuiltInNames", Symbol: "UpdateRoleDefinition", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: rename a custom role that holds a newer built-in role's name (SystemRowOnly, ptone/scion#5519); only the name changes, never its permissions or bindings; audited in the same transaction; a failure fails the start", Scope: "pkg/hub/seed.go"}},
 	{File: "pkg/hub/seed.go", Function: "removeProjectMembersGroupParentEdges", Symbol: "RemoveChildGroupEdge", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: remove child-group edges that name a system-managed project members group (not a valid child group); only ever removes, never grants; audited", Scope: "pkg/hub/seed.go"}},
 	{File: "pkg/hub/seed.go", Function: "removeProjectMembersGroupRoleBindings", Symbol: "DeleteRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: remove role bindings whose principal is a system-managed project members group (not a valid role-binding principal); only ever removes, never grants; audited", Scope: "pkg/hub/seed.go"}},
-	{File: "pkg/hub/seed.go", Function: "seedDefaultGroupsAndBindings", Symbol: "CreateGroup", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: seed default groups", Scope: "pkg/hub/seed.go"}},
+	{File: "pkg/hub/seed.go", Function: "seedDefaultGroupsAndBindingsWithDefaultRole", Symbol: "CreateGroup", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: seed default groups", Scope: "pkg/hub/seed.go"}},
 	{File: "pkg/hub/seed.go", Function: "seedDevUser", Symbol: "CreateUser", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: seed dev user", Scope: "pkg/hub/seed.go"}},
-	{File: "pkg/hub/seed.go", Function: "seedHubMemberRoleBinding", Symbol: "CreateRoleBinding", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Server startup: seed hub member role binding", Scope: "pkg/hub/seed.go"}},
 
 	// -----------------------------------------------------------------------
 	// pkg/hub/server.go — server infrastructure

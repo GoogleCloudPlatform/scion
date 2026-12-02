@@ -88,6 +88,8 @@ func TestRunBrokerProvide_RegisteredPath(t *testing.T) {
 						return
 					}
 					_, _ = w.Write([]byte(`{"id":"` + id + `","name":"` + n + `"}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+target+"/providers":
+					_, _ = w.Write([]byte(`{"providers":[]}`))
 				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/"+target+"/providers":
 					var req hubclient.AddProviderRequest
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

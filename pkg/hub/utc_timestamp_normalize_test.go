@@ -669,7 +669,9 @@ func TestUTCTimestampNormalize_StartupCheckRecoversFromPanic(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return strings.Contains(logs.String(), "timestamp check: recovered from panic")
 	}, 10*time.Second, 10*time.Millisecond)
-	assert.Contains(t, logs.String(), "panic=boom")
+	assert.Contains(t, logs.String(), "panic_type=string")
+	assert.NotContains(t, logs.String(), "boom")
+	assert.NotContains(t, logs.String(), "panic=")
 }
 
 // TestUTCTimestampNormalize_StartupCheckRunsInBackground checks that the

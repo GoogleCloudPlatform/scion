@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -252,7 +253,7 @@ func (s *Server) putProjectGitSSHKey(w http.ResponseWriter, r *http.Request, pro
 	// Writer order per design §3.9.1: write secret envelope v=key_version+1 first,
 	// then atomically create/CAS-update the metadata row (version=version+1,
 	// key_version=key_version+1 WHERE project_id=? AND version=?).
-	if _, _, err := s.secretBackend.Set(ctx, &secret.SetSecretInput{
+	_, setMeta, err := s.secretBackend.Set(ctx, &secret.SetSecretInput{
 		Name:          store.ProjectGitSSHKeySecretName,
 		Value:         string(envBytes),
 		SecretType:    store.SecretTypeInternal,
@@ -262,7 +263,8 @@ func (s *Server) putProjectGitSSHKey(w http.ResponseWriter, r *http.Request, pro
 		Description:   "Dedicated project Git SSH private key",
 		CreatedBy:     actorID,
 		UpdatedBy:     actorID,
-	}); err != nil {
+	})
+	if err != nil {
 		slog.Error("project ssh key: failed to store private key secret",
 			"project_id", project.ID, "key_version", nextKeyVersion)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store project ssh key", nil)
@@ -332,6 +334,23 @@ func (s *Server) putProjectGitSSHKey(w http.ResponseWriter, r *http.Request, pro
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to persist project ssh key metadata", nil)
 		return
+	}
+
+	// Best-effort: on versioned secret backends (such as GCP Secret Manager),
+	// disable superseded versions of SCION_GIT_SSH_KEY once the metadata CAS
+	// has committed so rotated-out private keys are no longer readable.
+	if disabler, ok := s.secretBackend.(secret.PriorVersionDisabler); ok {
+		var keepVersion string
+		if setMeta != nil {
+			keepVersion = setMeta.BackendVersion
+		}
+		if disabled, dErr := disabler.DisablePriorVersions(ctx, store.ProjectGitSSHKeySecretName, store.ScopeProject, project.ID, keepVersion); dErr != nil {
+			slog.Warn("project ssh key: failed to disable prior secret versions",
+				"project_id", project.ID, "disabled", disabled, "error", dErr)
+		} else if disabled > 0 {
+			slog.Info("project ssh key: disabled prior secret versions",
+				"project_id", project.ID, "disabled", disabled)
+		}
 	}
 
 	statusCode := http.StatusOK
@@ -457,10 +476,26 @@ func (s *Server) putProjectGitSSHKnownHosts(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (s *Server) handleProjectGitSSHKnownHostsScan(w http.ResponseWriter, r *http.Request, _ *store.Project) {
+func (s *Server) handleProjectGitSSHKnownHostsScan(w http.ResponseWriter, r *http.Request, project *store.Project) {
 	if r.Method != http.MethodPost {
 		MethodNotAllowed(w, r.Method, http.MethodPost)
 		return
+	}
+	if s.sshKeyScanRateLimiter != nil {
+		userID := ""
+		if ident := GetIdentityFromContext(r.Context()); ident != nil {
+			userID = ident.ID()
+		}
+		release, allowed, retryAfter := s.sshKeyScanRateLimiter.Acquire(project.ID, userID)
+		if !allowed {
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many SSH host key scan requests", nil)
+			return
+		}
+		defer release()
 	}
 	var req ScanProjectGitSSHKnownHostsRequest
 	if err := readJSON(r, &req); err != nil {

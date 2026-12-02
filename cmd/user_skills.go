@@ -243,8 +243,8 @@ func runUserSkillsFromDirectory(cmd *cobra.Command, dirURL string) error {
 	}
 
 	// Fix 2: Client-side URL validation.
-	if !looksLikeGitHubDirectoryURL(dirURL) {
-		return newUsageError("--from-directory must be an https://github.com/.../tree/<ref>/... URL")
+	if err := validateFromDirectoryURL(dirURL); err != nil {
+		return err
 	}
 
 	// Fix 4: Split nil-error check.

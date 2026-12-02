@@ -14,7 +14,11 @@
 
 package api
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
+)
 
 // skillURITokenParam is the only query parameter a skill URI supports:
 // ?token=SECRET_NAME names the secret used to resolve the skill. The name is
@@ -53,7 +57,7 @@ func SkillURITokenParam(rawQuery string) (value string, ok bool) {
 // pasted secret cannot be told apart from the string, so callers must not
 // rely on this check to keep values out of logs or responses.
 func IsValidSkillTokenSecretName(name string) bool {
-	return validGHSecretName.MatchString(name)
+	return scmauth.ValidSecretName(name)
 }
 
 // SkillURIWithoutQuery returns uri with any query (from the first '?') cut

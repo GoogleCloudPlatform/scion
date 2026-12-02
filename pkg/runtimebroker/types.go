@@ -179,6 +179,20 @@ type BrokerCapabilities struct {
 	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
 	// when the Hub omits DownloadToken (ptone/scion#9549).
 	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
+	// GitSSHKey indicates this broker accepts ProvisionGitSSH over dispatch
+	// and clones SSH project remotes using the project key without host SSH
+	// fallback (ptone/scion#1421).
+	GitSSHKey bool `json:"gitSshKey,omitempty"`
+	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
+	// this broker resolves directly via SCMSkillResolver (e.g. "gitlab",
+	// "azuredevops", "bitbucket"; ptone/scion#1421). The hub refuses to
+	// dispatch an agent with a matching skill ref to a broker that does not
+	// advertise the provider.
+	SCMSkillProviders []string `json:"scmSkillProviders,omitempty"`
+	// CaptureHold indicates this broker honours the captureHold delete query
+	// parameter and retains agent files with 409 capture_pending when
+	// unshipped trajectory capture remains (ptone/scion#10610).
+	CaptureHold bool `json:"captureHold,omitempty"`
 }
 
 // ProjectInfo is a summary of a project registered on this broker.
@@ -540,6 +554,11 @@ type CreateAgentRequest struct {
 	// token env keys from broker host-env passthrough and non-Hub config layers
 	// (Stage 2 §5.1a, ptone/scion#8058).
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+
+	// GitSSH carries the project's verified SSH private key and pinned
+	// known_hosts lines for an SSH project remote (design §3.9.3, P7b).
+	// Held in memory only and never logged.
+	GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
 }
 
 // CreateAgentConfig contains configuration for agent creation.

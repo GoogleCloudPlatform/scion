@@ -38,8 +38,9 @@ type subscriber struct {
 }
 
 // publishedMessage pairs a topic with its message for channel delivery.
-// The publisher's context travels with the message so that subscriber
-// handlers can honor cancellation and deadlines from the publish side.
+// The publisher's context values travel with the message via a context
+// detached from publish-side cancellation and deadlines, because handlers
+// execute asynchronously after Publish returns.
 type publishedMessage struct {
 	ctx   context.Context
 	topic string
@@ -90,7 +91,11 @@ func (b *InProcessEventBus) Publish(ctx context.Context, topic string, msg *mess
 		return ErrEventBusClosed
 	}
 
-	pm := publishedMessage{ctx: ctx, topic: topic, msg: msg}
+	handlerCtx := context.Background()
+	if ctx != nil {
+		handlerCtx = context.WithoutCancel(ctx)
+	}
+	pm := publishedMessage{ctx: handlerCtx, topic: topic, msg: msg}
 	reportDrop := isUserMessageTopic(topic)
 	var dropped bool
 
@@ -144,8 +149,8 @@ func (b *InProcessEventBus) Subscribe(pattern string, handler EventHandler) (Sub
 		done:    make(chan struct{}),
 	}
 
-	// Start a dispatch goroutine for this subscriber. The publisher's context
-	// rides along in pm.ctx so handlers can honor cancellation/deadlines.
+	// Start a dispatch goroutine for this subscriber. Publisher context values
+	// ride along in pm.ctx (detached from publish-side cancellation).
 	go func() {
 		defer close(sub.done)
 		for pm := range sub.ch {
@@ -169,24 +174,26 @@ func (b *InProcessEventBus) InProcessSpoke() {}
 // Close shuts down the event bus and all subscriber goroutines.
 func (b *InProcessEventBus) Close() error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-
 	if b.closed {
+		b.mu.Unlock()
 		return nil
 	}
 	b.closed = true
+	subs := b.subscribers
+	b.subscribers = nil
+	b.mu.Unlock()
 
-	// Close all subscriber channels to signal their goroutines to exit
-	for _, sub := range b.subscribers {
+	// Close all subscriber channels to signal their goroutines to exit.
+	for _, sub := range subs {
 		close(sub.ch)
 	}
 
-	// Wait for all dispatch goroutines to finish
-	for _, sub := range b.subscribers {
+	// Wait for all dispatch goroutines to finish without holding b.mu so
+	// active handlers calling Publish, Subscribe, or Unsubscribe cannot deadlock.
+	for _, sub := range subs {
 		<-sub.done
 	}
 
-	b.subscribers = nil
 	b.log.Info("In-process event bus closed")
 	return nil
 }

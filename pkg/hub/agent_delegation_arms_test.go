@@ -84,7 +84,7 @@ func TestAgentDelegation_ClassificationIsByConcreteType(t *testing.T) {
 	assert.Empty(t, principalContextForIdentity(fake).Kind)
 	assert.Empty(t, credentialContextForIdentity(fake).Kind)
 	a := &AuthzService{}
-	d := a.decide(context.Background(), AuthzRequest{Principal: PrincipalContext{Identity: fake}, Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead})
+	d := a.decideRequest(context.Background(), AuthzRequest{Principal: PrincipalContext{Identity: fake}, Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead})
 	assert.False(t, d.Allowed)
 }
 
@@ -131,12 +131,12 @@ func TestAgentDelegation_DecideWithoutRequestStateDenies(t *testing.T) {
 func TestAgentDelegation_SupplyingTheDelegatedKindToAnotherIdentityDenies(t *testing.T) {
 	a := &AuthzService{}
 	user := NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web")
-	d := a.decide(context.Background(), AuthzRequest{
+	d := a.decideRequest(context.Background(), AuthzRequest{
 		Principal: PrincipalContext{Identity: user}, Credential: CredentialContext{Kind: CredentialKindDelegatedAgent},
 		Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead,
 	})
 	assert.False(t, d.Allowed)
-	d = a.decide(context.Background(), AuthzRequest{
+	d = a.decideRequest(context.Background(), AuthzRequest{
 		Principal: PrincipalContext{Identity: adtTestIdentity("a", "p")}, Credential: CredentialContext{Kind: CredentialKindInteractive},
 		Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead,
 	})
@@ -375,15 +375,15 @@ func TestAgentDelegationPermissions_NoTokenScopeAndNoRoleButSuperAdmin(t *testin
 func adtChainState(standing func(context.Context, string) error) (*AuthzService, *delegatedRequestState) {
 	now := time.Now()
 	id := adtTestIdentity("agent-x", "project-x")
-	a := &AuthzService{agentDelegation: agentDelegationHooks{
-		enabled:          func() bool { return true },
-		audience:         func() string { return "scion-hub:test" },
-		reservedIdentity: func(email string) bool { return email == "reserved@example.com" },
-		standing:         standing,
-		policy: func() (opsettings.AgentDelegationPolicySettings, error) {
+	a := &AuthzService{agentDelegation: AgentDelegationHooks{
+		Enabled:          func() bool { return true },
+		Audience:         func() string { return "scion-hub:test" },
+		ReservedIdentity: func(email string) bool { return email == "reserved@example.com" },
+		Standing:         standing,
+		Policy: func() (opsettings.AgentDelegationPolicySettings, error) {
 			return opsettings.AgentDelegationPolicySettings{}, nil
 		},
-		now: func() time.Time { return now },
+		Now: func() time.Time { return now },
 	}}
 	st := &delegatedRequestState{
 		identity: id,

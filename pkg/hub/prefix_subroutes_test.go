@@ -57,6 +57,9 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	// /api/v1/admin/entitlements/
 	{prefix: "/api/v1/admin/entitlements/", pattern: "/api/v1/admin/entitlements/{id}", methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 
+	// /api/v1/admin/federated-workloads/
+	{prefix: "/api/v1/admin/federated-workloads/", pattern: "/api/v1/admin/federated-workloads/{id}", methods: []string{http.MethodGet}},
+
 	// /api/v1/admin/integrations/
 	{prefix: "/api/v1/admin/integrations/", pattern: "/api/v1/admin/integrations/available", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/admin/integrations/", pattern: "/api/v1/admin/integrations/{name}", methods: []string{http.MethodGet}},
@@ -163,6 +166,8 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}/attachments/{attachmentId}", methods: []string{http.MethodGet}},
+	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions", methods: []string{http.MethodGet}},
+	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}", methods: []string{http.MethodPut, http.MethodDelete}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/watch", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/default-agent", methods: []string{http.MethodPut}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/participants", methods: []string{http.MethodPost}},
@@ -209,6 +214,7 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	// /api/v1/messages/
 	{prefix: "/api/v1/messages/", pattern: "/api/v1/messages/read-all", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/messages/", pattern: "/api/v1/messages/{id}", methods: []string{http.MethodGet}},
+	{prefix: "/api/v1/messages/", pattern: "/api/v1/messages/{id}/delivery", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/messages/", pattern: "/api/v1/messages/{id}/read", methods: []string{http.MethodPost}},
 
 	// /api/v1/metrics/

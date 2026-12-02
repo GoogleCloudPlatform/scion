@@ -304,7 +304,7 @@ const (
 // own and has no reason here.
 func statusGuardNoopReason(agent *store.Agent) string {
 	switch {
-	case deletionActive(agent) || !agent.DeletedAt.IsZero():
+	case deleteOwnsStatus(agent) || !agent.DeletedAt.IsZero():
 		return statusUpdateReasonDeleteInProgress
 	case reincarnationInFlight(agent):
 		return statusUpdateReasonReincarnationInFlight
@@ -381,14 +381,15 @@ func statusUpdateIsHeartbeatOnly(su store.AgentStatusUpdate) bool {
 func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpdate) {
 	currentPhase := state.Phase(agent.Phase)
 
-	// Guard 0c: a delete in progress (design ptone/scion#2483 §2.1) owns the
-	// agent's Phase/Activity/ExitCode/ExitReason/Message, exactly like a
-	// reincarnation (Guard 0b): a dying container's report must not revive a
-	// row the delete engine is tearing down. A soft-deleted row is done — no
+	// Guard 0c: a delete in progress (design ptone/scion#2483 §2.1) or a
+	// custody-held delete (P6.2 H3) owns the agent's Phase/Activity/ExitCode/
+	// ExitReason/Message, exactly like a reincarnation (Guard 0b): a dying
+	// container's report must not revive a row the delete engine is tearing
+	// down or holding for capture harvest. A soft-deleted row is done — no
 	// report changes it. The store repeats this check inside the
 	// UpdateAgentStatus transaction, so a delete claim that lands between
 	// this read and that write is still honored.
-	if deletionActive(agent) || !agent.DeletedAt.IsZero() {
+	if deleteOwnsStatus(agent) || !agent.DeletedAt.IsZero() {
 		status.Phase = ""
 		status.Activity = ""
 		status.ExitCode = nil
@@ -486,13 +487,26 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 	}
 
 	// Guard 2: if an activity that implies the agent is running arrives
-	// without an explicit phase, and the current phase is pre-running,
-	// auto-correct the phase to running.
+	// without an explicit phase, auto-correct the phase to running when:
+	//   - the current phase is pre-running (created/provisioning/cloning/starting); or
+	//   - the current phase is stopped with no recorded exit code/reason while
+	//     the hub still intends the agent to run (RunIntentRunning), and the
+	//     report comes from the same run's agent token. This recovers a live
+	//     agent that a spurious SessionEnd hook prematurely marked stopped
+	//     (ptone/scion#10502) without reviving user-stopped, suspended, halted,
+	//     exited, or disrupted agents, or accepting reports from another run.
 	if status.Activity != "" && status.Phase == "" {
 		activity := state.Activity(status.Activity)
-		if activity.ImpliesRunning() && currentPhase.IsActivePhase() &&
-			currentPhase != state.PhaseRunning {
-			status.Phase = string(state.PhaseRunning)
+		if activity.ImpliesRunning() {
+			if currentPhase.IsActivePhase() && currentPhase != state.PhaseRunning {
+				status.Phase = string(state.PhaseRunning)
+			} else if currentPhase == state.PhaseStopped &&
+				status.ReportAgentToken &&
+				status.ReportRunID != "" && status.ReportRunID == agent.RunID &&
+				agent.RunIntent == store.RunIntentRunning &&
+				agent.ExitCode == nil && agent.ExitReason == "" {
+				status.Phase = string(state.PhaseRunning)
+			}
 		}
 	}
 }
@@ -1015,7 +1029,7 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		if deleteStopNoop(agent) {
 			respAgent := *agent
 			respAgent.AppliedConfig, respAgent.PendingConfig = s.redactAgentConfigsForResponse(agent.AppliedConfig, agent.PendingConfig, canViewAgentEnv(ctx, s, agent))
-			respAgent.Deletion = deletionViewForCaller(agent, time.Now(), callerSeesDeletionDetail(ctx))
+			respAgent.Deletion = s.agentDeletionViewForCaller(ctx, agent, time.Now(), callerSeesDeletionDetail(ctx))
 			writeJSON(w, http.StatusOK, &respAgent)
 			return
 		}
@@ -1663,7 +1677,7 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 			}
 			respAgent := *current
 			respAgent.AppliedConfig, respAgent.PendingConfig = s.redactAgentConfigsForResponse(current.AppliedConfig, current.PendingConfig, canViewAgentEnv(ctx, s, current))
-			respAgent.Deletion = deletionViewForCaller(current, time.Now(), callerSeesDeletionDetail(ctx))
+			respAgent.Deletion = s.agentDeletionViewForCaller(ctx, current, time.Now(), callerSeesDeletionDetail(ctx))
 			writeJSON(w, http.StatusOK, agentLifecycleResponse{Agent: &respAgent, Warnings: dispatchWarns.Warnings()})
 			return
 		}
@@ -1739,7 +1753,7 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 
 	respAgent := *agent
 	respAgent.AppliedConfig, respAgent.PendingConfig = s.redactAgentConfigsForResponse(agent.AppliedConfig, agent.PendingConfig, canViewAgentEnv(ctx, s, agent))
-	respAgent.Deletion = deletionViewForCaller(agent, time.Now(), callerSeesDeletionDetail(ctx))
+	respAgent.Deletion = s.agentDeletionViewForCaller(ctx, agent, time.Now(), callerSeesDeletionDetail(ctx))
 	writeJSON(w, http.StatusOK, agentLifecycleResponse{Agent: &respAgent, Warnings: dispatchWarns.Warnings()})
 }
 
@@ -2173,7 +2187,7 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 			defer func() {
 				if r := recover(); r != nil {
 					s.lifecycleLogger().Error("stop-all: recovered panic stopping agent",
-						"agent_id", agent.ID, "panic", fmt.Sprint(r))
+						"agent_id", agent.ID, "panic_type", fmt.Sprintf("%T", r))
 					mu.Lock()
 					results = append(results, stopAllResult{
 						ID:     agent.ID,

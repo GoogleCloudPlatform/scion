@@ -63,6 +63,7 @@ import type {
   AgentResourceSpec,
   AgentSecretInput,
   AgentSuspendPolicy,
+  AgentTimezoneSource,
   CapabilityField,
   HarnessAdvancedCapabilities,
   MessageMode,
@@ -193,6 +194,10 @@ export interface AgentConfigEditValues {
   explicitTimezone?: string | undefined;
   /** The pin was adopted from a TZ an older hub saved in env. */
   explicitTimezoneLegacy?: boolean | undefined;
+  /** Container TZ the agent's next start gets ("" with source "none" when none is sent). */
+  resolvedTimezone?: string | undefined;
+  /** Rung of the agent TZ chain that supplied resolvedTimezone. */
+  timezoneSource?: AgentTimezoneSource | undefined;
   suspendPolicy?: AgentSuspendPolicy | undefined;
   messageMode?: string | undefined;
   agentRole?: string | undefined;
@@ -690,6 +695,46 @@ export const AUTO_EXPOSE_SOURCE_LABELS: Record<AutoExposeSource, string> = {
   'project/template': 'project/template',
   inherited: 'inherited (hub default shown; template may override)',
 };
+
+/** Human-readable labels for `Agent.timezoneSource` values (pkg/hub/agent_tz.go). */
+export const TIMEZONE_SOURCE_LABELS: Record<string, string> = {
+  user: 'user TZ setting',
+  project: 'project TZ setting',
+  hub: 'hub TZ setting',
+  broker: 'broker TZ setting',
+  progeny: 'ancestor TZ setting',
+  'hub-default': 'hub default',
+  none: 'image default',
+};
+
+const DEFAULT_UNPINNED_TIMEZONE_PLACEHOLDER =
+  'Not pinned: resolved at start from a TZ setting (user, project, hub or broker), then the hub default, then UTC';
+
+function unpinnedTimezonePlaceholder(
+  resolvedTimezone?: string,
+  timezoneSource?: AgentTimezoneSource
+): string {
+  if (
+    resolvedTimezone === undefined ||
+    timezoneSource === 'explicit' ||
+    timezoneSource === 'legacy'
+  ) {
+    return DEFAULT_UNPINNED_TIMEZONE_PLACEHOLDER;
+  }
+  if (resolvedTimezone === '') {
+    if (timezoneSource === 'none') {
+      return `Not pinned: currently UTC (from ${TIMEZONE_SOURCE_LABELS['none']})`;
+    }
+    return DEFAULT_UNPINNED_TIMEZONE_PLACEHOLDER;
+  }
+  if (timezoneSource) {
+    const label = Object.hasOwn(TIMEZONE_SOURCE_LABELS, timezoneSource)
+      ? TIMEZONE_SOURCE_LABELS[timezoneSource]
+      : timezoneSource;
+    return `Not pinned: currently ${resolvedTimezone} (from ${label})`;
+  }
+  return `Not pinned: currently ${resolvedTimezone}`;
+}
 
 /**
  * The effective SCION_AUTO_EXPOSE_PORTS of an agent and its source. The
@@ -1717,8 +1762,12 @@ export class ScionAgentConfigForm extends LitElement {
     id: string
   ) {
     const text = d ? d.text : this.storedText(f);
-    const unpinned =
-      'Not pinned: resolved at start from a TZ setting (user, project, hub or broker), then the hub default, then UTC';
+    const unpinned = d?.cleared
+      ? DEFAULT_UNPINNED_TIMEZONE_PLACEHOLDER
+      : unpinnedTimezonePlaceholder(
+          this.editValues.resolvedTimezone,
+          this.editValues.timezoneSource
+        );
     const legacy =
       !d && this.editValues.explicitTimezoneLegacy && text
         ? html`<div class="inherited" data-testid="timezone-legacy">

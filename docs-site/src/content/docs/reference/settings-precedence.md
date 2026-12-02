@@ -1342,7 +1342,7 @@ Notes:
   To keep `latest`, set `image_tag: latest` (`scion config set --global image_tag latest`, then
   restart the server). To turn the default off for the whole Hub, run
   `scion hub experiments disable hub.image_tag_version_default`, or switch it off under
-  **Admin → Server Config → Experiments**. The release version comes from the build's version
+  **Admin → Operations Settings → Experiments**. The release version comes from the build's version
   stamp only: a build of a tagged commit with local changes counts as that release.
 - While `hub.image_tag_setting` is off, a set `image_tag` is not applied: image references keep
   their tags, and the set value suppresses the version default. A Hub settings save that sets or changes a profile's `image_tag`, in

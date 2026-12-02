@@ -124,6 +124,9 @@ describe('Admin Integrations Jira tab visibility and routing', () => {
       if (path.endsWith('/api/v1/github-app')) {
         return jsonResponse({ configured: true, app_id: 42 });
       }
+      if (path.endsWith('/api/v1/jira/service-accounts')) {
+        return jsonResponse({ service_accounts: [], total: 0 });
+      }
       if (path.endsWith('/api/v1/jira')) {
         const status = opts.jiraStatus ?? 200;
         if (status >= 400) {

@@ -62,6 +62,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehookagentphase"
@@ -90,6 +91,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -502,6 +504,12 @@ var EntityTables = []EntityTable{
 		Columns: invitecode.Columns,
 	},
 	{
+		Client:  "JiraServiceAccount",
+		Table:   jiraserviceaccount.Table,
+		PK:      jiraserviceaccount.FieldID,
+		Columns: jiraserviceaccount.Columns,
+	},
+	{
 		Client:  "LaunchReaperState",
 		Table:   launchreaperstate.Table,
 		PK:      launchreaperstate.FieldID,
@@ -668,6 +676,12 @@ var EntityTables = []EntityTable{
 		Table:   roledefinition.Table,
 		PK:      roledefinition.FieldID,
 		Columns: roledefinition.Columns,
+	},
+	{
+		Client:  "RuleProposal",
+		Table:   ruleproposal.Table,
+		PK:      ruleproposal.FieldID,
+		Columns: ruleproposal.Columns,
 	},
 	{
 		Client:  "RunAttribution",

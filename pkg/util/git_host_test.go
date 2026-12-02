@@ -34,6 +34,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 )
 
 // hostGitTestEnv isolates git from the host's global and system config and
@@ -1295,7 +1297,7 @@ func TestDeriveLFSEndpoint(t *testing.T) {
 }
 
 func TestScopedCredentialHelperEnv(t *testing.T) {
-	env, ok := ScopedCredentialHelperEnv(nil, "https://github.com/o/r.git", "secret-tok")
+	env, ok := ScopedCredentialHelperEnv(nil, "https://github.com/o/r.git", "secret-tok", scm.GitHub)
 	if !ok {
 		t.Fatal("expected ok for an https URL")
 	}
@@ -1311,12 +1313,12 @@ func TestScopedCredentialHelperEnv(t *testing.T) {
 		t.Errorf("wrong count: %q", env)
 	}
 	// Respects an existing count (starts at 2 -> adds 2 more -> 4).
-	env2, _ := ScopedCredentialHelperEnv([]string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=x.y", "GIT_CONFIG_VALUE_0=z", "GIT_CONFIG_KEY_1=a.b", "GIT_CONFIG_VALUE_1=c"}, "https://h/o/r", "t")
+	env2, _ := ScopedCredentialHelperEnv([]string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=x.y", "GIT_CONFIG_VALUE_0=z", "GIT_CONFIG_KEY_1=a.b", "GIT_CONFIG_VALUE_1=c"}, "https://h/o/r", "t", "")
 	j2 := strings.Join(env2, "\n")
 	if !strings.Contains(j2, "GIT_CONFIG_COUNT=4") || !strings.Contains(j2, "GIT_CONFIG_KEY_3=credential.https://h.helper") {
 		t.Errorf("did not append after existing count: %q", env2)
 	}
-	if _, ok := ScopedCredentialHelperEnv(nil, "git@github.com:o/r.git", "t"); ok {
+	if _, ok := ScopedCredentialHelperEnv(nil, "git@github.com:o/r.git", "t", scm.GitHub); ok {
 		t.Error("expected not ok for a non-http(s) URL")
 	}
 }
@@ -1326,7 +1328,7 @@ func TestScopedCredentialHelperEnv(t *testing.T) {
 // helper text is a constant with no credential value.
 func TestScopedCredentialHelperEnv_TokenOnlyInEnvVar(t *testing.T) {
 	const token = "sup3r-s3cret-t0ken"
-	env, ok := ScopedCredentialHelperEnv(nil, "https://github.com/o/r.git", token)
+	env, ok := ScopedCredentialHelperEnv(nil, "https://github.com/o/r.git", token, scm.GitHub)
 	if !ok {
 		t.Fatal("expected ok for an https URL")
 	}
@@ -1361,7 +1363,7 @@ func TestHostGitEnv_ScrubsScopedCredential(t *testing.T) {
 		}
 	}
 	// Scrub-then-append: scoping the scrubbed env re-adds exactly one carrier.
-	scoped, ok := ScopedCredentialHelperEnv(HostGitEnv(in), "https://github.com/o/r.git", "tok")
+	scoped, ok := ScopedCredentialHelperEnv(HostGitEnv(in), "https://github.com/o/r.git", "tok", scm.GitHub)
 	if !ok {
 		t.Fatal("expected ok")
 	}
@@ -1400,7 +1402,7 @@ func TestScopedCredentialHelper_NoTokenOnAnyArgv(t *testing.T) {
 		"GIT_CONFIG_SYSTEM=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
 	}
-	env, ok := ScopedCredentialHelperEnv(HostGitEnv(base), "https://example.com/o/r.git", token)
+	env, ok := ScopedCredentialHelperEnv(HostGitEnv(base), "https://example.com/o/r.git", token, "")
 	if !ok {
 		t.Fatal("ScopedCredentialHelperEnv returned ok=false for an https URL")
 	}

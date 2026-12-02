@@ -66,8 +66,9 @@ func TestFailReasons_ClosedSetMatchesRuntimeDesign(t *testing.T) {
 
 func TestNotes_ClosedSet(t *testing.T) {
 	notes := provider.AllNotes()
-	require.Len(t, notes, 6)
+	require.Len(t, notes, 7)
 	assert.Contains(t, notes, provider.NoteUsageUnreported)
+	assert.Contains(t, notes, provider.NoteServedVersionMismatch)
 	for _, n := range notes {
 		assert.True(t, provider.IsValidNote(n), "expected %q to be valid closed note", n)
 	}

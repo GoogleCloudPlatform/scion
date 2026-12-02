@@ -80,11 +80,21 @@ func TestCapabilities_RegistrationMatchesHeartbeat(t *testing.T) {
 				}
 				require.True(t, stored.IsValid(), "store.BrokerCapabilities has no %s", f.Name)
 				if f.Type.Kind() == reflect.Slice {
-					// A runtime list, registered as one name per runtime
-					// (reprovisionResetHome:<runtime>).
+					// A list capability, registered as one prefixed name per item.
 					assert.Equal(t, hv.Field(i).Interface(), stored.Interface(), "embedded registration and heartbeat disagree on %s", f.Name)
-					for _, rt := range hv.Field(i).Interface().([]string) {
-						assert.Contains(t, names, runtimebroker.ReprovisionResetHomeCapabilityPrefix+rt, "registration names lack %s", rt)
+					var prefix string
+					switch f.Name {
+					case "ReprovisionResetHomeRuntimes":
+						prefix = runtimebroker.ReprovisionResetHomeCapabilityPrefix
+					case "RestartingRuntimes":
+						prefix = runtimebroker.RestartingRuntimeCapabilityPrefix
+					case "SCMSkillProviders":
+						prefix = runtimebroker.SCMSkillProviderCapabilityPrefix
+					default:
+						t.Fatalf("unhandled slice capability %s: add its registration prefix to this switch", f.Name)
+					}
+					for _, item := range hv.Field(i).Interface().([]string) {
+						assert.Contains(t, names, prefix+item, "registration names lack %s%s", prefix, item)
 					}
 					continue
 				}

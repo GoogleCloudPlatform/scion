@@ -1733,3 +1733,84 @@ func TestUsageIngest_FillRunAttributionUsageLiveSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.UsageSourceHooks, gotB.UsageLiveSource)
 }
+
+func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "ingest-provenance")
+	agentID := uuid.NewString()
+	runID := "run-" + uuid.NewString()
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, nil)
+
+	ts := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	str := func(s string) *string { return &s }
+	boolp := func(b bool) *bool { return &b }
+
+	// Codex-style derived input.
+	derived := makeStoreUsageEvent("hub-test", "evt-derived", runID, projectID, agentID, nil, 1, ts, 100, 50, 0, 0)
+	derived.InputDerivation = str("derived")
+	derived.IdentityAmbiguous = boolp(false)
+	derived.SourceOccurrence = i64p(1)
+	derived.SourceEventID = str("src-derived")
+	// Composite identity, second occurrence, ambiguous.
+	amb := makeStoreUsageEvent("hub-test", "evt-amb", runID, projectID, agentID, nil, 2, ts.Add(time.Second), 10, 5, 0, 0)
+	amb.SourceIdentity = telemetrycontract.SourceIdentityComposite
+	amb.InputDerivation = str("")
+	amb.IdentityAmbiguous = boolp(true)
+	amb.SourceOccurrence = i64p(2)
+	amb.SourceEventID = str("")
+	// Pre-provenance row: all four stay NULL.
+	legacy := makeStoreUsageEvent("hub-test", "evt-legacy", runID, projectID, agentID, nil, 3, ts.Add(2*time.Second), 1, 1, 0, 0)
+
+	res, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		Events:  []*store.UsageEvent{derived, amb, legacy},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 3, res.Accepted)
+
+	// A duplicate carrying different provenance must not overwrite stored values.
+	dup := makeStoreUsageEvent("hub-test", "evt-derived", runID, projectID, agentID, nil, 1, ts, 100, 50, 0, 0)
+	dup.InputDerivation = str("other")
+	dup.IdentityAmbiguous = boolp(true)
+	dup.SourceOccurrence = i64p(9)
+	dup.SourceEventID = str("other")
+	res, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{AgentID: agentID, Events: []*store.UsageEvent{dup}})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Duplicates)
+
+	rows, err := cs.ListUsageEventsForExport(ctx, nil, time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	got := map[string]*store.UsageEvent{}
+	for _, r := range rows {
+		got[r.EventID] = r
+	}
+	require.Len(t, got, 3)
+
+	d := got["evt-derived"]
+	require.NotNil(t, d.InputDerivation)
+	assert.Equal(t, "derived", *d.InputDerivation)
+	require.NotNil(t, d.IdentityAmbiguous)
+	assert.False(t, *d.IdentityAmbiguous)
+	require.NotNil(t, d.SourceOccurrence)
+	assert.Equal(t, int64(1), *d.SourceOccurrence)
+	require.NotNil(t, d.SourceEventID)
+	assert.Equal(t, "src-derived", *d.SourceEventID)
+
+	a := got["evt-amb"]
+	require.NotNil(t, a.IdentityAmbiguous)
+	assert.True(t, *a.IdentityAmbiguous)
+	require.NotNil(t, a.SourceOccurrence)
+	assert.Equal(t, int64(2), *a.SourceOccurrence)
+	require.NotNil(t, a.InputDerivation)
+	assert.Equal(t, "", *a.InputDerivation)
+
+	l := got["evt-legacy"]
+	assert.Nil(t, l.InputDerivation)
+	assert.Nil(t, l.IdentityAmbiguous)
+	assert.Nil(t, l.SourceOccurrence)
+	assert.Nil(t, l.SourceEventID)
+}

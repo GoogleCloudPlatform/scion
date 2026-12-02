@@ -1743,6 +1743,12 @@ func (s *Server) startServices(ctx context.Context, withListener bool) error {
 
 	s.sweepMoveBundleScratch()
 
+	// Sweep any stale host-side SSH git temp key directories left behind by a
+	// previous crashed broker process (best-effort; counts only).
+	if removed, failed := util.SweepStaleHostGitSSHDirs(util.DefaultStaleHostGitSSHDirAge); removed > 0 || failed > 0 {
+		slog.Info("swept stale host git ssh temp directories", "removed", removed, "failed", failed)
+	}
+
 	s.mu.Lock()
 	s.startTime = time.Now()
 	s.servicesStarted = true
@@ -3769,7 +3775,7 @@ func (s *Server) recoveryMiddleware(next http.Handler) http.Handler {
 		defer func() {
 			if err := recover(); err != nil {
 				slog.Error("Panic recovered",
-					slog.Any("error", err),
+					slog.String("panic_type", fmt.Sprintf("%T", err)),
 					slog.String("path", r.URL.Path),
 				)
 				InternalError(w)

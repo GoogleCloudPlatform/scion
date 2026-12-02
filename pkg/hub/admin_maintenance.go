@@ -218,12 +218,12 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Error("Migration executor panicked", maintenanceLogAttrs(key, "panic", fmt.Sprint(r))...)
+				log.Error("Migration executor panicked", maintenanceLogAttrs(key, "panic_type", fmt.Sprintf("%T", r))...)
 				finishedAt := time.Now()
 				op.CompletedAt = &finishedAt
 				op.Status = store.MaintenanceStatusFailed
 				result := map[string]interface{}{
-					"error": fmt.Sprintf("executor panic: %v", r),
+					"error": "executor panic",
 				}
 				resultJSON, _ := json.Marshal(result)
 				op.Result = string(resultJSON)
@@ -814,15 +814,15 @@ const resultErrorKey = "resultError"
 // panicRunResult is the Result of a run whose executor panicked. RunResult
 // is called inside its own recover, so a panic there cannot crash the hub:
 // the Result then keeps only the error, with resultError "internal", and
-// the recovered value is returned for the caller to log.
-func panicRunResult(executor MaintenanceExecutor, errText string) (result map[string]any, resultPanic any) {
+// the recovered value's Go type is returned for the caller to log.
+func panicRunResult(executor MaintenanceExecutor, errText string) (result map[string]any, resultPanicType string) {
 	defer func() {
 		if r := recover(); r != nil {
 			result = map[string]any{rebuildpreflight.ErrorKey: errText, resultErrorKey: "internal"}
-			resultPanic = r
+			resultPanicType = fmt.Sprintf("%T", r)
 		}
 	}()
-	return rebuildpreflight.MergeFinal(reportedRunResult(executor), errText), nil
+	return rebuildpreflight.MergeFinal(reportedRunResult(executor), errText), ""
 }
 
 // encodeRunResult is a run Result as stored: "" for none, else its JSON. A

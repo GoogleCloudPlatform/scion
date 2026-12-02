@@ -80,6 +80,10 @@ type MessageBrokerProxy struct {
 	// stored, before its SSE event is published.
 	recordHumanMentions func(ctx context.Context, conversationKey, messageID string, userIDs []string)
 
+	// recordMessageRecipient, when non-nil, records agent routing recipients
+	// in webchat_message_recipient for reaction push scoping (ptone/scion#1039).
+	recordMessageRecipient func(ctx context.Context, messageID, agentID, via string)
+
 	// holdOrDispatch, when non-nil, runs the server's awaiting_session hold
 	// gate before dispatching a persisted broker message (ptone/scion#7881).
 	holdOrDispatch func(ctx context.Context, agent *store.Agent, messageID string, storeMsg *store.Message, dispatchFn func() error) (bool, error)
@@ -102,12 +106,11 @@ type MessageBrokerProxy struct {
 	// double-subscribe and unsubscribe a pattern-keyed plugin spoke. Never
 	// taken by delivery paths or Stop (lock order: pluginSubMu before mu).
 	pluginSubMu sync.Mutex
-	// userSubLocks holds one mutex per user-message topic (guarded by mu;
-	// entries are never removed, so the map is bounded by project count).
-	// A topic's mutex is held across its first Subscribe, so a caller that
-	// is told "subscribed" knows Subscribe has returned, while first
-	// subscriptions for other projects proceed independently
-	// (ptone/scion#1906).
+	// userSubLocks holds one mutex per broker topic (guarded by mu; entries are
+	// never removed). A topic's mutex is held across its first Subscribe, so a
+	// caller that is told "subscribed" knows Subscribe has returned, concurrent
+	// callers never double-subscribe, and first subscriptions for other topics
+	// proceed independently (ptone/scion#1906, ptone/scion#10603).
 	userSubLocks map[string]*sync.Mutex
 	stopCh       chan struct{}
 	stopOnce     sync.Once
@@ -787,28 +790,92 @@ func (p *MessageBrokerProxy) ensureSubscriptionsForRunningAgent(projectID, agent
 		return
 	}
 
-	p.subscribeAgent(projectID, agent.Slug)
-	p.subscribeProjectBroadcast(projectID)
-	p.subscribeProjectUserMessages(projectID)
+	agentOK := p.subscribeAgent(projectID, agent.Slug)
+	bcastOK := p.subscribeProjectBroadcast(projectID)
+	userOK := p.subscribeProjectUserMessages(projectID)
+	if !agentOK || !bcastOK || !userOK {
+		return
+	}
 
 	p.mu.Lock()
-	p.runningSeen[agentID] = true
+	if !p.stopped {
+		p.runningSeen[agentID] = true
+	}
 	p.mu.Unlock()
 }
 
-// subscribeAgent creates a broker subscription for an individual agent's message topic.
-func (p *MessageBrokerProxy) subscribeAgent(projectID, agentSlug string) {
-	topic := eventbus.TopicAgentMessages(projectID, agentSlug)
-
+// subscribeTopic subscribes topic on p.bus if it is not already subscribed,
+// serializing concurrent callers for the same topic via a per-topic mutex so
+// no caller observes the topic as subscribed before bus.Subscribe completes
+// and concurrent callers never double-subscribe (ptone/scion#1906,
+// ptone/scion#10603).
+//
+// It returns (true, newlySubscribed, nil) when the subscription is active on
+// return, (false, false, nil) when the proxy is stopped, and (false, false, err)
+// when bus.Subscribe fails (leaving subscribedTopics[topic] unset so a later
+// call retries).
+func (p *MessageBrokerProxy) subscribeTopic(projectID, topic string, handler eventbus.EventHandler) (subscribed bool, newlySubscribed bool, err error) {
+	// Fast path, without the topic lock: the flag is only set after
+	// Subscribe has returned, so an already-subscribed topic never waits
+	// behind another caller's (possibly slow, plugin-backed) Subscribe.
 	p.mu.Lock()
-	if p.stopped || p.subscribedTopics[topic] {
+	if p.stopped {
 		p.mu.Unlock()
-		return
+		return false, false, nil
 	}
-	p.subscribedTopics[topic] = true
+	if p.subscribedTopics[topic] {
+		p.mu.Unlock()
+		return true, false, nil
+	}
+	topicMu := p.userSubLocks[topic]
+	if topicMu == nil {
+		topicMu = &sync.Mutex{}
+		p.userSubLocks[topic] = topicMu
+	}
 	p.mu.Unlock()
 
-	sub, err := p.bus.Subscribe(topic, func(_ context.Context, t string, msg *messages.StructuredMessage) {
+	// Serialize callers for this topic across Subscribe: a concurrent
+	// caller (e.g. the lifecycle goroutine and EnsureProjectSubscriptions or
+	// the notifier reacting to the same status event) must not see the topic
+	// as subscribed before it is, and must not double-subscribe. Re-check
+	// under the lock: another caller may have finished.
+	topicMu.Lock()
+	defer topicMu.Unlock()
+
+	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		return false, false, nil
+	}
+	if p.subscribedTopics[topic] {
+		p.mu.Unlock()
+		return true, false, nil
+	}
+	p.mu.Unlock()
+
+	sub, err := p.bus.Subscribe(topic, handler)
+	if err != nil {
+		return false, false, err
+	}
+
+	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		_ = sub.Unsubscribe()
+		return false, false, nil
+	}
+	p.subscribedTopics[topic] = true
+	p.subscriptions[projectID] = append(p.subscriptions[projectID], sub)
+	p.mu.Unlock()
+
+	return true, true, nil
+}
+
+// subscribeAgent creates a broker subscription for an individual agent's message topic.
+func (p *MessageBrokerProxy) subscribeAgent(projectID, agentSlug string) bool {
+	topic := eventbus.TopicAgentMessages(projectID, agentSlug)
+
+	ok, added, err := p.subscribeTopic(projectID, topic, func(_ context.Context, t string, msg *messages.StructuredMessage) {
 		ctx, cancel := context.WithTimeout(context.Background(), brokerCallbackTimeout)
 		defer cancel()
 		p.deliverToAgent(ctx, projectID, agentSlug, msg)
@@ -816,35 +883,20 @@ func (p *MessageBrokerProxy) subscribeAgent(projectID, agentSlug string) {
 	if err != nil {
 		p.log.Error("Failed to subscribe for agent messages",
 			"projectID", projectID, "agentSlug", agentSlug, "error", err)
-		return
+		return false
 	}
-
-	p.mu.Lock()
-	if p.stopped {
-		p.mu.Unlock()
-		_ = sub.Unsubscribe()
-		return
+	if added {
+		p.log.Debug("Subscribed to agent messages", "topic", topic, "agentSlug", agentSlug)
 	}
-	p.subscriptions[projectID] = append(p.subscriptions[projectID], sub)
-	p.mu.Unlock()
-
-	p.log.Debug("Subscribed to agent messages", "topic", topic, "agentSlug", agentSlug)
+	return ok
 }
 
 // subscribeProjectBroadcast creates a broker subscription for project-wide broadcasts
 // that fans out to all running agents in the project.
-func (p *MessageBrokerProxy) subscribeProjectBroadcast(projectID string) {
+func (p *MessageBrokerProxy) subscribeProjectBroadcast(projectID string) bool {
 	topic := eventbus.TopicProjectBroadcast(projectID)
 
-	p.mu.Lock()
-	if p.stopped || p.subscribedTopics[topic] {
-		p.mu.Unlock()
-		return
-	}
-	p.subscribedTopics[topic] = true
-	p.mu.Unlock()
-
-	sub, err := p.bus.Subscribe(topic, func(_ context.Context, t string, msg *messages.StructuredMessage) {
+	ok, added, err := p.subscribeTopic(projectID, topic, func(_ context.Context, t string, msg *messages.StructuredMessage) {
 		ctx, cancel := context.WithTimeout(context.Background(), brokerCallbackTimeout)
 		defer cancel()
 		p.fanOutToProject(ctx, projectID, msg)
@@ -852,19 +904,12 @@ func (p *MessageBrokerProxy) subscribeProjectBroadcast(projectID string) {
 	if err != nil {
 		p.log.Error("Failed to subscribe for project broadcast",
 			"projectID", projectID, "error", err)
-		return
+		return false
 	}
-
-	p.mu.Lock()
-	if p.stopped {
-		p.mu.Unlock()
-		_ = sub.Unsubscribe()
-		return
+	if added {
+		p.log.Debug("Subscribed to project broadcast", "topic", topic)
 	}
-	p.subscriptions[projectID] = append(p.subscriptions[projectID], sub)
-	p.mu.Unlock()
-
-	p.log.Debug("Subscribed to project broadcast", "topic", topic)
+	return ok
 }
 
 // subscribeProjectUserMessages creates a broker subscription for all user-targeted
@@ -886,44 +931,7 @@ func (p *MessageBrokerProxy) subscribeProjectUserMessages(projectID string) bool
 		return false
 	}
 
-	// Fast path, without the topic lock: the flag is only set after
-	// Subscribe has returned, so an already-subscribed topic never waits
-	// behind another caller's (possibly slow, plugin-backed) Subscribe.
-	p.mu.Lock()
-	if p.stopped {
-		p.mu.Unlock()
-		return false
-	}
-	if p.subscribedTopics[topic] {
-		p.mu.Unlock()
-		return true
-	}
-	topicMu := p.userSubLocks[topic]
-	if topicMu == nil {
-		topicMu = &sync.Mutex{}
-		p.userSubLocks[topic] = topicMu
-	}
-	p.mu.Unlock()
-
-	// Serialize callers for this topic across Subscribe: a concurrent
-	// caller (e.g. the lifecycle goroutine and the notifier reacting to
-	// the same status event) must not see the topic as subscribed before
-	// it is. Re-check under the lock: another caller may have finished.
-	topicMu.Lock()
-	defer topicMu.Unlock()
-
-	p.mu.Lock()
-	if p.stopped {
-		p.mu.Unlock()
-		return false
-	}
-	if p.subscribedTopics[topic] {
-		p.mu.Unlock()
-		return true
-	}
-	p.mu.Unlock()
-
-	sub, err := p.bus.Subscribe(topic, func(hctx context.Context, t string, msg *messages.StructuredMessage) {
+	ok, added, err := p.subscribeTopic(projectID, topic, func(hctx context.Context, t string, msg *messages.StructuredMessage) {
 		ctx, cancel := context.WithTimeout(context.Background(), brokerCallbackTimeout)
 		defer cancel()
 		// Carry only the notification ID and already-recorded marker from the
@@ -939,19 +947,10 @@ func (p *MessageBrokerProxy) subscribeProjectUserMessages(projectID string) bool
 			"projectID", projectID, "error", err)
 		return false
 	}
-
-	p.mu.Lock()
-	if p.stopped {
-		p.mu.Unlock()
-		_ = sub.Unsubscribe()
-		return false
+	if added {
+		p.log.Debug("Subscribed to project user messages", "topic", topic)
 	}
-	p.subscribedTopics[topic] = true
-	p.subscriptions[projectID] = append(p.subscriptions[projectID], sub)
-	p.mu.Unlock()
-
-	p.log.Debug("Subscribed to project user messages", "topic", topic)
-	return true
+	return ok
 }
 
 // notificationIDKey carries a notification ID from the notifier's publish
@@ -1657,6 +1656,9 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 	if err := p.store.CreateMessage(ctx, storeMsg); err != nil {
 		p.log.Error("Failed to persist broker message to store", "agentSlug", agentSlug, "error", err)
 		return
+	}
+	if p.recordMessageRecipient != nil && storeMsg.ConversationID != "" {
+		p.recordMessageRecipient(ctx, storeMsg.ID, agent.ID, "direct")
 	}
 
 	// Render the delivery envelope from the persisted message row and

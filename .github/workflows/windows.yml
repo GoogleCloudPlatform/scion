@@ -147,14 +147,141 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          # Tests use a temp dir on the runner's work volume.
-          $tmp = Join-Path $env:RUNNER_TEMP 'gotmp'
-          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          # 1. Elevation (an administrator token): the tests need
+          # Administrators as an owner-capable group in the token
+          # (TestCreate_OwnerExplicitWhenElevated sets it as the default
+          # owner of an impersonation token), SeRestorePrivilege (setting a
+          # foreign owner in the refuse tests) and the right to create a
+          # local group (TestCheckPrivate_ForeignLocalGroupRefusedBySID).
+          # Also required before fsutil 8dot3name set below.
+          $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Write-Error 'the runner is not elevated' }
+
+          # 2. 8.3 short names on the test temp volume (TestWithin_ShortName8dot3,
+          # TestWindowsHubProjectsDir_AliasFormsAreUnder, TestEnsureSSHDir_ShortNameStaysInside).
+          # Prefer RUNNER_TEMP\gotmp; if that volume does not support 8.3 short
+          # names (for example a ReFS/Dev Drive D: where `fsutil 8dot3name set`
+          # returns ERROR_NOT_SUPPORTED / -2147024846), fall back to an NTFS
+          # volume (such as SystemDrive / C:) that generates 8.3 short names.
+          function Invoke-Fsutil {
+            param([string[]]$FsutilArgs)
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              $out = & fsutil @FsutilArgs 2>&1
+              return [pscustomobject]@{
+                ExitCode = $LASTEXITCODE
+                Output   = (($out | ForEach-Object { $_.ToString() }) -join ' ').Trim()
+              }
+            } finally {
+              $ErrorActionPreference = $prevEap
+            }
+          }
+
+          function Test-ShortNameDir {
+            param([string]$BaseDir)
+            New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
+            $long = Join-Path $BaseDir 'longdirectoryname-8dot3-probe'
+            if (Test-Path -LiteralPath $long) { Remove-Item -LiteralPath $long -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $long | Out-Null
+            try {
+              $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($long).ShortPath
+              $leaf = Split-Path -Leaf $short
+              return [pscustomobject]@{
+                Ok        = ($leaf -match '~')
+                LongPath  = $long
+                ShortPath = $short
+              }
+            } finally {
+              Remove-Item -LiteralPath $long -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          $candidates = [System.Collections.Generic.List[string]]::new()
+          $seenVols = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          $addCandidate = {
+            param([string]$Dir)
+            if ([string]::IsNullOrWhiteSpace($Dir) -or $Dir.Length -lt 2) { return }
+            $v = $Dir.Substring(0, 2)
+            if ($seenVols.Add($v)) { $candidates.Add($Dir) }
+          }
+          & $addCandidate (Join-Path $env:RUNNER_TEMP 'gotmp')
+          if ($env:SystemDrive) {
+            & $addCandidate (Join-Path "$($env:SystemDrive)\" 'scion-gotmp')
+          }
+          foreach ($volInfo in (Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' } | Sort-Object DriveLetter)) {
+            & $addCandidate (Join-Path "$($volInfo.DriveLetter):\" 'scion-gotmp')
+          }
+
+          $tmp = $null
+          $vol = $null
+          $globalSetDone = $false
+          $attempts = [System.Collections.Generic.List[string]]::new()
+
+          foreach ($cand in $candidates) {
+            $candVol = $cand.Substring(0, 2)
+            $driveLetter = $candVol.Substring(0, 1)
+            $volObj = Get-Volume -DriveLetter $driveLetter -ErrorAction SilentlyContinue
+            $candFs = if ($volObj -and $volObj.FileSystem) { $volObj.FileSystem } else { 'unknown' }
+            $isRunnerTemp = ($cand -eq (Join-Path $env:RUNNER_TEMP 'gotmp'))
+
+            # Skip non-NTFS volumes: privatefs tests require persistent ACLs on TMP/TEMP.
+            if ($candFs -ne 'NTFS') {
+              $msg = "$candVol (fs=$candFs, path=$cand): skipped (requires NTFS for persistent ACLs and 8.3 names)"
+              Write-Host $msg
+              $attempts.Add($msg)
+              continue
+            }
+
+            # Probe first before mutating registry/volume settings.
+            $probe = Test-ShortNameDir -BaseDir $cand
+            if ($probe.Ok) {
+              $tmp = $cand
+              $vol = $candVol
+              Write-Host "8.3 probe (already enabled) on $vol ($candFs): $($probe.LongPath) -> $($probe.ShortPath)"
+              break
+            }
+
+            # Not enabled yet: query, enable registry-wide (once) and per-volume, then re-probe.
+            $q = Invoke-Fsutil @('8dot3name', 'query', $candVol)
+            Write-Host "fsutil 8dot3name query $candVol (exit $($q.ExitCode)): $($q.Output)"
+            if (-not $globalSetDone) {
+              $g = Invoke-Fsutil @('8dot3name', 'set', '0')
+              Write-Host "fsutil 8dot3name set 0 (exit $($g.ExitCode)): $($g.Output)"
+              $globalSetDone = $true
+            }
+            $s = Invoke-Fsutil @('8dot3name', 'set', $candVol, '0')
+            Write-Host "fsutil 8dot3name set $candVol 0 (exit $($s.ExitCode)): $($s.Output)"
+            if ($s.ExitCode -ne 0) {
+              $attempts.Add("$candVol (fs=$candFs, path=$cand): fsutil 8dot3name set failed (exit $($s.ExitCode)): $($s.Output)")
+              if (-not $isRunnerTemp) { Remove-Item -LiteralPath $cand -Force -ErrorAction SilentlyContinue }
+              continue
+            }
+
+            $q2 = Invoke-Fsutil @('8dot3name', 'query', $candVol)
+            Write-Host "fsutil 8dot3name query $candVol after set (exit $($q2.ExitCode)): $($q2.Output)"
+            $probe2 = Test-ShortNameDir -BaseDir $cand
+            if ($probe2.Ok) {
+              $tmp = $cand
+              $vol = $candVol
+              Write-Host "8.3 probe (after enable) on $vol ($candFs): $($probe2.LongPath) -> $($probe2.ShortPath)"
+              break
+            }
+
+            $attempts.Add("$candVol (fs=$candFs, path=$cand): no 8.3 short name generated ($($probe2.ShortPath))")
+            if (-not $isRunnerTemp) { Remove-Item -LiteralPath $cand -Force -ErrorAction SilentlyContinue }
+          }
+
+          if (-not $tmp) {
+            $image = if ($env:ImageOS) { "$env:ImageOS ($env:ImageVersion)" } else { [System.Environment]::OSVersion.VersionString }
+            Write-Error "no NTFS volume capable of generating 8.3 short names was found on runner image $image; tried: $($attempts -join '; ')"
+          }
+
           "TMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TEMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $vol = $tmp.Substring(0, 2)
+          Write-Host "Using test temp dir: $tmp (volume $vol)"
 
-          # 1. Symlink privilege, then a real symlink and a junction.
+          # 3. Symlink privilege, then a real symlink and a junction on the chosen test temp dir.
           $priv = whoami /priv | Select-String 'SeCreateSymbolicLinkPrivilege'
           if (-not $priv) { Write-Error 'SeCreateSymbolicLinkPrivilege is not held by the runner token' }
           $priv
@@ -167,26 +294,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Error 'junction creation failed' }
           if ((Get-Item $jprobe).LinkType -ne 'Junction') { Write-Error 'mklink /J did not produce a junction' }
           cmd /c rmdir "$jprobe"
-
-          # 2. Elevation (an administrator token): the tests need
-          # Administrators as an owner-capable group in the token
-          # (TestCreate_OwnerExplicitWhenElevated sets it as the default
-          # owner of an impersonation token), SeRestorePrivilege (setting a
-          # foreign owner in the refuse tests) and the right to create a
-          # local group (TestCheckPrivate_ForeignLocalGroupRefusedBySID).
-          $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Write-Error 'the runner is not elevated' }
-
-          # 3. 8.3 short names on the test volume (TestWithin_ShortName8dot3).
-          fsutil 8dot3name set 0
-          fsutil 8dot3name set $vol 0
-          fsutil 8dot3name query $vol
-          $long = Join-Path $tmp 'longdirectoryname-8dot3-probe'
-          New-Item -ItemType Directory -Force -Path $long | Out-Null
-          $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($long).ShortPath
-          if ($short -notmatch '~') { Write-Error "no 8.3 short name was generated on $vol ($short)" }
-          "8.3 probe: $long -> $short"
-          Remove-Item $long
 
           # 4. A FAT32 volume (no persistent ACLs) for TestNoPersistentACLs_Refused.
           $letter = [char[]](70..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1

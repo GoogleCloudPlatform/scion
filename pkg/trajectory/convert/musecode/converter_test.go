@@ -420,8 +420,8 @@ func TestMuseCodeConverter_ObjectFormModelAndSourceTruthfulness(t *testing.T) {
 		t.Fatalf("automated_review_completed object model = (%q, %q), want (review-model, event)", u2.Model, u2.ModelSource)
 	}
 	u3 := byDedupe["muse-code:src:sr-obj-3"]
-	if u3.Model != "muse-spark-object" || u3.ModelSource != telemetrycontract.ModelSourceUnknown {
-		t.Fatalf("empty object model fallback = (%q, %q), want (muse-spark-object, unknown)", u3.Model, u3.ModelSource)
+	if u3.Model != "muse-spark-object" || u3.ModelSource != telemetrycontract.ModelSourceConfigured {
+		t.Fatalf("empty object model fallback = (%q, %q), want (muse-spark-object, configured)", u3.Model, u3.ModelSource)
 	}
 	u4 := byDedupe["muse-code:src:sr-nometa-1"]
 	if u4.Model != "unknown" || u4.ModelSource != telemetrycontract.ModelSourceUnknown {

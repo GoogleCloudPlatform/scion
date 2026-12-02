@@ -19,8 +19,31 @@ package util
 import (
 	"errors"
 	"fmt"
+	"time"
 )
+
+// DefaultStaleHostGitSSHDirAge is the minimum age a scion-ssh-* directory must
+// reach before SweepStaleHostGitSSHDirs removes it.
+const DefaultStaleHostGitSSHDirAge = 5 * time.Minute
+
+// ErrNoHostTmpfs is returned when no memory-backed host tmpfs directory is
+// available for staging container SSH key material.
+var ErrNoHostTmpfs = errors.New("no memory-backed host tmpfs directory is available")
+
+// WriteHostTmpfsGitSSHDir is unsupported on non-Unix platforms.
+func WriteHostTmpfsGitSSHDir(_, _, _ string) (string, error) {
+	return "", fmt.Errorf("host tmpfs ssh staging: %w on this platform", ErrNoHostTmpfs)
+}
+
+// RemoveHostTmpfsGitSSHDir is a no-op on non-Unix platforms.
+func RemoveHostTmpfsGitSSHDir(_ string) {}
 
 func writeHostGitSSHFiles(_ *SSHIdentity) (idPath, khPath string, cleanup func(), err error) {
 	return "", "", noopSSHCleanup, fmt.Errorf("host-side ssh git transport: %w on this platform", errors.ErrUnsupported)
+}
+
+// SweepStaleHostGitSSHDirs is a no-op on non-Unix platforms, where host-side
+// SSH git transport is unsupported and no temp key directories are created.
+func SweepStaleHostGitSSHDirs(_ time.Duration) (removed, failed int) {
+	return 0, 0
 }

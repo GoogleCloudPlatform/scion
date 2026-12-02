@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -116,12 +117,17 @@ type messageDeliveryFailure struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// messageDeliveryConfirmation is one successful session injection reported by
-// a broker (ptone/scion#9015).
+// messageDeliveryConfirmation is one delivery outcome reported by a broker
+// (ptone/scion#9015, #4484 / #9749). Outcome fields are optional and additive.
 type messageDeliveryConfirmation struct {
 	MessageID string `json:"messageId"`
 	AgentID   string `json:"agentId,omitempty"`
 	ProjectID string `json:"projectId,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+	Stage     string `json:"stage,omitempty"`
+	Verified  *bool  `json:"verified,omitempty"`
+	Verify    string `json:"verify,omitempty"`
+	Attempts  int    `json:"attempts,omitempty"`
 }
 
 // messageDeliveryFailuresRequest is the body of a message-failures report.
@@ -328,20 +334,23 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 		return brokerFailureIgnored
 	}
 
-	// Hold-until-ready CAS (ptone/scion#10319, W3): when a broker reports
-	// code=awaiting_session with reason=not_ready (e.g. in-container
-	// not_ready_timeout), hold the dispatched row with hold_kind=ready on both
-	// exec and Conduit runtimes.
-	if f.Code == messageFailureCodeAwaitingSession &&
-		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonNotReady) &&
-		msg.DispatchState == store.MessageDispatchDispatched {
+	// Hold-until-ready CAS (ptone/scion#10319, W3; design §3.2/§3.3): when a
+	// broker reports code=awaiting_session with reason=not_ready (e.g.
+	// in-container not_ready_timeout), hold the pending/dispatched row with
+	// hold_kind=ready and the structured not_ready outcome on both exec and
+	// Conduit runtimes.
+	isNotReady := f.Code == messageFailureCodeAwaitingSession &&
+		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonNotReady)
+	if isNotReady &&
+		(msg.DispatchState == store.MessageDispatchDispatched || msg.DispatchState == store.MessageDispatchPending) {
 		finCtx, finCancel := finalizationContext(ctx)
 		held, hErr := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
-			MessageID: msg.ID,
-			AgentID:   agent.ID,
-			HoldTTL:   s.messageReadyHoldTTL(),
-			MaxHeld:   s.heldMessagesCap(),
-			HoldKind:  store.MessageHoldKindReady,
+			MessageID:       msg.ID,
+			AgentID:         agent.ID,
+			HoldTTL:         s.messageReadyHoldTTL(),
+			MaxHeld:         s.heldMessagesCap(),
+			HoldKind:        store.MessageHoldKindReady,
+			DeliveryOutcome: `{"outcome":"not_ready","stage":"ready"}`,
 		})
 		finCancel()
 		if hErr != nil {
@@ -412,7 +421,9 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 	}
 
 	reason := sanitizeFailureReason(f.Reason)
-	if reason == "" {
+	if isNotReady {
+		reason = "agent harness did not become ready"
+	} else if reason == "" {
 		reason = "broker delivery failed after buffering"
 	}
 	// One conditional write decides (review R4): a /deliver finish racing
@@ -482,26 +493,77 @@ func (s *Server) applyBrokerMessageDeliveryOutcome(ctx context.Context, brokerID
 
 	finCtx, finCancel := finalizationContext(ctx)
 	defer finCancel()
-	won, err := s.store.MarkMessageDelivered(finCtx, msg.ID)
-	if err != nil {
-		slog.Error("message-failures: failed to mark message delivered",
-			"broker_id", brokerID, "message_id", msg.ID, "error", err)
-		return false
-	}
-	if !won {
-		return false
-	}
-	if s.messageLog != nil {
-		s.messageLog.Info("message delivery confirmed by broker; marked delivered",
-			"message_id", msg.ID,
-			"agent_id", agent.ID,
-			"project_id", agent.ProjectID,
-			"broker_id", brokerID,
-		)
-	}
 
-	s.notifyStoredMessageSenderDelivered(finCtx, msg)
-	return true
+	outcomeJSON := marshalBrokerDeliveryOutcome(d)
+	switch d.Outcome {
+	case "unconfirmed":
+		won, err := s.store.MarkMessageUnconfirmed(finCtx, msg.ID, outcomeJSON)
+		if err != nil {
+			slog.Error("message-failures: failed to mark message unconfirmed",
+				"broker_id", brokerID, "message_id", msg.ID, "error", err)
+			return false
+		}
+		if !won {
+			return false
+		}
+		if s.messageLog != nil {
+			s.messageLog.Warn("message delivery unconfirmed by broker; marked partial",
+				"message_id", msg.ID,
+				"agent_id", agent.ID,
+				"project_id", agent.ProjectID,
+				"broker_id", brokerID,
+				"attempts", d.Attempts,
+			)
+		}
+		s.notifyStoredMessageSenderPartial(finCtx, msg)
+		return true
+	case "", "delivered":
+		won, err := s.store.MarkMessageDelivered(finCtx, msg.ID, outcomeJSON)
+		if err != nil {
+			slog.Error("message-failures: failed to mark message delivered",
+				"broker_id", brokerID, "message_id", msg.ID, "error", err)
+			return false
+		}
+		if !won {
+			return false
+		}
+		if s.messageLog != nil {
+			s.messageLog.Info("message delivery confirmed by broker; marked delivered",
+				"message_id", msg.ID,
+				"agent_id", agent.ID,
+				"project_id", agent.ProjectID,
+				"broker_id", brokerID,
+			)
+		}
+
+		s.notifyStoredMessageSenderDelivered(finCtx, msg)
+		return true
+	default:
+		slog.Warn("message-failures: ignoring unknown broker delivery outcome",
+			"broker_id", brokerID, "message_id", msg.ID, "outcome", d.Outcome)
+		return false
+	}
+}
+
+func marshalBrokerDeliveryOutcome(d messageDeliveryConfirmation) string {
+	if d.Outcome == "" && d.Stage == "" && d.Verified == nil && d.Verify == "" && d.Attempts == 0 {
+		return ""
+	}
+	out := store.DeliveryOutcome{
+		Outcome:  d.Outcome,
+		Stage:    d.Stage,
+		Verified: d.Verified,
+		Verify:   d.Verify,
+		Attempts: d.Attempts,
+	}
+	if out.Outcome == "" {
+		out.Outcome = "delivered"
+	}
+	b, err := json.Marshal(out)
+	if err != nil || len(b) > 256 {
+		return ""
+	}
+	return string(b)
 }
 
 // notifyStoredMessageSenderDelivered pushes a live SSE update to connected
@@ -517,11 +579,26 @@ func (s *Server) notifyStoredMessageSenderDelivered(ctx context.Context, msg *st
 	}
 }
 
+// notifyStoredMessageSenderPartial pushes a live SSE update to connected
+// human browser clients after dispatch_state=partial has committed, so web
+// senders see the unconfirmed/partial state without refreshing.
+func (s *Server) notifyStoredMessageSenderPartial(ctx context.Context, msg *store.Message) {
+	if msg == nil {
+		return
+	}
+	if strings.HasPrefix(msg.Sender, "user:") && s.events != nil {
+		cp := *msg
+		cp.DispatchState = store.MessageDispatchPartial
+		cp.DeliveryStatus = store.DeliveryStatusUnconfirmed
+		s.events.PublishUserMessage(ctx, &cp, nil, nil, s.decisionResponseEventOption(ctx, &cp))
+	}
+}
+
 // notifyStoredMessageSenderFailed notifies an agent sender (via DELIVERY_FAILED
 // notice) or connected human browser clients (via PublishUserMessage) after the
 // stored message row's dispatch_state=failed write has already committed.
 func (s *Server) notifyStoredMessageSenderFailed(ctx context.Context, agent *store.Agent, msg *store.Message, reason string) {
-	if msg == nil {
+	if msg == nil || msg.Type == messages.TypeReactionNotice {
 		return
 	}
 	// Tell an agent sender its message was not delivered, mirroring the
@@ -566,7 +643,7 @@ func (s *Server) notifyStoredMessageSenderFailed(ctx context.Context, agent *sto
 // delivery may have occurred, so unconfirmed wording tells the sender to check
 // before resending.
 func (s *Server) notifyStoredMessageSenderUnconfirmed(ctx context.Context, agent *store.Agent, msg *store.Message) {
-	if msg == nil {
+	if msg == nil || msg.Type == messages.TypeReactionNotice {
 		return
 	}
 	if proxy := s.GetMessageBrokerProxy(); proxy != nil && strings.HasPrefix(msg.Sender, "agent:") && msg.SenderID != "" {

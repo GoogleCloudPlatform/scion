@@ -2108,6 +2108,9 @@ func (p *spySimulateEventPublisher) PublishChatMessageEdited(_ context.Context, 
 func (p *spySimulateEventPublisher) PublishChatMessageDeleted(_ context.Context, _, _ string, _ ChatMessageDeletedEvent) {
 	p.record("PublishChatMessageDeleted")
 }
+func (p *spySimulateEventPublisher) PublishChatMessageReactions(_ context.Context, _, _ string, _ ChatMessageReactionsEvent) {
+	p.record("PublishChatMessageReactions")
+}
 func (p *spySimulateEventPublisher) PublishDMPromotedEvent(_ context.Context, _ string, _ WebChatTopic) {
 	p.record("PublishDMPromotedEvent")
 }

@@ -71,6 +71,8 @@ var launchCodeLabels = map[string]string{
 	api.LaunchCodeWorkspaceNotPermitted:                "the agent workspace path is not permitted",
 	api.LaunchCodeLimitCeilingsUnsupported:             "the runtime broker does not support hub agent limit ceilings",
 	api.LaunchCodeTelemetryEnforcementUnsupported:      "the runtime broker does not support enforced telemetry; upgrade the broker",
+	api.LaunchCodeGitSSHUnsupportedByBroker:            "the runtime broker does not support project ssh git keys; upgrade the broker",
+	api.LaunchCodeGitSSHUnsupportedByRuntime:           "this runtime does not support project ssh git keys",
 	api.BrokerErrCodeSkillResolution:                   "a required skill could not be resolved",
 	api.BrokerErrCodeStorageMigrationRequired:          "the agent's storage settings must be migrated first",
 	api.LaunchCodeImagePullFailed:                      "the agent image could not be pulled",
@@ -92,6 +94,7 @@ var launchCodeLabels = map[string]string{
 	api.LaunchCodeBudgetExhausted:                      "the token budget has been exhausted",
 	api.LaunchCodeBudgetUnmeasured:                     "the harness is not measured for token usage under this project's policy",
 	api.LaunchCodeInvalidMaxDuration:                   "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)",
+	api.LaunchCodeSkillSchemeUnsupportedByBroker:       "the runtime broker does not support the skill provider; upgrade the broker",
 }
 
 // launchStepLabel returns the label for a launch step. A step this CLI does

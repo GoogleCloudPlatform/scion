@@ -335,6 +335,33 @@ func RetainedFilesRefused(w http.ResponseWriter, reason string) {
 		map[string]interface{}{api.BrokerErrDetailReason: reason})
 }
 
+// CapturePending writes a 409 Conflict response with the stable
+// api.BrokerErrCodeCapturePending code when a captureHold=true delete keeps
+// files intact because pre_delete harvest left harvestable trajectory bytes or
+// deliverable usage events after a transient failure (Tokenomics P6.2,
+// ptone/scion#9254).
+func CapturePending(w http.ResponseWriter, pendingBytes int64, oldestPendingAt *string, usageEventsPending int, errorCode string) {
+	CapturePendingWithStopStatus(w, pendingBytes, oldestPendingAt, usageEventsPending, errorCode, false)
+}
+
+// CapturePendingWithStopStatus is like CapturePending and additionally records
+// container_stop_failed=true when a pre-hold container stop failed, so the Hub
+// does not falsely record phase=stopped (P6.2 O2).
+func CapturePendingWithStopStatus(w http.ResponseWriter, pendingBytes int64, oldestPendingAt *string, usageEventsPending int, errorCode string, containerStopFailed bool) {
+	details := map[string]interface{}{
+		"pending_bytes":        pendingBytes,
+		"oldest_pending_at":    oldestPendingAt,
+		"usage_events_pending": usageEventsPending,
+		"error_code":           errorCode,
+	}
+	if containerStopFailed {
+		details["container_stop_failed"] = true
+	}
+	writeError(w, http.StatusConflict, api.BrokerErrCodeCapturePending,
+		"Agent files retained: trajectory capture harvest pending",
+		details)
+}
+
 // StaleDispatch writes a 409 Conflict response with the stable
 // ErrCodeStaleDispatch code.
 func StaleDispatch(w http.ResponseWriter, message string) {

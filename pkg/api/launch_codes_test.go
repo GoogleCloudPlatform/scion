@@ -58,6 +58,8 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchCodeWorkspaceNotPermitted, "workspace_not_permitted"},
 		{LaunchCodeLimitCeilingsUnsupported, "limit_ceilings_unsupported"},
 		{LaunchCodeTelemetryEnforcementUnsupported, "telemetry_enforcement_unsupported"},
+		{LaunchCodeGitSSHUnsupportedByBroker, "git_ssh_unsupported_by_broker"},
+		{LaunchCodeGitSSHUnsupportedByRuntime, "git_ssh_unsupported_by_runtime"},
 		{LaunchCodeImagePullFailed, "image_pull_failed"},
 		{LaunchCodeInvalidImage, "invalid_image"},
 		{LaunchCodeRuntimeUnavailable, "runtime_unavailable"},
@@ -77,6 +79,7 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchCodeBudgetExhausted, "budget_exhausted"},
 		{LaunchCodeBudgetUnmeasured, "budget_unmeasured"},
 		{LaunchCodeInvalidMaxDuration, "invalid_max_duration"},
+		{LaunchCodeSkillSchemeUnsupportedByBroker, "skill_scheme_unsupported_by_broker"},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant value %q, want %q", c.got, c.want)

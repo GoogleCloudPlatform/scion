@@ -123,6 +123,8 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockDecisionRetention,
 		LockUsageRetention,
 		LockUsageGroupSeedReconcile,
+		LockDeletionHoldRetry,
+		LockAnalyticsExport,
 	}
 
 	seen := make(map[AdvisoryLockKey]bool, len(singletonKeys)+2)
@@ -145,6 +147,8 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockTriggerOfflineQueue,
 		LockCommandRequestQuota,
 		LockUsageGroupEpisode,
+		LockJiraASAMutation,
+		LockTrajectoryGeneration,
 		testLockClassID,
 	}
 	for _, k := range classIDs {
@@ -246,6 +250,8 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockDecisionRetention", LockDecisionRetention},
 		{"LockUsageRetention", LockUsageRetention},
 		{"LockUsageGroupSeedReconcile", LockUsageGroupSeedReconcile},
+		{"LockDeletionHoldRetry", LockDeletionHoldRetry},
+		{"LockAnalyticsExport", LockAnalyticsExport},
 		{"LockPendingSecretOwnerWrite", LockPendingSecretOwnerWrite},
 		{"LockScheduledEventQuota", LockScheduledEventQuota},
 		{"LockScheduledExecOverlap", LockScheduledExecOverlap},
@@ -257,6 +263,8 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockUploadQuota", LockUploadQuota},
 		{"LockUploadSessionSweep", LockUploadSessionSweep},
 		{"LockUsageGroupEpisode", LockUsageGroupEpisode},
+		{"LockJiraASAMutation", LockJiraASAMutation},
+		{"LockTrajectoryGeneration", LockTrajectoryGeneration},
 	}
 
 	// --- Check 1: value uniqueness ---

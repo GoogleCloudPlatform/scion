@@ -65,6 +65,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehookagentphase"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
@@ -92,6 +93,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -371,24 +373,28 @@ func init() {
 	agentDescDeletionRequest := agentFields[83].Descriptor()
 	// agent.DefaultDeletionRequest holds the default value on creation for the deletion_request field.
 	agent.DefaultDeletionRequest = agentDescDeletionRequest.Default.(string)
+	// agentDescDeletionRetryCount is the schema descriptor for deletion_retry_count field.
+	agentDescDeletionRetryCount := agentFields[84].Descriptor()
+	// agent.DefaultDeletionRetryCount holds the default value on creation for the deletion_retry_count field.
+	agent.DefaultDeletionRetryCount = agentDescDeletionRetryCount.Default.(int)
 	// agentDescStartClaimKind is the schema descriptor for start_claim_kind field.
-	agentDescStartClaimKind := agentFields[88].Descriptor()
+	agentDescStartClaimKind := agentFields[90].Descriptor()
 	// agent.DefaultStartClaimKind holds the default value on creation for the start_claim_kind field.
 	agent.DefaultStartClaimKind = agentDescStartClaimKind.Default.(string)
 	// agentDescStartClaimState is the schema descriptor for start_claim_state field.
-	agentDescStartClaimState := agentFields[89].Descriptor()
+	agentDescStartClaimState := agentFields[91].Descriptor()
 	// agent.DefaultStartClaimState holds the default value on creation for the start_claim_state field.
 	agent.DefaultStartClaimState = agentDescStartClaimState.Default.(string)
 	// agentDescStartClaimOwner is the schema descriptor for start_claim_owner field.
-	agentDescStartClaimOwner := agentFields[90].Descriptor()
+	agentDescStartClaimOwner := agentFields[92].Descriptor()
 	// agent.DefaultStartClaimOwner holds the default value on creation for the start_claim_owner field.
 	agent.DefaultStartClaimOwner = agentDescStartClaimOwner.Default.(string)
 	// agentDescStartClaimTarget is the schema descriptor for start_claim_target field.
-	agentDescStartClaimTarget := agentFields[91].Descriptor()
+	agentDescStartClaimTarget := agentFields[93].Descriptor()
 	// agent.DefaultStartClaimTarget holds the default value on creation for the start_claim_target field.
 	agent.DefaultStartClaimTarget = agentDescStartClaimTarget.Default.(string)
 	// agentDescStartClaimLaunchID is the schema descriptor for start_claim_launch_id field.
-	agentDescStartClaimLaunchID := agentFields[96].Descriptor()
+	agentDescStartClaimLaunchID := agentFields[98].Descriptor()
 	// agent.DefaultStartClaimLaunchID holds the default value on creation for the start_claim_launch_id field.
 	agent.DefaultStartClaimLaunchID = agentDescStartClaimLaunchID.Default.(string)
 	// agentDescID is the schema descriptor for id field.
@@ -2391,6 +2397,46 @@ func init() {
 	invitecodeDescID := invitecodeFields[0].Descriptor()
 	// invitecode.DefaultID holds the default value on creation for the id field.
 	invitecode.DefaultID = invitecodeDescID.Default.(func() uuid.UUID)
+	jiraserviceaccountFields := schema.JiraServiceAccount{}.Fields()
+	_ = jiraserviceaccountFields
+	// jiraserviceaccountDescName is the schema descriptor for name field.
+	jiraserviceaccountDescName := jiraserviceaccountFields[1].Descriptor()
+	// jiraserviceaccount.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	jiraserviceaccount.NameValidator = jiraserviceaccountDescName.Validators[0].(func(string) error)
+	// jiraserviceaccountDescClientID is the schema descriptor for client_id field.
+	jiraserviceaccountDescClientID := jiraserviceaccountFields[2].Descriptor()
+	// jiraserviceaccount.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	jiraserviceaccount.ClientIDValidator = jiraserviceaccountDescClientID.Validators[0].(func(string) error)
+	// jiraserviceaccountDescAccountID is the schema descriptor for account_id field.
+	jiraserviceaccountDescAccountID := jiraserviceaccountFields[3].Descriptor()
+	// jiraserviceaccount.AccountIDValidator is a validator for the "account_id" field. It is called by the builders before save.
+	jiraserviceaccount.AccountIDValidator = jiraserviceaccountDescAccountID.Validators[0].(func(string) error)
+	// jiraserviceaccountDescDisplayName is the schema descriptor for display_name field.
+	jiraserviceaccountDescDisplayName := jiraserviceaccountFields[4].Descriptor()
+	// jiraserviceaccount.DefaultDisplayName holds the default value on creation for the display_name field.
+	jiraserviceaccount.DefaultDisplayName = jiraserviceaccountDescDisplayName.Default.(string)
+	// jiraserviceaccountDescMcpKeyPresent is the schema descriptor for mcp_key_present field.
+	jiraserviceaccountDescMcpKeyPresent := jiraserviceaccountFields[6].Descriptor()
+	// jiraserviceaccount.DefaultMcpKeyPresent holds the default value on creation for the mcp_key_present field.
+	jiraserviceaccount.DefaultMcpKeyPresent = jiraserviceaccountDescMcpKeyPresent.Default.(bool)
+	// jiraserviceaccountDescMcpReadKeyPresent is the schema descriptor for mcp_read_key_present field.
+	jiraserviceaccountDescMcpReadKeyPresent := jiraserviceaccountFields[7].Descriptor()
+	// jiraserviceaccount.DefaultMcpReadKeyPresent holds the default value on creation for the mcp_read_key_present field.
+	jiraserviceaccount.DefaultMcpReadKeyPresent = jiraserviceaccountDescMcpReadKeyPresent.Default.(bool)
+	// jiraserviceaccountDescCreated is the schema descriptor for created field.
+	jiraserviceaccountDescCreated := jiraserviceaccountFields[12].Descriptor()
+	// jiraserviceaccount.DefaultCreated holds the default value on creation for the created field.
+	jiraserviceaccount.DefaultCreated = jiraserviceaccountDescCreated.Default.(func() time.Time)
+	// jiraserviceaccountDescUpdated is the schema descriptor for updated field.
+	jiraserviceaccountDescUpdated := jiraserviceaccountFields[13].Descriptor()
+	// jiraserviceaccount.DefaultUpdated holds the default value on creation for the updated field.
+	jiraserviceaccount.DefaultUpdated = jiraserviceaccountDescUpdated.Default.(func() time.Time)
+	// jiraserviceaccount.UpdateDefaultUpdated holds the default value on update for the updated field.
+	jiraserviceaccount.UpdateDefaultUpdated = jiraserviceaccountDescUpdated.UpdateDefault.(func() time.Time)
+	// jiraserviceaccountDescID is the schema descriptor for id field.
+	jiraserviceaccountDescID := jiraserviceaccountFields[0].Descriptor()
+	// jiraserviceaccount.DefaultID holds the default value on creation for the id field.
+	jiraserviceaccount.DefaultID = jiraserviceaccountDescID.Default.(func() uuid.UUID)
 	lifecyclehookFields := schema.LifecycleHook{}.Fields()
 	_ = lifecyclehookFields
 	// lifecyclehookDescName is the schema descriptor for name field.
@@ -2596,43 +2642,43 @@ func init() {
 	// message.DefaultDispatchState holds the default value on creation for the dispatch_state field.
 	message.DefaultDispatchState = messageDescDispatchState.Default.(string)
 	// messageDescDeliveryID is the schema descriptor for delivery_id field.
-	messageDescDeliveryID := messageFields[16].Descriptor()
+	messageDescDeliveryID := messageFields[17].Descriptor()
 	// message.DeliveryIDValidator is a validator for the "delivery_id" field. It is called by the builders before save.
 	message.DeliveryIDValidator = messageDescDeliveryID.Validators[0].(func(string) error)
 	// messageDescDeliveryOutcome is the schema descriptor for delivery_outcome field.
-	messageDescDeliveryOutcome := messageFields[18].Descriptor()
+	messageDescDeliveryOutcome := messageFields[19].Descriptor()
 	// message.DeliveryOutcomeValidator is a validator for the "delivery_outcome" field. It is called by the builders before save.
 	message.DeliveryOutcomeValidator = messageDescDeliveryOutcome.Validators[0].(func(string) error)
 	// messageDescHoldLaunchID is the schema descriptor for hold_launch_id field.
-	messageDescHoldLaunchID := messageFields[20].Descriptor()
+	messageDescHoldLaunchID := messageFields[21].Descriptor()
 	// message.HoldLaunchIDValidator is a validator for the "hold_launch_id" field. It is called by the builders before save.
 	message.HoldLaunchIDValidator = messageDescHoldLaunchID.Validators[0].(func(string) error)
 	// messageDescHoldKind is the schema descriptor for hold_kind field.
-	messageDescHoldKind := messageFields[21].Descriptor()
+	messageDescHoldKind := messageFields[22].Descriptor()
 	// message.HoldKindValidator is a validator for the "hold_kind" field. It is called by the builders before save.
 	message.HoldKindValidator = messageDescHoldKind.Validators[0].(func(string) error)
 	// messageDescNotReached is the schema descriptor for not_reached field.
-	messageDescNotReached := messageFields[22].Descriptor()
+	messageDescNotReached := messageFields[23].Descriptor()
 	// message.NotReachedValidator is a validator for the "not_reached" field. It is called by the builders before save.
 	message.NotReachedValidator = messageDescNotReached.Validators[0].(func(string) error)
 	// messageDescChatV2Origin is the schema descriptor for chat_v2_origin field.
-	messageDescChatV2Origin := messageFields[24].Descriptor()
+	messageDescChatV2Origin := messageFields[25].Descriptor()
 	// message.DefaultChatV2Origin holds the default value on creation for the chat_v2_origin field.
 	message.DefaultChatV2Origin = messageDescChatV2Origin.Default.(bool)
 	// messageDescChannel is the schema descriptor for channel field.
-	messageDescChannel := messageFields[25].Descriptor()
+	messageDescChannel := messageFields[26].Descriptor()
 	// message.ChannelValidator is a validator for the "channel" field. It is called by the builders before save.
 	message.ChannelValidator = messageDescChannel.Validators[0].(func(string) error)
 	// messageDescThreadID is the schema descriptor for thread_id field.
-	messageDescThreadID := messageFields[26].Descriptor()
+	messageDescThreadID := messageFields[27].Descriptor()
 	// message.ThreadIDValidator is a validator for the "thread_id" field. It is called by the builders before save.
 	message.ThreadIDValidator = messageDescThreadID.Validators[0].(func(string) error)
 	// messageDescScheduledEventID is the schema descriptor for scheduled_event_id field.
-	messageDescScheduledEventID := messageFields[33].Descriptor()
+	messageDescScheduledEventID := messageFields[34].Descriptor()
 	// message.ScheduledEventIDValidator is a validator for the "scheduled_event_id" field. It is called by the builders before save.
 	message.ScheduledEventIDValidator = messageDescScheduledEventID.Validators[0].(func(string) error)
 	// messageDescCreated is the schema descriptor for created field.
-	messageDescCreated := messageFields[34].Descriptor()
+	messageDescCreated := messageFields[35].Descriptor()
 	// message.DefaultCreated holds the default value on creation for the created field.
 	message.DefaultCreated = messageDescCreated.Default.(func() time.Time)
 	// messageDescID is the schema descriptor for id field.
@@ -3301,6 +3347,110 @@ func init() {
 	roledefinitionDescID := roledefinitionFields[0].Descriptor()
 	// roledefinition.DefaultID holds the default value on creation for the id field.
 	roledefinition.DefaultID = roledefinitionDescID.Default.(func() uuid.UUID)
+	ruleproposalFields := schema.RuleProposal{}.Fields()
+	_ = ruleproposalFields
+	// ruleproposalDescConsumer is the schema descriptor for consumer field.
+	ruleproposalDescConsumer := ruleproposalFields[2].Descriptor()
+	// ruleproposal.ConsumerValidator is a validator for the "consumer" field. It is called by the builders before save.
+	ruleproposal.ConsumerValidator = func() func(string) error {
+		validators := ruleproposalDescConsumer.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(consumer string) error {
+			for _, fn := range fns {
+				if err := fn(consumer); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ruleproposalDescContent is the schema descriptor for content field.
+	ruleproposalDescContent := ruleproposalFields[6].Descriptor()
+	// ruleproposal.ContentValidator is a validator for the "content" field. It is called by the builders before save.
+	ruleproposal.ContentValidator = ruleproposalDescContent.Validators[0].(func(string) error)
+	// ruleproposalDescContentDigest is the schema descriptor for content_digest field.
+	ruleproposalDescContentDigest := ruleproposalFields[7].Descriptor()
+	// ruleproposal.ContentDigestValidator is a validator for the "content_digest" field. It is called by the builders before save.
+	ruleproposal.ContentDigestValidator = func() func(string) error {
+		validators := ruleproposalDescContentDigest.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(content_digest string) error {
+			for _, fn := range fns {
+				if err := fn(content_digest); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ruleproposalDescProposerPrincipalKind is the schema descriptor for proposer_principal_kind field.
+	ruleproposalDescProposerPrincipalKind := ruleproposalFields[8].Descriptor()
+	// ruleproposal.ProposerPrincipalKindValidator is a validator for the "proposer_principal_kind" field. It is called by the builders before save.
+	ruleproposal.ProposerPrincipalKindValidator = func() func(string) error {
+		validators := ruleproposalDescProposerPrincipalKind.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(proposer_principal_kind string) error {
+			for _, fn := range fns {
+				if err := fn(proposer_principal_kind); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ruleproposalDescProposerPrincipalID is the schema descriptor for proposer_principal_id field.
+	ruleproposalDescProposerPrincipalID := ruleproposalFields[9].Descriptor()
+	// ruleproposal.ProposerPrincipalIDValidator is a validator for the "proposer_principal_id" field. It is called by the builders before save.
+	ruleproposal.ProposerPrincipalIDValidator = func() func(string) error {
+		validators := ruleproposalDescProposerPrincipalID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(proposer_principal_id string) error {
+			for _, fn := range fns {
+				if err := fn(proposer_principal_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ruleproposalDescApproverPrincipalKind is the schema descriptor for approver_principal_kind field.
+	ruleproposalDescApproverPrincipalKind := ruleproposalFields[11].Descriptor()
+	// ruleproposal.ApproverPrincipalKindValidator is a validator for the "approver_principal_kind" field. It is called by the builders before save.
+	ruleproposal.ApproverPrincipalKindValidator = ruleproposalDescApproverPrincipalKind.Validators[0].(func(string) error)
+	// ruleproposalDescApproverPrincipalID is the schema descriptor for approver_principal_id field.
+	ruleproposalDescApproverPrincipalID := ruleproposalFields[12].Descriptor()
+	// ruleproposal.ApproverPrincipalIDValidator is a validator for the "approver_principal_id" field. It is called by the builders before save.
+	ruleproposal.ApproverPrincipalIDValidator = ruleproposalDescApproverPrincipalID.Validators[0].(func(string) error)
+	// ruleproposalDescDecisionRef is the schema descriptor for decision_ref field.
+	ruleproposalDescDecisionRef := ruleproposalFields[13].Descriptor()
+	// ruleproposal.DecisionRefValidator is a validator for the "decision_ref" field. It is called by the builders before save.
+	ruleproposal.DecisionRefValidator = ruleproposalDescDecisionRef.Validators[0].(func(string) error)
+	// ruleproposalDescCreatedAt is the schema descriptor for created_at field.
+	ruleproposalDescCreatedAt := ruleproposalFields[15].Descriptor()
+	// ruleproposal.DefaultCreatedAt holds the default value on creation for the created_at field.
+	ruleproposal.DefaultCreatedAt = ruleproposalDescCreatedAt.Default.(func() time.Time)
+	// ruleproposalDescUpdatedAt is the schema descriptor for updated_at field.
+	ruleproposalDescUpdatedAt := ruleproposalFields[16].Descriptor()
+	// ruleproposal.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	ruleproposal.DefaultUpdatedAt = ruleproposalDescUpdatedAt.Default.(func() time.Time)
+	// ruleproposal.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	ruleproposal.UpdateDefaultUpdatedAt = ruleproposalDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// ruleproposalDescID is the schema descriptor for id field.
+	ruleproposalDescID := ruleproposalFields[0].Descriptor()
+	// ruleproposal.DefaultID holds the default value on creation for the id field.
+	ruleproposal.DefaultID = ruleproposalDescID.Default.(func() uuid.UUID)
 	runattributionFields := schema.RunAttribution{}.Fields()
 	_ = runattributionFields
 	// runattributionDescLaunchID is the schema descriptor for launch_id field.

@@ -25,8 +25,9 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -45,14 +46,22 @@ type reimportSourceError struct {
 }
 
 // resolveTemplateReimportSource picks the URL a template reimport fetches
-// from and validates it with githubfetch.ParseURL: an https URL for a folder
-// on github.com, with no username or password. The stored URL is validated on
-// every reimport, and an override is validated the same way before it is used
-// or stored; an override may omit the scheme (it is normalized the same way
+// from and validates it via the Hub's SCM registry: an https URL for a folder
+// on a supported SCM host, with no username or password. With
+// scm.multi_provider disabled, only GitHub folder URLs are registered and
+// accepted (byte-identical to main). The stored URL is validated on every
+// reimport, and an override is validated the same way before it is used or
+// stored; an override may omit the scheme (it is normalized the same way
 // import normalizes user input). Built-in templates (builtin://...) and
 // templates with no stored source are refused. Error messages are fixed text
 // and never echo the URL.
-func resolveTemplateReimportSource(stored, override string) (githubfetch.Source, string, *reimportSourceError) {
+func (s *Server) resolveTemplateReimportSource(stored, override string, lim scmfetch.Limits) (scmfetch.Fetcher, scmfetch.Source, string, *reimportSourceError) {
+	multiProvider := s.experimentEnabled(experiments.SCMMultiProvider)
+	reg := s.getImportSCMRegistry(lim)
+	return resolveTemplateReimportSourceWithRegistry(reg, multiProvider, stored, override)
+}
+
+func resolveTemplateReimportSourceWithRegistry(reg *scmfetch.Registry, multiProvider bool, stored, override string) (scmfetch.Fetcher, scmfetch.Source, string, *reimportSourceError) {
 	raw := strings.TrimSpace(override)
 	if raw != "" {
 		// Refuse an explicit non-https scheme before normalization, which
@@ -60,28 +69,31 @@ func resolveTemplateReimportSource(stored, override string) (githubfetch.Source,
 		if i := strings.Index(raw, "://"); i > 0 {
 			scheme := strings.ToLower(raw[:i])
 			if scheme != "https" && scheme != "git+https" {
-				return githubfetch.Source{}, "", &reimportSourceError{"unsupported_source", "Source URL must use https"}
+				return nil, scmfetch.Source{}, "", &reimportSourceError{"unsupported_source", "Source URL must use https"}
 			}
 		}
 		raw = config.NormalizeTemplateSourceURL(raw)
 	} else {
 		raw = strings.TrimSpace(stored)
 		if raw == "" {
-			return githubfetch.Source{}, "", &reimportSourceError{"no_source_url",
+			return nil, scmfetch.Source{}, "", &reimportSourceError{"no_source_url",
 				"This template has no source URL to refresh from. Use the sourceUrl field to specify one."}
 		}
 	}
 
-	src, err := githubfetch.ParseURL(raw)
+	fetcher, src, err := reg.ForURL(raw)
 	if err != nil {
 		msg := errTemplateSourceUnsupported.Error()
-		var ghe *githubfetch.Error
-		if errors.As(err, &ghe) && ghe.Hint == "source URL must not include a username or password" {
-			msg = ghe.Hint
+		var scme *scmfetch.Error
+		if errors.As(err, &scme) && scme.Hint == "source URL must not include a username or password" {
+			msg = scme.Hint
+		} else if multiProvider {
+			msg = errTemplateSourceUnsupportedMultiProvider.Error()
 		}
-		return githubfetch.Source{}, "", &reimportSourceError{"unsupported_source", msg}
+		return nil, scmfetch.Source{}, "", &reimportSourceError{"unsupported_source", msg}
 	}
-	return src, raw, nil
+
+	return fetcher, src, config.StripGitLabRefTypeQuery(raw), nil
 }
 
 // reimportNotRefreshed describes a transient rate-limited template reimport
@@ -96,30 +108,34 @@ type reimportNotRefreshed struct {
 func templateReimportRetryAfterSeconds(d time.Duration) int64 {
 	secs := int64(math.Ceil(d.Seconds()))
 	if secs < 1 {
-		secs = int64(githubfetch.CooldownDefault / time.Second)
+		secs = int64(scmfetch.CooldownDefault / time.Second)
 	}
 	return secs
 }
 
 // templateReimportKeptOnRateLimit decides whether a reimport failure can be
 // reported as a transient non-error "not refreshed, keeping <commit>" status.
-// It applies only when GitHub rate-limited the fetch (including an active
-// cooldown), the template already has a valid stored SourceCommit and
+// It applies only when the SCM provider rate-limited the fetch (including an
+// active cooldown), the template already has a valid stored SourceCommit and
 // ContentHash, and sourceURL matches the template's stored SourceURL (no
 // override to a different URL). Auth, forbidden, not-found, and validation
 // failures are never downgraded.
 func templateReimportKeptOnRateLimit(tmpl *store.Template, sourceURL string, err error) (*reimportNotRefreshed, bool) {
 	var rfe *reimportFetchError
-	if !errors.As(err, &rfe) || rfe.Kind != githubfetch.KindRateLimited {
+	if !errors.As(err, &rfe) || rfe.Kind != scmfetch.KindRateLimited {
 		return nil, false
 	}
 	prevCommit := validateSourceCommit(tmpl.SourceCommit)
 	if prevCommit == "" || tmpl.ContentHash == "" || strings.TrimSpace(tmpl.SourceURL) != sourceURL {
 		return nil, false
 	}
+	msg := rfe.Message
+	if msg == "" {
+		msg = "rate limit exceeded; retry later"
+	}
 	return &reimportNotRefreshed{
 		Status:            ReimportStatusNotRefreshed,
-		Reason:            fmt.Sprintf("not refreshed, keeping %s (GitHub rate limit exceeded; retry later)", prevCommit[:7]),
+		Reason:            fmt.Sprintf("not refreshed, keeping %s (%s)", prevCommit[:7], msg),
 		KeptCommit:        prevCommit,
 		RetryAfterSeconds: templateReimportRetryAfterSeconds(rfe.RetryAfter),
 	}, true
@@ -209,7 +225,8 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	src, sourceURL, srcErr := resolveTemplateReimportSource(tmpl.SourceURL, req.SourceURL)
+	lim := s.templateReimportLimits()
+	fetcher, src, sourceURL, srcErr := s.resolveTemplateReimportSource(tmpl.SourceURL, req.SourceURL, lim)
 	if srcErr != nil {
 		writeError(w, http.StatusBadRequest, srcErr.code, srcErr.message, nil)
 		return
@@ -223,7 +240,7 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 	// Only this template is refreshed, even when the source holds several:
 	// the write is pinned to tmpl.ID (see targetTemplatePersistence).
 	run := func(progress importProgressFunc) ([]string, error) {
-		return s.reimportTemplateSource(ctx, src, sourceURL, tmpl, progress)
+		return s.reimportTemplateSourceWithLimits(ctx, fetcher, src, sourceURL, tmpl, progress, lim)
 	}
 
 	if importAcceptsNDJSON(r) {
@@ -261,7 +278,7 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		var rfe *reimportFetchError
-		if errors.As(err, &rfe) && rfe.Kind == githubfetch.KindRateLimited {
+		if errors.As(err, &rfe) && rfe.Kind == scmfetch.KindRateLimited {
 			secs := templateReimportRetryAfterSeconds(rfe.RetryAfter)
 			w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 			writeError(w, http.StatusTooManyRequests, "rate_limited", rfe.Message, nil)

@@ -194,3 +194,18 @@ func TestLookupAndLookupConvention(t *testing.T) {
 		}
 	})
 }
+
+func TestValidSecretName(t *testing.T) {
+	valid := []string{"A", "GITHUB_TOKEN", "GL_ACME__REPO", "ADO_123"}
+	for _, s := range valid {
+		if !scmauth.ValidSecretName(s) {
+			t.Errorf("ValidSecretName(%q) = false, want true", s)
+		}
+	}
+	invalid := []string{"", "1ABC", "_ABC", "lowercase", "GL-TOKEN", "GL TOKEN", "GL_TOKEN=1"}
+	for _, s := range invalid {
+		if scmauth.ValidSecretName(s) {
+			t.Errorf("ValidSecretName(%q) = true, want false", s)
+		}
+	}
+}

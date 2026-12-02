@@ -65,6 +65,10 @@ func warnRemovedMode(source string) {
 //
 // Deliberately absent: "login". Human-mode only (ptone/scion#9744): top-level
 // alias for 'scion hub auth login', which performs interactive user OAuth.
+//
+// Deliberately absent: "project.export" and "project.import" (ptone/scion#1174,
+// decision OQ-10). Human-mode only: export carries non-sensitive env values and
+// hook scripts; import creates projects and accepts executable content.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,
@@ -75,6 +79,7 @@ var agentAllowed = map[string]bool{
 	"logs":                        true,
 	"look":                        true,
 	"message":                     true,
+	"message.status":              true,
 	"reincarnate":                 true,
 	"resume":                      true,
 	"start":                       true,
@@ -191,6 +196,8 @@ var agentAllowed = map[string]bool{
 	"conversation.join":         true,
 	"conversation.leave":        true,
 	"conversation.catch-up":     true,
+	"conversation.react":        true,
+	"conversation.reactions":    true,
 	"artifact":                  true,
 	"artifact.publish":          true,
 	"artifact.get":              true,
@@ -317,10 +324,11 @@ var agentAllowed = map[string]bool{
 	"message-policy.list": true,
 	"message-policy.get":  true,
 
-	// Standalone System One evaluation (ptone/scion#10138, D7(a)):
+	// Standalone System One evaluation (ptone/scion#10138, ptone/scion#10139, D7(a)):
 	// Hub enforces hub.system_one_evaluate, project opt-in, and project isolation.
-	"system-one":          true,
-	"system-one.evaluate": true,
+	"system-one":           true,
+	"system-one.evaluate":  true,
+	"system-one.instances": true,
 }
 
 // resolveMode determines the active CLI mode from environment and settings.

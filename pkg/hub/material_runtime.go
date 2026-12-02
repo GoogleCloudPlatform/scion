@@ -392,13 +392,12 @@ func (s *Server) authorizeRuntimeUserItem(ctx context.Context, ident AgentIdenti
 		return ItemResult{Candidate: cand, Reason: ReasonChainUnrecorded}
 	default:
 		decision := s.authzService.Decide(ctx, AuthzRequest{
-			Principal:       principalContextForIdentity(ident),
-			Credential:      credentialContextForIdentity(ident),
-			Resource:        resource,
-			Action:          ActionUse,
-			Permission:      secretUsePermission,
-			userSecretChain: newPrecomputedUserSecretChain(ident, chain),
-		})
+			Principal:  principalContextForIdentity(ident),
+			Credential: credentialContextForIdentity(ident),
+			Resource:   resource,
+			Action:     ActionUse,
+			Permission: secretUsePermission,
+		}.WithUserSecretChain(NewPrecomputedUserSecretChain(ident, chain)))
 		if !decision.Allowed {
 			// The read is refused and the agent sees denied_by_policy or
 			// unavailable; name the secret and the cause at Warn so a

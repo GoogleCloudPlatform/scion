@@ -92,7 +92,7 @@ func (s *Server) recentThreadPosters(ctx context.Context, key, senderUserID stri
 	}
 	res, err := s.store.ListMessages(ctx, store.MessageFilter{
 		ConversationID: convID,
-		ExcludeType:    messages.TypeMention,
+		ExcludeTypes:   []string{messages.TypeMention, messages.TypeReaction, messages.TypeReactionNotice},
 	}, store.ListOptions{Limit: unmentionedNoteScanLimit, SkipTotalCount: true})
 	if err != nil {
 		return "", nil, false, err
@@ -100,6 +100,9 @@ func (s *Server) recentThreadPosters(ctx context.Context, key, senderUserID stri
 	seen := make(map[string]bool)
 	sawOther := false
 	for _, m := range res.Items {
+		if isReactionRowType(m.Type) {
+			continue
+		}
 		isAgent := false
 		if slug, ok := strings.CutPrefix(m.Sender, "agent:"); ok && slug != "" {
 			isAgent = true

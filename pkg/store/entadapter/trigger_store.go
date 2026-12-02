@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +51,10 @@ type TriggerStore struct {
 	// ClaimTriggerFireCoalescing right before the coalescing->firing CAS to
 	// deterministically exercise concurrent reaper transitions.
 	beforeCoalescePromoteHook func(ctx context.Context, client *ent.Client, fireID uuid.UUID)
+	// beforeReapUpdateHook is an optional test-only hook invoked inside
+	// ReapExpiredTriggerFires right before the per-fire CAS UPDATE to
+	// deterministically exercise concurrent lease-renewal (ABA) transitions.
+	beforeReapUpdateHook func(ctx context.Context, fireID uuid.UUID)
 }
 
 var _ store.TriggerStore = (*TriggerStore)(nil)
@@ -3949,11 +3954,27 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
-	expired, err := q.Select(triggerfire.FieldID, triggerfire.FieldTriggerID, triggerfire.FieldStatus, triggerfire.FieldActionType).All(ctx)
+	expired, err := q.Select(
+		triggerfire.FieldID,
+		triggerfire.FieldTriggerID,
+		triggerfire.FieldEventID,
+		triggerfire.FieldStatus,
+		triggerfire.FieldActionType,
+	).All(ctx)
 	if err != nil {
 		return 0, err
 	}
 	reaped := 0
+	reconciled := 0
+	failed := 0
+	defer func() {
+		if reaped > 0 {
+			slog.Info("trigger: reaped expired trigger fires",
+				"fires_reaped", reaped,
+				"reconciled", reconciled,
+				"failed", failed)
+		}
+	}()
 	for _, f := range expired {
 		errMsg := "hub restarted during fire"
 		switch f.Status {
@@ -3962,10 +3983,54 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 		case store.TriggerFireStatusDeferred:
 			errMsg = errReapedDuringDefer
 		}
+		if s.beforeReapUpdateHook != nil {
+			s.beforeReapUpdateHook(ctx, f.ID)
+		}
+		var boundAgentID *uuid.UUID
+		if f.Status == store.TriggerFireStatusFiring {
+			boundClaim, bcErr := s.client.TriggerSubjectClaim.Query().
+				Where(
+					triggersubjectclaim.FireIDEQ(f.ID),
+					triggersubjectclaim.AgentIDNotNil(),
+				).
+				Select(triggersubjectclaim.FieldAgentID).
+				First(ctx)
+			if bcErr == nil && boundClaim != nil && boundClaim.AgentID != nil {
+				boundAgentID = boundClaim.AgentID
+			} else if bcErr != nil && !ent.IsNotFound(bcErr) {
+				return reaped, mapError(bcErr)
+			}
+		}
+		if boundAgentID != nil {
+			affected, uErr := s.client.TriggerFire.Update().
+				Where(
+					triggerfire.IDEQ(f.ID),
+					triggerfire.StatusEQ(f.Status),
+					triggerfire.LeaseUntilLTE(now),
+					triggerfire.Not(triggerfire.HasExecRun()),
+				).
+				SetStatus(store.TriggerFireStatusFired).
+				SetTargetAgentID(*boundAgentID).
+				ClearError().
+				SetFinishedAt(now).
+				Save(ctx)
+			if uErr != nil {
+				return reaped, mapError(uErr)
+			}
+			if affected > 0 {
+				reaped++
+				reconciled++
+				if f.ActionType != store.TriggerActionNotify {
+					_ = s.FlushTriggerEventCounters(ctx, f.TriggerID.String(), f.EventID.String(), now, store.TriggerFireStatusFired, "")
+				}
+			}
+			continue
+		}
 		affected, uErr := s.client.TriggerFire.Update().
 			Where(
 				triggerfire.IDEQ(f.ID),
 				triggerfire.StatusEQ(f.Status),
+				triggerfire.LeaseUntilLTE(now),
 				triggerfire.Not(triggerfire.HasExecRun()),
 			).
 			SetStatus(store.TriggerFireStatusFailed).
@@ -3977,16 +4042,18 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 		}
 		if affected > 0 {
 			reaped++
+			failed++
 			_, _ = s.client.TriggerSubjectClaim.Update().
 				Where(
 					triggersubjectclaim.FireIDEQ(f.ID),
 					triggersubjectclaim.StateEQ(store.TriggerSubjectClaimStateActive),
+					triggersubjectclaim.AgentIDIsNil(),
 				).
 				SetState(store.TriggerSubjectClaimStateReleased).
 				SetReleasedAt(now.Truncate(time.Microsecond)).
 				Save(ctx)
 			if f.ActionType != store.TriggerActionNotify {
-				_ = s.RecordTriggerFire(ctx, f.TriggerID.String(), now, store.TriggerFireStatusFailed, errMsg)
+				_ = s.FlushTriggerEventCounters(ctx, f.TriggerID.String(), f.EventID.String(), now, store.TriggerFireStatusFailed, errMsg)
 			}
 		}
 	}

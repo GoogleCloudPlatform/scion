@@ -30,7 +30,9 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/plugin"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -95,7 +97,8 @@ func TestHandleHealthSummary_IntegrationHealthy(t *testing.T) {
 	got.ReportedAt = nil
 	assert.Equal(t, HealthSummaryIntegration{
 		Name: "telegram", Platform: "telegram", Health: "healthy", Connected: true, Version: "v1.2.3",
-		ManagedBy: []string{srv.InstanceID()},
+		VersionStatus: IntegrationVersionUnknown,
+		ManagedBy:     []string{srv.InstanceID()},
 	}, got)
 	for _, b := range resp.Brokers.Items {
 		assert.NotEqual(t, "plugin-telegram", b.Name, "plugin must appear only under integrations")
@@ -194,7 +197,8 @@ func TestHandleHealthSummary_IntegrationsOmitMessageAndDetails(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &raw))
 	require.Len(t, raw.Integrations, 1)
 	allowed := map[string]bool{
-		"name": true, "platform": true, "health": true, "connected": true, "version": true, "reason": true,
+		"name": true, "platform": true, "health": true, "connected": true, "version": true,
+		"min_scion_version": true, "version_status": true, "reason": true,
 		"managed_by": true, "reported_at": true,
 	}
 	for k := range raw.Integrations[0] {
@@ -1123,4 +1127,127 @@ func TestHandleHealthSummary_TimedOutReplicaIsNeutral(t *testing.T) {
 		assert.True(t, got.Connected, "a timed-out replica does not make the plugin not connected")
 		assert.ElementsMatch(t, []string{a.InstanceID(), b.InstanceID()}, got.ManagedBy)
 	}
+}
+
+// versionedHealthSummaryPluginDouble extends healthSummaryPluginDouble with
+// per-plugin PluginInfo (including Version and MinScionVersion) via
+// BrokerPluginInfo.
+type versionedHealthSummaryPluginDouble struct {
+	*healthSummaryPluginDouble
+	info map[string]*plugin.PluginInfo
+}
+
+func (d *versionedHealthSummaryPluginDouble) BrokerPluginInfo(name string) (*plugin.PluginInfo, error) {
+	if d.stopped[name] {
+		return nil, errors.New("plugin process exited: connection refused")
+	}
+	if pi, ok := d.info[name]; ok {
+		return pi, nil
+	}
+	return &plugin.PluginInfo{Name: name, Version: "v1.2.3"}, nil
+}
+
+// TestHandleHealthSummary_IntegrationMinScionVersion verifies end-to-end that
+// MinScionVersion flows from BrokerPluginInfo through the hub-instance registry
+// into /api/v1/admin/health/summary, emits an integration_version_incompatible
+// attention item when the hub is older than MinScionVersion, does not flag
+// independently versioned plugins whose MinScionVersion is satisfied or unset,
+// and redacts version attention items for callers without hub.integrations.read.
+func TestHandleHealthSummary_IntegrationMinScionVersion(t *testing.T) {
+	t.Run("semver hub with compatible, unset, and incompatible plugins", func(t *testing.T) {
+		origVersion := version.Version
+		version.Version = "v0.4.0"
+		t.Cleanup(func() { version.Version = origVersion })
+
+		srv, s := testServer(t)
+		mgr := &versionedHealthSummaryPluginDouble{
+			healthSummaryPluginDouble: newHealthSummaryPluginDouble("telegram", "slack", "teams"),
+			info: map[string]*plugin.PluginInfo{
+				"telegram": {Name: "telegram", Version: "2.0.0", MinScionVersion: "0.1.0"},
+				"slack":    {Name: "slack", Version: "1.0.0"},
+				"teams":    {Name: "teams", Version: "0.1.0", MinScionVersion: "0.5.0"},
+			},
+		}
+		srv.SetPluginManager(mgr)
+		tickHubInstance(t, srv)
+
+		withIntegrations := healthSummaryRoleUser(t, s, "hs-ver-full", []string{"hub.health.read", "hub.integrations.read"})
+		healthOnly := healthSummaryRoleUser(t, s, "hs-ver-restricted", []string{"hub.health.read"})
+
+		t.Run("full detail", func(t *testing.T) {
+			resp, _ := healthSummaryAsUser(t, srv, withIntegrations)
+			assert.Equal(t, HealthStatusDegraded, resp.Status)
+
+			compat := findHealthSummaryIntegration(t, resp.Integrations, "telegram")
+			assert.Equal(t, "2.0.0", compat.Version)
+			assert.Equal(t, "0.1.0", compat.MinScionVersion)
+			assert.Equal(t, IntegrationVersionCompatible, compat.VersionStatus)
+
+			unset := findHealthSummaryIntegration(t, resp.Integrations, "slack")
+			assert.Equal(t, "1.0.0", unset.Version)
+			assert.Empty(t, unset.MinScionVersion)
+			assert.Equal(t, IntegrationVersionUnknown, unset.VersionStatus)
+
+			incompat := findHealthSummaryIntegration(t, resp.Integrations, "teams")
+			assert.Equal(t, "0.1.0", incompat.Version)
+			assert.Equal(t, "0.5.0", incompat.MinScionVersion)
+			assert.Equal(t, IntegrationVersionIncompatible, incompat.VersionStatus)
+
+			assert.Equal(t, []HealthAttentionItem{{
+				Severity: HealthAttentionCritical,
+				Kind:     HealthAttentionIntegrationVersionIncompatible,
+				Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration, ID: "teams", Name: "teams"},
+				Message:  "Integration teams requires Scion 0.5.0 or newer; the hub runs v0.4.0",
+			}}, resp.Attention)
+		})
+
+		t.Run("restricted caller gets redacted aggregate", func(t *testing.T) {
+			resp, body := healthSummaryAsUser(t, srv, healthOnly)
+			assert.Equal(t, HealthStatusDegraded, resp.Status)
+			for _, frag := range []string{"telegram", "slack", "teams", "2.0.0", "1.0.0", "0.5.0", "0.1.0"} {
+				assert.NotContains(t, body, frag, "identity %q leaked to restricted caller", frag)
+			}
+			assert.Equal(t, []HealthAttentionItem{{
+				Severity: HealthAttentionCritical,
+				Kind:     HealthAttentionIntegrationVersionIncompatible,
+				Subject:  HealthAttentionSubject{Type: HealthSubjectIntegration},
+				Message:  "1 integration requires a newer hub version",
+			}}, resp.Attention)
+		})
+	})
+
+	t.Run("set release hub and commit-hash hub do not flag realistic plugin versions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			hubVersion string
+			wantStatus string
+		}{
+			{name: "release hub", hubVersion: "v0.9.0", wantStatus: IntegrationVersionCompatible},
+			{name: "commit hash hub", hubVersion: "0344baec", wantStatus: IntegrationVersionUnknown},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				origVersion := version.Version
+				version.Version = tc.hubVersion
+				t.Cleanup(func() { version.Version = origVersion })
+
+				srv, s := testServer(t)
+				mgr := &versionedHealthSummaryPluginDouble{
+					healthSummaryPluginDouble: newHealthSummaryPluginDouble("telegram", "slack"),
+					info: map[string]*plugin.PluginInfo{
+						"telegram": {Name: "telegram", Version: "2.0.0", MinScionVersion: "0.1.0"},
+						"slack":    {Name: "slack", Version: "1.0.0"},
+					},
+				}
+				srv.SetPluginManager(mgr)
+				tickHubInstance(t, srv)
+
+				user := healthSummaryRoleUser(t, s, "hs-ver-ok-"+tc.hubVersion, []string{"hub.health.read", "hub.integrations.read"})
+				resp, _ := healthSummaryAsUser(t, srv, user)
+				assert.Equal(t, HealthStatusHealthy, resp.Status)
+				assert.Empty(t, resp.Attention)
+				assert.Equal(t, tc.wantStatus, findHealthSummaryIntegration(t, resp.Integrations, "telegram").VersionStatus)
+				assert.Equal(t, IntegrationVersionUnknown, findHealthSummaryIntegration(t, resp.Integrations, "slack").VersionStatus)
+			})
+		}
+	})
 }

@@ -134,13 +134,14 @@ type IntegrationDetail struct {
 
 // IntegrationStatus holds runtime status information from a broker plugin.
 type IntegrationStatus struct {
-	Connected    bool              `json:"connected"`
-	Version      string            `json:"version,omitempty"`
-	ChannelID    string            `json:"channel_id,omitempty"`
-	Capabilities []string          `json:"capabilities,omitempty"`
-	Health       string            `json:"health,omitempty"`
-	Message      string            `json:"message,omitempty"`
-	Details      map[string]string `json:"details,omitempty"`
+	Connected       bool              `json:"connected"`
+	Version         string            `json:"version,omitempty"`
+	MinScionVersion string            `json:"min_scion_version,omitempty"`
+	ChannelID       string            `json:"channel_id,omitempty"`
+	Capabilities    []string          `json:"capabilities,omitempty"`
+	Health          string            `json:"health,omitempty"`
+	Message         string            `json:"message,omitempty"`
+	Details         map[string]string `json:"details,omitempty"`
 }
 
 // IntegrationConfigUpdateRequest is the request body for the PUT config endpoint.
@@ -1583,6 +1584,12 @@ type brokerSupervisionReader interface {
 	BrokerSupervision(name string) (plugin.SupervisionStatus, bool)
 }
 
+// brokerPluginInfoReader is implemented by plugin managers that expose full
+// PluginInfo (including MinScionVersion) in a single RPC call (*plugin.Manager).
+type brokerPluginInfoReader interface {
+	BrokerPluginInfo(name string) (*plugin.PluginInfo, error)
+}
+
 // getIntegrationStatus queries health and info from the plugin manager.
 // A plugin whose session the supervisor reports lost is degraded (while a
 // restart is pending) or unhealthy (after repeated failed attempts) and not
@@ -1607,15 +1614,30 @@ func getIntegrationStatus(mgr IntegrationManager, name string) *IntegrationStatu
 		}
 	}
 
-	version, channelID, capabilities, err := mgr.BrokerInfo(name)
-	if err != nil {
-		status.Health = "unknown"
-		status.Message = "failed to query plugin info"
-		return status
+	if ir, ok := mgr.(brokerPluginInfoReader); ok {
+		info, err := ir.BrokerPluginInfo(name)
+		if err != nil {
+			status.Health = "unknown"
+			status.Message = "failed to query plugin info"
+			return status
+		}
+		if info != nil {
+			status.Version = info.Version
+			status.MinScionVersion = info.MinScionVersion
+			status.ChannelID = info.ChannelID
+			status.Capabilities = info.Capabilities
+		}
+	} else {
+		version, channelID, capabilities, err := mgr.BrokerInfo(name)
+		if err != nil {
+			status.Health = "unknown"
+			status.Message = "failed to query plugin info"
+			return status
+		}
+		status.Version = version
+		status.ChannelID = channelID
+		status.Capabilities = capabilities
 	}
-	status.Version = version
-	status.ChannelID = channelID
-	status.Capabilities = capabilities
 	status.Connected = true
 
 	health, message, details, err := mgr.BrokerHealthCheck(name)

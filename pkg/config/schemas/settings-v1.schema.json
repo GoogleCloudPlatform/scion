@@ -925,6 +925,11 @@
           "type": "string",
           "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$",
           "description": "Go duration deadline from launch for the hook strategy, 10s to 10m. Default 90s. Not allowed with strategy delay."
+        },
+        "pane_pattern": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional Go RE2 regular expression that the tmux pane capture must match before the harness counts as ready (AND-ed with strategy)."
         }
       },
       "additionalProperties": false
@@ -958,6 +963,30 @@
         "escape_json_slash_commands": {
           "type": "boolean",
           "description": "Escape whitespace-preceded slash-plus-letter tokens as \\/ inside JSON message envelopes before pasting into the harness terminal, preventing TUI inline slash-command expansion while keeping JSON valid. Plain (non-envelope) deliveries are left untouched. Default false."
+        },
+        "verify": {
+          "type": "string",
+          "enum": ["none", "hook"],
+          "description": "Post-paste delivery confirmation strategy: 'none' (default, unverified paste) or 'hook' (confirm via /tmp/scion-prompt-events)."
+        },
+        "verify_events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["prompt-submit", "model-start"]
+          },
+          "description": "Normalised hook events that confirm delivery when verify is 'hook'."
+        },
+        "verify_timeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$",
+          "description": "Go duration to wait for a confirmation hook event after submit, 1s to 60s. Default 10s."
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "Maximum number of re-paste retries when unconfirmed and the harness stayed idle, 0 to 3. Default 1."
         }
       },
       "additionalProperties": false

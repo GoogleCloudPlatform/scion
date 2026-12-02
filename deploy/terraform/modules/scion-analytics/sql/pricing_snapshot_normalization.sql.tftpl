@@ -1,0 +1,13 @@
+-- Immutable per-snapshot literal view for pricing_normalization (${snapshot_date}).
+-- Scans 0 bytes in BigQuery; rendered directly from pkg/pricing/snapshots/${snapshot_date}.json.
+SELECT
+  DATE ${jsonencode(snapshot_date)} AS snapshot_date,
+  r.rule_type,
+  r.raw_value,
+  r.canonical_value,
+  r.rule_order
+FROM UNNEST(ARRAY<STRUCT<rule_type STRING, raw_value STRING, canonical_value STRING, rule_order INT64>>[
+%{ for idx, n in normalization_rows ~}
+(${jsonencode(n.rule_type)},${jsonencode(n.raw_value)},%{ if n.canonical_value != null }${jsonencode(n.canonical_value)}%{ else }NULL%{ endif },${n.rule_order})%{ if idx < length(normalization_rows) - 1 },%{ endif }
+%{ endfor ~}
+]) AS r

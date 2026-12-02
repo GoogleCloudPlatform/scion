@@ -29,12 +29,22 @@ import (
 )
 
 type stubJiraService struct {
-	getCfg      *hubclient.JiraConfig
-	updateCfg   *hubclient.JiraConfig
-	rotateResp  *hubclient.JiraWebhookSecretRotateResponse
-	lastReq     *hubclient.UpdateJiraConfigRequest
-	lastOpts    *hubclient.UpdateJiraConfigOptions
-	rotateCalls int
+	getCfg         *hubclient.JiraConfig
+	updateCfg      *hubclient.JiraConfig
+	rotateResp     *hubclient.JiraWebhookSecretRotateResponse
+	lastReq        *hubclient.UpdateJiraConfigRequest
+	lastOpts       *hubclient.UpdateJiraConfigOptions
+	rotateCalls    int
+	listASAResp    *hubclient.ListJiraServiceAccountsResponse
+	createASAResp  *hubclient.JiraServiceAccount
+	updateASAResp  *hubclient.JiraServiceAccount
+	verifyASAResp  *hubclient.JiraServiceAccount
+	lastCreateASA  *hubclient.CreateJiraServiceAccountRequest
+	lastUpdateID   string
+	lastUpdateASA  *hubclient.UpdateJiraServiceAccountRequest
+	lastDeleteID   string
+	lastDeleteOpts *hubclient.DeleteJiraServiceAccountOptions
+	lastVerifyID   string
 }
 
 func (s *stubJiraService) GetConfig(_ context.Context) (*hubclient.JiraConfig, error) {
@@ -50,6 +60,32 @@ func (s *stubJiraService) UpdateConfig(_ context.Context, req *hubclient.UpdateJ
 func (s *stubJiraService) RotateWebhookSecret(_ context.Context) (*hubclient.JiraWebhookSecretRotateResponse, error) {
 	s.rotateCalls++
 	return s.rotateResp, nil
+}
+
+func (s *stubJiraService) ListServiceAccounts(_ context.Context) (*hubclient.ListJiraServiceAccountsResponse, error) {
+	return s.listASAResp, nil
+}
+
+func (s *stubJiraService) CreateServiceAccount(_ context.Context, req *hubclient.CreateJiraServiceAccountRequest) (*hubclient.JiraServiceAccount, error) {
+	s.lastCreateASA = req
+	return s.createASAResp, nil
+}
+
+func (s *stubJiraService) UpdateServiceAccount(_ context.Context, id string, req *hubclient.UpdateJiraServiceAccountRequest) (*hubclient.JiraServiceAccount, error) {
+	s.lastUpdateID = id
+	s.lastUpdateASA = req
+	return s.updateASAResp, nil
+}
+
+func (s *stubJiraService) DeleteServiceAccount(_ context.Context, id string, opts *hubclient.DeleteJiraServiceAccountOptions) error {
+	s.lastDeleteID = id
+	s.lastDeleteOpts = opts
+	return nil
+}
+
+func (s *stubJiraService) VerifyServiceAccount(_ context.Context, id string) (*hubclient.JiraServiceAccount, error) {
+	s.lastVerifyID = id
+	return s.verifyASAResp, nil
 }
 
 func TestHubJiraShow_TextAndJSON(t *testing.T) {

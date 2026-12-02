@@ -1293,7 +1293,26 @@ export interface Agent {
   // Effective Track 2 trajectory capture policy for this agent's project.
   // Present on single-agent GET only when experiment tokenomics.trajectory_capture is on.
   trajectory_capture?: TrajectoryCapturePolicyStatus;
+
+  // Container TZ the agent's next start gets and the rung that supplies it
+  // ("" with source "none" when no TZ is sent). Set on single-agent GET and
+  // PATCH responses only for callers who may view the agent's env (ptone/scion#2767).
+  resolvedTimezone?: string;
+  timezoneSource?: AgentTimezoneSource;
 }
+
+/** Rung of the agent TZ chain that supplied `resolvedTimezone` (pkg/hub/agent_tz.go). */
+export type AgentTimezoneSource =
+  | 'explicit'
+  | 'legacy'
+  | 'user'
+  | 'project'
+  | 'hub'
+  | 'broker'
+  | 'progeny'
+  | 'hub-default'
+  | 'none'
+  | (string & Record<never, never>);
 
 /** Track 2 trajectory capture policy values (pkg/telemetrycontract). */
 export type TrajectoryCapturePolicy = 'full' | 'metadata_only' | 'off';
@@ -1305,10 +1324,10 @@ export interface TrajectoryCapturePolicyStatus {
 }
 
 /** `DeletionInfo.state` values the hub publishes (`finalizing` reads as `deleting`). */
-export type DeletionState = 'deleting' | 'failed';
+export type DeletionState = 'deleting' | 'failed' | 'held';
 
 /**
- * Failure codes on a `failed` deletion (pkg/store/deletion_view.go). Kept
+ * Failure or hold codes on a deletion (pkg/store/deletion_view.go). Kept
  * open-ended so an unknown future code still renders its `error` text.
  */
 export type DeletionCode =
@@ -1320,6 +1339,7 @@ export type DeletionCode =
   | 'revoke_failed'
   | 'finalize_failed'
   | 'runtime_unavailable'
+  | 'capture_pending'
   | (string & Record<never, never>);
 
 /**
@@ -1943,6 +1963,37 @@ export interface Message {
   decisionResponse?: DecisionResponseView;
   /** Set submit carried by a "decision-response" message. */
   decisionResponseSet?: DecisionResponseSetView;
+  /** Canonical conversation UUID, used for conversation-scoped routes such as reactions. */
+  conversationId?: string;
+  /** Aggregated emoji reactions on this message (present when web.chat_reactions is enabled and >=1 reaction exists). */
+  reactions?: MessageReactions;
+}
+
+// ---------------------------------------------------------------------------
+// Chat Reactions (mirror of pkg/store/models.go MessageReactions)
+// ---------------------------------------------------------------------------
+
+/** One actor who added an emoji reaction to a message. */
+export interface ReactionActorView {
+  kind: string;
+  id: string;
+  name: string;
+  reactedAt: string;
+}
+
+/** Aggregated state for one emoji on a message. */
+export interface ReactionSummary {
+  emoji: string;
+  name: string;
+  count: number;
+  mine?: boolean;
+  actors: ReactionActorView[];
+}
+
+/** Per-message reactions summary and monotonic revision. */
+export interface MessageReactions {
+  rev: number;
+  items: ReactionSummary[];
 }
 
 // ---------------------------------------------------------------------------
@@ -2871,6 +2922,9 @@ export interface TrajectorySegmentSummary {
   compressed_sha256: string;
   incomplete_tail: boolean;
   session_id?: string;
+  artifact_size?: number;
+  artifact_sha256?: string;
+  snapshot_method?: string;
   committed_at?: string;
 }
 
@@ -2900,6 +2954,98 @@ export interface TrajectorySegmentDownloadResponse {
   raw_sha256: string;
   compressed_sha256: string;
   manifest?: TrajectorySegmentDownloadLink;
+}
+
+/**
+ * Run-level Track 2 ATIF conversion status values returned by
+ * GET /api/v1/agents/{id}/trajectory/runs and .../runs/{runId}/sessions.
+ */
+export type TrajectoryConversionStatus =
+  | 'converted'
+  | 'parse_failed'
+  | 'pending'
+  | 'no_converter'
+  | 'unknown'
+  | (string & Record<never, never>);
+
+/**
+ * One run summary returned by GET /api/v1/agents/{id}/trajectory/runs
+ * (behind tokenomics.trajectory_capture and project.trajectory.read).
+ */
+export interface TrajectoryRunSummary {
+  run_id: string;
+  harness?: string;
+  conversion_status: TrajectoryConversionStatus;
+  parser_version?: string;
+  inventory_seq?: number;
+  segment_count: number;
+  raw_bytes: number;
+  last_committed_at?: string;
+}
+
+export interface TrajectoryRunsListResponse {
+  agent_id: string;
+  project_id: string;
+  runs: TrajectoryRunSummary[];
+  next_cursor?: string;
+  truncated?: boolean;
+}
+
+/**
+ * One converted session summary returned by
+ * GET /api/v1/agents/{id}/trajectory/runs/{runId}/sessions.
+ */
+export interface TrajectorySessionSummary {
+  session_id: string;
+  native_relative_path: string;
+  is_subagent: boolean;
+  parent_session_id: string | null;
+  step_count: number;
+  normalize_status: string;
+  parse_error_count: number;
+  first_error?: string;
+  has_atif: boolean;
+  parser_version: string;
+  inventory_seq: number;
+  atif_schema_version: string;
+  file_format: string;
+}
+
+export interface TrajectoryRunSessionsResponse {
+  agent_id: string;
+  project_id: string;
+  run_id: string;
+  harness?: string;
+  conversion_status: TrajectoryConversionStatus;
+  parser_version?: string;
+  inventory_seq?: number;
+  atif_schema_version?: string;
+  file_format?: string;
+  converted_at?: string;
+  attribution_conflicts?: number;
+  attribution_incomplete?: boolean;
+  failure_reason?: string;
+  sessions: TrajectorySessionSummary[];
+  next_cursor?: string;
+}
+
+/**
+ * Audit-logged short-lived signed download URL response returned by
+ * GET /api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/download.
+ */
+export interface TrajectorySessionATIFDownloadResponse {
+  agent_id: string;
+  run_id: string;
+  session_id: string;
+  parser_version: string;
+  inventory_seq: number;
+  atif_schema_version: string;
+  file_format: string;
+  content_encoding: string;
+  url: string;
+  method: string;
+  expires_at: string;
+  content_type: string;
 }
 
 /**

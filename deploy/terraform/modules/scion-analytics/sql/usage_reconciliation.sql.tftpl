@@ -1,0 +1,209 @@
+-- Per-run and per-(run, model) Track 1 vs Track 2 reconciliation view
+-- (contract C6, C7, P8.2c; design §5.6 item 3).
+--
+-- Emits two row grains distinguished by `row_grain`:
+--   - 'run_model': one row per (hub_id, run_id, model)
+--   - 'run_total': one roll-up row per (hub_id, run_id) with model = NULL so
+--     model-name divergence between Track 1 (OTel) and Track 2 (transcript)
+--     still reconciles at the run level.
+--
+-- Summable token contract (pkg/telemetrycontract SummableTokens):
+--   total_tokens = input + output + cache_read + cache_write
+-- `reasoning` and `cache_write_1h` are subsets and are NEVER added to
+-- total_tokens; they are reported in their own columns.
+--
+-- Harness / preferred_track selection matches usage_best verbatim (per-run,
+-- preferring Track 2 harness when present, then earliest event_ts, row_key).
+--
+-- Signed deltas are defined as (Track 2 - Track 1):
+--   delta_total_tokens     = t2_total_tokens - t1_total_tokens
+--   delta_total_tokens_pct = SAFE_DIVIDE((t2_total_tokens - t1_total_tokens) * 100.0, t1_total_tokens)
+--
+-- Expected Claude drift (contract C6): Track 2 excludes Claude helper calls
+-- (such as title/summary/haiku side calls), so Claude runs commonly show
+-- negative delta_total_tokens / delta_total_tokens_pct (often -100.0% on
+-- helper-only model rows where t1 > 0 and t2 = 0).
+
+WITH canonical_usage AS (
+  SELECT
+    u.hub_id,
+    u.track,
+    u.row_key,
+    COALESCE(ra.canonical_run_id, u.run_id) AS run_id,
+    u.project_id,
+    u.agent_id,
+    u.harness,
+    u.model,
+    u.event_ts,
+    u.calls,
+    u.input,
+    u.output,
+    u.cache_read,
+    u.cache_write,
+    u.cache_write_1h,
+    u.reasoning
+  FROM `${project_id}.${dataset_id}.usage_rows` AS u
+  LEFT JOIN `${project_id}.${dataset_id}.run_aliases` AS ra
+    ON ra.hub_id = u.hub_id
+    AND ra.agent_id = u.agent_id
+    AND ra.raw_run_id = u.run_id
+  WHERE u.run_id IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY u.hub_id, COALESCE(ra.canonical_run_id, u.run_id), u.track, u.row_key
+    ORDER BY (u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC, u.event_ts ASC
+  ) = 1
+),
+run_meta AS (
+  SELECT
+    hub_id,
+    run_id,
+    ARRAY_AGG(project_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
+    ARRAY_AGG(agent_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS agent_id,
+    ARRAY_AGG(
+      harness IGNORE NULLS
+      ORDER BY CASE WHEN track = 't2' THEN 0 ELSE 1 END, event_ts ASC, row_key ASC
+      LIMIT 1
+    )[SAFE_OFFSET(0)] AS harness
+  FROM canonical_usage
+  GROUP BY hub_id, run_id
+),
+per_run_model AS (
+  SELECT
+    hub_id,
+    run_id,
+    model,
+    MIN(event_ts) AS first_event_ts,
+    MAX(event_ts) AS last_event_ts,
+    COUNTIF(track = 't1') AS t1_rows,
+    SUM(IF(track = 't1', COALESCE(calls, 0), 0)) AS t1_calls,
+    SUM(IF(track = 't1', COALESCE(input, 0), 0)) AS t1_input,
+    SUM(IF(track = 't1', COALESCE(output, 0), 0)) AS t1_output,
+    SUM(IF(track = 't1', COALESCE(cache_read, 0), 0)) AS t1_cache_read,
+    SUM(IF(track = 't1', COALESCE(cache_write, 0), 0)) AS t1_cache_write,
+    SUM(IF(track = 't1', COALESCE(cache_write_1h, 0), 0)) AS t1_cache_write_1h,
+    SUM(IF(track = 't1', COALESCE(reasoning, 0), 0)) AS t1_reasoning,
+    SUM(
+      IF(
+        track = 't1',
+        COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0),
+        0
+      )
+    ) AS t1_total_tokens,
+    COUNTIF(track = 't2') AS t2_rows,
+    SUM(IF(track = 't2', COALESCE(calls, 0), 0)) AS t2_calls,
+    SUM(IF(track = 't2', COALESCE(input, 0), 0)) AS t2_input,
+    SUM(IF(track = 't2', COALESCE(output, 0), 0)) AS t2_output,
+    SUM(IF(track = 't2', COALESCE(cache_read, 0), 0)) AS t2_cache_read,
+    SUM(IF(track = 't2', COALESCE(cache_write, 0), 0)) AS t2_cache_write,
+    SUM(IF(track = 't2', COALESCE(cache_write_1h, 0), 0)) AS t2_cache_write_1h,
+    SUM(IF(track = 't2', COALESCE(reasoning, 0), 0)) AS t2_reasoning,
+    SUM(
+      IF(
+        track = 't2',
+        COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0),
+        0
+      )
+    ) AS t2_total_tokens
+  FROM canonical_usage
+  GROUP BY hub_id, run_id, model
+),
+combined AS (
+  SELECT
+    'run_model' AS row_grain,
+    hub_id,
+    run_id,
+    model,
+    first_event_ts,
+    last_event_ts,
+    t1_rows,
+    t1_calls,
+    t1_input,
+    t1_output,
+    t1_cache_read,
+    t1_cache_write,
+    t1_cache_write_1h,
+    t1_reasoning,
+    t1_total_tokens,
+    t2_rows,
+    t2_calls,
+    t2_input,
+    t2_output,
+    t2_cache_read,
+    t2_cache_write,
+    t2_cache_write_1h,
+    t2_reasoning,
+    t2_total_tokens
+  FROM per_run_model
+
+  UNION ALL
+
+  SELECT
+    'run_total' AS row_grain,
+    hub_id,
+    run_id,
+    CAST(NULL AS STRING) AS model,
+    MIN(first_event_ts) AS first_event_ts,
+    MAX(last_event_ts) AS last_event_ts,
+    SUM(t1_rows) AS t1_rows,
+    SUM(t1_calls) AS t1_calls,
+    SUM(t1_input) AS t1_input,
+    SUM(t1_output) AS t1_output,
+    SUM(t1_cache_read) AS t1_cache_read,
+    SUM(t1_cache_write) AS t1_cache_write,
+    SUM(t1_cache_write_1h) AS t1_cache_write_1h,
+    SUM(t1_reasoning) AS t1_reasoning,
+    SUM(t1_total_tokens) AS t1_total_tokens,
+    SUM(t2_rows) AS t2_rows,
+    SUM(t2_calls) AS t2_calls,
+    SUM(t2_input) AS t2_input,
+    SUM(t2_output) AS t2_output,
+    SUM(t2_cache_read) AS t2_cache_read,
+    SUM(t2_cache_write) AS t2_cache_write,
+    SUM(t2_cache_write_1h) AS t2_cache_write_1h,
+    SUM(t2_reasoning) AS t2_reasoning,
+    SUM(t2_total_tokens) AS t2_total_tokens
+  FROM per_run_model
+  GROUP BY hub_id, run_id
+)
+SELECT
+  c.row_grain,
+  c.hub_id,
+  c.run_id,
+  rm.project_id,
+  rm.agent_id,
+  rm.harness,
+  c.model,
+  COALESCE(p.preferred_track, 't1') AS preferred_track,
+  c.first_event_ts,
+  c.last_event_ts,
+  c.t1_rows,
+  c.t1_calls,
+  c.t1_input,
+  c.t1_output,
+  c.t1_cache_read,
+  c.t1_cache_write,
+  c.t1_cache_write_1h,
+  c.t1_reasoning,
+  c.t1_total_tokens,
+  c.t2_rows,
+  c.t2_calls,
+  c.t2_input,
+  c.t2_output,
+  c.t2_cache_read,
+  c.t2_cache_write,
+  c.t2_cache_write_1h,
+  c.t2_reasoning,
+  c.t2_total_tokens,
+  c.t2_calls - c.t1_calls AS delta_calls,
+  c.t2_total_tokens - c.t1_total_tokens AS delta_total_tokens,
+  SAFE_DIVIDE(
+    CAST(c.t2_total_tokens - c.t1_total_tokens AS FLOAT64) * 100.0,
+    CAST(c.t1_total_tokens AS FLOAT64)
+  ) AS delta_total_tokens_pct,
+  (c.t1_rows > 0 AND c.t2_rows > 0) AS both_tracks_present
+FROM combined AS c
+INNER JOIN run_meta AS rm
+  ON rm.hub_id = c.hub_id
+  AND rm.run_id = c.run_id
+LEFT JOIN `${project_id}.${dataset_id}.usage_source_precedence_effective` AS p
+  ON p.harness = LOWER(TRIM(rm.harness))

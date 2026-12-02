@@ -39,7 +39,7 @@ gcloud monitoring dashboards create \
   --config-from-file=deploy/monitoring/dashboards/scion-hub.json
 ```
 
-Replace `PROJECT_ID` with the Hub's export project. The **Server Config** page shows it under **Hub Observability Export**, and the startup log line `Hub metrics export: on (project: ...)` names it. The command prints the new dashboard's resource name (`projects/…/dashboards/DASHBOARD_ID`). Open it in the Google Cloud console under **Monitoring > Dashboards > Scion Hub**.
+Replace `PROJECT_ID` with the Hub's export project. The **Operations Settings** page shows it under **Observability → Hub Observability Export**, and the startup log line `Hub metrics export: on (project: ...)` names it. The command prints the new dashboard's resource name (`projects/…/dashboards/DASHBOARD_ID`). Open it in the Google Cloud console under **Monitoring > Dashboards > Scion Hub**.
 
 To find the dashboard later:
 

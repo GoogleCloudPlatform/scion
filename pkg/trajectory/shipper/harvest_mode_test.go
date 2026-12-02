@@ -301,6 +301,65 @@ func TestPendingBytesForTracked_CountsTrackedOnlyNoPreBaseline(t *testing.T) {
 	}
 }
 
+func TestPendingBytesForTrackedChecked_RemovedParentDirIsNotIncomplete(t *testing.T) {
+	home := t.TempDir()
+	projDir := filepath.Join(home, ".claude", "projects", "demo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	trackedPath := filepath.Join(projDir, "session.jsonl")
+	if err := os.WriteFile(trackedPath, []byte("{\"msg\":\"hi\"}\n"), 0o600); err != nil {
+		t.Fatalf("write tracked: %v", err)
+	}
+	baseSh, err := New(Config{HomeDir: home, RunID: "run-1", Harness: "claude"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := baseSh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	st, exists, err := LoadState(home)
+	if err != nil || !exists {
+		t.Fatalf("LoadState: exists=%v err=%v", exists, err)
+	}
+	spec, _ := HarnessSpecFor("claude")
+
+	// Leaf removed: openArtifactNoFollow returns bare ENOENT -> incomplete=false.
+	if err := os.Remove(trackedPath); err != nil {
+		t.Fatalf("remove leaf: %v", err)
+	}
+	pending, _, incomplete := PendingBytesForTrackedChecked(context.Background(), home, spec, st)
+	if pending != 0 || incomplete {
+		t.Fatalf("leaf removed: pending=%d incomplete=%v, want 0, false", pending, incomplete)
+	}
+
+	// Parent dir removed: openArtifactNoFollow returns fmt-wrapped ENOENT
+	// ("open dir component ...: no such file or directory") -> must still
+	// unwrap via errors.Is(err, os.ErrNotExist) and return incomplete=false.
+	if err := os.RemoveAll(projDir); err != nil {
+		t.Fatalf("remove parent dir: %v", err)
+	}
+	pending, _, incomplete = PendingBytesForTrackedChecked(context.Background(), home, spec, st)
+	if pending != 0 || incomplete {
+		t.Fatalf("parent dir removed: pending=%d incomplete=%v, want 0, false", pending, incomplete)
+	}
+
+	// Non-NotExist open error (permission denied) must still report incomplete=true.
+	if os.Geteuid() != 0 {
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatalf("recreate parent dir: %v", err)
+		}
+		if err := os.WriteFile(trackedPath, []byte("{\"msg\":\"hi\"}\n"), 0o000); err != nil {
+			t.Fatalf("write unreadable tracked: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(trackedPath, 0o600) })
+		_, _, incomplete = PendingBytesForTrackedChecked(context.Background(), home, spec, st)
+		if !incomplete {
+			t.Fatalf("chmod 0000 artifact: incomplete=false, want true")
+		}
+	}
+}
+
 func TestShipper_UploaderErrorsWrappedWithSentinels(t *testing.T) {
 	home := t.TempDir()
 	projDir := filepath.Join(home, ".claude", "projects", "p")
@@ -391,7 +450,9 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 		if err := os.Remove(lockPath); err != nil {
 			t.Fatalf("remove lock: %v", err)
 		}
-		if err := unix.Mknod(lockPath, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+		// Unopenable char device 511:0 (no driver; open() fails with ENXIO)
+		// proves O_PATH+fstat refuses the inode before calling open().
+		if err := unix.Mknod(lockPath, unix.S_IFCHR|0o600, int(unix.Mkdev(511, 0))); err != nil {
 			t.Fatalf("mknod state.lock: %v", err)
 		}
 
@@ -407,8 +468,8 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 			t.Fatalf("New harvest: %v", err)
 		}
 		_, err = sh.RunRound(context.Background(), RoundOptions{Final: true, Reason: "test"})
-		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
-			t.Fatalf("expected non-regular refusal for char device at state.lock, got %v", err)
+		if err == nil || errors.Is(err, unix.ENXIO) || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("expected non-regular refusal (without ENXIO open) for char device at state.lock, got %v", err)
 		}
 	})
 
@@ -432,7 +493,9 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 		if err := os.Remove(sessPath); err != nil {
 			t.Fatalf("remove artifact: %v", err)
 		}
-		if err := unix.Mknod(sessPath, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+		// Unopenable char device 511:0 (no driver; open() fails with ENXIO)
+		// proves O_PATH+fstat refuses the inode before calling open().
+		if err := unix.Mknod(sessPath, unix.S_IFCHR|0o600, int(unix.Mkdev(511, 0))); err != nil {
 			t.Fatalf("mknod artifact: %v", err)
 		}
 
@@ -452,8 +515,8 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 			t.Fatalf("RunRound: %v", err)
 		}
 		artErr := res.ArtifactErrors[".claude/projects/p/s.jsonl"]
-		if artErr == nil || !strings.Contains(artErr.Error(), "not a regular file") {
-			t.Fatalf("expected non-regular refusal for char device artifact, got %v", artErr)
+		if artErr == nil || errors.Is(artErr, unix.ENXIO) || !strings.Contains(artErr.Error(), "not a regular file") {
+			t.Fatalf("expected non-regular refusal (without ENXIO open) for char device artifact, got %v", artErr)
 		}
 	})
 }

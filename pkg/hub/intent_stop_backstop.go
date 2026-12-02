@@ -62,7 +62,7 @@ func (s *Server) stopAgentsRunningWithIntentStopped(ctx context.Context, brokerI
 		}
 		if a.RunIntent != store.RunIntentStopped || a.RunIntentAt == nil || a.StartClaimID != "" ||
 			a.IdleSuspendClaimLeaseActive ||
-			!a.DeletedAt.IsZero() || a.DeletionActive(time.Now()) ||
+			!a.DeletedAt.IsZero() || a.DeletionHoldsRow(time.Now()) ||
 			reincarnationInFlight(a) || s.lifecycleOps.active(a.ID) {
 			continue
 		}

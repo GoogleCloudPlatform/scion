@@ -27,8 +27,9 @@ import (
 // known_hosts lines for its remote host. Its formatted and logged forms
 // never contain key material.
 type SSHIdentity struct {
-	PrivateKey []byte // OpenSSH private key PEM; never logged, never in env/argv
-	KnownHosts []byte // known_hosts lines for the remote host ONLY
+	PrivateKey  []byte // OpenSSH private key PEM; never logged, never in env/argv
+	KnownHosts  []byte // known_hosts lines for the remote host ONLY
+	StrictTmpfs bool   // When true, refuse non-tmpfs fallback (ErrNoHostTmpfs); used in-container
 }
 
 // String describes i without ever exposing PrivateKey or KnownHosts contents.

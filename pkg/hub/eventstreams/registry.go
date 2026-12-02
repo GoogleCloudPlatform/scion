@@ -78,6 +78,9 @@ const (
 	CloseCap CloseReason = "cap"
 	// ClosePublisher: the event publisher closed the subscription.
 	ClosePublisher CloseReason = "publisher"
+	// CloseEvicted: the event publisher evicted this stalled subscriber
+	// because its buffer remained full past backpressure thresholds.
+	CloseEvicted CloseReason = "evicted"
 	// CloseShutdown: the server began shutting down.
 	CloseShutdown CloseReason = "shutdown"
 	// CloseSessionEnded: the test identity web session behind the stream

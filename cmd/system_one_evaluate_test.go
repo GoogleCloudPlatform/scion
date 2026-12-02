@@ -421,10 +421,10 @@ func TestSystemOneEvaluateCLI_CancellationNoRetry(t *testing.T) {
 }
 
 func TestSystemOneEvaluateCLI_AgentModeAndWindowsGate(t *testing.T) {
-	// Agent mode allowlist: system-one and system-one.evaluate allowed; S2 instances absent.
+	// Agent mode allowlist: system-one, system-one.evaluate, and system-one.instances allowed (D7(a)).
 	assert.True(t, agentAllowed["system-one"], "system-one must be allowed in agent mode (D7(a))")
 	assert.True(t, agentAllowed["system-one.evaluate"], "system-one.evaluate must be allowed in agent mode (D7(a))")
-	assert.False(t, agentAllowed["system-one.instances"], "system-one.instances is S2 and must not be in agentAllowed yet")
+	assert.True(t, agentAllowed["system-one.instances"], "system-one.instances must be allowed in agent mode (D7(a))")
 
 	// Verify command tree survives applyModeRestrictions(ModeAgent).
 	agentRoot, _ := gateTestTree(t)
@@ -433,10 +433,10 @@ func TestSystemOneEvaluateCLI_AgentModeAndWindowsGate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "evaluate", found.Name())
 
-	// Windows gate allowlist: system-one and system-one.evaluate allowed; S2 instances absent.
+	// Windows gate allowlist: system-one, system-one.evaluate, and system-one.instances allowed.
 	assert.True(t, windowsAllowed["system-one"], "system-one must be allowed on Windows")
 	assert.True(t, windowsAllowed["system-one.evaluate"], "system-one.evaluate must be allowed on Windows")
-	assert.False(t, windowsAllowed["system-one.instances"], "system-one.instances is S2 and must not be in windowsAllowed yet")
+	assert.True(t, windowsAllowed["system-one.instances"], "system-one.instances must be allowed on Windows")
 
 	winRoot, _ := gateTestTree(t)
 	applyPlatformRestrictions(winRoot, "windows")

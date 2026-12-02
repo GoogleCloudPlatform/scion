@@ -331,15 +331,17 @@ type Agent struct {
 	// UpdateAgent never writes them (they are absent from its Ent builder
 	// chain); the only writer is UpdateAgentDeletion. See deletion_view.go
 	// for the client-facing Deletion view and the predicates.
-	DeletionState     string     `json:"-"` // "" | "deleting" | "finalizing" | "failed"
-	DeletionClaim     int64      `json:"-"` // claim epoch, bumped on every successful claim
-	DeletionLeaseAt   *time.Time `json:"-"` // lease expiry; renewed by the live engine
-	DeletionStartedAt *time.Time `json:"-"`
-	DeletionFailedAt  *time.Time `json:"-"`
-	DeletionCode      string     `json:"-"`
-	DeletionError     string     `json:"-"`
-	DeletionPrior     string     `json:"-"` // JSON DeletionPriorState
-	DeletionRequest   string     `json:"-"` // JSON DeletionRequestInfo
+	DeletionState       string     `json:"-"` // "" | "deleting" | "finalizing" | "failed" | "held"
+	DeletionClaim       int64      `json:"-"` // claim epoch, bumped on every successful claim
+	DeletionLeaseAt     *time.Time `json:"-"` // lease expiry; renewed by the live engine
+	DeletionStartedAt   *time.Time `json:"-"`
+	DeletionFailedAt    *time.Time `json:"-"`
+	DeletionCode        string     `json:"-"`
+	DeletionError       string     `json:"-"`
+	DeletionPrior       string     `json:"-"` // JSON DeletionPriorState
+	DeletionRequest     string     `json:"-"` // JSON DeletionRequestInfo
+	DeletionRetryCount  int        `json:"-"` // per-agent held-delete retry attempt count
+	DeletionNextRetryAt *time.Time `json:"-"` // next backoff-scheduled retry time for held delete
 
 	// SoftDeleteOpID is the operation ID of the soft delete that set
 	// DeletedAt ("" when the agent is live or was soft-deleted before the
@@ -1623,6 +1625,12 @@ type BrokerCapabilities struct {
 	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
 	// when the Hub omits DownloadToken (ptone/scion#9549).
 	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
+	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
+	// this broker resolves directly via SCMSkillResolver (e.g. "gitlab",
+	// "azuredevops", "bitbucket"; ptone/scion#1421). When scm.multi_provider is
+	// enabled, the hub refuses dispatch of an agent with a matching skill ref
+	// to a broker that does not advertise the provider.
+	SCMSkillProviders []string `json:"scmSkillProviders,omitempty"`
 	// ReprovisionEmptyPerAgent indicates the broker's reprovision reuses an
 	// empty-per-agent agent's private workspace in place (same-broker
 	// `scion reincarnate`, miller79/scion#167). The hub refuses same-broker
@@ -1691,6 +1699,17 @@ type BrokerCapabilities struct {
 	// workload_identity_pool configured rather than being too old to report
 	// one. Refreshed by every heartbeat.
 	WITargetsV1 bool `json:"wiTargetsV1,omitempty"`
+	// GitSSHKey indicates the broker supports receiving ProvisionGitSSH over
+	// dispatch and using it for host-side SSH git clones without host SSH
+	// fallback (design §3.9.3, ptone/scion#1421). The Hub refuses to dispatch
+	// an SSH-remote project whose key would be sent to a broker lacking it.
+	GitSSHKey bool `json:"gitSshKey,omitempty"`
+	// CaptureHold indicates the broker honours the captureHold delete query
+	// parameter (api.CaptureHoldQueryParam) by running pre-delete trajectory
+	// harvest and returning 409 capture_pending while retaining agent files
+	// when unshipped capture remains (ptone/scion#10610). The Hub refuses
+	// non-forced captureHold deletes to a broker lacking it.
+	CaptureHold bool `json:"captureHold,omitempty"`
 	// NodeImageRegistry is the broker's SCION_IMAGE_REGISTRY: the node env
 	// layer the hub resolves this broker's dispatches with
 	// (ptone/scion#3916). It is a node configuration value, not a feature
@@ -2878,6 +2897,44 @@ type HoldMessageParams struct {
 	// (MessageHoldKindReady) holds a pending or dispatched row awaiting
 	// harness readiness without requiring a Conduit no_session proof.
 	HoldKind string
+	// DeliveryOutcome, when non-empty, is persisted alongside the hold transition.
+	DeliveryOutcome string
+}
+
+// DeliveryOutcome is the parsed JSON stored in messages.delivery_outcome
+// (design §3.3, §3.7).
+type DeliveryOutcome struct {
+	Outcome  string `json:"outcome,omitempty"`
+	Stage    string `json:"stage,omitempty"`
+	Verified *bool  `json:"verified,omitempty"`
+	Verify   string `json:"verify,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
+}
+
+// Derived coarse delivery status values (design §3.7).
+const (
+	DeliveryStatusAccepted    = "accepted"
+	DeliveryStatusDelivered   = "delivered"
+	DeliveryStatusUnconfirmed = "unconfirmed"
+	DeliveryStatusFailed      = "failed"
+)
+
+// DeriveDeliveryStatus maps a stored dispatch_state to the coarse
+// deliveryStatus vocabulary (design §3.7). Returns "" for empty dispatch_state.
+func DeriveDeliveryStatus(dispatchState string) string {
+	switch dispatchState {
+	case MessageDispatchPending, MessageDispatchDispatched, MessageDispatchDelivering,
+		MessageDispatchAwaitingSession, MessageDispatchDeferred:
+		return DeliveryStatusAccepted
+	case MessageDispatchDelivered:
+		return DeliveryStatusDelivered
+	case MessageDispatchPartial:
+		return DeliveryStatusUnconfirmed
+	case MessageDispatchFailed, MessageDispatchNoRecipient:
+		return DeliveryStatusFailed
+	default:
+		return ""
+	}
 }
 
 // DeliveryOutcomeUnknownPartial is the delivery_outcome stored when a row
@@ -3989,9 +4046,13 @@ type Message struct {
 	// DispatchState tracks cross-node delivery of the message to the broker:
 	// pending|dispatched|failed. The message row is its own durable dispatch
 	// intent (design §5.2/§6.1).
-	DispatchState         string     `json:"dispatchState,omitempty"`
-	DispatchedAt          *time.Time `json:"dispatchedAt,omitempty"`
-	DispatchFailureReason *string    `json:"dispatchFailureReason,omitempty"`
+	DispatchState         string           `json:"dispatchState,omitempty"`
+	DispatchedAt          *time.Time       `json:"dispatchedAt,omitempty"`
+	DeliveredAt           *time.Time       `json:"deliveredAt,omitempty"`
+	DeliveringAt          *time.Time       `json:"deliveringAt,omitempty"`
+	DeliveryOutcome       *DeliveryOutcome `json:"deliveryOutcome,omitempty"`
+	DeliveryStatus        string           `json:"deliveryStatus,omitempty"`
+	DispatchFailureReason *string          `json:"dispatchFailureReason,omitempty"`
 
 	// Hold-until-session re-drive fields (ptone/scion#7881, #10319). Internal
 	// store fields only — never serialized to API, history, or SSE responses.
@@ -4011,6 +4072,11 @@ type Message struct {
 	// API responses expose opaque cursors instead.
 	ConversationSeq int64 `json:"-"`
 
+	// SkipConversationActivity tells CreateMessage to allocate conversation_seq
+	// without advancing conversations.last_activity_at or clearing archived_at
+	// (ptone/scion#1039). Internal store field only — never serialized.
+	SkipConversationActivity bool `json:"-"`
+
 	// DeferredAttachments is never stored. For a deferred message, the
 	// conversation messages route lists its attachments stored as
 	// artifacts here, to a reader only, so catch-up can say they were not
@@ -4020,6 +4086,53 @@ type Message struct {
 	// Attachments lists the attachments of the message the caller may read,
 	// filled on conversation read routes only. Never persisted (ptone/scion#9579).
 	Attachments []MessageAttachment `json:"attachments,omitempty"`
+
+	// Reactions summarises reactions on the message (ptone/scion#1039).
+	// Filled on read routes only. Never persisted.
+	Reactions *MessageReactions `json:"reactions,omitempty"`
+
+	// ReactionEvent describes a TypeReaction row (ptone/scion#1039).
+	// Filled on read routes only. Never persisted.
+	ReactionEvent *ReactionEventView `json:"reactionEvent,omitempty"`
+
+	// EditedAt is the timestamp when the message was last edited (from
+	// webchat_message_ext). Filled on canonical read routes only so callers
+	// (including agents comparing reactedAt with editedAt, design §3.1 D6)
+	// can tell whether a message was edited. Never persisted.
+	EditedAt *time.Time `json:"editedAt,omitempty"`
+}
+
+// MessageReactions summarises reactions on a message (ptone/scion#1039).
+type MessageReactions struct {
+	Rev   int64             `json:"rev"`
+	Items []ReactionSummary `json:"items"`
+}
+
+// ReactionSummary summarises one emoji's reactions on a message.
+type ReactionSummary struct {
+	Emoji  string              `json:"emoji"`
+	Name   string              `json:"name"`
+	Count  int                 `json:"count"`
+	Mine   bool                `json:"mine,omitempty"`
+	Actors []ReactionActorView `json:"actors"`
+}
+
+// ReactionActorView identifies one actor who reacted with a given emoji.
+type ReactionActorView struct {
+	Kind      string    `json:"kind"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	ReactedAt time.Time `json:"reactedAt"`
+}
+
+// ReactionEventView describes a hub-minted reaction history row.
+type ReactionEventView struct {
+	Op              string `json:"op"`
+	Emoji           string `json:"emoji"`
+	Name            string `json:"name"`
+	TargetMessageID string `json:"targetMessageId"`
+	TargetSender    string `json:"targetSender,omitempty"`
+	TargetExcerpt   string `json:"targetExcerpt,omitempty"`
 }
 
 // DeferredAttachment names one attachment of a deferred message: its
@@ -4063,7 +4176,7 @@ type MessageFilter struct {
 	Sender         string
 	OnlyUnread     bool      // Only unread messages
 	Type           string    // Filter by message type
-	ExcludeType    string    // Exclude a message type (e.g. mention fan-out copies)
+	ExcludeTypes   []string  // Exclude message types (e.g. mention fan-out copies, reaction history rows)
 	Channel        string    // Filter by channel (e.g. "web", "discord")
 	ThreadID       string    // Filter by thread_id (wave-2 conversation key)
 	ConversationID string    // Filter by conversation_id (S4 conversation model)
@@ -4075,8 +4188,8 @@ type MessageFilter struct {
 // (LatestMessagesByConversationIDs). Each field has the meaning of the
 // MessageFilter field of the same name; empty fields do not filter.
 type LatestMessageOptions struct {
-	Channel     string // Only messages on this channel
-	ExcludeType string // Ignore messages of this type
+	Channel      string   // Only messages on this channel
+	ExcludeTypes []string // Ignore messages of these types
 }
 
 // ConversationFeedFilter selects which messages in a conversation a feed query returns.
@@ -5848,7 +5961,7 @@ type DecisionAuditRecord struct {
 	// E.2a additive fields (ptone/scion#2127, plan §3.2). All optional,
 	// default "".
 
-	// PermissionID is the exact canonical permission ID AuthzService.decide
+	// PermissionID is the exact canonical permission ID AuthzService.decideRequest
 	// was given and evaluated (AuthzRequest.Permission after the request's
 	// own permission resolution) — never independently re-derived from
 	// ResourceType/Permission here (ruling Q7). Left empty for decisions that

@@ -142,6 +142,9 @@ func (s *Server) DrainLaunches(ctx context.Context, max time.Duration) {
 	}
 	d.mu.Unlock()
 
+	// Cancel boot recovery immediately alongside in-flight launches so its
+	// sends and cleanup unwind within the same drain bound.
+	d.recoveryCancel()
 	for _, rec := range recs {
 		if rec.shutdown != nil {
 			rec.shutdown()
@@ -169,7 +172,24 @@ wait:
 	}
 	d.expired.Store(true)
 	d.sendCancel()
-	d.recoveryCancel()
+
+	// Wait (bounded by waitCtx) for boot recovery goroutines to exit and
+	// release dead-instance journal locks before returning.
+	recoveryDone := make(chan struct{})
+	go func() {
+		d.recoveryWG.Wait()
+		close(recoveryDone)
+	}()
+	select {
+	case <-recoveryDone:
+	default:
+		select {
+		case <-recoveryDone:
+		case <-waitCtx.Done():
+			s.agentLifecycleLog.Warn("Async launch drain finished before boot recovery exited")
+		}
+	}
+
 	if len(recs) > 0 {
 		s.agentLifecycleLog.Info("Async launch drain finished",
 			"launches", len(recs), "finished", finished)

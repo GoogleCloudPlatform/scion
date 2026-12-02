@@ -28,6 +28,15 @@ import (
 	"testing"
 )
 
+// Test-only aliases for the default (oauth2) helper constant and empty-provider
+// remote constructor, kept in tests after production callers migrated to
+// provider-aware helpers.
+const scopedCredentialHelperText = scopedCredentialHelperOAuth2
+
+func NewHostGitRemote(remoteURL, token string) *HostGitRemote {
+	return NewHostGitRemoteWithProvider(remoteURL, token, "")
+}
+
 // effectiveHelpers returns the credential helpers git would use from env's
 // GIT_CONFIG_COUNT entries, in order, for any URL: an empty
 // credential.helper (any scope) clears the list collected so far, as git
@@ -93,7 +102,8 @@ func checkHostGitRemoteEnv(t *testing.T, env []string, token, scopedKey string) 
 		}
 	}
 	for _, k := range []string{
-		"GIT_CONFIG_SYSTEM", "SSH_ASKPASS", "GIT_SSH", "SSH_AUTH_SOCK", "GSS_USE_PROXY", "NETRC", "GITHUB_TOKEN",
+		"GIT_CONFIG_SYSTEM", "SSH_ASKPASS", "GIT_SSH", "SSH_AUTH_SOCK", "GSS_USE_PROXY", "NETRC",
+		"GITHUB_TOKEN", "GITLAB_TOKEN", "AZURE_DEVOPS_EXT_PAT", "BITBUCKET_TOKEN",
 		"GIT_SSL_CERT", "GIT_SSL_KEY", "GIT_SSL_CERT_PASSWORD_PROTECTED", "GIT_SSL_NO_VERIFY",
 	} {
 		if got := envValues(env, k); len(got) != 0 {
@@ -139,6 +149,9 @@ func hostAuthEnv() []string {
 		"KRB5_CLIENT_KTNAME=/etc/krb5.keytab",
 		"GSS_USE_PROXY=yes",
 		"GITHUB_TOKEN=host-github-token",
+		"GITLAB_TOKEN=host-gitlab-token",
+		"AZURE_DEVOPS_EXT_PAT=host-ado-pat",
+		"BITBUCKET_TOKEN=host-bitbucket-token",
 		"GIT_TERMINAL_PROMPT=1",
 		"GIT_ALLOW_PROTOCOL=https:ssh:git",
 		"GIT_SSL_CAINFO=/etc/ca.pem",

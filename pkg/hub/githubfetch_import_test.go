@@ -740,7 +740,8 @@ func TestTemplateReimport_WholeOperationTimeBudget(t *testing.T) {
 	srv, _, _ := testTemplateBootstrapServer(t)
 	srv.templateGitHubClient = fake.client(t)
 
-	src, err := githubfetch.ParseURL("https://github.com/acme/repo/tree/main/templates/t")
+	fetcher := githubfetch.NewFetcher(srv.templateGitHubClient)
+	src, err := fetcher.ParseWebURL("https://github.com/acme/repo/tree/main/templates/t")
 	require.NoError(t, err)
 	tmpl := &store.Template{
 		ID:        tid("budget-tpl"),
@@ -752,7 +753,7 @@ func TestTemplateReimport_WholeOperationTimeBudget(t *testing.T) {
 	lim := githubfetch.ImportHostedLimits()
 	lim.Timeout = 200 * time.Millisecond
 
-	_, err = srv.reimportTemplateSourceWithLimits(context.Background(), src, tmpl.SourceURL, tmpl, nil, lim)
+	_, err = srv.reimportTemplateSourceWithLimits(context.Background(), fetcher, src, tmpl.SourceURL, tmpl, nil, lim)
 	require.Error(t, err)
 	var rfe *reimportFetchError
 	require.ErrorAs(t, err, &rfe)

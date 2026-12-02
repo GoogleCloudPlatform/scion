@@ -400,3 +400,51 @@ func TestNormalizeSkillURI_UnsupportedSchemeText(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeSkillURI_RejectsEncodedDelimitersInSCMPaths(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		forbid []string
+	}{
+		{
+			name:   "gitlab_encoded_question_mark",
+			input:  "https://gitlab.com/g/p/-/tree/main/catalog/b%3Ftoken=GL_PROD",
+			forbid: []string{"GL_PROD", "b%3F", "b?", "catalog"},
+		},
+		{
+			name:   "gitlab_encoded_question_and_equals",
+			input:  "https://gitlab.com/g/p/-/tree/main/catalog/b%3Ftoken%3DGL_PROD",
+			forbid: []string{"GL_PROD", "b%3F", "b?", "catalog"},
+		},
+		{
+			name:   "gitlab_encoded_hash",
+			input:  "https://gitlab.com/g/p/-/tree/main/catalog/b%23frag",
+			forbid: []string{"frag", "b%23", "b#", "catalog"},
+		},
+		{
+			name:   "bitbucket_encoded_question_mark",
+			input:  "https://bitbucket.org/ws/r/src/main/catalog/b%3Ftoken=BB_PROD",
+			forbid: []string{"BB_PROD", "b%3F", "b?", "catalog"},
+		},
+		{
+			name:   "bitbucket_encoded_hash",
+			input:  "https://bitbucket.org/ws/r/src/main/catalog/b%23frag",
+			forbid: []string{"frag", "b%23", "b#", "catalog"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NormalizeSkillURIWithMultiProvider(tc.input, true)
+			if err == nil {
+				t.Fatalf("NormalizeSkillURIWithMultiProvider(%q, true) = %q, want error", tc.input, got)
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(err.Error(), bad) {
+					t.Errorf("error %q must not echo input fragment %q", err.Error(), bad)
+				}
+			}
+		})
+	}
+}

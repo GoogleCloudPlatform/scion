@@ -367,6 +367,61 @@ describe('scion-project-visitors-editor list', () => {
     expect(q(el, '[data-visitors-empty]')).not.toBeNull();
   });
 
+  it('renders workload visitors with class badge and subject, never showing email or fed+wl- marker', async () => {
+    const ciWorkload: ProjectVisitor = {
+      id: 'wl-ci-1',
+      bindingId: 'b-wl-ci-1',
+      principal: 'workload',
+      displayName: 'deploy (org/repo@main)',
+      subject: 'repo:org/repo:ref:refs/heads/main',
+      workloadClass: 'service',
+      issuer: 'https://token.actions.githubusercontent.com',
+      status: 'active',
+      issuerAccepted: true,
+      grantedBy: 'u-owner',
+      createdAt: '2026-12-01T10:00:00Z',
+      source: 'subject',
+    };
+    const agentWorkload: ProjectVisitor = {
+      id: 'wl-agent-1',
+      bindingId: 'b-wl-agent-1',
+      principal: 'workload',
+      // Defense in depth: even if a stale payload ever carried the marker, never render it.
+      email: 'fed+wl-deadbeef00000000000000000000000000000000@peer.example.invalid',
+      displayName: 'peer-bot',
+      subject: 'agent-uuid-1234',
+      workloadClass: 'agent',
+      issuer: 'https://peer.example',
+      status: 'active',
+      issuerAccepted: true,
+      grantedBy: 'u-owner',
+      createdAt: '2026-12-01T10:00:00Z',
+      source: 'subject',
+    };
+
+    const el = await mount({ visitors: [ciWorkload, agentWorkload] });
+    await settle(el);
+
+    const ciRow = q(el, '[data-visitor-row="wl-ci-1"]');
+    expect(text(ciRow)).toContain('deploy (org/repo@main)');
+    expect(text(ciRow?.querySelector('[data-visitor-workload-badge]') ?? null)).toBe(
+      'Workload · service'
+    );
+    expect(text(ciRow?.querySelector('[data-visitor-subject]') ?? null)).toBe(
+      'repo:org/repo:ref:refs/heads/main'
+    );
+    expect(text(ciRow)).not.toContain('fed+wl-');
+
+    const agentRow = q(el, '[data-visitor-row="wl-agent-1"]');
+    expect(text(agentRow)).toContain('peer-bot');
+    expect(text(agentRow?.querySelector('[data-visitor-workload-badge]') ?? null)).toBe(
+      'Workload · agent'
+    );
+    expect(text(agentRow?.querySelector('[data-visitor-subject]') ?? null)).toBe('agent-uuid-1234');
+    expect(text(agentRow)).not.toContain('fed+wl-');
+    expect(text(agentRow)).not.toContain('.invalid');
+  });
+
   it('a 404 from the hub says visitor access is not available', async () => {
     const el = await mount({ listStatus: 404 });
     expect(text(q(el, '[data-visitors-error]'))).toContain(VISITORS_UNAVAILABLE_MESSAGE);

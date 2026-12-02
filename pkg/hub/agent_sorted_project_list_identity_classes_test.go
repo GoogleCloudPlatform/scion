@@ -31,7 +31,7 @@ import (
 // This file proves that the decision-count and caps-deep-equal tests
 // exercise more than one identity class. ComputeCapabilitiesForActions is a
 // separate copy of ComputeCapabilitiesBatch's loop (intentionally not a
-// shared call; see the PINNED comment in capabilities.go), so its
+// shared call; see the PINNED comment in authz_capabilities.go), so its
 // IsScopedUserIdentity/DecideFromContext branch is only proven correct if a
 // scoped UAT actually exercises it end to end -- owner/member/agent-JWT
 // alone never take that branch.

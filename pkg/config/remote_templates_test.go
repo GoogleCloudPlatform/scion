@@ -24,6 +24,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -59,8 +60,11 @@ func TestDetectRemoteType(t *testing.T) {
 		uri      string
 		expected RemoteTemplateType
 	}{
-		{"github tree URL", "https://github.com/user/repo/tree/main/templates", RemoteTypeGitHub},
-		{"github repo root", "https://github.com/user/repo", RemoteTypeGitHub},
+		{"github tree URL", "https://github.com/user/repo/tree/main/templates", RemoteTypeSCM},
+		{"github repo root", "https://github.com/user/repo", RemoteTypeSCM},
+		{"gitlab tree URL", "https://gitlab.com/grp/sub/repo/-/tree/main/templates", RemoteTypeSCM},
+		{"gitlab repo root", "https://gitlab.com/grp/repo", RemoteTypeSCM},
+		{"gitlab archive", "https://gitlab.com/grp/repo/-/archive/main/repo-main.tar.gz", RemoteTypeArchive},
 		{"tgz archive", "https://example.com/template.tgz", RemoteTypeArchive},
 		{"tar.gz archive", "https://example.com/template.tar.gz", RemoteTypeArchive},
 		{"zip archive", "https://example.com/template.zip", RemoteTypeArchive},
@@ -78,33 +82,38 @@ func TestDetectRemoteType(t *testing.T) {
 	}
 }
 
-// TestGitHubRepoForURL verifies that only GitHub folder URLs yield an
-// owner/repo for credential lookup; archives (even on github.com), rclone and
-// other hosts do not.
-func TestGitHubRepoForURL(t *testing.T) {
+// TestSCMRepoForURL verifies that only registered SCM folder URLs yield a
+// canonical scm.Repo for credential lookup; archives (even on SCM hosts),
+// rclone and other hosts do not.
+func TestSCMRepoForURL(t *testing.T) {
 	tests := []struct {
-		name      string
-		uri       string
-		wantOwner string
-		wantRepo  string
-		wantOK    bool
+		name         string
+		uri          string
+		wantProvider scm.Provider
+		wantPath     scm.RepoPath
+		wantOK       bool
 	}{
-		{"tree URL", "https://github.com/acme-corp/templates/tree/main/.scion/templates", "acme-corp", "templates", true},
-		{"repo root", "https://github.com/acme-corp/templates", "acme-corp", "templates", true},
-		{"direct path", "https://github.com/acme-corp/templates/harnesses/claude", "acme-corp", "templates", true},
-		{"clone URL strips .git", "https://github.com/acme-corp/templates.git", "acme-corp", "templates", true},
-		{"github archive", "https://github.com/acme-corp/templates/archive/main.tar.gz", "", "", false},
-		{"owner only", "https://github.com/acme-corp", "", "", false},
-		{"other host", "https://example.com/acme-corp/templates", "", "", false},
-		{"archive elsewhere", "https://example.com/template.tgz", "", "", false},
-		{"rclone", ":gcs:bucket/path", "", "", false},
+		{"github tree URL", "https://github.com/acme-corp/templates/tree/main/.scion/templates", scm.GitHub, scm.RepoPath{"acme-corp", "templates"}, true},
+		{"github repo root", "https://github.com/acme-corp/templates", scm.GitHub, scm.RepoPath{"acme-corp", "templates"}, true},
+		{"github direct path", "https://github.com/acme-corp/templates/harnesses/claude", scm.GitHub, scm.RepoPath{"acme-corp", "templates"}, true},
+		{"github clone URL strips .git", "https://github.com/acme-corp/templates.git", scm.GitHub, scm.RepoPath{"acme-corp", "templates"}, true},
+		{"github archive", "https://github.com/acme-corp/templates/archive/main.tar.gz", "", nil, false},
+		{"github owner only", "https://github.com/acme-corp", "", nil, false},
+		{"gitlab nested tree URL", "https://gitlab.com/acme-corp/sub/templates/-/tree/main/.scion/templates", scm.GitLab, scm.RepoPath{"acme-corp", "sub", "templates"}, true},
+		{"gitlab tree URL with ref_type", "https://gitlab.com/acme-corp/templates/-/tree/main/tmpl?ref_type=heads", scm.GitLab, scm.RepoPath{"acme-corp", "templates"}, true},
+		{"gitlab repo root strips .git", "https://gitlab.com/acme-corp/templates.git", scm.GitLab, scm.RepoPath{"acme-corp", "templates"}, true},
+		{"gitlab archive", "https://gitlab.com/acme-corp/templates/-/archive/main/templates-main.tar.gz", "", nil, false},
+		{"gitlab group only", "https://gitlab.com/acme-corp", "", nil, false},
+		{"other host", "https://example.com/acme-corp/templates", "", nil, false},
+		{"archive elsewhere", "https://example.com/template.tgz", "", nil, false},
+		{"rclone", ":gcs:bucket/path", "", nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			owner, repo, ok := GitHubRepoForURL(tt.uri)
+			repo, ok := SCMRepoForURL(tt.uri)
 			assert.Equal(t, tt.wantOK, ok)
-			assert.Equal(t, tt.wantOwner, owner)
-			assert.Equal(t, tt.wantRepo, repo)
+			assert.Equal(t, tt.wantProvider, repo.Provider)
+			assert.Equal(t, tt.wantPath, repo.Path)
 		})
 	}
 }
@@ -192,19 +201,19 @@ func TestNormalizeAndDetect_GitPlusHTTPS(t *testing.T) {
 		wantType RemoteTemplateType
 	}{
 		{
-			name:     "git+https github harness URL detected as GitHub",
+			name:     "git+https github harness URL detected as SCM",
 			input:    "git+https://github.com/GoogleCloudPlatform/scion/harnesses/claude",
-			wantType: RemoteTypeGitHub,
+			wantType: RemoteTypeSCM,
 		},
 		{
-			name:     "git+https github repo URL detected as GitHub",
+			name:     "git+https github repo URL detected as SCM",
 			input:    "git+https://github.com/org/repo/tree/main/templates",
-			wantType: RemoteTypeGitHub,
+			wantType: RemoteTypeSCM,
 		},
 		{
-			name:     "git+http github URL detected as GitHub after normalize",
+			name:     "git+http github URL detected as SCM after normalize",
 			input:    "git+http://github.com/org/repo/tree/main/templates",
-			wantType: RemoteTypeGitHub,
+			wantType: RemoteTypeSCM,
 		},
 	}
 

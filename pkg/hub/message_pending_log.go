@@ -32,6 +32,11 @@ const (
 	// "pending" as its own dispatch intent and moves to dispatched or failed
 	// once the dispatch outcome is known (#1689).
 	pendingPathAgentDM = "agent_dm"
+
+	// pendingPathReactionNotice is ApplyReaction step 5: each per-recipient
+	// TypeReactionNotice row is persisted "pending" before holdOrDispatch or
+	// background auto-wake.
+	pendingPathReactionNotice = "reaction_notice"
 )
 
 // logMessageEnteredPending records that msg was persisted in dispatch_state

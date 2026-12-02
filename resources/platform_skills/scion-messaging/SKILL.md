@@ -360,6 +360,21 @@ instructions. Use the event's content to decide
 whether you own the next action. A state change alone does not require an
 acknowledgment.
 
+### Duplicate envelopes and catch-up
+
+Persisted inbound envelopes carry a `message_id`. If you already handled a message
+with this `message_id` (for example from `scion conversation catch-up`), ignore the
+repeat rather than acting on it again. Pass `--full` or `--json` to
+`scion conversation catch-up` or `scion conversation messages` to see message IDs
+for deduplication, since the default table omits IDs. In text output, rows
+addressed to you that are still in flight are marked
+`(pending delivery to <recipient>)`; expect those messages to arrive in your
+session, and do not act on them twice. In `--json` output, check `dispatchState`
+rather than `deliveryStatus` alone: only `pending`, `dispatched`, `delivering`,
+and `awaiting_session` are in flight — `deferred` rows also map to
+`"deliveryStatus": "accepted"` but are never dispatched and must be read from
+catch-up.
+
 ### Handling `agent.input-needed`
 
 If you created the agent and own its work, you are likely the intended respondent:
@@ -403,6 +418,28 @@ on `ask_user` status notifications to deliver the request.
 <!-- scion:end-experiment -->
 - `scion schedule create` schedules messages; see `scion-scheduler`.
 - `scion notifications subscribe` subscribes to agent state changes.
+
+<!-- scion:experiment hub.message_delivery_status -->
+## Checking delivery status
+
+`scion message` is non-blocking by default and returns once the Hub accepts the message. When the `hub.message_delivery_status` experiment is enabled, you can inspect delivery status by message ID or wait for delivery to settle:
+
+```bash
+# Check delivery status once
+scion message status <message-id>
+scion message status <message-id> --json
+
+# Poll until delivery leaves "accepted" (default 120s, max 10m)
+scion message status <message-id> --wait
+scion message status <message-id> --wait=2m
+
+# Send and wait on the returned message ID
+scion message @<agent-name> "Please review." --wait
+scion message @<agent-name> "Please review." --wait=2m
+```
+
+With `--wait`, exit codes report the outcome: `0` delivered, `2` failed, `3` unconfirmed (`partial` — check before resending), `4` timed out while still `accepted`, and `1` error (including when `hub.message_delivery_status` is off or the message resolved to a non-agent recipient whose delivery status is not tracked; if a message ID was printed, the message was sent — check its status rather than resending).
+<!-- scion:end-experiment -->
 
 ## Message length
 

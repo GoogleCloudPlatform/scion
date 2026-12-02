@@ -221,3 +221,54 @@ func TestBrokerDraining_RefusesAsyncCreateInAdmission(t *testing.T) {
 		t.Fatal("a refused launch left a registry record")
 	}
 }
+
+// TestDrainLaunches_FailedHandOffDoesNotHang covers D1 (ptone/scion#10605):
+// if DrainLaunches snapshots a launch record after trackAsyncLaunch and before
+// ss.handOff(rec), and handOff returns false (the registration was cancelled),
+// acceptAsyncLaunch must close rec.done so DrainLaunches unblocks immediately
+// instead of hanging for its full max budget.
+func TestDrainLaunches_FailedHandOffDoesNotHang(t *testing.T) {
+	mgr := newAsyncManager()
+	srv, _ := newAsyncTestServer(t, mgr)
+
+	drainDone := make(chan struct{})
+	var drainDuration time.Duration
+	testHookAsyncLaunchBeforeHandOff = func(_ context.Context, key launchKey, _ *launchRecord, _ launchCtx) {
+		go func() {
+			start := time.Now()
+			srv.DrainLaunches(context.Background(), 5*time.Second)
+			drainDuration = time.Since(start)
+			close(drainDone)
+		}()
+		// Wait until DrainLaunches has set draining and released launchDrain.mu
+		// (meaning it has already snapshotted rec into recs).
+		if !waitUntil(t, 2*time.Second, func() bool {
+			srv.launchDrain.mu.Lock()
+			defer srv.launchDrain.mu.Unlock()
+			return srv.launchDrain.draining.Load()
+		}) {
+			t.Error("DrainLaunches did not set draining")
+			return
+		}
+		// Cancel the registration so ss.handOff(rec) returns false.
+		srv.cancelLocalLaunch(key, "")
+	}
+	t.Cleanup(func() { testHookAsyncLaunchBeforeHandOff = nil })
+
+	w := postCreate(t, srv, map[string]any{
+		"name": "agent-d1", "asyncLaunch": true, "launchId": "L-d1",
+		"launchTimeoutSeconds": 300, "config": map[string]any{"template": "claude"},
+	})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, body = %s; want 409", w.Code, w.Body.String())
+	}
+
+	select {
+	case <-drainDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DrainLaunches hung waiting on rec.done after failed handOff")
+	}
+	if drainDuration >= 2*time.Second {
+		t.Fatalf("DrainLaunches took %v, expected immediate completion after failed handOff", drainDuration)
+	}
+}

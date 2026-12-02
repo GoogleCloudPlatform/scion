@@ -537,17 +537,28 @@ func walkRuleDir(
 // openArtifactNoFollow opens (no directory walk, no path-based Lstat, and no
 // pre-baseline untracked files counted).
 func PendingBytesForTracked(ctx context.Context, homeDir string, spec HarnessSpec, st *State) (int64, time.Time) {
+	total, oldest, _ := PendingBytesForTrackedChecked(ctx, homeDir, spec, st)
+	return total, oldest
+}
+
+// PendingBytesForTrackedChecked is like PendingBytesForTracked and also
+// reports incomplete=true whenever accounting could not inspect every tracked
+// artifact (home path resolution failed, ctx expired, or an artifact failed
+// to open with a non-NotExist error) so custody hold can fail closed (P6.2 O4).
+func PendingBytesForTrackedChecked(ctx context.Context, homeDir string, spec HarnessSpec, st *State) (int64, time.Time, bool) {
 	if st == nil || len(st.Artifacts) == 0 || homeDir == "" {
-		return 0, time.Time{}
+		return 0, time.Time{}, false
 	}
 	resolvedHome, err := pathcanon.Resolve(homeDir)
 	if err != nil {
-		return 0, time.Time{}
+		return 0, time.Time{}, true
 	}
 	var total int64
 	var oldest time.Time
+	var incomplete bool
 	for rel, entry := range st.Artifacts {
 		if err := ctx.Err(); err != nil {
+			incomplete = true
 			break
 		}
 		if entry == nil || entry.NeedsBaseline || entry.SnapshotGap != "" {
@@ -562,6 +573,9 @@ func PendingBytesForTracked(ctx context.Context, homeDir string, spec HarnessSpe
 		}
 		f, fi, err := openArtifactNoFollow(resolvedHome, rel)
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				incomplete = true
+			}
 			continue
 		}
 		size := fi.Size()
@@ -574,7 +588,7 @@ func PendingBytesForTracked(ctx context.Context, homeDir string, spec HarnessSpe
 			}
 		}
 	}
-	return total, oldest
+	return total, oldest, incomplete
 }
 
 // patternCanDescendDir reports whether any file inside directory dirRelWithinRoot

@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -396,6 +397,228 @@ func TestResolveRuntimeBroker_RenamedProvider_DoesNotRelink(t *testing.T) {
 	provider, err := s.GetProjectProvider(ctx, project.ID, broker.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "cli", provider.LinkedBy)
+}
+
+// ptone/scion#2910: --broker <name> must match the live runtime broker record's
+// name rather than the denormalized p.BrokerName copied at link time. After a
+// broker is renamed, its old name must not match the stale provider row, and
+// another broker that now holds that name must be resolved (or auto-linked).
+// A provider whose broker record is missing must be skipped without panicking.
+func TestResolveRuntimeBroker_RenamedProvider_StaleNameDoesNotMatch(t *testing.T) {
+	t.Run("old name reused by another linked provider resolves to new owner", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		project := &store.Project{ID: tid("rn-linked-proj"), Slug: "rn-linked", Name: "RN Linked"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		brokerA := &store.RuntimeBroker{
+			ID: tid("rn-linked-a"), Name: "Alpha", Slug: "broker-a",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, brokerA))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: brokerA.ID, BrokerName: brokerA.Name,
+			Status: store.BrokerStatusOnline,
+		}))
+
+		// Rename A; its provider row still has stale BrokerName "Alpha".
+		brokerA.Name = "Alpha Renamed"
+		require.NoError(t, s.UpdateRuntimeBroker(ctx, brokerA))
+
+		brokerB := &store.RuntimeBroker{
+			ID: tid("rn-linked-b"), Name: "Alpha", Slug: "broker-b",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, brokerB))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: brokerB.ID, BrokerName: brokerB.Name,
+			Status: store.BrokerStatusOnline,
+		}))
+
+		w := httptest.NewRecorder()
+		gotID, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "Alpha", project)
+		require.NoError(t, err, w.Body.String())
+		assert.Equal(t, brokerB.ID, gotID, "old name must resolve to broker B, not renamed broker A")
+
+		w2 := httptest.NewRecorder()
+		gotRenamedID, err := srv.resolveRuntimeBroker(memberContext(ctx), w2, "Alpha Renamed", project)
+		require.NoError(t, err, w2.Body.String())
+		assert.Equal(t, brokerA.ID, gotRenamedID, "new name must resolve to renamed broker A")
+	})
+
+	t.Run("old name reused by unlinked broker auto-links new broker", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		project := &store.Project{ID: tid("rn-autolink-proj"), Slug: "rn-autolink", Name: "RN Autolink"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		brokerA := &store.RuntimeBroker{
+			ID: tid("rn-autolink-a"), Name: "Beta", Slug: "beta-a",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, brokerA))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: brokerA.ID, BrokerName: brokerA.Name,
+			Status: store.BrokerStatusOnline,
+		}))
+
+		brokerA.Name = "Beta Renamed"
+		require.NoError(t, s.UpdateRuntimeBroker(ctx, brokerA))
+
+		brokerB := &store.RuntimeBroker{
+			ID: tid("rn-autolink-b"), Name: "Beta", Slug: "beta-b",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, brokerB))
+
+		w := httptest.NewRecorder()
+		gotID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "Beta", project)
+		require.NoError(t, err, w.Body.String())
+		assert.Equal(t, brokerB.ID, gotID, "old name must auto-link and resolve to broker B, not renamed broker A")
+
+		_, err = s.GetProjectProvider(ctx, project.ID, brokerB.ID)
+		require.NoError(t, err, "broker B should be auto-linked as a provider")
+	})
+
+	t.Run("stale name with no replacement returns 404", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		project := &store.Project{ID: tid("rn-404-proj"), Slug: "rn-404", Name: "RN 404"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		brokerA := &store.RuntimeBroker{
+			ID: tid("rn-404-a"), Name: "Gamma", Slug: "broker-gamma",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, brokerA))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: brokerA.ID, BrokerName: brokerA.Name,
+			Status: store.BrokerStatusOnline,
+		}))
+
+		// Rename to a name that does not share the old name as a prefix
+		// (findBrokerByPrefix would otherwise match a unique prefix).
+		brokerA.Name = "Epsilon"
+		require.NoError(t, s.UpdateRuntimeBroker(ctx, brokerA))
+
+		w := httptest.NewRecorder()
+		gotID, err := srv.resolveRuntimeBroker(devUserContext(ctx), w, "Gamma", project)
+		require.Error(t, err)
+		assert.Empty(t, gotID)
+		assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	})
+
+	t.Run("missing broker record for a provider is skipped without panic", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		missingID := tid("rn-missing-a")
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnGetRuntimeBroker: func(ctx context.Context, id string) (*store.RuntimeBroker, error) {
+					if id == missingID {
+						return nil, store.ErrNotFound
+					}
+					return inner.GetRuntimeBroker(ctx, id)
+				},
+			}
+		})
+
+		project := &store.Project{ID: tid("rn-missing-proj"), Slug: "rn-missing", Name: "RN Missing"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		brokerA := &store.RuntimeBroker{
+			ID: missingID, Name: "Delta", Slug: "delta-a",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, brokerA))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: brokerA.ID, BrokerName: "StaleDelta",
+			Status: store.BrokerStatusOnline,
+		}))
+
+		brokerB := &store.RuntimeBroker{
+			ID: tid("rn-missing-b"), Name: "Delta", Slug: "delta-b",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, brokerB))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: brokerB.ID, BrokerName: brokerB.Name,
+			Status: store.BrokerStatusOnline,
+		}))
+
+		fault.Arm()
+
+		w := httptest.NewRecorder()
+		gotID, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "Delta", project)
+		require.NoError(t, err, w.Body.String())
+		assert.Equal(t, brokerB.ID, gotID, "missing broker record must be skipped so matching live broker B resolves")
+
+		// A missing record with no other live match must not fall back to its
+		// stale p.BrokerName.
+		w2 := httptest.NewRecorder()
+		gotID2, err := srv.resolveRuntimeBroker(devUserContext(ctx), w2, "StaleDelta", project)
+		require.Error(t, err)
+		assert.Empty(t, gotID2)
+		assert.Equal(t, http.StatusNotFound, w2.Code, w2.Body.String())
+	})
+
+	t.Run("later provider live name wins over earlier provider live slug", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		project := &store.Project{ID: tid("rn-prec-proj"), Slug: "rn-prec", Name: "RN Precedence"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		b1 := &store.RuntimeBroker{
+			ID: tid("rn-prec-1"), Name: "Temp One", Slug: "temp-one",
+			Status: store.BrokerStatusOnline,
+		}
+		b2 := &store.RuntimeBroker{
+			ID: tid("rn-prec-2"), Name: "Temp Two", Slug: "temp-two",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, b1))
+		require.NoError(t, s.CreateRuntimeBroker(ctx, b2))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: b1.ID, BrokerName: b1.Name,
+			Status: store.BrokerStatusOnline,
+		}))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: b2.ID, BrokerName: b2.Name,
+			Status: store.BrokerStatusOnline,
+		}))
+
+		// Assign the colliding Slug to whichever provider GetProjectProviders
+		// returns first, and the colliding Name to the second, so ordering is
+		// deterministic regardless of store sort order.
+		providers, err := s.GetProjectProviders(ctx, project.ID)
+		require.NoError(t, err)
+		require.Len(t, providers, 2)
+
+		earlier, err := s.GetRuntimeBroker(ctx, providers[0].BrokerID)
+		require.NoError(t, err)
+		later, err := s.GetRuntimeBroker(ctx, providers[1].BrokerID)
+		require.NoError(t, err)
+
+		earlier.Name = "Earlier Broker"
+		earlier.Slug = "shared-ref"
+		require.NoError(t, s.UpdateRuntimeBroker(ctx, earlier))
+
+		later.Name = "shared-ref"
+		later.Slug = "later-broker"
+		require.NoError(t, s.UpdateRuntimeBroker(ctx, later))
+
+		w := httptest.NewRecorder()
+		gotID, err := srv.resolveRuntimeBroker(memberContext(ctx), w, "shared-ref", project)
+		require.NoError(t, err, w.Body.String())
+		assert.Equal(t, later.ID, gotID, "live Name match on later provider must win over live Slug match on earlier provider")
+	})
 }
 
 // Without an explicit broker, the 422 no_runtime_broker responses (default

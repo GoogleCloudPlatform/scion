@@ -130,6 +130,8 @@ type Tx struct {
 	IntegrationUpdate *IntegrationUpdateClient
 	// InviteCode is the client for interacting with the InviteCode builders.
 	InviteCode *InviteCodeClient
+	// JiraServiceAccount is the client for interacting with the JiraServiceAccount builders.
+	JiraServiceAccount *JiraServiceAccountClient
 	// LaunchReaperState is the client for interacting with the LaunchReaperState builders.
 	LaunchReaperState *LaunchReaperStateClient
 	// LifecycleHook is the client for interacting with the LifecycleHook builders.
@@ -186,6 +188,8 @@ type Tx struct {
 	RoleBinding *RoleBindingClient
 	// RoleDefinition is the client for interacting with the RoleDefinition builders.
 	RoleDefinition *RoleDefinitionClient
+	// RuleProposal is the client for interacting with the RuleProposal builders.
+	RuleProposal *RuleProposalClient
 	// RunAttribution is the client for interacting with the RunAttribution builders.
 	RunAttribution *RunAttributionClient
 	// RuntimeBroker is the client for interacting with the RuntimeBroker builders.
@@ -462,6 +466,7 @@ func (tx *Tx) init() {
 	tx.IntegrationConfig = NewIntegrationConfigClient(tx.config)
 	tx.IntegrationUpdate = NewIntegrationUpdateClient(tx.config)
 	tx.InviteCode = NewInviteCodeClient(tx.config)
+	tx.JiraServiceAccount = NewJiraServiceAccountClient(tx.config)
 	tx.LaunchReaperState = NewLaunchReaperStateClient(tx.config)
 	tx.LifecycleHook = NewLifecycleHookClient(tx.config)
 	tx.LifecycleHookAgentPhase = NewLifecycleHookAgentPhaseClient(tx.config)
@@ -490,6 +495,7 @@ func (tx *Tx) init() {
 	tx.RelayInstance = NewRelayInstanceClient(tx.config)
 	tx.RoleBinding = NewRoleBindingClient(tx.config)
 	tx.RoleDefinition = NewRoleDefinitionClient(tx.config)
+	tx.RuleProposal = NewRuleProposalClient(tx.config)
 	tx.RunAttribution = NewRunAttributionClient(tx.config)
 	tx.RuntimeBroker = NewRuntimeBrokerClient(tx.config)
 	tx.RuntimeOrphan = NewRuntimeOrphanClient(tx.config)

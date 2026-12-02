@@ -550,7 +550,7 @@ func TestAgentDecisions_InterpretedValidationAndConflicts(t *testing.T) {
 	wcs := f.srv.webChatStore
 	f.srv.mu.RUnlock()
 	require.NotNil(t, wcs)
-	_, err := markChatMessageDeleted(ctx, wcs, deletedReply.ID, time.Now().UTC())
+	_, _, err := markChatMessageDeleted(ctx, wcs, deletedReply.ID, time.Now().UTC())
 	require.NoError(t, err)
 	rrDeletedSrc := f.agentDecisionReq(t, f.agent, http.MethodPost, "/api/v1/agent/decisions/interpreted", RecordInterpretedRequest{
 		SourceMessageID: deletedReply.ID,

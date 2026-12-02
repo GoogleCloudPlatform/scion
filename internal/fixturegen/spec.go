@@ -703,6 +703,24 @@ func Spec() []TableFixture {
 				"created_at":      baseTime, "updated_at": baseTime,
 			},
 		}},
+		{Table: "jira_service_accounts", Rows: []row{
+			{
+				"id":                   "9d000000-0000-0000-0000-000000000001",
+				"name":                 "eng-agents",
+				"client_id":            "fixture-oauth-client-id",
+				"account_id":           "712020:fixture-asa-account",
+				"display_name":         "Eng Agents Bot",
+				"granted_scopes":       `["read:jira-work","write:jira-work","read:jira-user"]`,
+				"mcp_key_present":      true,
+				"mcp_read_key_present": true,
+				"mcp_key_set_at":       baseTime,
+				"mcp_read_key_set_at":  baseTime,
+				"status":               `{"state":"ok","checked_at":"2026-01-15T10:00:00Z","mcp_ok":true,"mcp_read_ok":true}`,
+				"created_by":           userID,
+				"created":              baseTime,
+				"updated":              baseTime,
+			},
+		}},
 
 		// ---- Maintenance ----
 		{Table: "maintenance_operations", Rows: []row{
@@ -1514,6 +1532,29 @@ func Spec() []TableFixture {
 				"revision":           int64(1),
 				"created_by":         userID, "updated_by": userID,
 				"created_at": baseTime, "updated_at": baseTime,
+			},
+		}},
+		// ---- Consumer-neutral rule proposals (ptone/scion#10464) ----
+		{Table: "rule_proposals", Rows: []row{
+			{
+				"id":                      "b3000000-0000-0000-0000-000000000001",
+				"project_id":              projectID,
+				"consumer":                "trigger",
+				"target_id":               nil,
+				"base_revision":           nil,
+				"verb":                    "create",
+				"content":                 `{"name":"proposed-trigger","match":{"types":["webhook.received"]}}`,
+				"content_digest":          "sha256:8b6cb1bd20f6938f22013d95beb10f5487ac051a8fe7f5ccb87b46483a507c2d",
+				"proposer_principal_kind": "agent",
+				"proposer_principal_id":   agentID,
+				"status":                  "pending",
+				"approver_principal_kind": nil,
+				"approver_principal_id":   nil,
+				"decision_ref":            nil,
+				"decided_at":              nil,
+				"created_at":              baseTime,
+				"updated_at":              baseTime,
+				"expires_at":              baseTime.Add(24 * time.Hour),
 			},
 		}},
 		{Table: "message_policy_decisions", Rows: []row{

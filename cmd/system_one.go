@@ -31,7 +31,8 @@ func newSystemOneCmd() *cobra.Command {
 provider instances approved by the project.
 
 Use 'scion system-one evaluate' to evaluate a System One rule spec against
-text or JSON input.`,
+text or JSON input, and 'scion system-one instances' to list the instances
+enabled for standalone evaluation in the project.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 || args[0] == "help" {
 				return pflag.ErrHelp

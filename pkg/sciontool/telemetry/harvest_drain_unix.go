@@ -29,9 +29,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/internal/pinnedfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 	"golang.org/x/sys/unix"
@@ -41,6 +43,25 @@ import (
 // when running as root (test seam).
 var outboxFchown = func(fd int, uid, gid int) error {
 	return unix.Fchown(fd, uid, gid)
+}
+
+var (
+	outboxPendingStatHookMu sync.RWMutex
+	outboxPendingStatHook   func(ctx context.Context, name string) error
+)
+
+// SetOutboxPendingStatHookForTest installs a test hook invoked before each
+// file stat/open during computePinnedPendingStats and returns a restore func.
+func SetOutboxPendingStatHookForTest(fn func(ctx context.Context, name string) error) func() {
+	outboxPendingStatHookMu.Lock()
+	prev := outboxPendingStatHook
+	outboxPendingStatHook = fn
+	outboxPendingStatHookMu.Unlock()
+	return func() {
+		outboxPendingStatHookMu.Lock()
+		outboxPendingStatHook = prev
+		outboxPendingStatHookMu.Unlock()
+	}
 }
 
 const (
@@ -145,7 +166,7 @@ func openPinnedFileNoFollow(dirFD int, name string, flags int, homeUID uint32) (
 	if err := validatePinnedFileName(name); err != nil {
 		return nil, unix.Stat_t{}, err
 	}
-	fd, st, err := openPinnedRegularFD(dirFD, name, flags)
+	fd, st, err := pinnedfd.OpenRegularFD(dirFD, name, flags, "analytics outbox")
 	if err != nil {
 		return nil, unix.Stat_t{}, err
 	}
@@ -549,6 +570,14 @@ func computePinnedPendingStats(ctx context.Context, dirFD int, homeUID uint32) (
 	countFile := func(name string, offset int64) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		outboxPendingStatHookMu.RLock()
+		statHook := outboxPendingStatHook
+		outboxPendingStatHookMu.RUnlock()
+		if statHook != nil {
+			if err := statHook(ctx, name); err != nil {
+				return err
+			}
 		}
 		f, st, err := openPinnedFileNoFollow(dirFD, name, unix.O_RDONLY, homeUID)
 		if errors.Is(err, os.ErrNotExist) {

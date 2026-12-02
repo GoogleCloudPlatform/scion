@@ -71,6 +71,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehookagentphase"
@@ -100,6 +101,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -217,6 +219,7 @@ const (
 	TypeIntegrationConfig             = "IntegrationConfig"
 	TypeIntegrationUpdate             = "IntegrationUpdate"
 	TypeInviteCode                    = "InviteCode"
+	TypeJiraServiceAccount            = "JiraServiceAccount"
 	TypeLaunchReaperState             = "LaunchReaperState"
 	TypeLifecycleHook                 = "LifecycleHook"
 	TypeLifecycleHookAgentPhase       = "LifecycleHookAgentPhase"
@@ -245,6 +248,7 @@ const (
 	TypeRelayInstance                 = "RelayInstance"
 	TypeRoleBinding                   = "RoleBinding"
 	TypeRoleDefinition                = "RoleDefinition"
+	TypeRuleProposal                  = "RuleProposal"
 	TypeRunAttribution                = "RunAttribution"
 	TypeRuntimeBroker                 = "RuntimeBroker"
 	TypeRuntimeOrphan                 = "RuntimeOrphan"
@@ -4735,6 +4739,9 @@ type AgentMutation struct {
 	deletion_error             *string
 	deletion_prior             *string
 	deletion_request           *string
+	deletion_retry_count       *int
+	adddeletion_retry_count    *int
+	deletion_next_retry_at     *time.Time
 	run_intent                 *string
 	run_intent_at              *time.Time
 	run_intent_marked_at       *time.Time
@@ -8986,6 +8993,111 @@ func (m *AgentMutation) ResetDeletionRequest() {
 	delete(m.clearedFields, agent.FieldDeletionRequest)
 }
 
+// SetDeletionRetryCount sets the "deletion_retry_count" field.
+func (m *AgentMutation) SetDeletionRetryCount(i int) {
+	m.deletion_retry_count = &i
+	m.adddeletion_retry_count = nil
+}
+
+// DeletionRetryCount returns the value of the "deletion_retry_count" field in the mutation.
+func (m *AgentMutation) DeletionRetryCount() (r int, exists bool) {
+	v := m.deletion_retry_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeletionRetryCount returns the old "deletion_retry_count" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldDeletionRetryCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeletionRetryCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeletionRetryCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeletionRetryCount: %w", err)
+	}
+	return oldValue.DeletionRetryCount, nil
+}
+
+// AddDeletionRetryCount adds i to the "deletion_retry_count" field.
+func (m *AgentMutation) AddDeletionRetryCount(i int) {
+	if m.adddeletion_retry_count != nil {
+		*m.adddeletion_retry_count += i
+	} else {
+		m.adddeletion_retry_count = &i
+	}
+}
+
+// AddedDeletionRetryCount returns the value that was added to the "deletion_retry_count" field in this mutation.
+func (m *AgentMutation) AddedDeletionRetryCount() (r int, exists bool) {
+	v := m.adddeletion_retry_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetDeletionRetryCount resets all changes to the "deletion_retry_count" field.
+func (m *AgentMutation) ResetDeletionRetryCount() {
+	m.deletion_retry_count = nil
+	m.adddeletion_retry_count = nil
+}
+
+// SetDeletionNextRetryAt sets the "deletion_next_retry_at" field.
+func (m *AgentMutation) SetDeletionNextRetryAt(t time.Time) {
+	m.deletion_next_retry_at = &t
+}
+
+// DeletionNextRetryAt returns the value of the "deletion_next_retry_at" field in the mutation.
+func (m *AgentMutation) DeletionNextRetryAt() (r time.Time, exists bool) {
+	v := m.deletion_next_retry_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeletionNextRetryAt returns the old "deletion_next_retry_at" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldDeletionNextRetryAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeletionNextRetryAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeletionNextRetryAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeletionNextRetryAt: %w", err)
+	}
+	return oldValue.DeletionNextRetryAt, nil
+}
+
+// ClearDeletionNextRetryAt clears the value of the "deletion_next_retry_at" field.
+func (m *AgentMutation) ClearDeletionNextRetryAt() {
+	m.deletion_next_retry_at = nil
+	m.clearedFields[agent.FieldDeletionNextRetryAt] = struct{}{}
+}
+
+// DeletionNextRetryAtCleared returns if the "deletion_next_retry_at" field was cleared in this mutation.
+func (m *AgentMutation) DeletionNextRetryAtCleared() bool {
+	_, ok := m.clearedFields[agent.FieldDeletionNextRetryAt]
+	return ok
+}
+
+// ResetDeletionNextRetryAt resets all changes to the "deletion_next_retry_at" field.
+func (m *AgentMutation) ResetDeletionNextRetryAt() {
+	m.deletion_next_retry_at = nil
+	delete(m.clearedFields, agent.FieldDeletionNextRetryAt)
+}
+
 // SetRunIntent sets the "run_intent" field.
 func (m *AgentMutation) SetRunIntent(s string) {
 	m.run_intent = &s
@@ -10184,7 +10296,7 @@ func (m *AgentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentMutation) Fields() []string {
-	fields := make([]string, 0, 103)
+	fields := make([]string, 0, 105)
 	if m.fixture_root_id != nil {
 		fields = append(fields, agent.FieldFixtureRootID)
 	}
@@ -10440,6 +10552,12 @@ func (m *AgentMutation) Fields() []string {
 	if m.deletion_request != nil {
 		fields = append(fields, agent.FieldDeletionRequest)
 	}
+	if m.deletion_retry_count != nil {
+		fields = append(fields, agent.FieldDeletionRetryCount)
+	}
+	if m.deletion_next_retry_at != nil {
+		fields = append(fields, agent.FieldDeletionNextRetryAt)
+	}
 	if m.run_intent != nil {
 		fields = append(fields, agent.FieldRunIntent)
 	}
@@ -10672,6 +10790,10 @@ func (m *AgentMutation) Field(name string) (ent.Value, bool) {
 		return m.DeletionPrior()
 	case agent.FieldDeletionRequest:
 		return m.DeletionRequest()
+	case agent.FieldDeletionRetryCount:
+		return m.DeletionRetryCount()
+	case agent.FieldDeletionNextRetryAt:
+		return m.DeletionNextRetryAt()
 	case agent.FieldRunIntent:
 		return m.RunIntent()
 	case agent.FieldRunIntentAt:
@@ -10887,6 +11009,10 @@ func (m *AgentMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldDeletionPrior(ctx)
 	case agent.FieldDeletionRequest:
 		return m.OldDeletionRequest(ctx)
+	case agent.FieldDeletionRetryCount:
+		return m.OldDeletionRetryCount(ctx)
+	case agent.FieldDeletionNextRetryAt:
+		return m.OldDeletionNextRetryAt(ctx)
 	case agent.FieldRunIntent:
 		return m.OldRunIntent(ctx)
 	case agent.FieldRunIntentAt:
@@ -11527,6 +11653,20 @@ func (m *AgentMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetDeletionRequest(v)
 		return nil
+	case agent.FieldDeletionRetryCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeletionRetryCount(v)
+		return nil
+	case agent.FieldDeletionNextRetryAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeletionNextRetryAt(v)
+		return nil
 	case agent.FieldRunIntent:
 		v, ok := value.(string)
 		if !ok {
@@ -11682,6 +11822,9 @@ func (m *AgentMutation) AddedFields() []string {
 	if m.adddeletion_claim != nil {
 		fields = append(fields, agent.FieldDeletionClaim)
 	}
+	if m.adddeletion_retry_count != nil {
+		fields = append(fields, agent.FieldDeletionRetryCount)
+	}
 	return fields
 }
 
@@ -11704,6 +11847,8 @@ func (m *AgentMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedLaunchSeq()
 	case agent.FieldDeletionClaim:
 		return m.AddedDeletionClaim()
+	case agent.FieldDeletionRetryCount:
+		return m.AddedDeletionRetryCount()
 	}
 	return nil, false
 }
@@ -11761,6 +11906,13 @@ func (m *AgentMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddDeletionClaim(v)
+		return nil
+	case agent.FieldDeletionRetryCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddDeletionRetryCount(v)
 		return nil
 	}
 	return fmt.Errorf("unknown Agent numeric field %s", name)
@@ -11967,6 +12119,9 @@ func (m *AgentMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(agent.FieldDeletionRequest) {
 		fields = append(fields, agent.FieldDeletionRequest)
+	}
+	if m.FieldCleared(agent.FieldDeletionNextRetryAt) {
+		fields = append(fields, agent.FieldDeletionNextRetryAt)
 	}
 	if m.FieldCleared(agent.FieldRunIntent) {
 		fields = append(fields, agent.FieldRunIntent)
@@ -12233,6 +12388,9 @@ func (m *AgentMutation) ClearField(name string) error {
 		return nil
 	case agent.FieldDeletionRequest:
 		m.ClearDeletionRequest()
+		return nil
+	case agent.FieldDeletionNextRetryAt:
+		m.ClearDeletionNextRetryAt()
 		return nil
 	case agent.FieldRunIntent:
 		m.ClearRunIntent()
@@ -12550,6 +12708,12 @@ func (m *AgentMutation) ResetField(name string) error {
 		return nil
 	case agent.FieldDeletionRequest:
 		m.ResetDeletionRequest()
+		return nil
+	case agent.FieldDeletionRetryCount:
+		m.ResetDeletionRetryCount()
+		return nil
+	case agent.FieldDeletionNextRetryAt:
+		m.ResetDeletionNextRetryAt()
 		return nil
 	case agent.FieldRunIntent:
 		m.ResetRunIntent()
@@ -71040,6 +71204,1101 @@ func (m *InviteCodeMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown InviteCode edge %s", name)
 }
 
+// JiraServiceAccountMutation represents an operation that mutates the JiraServiceAccount nodes in the graph.
+type JiraServiceAccountMutation struct {
+	config
+	op                   Op
+	typ                  string
+	id                   *uuid.UUID
+	name                 *string
+	client_id            *string
+	account_id           *string
+	display_name         *string
+	granted_scopes       *[]string
+	appendgranted_scopes []string
+	mcp_key_present      *bool
+	mcp_read_key_present *bool
+	mcp_key_set_at       *time.Time
+	mcp_read_key_set_at  *time.Time
+	status               *store.JiraServiceAccountStatus
+	created_by           *string
+	created              *time.Time
+	updated              *time.Time
+	clearedFields        map[string]struct{}
+	done                 bool
+	oldValue             func(context.Context) (*JiraServiceAccount, error)
+	predicates           []predicate.JiraServiceAccount
+}
+
+var _ ent.Mutation = (*JiraServiceAccountMutation)(nil)
+
+// jiraserviceaccountOption allows management of the mutation configuration using functional options.
+type jiraserviceaccountOption func(*JiraServiceAccountMutation)
+
+// newJiraServiceAccountMutation creates new mutation for the JiraServiceAccount entity.
+func newJiraServiceAccountMutation(c config, op Op, opts ...jiraserviceaccountOption) *JiraServiceAccountMutation {
+	m := &JiraServiceAccountMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeJiraServiceAccount,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withJiraServiceAccountID sets the ID field of the mutation.
+func withJiraServiceAccountID(id uuid.UUID) jiraserviceaccountOption {
+	return func(m *JiraServiceAccountMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *JiraServiceAccount
+		)
+		m.oldValue = func(ctx context.Context) (*JiraServiceAccount, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().JiraServiceAccount.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withJiraServiceAccount sets the old JiraServiceAccount of the mutation.
+func withJiraServiceAccount(node *JiraServiceAccount) jiraserviceaccountOption {
+	return func(m *JiraServiceAccountMutation) {
+		m.oldValue = func(context.Context) (*JiraServiceAccount, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m JiraServiceAccountMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m JiraServiceAccountMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of JiraServiceAccount entities.
+func (m *JiraServiceAccountMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *JiraServiceAccountMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *JiraServiceAccountMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().JiraServiceAccount.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetName sets the "name" field.
+func (m *JiraServiceAccountMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *JiraServiceAccountMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *JiraServiceAccountMutation) ResetName() {
+	m.name = nil
+}
+
+// SetClientID sets the "client_id" field.
+func (m *JiraServiceAccountMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *JiraServiceAccountMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *JiraServiceAccountMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetAccountID sets the "account_id" field.
+func (m *JiraServiceAccountMutation) SetAccountID(s string) {
+	m.account_id = &s
+}
+
+// AccountID returns the value of the "account_id" field in the mutation.
+func (m *JiraServiceAccountMutation) AccountID() (r string, exists bool) {
+	v := m.account_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAccountID returns the old "account_id" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldAccountID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAccountID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAccountID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAccountID: %w", err)
+	}
+	return oldValue.AccountID, nil
+}
+
+// ResetAccountID resets all changes to the "account_id" field.
+func (m *JiraServiceAccountMutation) ResetAccountID() {
+	m.account_id = nil
+}
+
+// SetDisplayName sets the "display_name" field.
+func (m *JiraServiceAccountMutation) SetDisplayName(s string) {
+	m.display_name = &s
+}
+
+// DisplayName returns the value of the "display_name" field in the mutation.
+func (m *JiraServiceAccountMutation) DisplayName() (r string, exists bool) {
+	v := m.display_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDisplayName returns the old "display_name" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldDisplayName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDisplayName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDisplayName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDisplayName: %w", err)
+	}
+	return oldValue.DisplayName, nil
+}
+
+// ResetDisplayName resets all changes to the "display_name" field.
+func (m *JiraServiceAccountMutation) ResetDisplayName() {
+	m.display_name = nil
+}
+
+// SetGrantedScopes sets the "granted_scopes" field.
+func (m *JiraServiceAccountMutation) SetGrantedScopes(s []string) {
+	m.granted_scopes = &s
+	m.appendgranted_scopes = nil
+}
+
+// GrantedScopes returns the value of the "granted_scopes" field in the mutation.
+func (m *JiraServiceAccountMutation) GrantedScopes() (r []string, exists bool) {
+	v := m.granted_scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrantedScopes returns the old "granted_scopes" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldGrantedScopes(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrantedScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrantedScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrantedScopes: %w", err)
+	}
+	return oldValue.GrantedScopes, nil
+}
+
+// AppendGrantedScopes adds s to the "granted_scopes" field.
+func (m *JiraServiceAccountMutation) AppendGrantedScopes(s []string) {
+	m.appendgranted_scopes = append(m.appendgranted_scopes, s...)
+}
+
+// AppendedGrantedScopes returns the list of values that were appended to the "granted_scopes" field in this mutation.
+func (m *JiraServiceAccountMutation) AppendedGrantedScopes() ([]string, bool) {
+	if len(m.appendgranted_scopes) == 0 {
+		return nil, false
+	}
+	return m.appendgranted_scopes, true
+}
+
+// ClearGrantedScopes clears the value of the "granted_scopes" field.
+func (m *JiraServiceAccountMutation) ClearGrantedScopes() {
+	m.granted_scopes = nil
+	m.appendgranted_scopes = nil
+	m.clearedFields[jiraserviceaccount.FieldGrantedScopes] = struct{}{}
+}
+
+// GrantedScopesCleared returns if the "granted_scopes" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) GrantedScopesCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldGrantedScopes]
+	return ok
+}
+
+// ResetGrantedScopes resets all changes to the "granted_scopes" field.
+func (m *JiraServiceAccountMutation) ResetGrantedScopes() {
+	m.granted_scopes = nil
+	m.appendgranted_scopes = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldGrantedScopes)
+}
+
+// SetMcpKeyPresent sets the "mcp_key_present" field.
+func (m *JiraServiceAccountMutation) SetMcpKeyPresent(b bool) {
+	m.mcp_key_present = &b
+}
+
+// McpKeyPresent returns the value of the "mcp_key_present" field in the mutation.
+func (m *JiraServiceAccountMutation) McpKeyPresent() (r bool, exists bool) {
+	v := m.mcp_key_present
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMcpKeyPresent returns the old "mcp_key_present" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldMcpKeyPresent(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMcpKeyPresent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMcpKeyPresent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMcpKeyPresent: %w", err)
+	}
+	return oldValue.McpKeyPresent, nil
+}
+
+// ResetMcpKeyPresent resets all changes to the "mcp_key_present" field.
+func (m *JiraServiceAccountMutation) ResetMcpKeyPresent() {
+	m.mcp_key_present = nil
+}
+
+// SetMcpReadKeyPresent sets the "mcp_read_key_present" field.
+func (m *JiraServiceAccountMutation) SetMcpReadKeyPresent(b bool) {
+	m.mcp_read_key_present = &b
+}
+
+// McpReadKeyPresent returns the value of the "mcp_read_key_present" field in the mutation.
+func (m *JiraServiceAccountMutation) McpReadKeyPresent() (r bool, exists bool) {
+	v := m.mcp_read_key_present
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMcpReadKeyPresent returns the old "mcp_read_key_present" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldMcpReadKeyPresent(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMcpReadKeyPresent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMcpReadKeyPresent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMcpReadKeyPresent: %w", err)
+	}
+	return oldValue.McpReadKeyPresent, nil
+}
+
+// ResetMcpReadKeyPresent resets all changes to the "mcp_read_key_present" field.
+func (m *JiraServiceAccountMutation) ResetMcpReadKeyPresent() {
+	m.mcp_read_key_present = nil
+}
+
+// SetMcpKeySetAt sets the "mcp_key_set_at" field.
+func (m *JiraServiceAccountMutation) SetMcpKeySetAt(t time.Time) {
+	m.mcp_key_set_at = &t
+}
+
+// McpKeySetAt returns the value of the "mcp_key_set_at" field in the mutation.
+func (m *JiraServiceAccountMutation) McpKeySetAt() (r time.Time, exists bool) {
+	v := m.mcp_key_set_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMcpKeySetAt returns the old "mcp_key_set_at" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldMcpKeySetAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMcpKeySetAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMcpKeySetAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMcpKeySetAt: %w", err)
+	}
+	return oldValue.McpKeySetAt, nil
+}
+
+// ClearMcpKeySetAt clears the value of the "mcp_key_set_at" field.
+func (m *JiraServiceAccountMutation) ClearMcpKeySetAt() {
+	m.mcp_key_set_at = nil
+	m.clearedFields[jiraserviceaccount.FieldMcpKeySetAt] = struct{}{}
+}
+
+// McpKeySetAtCleared returns if the "mcp_key_set_at" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) McpKeySetAtCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldMcpKeySetAt]
+	return ok
+}
+
+// ResetMcpKeySetAt resets all changes to the "mcp_key_set_at" field.
+func (m *JiraServiceAccountMutation) ResetMcpKeySetAt() {
+	m.mcp_key_set_at = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldMcpKeySetAt)
+}
+
+// SetMcpReadKeySetAt sets the "mcp_read_key_set_at" field.
+func (m *JiraServiceAccountMutation) SetMcpReadKeySetAt(t time.Time) {
+	m.mcp_read_key_set_at = &t
+}
+
+// McpReadKeySetAt returns the value of the "mcp_read_key_set_at" field in the mutation.
+func (m *JiraServiceAccountMutation) McpReadKeySetAt() (r time.Time, exists bool) {
+	v := m.mcp_read_key_set_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMcpReadKeySetAt returns the old "mcp_read_key_set_at" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldMcpReadKeySetAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMcpReadKeySetAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMcpReadKeySetAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMcpReadKeySetAt: %w", err)
+	}
+	return oldValue.McpReadKeySetAt, nil
+}
+
+// ClearMcpReadKeySetAt clears the value of the "mcp_read_key_set_at" field.
+func (m *JiraServiceAccountMutation) ClearMcpReadKeySetAt() {
+	m.mcp_read_key_set_at = nil
+	m.clearedFields[jiraserviceaccount.FieldMcpReadKeySetAt] = struct{}{}
+}
+
+// McpReadKeySetAtCleared returns if the "mcp_read_key_set_at" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) McpReadKeySetAtCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldMcpReadKeySetAt]
+	return ok
+}
+
+// ResetMcpReadKeySetAt resets all changes to the "mcp_read_key_set_at" field.
+func (m *JiraServiceAccountMutation) ResetMcpReadKeySetAt() {
+	m.mcp_read_key_set_at = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldMcpReadKeySetAt)
+}
+
+// SetStatus sets the "status" field.
+func (m *JiraServiceAccountMutation) SetStatus(ssas store.JiraServiceAccountStatus) {
+	m.status = &ssas
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *JiraServiceAccountMutation) Status() (r store.JiraServiceAccountStatus, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldStatus(ctx context.Context) (v store.JiraServiceAccountStatus, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ClearStatus clears the value of the "status" field.
+func (m *JiraServiceAccountMutation) ClearStatus() {
+	m.status = nil
+	m.clearedFields[jiraserviceaccount.FieldStatus] = struct{}{}
+}
+
+// StatusCleared returns if the "status" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) StatusCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldStatus]
+	return ok
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *JiraServiceAccountMutation) ResetStatus() {
+	m.status = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldStatus)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *JiraServiceAccountMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *JiraServiceAccountMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ClearCreatedBy clears the value of the "created_by" field.
+func (m *JiraServiceAccountMutation) ClearCreatedBy() {
+	m.created_by = nil
+	m.clearedFields[jiraserviceaccount.FieldCreatedBy] = struct{}{}
+}
+
+// CreatedByCleared returns if the "created_by" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) CreatedByCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldCreatedBy]
+	return ok
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *JiraServiceAccountMutation) ResetCreatedBy() {
+	m.created_by = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldCreatedBy)
+}
+
+// SetCreated sets the "created" field.
+func (m *JiraServiceAccountMutation) SetCreated(t time.Time) {
+	m.created = &t
+}
+
+// Created returns the value of the "created" field in the mutation.
+func (m *JiraServiceAccountMutation) Created() (r time.Time, exists bool) {
+	v := m.created
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreated returns the old "created" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldCreated(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreated: %w", err)
+	}
+	return oldValue.Created, nil
+}
+
+// ResetCreated resets all changes to the "created" field.
+func (m *JiraServiceAccountMutation) ResetCreated() {
+	m.created = nil
+}
+
+// SetUpdated sets the "updated" field.
+func (m *JiraServiceAccountMutation) SetUpdated(t time.Time) {
+	m.updated = &t
+}
+
+// Updated returns the value of the "updated" field in the mutation.
+func (m *JiraServiceAccountMutation) Updated() (r time.Time, exists bool) {
+	v := m.updated
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdated returns the old "updated" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldUpdated(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdated: %w", err)
+	}
+	return oldValue.Updated, nil
+}
+
+// ResetUpdated resets all changes to the "updated" field.
+func (m *JiraServiceAccountMutation) ResetUpdated() {
+	m.updated = nil
+}
+
+// Where appends a list predicates to the JiraServiceAccountMutation builder.
+func (m *JiraServiceAccountMutation) Where(ps ...predicate.JiraServiceAccount) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the JiraServiceAccountMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *JiraServiceAccountMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.JiraServiceAccount, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *JiraServiceAccountMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *JiraServiceAccountMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (JiraServiceAccount).
+func (m *JiraServiceAccountMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *JiraServiceAccountMutation) Fields() []string {
+	fields := make([]string, 0, 13)
+	if m.name != nil {
+		fields = append(fields, jiraserviceaccount.FieldName)
+	}
+	if m.client_id != nil {
+		fields = append(fields, jiraserviceaccount.FieldClientID)
+	}
+	if m.account_id != nil {
+		fields = append(fields, jiraserviceaccount.FieldAccountID)
+	}
+	if m.display_name != nil {
+		fields = append(fields, jiraserviceaccount.FieldDisplayName)
+	}
+	if m.granted_scopes != nil {
+		fields = append(fields, jiraserviceaccount.FieldGrantedScopes)
+	}
+	if m.mcp_key_present != nil {
+		fields = append(fields, jiraserviceaccount.FieldMcpKeyPresent)
+	}
+	if m.mcp_read_key_present != nil {
+		fields = append(fields, jiraserviceaccount.FieldMcpReadKeyPresent)
+	}
+	if m.mcp_key_set_at != nil {
+		fields = append(fields, jiraserviceaccount.FieldMcpKeySetAt)
+	}
+	if m.mcp_read_key_set_at != nil {
+		fields = append(fields, jiraserviceaccount.FieldMcpReadKeySetAt)
+	}
+	if m.status != nil {
+		fields = append(fields, jiraserviceaccount.FieldStatus)
+	}
+	if m.created_by != nil {
+		fields = append(fields, jiraserviceaccount.FieldCreatedBy)
+	}
+	if m.created != nil {
+		fields = append(fields, jiraserviceaccount.FieldCreated)
+	}
+	if m.updated != nil {
+		fields = append(fields, jiraserviceaccount.FieldUpdated)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *JiraServiceAccountMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case jiraserviceaccount.FieldName:
+		return m.Name()
+	case jiraserviceaccount.FieldClientID:
+		return m.ClientID()
+	case jiraserviceaccount.FieldAccountID:
+		return m.AccountID()
+	case jiraserviceaccount.FieldDisplayName:
+		return m.DisplayName()
+	case jiraserviceaccount.FieldGrantedScopes:
+		return m.GrantedScopes()
+	case jiraserviceaccount.FieldMcpKeyPresent:
+		return m.McpKeyPresent()
+	case jiraserviceaccount.FieldMcpReadKeyPresent:
+		return m.McpReadKeyPresent()
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		return m.McpKeySetAt()
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		return m.McpReadKeySetAt()
+	case jiraserviceaccount.FieldStatus:
+		return m.Status()
+	case jiraserviceaccount.FieldCreatedBy:
+		return m.CreatedBy()
+	case jiraserviceaccount.FieldCreated:
+		return m.Created()
+	case jiraserviceaccount.FieldUpdated:
+		return m.Updated()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *JiraServiceAccountMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case jiraserviceaccount.FieldName:
+		return m.OldName(ctx)
+	case jiraserviceaccount.FieldClientID:
+		return m.OldClientID(ctx)
+	case jiraserviceaccount.FieldAccountID:
+		return m.OldAccountID(ctx)
+	case jiraserviceaccount.FieldDisplayName:
+		return m.OldDisplayName(ctx)
+	case jiraserviceaccount.FieldGrantedScopes:
+		return m.OldGrantedScopes(ctx)
+	case jiraserviceaccount.FieldMcpKeyPresent:
+		return m.OldMcpKeyPresent(ctx)
+	case jiraserviceaccount.FieldMcpReadKeyPresent:
+		return m.OldMcpReadKeyPresent(ctx)
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		return m.OldMcpKeySetAt(ctx)
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		return m.OldMcpReadKeySetAt(ctx)
+	case jiraserviceaccount.FieldStatus:
+		return m.OldStatus(ctx)
+	case jiraserviceaccount.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case jiraserviceaccount.FieldCreated:
+		return m.OldCreated(ctx)
+	case jiraserviceaccount.FieldUpdated:
+		return m.OldUpdated(ctx)
+	}
+	return nil, fmt.Errorf("unknown JiraServiceAccount field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *JiraServiceAccountMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case jiraserviceaccount.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case jiraserviceaccount.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case jiraserviceaccount.FieldAccountID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAccountID(v)
+		return nil
+	case jiraserviceaccount.FieldDisplayName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDisplayName(v)
+		return nil
+	case jiraserviceaccount.FieldGrantedScopes:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrantedScopes(v)
+		return nil
+	case jiraserviceaccount.FieldMcpKeyPresent:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMcpKeyPresent(v)
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeyPresent:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMcpReadKeyPresent(v)
+		return nil
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMcpKeySetAt(v)
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMcpReadKeySetAt(v)
+		return nil
+	case jiraserviceaccount.FieldStatus:
+		v, ok := value.(store.JiraServiceAccountStatus)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case jiraserviceaccount.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case jiraserviceaccount.FieldCreated:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreated(v)
+		return nil
+	case jiraserviceaccount.FieldUpdated:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdated(v)
+		return nil
+	}
+	return fmt.Errorf("unknown JiraServiceAccount field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *JiraServiceAccountMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *JiraServiceAccountMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *JiraServiceAccountMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown JiraServiceAccount numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *JiraServiceAccountMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(jiraserviceaccount.FieldGrantedScopes) {
+		fields = append(fields, jiraserviceaccount.FieldGrantedScopes)
+	}
+	if m.FieldCleared(jiraserviceaccount.FieldMcpKeySetAt) {
+		fields = append(fields, jiraserviceaccount.FieldMcpKeySetAt)
+	}
+	if m.FieldCleared(jiraserviceaccount.FieldMcpReadKeySetAt) {
+		fields = append(fields, jiraserviceaccount.FieldMcpReadKeySetAt)
+	}
+	if m.FieldCleared(jiraserviceaccount.FieldStatus) {
+		fields = append(fields, jiraserviceaccount.FieldStatus)
+	}
+	if m.FieldCleared(jiraserviceaccount.FieldCreatedBy) {
+		fields = append(fields, jiraserviceaccount.FieldCreatedBy)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *JiraServiceAccountMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *JiraServiceAccountMutation) ClearField(name string) error {
+	switch name {
+	case jiraserviceaccount.FieldGrantedScopes:
+		m.ClearGrantedScopes()
+		return nil
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		m.ClearMcpKeySetAt()
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		m.ClearMcpReadKeySetAt()
+		return nil
+	case jiraserviceaccount.FieldStatus:
+		m.ClearStatus()
+		return nil
+	case jiraserviceaccount.FieldCreatedBy:
+		m.ClearCreatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraServiceAccount nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *JiraServiceAccountMutation) ResetField(name string) error {
+	switch name {
+	case jiraserviceaccount.FieldName:
+		m.ResetName()
+		return nil
+	case jiraserviceaccount.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case jiraserviceaccount.FieldAccountID:
+		m.ResetAccountID()
+		return nil
+	case jiraserviceaccount.FieldDisplayName:
+		m.ResetDisplayName()
+		return nil
+	case jiraserviceaccount.FieldGrantedScopes:
+		m.ResetGrantedScopes()
+		return nil
+	case jiraserviceaccount.FieldMcpKeyPresent:
+		m.ResetMcpKeyPresent()
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeyPresent:
+		m.ResetMcpReadKeyPresent()
+		return nil
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		m.ResetMcpKeySetAt()
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		m.ResetMcpReadKeySetAt()
+		return nil
+	case jiraserviceaccount.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case jiraserviceaccount.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case jiraserviceaccount.FieldCreated:
+		m.ResetCreated()
+		return nil
+	case jiraserviceaccount.FieldUpdated:
+		m.ResetUpdated()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraServiceAccount field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *JiraServiceAccountMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *JiraServiceAccountMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *JiraServiceAccountMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *JiraServiceAccountMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *JiraServiceAccountMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *JiraServiceAccountMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *JiraServiceAccountMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown JiraServiceAccount unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *JiraServiceAccountMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown JiraServiceAccount edge %s", name)
+}
+
 // LaunchReaperStateMutation represents an operation that mutates the LaunchReaperState nodes in the graph.
 type LaunchReaperStateMutation struct {
 	config
@@ -76494,6 +77753,7 @@ type MessageMutation struct {
 	dispatch_state          *string
 	dispatch_failure_reason *string
 	dispatched_at           *time.Time
+	delivered_at            *time.Time
 	delivery_id             *string
 	delivering_at           *time.Time
 	delivery_outcome        *string
@@ -77240,6 +78500,55 @@ func (m *MessageMutation) DispatchedAtCleared() bool {
 func (m *MessageMutation) ResetDispatchedAt() {
 	m.dispatched_at = nil
 	delete(m.clearedFields, message.FieldDispatchedAt)
+}
+
+// SetDeliveredAt sets the "delivered_at" field.
+func (m *MessageMutation) SetDeliveredAt(t time.Time) {
+	m.delivered_at = &t
+}
+
+// DeliveredAt returns the value of the "delivered_at" field in the mutation.
+func (m *MessageMutation) DeliveredAt() (r time.Time, exists bool) {
+	v := m.delivered_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeliveredAt returns the old "delivered_at" field's value of the Message entity.
+// If the Message object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MessageMutation) OldDeliveredAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeliveredAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeliveredAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeliveredAt: %w", err)
+	}
+	return oldValue.DeliveredAt, nil
+}
+
+// ClearDeliveredAt clears the value of the "delivered_at" field.
+func (m *MessageMutation) ClearDeliveredAt() {
+	m.delivered_at = nil
+	m.clearedFields[message.FieldDeliveredAt] = struct{}{}
+}
+
+// DeliveredAtCleared returns if the "delivered_at" field was cleared in this mutation.
+func (m *MessageMutation) DeliveredAtCleared() bool {
+	_, ok := m.clearedFields[message.FieldDeliveredAt]
+	return ok
+}
+
+// ResetDeliveredAt resets all changes to the "delivered_at" field.
+func (m *MessageMutation) ResetDeliveredAt() {
+	m.delivered_at = nil
+	delete(m.clearedFields, message.FieldDeliveredAt)
 }
 
 // SetDeliveryID sets the "delivery_id" field.
@@ -78202,7 +79511,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 34)
+	fields := make([]string, 0, 35)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -78247,6 +79556,9 @@ func (m *MessageMutation) Fields() []string {
 	}
 	if m.dispatched_at != nil {
 		fields = append(fields, message.FieldDispatchedAt)
+	}
+	if m.delivered_at != nil {
+		fields = append(fields, message.FieldDeliveredAt)
 	}
 	if m.delivery_id != nil {
 		fields = append(fields, message.FieldDeliveryID)
@@ -78343,6 +79655,8 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.DispatchFailureReason()
 	case message.FieldDispatchedAt:
 		return m.DispatchedAt()
+	case message.FieldDeliveredAt:
+		return m.DeliveredAt()
 	case message.FieldDeliveryID:
 		return m.DeliveryID()
 	case message.FieldDeliveringAt:
@@ -78420,6 +79734,8 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldDispatchFailureReason(ctx)
 	case message.FieldDispatchedAt:
 		return m.OldDispatchedAt(ctx)
+	case message.FieldDeliveredAt:
+		return m.OldDeliveredAt(ctx)
 	case message.FieldDeliveryID:
 		return m.OldDeliveryID(ctx)
 	case message.FieldDeliveringAt:
@@ -78571,6 +79887,13 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetDispatchedAt(v)
+		return nil
+	case message.FieldDeliveredAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeliveredAt(v)
 		return nil
 	case message.FieldDeliveryID:
 		v, ok := value.(string)
@@ -78768,6 +80091,9 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldDispatchedAt) {
 		fields = append(fields, message.FieldDispatchedAt)
 	}
+	if m.FieldCleared(message.FieldDeliveredAt) {
+		fields = append(fields, message.FieldDeliveredAt)
+	}
 	if m.FieldCleared(message.FieldDeliveryID) {
 		fields = append(fields, message.FieldDeliveryID)
 	}
@@ -78850,6 +80176,9 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldDispatchedAt:
 		m.ClearDispatchedAt()
+		return nil
+	case message.FieldDeliveredAt:
+		m.ClearDeliveredAt()
 		return nil
 	case message.FieldDeliveryID:
 		m.ClearDeliveryID()
@@ -78954,6 +80283,9 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldDispatchedAt:
 		m.ResetDispatchedAt()
+		return nil
+	case message.FieldDeliveredAt:
+		m.ResetDeliveredAt()
 		return nil
 	case message.FieldDeliveryID:
 		m.ResetDeliveryID()
@@ -100972,6 +102304,1356 @@ func (m *RoleDefinitionMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown RoleDefinition edge %s", name)
+}
+
+// RuleProposalMutation represents an operation that mutates the RuleProposal nodes in the graph.
+type RuleProposalMutation struct {
+	config
+	op                      Op
+	typ                     string
+	id                      *uuid.UUID
+	project_id              *uuid.UUID
+	consumer                *string
+	target_id               *uuid.UUID
+	base_revision           *int64
+	addbase_revision        *int64
+	verb                    *ruleproposal.Verb
+	content                 *string
+	content_digest          *string
+	proposer_principal_kind *string
+	proposer_principal_id   *string
+	status                  *ruleproposal.Status
+	approver_principal_kind *string
+	approver_principal_id   *string
+	decision_ref            *string
+	decided_at              *time.Time
+	created_at              *time.Time
+	updated_at              *time.Time
+	expires_at              *time.Time
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*RuleProposal, error)
+	predicates              []predicate.RuleProposal
+}
+
+var _ ent.Mutation = (*RuleProposalMutation)(nil)
+
+// ruleproposalOption allows management of the mutation configuration using functional options.
+type ruleproposalOption func(*RuleProposalMutation)
+
+// newRuleProposalMutation creates new mutation for the RuleProposal entity.
+func newRuleProposalMutation(c config, op Op, opts ...ruleproposalOption) *RuleProposalMutation {
+	m := &RuleProposalMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeRuleProposal,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withRuleProposalID sets the ID field of the mutation.
+func withRuleProposalID(id uuid.UUID) ruleproposalOption {
+	return func(m *RuleProposalMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *RuleProposal
+		)
+		m.oldValue = func(ctx context.Context) (*RuleProposal, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().RuleProposal.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withRuleProposal sets the old RuleProposal of the mutation.
+func withRuleProposal(node *RuleProposal) ruleproposalOption {
+	return func(m *RuleProposalMutation) {
+		m.oldValue = func(context.Context) (*RuleProposal, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m RuleProposalMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m RuleProposalMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of RuleProposal entities.
+func (m *RuleProposalMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *RuleProposalMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *RuleProposalMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().RuleProposal.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *RuleProposalMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *RuleProposalMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *RuleProposalMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetConsumer sets the "consumer" field.
+func (m *RuleProposalMutation) SetConsumer(s string) {
+	m.consumer = &s
+}
+
+// Consumer returns the value of the "consumer" field in the mutation.
+func (m *RuleProposalMutation) Consumer() (r string, exists bool) {
+	v := m.consumer
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsumer returns the old "consumer" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldConsumer(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsumer is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsumer requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsumer: %w", err)
+	}
+	return oldValue.Consumer, nil
+}
+
+// ResetConsumer resets all changes to the "consumer" field.
+func (m *RuleProposalMutation) ResetConsumer() {
+	m.consumer = nil
+}
+
+// SetTargetID sets the "target_id" field.
+func (m *RuleProposalMutation) SetTargetID(u uuid.UUID) {
+	m.target_id = &u
+}
+
+// TargetID returns the value of the "target_id" field in the mutation.
+func (m *RuleProposalMutation) TargetID() (r uuid.UUID, exists bool) {
+	v := m.target_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTargetID returns the old "target_id" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldTargetID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTargetID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTargetID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTargetID: %w", err)
+	}
+	return oldValue.TargetID, nil
+}
+
+// ClearTargetID clears the value of the "target_id" field.
+func (m *RuleProposalMutation) ClearTargetID() {
+	m.target_id = nil
+	m.clearedFields[ruleproposal.FieldTargetID] = struct{}{}
+}
+
+// TargetIDCleared returns if the "target_id" field was cleared in this mutation.
+func (m *RuleProposalMutation) TargetIDCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldTargetID]
+	return ok
+}
+
+// ResetTargetID resets all changes to the "target_id" field.
+func (m *RuleProposalMutation) ResetTargetID() {
+	m.target_id = nil
+	delete(m.clearedFields, ruleproposal.FieldTargetID)
+}
+
+// SetBaseRevision sets the "base_revision" field.
+func (m *RuleProposalMutation) SetBaseRevision(i int64) {
+	m.base_revision = &i
+	m.addbase_revision = nil
+}
+
+// BaseRevision returns the value of the "base_revision" field in the mutation.
+func (m *RuleProposalMutation) BaseRevision() (r int64, exists bool) {
+	v := m.base_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBaseRevision returns the old "base_revision" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldBaseRevision(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBaseRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBaseRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBaseRevision: %w", err)
+	}
+	return oldValue.BaseRevision, nil
+}
+
+// AddBaseRevision adds i to the "base_revision" field.
+func (m *RuleProposalMutation) AddBaseRevision(i int64) {
+	if m.addbase_revision != nil {
+		*m.addbase_revision += i
+	} else {
+		m.addbase_revision = &i
+	}
+}
+
+// AddedBaseRevision returns the value that was added to the "base_revision" field in this mutation.
+func (m *RuleProposalMutation) AddedBaseRevision() (r int64, exists bool) {
+	v := m.addbase_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearBaseRevision clears the value of the "base_revision" field.
+func (m *RuleProposalMutation) ClearBaseRevision() {
+	m.base_revision = nil
+	m.addbase_revision = nil
+	m.clearedFields[ruleproposal.FieldBaseRevision] = struct{}{}
+}
+
+// BaseRevisionCleared returns if the "base_revision" field was cleared in this mutation.
+func (m *RuleProposalMutation) BaseRevisionCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldBaseRevision]
+	return ok
+}
+
+// ResetBaseRevision resets all changes to the "base_revision" field.
+func (m *RuleProposalMutation) ResetBaseRevision() {
+	m.base_revision = nil
+	m.addbase_revision = nil
+	delete(m.clearedFields, ruleproposal.FieldBaseRevision)
+}
+
+// SetVerb sets the "verb" field.
+func (m *RuleProposalMutation) SetVerb(r ruleproposal.Verb) {
+	m.verb = &r
+}
+
+// Verb returns the value of the "verb" field in the mutation.
+func (m *RuleProposalMutation) Verb() (r ruleproposal.Verb, exists bool) {
+	v := m.verb
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVerb returns the old "verb" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldVerb(ctx context.Context) (v ruleproposal.Verb, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVerb is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVerb requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVerb: %w", err)
+	}
+	return oldValue.Verb, nil
+}
+
+// ResetVerb resets all changes to the "verb" field.
+func (m *RuleProposalMutation) ResetVerb() {
+	m.verb = nil
+}
+
+// SetContent sets the "content" field.
+func (m *RuleProposalMutation) SetContent(s string) {
+	m.content = &s
+}
+
+// Content returns the value of the "content" field in the mutation.
+func (m *RuleProposalMutation) Content() (r string, exists bool) {
+	v := m.content
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContent returns the old "content" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldContent(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContent: %w", err)
+	}
+	return oldValue.Content, nil
+}
+
+// ResetContent resets all changes to the "content" field.
+func (m *RuleProposalMutation) ResetContent() {
+	m.content = nil
+}
+
+// SetContentDigest sets the "content_digest" field.
+func (m *RuleProposalMutation) SetContentDigest(s string) {
+	m.content_digest = &s
+}
+
+// ContentDigest returns the value of the "content_digest" field in the mutation.
+func (m *RuleProposalMutation) ContentDigest() (r string, exists bool) {
+	v := m.content_digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContentDigest returns the old "content_digest" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldContentDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContentDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContentDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContentDigest: %w", err)
+	}
+	return oldValue.ContentDigest, nil
+}
+
+// ResetContentDigest resets all changes to the "content_digest" field.
+func (m *RuleProposalMutation) ResetContentDigest() {
+	m.content_digest = nil
+}
+
+// SetProposerPrincipalKind sets the "proposer_principal_kind" field.
+func (m *RuleProposalMutation) SetProposerPrincipalKind(s string) {
+	m.proposer_principal_kind = &s
+}
+
+// ProposerPrincipalKind returns the value of the "proposer_principal_kind" field in the mutation.
+func (m *RuleProposalMutation) ProposerPrincipalKind() (r string, exists bool) {
+	v := m.proposer_principal_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProposerPrincipalKind returns the old "proposer_principal_kind" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldProposerPrincipalKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProposerPrincipalKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProposerPrincipalKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProposerPrincipalKind: %w", err)
+	}
+	return oldValue.ProposerPrincipalKind, nil
+}
+
+// ResetProposerPrincipalKind resets all changes to the "proposer_principal_kind" field.
+func (m *RuleProposalMutation) ResetProposerPrincipalKind() {
+	m.proposer_principal_kind = nil
+}
+
+// SetProposerPrincipalID sets the "proposer_principal_id" field.
+func (m *RuleProposalMutation) SetProposerPrincipalID(s string) {
+	m.proposer_principal_id = &s
+}
+
+// ProposerPrincipalID returns the value of the "proposer_principal_id" field in the mutation.
+func (m *RuleProposalMutation) ProposerPrincipalID() (r string, exists bool) {
+	v := m.proposer_principal_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProposerPrincipalID returns the old "proposer_principal_id" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldProposerPrincipalID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProposerPrincipalID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProposerPrincipalID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProposerPrincipalID: %w", err)
+	}
+	return oldValue.ProposerPrincipalID, nil
+}
+
+// ResetProposerPrincipalID resets all changes to the "proposer_principal_id" field.
+func (m *RuleProposalMutation) ResetProposerPrincipalID() {
+	m.proposer_principal_id = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *RuleProposalMutation) SetStatus(r ruleproposal.Status) {
+	m.status = &r
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *RuleProposalMutation) Status() (r ruleproposal.Status, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldStatus(ctx context.Context) (v ruleproposal.Status, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *RuleProposalMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetApproverPrincipalKind sets the "approver_principal_kind" field.
+func (m *RuleProposalMutation) SetApproverPrincipalKind(s string) {
+	m.approver_principal_kind = &s
+}
+
+// ApproverPrincipalKind returns the value of the "approver_principal_kind" field in the mutation.
+func (m *RuleProposalMutation) ApproverPrincipalKind() (r string, exists bool) {
+	v := m.approver_principal_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApproverPrincipalKind returns the old "approver_principal_kind" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldApproverPrincipalKind(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApproverPrincipalKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApproverPrincipalKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApproverPrincipalKind: %w", err)
+	}
+	return oldValue.ApproverPrincipalKind, nil
+}
+
+// ClearApproverPrincipalKind clears the value of the "approver_principal_kind" field.
+func (m *RuleProposalMutation) ClearApproverPrincipalKind() {
+	m.approver_principal_kind = nil
+	m.clearedFields[ruleproposal.FieldApproverPrincipalKind] = struct{}{}
+}
+
+// ApproverPrincipalKindCleared returns if the "approver_principal_kind" field was cleared in this mutation.
+func (m *RuleProposalMutation) ApproverPrincipalKindCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldApproverPrincipalKind]
+	return ok
+}
+
+// ResetApproverPrincipalKind resets all changes to the "approver_principal_kind" field.
+func (m *RuleProposalMutation) ResetApproverPrincipalKind() {
+	m.approver_principal_kind = nil
+	delete(m.clearedFields, ruleproposal.FieldApproverPrincipalKind)
+}
+
+// SetApproverPrincipalID sets the "approver_principal_id" field.
+func (m *RuleProposalMutation) SetApproverPrincipalID(s string) {
+	m.approver_principal_id = &s
+}
+
+// ApproverPrincipalID returns the value of the "approver_principal_id" field in the mutation.
+func (m *RuleProposalMutation) ApproverPrincipalID() (r string, exists bool) {
+	v := m.approver_principal_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApproverPrincipalID returns the old "approver_principal_id" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldApproverPrincipalID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApproverPrincipalID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApproverPrincipalID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApproverPrincipalID: %w", err)
+	}
+	return oldValue.ApproverPrincipalID, nil
+}
+
+// ClearApproverPrincipalID clears the value of the "approver_principal_id" field.
+func (m *RuleProposalMutation) ClearApproverPrincipalID() {
+	m.approver_principal_id = nil
+	m.clearedFields[ruleproposal.FieldApproverPrincipalID] = struct{}{}
+}
+
+// ApproverPrincipalIDCleared returns if the "approver_principal_id" field was cleared in this mutation.
+func (m *RuleProposalMutation) ApproverPrincipalIDCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldApproverPrincipalID]
+	return ok
+}
+
+// ResetApproverPrincipalID resets all changes to the "approver_principal_id" field.
+func (m *RuleProposalMutation) ResetApproverPrincipalID() {
+	m.approver_principal_id = nil
+	delete(m.clearedFields, ruleproposal.FieldApproverPrincipalID)
+}
+
+// SetDecisionRef sets the "decision_ref" field.
+func (m *RuleProposalMutation) SetDecisionRef(s string) {
+	m.decision_ref = &s
+}
+
+// DecisionRef returns the value of the "decision_ref" field in the mutation.
+func (m *RuleProposalMutation) DecisionRef() (r string, exists bool) {
+	v := m.decision_ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDecisionRef returns the old "decision_ref" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldDecisionRef(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDecisionRef is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDecisionRef requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDecisionRef: %w", err)
+	}
+	return oldValue.DecisionRef, nil
+}
+
+// ClearDecisionRef clears the value of the "decision_ref" field.
+func (m *RuleProposalMutation) ClearDecisionRef() {
+	m.decision_ref = nil
+	m.clearedFields[ruleproposal.FieldDecisionRef] = struct{}{}
+}
+
+// DecisionRefCleared returns if the "decision_ref" field was cleared in this mutation.
+func (m *RuleProposalMutation) DecisionRefCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldDecisionRef]
+	return ok
+}
+
+// ResetDecisionRef resets all changes to the "decision_ref" field.
+func (m *RuleProposalMutation) ResetDecisionRef() {
+	m.decision_ref = nil
+	delete(m.clearedFields, ruleproposal.FieldDecisionRef)
+}
+
+// SetDecidedAt sets the "decided_at" field.
+func (m *RuleProposalMutation) SetDecidedAt(t time.Time) {
+	m.decided_at = &t
+}
+
+// DecidedAt returns the value of the "decided_at" field in the mutation.
+func (m *RuleProposalMutation) DecidedAt() (r time.Time, exists bool) {
+	v := m.decided_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDecidedAt returns the old "decided_at" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldDecidedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDecidedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDecidedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDecidedAt: %w", err)
+	}
+	return oldValue.DecidedAt, nil
+}
+
+// ClearDecidedAt clears the value of the "decided_at" field.
+func (m *RuleProposalMutation) ClearDecidedAt() {
+	m.decided_at = nil
+	m.clearedFields[ruleproposal.FieldDecidedAt] = struct{}{}
+}
+
+// DecidedAtCleared returns if the "decided_at" field was cleared in this mutation.
+func (m *RuleProposalMutation) DecidedAtCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldDecidedAt]
+	return ok
+}
+
+// ResetDecidedAt resets all changes to the "decided_at" field.
+func (m *RuleProposalMutation) ResetDecidedAt() {
+	m.decided_at = nil
+	delete(m.clearedFields, ruleproposal.FieldDecidedAt)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *RuleProposalMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *RuleProposalMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *RuleProposalMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *RuleProposalMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *RuleProposalMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *RuleProposalMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *RuleProposalMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *RuleProposalMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *RuleProposalMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// Where appends a list predicates to the RuleProposalMutation builder.
+func (m *RuleProposalMutation) Where(ps ...predicate.RuleProposal) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the RuleProposalMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *RuleProposalMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.RuleProposal, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *RuleProposalMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *RuleProposalMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (RuleProposal).
+func (m *RuleProposalMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *RuleProposalMutation) Fields() []string {
+	fields := make([]string, 0, 17)
+	if m.project_id != nil {
+		fields = append(fields, ruleproposal.FieldProjectID)
+	}
+	if m.consumer != nil {
+		fields = append(fields, ruleproposal.FieldConsumer)
+	}
+	if m.target_id != nil {
+		fields = append(fields, ruleproposal.FieldTargetID)
+	}
+	if m.base_revision != nil {
+		fields = append(fields, ruleproposal.FieldBaseRevision)
+	}
+	if m.verb != nil {
+		fields = append(fields, ruleproposal.FieldVerb)
+	}
+	if m.content != nil {
+		fields = append(fields, ruleproposal.FieldContent)
+	}
+	if m.content_digest != nil {
+		fields = append(fields, ruleproposal.FieldContentDigest)
+	}
+	if m.proposer_principal_kind != nil {
+		fields = append(fields, ruleproposal.FieldProposerPrincipalKind)
+	}
+	if m.proposer_principal_id != nil {
+		fields = append(fields, ruleproposal.FieldProposerPrincipalID)
+	}
+	if m.status != nil {
+		fields = append(fields, ruleproposal.FieldStatus)
+	}
+	if m.approver_principal_kind != nil {
+		fields = append(fields, ruleproposal.FieldApproverPrincipalKind)
+	}
+	if m.approver_principal_id != nil {
+		fields = append(fields, ruleproposal.FieldApproverPrincipalID)
+	}
+	if m.decision_ref != nil {
+		fields = append(fields, ruleproposal.FieldDecisionRef)
+	}
+	if m.decided_at != nil {
+		fields = append(fields, ruleproposal.FieldDecidedAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, ruleproposal.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, ruleproposal.FieldUpdatedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, ruleproposal.FieldExpiresAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *RuleProposalMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case ruleproposal.FieldProjectID:
+		return m.ProjectID()
+	case ruleproposal.FieldConsumer:
+		return m.Consumer()
+	case ruleproposal.FieldTargetID:
+		return m.TargetID()
+	case ruleproposal.FieldBaseRevision:
+		return m.BaseRevision()
+	case ruleproposal.FieldVerb:
+		return m.Verb()
+	case ruleproposal.FieldContent:
+		return m.Content()
+	case ruleproposal.FieldContentDigest:
+		return m.ContentDigest()
+	case ruleproposal.FieldProposerPrincipalKind:
+		return m.ProposerPrincipalKind()
+	case ruleproposal.FieldProposerPrincipalID:
+		return m.ProposerPrincipalID()
+	case ruleproposal.FieldStatus:
+		return m.Status()
+	case ruleproposal.FieldApproverPrincipalKind:
+		return m.ApproverPrincipalKind()
+	case ruleproposal.FieldApproverPrincipalID:
+		return m.ApproverPrincipalID()
+	case ruleproposal.FieldDecisionRef:
+		return m.DecisionRef()
+	case ruleproposal.FieldDecidedAt:
+		return m.DecidedAt()
+	case ruleproposal.FieldCreatedAt:
+		return m.CreatedAt()
+	case ruleproposal.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case ruleproposal.FieldExpiresAt:
+		return m.ExpiresAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *RuleProposalMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case ruleproposal.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case ruleproposal.FieldConsumer:
+		return m.OldConsumer(ctx)
+	case ruleproposal.FieldTargetID:
+		return m.OldTargetID(ctx)
+	case ruleproposal.FieldBaseRevision:
+		return m.OldBaseRevision(ctx)
+	case ruleproposal.FieldVerb:
+		return m.OldVerb(ctx)
+	case ruleproposal.FieldContent:
+		return m.OldContent(ctx)
+	case ruleproposal.FieldContentDigest:
+		return m.OldContentDigest(ctx)
+	case ruleproposal.FieldProposerPrincipalKind:
+		return m.OldProposerPrincipalKind(ctx)
+	case ruleproposal.FieldProposerPrincipalID:
+		return m.OldProposerPrincipalID(ctx)
+	case ruleproposal.FieldStatus:
+		return m.OldStatus(ctx)
+	case ruleproposal.FieldApproverPrincipalKind:
+		return m.OldApproverPrincipalKind(ctx)
+	case ruleproposal.FieldApproverPrincipalID:
+		return m.OldApproverPrincipalID(ctx)
+	case ruleproposal.FieldDecisionRef:
+		return m.OldDecisionRef(ctx)
+	case ruleproposal.FieldDecidedAt:
+		return m.OldDecidedAt(ctx)
+	case ruleproposal.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case ruleproposal.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case ruleproposal.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown RuleProposal field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *RuleProposalMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case ruleproposal.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case ruleproposal.FieldConsumer:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsumer(v)
+		return nil
+	case ruleproposal.FieldTargetID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTargetID(v)
+		return nil
+	case ruleproposal.FieldBaseRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBaseRevision(v)
+		return nil
+	case ruleproposal.FieldVerb:
+		v, ok := value.(ruleproposal.Verb)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVerb(v)
+		return nil
+	case ruleproposal.FieldContent:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContent(v)
+		return nil
+	case ruleproposal.FieldContentDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContentDigest(v)
+		return nil
+	case ruleproposal.FieldProposerPrincipalKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProposerPrincipalKind(v)
+		return nil
+	case ruleproposal.FieldProposerPrincipalID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProposerPrincipalID(v)
+		return nil
+	case ruleproposal.FieldStatus:
+		v, ok := value.(ruleproposal.Status)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case ruleproposal.FieldApproverPrincipalKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApproverPrincipalKind(v)
+		return nil
+	case ruleproposal.FieldApproverPrincipalID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApproverPrincipalID(v)
+		return nil
+	case ruleproposal.FieldDecisionRef:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDecisionRef(v)
+		return nil
+	case ruleproposal.FieldDecidedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDecidedAt(v)
+		return nil
+	case ruleproposal.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case ruleproposal.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case ruleproposal.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown RuleProposal field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *RuleProposalMutation) AddedFields() []string {
+	var fields []string
+	if m.addbase_revision != nil {
+		fields = append(fields, ruleproposal.FieldBaseRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *RuleProposalMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case ruleproposal.FieldBaseRevision:
+		return m.AddedBaseRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *RuleProposalMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case ruleproposal.FieldBaseRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBaseRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown RuleProposal numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *RuleProposalMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(ruleproposal.FieldTargetID) {
+		fields = append(fields, ruleproposal.FieldTargetID)
+	}
+	if m.FieldCleared(ruleproposal.FieldBaseRevision) {
+		fields = append(fields, ruleproposal.FieldBaseRevision)
+	}
+	if m.FieldCleared(ruleproposal.FieldApproverPrincipalKind) {
+		fields = append(fields, ruleproposal.FieldApproverPrincipalKind)
+	}
+	if m.FieldCleared(ruleproposal.FieldApproverPrincipalID) {
+		fields = append(fields, ruleproposal.FieldApproverPrincipalID)
+	}
+	if m.FieldCleared(ruleproposal.FieldDecisionRef) {
+		fields = append(fields, ruleproposal.FieldDecisionRef)
+	}
+	if m.FieldCleared(ruleproposal.FieldDecidedAt) {
+		fields = append(fields, ruleproposal.FieldDecidedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *RuleProposalMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *RuleProposalMutation) ClearField(name string) error {
+	switch name {
+	case ruleproposal.FieldTargetID:
+		m.ClearTargetID()
+		return nil
+	case ruleproposal.FieldBaseRevision:
+		m.ClearBaseRevision()
+		return nil
+	case ruleproposal.FieldApproverPrincipalKind:
+		m.ClearApproverPrincipalKind()
+		return nil
+	case ruleproposal.FieldApproverPrincipalID:
+		m.ClearApproverPrincipalID()
+		return nil
+	case ruleproposal.FieldDecisionRef:
+		m.ClearDecisionRef()
+		return nil
+	case ruleproposal.FieldDecidedAt:
+		m.ClearDecidedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown RuleProposal nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *RuleProposalMutation) ResetField(name string) error {
+	switch name {
+	case ruleproposal.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case ruleproposal.FieldConsumer:
+		m.ResetConsumer()
+		return nil
+	case ruleproposal.FieldTargetID:
+		m.ResetTargetID()
+		return nil
+	case ruleproposal.FieldBaseRevision:
+		m.ResetBaseRevision()
+		return nil
+	case ruleproposal.FieldVerb:
+		m.ResetVerb()
+		return nil
+	case ruleproposal.FieldContent:
+		m.ResetContent()
+		return nil
+	case ruleproposal.FieldContentDigest:
+		m.ResetContentDigest()
+		return nil
+	case ruleproposal.FieldProposerPrincipalKind:
+		m.ResetProposerPrincipalKind()
+		return nil
+	case ruleproposal.FieldProposerPrincipalID:
+		m.ResetProposerPrincipalID()
+		return nil
+	case ruleproposal.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case ruleproposal.FieldApproverPrincipalKind:
+		m.ResetApproverPrincipalKind()
+		return nil
+	case ruleproposal.FieldApproverPrincipalID:
+		m.ResetApproverPrincipalID()
+		return nil
+	case ruleproposal.FieldDecisionRef:
+		m.ResetDecisionRef()
+		return nil
+	case ruleproposal.FieldDecidedAt:
+		m.ResetDecidedAt()
+		return nil
+	case ruleproposal.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case ruleproposal.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case ruleproposal.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	}
+	return fmt.Errorf("unknown RuleProposal field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *RuleProposalMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *RuleProposalMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *RuleProposalMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *RuleProposalMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *RuleProposalMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *RuleProposalMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *RuleProposalMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown RuleProposal unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *RuleProposalMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown RuleProposal edge %s", name)
 }
 
 // RunAttributionMutation represents an operation that mutates the RunAttribution nodes in the graph.
@@ -146178,6 +148860,11 @@ type UsageEventMutation struct {
 	charged_group_ids       *[]string
 	appendcharged_group_ids []string
 	relocated_from_hub_id   *string
+	input_derivation        *string
+	identity_ambiguous      *bool
+	source_occurrence       *int64
+	addsource_occurrence    *int64
+	source_event_id         *string
 	clearedFields           map[string]struct{}
 	run_attribution         *string
 	clearedrun_attribution  bool
@@ -148016,6 +150703,223 @@ func (m *UsageEventMutation) ResetRelocatedFromHubID() {
 	delete(m.clearedFields, usageevent.FieldRelocatedFromHubID)
 }
 
+// SetInputDerivation sets the "input_derivation" field.
+func (m *UsageEventMutation) SetInputDerivation(s string) {
+	m.input_derivation = &s
+}
+
+// InputDerivation returns the value of the "input_derivation" field in the mutation.
+func (m *UsageEventMutation) InputDerivation() (r string, exists bool) {
+	v := m.input_derivation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInputDerivation returns the old "input_derivation" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldInputDerivation(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInputDerivation is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInputDerivation requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInputDerivation: %w", err)
+	}
+	return oldValue.InputDerivation, nil
+}
+
+// ClearInputDerivation clears the value of the "input_derivation" field.
+func (m *UsageEventMutation) ClearInputDerivation() {
+	m.input_derivation = nil
+	m.clearedFields[usageevent.FieldInputDerivation] = struct{}{}
+}
+
+// InputDerivationCleared returns if the "input_derivation" field was cleared in this mutation.
+func (m *UsageEventMutation) InputDerivationCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldInputDerivation]
+	return ok
+}
+
+// ResetInputDerivation resets all changes to the "input_derivation" field.
+func (m *UsageEventMutation) ResetInputDerivation() {
+	m.input_derivation = nil
+	delete(m.clearedFields, usageevent.FieldInputDerivation)
+}
+
+// SetIdentityAmbiguous sets the "identity_ambiguous" field.
+func (m *UsageEventMutation) SetIdentityAmbiguous(b bool) {
+	m.identity_ambiguous = &b
+}
+
+// IdentityAmbiguous returns the value of the "identity_ambiguous" field in the mutation.
+func (m *UsageEventMutation) IdentityAmbiguous() (r bool, exists bool) {
+	v := m.identity_ambiguous
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIdentityAmbiguous returns the old "identity_ambiguous" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldIdentityAmbiguous(ctx context.Context) (v *bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIdentityAmbiguous is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIdentityAmbiguous requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIdentityAmbiguous: %w", err)
+	}
+	return oldValue.IdentityAmbiguous, nil
+}
+
+// ClearIdentityAmbiguous clears the value of the "identity_ambiguous" field.
+func (m *UsageEventMutation) ClearIdentityAmbiguous() {
+	m.identity_ambiguous = nil
+	m.clearedFields[usageevent.FieldIdentityAmbiguous] = struct{}{}
+}
+
+// IdentityAmbiguousCleared returns if the "identity_ambiguous" field was cleared in this mutation.
+func (m *UsageEventMutation) IdentityAmbiguousCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldIdentityAmbiguous]
+	return ok
+}
+
+// ResetIdentityAmbiguous resets all changes to the "identity_ambiguous" field.
+func (m *UsageEventMutation) ResetIdentityAmbiguous() {
+	m.identity_ambiguous = nil
+	delete(m.clearedFields, usageevent.FieldIdentityAmbiguous)
+}
+
+// SetSourceOccurrence sets the "source_occurrence" field.
+func (m *UsageEventMutation) SetSourceOccurrence(i int64) {
+	m.source_occurrence = &i
+	m.addsource_occurrence = nil
+}
+
+// SourceOccurrence returns the value of the "source_occurrence" field in the mutation.
+func (m *UsageEventMutation) SourceOccurrence() (r int64, exists bool) {
+	v := m.source_occurrence
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceOccurrence returns the old "source_occurrence" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldSourceOccurrence(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceOccurrence is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceOccurrence requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceOccurrence: %w", err)
+	}
+	return oldValue.SourceOccurrence, nil
+}
+
+// AddSourceOccurrence adds i to the "source_occurrence" field.
+func (m *UsageEventMutation) AddSourceOccurrence(i int64) {
+	if m.addsource_occurrence != nil {
+		*m.addsource_occurrence += i
+	} else {
+		m.addsource_occurrence = &i
+	}
+}
+
+// AddedSourceOccurrence returns the value that was added to the "source_occurrence" field in this mutation.
+func (m *UsageEventMutation) AddedSourceOccurrence() (r int64, exists bool) {
+	v := m.addsource_occurrence
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearSourceOccurrence clears the value of the "source_occurrence" field.
+func (m *UsageEventMutation) ClearSourceOccurrence() {
+	m.source_occurrence = nil
+	m.addsource_occurrence = nil
+	m.clearedFields[usageevent.FieldSourceOccurrence] = struct{}{}
+}
+
+// SourceOccurrenceCleared returns if the "source_occurrence" field was cleared in this mutation.
+func (m *UsageEventMutation) SourceOccurrenceCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldSourceOccurrence]
+	return ok
+}
+
+// ResetSourceOccurrence resets all changes to the "source_occurrence" field.
+func (m *UsageEventMutation) ResetSourceOccurrence() {
+	m.source_occurrence = nil
+	m.addsource_occurrence = nil
+	delete(m.clearedFields, usageevent.FieldSourceOccurrence)
+}
+
+// SetSourceEventID sets the "source_event_id" field.
+func (m *UsageEventMutation) SetSourceEventID(s string) {
+	m.source_event_id = &s
+}
+
+// SourceEventID returns the value of the "source_event_id" field in the mutation.
+func (m *UsageEventMutation) SourceEventID() (r string, exists bool) {
+	v := m.source_event_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceEventID returns the old "source_event_id" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldSourceEventID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceEventID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceEventID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceEventID: %w", err)
+	}
+	return oldValue.SourceEventID, nil
+}
+
+// ClearSourceEventID clears the value of the "source_event_id" field.
+func (m *UsageEventMutation) ClearSourceEventID() {
+	m.source_event_id = nil
+	m.clearedFields[usageevent.FieldSourceEventID] = struct{}{}
+}
+
+// SourceEventIDCleared returns if the "source_event_id" field was cleared in this mutation.
+func (m *UsageEventMutation) SourceEventIDCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldSourceEventID]
+	return ok
+}
+
+// ResetSourceEventID resets all changes to the "source_event_id" field.
+func (m *UsageEventMutation) ResetSourceEventID() {
+	m.source_event_id = nil
+	delete(m.clearedFields, usageevent.FieldSourceEventID)
+}
+
 // SetRunAttributionID sets the "run_attribution" edge to the RunAttribution entity by id.
 func (m *UsageEventMutation) SetRunAttributionID(id string) {
 	m.run_attribution = &id
@@ -148090,7 +150994,7 @@ func (m *UsageEventMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageEventMutation) Fields() []string {
-	fields := make([]string, 0, 35)
+	fields := make([]string, 0, 39)
 	if m.hub_id != nil {
 		fields = append(fields, usageevent.FieldHubID)
 	}
@@ -148196,6 +151100,18 @@ func (m *UsageEventMutation) Fields() []string {
 	if m.relocated_from_hub_id != nil {
 		fields = append(fields, usageevent.FieldRelocatedFromHubID)
 	}
+	if m.input_derivation != nil {
+		fields = append(fields, usageevent.FieldInputDerivation)
+	}
+	if m.identity_ambiguous != nil {
+		fields = append(fields, usageevent.FieldIdentityAmbiguous)
+	}
+	if m.source_occurrence != nil {
+		fields = append(fields, usageevent.FieldSourceOccurrence)
+	}
+	if m.source_event_id != nil {
+		fields = append(fields, usageevent.FieldSourceEventID)
+	}
 	return fields
 }
 
@@ -148274,6 +151190,14 @@ func (m *UsageEventMutation) Field(name string) (ent.Value, bool) {
 		return m.ChargedGroupIds()
 	case usageevent.FieldRelocatedFromHubID:
 		return m.RelocatedFromHubID()
+	case usageevent.FieldInputDerivation:
+		return m.InputDerivation()
+	case usageevent.FieldIdentityAmbiguous:
+		return m.IdentityAmbiguous()
+	case usageevent.FieldSourceOccurrence:
+		return m.SourceOccurrence()
+	case usageevent.FieldSourceEventID:
+		return m.SourceEventID()
 	}
 	return nil, false
 }
@@ -148353,6 +151277,14 @@ func (m *UsageEventMutation) OldField(ctx context.Context, name string) (ent.Val
 		return m.OldChargedGroupIds(ctx)
 	case usageevent.FieldRelocatedFromHubID:
 		return m.OldRelocatedFromHubID(ctx)
+	case usageevent.FieldInputDerivation:
+		return m.OldInputDerivation(ctx)
+	case usageevent.FieldIdentityAmbiguous:
+		return m.OldIdentityAmbiguous(ctx)
+	case usageevent.FieldSourceOccurrence:
+		return m.OldSourceOccurrence(ctx)
+	case usageevent.FieldSourceEventID:
+		return m.OldSourceEventID(ctx)
 	}
 	return nil, fmt.Errorf("unknown UsageEvent field %s", name)
 }
@@ -148607,6 +151539,34 @@ func (m *UsageEventMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRelocatedFromHubID(v)
 		return nil
+	case usageevent.FieldInputDerivation:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInputDerivation(v)
+		return nil
+	case usageevent.FieldIdentityAmbiguous:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIdentityAmbiguous(v)
+		return nil
+	case usageevent.FieldSourceOccurrence:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceOccurrence(v)
+		return nil
+	case usageevent.FieldSourceEventID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceEventID(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent field %s", name)
 }
@@ -148642,6 +151602,9 @@ func (m *UsageEventMutation) AddedFields() []string {
 	if m.addproducer_seq != nil {
 		fields = append(fields, usageevent.FieldProducerSeq)
 	}
+	if m.addsource_occurrence != nil {
+		fields = append(fields, usageevent.FieldSourceOccurrence)
+	}
 	return fields
 }
 
@@ -148668,6 +151631,8 @@ func (m *UsageEventMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedReportedCostMicros()
 	case usageevent.FieldProducerSeq:
 		return m.AddedProducerSeq()
+	case usageevent.FieldSourceOccurrence:
+		return m.AddedSourceOccurrence()
 	}
 	return nil, false
 }
@@ -148740,6 +151705,13 @@ func (m *UsageEventMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddProducerSeq(v)
 		return nil
+	case usageevent.FieldSourceOccurrence:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSourceOccurrence(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent numeric field %s", name)
 }
@@ -148804,6 +151776,18 @@ func (m *UsageEventMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(usageevent.FieldRelocatedFromHubID) {
 		fields = append(fields, usageevent.FieldRelocatedFromHubID)
+	}
+	if m.FieldCleared(usageevent.FieldInputDerivation) {
+		fields = append(fields, usageevent.FieldInputDerivation)
+	}
+	if m.FieldCleared(usageevent.FieldIdentityAmbiguous) {
+		fields = append(fields, usageevent.FieldIdentityAmbiguous)
+	}
+	if m.FieldCleared(usageevent.FieldSourceOccurrence) {
+		fields = append(fields, usageevent.FieldSourceOccurrence)
+	}
+	if m.FieldCleared(usageevent.FieldSourceEventID) {
+		fields = append(fields, usageevent.FieldSourceEventID)
 	}
 	return fields
 }
@@ -148875,6 +151859,18 @@ func (m *UsageEventMutation) ClearField(name string) error {
 		return nil
 	case usageevent.FieldRelocatedFromHubID:
 		m.ClearRelocatedFromHubID()
+		return nil
+	case usageevent.FieldInputDerivation:
+		m.ClearInputDerivation()
+		return nil
+	case usageevent.FieldIdentityAmbiguous:
+		m.ClearIdentityAmbiguous()
+		return nil
+	case usageevent.FieldSourceOccurrence:
+		m.ClearSourceOccurrence()
+		return nil
+	case usageevent.FieldSourceEventID:
+		m.ClearSourceEventID()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent nullable field %s", name)
@@ -148988,6 +151984,18 @@ func (m *UsageEventMutation) ResetField(name string) error {
 		return nil
 	case usageevent.FieldRelocatedFromHubID:
 		m.ResetRelocatedFromHubID()
+		return nil
+	case usageevent.FieldInputDerivation:
+		m.ResetInputDerivation()
+		return nil
+	case usageevent.FieldIdentityAmbiguous:
+		m.ResetIdentityAmbiguous()
+		return nil
+	case usageevent.FieldSourceOccurrence:
+		m.ResetSourceOccurrence()
+		return nil
+	case usageevent.FieldSourceEventID:
+		m.ResetSourceEventID()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent field %s", name)

@@ -43,6 +43,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
+	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -116,9 +117,9 @@ type KubernetesRuntime struct {
 
 	// HomeStorageBackend records the configured home storage backend for
 	// broker capability checks (e.g. HomeStorageNFS). Plain pods leave it
-	// empty or "local". Note: currently populated by factory.go build() from
-	// global settings (flat-host NewKubernetesRuntimeFromClient leaves it
-	// empty and fails safe to unavailable), and Kubernetes ResolveDirs also
+	// empty or "local". Populated by NewKubernetesRuntimeFromClient (covering
+	// both GetRuntime and flat-host construction) from global settings via
+	// config.VersionedSettings.ResolveHomeStorage; Kubernetes ResolveDirs also
 	// requires an NFS workspace mount for broker-local home resolution.
 	HomeStorageBackend string
 
@@ -891,6 +892,15 @@ func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName 
 		}
 	}
 
+	// Create dedicated K8s Secret for project SSH git key material (tmpfs-backed
+	// Secret volume, following the divertGitCredential / createAuthFileSecret
+	// pattern; design §3.9.4, D10(a)).
+	if hasGitSSH(config.GitSSH) {
+		if err := r.createGitSSHSecretWithHooks(ctx, namespace, config.Name, config.GitSSH, config.Labels, hooks); err != nil {
+			return "", fmt.Errorf("failed to create git ssh secret: %w", err)
+		}
+	}
+
 	// Create PVCs for shared directories (project-scoped, reused across agents)
 	if len(config.SharedDirs) > 0 {
 		if err := r.createSharedDirPVCs(ctx, namespace, config); err != nil {
@@ -1623,9 +1633,11 @@ func toStringInterfaceMap(m map[string]string) map[string]interface{} {
 // (k8sAgentObjectNames, ptone/scion#3101), which this does not reach; the
 // no-run Delete also removes the per-run objects of the pod's own run.
 func (r *KubernetesRuntime) cleanupAgentSecrets(ctx context.Context, namespace, agentName string) {
+	fixed := k8sAgentObjectNames(agentName, "")
 	secretNames := []string{
-		fmt.Sprintf("scion-agent-%s", agentName), // env/file secrets (createAgentSecret)
-		fmt.Sprintf("scion-auth-%s", agentName),  // ResolvedAuth files (createAuthFileSecret)
+		fixed.Secret, // env/file secrets (createAgentSecret)
+		fixed.Auth,   // ResolvedAuth files (createAuthFileSecret)
+		fixed.GitSSH, // project SSH git key (createGitSSHSecretWithHooks)
 	}
 	for _, name := range secretNames {
 		if err := r.Client.Clientset.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !k8serrors.IsNotFound(err) {
@@ -1648,15 +1660,16 @@ func (r *KubernetesRuntime) cleanupAgentSecrets(ctx context.Context, namespace, 
 // Per-agent object name prefixes. Each is followed by the agent's pod name
 // (see createAgentSecret, createAuthFileSecret, createSecretProviderClass).
 const (
-	agentSecretPrefix     = "scion-agent-"
-	agentAuthSecretPrefix = "scion-auth-"
+	agentSecretPrefix       = "scion-agent-"
+	agentAuthSecretPrefix   = "scion-auth-"
+	agentGitSSHSecretPrefix = "scion-git-ssh-"
 )
 
 // podNameForAgentObject returns the pod name a per-agent Secret or
 // SecretProviderClass belongs to, derived from its deterministic name, and
 // false when the name is not a per-agent object name.
 func podNameForAgentObject(objectName string) (string, bool) {
-	for _, prefix := range []string{agentSecretPrefix, agentAuthSecretPrefix} {
+	for _, prefix := range []string{agentSecretPrefix, agentAuthSecretPrefix, agentGitSSHSecretPrefix} {
 		if pod, ok := strings.CutPrefix(objectName, prefix); ok && pod != "" {
 			return pod, true
 		}
@@ -1950,6 +1963,56 @@ func (r *KubernetesRuntime) createAuthFileSecretWithHooks(ctx context.Context, n
 	}
 	if err != nil {
 		return fmt.Errorf("failed to create auth secret: %w", err)
+	}
+	hooks.created(api.ResourceHandle{Kind: api.ResourceKindSecret, Namespace: namespace, Name: secretName, UID: string(created.UID)})
+	return nil
+}
+
+// createGitSSHSecretWithHooks creates a dedicated per-agent Kubernetes Secret
+// holding the project's SSH git key material (id, known_hosts, remote) so
+// kubelet mounts it into the pod on a tmpfs-backed Secret volume.
+func (r *KubernetesRuntime) createGitSSHSecretWithHooks(ctx context.Context, namespace, agentName string, gitSSH *api.ProvisionGitSSH, labels map[string]string, hooks launchHooks) error {
+	runID := labels[api.LabelRunID]
+	secretName := k8sAgentObjectNames(agentName, runID).GitSSH
+	keyBytes := []byte(gitSSH.Key)
+	if len(keyBytes) > 0 && keyBytes[len(keyBytes)-1] != '\n' {
+		keyBytes = append(keyBytes, '\n')
+	}
+	khBytes := []byte(gitSSH.KnownHosts)
+	if len(khBytes) > 0 && khBytes[len(khBytes)-1] != '\n' {
+		khBytes = append(khBytes, '\n')
+	}
+	data := map[string][]byte{
+		stagedsecrets.GitSSHKeyFile:        keyBytes,
+		stagedsecrets.GitSSHKnownHostsFile: khBytes,
+	}
+	if remote := strings.TrimSpace(gitSSH.Remote); remote != "" {
+		data[stagedsecrets.GitSSHRemoteFile] = []byte(remote + "\n")
+	}
+
+	secretLabels := launchChildLabels(agentName, labels)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        secretName,
+			Namespace:   namespace,
+			Labels:      secretLabels,
+			Annotations: r.objectAnnotations(ctx, agentName, runID),
+		},
+		Data: data,
+	}
+
+	if err := hooks.checkpoint(ctx, CheckpointStepSecrets); err != nil {
+		return err
+	}
+	created, err := r.Client.Clientset.CoreV1().Secrets(namespace).Create(ctx, secret, metav1.CreateOptions{})
+	if k8serrors.IsAlreadyExists(err) {
+		if rerr := r.replaceExistingAgentObject(ctx, api.ResourceKindSecret, namespace, secretName, labels[api.LabelRunID]); rerr != nil {
+			return fmt.Errorf("failed to create git ssh secret: %w", rerr)
+		}
+		created, err = r.Client.Clientset.CoreV1().Secrets(namespace).Create(ctx, secret, metav1.CreateOptions{})
+	}
+	if err != nil {
+		return fmt.Errorf("failed to create git ssh secret: %w", err)
 	}
 	hooks.created(api.ResourceHandle{Kind: api.ResourceKindSecret, Namespace: namespace, Name: secretName, UID: string(created.UID)})
 	return nil
@@ -2483,6 +2546,42 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 		}
 	}
 
+	// Project SSH git key material is mounted from a dedicated Secret volume
+	// (tmpfs-backed by kubelet). Secret volume files are owned by root:<fsGroup>
+	// while the pod runs as non-root RunAsUser (1000), so id uses mode 0440
+	// (readable via fsGroup, world-unreadable; accepted by OpenSSH because the
+	// file owner uid 0 differs from the agent uid 1000) and known_hosts/remote
+	// use mode 0444.
+	if hasGitSSH(config.GitSSH) {
+		keyMode := int32(0o440)
+		pubMode := int32(0o444)
+		gitSSHItems := []corev1.KeyToPath{
+			{Key: stagedsecrets.GitSSHKeyFile, Path: stagedsecrets.GitSSHKeyFile, Mode: &keyMode},
+			{Key: stagedsecrets.GitSSHKnownHostsFile, Path: stagedsecrets.GitSSHKnownHostsFile, Mode: &pubMode},
+		}
+		if strings.TrimSpace(config.GitSSH.Remote) != "" {
+			gitSSHItems = append(gitSSHItems, corev1.KeyToPath{
+				Key:  stagedsecrets.GitSSHRemoteFile,
+				Path: stagedsecrets.GitSSHRemoteFile,
+				Mode: &pubMode,
+			})
+		}
+		extraVolumes = append(extraVolumes, corev1.Volume{
+			Name: k8sGitSSHVolume,
+			VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{
+					SecretName: objectNames.GitSSH,
+					Items:      gitSSHItems,
+				},
+			},
+		})
+		extraVolumeMounts = append(extraVolumeMounts, corev1.VolumeMount{
+			Name:      k8sGitSSHVolume,
+			MountPath: k8sGitSSHDir,
+			ReadOnly:  true,
+		})
+	}
+
 	// Inject GCP telemetry credential path if the well-known secret is present
 	if credPath := findGCPTelemetryCredentialPath(config.ResolvedSecrets, containerHome); credPath != "" {
 		// NFS-home pods point at the staged file rather than its home link.
@@ -2595,6 +2694,11 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 	// the winning provenance of the entries emitted above.
 	if marker := withheld.Marker(); marker != "" {
 		envVars = append(envVars, corev1.EnvVar{Name: envpolicy.HookWithheldEnvVar, Value: marker})
+	}
+	// Emit runtime-owned SCION_GIT_SSH_DIR after the reservedAgentEnvName drop
+	// so no caller or secret env can spoof it.
+	if hasGitSSH(config.GitSSH) {
+		envVars = append(envVars, corev1.EnvVar{Name: stagedsecrets.GitSSHDirEnv, Value: k8sGitSSHDir})
 	}
 
 	// Determine image pull policy
@@ -2937,6 +3041,20 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 			initEnv = append(initEnv, corev1.EnvVar{
 				Name:      provision.GitTokenEnv,
 				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &ref},
+			})
+		}
+		// Mount the dedicated project SSH git key Secret volume into the
+		// cloning init container so sciontool provision can authenticate
+		// bound SSH clones without writing key material to persistent storage.
+		if hasGitSSH(config.GitSSH) && initGitClone != nil && initGitClone.URL != "" {
+			initVolumeMounts = append(initVolumeMounts, corev1.VolumeMount{
+				Name:      k8sGitSSHVolume,
+				MountPath: k8sGitSSHDir,
+				ReadOnly:  true,
+			})
+			initEnv = append(initEnv, corev1.EnvVar{
+				Name:  stagedsecrets.GitSSHDirEnv,
+				Value: k8sGitSSHDir,
 			})
 		}
 		if len(sharedDirPairs) > 0 {

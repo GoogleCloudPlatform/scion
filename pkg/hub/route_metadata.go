@@ -512,6 +512,13 @@ var routeMetadataTable = map[string]RouteMetadata{
 		// embedded-broker form is session-only.
 		Permission: "project.create", Resource: "project", Action: "create",
 	},
+	"/api/v1/projects/import": {
+		Pattern: "/api/v1/projects/import", RouteID: "projects.import",
+		Classification: RoutePolicy,
+		// Import checks project.create + owner grant (handleProjectImport)
+		// behind the project.template_bundles experiment.
+		Permission: "project.create", Resource: "project", Action: "create",
+	},
 	"/api/v1/projects/": {
 		Pattern: "/api/v1/projects/", RouteID: "projects.byId",
 		Classification: RoutePolicy,
@@ -984,7 +991,12 @@ var routeMetadataTable = map[string]RouteMetadata{
 	"/api/v1/admin/federated-workloads": {
 		Pattern: "/api/v1/admin/federated-workloads", RouteID: "admin.federatedWorkloads",
 		Classification: RouteHubAdmin,
-		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+	},
+	"/api/v1/admin/federated-workloads/": {
+		Pattern: "/api/v1/admin/federated-workloads/", RouteID: "admin.federatedWorkloads.byId",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
 	},
 	"/api/v1/admin/users/invite/bulk": {
 		Pattern: "/api/v1/admin/users/invite/bulk", RouteID: "admin.users.invite.bulk",
@@ -1474,7 +1486,7 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 
 	// -------------------------------------------------------------------------
-	// Hub admin: Jira Cloud integration (ptone/scion#10054, Phase A1)
+	// Hub admin: Jira Cloud integration (ptone/scion#10054, Phases A1-A2)
 	// -------------------------------------------------------------------------
 	"GET /api/v1/jira": {
 		Pattern: "GET /api/v1/jira", RouteID: "jira.config.read",
@@ -1489,6 +1501,35 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 	"POST /api/v1/jira/webhook-secret/rotate": {
 		Pattern: "POST /api/v1/jira/webhook-secret/rotate", RouteID: "jira.webhookSecret.rotate",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"GET /api/v1/jira/service-accounts": {
+		Pattern: "GET /api/v1/jira/service-accounts", RouteID: "jira.serviceAccounts.list",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.read", Resource: "hub", Action: "read",
+	},
+	"POST /api/v1/jira/service-accounts": {
+		Pattern: "POST /api/v1/jira/service-accounts", RouteID: "jira.serviceAccounts.create",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"PUT /api/v1/jira/service-accounts/{id}": {
+		Pattern: "PUT /api/v1/jira/service-accounts/{id}", RouteID: "jira.serviceAccounts.update",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"DELETE /api/v1/jira/service-accounts/{id}": {
+		Pattern: "DELETE /api/v1/jira/service-accounts/{id}", RouteID: "jira.serviceAccounts.delete",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"POST /api/v1/jira/service-accounts/{id}/verify": {
+		Pattern: "POST /api/v1/jira/service-accounts/{id}/verify", RouteID: "jira.serviceAccounts.verify",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
 		SessionOnly: authzop.ReasonCredentialManagement,

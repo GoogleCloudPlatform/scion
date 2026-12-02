@@ -330,6 +330,20 @@ export const ARTIFACT_REVIEW_EDITOR_FLAG = 'web.artifact_review_editor';
 export const ATTACHMENT_ARTIFACTS_FLAG = 'hub.attachment_artifacts';
 
 /**
+ * Native chat emoji reactions (web.chat_reactions, ptone/scion#1039):
+ * shows reaction chips under messages and the add-reaction toolbar picker.
+ * Presentation only: the hub enforces the experiment on all reaction routes,
+ * read enrichment, and history rows (404 experiment_disabled while off).
+ * Default OFF.
+ */
+export const CHAT_REACTIONS_FLAG = 'web.chat_reactions';
+
+/** Whether native chat emoji reactions UI is enabled in this session. */
+export function chatReactionsEnabled(): boolean {
+  return isFeatureEnabled(CHAT_REACTIONS_FLAG);
+}
+
+/**
  * Chat message retention (hub.chat_retention): the Chat retention panel in
  * Admin > Server Config and the history divider at the top of a thread
  * whose older messages the retention policy removed. Presentation only: the
@@ -559,6 +573,20 @@ export const NEVER_SUSPEND_FLAG = 'lifecycle.never_suspend';
 /** Whether Never-suspend UI surfaces are enabled in this session. */
 export function neverSuspendEnabled(): boolean {
   return isFeatureEnabled(NEVER_SUSPEND_FLAG);
+}
+
+/**
+ * Project SSH git keys (git.project_ssh_key, ptone/scion#1421):
+ * shows the Project -> Settings -> Git access card for SSH deploy keys and
+ * pinned known_hosts, and the SSH remote hint on project creation. Presentation
+ * only: the hub enforces git.project_ssh_key on /api/v1/projects/{id}/git/*
+ * (404 while off) and on SSH git operations. Default OFF.
+ */
+export const PROJECT_SSH_KEY_FLAG = 'git.project_ssh_key';
+
+/** Whether project SSH git key UI surfaces are enabled in this session. */
+export function projectSshKeyEnabled(): boolean {
+  return isFeatureEnabled(PROJECT_SSH_KEY_FLAG);
 }
 
 /**

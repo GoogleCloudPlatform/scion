@@ -131,6 +131,7 @@ var pendingNonRouteRows = map[string]string{
 	"secret.deliver":          "decision rules exist; no production path requests it yet (ptone/scion#4171)",
 	"env_var.deliver":         "decision rules exist; no production path requests it yet (ptone/scion#4171)",
 	"skill_injection.deliver": "decision rules exist; no production path requests it yet (ptone/scion#4171)",
+	"rule.author_direct":      "registered for custom-role grantability; inert until direct rule authoring enforcement lands (ptone/scion#10464)",
 }
 
 // parseNonTestGoFiles parses the non-test Go files in dir.
@@ -161,8 +162,8 @@ func parseNonTestGoFiles(dir string) ([]*ast.File, error) {
 // nonRouteCallSites maps a registry row ID to the functions that check it.
 var nonRouteCallSites = map[string][]permissionCallSite{
 	"agent.message": {
-		{"authorize_message.go", "AuthzService.uatMessageGate"},
-		{"authorize_message.go", "AuthzService.messageAncestorProjectAccess"},
+		{"authz_message_gates.go", "AuthzService.uatMessageGate"},
+		{"authz_message_gates.go", "AuthzService.messageAncestorProjectAccess"},
 		{"authorize_message.go", "Server.authorizeUserToAgent"},
 	},
 	"hub.auth_reset.execute": {{"agent_scope_reissue.go", "Server.authorizeScopeReissue"}},
@@ -177,6 +178,8 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 		{"handlers_access_constraints.go", "Server.canReadConstraintAudit"},
 	},
 	"project.clone":       {{"project_clone.go", "Server.handleProjectClone"}},
+	"project.export":      {{"project_export_handlers.go", "Server.authorizeProjectExport"}},
+	"project.import":      {{"project_import_handlers.go", "Server.authorizeProjectBundleImport"}},
 	"agent.status_update": {{"handlers_agent_lifecycle.go", "Server.updateAgentStatus"}},
 	"project.secret_read": {
 		{"material_runtime.go", "Server.materialRuntimePrecheckAllowViewer"},
@@ -202,7 +205,7 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 		{"authz_resource_parent_ceiling.go", "AuthzService.decideStoredAgentServiceAccountUse"},
 	},
 	"github_trigger.comment": {
-		{"trigger_authz.go", "Server.authorizeGitHubCommentAuthoringPermission"},
+		{"action_github_comment.go", "Server.authorizeGitHubCommentAuthoringPermission"},
 		{"action_github_comment.go", "Server.authorizeGitHubCommentFire"},
 	},
 }

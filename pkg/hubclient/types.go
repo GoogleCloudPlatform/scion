@@ -33,6 +33,7 @@ type Agent struct {
 	HarnessAuth        string            `json:"harnessAuth,omitempty"`
 	ProjectID          string            `json:"projectId,omitempty"`
 	Project            string            `json:"project,omitempty"`
+	ProjectSlug        string            `json:"projectSlug,omitempty"`
 	Labels             map[string]string `json:"labels,omitempty"`
 	Annotations        map[string]string `json:"annotations,omitempty"`
 	Phase              string            `json:"phase,omitempty"`    // Lifecycle phase (created, provisioning, running, stopped, error)
@@ -531,6 +532,10 @@ type BrokerCapabilities struct {
 	// (ptone/scion#9549; store.BrokerCapabilities.HubGHCredentialRef is its
 	// counterpart).
 	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
+	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
+	// the broker resolves directly (ptone/scion#1421;
+	// store.BrokerCapabilities.SCMSkillProviders is its counterpart).
+	SCMSkillProviders []string `json:"scmSkillProviders,omitempty"`
 	// ReprovisionEmptyPerAgent indicates the broker's reprovision reuses an
 	// empty-per-agent workspace in place
 	// (store.BrokerCapabilities.ReprovisionEmptyPerAgent is its counterpart).
@@ -585,6 +590,14 @@ type BrokerCapabilities struct {
 	// older broker. Sent only on the heartbeat
 	// (store.BrokerCapabilities.WITargetsV1 is its counterpart).
 	WITargetsV1 bool `json:"wiTargetsV1,omitempty"`
+	// GitSSHKey indicates the broker supports ProvisionGitSSH over dispatch
+	// (store.BrokerCapabilities.GitSSHKey is its counterpart).
+	GitSSHKey bool `json:"gitSshKey,omitempty"`
+	// CaptureHold indicates the broker honours the captureHold delete query
+	// parameter and retains agent files with 409 capture_pending when
+	// unshipped trajectory capture remains (ptone/scion#10610;
+	// store.BrokerCapabilities.CaptureHold is its counterpart).
+	CaptureHold bool `json:"captureHold,omitempty"`
 	// NodeImageRegistry is the broker's SCION_IMAGE_REGISTRY, the node env
 	// layer of image_registry that beats every settings value for agents
 	// this broker runs (ptone/scion#3916). It is a node configuration value
@@ -676,16 +689,18 @@ type TemplateFile struct {
 
 // User represents a user from the Hub API.
 type User struct {
-	ID            string           `json:"id"`
-	Email         string           `json:"email"`
-	DisplayName   string           `json:"displayName"`
-	AvatarURL     string           `json:"avatarUrl,omitempty"`
-	Role          string           `json:"role"`
-	Status        string           `json:"status"`
-	PrincipalKind string           `json:"principalKind,omitempty"`
-	Preferences   *UserPreferences `json:"preferences,omitempty"`
-	Created       time.Time        `json:"created"`
-	LastLogin     time.Time        `json:"lastLogin,omitzero"`
+	ID              string           `json:"id"`
+	Email           string           `json:"email"`
+	DisplayName     string           `json:"displayName"`
+	AvatarURL       string           `json:"avatarUrl,omitempty"`
+	Role            string           `json:"role"`
+	Status          string           `json:"status"`
+	PrincipalKind   string           `json:"principalKind,omitempty"`
+	CredentialKind  string           `json:"credentialKind,omitempty"`
+	CredentialScope string           `json:"credentialScope,omitempty"`
+	Preferences     *UserPreferences `json:"preferences,omitempty"`
+	Created         time.Time        `json:"created"`
+	LastLogin       time.Time        `json:"lastLogin,omitzero"`
 }
 
 // UserPreferences holds user preferences.

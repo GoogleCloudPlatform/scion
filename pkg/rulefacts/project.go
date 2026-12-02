@@ -188,20 +188,33 @@ func boundBody(m MessageFacts) (string, int64, bool) {
 }
 
 func projectMessage(m MessageFacts, scope Scope, visibleEnd *End) map[string]any {
-	body, origBytes, truncated := boundBody(m)
+	var (
+		body      string
+		origBytes int64
+		truncated bool
+	)
+	if m.Kind != KindReaction {
+		body, origBytes, truncated = boundBody(m)
+	}
 
 	out := map[string]any{
 		"kind":             string(m.Kind),
 		"type":             m.Type,
 		"origin":           string(m.Origin),
-		"body":             body,
 		"bytes":            origBytes,
 		"body_truncated":   truncated,
-		"body_source":      string(m.BodySource),
 		"has_choices":      m.HasChoices,
 		"urgent":           m.Urgent,
 		"attachment_count": m.AttachmentCount,
 		"artifact_count":   m.ArtifactCount,
+	}
+
+	// Amendment A4 §1.2: for kind == "reaction", message.body and
+	// message.body_source are ABSENT in every scope so hub fallback text
+	// ("<Actor> reacted 👍") can never leak the reactor's name into policy_in.
+	if m.Kind != KindReaction {
+		out["body"] = body
+		out["body_source"] = string(m.BodySource)
 	}
 
 	// Persisted-only fields: present ONLY in trigger_chat (v1 §3.2a, §3.4).
@@ -220,7 +233,22 @@ func projectMessage(m MessageFacts, scope Scope, visibleEnd *End) map[string]any
 	if m.Kind == KindEvent && m.Event != nil {
 		out["event"] = projectEvent(*m.Event, scope, visibleEnd)
 	}
-	if m.Interaction != nil && validInteractionKinds[m.Interaction.Kind] {
+	if m.Kind == KindReaction && m.Reaction != nil && validReactionTypes[m.Reaction.Type] {
+		rx := map[string]any{
+			"type": string(m.Reaction.Type),
+		}
+		if m.Reaction.Emoji != "" {
+			rx["emoji"] = m.Reaction.Emoji
+		}
+		if m.Reaction.EmojiName != "" {
+			rx["emoji_name"] = m.Reaction.EmojiName
+		}
+		if m.Reaction.TargetMessageID != "" {
+			rx["target_message_id"] = m.Reaction.TargetMessageID
+		}
+		out["reaction"] = rx
+	}
+	if m.Kind != KindReaction && m.Interaction != nil && validInteractionKinds[m.Interaction.Kind] {
 		out["interaction"] = map[string]any{
 			"kind":  string(m.Interaction.Kind),
 			"count": m.Interaction.Count,

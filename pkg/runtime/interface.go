@@ -130,15 +130,19 @@ type RunConfig struct {
 	// volume sources and targets) refuses blocked GitHub token env keys in addition
 	// to server-reserved names.
 	GitHubTokenInstallationOnly bool
-	NoAuth                      bool
-	NoAuthMessage               string
-	NoAuthCommand               string
-	Debug                       bool
-	MetadataInterception        bool     // Configure runtime-managed iptables metadata server interception via netns-setup sidecar
-	ExtraHosts                  []string // Extra /etc/hosts entries (e.g. "host.docker.internal:host-gateway")
-	NetworkMode                 string   // Container network mode (e.g. "host" for --network=host)
-	Project                     string   // Project name (e.g., "global" or "my-project")
-	ProjectID                   string   // Project ID (e.g., "550e8400-e29b-41d4-a716-446655440000")
+	// GitSSH carries the project's verified SSH key and pinned known_hosts from
+	// api.StartOptions.GitSSH for in-container staging (host tmpfs bind-mount /
+	// Kubernetes Secret volume; design §3.9.4). Held in memory only.
+	GitSSH               *api.ProvisionGitSSH `json:"-"`
+	NoAuth               bool
+	NoAuthMessage        string
+	NoAuthCommand        string
+	Debug                bool
+	MetadataInterception bool     // Configure runtime-managed iptables metadata server interception via netns-setup sidecar
+	ExtraHosts           []string // Extra /etc/hosts entries (e.g. "host.docker.internal:host-gateway")
+	NetworkMode          string   // Container network mode (e.g. "host" for --network=host)
+	Project              string   // Project name (e.g., "global" or "my-project")
+	ProjectID            string   // Project ID (e.g., "550e8400-e29b-41d4-a716-446655440000")
 
 	// PrivateGitConfigSource is the host path to the per-agent private copy of
 	// the repository's .git/config, seeded by the broker into the agent's
@@ -326,6 +330,12 @@ type RunConfig struct {
 	// harness-config's auth-candidate keys), even when nothing else set
 	// them.
 	SuppressedFallbackKeys []string
+
+	// Internal runtime-only staging fields (not part of the caller contract).
+	// gitSSHHostStagingDir is the broker-host tmpfs directory populated by
+	// Docker/Podman Run and bind-mounted read-only into the container so the
+	// private key never enters argv or container env.
+	gitSSHHostStagingDir string
 }
 
 // Checkpoint step names a runtime passes to RunConfig.Checkpoint (design

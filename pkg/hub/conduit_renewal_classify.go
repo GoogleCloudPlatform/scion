@@ -29,9 +29,15 @@ const (
 	// minted or forwarded, the stream is not closed, and it ends at its
 	// current deadline. Every error not classified otherwise is this.
 	ConduitRenewalUnavailable ConduitRenewalOutcome = iota
-	// ConduitRenewalDeny: an authorization refusal. The leaf holder closes
-	// the stream with 4401 authz_expired.
+	// ConduitRenewalDeny: an authentication or binding refusal (inactive
+	// principal, session binding mismatch, or grant verification failure).
+	// The leaf holder closes the stream with 4401 authz_expired.
 	ConduitRenewalDeny
+	// ConduitRenewalForbidden: the principal is still authenticated, but no
+	// longer holds permission for the stream (e.g. role downgrade, scope
+	// restriction, or project mismatch). The leaf holder closes the stream
+	// with 4403 forbidden.
+	ConduitRenewalForbidden
 	// ConduitRenewalTargetGone: the agent no longer exists. The leaf
 	// holder closes the stream with 4404 target_not_found.
 	ConduitRenewalTargetGone
@@ -42,6 +48,8 @@ func (o ConduitRenewalOutcome) String() string {
 	switch o {
 	case ConduitRenewalDeny:
 		return "deny"
+	case ConduitRenewalForbidden:
+		return "forbidden"
 	case ConduitRenewalTargetGone:
 		return "target_gone"
 	default:
@@ -81,10 +89,12 @@ var conduitRenewalDenyGrantErrors = []error{
 //   - unavailable, before any deny: authorization could not be evaluated
 //     (a store or key-set read failed), even when the error also reads as a
 //     refusal;
-//   - deny: authorization denied (including an inactive principal and a
-//     project mismatch), a relay-presented grant naming another principal
-//     than the stream's session (errConduitRenewalSessionBinding), or a
-//     verification result in conduitRenewalDenyGrantErrors;
+//   - deny (4401): an inactive principal, a relay-presented grant naming
+//     another principal than the stream's session
+//     (errConduitRenewalSessionBinding), or a verification result in
+//     conduitRenewalDenyGrantErrors;
+//   - forbidden (4403): the principal is still valid, but no longer holds
+//     permission (errConduitForbidden, including a project mismatch);
 //   - unavailable: everything else, including an inconsistent placement, a
 //     validly signed grant whose via or stream is missing or outside the
 //     origin table, a signing key past its not_after (reported only for an
@@ -97,9 +107,10 @@ func ClassifyConduitRenewal(err error) ConduitRenewalOutcome {
 		return ConduitRenewalTargetGone
 	case errors.Is(err, errConduitAuthzUnavailable):
 		return ConduitRenewalUnavailable
-	case errors.Is(err, errConduitForbidden), errors.Is(err, errConduitPrincipalInactive),
-		errors.Is(err, errConduitRenewalSessionBinding):
+	case errors.Is(err, errConduitPrincipalInactive), errors.Is(err, errConduitRenewalSessionBinding):
 		return ConduitRenewalDeny
+	case errors.Is(err, errConduitForbidden):
+		return ConduitRenewalForbidden
 	}
 	for _, deny := range conduitRenewalDenyGrantErrors {
 		if errors.Is(err, deny) {

@@ -411,6 +411,62 @@ func (_c *UsageEventCreate) SetNillableRelocatedFromHubID(v *string) *UsageEvent
 	return _c
 }
 
+// SetInputDerivation sets the "input_derivation" field.
+func (_c *UsageEventCreate) SetInputDerivation(v string) *UsageEventCreate {
+	_c.mutation.SetInputDerivation(v)
+	return _c
+}
+
+// SetNillableInputDerivation sets the "input_derivation" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableInputDerivation(v *string) *UsageEventCreate {
+	if v != nil {
+		_c.SetInputDerivation(*v)
+	}
+	return _c
+}
+
+// SetIdentityAmbiguous sets the "identity_ambiguous" field.
+func (_c *UsageEventCreate) SetIdentityAmbiguous(v bool) *UsageEventCreate {
+	_c.mutation.SetIdentityAmbiguous(v)
+	return _c
+}
+
+// SetNillableIdentityAmbiguous sets the "identity_ambiguous" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableIdentityAmbiguous(v *bool) *UsageEventCreate {
+	if v != nil {
+		_c.SetIdentityAmbiguous(*v)
+	}
+	return _c
+}
+
+// SetSourceOccurrence sets the "source_occurrence" field.
+func (_c *UsageEventCreate) SetSourceOccurrence(v int64) *UsageEventCreate {
+	_c.mutation.SetSourceOccurrence(v)
+	return _c
+}
+
+// SetNillableSourceOccurrence sets the "source_occurrence" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableSourceOccurrence(v *int64) *UsageEventCreate {
+	if v != nil {
+		_c.SetSourceOccurrence(*v)
+	}
+	return _c
+}
+
+// SetSourceEventID sets the "source_event_id" field.
+func (_c *UsageEventCreate) SetSourceEventID(v string) *UsageEventCreate {
+	_c.mutation.SetSourceEventID(v)
+	return _c
+}
+
+// SetNillableSourceEventID sets the "source_event_id" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableSourceEventID(v *string) *UsageEventCreate {
+	if v != nil {
+		_c.SetSourceEventID(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *UsageEventCreate) SetID(v uuid.UUID) *UsageEventCreate {
 	_c.mutation.SetID(v)
@@ -788,6 +844,22 @@ func (_c *UsageEventCreate) createSpec() (*UsageEvent, *sqlgraph.CreateSpec) {
 		_spec.SetField(usageevent.FieldRelocatedFromHubID, field.TypeString, value)
 		_node.RelocatedFromHubID = &value
 	}
+	if value, ok := _c.mutation.InputDerivation(); ok {
+		_spec.SetField(usageevent.FieldInputDerivation, field.TypeString, value)
+		_node.InputDerivation = &value
+	}
+	if value, ok := _c.mutation.IdentityAmbiguous(); ok {
+		_spec.SetField(usageevent.FieldIdentityAmbiguous, field.TypeBool, value)
+		_node.IdentityAmbiguous = &value
+	}
+	if value, ok := _c.mutation.SourceOccurrence(); ok {
+		_spec.SetField(usageevent.FieldSourceOccurrence, field.TypeInt64, value)
+		_node.SourceOccurrence = &value
+	}
+	if value, ok := _c.mutation.SourceEventID(); ok {
+		_spec.SetField(usageevent.FieldSourceEventID, field.TypeString, value)
+		_node.SourceEventID = &value
+	}
 	if nodes := _c.mutation.RunAttributionIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -978,6 +1050,18 @@ func (u *UsageEventUpsertOne) UpdateNewValues() *UsageEventUpsertOne {
 		}
 		if _, exists := u.create.mutation.RelocatedFromHubID(); exists {
 			s.SetIgnore(usageevent.FieldRelocatedFromHubID)
+		}
+		if _, exists := u.create.mutation.InputDerivation(); exists {
+			s.SetIgnore(usageevent.FieldInputDerivation)
+		}
+		if _, exists := u.create.mutation.IdentityAmbiguous(); exists {
+			s.SetIgnore(usageevent.FieldIdentityAmbiguous)
+		}
+		if _, exists := u.create.mutation.SourceOccurrence(); exists {
+			s.SetIgnore(usageevent.FieldSourceOccurrence)
+		}
+		if _, exists := u.create.mutation.SourceEventID(); exists {
+			s.SetIgnore(usageevent.FieldSourceEventID)
 		}
 	}))
 	return u
@@ -1297,6 +1381,18 @@ func (u *UsageEventUpsertBulk) UpdateNewValues() *UsageEventUpsertBulk {
 			}
 			if _, exists := b.mutation.RelocatedFromHubID(); exists {
 				s.SetIgnore(usageevent.FieldRelocatedFromHubID)
+			}
+			if _, exists := b.mutation.InputDerivation(); exists {
+				s.SetIgnore(usageevent.FieldInputDerivation)
+			}
+			if _, exists := b.mutation.IdentityAmbiguous(); exists {
+				s.SetIgnore(usageevent.FieldIdentityAmbiguous)
+			}
+			if _, exists := b.mutation.SourceOccurrence(); exists {
+				s.SetIgnore(usageevent.FieldSourceOccurrence)
+			}
+			if _, exists := b.mutation.SourceEventID(); exists {
+				s.SetIgnore(usageevent.FieldSourceEventID)
 			}
 		}
 	}))

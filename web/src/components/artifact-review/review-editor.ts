@@ -98,8 +98,10 @@ export class ScionReviewEditor extends LitElement {
   @query('scion-review-note-dialog') private dialog?: ScionReviewNoteDialog;
 
   private controller: ReviewController | null = null;
-  /** The text last loaded or reported, to tell outside changes from echoes. */
+  /** The text last loaded or flushed, to tell outside changes from echoes. */
   private known = '';
+  /** The text last loaded or emitted in review-change. */
+  private lastReported = '';
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private starting: Promise<void> | null = null;
 
@@ -216,6 +218,7 @@ export class ScionReviewEditor extends LitElement {
     if (!this.controller) return;
     this.clearTimer();
     this.known = text;
+    this.lastReported = text;
     if (this.controller.load(text, this.baseContent)) {
       this.emit('review-ready', {});
       if (this.controller.baseFailClosed) {
@@ -278,7 +281,8 @@ export class ScionReviewEditor extends LitElement {
   private flushChange(blur = false): void {
     if (!this.controller?.dirty) return;
     const text = this.flush();
-    if (text === null) return;
+    if (text === null || text === this.lastReported) return;
+    this.lastReported = text;
     const detail: ReviewChangeDetail = { text, blur };
     this.emit('review-change', detail);
   }

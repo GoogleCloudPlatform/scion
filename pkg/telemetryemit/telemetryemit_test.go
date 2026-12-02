@@ -118,6 +118,14 @@ func TestCloudLoggingSinkEntry(t *testing.T) {
 	if len(fl.entries) != 1 {
 		t.Fatalf("entries = %d", len(fl.entries))
 	}
+	// Also verify CloudLoggingSink accepts an activity_changed lifecycle event.
+	const activityPayload = `{"schema_version":1,"event_type":"agent.lifecycle","event_id":"e2","producer_namespace":"scion-hub/h","event_ts":"2026-10-22T00:00:00Z","observed_ts":"2026-10-22T00:00:00Z","transition":"activity_changed","transition_revision":2,"metadata_revision":1,"activity":"completed","previous_activity":"working"}`
+	if err := s.Emit(context.Background(), []byte(activityPayload)); err != nil {
+		t.Fatalf("Emit activity_changed: %v", err)
+	}
+	if len(fl.entries) != 2 || fl.entries[1].Labels["event_type"] != "agent.lifecycle" {
+		t.Fatalf("activity_changed entry = %+v", fl.entries)
+	}
 	e := fl.entries[0]
 	if e.Severity != gcplog.Info {
 		t.Errorf("severity = %v, want INFO", e.Severity)
@@ -202,6 +210,14 @@ func TestMemoryCounters(t *testing.T) {
 	if m.Get(MetricObserverState, ObserverStateEnabled) != 0 || m.Get(MetricObserverState, ObserverStateDisabledUnpinnedHubID) != 1 {
 		t.Errorf("observer state: %s", m)
 	}
+	m.DigestConflict(StaleEchoPathSync, "template_digest")
+	m.DigestConflict(StaleEchoPathLaunchReport, "harness_config_digest")
+	if got := m.Get(MetricDigestConflict, DigestConflictKey(StaleEchoPathSync, "template_digest")); got != 1 {
+		t.Errorf("digest conflict sync = %d", got)
+	}
+	if got := m.Get(MetricDigestConflict, DigestConflictKey(StaleEchoPathLaunchReport, "harness_config_digest")); got != 1 {
+		t.Errorf("digest conflict launch_report = %d", got)
+	}
 	var _ LifecycleCounters = m
 	var _ LifecycleCounters = NopCounters{}
 }
@@ -219,6 +235,7 @@ func TestOTelCountersExport(t *testing.T) {
 	c.Outbox(OutboxGauges{Pending: 5})
 	c.ObserverState(ObserverStateEnabled)
 	c.DrainerState(DrainerStateRunning)
+	c.DigestConflict(StaleEchoPathSync, "template_digest")
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &rm); err != nil {
 		t.Fatal(err)
@@ -229,7 +246,7 @@ func TestOTelCountersExport(t *testing.T) {
 			names[m.Name] = true
 		}
 	}
-	for _, want := range []string{MetricEventsEnqueued, MetricOutboxDropped, MetricOutboxPending, MetricObserverState, MetricDrainerState} {
+	for _, want := range []string{MetricEventsEnqueued, MetricOutboxDropped, MetricOutboxPending, MetricObserverState, MetricDrainerState, MetricDigestConflict} {
 		if !names[want] {
 			t.Errorf("metric %s not exported; got %v", want, names)
 		}

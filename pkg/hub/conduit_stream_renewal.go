@@ -208,6 +208,15 @@ func (a *conduitStreamAuthz) renewStream(ctx context.Context, st *conduitUserStr
 				outcome = conduitAuthzOutcomeRenewalStopped
 				a.stopRenewal(st)
 			}
+		case ConduitRenewalForbidden:
+			if enforced {
+				outcome = conduitAuthzOutcomeClosed
+				st.closed = true
+				st.Close(conduit.CloseForbidden, relay.ReasonForbidden)
+			} else {
+				outcome = conduitAuthzOutcomeRenewalStopped
+				a.stopRenewal(st)
+			}
 		case ConduitRenewalTargetGone:
 			if enforced {
 				outcome = conduitAuthzOutcomeTargetGone

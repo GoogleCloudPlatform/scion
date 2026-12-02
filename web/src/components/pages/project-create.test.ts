@@ -34,6 +34,11 @@ import {
   MEMBERSHIP_CHANGED_EVENT,
   type MembershipChangedDetail,
 } from '../../utils/membership-events.js';
+import {
+  PROJECT_SSH_KEY_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
 
 const removeListeners: Array<() => void> = [];
 
@@ -1349,5 +1354,115 @@ describe('deriveCloneUrl', () => {
     const got = derive(input);
     expect(got).toBe(want);
     expect(got).not.toContain('@');
+  });
+});
+
+describe('SSH remote hint (git.project_ssh_key)', () => {
+  let element: HTMLElement | null = null;
+
+  beforeAll(async () => {
+    await import('./project-create.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+    vi.restoreAllMocks();
+  });
+
+  it('shows SSH hint for SSH remotes only when git.project_ssh_key is enabled', async () => {
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, true);
+    const { el } = await createForm({});
+    element = el;
+
+    await setValue(el, '#mode', 'git', 'sl-change');
+
+    // HTTPS remote: no hint
+    await setValue(el, '#gitRemote', 'https://github.com/org/repo.git', 'sl-input');
+    expect(q(el, '[data-testid="ssh-remote-hint"]')).toBeNull();
+
+    // SCP-style SSH remote: hint shown
+    await setValue(el, '#gitRemote', 'git@github.com:org/repo.git', 'sl-input');
+    expect(text(q(el, '[data-testid="ssh-remote-hint"]'))).toContain('Git access');
+
+    // ssh:// URL: hint shown
+    await setValue(el, '#gitRemote', 'ssh://git@gitlab.com/group/repo.git', 'sl-input');
+    expect(text(q(el, '[data-testid="ssh-remote-hint"]'))).toContain('Git access');
+
+    // Turning flag off hides the hint immediately via FEATURE_FLAGS_CHANGED_EVENT
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, false);
+    await el.updateComplete;
+    expect(q(el, '[data-testid="ssh-remote-hint"]')).toBeNull();
+  });
+
+  it('shows a shared-workspace warning when gitWorkspaceMode is shared on the blank form', async () => {
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, true);
+    const { el } = await createForm({});
+    element = el;
+
+    await setValue(el, '#mode', 'git', 'sl-change');
+    await setValue(el, '#gitRemote', 'git@github.com:org/repo.git', 'sl-input');
+
+    // Default mode (per-agent) points to Project Settings -> Git access after creation.
+    const perAgentHint = text(q(el, '[data-testid="ssh-remote-hint"]'));
+    expect(perAgentHint).toContain('After creating the project');
+    expect(perAgentHint).toContain('Project Settings → Git access');
+
+    // Switching to shared mode shows the shared-workspace warning instead.
+    await setValue(el, 'sl-radio-group', 'shared', 'sl-change');
+    const sharedHint = text(q(el, '[data-testid="ssh-remote-hint"]'));
+    expect(sharedHint).toContain('Shared workspaces clone during project creation');
+    expect(sharedHint).toContain('Clone per agent');
+    expect(sharedHint).toContain('HTTPS remote URL');
+    expect(sharedHint).not.toContain('After creating the project');
+    expect(q(el, '[data-testid="ssh-remote-hint"]')?.classList.contains('ssh-remote-warning')).toBe(
+      true
+    );
+
+    // Switching to worktree-per-agent restores the post-create hint.
+    await setValue(el, 'sl-radio-group', 'worktree-per-agent', 'sl-change');
+    expect(text(q(el, '[data-testid="ssh-remote-hint"]'))).toContain('After creating the project');
+  });
+
+  it('shows the shared-workspace warning on a shared-mode git template override', async () => {
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, true);
+    const sharedTemplate = {
+      ...GIT_TEMPLATE,
+      id: 'tpl-git-shared',
+      name: 'Shared Git Service',
+      slug: 'shared-git-service',
+      labels: {
+        ...GIT_TEMPLATE.labels,
+        'scion.dev/workspace-mode': 'shared',
+      },
+    };
+    const { el } = await createForm({ templates: [GIT_TEMPLATE, sharedTemplate] });
+    element = el;
+
+    // Worktree-per-agent template: post-create hint
+    await setValue(el, '#startFrom', 'tpl-git', 'sl-change');
+    await setValue(el, '#templateGitRemote', 'git@github.com:org/other.git', 'sl-input');
+    expect(text(q(el, '[data-testid="ssh-remote-hint"]'))).toContain('After creating the project');
+
+    // Shared-mode template: template-specific shared-workspace warning
+    await setValue(el, '#startFrom', 'tpl-git-shared', 'sl-change');
+    await setValue(el, '#templateGitRemote', 'git@github.com:org/other.git', 'sl-input');
+    const sharedHint = text(q(el, '[data-testid="ssh-remote-hint"]'));
+    expect(sharedHint).toContain('This template uses a shared workspace');
+    expect(sharedHint).toContain('non-shared template or a blank project');
+    expect(sharedHint).not.toContain('Clone per agent');
+    expect(sharedHint).not.toContain('After creating the project');
+  });
+
+  it('hides SSH hint when git.project_ssh_key is disabled', async () => {
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, false);
+    const { el } = await createForm({});
+    element = el;
+
+    await setValue(el, '#mode', 'git', 'sl-change');
+    await setValue(el, '#gitRemote', 'git@github.com:org/repo.git', 'sl-input');
+    expect(q(el, '[data-testid="ssh-remote-hint"]')).toBeNull();
   });
 });

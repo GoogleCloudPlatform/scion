@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -239,5 +240,120 @@ func TestClassifyExecErr_SharedPrefix(t *testing.T) {
 	err = appleExecNotFound.classifyExecErr(context.Background(), runErr, ambigNotFoundOut, "myproject--agent-", bothListed)
 	if errors.Is(err, ErrContainerNotFound) || err != runErr {
 		t.Errorf("ambiguous prefix with multiple siblings listed: got %v, want original ExitError %v", err, runErr)
+	}
+}
+
+func TestContainerExecWithStdin_RemovedAfterLookupIsContainerNotFound(t *testing.T) {
+	for _, tc := range execRaceCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := tc.new(writeExecRaceCLI(t, tc.empty, 0, tc.notFound, tc.cliCode))
+			_, err := rt.ExecWithStdin(context.Background(), execRaceID, []string{"true"}, strings.NewReader("payload"))
+			if !errors.Is(err, ErrContainerNotFound) {
+				t.Fatalf("ExecWithStdin error = %v, want ErrContainerNotFound", err)
+			}
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				t.Errorf("ExecWithStdin error %v must not wrap the CLI's *exec.ExitError", err)
+			}
+		})
+	}
+}
+
+// Podman's "found in database" error can be emitted post-start if the container
+// is removed mid-exec (libpod (*Container).exec post-exec syncContainer /
+// deferred ExecRemove), so ExecWithStdin must NOT classify it as
+// ErrContainerNotFound (ptone/scion#10631).
+func TestPodmanExecWithStdin_MidExecDatabaseNotFoundIsNotContainerNotFound(t *testing.T) {
+	dbNotFound := `Error: no container with ID ` + execRaceID + ` found in database: no such container` + "\n"
+	rt := &PodmanRuntime{Command: writeExecRaceCLI(t, "[]", 0, dbNotFound, 125)}
+	_, err := rt.ExecWithStdin(context.Background(), execRaceID, []string{"true"}, strings.NewReader("payload"))
+	if errors.Is(err, ErrContainerNotFound) {
+		t.Fatalf("ExecWithStdin error = %v, must not wrap ErrContainerNotFound for post-start database not-found", err)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 125 {
+		t.Fatalf("ExecWithStdin error = %v, want *exec.ExitError with code 125", err)
+	}
+}
+
+// Apple container's "container with ID <id> not found" error can be emitted
+// post-start if the container is removed mid-exec (ProcessIO.handleProcess ->
+// process.wait() -> ContainersService.wait -> _getContainerState), so
+// ExecWithStdin must NOT classify it as ErrContainerNotFound (ptone/scion#10631).
+func TestAppleExecWithStdin_MidExecContainerNotFoundIsNotContainerNotFound(t *testing.T) {
+	postStartNotFound := `Error: notFound: "container with ID ` + execRaceID + ` not found"` + "\n"
+	rt := &AppleContainerRuntime{Command: writeExecRaceCLI(t, "[]", 0, postStartNotFound, 1)}
+	_, err := rt.ExecWithStdin(context.Background(), execRaceID, []string{"true"}, strings.NewReader("payload"))
+	if errors.Is(err, ErrContainerNotFound) {
+		t.Fatalf("ExecWithStdin error = %v, must not wrap ErrContainerNotFound for post-start container not-found", err)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("ExecWithStdin error = %v, want *exec.ExitError with code 1", err)
+	}
+}
+
+func TestContainerExecWithStdin_CommandExitIsNotContainerNotFound(t *testing.T) {
+	for _, tc := range execRaceCases() {
+		tests := []struct {
+			name     string
+			listing  string
+			listCode int
+			out      string
+			code     int
+		}{
+			{"command not found", tc.empty, 0, "sh: 1: foo: not found\n", 127},
+			{"command prints container wording", tc.empty, 0, "Error: container not found\n", tc.cliCode},
+			{"cli wording with command exit code", tc.empty, 0, tc.notFound, 7},
+			{"cli wording but container still listed", tc.listed, 0, tc.notFound, tc.cliCode},
+			{"cli wording but list fails", tc.empty, 1, tc.notFound, tc.cliCode},
+			{"cli wording for another id", tc.empty, 0, "Error response from daemon: No such container: other\n" +
+				`Error: no container with name or ID "other" found: no such container` + "\n" +
+				`Error: no container with ID ` + execRaceOtherID + ` found in database: no such container` + "\n" +
+				`Error: notFound: "get failed: container other not found"` + "\n" +
+				`Error: notFound: "container with ID other not found"` + "\n", tc.cliCode},
+		}
+		for _, tt := range tests {
+			t.Run(tc.name+"/"+tt.name, func(t *testing.T) {
+				rt := tc.new(writeExecRaceCLI(t, tt.listing, tt.listCode, tt.out, tt.code))
+				_, err := rt.ExecWithStdin(context.Background(), execRaceID, []string{"foo"}, strings.NewReader("payload"))
+				if errors.Is(err, ErrContainerNotFound) {
+					t.Fatalf("ExecWithStdin error = %v, must not be ErrContainerNotFound", err)
+				}
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != tt.code {
+					t.Fatalf("ExecWithStdin error = %v, want the CLI's *exec.ExitError with code %d", err, tt.code)
+				}
+			})
+		}
+	}
+}
+
+func TestContainerExecWithStdin_SuccessUnchanged(t *testing.T) {
+	for _, tc := range execRaceCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "listing"), []byte(tc.listed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cli := filepath.Join(dir, "mock-cli")
+			script := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  ps|list) cat %q; exit 0 ;;
+  exec) cat; exit 0 ;;
+esac
+`, filepath.Join(dir, "listing"))
+			if err := os.WriteFile(cli, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rt := tc.new(cli)
+			out, err := rt.ExecWithStdin(context.Background(), execRaceID, []string{"cat"}, strings.NewReader("hello stdin"))
+			if err != nil {
+				t.Fatalf("ExecWithStdin error = %v, want nil", err)
+			}
+			if out != "hello stdin" {
+				t.Fatalf("ExecWithStdin output = %q, want %q", out, "hello stdin")
+			}
+		})
 	}
 }

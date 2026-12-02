@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // Hub-managed projects on a shared storage backend (ptone/scion#5823).
@@ -473,14 +474,27 @@ func (s *Server) provisionSharedPlainWorkspace(ctx context.Context, in startCont
 	if err := provision.CheckHostCloneURL(gc.URL); err != nil {
 		return false, err
 	}
-	// The token is bound to the recorded remote, never to the clone URL:
-	// without a match the token itself is withheld. The recorded remote is
-	// passed on only together with an offered token. runGitClone offers no
-	// host credential of any form on any clone (util.HostGitRemoteEnv), so a
-	// clone with no token offered (no match, or no agent token) runs
-	// anonymously.
+	// Transport-separated credentials (design §3.9.3, D11):
+	//  - SSH remote with in-memory ProvisionGitSSH: pass CloneSSHIdentity and
+	//    CloneSSHRemote = in.GitSSH.Remote (runGitClone → HostGitRemoteEnvSSH,
+	//    which fails closed when CloneSSHRemote is empty or unbound to gc.URL
+	//    with nothing offered, and removes its 0700 temp dir when the clone
+	//    finishes). With no GitSSH, an SSH remote keeps today's anonymous
+	//    behaviour (no host SSH fallback).
+	//  - HTTPS remote bound to gc.TokenRemote with an agent git token: pass
+	//    CloneToken + CloneTokenRemote.
+	// runGitClone offers no host credential of any form on any clone, so an
+	// unauthenticated clone runs anonymously.
 	var cloneToken, cloneTokenRemote string
-	if provision.CloneTokenAllowed(gc.TokenRemote, gc.URL) && env[provision.GitTokenEnv] != "" {
+	var cloneSSHIdentity *util.SSHIdentity
+	var cloneSSHRemote string
+	if in.GitSSH != nil && in.GitSSH.Key != "" {
+		cloneSSHIdentity = &util.SSHIdentity{
+			PrivateKey: []byte(in.GitSSH.Key),
+			KnownHosts: []byte(in.GitSSH.KnownHosts),
+		}
+		cloneSSHRemote = in.GitSSH.Remote
+	} else if provision.CloneTokenAllowed(gc.TokenRemote, gc.URL) && env[provision.GitTokenEnv] != "" {
 		cloneToken, cloneTokenRemote = env[provision.GitTokenEnv], gc.TokenRemote
 	}
 	p := provisioner.Provisioner{Layout: layout, ProvisionShared: provisionSharedFn}
@@ -491,6 +505,8 @@ func (s *Server) provisionSharedPlainWorkspace(ctx context.Context, in startCont
 		GitClone:         &gc,
 		CloneToken:       cloneToken,
 		CloneTokenRemote: cloneTokenRemote,
+		CloneSSHIdentity: cloneSSHIdentity,
+		CloneSSHRemote:   cloneSSHRemote,
 	}); err != nil {
 		return false, err
 	}

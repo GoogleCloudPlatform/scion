@@ -241,7 +241,7 @@ type HTTPAgentDispatcher struct {
 	// constructors; nil logs every occurrence.
 	withheldWarn *hookRefusalLimiter
 	// ownerChainWarn rate limits the Warn of the owner material chain
-	// rule (start_owner_material_chain.go), per (agent, site, reason). Set
+	// rule (authz_owner_material_chain.go), per (agent, site, reason). Set
 	// by the constructors; nil logs every line.
 	ownerChainWarn *hookRefusalLimiter
 	// storageLayout is the hub's projectfs Layout source for
@@ -381,6 +381,12 @@ type HTTPAgentDispatcher struct {
 	// agentSecretsEnabledProvider reports whether the hub.agent_secrets
 	// experiment is enabled, read at each dispatch. Nil means disabled.
 	agentSecretsEnabledProvider func() bool
+	// projectSSHKeyEnabledProvider reports whether the git.project_ssh_key
+	// experiment is enabled, read at each dispatch. Nil means disabled.
+	projectSSHKeyEnabledProvider func() bool
+	// scmMultiProviderEnabledProvider reports whether the scm.multi_provider
+	// experiment is enabled, read at each dispatch. Nil means disabled.
+	scmMultiProviderEnabledProvider func() bool
 }
 
 // NewHTTPAgentDispatcher creates a new HTTP-based agent dispatcher.
@@ -635,6 +641,36 @@ func (d *HTTPAgentDispatcher) agentSecretsEnabled() bool {
 		return false
 	}
 	return d.agentSecretsEnabledProvider()
+}
+
+// SetProjectSSHKeyEnabledProvider registers the accessor reporting whether the
+// git.project_ssh_key experiment is enabled at dispatch time.
+func (d *HTTPAgentDispatcher) SetProjectSSHKeyEnabledProvider(fn func() bool) {
+	d.projectSSHKeyEnabledProvider = fn
+}
+
+// projectSSHKeyEnabled reports whether git.project_ssh_key is enabled for this
+// dispatcher.
+func (d *HTTPAgentDispatcher) projectSSHKeyEnabled() bool {
+	if d.projectSSHKeyEnabledProvider == nil {
+		return false
+	}
+	return d.projectSSHKeyEnabledProvider()
+}
+
+// SetSCMMultiProviderEnabledProvider registers the accessor reporting whether
+// the scm.multi_provider experiment is enabled at dispatch time.
+func (d *HTTPAgentDispatcher) SetSCMMultiProviderEnabledProvider(fn func() bool) {
+	d.scmMultiProviderEnabledProvider = fn
+}
+
+// scmMultiProviderEnabled reports whether scm.multi_provider is enabled for
+// this dispatcher.
+func (d *HTTPAgentDispatcher) scmMultiProviderEnabled() bool {
+	if d.scmMultiProviderEnabledProvider == nil {
+		return false
+	}
+	return d.scmMultiProviderEnabledProvider()
 }
 
 // SetConduitPolicyProvider sets the source of the agent conduit policy.
@@ -1466,14 +1502,47 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	if usesInstallationGitHubToken(agent) {
 		req.noAuthProjectToken = ""
 	}
-	req.ResolvedSecrets, req.AvailableAsNeededKeys, req.githubAppToken = d.deliverGitHubToken(
-		ctx, agent, req.ResolvedEnv, &req.EnvClassifications, req.ResolvedSecrets, req.AvailableAsNeededKeys, "buildCreateRequest",
-	)
+	injReq := CredentialInjectionRequest{
+		Agent:                 agent,
+		Operation:             "buildCreateRequest",
+		ResolvedEnv:           req.ResolvedEnv,
+		EnvClassifications:    req.EnvClassifications,
+		ResolvedSecrets:       req.ResolvedSecrets,
+		AvailableAsNeededKeys: req.AvailableAsNeededKeys,
+		InlineConfig:          req.InlineConfig,
+	}
+	injRes := d.runCredentialInjectors(ctx, &injReq)
+	req.ResolvedEnv = injReq.ResolvedEnv
+	req.EnvClassifications = injReq.EnvClassifications
+	req.ResolvedSecrets = injReq.ResolvedSecrets
+	req.AvailableAsNeededKeys = injReq.AvailableAsNeededKeys
+	req.InlineConfig = injReq.InlineConfig
+	req.projectBoundTokens = injRes.ProjectBoundTokens()
 
 	// A personal git token goes only to a recorded remote on the GitHub
 	// host (personal_git_token.go). This runs after secret resolution and
 	// the App mint, when the token git will see is known.
 	d.restrictCreateRequestTokenRemote(req)
+
+	// Project-scoped SSH git key (design §3.9.3): populated only when
+	// git.project_ssh_key is on, the clone URL is a bound SSH remote, verified
+	// read succeeds, host keys are resolvable, and the broker advertises
+	// GitSSHKey. Under D11, an SSH clone never receives an HTTPS token remote.
+	if req.Config != nil {
+		gitSSH, err := d.resolveDispatchGitSSH(ctx, agent, projectInfo.gitRemote, req.Config.GitClone, req.Config.SharedWorkspaceClone)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", callerName, err)
+		}
+		if gitSSH != nil {
+			req.GitSSH = gitSSH
+			if req.Config.GitClone != nil && isSSHCloneURL(req.Config.GitClone.URL) {
+				req.Config.GitClone = withoutTokenRemote(req.Config.GitClone)
+			}
+			if req.Config.SharedWorkspaceClone != nil && isSSHCloneURL(req.Config.SharedWorkspaceClone.URL) {
+				req.Config.SharedWorkspaceClone = withoutTokenRemote(req.Config.SharedWorkspaceClone)
+			}
+		}
+	}
 
 	// Collect project-scope secrets for provision-time credential resolution.
 	// These are NOT merged into ResolvedEnv and will not appear in the container env.
@@ -2348,6 +2417,10 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreate(ctx context.Context, agent *st
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
 
 	req, err := d.buildCreateRequestFor(ctx, agent, "DispatchAgentCreate", failOnSecretResolutionError)
 	if err != nil {
@@ -2506,6 +2579,9 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 		return err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
+		return err
+	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		return err
 	}
 
@@ -2783,6 +2859,9 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreateWithGather(ctx context.Context,
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
+		return nil, err
+	}
 
 	req, err := d.buildCreateRequestFor(ctx, agent, "DispatchAgentCreateWithGather", failOnSecretResolutionError)
 	if err != nil {
@@ -3018,6 +3097,9 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 		return nil, err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
+		return nil, err
+	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
 
@@ -3483,7 +3565,7 @@ func (d *HTTPAgentDispatcher) WarnOutrankedBrokerEnvKeys(ctx context.Context) er
 //
 // The owner's user-scope rows not shared with progeny, plain or flagged
 // secret, are held to the owner material chain rule
-// (start_owner_material_chain.go): they are skipped when the agent's
+// (authz_owner_material_chain.go): they are skipped when the agent's
 // recorded chain does not end at their owner.
 func (d *HTTPAgentDispatcher) resolveEnvFromStorage(ctx context.Context, agent *store.Agent) (map[string]string, map[string]bool, error) {
 	result, plain, _, err := d.resolveEnvFromStorageWithSource(ctx, agent)
@@ -3554,7 +3636,7 @@ func (d *HTTPAgentDispatcher) resolveEnvFromStorageWithSource(ctx context.Contex
 	}
 
 	// The owner material chain rule for the owner's rows not shared with
-	// progeny (start_owner_material_chain.go).
+	// progeny (authz_owner_material_chain.go).
 	gate := d.newOwnerMaterialGate(agent)
 	defer gate.flush(ctx, ownerMaterialSiteEnvStorage)
 	for _, filter := range d.envScopesForDispatch(ctx, agent) {
@@ -3835,6 +3917,7 @@ type startEnvResult struct {
 	storageEnvCount int
 	projectInfo     projectDispatchInfo
 	workspace       WorkspaceDispatchSpec
+	gitSSH          *api.ProvisionGitSSH
 	// tokenGrant is the authorized Hub auth token for this start, not yet
 	// signed; nil when no generator is configured. A denial never reaches
 	// this struct: buildStartEnv returns the error instead. The caller
@@ -4161,8 +4244,17 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		}
 	}
 
-	var appToken string
-	resolvedSecrets, _, appToken = d.deliverGitHubToken(ctx, agent, resolvedEnv, &envClassifications, resolvedSecrets, nil, caller)
+	injReq := CredentialInjectionRequest{
+		Agent:              agent,
+		Operation:          caller,
+		ResolvedEnv:        resolvedEnv,
+		EnvClassifications: envClassifications,
+		ResolvedSecrets:    resolvedSecrets,
+	}
+	injRes := d.runCredentialInjectors(ctx, &injReq)
+	resolvedEnv = injReq.ResolvedEnv
+	envClassifications = injReq.EnvClassifications
+	resolvedSecrets = injReq.ResolvedSecrets
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
 	if usesInstallationGitHubToken(agent) {
@@ -4171,15 +4263,27 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	// A personal git token goes only to a recorded remote on the GitHub
 	// host (personal_git_token.go).
 	d.restrictPersonalTokenRemote(gitTokenDispatch{
-		projectID: agent.ProjectID,
-		gitRemote: projectInfo.gitRemote,
-		env:       resolvedEnv,
-		secrets:   resolvedSecrets,
-		appToken:  appToken,
+		projectID:   agent.ProjectID,
+		gitRemote:   projectInfo.gitRemote,
+		env:         resolvedEnv,
+		secrets:     resolvedSecrets,
+		boundTokens: injRes.ProjectBoundTokens(),
 		// The project's own token, for an agent without credentials (as
 		// create passes it): it is not in secrets.
 		projectToken: projectToken,
 	}, &wsSpec.GitClone, &wsSpec.SharedWorkspaceClone)
+	gitSSH, err := d.resolveDispatchGitSSH(ctx, agent, projectInfo.gitRemote, wsSpec.GitClone, wsSpec.SharedWorkspaceClone)
+	if err != nil {
+		return startEnvResult{}, err
+	}
+	if gitSSH != nil {
+		if wsSpec.GitClone != nil && isSSHCloneURL(wsSpec.GitClone.URL) {
+			wsSpec.GitClone = withoutTokenRemote(wsSpec.GitClone)
+		}
+		if wsSpec.SharedWorkspaceClone != nil && isSSHCloneURL(wsSpec.SharedWorkspaceClone.URL) {
+			wsSpec.SharedWorkspaceClone = withoutTokenRemote(wsSpec.SharedWorkspaceClone)
+		}
+	}
 	// Read once: DispatchAgentStart/Restart send the same set to the broker.
 	experiments := d.dispatchExperiments()
 	applyAgentExperiments(resolvedEnv, &envClassifications, experiments)
@@ -4199,6 +4303,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		storageEnvCount: len(envFromStorage),
 		projectInfo:     projectInfo,
 		workspace:       wsSpec,
+		gitSSH:          gitSSH,
 		tokenGrant:      tokenGrant,
 		experiments:     experiments,
 		// The warning's audience is this request's: the agent's owner
@@ -4321,6 +4426,10 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		return nil, err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
@@ -4519,6 +4628,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		PriorStatus:                 priorStatus,
 		WakeForMessage:              opts.WakeForMessage,
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitSSH:                      startEnv.gitSSH,
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
 	extras.Profile = dispatchProfile(agent)
@@ -4762,6 +4872,9 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
 		return err
 	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
+		return err
+	}
 	ctx = withRecordedRuntime(ctx, agent.Runtime)
 
 	endpoint, err := d.getProvisioningBrokerEndpoint(ctx, agent)
@@ -4849,6 +4962,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitSSH:                      startEnv.gitSSH,
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
 	extras.Profile = dispatchProfile(agent)
@@ -5010,6 +5124,13 @@ func (d *HTTPAgentDispatcher) DispatchAgentDelete(ctx context.Context, agent *st
 	if err := d.placementBackstop(ctx, agent); err != nil {
 		return err
 	}
+	// Rollout-skew backstop (ptone/scion#10610): never send captureHold=true
+	// to a broker that does not advertise Capabilities.CaptureHold.
+	if captureHoldFrom(ctx) {
+		if err := checkBrokerCaptureHoldCapability(ctx, d.store, agent); err != nil {
+			return err
+		}
+	}
 	ctx = withRecordedRuntime(ctx, agent.Runtime)
 	ctx = withDispatchAgentID(ctx, agent.ID)
 
@@ -5052,6 +5173,8 @@ func (d *HTTPAgentDispatcher) DispatchAgentDelete(ctx context.Context, agent *st
 		PurgeRetained: purgeRetainedFrom(ctx),
 		// Forced delete (ptone/scion#5597).
 		Force: api.IsForceDeleteFromContext(ctx),
+		// Tokenomics P6.2 custody hold (ptone/scion#9254).
+		CaptureHold: captureHoldFrom(ctx),
 	}
 	err = d.client.DeleteAgent(ctx, agent.RuntimeBrokerID, endpoint, agent.Slug, agent.ProjectID, opts)
 	if errors.Is(err, ErrLifecycleDeferred) {
@@ -5621,6 +5744,7 @@ func (d *HTTPAgentDispatcher) deferredDelete(ctx context.Context, agent *store.A
 		PreviousRunIDs: agent.PreviousRunIDs,
 		PurgeRetained:  purgeRetainedFrom(ctx),
 		Force:          api.IsForceDeleteFromContext(ctx),
+		CaptureHold:    captureHoldFrom(ctx),
 		// The target lets the executing node send the delete even after
 		// the agent row is gone, as after a project delete
 		// (ptone/scion#3665).
@@ -6061,11 +6185,11 @@ func (d *HTTPAgentDispatcher) startSecretResolveOpts(ctx context.Context, agent 
 			}
 			// The row's ceiling reuses the dispatch's chain verdict rather
 			// than walking the chain again.
-			ceiling, _ := d.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, userSecretResource(s.ID, s.ScopeID), nil, newPrecomputedUserSecretChain(ident, chain))
-			if ceiling.Allowed && ceiling.legacyFallback != nil {
-				d.authzService.recordLegacyAdoptedFallback(ctx, legacyFallbackPathStart, ceiling.legacyFallback, agentID, s.ScopeID, s.ID, s.Name)
+			ceiling, _ := d.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, userSecretResource(s.ID, s.ScopeID), nil, NewPrecomputedUserSecretChain(ident, chain))
+			if ceiling.Allowed && ceiling.LegacyFallback() != nil {
+				d.authzService.recordLegacyAdoptedFallback(ctx, legacyFallbackPathStart, ceiling.LegacyFallback(), agentID, s.ScopeID, s.ID, s.Name)
 			}
-			if ceiling.Allowed && ceiling.uatIntrinsic {
+			if ceiling.Allowed && ceiling.UATIntrinsic() {
 				d.authzService.recordUATIntrinsic(ctx, secretUsePermission, uatIntrinsicPathOwnerSecret)
 			}
 			if !ceiling.Allowed {

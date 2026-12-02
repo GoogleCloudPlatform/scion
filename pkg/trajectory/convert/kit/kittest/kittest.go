@@ -22,7 +22,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"unicode/utf8"
@@ -37,6 +40,11 @@ import (
 // MinDeterminismRuns is the minimum number of repeated in-process conversions
 // required to catch map-iteration-order non-determinism (contract-v3 §F).
 const MinDeterminismRuns = 20
+
+// DefaultLargeNonSeekableMinBytes is the default minimum byte size (5 MiB) for
+// ConformanceOptions.MakeLargeInput, exceeding typical in-memory non-seekable
+// buffers (e.g. 4 MiB).
+const DefaultLargeNonSeekableMinBytes int64 = 5 << 20
 
 // ConformanceOptions configures CheckConformance,
 // CheckFuzzInvariantsWithOptions, and ValidateOutputLines.
@@ -55,6 +63,19 @@ type ConformanceOptions struct {
 	// SkipReverseFileOrder disables reversing in.Files on odd runs (default
 	// false: odd runs reverse in.Files to prove file-order independence).
 	SkipReverseFileOrder bool
+	// SkipVaryWorkDir disables varying Input.WorkDir across runs to verify
+	// that WorkDir paths never leak into output (default false).
+	SkipVaryWorkDir bool
+	// SkipNonSeekable disables the non-seekable io.Reader conformance pass
+	// (default false).
+	SkipNonSeekable bool
+	// MakeLargeInput optionally supplies a generator for an input stream
+	// larger than LargeNonSeekableMinBytes (default 5 MiB) so CheckConformance
+	// exercises non-seekable readers larger than in-memory buffers.
+	MakeLargeInput func(minBytes int64) convert.Input
+	// LargeNonSeekableMinBytes overrides the minimum byte count required from
+	// MakeLargeInput (defaults to DefaultLargeNonSeekableMinBytes = 5 MiB).
+	LargeNonSeekableMinBytes int64
 	// AllowEmpty permits a converter to emit 0 records in CheckConformance.
 	// By default (false), empty output fails CheckConformance so a no-op
 	// converter cannot pass vacuously.
@@ -68,9 +89,10 @@ type ConformanceOptions struct {
 
 func resolveConformanceOptions(opts *ConformanceOptions) ConformanceOptions {
 	cfg := ConformanceOptions{
-		DeterminismRuns:   MinDeterminismRuns,
-		MaxSessionIDBytes: kit.MaxSessionIDBytes,
-		MaxSessionsPerRun: kit.DefaultMaxSessionsPerRun,
+		DeterminismRuns:          MinDeterminismRuns,
+		MaxSessionIDBytes:        kit.MaxSessionIDBytes,
+		MaxSessionsPerRun:        kit.DefaultMaxSessionsPerRun,
+		LargeNonSeekableMinBytes: DefaultLargeNonSeekableMinBytes,
 	}
 	if opts != nil {
 		if opts.DeterminismRuns > cfg.DeterminismRuns {
@@ -82,7 +104,13 @@ func resolveConformanceOptions(opts *ConformanceOptions) ConformanceOptions {
 		if opts.MaxSessionsPerRun != 0 {
 			cfg.MaxSessionsPerRun = opts.MaxSessionsPerRun
 		}
+		if opts.LargeNonSeekableMinBytes > 0 {
+			cfg.LargeNonSeekableMinBytes = opts.LargeNonSeekableMinBytes
+		}
 		cfg.SkipReverseFileOrder = opts.SkipReverseFileOrder
+		cfg.SkipVaryWorkDir = opts.SkipVaryWorkDir
+		cfg.SkipNonSeekable = opts.SkipNonSeekable
+		cfg.MakeLargeInput = opts.MakeLargeInput
 		cfg.AllowEmpty = opts.AllowEmpty
 		cfg.ParserVersion = opts.ParserVersion
 	}
@@ -130,24 +158,91 @@ func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() con
 		cfg.ParserVersion = conv.ParserVersion()
 	}
 
-	first := runOnceNoPanic(t, conv, makeInput(), false)
+	firstIn := makeInput()
+	hasExplicitWorkDir := firstIn.WorkDir != ""
+	first := runOnceNoPanic(t, conv, firstIn, false)
 	if len(first.Lines) == 0 && !cfg.AllowEmpty {
 		t.Fatal("kittest.CheckConformance: converter emitted 0 records (set ConformanceOptions.AllowEmpty=true if empty output is expected)")
 	}
 	ValidateOutputLines(t, conv.Harness(), first.Lines, &cfg)
 
+	var shortWorkDir, longWorkDir string
+	if !cfg.SkipVaryWorkDir {
+		base := t.TempDir()
+		shortWorkDir = filepath.Join(base, "w")
+		longWorkDir = filepath.Join(base, "workdir-determinism-check-long-prefix-0123456789abcdef")
+		if err := os.MkdirAll(shortWorkDir, 0o755); err != nil {
+			t.Fatalf("kittest: mkdir shortWorkDir: %v", err)
+		}
+		if err := os.MkdirAll(longWorkDir, 0o755); err != nil {
+			t.Fatalf("kittest: mkdir longWorkDir: %v", err)
+		}
+	}
+
 	for run := 1; run < cfg.DeterminismRuns; run++ {
 		reverse := !cfg.SkipReverseFileOrder && run%2 == 1
-		next := runOnceNoPanic(t, conv, makeInput(), reverse)
-		if len(next.Lines) != len(first.Lines) {
-			t.Fatalf("kittest: non-deterministic line count on run %d (reverse=%v): got %d, want %d",
-				run, reverse, len(next.Lines), len(first.Lines))
-		}
-		for i := range first.Lines {
-			if !bytes.Equal(next.Lines[i], first.Lines[i]) {
-				t.Fatalf("kittest: non-deterministic bytes on run %d line %d (reverse=%v):\nrun 0: %s\nrun %d: %s",
-					run, i, reverse, first.Lines[i], run, next.Lines[i])
+		in := makeInput()
+		if !cfg.SkipVaryWorkDir && hasExplicitWorkDir {
+			if run%2 == 1 {
+				in.WorkDir = longWorkDir
+			} else {
+				in.WorkDir = shortWorkDir
 			}
+		}
+		// Exercise production SeekableLineTracker stream wrapping (matching
+		// sciontool internal trajectory-convert via convert.OpenSpooledFile)
+		// on seekable readers.
+		if run == 1 {
+			in = wrapProductionSeekable(in)
+		}
+		next := runOnceNoPanic(t, conv, in, reverse)
+		assertLinesEqual(t, first.Lines, next.Lines, fmt.Sprintf("run %d (reverse=%v)", run, reverse))
+	}
+
+	// When makeInput leaves WorkDir empty, still verify that varying WorkDir
+	// across two distinct non-empty directories produces byte-identical output
+	// (without breaking tests that specifically exercise WorkDir=="").
+	if !cfg.SkipVaryWorkDir && !hasExplicitWorkDir {
+		inShort := makeInput()
+		inShort.WorkDir = shortWorkDir
+		resShort := runOnceNoPanic(t, conv, inShort, false)
+		ValidateOutputLines(t, conv.Harness(), resShort.Lines, &cfg)
+
+		inLong := makeInput()
+		inLong.WorkDir = longWorkDir
+		resLong := runOnceNoPanic(t, conv, inLong, false)
+		assertLinesEqual(t, resShort.Lines, resLong.Lines, "varied WorkDir (short vs long)")
+	}
+
+	// Exercise non-seekable io.Reader wrapping (stripping io.Seeker,
+	// io.ReaderAt, etc.) and verify valid, deterministic output.
+	if !cfg.SkipNonSeekable {
+		ns1In, _ := wrapNonSeekable(makeInput())
+		ns1 := runOnceNoPanic(t, conv, ns1In, false)
+		if len(ns1.Lines) == 0 && !cfg.AllowEmpty {
+			t.Fatal("kittest.CheckConformance: converter emitted 0 records on non-seekable reader")
+		}
+		ValidateOutputLines(t, conv.Harness(), ns1.Lines, &cfg)
+
+		ns2In, _ := wrapNonSeekable(makeInput())
+		ns2 := runOnceNoPanic(t, conv, ns2In, !cfg.SkipReverseFileOrder)
+		assertLinesEqual(t, ns1.Lines, ns2.Lines, "non-seekable reader determinism")
+
+		if cfg.MakeLargeInput != nil {
+			minBytes := cfg.LargeNonSeekableMinBytes
+			large1In, read1 := wrapNonSeekable(cfg.MakeLargeInput(minBytes))
+			large1 := runOnceNoPanic(t, conv, large1In, false)
+			if *read1 < minBytes {
+				t.Fatalf("kittest.CheckConformance: MakeLargeInput read %d bytes, want >= %d", *read1, minBytes)
+			}
+			if len(large1.Lines) == 0 && !cfg.AllowEmpty {
+				t.Fatal("kittest.CheckConformance: converter emitted 0 records on large non-seekable reader")
+			}
+			ValidateOutputLines(t, conv.Harness(), large1.Lines, &cfg)
+
+			large2In, _ := wrapNonSeekable(cfg.MakeLargeInput(minBytes))
+			large2 := runOnceNoPanic(t, conv, large2In, !cfg.SkipReverseFileOrder)
+			assertLinesEqual(t, large1.Lines, large2.Lines, "large non-seekable reader determinism")
 		}
 	}
 	return first
@@ -396,6 +491,71 @@ func validateSessionMetaStatsParseError(stats map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// countingNonSeekableReader implements ONLY io.Reader (stripping io.Seeker,
+// io.ReaderAt, io.WriterTo, etc.) while counting total bytes read.
+type countingNonSeekableReader struct {
+	r     io.Reader
+	total *int64
+}
+
+func (c *countingNonSeekableReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if c.total != nil {
+		*c.total += int64(n)
+	}
+	return n, err
+}
+
+func wrapProductionSeekable(in convert.Input) convert.Input {
+	if len(in.Files) == 0 {
+		return in
+	}
+	files := make([]convert.File, len(in.Files))
+	copy(files, in.Files)
+	for i := range files {
+		if files[i].Reader == nil {
+			continue
+		}
+		if _, already := files[i].Reader.(*convert.SeekableLineTracker); already {
+			continue
+		}
+		if rs, ok := files[i].Reader.(io.ReadSeeker); ok {
+			files[i].Reader = convert.NewSeekableLineTracker(rs, 0)
+		}
+	}
+	in.Files = files
+	return in
+}
+
+func wrapNonSeekable(in convert.Input) (convert.Input, *int64) {
+	var total int64
+	if len(in.Files) == 0 {
+		return in, &total
+	}
+	files := make([]convert.File, len(in.Files))
+	copy(files, in.Files)
+	for i := range files {
+		if files[i].Reader == nil {
+			continue
+		}
+		files[i].Reader = &countingNonSeekableReader{r: files[i].Reader, total: &total}
+	}
+	in.Files = files
+	return in, &total
+}
+
+func assertLinesEqual(t testing.TB, want, got [][]byte, label string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("kittest: non-deterministic line count on %s: got %d, want %d", label, len(got), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("kittest: non-deterministic bytes on %s line %d:\nwant: %s\ngot:  %s", label, i, want[i], got[i])
+		}
+	}
 }
 
 func runOnceNoPanic(t testing.TB, conv convert.Converter, in convert.Input, reverseFiles bool) (res Result) {

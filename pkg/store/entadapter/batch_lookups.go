@@ -18,12 +18,13 @@ import (
 	"context"
 	"fmt"
 
+	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conversation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -119,6 +120,11 @@ func (s *ConversationStore) GetConversationsByExternalRefs(ctx context.Context, 
 	return result, nil
 }
 
+// maxLatestMessagesValuesBatch caps the number of VALUES rows in one
+// latestMessagesPerGroup statement so SQLite stays well below its default
+// SQLITE_MAX_COMPOUND_SELECT limit (500).
+const maxLatestMessagesValuesBatch = 200
+
 // LatestMessagesByConversationIDs returns the newest matching message per
 // conversation.
 func (s *MessageStore) LatestMessagesByConversationIDs(ctx context.Context, conversationIDs []string, opts store.LatestMessageOptions) (map[string]*store.Message, error) {
@@ -130,9 +136,13 @@ func (s *MessageStore) LatestMessagesByConversationIDs(ctx context.Context, conv
 		}
 		keys = append(keys, cid)
 	}
+	batchSize := batchLookupSize
+	if batchSize <= 0 || batchSize > maxLatestMessagesValuesBatch {
+		batchSize = maxLatestMessagesValuesBatch
+	}
 	result := make(map[string]*store.Message, len(keys))
-	for _, batch := range chunkKeys(keys, batchLookupSize) {
-		msgs, err := s.latestMessagesPerGroup(ctx, message.FieldConversationID, message.ConversationIDIn(batch...), opts)
+	for _, batch := range chunkKeys(keys, batchSize) {
+		msgs, err := s.latestMessagesPerGroup(ctx, message.FieldConversationID, batch, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -143,45 +153,83 @@ func (s *MessageStore) LatestMessagesByConversationIDs(ctx context.Context, conv
 	return result, nil
 }
 
-// latestMessagesPerGroup selects, in one statement, every message in the key
-// set (inKeys) that matches opts and has no newer matching message in the
-// same group (groupCol). "Newer" is the ListMessages order: a later created,
-// or an equal created and a greater id. Exactly one row per group survives,
-// because (created, id) is unique. The correlated NOT EXISTS is served by
-// the (thread_id|conversation_id, channel, created, id) indexes.
+// latestMessagesPerGroup selects, in one statement, the newest matching message
+// per key in keys (groupCol). "Newer" is the ListMessages order: a later
+// created, or an equal created and a greater id.
+//
+// Each group key is resolved by a correlated scalar subquery with
+// ORDER BY created DESC, id DESC LIMIT 1 over a VALUES list of the keys, and
+// the outer query fetches the winning message rows by primary key. When
+// opts.ExcludeTypes includes messages.TypeMention ("mention"), that predicate
+// is inlined as a literal so SQLite and Postgres (including generic plans)
+// match the partial covering index message_non_mention_conv_channel_created_id
+// (conversation_id, channel, created, id, type) WHERE type <> 'mention'; any
+// additional excluded types (e.g. messages.TypeReaction, or reaction notices)
+// are filtered against the indexed type column in the same subquery, keeping
+// each group a backward index-only seek instead of scanning the conversation's
+// messages (ptone/scion#10548).
 func (s *MessageStore) latestMessagesPerGroup(
-	ctx context.Context, groupCol string, inKeys predicate.Message, opts store.LatestMessageOptions,
+	ctx context.Context, groupCol string, keys []uuid.UUID, opts store.LatestMessageOptions,
 ) ([]*store.Message, error) {
-	query := s.client.Message.Query().Where(inKeys)
-	if opts.Channel != "" {
-		query.Where(message.ChannelEQ(opts.Channel))
+	if len(keys) == 0 {
+		return nil, nil
 	}
-	if opts.ExcludeType != "" {
-		query.Where(message.TypeNEQ(opts.ExcludeType))
-	}
-	query.Where(func(sel *entsql.Selector) {
-		newer := entsql.Table(message.Table).As("newer_message")
-		conds := []*entsql.Predicate{
-			entsql.ColumnsEQ(newer.C(groupCol), sel.C(groupCol)),
-			entsql.Or(
-				entsql.ColumnsGT(newer.C(message.FieldCreated), sel.C(message.FieldCreated)),
-				entsql.And(
-					entsql.ColumnsEQ(newer.C(message.FieldCreated), sel.C(message.FieldCreated)),
-					entsql.ColumnsGT(newer.C(message.FieldID), sel.C(message.FieldID)),
-				),
-			),
-		}
+	entities, err := s.client.Message.Query().Where(func(sel *entsql.Selector) {
+		d := entsql.Dialect(sel.Dialect())
+		keyTbl := entsql.Table("k")
+		innerTbl := d.Table(message.Table).As("latest_message")
+		inner := d.Select(innerTbl.C(message.FieldID)).From(innerTbl).
+			Where(entsql.ColumnsEQ(innerTbl.C(groupCol), keyTbl.C("column1")))
 		if opts.Channel != "" {
-			conds = append(conds, entsql.EQ(newer.C(message.FieldChannel), opts.Channel))
+			inner.Where(entsql.EQ(innerTbl.C(message.FieldChannel), opts.Channel))
 		}
-		if opts.ExcludeType != "" {
-			conds = append(conds, entsql.NEQ(newer.C(message.FieldType), opts.ExcludeType))
+		var excludeMention bool
+		var otherExcluded []any
+		for _, t := range opts.ExcludeTypes {
+			if t == "" {
+				continue
+			}
+			if t == messages.TypeMention {
+				excludeMention = true
+				continue
+			}
+			otherExcluded = append(otherExcluded, t)
 		}
-		sel.Where(entsql.NotExists(
-			entsql.Select(newer.C(message.FieldID)).From(newer).Where(entsql.And(conds...)),
-		))
-	})
-	entities, err := query.All(ctx)
+		if excludeMention {
+			inner.Where(entsql.P(func(b *entsql.Builder) {
+				b.Ident(innerTbl.C(message.FieldType)).WriteString(" <> '" + messages.TypeMention + "'")
+			}))
+		}
+		if len(otherExcluded) == 1 {
+			inner.Where(entsql.NEQ(innerTbl.C(message.FieldType), otherExcluded[0]))
+		} else if len(otherExcluded) > 1 {
+			inner.Where(entsql.NotIn(innerTbl.C(message.FieldType), otherExcluded...))
+		}
+		inner.OrderBy(
+			entsql.Desc(innerTbl.C(message.FieldCreated)),
+			entsql.Desc(innerTbl.C(message.FieldID)),
+		).Limit(1)
+
+		sel.Where(entsql.P(func(b *entsql.Builder) {
+			b.Ident(sel.C(message.FieldID)).WriteString(" IN (SELECT (")
+			b.Join(inner)
+			b.WriteString(") FROM (VALUES ")
+			for i, k := range keys {
+				if i > 0 {
+					b.WriteString(", ")
+				}
+				b.WriteByte('(')
+				b.Arg(k)
+				if sel.Dialect() == dialect.Postgres {
+					b.WriteString("::uuid")
+				}
+				b.WriteByte(')')
+			}
+			b.WriteString(") AS ")
+			b.Ident("k")
+			b.WriteByte(')')
+		}))
+	}).All(ctx)
 	if err != nil {
 		return nil, err
 	}

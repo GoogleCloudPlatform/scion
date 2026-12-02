@@ -615,7 +615,7 @@ func TestDelegationAdoptionRefusesDevUserWithoutDevLocalAuthority(t *testing.T) 
 	var p delegationAdoptionPreviewResponse
 	decodeJSONBody(t, rec, &p)
 
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 	rec = adoptionHandlerRequest(f.srv.handleDelegationAdoptionPreviews, delegationAdoptionPath+"/previews", devUser, devCred, body)
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	rec = adoptionHandlerRequest(f.srv.handleDelegationAdoptionCommits, delegationAdoptionPath+"/commits", devUser, devCred, withFingerprint(body, p))

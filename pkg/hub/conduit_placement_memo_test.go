@@ -354,9 +354,9 @@ func TestConduitPlacementMemo_NoMemoWithoutPass(t *testing.T) {
 }
 
 // TestConduitSweepContext_OnlyTheUserStreamReCheck: production code sets
-// SweepContext only on the user-stream re-check (startConduitStreamAuthz),
-// as a composite-literal key, and never assigns it; the broker-session
-// re-check, which shares the tracker, has none.
+// SweepContext only on the user-stream re-check (startConduitStreamAuthz)
+// and the broker-session re-check (startConduitBrokerRevoke), as a
+// composite-literal key, and never assigns it dynamically.
 func TestConduitSweepContext_OnlyTheUserStreamReCheck(t *testing.T) {
 	var sites []string
 	for name, file := range productionFiles(t) {
@@ -396,5 +396,8 @@ func TestConduitSweepContext_OnlyTheUserStreamReCheck(t *testing.T) {
 			})
 		}
 	}
-	assert.Equal(t, []string{"conduit_authz_recheck.go:startConduitStreamAuthz"}, sites)
+	assert.ElementsMatch(t, []string{
+		"conduit_authz_recheck.go:startConduitStreamAuthz",
+		"conduit_broker_revoke.go:startConduitBrokerRevoke",
+	}, sites)
 }

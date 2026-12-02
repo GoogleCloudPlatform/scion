@@ -90,6 +90,17 @@ const (
 	MetadataDecisionDismissReason = "decision_dismiss_reason"
 )
 
+// Reaction notice metadata (ptone/scion#1039, design §3.7): the hub sets these
+// on pushed TypeReactionNotice deliveries and strips any client-supplied value
+// (messaging.StripReservedMetadata).
+const (
+	MetadataReactionOp       = "reaction_op"
+	MetadataReactionEmoji    = "reaction_emoji"
+	MetadataReactionName     = "reaction_name"
+	MetadataReactionTargetID = "reaction_target_id"
+	MetadataReactionEventID  = "reaction_event_id"
+)
+
 // deliveryMetadataAllowlist defines the metadata keys that are forwarded to
 // agents during delivery. Platform-specific keys (e.g. telegram_chat_id) are
 // excluded to avoid leaking implementation details.
@@ -131,12 +142,19 @@ var deliveryMetadataAllowlist = map[string]bool{
 	MetadataDecisionBatch:         true,
 	MetadataDecisionAnswers:       true,
 	MetadataDecisionDismissReason: true,
+	// Hub-set only (see MetadataReactionOp).
+	MetadataReactionOp:       true,
+	MetadataReactionEmoji:    true,
+	MetadataReactionName:     true,
+	MetadataReactionTargetID: true,
+	MetadataReactionEventID:  true,
 }
 
 // deliveryMessage is the subset of StructuredMessage fields delivered to the agent.
 // The recipient and version fields are stripped to save tokens.
 type deliveryMessage struct {
 	Timestamp   string            `json:"timestamp"`
+	MessageID   string            `json:"message_id,omitempty"`
 	Sender      string            `json:"sender"`
 	Recipients  string            `json:"recipients,omitempty"`
 	Msg         string            `json:"msg"`
@@ -159,6 +177,7 @@ func FormatForDelivery(msg *StructuredMessage) string {
 	allowTriggerCategory := msg.Type == TypeSystem && msg.Sender == "trigger" && msg.SenderID == "TRIGGER"
 	dm := deliveryMessage{
 		Timestamp:   msg.Timestamp,
+		MessageID:   msg.StoredMessageID,
 		Sender:      msg.Sender,
 		Recipients:  msg.Recipients,
 		Msg:         msg.Msg,

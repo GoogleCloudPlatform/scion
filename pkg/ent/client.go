@@ -75,6 +75,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehookagentphase"
@@ -103,6 +104,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -271,6 +273,8 @@ type Client struct {
 	IntegrationUpdate *IntegrationUpdateClient
 	// InviteCode is the client for interacting with the InviteCode builders.
 	InviteCode *InviteCodeClient
+	// JiraServiceAccount is the client for interacting with the JiraServiceAccount builders.
+	JiraServiceAccount *JiraServiceAccountClient
 	// LaunchReaperState is the client for interacting with the LaunchReaperState builders.
 	LaunchReaperState *LaunchReaperStateClient
 	// LifecycleHook is the client for interacting with the LifecycleHook builders.
@@ -327,6 +331,8 @@ type Client struct {
 	RoleBinding *RoleBindingClient
 	// RoleDefinition is the client for interacting with the RoleDefinition builders.
 	RoleDefinition *RoleDefinitionClient
+	// RuleProposal is the client for interacting with the RuleProposal builders.
+	RuleProposal *RuleProposalClient
 	// RunAttribution is the client for interacting with the RunAttribution builders.
 	RunAttribution *RunAttributionClient
 	// RuntimeBroker is the client for interacting with the RuntimeBroker builders.
@@ -483,6 +489,7 @@ func (c *Client) init() {
 	c.IntegrationConfig = NewIntegrationConfigClient(c.config)
 	c.IntegrationUpdate = NewIntegrationUpdateClient(c.config)
 	c.InviteCode = NewInviteCodeClient(c.config)
+	c.JiraServiceAccount = NewJiraServiceAccountClient(c.config)
 	c.LaunchReaperState = NewLaunchReaperStateClient(c.config)
 	c.LifecycleHook = NewLifecycleHookClient(c.config)
 	c.LifecycleHookAgentPhase = NewLifecycleHookAgentPhaseClient(c.config)
@@ -511,6 +518,7 @@ func (c *Client) init() {
 	c.RelayInstance = NewRelayInstanceClient(c.config)
 	c.RoleBinding = NewRoleBindingClient(c.config)
 	c.RoleDefinition = NewRoleDefinitionClient(c.config)
+	c.RuleProposal = NewRuleProposalClient(c.config)
 	c.RunAttribution = NewRunAttributionClient(c.config)
 	c.RuntimeBroker = NewRuntimeBrokerClient(c.config)
 	c.RuntimeOrphan = NewRuntimeOrphanClient(c.config)
@@ -705,6 +713,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		IntegrationConfig:             NewIntegrationConfigClient(cfg),
 		IntegrationUpdate:             NewIntegrationUpdateClient(cfg),
 		InviteCode:                    NewInviteCodeClient(cfg),
+		JiraServiceAccount:            NewJiraServiceAccountClient(cfg),
 		LaunchReaperState:             NewLaunchReaperStateClient(cfg),
 		LifecycleHook:                 NewLifecycleHookClient(cfg),
 		LifecycleHookAgentPhase:       NewLifecycleHookAgentPhaseClient(cfg),
@@ -733,6 +742,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		RelayInstance:                 NewRelayInstanceClient(cfg),
 		RoleBinding:                   NewRoleBindingClient(cfg),
 		RoleDefinition:                NewRoleDefinitionClient(cfg),
+		RuleProposal:                  NewRuleProposalClient(cfg),
 		RunAttribution:                NewRunAttributionClient(cfg),
 		RuntimeBroker:                 NewRuntimeBrokerClient(cfg),
 		RuntimeOrphan:                 NewRuntimeOrphanClient(cfg),
@@ -854,6 +864,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		IntegrationConfig:             NewIntegrationConfigClient(cfg),
 		IntegrationUpdate:             NewIntegrationUpdateClient(cfg),
 		InviteCode:                    NewInviteCodeClient(cfg),
+		JiraServiceAccount:            NewJiraServiceAccountClient(cfg),
 		LaunchReaperState:             NewLaunchReaperStateClient(cfg),
 		LifecycleHook:                 NewLifecycleHookClient(cfg),
 		LifecycleHookAgentPhase:       NewLifecycleHookAgentPhaseClient(cfg),
@@ -882,6 +893,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		RelayInstance:                 NewRelayInstanceClient(cfg),
 		RoleBinding:                   NewRoleBindingClient(cfg),
 		RoleDefinition:                NewRoleDefinitionClient(cfg),
+		RuleProposal:                  NewRuleProposalClient(cfg),
 		RunAttribution:                NewRunAttributionClient(cfg),
 		RuntimeBroker:                 NewRuntimeBrokerClient(cfg),
 		RuntimeOrphan:                 NewRuntimeOrphanClient(cfg),
@@ -970,14 +982,15 @@ func (c *Client) Use(hooks ...Hook) {
 		c.GitHubResolutionCache, c.GithubInstallation, c.Group, c.GroupMembership,
 		c.HarnessConfig, c.HubEncryptionMigration, c.HubEncryptionPolicy,
 		c.HubInstance, c.HubSetting, c.IntegrationConfig, c.IntegrationUpdate,
-		c.InviteCode, c.LaunchReaperState, c.LifecycleHook, c.LifecycleHookAgentPhase,
-		c.LimitDefinition, c.MaintenanceOperation, c.MaintenanceOperationRun,
-		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
-		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
-		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
-		c.Project, c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
-		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RunAttribution,
+		c.InviteCode, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
+		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
+		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
+		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
+		c.PendingSecret, c.PolicyBinding, c.Project, c.ProjectContributor,
+		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
+		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
 		c.RuntimeBroker, c.RuntimeOrphan, c.Schedule, c.ScheduledEvent,
 		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
 		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
@@ -1015,14 +1028,15 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.GitHubResolutionCache, c.GithubInstallation, c.Group, c.GroupMembership,
 		c.HarnessConfig, c.HubEncryptionMigration, c.HubEncryptionPolicy,
 		c.HubInstance, c.HubSetting, c.IntegrationConfig, c.IntegrationUpdate,
-		c.InviteCode, c.LaunchReaperState, c.LifecycleHook, c.LifecycleHookAgentPhase,
-		c.LimitDefinition, c.MaintenanceOperation, c.MaintenanceOperationRun,
-		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
-		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
-		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
-		c.Project, c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
-		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RunAttribution,
+		c.InviteCode, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
+		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
+		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
+		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
+		c.PendingSecret, c.PolicyBinding, c.Project, c.ProjectContributor,
+		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
+		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
 		c.RuntimeBroker, c.RuntimeOrphan, c.Schedule, c.ScheduledEvent,
 		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
 		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
@@ -1161,6 +1175,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.IntegrationUpdate.mutate(ctx, m)
 	case *InviteCodeMutation:
 		return c.InviteCode.mutate(ctx, m)
+	case *JiraServiceAccountMutation:
+		return c.JiraServiceAccount.mutate(ctx, m)
 	case *LaunchReaperStateMutation:
 		return c.LaunchReaperState.mutate(ctx, m)
 	case *LifecycleHookMutation:
@@ -1217,6 +1233,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.RoleBinding.mutate(ctx, m)
 	case *RoleDefinitionMutation:
 		return c.RoleDefinition.mutate(ctx, m)
+	case *RuleProposalMutation:
+		return c.RuleProposal.mutate(ctx, m)
 	case *RunAttributionMutation:
 		return c.RunAttribution.mutate(ctx, m)
 	case *RuntimeBrokerMutation:
@@ -9523,6 +9541,139 @@ func (c *InviteCodeClient) mutate(ctx context.Context, m *InviteCodeMutation) (V
 	}
 }
 
+// JiraServiceAccountClient is a client for the JiraServiceAccount schema.
+type JiraServiceAccountClient struct {
+	config
+}
+
+// NewJiraServiceAccountClient returns a client for the JiraServiceAccount from the given config.
+func NewJiraServiceAccountClient(c config) *JiraServiceAccountClient {
+	return &JiraServiceAccountClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `jiraserviceaccount.Hooks(f(g(h())))`.
+func (c *JiraServiceAccountClient) Use(hooks ...Hook) {
+	c.hooks.JiraServiceAccount = append(c.hooks.JiraServiceAccount, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `jiraserviceaccount.Intercept(f(g(h())))`.
+func (c *JiraServiceAccountClient) Intercept(interceptors ...Interceptor) {
+	c.inters.JiraServiceAccount = append(c.inters.JiraServiceAccount, interceptors...)
+}
+
+// Create returns a builder for creating a JiraServiceAccount entity.
+func (c *JiraServiceAccountClient) Create() *JiraServiceAccountCreate {
+	mutation := newJiraServiceAccountMutation(c.config, OpCreate)
+	return &JiraServiceAccountCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of JiraServiceAccount entities.
+func (c *JiraServiceAccountClient) CreateBulk(builders ...*JiraServiceAccountCreate) *JiraServiceAccountCreateBulk {
+	return &JiraServiceAccountCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *JiraServiceAccountClient) MapCreateBulk(slice any, setFunc func(*JiraServiceAccountCreate, int)) *JiraServiceAccountCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &JiraServiceAccountCreateBulk{err: fmt.Errorf("calling to JiraServiceAccountClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*JiraServiceAccountCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &JiraServiceAccountCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for JiraServiceAccount.
+func (c *JiraServiceAccountClient) Update() *JiraServiceAccountUpdate {
+	mutation := newJiraServiceAccountMutation(c.config, OpUpdate)
+	return &JiraServiceAccountUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *JiraServiceAccountClient) UpdateOne(_m *JiraServiceAccount) *JiraServiceAccountUpdateOne {
+	mutation := newJiraServiceAccountMutation(c.config, OpUpdateOne, withJiraServiceAccount(_m))
+	return &JiraServiceAccountUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *JiraServiceAccountClient) UpdateOneID(id uuid.UUID) *JiraServiceAccountUpdateOne {
+	mutation := newJiraServiceAccountMutation(c.config, OpUpdateOne, withJiraServiceAccountID(id))
+	return &JiraServiceAccountUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for JiraServiceAccount.
+func (c *JiraServiceAccountClient) Delete() *JiraServiceAccountDelete {
+	mutation := newJiraServiceAccountMutation(c.config, OpDelete)
+	return &JiraServiceAccountDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *JiraServiceAccountClient) DeleteOne(_m *JiraServiceAccount) *JiraServiceAccountDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *JiraServiceAccountClient) DeleteOneID(id uuid.UUID) *JiraServiceAccountDeleteOne {
+	builder := c.Delete().Where(jiraserviceaccount.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &JiraServiceAccountDeleteOne{builder}
+}
+
+// Query returns a query builder for JiraServiceAccount.
+func (c *JiraServiceAccountClient) Query() *JiraServiceAccountQuery {
+	return &JiraServiceAccountQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeJiraServiceAccount},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a JiraServiceAccount entity by its id.
+func (c *JiraServiceAccountClient) Get(ctx context.Context, id uuid.UUID) (*JiraServiceAccount, error) {
+	return c.Query().Where(jiraserviceaccount.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *JiraServiceAccountClient) GetX(ctx context.Context, id uuid.UUID) *JiraServiceAccount {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *JiraServiceAccountClient) Hooks() []Hook {
+	return c.hooks.JiraServiceAccount
+}
+
+// Interceptors returns the client interceptors.
+func (c *JiraServiceAccountClient) Interceptors() []Interceptor {
+	return c.inters.JiraServiceAccount
+}
+
+func (c *JiraServiceAccountClient) mutate(ctx context.Context, m *JiraServiceAccountMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&JiraServiceAccountCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&JiraServiceAccountUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&JiraServiceAccountUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&JiraServiceAccountDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown JiraServiceAccount mutation op: %q", m.Op())
+	}
+}
+
 // LaunchReaperStateClient is a client for the LaunchReaperState schema.
 type LaunchReaperStateClient struct {
 	config
@@ -13436,6 +13587,139 @@ func (c *RoleDefinitionClient) mutate(ctx context.Context, m *RoleDefinitionMuta
 		return (&RoleDefinitionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown RoleDefinition mutation op: %q", m.Op())
+	}
+}
+
+// RuleProposalClient is a client for the RuleProposal schema.
+type RuleProposalClient struct {
+	config
+}
+
+// NewRuleProposalClient returns a client for the RuleProposal from the given config.
+func NewRuleProposalClient(c config) *RuleProposalClient {
+	return &RuleProposalClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `ruleproposal.Hooks(f(g(h())))`.
+func (c *RuleProposalClient) Use(hooks ...Hook) {
+	c.hooks.RuleProposal = append(c.hooks.RuleProposal, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `ruleproposal.Intercept(f(g(h())))`.
+func (c *RuleProposalClient) Intercept(interceptors ...Interceptor) {
+	c.inters.RuleProposal = append(c.inters.RuleProposal, interceptors...)
+}
+
+// Create returns a builder for creating a RuleProposal entity.
+func (c *RuleProposalClient) Create() *RuleProposalCreate {
+	mutation := newRuleProposalMutation(c.config, OpCreate)
+	return &RuleProposalCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of RuleProposal entities.
+func (c *RuleProposalClient) CreateBulk(builders ...*RuleProposalCreate) *RuleProposalCreateBulk {
+	return &RuleProposalCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *RuleProposalClient) MapCreateBulk(slice any, setFunc func(*RuleProposalCreate, int)) *RuleProposalCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &RuleProposalCreateBulk{err: fmt.Errorf("calling to RuleProposalClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*RuleProposalCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &RuleProposalCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for RuleProposal.
+func (c *RuleProposalClient) Update() *RuleProposalUpdate {
+	mutation := newRuleProposalMutation(c.config, OpUpdate)
+	return &RuleProposalUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *RuleProposalClient) UpdateOne(_m *RuleProposal) *RuleProposalUpdateOne {
+	mutation := newRuleProposalMutation(c.config, OpUpdateOne, withRuleProposal(_m))
+	return &RuleProposalUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *RuleProposalClient) UpdateOneID(id uuid.UUID) *RuleProposalUpdateOne {
+	mutation := newRuleProposalMutation(c.config, OpUpdateOne, withRuleProposalID(id))
+	return &RuleProposalUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for RuleProposal.
+func (c *RuleProposalClient) Delete() *RuleProposalDelete {
+	mutation := newRuleProposalMutation(c.config, OpDelete)
+	return &RuleProposalDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *RuleProposalClient) DeleteOne(_m *RuleProposal) *RuleProposalDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *RuleProposalClient) DeleteOneID(id uuid.UUID) *RuleProposalDeleteOne {
+	builder := c.Delete().Where(ruleproposal.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &RuleProposalDeleteOne{builder}
+}
+
+// Query returns a query builder for RuleProposal.
+func (c *RuleProposalClient) Query() *RuleProposalQuery {
+	return &RuleProposalQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeRuleProposal},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a RuleProposal entity by its id.
+func (c *RuleProposalClient) Get(ctx context.Context, id uuid.UUID) (*RuleProposal, error) {
+	return c.Query().Where(ruleproposal.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *RuleProposalClient) GetX(ctx context.Context, id uuid.UUID) *RuleProposal {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *RuleProposalClient) Hooks() []Hook {
+	return c.hooks.RuleProposal
+}
+
+// Interceptors returns the client interceptors.
+func (c *RuleProposalClient) Interceptors() []Interceptor {
+	return c.inters.RuleProposal
+}
+
+func (c *RuleProposalClient) mutate(ctx context.Context, m *RuleProposalMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&RuleProposalCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&RuleProposalUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&RuleProposalUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&RuleProposalDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown RuleProposal mutation op: %q", m.Op())
 	}
 }
 
@@ -19479,23 +19763,24 @@ type (
 		GCPServiceAccount, GitHubResolutionCache, GithubInstallation, Group,
 		GroupMembership, HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy,
 		HubInstance, HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
-		LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase, LimitDefinition,
-		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
-		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
-		MutationAudit, NonceCache, Notification, NotificationSubscription,
-		PendingSecret, PolicyBinding, Project, ProjectContributor, ProjectGitSSHKey,
-		ProjectPreStartHook, ProjectSyncState, ProjectVisitorExclusion,
-		ProjectVisitorRule, RelayInstance, RoleBinding, RoleDefinition, RunAttribution,
-		RuntimeBroker, RuntimeOrphan, Schedule, ScheduledEvent,
-		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
-		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
-		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
-		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
-		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
-		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
-		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
-		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
-		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Hook
+		JiraServiceAccount, LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase,
+		LimitDefinition, MaintenanceOperation, MaintenanceOperationRun,
+		MembershipLossCheck, Message, MessageAddressee, MessagePolicy,
+		MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache, Notification,
+		NotificationSubscription, PendingSecret, PolicyBinding, Project,
+		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
+		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
+		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
+		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
+		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
+		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
+		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
+		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
+		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
+		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
@@ -19512,22 +19797,23 @@ type (
 		GCPServiceAccount, GitHubResolutionCache, GithubInstallation, Group,
 		GroupMembership, HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy,
 		HubInstance, HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
-		LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase, LimitDefinition,
-		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
-		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
-		MutationAudit, NonceCache, Notification, NotificationSubscription,
-		PendingSecret, PolicyBinding, Project, ProjectContributor, ProjectGitSSHKey,
-		ProjectPreStartHook, ProjectSyncState, ProjectVisitorExclusion,
-		ProjectVisitorRule, RelayInstance, RoleBinding, RoleDefinition, RunAttribution,
-		RuntimeBroker, RuntimeOrphan, Schedule, ScheduledEvent,
-		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
-		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
-		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
-		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
-		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
-		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
-		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
-		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
-		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
+		JiraServiceAccount, LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase,
+		LimitDefinition, MaintenanceOperation, MaintenanceOperationRun,
+		MembershipLossCheck, Message, MessageAddressee, MessagePolicy,
+		MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache, Notification,
+		NotificationSubscription, PendingSecret, PolicyBinding, Project,
+		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
+		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
+		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
+		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
+		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
+		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
+		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
+		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
+		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
+		UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
 	}
 )

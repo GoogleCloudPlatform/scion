@@ -91,6 +91,11 @@ var reservedMetadataKeys = map[string]bool{
 	messages.MetadataDecisionBatch:         true,
 	messages.MetadataDecisionAnswers:       true,
 	messages.MetadataDecisionDismissReason: true,
+	messages.MetadataReactionOp:            true,
+	messages.MetadataReactionEmoji:         true,
+	messages.MetadataReactionName:          true,
+	messages.MetadataReactionTargetID:      true,
+	messages.MetadataReactionEventID:       true,
 }
 
 // DefaultPreviewBudgetBytes is the compiled default preview byte budget

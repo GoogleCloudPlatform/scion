@@ -81,22 +81,29 @@ const PAGE_TITLES: Record<string, string> = {
   '/agents': 'Agents',
   '/terminals': 'Terminals',
   '/brokers': 'Brokers',
-  '/settings': 'Settings',
+  '/settings': 'Hub Resources',
   '/admin/scheduler': 'Scheduler',
   '/admin/users': 'Users',
   '/admin/groups': 'Groups',
   '/admin/server-config': 'Server Config',
+  '/admin/operations-settings': 'Operations Settings',
   '/admin/branding': 'Branding',
   '/admin/federation': 'Federation',
   '/admin/integrations': 'Integrations',
   '/admin/integrations/chat': 'Integrations',
   '/admin/integrations/github': 'Integrations',
+  '/admin/integrations/jira': 'Integrations',
+  '/admin/integrations/skill-registries': 'Integrations',
   '/admin/system-one': 'System One Providers',
   '/admin/roles': 'Roles',
   '/admin/role-bindings': 'Role Bindings',
+  '/admin/access-boundaries': 'Access Constraints',
   '/admin/quotas': 'Quotas',
-  '/metrics': 'Metrics',
-  '/admin/skill-registries': 'Skill Registries',
+  '/admin/monitoring': 'Monitoring',
+  '/admin/monitoring/health': 'Monitoring',
+  '/admin/monitoring/metrics': 'Monitoring',
+  '/admin/monitoring/diagnostics': 'Monitoring',
+  '/admin/maintenance': 'Maintenance',
   '/skills': 'Skills',
   '/github-app/installed': 'GitHub App Setup',
   '/onboarding': 'Setup',
@@ -492,11 +499,23 @@ export class ScionApp extends LitElement {
     if (path.match(/^\/admin\/groups\/[^/]+$/)) {
       return 'Group';
     }
-    if (path === '/admin/maintenance') {
-      return 'Maintenance';
+    if (path.match(/^\/admin\/roles\/[^/]+$/)) {
+      return 'Role';
+    }
+    if (path === '/admin/access-boundaries/new') {
+      return 'New Access Constraint';
+    }
+    if (path.match(/^\/admin\/access-boundaries\/[^/]+\/edit$/)) {
+      return 'Edit Access Constraint';
+    }
+    if (path.match(/^\/admin\/access-boundaries\/[^/]+$/)) {
+      return 'Access Constraint';
     }
     if (path.match(/^\/admin\/integrations\/chat\/[^/]+$/)) {
       return 'Integration';
+    }
+    if (path.match(/^\/admin\/integrations\/skill-registries\/[^/]+$/)) {
+      return 'Skill Registry';
     }
     if (path.match(/^\/admin\/integrations\/[^/]+$/)) {
       return 'Integration';
@@ -506,9 +525,6 @@ export class ScionApp extends LitElement {
     }
     if (path.startsWith('/skills/')) {
       return 'Skill';
-    }
-    if (path.match(/^\/admin\/skill-registries\/[^/]+$/)) {
-      return 'Skill Registry';
     }
 
     return 'Page Not Found';

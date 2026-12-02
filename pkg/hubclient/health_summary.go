@@ -86,6 +86,11 @@ const HealthAttentionBrokerVersionMismatch = "broker_version_mismatch"
 // single known version. It mirrors hub.HealthAttentionBrokerVersionUnknown.
 const HealthAttentionBrokerVersionUnknown = "broker_version_unknown"
 
+// HealthAttentionIntegrationVersionIncompatible is the attention item kind for
+// a live-reported broker plugin whose MinScionVersion exceeds the hub's
+// version. It mirrors hub.HealthAttentionIntegrationVersionIncompatible.
+const HealthAttentionIntegrationVersionIncompatible = "integration_version_incompatible"
+
 // HealthAttentionItem is one entry of the "Needs attention" list.
 type HealthAttentionItem struct {
 	// Severity is critical or warning.
@@ -256,14 +261,16 @@ type HealthSummaryDispatch struct {
 
 // HealthSummaryIntegration is one chat or messaging integration.
 type HealthSummaryIntegration struct {
-	Name       string     `json:"name"`
-	Platform   string     `json:"platform"`
-	Health     string     `json:"health"`
-	Connected  bool       `json:"connected"`
-	Version    string     `json:"version"`
-	Reason     string     `json:"reason,omitempty"`
-	ManagedBy  []string   `json:"managed_by,omitempty"`
-	ReportedAt *time.Time `json:"reported_at,omitempty"`
+	Name            string     `json:"name"`
+	Platform        string     `json:"platform"`
+	Health          string     `json:"health"`
+	Connected       bool       `json:"connected"`
+	Version         string     `json:"version"`
+	MinScionVersion string     `json:"min_scion_version,omitempty"`
+	VersionStatus   string     `json:"version_status,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	ManagedBy       []string   `json:"managed_by,omitempty"`
+	ReportedAt      *time.Time `json:"reported_at,omitempty"`
 }
 
 // HealthSummaryIntegrationCounts aggregates the integrations by health.
@@ -316,10 +323,11 @@ type HealthHubInstance struct {
 // HealthHubInstanceIntegration is one integration as one hub instance
 // reported it.
 type HealthHubInstanceIntegration struct {
-	Name      string `json:"name"`
-	Health    string `json:"health"`
-	Connected bool   `json:"connected"`
-	Version   string `json:"version"`
+	Name            string `json:"name"`
+	Health          string `json:"health"`
+	Connected       bool   `json:"connected"`
+	Version         string `json:"version"`
+	MinScionVersion string `json:"min_scion_version,omitempty"`
 }
 
 // HealthHubInstanceDB is one hub instance's database connection pool.

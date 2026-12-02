@@ -87,7 +87,7 @@ func (s *Server) onAgentHalted(ctx context.Context, agent *store.Agent, haltedFr
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.agentLifecycleLog.Error("halted agent notification panicked",
-					"agent_id", snapshot.ID, "panic", fmt.Sprint(rec))
+					"agent_id", snapshot.ID, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), haltedDispatchTimeout)

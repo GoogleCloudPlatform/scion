@@ -88,10 +88,16 @@ import {
   VisibleReconciler,
   type StarItem,
 } from '../../../client/chat-stars.js';
+import {
+  ChatReactionsStore,
+  REACTION_EMOJIS,
+  type ChatMessageReactionsEvent,
+} from '../../../client/chat-reactions.js';
 import type { ChatMessageFilter } from '../../../client/chat-routes.js';
 import {
   CHAT_RETENTION_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
+  chatReactionsEnabled,
   commandRequestsEnabled,
   decisionsEnabled,
   isFeatureEnabled,
@@ -122,6 +128,7 @@ import {
   errorMessageFromBody,
   isChatPostDeniedBody,
   chatPostDeniedReason,
+  canReactFromHistory,
   postStateFromHistory,
   readOnlyNoticeText,
   type ChatCapabilities,
@@ -172,7 +179,11 @@ import '../markdown-preview.js';
 import './chat-file-preview.js';
 import type { PreviewTarget } from './chat-file-preview.js';
 import './chat-action-sheet.js';
-import type { ActionSheetSelectDetail } from './chat-action-sheet.js';
+import type {
+  ActionSheetReactDetail,
+  ActionSheetReaction,
+  ActionSheetSelectDetail,
+} from './chat-action-sheet.js';
 import {
   focusedElement,
   MenuFocus,
@@ -215,6 +226,16 @@ interface MentionResult {
 
 /** Maximum messages kept in the buffer. */
 const MAX_BUFFER = 500;
+
+/**
+ * Message types that are never rendered as chat bubbles:
+ * - `mention`: fan-out tracking copies for agent dispatch
+ * - `reaction` / `reaction-notice`: hub-minted reaction history/notice rows
+ *   (already excluded from web chat history, dropped here defensively too).
+ */
+function isHiddenMessageType(type: string | undefined): boolean {
+  return type === 'mention' || type === 'reaction' || type === 'reaction-notice';
+}
 
 /** Number of messages to fetch per history request. */
 const HISTORY_PAGE_SIZE = 50;
@@ -851,8 +872,14 @@ export class ScionChatThread extends LitElement {
    * read-only notice. DMs never set it.
    */
   @state() private canPost = true;
+  /** Whether the caller may add/remove reactions in this thread (`_capabilities.actions` includes `'react'`). */
+  @state() private canReact = true;
   /** Why the caller may not post (`canPost` false), from the hub; '' if unknown. */
   @state() private postDeniedReason: ChatPostDeniedReason = '';
+  /** Canonical conversation UUID learned from loaded messages (used for reaction write routes). */
+  private canonicalConversationId = '';
+  /** Thread-level reactions store holding stable per-message `MessageReactions` references. */
+  private readonly reactionsStore = new ChatReactionsStore();
   /**
    * Whether the viewer can answer each choice asker's decisions, by agent
    * id (design §4.5): one agent read per asker per thread load, two when
@@ -1156,6 +1183,9 @@ export class ScionChatThread extends LitElement {
 
   /** Bound listener for v2 SSE message-deleted events. */
   private _v2DeleteHandler = this.handleV2MessageDeleted.bind(this);
+
+  /** Bound listener for v2 SSE message-reactions events. */
+  private _v2ReactionsHandler = this.handleV2MessageReactions.bind(this);
 
   /** Unsubscribe callback for `chat.decision.updated` (via `subscribeMessageActionUpdated`). */
   private _unsubscribeDecisionUpdated: (() => void) | null = null;
@@ -2140,6 +2170,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-read-state-updated', this._v2ReadStateHandler);
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
+    stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
     this.unsubscribeDecisionUpdated();
 
     // Clear read-receipt state — it belongs to the conversation we just left.
@@ -2161,6 +2192,8 @@ export class ScionChatThread extends LitElement {
     // Clear message state
     this._pendingIdempotencyKeys.clear();
     this.messageMap.clear();
+    this.reactionsStore.clear();
+    this.canonicalConversationId = '';
     this._artifactRefsUnavailable.clear();
     this.messages = [];
     this.nextCursor = null;
@@ -2172,6 +2205,7 @@ export class ScionChatThread extends LitElement {
     this.error = null;
     this.sendError = null;
     this.canPost = true;
+    this.canReact = true;
     this.postDeniedReason = '';
     this.resetAskerAnswerability();
     // A send still in flight belongs to the conversation we just left; its
@@ -2243,6 +2277,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-read-state-updated', this._v2ReadStateHandler);
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
+    stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
     this.unsubscribeDecisionUpdated();
     this.clearSeenState();
     // Clean up typing timers
@@ -2436,6 +2471,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-read-state-updated', this._v2ReadStateHandler);
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
+    stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
     this.unsubscribeDecisionUpdated();
   }
 
@@ -2579,9 +2615,14 @@ export class ScionChatThread extends LitElement {
       ) {
         toStore = withDispatchFailure(msg, 'dispatched', undefined, undefined);
       }
+      if (toStore.conversationId && !this.canonicalConversationId) {
+        this.canonicalConversationId = toStore.conversationId;
+      }
       this.messageMap.set(msg.id, toStore);
-      if (toStore.type !== 'mention') ingested.push(toStore);
+      if (!isHiddenMessageType(toStore.type)) ingested.push(toStore);
     }
+
+    this.reactionsStore.seedFromMessages(newMessages);
 
     // Match the server's (created, id) order so the displayed tail is also
     // the unread watermark, including tied/sub-millisecond timestamps.
@@ -2592,6 +2633,7 @@ export class ScionChatThread extends LitElement {
       const removed = sorted.splice(0, sorted.length - MAX_BUFFER);
       for (const msg of removed) {
         this.messageMap.delete(msg.id);
+        this.reactionsStore.delete(msg.id);
         // Prune mention results for evicted messages (R1 fix).
         this.mentionResultsByMessageId.delete(msg.id);
         // An evicted message no longer keeps the artifact refs notice up.
@@ -2599,11 +2641,10 @@ export class ScionChatThread extends LitElement {
       }
     }
 
-    // Filter out mention fan-out messages from the display array. They are
-    // tracking artifacts for agent dispatch, not user-visible chat. They
-    // remain in messageMap so ID-based dedup prevents a later backfill from
-    // re-inserting them as real messages.
-    this.messages = sorted.filter((m) => m.type !== 'mention');
+    // Filter out mention fan-out and reaction history/notice rows from the
+    // display array. They remain in messageMap so ID-based dedup prevents a
+    // later backfill from re-inserting them as real messages.
+    this.messages = sorted.filter((m) => !isHiddenMessageType(m.type));
     // Only this batch: earlier messages were derived when they arrived.
     this.deriveRowValues(ingested);
 
@@ -2825,6 +2866,10 @@ export class ScionChatThread extends LitElement {
         this.canPost = postState.canPost;
         this.postDeniedReason = postState.reason;
       }
+      const reactCap = data ? canReactFromHistory(data) : undefined;
+      if (reactCap !== undefined) {
+        this.canReact = reactCap;
+      }
       if (!shouldMerge()) return true;
 
       const items = data?.items ?? data?.messages ?? [];
@@ -2895,6 +2940,7 @@ export class ScionChatThread extends LitElement {
     stateManager.addEventListener('chat-read-state-updated', this._v2ReadStateHandler);
     stateManager.addEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.addEventListener('chat-message-deleted', this._v2DeleteHandler);
+    stateManager.addEventListener('chat-message-reactions', this._v2ReactionsHandler);
     this.unsubscribeDecisionUpdated();
     this._unsubscribeDecisionUpdated = subscribeMessageActionUpdated<Partial<DecisionUpdatedEvent>>(
       'decision',
@@ -2959,7 +3005,7 @@ export class ScionChatThread extends LitElement {
     if (!nextState || existing.dispatchState === nextState) return;
     this.messageMap.set(data.idempotencyKey, { ...existing, dispatchState: nextState });
     this.messages = Array.from(this.messageMap.values())
-      .filter((m) => m.type !== 'mention')
+      .filter((m) => !isHiddenMessageType(m.type))
       .sort(compareMessageOrder);
   }
 
@@ -3032,6 +3078,7 @@ export class ScionChatThread extends LitElement {
       answerMode?: DecisionAnswerMode;
       decisionResponse?: DecisionResponseView;
       decisionResponseSet?: DecisionResponseSetView;
+      conversationId?: string;
     };
     const detail = (e as CustomEvent).detail as
       | ({ data?: ChatEventData } & ChatEventData)
@@ -3041,6 +3088,10 @@ export class ScionChatThread extends LitElement {
     if (!eventData) {
       // No routing data at all: it may be for this conversation.
       this._eventBackfill.schedule();
+      return;
+    }
+    // Defensive guard: never ingest hub-minted reaction rows as chat bubbles.
+    if (eventData.type === 'reaction' || eventData.type === 'reaction-notice') {
       return;
     }
 
@@ -3111,6 +3162,7 @@ export class ScionChatThread extends LitElement {
         ...(eventData.decisionResponseSet
           ? { decisionResponseSet: eventData.decisionResponseSet }
           : {}),
+        ...(eventData.conversationId ? { conversationId: eventData.conversationId } : {}),
       };
       // Update attachment map BEFORE mergeMessages so the triggered re-render
       // already sees the refs. v2AttachmentMap is not @state() — writing it
@@ -3849,7 +3901,7 @@ export class ScionChatThread extends LitElement {
     this.messageMap.set(optimisticMsg.id, optimisticMsg);
     this._pendingIdempotencyKeys.add(idempotencyKey);
     this.messages = Array.from(this.messageMap.values())
-      .filter((m) => m.type !== 'mention')
+      .filter((m) => !isHiddenMessageType(m.type))
       .sort(compareMessageOrder);
     this.scrollToBottomAfterRender();
     const recentFilesGeneration = chatRecentFiles.scopeGeneration;
@@ -3952,7 +4004,7 @@ export class ScionChatThread extends LitElement {
         this.messageMap.delete(idempotencyKey);
         this._pendingIdempotencyKeys.delete(idempotencyKey);
         this.messages = Array.from(this.messageMap.values())
-          .filter((m) => m.type !== 'mention')
+          .filter((m) => !isHiddenMessageType(m.type))
           .sort(compareMessageOrder);
         // Restore reply-to state so the reply bar comes back for retry —
         // before reading the error, so a reply picked meanwhile stands — but
@@ -4101,7 +4153,7 @@ export class ScionChatThread extends LitElement {
             this._pendingIdempotencyKeys.delete(idempotencyKey);
           }
           this.messages = Array.from(this.messageMap.values())
-            .filter((m) => m.type !== 'mention')
+            .filter((m) => !isHiddenMessageType(m.type))
             .sort(compareMessageOrder);
         }
 
@@ -4157,7 +4209,7 @@ export class ScionChatThread extends LitElement {
       this.messageMap.delete(idempotencyKey);
       this._pendingIdempotencyKeys.delete(idempotencyKey);
       this.messages = Array.from(this.messageMap.values())
-        .filter((m) => m.type !== 'mention')
+        .filter((m) => !isHiddenMessageType(m.type))
         .sort(compareMessageOrder);
       // Restore reply-to state so the reply bar comes back for retry (not
       // onto a thread a conversation switch has since reset).
@@ -4603,6 +4655,50 @@ export class ScionChatThread extends LitElement {
     }
   }
 
+  /** Whether `msg` has been soft-deleted. */
+  private isMessageDeleted(msg: Message): boolean {
+    return Boolean(
+      this.v2MessageExtMap.get(msg.id)?.deletedAt || (msg as { deletedAt?: string }).deletedAt
+    );
+  }
+
+  /** Whether the viewer can add or remove reactions on `msg`. */
+  private canReactToMessage(msg: Message): boolean {
+    if (!chatReactionsEnabled()) return false;
+    if (!this.isDM && !this.canReact) return false;
+    if (this.isMessageDeleted(msg)) return false;
+    if (this._pendingIdempotencyKeys.has(msg.id)) return false;
+    return true;
+  }
+
+  /** Toggle an emoji reaction on `msg` via the thread reactions store. */
+  private toggleMessageReaction(msg: Message, emoji: string): void {
+    if (!this.canReactToMessage(msg)) return;
+    const conversationId = msg.conversationId || this.canonicalConversationId;
+    if (!conversationId) return;
+    const userId = this.selfUserId();
+    const selfMember = userId ? this.members.find((m) => m.id === userId) : undefined;
+    const actor = userId
+      ? { id: userId, name: selfMember?.name || selfMember?.email || 'You' }
+      : undefined;
+    void this.reactionsStore.toggle({
+      conversationId,
+      messageId: msg.id,
+      emoji,
+      ...(actor ? { actor } : {}),
+      onChange: () => this.requestUpdate(),
+    });
+  }
+
+  /** Handle an emoji reaction toggle from a `<scion-chat-message>` chip or picker. */
+  private handleReactionToggle(
+    e: CustomEvent<{ messageId: string; emoji: string }>,
+    msg: Message
+  ): void {
+    e.stopPropagation();
+    this.toggleMessageReaction(msg, e.detail.emoji);
+  }
+
   /** SSE handler for message-deleted events. */
   private handleV2MessageDeleted(e: Event): void {
     const detail = (e as CustomEvent).detail as
@@ -4629,6 +4725,8 @@ export class ScionChatThread extends LitElement {
     this._artifactRefsUnavailable.delete(messageId);
     // Its stars are gone too: drop the indicator without a request.
     this.stars.evict(messageId);
+    // Soft-delete clears reactions atomically on the server; drop locally too.
+    this.reactionsStore.delete(messageId);
     if (this.filtered && this.messageMap.has(messageId)) {
       // A deleted message leaves the starred-only center at once.
       this.messageMap.delete(messageId);
@@ -4638,6 +4736,36 @@ export class ScionChatThread extends LitElement {
     }
     // Force re-render.
     this.messages = [...this.messages];
+  }
+
+  /** SSE handler for live message-reactions events (design §3.5). */
+  private handleV2MessageReactions(e: Event): void {
+    if (!chatReactionsEnabled()) return;
+    const detail = (e as CustomEvent).detail as
+      | ({ data?: Partial<ChatMessageReactionsEvent> } & Partial<ChatMessageReactionsEvent>)
+      | undefined;
+    // stateManager wraps SSE payloads as { state, data }; unwrap like handleV2ChatMessage.
+    const eventData = detail?.data ?? detail;
+    if (!eventData || !eventData.messageId) return;
+
+    const keyMatch =
+      Boolean(eventData.conversationKey) && eventData.conversationKey === this.conversationKey;
+    const idMatch =
+      !eventData.conversationKey &&
+      Boolean(eventData.conversationId) &&
+      Boolean(this.canonicalConversationId) &&
+      eventData.conversationId === this.canonicalConversationId;
+    if (!keyMatch && !idMatch) return;
+    if (typeof eventData.rev !== 'number' || !eventData.reactions) return;
+    if (!this.messageMap.has(eventData.messageId)) return;
+
+    const changed = this.reactionsStore.applyLiveEvent(
+      eventData as ChatMessageReactionsEvent,
+      this.selfUserId()
+    );
+    if (changed) {
+      this.requestUpdate();
+    }
   }
 
   /** Check if any agent has sent a message after the given message. */
@@ -5813,6 +5941,17 @@ export class ScionChatThread extends LitElement {
 
   /** The actions of a message's menu, shared by the popup and the sheet. */
   private messageMenuActions(msg: Message): MenuAction[] {
+    // Deleted messages only expose "Copy link to msg" on both desktop and mobile (#6566).
+    if (this.isMessageDeleted(msg)) {
+      return [
+        {
+          id: 'copy-link',
+          label: 'Copy link to msg',
+          icon: 'link-45deg',
+          run: () => this.handleContextMenuCopyLink(),
+        },
+      ];
+    }
     if (this.filtered) return this.filteredMenuActions(msg);
     const isOwnMessage = msg.senderId === (this._currentUserId || this.currentUserId);
     const canEditDelete = isOwnMessage && !this.hasAgentReplyAfter(msg);
@@ -6306,6 +6445,7 @@ export class ScionChatThread extends LitElement {
     label: string;
     heading: string;
     actions: MenuAction[];
+    quickReactions?: ActionSheetReaction[];
   } | null {
     if (this.contextMenuAgent) {
       const { target } = this.contextMenuAgent;
@@ -6321,13 +6461,29 @@ export class ScionChatThread extends LitElement {
     if (this.contextMenuMessage) {
       const msg = this.contextMenuMessage;
       const sender = this.getSenderDisplayName(msg) || msg.sender;
+      const quickReactions = this.canReactToMessage(msg)
+        ? this.quickReactionsForMessage(msg)
+        : undefined;
       return {
         label: sender ? `Message actions, ${sender}` : 'Message actions',
         heading: sender,
         actions: this.messageMenuActions(msg),
+        ...(quickReactions ? { quickReactions } : {}),
       };
     }
     return null;
+  }
+
+  /** Build the 12 curated quick-react entries for the mobile action sheet. */
+  private quickReactionsForMessage(msg: Message): ActionSheetReaction[] {
+    const mineSet = new Set(
+      (this.reactionsStore.get(msg.id)?.items ?? []).filter((it) => it.mine).map((it) => it.emoji)
+    );
+    return REACTION_EMOJIS.map((entry) => ({
+      emoji: entry.glyph,
+      name: entry.name,
+      mine: mineSet.has(entry.glyph),
+    }));
   }
 
   /** Render the context menu when a message or `@agent` mention is right-clicked or tapped. */
@@ -6357,12 +6513,19 @@ export class ScionChatThread extends LitElement {
     return html`
       <scion-action-sheet
         .items=${menu?.actions ?? []}
+        .quickReactions=${menu?.quickReactions ?? []}
         heading=${menu?.heading ?? ''}
         .open=${menu !== null}
         @action-sheet-select=${(e: CustomEvent<ActionSheetSelectDetail>): void => {
           const current = this.activeContextMenu();
           if (current) {
             runMenuAction(current.actions, e.detail.id);
+          }
+        }}
+        @action-sheet-react=${(e: CustomEvent<ActionSheetReactDetail>): void => {
+          const msg = this.contextMenuMessage;
+          if (msg) {
+            this.toggleMessageReaction(msg, e.detail.emoji);
           }
         }}
         @action-sheet-close=${(): void => this.closeContextMenu()}
@@ -6466,8 +6629,32 @@ export class ScionChatThread extends LitElement {
     return Date.now() - press.at <= PRESS_LINK_WINDOW_MS ? press.href : null;
   }
 
+  /**
+   * Modal overlays hosted inside `<scion-chat-message>` (or its nested cards).
+   * Pointer/tap/contextmenu events originating inside these overlays belong to
+   * the overlay and must never trigger the underlying chat message menu.
+   */
+  private static readonly MESSAGE_OVERLAY_SELECTOR =
+    'dialog, sl-dialog, sl-drawer, scion-command-confirm-dialog, scion-chat-file-preview';
+
+  private static readonly MESSAGE_TAP_IGNORE_SELECTOR =
+    'a, button, summary, sl-button, sl-icon-button, sl-checkbox, sl-dropdown, sl-menu, sl-menu-item, dialog, sl-dialog, sl-drawer, scion-command-confirm-dialog, scion-chat-file-preview, scion-chat-decisions, scion-chat-secret-request, scion-chat-command-request, .entity-link, .mention, .reply-preview';
+
+  private eventMatchesInMessagePath(e: Event, selector: string): boolean {
+    for (const node of e.composedPath()) {
+      if (node === e.currentTarget) break;
+      if (node instanceof Element && node.matches(selector)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Handle right-click on a message to show context menu. */
   private handleMessageContextMenu(e: MouseEvent, msg: Message): void {
+    if (this.eventMatchesInMessagePath(e, ScionChatThread.MESSAGE_OVERLAY_SELECTOR)) {
+      return;
+    }
     // A context menu the keyboard raised (the ContextMenu key on a focused
     // message) may carry no pointer position: anchor it to the message.
     const noPosition = e.clientX === 0 && e.clientY === 0;
@@ -6833,20 +7020,13 @@ export class ScionChatThread extends LitElement {
     // actions dots) — only intervene on devices that cannot hover.
     if (!window.matchMedia('(hover: none)').matches) return;
 
-    // Walk the composed path up to the message host so controls inside nested
-    // shadow roots (<scion-chat-decisions>, <sl-button>, <sl-icon>) are
-    // recognized instead of stopping at an inner shadow boundary.
+    // Walk the composed path up to the message host so controls and overlays
+    // inside nested shadow roots (<scion-chat-decisions>, <sl-dialog>,
+    // <scion-command-confirm-dialog>, <sl-checkbox>, <sl-button>, <sl-icon>)
+    // are recognized instead of stopping at an inner shadow boundary.
     // `summary` toggles a <details> (a set's decision-response answers).
-    for (const node of e.composedPath()) {
-      if (node === e.currentTarget) break;
-      if (
-        node instanceof Element &&
-        node.matches(
-          'a, button, summary, sl-button, sl-icon-button, scion-chat-decisions, scion-chat-secret-request, scion-chat-command-request, .entity-link, .mention, .reply-preview'
-        )
-      ) {
-        return;
-      }
+    if (this.eventMatchesInMessagePath(e, ScionChatThread.MESSAGE_TAP_IGNORE_SELECTOR)) {
+      return;
     }
 
     this.handleMessageContextMenu(e, msg);
@@ -7127,7 +7307,7 @@ export class ScionChatThread extends LitElement {
    */
   private recordRecentFilesForHistory(items: Message[], scopeGeneration: number): void {
     for (const msg of items) {
-      if (msg.type === 'mention') continue;
+      if (isHiddenMessageType(msg.type)) continue;
       this.recordRecentFiles(msg, this.getMessageAttachmentRefs(msg.id), { scopeGeneration });
     }
   }
@@ -8153,6 +8333,10 @@ export class ScionChatThread extends LitElement {
             .replyPreview=${replyPreview}
             editedAt=${ext?.editedAt || ''}
             deletedAt=${ext?.deletedAt || ''}
+            .reactions=${this.reactionsStore.get(msg.id)}
+            ?canReact=${(this.isDM || this.canReact) && !this._pendingIdempotencyKeys.has(msg.id)}
+            @reaction-toggle=${(e: CustomEvent<{ messageId: string; emoji: string }>) =>
+              this.handleReactionToggle(e, msg)}
             ?starred=${this.starsActive && this.stars.state(msg.id) === 'starred'}
             ?actionsEnabled=${this.starsActive}
             senderProjectSlug=${msg.senderProjectId

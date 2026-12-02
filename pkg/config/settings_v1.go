@@ -3794,6 +3794,9 @@ type HarnessReadyConfig struct {
 	// Timeout is the deadline from launch for the hook strategy, 10s to
 	// 10m, default 90s. It is rejected for the delay strategy.
 	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty" koanf:"timeout"`
+	// PanePattern is an optional Go RE2 regex that `tmux capture-pane` must
+	// match before the harness counts as ready (AND-ed with Strategy).
+	PanePattern string `json:"pane_pattern,omitempty" yaml:"pane_pattern,omitempty" koanf:"pane_pattern"`
 }
 
 // HarnessDeliveryConfig declares how a message is submitted after it is
@@ -3817,6 +3820,19 @@ type HarnessDeliveryConfig struct {
 	// differs from unset; defaults to true for the "antigravity" harness and
 	// false for all others.
 	EscapeJSONSlashCommands *bool `json:"escape_json_slash_commands,omitempty" yaml:"escape_json_slash_commands,omitempty" koanf:"escape_json_slash_commands"`
+	// Verify controls post-paste delivery confirmation: "none" (default) or
+	// "hook" (confirm via /tmp/scion-prompt-events).
+	Verify string `json:"verify,omitempty" yaml:"verify,omitempty" koanf:"verify"`
+	// VerifyEvents lists the normalised hook events that confirm delivery when
+	// Verify is "hook" ("prompt-submit", "model-start").
+	VerifyEvents []string `json:"verify_events,omitempty" yaml:"verify_events,omitempty" koanf:"verify_events"`
+	// VerifyTimeout bounds the wait for a confirmation hook event, 1s to 60s.
+	// Default 10s.
+	VerifyTimeout string `json:"verify_timeout,omitempty" yaml:"verify_timeout,omitempty" koanf:"verify_timeout"`
+	// Retries is the maximum number of re-paste retries when unconfirmed and
+	// the harness stayed idle, 0 to 3. Default 1. A pointer so an explicit 0
+	// differs from unset.
+	Retries *int `json:"retries,omitempty" yaml:"retries,omitempty" koanf:"retries"`
 }
 
 // DefaultReadySpec returns the ready spec used for strategy when no value is
@@ -3885,8 +3901,22 @@ func (r *HarnessReadyConfig) timeout(strategy string) (time.Duration, error) {
 	return d, nil
 }
 
-// Validate checks the rules the JSON schema cannot express: duration ranges
-// and that timeout is not set for the delay strategy. A nil block is valid.
+func (r *HarnessReadyConfig) panePattern() (string, error) {
+	if r.PanePattern == "" {
+		return "", nil
+	}
+	if len(r.PanePattern) > state.MaxReadyPanePatternBytes {
+		return "", fmt.Errorf("ready.pane_pattern must be at most %d bytes, got %d", state.MaxReadyPanePatternBytes, len(r.PanePattern))
+	}
+	if _, err := regexp.Compile(r.PanePattern); err != nil {
+		return "", fmt.Errorf("ready.pane_pattern is not a valid regex: %w", err)
+	}
+	return r.PanePattern, nil
+}
+
+// Validate checks the rules the JSON schema cannot express: duration ranges,
+// regex syntax for pane_pattern, and that timeout is not set for the delay
+// strategy. A nil block is valid.
 func (r *HarnessReadyConfig) Validate() error {
 	if r == nil {
 		return nil
@@ -3899,6 +3929,9 @@ func (r *HarnessReadyConfig) Validate() error {
 		return err
 	}
 	if _, err := r.timeout(strategy); err != nil {
+		return err
+	}
+	if _, err := r.panePattern(); err != nil {
 		return err
 	}
 	return nil
@@ -3963,6 +3996,58 @@ func (d *HarnessDeliveryConfig) extraSubmitDelay() (time.Duration, error) {
 	return v, nil
 }
 
+func (d *HarnessDeliveryConfig) verify() (string, error) {
+	switch d.Verify {
+	case "":
+		return "", nil
+	case state.DeliveryVerifyNone, state.DeliveryVerifyHook:
+		return d.Verify, nil
+	default:
+		return "", fmt.Errorf("delivery.verify must be %q or %q, got %q", state.DeliveryVerifyNone, state.DeliveryVerifyHook, d.Verify)
+	}
+}
+
+func (d *HarnessDeliveryConfig) verifyEvents() ([]string, error) {
+	if len(d.VerifyEvents) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(d.VerifyEvents))
+	out := make([]string, 0, len(d.VerifyEvents))
+	for i, ev := range d.VerifyEvents {
+		switch ev {
+		case state.DeliveryVerifyEventPromptSubmit, state.DeliveryVerifyEventModelStart:
+			if !seen[ev] {
+				seen[ev] = true
+				out = append(out, ev)
+			}
+		default:
+			return nil, fmt.Errorf("delivery.verify_events[%d]: unknown event %q (expected %q or %q)", i, ev, state.DeliveryVerifyEventPromptSubmit, state.DeliveryVerifyEventModelStart)
+		}
+	}
+	return out, nil
+}
+
+func (d *HarnessDeliveryConfig) verifyTimeout() (time.Duration, error) {
+	if d.VerifyTimeout == "" {
+		return state.DefaultDeliveryVerifyTimeout, nil
+	}
+	v, err := parseBoundedDuration("delivery.verify_timeout", d.VerifyTimeout, state.MinDeliveryVerifyTimeout, state.MaxDeliveryVerifyTimeout)
+	if err != nil {
+		return state.DefaultDeliveryVerifyTimeout, err
+	}
+	return v, nil
+}
+
+func (d *HarnessDeliveryConfig) retries() (int, error) {
+	if d.Retries == nil {
+		return state.DefaultDeliveryRetries, nil
+	}
+	if n := *d.Retries; n < 0 || n > state.MaxDeliveryRetries {
+		return state.DefaultDeliveryRetries, fmt.Errorf("delivery.retries must be between 0 and %d, got %d", state.MaxDeliveryRetries, n)
+	}
+	return *d.Retries, nil
+}
+
 // Validate checks the rules the JSON schema cannot express: key contents and
 // duration ranges. A nil block is valid. On load paths the schema runs first
 // and is the stricter gate for an empty submit_keys list and for a bare "0"
@@ -3983,6 +4068,18 @@ func (d *HarnessDeliveryConfig) Validate() error {
 	if _, err := d.extraSubmitDelay(); err != nil {
 		return err
 	}
+	if _, err := d.verify(); err != nil {
+		return err
+	}
+	if _, err := d.verifyEvents(); err != nil {
+		return err
+	}
+	if _, err := d.verifyTimeout(); err != nil {
+		return err
+	}
+	if _, err := d.retries(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -3999,12 +4096,48 @@ func warnResolveFallback(harness string, err error) {
 	slog.Warn("Invalid harness-config value; using the default", "harness", harness, "error", err)
 }
 
+// AntigravityReadyPanePattern is the built-in ready.pane_pattern for the
+// Antigravity harness (P0 live probe: matches the horizontal-rule-bounded
+// input box on fresh boot, idle, -continue resume, and busy states, while
+// never matching the "Signing in..." splash screen).
+const AntigravityReadyPanePattern = `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`
+
+// harnessDeliveryDefaults holds built-in per-harness delivery and readiness
+// defaults that live in code rather than bundled config.yaml files so those
+// files stay compatible with the pre-#3698 settings schema
+// (TestHarnessConfigs_ValidateAgainstPre3698Schema).
+type harnessDeliveryDefaults struct {
+	escapeJSONSlashCommands bool
+	verify                  string
+	verifyEvents            []string
+	panePattern             string
+}
+
+var builtinHarnessDeliveryDefaults = map[string]harnessDeliveryDefaults{
+	"claude": {
+		verify:       state.DeliveryVerifyHook,
+		verifyEvents: []string{state.DeliveryVerifyEventPromptSubmit},
+	},
+	"antigravity": {
+		escapeJSONSlashCommands: true,
+		verify:                  state.DeliveryVerifyHook,
+		verifyEvents:            []string{state.DeliveryVerifyEventModelStart},
+		panePattern:             AntigravityReadyPanePattern,
+	},
+}
+
 // ResolvedReady returns the ready spec with defaults applied. It never fails:
 // a field that is invalid (for example from a path that skips Validate) falls
 // back to its default, and a warning is logged once.
 func (e *HarnessConfigEntry) ResolvedReady() ReadySpec {
-	if e == nil || e.Ready == nil {
+	if e == nil {
 		return DefaultReadySpec(ReadyStrategyDelay)
+	}
+	def := builtinHarnessDeliveryDefaults[e.Harness]
+	if e.Ready == nil {
+		spec := DefaultReadySpec(ReadyStrategyDelay)
+		spec.PanePattern = def.panePattern
+		return spec
 	}
 	r := e.Ready
 	strategy, strategyErr := r.strategy()
@@ -4024,19 +4157,29 @@ func (e *HarnessConfigEntry) ResolvedReady() ReadySpec {
 			warnResolveFallback(e.Harness, err)
 		}
 	}
+	if r.PanePattern != "" {
+		if spec.PanePattern, err = r.panePattern(); err != nil {
+			warnResolveFallback(e.Harness, err)
+			spec.PanePattern = def.panePattern
+		}
+	} else {
+		spec.PanePattern = def.panePattern
+	}
 	return spec
 }
 
 // ResolvedDelivery returns the delivery spec with defaults applied. It never
-// fails: a field that is invalid (for example from a path that skips
-// Validate) falls back to its default, and a warning is logged once.
+// fails: a field that is invalid (for example from a path that skips Validate)
+// falls back to its default, and a warning is logged once.
 func (e *HarnessConfigEntry) ResolvedDelivery() DeliverySpec {
 	if e == nil {
 		return DefaultDeliverySpec()
 	}
+	def := builtinHarnessDeliveryDefaults[e.Harness]
 	if e.Delivery == nil {
 		spec := DefaultDeliverySpec()
-		spec.EscapeJSONSlashCommands = e.Harness == "antigravity"
+		spec.EscapeJSONSlashCommands = def.escapeJSONSlashCommands
+		applyDefaultDeliveryVerify(def, &spec)
 		return spec
 	}
 	d := e.Delivery
@@ -4054,9 +4197,49 @@ func (e *HarnessConfigEntry) ResolvedDelivery() DeliverySpec {
 	if d.EscapeJSONSlashCommands != nil {
 		spec.EscapeJSONSlashCommands = *d.EscapeJSONSlashCommands
 	} else {
-		spec.EscapeJSONSlashCommands = e.Harness == "antigravity"
+		spec.EscapeJSONSlashCommands = def.escapeJSONSlashCommands
+	}
+	verifyVal, verifyErr := d.verify()
+	if verifyErr != nil {
+		warnResolveFallback(e.Harness, verifyErr)
+	}
+	switch verifyVal {
+	case "":
+		applyDefaultDeliveryVerify(def, &spec)
+	case state.DeliveryVerifyHook:
+		spec.Verify = state.DeliveryVerifyHook
+	}
+	if spec.VerifyEvents, err = d.verifyEvents(); err != nil {
+		warnResolveFallback(e.Harness, err)
+	} else if len(spec.VerifyEvents) == 0 && spec.Verify == state.DeliveryVerifyHook && len(def.verifyEvents) > 0 {
+		spec.VerifyEvents = slices.Clone(def.verifyEvents)
+	}
+	if d.VerifyTimeout != "" {
+		if spec.VerifyTimeout, err = d.verifyTimeout(); err != nil {
+			warnResolveFallback(e.Harness, err)
+		}
+	} else if spec.Verify == state.DeliveryVerifyHook {
+		spec.VerifyTimeout = state.DefaultDeliveryVerifyTimeout
+	}
+	if d.Retries != nil {
+		if spec.Retries, err = d.retries(); err != nil {
+			warnResolveFallback(e.Harness, err)
+		}
+	} else if spec.Verify == state.DeliveryVerifyHook {
+		spec.Retries = state.DefaultDeliveryRetries
 	}
 	return spec
+}
+
+// applyDefaultDeliveryVerify applies built-in harness verification defaults
+// from builtinHarnessDeliveryDefaults when delivery.verify is unset.
+func applyDefaultDeliveryVerify(def harnessDeliveryDefaults, spec *DeliverySpec) {
+	if def.verify == state.DeliveryVerifyHook {
+		spec.Verify = state.DeliveryVerifyHook
+		spec.VerifyEvents = slices.Clone(def.verifyEvents)
+		spec.VerifyTimeout = state.DefaultDeliveryVerifyTimeout
+		spec.Retries = state.DefaultDeliveryRetries
+	}
 }
 
 // HarnessProvisionerConfig declares how a harness-config is provisioned.

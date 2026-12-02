@@ -48,6 +48,7 @@ export class ScionPageAdminIntegrations extends LitElement {
   @state() private canReadIntegrations = true;
   @state() private canReadGitHubApp = false;
   @state() private canReadJira = false;
+  @state() private canRegisterSkills = false;
   @state() private activeTabId = 'chat';
   @state() private subPath: string | null = null;
   @state() private loadedTabs = new Set<string>();
@@ -154,6 +155,7 @@ export class ScionPageAdminIntegrations extends LitElement {
       canReadIntegrations: this.canReadIntegrations,
       canReadGitHubApp: this.canReadGitHubApp,
       canReadJira: this.canReadJira,
+      canRegisterSkills: this.canRegisterSkills,
     };
     return INTEGRATION_TABS.filter((tab) => tab.visible(ctx));
   }
@@ -165,7 +167,7 @@ export class ScionPageAdminIntegrations extends LitElement {
       replaceUrl(redirected);
     }
     const { tabId, subPath } = parseIntegrationsRoute(window.location.pathname);
-    this.subPath = tabId === 'chat' ? subPath : null;
+    this.subPath = tabId === 'chat' || tabId === 'skill-registries' ? subPath : null;
     if (tabId) {
       this.activeTabId = tabId;
     } else {
@@ -181,13 +183,19 @@ export class ScionPageAdminIntegrations extends LitElement {
       this.adminStatus = adminStatus;
       if (adminStatus) {
         this.canReadIntegrations = hasAnyPermission(adminStatus, ['hub.integrations.read']);
+        this.canRegisterSkills = hasAnyPermission(adminStatus, ['skill.register']);
       }
     }
     this.statusResolved = true;
 
-    // On a Chat detail route (/admin/integrations/chat/{name}) the tab bar is
-    // not rendered, so skip the GitHub and Jira probes and load Chat immediately.
-    if (this.subPath !== null && this.activeTabId === 'chat' && this.canReadIntegrations) {
+    // On a detail sub-route (/admin/integrations/chat/{name} or
+    // /admin/integrations/skill-registries/{id}) the tab bar is not rendered,
+    // so skip the GitHub and Jira probes and load the detail view immediately.
+    if (
+      this.subPath !== null &&
+      ((this.activeTabId === 'chat' && this.canReadIntegrations) ||
+        (this.activeTabId === 'skill-registries' && this.canRegisterSkills))
+    ) {
       this.probingGitHub = false;
       this.probingJira = false;
       await this.ensureActiveTabLoaded();
@@ -258,24 +266,35 @@ export class ScionPageAdminIntegrations extends LitElement {
     }
   }
 
+  private isTabDetailMode(tab: IntegrationTab): boolean {
+    return this.subPath !== null && Boolean(tab.detailTag && tab.detailLoad);
+  }
+
+  private tabContentKey(tab: IntegrationTab): string {
+    return this.isTabDetailMode(tab) ? `${tab.id}:detail` : tab.id;
+  }
+
   private async ensureActiveTabLoaded(): Promise<void> {
     const tab = this.visibleTabs.find((t) => t.id === this.activeTabId);
     if (!tab) return;
 
-    if (!this.loadedTabs.has(tab.id)) {
+    const key = this.tabContentKey(tab);
+    const loader = this.isTabDetailMode(tab) ? tab.detailLoad! : tab.load;
+
+    if (!this.loadedTabs.has(key)) {
       try {
-        await tab.load();
+        await loader();
         const nextLoaded = new Set(this.loadedTabs);
-        nextLoaded.add(tab.id);
+        nextLoaded.add(key);
         this.loadedTabs = nextLoaded;
-        if (this.loadErrors.has(tab.id)) {
+        if (this.loadErrors.has(key)) {
           const nextErrors = new Map(this.loadErrors);
-          nextErrors.delete(tab.id);
+          nextErrors.delete(key);
           this.loadErrors = nextErrors;
         }
       } catch {
         const nextErrors = new Map(this.loadErrors);
-        nextErrors.set(tab.id, `Failed to load ${tab.label} integration panel.`);
+        nextErrors.set(key, `Failed to load ${tab.label} integration panel.`);
         this.loadErrors = nextErrors;
       }
     }
@@ -284,17 +303,19 @@ export class ScionPageAdminIntegrations extends LitElement {
   }
 
   private getOrCreateTabElement(tab: IntegrationTab): HTMLElement {
-    let el = this.tabElements.get(tab.id);
+    const key = this.tabContentKey(tab);
+    const tag = this.isTabDetailMode(tab) ? tab.detailTag! : tab.tag;
+    let el = this.tabElements.get(key);
     if (!el) {
-      el = document.createElement(tab.tag);
-      this.tabElements.set(tab.id, el);
+      el = document.createElement(tag);
+      this.tabElements.set(key, el);
     }
     this.syncElementSubPath(tab, el);
     return el;
   }
 
   private syncMountedElementProps(tab: IntegrationTab): void {
-    const el = this.tabElements.get(tab.id);
+    const el = this.tabElements.get(this.tabContentKey(tab));
     if (el) {
       this.syncElementSubPath(tab, el);
     }
@@ -303,6 +324,12 @@ export class ScionPageAdminIntegrations extends LitElement {
   private syncElementSubPath(tab: IntegrationTab, el: HTMLElement): void {
     if (tab.id === 'chat') {
       (el as HTMLElement & { integrationName?: string | null }).integrationName = this.subPath;
+    } else if (tab.id === 'skill-registries') {
+      if (this.isTabDetailMode(tab)) {
+        (el as HTMLElement & { registryId?: string }).registryId = this.subPath ?? '';
+      } else {
+        (el as HTMLElement & { embedded?: boolean }).embedded = true;
+      }
     } else if (tab.id === 'github' || tab.id === 'jira') {
       const target = el as HTMLElement & {
         adminStatus?: AdminStatus | null;
@@ -329,11 +356,12 @@ export class ScionPageAdminIntegrations extends LitElement {
   }
 
   private renderTabContent(tab: IntegrationTab) {
-    const err = this.loadErrors.get(tab.id);
+    const key = this.tabContentKey(tab);
+    const err = this.loadErrors.get(key);
     if (err) {
       return html`<div class="status-message error">${err}</div>`;
     }
-    if (!this.loadedTabs.has(tab.id)) {
+    if (!this.loadedTabs.has(key)) {
       return html`<div class="loading-container"><sl-spinner></sl-spinner></div>`;
     }
     return this.getOrCreateTabElement(tab);
@@ -355,9 +383,13 @@ export class ScionPageAdminIntegrations extends LitElement {
       return html`<div class="loading-container"><sl-spinner></sl-spinner></div>`;
     }
 
-    // Detail sub-route (e.g. /admin/integrations/chat/{name}): render the Chat
-    // detail view directly so its breadcrumb sits at the top of the page.
-    if (this.subPath !== null && activeTab?.id === 'chat') {
+    // Detail sub-route (e.g. /admin/integrations/chat/{name} or
+    // /admin/integrations/skill-registries/{id}): render the detail view
+    // directly so its breadcrumb sits at the top of the page.
+    if (
+      this.subPath !== null &&
+      (activeTab?.id === 'chat' || activeTab?.id === 'skill-registries')
+    ) {
       return this.renderTabContent(activeTab);
     }
 
@@ -366,7 +398,9 @@ export class ScionPageAdminIntegrations extends LitElement {
         <sl-icon name="plug"></sl-icon>
         <h1>Integrations</h1>
       </div>
-      <p class="header-description">Connect this hub to chat platforms and code hosts.</p>
+      <p class="header-description">
+        Connect this hub to chat platforms, code hosts and skill registries.
+      </p>
 
       <sl-tab-group @sl-tab-show=${(e: CustomEvent<{ name: string }>) => this.handleTabShow(e)}>
         ${tabs.map(

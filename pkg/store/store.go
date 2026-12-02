@@ -190,11 +190,11 @@ const SystemBackfillCreatedBy = "system-backfill"
 // UI-promoted admins immune to AdminEmails config changes.
 const AdminAPICreatedBy = "admin-api"
 
-// SystemDefaultRoleCreatedBy is the CreatedBy sentinel for direct system-scope
-// custom default user role bindings granted on user creation, invited-user
-// activation, or admin demotion when server.auth.default_user_role names a
-// custom role. Routine login sync and startup backfill recognize this sentinel
-// and skip adding the user to hub-members.
+// SystemDefaultRoleCreatedBy is the legacy CreatedBy sentinel previously used
+// for direct per-user system-scope custom default user role bindings. Custom
+// default user roles are now bound directly to the hub-members group, and
+// startup migration re-adds any users holding this sentinel binding to
+// hub-members and deletes the sentinel binding.
 const SystemDefaultRoleCreatedBy = "system-default-role"
 
 // IsSuperAdminBindingAllowed reports whether the given CreatedBy value is
@@ -331,6 +331,16 @@ type Store interface {
 	// re-read with GetFederatedUserBySubject. It returns the updated
 	// account. It is safe to call on the store passed to WithTx.
 	LinkPendingFederatedUser(ctx context.Context, userID, issuer, subject, email string) (*User, error)
+
+	// ListFederatedWorkloads returns all federated workload accounts
+	// (UserKindFederated with a workload marker FederatedEmail), paired with
+	// their linked federation subject, ordered by created_at ascending then ID.
+	ListFederatedWorkloads(ctx context.Context) ([]FederatedWorkload, error)
+
+	// GetFederationSubjectsByUserIDs returns the linked federation subject
+	// (Provider == FederationIdentityProvider) for each user ID in userIDs that
+	// has one, using batched queries.
+	GetFederationSubjectsByUserIDs(ctx context.Context, userIDs []string) (map[string]string, error)
 
 	// CreateProjectVisitorRule creates a project visitor rule. It requires
 	// a ProjectID, an Issuer (normalized with NormalizeFederatedIssuer) and
@@ -524,6 +534,9 @@ type Store interface {
 	// GitHub App Installation operations
 	GitHubInstallationStore
 
+	// Jira Atlassian Service Account pool operations (ptone/scion#10054)
+	JiraServiceAccountStore
+
 	// Message operations (Bidirectional Human-Agent Messaging)
 	MessageStore
 
@@ -631,6 +644,9 @@ type Store interface {
 	// Project-scoped message admission policies and decisions (ptone/scion#8047)
 	MessagePolicyStore
 
+	// Consumer-neutral agent rule proposals (ptone/scion#10464)
+	RuleProposalStore
+
 	// Tokenomics Track 1 operational usage ledger (ptone/scion#9233)
 	UsageLedgerStore
 
@@ -694,6 +710,13 @@ type AgentStore interface {
 	// a concurrent soft delete bumped StateVersion).
 	// Returns ErrNotFound if the agent doesn't exist, or if StateVersion
 	// matches on a soft-deleted row.
+	// When agent.Phase is an earlier pre-running launch phase (created,
+	// provisioning, cloning) than the stored row's pre-running launch phase
+	// (provisioning, cloning, starting) and StateVersion matches, UpdateAgent
+	// preserves the row's later phase (and non-empty stored message when
+	// agent.Message is empty) instead of rewinding it or failing with
+	// ErrVersionConflict, persists all other fields, and updates agent.Phase
+	// to match the stored phase.
 	// It never writes soft_delete_op_id (see SetAgentSoftDeleteOpID),
 	// deleted_at (see UpdateAgentDeletion / FinalizeAgentDeletion / RestoreAgent),
 	// or last_seen (see CreateAgent / UpdateAgentStatus).
@@ -822,7 +845,7 @@ type AgentStore interface {
 	// sorted-mode total order for (sort, dir): sort="updated" orders by
 	// COALESCE(last_activity_event, updated) dir, then created DESC, id
 	// DESC; sort="created" orders by created dir, then id DESC. Each row
-	// carries exactly the fields agentResource (pkg/hub/capabilities.go)
+	// carries exactly the fields agentResource (pkg/hub/authz_capabilities.go)
 	// reads, plus Phase/Created/Updated/LastActivityEvent for positioning
 	// and stats — see AgentMember.
 	//
@@ -1247,13 +1270,14 @@ type AgentStore interface {
 
 	// MarkLaunchAccepted records that a broker (owner) has claimed launchID:
 	// if owner is currently empty on the row, sets it, and if phase is
-	// "created", moves it to "provisioning". Returns ErrNotFound if the
-	// agent doesn't exist. Otherwise never returns an error for a stale
-	// caller: if the row's launch_id no longer matches launchID (superseded)
-	// or the launch has already ended, this is a no-op that returns the
-	// current row unchanged, with a nil error — callers detect that case by
-	// comparing the returned Agent's LaunchID/LaunchState against the
-	// launchID they hold. Does not bump state_version.
+	// "created", moves it to "provisioning" (bumping state_version when phase
+	// changes so a concurrent stale UpdateAgent cannot rewind phase). Returns
+	// ErrNotFound if the agent doesn't exist. Otherwise never returns an error
+	// for a stale caller: if the row's launch_id no longer matches launchID
+	// (superseded) or the launch has already ended, this is a no-op that
+	// returns the current row unchanged, with a nil error — callers detect
+	// that case by comparing the returned Agent's LaunchID/LaunchState against
+	// the launchID they hold.
 	MarkLaunchAccepted(ctx context.Context, agentID, launchID, owner string) (Agent, error)
 
 	// EndLaunch ends launchID with the given reason if it is still the
@@ -1271,8 +1295,9 @@ type AgentStore interface {
 
 	// ApplyLaunchReport evaluates a broker's launch report against the
 	// current row and applies the resulting state transition, per the
-	// ordered rule list in design §3.7. Bumps state_version only on a
-	// terminal apply (succeeded/failed) or a reaper-refining apply.
+	// ordered rule list in design §3.7. Bumps state_version on a terminal
+	// apply (succeeded/failed), a reaper-refining apply, or any progress
+	// apply that changes phase or message.
 	ApplyLaunchReport(ctx context.Context, agentID, brokerID string, r LaunchReport) (LaunchReportAnswer, Agent, error)
 
 	// RunLaunchReaperTick runs one tick of the launch deadline/staleness
@@ -1295,6 +1320,12 @@ type AgentStore interface {
 	// hold or the agent does not exist. Must not be called from inside
 	// WithTx.
 	UpdateAgentDeletion(ctx context.Context, id string, pred DeletionPredicate, set DeletionFields) (affected int, err error)
+
+	// ListHeldDeletionAgents returns live (deleted_at IS NULL) agents whose
+	// deletion_state is "held" and whose deletion_next_retry_at is nil or
+	// at/before readyBefore, ordered by deletion_next_retry_at ASC, id ASC.
+	// Up to limit rows are returned (limit <= 0 defaults to 100).
+	ListHeldDeletionAgents(ctx context.Context, readyBefore time.Time, limit int) ([]Agent, error)
 
 	// --- Run intent (see run_intent.go) ---
 	// These, plus BackfillRunIntent, are the only writers of run_intent and
@@ -1441,10 +1472,12 @@ type AgentStore interface {
 
 	// ClaimAgentReincarnation records a reincarnation as pending (state
 	// pending, reincarnation_updated_at=at) and bumps state_version, when the
-	// row is still at expectedVersion, holds no start claim, and has no
-	// reincarnation in flight. Returns the new state_version.
-	// ErrVersionConflict when the version moved, *ClaimHeldError when a start
-	// claim is held, ErrClaimPredicate when a reincarnation is in flight.
+	// row is live and not delete-held (DeletionHoldsRow), is still at
+	// expectedVersion, holds no start claim, and has no reincarnation in
+	// flight. Returns the new state_version. ErrDeleteInProgress when the row
+	// is soft-deleted or held by a delete, ErrVersionConflict when the
+	// version moved, *ClaimHeldError when a start claim is held,
+	// ErrClaimPredicate when a reincarnation is in flight.
 	ClaimAgentReincarnation(ctx context.Context, agentID string, expectedVersion int64, at time.Time) (int64, error)
 
 	// --- Runtime observations (see start_claim.go) ---
@@ -2430,11 +2463,17 @@ type BrokerDispatchStore interface {
 	MarkMessageDispatched(ctx context.Context, id string) (dispatched bool, err error)
 
 	// MarkMessageDelivered CAS-flips a pending or dispatched message to
-	// delivered when the runtime broker confirms session injection succeeded.
-	// Terminal or conduit-bound states (failed, delivered, deferred,
+	// delivered when the runtime broker confirms session injection succeeded,
+	// setting delivered_at and (when non-empty) delivery_outcome in the same
+	// UPDATE. Terminal or conduit-bound states (failed, delivered, deferred,
 	// no_recipient, delivering, partial, awaiting_session) are never
 	// overwritten. It reports whether this call made the transition.
-	MarkMessageDelivered(ctx context.Context, id string) (bool, error)
+	MarkMessageDelivered(ctx context.Context, id string, outcome string) (bool, error)
+
+	// MarkMessageUnconfirmed CAS-flips a pending or dispatched message to
+	// partial with the stored delivery_outcome JSON when verified delivery
+	// exhausted retries without confirmation (design §3.2 W2).
+	MarkMessageUnconfirmed(ctx context.Context, id string, outcome string) (bool, error)
 
 	// MarkMessageFailed sets a message's dispatch_state to "failed" with a
 	// reason. A failed or delivered row is left alone; a delivering row
@@ -3153,7 +3192,11 @@ type EnvVarStore interface {
 	ListEnvVars(ctx context.Context, filter EnvVarFilter) ([]EnvVar, error)
 
 	// ListProgenyEnvVars returns user-scoped env vars with allowProgeny=true and
-	// injectionMode="always" whose createdBy is in the given set of ancestor IDs.
+	// injectionMode="always" whose createdBy is in the given ancestorIDs chain.
+	// ancestorIDs is expected in Agent.Ancestry order (root-first: [root, ..., parent]).
+	// Returned env vars are ordered by Key ascending and, for duplicate keys,
+	// nearest ancestor first (highest index in ancestorIDs) so first-match
+	// callers resolve the nearest ancestor deterministically.
 	ListProgenyEnvVars(ctx context.Context, ancestorIDs []string) ([]EnvVar, error)
 }
 
@@ -4061,8 +4104,13 @@ type ScheduleStore interface {
 	UpdateScheduleStatus(ctx context.Context, id string, status string, reason string) error
 
 	// UpdateScheduleAfterRun updates a schedule after a run completes.
-	// Sets last_run_at, next_run_at, run counters, and error status.
-	UpdateScheduleAfterRun(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, errMsg string) error
+	// Sets last_run_at, next_run_at, run counters, and run status. status is
+	// one of ScheduleRunSuccess, ScheduleRunSkipped, or ScheduleRunError (an
+	// empty status falls back to ScheduleRunError when errMsg != "", else
+	// ScheduleRunSuccess). Only ScheduleRunError increments error_count;
+	// ScheduleRunSkipped records last_run_status="skipped" and last_run_error
+	// without incrementing error_count.
+	UpdateScheduleAfterRun(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error
 
 	// AdvanceScheduleNextRun sets only next_run_at, so a run that takes
 	// longer than an evaluator tick is not selected again as due while it
@@ -4073,12 +4121,15 @@ type ScheduleStore interface {
 
 	// RecordScheduleRun records the outcome of a run whose next_run_at was
 	// already advanced (AdvanceScheduleNextRun): it never changes
-	// next_run_at. The run and error counters always count the run; the
-	// last-run fields (last_run_at, status, error) are written only when
-	// ranAt is later than the stored last_run_at, so a run that finishes
-	// after a newer one does not overwrite the newer outcome.
+	// next_run_at. status is one of ScheduleRunSuccess, ScheduleRunSkipped,
+	// or ScheduleRunError (empty falls back to ScheduleRunError when
+	// errMsg != "", else ScheduleRunSuccess). run_count always counts the run;
+	// error_count increments only for ScheduleRunError. The last-run fields
+	// (last_run_at, status, error) are written only when ranAt is later than
+	// the stored last_run_at, so a run that finishes after a newer one does
+	// not overwrite the newer outcome.
 	// Returns ErrNotFound if the schedule doesn't exist.
-	RecordScheduleRun(ctx context.Context, id string, ranAt time.Time, errMsg string) error
+	RecordScheduleRun(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error
 
 	// DeleteSchedule removes a schedule by ID.
 	// Returns ErrNotFound if the schedule doesn't exist.
@@ -4425,6 +4476,10 @@ type SkillStore interface {
 	GetSkillBySlug(ctx context.Context, slug, scope, scopeID string) (*Skill, error)
 	UpdateSkill(ctx context.Context, skill *Skill) error
 	DeleteSkill(ctx context.Context, id string) error
+	// PurgeSkill hard-deletes a skill row and all of its versions regardless of
+	// version status. Used by import rollback so a failed import leaves no
+	// archived skill or published version residue.
+	PurgeSkill(ctx context.Context, id string) error
 	ListSkills(ctx context.Context, filter SkillFilter, opts ListOptions) (*ListResult[Skill], error)
 
 	CreateSkillVersion(ctx context.Context, version *SkillVersion) error

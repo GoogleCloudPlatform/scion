@@ -216,3 +216,21 @@ func TestCapHubInstanceStats_NeverTrimsFeatures(t *testing.T) {
 		t.Fatalf("raw = %s, want %s", raw, want)
 	}
 }
+
+func TestNormalizeHubInstanceStats_MinScionVersion(t *testing.T) {
+	got := NormalizeHubInstanceStats(HubInstanceStats{
+		Integrations: []HubInstanceIntegration{
+			{Name: "valid", Health: "healthy", Connected: true, Version: "v1.0.0", MinScionVersion: "0.5.0"},
+			{Name: "bad-ctrl", Health: "healthy", Version: "v1.0.0", MinScionVersion: "0.5.0\n"},
+			{Name: "too-long", Health: "healthy", Version: "v1.0.0", MinScionVersion: strings.Repeat("1", HubInstanceMaxIntegrationVersionBytes+1)},
+		},
+	})
+	want := []HubInstanceIntegration{
+		{Name: "bad-ctrl", Health: "healthy", Version: "v1.0.0", MinScionVersion: ""},
+		{Name: "too-long", Health: "healthy", Version: "v1.0.0", MinScionVersion: ""},
+		{Name: "valid", Health: "healthy", Connected: true, Version: "v1.0.0", MinScionVersion: "0.5.0"},
+	}
+	if !reflect.DeepEqual(got.Integrations, want) {
+		t.Fatalf("Integrations = %+v, want %+v", got.Integrations, want)
+	}
+}

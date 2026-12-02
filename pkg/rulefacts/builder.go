@@ -71,6 +71,19 @@ type MessageInput struct {
 	SenderEnd    *End
 	RecipientEnd *End
 	Mentions     MentionsFacts
+
+	// Reaction carries structured reaction metadata for Type == "reaction"
+	// (and "reaction-notice" when P4 lands; Amendment A4 §1.1, §1.3).
+	Reaction *ReactionInput
+}
+
+// ReactionInput carries structured reaction metadata extracted by the caller
+// from a hub-minted reaction entry (Amendment A4 §1.1, §1.3).
+type ReactionInput struct {
+	Type            ReactionType
+	Emoji           string
+	EmojiName       string
+	TargetMessageID string
 }
 
 // ConversationInfo carries already-loaded conversation metadata for FromMessage.
@@ -228,6 +241,18 @@ func TruncateBodyUTF8(body string, maxBytes int) (string, int, bool) {
 
 // Closed-enum validation tables (contract v1 §3.1, §3.2, §3.2a, §3.3b).
 var (
+	validMessageKinds = map[MessageKind]bool{
+		KindText:     true,
+		KindEvent:    true,
+		KindReaction: true,
+	}
+
+	validReactionTypes = map[ReactionType]bool{
+		ReactionTypeAdded:   true,
+		ReactionTypeRemoved: true,
+		ReactionTypeNotice:  true,
+	}
+
 	validMessageTypes = map[string]bool{
 		"instruction":       true,
 		"input-needed":      true,
@@ -244,6 +269,8 @@ var (
 		"secret-response":   true,
 		"command-request":   true,
 		"command-response":  true,
+		"reaction":          true,
+		"reaction-notice":   true,
 	}
 
 	validConversationKinds = map[string]bool{
@@ -374,7 +401,12 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 	if !validDeliveryVias[deliv.Via] {
 		return Facts{}, fmt.Errorf("rulefacts: DeliveryInfo.Via %q is not a recognised delivery via", deliv.Via)
 	}
-	if !validBodySources[in.BodySource] {
+	isReactionType := in.Type == "reaction" || in.Type == "reaction-notice"
+	if isReactionType {
+		if in.BodySource != "" && !validBodySources[in.BodySource] {
+			return Facts{}, fmt.Errorf("rulefacts: MessageInput.BodySource %q is not a recognised body source", in.BodySource)
+		}
+	} else if !validBodySources[in.BodySource] {
 		return Facts{}, fmt.Errorf("rulefacts: MessageInput.BodySource %q is not a recognised body source", in.BodySource)
 	}
 	if err := validateEnd("SenderEnd", in.SenderEnd); err != nil {
@@ -446,14 +478,42 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 	}
 
 	// Body truncation & body_source (validated above).
-	truncBody, origBytes, wasTruncated := TruncateBodyUTF8(in.Body, MaxBodyBytes)
-	bodySource := in.BodySource
+	// Amendment A4 §1.2: kind == "reaction" is content-free (body, bytes,
+	// body_truncated, body_source, interaction cleared; Reaction required with
+	// a closed ReactionType).
+	var (
+		truncBody    string
+		origBytes    int
+		wasTruncated bool
+		bodySource   BodySource
+		rxFacts      *ReactionFacts
+	)
+	if kind == KindReaction {
+		if in.Reaction == nil || !validReactionTypes[in.Reaction.Type] {
+			var gotType ReactionType
+			if in.Reaction != nil {
+				gotType = in.Reaction.Type
+			}
+			return Facts{}, fmt.Errorf("rulefacts: MessageInput.Reaction.Type %q is not a recognised reaction type", gotType)
+		}
+		rxFacts = &ReactionFacts{
+			Type:            in.Reaction.Type,
+			Emoji:           in.Reaction.Emoji,
+			EmojiName:       in.Reaction.EmojiName,
+			TargetMessageID: in.Reaction.TargetMessageID,
+		}
+	} else {
+		truncBody, origBytes, wasTruncated = TruncateBodyUTF8(in.Body, MaxBodyBytes)
+		bodySource = in.BodySource
+	}
 
 	var interaction *InteractionFacts
-	if ik, ok := mapInteractionKind(in.Type); ok {
-		interaction = &InteractionFacts{
-			Kind:  ik,
-			Count: int64(in.InteractionCount),
+	if kind != KindReaction {
+		if ik, ok := mapInteractionKind(in.Type); ok {
+			interaction = &InteractionFacts{
+				Kind:  ik,
+				Count: int64(in.InteractionCount),
+			}
 		}
 	}
 
@@ -526,6 +586,7 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 			Event:           ev,
 			Interaction:     interaction,
 			System:          sysFacts,
+			Reaction:        rxFacts,
 		},
 		Sender:       cloneEnd(in.SenderEnd),
 		Recipient:    cloneEnd(in.RecipientEnd),
@@ -615,6 +676,8 @@ func mapLegacyType(oldType, systemCategory string, hasAddressee bool) (MessageKi
 		return KindEvent, "", &EventFacts{Type: "agent.state-changed"}
 	case "system":
 		return KindEvent, "", mapSystemCategory(systemCategory)
+	case "reaction", "reaction-notice":
+		return KindReaction, "", nil
 	default:
 		return KindText, IntentInform, nil
 	}

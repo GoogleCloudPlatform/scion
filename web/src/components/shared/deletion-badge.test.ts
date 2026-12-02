@@ -203,6 +203,22 @@ describe('scion-deletion-badge', () => {
     expect(badge?.textContent?.trim()).toBe('Delete failed: broker refused');
     expect(badge?.classList.contains('failed')).toBe(true);
   });
+
+  it('renders Delete held with the summary as a tooltip', async () => {
+    const el = await render({
+      state: 'held',
+      code: 'capture_pending',
+      error: 'awaiting trajectory capture harvest (1024 B trajectory pending, hub_unavailable)',
+      soft: false,
+      claim: 1,
+      startedAt: iso(T0),
+    });
+    const badge = el.shadowRoot?.querySelector('.badge');
+    expect(badge?.textContent?.trim()).toBe('Delete held');
+    expect(badge?.classList.contains('held')).toBe(true);
+    expect(badge?.getAttribute('data-state')).toBe('held');
+    expect(badge?.getAttribute('title')).toContain('1024 B trajectory pending');
+  });
 });
 
 describe('DeletionLeaseController deadlines beyond the lease', () => {

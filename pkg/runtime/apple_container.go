@@ -66,6 +66,12 @@ func (r *AppleContainerRuntime) ExecUser() string {
 }
 
 func (r *AppleContainerRuntime) Run(ctx context.Context, config RunConfig) (string, error) {
+	// macOS has no host tmpfs, so project SSH git keys cannot be delivered
+	// strictly in memory without passing key material via argv/env or disk.
+	// Fail fast with a typed launch failure.
+	if hasGitSSH(config.GitSSH) {
+		return "", newGitSSHUnsupportedByRuntimeFailure(appleContainerRuntimeName)
+	}
 	if err := prepareContainerSecretEnv(&config); err != nil {
 		return "", err
 	}
@@ -714,7 +720,11 @@ func (r *AppleContainerRuntime) ExecWithStdin(ctx context.Context, id string, cm
 		}
 	}
 	args := append([]string{"exec", "-i", "--user", "scion", id}, cmd...)
-	return runSimpleCommandWithStdin(ctx, stdin, r.Command, args...)
+	out, err := runSimpleCommandWithStdin(ctx, stdin, r.Command, args...)
+	// Classify only strictly pre-start not-found errors as
+	// ErrContainerNotFound; mid-exec removals ("container with ID ... not found")
+	// pass through unchanged (ptone/scion#10631).
+	return out, appleExecStdinNotFound.classifyExecErr(ctx, err, out, id, r.List)
 }
 
 // appleMaskMinVersion is the first apple/container release whose nested

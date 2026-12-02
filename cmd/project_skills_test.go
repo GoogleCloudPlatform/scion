@@ -31,21 +31,29 @@ import (
 )
 
 // =============================================================================
-// Tests for looksLikeGitHubDirectoryURL
+// Tests for validateFromDirectoryURL
 // =============================================================================
 
-func TestLooksLikeGitHubDirectoryURL(t *testing.T) {
+func TestValidateFromDirectoryURL(t *testing.T) {
 	cases := []struct {
 		name  string
 		input string
 		want  bool
 	}{
-		{"valid directory URL", "https://github.com/org/repo/tree/main/skills", true},
-		{"valid with nested path", "https://github.com/org/repo/tree/v1.0/skills/sub", true},
-		{"valid with uppercase host", "https://GitHub.com/org/repo/tree/main/skills", true},
-		{"missing tree segment", "https://github.com/org/repo/blob/main/file.go", false},
-		{"not github host", "https://gitlab.com/org/repo/tree/main/skills", false},
+		{"valid github directory URL", "https://github.com/org/repo/tree/main/skills", true},
+		{"valid github with nested path", "https://github.com/org/repo/tree/v1.0/skills/sub", true},
+		{"valid github with uppercase host", "https://GitHub.com/org/repo/tree/main/skills", true},
+		{"github with explicit port 443 rejected client-side", "https://github.com:443/org/repo/tree/main/skills", false},
+		{"valid gitlab directory URL", "https://gitlab.com/org/repo/-/tree/main/skills", true},
+		{"valid ado directory URL", "https://dev.azure.com/org/proj/_git/repo?path=/skills", true},
+		{"valid bitbucket directory URL", "https://bitbucket.org/ws/repo/src/main/skills", true},
+		{"missing tree segment github", "https://github.com/org/repo/blob/main/file.go", false},
+		{"gitlab without dash tree", "https://gitlab.com/org/repo/tree/main/skills", false},
+		{"gitlab blob URL", "https://gitlab.com/org/repo/-/blob/main/SKILL.md", false},
+		{"unknown host", "https://example.com/org/repo/tree/main/skills", false},
+		{"non-443 port", "https://gitlab.com:8443/org/repo/-/tree/main/skills", false},
 		{"http scheme", "http://github.com/org/repo/tree/main/skills", false},
+		{"http scheme gitlab", "http://gitlab.com/org/repo/-/tree/main/skills", false},
 		{"ftp scheme", "ftp://github.com/org/repo/tree/main/skills", false},
 		{"bare path", "/home/user/skills", false},
 		{"empty string", "", false},
@@ -54,7 +62,12 @@ func TestLooksLikeGitHubDirectoryURL(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, looksLikeGitHubDirectoryURL(c.input))
+			err := validateFromDirectoryURL(c.input)
+			if c.want {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
 		})
 	}
 }
@@ -872,12 +885,32 @@ func TestRunProjectSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 	assert.NotContains(t, receivedSourceURL, "token")
 	assert.NotContains(t, receivedSourceURL, "secret")
 	assert.Contains(t, receivedSourceURL, "github.com/org/repo/tree/main/skills")
+
+	for _, raw := range []string{
+		"https://oauth2:glpat-secret@gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads",
+		"https://pat:ado-secret@dev.azure.com/org/proj/_git/repo?path=/skills&version=GBmain",
+		"https://x-token-auth:bb-secret@bitbucket.org/ws/repo/src/main/skills",
+	} {
+		receivedSourceURL = ""
+		err = runProjectSkillsFromDirectory(projectSkillsAddCmd, "", raw)
+		assert.NoError(t, err, raw)
+		assert.NotContains(t, receivedSourceURL, "secret", raw)
+		assert.NotEmpty(t, receivedSourceURL, raw)
+	}
 }
 
 func TestRunProjectSkillsFromDirectory_InvalidURL(t *testing.T) {
-	err := runProjectSkillsFromDirectory(projectSkillsAddCmd, "", "ftp://example.com/skills")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "--from-directory must be an https://github.com/")
+	const want = fromDirectoryUsageMsg
+	for _, raw := range []string{
+		"ftp://example.com/skills",
+		"https://github.com/org/repo/blob/main/x",
+		"https://github.com:443/org/repo/tree/main/skills",
+		"https://example.com/org/repo/tree/main/skills",
+	} {
+		err := runProjectSkillsFromDirectory(projectSkillsAddCmd, "", raw)
+		require.Error(t, err, raw)
+		assert.Equal(t, want, err.Error(), raw)
+	}
 }
 
 func TestRunProjectSkillsAdd_FromDirConflictWithAs(t *testing.T) {

@@ -90,6 +90,7 @@ const (
 	NoteOptionsSortedByProvider    = "options_sorted_by_provider"
 	NoteConfidenceFormulaDeviation = "confidence_formula_deviation"
 	NoteUsageUnreported            = "usage_unreported"
+	NoteServedVersionMismatch      = "served_version_mismatch"
 )
 
 var closedNotes = []string{
@@ -99,6 +100,7 @@ var closedNotes = []string{
 	NoteOptionsSortedByProvider,
 	NoteConfidenceFormulaDeviation,
 	NoteUsageUnreported,
+	NoteServedVersionMismatch,
 }
 
 // AllNotes returns a copy of the closed set of content-free provenance note
@@ -118,7 +120,8 @@ func IsValidNote(note string) bool {
 		NoteClamped001To099,
 		NoteOptionsSortedByProvider,
 		NoteConfidenceFormulaDeviation,
-		NoteUsageUnreported:
+		NoteUsageUnreported,
+		NoteServedVersionMismatch:
 		return true
 	default:
 		return false

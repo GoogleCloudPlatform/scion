@@ -58,15 +58,19 @@ func (s *Server) startLegacyProvisionPromotion(ctx context.Context) {
 	if !s.workspaceBackendShared() {
 		return
 	}
+	promote := s.promoteLegacyProvisionMarkers
+	if s.legacyProvisionPromoteFn != nil {
+		promote = s.legacyProvisionPromoteFn
+	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("provisioning state promotion: recovered from panic", "panic", fmt.Sprint(r))
+				slog.Error("provisioning state promotion: recovered from panic", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, legacyProvisionPromotionTimeout)
 		defer cancel()
-		s.promoteLegacyProvisionMarkers(ctx)
+		promote(ctx)
 	}()
 }
 

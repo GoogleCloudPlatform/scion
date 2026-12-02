@@ -1077,6 +1077,7 @@ func TestFromMessage_AllLegacyTypesParityWithEnvelopeFromStructured(t *testing.T
 		{"secret_response", &messages.StructuredMessage{Type: messages.TypeSecretResponse, Sender: "user:alice", Recipient: "agent:dev", Msg: "ok"}},
 		{"command_request", &messages.StructuredMessage{Type: messages.TypeCommandRequest, Sender: "agent:dev", Recipient: "user:alice", Msg: "run"}},
 		{"command_response", &messages.StructuredMessage{Type: messages.TypeCommandResponse, Sender: "user:alice", Recipient: "agent:dev", Msg: "0"}},
+		{"reaction", &messages.StructuredMessage{Type: messages.TypeReaction, Sender: "user:alice", Recipient: "agent:dev", Msg: "Alice reacted 👍 (+1)"}},
 		{"sys_scheduler", &messages.StructuredMessage{Type: messages.TypeSystem, Sender: "scheduler", SenderID: "SCHEDULER", Recipient: "agent:dev", Metadata: map[string]string{"system_category": messages.SystemCategoryScheduler}}},
 		{"sys_trigger", &messages.StructuredMessage{Type: messages.TypeSystem, Sender: "trigger", SenderID: "TRIGGER", Recipient: "agent:dev", Metadata: map[string]string{"system_category": messages.SystemCategoryTrigger}, Event: rawTrig}},
 		{"sys_port_forward", &messages.StructuredMessage{Type: messages.TypeSystem, Sender: "system:hub", Recipient: "user:alice", Metadata: map[string]string{"system_category": messages.SystemCategoryPortForward}}},
@@ -1095,7 +1096,7 @@ func TestFromMessage_AllLegacyTypesParityWithEnvelopeFromStructured(t *testing.T
 			mapped, _, err := messaging.EnvelopeFromStructured(tc.msg, messaging.PersistedIdentity{MessageID: "id-" + tc.name})
 			require.NoError(t, err)
 
-			got, err := rulefacts.FromMessage(rulefacts.MessageInput{
+			in := rulefacts.MessageInput{
 				ID:          "id-" + tc.name,
 				CreatedAt:   ts,
 				Type:        tc.msg.Type,
@@ -1108,7 +1109,16 @@ func TestFromMessage_AllLegacyTypesParityWithEnvelopeFromStructured(t *testing.T
 				BodySource:  rulefacts.BodySourcePersisted,
 				Metadata:    tc.msg.Metadata,
 				EventJSON:   tc.msg.Event,
-			}, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
+			}
+			if tc.msg.Type == messages.TypeReaction {
+				in.Reaction = &rulefacts.ReactionInput{
+					Type:            rulefacts.ReactionTypeAdded,
+					Emoji:           "👍",
+					EmojiName:       "+1",
+					TargetMessageID: "msg-target-1",
+				}
+			}
+			got, err := rulefacts.FromMessage(in, &rulefacts.ConversationInfo{Kind: "group", ID: "c-1", Surface: "native"}, rulefacts.DeliveryInfo{Surface: "agent_dm", Via: "direct"})
 			require.NoError(t, err)
 
 			assert.Equal(t, rulefacts.MessageKind(mapped.Kind), got.Message.Kind)

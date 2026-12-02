@@ -1291,7 +1291,7 @@ func (s *Server) fireScheduledMessage(ctx context.Context, sms ScheduledMessageS
 	func() {
 		defer func() {
 			if rec := recover(); rec != nil {
-				scheduledSendLog().Error("scheduled send: panic during delivery", "id", m.ID, "panic", fmt.Sprint(rec))
+				scheduledSendLog().Error("scheduled send: panic during delivery", "id", m.ID, "panic_type", fmt.Sprintf("%T", rec))
 				resp, serr = nil, newChatSendError(http.StatusInternalServerError, "INTERNAL", "panic during delivery", nil)
 			}
 		}()

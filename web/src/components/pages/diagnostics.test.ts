@@ -43,7 +43,7 @@ describe('scion-page-diagnostics', () => {
     document.body.replaceChildren();
   });
 
-  it('"View Health" dispatches nav-click to /health on document', async () => {
+  it('"View Health" dispatches nav-click to /admin/monitoring/health on document', async () => {
     const el = document.createElement('scion-page-diagnostics') as DiagnosticsEl;
     document.body.appendChild(el);
     await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/healthz'));
@@ -61,6 +61,6 @@ describe('scion-page-diagnostics', () => {
     } finally {
       document.removeEventListener('nav-click', onNav);
     }
-    expect(paths).toEqual(['/health']);
+    expect(paths).toEqual(['/admin/monitoring/health']);
   });
 });

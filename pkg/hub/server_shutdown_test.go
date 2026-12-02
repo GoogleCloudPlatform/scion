@@ -18,8 +18,13 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 )
 
 // newShutdownTestServer builds a Server backed by a fresh in-memory store,
@@ -137,4 +142,174 @@ func TestServer_ShutdownThenCleanupResources_NoPanic(t *testing.T) {
 	if err := srv.CleanupResources(context.Background()); err != nil {
 		t.Fatalf("CleanupResources() returned error: %v", err)
 	}
+}
+
+type noopTestCommandBus struct{}
+
+func (*noopTestCommandBus) NotifyBrokerCmd(context.Context, pgExecutor, string) error { return nil }
+func (*noopTestCommandBus) SignalBrokerCmd(context.Context, string) error             { return nil }
+func (*noopTestCommandBus) Close()                                                    {}
+
+// TestServer_BrokerClient_ConcurrentCreateAndImageCheck reproduces
+// ptone/scion#3995: CreateAuthenticatedDispatcher writes s.brokerClient while
+// harness image handlers (such as localImagePresent, called by
+// RecheckAllImageStatuses during startup) read it concurrently.
+func TestServer_BrokerClient_ConcurrentCreateAndImageCheck(t *testing.T) {
+	srv := newShutdownTestServer(t)
+	t.Cleanup(func() {
+		_ = srv.CleanupResources(context.Background())
+	})
+
+	var done atomic.Bool
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		defer done.Store(true)
+		<-start
+		_ = srv.CreateAuthenticatedDispatcher()
+	}()
+
+	go func() {
+		defer wg.Done()
+		<-start
+		for !done.Load() {
+			_ = srv.localImagePresent(context.Background(), "nonexistent:latest", "")
+		}
+	}()
+
+	close(start)
+	wg.Wait()
+}
+
+// TestServer_CleanupBackgroundResources_BlocksLateServiceSetters reproduces
+// ptone/scion#3996: once CleanupBackgroundResources takes its snapshot, late
+// calls to startup setters must not install or start new services that would
+// never be stopped.
+func TestServer_CleanupBackgroundResources_BlocksLateServiceSetters(t *testing.T) {
+	srv := newShutdownTestServer(t)
+
+	initialEvents := NewChannelEventPublisher()
+	srv.SetEventPublisher(initialEvents)
+
+	if err := srv.CleanupBackgroundResources(context.Background()); err != nil {
+		t.Fatalf("CleanupBackgroundResources() returned error: %v", err)
+	}
+
+	// Ensure any accidentally started services are stopped on failure so the
+	// test exits cleanly.
+	t.Cleanup(func() {
+		srv.mu.RLock()
+		mbp := srv.messageBrokerProxy
+		nd := srv.notificationDispatcher
+		lhe := srv.lifecycleHookEvaluator
+		pm := srv.presenceManager
+		sched := srv.scheduler
+		stopSampler := srv.stopPoolSampler
+		srv.mu.RUnlock()
+		if mbp != nil {
+			mbp.Stop()
+		}
+		if nd != nil {
+			nd.Stop()
+		}
+		if lhe != nil {
+			lhe.Stop()
+		}
+		if pm != nil {
+			pm.Stop()
+		}
+		if sched != nil {
+			sched.Stop()
+		}
+		if stopSampler != nil {
+			stopSampler()
+		}
+	})
+
+	srv.StartMessageBroker(eventbus.NewInProcessEventBus(slog.Default()))
+	srv.StartNotificationDispatcher()
+	srv.StartLifecycleHookEvaluator()
+	srv.InitPresenceManager()
+	srv.StartBackgroundServices(context.Background())
+
+	lateProxy := NewMessageBrokerProxy(
+		eventbus.NewInProcessEventBus(slog.Default()),
+		srv.store,
+		initialEvents,
+		srv.GetDispatcher,
+		slog.Default(),
+	)
+	srv.SetMessageBrokerProxy(lateProxy)
+
+	lateEvents := NewChannelEventPublisher()
+	defer lateEvents.Close()
+	srv.SetEventPublisher(lateEvents)
+
+	srv.SetCommandBus(&noopTestCommandBus{})
+
+	srv.mu.RLock()
+	defer srv.mu.RUnlock()
+
+	if srv.messageBrokerProxy != nil {
+		t.Error("expected messageBrokerProxy to remain nil after cleanup started")
+	}
+	if srv.notificationDispatcher != nil {
+		t.Error("expected notificationDispatcher to remain nil after cleanup started")
+	}
+	if srv.lifecycleHookEvaluator != nil {
+		t.Error("expected lifecycleHookEvaluator to remain nil after cleanup started")
+	}
+	if srv.presenceManager != nil {
+		t.Error("expected presenceManager to remain nil after cleanup started")
+	}
+	if srv.scheduler != nil {
+		t.Error("expected scheduler to remain nil after cleanup started")
+	}
+	if srv.stopPoolSampler != nil {
+		t.Error("expected stopPoolSampler to remain nil after cleanup started")
+	}
+	if srv.events != initialEvents {
+		t.Error("expected events not to be replaced after cleanup started")
+	}
+	if srv.commandBus != nil {
+		t.Error("expected commandBus to remain nil after cleanup started")
+	}
+}
+
+// TestServer_CleanupBackgroundResources_ConcurrentWithLateSetters exercises
+// concurrent shutdown cleanup against late startup setters under -race.
+func TestServer_CleanupBackgroundResources_ConcurrentWithLateSetters(t *testing.T) {
+	srv := newShutdownTestServer(t)
+	srv.SetEventPublisher(NewChannelEventPublisher())
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(4)
+
+	go func() {
+		defer wg.Done()
+		<-start
+		_ = srv.CleanupBackgroundResources(context.Background())
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		srv.StartMessageBroker(eventbus.NewInProcessEventBus(slog.Default()))
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		srv.StartNotificationDispatcher()
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		srv.InitPresenceManager()
+	}()
+
+	close(start)
+	wg.Wait()
 }

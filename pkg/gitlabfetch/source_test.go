@@ -82,6 +82,30 @@ func TestParseWebURL_Valid(t *testing.T) {
 			wantRef:       sha,
 			wantPath:      "README.md",
 		},
+		{
+			name:          "tree url with ref_type=heads canonicalized away",
+			raw:           "https://gitlab.com/grp/sub/repo/-/tree/main/tmpl?ref_type=heads",
+			wantCanonical: "gitlab.com/grp/sub/repo",
+			wantRef:       "main",
+			wantPath:      "tmpl",
+			wantAmbiguous: []string{"main", "tmpl"},
+		},
+		{
+			name:          "tree url with ref_type=tags canonicalized away",
+			raw:           "https://gitlab.com/grp/repo/-/tree/v1.2.3/skills?ref_type=tags",
+			wantCanonical: "gitlab.com/grp/repo",
+			wantRef:       "v1.2.3",
+			wantPath:      "skills",
+			wantAmbiguous: []string{"v1.2.3", "skills"},
+		},
+		{
+			name:          "blob url with ref_type=heads canonicalized away",
+			raw:           "https://gitlab.com/grp/repo/-/blob/main/README.md?ref_type=heads",
+			wantCanonical: "gitlab.com/grp/repo",
+			wantRef:       "main",
+			wantPath:      "README.md",
+			wantAmbiguous: []string{"main", "README.md"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -123,6 +147,12 @@ func TestParseWebURL_InvalidAndNoLeak(t *testing.T) {
 		{"non-443 port", "https://gitlab.com:8443/grp/repo"},
 		{"wrong host", "https://github.com/grp/repo"},
 		{"query string with secret", "https://gitlab.com/grp/repo?" + secretQuery},
+		{"ref_type with extra key", "https://gitlab.com/grp/repo/-/tree/main/tmpl?ref_type=heads&x=1"},
+		{"duplicate ref_type keys", "https://gitlab.com/grp/repo/-/tree/main/tmpl?ref_type=heads&ref_type=tags"},
+		{"ref_type invalid value", "https://gitlab.com/grp/repo/-/tree/main/tmpl?ref_type=commits"},
+		{"ref_type empty value", "https://gitlab.com/grp/repo/-/tree/main/tmpl?ref_type="},
+		{"trailing question mark", "https://gitlab.com/grp/repo/-/tree/main/tmpl?"},
+		{"ref_type with fragment", "https://gitlab.com/grp/repo/-/tree/main/tmpl?ref_type=heads#L10"},
 		{"fragment", "https://gitlab.com/grp/repo#L10"},
 		{"single segment", "https://gitlab.com/grp"},
 		{"empty path", "https://gitlab.com/"},

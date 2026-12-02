@@ -44,6 +44,9 @@ func FuzzBatchPlanner_NeverMixesKeys(f *testing.F) {
 		if err := eng.AllowConsumerDialects("policy", GrantIO("fake_io")); err != nil {
 			t.Fatal(err)
 		}
+		if err := eng.AllowConsumerDialects("trigger", GrantIO("fake_io")); err != nil {
+			t.Fatal(err)
+		}
 		eng.SetBatchingEnabled(func() bool { return batchingOn })
 
 		type fuzzCtxKey struct{}
@@ -81,13 +84,15 @@ func FuzzBatchPlanner_NeverMixesKeys(f *testing.F) {
 				// Share compiled spec for same groupKey when testing collapse.
 				specName = "grp_" + gk
 			}
+			consumers := []string{"policy", "trigger"}
+			consumer := consumers[int(b3>>2)%len(consumers)]
 			sp := fakeBatchSpec{
 				name:          specName,
 				compatKey:     ck,
 				questions:     qCount,
 				questionLimit: ql,
 			}
-			c := NewCompiledWithIdentity("policy", "fake_io", KindJudgment, "spec:"+sp.name, &sp)
+			c := NewCompiledWithIdentity(consumer, "fake_io", KindJudgment, "spec:"+sp.name, &sp)
 			dom := ChainDomains{
 				Inline: Domain{Ctx: context.Background()},
 				IO:     Domain{Ctx: ctxs[ctxIdx], Budget: Budget{MaxEvalTime: time.Second, Tracker: trackers[trIdx]}},
@@ -150,6 +155,14 @@ func FuzzBatchPlanner_NeverMixesKeys(f *testing.F) {
 				}
 				if m.qLimit <= 0 {
 					t.Fatalf("unattested item (qLimit=%d) admitted to batch", m.qLimit)
+				}
+				// I-3 & L-1: every item in a unitBatch must share Consumer() and effectiveN.
+				if it.leader.compiled.Consumer() != first.compiled.Consumer() {
+					t.Fatalf("mixed consumer in batch: %q vs %q", it.leader.compiled.Consumer(), first.compiled.Consumer())
+				}
+				itemEffN := min(MaxBatchQuestionsCeiling, d.caps.Batch.MaxQuestions, m.qLimit)
+				if itemEffN != u.effectiveN {
+					t.Fatalf("mixed effectiveN in batch: item=%d vs unit=%d", itemEffN, u.effectiveN)
 				}
 				it.leader.run.mu.Lock()
 				itIO := it.leader.run.domains.IO

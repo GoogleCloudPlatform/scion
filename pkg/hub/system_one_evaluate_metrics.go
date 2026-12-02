@@ -100,19 +100,18 @@ func (s *Server) SetSystemOneEvaluateMetrics(m *OTelSystemOneEvaluateMetrics) {
 	s.systemOneEvalMetrics.Store(m)
 }
 
-func (s *Server) recordSystemOneEvaluateRefusal(ctx context.Context, refusalCode string) {
-	m := s.systemOneEvalMetrics.Load()
-	if m == nil {
-		return
+func (s *Server) recordSystemOneEvaluateRefusal(ctx context.Context, projectID, refusalCode string) {
+	if m := s.systemOneEvalMetrics.Load(); m != nil {
+		m.requests.Add(
+			spanFreeContext(ctx),
+			1,
+			metric.WithAttributes(
+				attribute.String("outcome", "refused"),
+				attribute.String("refusal", refusalCode),
+			),
+		)
 	}
-	m.requests.Add(
-		spanFreeContext(ctx),
-		1,
-		metric.WithAttributes(
-			attribute.String("outcome", "refused"),
-			attribute.String("refusal", refusalCode),
-		),
-	)
+	s.logSystemOneEvaluateRefusal(ctx, projectID, refusalCode)
 }
 
 func (s *Server) recordSystemOneEvaluateOutcome(

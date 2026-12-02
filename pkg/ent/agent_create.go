@@ -1157,6 +1157,34 @@ func (_c *AgentCreate) SetNillableDeletionRequest(v *string) *AgentCreate {
 	return _c
 }
 
+// SetDeletionRetryCount sets the "deletion_retry_count" field.
+func (_c *AgentCreate) SetDeletionRetryCount(v int) *AgentCreate {
+	_c.mutation.SetDeletionRetryCount(v)
+	return _c
+}
+
+// SetNillableDeletionRetryCount sets the "deletion_retry_count" field if the given value is not nil.
+func (_c *AgentCreate) SetNillableDeletionRetryCount(v *int) *AgentCreate {
+	if v != nil {
+		_c.SetDeletionRetryCount(*v)
+	}
+	return _c
+}
+
+// SetDeletionNextRetryAt sets the "deletion_next_retry_at" field.
+func (_c *AgentCreate) SetDeletionNextRetryAt(v time.Time) *AgentCreate {
+	_c.mutation.SetDeletionNextRetryAt(v)
+	return _c
+}
+
+// SetNillableDeletionNextRetryAt sets the "deletion_next_retry_at" field if the given value is not nil.
+func (_c *AgentCreate) SetNillableDeletionNextRetryAt(v *time.Time) *AgentCreate {
+	if v != nil {
+		_c.SetDeletionNextRetryAt(*v)
+	}
+	return _c
+}
+
 // SetRunIntent sets the "run_intent" field.
 func (_c *AgentCreate) SetRunIntent(v string) *AgentCreate {
 	_c.mutation.SetRunIntent(v)
@@ -1686,6 +1714,10 @@ func (_c *AgentCreate) defaults() {
 		v := agent.DefaultDeletionRequest
 		_c.mutation.SetDeletionRequest(v)
 	}
+	if _, ok := _c.mutation.DeletionRetryCount(); !ok {
+		v := agent.DefaultDeletionRetryCount
+		_c.mutation.SetDeletionRetryCount(v)
+	}
 	if _, ok := _c.mutation.StartClaimKind(); !ok {
 		v := agent.DefaultStartClaimKind
 		_c.mutation.SetStartClaimKind(v)
@@ -1795,6 +1827,9 @@ func (_c *AgentCreate) check() error {
 	}
 	if _, ok := _c.mutation.DeletionClaim(); !ok {
 		return &ValidationError{Name: "deletion_claim", err: errors.New(`ent: missing required field "Agent.deletion_claim"`)}
+	}
+	if _, ok := _c.mutation.DeletionRetryCount(); !ok {
+		return &ValidationError{Name: "deletion_retry_count", err: errors.New(`ent: missing required field "Agent.deletion_retry_count"`)}
 	}
 	if len(_c.mutation.ProjectIDs()) == 0 {
 		return &ValidationError{Name: "project", err: errors.New(`ent: missing required edge "Agent.project"`)}
@@ -2170,6 +2205,14 @@ func (_c *AgentCreate) createSpec() (*Agent, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.DeletionRequest(); ok {
 		_spec.SetField(agent.FieldDeletionRequest, field.TypeString, value)
 		_node.DeletionRequest = value
+	}
+	if value, ok := _c.mutation.DeletionRetryCount(); ok {
+		_spec.SetField(agent.FieldDeletionRetryCount, field.TypeInt, value)
+		_node.DeletionRetryCount = value
+	}
+	if value, ok := _c.mutation.DeletionNextRetryAt(); ok {
+		_spec.SetField(agent.FieldDeletionNextRetryAt, field.TypeTime, value)
+		_node.DeletionNextRetryAt = &value
 	}
 	if value, ok := _c.mutation.RunIntent(); ok {
 		_spec.SetField(agent.FieldRunIntent, field.TypeString, value)
@@ -3763,6 +3806,42 @@ func (u *AgentUpsert) UpdateDeletionRequest() *AgentUpsert {
 // ClearDeletionRequest clears the value of the "deletion_request" field.
 func (u *AgentUpsert) ClearDeletionRequest() *AgentUpsert {
 	u.SetNull(agent.FieldDeletionRequest)
+	return u
+}
+
+// SetDeletionRetryCount sets the "deletion_retry_count" field.
+func (u *AgentUpsert) SetDeletionRetryCount(v int) *AgentUpsert {
+	u.Set(agent.FieldDeletionRetryCount, v)
+	return u
+}
+
+// UpdateDeletionRetryCount sets the "deletion_retry_count" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateDeletionRetryCount() *AgentUpsert {
+	u.SetExcluded(agent.FieldDeletionRetryCount)
+	return u
+}
+
+// AddDeletionRetryCount adds v to the "deletion_retry_count" field.
+func (u *AgentUpsert) AddDeletionRetryCount(v int) *AgentUpsert {
+	u.Add(agent.FieldDeletionRetryCount, v)
+	return u
+}
+
+// SetDeletionNextRetryAt sets the "deletion_next_retry_at" field.
+func (u *AgentUpsert) SetDeletionNextRetryAt(v time.Time) *AgentUpsert {
+	u.Set(agent.FieldDeletionNextRetryAt, v)
+	return u
+}
+
+// UpdateDeletionNextRetryAt sets the "deletion_next_retry_at" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateDeletionNextRetryAt() *AgentUpsert {
+	u.SetExcluded(agent.FieldDeletionNextRetryAt)
+	return u
+}
+
+// ClearDeletionNextRetryAt clears the value of the "deletion_next_retry_at" field.
+func (u *AgentUpsert) ClearDeletionNextRetryAt() *AgentUpsert {
+	u.SetNull(agent.FieldDeletionNextRetryAt)
 	return u
 }
 
@@ -5753,6 +5832,48 @@ func (u *AgentUpsertOne) UpdateDeletionRequest() *AgentUpsertOne {
 func (u *AgentUpsertOne) ClearDeletionRequest() *AgentUpsertOne {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearDeletionRequest()
+	})
+}
+
+// SetDeletionRetryCount sets the "deletion_retry_count" field.
+func (u *AgentUpsertOne) SetDeletionRetryCount(v int) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetDeletionRetryCount(v)
+	})
+}
+
+// AddDeletionRetryCount adds v to the "deletion_retry_count" field.
+func (u *AgentUpsertOne) AddDeletionRetryCount(v int) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.AddDeletionRetryCount(v)
+	})
+}
+
+// UpdateDeletionRetryCount sets the "deletion_retry_count" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateDeletionRetryCount() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateDeletionRetryCount()
+	})
+}
+
+// SetDeletionNextRetryAt sets the "deletion_next_retry_at" field.
+func (u *AgentUpsertOne) SetDeletionNextRetryAt(v time.Time) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetDeletionNextRetryAt(v)
+	})
+}
+
+// UpdateDeletionNextRetryAt sets the "deletion_next_retry_at" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateDeletionNextRetryAt() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateDeletionNextRetryAt()
+	})
+}
+
+// ClearDeletionNextRetryAt clears the value of the "deletion_next_retry_at" field.
+func (u *AgentUpsertOne) ClearDeletionNextRetryAt() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearDeletionNextRetryAt()
 	})
 }
 
@@ -7964,6 +8085,48 @@ func (u *AgentUpsertBulk) UpdateDeletionRequest() *AgentUpsertBulk {
 func (u *AgentUpsertBulk) ClearDeletionRequest() *AgentUpsertBulk {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearDeletionRequest()
+	})
+}
+
+// SetDeletionRetryCount sets the "deletion_retry_count" field.
+func (u *AgentUpsertBulk) SetDeletionRetryCount(v int) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetDeletionRetryCount(v)
+	})
+}
+
+// AddDeletionRetryCount adds v to the "deletion_retry_count" field.
+func (u *AgentUpsertBulk) AddDeletionRetryCount(v int) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.AddDeletionRetryCount(v)
+	})
+}
+
+// UpdateDeletionRetryCount sets the "deletion_retry_count" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateDeletionRetryCount() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateDeletionRetryCount()
+	})
+}
+
+// SetDeletionNextRetryAt sets the "deletion_next_retry_at" field.
+func (u *AgentUpsertBulk) SetDeletionNextRetryAt(v time.Time) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetDeletionNextRetryAt(v)
+	})
+}
+
+// UpdateDeletionNextRetryAt sets the "deletion_next_retry_at" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateDeletionNextRetryAt() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateDeletionNextRetryAt()
+	})
+}
+
+// ClearDeletionNextRetryAt clears the value of the "deletion_next_retry_at" field.
+func (u *AgentUpsertBulk) ClearDeletionNextRetryAt() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearDeletionNextRetryAt()
 	})
 }
 

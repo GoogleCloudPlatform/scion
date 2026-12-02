@@ -485,7 +485,7 @@ func (s *Server) startClonedProjectIdentityAlignment(ctx context.Context) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("cloned project identity: recovered from panic", "panic", fmt.Sprint(r))
+				slog.Error("cloned project identity: recovered from panic", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, clonedProjectIdentityTimeout)

@@ -568,3 +568,109 @@ func TestRunnerRefusalBackoffAppliesWhenPersistFails(t *testing.T) {
 		})
 	}
 }
+
+func TestRunner_PreStopOriginResolveTightlyBounded(t *testing.T) {
+	home := t.TempDir()
+	projDir := filepath.Join(home, ".claude", "projects", "-workspace")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	artPath := filepath.Join(projDir, "sess-prestop-resolve.jsonl")
+	if err := os.WriteFile(artPath, []byte("{\"init\":0}\n"), 0o644); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	var resolveBudget atomic.Int64
+	up := &recordingUploader{
+		outcome: shipper.OutcomeCommitted,
+		ch:      make(chan shipper.Segment, 4),
+	}
+	r, err := NewRunner(Config{
+		HomeDir:        home,
+		RunID:          "run-prestop-resolve",
+		Harness:        "claude",
+		Uploader:       up,
+		PreStopTimeout: DefaultPreStopTimeout,
+		ResolveOriginHubID: func(ctx context.Context) (string, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Error("ResolveOriginHubID ctx has no deadline")
+				return "", context.DeadlineExceeded
+			}
+			resolveBudget.Store(int64(time.Until(deadline)))
+			// Simulate a slow/down Hub by waiting for ctx cancellation when
+			// the deadline is reasonably short; fail immediately if it would
+			// stall the test for >1s.
+			if time.Until(deadline) <= time.Second {
+				<-ctx.Done()
+			}
+			return "", ctx.Err()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	// Baseline, then append a line that pre_stop must still ship even when
+	// origin-hub resolution times out.
+	if _, err := r.shipper.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	f, err := os.OpenFile(artPath, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatalf("open append: %v", err)
+	}
+	_, _ = f.WriteString("{\"prestop\":1}\n")
+	_ = f.Close()
+
+	r.PreStop(context.Background())
+
+	gotBudget := time.Duration(resolveBudget.Load())
+	if gotBudget <= 0 || gotBudget > 500*time.Millisecond {
+		t.Fatalf("pre_stop origin-hub resolve budget = %s, want (0, 500ms]", gotBudget)
+	}
+
+	// Pending line must still have been shipped despite resolve timeout.
+	select {
+	case seg := <-up.ch:
+		if seg.RawSize != int64(len("{\"prestop\":1}\n")) {
+			t.Fatalf("unexpected pre_stop segment size %d", seg.RawSize)
+		}
+	default:
+		t.Fatal("pre_stop did not ship pending segment after origin-hub resolve timed out")
+	}
+}
+
+func TestRunner_NonFinalOriginResolveKeepsDefaultBudget(t *testing.T) {
+	home := t.TempDir()
+	var resolveBudget atomic.Int64
+	r, err := NewRunner(Config{
+		HomeDir:  home,
+		RunID:    "run-nonfinal-resolve",
+		Harness:  "claude",
+		Uploader: &recordingUploader{outcome: shipper.OutcomeCommitted},
+		ResolveOriginHubID: func(ctx context.Context) (string, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Error("ResolveOriginHubID ctx has no deadline")
+				return "", context.DeadlineExceeded
+			}
+			resolveBudget.Store(int64(time.Until(deadline)))
+			return "hub-nonfinal", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	r.executeRound(context.Background(), shipper.RoundOptions{
+		Final:  false,
+		Reason: shipper.ReasonPeriodic,
+	}, DefaultRoundTimeout)
+
+	gotBudget := time.Duration(resolveBudget.Load())
+	if gotBudget <= DefaultPreStopOriginResolveTimeout || gotBudget > DefaultOriginResolveTimeout {
+		t.Fatalf("non-final origin-hub resolve budget = %s, want (%s, %s]",
+			gotBudget, DefaultPreStopOriginResolveTimeout, DefaultOriginResolveTimeout)
+	}
+}

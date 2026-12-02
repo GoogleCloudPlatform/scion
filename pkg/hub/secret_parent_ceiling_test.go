@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,6 +211,7 @@ type uspFixture struct {
 	base      store.Store
 	st        *uspStore
 	a         *AuthzService
+	devLocal  atomic.Bool
 	projectID string
 	userID    string
 	agentID   string
@@ -237,7 +239,9 @@ func newUSPFixture(t *testing.T, name string) *uspFixture {
 	f.edge = f.recordEdge(t, store.DelegationPrincipalUser, f.userID, f.agentID, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
 	f.secretID = f.userSecret(t, f.userID, uspSecretKey, f.userID, true, store.SecretTypeEnvironment)
 	f.st = newUSPStore(s)
-	f.a = NewAuthzService(f.st.asStore(), slog.Default())
+	f.a = newAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
+		DevLocalAuthority: f.devLocal.Load,
+	})
 	return f
 }
 
@@ -335,7 +339,7 @@ func (f *uspFixture) eval(t *testing.T) (ParentCeilingDecision, []DecisionStep) 
 func (f *uspFixture) evalFor(t *testing.T, p AgentIdentity, r Resource) (ParentCeilingDecision, []DecisionStep) {
 	t.Helper()
 	var explain []DecisionStep
-	d, _ := f.a.evaluateUserSecretParentCeiling(context.Background(), p, r, &explain)
+	d, _ := f.a.evaluateUserSecretParentCeilingDetail(context.Background(), p, r, &explain)
 	// The exported form must agree with the explained one.
 	exp := f.a.EvaluateUserSecretParentCeiling(context.Background(), p, r)
 	require.Equal(t, d.Allowed, exp.Allowed)
@@ -420,12 +424,12 @@ func TestUserSecretParentCeiling_DevLocalWithDevAuthAllows(t *testing.T) {
 		e.SourceCredentialKind = store.SourceCredentialDevLocal
 	})
 	devSecret := f.userSecret(t, DevUserID, "USP_DEV_KEY", DevUserID, true, store.SecretTypeEnvironment)
-	f.a.setDevLocalAuthorityEnabled(true)
+	f.devLocal.Store(true)
 	d, steps := f.evalFor(t, f.identity(devAgent, []string{DevUserID}), userSecretResource(devSecret, DevUserID))
 	require.True(t, d.Allowed, "reason %q steps %+v", d.Reason, steps)
 
 	// T15: with dev auth off the same hop denies at S3b.
-	f.a.setDevLocalAuthorityEnabled(false)
+	f.devLocal.Store(false)
 	d, steps = f.evalFor(t, f.identity(devAgent, []string{DevUserID}), userSecretResource(devSecret, DevUserID))
 	assertUSPDeny(t, d, steps, DenyCauseCeilingSourceNotAllowed, "dev_local")
 }
@@ -604,7 +608,9 @@ func TestUserSecretParentCeiling_SingleFaultDenies(t *testing.T) {
 			// the row accepts either step (cagedSteps below).
 			// A fresh service, so no kind read from the base check is cached.
 			f.st.userKind = map[string]string{f.userID: store.UserKindTestHubAdmin}
-			f.a = NewAuthzService(f.st.asStore(), slog.Default())
+			f.a = newAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
+				DevLocalAuthority: f.devLocal.Load,
+			})
 			setAuthzTestAdminTier(f.a, func(string) bool { return true }, time.Now)
 			return base(f)
 		}, DenyCauseCeilingDelegatorLacksPermission, ""},
@@ -696,7 +702,7 @@ func TestUserSecretParentCeiling_UnrecordedHopNote(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUSPFixture(t, "note-"+strings.ReplaceAll(tc.name, " ", "-"))
 			f.replaceAgentEdge(t, f.agentID, tc.mutate)
-			d, note := f.a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), nil)
+			d, note := f.a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), nil)
 			require.False(t, d.Allowed)
 			assert.Equal(t, tc.cause, d.DenyCause, "reason %q", d.Reason)
 			assert.Equal(t, tc.adoptable, note.adoptable)
@@ -712,7 +718,7 @@ func TestUserSecretParentCeiling_DuplicateEdgesAmbiguous(t *testing.T) {
 	dup.ID = "usp-dup-edge"
 	a := NewAuthzService(newExtraEdgeStore(f.st.asStore(), f.agentID, &dup), slog.Default())
 	var explain []DecisionStep
-	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
+	d, _ := a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingProvenanceAmbiguous, "duplicate_edges")
 }
 
@@ -747,7 +753,7 @@ func TestUserSecretParentCeiling_TerminalUserMissingOrphaned(t *testing.T) {
 	f := newUSPFixture(t, "nouser")
 	a := NewAuthzService(&userNotFoundStore{Store: f.st.asStore(), id: f.userID}, slog.Default())
 	var explain []DecisionStep
-	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
+	d, _ := a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingOrphaned, "source_not_live")
 }
 
@@ -961,7 +967,7 @@ func TestUserSecretParentCeiling_Applicability(t *testing.T) {
 	require.True(t, hasSecretParentStep(steps), "P0 must show the arm: %+v", steps)
 	require.Equal(t, DenyCauseCeilingResourceMissing, cause)
 
-	delivery := &hubDeliveryIdentity{agentID: f.agentID, projectID: f.projectID, ancestry: []string{f.userID}, originUserID: f.userID, boundAgentID: f.agentID}
+	delivery := &hubDeliveryIdentity{agentID: f.agentID, deliveryProjectID: f.projectID, deliveryAncestry: []string{f.userID}, deliveryOriginUserID: f.userID, deliveryBoundAgentID: f.agentID}
 	rows := []struct {
 		name    string
 		ident   Identity
@@ -1033,7 +1039,7 @@ func TestUserSecretParentProofApplies_Clauses(t *testing.T) {
 		}
 		return r
 	}
-	delivery := &hubDeliveryIdentity{agentID: "a1", projectID: "p1", ancestry: []string{"u1"}, originUserID: "u1", boundAgentID: "a1"}
+	delivery := &hubDeliveryIdentity{agentID: "a1", deliveryProjectID: "p1", deliveryAncestry: []string{"u1"}, deliveryOriginUserID: "u1", deliveryBoundAgentID: "a1"}
 	var typedNilDelivery *hubDeliveryIdentity
 	cases := []struct {
 		name string
@@ -1204,7 +1210,7 @@ func TestUserSecretParentCeiling_DecideDenyPoints(t *testing.T) {
 		}, true, DenyCauseCeilingSourceNotAllowed},
 		{"D7 dev_local with dev auth off", func(t *testing.T, f *uspFixture) (AgentIdentity, Resource) {
 			createDCUser(t, f.base, DevUserID, "dev@localhost", f.projectID, store.ProjectRoleOwner)
-			f.srv.authzService.setDevLocalAuthorityEnabled(false)
+			f.srv.setDevLocalAuthorityEnabled(false)
 			dev := f.agentChild(t, "d-dev", []string{DevUserID}, AgentRoleFull)
 			f.recordEdge(t, store.DelegationPrincipalUser, DevUserID, dev, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, func(e *store.DelegationEdge) {
 				e.SourceCredentialKind = store.SourceCredentialDevLocal
@@ -1327,7 +1333,7 @@ func TestUserSecretParentCeiling_HubDeliveryStopsBeforeStep10(t *testing.T) {
 	// the hub_delivery test files call the constructor,
 	// TestHubDelivery_ConstructorCallSites). Step 0b and the arm's
 	// permission check refuse before the stored-agent evidence is read.
-	h := &hubDeliveryIdentity{agentID: f.agentID, projectID: f.projectID, ancestry: []string{f.userID}, originUserID: f.userID, boundAgentID: f.agentID}
+	h := &hubDeliveryIdentity{agentID: f.agentID, deliveryProjectID: f.projectID, deliveryAncestry: []string{f.userID}, deliveryOriginUserID: f.userID, deliveryBoundAgentID: f.agentID}
 
 	d := decidePerm(f.srv.authzService, h, f.resource(), ActionUse, "secret.use", true)
 	assertStep0bDenied(t, d, "delivery credential is limited to deliver permissions", "secret.use")

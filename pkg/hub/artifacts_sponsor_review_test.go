@@ -146,11 +146,11 @@ func TestArtifactHostSponsorReadsHomeChecks(t *testing.T) {
 	// local-development authority on (positive control) and off.
 	_, err = f.s.GetUser(ctx, DevUserID)
 	require.NoError(t, err, "the test server seeds the dev user")
-	f.srv.authzService.setDevLocalAuthorityEnabled(true)
+	f.srv.setDevLocalAuthorityEnabled(true)
 	ok, err = host.sponsorReadsHomeThroughRole(ctx, DevUserID, f.home)
 	require.NoError(t, err)
 	require.True(t, ok, "control: the dev user with local-development authority on reads home")
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 	ok, err = host.sponsorReadsHomeThroughRole(ctx, DevUserID, f.home)
 	require.NoError(t, err)
 	assert.False(t, ok, "the dev user with local-development authority off")
@@ -329,7 +329,7 @@ func TestArtifactHostSponsorHomeMustExist(t *testing.T) {
 	ctx := context.Background()
 	_, err := f.s.GetUser(ctx, DevUserID)
 	require.NoError(t, err, "the test server seeds the dev user")
-	f.srv.authzService.setDevLocalAuthorityEnabled(true)
+	f.srv.setDevLocalAuthorityEnabled(true)
 	missing := tid("sr-never-created")
 
 	// The system role alone admits the missing id: CheckAccess allows it.

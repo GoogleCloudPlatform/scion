@@ -354,7 +354,7 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	resp.DefaultGCPIdentityServiceAccountID = snap.DefaultGCPIdentityServiceAccountID
 
 	// Telemetry — always set from snapshot (nil = no telemetry configured).
-	if snap.TelemetryConfig != nil || snap.TelemetryEnforced || snap.TrajectoryAllowProjectOptOut != nil {
+	if snap.TelemetryConfig != nil || snap.TelemetryEnforced || snap.TrajectoryAllowProjectOptOut != nil || snap.AnalyticsExport != nil {
 		ts := &opsettings.TelemetrySettings{Enforced: snap.TelemetryEnforced}
 		if snap.TelemetryConfig != nil {
 			ts.V1TelemetryConfig = *snap.TelemetryConfig
@@ -363,6 +363,14 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 			ts.Trajectory = &opsettings.TelemetryTrajectorySettings{
 				AllowProjectOptOut: copyBoolPtr(snap.TrajectoryAllowProjectOptOut),
 			}
+		}
+		if snap.AnalyticsExport != nil {
+			aeCopy := *snap.AnalyticsExport
+			if snap.AnalyticsExport.BatchSize != nil {
+				bs := *snap.AnalyticsExport.BatchSize
+				aeCopy.BatchSize = &bs
+			}
+			ts.AnalyticsExport = &aeCopy
 		}
 		resp.Telemetry = ts
 	} else {
@@ -1542,6 +1550,8 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// on this node once its pin is removed. When this node pins the list
 	// through SCION_SERVER_*, a save that sends admin_emails is also
 	// checked against the pinned list, which applies here. Either refuses.
+	var defaultUserRoleSent bool
+	var newDefaultUserRole string
 	if doc, ok := sectionDocs["access"]; ok {
 		fp := sectionBodyPresence("access", rawBody)
 		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey]
@@ -1566,6 +1576,8 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				if !s.validateDefaultUserRoleSave(w, r, merged.DefaultUserRole, storedRole) {
 					return
 				}
+				defaultUserRoleSent = true
+				newDefaultUserRole = merged.DefaultUserRole
 			}
 			if adminsSent || domainsSent {
 				domains, admins := s.accessListsAfterDBSave(merged, false)
@@ -1589,6 +1601,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// copies. A save equal to the filtered base from one row read (that
 	// row's revision is the CAS base) writes nothing (ptone/scion#3916,
 	// ptone/scion#6625).
+	var profilesBefore map[string]config.V1ProfileConfig
 	if doc, ok := sectionDocs["profiles"]; ok {
 		var row *store.HubSetting
 		rev := int64(0)
@@ -1607,6 +1620,13 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			slog.Error("PUT server-config: failed to decode profiles section", "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
 			return
+		}
+		// The stored profiles for the placement save checks: the row, or
+		// the effective profiles when there is no row or it is empty (a
+		// bootstrap-origin hub), so a stored value never counts as one
+		// this save sets (ptone/scion#6822).
+		if row == nil || len(bytes.TrimSpace(row.Value)) == 0 || json.Unmarshal(row.Value, &profilesBefore) != nil {
+			profilesBefore = ops.Snapshot().Profiles
 		}
 		// image_tag is refused while its experiment is off: a save that
 		// sets or changes a profile's image_tag gets 412
@@ -1973,7 +1993,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			// Kubernetes placement and identity fields (ptone/scion#6580):
 			// a problem this save causes is refused; one already stored
 			// that the save does not touch is a warning.
-			profilesBefore := snap.Profiles
+			if !hasProfiles {
+				profilesBefore = snap.Profiles
+			}
 			if !hasRuntimes {
 				runtimesBefore = snap.Runtimes
 			}
@@ -2046,6 +2068,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		if secName == "telemetry" {
 			errs = append(errs, telemetryTLSSaveErrors(doc, tlsTouched, slog.Default())...)
 			errs = append(errs, opsettings.ValidateTelemetryRetention(doc)...)
+			errs = append(errs, opsettings.ValidateTelemetryAnalyticsExport(doc)...)
 		}
 		if len(errs) > 0 {
 			allValidationErrors[secName] = errs
@@ -2291,6 +2314,12 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				// section is listed as unchanged, not as written.
 				applied[secName] = rev
 				unchanged = append(unchanged, secName)
+				// Even on an echo save of server.auth.default_user_role where
+				// the access row is unchanged, reconcile hub-members so
+				// re-saving repairs any binding drift.
+				if secName == "access" && defaultUserRoleSent {
+					s.reconcileHubMembersDefaultRoleFor(r.Context(), newDefaultUserRole)
+				}
 				continue
 			}
 		}
@@ -2374,7 +2403,24 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		// pair is brought back into compliance.
 		_, hasAgentLimitsInPut := sectionDocs[opsettings.AgentLimitsSectionName]
 		skipCrossSection := secName == "agent_defaults" && hasAgentLimitsInPut
-		newRev, inEffect, err := ops.updateInternal(r.Context(), secName, doc, updatedBy, expectedRev, "managed", skipCrossSection)
+		var accessTxHook func(ctx context.Context, tx store.Store) error
+		hubMembersBindingChanged := false
+		if secName == "access" && defaultUserRoleSent {
+			actorID := ""
+			if u := GetUserIdentityFromContext(r.Context()); u != nil {
+				actorID = u.ID()
+			}
+			customEnabled := s.experimentEnabled(experiments.CustomDefaultUserRole)
+			accessTxHook = func(ctx context.Context, tx store.Store) error {
+				changed, err := s.syncHubMembersBindingForDefaultRoleTx(ctx, tx, newDefaultUserRole, customEnabled, actorID)
+				if err != nil {
+					return err
+				}
+				hubMembersBindingChanged = changed
+				return nil
+			}
+		}
+		newRev, inEffect, err := ops.updateInternalWithTxHook(r.Context(), secName, doc, updatedBy, expectedRev, "managed", skipCrossSection, accessTxHook)
 		if err != nil {
 			endpointAudits.notApplied(err)
 		}
@@ -2393,11 +2439,23 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				// Stop writing further sections on CAS conflict.
 				break
 			}
+			if writeConstraintAdminLockoutError(w, err) {
+				fileTxn.abort()
+				return
+			}
+			if errors.Is(err, errHubRoleOnInvitedUser) {
+				fileTxn.abort()
+				Conflict(w, errHubRoleOnInvitedUser.Error())
+				return
+			}
 			slog.Error("Failed to update section", "section", secName, "error", err)
 			fileTxn.abort()
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 				fmt.Sprintf("Failed to update section %q", secName), nil)
 			return
+		}
+		if hubMembersBindingChanged {
+			s.publishConduitAuthzChanged(conduitAuthzMatch{})
 		}
 		applied[secName] = newRev
 		if !inEffect {

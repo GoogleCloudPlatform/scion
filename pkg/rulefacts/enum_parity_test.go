@@ -175,6 +175,16 @@ func TestEnumParity_MatchesHubDefinitions(t *testing.T) {
 		assert.Equal(t, want, got, "rulefacts validSystemCategories must match pkg/messages SystemCategory* constants")
 	})
 
+	t.Run("MessageKind_matches_messaging", func(t *testing.T) {
+		got := rulefacts.ExportValidMessageKinds()
+		for _, v := range got {
+			assert.NoError(t, messaging.ValidateMessageKind(messaging.MessageKind(v)))
+		}
+		want := discoverStringConstsInDir(t, filepath.Join(root, "pkg", "messaging"), "Kind")
+		assert.Contains(t, want, string(messaging.KindReaction))
+		assert.Equal(t, want, got, "rulefacts validMessageKinds must match pkg/messaging.MessageKind constants")
+	})
+
 	t.Run("TextIntent_matches_messaging", func(t *testing.T) {
 		got := rulefacts.ExportValidTextIntents()
 		for _, v := range got {

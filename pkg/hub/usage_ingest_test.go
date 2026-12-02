@@ -604,3 +604,71 @@ func TestUsageIngest_PopulatesRunAttributionUsageLiveSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, telemetrycontract.UsageSourceNative, attr.UsageLiveSource, "second conflicting event must preserve first usage_live_source")
 }
+
+func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.SetHubID("hub-prov")
+	setUsageLedgerExperimentForTest(t, srv, true)
+	srv.reconcileUsageLedger(ctx)
+
+	proj := &store.Project{ID: tid("usage-prov-proj"), Name: "usage-prov", Slug: "usage-prov"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	ag := &store.Agent{
+		ID:        tid("usage-prov-agent"),
+		Slug:      "usage-prov-agent",
+		Name:      "usage-prov-agent",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err := s.SetAgentRunID(ctx, ag.ID, "run-prov", nil)
+	require.NoError(t, err)
+	tok := srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Codex-style event whose input was derived from an inclusive count.
+	derived := makeWireUsageEvent("hub-prov", ag.ID, proj.ID, "run-prov", "evt-prov-derived", 1, now, 100, 50)
+	derived.InputDerivation = telemetrycontract.InputDerivationDerived
+	// Composite identity, second occurrence of an ambiguous source record.
+	amb := makeWireUsageEvent("hub-prov", ag.ID, proj.ID, "run-prov", "evt-prov-amb", 2, now, 10, 5)
+	amb.SourceIdentity = telemetrycontract.SourceIdentityComposite
+	amb.SourceEventID = "cmp1:abc"
+	amb.SourceOccurrence = 2
+	amb.IdentityAmbiguous = true
+
+	rec := doAgentUsageRequest(t, srv, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
+		Events:        []telemetrycontract.UsageEvent{derived, amb},
+		RunID:         "run-prov",
+		ProducerEpoch: "ep-1",
+		ProducerSeq:   2,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp telemetrycontract.UsageIngestResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, 2, resp.Accepted, rec.Body.String())
+
+	cs, ok := s.(*entadapter.CompositeStore)
+	require.True(t, ok)
+	entClient := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.SQLite, cs.DB())))
+
+	d, err := entClient.UsageEvent.Query().Where(usageevent.EventIDEQ("evt-prov-derived")).Only(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, d.InputDerivation)
+	assert.Equal(t, "derived", *d.InputDerivation)
+	require.NotNil(t, d.IdentityAmbiguous)
+	assert.False(t, *d.IdentityAmbiguous)
+	require.NotNil(t, d.SourceOccurrence)
+	assert.Equal(t, int64(1), *d.SourceOccurrence)
+	require.NotNil(t, d.SourceEventID)
+	assert.Equal(t, "rid1:evt-prov-derived", *d.SourceEventID)
+
+	a, err := entClient.UsageEvent.Query().Where(usageevent.EventIDEQ("evt-prov-amb")).Only(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, a.IdentityAmbiguous)
+	assert.True(t, *a.IdentityAmbiguous)
+	require.NotNil(t, a.SourceOccurrence)
+	assert.Equal(t, int64(2), *a.SourceOccurrence)
+	require.NotNil(t, a.SourceEventID)
+	assert.Equal(t, "cmp1:abc", *a.SourceEventID)
+}

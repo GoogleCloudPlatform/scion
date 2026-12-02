@@ -819,41 +819,6 @@ func reissueWithholdCause(scope AgentTokenScope, liveDenied map[string]string) s
 	return reissueWithheldCeiling
 }
 
-// reissueFilteredScopes returns the candidates a mint issues once the
-// agent's edge carries edgeCeiling, recorded as the stored edge (whose
-// delegator and provenance the re-issued edge keeps): the mint filter
-// (filterScopes) over the fold of edgeCeiling with the delegator agent's
-// chain, loaded through loadScopeCeilings like every other mint. A nil
-// delegator is a user: the edge is the whole chain.
-func (a *AuthzService) reissueFilteredScopes(ctx context.Context, candidates []AgentTokenScope, edge *store.DelegationEdge, edgeCeiling store.EffectCeiling, delegator *store.Agent) ([]AgentTokenScope, error) {
-	chain := ChainCeiling{Ceiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal}}
-	var sc ScopeCeilings
-	if delegator != nil {
-		var err error
-		sc, err = a.loadScopeCeilings(ctx, delegator)
-		if err != nil {
-			return nil, err
-		}
-		chain = sc.Chain
-	}
-	return filterScopes(candidates, foldWithChain(edge, edgeCeiling, chain), sc), nil
-}
-
-// foldWithChain folds a bounded edge ceiling with the chain ceiling above
-// it, the way chainEffectCeiling folds the hops: the edge contributes its hop
-// ceiling (uatHopEffectCeiling with the stored edge's delegator and
-// provenance).
-func foldWithChain(edge *store.DelegationEdge, edgeCeiling store.EffectCeiling, chain ChainCeiling) store.EffectCeiling {
-	var bounded []permissions.FrozenPermissionCeiling
-	if f, ok := uatHopEffectCeiling(edge.DelegatorType, edge.DelegatorID, edge.AuthorityProvenance, edgeCeiling).Frozen(); ok {
-		bounded = append(bounded, f)
-	}
-	if f, ok := chain.Ceiling.Frozen(); ok {
-		bounded = append(bounded, f)
-	}
-	return foldCeilings(bounded, chain.UnrecordedHops)
-}
-
 // effectCeilingsEqual compares the authorization-relevant fields of two
 // ceilings.
 func effectCeilingsEqual(a, b store.EffectCeiling) bool {

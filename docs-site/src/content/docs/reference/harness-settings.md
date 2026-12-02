@@ -132,11 +132,18 @@ Share a locally-authored config with your Hub, or pull one down:
 
 ```bash
 scion harness-config sync <name>                     # upload local dir to the Hub (alias: push)
+scion harness-config sync ./harness-configs/my-claude # sync a directory by path (or '.')
 scion harness-config sync <name> --scope global      # publish a local (or project-local) config globally
 scion harness-config sync <name> --name <hub-name>   # publish under a different Hub name
 scion harness-config pull <name>                     # download from the Hub to the global dir
 scion harness-config pull <name> --to <path>
 ```
+
+`sync` and `push` accept a harness-config name or a directory path. An argument that is `.` or `..`,
+is absolute, or contains a path separator (such as `./name`) is treated as a directory path: the
+directory is validated (`config.yaml` and existing harness-config rules) and synced as is, and the
+Hub name defaults to `config.yaml`'s `name` field or the directory's base name unless `--name` is
+given. A bare name is looked up in the project and global `harness-configs` directories as before.
 
 `sync`/`push` upload only changed files (compared by content hash) and mirror local deletions: a
 file removed from the local directory is removed from the Hub, and the removed paths are printed.

@@ -183,6 +183,9 @@ type IntegrationUpdate func(*sql.Selector)
 // InviteCode is the predicate function for invitecode builders.
 type InviteCode func(*sql.Selector)
 
+// JiraServiceAccount is the predicate function for jiraserviceaccount builders.
+type JiraServiceAccount func(*sql.Selector)
+
 // LaunchReaperState is the predicate function for launchreaperstate builders.
 type LaunchReaperState func(*sql.Selector)
 
@@ -266,6 +269,9 @@ type RoleBinding func(*sql.Selector)
 
 // RoleDefinition is the predicate function for roledefinition builders.
 type RoleDefinition func(*sql.Selector)
+
+// RuleProposal is the predicate function for ruleproposal builders.
+type RuleProposal func(*sql.Selector)
 
 // RunAttribution is the predicate function for runattribution builders.
 type RunAttribution func(*sql.Selector)

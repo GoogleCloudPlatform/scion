@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
 )
 
 // fakeKubeAPIServer answers the version discovery request Verify makes.
@@ -120,5 +121,90 @@ func TestGetRuntime_KubernetesClientErrorIsErrorRuntime(t *testing.T) {
 	}
 	if !strings.Contains(er.Err.Error(), "failed to load kubeconfig") {
 		t.Errorf("error = %v, want the client's load error", er.Err)
+	}
+}
+
+func TestNewKubernetesRuntimeFromClient_SetsHomeStorageBackend(t *testing.T) {
+	api := fakeKubeAPIServer(t)
+	kubeconfig := writeKubeconfig(t, api.URL, "ctx-a")
+
+	cases := []struct {
+		name         string
+		settingsYAML string
+		rtConfig     config.V1RuntimeConfig
+		wantBackend  string
+		wantReadable bool
+	}{
+		{
+			name: "project_storage homes nfs",
+			settingsYAML: `schema_version: "1"
+server:
+  project_storage:
+    backend: nfs
+    homes: nfs
+`,
+			rtConfig:     config.V1RuntimeConfig{Type: "kubernetes", Context: "ctx-a"},
+			wantBackend:  HomeStorageNFS,
+			wantReadable: true,
+		},
+		{
+			name: "legacy home_storage backend nfs",
+			settingsYAML: `schema_version: "1"
+server:
+  home_storage:
+    backend: nfs
+`,
+			rtConfig:     config.V1RuntimeConfig{Type: "kubernetes", Context: "ctx-a"},
+			wantBackend:  HomeStorageNFS,
+			wantReadable: true,
+		},
+		{
+			name: "local default",
+			settingsYAML: `schema_version: "1"
+server:
+  home_storage:
+    backend: local
+`,
+			rtConfig:     config.V1RuntimeConfig{Type: "kubernetes", Context: "ctx-a"},
+			wantBackend:  "",
+			wantReadable: false,
+		},
+		{
+			name: "removed runtime override ignored per OQ2-A",
+			settingsYAML: `schema_version: "1"
+`,
+			rtConfig:     config.V1RuntimeConfig{Type: "kubernetes", Context: "ctx-a", HomeStorageBackend: "nfs"},
+			wantBackend:  "",
+			wantReadable: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			globalDir := filepath.Join(tmpHome, ".scion")
+			if err := os.MkdirAll(globalDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(tc.settingsYAML), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			client, err := k8s.NewClientWithContext(kubeconfig, "ctx-a")
+			if err != nil {
+				t.Fatalf("NewClientWithContext: %v", err)
+			}
+			rt, err := NewKubernetesRuntimeFromClient(client, tc.rtConfig)
+			if err != nil {
+				t.Fatalf("NewKubernetesRuntimeFromClient: %v", err)
+			}
+			if rt.HomeStorageBackend != tc.wantBackend {
+				t.Errorf("HomeStorageBackend = %q, want %q", rt.HomeStorageBackend, tc.wantBackend)
+			}
+			if got := rt.HomeReadableByBroker(); got != tc.wantReadable {
+				t.Errorf("HomeReadableByBroker() = %v, want %v", got, tc.wantReadable)
+			}
+		})
 	}
 }

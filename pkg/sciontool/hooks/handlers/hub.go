@@ -334,6 +334,23 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		})
 
 	case hooks.EventSessionEnd:
+		// Ignore session-end events from non-primary sessions (auxiliary
+		// startup/helper sessions, sub-agents, or in-place clear/compact
+		// restarts). StatusHandler runs first in the same hook process and
+		// only transitions agent-info.json to phase=stopped for a confirmed
+		// primary session (or a session-id-less lifecycle hook); HubHandler
+		// follows that decision (ptone/scion#10502).
+		if isInPlaceSessionEnd(event) || isSubagentEvent(event) {
+			log.Debug("Hub: Skipping stopped (non-primary session end)")
+			return nil
+		}
+		if event.Data.SessionID != "" {
+			info := readLocalAgentInfo()
+			if len(info) > 0 && stringField(info, "phase") != string(state.PhaseStopped) {
+				log.Debug("Hub: Skipping stopped (non-primary session end)")
+				return nil
+			}
+		}
 		// Session ended
 		log.Debug("Hub: Reporting stopped (session end)")
 		as := state.AgentState{Phase: state.PhaseStopped}

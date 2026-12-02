@@ -47,6 +47,9 @@ func (s *Server) registerSystemOneRules() error {
 	if err := s.rules.Register(dialect); err != nil {
 		return fmt.Errorf("register system_one dialect: %w", err)
 	}
+	s.rules.SetBatchingEnabled(func() bool {
+		return s.experimentEnabled(experiments.SystemOneBatching)
+	})
 	return nil
 }
 

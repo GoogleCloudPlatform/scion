@@ -335,15 +335,6 @@ func (s *Server) delegatedListScope(ctx context.Context, d *DelegatedAgentIdenti
 	return scope, nil
 }
 
-// emitAgentDelegationDecision writes decision through Decide's audit exit
-// (the same sampling rule and record builder), for a delegated decision
-// made outside Decide.
-func (a *AuthzService) emitAgentDelegationDecision(ctx context.Context, request AuthzRequest, decision Decision) {
-	if a.decisionAuditEmitter != nil {
-		a.emitDecisionAudit(ctx, request, decision)
-	}
-}
-
 // delegatedListItemRead is the item filter of a delegated list, in the
 // shape listAuthorizedOrAll's per-item scan takes. Each item is allowed only
 // when the request's list admission is set, the route, chain and
@@ -460,7 +451,7 @@ func (s *Server) flushListFilter(ctx context.Context, c *listFilterCollector) {
 		Allowed:         true,
 		Reason:          "agent delegation: list filter",
 		AlwaysAudit:     true,
-		AgentDelegation: agentDelegationAttribution(d, ""),
+		AgentDelegation: buildAgentDelegationAttribution(d, ""),
 	}
 	decision = decorateDecision(decision, request, request.Principal, request.Credential, auditPermissionID(request))
 	record := BuildDecisionAuditRecord(ctx, request, decision)

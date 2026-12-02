@@ -58,6 +58,8 @@ func minimalLifecycleEvent(transition string) *LifecycleEvent {
 		ev.Metadata = &LifecycleMetadata{Labels: Labels{}}
 	}
 	switch transition {
+	case TransitionActivityChanged:
+		ev.Activity = ActivityCompleted
 	case TransitionLaunchFailed:
 		ev.EndReason = EndReasonFailed
 	case TransitionStopped:
@@ -72,8 +74,8 @@ func minimalLifecycleEvent(transition string) *LifecycleEvent {
 
 var allTransitions = []string{
 	TransitionCreated, TransitionLaunchAccepted, TransitionConfigured, TransitionStarted,
-	TransitionLaunchFailed, TransitionMetadataChanged, TransitionStopped, TransitionHalted,
-	TransitionReincarnated, TransitionDeleted, TransitionRestored, TransitionResynced,
+	TransitionActivityChanged, TransitionLaunchFailed, TransitionMetadataChanged, TransitionStopped,
+	TransitionHalted, TransitionReincarnated, TransitionDeleted, TransitionRestored, TransitionResynced,
 }
 
 func TestLifecycleTransitionSetIsComplete(t *testing.T) {
@@ -243,6 +245,14 @@ func TestLifecycleValidateRules(t *testing.T) {
 			e.EndReason = EndReasonCreateRolledBack
 			e.LaunchID = "r1"
 		}, TransitionLaunchFailed, ""},
+		{"activity_changed without activity", func(e *LifecycleEvent) { e.Activity = "" }, TransitionActivityChanged, "activity is required"},
+		{"activity_changed with previous_activity", func(e *LifecycleEvent) { e.PreviousActivity = "working" }, TransitionActivityChanged, ""},
+		{"activity_changed same previous_activity", func(e *LifecycleEvent) { e.PreviousActivity = ActivityCompleted }, TransitionActivityChanged, "previous_activity \"completed\" must differ from activity"},
+		{"activity on non-activity_changed", func(e *LifecycleEvent) { e.Activity = ActivityCompleted }, TransitionStarted, "activity is only allowed"},
+		{"previous_activity on non-activity_changed", func(e *LifecycleEvent) { e.PreviousActivity = "working" }, TransitionStarted, "previous_activity is only allowed"},
+		{"metadata on activity_changed", func(e *LifecycleEvent) { e.Metadata = &LifecycleMetadata{Labels: Labels{}} }, TransitionActivityChanged, "only carried by snapshot"},
+		{"cause on activity_changed", func(e *LifecycleEvent) { e.Cause = "x" }, TransitionActivityChanged, "cause is not allowed"},
+		{"segment revision on activity_changed", func(e *LifecycleEvent) { e.SegmentMetadataRevision = i64(1) }, TransitionActivityChanged, "segment_metadata_revision is only allowed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -381,6 +391,7 @@ func TestLifecycleGoldenPerTransition(t *testing.T) {
 		TransitionLaunchAccepted:  `"transition":"launch_accepted",` + revs + `}`,
 		TransitionConfigured:      `"transition":"configured",` + revs + snap,
 		TransitionStarted:         `"transition":"started",` + revs + `}`,
+		TransitionActivityChanged: `"transition":"activity_changed",` + revs + `,"activity":"completed"}`,
 		TransitionLaunchFailed:    `"transition":"launch_failed",` + revs + `,"end_reason":"failed"}`,
 		TransitionMetadataChanged: `"transition":"metadata_changed",` + revs + snap,
 		TransitionStopped:         `"transition":"stopped",` + revs + `,"stop_kind":"stopped"}`,
@@ -402,5 +413,17 @@ func TestLifecycleGoldenPerTransition(t *testing.T) {
 		if got := string(data); got != env+want {
 			t.Errorf("%s golden mismatch:\n got %s\nwant %s", tr, got, env+want)
 		}
+	}
+
+	// activity_changed with previous_activity pins declaration order of both fields.
+	ev := minimalLifecycleEvent(TransitionActivityChanged)
+	ev.PreviousActivity = "working"
+	data, err := Marshal(ev)
+	if err != nil {
+		t.Fatalf("activity_changed with previous_activity: Marshal: %v", err)
+	}
+	wantWithPrev := env + `"transition":"activity_changed",` + revs + `,"activity":"completed","previous_activity":"working"}`
+	if got := string(data); got != wantWithPrev {
+		t.Errorf("activity_changed with previous_activity golden mismatch:\n got %s\nwant %s", got, wantWithPrev)
 	}
 }

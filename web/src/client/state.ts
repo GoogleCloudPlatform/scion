@@ -481,6 +481,7 @@ export type StateEventType =
   | 'chat-read-state-updated'
   | 'chat-message-edited'
   | 'chat-message-deleted'
+  | 'chat-message-reactions'
   | 'chat-dm-promoted'
   | 'chat-dm-lifecycle'
   | 'chat-scheduled-updated'
@@ -896,12 +897,14 @@ export class StateManager extends EventTarget {
         // user.{userId}.chat.decision.updated: a DM decision changed state.
         if (parts[4] === 'updated') this.notifyWithData('decision-updated', data);
       } else if (parts[3] === 'message' && parts.length >= 5) {
-        // Phase-3: user-scoped message.edited / message.deleted for DMs.
+        // Phase-3: user-scoped message.edited / message.deleted / message.reactions for DMs.
         const subType = parts[4];
         if (subType === 'edited') {
           this.notifyWithData('chat-message-edited', data);
         } else if (subType === 'deleted') {
           this.notifyWithData('chat-message-deleted', data);
+        } else if (subType === 'reactions') {
+          this.notifyWithData('chat-message-reactions', data);
         }
       } else if (parts.length >= 5 && parts[4] === 'updated') {
         // user.{userId}.chat.<kind>.updated: a kind-agnostic message-action card updated.
@@ -910,6 +913,12 @@ export class StateManager extends EventTarget {
           kind: parts[3],
         });
       } else {
+        // Defense in depth: hub-minted reaction/notice rows never render as
+        // chat bubbles and must not dispatch chat-message-received.
+        const msgType = (data as Record<string, unknown> | null)?.type;
+        if (msgType === 'reaction' || msgType === 'reaction-notice') {
+          return;
+        }
         // Marked as addressed to this user: only conversations the user
         // takes part in are published on their own subject.
         this.notifyWithData('chat-message-received', {
@@ -963,12 +972,14 @@ export class StateManager extends EventTarget {
         // Include projectId and the SSE payload so consumers can filter by conversation
         const chatDetail = { projectId, ...(data as Record<string, unknown>) };
         if (chatEventType === 'message' && parts.length >= 5) {
-          // Phase-3: message.edited / message.deleted
+          // Phase-3: message.edited / message.deleted / message.reactions
           const subType = parts[4];
           if (subType === 'edited') {
             this.notifyWithData('chat-message-edited', chatDetail);
           } else if (subType === 'deleted') {
             this.notifyWithData('chat-message-deleted', chatDetail);
+          } else if (subType === 'reactions') {
+            this.notifyWithData('chat-message-reactions', chatDetail);
           }
           return;
         }
@@ -978,6 +989,11 @@ export class StateManager extends EventTarget {
           return;
         }
         if (chatEventType === 'message') {
+          // Defense in depth: drop hub-minted reaction/notice rows on message events.
+          const msgType = (data as Record<string, unknown> | null)?.type;
+          if (msgType === 'reaction' || msgType === 'reaction-notice') {
+            return;
+          }
           this.notifyWithData('chat-message-received', chatDetail);
         } else if (chatEventType === 'topic') {
           this.notifyWithData('chat-topic-updated', chatDetail);

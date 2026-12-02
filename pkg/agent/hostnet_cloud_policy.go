@@ -56,31 +56,77 @@ func hostNetworkBlockPolicy(agentName, warning string) (string, error) {
 	}
 
 	if policy == runtime.HostNetworkBlockPolicyStrict {
-		return "", &hostNetworkRefusal{reason: hostNetworkRefusalStrict,
-			msg: fmt.Sprintf("cannot start agent %q: GCP metadata mode \"block\" is not enforced under host networking, and the broker setting %s refuses such starts; %s",
-				agentName, runtime.HostNetworkBlockPolicyEnvVar, hostNetworkMetadataFix)}
+		return "", NewHostNetworkRefusal(HostNetworkRefusalStrict, agentName)
 	}
-	return "", &hostNetworkRefusal{reason: hostNetworkRefusalCloudHost,
-		msg: fmt.Sprintf("cannot start agent %q: GCP metadata mode \"block\" is not enforced under host networking, and this broker runs on a detected cloud host; %s, or set %s to allow on the broker to start anyway",
-			agentName, hostNetworkMetadataFix, runtime.HostNetworkBlockPolicyEnvVar)}
+	return "", NewHostNetworkRefusal(HostNetworkRefusalCloudHost, agentName)
 }
 
 // Refusal reasons for a start refused by checkHostNetworkMetadata. They are
 // fixed log keys and name no setting values.
 const (
-	hostNetworkRefusalAssignUnsupported = "assign_unsupported"
-	hostNetworkRefusalCloudHost         = "cloud_host"
-	hostNetworkRefusalStrict            = "strict"
+	HostNetworkRefusalAssignUnsupported = "assign_unsupported"
+	HostNetworkRefusalCloudHost         = "cloud_host"
+	HostNetworkRefusalStrict            = "strict"
 )
 
+// Fixed, client-safe refusal messages for each host-networking metadata policy
+// refusal reason. None interpolate runtime output, host paths, or setting values.
+const (
+	hostNetworkRefusalPublicAssignUnsupported = "GCP metadata mode \"assign\" is not supported under host networking; " + hostNetworkMetadataFix
+	hostNetworkRefusalPublicStrict            = "GCP metadata mode \"block\" is not enforced under host networking, and the broker setting " + runtime.HostNetworkBlockPolicyEnvVar + " refuses such starts; " + hostNetworkMetadataFix
+	hostNetworkRefusalPublicCloudHost         = "GCP metadata mode \"block\" is not enforced under host networking, and this broker runs on a detected cloud host; " + hostNetworkMetadataFix + ", or set " + runtime.HostNetworkBlockPolicyEnvVar + " to allow on the broker to start anyway"
+	hostNetworkRefusalPublicDefault           = "start refused by host networking metadata policy; " + hostNetworkMetadataFix
+)
+
+func hostNetworkRefusalPublicMessage(reason string) string {
+	switch reason {
+	case HostNetworkRefusalAssignUnsupported:
+		return hostNetworkRefusalPublicAssignUnsupported
+	case HostNetworkRefusalStrict:
+		return hostNetworkRefusalPublicStrict
+	case HostNetworkRefusalCloudHost:
+		return hostNetworkRefusalPublicCloudHost
+	default:
+		return hostNetworkRefusalPublicDefault
+	}
+}
+
 // hostNetworkRefusal is the error returned when checkHostNetworkMetadata
-// refuses a start; reason is one of the hostNetworkRefusal* keys.
+// refuses a start; reason is one of the HostNetworkRefusal* keys.
 type hostNetworkRefusal struct {
 	reason string
 	msg    string
 }
 
+// NewHostNetworkRefusal returns a host-networking metadata policy refusal for
+// agentName with one of the HostNetworkRefusal* reason keys.
+func NewHostNetworkRefusal(reason, agentName string) error {
+	return &hostNetworkRefusal{
+		reason: reason,
+		msg:    fmt.Sprintf("cannot start agent %q: %s", agentName, hostNetworkRefusalPublicMessage(reason)),
+	}
+}
+
 func (e *hostNetworkRefusal) Error() string { return e.msg }
+
+// PublicMessage returns the fixed, client-safe refusal text naming the cause
+// and remedy without raw runtime detail, host paths, or interpolated values.
+func (e *hostNetworkRefusal) PublicMessage() string {
+	return hostNetworkRefusalPublicMessage(e.reason)
+}
+
+// Unwrap exposes ErrAgentPolicy.
+func (e *hostNetworkRefusal) Unwrap() error { return ErrAgentPolicy }
+
+// HostNetworkRefusalMessage returns the fixed public refusal message when err
+// is or wraps a host-networking metadata policy refusal.
+func HostNetworkRefusalMessage(err error) (string, bool) {
+	var r *hostNetworkRefusal
+	if errors.As(err, &r) {
+		return r.PublicMessage(), true
+	}
+	return "", false
+}
 
 // hostNetworkRefusalReason returns the refusal reason key of err, or
 // "unknown" when err is not a host network refusal.

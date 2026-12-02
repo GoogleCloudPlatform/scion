@@ -78,6 +78,12 @@ The default `--settle` window is **`2h`**. A run is eligible only when its newes
 
 If a quiet agent later commits additional segments, the run's `inventory_seq` (count of manifested segments) increases and a subsequent job invocation writes a new release that supersedes the earlier one.
 
+## Attribution Digests Ordering
+
+`template_digest` and `harness_config_digest` on `run_attribution` are filled once from the Runtime Broker's effective-configuration echo (on the synchronous dispatch answer or the async launch report). Each trajectory segment manifest stamps the `run_attribution` digests present when `segments:commit` runs, and L1 conversion stamps `usage_records` and ATIF metadata from the earliest manifest for the run.
+
+If a container commits its first trajectory segment before the Runtime Broker echo lands (for example, on a slow async launch report or a resent report recovering a lost echo), early segment manifests and the resulting `usage_records` may carry `null` for `template_digest` and `harness_config_digest` even though `run_attribution` is filled later. Later manifests committed after the echo lands will also be reported as attribution conflicts during conversion until L1 late-fill handling is added.
+
 ## Manual Reconvert and Backfill
 
 Parser upgrades never trigger automatic re-conversion. To backfill historical runs or re-convert after a parser version bump, invoke the job manually with `--reconvert` and an explicit scope:

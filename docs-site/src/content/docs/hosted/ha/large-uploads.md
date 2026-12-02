@@ -9,7 +9,7 @@ This feature is gated by the `hub.large_uploads` experiment (off by default) and
 
 ## Prerequisites and enabling
 
-1. **Enable the experiment.** Turn on `hub.large_uploads` in **Admin → Server Config → Experiments**, or via the CLI:
+1. **Enable the experiment.** Turn on `hub.large_uploads` in **Admin → Operations Settings → Experiments**, or via the CLI:
 
    ```bash
    scion hub experiments enable hub.large_uploads

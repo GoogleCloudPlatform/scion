@@ -510,7 +510,7 @@ func (e *LifecycleHookEvaluator) executeHookSafe(ctx context.Context, hook *stor
 				"hook_name", hook.Name,
 				"trigger", trigger,
 				"agent_id", agent.ID,
-				"panic", fmt.Sprintf("%v", r),
+				"panic_type", fmt.Sprintf("%T", r),
 			)
 		}
 	}()

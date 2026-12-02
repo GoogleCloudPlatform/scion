@@ -59,7 +59,7 @@ func limitsExceededStopDue(before *store.Agent, upd store.AgentStatusUpdate) boo
 func systemStopBlocked(a *store.Agent) bool {
 	return a.RunIntent == store.RunIntentStopped || a.Phase == string(state.PhaseSuspended) ||
 		a.Phase == string(state.PhaseHalted) || !a.DeletedAt.IsZero() ||
-		deletionActive(a) || reincarnationInFlight(a)
+		a.DeletionHoldsRow(time.Now()) || reincarnationInFlight(a)
 }
 
 // neverSuspendActive reports whether a is exempt from automatic suspension:
@@ -91,7 +91,7 @@ func (s *Server) stopRunOnLimitsExceeded(ctx context.Context, before *store.Agen
 		defer s.limitsStops.CompareAndDelete(agentID, runID)
 		defer func() {
 			if rec := recover(); rec != nil {
-				s.agentLifecycleLog.Error("limits_exceeded stop panicked", "agent_id", agentID, "panic", fmt.Sprint(rec))
+				s.agentLifecycleLog.Error("limits_exceeded stop panicked", "agent_id", agentID, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		bctx := context.WithoutCancel(ctx)

@@ -19,10 +19,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -1480,6 +1482,103 @@ func TestGetAgentGitClone_StartPreservesExistingWorkspace(t *testing.T) {
 	if string(got) != unpushedContent {
 		t.Errorf("un-pushed file content = %q, want %q", got, unpushedContent)
 	}
+}
+
+func TestGetAgentGitClone_WorkspaceReadErrorFailsClosed(t *testing.T) {
+	setup := func(t *testing.T) (string, string, context.Context) {
+		t.Helper()
+		tmpDir := t.TempDir()
+
+		oldWd, _ := os.Getwd()
+		_ = os.Chdir(tmpDir)
+		t.Cleanup(func() { _ = os.Chdir(oldWd) })
+
+		t.Setenv("HOME", tmpDir)
+
+		globalScionDir := filepath.Join(tmpDir, ".scion")
+		_ = os.MkdirAll(filepath.Join(globalScionDir, "templates"), 0755)
+		seedTestHarnessConfig(t, globalScionDir, "claude", "claude")
+		tplDir := filepath.Join(globalScionDir, "templates", "claude")
+		_ = os.MkdirAll(tplDir, 0755)
+		_ = os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config":"claude"}`), 0644)
+
+		projectDir := filepath.Join(tmpDir, "project")
+		projectScionDir := filepath.Join(projectDir, ".scion")
+		_ = os.MkdirAll(projectScionDir, 0755)
+
+		agentDir := filepath.Join(projectScionDir, "agents", "reused-agent")
+		agentHome := filepath.Join(agentDir, "home")
+		_ = os.MkdirAll(agentHome, 0755)
+		_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"),
+			[]byte(`{"harness":"claude","default_harness_config":"claude"}`), 0644)
+
+		gitClone := &api.GitCloneConfig{
+			URL:    "https://github.com/example/repo.git",
+			Branch: "main",
+			Depth:  intPtr(1),
+		}
+		ctx := api.ContextWithFreshProvision(api.ContextWithGitClone(context.Background(), gitClone))
+		return projectScionDir, filepath.Join(agentDir, "workspace"), ctx
+	}
+
+	t.Run("unreadable workspace directory", func(t *testing.T) {
+		if goruntime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a non-root unix user")
+		}
+		projectScionDir, agentWorkspace, ctx := setup(t)
+		if err := os.MkdirAll(agentWorkspace, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agentWorkspace, "stale.txt"), []byte("stale"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(agentWorkspace, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(agentWorkspace, 0o755) })
+
+		_, _, _, _, err := GetAgent(ctx, "reused-agent", "claude", "", "", projectScionDir, "", "", "", "")
+		if err == nil {
+			t.Fatal("expected GetAgent to fail when workspace directory is unreadable")
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("expected fs.ErrPermission, got: %v", err)
+		}
+	})
+
+	t.Run("workspace path is a regular file", func(t *testing.T) {
+		projectScionDir, agentWorkspace, ctx := setup(t)
+		const origContent = "not a directory"
+		if err := os.WriteFile(agentWorkspace, []byte(origContent), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, _, _, _, err := GetAgent(ctx, "reused-agent", "claude", "", "", projectScionDir, "", "", "", "")
+		if err == nil {
+			t.Fatal("expected GetAgent to fail when workspace path is a regular file")
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("expected non-ErrNotExist error, got: %v", err)
+		}
+		got, readErr := os.ReadFile(agentWorkspace)
+		if readErr != nil || string(got) != origContent {
+			t.Errorf("file at workspace path was modified: content=%q err=%v", got, readErr)
+		}
+	})
+
+	t.Run("missing workspace directory leaves agentWorkspace empty and skips check", func(t *testing.T) {
+		projectScionDir, _, ctx := setup(t)
+		// Do not create agentWorkspace: in a non-git project, GetAgent clears
+		// agentWorkspace to "" before reaching the fresh-provision git-clone
+		// emptiness check, which must skip cleanly without error.
+		_, _, wsPath, _, err := GetAgent(ctx, "reused-agent", "claude", "", "", projectScionDir, "", "", "", "")
+		if err != nil {
+			t.Fatalf("GetAgent failed for empty workspace path: %v", err)
+		}
+		if wsPath != "" {
+			t.Errorf("wsPath = %q, want empty string", wsPath)
+		}
+	})
 }
 
 // TestProvisionAgent_SharedWorkspaceRelocatesAgentState verifies that when

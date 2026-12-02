@@ -138,6 +138,31 @@ var messagingOperations = []OperationSpec{
 		Bearer: AdmitOn(BearerTargetSelfRecord, BearerBoundaryProject, BearerBoundaryHub),
 	},
 	{
+		ID:          "inbox.message.delivery.read",
+		Domain:      "inbox",
+		Description: "Read the body-free delivery status projection for a message by bare ID (sender, recipient, or conversation reader; experiment hub.message_delivery_status; returns 404 otherwise)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/messages/{id}/delivery", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "message-participant-or-conversation-reader",
+		BasePermission:   "inbox.read",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialResourceNotFound, DenialForbidden},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestMessageDeliveryStatus_AuthzAndExperiment"},
+		},
+		Bearer: BearerDisposition{
+			Kind:       BearerAdmit,
+			Target:     BearerTargetSelfRecord,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub},
+			Pin:        "TestMessageDeliveryStatus_AuthzAndExperiment",
+		},
+	},
+	{
 		ID:          "inbox.message.write",
 		Domain:      "inbox",
 		Description: "Mark the caller's own inbox messages read. Mark-all by a project token touches only messages of its boundary project",

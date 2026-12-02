@@ -55,6 +55,8 @@ const (
 	runSecretPrefix = "scion-run-secret-"
 	// runAuthPrefix names the ResolvedAuth file Secret of a run.
 	runAuthPrefix = "scion-run-auth-"
+	// runGitSSHPrefix names the project SSH git key Secret of a run.
+	runGitSSHPrefix = "scion-run-git-ssh-"
 
 	// runTokenLen is the length of the run token (hex of sha256 of the
 	// run ID) ending every per-run name.
@@ -103,6 +105,7 @@ const neverVerifyStartObjects = time.Duration(math.MaxInt64)
 type k8sObjectNames struct {
 	Secret string // env/file Secret
 	Auth   string // ResolvedAuth file Secret
+	GitSSH string // Project SSH git key Secret
 	SPC    string // SecretProviderClass (GKE secrets path)
 }
 
@@ -126,6 +129,7 @@ func k8sAgentObjectNames(podName, runID string) k8sObjectNames {
 		return k8sObjectNames{
 			Secret: agentSecretPrefix + podName,
 			Auth:   agentAuthSecretPrefix + podName,
+			GitSSH: agentGitSSHSecretPrefix + podName,
 			SPC:    agentSecretPrefix + podName,
 		}
 	}
@@ -134,6 +138,7 @@ func k8sAgentObjectNames(podName, runID string) k8sObjectNames {
 	return k8sObjectNames{
 		Secret: secret,
 		Auth:   perRunName(runAuthPrefix, podName, token),
+		GitSSH: perRunName(runGitSSHPrefix, podName, token),
 		SPC:    secret,
 	}
 }
@@ -155,7 +160,9 @@ func shortHash(s string, n int) string {
 
 // isPerRunObjectName reports whether name is a per-run object name.
 func isPerRunObjectName(name string) bool {
-	return strings.HasPrefix(name, runSecretPrefix) || strings.HasPrefix(name, runAuthPrefix)
+	return strings.HasPrefix(name, runSecretPrefix) ||
+		strings.HasPrefix(name, runAuthPrefix) ||
+		strings.HasPrefix(name, runGitSSHPrefix)
 }
 
 // perRunAnnotations returns the annotations of a per-run object of pod
@@ -314,7 +321,7 @@ func perRunNameMatches(kind, objectName, podName, runID string) bool {
 	n := k8sAgentObjectNames(podName, runID)
 	switch kind {
 	case "Secret":
-		return objectName == n.Secret || objectName == n.Auth
+		return objectName == n.Secret || objectName == n.Auth || objectName == n.GitSSH
 	case "SecretProviderClass":
 		return objectName == n.SPC
 	}

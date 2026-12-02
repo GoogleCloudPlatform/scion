@@ -167,3 +167,59 @@ func TestObject_HasFalseWhenAbsent(t *testing.T) {
 		assert.False(t, b, "expected has()==false for %s", expr)
 	}
 }
+
+// TestObject_ReactionKindMirror verifies Amendment A4 §2 at the triggerrule
+// consumer boundary: a reaction message projects as kind == "reaction" with
+// event.message.reaction populated and event.message.body / body_source /
+// intent / event / interaction absent.
+func TestObject_ReactionKindMirror(t *testing.T) {
+	eng := newTriggerTypedMirrorEngine(t)
+	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
+
+	reactor := rulefacts.EndFromUser(rulefacts.UserInput{
+		ID:          "user-uuid-reactor",
+		Slug:        "alice",
+		DisplayName: "Alice",
+		ProjectID:   "proj-1",
+	})
+	facts, err := rulefacts.FromMessage(
+		rulefacts.MessageInput{
+			ID:        "msg-rx-1",
+			Type:      "reaction",
+			Sender:    "user:alice",
+			SenderID:  reactor.ID,
+			Body:      "Alice reacted 👍 (+1)",
+			SenderEnd: &reactor,
+			Reaction: &rulefacts.ReactionInput{
+				Type:            rulefacts.ReactionTypeAdded,
+				Emoji:           "👍",
+				EmojiName:       "+1",
+				TargetMessageID: "msg-target-1",
+			},
+		},
+		&rulefacts.ConversationInfo{Kind: "group", ID: "conv-1", Surface: "native", ProjectID: "proj-1"},
+		rulefacts.DeliveryInfo{Surface: "web_chat", Via: "direct"},
+	)
+	require.NoError(t, err)
+
+	act := map[string]any{
+		"event": rulefacts.ProjectObjects(facts, rulefacts.ScopeTriggerChat),
+	}
+	for _, expr := range []string{
+		`event.message.kind == "reaction"`,
+		`has(event.message.reaction) && event.message.reaction.type == "reaction.added"`,
+		`!has(event.message.body)`,
+		`!has(event.message.body_source)`,
+		`!has(event.message.intent)`,
+		`!has(event.message.event)`,
+		`!has(event.message.interaction)`,
+	} {
+		prog, err := eng.Compile(expr, boolKind)
+		require.NoError(t, err, expr)
+		res, _, err := prog.Eval(context.Background(), act)
+		require.NoError(t, err, expr)
+		b, err := res.Bool()
+		require.NoError(t, err)
+		assert.True(t, b, "expected true for %s", expr)
+	}
+}

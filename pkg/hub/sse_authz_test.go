@@ -653,6 +653,117 @@ collect:
 		"only the caller's own send-progress event is delivered")
 }
 
+// TestSSE_ChatMessageReactionsSubjectAuthz verifies SSE subject authorization
+// and wildcard delivery isolation for chat.message.reactions (ptone/scion#10497):
+//   - DM participant vs non-participant on user.<id>.chat.message.reactions
+//   - Project member vs non-member on project.<id>.chat.message.reactions
+func TestSSE_ChatMessageReactionsSubjectAuthz(t *testing.T) {
+	mockStore := &mockAuthzStore{
+		projects: []store.Project{
+			{ID: "proj-1", OwnerID: "user-1"},
+			{ID: "proj-2", OwnerID: "user-2"},
+		},
+		projectMemberships: map[string]*store.ProjectMembership{
+			"proj-1:user-1": {ProjectID: "proj-1", UserID: "user-1", Role: store.ProjectRoleOwner},
+			"proj-2:user-2": {ProjectID: "proj-2", UserID: "user-2", Role: store.ProjectRoleOwner},
+		},
+	}
+	ws := &WebServer{
+		store:        mockStore,
+		authzService: NewAuthzService(mockStore, nil),
+	}
+
+	reqAs := func(uid, email string) *http.Request {
+		req := httptest.NewRequest("GET", "/events", nil)
+		u := &webSessionUser{UserID: uid, Email: email, Role: "user"}
+		return req.WithContext(context.WithValue(req.Context(), webUserContextKey{}, u))
+	}
+	reqU1 := reqAs("user-1", "u1@test.com")
+	reqU3 := reqAs("user-3", "u3@test.com") // neither DM participant nor project member
+
+	// 1. DM user-scoped subject: participant allowed own subject, denied other user's subject.
+	assert.Nil(t, ws.authorizeSSESubjects(reqU1, []string{"user.user-1.chat.message.reactions"}),
+		"DM participant may subscribe to own user.<id>.chat.message.reactions")
+	assert.Equal(t, []string{"user.user-2.chat.message.reactions"},
+		ws.authorizeSSESubjects(reqU1, []string{"user.user-2.chat.message.reactions"}),
+		"user may not subscribe to another user's reaction subject")
+	assert.Equal(t, []string{"user.user-1.chat.message.reactions"},
+		ws.authorizeSSESubjects(reqU3, []string{"user.user-1.chat.message.reactions"}),
+		"DM non-participant may not subscribe to participant's reaction subject")
+
+	// 2. Project-scoped subject: project member allowed, non-member denied.
+	assert.Nil(t, ws.authorizeSSESubjects(reqU1, []string{"project.proj-1.chat.message.reactions"}),
+		"project member may subscribe to project.<id>.chat.message.reactions")
+	assert.Equal(t, []string{"project.proj-2.chat.message.reactions"},
+		ws.authorizeSSESubjects(reqU1, []string{"project.proj-2.chat.message.reactions"}),
+		"non-member must be denied another project's reaction subject")
+	assert.Equal(t, []string{"project.proj-1.chat.message.reactions"},
+		ws.authorizeSSESubjects(reqU3, []string{"project.proj-1.chat.message.reactions"}),
+		"outsider must be denied project reaction subject")
+
+	// 3. Expanded wildcard delivery isolation for both DM and project threads.
+	u1Subs := ws.expandSSEWildcards(reqU1, []string{"user.>", "project.>"})
+	u3Subs := ws.expandSSEWildcards(reqU3, []string{"user.>", "project.>"})
+	require.Nil(t, ws.authorizeSSESubjects(reqU1, u1Subs))
+	require.Nil(t, ws.authorizeSSESubjects(reqU3, u3Subs))
+
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	u1Ch, unsubU1 := pub.Subscribe(u1Subs...)
+	defer unsubU1()
+	u3Ch, unsubU3 := pub.Subscribe(u3Subs...)
+	defer unsubU3()
+
+	dmKey := "dm:user:user-1:user:user-2"
+	pub.PublishChatMessageReactions(context.Background(), "", dmKey, ChatMessageReactionsEvent{
+		ConversationKey: dmKey,
+		ConversationID:  "conv-dm",
+		MessageID:       "msg-dm",
+		Rev:             1,
+		Op:              "add",
+		Emoji:           "👍",
+		Reactions:       store.MessageReactions{Rev: 1, Items: []store.ReactionSummary{}},
+	})
+	pub.PublishChatMessageReactions(context.Background(), "proj-1", "topic-1", ChatMessageReactionsEvent{
+		ConversationKey: "topic-1",
+		ConversationID:  "conv-p1",
+		MessageID:       "msg-p1",
+		Rev:             1,
+		Op:              "add",
+		Emoji:           "🚀",
+		Reactions:       store.MessageReactions{Rev: 1, Items: []store.ReactionSummary{}},
+	})
+	pub.PublishChatMessageReactions(context.Background(), "proj-2", "topic-2", ChatMessageReactionsEvent{
+		ConversationKey: "topic-2",
+		ConversationID:  "conv-p2",
+		MessageID:       "msg-p2",
+		Rev:             1,
+		Op:              "add",
+		Emoji:           "❤️",
+		Reactions:       store.MessageReactions{Rev: 1, Items: []store.ReactionSummary{}},
+	})
+
+	collect := func(ch <-chan Event) []string {
+		var got []string
+		timeout := time.After(150 * time.Millisecond)
+		for {
+			select {
+			case evt := <-ch:
+				got = append(got, evt.Subject)
+			case <-timeout:
+				return got
+			}
+		}
+	}
+	u1Got := collect(u1Ch)
+	u3Got := collect(u3Ch)
+	assert.ElementsMatch(t, []string{
+		"user.user-1.chat.message.reactions",
+		"project.proj-1.chat.message.reactions",
+	}, u1Got, "user-1 receives only its own DM and member-project reaction events")
+	assert.Empty(t, u3Got, "non-participant / non-member receives no reaction events")
+}
+
 // --- SSE Handler integration test for authz ---
 
 func TestSSEHandler_SubjectAuthzDenied(t *testing.T) {
@@ -702,7 +813,9 @@ func TestValidateSSESubjects_ChatPatterns(t *testing.T) {
 		{"chat presence", "project.abc123.chat.presence"},
 		{"chat wildcard", "project.abc123.chat.>"},
 		{"chat star", "project.abc123.chat.*"},
+		{"chat message reactions", "project.abc123.chat.message.reactions"},
 		{"user chat dm", "user.uid123.chat.dm"},
+		{"user chat message reactions", "user.uid123.chat.message.reactions"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

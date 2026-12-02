@@ -389,6 +389,170 @@ func TestResolveRoutingAgentsWithOptions_CodeSpanMentions(t *testing.T) {
 	})
 }
 
+func TestResolveRoutingAgents_LeadingHumanMention(t *testing.T) {
+	alpha := makeAgent("id-alpha", "alpha")
+	foo := makeAgent("id-foo", "foo")
+	bar := makeAgent("id-bar", "bar")
+	lister := &mockAgentLister{agents: []store.Agent{alpha, foo, bar}}
+
+	humans := []chatMemberEntry{
+		{ID: "u-alice", Kind: "user", DisplayName: "Alice Smith", Email: "alice@example.com"},
+		{ID: "u-alice-2", Kind: "user", DisplayName: "Alice Smith", Email: "alice2@example.com"},
+		{ID: "u-bob", Kind: "user", DisplayName: "Bob Jones", Email: "bob@example.com"},
+		{ID: "u-foo", Kind: "user", DisplayName: "foo", Email: "foo-human@example.com"},
+	}
+
+	tests := []struct {
+		name              string
+		content           string
+		defaultAgent      *store.Agent
+		mentionOpts       messages.MentionOptions
+		senderUserID      string
+		wantSlugs         []string
+		wantEmpty         bool
+		wantLeadingHuman  bool
+		wantHumanLoaderOn bool
+	}{
+		{
+			name:              "leading human mention by email local part skips default",
+			content:           "@alice can you check this",
+			defaultAgent:      agentPtr(alpha),
+			wantEmpty:         true,
+			wantLeadingHuman:  true,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "leading human mention by hyphenated display name skips default",
+			content:           "@alice-smith can you check this",
+			defaultAgent:      agentPtr(alpha),
+			wantEmpty:         true,
+			wantLeadingHuman:  true,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "leading human mention by full email skips default",
+			content:           "@alice@example.com can you check this",
+			defaultAgent:      agentPtr(alpha),
+			wantEmpty:         true,
+			wantLeadingHuman:  true,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "leading human mention with later agent mention skips default and keeps agent",
+			content:           "@alice can you check this with @foo and @bar",
+			defaultAgent:      agentPtr(alpha),
+			wantSlugs:         []string{"foo", "bar"},
+			wantLeadingHuman:  true,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "leading human mention with later mention of default agent keeps explicit default",
+			content:           "@alice please review what @alpha wrote",
+			defaultAgent:      agentPtr(alpha),
+			wantSlugs:         []string{"alpha"},
+			wantLeadingHuman:  true,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "leading agent mention takes precedence over matching human name",
+			content:           "@foo hello",
+			defaultAgent:      agentPtr(alpha),
+			wantSlugs:         []string{"foo"},
+			wantLeadingHuman:  false,
+			wantHumanLoaderOn: false,
+		},
+		{
+			name:              "mid-message human mention still routes to default",
+			content:           "can @alice check this",
+			defaultAgent:      agentPtr(alpha),
+			wantSlugs:         []string{"alpha"},
+			wantLeadingHuman:  false,
+			wantHumanLoaderOn: false,
+		},
+		{
+			name:              "mid-message human mention with agent mention routes to default plus agent",
+			content:           "can @alice and @foo check this",
+			defaultAgent:      agentPtr(alpha),
+			wantSlugs:         []string{"alpha", "foo"},
+			wantLeadingHuman:  false,
+			wantHumanLoaderOn: false,
+		},
+		{
+			name:              "leading unresolvable mention still routes to default",
+			content:           "@nobody hello",
+			defaultAgent:      agentPtr(alpha),
+			wantSlugs:         []string{"alpha"},
+			wantLeadingHuman:  false,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "leading unresolvable mention with later agent routes to default plus agent",
+			content:           "@nobody hello @foo",
+			defaultAgent:      agentPtr(alpha),
+			wantSlugs:         []string{"alpha", "foo"},
+			wantLeadingHuman:  false,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "code-span leading human mention skips default when enabled",
+			content:           "`@alice` can you check this",
+			defaultAgent:      agentPtr(alpha),
+			mentionOpts:       messages.MentionOptions{CodeSpanMentions: true},
+			wantEmpty:         true,
+			wantLeadingHuman:  true,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "plain message without mentions does not call human loader",
+			content:           "hello world",
+			defaultAgent:      agentPtr(alpha),
+			wantSlugs:         []string{"alpha"},
+			wantLeadingHuman:  false,
+			wantHumanLoaderOn: false,
+		},
+		{
+			name:              "leading self-mention does not skip default",
+			content:           "@bob note to self",
+			defaultAgent:      agentPtr(alpha),
+			senderUserID:      "u-bob",
+			wantSlugs:         []string{"alpha"},
+			wantLeadingHuman:  false,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "leading mention matching both sender and another human still skips default",
+			content:           "@alice-smith can you check this",
+			defaultAgent:      agentPtr(alpha),
+			senderUserID:      "u-alice",
+			wantEmpty:         true,
+			wantLeadingHuman:  true,
+			wantHumanLoaderOn: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			called := false
+			plan, err := resolveRoutingAgentsWithConfig(context.Background(), lister, "proj-1", tt.content, tt.defaultAgent, routingResolveOptions{
+				MentionOptions: tt.mentionOpts,
+				SenderUserID:   tt.senderUserID,
+				HumanMembers: func() []chatMemberEntry {
+					called = true
+					return humans
+				},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantLeadingHuman, plan.LeadingHumanMention, "LeadingHumanMention")
+			assert.Equal(t, tt.wantHumanLoaderOn, called, "HumanMembers lazy loader invocation")
+			if tt.wantEmpty {
+				assert.Empty(t, plan.Agents, "expected no agents")
+			} else {
+				assert.Equal(t, tt.wantSlugs, slugs(plan.Agents), "agent slugs")
+			}
+		})
+	}
+}
+
 func joinStrings(ss []string) string {
 	result := ""
 	for i, s := range ss {

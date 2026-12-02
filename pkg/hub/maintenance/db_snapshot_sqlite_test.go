@@ -487,3 +487,57 @@ func TestSQLiteSnapshotter_LogsNoDSN(t *testing.T) {
 		}
 	}
 }
+
+// TestSQLiteSnapshotter_CanceledContextLeavesNoPartial verifies that canceling
+// the snapshot context after the ".partial" file has been created aborts
+// VACUUM INTO with context.Canceled, removes the ".partial" file, and closes
+// the private source connection.
+func TestSQLiteSnapshotter_CanceledContextLeavesNoPartial(t *testing.T) {
+	file := openSnapshotTestDB(t)
+	dir := t.TempDir()
+	var held *sql.DB
+	s := NewSQLiteSnapshotter(SQLiteSnapshotOptions{
+		File:      file,
+		Dir:       dir,
+		FreeSpace: unlimitedFreeSpace,
+		Now:       snapshotTestClock(),
+		OpenDB: func(f string) (*sql.DB, error) {
+			db, err := openSnapshotSource(f)
+			held = db
+			return db, err
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	partialExisted := false
+	s.beforeVacuum = func(tmp string) {
+		if _, err := os.Stat(tmp); err != nil {
+			t.Errorf("expected partial file %s to exist before VACUUM INTO: %v", tmp, err)
+			return
+		}
+		partialExisted = true
+		cancel()
+	}
+
+	_, err := s.Snapshot(ctx, "nightly-20261023", &bytes.Buffer{})
+	if !partialExisted {
+		t.Fatal("beforeVacuum was not reached; .partial file was never created")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Snapshot with canceled ctx: err = %v, want context.Canceled", err)
+	}
+	entries, rerr := os.ReadDir(dir)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("leftover files in snapshot dir after cancel: %v", entries)
+	}
+	if held == nil {
+		t.Fatal("source connection was never opened")
+	}
+	if perr := held.Ping(); perr == nil || perr.Error() != "sql: database is closed" {
+		t.Fatalf("source connection after canceled Snapshot: Ping err = %v, want sql: database is closed", perr)
+	}
+}

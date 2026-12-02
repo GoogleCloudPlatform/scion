@@ -104,7 +104,7 @@ test.describe('Experiments tab', () => {
     let currentRevision = before.revision;
 
     try {
-      await page.goto('/admin/server-config', { waitUntil: 'domcontentloaded' });
+      await page.goto('/admin/operations-settings', { waitUntil: 'domcontentloaded' });
 
       await page.getByRole('tab', { name: 'Experiments' }).click();
 

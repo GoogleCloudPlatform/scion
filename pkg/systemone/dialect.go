@@ -173,6 +173,9 @@ func (d *Dialect) Declares() ruleengine.Capabilities {
 			}
 			return CloneEvaluation(ev)
 		},
+		Batch: &ruleengine.BatchCapability{
+			MaxQuestions: ruleengine.MaxBatchQuestionsCeiling,
+		},
 	}
 }
 

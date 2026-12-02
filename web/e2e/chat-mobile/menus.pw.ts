@@ -554,4 +554,69 @@ test.describe('on desktop, menus are clamped inside the viewport', () => {
     expect(Math.abs((menuBox?.x ?? -99) - at.x)).toBeLessThanOrEqual(1);
     expect(Math.abs((menuBox?.y ?? -99) - at.y)).toBeLessThanOrEqual(1);
   });
+
+  test('export conversation dropdown anchors under its trigger at desktop and narrow widths and keeps hover tooltip', async ({
+    page,
+  }, testInfo) => {
+    onlyDesktop(testInfo);
+    await openChatRail(page);
+    await openGeneralThread(page);
+
+    async function assertExportDropdownAnchoredAndTooltipWorks(): Promise<void> {
+      const vp = viewport(page);
+      const trigger = page.locator(
+        '.v2-thread-header sl-icon-button[name="download"][label="Export conversation"]'
+      );
+      await expect(trigger).toBeVisible();
+
+      const triggerBox = await trigger.boundingBox();
+      if (!triggerBox) throw new Error('export trigger has no bounding box');
+      // Sanity: the download icon sits in the right half of the header, nowhere near (0, 0).
+      expect(triggerBox.x).toBeGreaterThan(200);
+      expect(triggerBox.y).toBeGreaterThan(20);
+
+      // Hovering the trigger shows the Export conversation tooltip.
+      await trigger.hover();
+      const tooltipBody = page.locator(
+        '.v2-thread-header sl-tooltip[content="Export conversation"]'
+      );
+      await expect(tooltipBody).toHaveAttribute('open', '');
+
+      // Clicking opens the export menu anchored directly beneath the trigger, not at (0, 0).
+      await trigger.click();
+      const menu = page.locator('.v2-thread-header sl-dropdown[open] sl-menu');
+      await expect(menu).toBeVisible();
+      const menuBox = await menu.boundingBox();
+      if (!menuBox) throw new Error('export menu has no bounding box');
+
+      expect(menuBox.x).toBeGreaterThan(100);
+      expect(menuBox.x).toBeGreaterThanOrEqual(0);
+      expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(vp.width);
+      // Vertically: the menu opens directly under the trigger button.
+      expect(menuBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height - 4);
+      expect(menuBox.y).toBeLessThanOrEqual(triggerBox.y + triggerBox.height + 24);
+      // Horizontally: the menu aligns with the trigger (within menu width of trigger).
+      expect(menuBox.x + menuBox.width).toBeGreaterThanOrEqual(triggerBox.x);
+      expect(menuBox.x).toBeLessThanOrEqual(triggerBox.x + triggerBox.width + 8);
+
+      // Hovering an open menu item does not re-open the wrapping tooltip over the header.
+      await menu.locator('sl-menu-item').first().hover();
+      await expect(tooltipBody).not.toHaveAttribute('open', '');
+
+      // Dismiss and confirm tooltip still works on subsequent hover.
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
+      await page.mouse.move(10, 10);
+      await trigger.hover();
+      await expect(tooltipBody).toHaveAttribute('open', '');
+      await page.mouse.move(10, 10);
+    }
+
+    // Desktop width (1440x900).
+    await assertExportDropdownAnchoredAndTooltipWorks();
+
+    // Narrower desktop width where the header still renders the full action row.
+    await page.setViewportSize({ width: 960, height: 720 });
+    await assertExportDropdownAnchoredAndTooltipWorks();
+  });
 });

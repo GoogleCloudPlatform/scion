@@ -110,7 +110,7 @@ func TestChainAuthoringScope_ValuesAndJSON(t *testing.T) {
 				{Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne},
 			},
 			MaxSteps:         8,
-			MaxJudgmentSteps: 2,
+			MaxJudgmentSteps: 8,
 			JudgmentMapping: messagepolicy.ChainAuthoringJudgmentMapping{
 				Ops:             []string{">=", ">", "<=", "<"},
 				Verdicts:        []string{"reject", "skip_policy"},
@@ -131,7 +131,7 @@ func TestChainAuthoringScope_ValuesAndJSON(t *testing.T) {
 				{"role": "judgment", "dialect": "system_one"}
 			],
 			"max_steps": 8,
-			"max_judgment_steps": 2,
+			"max_judgment_steps": 8,
 			"judgment_mapping": {
 				"ops": [">=", ">", "<=", "<"],
 				"verdicts": ["reject", "skip_policy"],
@@ -394,13 +394,13 @@ func TestChainAuthoringScope_ParityTable(t *testing.T) {
 			})
 
 			if systemOneOn {
-				// O1 (binding): verify that <=2 judgment steps is enforced when
-				// judgment steps ARE admitted (2 admitted, 3 -> 400 validation_error
-				// on steps[2].role).
+				// F6: max_judgment_steps equals max_steps (8); 3+ judgment steps
+				// up to max_steps are admitted, and exceeding max_steps fails
+				// with 400 validation_error on "steps".
 				t.Run("max_judgment_steps_boundary_matches_scope", func(t *testing.T) {
-					require.Equal(t, 2, scope.MaxJudgmentSteps)
+					require.Equal(t, messagepolicy.MaxChainSteps, scope.MaxJudgmentSteps)
 					buildJudgmentSteps := func(n int) []messagepolicy.ChainStepSpec {
-						out := make([]messagepolicy.ChainStepSpec, 0, n+1)
+						out := make([]messagepolicy.ChainStepSpec, 0, n)
 						for i := range n {
 							out = append(out, messagepolicy.ChainStepSpec{
 								ID:        fmt.Sprintf("j_%d", i),
@@ -409,19 +409,32 @@ func TestChainAuthoringScope_ParityTable(t *testing.T) {
 								SystemOne: p45BinarySpec("p45-inst", "q1"),
 							})
 						}
-						out = append(out, messagepolicy.ChainStepSpec{
-							ID:      "verdict",
-							Role:    messagepolicy.StepRoleViolation,
-							Dialect: messagepolicy.StepDialectCEL,
-							Expr:    "false",
-						})
 						return out
 					}
+
+					threePlus := validChainAuthoringSpec()
+					threePlus.OnUncertain = messagepolicy.OutcomeReject
+					threePlus.Steps = append(buildJudgmentSteps(3), messagepolicy.ChainStepSpec{
+						ID:      "verdict",
+						Role:    messagepolicy.StepRoleViolation,
+						Dialect: messagepolicy.StepDialectCEL,
+						Expr:    "false",
+					})
+					_, err := ev.ValidateAuthoring(ctx, threePlus)
+					require.NoError(t, err)
 
 					atCap := validChainAuthoringSpec()
 					atCap.OnUncertain = messagepolicy.OutcomeReject
 					atCap.Steps = buildJudgmentSteps(scope.MaxJudgmentSteps)
-					_, err := ev.ValidateAuthoring(ctx, atCap)
+					atCap.Steps[len(atCap.Steps)-1].VerdictMapping = &messagepolicy.VerdictMappingInput{
+						Question:    "q1",
+						AnswerMatch: &messagepolicy.AnswerMatchInput{Bool: boolPtr(true)},
+						Metric:      "p_top",
+						Op:          ">=",
+						Threshold:   0.8,
+						Verdict:     messagepolicy.ChainVerdictReject,
+					}
+					_, err = ev.ValidateAuthoring(ctx, atCap)
 					require.NoError(t, err)
 
 					overCap := validChainAuthoringSpec()
@@ -432,7 +445,7 @@ func TestChainAuthoringScope_ParityTable(t *testing.T) {
 					var ve *messagepolicy.ValidationError
 					require.True(t, errors.As(err, &ve))
 					assert.Equal(t, messagepolicy.ErrCodeValidation, ve.Code)
-					assert.Equal(t, "steps[2].role", ve.Field)
+					assert.Equal(t, "steps", ve.Field)
 				})
 			}
 		})

@@ -272,7 +272,7 @@ func (s *Server) deliverTransferNoticeToAgent(ctx context.Context, artifactID, a
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("artifacts: transfer notice panicked",
-				"artifact_id", artifactID, "agent_id", agentID, "panic", fmt.Sprint(r))
+				"artifact_id", artifactID, "agent_id", agentID, "panic_type", fmt.Sprintf("%T", r))
 			delivered = false
 		}
 	}()

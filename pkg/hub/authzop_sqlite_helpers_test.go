@@ -105,6 +105,8 @@ type idFixtures struct {
 	brokerEnvKey            string
 	brokerSecretKey         string
 	githubInstallationID    string
+	jiraASA                 string
+	jiraASADel              string
 	roleDefinition          string
 	roleDefinitionDel       string
 	roleDefinitionDup       string
@@ -117,6 +119,7 @@ type idFixtures struct {
 	projectVisitorUpdate    string
 	projectVisitorRule      string
 	projectVisitorRuleUpd   string
+	federatedWorkload       string
 	projectMemberRoleID     string
 	allowListEmail          string
 	maintenanceOpKey        string
@@ -776,6 +779,25 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 		require.NoError(t, s.CreateProjectVisitorRule(ctx, rule))
 		*v.dst = rule.ID
 	}
+	// hub.federatedworkloads.list GET /api/v1/admin/federated-workloads/{id}
+	// addresses a registered workload account by ID.
+	{
+		issuer := "https://li-workload-issuer.example.com"
+		sub := "li-workload-subject"
+		marker, err := store.FederatedWorkloadMarkerEmail(issuer, sub)
+		require.NoError(t, err)
+		wl := &store.User{
+			DisplayName:    "LI Workload",
+			Kind:           store.UserKindFederated,
+			Status:         store.UserStatusActive,
+			HomeIssuer:     &issuer,
+			FederatedEmail: &marker,
+		}
+		require.NoError(t, s.CreateFederatedUser(ctx, wl))
+		_, err = s.LinkFederatedIdentity(ctx, wl.ID, issuer, sub, "")
+		require.NoError(t, err)
+		f.federatedWorkload = wl.ID
+	}
 
 	// Maintenance operations and migrations are seeded once, by key, during
 	// Migrate() (SeedMaintenanceOperations) — they are a fixed built-in
@@ -906,7 +928,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.TokenomicsTokenBudgets ||
 			e.Name == experiments.TokenomicsTrajectoryCapture ||
 			e.Name == experiments.AccessConstraints ||
-			e.Name == experiments.JiraIntegration {
+			e.Name == experiments.JiraIntegration ||
+			e.Name == experiments.ProjectTemplateBundles {
 			e.Default = true
 		}
 		active = append(active, e)
@@ -930,6 +953,27 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	require.True(t, srv.experimentEnabled(experiments.Triggers))
 	require.True(t, srv.experimentEnabled(experiments.TokenomicsUsageLedger))
 	require.True(t, srv.experimentEnabled(experiments.TokenomicsTokenBudgets))
+
+	// Seed Jira Atlassian service accounts for PUT/verify and DELETE probes.
+	jiraASARow := &store.JiraServiceAccount{
+		Name:        "live-inventory-jira-asa",
+		ClientID:    "live-inventory-cid",
+		AccountID:   "712020:live-inventory-asa-1",
+		DisplayName: "Live Inventory ASA",
+		Status:      store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, jiraASARow))
+	f.jiraASA = jiraASARow.ID
+
+	jiraASADelRow := &store.JiraServiceAccount{
+		Name:        "live-inventory-jira-asa-del",
+		ClientID:    "live-inventory-cid-del",
+		AccountID:   "712020:live-inventory-asa-del",
+		DisplayName: "Live Inventory ASA Delete",
+		Status:      store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, jiraASADelRow))
+	f.jiraASADel = jiraASADelRow.ID
 	srv.reconcileTokenBudgets(ctx)
 	projDef, err := s.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerProjectDay)
 	require.NoError(t, err)
@@ -1260,6 +1304,9 @@ func opPatternOverrides(f idFixtures) map[overrideKey]map[string]string {
 		// Webhook endpoint and trigger deletes use disposable twins.
 		{"webhookendpoint.delete", "/api/v1/projects/{projectId}/webhook-endpoints/{id}"}: {"projectId": f.project, "id": f.webhookEndpointDel},
 		{"trigger.delete", "/api/v1/projects/{projectId}/triggers/{id}"}:                  {"projectId": f.project, "id": f.triggerDel},
+
+		// Jira ASA delete uses its disposable twin so PUT/verify keep their fixture row.
+		{"hub.jira.asa.delete", "/api/v1/jira/service-accounts/{id}"}: {"id": f.jiraASADel},
 	}
 }
 
@@ -1297,6 +1344,10 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/test-identities/{id}/token":          {"id": f.testIdentity},
 		"/api/v1/test-identities/{id}/web-login-code": {"id": f.testIdentity},
 		"/api/v1/test-identity-delegations/{id}":      {"id": f.testIdentityDelegation},
+
+		// --- Jira ASA pool family ---
+		"/api/v1/jira/service-accounts/{id}":        {"id": f.jiraASA},
+		"/api/v1/jira/service-accounts/{id}/verify": {"id": f.jiraASA},
 
 		// --- agent family ---
 		"/api/v1/agents/{id}":                                                  {"id": f.agent},
@@ -1430,6 +1481,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/messaging-policy":                   {"id": f.project},
 		"/api/v1/projects/{id}/set-template":                       {"id": f.project},
 		"/api/v1/projects/{id}/clone":                              {"id": f.project},
+		"/api/v1/projects/{id}/export":                             {"id": f.project},
 		"/api/v1/projects/{id}/discover-templates":                 {"id": f.project},
 		"/api/v1/projects/{id}/import-templates":                   {"id": f.project},
 		"/api/v1/projects/{id}/discover-harness-configs":           {"id": f.project},
@@ -1560,9 +1612,10 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/auth/tokens/{id}":        {"id": f.uatRevokeDelete},
 
 		// --- invite family ---
-		"/api/v1/admin/invites/{id}":        {"id": f.invite},
-		"/api/v1/admin/invites/{id}/revoke": {"id": f.invite},
-		"/api/v1/admin/allow-list/{email}":  {"email": f.allowListEmail},
+		"/api/v1/admin/invites/{id}":             {"id": f.invite},
+		"/api/v1/admin/invites/{id}/revoke":      {"id": f.invite},
+		"/api/v1/admin/allow-list/{email}":       {"email": f.allowListEmail},
+		"/api/v1/admin/federated-workloads/{id}": {"id": f.federatedWorkload},
 
 		// --- env var family ---
 		"/api/v1/env/{key}":            {"key": f.envVarKey},

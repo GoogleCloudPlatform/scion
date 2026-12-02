@@ -93,7 +93,7 @@ func injections(rt *fakeReadyRuntime) func() int {
 		_, cmds := rt.snapshot()
 		n := 0
 		for _, c := range cmds {
-			if c != "probe" {
+			if c != "probe" && c != "sciontool deliver --capabilities" {
 				n++
 			}
 		}

@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -221,6 +222,7 @@ func TestChannelEventPublisher_PublishAgentCreated(t *testing.T) {
 	agent := &store.Agent{
 		ID:              "a1",
 		ProjectID:       "g1",
+		ProjectSlug:     "my-project",
 		Name:            "test-agent",
 		Slug:            "test-agent",
 		Template:        "claude",
@@ -241,7 +243,7 @@ func TestChannelEventPublisher_PublishAgentCreated(t *testing.T) {
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if data.AgentID != "a1" || data.Name != "test-agent" || data.Template != "claude" {
+		if data.AgentID != "a1" || data.ProjectSlug != "my-project" || data.Name != "test-agent" || data.Template != "claude" {
 			t.Errorf("unexpected identity data: %+v", data)
 		}
 		if data.Phase != "created" || data.Activity != "working" || data.ContainerStatus != "running" {
@@ -258,6 +260,13 @@ func TestChannelEventPublisher_PublishAgentCreated(t *testing.T) {
 	case evt := <-projectCh:
 		if evt.Subject != "project.g1.agent.created" {
 			t.Errorf("got subject %q, want %q", evt.Subject, "project.g1.agent.created")
+		}
+		var data AgentCreatedEvent
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			t.Fatalf("unmarshal project event: %v", err)
+		}
+		if data.ProjectSlug != "my-project" {
+			t.Errorf("got projectSlug %q, want %q", data.ProjectSlug, "my-project")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for project agent created event")
@@ -696,6 +705,76 @@ func TestChannelEventPublisher_Close(t *testing.T) {
 
 	// Double close should not panic
 	pub.Close()
+}
+
+func TestChannelEventPublisher_SubscribeAfterClose(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	pub.Close()
+
+	ch, unsub := pub.Subscribe("agent.>")
+	defer unsub()
+
+	// Calling Close() again is a no-op because p.closed is already true.
+	pub.Close()
+
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("expected closed channel from Subscribe after Close()")
+		}
+	default:
+		t.Fatal("Subscribe after Close() returned an open channel that would block readers")
+	}
+
+	// Unsubscribe must be a safe no-op and no subscriber should remain registered.
+	unsub()
+	pub.mu.RLock()
+	remaining := len(pub.subscribers["agent.>"])
+	pub.mu.RUnlock()
+	if remaining != 0 {
+		t.Fatalf("expected 0 registered subscribers after Close(), got %d", remaining)
+	}
+}
+
+func TestChannelEventPublisher_SubscribeConcurrentWithClose(t *testing.T) {
+	const workers = 16
+	pub := NewChannelEventPublisher()
+
+	start := make(chan struct{})
+	chs := make([]<-chan Event, workers)
+	unsubs := make([]func(), workers)
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			chs[idx], unsubs[idx] = pub.Subscribe("agent.>")
+		}(i)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		pub.Close()
+	}()
+
+	close(start)
+	wg.Wait()
+
+	for i, ch := range chs {
+		select {
+		case _, ok := <-ch:
+			if ok {
+				t.Fatalf("subscriber %d channel still open with value after Close()", i)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("subscriber %d channel was not closed after Close()", i)
+		}
+		unsubs[i]()
+	}
 }
 
 func TestChannelEventPublisher_WildcardSubscription(t *testing.T) {

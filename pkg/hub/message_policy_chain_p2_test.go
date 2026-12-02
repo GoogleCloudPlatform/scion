@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 )
 
 type mpChainP2Fixture struct {
@@ -539,7 +540,8 @@ func TestShadow_ChainOwnRunsNoReuse(t *testing.T) {
 }
 
 // TestMessagePolicyChainsP2_BoundaryAndFlagOff verifies:
-// - seeded judgment-step, v:2, and unknown-role chains -> failed/chain_unsupported via on_failed* with no run on every path.
+// - seeded >MaxChainSteps (9 steps), v:2, and unknown-role chains -> failed/chain_unsupported via on_failed* with no run on every path;
+// - F6: 3-judgment-step chains are now supported and fail closed as failed/dialect_disabled when hub.system_one is OFF.
 func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 	ctx := context.Background()
 
@@ -551,13 +553,22 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 			chain *store.MessagePolicyChain
 		}{
 			{
-				name: "judgment_step",
+				name: "exceeds_max_steps",
 				chain: &store.MessagePolicyChain{
 					Version: store.MessagePolicyChainVersion,
 					Steps: []store.MessagePolicyStep{
+						// Includes a judgment/system_one step to pin that an unsupported shape
+						// containing judgment steps still fails chain_unsupported (not dialect_disabled)
+						// with no Phase A execution when hub.system_one is OFF.
 						{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-						{ID: "j2", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-						{ID: "j3", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+						{ID: "s2", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+						{ID: "s3", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+						{ID: "s4", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+						{ID: "s5", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+						{ID: "s6", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+						{ID: "s7", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+						{ID: "s8", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+						{ID: "s9", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
 					},
 				},
 			},
@@ -632,6 +643,70 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 					assert.Equal(t, 0, rows[0].classification.ChainProvenance.Through)
 				})
 			}
+		}
+	})
+
+	// F6: 3-judgment-step chains are now supported (max-2 limit removed); with
+	// hub.system_one OFF they fail closed as failed/dialect_disabled on every path
+	// (E1, agent_dm, copy, shadow).
+	t.Run("three_judgment_steps_s1_off_dialect_disabled", func(t *testing.T) {
+		f := newMPChainP2Fixture(t, true, true)
+		threeJChain := &store.MessagePolicyChain{
+			Version: store.MessagePolicyChainVersion,
+			Steps: []store.MessagePolicyStep{
+				{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+				{ID: "j2", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+				{ID: "j3", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+			},
+		}
+		surfaces := []struct {
+			name    string
+			surface string
+			mode    string
+			unitIdx int
+		}{
+			{"E1", store.MessagePolicySurfaceAgentToUser, store.MessagePolicyModeEnforce, 0},
+			{"agent_dm", store.MessagePolicySurfaceAgentDM, store.MessagePolicyModeEnforce, 0},
+			{"copy", store.MessagePolicySurfaceMentionDelivery, store.MessagePolicyModeEnforce, 1},
+			{"shadow", store.MessagePolicySurfaceAgentToUser, store.MessagePolicyModeShadow, 0},
+		}
+		for _, sf := range surfaces {
+			t.Run(sf.name, func(t *testing.T) {
+				pol := store.MessagePolicy{
+					ID:            tid("p2-3j-s1off-" + sf.name),
+					ProjectID:     f.project.ID,
+					Name:          "f6-3j-s1off-" + sf.name,
+					Revision:      1,
+					Enabled:       true,
+					Mode:          sf.mode,
+					Scope:         store.MessagePolicyScope{Surfaces: []string{sf.surface}},
+					ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
+					Chain:         threeJChain,
+					OnFailed:      store.MessagePolicyOutcomeAdmit,
+				}
+				units := make([]policyEvalUnit, sf.unitIdx+1)
+				units[sf.unitIdx] = policyEvalUnit{
+					isOrigin: sf.unitIdx == 0,
+					hasFacts: true,
+					snap:     h2FactSnapshot{surface: sf.surface, projectID: f.project.ID, msgBody: "hello"},
+					facts:    messagepolicy.Facts{Surface: sf.surface, Message: messagepolicy.MessageFacts{Body: "hello"}},
+				}
+				rows := f.srv.evaluateMatchedPoliciesAcrossUnits(
+					ctx,
+					[]matchedPolicyUnits{{policy: pol, unitIdxs: []int{sf.unitIdx}}},
+					units,
+					f.project.ID,
+					messagepolicy.NewSendBudget(),
+					messagepolicy.DefaultSystemOneSendBudget,
+					sf.mode,
+				)
+				require.Len(t, rows, 1)
+				assert.Equal(t, messagepolicy.ClassFailed, rows[0].classification.Class)
+				assert.Equal(t, systemone.ReasonDialectDisabled, rows[0].classification.Reason)
+				assert.Equal(t, messagepolicy.OutcomeAdmit, rows[0].outcome)
+				require.NotNil(t, rows[0].classification.ChainProvenance)
+				assert.Equal(t, messagepolicy.HandlingOutcomeFailed+systemone.ReasonDialectDisabled, rows[0].classification.ChainProvenance.ConsumerHandling)
+			})
 		}
 	})
 

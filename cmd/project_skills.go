@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
@@ -361,17 +362,37 @@ func printSkillInjectionTable(entries []api.SkillInjectionEntry) {
 	_ = tw.Flush()
 }
 
-// looksLikeGitHubDirectoryURL returns true if s appears to be a GitHub
-// directory URL of the form https://github.com/org/repo/tree/<ref>/...
-// This is a client-side pre-check; the server validates authoritatively.
-func looksLikeGitHubDirectoryURL(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil {
-		return false
+const fromDirectoryUsageMsg = "--from-directory must be a GitHub (/tree/), GitLab (/-/tree/), Azure DevOps (/_git/), or Bitbucket (/src/) HTTPS directory URL"
+
+// validateFromDirectoryURL validates a --from-directory URL before calling the
+// Hub. Supports GitHub (/tree/), GitLab (/-/tree/), Azure DevOps (/_git/), and
+// Bitbucket (/src/) directory URLs; Hub enforces the scm.multi_provider
+// experiment for non-GitHub providers.
+func validateFromDirectoryURL(dirURL string) error {
+	u, err := url.Parse(strings.TrimSpace(dirURL))
+	if err == nil && u.Scheme == "https" && u.Opaque == "" && u.Host != "" {
+		if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Host); ok {
+			switch entry.Provider {
+			case scm.GitHub:
+				if strings.Contains(u.Path, "/tree/") {
+					return nil
+				}
+			case scm.GitLab:
+				if strings.Contains(u.Path, "/-/tree/") {
+					return nil
+				}
+			case scm.AzureDevOps:
+				if strings.Contains(u.Path, "/_git/") {
+					return nil
+				}
+			case scm.Bitbucket:
+				if strings.Contains(u.Path, "/src/") {
+					return nil
+				}
+			}
+		}
 	}
-	return u.Scheme == "https" &&
-		strings.EqualFold(u.Host, "github.com") &&
-		strings.Contains(u.Path, "/tree/")
+	return newUsageError(fromDirectoryUsageMsg)
 }
 
 func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string) error {
@@ -382,8 +403,8 @@ func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string
 	}
 
 	// Fix 2: Client-side URL validation.
-	if !looksLikeGitHubDirectoryURL(dirURL) {
-		return newUsageError("--from-directory must be an https://github.com/.../tree/<ref>/... URL")
+	if err := validateFromDirectoryURL(dirURL); err != nil {
+		return err
 	}
 
 	// Fix 4: Split nil-error check.

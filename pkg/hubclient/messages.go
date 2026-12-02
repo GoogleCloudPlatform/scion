@@ -37,6 +37,24 @@ type MessageChannel struct {
 	Observer bool   `json:"observer,omitempty"`
 }
 
+// MessageDeliveryStatus is the body-free delivery projection returned by
+// GET /api/v1/messages/{id}/delivery (design §3.7).
+type MessageDeliveryStatus struct {
+	ID             string                 `json:"id"`
+	ConversationID string                 `json:"conversationId,omitempty"`
+	RecipientID    string                 `json:"recipientId,omitempty"`
+	RecipientKind  string                 `json:"recipientKind,omitempty"`
+	DeliveryStatus string                 `json:"deliveryStatus"`
+	DispatchState  string                 `json:"dispatchState"`
+	Verified       *bool                  `json:"verified,omitempty"`
+	AcceptedAt     time.Time              `json:"acceptedAt"`
+	DispatchedAt   *time.Time             `json:"dispatchedAt,omitempty"`
+	DeliveredAt    *time.Time             `json:"deliveredAt,omitempty"`
+	Outcome        *store.DeliveryOutcome `json:"outcome,omitempty"`
+	FailureReason  *string                `json:"failureReason"`
+	Held           bool                   `json:"held"`
+}
+
 // MessageService provides operations on the user's message inbox.
 type MessageService interface {
 	// List returns messages for the authenticated user.
@@ -44,6 +62,10 @@ type MessageService interface {
 
 	// Get returns a single message by ID.
 	Get(ctx context.Context, id string) (*store.Message, error)
+
+	// GetDelivery returns the body-free delivery status projection for a
+	// message by bare ID (GET /api/v1/messages/{id}/delivery).
+	GetDelivery(ctx context.Context, id string) (*MessageDeliveryStatus, error)
 
 	// MarkRead marks a message as read.
 	MarkRead(ctx context.Context, id string) error
@@ -128,6 +150,16 @@ func (s *messageService) Get(ctx context.Context, id string) (*store.Message, er
 		return nil, err
 	}
 	return apiclient.DecodeRequired[store.Message](resp)
+}
+
+// GetDelivery returns the body-free delivery status projection for a message
+// by bare ID (GET /api/v1/messages/{id}/delivery).
+func (s *messageService) GetDelivery(ctx context.Context, id string) (*MessageDeliveryStatus, error) {
+	resp, err := s.c.get(ctx, "/api/v1/messages/"+url.PathEscape(id)+"/delivery", nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[MessageDeliveryStatus](resp)
 }
 
 // MarkRead marks a message as read.

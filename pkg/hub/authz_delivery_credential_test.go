@@ -193,11 +193,11 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 
 	baseIdentity := func() *hubDeliveryIdentity {
 		return &hubDeliveryIdentity{
-			agentID:      validAgentID,
-			projectID:    f.projectAlpha.ID,
-			ancestry:     []string{f.superAdminID},
-			originUserID: f.superAdminID,
-			boundAgentID: validAgentID,
+			agentID:              validAgentID,
+			deliveryProjectID:    f.projectAlpha.ID,
+			deliveryAncestry:     []string{f.superAdminID},
+			deliveryOriginUserID: f.superAdminID,
+			deliveryBoundAgentID: validAgentID,
 		}
 	}
 
@@ -213,14 +213,14 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 	}{
 		{
 			name:       "wrong_bound",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.boundAgentID = otherAgentID; return h }(),
+			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryBoundAgentID = otherAgentID; return h }(),
 			permission: "secret.deliver", action: ActionDeliver,
 			resource:   secretRes,
 			wantReason: "delivery credential is bound to a different agent",
 		},
 		{
 			name:       "empty_bound",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.boundAgentID = ""; return h }(),
+			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryBoundAgentID = ""; return h }(),
 			permission: "secret.deliver", action: ActionDeliver,
 			resource:   secretRes,
 			wantReason: "delivery credential is bound to a different agent",
@@ -240,7 +240,7 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 			name: "identity_agentID_differs_from_bound_and_argument",
 			identity: func() *hubDeliveryIdentity {
 				h := baseIdentity()
-				h.boundAgentID = otherAgentID
+				h.deliveryBoundAgentID = otherAgentID
 				return h
 			}(),
 			agentIDArg: otherAgentID,
@@ -288,7 +288,7 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 		},
 		{
 			name:       "empty_project",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.projectID = ""; return h }(),
+			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryProjectID = ""; return h }(),
 			permission: "secret.deliver", action: ActionDeliver,
 			resource:   secretRes,
 			wantReason: "delivery credential has no project",
@@ -723,14 +723,13 @@ func referencesIdent(node ast.Node, names ...string) bool {
 
 // TestHubDelivery_ConstructorCallSites pins, by AST scan, where a
 // hubDeliveryIdentity can be produced: newHubDeliveryIdentity is called only
-// from authz_delivery_credential.go, material_delivery.go (its one production
-// caller, newLaunchDeliveryIdentity, which deliverySelector.mint and the
-// read-only census share) and the hub_delivery tests, and no other
-// production file builds the type as a composite literal or with new.
+// from authz_delivery_credential.go (its one production caller,
+// newLaunchDeliveryIdentity, which deliverySelector.mint and the read-only
+// census share) and the hub_delivery tests, and no other production file
+// builds the type as a composite literal or with new.
 func TestHubDelivery_ConstructorCallSites(t *testing.T) {
 	allowedCallers := map[string]bool{
 		"authz_delivery_credential.go":      true,
-		"material_delivery.go":              true,
 		"authz_delivery_credential_test.go": true,
 		"authz_delivery_admission_test.go":  true,
 		"authz_delivery_gate_test.go":       true,
@@ -763,7 +762,7 @@ func TestHubDelivery_ConstructorCallSites(t *testing.T) {
 	}
 	assert.Positive(t, calls, "the scan must find the test call sites, or it is not scanning this package")
 	// Exactly one production call site: newLaunchDeliveryIdentity.
-	assert.Equal(t, map[string]int{"material_delivery.go": 1}, productionCalls)
+	assert.Equal(t, map[string]int{"authz_delivery_credential.go": 1}, productionCalls)
 }
 
 // TestHubDelivery_NotInRequestContext pins, by AST scan of the production

@@ -90,6 +90,14 @@ type UsageEvent struct {
 	ChargedGroupIds []string `json:"charged_group_ids,omitempty"`
 	// RelocatedFromHubID holds the value of the "relocated_from_hub_id" field.
 	RelocatedFromHubID *string `json:"relocated_from_hub_id,omitempty"`
+	// InputDerivation holds the value of the "input_derivation" field.
+	InputDerivation *string `json:"input_derivation,omitempty"`
+	// IdentityAmbiguous holds the value of the "identity_ambiguous" field.
+	IdentityAmbiguous *bool `json:"identity_ambiguous,omitempty"`
+	// SourceOccurrence holds the value of the "source_occurrence" field.
+	SourceOccurrence *int64 `json:"source_occurrence,omitempty"`
+	// SourceEventID holds the value of the "source_event_id" field.
+	SourceEventID *string `json:"source_event_id,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the UsageEventQuery when eager-loading is set.
 	Edges        UsageEventEdges `json:"edges"`
@@ -123,11 +131,11 @@ func (*UsageEvent) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case usageevent.FieldMalformedFields, usageevent.FieldChargedGroupIds:
 			values[i] = new([]byte)
-		case usageevent.FieldAnomalous:
+		case usageevent.FieldAnomalous, usageevent.FieldIdentityAmbiguous:
 			values[i] = new(sql.NullBool)
-		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq:
+		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq, usageevent.FieldSourceOccurrence:
 			values[i] = new(sql.NullInt64)
-		case usageevent.FieldHubID, usageevent.FieldEventID, usageevent.FieldRunID, usageevent.FieldProjectID, usageevent.FieldAgentID, usageevent.FieldBillingUserID, usageevent.FieldBrokerID, usageevent.FieldHarness, usageevent.FieldModel, usageevent.FieldModelSource, usageevent.FieldUsageSource, usageevent.FieldSourceKind, usageevent.FieldSourceIdentity, usageevent.FieldNativeRequestID, usageevent.FieldSessionIDHash, usageevent.FieldStatus, usageevent.FieldTokenStatus, usageevent.FieldReportedCostCurrency, usageevent.FieldReportedCostSource, usageevent.FieldProducerEpoch, usageevent.FieldRelocatedFromHubID:
+		case usageevent.FieldHubID, usageevent.FieldEventID, usageevent.FieldRunID, usageevent.FieldProjectID, usageevent.FieldAgentID, usageevent.FieldBillingUserID, usageevent.FieldBrokerID, usageevent.FieldHarness, usageevent.FieldModel, usageevent.FieldModelSource, usageevent.FieldUsageSource, usageevent.FieldSourceKind, usageevent.FieldSourceIdentity, usageevent.FieldNativeRequestID, usageevent.FieldSessionIDHash, usageevent.FieldStatus, usageevent.FieldTokenStatus, usageevent.FieldReportedCostCurrency, usageevent.FieldReportedCostSource, usageevent.FieldProducerEpoch, usageevent.FieldRelocatedFromHubID, usageevent.FieldInputDerivation, usageevent.FieldSourceEventID:
 			values[i] = new(sql.NullString)
 		case usageevent.FieldEventTs, usageevent.FieldReceivedAt:
 			values[i] = new(sql.NullTime)
@@ -381,6 +389,34 @@ func (_m *UsageEvent) assignValues(columns []string, values []any) error {
 				_m.RelocatedFromHubID = new(string)
 				*_m.RelocatedFromHubID = value.String
 			}
+		case usageevent.FieldInputDerivation:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field input_derivation", values[i])
+			} else if value.Valid {
+				_m.InputDerivation = new(string)
+				*_m.InputDerivation = value.String
+			}
+		case usageevent.FieldIdentityAmbiguous:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field identity_ambiguous", values[i])
+			} else if value.Valid {
+				_m.IdentityAmbiguous = new(bool)
+				*_m.IdentityAmbiguous = value.Bool
+			}
+		case usageevent.FieldSourceOccurrence:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field source_occurrence", values[i])
+			} else if value.Valid {
+				_m.SourceOccurrence = new(int64)
+				*_m.SourceOccurrence = value.Int64
+			}
+		case usageevent.FieldSourceEventID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field source_event_id", values[i])
+			} else if value.Valid {
+				_m.SourceEventID = new(string)
+				*_m.SourceEventID = value.String
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -550,6 +586,26 @@ func (_m *UsageEvent) String() string {
 	builder.WriteString(", ")
 	if v := _m.RelocatedFromHubID; v != nil {
 		builder.WriteString("relocated_from_hub_id=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.InputDerivation; v != nil {
+		builder.WriteString("input_derivation=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.IdentityAmbiguous; v != nil {
+		builder.WriteString("identity_ambiguous=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.SourceOccurrence; v != nil {
+		builder.WriteString("source_occurrence=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.SourceEventID; v != nil {
+		builder.WriteString("source_event_id=")
 		builder.WriteString(*v)
 	}
 	builder.WriteByte(')')

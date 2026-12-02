@@ -972,6 +972,7 @@ func (b *DiscordBroker) sendInputNeeded(
 ) error {
 	requestID := generateRequestID()
 	_, components := RenderInputNeeded(msg, agentSlug, requestID)
+	text = appendInputNeededChoices(text, msg, maxDiscordMessageLength)
 
 	var sent *discordgo.Message
 	var err error

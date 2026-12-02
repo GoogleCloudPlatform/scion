@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
@@ -108,23 +109,101 @@ func (s *Server) recordBrokerIncarnationFlap(brokerID, _ string) {
 	}
 }
 
+// conduitBrokerIncarnationMemo deduplicates the broker incarnation check
+// (closeSupersededBrokerSessions) per broker within one re-check pass (a
+// sweep or a resync). A broker with N tracked sessions on this node reads
+// its incarnation reference and scans its relay sessions at most once per
+// pass instead of N times.
+//
+// Only a completed read (err == nil) is kept for the rest of the pass: if
+// reading BrokerReference fails, the entry is removed before waking waiters
+// so a later check in the pass can retry. Concurrent checks for the same
+// broker join the leader and wait (respecting their own context deadline).
+// A memo lives strictly for one pass context and is dropped when the pass
+// ends; notify re-checks carry no memo and always read fresh. Broker
+// credential checks (conduitBrokerCredentialVerdict) are never memoized.
+type conduitBrokerIncarnationMemo struct {
+	mu   sync.Mutex
+	runs map[string]*conduitBrokerIncarnationRun
+
+	// waitTestHook, when set, runs in a check that has joined another
+	// check's incarnation run, before it waits. Tests only.
+	waitTestHook func()
+}
+
+type conduitBrokerIncarnationRun struct {
+	done chan struct{}
+}
+
+type conduitBrokerIncarnationMemoKey struct{}
+
+// withConduitBrokerIncarnationMemo returns ctx with a new, empty incarnation
+// memo for one sweep or resync pass.
+func withConduitBrokerIncarnationMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, conduitBrokerIncarnationMemoKey{}, &conduitBrokerIncarnationMemo{
+		runs: map[string]*conduitBrokerIncarnationRun{},
+	})
+}
+
+// conduitBrokerIncarnationMemoFrom returns ctx's incarnation memo, or nil.
+func conduitBrokerIncarnationMemoFrom(ctx context.Context) *conduitBrokerIncarnationMemo {
+	m, _ := ctx.Value(conduitBrokerIncarnationMemoKey{}).(*conduitBrokerIncarnationMemo)
+	return m
+}
+
+// do runs fn at most once per brokerID within this pass while fn succeeds
+// (returns true). Concurrent callers for the same brokerID wait for the
+// leader (or their own ctx cancellation). If fn returns false (transient read
+// error), the entry is deleted before waking waiters so a later check in the
+// pass can retry.
+func (m *conduitBrokerIncarnationMemo) do(ctx context.Context, brokerID string, fn func() bool) {
+	m.mu.Lock()
+	if r, ok := m.runs[brokerID]; ok {
+		hook := m.waitTestHook
+		m.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+		}
+		return
+	}
+	r := &conduitBrokerIncarnationRun{done: make(chan struct{})}
+	m.runs[brokerID] = r
+	m.mu.Unlock()
+
+	ok := false
+	defer func() {
+		if !ok {
+			m.mu.Lock()
+			delete(m.runs, brokerID)
+			m.mu.Unlock()
+		}
+		close(r.done)
+	}()
+	ok = fn()
+}
+
 // closeSupersededBrokerSessions is the in-process session re-check's
 // incarnation step for brokerID: it reads the broker's reference session
 // and closes this node's sessions of the broker with another incarnation
 // and a lower epoch with 4409, counting them before they close. A read
-// error closes nothing; the next re-check tries again.
-func (s *Server) closeSupersededBrokerSessions(ctx context.Context, brokerID string) {
+// error closes nothing and returns false so the pass memo does not cache it
+// and the next check tries again.
+func (s *Server) closeSupersededBrokerSessions(ctx context.Context, brokerID string) bool {
 	rt := s.conduit.Load()
 	if rt == nil {
-		return
+		return true
 	}
 	ref, ok, err := rt.registry.BrokerReference(ctx, brokerID, rt.now())
 	if err != nil {
 		slog.Warn("Conduit: reading the broker incarnation reference failed; closing nothing", "broker_id", brokerID, "error", err)
-		return
+		return false
 	}
 	if !ok {
-		return
+		return true
 	}
 	rt.relay.CloseOlderIncarnationSessions(registry.PrincipalBroker, brokerID, ref.Incarnation, ref.ConnectionEpoch,
 		relay.CloseSupersededIncarnation, relay.SupersededIncarnationReason(), func(n int) {
@@ -132,6 +211,7 @@ func (s *Server) closeSupersededBrokerSessions(ctx context.Context, brokerID str
 				"broker_id", brokerID, "incarnation", ref.Incarnation, "closed", n)
 			s.recordBrokerSessionsSuperseded(brokerID, brokerSupersededAtRecheck, n)
 		})
+	return true
 }
 
 // relayBrokerSessionSuperseded reports whether the relay-held broker

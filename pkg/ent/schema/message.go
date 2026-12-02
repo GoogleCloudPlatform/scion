@@ -86,6 +86,9 @@ func (Message) Fields() []ent.Field {
 		field.Time("dispatched_at").
 			Optional().
 			Nillable(),
+		field.Time("delivered_at").
+			Optional().
+			Nillable(),
 		// delivery_id, delivering_at and delivery_outcome bind the row to
 		// one deliver-message flush over the agent's conduit session
 		// (dispatch_state delivering, delivered or partial; design
@@ -217,6 +220,18 @@ func (Message) Indexes() []ent.Index {
 		// Native chat tail and history reads must not sort the entire DM on
 		// every unread refresh. Both read-switch paths order by created, id.
 		index.Fields("conversation_id", "channel", "created", "id"),
+		// Partial index for non-mention conversation tail reads (ptone/scion#10548):
+		// LatestMessagesByConversationIDs (native DM list) filters on
+		// conversation_id, channel, and type <> 'mention' ordered by
+		// (created DESC, id DESC) LIMIT 1. Keeping type <> 'mention' in the
+		// partial index predicate (with trailing type so SQLite treats it as
+		// a covering index) lets SQLite and Postgres answer the latest
+		// non-mention message ID per conversation from a single backward
+		// covering/index-only seek with no table scan. The WHERE must match
+		// the query's literal ("type <> 'mention'").
+		index.Fields("conversation_id", "channel", "created", "id", "type").
+			StorageKey("message_non_mention_conv_channel_created_id").
+			Annotations(entsql.IndexWhere("type <> 'mention'")),
 		index.Fields("thread_id", "channel", "created", "id"),
 		// Project-scoped pages (the conversation backfill, project message
 		// listings) filter on project_id and order by created, id with a

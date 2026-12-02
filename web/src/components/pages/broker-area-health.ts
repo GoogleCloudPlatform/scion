@@ -49,7 +49,7 @@ export class ScionBrokerAreaHealth extends LitElement {
       return html`
         <p class="tab-note not-in-summary">
           Not in the health summary${this.truncated ? ' (the summary is truncated)' : ''}; see
-          <a href="/health">Health</a>.
+          <a href="/admin/monitoring/health">Health</a>.
         </p>
       `;
     }
@@ -112,7 +112,7 @@ export class ScionBrokerAreaHealth extends LitElement {
                 )}
               </dl>
             `}
-        <p class="tab-note">See <a href="/health">Health</a> for every broker.</p>
+        <p class="tab-note">See <a href="/admin/monitoring/health">Health</a> for every broker.</p>
       </div>
     `;
   }

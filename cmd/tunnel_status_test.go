@@ -16,8 +16,11 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -151,5 +154,87 @@ func TestTunnelStatusRedactsEndpoint(t *testing.T) {
 		for _, secret := range []string{"alice", "s3cret", "TOK123", "frag"} {
 			assert.NotContains(t, out.String(), secret)
 		}
+	}
+}
+
+// tunnelHub.Whoami carries the hub's reported credentialKind and
+// credentialScope into tunnelclient.ResolveIdentity, so scion tunnel status
+// (--json and text) prefers the hub's answer when present and falls back to
+// local / unknown when absent.
+func TestTunnelStatusPrefersHubCredentialAndFallsBack(t *testing.T) {
+	opened := time.Date(2026, 10, 11, 10, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name      string
+		cred      tunnelclient.Credential
+		mePayload string
+		want      tunnelclient.Identity
+	}{
+		{
+			name:      "pat_with_hub_kind_and_project_scope",
+			cred:      tunnelclient.Credential{Token: "scion_pat_live_secret", Kind: tunnelclient.CredentialToken},
+			mePayload: `{"id":"u1","email":"u1@example.com","credentialKind":"uat","credentialScope":"project:proj-1"}`,
+			want:      tunnelclient.Identity{Kind: "uat", Subject: "u1", Scope: "project:proj-1"},
+		},
+		{
+			name:      "pat_with_hub_kind_and_hub_scope",
+			cred:      tunnelclient.Credential{Token: "scion_pat_hub_secret", Kind: tunnelclient.CredentialToken},
+			mePayload: `{"id":"u1","email":"u1@example.com","credentialKind":"uat","credentialScope":"hub"}`,
+			want:      tunnelclient.Identity{Kind: "uat", Subject: "u1", Scope: "hub"},
+		},
+		{
+			name:      "pat_without_hub_fields_falls_back_to_local_and_unknown",
+			cred:      tunnelclient.Credential{Token: "scion_pat_oldhub_secret", Kind: tunnelclient.CredentialToken},
+			mePayload: `{"id":"u1","email":"u1@example.com"}`,
+			want:      tunnelclient.Identity{Kind: tunnelclient.CredentialToken, Subject: "u1", Scope: tunnelclient.ScopeUnknown},
+		},
+		{
+			name:      "oauth_without_hub_fields_falls_back_to_local_and_hub",
+			cred:      tunnelclient.Credential{Token: "oauth-tok", Kind: tunnelclient.CredentialOAuth},
+			mePayload: `{"id":"u1","email":"u1@example.com"}`,
+			want:      tunnelclient.Identity{Kind: tunnelclient.CredentialOAuth, Subject: "u1", Scope: tunnelclient.ScopeHub},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "/api/v1/auth/me", r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.mePayload))
+			}))
+			defer srv.Close()
+
+			hub := &tunnelHub{endpoint: srv.URL}
+			user, err := hub.Whoami(context.Background(), tc.cred)
+			require.NoError(t, err)
+
+			id := tunnelclient.ResolveIdentity(tc.cred, user, nil)
+			assert.Equal(t, tc.want, id)
+
+			rec := tunnelclient.Record{
+				Schema:     tunnelclient.RecordSchema,
+				PID:        1,
+				StartedAt:  opened,
+				Endpoint:   srv.URL,
+				Credential: id,
+				SessionIDs: []string{"s1"},
+				Tunnels:    []tunnelclient.TunnelRecord{},
+			}
+
+			var jsonOut bytes.Buffer
+			require.NoError(t, writeTunnelStatus(&jsonOut, &tunnelMemStateStore{records: []tunnelclient.Record{rec}}, "", true))
+			assert.NotContains(t, jsonOut.String(), tc.cred.Token)
+
+			var st tunnelclient.Status
+			require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &st))
+			require.Len(t, st.Entries, 1)
+			assert.Equal(t, tc.want, st.Entries[0].Credential)
+
+			var textOut bytes.Buffer
+			require.NoError(t, writeTunnelStatus(&textOut, &tunnelMemStateStore{records: []tunnelclient.Record{rec}}, "", false))
+			assert.Contains(t, textOut.String(), "Credential: "+tc.want.Kind+" "+tc.want.Subject+" (scope "+tc.want.Scope+")")
+			assert.NotContains(t, textOut.String(), tc.cred.Token)
+		})
 	}
 }

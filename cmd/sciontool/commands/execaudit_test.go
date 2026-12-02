@@ -57,6 +57,9 @@ const execAuditRoot = "cmd/sciontool/commands"
 // that won't ship with the code. Adding a file needs that same kind of
 // confirmation, not just enough to make this test pass.
 var execAuditFileAllowlist = map[string]string{
+	"cmd/sciontool/commands/deliver.go": "root.go wires deliverCmd as its own top-level cobra " +
+		"command (`sciontool deliver`), invoked via broker container exec; runInit never calls into it, " +
+		"and StartReaper is only started by runInit",
 	"cmd/sciontool/commands/doctor.go": "root.go wires doctorCmd as its own top-level cobra " +
 		"command (`sciontool doctor`); runInit never calls into it, and StartReaper is only " +
 		"started by runInit",
@@ -134,14 +137,13 @@ var execAuditSymbolAllowlist = map[string]map[string]bool{
 	// init.go's uses of pkg/provision: GitTokenCredentialHelper is a
 	// string constant (the git credential helper value it writes to the
 	// agent's gitconfig); no exec.Cmd is reachable through it.
-	// CloneTokenAllowed (pkg/provision/host_git.go) only parses the clone URL
-	// (url.Parse) and compares normalized remotes (cloneTokenHost,
-	// util.NormalizeGitRemote); TokenRemoteCredentialScope (same file) only
-	// normalizes and checks a remote string: no exec.Cmd and no I/O.
+	// CloneTokenAllowed and CloneSSHKeyBound (pkg/provision/host_git.go) only
+	// parse the clone URL and compare normalized remotes; TokenRemoteCredentialScope
+	// (same file) only normalizes and checks a remote string: no exec.Cmd and no I/O.
 	// EnvGitCheckoutWorkers and MaxGitCheckoutWorkers are constants, and
 	// ParseGitCheckoutWorkers (pkg/provision/checkout_workers.go) only parses
 	// a string with strconv.Atoi: no exec.Cmd and no I/O.
-	"pkg/provision": {"GitTokenCredentialHelper": true, "CloneTokenAllowed": true, "TokenRemoteCredentialScope": true,
+	"pkg/provision": {"GitTokenCredentialHelper": true, "CloneTokenAllowed": true, "CloneSSHKeyBound": true, "TokenRemoteCredentialScope": true,
 		"EnvGitCheckoutWorkers": true, "MaxGitCheckoutWorkers": true, "ParseGitCheckoutWorkers": true},
 }
 

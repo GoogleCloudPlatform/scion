@@ -221,6 +221,26 @@ func RelocatedFromHubID(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldRelocatedFromHubID, v))
 }
 
+// InputDerivation applies equality check predicate on the "input_derivation" field. It's identical to InputDerivationEQ.
+func InputDerivation(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldInputDerivation, v))
+}
+
+// IdentityAmbiguous applies equality check predicate on the "identity_ambiguous" field. It's identical to IdentityAmbiguousEQ.
+func IdentityAmbiguous(v bool) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldIdentityAmbiguous, v))
+}
+
+// SourceOccurrence applies equality check predicate on the "source_occurrence" field. It's identical to SourceOccurrenceEQ.
+func SourceOccurrence(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldSourceOccurrence, v))
+}
+
+// SourceEventID applies equality check predicate on the "source_event_id" field. It's identical to SourceEventIDEQ.
+func SourceEventID(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldSourceEventID, v))
+}
+
 // HubIDEQ applies the EQ predicate on the "hub_id" field.
 func HubIDEQ(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldHubID, v))
@@ -2224,6 +2244,226 @@ func RelocatedFromHubIDEqualFold(v string) predicate.UsageEvent {
 // RelocatedFromHubIDContainsFold applies the ContainsFold predicate on the "relocated_from_hub_id" field.
 func RelocatedFromHubIDContainsFold(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldContainsFold(FieldRelocatedFromHubID, v))
+}
+
+// InputDerivationEQ applies the EQ predicate on the "input_derivation" field.
+func InputDerivationEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldInputDerivation, v))
+}
+
+// InputDerivationNEQ applies the NEQ predicate on the "input_derivation" field.
+func InputDerivationNEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldInputDerivation, v))
+}
+
+// InputDerivationIn applies the In predicate on the "input_derivation" field.
+func InputDerivationIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldInputDerivation, vs...))
+}
+
+// InputDerivationNotIn applies the NotIn predicate on the "input_derivation" field.
+func InputDerivationNotIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldInputDerivation, vs...))
+}
+
+// InputDerivationGT applies the GT predicate on the "input_derivation" field.
+func InputDerivationGT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldInputDerivation, v))
+}
+
+// InputDerivationGTE applies the GTE predicate on the "input_derivation" field.
+func InputDerivationGTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldInputDerivation, v))
+}
+
+// InputDerivationLT applies the LT predicate on the "input_derivation" field.
+func InputDerivationLT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldInputDerivation, v))
+}
+
+// InputDerivationLTE applies the LTE predicate on the "input_derivation" field.
+func InputDerivationLTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldInputDerivation, v))
+}
+
+// InputDerivationContains applies the Contains predicate on the "input_derivation" field.
+func InputDerivationContains(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContains(FieldInputDerivation, v))
+}
+
+// InputDerivationHasPrefix applies the HasPrefix predicate on the "input_derivation" field.
+func InputDerivationHasPrefix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasPrefix(FieldInputDerivation, v))
+}
+
+// InputDerivationHasSuffix applies the HasSuffix predicate on the "input_derivation" field.
+func InputDerivationHasSuffix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasSuffix(FieldInputDerivation, v))
+}
+
+// InputDerivationIsNil applies the IsNil predicate on the "input_derivation" field.
+func InputDerivationIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldInputDerivation))
+}
+
+// InputDerivationNotNil applies the NotNil predicate on the "input_derivation" field.
+func InputDerivationNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldInputDerivation))
+}
+
+// InputDerivationEqualFold applies the EqualFold predicate on the "input_derivation" field.
+func InputDerivationEqualFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEqualFold(FieldInputDerivation, v))
+}
+
+// InputDerivationContainsFold applies the ContainsFold predicate on the "input_derivation" field.
+func InputDerivationContainsFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContainsFold(FieldInputDerivation, v))
+}
+
+// IdentityAmbiguousEQ applies the EQ predicate on the "identity_ambiguous" field.
+func IdentityAmbiguousEQ(v bool) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldIdentityAmbiguous, v))
+}
+
+// IdentityAmbiguousNEQ applies the NEQ predicate on the "identity_ambiguous" field.
+func IdentityAmbiguousNEQ(v bool) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldIdentityAmbiguous, v))
+}
+
+// IdentityAmbiguousIsNil applies the IsNil predicate on the "identity_ambiguous" field.
+func IdentityAmbiguousIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldIdentityAmbiguous))
+}
+
+// IdentityAmbiguousNotNil applies the NotNil predicate on the "identity_ambiguous" field.
+func IdentityAmbiguousNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldIdentityAmbiguous))
+}
+
+// SourceOccurrenceEQ applies the EQ predicate on the "source_occurrence" field.
+func SourceOccurrenceEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldSourceOccurrence, v))
+}
+
+// SourceOccurrenceNEQ applies the NEQ predicate on the "source_occurrence" field.
+func SourceOccurrenceNEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldSourceOccurrence, v))
+}
+
+// SourceOccurrenceIn applies the In predicate on the "source_occurrence" field.
+func SourceOccurrenceIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldSourceOccurrence, vs...))
+}
+
+// SourceOccurrenceNotIn applies the NotIn predicate on the "source_occurrence" field.
+func SourceOccurrenceNotIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldSourceOccurrence, vs...))
+}
+
+// SourceOccurrenceGT applies the GT predicate on the "source_occurrence" field.
+func SourceOccurrenceGT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldSourceOccurrence, v))
+}
+
+// SourceOccurrenceGTE applies the GTE predicate on the "source_occurrence" field.
+func SourceOccurrenceGTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldSourceOccurrence, v))
+}
+
+// SourceOccurrenceLT applies the LT predicate on the "source_occurrence" field.
+func SourceOccurrenceLT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldSourceOccurrence, v))
+}
+
+// SourceOccurrenceLTE applies the LTE predicate on the "source_occurrence" field.
+func SourceOccurrenceLTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldSourceOccurrence, v))
+}
+
+// SourceOccurrenceIsNil applies the IsNil predicate on the "source_occurrence" field.
+func SourceOccurrenceIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldSourceOccurrence))
+}
+
+// SourceOccurrenceNotNil applies the NotNil predicate on the "source_occurrence" field.
+func SourceOccurrenceNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldSourceOccurrence))
+}
+
+// SourceEventIDEQ applies the EQ predicate on the "source_event_id" field.
+func SourceEventIDEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldSourceEventID, v))
+}
+
+// SourceEventIDNEQ applies the NEQ predicate on the "source_event_id" field.
+func SourceEventIDNEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldSourceEventID, v))
+}
+
+// SourceEventIDIn applies the In predicate on the "source_event_id" field.
+func SourceEventIDIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldSourceEventID, vs...))
+}
+
+// SourceEventIDNotIn applies the NotIn predicate on the "source_event_id" field.
+func SourceEventIDNotIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldSourceEventID, vs...))
+}
+
+// SourceEventIDGT applies the GT predicate on the "source_event_id" field.
+func SourceEventIDGT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldSourceEventID, v))
+}
+
+// SourceEventIDGTE applies the GTE predicate on the "source_event_id" field.
+func SourceEventIDGTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldSourceEventID, v))
+}
+
+// SourceEventIDLT applies the LT predicate on the "source_event_id" field.
+func SourceEventIDLT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldSourceEventID, v))
+}
+
+// SourceEventIDLTE applies the LTE predicate on the "source_event_id" field.
+func SourceEventIDLTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldSourceEventID, v))
+}
+
+// SourceEventIDContains applies the Contains predicate on the "source_event_id" field.
+func SourceEventIDContains(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContains(FieldSourceEventID, v))
+}
+
+// SourceEventIDHasPrefix applies the HasPrefix predicate on the "source_event_id" field.
+func SourceEventIDHasPrefix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasPrefix(FieldSourceEventID, v))
+}
+
+// SourceEventIDHasSuffix applies the HasSuffix predicate on the "source_event_id" field.
+func SourceEventIDHasSuffix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasSuffix(FieldSourceEventID, v))
+}
+
+// SourceEventIDIsNil applies the IsNil predicate on the "source_event_id" field.
+func SourceEventIDIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldSourceEventID))
+}
+
+// SourceEventIDNotNil applies the NotNil predicate on the "source_event_id" field.
+func SourceEventIDNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldSourceEventID))
+}
+
+// SourceEventIDEqualFold applies the EqualFold predicate on the "source_event_id" field.
+func SourceEventIDEqualFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEqualFold(FieldSourceEventID, v))
+}
+
+// SourceEventIDContainsFold applies the ContainsFold predicate on the "source_event_id" field.
+func SourceEventIDContainsFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContainsFold(FieldSourceEventID, v))
 }
 
 // HasRunAttribution applies the HasEdge predicate on the "run_attribution" edge.

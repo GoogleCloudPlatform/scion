@@ -1,0 +1,145 @@
+-- Single validating view over operator-owned model_price_overrides (R3: fail closed).
+--
+-- Mirrors Go pkg/pricing.validateOverrideRow + NewResolver.checkOverlaps:
+--   - Retains ALL rows from model_price_overrides so usage_priced fails closed
+--     (never silently falls open to catalog pricing when an operator inserts a
+--     case-variant, negative-rate, reversed-window, or low-priority override).
+--   - Flags any row violating a Go invariant with `is_invalid = TRUE` and
+--     `invalid_reason`, exposing `normalized_model_key = LOWER(TRIM(model_key))`
+--     and `effective_window_valid` so usage_priced marks matching usage rows
+--     `unpriced` with `unpriced_reason = 'invalid_override'` (tier-agnostic;
+--     NULL/reversed window poisons the whole model).
+--   - Flags valid rows whose [effective_from, effective_to) window overlaps
+--     another valid row with the same (model_key, service_tier,
+--     context_tier_threshold_tokens, priority) — including exact duplicates
+--     and conflicting same-effective_from rows — with `is_ambiguous = TRUE` so
+--     usage_priced emits `unpriced` with `unpriced_reason = 'ambiguous_override'`
+--     and zero row fan-out.
+
+WITH all_unpriceable AS (
+  SELECT DISTINCT model_key
+  FROM `${project_id}.${dataset_id}.unpriceable_models`
+),
+classified AS (
+  SELECT
+    o.model_key,
+    LOWER(TRIM(COALESCE(o.model_key, ''))) AS normalized_model_key,
+    o.provider,
+    o.service_tier,
+    o.context_tier_threshold_tokens,
+    o.effective_from,
+    o.effective_to,
+    o.input_per_1m,
+    o.output_per_1m,
+    o.cache_read_per_1m,
+    o.cache_write_5m_per_1m,
+    o.cache_write_1h_per_1m,
+    o.speed_multiplier,
+    o.pricing_source,
+    o.priority,
+    o.notes,
+    o.updated_at,
+    (
+      o.effective_from IS NOT NULL
+      AND (o.effective_to IS NULL OR o.effective_to > o.effective_from)
+    ) AS effective_window_valid,
+    COALESCE(o.effective_to, TIMESTAMP '9999-12-31 23:59:59 UTC') AS effective_to_bound,
+    CASE
+      WHEN o.model_key IS NULL OR TRIM(o.model_key) = '' OR o.model_key != LOWER(TRIM(o.model_key))
+        THEN 'invalid_model_key'
+      WHEN u.model_key IS NOT NULL
+        THEN 'targets_unpriceable_model'
+      WHEN o.provider IS NULL OR TRIM(o.provider) = ''
+        THEN 'invalid_provider'
+      WHEN o.service_tier IS NULL OR TRIM(o.service_tier) = '' OR o.service_tier != LOWER(TRIM(o.service_tier)) OR o.service_tier = 'standard'
+        THEN 'invalid_service_tier'
+      WHEN o.context_tier_threshold_tokens IS NULL OR o.context_tier_threshold_tokens < 0
+        THEN 'invalid_context_threshold'
+      WHEN o.pricing_source IS NULL OR TRIM(o.pricing_source) = ''
+        THEN 'invalid_pricing_source'
+      WHEN o.priority IS NULL OR o.priority < 100
+        THEN 'priority_below_100'
+      WHEN o.effective_from IS NULL OR (o.effective_to IS NOT NULL AND o.effective_to <= o.effective_from)
+        THEN 'invalid_effective_window'
+      WHEN o.input_per_1m IS NULL OR o.input_per_1m < CAST(0 AS BIGNUMERIC)
+        OR o.output_per_1m IS NULL OR o.output_per_1m < CAST(0 AS BIGNUMERIC)
+        OR (o.cache_read_per_1m IS NOT NULL AND o.cache_read_per_1m < CAST(0 AS BIGNUMERIC))
+        OR (o.cache_write_5m_per_1m IS NOT NULL AND o.cache_write_5m_per_1m < CAST(0 AS BIGNUMERIC))
+        OR (o.cache_write_1h_per_1m IS NOT NULL AND o.cache_write_1h_per_1m < CAST(0 AS BIGNUMERIC))
+        THEN 'negative_rate'
+      WHEN o.speed_multiplier IS NOT NULL AND o.speed_multiplier <= CAST(0 AS BIGNUMERIC)
+        THEN 'invalid_speed_multiplier'
+      ELSE CAST(NULL AS STRING)
+    END AS invalid_reason
+  FROM `${project_id}.${dataset_id}.model_price_overrides` AS o
+  LEFT JOIN all_unpriceable AS u
+    ON u.model_key = LOWER(TRIM(COALESCE(o.model_key, '')))
+),
+valid_with_overlaps AS (
+  SELECT
+    c.*,
+    MAX(c.effective_to_bound) OVER (
+      PARTITION BY c.model_key, c.service_tier, c.context_tier_threshold_tokens, c.priority
+      ORDER BY c.effective_from ASC, c.effective_to_bound ASC, c.input_per_1m ASC, c.output_per_1m ASC
+      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+    ) AS prev_max_effective_to,
+    LEAD(c.effective_from) OVER (
+      PARTITION BY c.model_key, c.service_tier, c.context_tier_threshold_tokens, c.priority
+      ORDER BY c.effective_from ASC, c.effective_to_bound ASC, c.input_per_1m ASC, c.output_per_1m ASC
+    ) AS next_effective_from
+  FROM classified AS c
+  WHERE c.invalid_reason IS NULL
+)
+SELECT
+  model_key,
+  normalized_model_key,
+  provider,
+  service_tier,
+  context_tier_threshold_tokens,
+  effective_from,
+  effective_to,
+  effective_window_valid,
+  input_per_1m,
+  output_per_1m,
+  cache_read_per_1m,
+  cache_write_5m_per_1m,
+  cache_write_1h_per_1m,
+  speed_multiplier,
+  pricing_source,
+  priority,
+  notes,
+  updated_at,
+  FALSE AS is_invalid,
+  CAST(NULL AS STRING) AS invalid_reason,
+  (
+    COALESCE(prev_max_effective_to > effective_from, FALSE)
+    OR COALESCE(next_effective_from < effective_to_bound, FALSE)
+  ) AS is_ambiguous
+FROM valid_with_overlaps
+
+UNION ALL
+
+SELECT
+  model_key,
+  normalized_model_key,
+  provider,
+  service_tier,
+  context_tier_threshold_tokens,
+  effective_from,
+  effective_to,
+  effective_window_valid,
+  input_per_1m,
+  output_per_1m,
+  cache_read_per_1m,
+  cache_write_5m_per_1m,
+  cache_write_1h_per_1m,
+  speed_multiplier,
+  pricing_source,
+  priority,
+  notes,
+  updated_at,
+  TRUE AS is_invalid,
+  invalid_reason,
+  FALSE AS is_ambiguous
+FROM classified
+WHERE invalid_reason IS NOT NULL

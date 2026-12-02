@@ -40,5 +40,12 @@ const agentPolicyRefusedStatus = http.StatusBadRequest
 // agent_policy with 400 agent_policy_refused and the error's bounded public
 // message. The caller logs the full error.
 func writeAgentPolicyRefused(w http.ResponseWriter, pe *agent.AgentPolicyError, op string, details map[string]interface{}) {
-	writeError(w, agentPolicyRefusedStatus, api.LaunchCodeAgentPolicyRefused, failedOpText(op)+": "+pe.PublicMessage(), details)
+	writeAgentPolicyRefusedMessage(w, pe.PublicMessage(), op, details)
+}
+
+// writeAgentPolicyRefusedMessage answers a start refused by a broker policy
+// with 400 agent_policy_refused and the fixed or bounded public message. The
+// caller logs the full error.
+func writeAgentPolicyRefusedMessage(w http.ResponseWriter, msg, op string, details map[string]interface{}) {
+	writeError(w, agentPolicyRefusedStatus, api.LaunchCodeAgentPolicyRefused, failedOpText(op)+": "+msg, details)
 }

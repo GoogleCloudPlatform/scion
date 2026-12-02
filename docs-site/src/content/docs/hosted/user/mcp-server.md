@@ -82,6 +82,10 @@ Visitor capabilities on MCP match the Hub's visitor admission rules:
 - **Allowed:** `list_agents` (for granted projects), `send_message` using `{project, agent}` (returns `conversation_id` and `cursor`), `read_messages`, `wait_for_messages`, `events/poll`, and `events/stream` (`conversation.message.created`) on the visitor's own direct-message conversations, and `inbox.message.created` (backed by `GET /api/v1/users/me/messages/stream`, which admits project visitors for their own DMs with agents in granted projects and terminates on grant revocation or user suspension).
 - **Not available / refused:** `list_conversations` returns a structured `not_available` result (visitors obtain `conversation_id` from `send_message`). Resource reads (`scion://conversations/...`) are refused (Hub `403`, JSON-RPC `-32023`), and `send_message` by `conversation_id`, another user's DM, and group conversations are refused (`403`).
 
+#### Federated workloads (GCP SA, peer-hub agent, CI OIDC)
+
+A registered federated workload (GCP service account, peer-hub agent, or CI OIDC job) that holds a project-visitor grant also authenticates with `X-Scion-Federation-Token: <oidc-jwt>` and inherits the same visitor capabilities and restrictions above. Unregistered workloads are refused as message senders. See [Federated Workloads (Experimental)](/scion/hosted/single-node/federated-workloads/) for trusted-issuer setup, admin registration, and project grant recipes.
+
 ## Harness configuration snippets
 
 Built-in Scion harnesses (`claude`, `codex`, and `antigravity`) support Streamable HTTP MCP servers through the universal `mcp_servers` block in `scion-agent.yaml` (see [Agent Configuration](/scion/reference/agent-config/)). Always declare the bearer token as a [Scion secret](/scion/hosted/user/secrets/) (`secrets: [{key: MCP_TOKEN}]`) using a non-reserved name (the Hub rejects `SCION_*` environment secret targets) — never hardcode a token in a template or task prompt.

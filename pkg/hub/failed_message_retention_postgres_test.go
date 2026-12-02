@@ -81,6 +81,10 @@ func TestFailedMessageRetention_Postgres_SameRowsNoOrphans(t *testing.T) {
 		exec(`INSERT INTO webchat_message_ext (message_id) VALUES ($1)`, m.ID)
 		exec(`INSERT INTO webchat_mention (user_id, conversation_key, message_id) VALUES ('u1', 'topic:x', $1)`, m.ID)
 		exec(`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES ('u1', $1, 'topic:x', $2, now())`, m.ID, project)
+		exec(`INSERT INTO webchat_message_reaction (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at) VALUES ($1, '👍', 'user', 'u1', 'user:u1', 'topic:x', 'conv:x', $2, now())`, m.ID, project)
+		exec(`INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES ($1, 1)`, m.ID)
+		exec(`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES ($1, $1, $1, '👍', 'add', 'user', 'u1')`, m.ID)
+		exec(`INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES ($1, 'agent-1', 'primary')`, m.ID)
 		att := api.NewUUID()
 		exec(`INSERT INTO webchat_attachment (id, project_id, filename, mime_type, size, uploaded_by) VALUES ($1, $2, 'f', 'text/plain', 1, 'u1')`, att, project)
 		exec(`INSERT INTO webchat_message_attachment (message_id, attachment_id) VALUES ($1, $2)`, m.ID, att)
@@ -110,7 +114,11 @@ func TestFailedMessageRetention_Postgres_SameRowsNoOrphans(t *testing.T) {
 	for _, id := range keep {
 		assert.Equal(t, 1, count(`SELECT COUNT(*) FROM messages WHERE id = $1`, id))
 	}
-	for _, table := range []string{"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment", "webchat_message_star"} {
+	for _, table := range []string{
+		"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment",
+		"webchat_message_star", "webchat_message_reaction", "webchat_message_reaction_rev",
+		"webchat_reaction_event", "webchat_message_recipient",
+	} {
 		assert.Equal(t, 0, count(`SELECT COUNT(*) FROM `+table+` d WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE CAST(m.id AS TEXT) = CAST(d.message_id AS TEXT))`), table)
 		assert.Equal(t, len(keep), count(`SELECT COUNT(*) FROM `+table), table)
 	}

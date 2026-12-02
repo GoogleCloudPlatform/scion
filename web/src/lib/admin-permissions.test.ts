@@ -26,6 +26,7 @@ import {
   NAV_PERMISSION_MAP,
   ROUTE_PERMISSION_MAP,
   canEditHubEnvVars,
+  canManageExperiments,
   hasAnyPermission,
   TAB_PERMISSION_MAP,
   isSettingsTabVisible,
@@ -287,15 +288,28 @@ describe('admin-permissions: federation page', () => {
 });
 
 describe('admin-permissions: integrations page (M2.1)', () => {
-  it('admits either hub.integrations.read or hub.github_app.read on nav and route', () => {
+  it('admits hub.integrations.read, hub.github_app.read, or skill.register on nav and route', () => {
     expect(NAV_PERMISSION_MAP['/admin/integrations']).toEqual([
       'hub.integrations.read',
       'hub.github_app.read',
+      'skill.register',
     ]);
     expect(ROUTE_PERMISSION_MAP['scion-page-admin-integrations']).toEqual([
       'hub.integrations.read',
       'hub.github_app.read',
+      'skill.register',
     ]);
+    expect(NAV_PERMISSION_MAP['/admin/skill-registries']).toBeUndefined();
+    expect(ROUTE_PERMISSION_MAP['scion-page-admin-skill-registries']).toBeUndefined();
+    expect(ROUTE_PERMISSION_MAP['scion-page-admin-skill-registry-detail']).toBeUndefined();
+  });
+
+  it('admits a skill-registries-only role (skill.register only)', () => {
+    const skillsOnly = adminWithPermissions('skill.register');
+    expect(hasAnyPermission(skillsOnly, NAV_PERMISSION_MAP['/admin/integrations'])).toBe(true);
+    expect(
+      hasAnyPermission(skillsOnly, ROUTE_PERMISSION_MAP['scion-page-admin-integrations'])
+    ).toBe(true);
   });
 
   it('admits a github-only role (hub.github_app.read without hub.integrations.read)', () => {
@@ -320,5 +334,65 @@ describe('admin-permissions: integrations page (M2.1)', () => {
     expect(hasAnyPermission(neither, ROUTE_PERMISSION_MAP['scion-page-admin-integrations'])).toBe(
       false
     );
+  });
+});
+
+describe('admin-permissions: canManageExperiments', () => {
+  it('returns false when admin status is null', () => {
+    expect(canManageExperiments(null)).toBe(false);
+  });
+
+  it('returns false for a hub admin without hub.experiments.update', () => {
+    const hubAdmin = adminWithPermissions('hub.config.read', 'hub.config.update');
+    expect(canManageExperiments(hubAdmin)).toBe(false);
+  });
+
+  it('returns true for a super-admin', () => {
+    expect(canManageExperiments({ isAdmin: true, isSuperAdmin: true, permissions: [] })).toBe(true);
+  });
+
+  it('returns true for a holder of hub.experiments.update', () => {
+    const holder = adminWithPermissions('hub.config.read', 'hub.experiments.update');
+    expect(canManageExperiments(holder)).toBe(true);
+  });
+});
+
+describe('admin-permissions: monitoring page (P6)', () => {
+  it('admits hub.health.read, hub.metrics.read, or super-admin on nav and route', () => {
+    expect(NAV_PERMISSION_MAP['/admin/monitoring']).toEqual([
+      'hub.health.read',
+      'hub.metrics.read',
+    ]);
+    expect(ROUTE_PERMISSION_MAP['scion-page-admin-monitoring']).toEqual([
+      'hub.health.read',
+      'hub.metrics.read',
+    ]);
+    expect(
+      hasAnyPermission(
+        adminWithPermissions('hub.health.read'),
+        NAV_PERMISSION_MAP['/admin/monitoring']
+      )
+    ).toBe(true);
+    expect(
+      hasAnyPermission(
+        adminWithPermissions('hub.metrics.read'),
+        NAV_PERMISSION_MAP['/admin/monitoring']
+      )
+    ).toBe(true);
+    expect(
+      hasAnyPermission(
+        { isAdmin: true, isSuperAdmin: true, permissions: [] },
+        NAV_PERMISSION_MAP['/admin/monitoring']
+      )
+    ).toBe(true);
+    expect(
+      hasAnyPermission(adminWithPermissions('quota.read'), NAV_PERMISSION_MAP['/admin/monitoring'])
+    ).toBe(false);
+  });
+
+  it('removes scion-page-diagnostics from SUPERADMIN_ROUTES', async () => {
+    const { SUPERADMIN_ROUTES } = await import('./admin-permissions.js');
+    expect(SUPERADMIN_ROUTES.has('scion-page-diagnostics')).toBe(false);
+    expect(SUPERADMIN_ROUTES.has('scion-page-admin-maintenance')).toBe(true);
   });
 });

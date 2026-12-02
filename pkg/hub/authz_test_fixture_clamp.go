@@ -160,17 +160,12 @@ func (c *testFixtureClampCache) adminTierOn() bool {
 	return tier != nil && (tier(store.UserKindTestHubAdmin) || tier(store.UserKindTestSuperAdmin))
 }
 
-// setAuthzTestAdminPolicyDenied wires the hook decide calls on a test-admin
-// policy refusal. Server.New calls it once; transaction-bound services
-// share the cache.
-func setAuthzTestAdminPolicyDenied(svc *AuthzService, fn func(ctx context.Context, userID, class, subject string)) {
-	c := svc.kindCache()
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	c.policyDenied = fn
-	c.mu.Unlock()
+// TestAdminTierHooks provides the server's admin test-identity tier switch and
+// clock to the test-identity grant clamp. Zero value fails closed (every admin
+// test-identity kind is treated as off).
+type TestAdminTierHooks struct {
+	Enabled func(kind string) bool
+	Now     func() time.Time
 }
 
 // testFixtureClampCacheMax bounds the kind cache; it is reset when full.
@@ -179,10 +174,24 @@ const testFixtureClampCacheMax = 10000
 // wrapAuthzStoreWithTestFixtureClamp wraps s with the clamp and a new cache.
 // A nil store is returned unchanged.
 func wrapAuthzStoreWithTestFixtureClamp(s store.Store) store.Store {
+	return wrapAuthzStoreWithTestFixtureClampWired(s, TestAdminTierHooks{}, nil)
+}
+
+// wrapAuthzStoreWithTestFixtureClampWired wraps s with the clamp and a new
+// cache configured at construction with tier and policyDenied. A nil store is
+// returned unchanged.
+func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHooks, policyDenied func(ctx context.Context, userID, class, subject string)) store.Store {
 	if s == nil {
 		return nil
 	}
-	return &testFixtureGrantClamp{Store: s, cache: &testFixtureClampCache{}}
+	return &testFixtureGrantClamp{
+		Store: s,
+		cache: &testFixtureClampCache{
+			adminTier:    tier.Enabled,
+			now:          tier.Now,
+			policyDenied: policyDenied,
+		},
+	}
 }
 
 // shareTestFixtureClampCache makes dst's clamp use src's cache. Both must
@@ -195,22 +204,6 @@ func shareTestFixtureClampCache(dst, src store.Store) {
 	if ok1 && ok2 && s.cache != nil {
 		d.cache = s.cache
 	}
-}
-
-// setAuthzTestAdminTier wires the admin test identity tier switch and clock
-// into svc's clamp cache. Server.New calls it once, after building the
-// authorization service; transaction-bound services share the cache.
-func setAuthzTestAdminTier(svc *AuthzService, enabled func(kind string) bool, now func() time.Time) {
-	// The cache is shared by pointer, so writing through kindCache()
-	// wires the service and every transaction-bound one.
-	c := svc.kindCache()
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	c.adminTier = enabled
-	c.now = now
-	c.mu.Unlock()
 }
 
 // principalKind is the stored kind of a user principal, as read by
@@ -696,9 +689,10 @@ func (c *testFixtureGrantClamp) ListRoleBindingsForPrincipal(ctx context.Context
 // inside its own transaction). The admin tier switch and clock come from
 // authz's clamp, so an admin-kind identity is evaluated exactly as the
 // authorization service evaluates it; a nil authz, or one without the
-// wiring, leaves every admin kind off. Kind reads go through st, uncached.
-// principals must be the list the bindings were read for. A kind-read error
-// is returned.
+// wiring, leaves every admin kind off. Kind reads go through st, reusing the
+// request-local authzInputMemo in ctx when present and unmasked (and uncached
+// otherwise). principals must be the list the bindings were read for. A
+// kind-read error is returned.
 func clampTestIdentityBindings(ctx context.Context, st store.Store, authz *AuthzService, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
 	cache := &testFixtureClampCache{}
 	if src := authz.kindCache(); src != nil {
@@ -707,6 +701,18 @@ func clampTestIdentityBindings(ctx context.Context, st store.Store, authz *Authz
 		src.mu.Unlock()
 	}
 	c := &testFixtureGrantClamp{Store: st, cache: cache}
+	if memo := authzInputMemoFromContext(ctx); memo != nil && ctx.Err() == nil {
+		return c.clampAllWith(ctx, principals, bindings, func(ctx context.Context, userID string) (principalKind, error) {
+			u, err := memo.getUser(ctx, st, userID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+					return principalKind{}, nil
+				}
+				return principalKind{}, err
+			}
+			return classifyUserKind(u)
+		})
+	}
 	return c.clampAll(ctx, principals, bindings)
 }
 

@@ -49,7 +49,7 @@ func connectAgentDeliverSession(t *testing.T, f *holdE2EFixture, target *store.A
 	tm := &recordingTmux{}
 	ctl := control.New(control.Options{
 		KickTokenRefresh: func() {},
-		Deliver:          &control.DeliverOptions{Runner: tm},
+		Deliver:          newHoldDeliverOptions(t, tm),
 	})
 	tok := f.agentToken(t, fresh)
 	admitted := make(chan *conduitv1.Welcome, 4)

@@ -261,7 +261,7 @@ func (c *Client) disambiguateRef(ctx context.Context, s scmfetch.Source, repoSlu
 		page := 1
 		for page <= maxRefSearchPages {
 			u := c.endpoint.projectAPIURL(s.Repo) + ns.endpoint +
-				"?search=" + url.QueryEscape(firstSeg) +
+				"?search=" + url.QueryEscape("^"+firstSeg) +
 				"&per_page=" + strconv.Itoa(defaultSearchPerPage) +
 				"&page=" + strconv.Itoa(page)
 			body, hdr, reqErr := c.doJSONWithHeader(ctx, u, repoSlug, cred, maxAPIResponseBytes)

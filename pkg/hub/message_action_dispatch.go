@@ -28,13 +28,14 @@ import (
 // actionResponse carries the inputs to Server.dispatchActionResponse for any
 // message-action kind (decisions, secret requests, etc.).
 type actionResponse struct {
-	Asker        *store.Agent
-	Message      *store.Message
-	Text         string
-	Structured   *messages.StructuredMessage
-	PopulateMeta func(map[string]string)
-	LogPrefix    string
-	Label        string
+	Asker                   *store.Agent
+	Message                 *store.Message
+	Text                    string
+	Structured              *messages.StructuredMessage
+	PopulateMeta            func(map[string]string)
+	MarkDispatchedOnSuccess bool
+	LogPrefix               string
+	Label                   string
 }
 
 // canAutoWakeActionAsker reports whether an action response to asker should
@@ -52,7 +53,7 @@ func (s *Server) canAutoWakeActionAsker(ctx context.Context, asker *store.Agent)
 // actionResponseAutoWakeItem queues delivery of a persisted action response
 // behind a background auto-wake of the asking agent. It captures only immutable
 // values so it never races with the HTTP handler returning.
-func (s *Server) actionResponseAutoWakeItem(messageID, agentSlug, text string, sm *messages.StructuredMessage, logPrefix, label string) autoWakeItem {
+func (s *Server) actionResponseAutoWakeItem(messageID, agentSlug, text string, sm *messages.StructuredMessage, markDispatchedOnSuccess bool, logPrefix, label string) autoWakeItem {
 	prefix := logPrefix
 	if prefix == "" {
 		prefix = "message_action"
@@ -71,7 +72,7 @@ func (s *Server) actionResponseAutoWakeItem(messageID, agentSlug, text string, s
 					err = errors.New("dispatch not available")
 				} else {
 					dctx, cancel := context.WithTimeout(withDispatchMessageID(ctx, messageID), chatWakeDeliveryBudget)
-					_, err = s.holdOrDispatch(dctx, woken, messageID, nil, func() error {
+					held, err = s.holdOrDispatch(dctx, woken, messageID, nil, func() error {
 						return dispatchWithBrokerRetry(dctx, s.deliveryMarker(), s.recordLog(), dispatcher, woken, text, false, sm)
 					})
 					cancel()
@@ -82,6 +83,15 @@ func (s *Server) actionResponseAutoWakeItem(messageID, agentSlug, text string, s
 				defer fcancel()
 				s.messageLog.Error(prefix+": failed to deliver "+label+" after auto-wake", "agent", woken.Slug, "message_id", messageID, "error", err)
 				_ = s.markFailed(fctx, messageID, err.Error())
+				return
+			}
+			if !held && markDispatchedOnSuccess && messageID != "" {
+				fctx, fcancel := finalizationContext(ctx)
+				defer fcancel()
+				if _, casErr := s.markDispatched(fctx, messageID); casErr != nil {
+					s.messageLog.Error(prefix+": markDispatched CAS failed after auto-wake for "+label,
+						"agent", woken.Slug, "message_id", messageID, "error", casErr)
+				}
 			}
 		},
 		fail: func(ctx context.Context, dmErr *AgentDMError) {
@@ -128,7 +138,7 @@ func (s *Server) dispatchActionResponse(ctx context.Context, r actionResponse) (
 		return s.canAutoWakeActionAsker(hctx, target)
 	}
 	if canAutoWake(r.Asker) &&
-		s.queueAutoWake(r.Asker, s.actionResponseAutoWakeItem(r.Message.ID, r.Asker.Slug, r.Text, r.Structured, prefix, r.Label)) {
+		s.queueAutoWake(r.Asker, s.actionResponseAutoWakeItem(r.Message.ID, r.Asker.Slug, r.Text, r.Structured, r.MarkDispatchedOnSuccess, prefix, r.Label)) {
 		return true, nil
 	}
 	dctx, cancel := context.WithTimeout(withDispatchMessageID(context.WithoutCancel(ctx), r.Message.ID), 30*time.Second)
@@ -144,7 +154,7 @@ func (s *Server) dispatchActionResponse(ctx context.Context, r actionResponse) (
 				target = r.Asker
 			}
 			if canAutoWake(target) &&
-				s.queueAutoWake(target, s.actionResponseAutoWakeItem(r.Message.ID, target.Slug, r.Text, r.Structured, prefix, r.Label)) {
+				s.queueAutoWake(target, s.actionResponseAutoWakeItem(r.Message.ID, target.Slug, r.Text, r.Structured, r.MarkDispatchedOnSuccess, prefix, r.Label)) {
 				return true, nil
 			}
 		}
@@ -153,6 +163,14 @@ func (s *Server) dispatchActionResponse(ctx context.Context, r actionResponse) (
 		_ = s.markFailed(fctx, r.Message.ID, err.Error())
 		fcancel()
 		return false, err
+	}
+	if !held && r.MarkDispatchedOnSuccess && r.Message.ID != "" {
+		fctx, fcancel := finalizationContext(ctx)
+		if _, casErr := s.markDispatched(fctx, r.Message.ID); casErr != nil {
+			s.messageLog.Error(prefix+": markDispatched CAS failed for "+r.Label,
+				"agent", r.Asker.Slug, "message_id", r.Message.ID, "error", casErr)
+		}
+		fcancel()
 	}
 	return held, nil
 }

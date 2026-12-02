@@ -21,7 +21,7 @@ import { chromiumLaunchOptions } from '../../playwright-chromium.js';
 const CI = !!process.env.CI;
 
 // Decision retention UI suite (ptone/scion#8984, PR-3 #9351): mocked hub
-// verifying the Admin > Server Config Decision retention panel and the Project
+// verifying the Admin > Operations Settings Decision retention panel and the Project
 // and Profile Decisions Made notices in light, dark, and 390px mobile viewports.
 export default defineConfig({
   testDir: '.',

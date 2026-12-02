@@ -752,6 +752,17 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		s.messageLog.Error("agent DM: failed to persist message", "error", err)
 		return nil, persistFailedDMError()
 	}
+	if input.copyIntent {
+		if input.copyParentMessageID != "" {
+			via := "mention"
+			if input.Metadata != nil && input.Metadata["mention_position"] == "default_agent" {
+				via = "default-agent"
+			}
+			s.recordMessageRecipient(ctx, input.copyParentMessageID, input.TargetAgent.ID, via)
+		}
+	} else {
+		s.recordMessageRecipient(ctx, storeMsg.ID, input.TargetAgent.ID, "direct")
+	}
 	s.logMessageEnteredPending(pendingPathAgentDM, storeMsg)
 	s.recordAdmittedH2PolicyDecisions(ctx, &dmPolicyRes, msgID)
 

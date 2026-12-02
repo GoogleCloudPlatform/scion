@@ -310,21 +310,24 @@ func (s *UsageLedgerStore) ListRunAttributionsByAgent(ctx context.Context, agent
 }
 
 // FillRunAttributionDigests implements store.UsageLedgerStore.FillRunAttributionDigests.
-// Each non-empty field in upd is filled at most once (WHERE col IS NULL).
-// An identical retry is a no-op; a conflicting value returns
-// store.ErrRunAttributionDigestConflict and logs a warning without overwriting.
+// Each non-empty field in upd is evaluated independently and filled at most once
+// (WHERE col IS NULL OR col = ”). An identical retry is a no-op. If one or more
+// fields conflict with already-populated values, non-conflicting unset fields are
+// still written and committed, conflicting fields are left unchanged, and a
+// *store.RunAttributionDigestConflictError (wrapping store.ErrRunAttributionDigestConflict)
+// is returned after commit.
 func (s *UsageLedgerStore) FillRunAttributionDigests(ctx context.Context, runID string, upd store.RunAttributionDigestUpdate) error {
 	if runID == "" {
 		return store.ErrNotFound
 	}
-	run := func(client *ent.Client) error {
+	run := func(client *ent.Client) ([]string, error) {
 		q := client.RunAttribution.Query().Where(runattribution.IDEQ(runID))
 		if s.usesRowLocks() {
 			q = q.ForUpdate()
 		}
 		row, err := q.Only(ctx)
 		if err != nil {
-			return mapError(err)
+			return nil, mapError(err)
 		}
 
 		var conflictFields []string
@@ -345,43 +348,66 @@ func (s *UsageLedgerStore) FillRunAttributionDigests(ctx context.Context, runID 
 		setTD := checkField("template_digest", row.TemplateDigest, upd.TemplateDigest)
 		setHB := checkField("harness_build", row.HarnessBuild, upd.HarnessBuild)
 
-		if len(conflictFields) > 0 {
-			slog.Warn("run_attribution: quarantined conflicting resolved-config digest update",
-				"run_id", runID, "fields", conflictFields)
-			return fmt.Errorf("%w: run %s conflicting fields %v", store.ErrRunAttributionDigestConflict, runID, conflictFields)
+		if setHCD || setTD || setHB {
+			u := client.RunAttribution.Update().Where(runattribution.IDEQ(runID))
+			if setHCD {
+				u = u.Where(runattribution.Or(
+					runattribution.HarnessConfigDigestIsNil(),
+					runattribution.HarnessConfigDigestEQ(""),
+				)).SetHarnessConfigDigest(*upd.HarnessConfigDigest)
+			}
+			if setTD {
+				u = u.Where(runattribution.Or(
+					runattribution.TemplateDigestIsNil(),
+					runattribution.TemplateDigestEQ(""),
+				)).SetTemplateDigest(*upd.TemplateDigest)
+			}
+			if setHB {
+				u = u.Where(runattribution.Or(
+					runattribution.HarnessBuildIsNil(),
+					runattribution.HarnessBuildEQ(""),
+				)).SetHarnessBuild(*upd.HarnessBuild)
+			}
+			if _, err := u.Save(ctx); err != nil {
+				return nil, mapError(err)
+			}
 		}
-		if !setHCD && !setTD && !setHB {
-			return nil
-		}
+		return conflictFields, nil
+	}
 
-		u := client.RunAttribution.Update().Where(runattribution.IDEQ(runID))
-		if setHCD {
-			u = u.Where(runattribution.HarnessConfigDigestIsNil()).SetHarnessConfigDigest(*upd.HarnessConfigDigest)
+	var (
+		conflictFields []string
+		err            error
+	)
+	if s.inTx {
+		conflictFields, err = run(s.client)
+		if err != nil {
+			return err
 		}
-		if setTD {
-			u = u.Where(runattribution.TemplateDigestIsNil()).SetTemplateDigest(*upd.TemplateDigest)
+	} else {
+		tx, txErr := s.client.Tx(ctx)
+		if txErr != nil {
+			return mapError(txErr)
 		}
-		if setHB {
-			u = u.Where(runattribution.HarnessBuildIsNil()).SetHarnessBuild(*upd.HarnessBuild)
+		defer func() { _ = tx.Rollback() }()
+		conflictFields, err = run(tx.Client())
+		if err != nil {
+			return err
 		}
-		if _, err := u.Save(ctx); err != nil {
+		if err := tx.Commit(); err != nil {
 			return mapError(err)
 		}
-		return nil
 	}
 
-	if s.inTx {
-		return run(s.client)
+	if len(conflictFields) > 0 {
+		slog.Warn("run_attribution: skipped conflicting resolved-config digest fields",
+			"run_id", runID, "fields", conflictFields)
+		return &store.RunAttributionDigestConflictError{
+			RunID:  runID,
+			Fields: conflictFields,
+		}
 	}
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return mapError(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := run(tx.Client()); err != nil {
-		return err
-	}
-	return mapError(tx.Commit())
+	return nil
 }
 
 // SetRunAttributionHarnessBuildIfUnset implements

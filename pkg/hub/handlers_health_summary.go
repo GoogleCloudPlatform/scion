@@ -391,6 +391,7 @@ func (s *Server) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		hubInstances = buildHealthSummaryHubInstances(instanceRows, storeNow, s.InstanceID())
 	}
 	integrations := mergeHealthSummaryIntegrations(instanceRows, storeNow, instancesErr == nil, pluginRecordNames)
+	applyHealthSummaryIntegrationVersionStatus(integrations, hubSummary.Version)
 
 	// When no store read succeeded, the serving replica cannot read the
 	// database at all: answer 503 with a fixed body and no partial data.

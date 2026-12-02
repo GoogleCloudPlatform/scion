@@ -1,0 +1,147 @@
+-- Anti-fan-out task-level priced usage rollup with all-or-nothing cost honesty
+-- and saturating INT64 token sums (contract C6, C7 P8.3b; design §5.6 items 3-4).
+--
+-- Reuses usage_by_run's canonical namespaced task_key ('task:', 'issue:', 'pr:',
+-- 'run:'), project_id, labels, and run timing attributes (single task_key
+-- definition in the module — never re-derived here), while taking all token
+-- sums and cost columns from usage_priced_by_run with saturating INT64
+-- BIGNUMERIC accumulation and all-or-nothing cost honesty:
+--   - total_cost_usd is NULL whenever SUM(unpriced_rows) > 0 across all runs
+--     in the task; otherwise equals priced_subtotal_usd.
+--   - priced_subtotal_usd, priced_rows, unpriced_rows, unpriced_tokens, and
+--     cache_savings_usd are always populated.
+--   - Token/call sums are accumulated in BIGNUMERIC and saturated at INT64
+--     bounds (matching Go AggregateGroup's addInt64Checked saturation).
+
+WITH run_enriched AS (
+  SELECT
+    u.hub_id,
+    r.project_id,
+    u.agent_id,
+    u.run_id,
+    r.task_key,
+    r.task_label,
+    r.issue_label,
+    r.pr_label,
+    u.source_fallback,
+    u.calls,
+    u.input,
+    u.output,
+    u.cache_read,
+    u.cache_write,
+    u.cache_write_1h,
+    u.reasoning,
+    u.summable_tokens,
+    u.total_rows,
+    u.priced_rows,
+    u.unpriced_rows,
+    u.zero_token_unpriced_rows,
+    u.unpriced_tokens,
+    u.priced_subtotal_usd,
+    u.cache_savings_usd,
+    u.first_event_ts,
+    u.last_event_ts,
+    r.started_at,
+    r.stopped_at,
+    r.duration_sec,
+    r.task_completed_at,
+    r.has_agent_dim,
+    r.labels AS agent_labels
+  FROM `${project_id}.${dataset_id}.usage_priced_by_run` AS u
+  INNER JOIN `${project_id}.${dataset_id}.usage_by_run` AS r
+    ON r.hub_id = u.hub_id
+    AND r.agent_id IS NOT DISTINCT FROM u.agent_id
+    AND r.run_id = u.run_id
+),
+task_agg AS (
+  SELECT
+    hub_id,
+    project_id,
+    task_key,
+    ARRAY_AGG(task_label IGNORE NULLS ORDER BY task_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS task_label,
+    ARRAY_AGG(issue_label IGNORE NULLS ORDER BY issue_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS issue_label,
+    ARRAY_AGG(pr_label IGNORE NULLS ORDER BY pr_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS pr_label,
+    COUNT(DISTINCT run_id) AS run_count,
+    COUNT(DISTINCT agent_id) AS agent_count,
+    COUNTIF(duration_sec IS NULL) AS open_run_count,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(calls AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS calls,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(input AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS input,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(output AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS output,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(cache_read AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_read,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(cache_write AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_write,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(cache_write_1h AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS cache_write_1h,
+    CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(reasoning AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS reasoning,
+    CAST(LEAST(COALESCE(SUM(CAST(summable_tokens AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC)) AS INT64) AS summable_tokens,
+    SUM(total_rows) AS total_rows,
+    SUM(priced_rows) AS priced_rows,
+    SUM(unpriced_rows) AS unpriced_rows,
+    SUM(zero_token_unpriced_rows) AS zero_token_unpriced_rows,
+    CAST(LEAST(COALESCE(SUM(CAST(unpriced_tokens AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC)) AS INT64) AS unpriced_tokens,
+    SUM(priced_subtotal_usd) AS priced_subtotal_usd,
+    SUM(cache_savings_usd) AS cache_savings_usd,
+    MIN(started_at) AS started_at,
+    MAX(stopped_at) AS stopped_at,
+    CASE
+      WHEN MIN(started_at) IS NOT NULL AND MAX(stopped_at) IS NOT NULL
+      THEN GREATEST(0, TIMESTAMP_DIFF(MAX(stopped_at), MIN(started_at), SECOND))
+      ELSE NULL
+    END AS task_wall_clock_sec,
+    SUM(duration_sec) AS summed_agent_runtime_sec,
+    MIN(task_completed_at) AS first_task_completed_at,
+    MAX(task_completed_at) AS last_task_completed_at,
+    MIN(first_event_ts) AS first_event_ts,
+    MAX(last_event_ts) AS last_event_ts,
+    LOGICAL_OR(source_fallback) AS any_source_fallback,
+    LOGICAL_OR(has_agent_dim) AS has_agent_dim,
+    ARRAY_CONCAT_AGG(
+      COALESCE(agent_labels, ARRAY<STRUCT<key STRING, value STRING>>[])
+    ) AS raw_labels
+  FROM run_enriched
+  GROUP BY hub_id, project_id, task_key
+)
+SELECT
+  hub_id,
+  project_id,
+  task_key,
+  task_label,
+  issue_label,
+  pr_label,
+  run_count,
+  agent_count,
+  open_run_count,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  summable_tokens,
+  total_rows,
+  priced_rows,
+  unpriced_rows,
+  zero_token_unpriced_rows,
+  unpriced_tokens,
+  IF(unpriced_rows = 0, priced_subtotal_usd, CAST(NULL AS BIGNUMERIC)) AS total_cost_usd,
+  priced_subtotal_usd,
+  cache_savings_usd,
+  started_at,
+  stopped_at,
+  task_wall_clock_sec,
+  summed_agent_runtime_sec,
+  first_task_completed_at,
+  last_task_completed_at,
+  first_event_ts,
+  last_event_ts,
+  any_source_fallback,
+  IF(
+    has_agent_dim,
+    ARRAY(
+      SELECT AS STRUCT l.key, l.value
+      FROM UNNEST(raw_labels) AS l
+      GROUP BY l.key, l.value
+      ORDER BY l.key ASC, l.value ASC
+    ),
+    NULL
+  ) AS labels
+FROM task_agg

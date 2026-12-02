@@ -194,11 +194,11 @@ func (a *dispatchAgentAction) validateForAuthoring(
 			message: "authentication required",
 		}
 	}
-	if opts.sourceKind == store.TriggerSourceKindGitHub && !a.srv.githubTriggersEnabled() {
+	if policy, ok := trigger.LookupSourceKind(opts.sourceKind); ok && !a.srv.sourceKindPolicyEnabled(ctx, policy) {
 		return "", &dispatchAgentValidationError{
 			status:  http.StatusBadRequest,
 			code:    ErrCodeExperimentDisabled,
-			message: "GitHub triggers require the hub.github_triggers experiment to be enabled",
+			message: policy.ExperimentDisabledMessage(opts.sourceKind),
 		}
 	}
 	if !trigger.SourceReplayProtected(opts.sourceKind, opts.endpoint) {
@@ -275,7 +275,11 @@ func (a *dispatchAgentAction) validateForAuthoring(
 	// otherwise.
 	switch payload.GithubToken {
 	case "":
-		payload.GithubToken = resolveEffectiveDispatchGitHubToken("", opts.sourceKind)
+		if reg, ok := LookupTriggerSourceHub(opts.sourceKind); ok && reg.Dispatch != nil && reg.Dispatch.DefaultCredentialModeOnAuthoring != "" {
+			payload.GithubToken = reg.Dispatch.DefaultCredentialModeOnAuthoring
+		} else {
+			payload.GithubToken = DispatchAgentGitHubTokenUserPreferred
+		}
 	case DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenInstallation:
 	default:
 		return "", &dispatchAgentValidationError{
@@ -412,14 +416,15 @@ func (a *dispatchAgentAction) validateForAuthoring(
 	}
 	var ackTmpl *triggertemplate.Template
 	if payload.AckComment != nil {
-		if opts.sourceKind != store.TriggerSourceKindGitHub {
+		reg, ok := LookupTriggerSourceHub(opts.sourceKind)
+		if !ok || reg.AckComment == nil || reg.AckComment.ParsePayload == nil {
 			return "", &dispatchAgentValidationError{
 				status:  http.StatusBadRequest,
 				code:    "ack_comment_requires_github_source",
 				message: "ackComment is only supported on github triggers",
 			}
 		}
-		ackTmpl, err = parseGitHubAckCommentPayload(payload.AckComment)
+		ackTmpl, err = reg.AckComment.ParsePayload(payload.AckComment)
 		if err != nil {
 			return "", err
 		}
@@ -514,11 +519,12 @@ func (a *dispatchAgentAction) validateForAuthoring(
 type dispatchRoleChangeCause string
 
 const (
-	dispatchRoleCauseNone        dispatchRoleChangeCause = ""
-	dispatchRoleCauseCreate      dispatchRoleChangeCause = "create"
-	dispatchRoleCauseExplicitSet dispatchRoleChangeCause = "explicit_set"
-	dispatchRoleCauseClear       dispatchRoleChangeCause = "clear"
-	dispatchRoleCauseTokenChange dispatchRoleChangeCause = "token_change"
+	dispatchRoleCauseNone          dispatchRoleChangeCause = ""
+	dispatchRoleCauseCreate        dispatchRoleChangeCause = "create"
+	dispatchRoleCauseExplicitSet   dispatchRoleChangeCause = "explicit_set"
+	dispatchRoleCauseClear         dispatchRoleChangeCause = "clear"
+	dispatchRoleCauseTokenChange   dispatchRoleChangeCause = "token_change"
+	dispatchRoleCauseNoAuthDropped dispatchRoleChangeCause = "noauth_dropped"
 )
 
 // dispatchActionPairingMode describes how a submitted dispatch_agent action was
@@ -723,6 +729,7 @@ func pairDispatchActions(prev, submitted []dispatchActionInput) (map[int]dispatc
 //   - create (prev == nil)
 //   - explicit author set or clear of agentRole
 //   - real effective-token switch (via resolveEffectiveDispatchGitHubToken)
+//   - dropping noAuth (true -> false) on a legacy row with stored agentRole == "" (noauth_dropped)
 //
 // Every other path (resume, unrelated/match-only PATCH, echo including
 // githubToken: "" on an unchanged effective token) passes prev through
@@ -807,6 +814,33 @@ func (s *Server) nextDispatchRole(
 		changed = role != prev.AgentRole || source != prev.AgentRoleSource
 		if changed {
 			cause = dispatchRoleCauseExplicitSet
+		}
+		submitted.AgentRole = role
+		submitted.AgentRoleSource = source
+		return role, source, changed, cause, nil
+	}
+
+	// Case 2b: Author dropped noAuth (true -> false) on a legacy row whose
+	// stored agentRole is "" (ptone/scion#10412 L1). Even though both prev and
+	// submitted carry agentRole == "", the effective role moves from none to
+	// the ladder default; resolve and store it with cause noauth_dropped so
+	// exactly one trigger_agent_role_change audit is emitted.
+	if prev.NoAuth && !submitted.NoAuth && prev.AgentRole == "" && submitted.AgentRole == "" {
+		resolvedRole, vErr := s.validateDispatchAgentAuthoringAuthority(
+			ctx, caller, projectID, "", false, nextEffTok, "", ceiling, prov,
+		)
+		if vErr != nil {
+			return "", "", false, dispatchRoleCauseNone, vErr
+		}
+		role = string(resolvedRole)
+		if nextEffTok == DispatchAgentGitHubTokenInstallation {
+			source = AgentRoleSourceInstallationDefault
+		} else {
+			source = AgentRoleSourceLadder
+		}
+		changed = role != prev.AgentRole || source != prev.AgentRoleSource
+		if changed {
+			cause = dispatchRoleCauseNoAuthDropped
 		}
 		submitted.AgentRole = role
 		submitted.AgentRoleSource = source
@@ -1473,6 +1507,7 @@ func (a *dispatchAgentAction) Authorize(
 	fireID := req.Authority.FireID
 	var (
 		requestedRole        AgentRole
+		payloadGitHubToken   string
 		effectiveGitHubToken string
 		roleSource           string
 	)
@@ -1482,7 +1517,29 @@ func (a *dispatchAgentAction) Authorize(
 		if req.Event != nil {
 			evSourceKind = req.Event.SourceKind
 		}
-		effectiveGitHubToken = resolveEffectiveDispatchGitHubToken(payload.GithubToken, evSourceKind)
+		payloadGitHubToken = resolveEffectiveDispatchGitHubToken(payload.GithubToken, evSourceKind)
+	}
+	parentUsesInst, err := s.parentAgentUsesInstallationGitHubToken(ctx, auth)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, auth.PrincipalID, err)
+	}
+	// ptone/scion#10412 L3: classify by the effective token at fire time.
+	// When parentUsesInst injects the installation token, apply the installation
+	// default ladder (baseline) instead of the general ladder.
+	injected := parentUsesInst && payloadGitHubToken != DispatchAgentGitHubTokenInstallation
+	effectiveGitHubToken = payloadGitHubToken
+	tokenSource := tokenSourcePayload
+	if payloadGitHubToken == DispatchAgentGitHubTokenInstallation || injected {
+		effectiveGitHubToken = DispatchAgentGitHubTokenInstallation
+		if injected {
+			tokenSource = tokenSourceParentInjection
+		}
+	}
+	roleLadder := roleLadderGeneral
+	if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
+		roleLadder = roleLadderInstallation
+	}
+	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger {
 		roleSource = payload.AgentRoleSource
 		if roleSource == "" {
 			if payload.NoAuth || payload.AgentRole != "" {
@@ -1523,6 +1580,10 @@ func (a *dispatchAgentAction) Authorize(
 		}
 		return nil, dispatchAgentRefusalReason(req, err), nil
 	}
+	resolvedRole.roleLadder = roleLadder
+	resolvedRole.tokenSource = tokenSource
+	resolvedRole.parentUsesInst = parentUsesInst
+	resolvedRole.parentInstDecided = true
 	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger &&
 		payload.AgentRole == "" &&
 		!payload.NoAuth &&
@@ -1757,8 +1818,8 @@ func resolveEffectiveDispatchGitHubToken(stored, sourceKind string) string {
 	if stored != "" {
 		return stored
 	}
-	if sourceKind == store.TriggerSourceKindGitHub {
-		return DispatchAgentGitHubTokenInstallation
+	if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Dispatch != nil && reg.Dispatch.DefaultCredentialModeAtRuntime != "" {
+		return reg.Dispatch.DefaultCredentialModeAtRuntime
 	}
 	return DispatchAgentGitHubTokenUserPreferred
 }
@@ -1791,8 +1852,8 @@ func buildDispatchFrameContext(
 		SignatureMode: signatureMode,
 		EventID:       eventID,
 	}
-	if sourceKind == store.TriggerSourceKindGitHub {
-		fc.Source = "GitHub App"
+	if policy, ok := trigger.LookupSourceKind(sourceKind); ok && policy.FrameSourceLabel != "" {
+		fc.Source = policy.FrameSourceLabel
 	}
 	if githubAccessUnavailable {
 		fc.Notes = append(fc.Notes, githubAccessUnavailableNote)
@@ -1994,9 +2055,13 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 	}
 
 	effectiveGitHubToken := resolveEffectiveDispatchGitHubToken(da.payload.GithubToken, ev.SourceKind)
-	parentUsesInst, err := a.srv.parentAgentUsesInstallationGitHubToken(ctx, da.auth)
-	if err != nil {
-		return hubfire.FireOutcome{}, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, da.auth.PrincipalID, err)
+	parentUsesInst := da.resolvedRole.parentUsesInst
+	if !da.resolvedRole.parentInstDecided {
+		var err error
+		parentUsesInst, err = a.srv.parentAgentUsesInstallationGitHubToken(ctx, da.auth)
+		if err != nil {
+			return hubfire.FireOutcome{}, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, da.auth.PrincipalID, err)
+		}
 	}
 	if parentUsesInst {
 		effectiveGitHubToken = DispatchAgentGitHubTokenInstallation
@@ -2138,13 +2203,13 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 			if agent != nil {
 				agentID = agent.ID
 			}
+			// Single named exception (app-shaped-source-seams.md §2.1 Amendment,
+			// enforced by TestAckCommentAfterRecordHookCallSiteGuard): only
+			// (*dispatchAgentAction).fireTriggerDispatchAgent may invoke AckComment.AfterRecord.
 			var afterRecord func(context.Context)
-			if da.payload.AckComment != nil && ev.SourceKind == store.TriggerSourceKindGitHub && a.srv.githubTriggersEnabled() {
-				createdAgent := agent
-				afterRecord = func(postCtx context.Context) {
-					ackCtx, cancel := context.WithTimeout(postCtx, a.srv.ackCommentTimeout())
-					defer cancel()
-					a.srv.postDispatchAgentAckComment(ackCtx, req, da, createdAgent)
+			if da.payload.AckComment != nil {
+				if reg, ok := LookupTriggerSourceHub(ev.SourceKind); ok && reg.AckComment != nil && reg.AckComment.AfterRecord != nil {
+					afterRecord = reg.AckComment.AfterRecord(a.srv, req, da, agent)
 				}
 			}
 			return hubfire.FireOutcome{

@@ -347,6 +347,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 			coAddressees:     coAddressees,
 			now:              now,
 			primaryRecipient: "agent:" + primaryAgent.Slug,
+			primaryMessageID: primaryResult.MessageID,
 		})
 		results = append(results, result)
 	}
@@ -375,6 +376,7 @@ type dispatchRoutedParams struct {
 	coAddressees     []messaging.Addressee
 	now              time.Time
 	primaryRecipient string // "agent:<slug>" of primary, for mention metadata
+	primaryMessageID string // persisted primary message ID (T) for recipient recording
 }
 
 // dispatchRoutedRecipient handles authorization, conversation resolution,
@@ -635,6 +637,21 @@ func (s *Server) dispatchRoutedRecipient(
 		err := s.store.CreateMessage(ctx, storeMsg)
 		if err == nil {
 			persisted = true
+			if params.req.Surface == "native" || (effectiveConv != nil && effectiveConv.Surface == "native") {
+				targetMsgID := storeMsg.ID
+				via := "primary"
+				if params.isPrimary {
+					if params.plan != nil && params.plan.PrimaryIsDefault {
+						via = "default-agent"
+					}
+				} else {
+					via = "mention"
+					if params.primaryMessageID != "" {
+						targetMsgID = params.primaryMessageID
+					}
+				}
+				s.recordMessageRecipient(ctx, targetMsgID, agent.ID, via)
+			}
 		}
 		return err
 	}

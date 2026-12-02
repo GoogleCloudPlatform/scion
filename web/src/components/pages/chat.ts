@@ -460,6 +460,13 @@ interface V2ConversationState {
   peerId: string;
   peerKind: 'user' | 'agent';
   /**
+   * The DM peer agent's own project ID, resolved from the agent record or
+   * `peer-agent-resolved`. Kept separate from `projectId`, which for a DM is
+   * the space project inherited from the previously open view (for uploads and
+   * the members sidebar) and may belong to a different project than the peer.
+   */
+  peerProjectId?: string;
+  /**
    * Muted state of this conversation for the current user. Resolved from the
    * DM list; a DM that does not exist yet is unmuted.
    */
@@ -2030,6 +2037,16 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
+   * Note a DM list change and schedule a coalesced `/chat/dms` reload via
+   * `_dmDotsRefresh` (leading + trailing throttle) so bursts of read-state,
+   * lifecycle, or message events cannot trigger a tight refetch loop.
+   */
+  private _scheduleDMListRefresh(at: number = chatLoadClock()): void {
+    this._noteDMListChange(at);
+    this._dmDotsRefresh.schedule(at);
+  }
+
+  /**
    * The unread badge's source while this page is connected: the shared
    * `/chat/spaces` and `/chat/dms` loads, joined with any request another
    * owner (the rail's reload, loadUnreadDMPeers) started after the event.
@@ -2764,6 +2781,7 @@ export class ScionPageChat extends LitElement {
           peerName: known?.displayName || '',
           peerId: peer?.peerId || '',
           peerKind: peer?.peerKind || 'user',
+          ...(known?.projectId ? { peerProjectId: known.projectId } : {}),
           ...(!inherited && !projectId && peer?.peerKind === 'agent'
             ? { takesPeerProject: true }
             : {}),
@@ -3260,8 +3278,8 @@ export class ScionPageChat extends LitElement {
         this.v2UnreadFromIds = this.v2UnreadFromIds.filter((id) => id !== peerId);
       }
       this._localDMReadAt.set(key, Date.now());
-      this._noteDMListChange();
-      void this.loadUnreadDMPeers();
+      const eventAt = e.timeStamp > 0 ? e.timeStamp : chatLoadClock();
+      this._scheduleDMListRefresh(eventAt);
       return;
     }
 
@@ -3315,8 +3333,7 @@ export class ScionPageChat extends LitElement {
           return;
         }
         const eventAt = e.timeStamp > 0 ? e.timeStamp : chatLoadClock();
-        this._noteDMListChange(eventAt);
-        void this.loadUnreadDMPeers();
+        this._scheduleDMListRefresh(eventAt);
       }
       return;
     }
@@ -3373,8 +3390,7 @@ export class ScionPageChat extends LitElement {
         dm.peerId === peerId ? { ...dm, hasUnread: true } : dm
       );
     }
-    this._noteDMListChange();
-    void this.loadUnreadDMPeers();
+    this._scheduleDMListRefresh();
     if (this.v2UnreadFromIds.includes(peerId) || info?.muted) return;
     this.v2UnreadFromIds = [...this.v2UnreadFromIds, peerId];
   }
@@ -3542,7 +3558,8 @@ export class ScionPageChat extends LitElement {
   private handleDMLifecycle(e: Event): void {
     this._markPaletteGroupsDirty('people');
     this._markAgentDmsStale();
-    this._noteDMListChange();
+    const eventAt = e.timeStamp > 0 ? e.timeStamp : chatLoadClock();
+    this._noteDMListChange(eventAt);
 
     const detail = (e as CustomEvent).detail as Record<string, unknown> | undefined;
     const eventData = (detail?.data ?? detail) as Record<string, unknown> | undefined;
@@ -3554,7 +3571,7 @@ export class ScionPageChat extends LitElement {
     if (action === 'deleted' || action === 'archived') {
       this.v2DMList = this.v2DMList.filter((d) => d.conversationKey !== conversationKey);
     }
-    void this.loadUnreadDMPeers();
+    this._dmDotsRefresh.schedule(eventAt);
 
     const rail = this.shadowRoot?.querySelector('scion-chat-space-rail') as
       | import('../shared/chat/chat-space-rail.js').ScionChatSpaceRail
@@ -3612,10 +3629,9 @@ export class ScionPageChat extends LitElement {
     if (mode === 'direct') {
       this._markPaletteGroupsDirty('people');
       this._markAgentDmsStale();
-      this._noteDMListChange();
       const removedKeys = new Set(mutated.map((i) => i.key));
       this.v2DMList = this.v2DMList.filter((d) => !removedKeys.has(d.conversationKey));
-      void this.loadUnreadDMPeers();
+      this._scheduleDMListRefresh();
     } else {
       this._markPaletteGroupsDirty('threads');
     }
@@ -3644,9 +3660,8 @@ export class ScionPageChat extends LitElement {
     if (e.detail?.isDM) {
       this._markPaletteGroupsDirty('people');
       this._markAgentDmsStale();
-      this._noteDMListChange();
       this.v2DMList = this.v2DMList.filter((d) => d.conversationKey !== key);
-      void this.loadUnreadDMPeers();
+      this._scheduleDMListRefresh();
     } else {
       this._markPaletteGroupsDirty('threads');
     }
@@ -3666,9 +3681,8 @@ export class ScionPageChat extends LitElement {
     const key = e.detail?.conversationKey;
     if (!key) return;
     if (e.detail?.isDM) {
-      this._noteDMListChange();
       this.v2DMList = this.v2DMList.filter((d) => d.conversationKey !== key);
-      void this.loadUnreadDMPeers();
+      this._scheduleDMListRefresh();
     }
     if (this.v2Conversation?.conversationKey === key) {
       const next: V2ConversationState = {
@@ -3686,8 +3700,7 @@ export class ScionPageChat extends LitElement {
     const key = e.detail?.conversationKey;
     if (!key) return;
     if (e.detail?.isDM) {
-      this._noteDMListChange();
-      void this.loadUnreadDMPeers();
+      this._scheduleDMListRefresh();
     }
     if (this.v2Conversation?.conversationKey === key && this.v2Conversation.archivedAt) {
       const { archivedAt: _dropped, ...rest } = this.v2Conversation;
@@ -3796,8 +3809,7 @@ export class ScionPageChat extends LitElement {
         conv.isDM ? undefined : conv.projectId
       );
       if (conv.isDM) {
-        this._noteDMListChange();
-        void this.loadUnreadDMPeers();
+        this._scheduleDMListRefresh();
       } else if (rail) {
         void rail.reload();
       }
@@ -3822,8 +3834,7 @@ export class ScionPageChat extends LitElement {
         this.v2Conversation.isDM ? undefined : this.v2Conversation.projectId
       );
       if (this.v2Conversation.isDM) {
-        this._noteDMListChange();
-        void this.loadUnreadDMPeers();
+        this._scheduleDMListRefresh();
       } else if (rail) {
         void rail.reload();
       }
@@ -5171,6 +5182,7 @@ export class ScionPageChat extends LitElement {
    */
   private openStarredDM(detail: DMSelectDetail, filter: ChatMessageFilter): void {
     ++this._userNavSeq;
+    const known = detail.peerKind === 'agent' ? this.knownDMPeer(detail.peerId, 'agent') : null;
     this.v2Conversation = {
       conversationKey: detail.conversationKey,
       projectId: this.inheritedProjectId(),
@@ -5181,6 +5193,7 @@ export class ScionPageChat extends LitElement {
       peerName: detail.displayName,
       peerId: detail.peerId,
       peerKind: detail.peerKind,
+      ...(known?.projectId ? { peerProjectId: known.projectId } : {}),
     };
     this.mobilePanel = 'center';
     this.pushChatPath(
@@ -5494,6 +5507,7 @@ export class ScionPageChat extends LitElement {
     ++this._userNavSeq;
     const dmKey = this.buildDMKey(memberId, memberKind);
     if (dmKey) {
+      const known = memberKind === 'agent' ? this.knownDMPeer(memberId, 'agent') : null;
       const next: V2ConversationState = {
         conversationKey: dmKey,
         projectId: this.inheritedProjectId(),
@@ -5504,6 +5518,7 @@ export class ScionPageChat extends LitElement {
         peerName: displayName,
         peerId: memberId,
         peerKind: memberKind,
+        ...(known?.projectId ? { peerProjectId: known.projectId } : {}),
       };
       if (meta?.conversationId) next.conversationId = meta.conversationId;
       if (meta?.archivedAt) next.archivedAt = meta.archivedAt;
@@ -5666,12 +5681,16 @@ export class ScionPageChat extends LitElement {
     const named = conv.peerName !== (conv.peerId || detail.agentId) ? conv.peerName : '';
     const peerName = named || detail.name || conv.peerName;
     const takeProject = !!conv.takesPeerProject && !!detail.projectId;
-    if (peerName === conv.peerName && !takeProject) return;
+    const nextPeerProjectId = detail.projectId || conv.peerProjectId || '';
+    const peerProjectChanged =
+      !!nextPeerProjectId && nextPeerProjectId !== (conv.peerProjectId || '');
+    if (peerName === conv.peerName && !takeProject && !peerProjectChanged) return;
     this.v2Conversation = {
       ...conv,
       peerName,
       peerId: conv.peerId || detail.agentId,
       peerKind: 'agent',
+      ...(nextPeerProjectId ? { peerProjectId: nextPeerProjectId } : {}),
       ...(takeProject ? { projectId: detail.projectId, takesPeerProject: false } : {}),
     };
     if (peerName !== conv.peerName) dispatchPageTitle(this, peerName, 'Chat');
@@ -7199,21 +7218,24 @@ export class ScionPageChat extends LitElement {
   }
 
   /** Look up the project slug for an agent (DM peer or thread default agent). */
-  private getAgentProjectSlug(peerId: string): string {
-    // First, check if the agent member has a projectId and resolve its slug
-    const agent = peerId ? this.v2AgentMembers.find((a) => a.id === peerId) : undefined;
-    if (agent?.projectId) {
-      const slug = this._projectIdToSlug.get(agent.projectId);
+  private getAgentProjectSlug(
+    peerId: string,
+    conv: V2ConversationState | null = this.v2Conversation
+  ): string {
+    const projectId = this.getAgentProjectId(peerId, conv);
+    if (projectId) {
+      const slug = this._projectIdToSlug.get(projectId);
       if (slug) return slug;
     }
 
-    // Fallback: derive from the current conversation
-    if (this.v2Conversation?.projectId) {
-      const slug = this._projectIdToSlug.get(this.v2Conversation.projectId);
-      if (slug) return slug;
+    // For a DM, never fall back to the inherited conversation's project or a
+    // single-project guess — show nothing until the peer's own project is known.
+    if (conv?.isDM) {
+      return '';
     }
-    if (this.v2Conversation?.projectSlug) {
-      return this.v2Conversation.projectSlug;
+
+    if (conv?.projectSlug) {
+      return conv.projectSlug;
     }
     // Fallback: check if we have a single project
     if (this._projectIdToSlug.size === 1) {
@@ -7223,10 +7245,29 @@ export class ScionPageChat extends LitElement {
   }
 
   /** Look up the project ID for an agent (DM peer or thread default agent). */
-  private getAgentProjectId(peerId: string): string {
-    const agent = peerId ? this.v2AgentMembers.find((a) => a.id === peerId) : undefined;
-    if (agent?.projectId) return agent.projectId;
-    return this.v2Conversation?.projectId || '';
+  private getAgentProjectId(
+    peerId: string,
+    conv: V2ConversationState | null = this.v2Conversation
+  ): string {
+    if (peerId) {
+      const agent = this.v2AgentMembers.find((a) => a.id === peerId);
+      if (agent?.projectId) return agent.projectId;
+      const liveAgent = stateManager.getAgent(peerId);
+      if (liveAgent?.projectId) return liveAgent.projectId;
+      const hub = agentStore.peek(HUB_AGENTS_QUERY);
+      const hubAgent = hub ? agentIndexOf(hub).get(peerId) : undefined;
+      if (hubAgent?.projectId) return hubAgent.projectId;
+      if (conv?.isDM && conv.peerKind === 'agent' && conv.peerId === peerId && conv.peerProjectId) {
+        return conv.peerProjectId;
+      }
+    }
+    // For a DM, `conv.projectId` is the inherited space/sidebar project (which
+    // may belong to the previously open conversation), so never fall back to it
+    // when the peer agent's own project has not resolved yet.
+    if (conv && !conv.isDM) {
+      return conv.projectId || '';
+    }
+    return '';
   }
 
   /**
@@ -7271,9 +7312,12 @@ export class ScionPageChat extends LitElement {
    * the thread header (when the thread has a default agent). Graph link is
    * omitted when the agent's project can't be resolved.
    */
-  private renderAgentToolbarButtons(agentId: string): TemplateResult | typeof nothing {
+  private renderAgentToolbarButtons(
+    agentId: string,
+    conv: V2ConversationState | null = this.v2Conversation
+  ): TemplateResult | typeof nothing {
     if (!agentId) return nothing;
-    const projectId = this.getAgentProjectId(agentId);
+    const projectId = this.getAgentProjectId(agentId, conv);
     return html`
       <sl-tooltip content="Open terminal">
         <sl-icon-button
@@ -7549,15 +7593,15 @@ export class ScionPageChat extends LitElement {
       agentId = conv.peerId || '';
       agent = agentId ? this.v2AgentMembers.find((a) => a.id === agentId) : undefined;
       agentName = conv.peerName;
-      projectId = this.getAgentProjectId(agentId);
-      projectSlug = agentId ? this.getAgentProjectSlug(agentId) : '';
+      projectId = this.getAgentProjectId(agentId, conv);
+      projectSlug = agentId ? this.getAgentProjectSlug(agentId, conv) : '';
       if (!agentName && !projectSlug) return nothing;
     } else if (!conv.isDM && conv.defaultAgent) {
       agent = this.findDefaultAgentMember(conv.defaultAgent);
       agentId = agent?.id || '';
       agentName = this.resolveDefaultAgentName(conv.defaultAgent);
-      projectId = this.getAgentProjectId(agentId);
-      projectSlug = this.getAgentProjectSlug(agentId);
+      projectId = this.getAgentProjectId(agentId, conv);
+      projectSlug = this.getAgentProjectSlug(agentId, conv);
     } else {
       return nothing;
     }
@@ -7653,10 +7697,10 @@ export class ScionPageChat extends LitElement {
         <div class="header-actions">
           <span class="header-secondary">
             ${conv.isDM && conv.peerKind === 'agent' && conv.peerId
-              ? this.renderAgentToolbarButtons(conv.peerId)
+              ? this.renderAgentToolbarButtons(conv.peerId, conv)
               : nothing}
             ${!conv.isDM && conv.defaultAgent
-              ? this.renderAgentToolbarButtons(this.resolveDefaultAgentId(conv.defaultAgent))
+              ? this.renderAgentToolbarButtons(this.resolveDefaultAgentId(conv.defaultAgent), conv)
               : nothing}
             <sl-tooltip
               class="density-toggle"
@@ -7700,25 +7744,55 @@ export class ScionPageChat extends LitElement {
                   </sl-dropdown>
                 `
               : nothing}
-            <sl-dropdown>
-              <sl-tooltip content="Export conversation" slot="trigger">
-                <sl-icon-button name="download" label="Export conversation"></sl-icon-button>
-              </sl-tooltip>
-              <sl-menu>
-                <sl-menu-item @click=${() => this.exportMarkdown()}>
-                  <sl-icon slot="prefix" name="filetype-md"></sl-icon>
-                  Download as Markdown
-                </sl-menu-item>
-                <sl-menu-item @click=${() => this.exportPrint()}>
-                  <sl-icon slot="prefix" name="printer"></sl-icon>
-                  Print / Save as PDF
-                </sl-menu-item>
-                <sl-menu-item @click=${() => void this.exportClipboard()}>
-                  <sl-icon slot="prefix" name="clipboard"></sl-icon>
-                  Copy to clipboard
-                </sl-menu-item>
-              </sl-menu>
-            </sl-dropdown>
+            <sl-tooltip content="Export conversation">
+              <sl-dropdown
+                placement="bottom-end"
+                @sl-show=${(e: Event): void => {
+                  if (e.target !== e.currentTarget) return;
+                  const parent = (e.currentTarget as HTMLElement).parentElement;
+                  if (parent?.localName === 'sl-tooltip') {
+                    const tip = parent as HTMLElement & {
+                      disabled: boolean;
+                      hide?: () => Promise<void>;
+                    };
+                    tip.disabled = true;
+                    void tip.hide?.();
+                  }
+                }}
+                @sl-hide=${(e: Event): void => {
+                  if (e.target !== e.currentTarget) return;
+                  const parent = (e.currentTarget as HTMLElement).parentElement;
+                  if (parent?.localName === 'sl-tooltip') {
+                    const tip = parent as HTMLElement & {
+                      disabled: boolean;
+                      open: boolean;
+                    };
+                    tip.disabled = false;
+                    tip.open = false;
+                  }
+                }}
+              >
+                <sl-icon-button
+                  slot="trigger"
+                  name="download"
+                  label="Export conversation"
+                ></sl-icon-button>
+                <sl-menu>
+                  <sl-menu-item @click=${() => this.exportMarkdown()}>
+                    <sl-icon slot="prefix" name="filetype-md"></sl-icon>
+                    Download as Markdown
+                  </sl-menu-item>
+                  <sl-menu-item @click=${() => this.exportPrint()}>
+                    <sl-icon slot="prefix" name="printer"></sl-icon>
+                    Print / Save as PDF
+                  </sl-menu-item>
+                  <sl-menu-item @click=${() => void this.exportClipboard()}>
+                    <sl-icon slot="prefix" name="clipboard"></sl-icon>
+                    Copy to clipboard
+                  </sl-menu-item>
+                </sl-menu>
+              </sl-dropdown>
+            </sl-tooltip>
           </span>
           ${this.headerShowsOpenDecisions(conv)
             ? html`<scion-chat-open-decisions
@@ -7992,7 +8066,7 @@ export class ScionPageChat extends LitElement {
     let count = 3; // export, search, members
     if (this.headerShowsOpenDecisions(conv)) count += 1; // open decisions
     if (this.headerShowsStars(conv)) count += 1; // starred messages
-    if (agentId) count += this.getAgentProjectId(agentId) ? 2 : 1; // terminal, graph
+    if (agentId) count += this.getAgentProjectId(agentId, conv) ? 2 : 1; // terminal, graph
     if (!this.isMobileLayout) count += 1; // density
     if (conv.isDM && conv.peerKind === 'agent') count += 1; // promote
     if (conv.isDM) count += 1; // mute
@@ -8035,7 +8109,7 @@ export class ScionPageChat extends LitElement {
         run: () => openTerminal(agentId),
         href: terminalHref(agentId),
       });
-      const agentProjectId = this.getAgentProjectId(agentId);
+      const agentProjectId = this.getAgentProjectId(agentId, conv);
       if (agentProjectId) {
         actions.push({
           id: 'graph',

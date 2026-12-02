@@ -145,11 +145,11 @@ export class ScionArtifactMarkdownFrame extends LitElement {
         this.critic === 'clean' || this.critic === 'accept'
           ? projectCritic(this.content, this.critic)
           : this.content;
-      const clean = renderer.render(source, {
+      const fragment = renderer.renderInertFragment(source, {
         criticMarks: this.critic === 'marks',
         criticAuthor: this.noteAuthor,
       });
-      const body = rewriteImages(clean, {
+      const body = rewriteImages(fragment, {
         id: this.artifactId,
         seq: this.seq,
         entryPath: this.entryPath,

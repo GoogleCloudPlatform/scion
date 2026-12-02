@@ -28,6 +28,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -471,11 +472,78 @@ func readBoundedCreateAgentRequest(
 		return false
 	}
 
-	if err := json.NewDecoder(bytes.NewReader(buf.Bytes())).Decode(dst); err != nil {
+	bodyBytes, err := normalizeCreateAgentThinkingLevel(buf.Bytes())
+	if err != nil {
+		BadRequest(w, err.Error())
+		return false
+	}
+
+	if err := json.NewDecoder(bytes.NewReader(bodyBytes)).Decode(dst); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
 		return false
 	}
 	return true
+}
+
+// findJSONObjectKey locates target in m, preferring an exact match and falling
+// back to a case-insensitive match (matching encoding/json struct decoding).
+func findJSONObjectKey(m map[string]json.RawMessage, target string) (string, bool) {
+	if _, ok := m[target]; ok {
+		return target, true
+	}
+	for k := range m {
+		if strings.EqualFold(k, target) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+// normalizeCreateAgentThinkingLevel rewrites a string config.thinking_level
+// shorthand ("low", "medium", "high", "max", case-insensitive) into its
+// integer value before decoding CreateAgentRequest (ptone/scion#3461).
+// Non-string values (integers, null, etc.) are left untouched so existing
+// decoding and 0-100 range checks behave identically.
+func normalizeCreateAgentThinkingLevel(raw []byte) ([]byte, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return raw, nil
+	}
+	cfgKey, ok := findJSONObjectKey(top, "config")
+	if !ok {
+		return raw, nil
+	}
+	cfgTrimmed := bytes.TrimSpace(top[cfgKey])
+	if len(cfgTrimmed) == 0 || cfgTrimmed[0] != '{' {
+		return raw, nil
+	}
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal(cfgTrimmed, &cfg); err != nil || cfg == nil {
+		return raw, nil
+	}
+	tlKey, ok := findJSONObjectKey(cfg, "thinking_level")
+	if !ok {
+		return raw, nil
+	}
+	tlTrimmed := bytes.TrimSpace(cfg[tlKey])
+	if len(tlTrimmed) == 0 || tlTrimmed[0] != '"' {
+		return raw, nil
+	}
+	var rawName string
+	if err := json.Unmarshal(tlTrimmed, &rawName); err != nil {
+		return raw, nil
+	}
+	level, ok := api.ParseThinkingLevelName(rawName)
+	if !ok {
+		return nil, fmt.Errorf("invalid thinking_level %q: must be an integer from %d to %d or one of %s", rawName, api.ThinkingLevelMin, api.ThinkingLevelMax, api.ThinkingLevelAcceptedNames)
+	}
+	cfg[tlKey] = json.RawMessage(strconv.Itoa(level))
+	rewrittenCfg, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	top[cfgKey] = rewrittenCfg
+	return json.Marshal(top)
 }
 
 // readBoundedAgentJSON caps r.Body with http.MaxBytesReader and decodes JSON
@@ -581,6 +649,13 @@ type GCPIdentityAssignment struct {
 type CreateAgentResponse struct {
 	Agent    *store.Agent `json:"agent"`
 	Warnings []string     `json:"warnings,omitempty"`
+	// Provisioned reports whether the runtime broker provisioned the agent on
+	// a provision-only create (ptone/scion#2876). True when provisioning
+	// succeeded, false when the agent record was kept after a broker
+	// provisioning failure (which also adds an api.ProvisionFailedWarningPrefix
+	// warning), and nil when not applicable (full create/start, workspace
+	// bootstrap, or older hubs).
+	Provisioned *bool `json:"provisioned,omitempty"`
 	// AlreadyRunning is true when an explicit resume request targeted an agent
 	// that was already running (for example, auto-woken before the user ran
 	// `scion resume`); no broker dispatch or state mutation occurred.
@@ -2194,6 +2269,9 @@ func (s *Server) createAgentInProject(
 	var parentRole AgentRole     // empty for user-created agents; set in agent-caller branch
 	var parentMessageMode string // parent's message_mode for inheritance (D10)
 	var parentGitHubTokenPref string
+	var agentRoleSource string
+	var roleLadder string
+	var tokenSource string
 	requestedRole := AgentRole(req.AgentRole)
 
 	// Read project max agent role from annotations (default: full)
@@ -2233,6 +2311,12 @@ func (s *Server) createAgentInProject(
 		}
 		if parentUsesInst {
 			parentGitHubTokenPref = DispatchAgentGitHubTokenInstallation
+			roleLadder = roleLadderInstallation
+			tokenSource = tokenSourceParentPreference
+		}
+		effectiveMax := projectMax
+		if parentUsesInst {
+			effectiveMax = s.effectiveMaxAgentRole(project)
 		}
 
 		// Log the parent role for audit trail
@@ -2241,10 +2325,21 @@ func (s *Server) createAgentInProject(
 			"parent_role", parentRole,
 			"requested_role", requestedRole,
 			"project_max", projectMax,
+			"effective_max", effectiveMax,
 		)
 
 		if requestedRole == "" {
-			requestedRole = parentRole // default: inherit parent's role
+			if parentUsesInst {
+				// ptone/scion#10515 L-2: interactive sub-agent creation by an
+				// installation-preference parent uses the installation ladder
+				// for defaulted roles without ever raising above parentRole.
+				requestedRole = minRole(parentRole, s.projectDefaultInstallationAgentRole(project))
+				agentRoleSource = AgentRoleSourceInstallationDefault
+			} else {
+				requestedRole = parentRole // default: inherit parent's role
+			}
+		} else if parentUsesInst {
+			agentRoleSource = AgentRoleSourceExplicit
 		}
 
 		// Enforce no-escalation: sub-agent role cannot exceed parent's role.
@@ -2256,8 +2351,14 @@ func (s *Server) createAgentInProject(
 					req.AgentRole, parentRole), nil)
 			return
 		}
+		if parentUsesInst && req.AgentRole != "" && CompareRoles(AgentRole(req.AgentRole), effectiveMax) > 0 {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				fmt.Sprintf("Cannot grant agent role %q: maximum agent role is %q",
+					req.AgentRole, effectiveMax), nil)
+			return
+		}
 
-		effectiveRole = minRole(requestedRole, parentRole, projectMax)
+		effectiveRole = minRole(requestedRole, parentRole, effectiveMax)
 	} else if userIdent := GetUserIdentityFromContext(ctx); userIdent != nil {
 		// User caller: project max is the creation-time limiter.
 		// The live delegation ceiling (Phase 1G) handles user authority bounding
@@ -3240,10 +3341,28 @@ func (s *Server) createAgentInProject(
 		CanDelegateReason: delegateDecision.Reason,
 		AfterSummary:      createAuditAfterSummaryWithSecrets(validatedSecrets),
 	}
-	if agent.AppliedConfig != nil && agent.AppliedConfig.GitHubTokenPreference != "" {
-		if summaryBytes, mErr := json.Marshal(map[string]string{
-			"github_token_preference": agent.AppliedConfig.GitHubTokenPreference,
-		}); mErr == nil {
+	if (agent.AppliedConfig != nil && agent.AppliedConfig.GitHubTokenPreference != "") ||
+		agentRoleSource != "" || roleLadder != "" || tokenSource != "" {
+		summary := map[string]any{}
+		if createAudit.AfterSummary != "" {
+			_ = json.Unmarshal([]byte(createAudit.AfterSummary), &summary)
+		}
+		if agent.AppliedConfig != nil && agent.AppliedConfig.GitHubTokenPreference != "" {
+			summary["github_token_preference"] = agent.AppliedConfig.GitHubTokenPreference
+		}
+		if effectiveRole != "" {
+			summary["agent_role"] = string(effectiveRole)
+		}
+		if agentRoleSource != "" {
+			summary["agent_role_source"] = agentRoleSource
+		}
+		if roleLadder != "" {
+			summary["role_ladder"] = roleLadder
+		}
+		if tokenSource != "" {
+			summary["token_source"] = tokenSource
+		}
+		if summaryBytes, mErr := json.Marshal(summary); mErr == nil {
 			createAudit.AfterSummary = string(summaryBytes)
 		}
 	}
@@ -3633,6 +3752,7 @@ func (s *Server) createAgentInProject(
 	// asynchronous launch; the launch then reports back to the hub, which
 	// handles a delete that won the race (see compensateLandedRun).
 	acceptedLaunch := false
+	var provisioned *bool
 	if dispatcher := s.GetDispatcher(); dispatcher != nil {
 		// A create is a start, unless it only provisions. A create-and-start
 		// runs under a start claim (createUnderClaim), which records run
@@ -3903,7 +4023,11 @@ func (s *Server) createAgentInProject(
 				// hub's coded message, not the raw broker body
 				// (ptone/scion#4024).
 				warnings = append(warnings, api.ProvisionFailedWarningPrefix+dispatchFailureTextWithDefaultTier(err, defaultIdentityTier, defaultIdentityMode))
+				v := false
+				provisioned = &v
 			} else {
+				v := true
+				provisioned = &v
 				agent.Phase = string(state.PhaseCreated)
 				if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
 					warnings = append(warnings, "Failed to update agent phase: "+err.Error())
@@ -3950,6 +4074,7 @@ func (s *Server) createAgentInProject(
 	writeJSON(w, http.StatusCreated, CreateAgentResponse{
 		Agent:             redactedAgentCopy(ctx, s, agent),
 		Warnings:          append(warnings, dispatchWarns.Warnings()...),
+		Provisioned:       provisioned,
 		TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
 	})
 }
@@ -4231,7 +4356,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 	envFilters := envScopeFilters(agent, s.HubID())
 	// An owner's user row the owner material chain rule withholds at start
 	// neither labels a key "user" or "secret" nor counts as stored (decided
-	// without a report; start_owner_material_chain.go). The check decides
+	// without a report; authz_owner_material_chain.go). The check decides
 	// the agent's chain once for the whole response.
 	ownerRows := newOwnerChainCheck(s.authzService, agent)
 
@@ -4758,6 +4883,7 @@ func (s *Server) enrichAgents(ctx context.Context, agents []store.Agent) {
 	// the compact view read the items built here, so the redaction is
 	// upstream of toCompact.
 	seesDeletionDetail := callerSeesDeletionDetail(ctx)
+	holdDetailByProject := make(map[string]bool)
 	// The `suspension` view (ptone/scion#3433), one hold read per project.
 	suspensions := s.agentSuspensionViews(ctx, agents)
 	for i := range agents {
@@ -4765,7 +4891,7 @@ func (s *Server) enrichAgents(ctx context.Context, agents []store.Agent) {
 		// The client-facing `launch` view (design §3.2), computed fresh per response.
 		agents[i].Launch = store.ComputeAgentLaunch(&agents[i], now)
 		// The client-facing `deletion` view (design ptone/scion#2483 §2.2).
-		agents[i].Deletion = deletionViewForCaller(&agents[i], now, seesDeletionDetail)
+		agents[i].Deletion = s.agentDeletionViewForCaller(ctx, &agents[i], now, seesDeletionDetail, holdDetailByProject)
 		agents[i].ProvisionedOnly = store.ComputeAgentProvisionedOnly(&agents[i])
 		// The read-only pinned placement view (flat Runtime Brokers).
 		agents[i].PinnedRuntimeTarget = store.ComputeAgentPinnedRuntimeTarget(&agents[i])
@@ -4816,6 +4942,22 @@ func (s *Server) enrichAgentRuntime(ctx context.Context, agent *store.Agent) {
 	}
 }
 
+// enrichAgentProjectSlug fills agent.ProjectSlug from the project record when
+// none is set. Like enrichAgentRuntime, it is for raw (otherwise unenriched)
+// reads published as SSE events (ptone/scion#3083), since ProjectSlug is not
+// persisted on the agent row.
+func (s *Server) enrichAgentProjectSlug(ctx context.Context, agent *store.Agent) {
+	if agent == nil || agent.ProjectSlug != "" || agent.ProjectID == "" {
+		return
+	}
+	p, err := s.store.GetProject(ctx, agent.ProjectID)
+	if err != nil {
+		s.agentLifecycleLog.Debug("failed to get project for slug enrichment", "agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
+		return
+	}
+	agent.ProjectSlug = p.Slug
+}
+
 // enrichAgent populates Project, ProjectSlug and RuntimeBrokerName fields for a single agent.
 // project and broker parameters are optional pre-fetched values to avoid redundant lookups.
 func (s *Server) enrichAgent(ctx context.Context, agent *store.Agent, project *store.Project, broker *store.RuntimeBroker) {
@@ -4830,7 +4972,7 @@ func (s *Server) enrichAgent(ctx context.Context, agent *store.Agent, project *s
 	agent.Launch = store.ComputeAgentLaunch(agent, now)
 	// The client-facing `deletion` view (design ptone/scion#2483 §2.2),
 	// with its detail fields for platform admins only (ptone/scion#3122).
-	agent.Deletion = deletionViewForCaller(agent, now, callerSeesDeletionDetail(ctx))
+	agent.Deletion = s.agentDeletionViewForCaller(ctx, agent, now, callerSeesDeletionDetail(ctx))
 	agent.ProvisionedOnly = store.ComputeAgentProvisionedOnly(agent)
 	// The read-only pinned placement view (flat Runtime Brokers).
 	agent.PinnedRuntimeTarget = store.ComputeAgentPinnedRuntimeTarget(agent)
@@ -5426,6 +5568,10 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 	// authenticated caller could rename, relabel and rewrite the config of any
 	// agent on the hub, including its GCP identity.
 	if !s.authorize(w, r, agentResource(agent), ActionUpdate) {
+		return
+	}
+	if agent.IsUnderCaptureHold() {
+		deleteInProgressRefusal(agent.ID).write(w)
 		return
 	}
 
@@ -6517,12 +6663,19 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 	}
 
 	for attempt := 0; ; attempt++ {
-		// Idempotency: an already-deleted agent returns 204.
+		// Idempotency: an already-deleted agent returns 204, except when
+		// force=true targets a soft-deleted row whose retained-files purge is
+		// under trajectory capture custody hold (P6.2 R3b/N2).
 		if !agent.DeletedAt.IsZero() {
+			if params.force && agent.IsUnderCaptureHold() {
+				s.forceDeletePurgeHeldAgent(w, r, identity, agent, query.Get("reason"))
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		// A live delete: join it rather than starting a second one.
+		// A live delete: join it rather than starting a second one. Never write
+		// a force_delete audit/gap pair here because no forced dispatch is made.
 		if deletionActive(agent) {
 			s.joinAgentDeletion(w, r, agent.ID, agent.DeletionClaim, deadline, isAdmin)
 			return
@@ -6539,6 +6692,27 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 
+		// Tokenomics P6.2 H4/O5/R1: check project.trajectory.force_delete before
+		// claiming whenever force=true targets an agent already under capture
+		// hold (regardless of deleteFiles), or a non-held agent whose delete
+		// removes files under custody hold. Audit and gap rows are written only
+		// after the claim succeeds so no false gap is recorded on a lost race,
+		// soft-deleted 204, or live-delete join (R3).
+		retention, retainFiles := s.softDeleteSettings()
+		wouldSoft := retention > 0 && !params.force && !params.hard && !agent.IsIncompleteCreate()
+		preRemovesFiles := api.DeleteRemovesAgentFiles(params.deleteFiles, wouldSoft, retainFiles, false, false)
+		if params.force && (agent.IsUnderCaptureHold() || (preRemovesFiles && s.shouldCaptureHold(ctx, agent, false))) {
+			if !s.authorizeTrajectoryForceDelete(ctx, identity, agent) {
+				writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
+					"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
+					map[string]interface{}{
+						"agentId":   agent.ID,
+						"projectId": agent.ProjectID,
+					})
+				return
+			}
+		}
+
 		// Verify the broker is reachable before claiming, to avoid orphaned
 		// containers. Force bypasses this so stuck agents can always be
 		// cleaned up; managed agents have no broker; a created row with no
@@ -6549,6 +6723,18 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 		finalizing := agent.DeletionState == store.DeletionStateFinalizing
 		if !isManagedAgentRuntime(agent.Runtime) && !deleteSkipsBrokerCheck(agent) && !finalizing && !params.force && !s.checkBrokerAvailability(w, r, agent) {
 			return
+		}
+		// Tokenomics P6.2 rollout-skew guard (ptone/scion#10610): before
+		// claiming a non-forced delete that would send captureHold=true to a
+		// runtime broker, verify the broker advertises Capabilities.CaptureHold.
+		// An older broker ignores captureHold and deletes files without holding.
+		if !isManagedAgentRuntime(agent.Runtime) && !deleteSkipsBrokerCheck(agent) && !finalizing && !params.force && preRemovesFiles && s.shouldCaptureHold(ctx, agent, false) {
+			if err := s.checkBrokerCaptureHoldCapability(ctx, agent); err != nil {
+				if !writeRuntimeTargetRefusal(w, err) {
+					writeErrorFromErr(w, err, "")
+				}
+				return
+			}
 		}
 
 		plan, err := s.claimAgentDeletion(ctx, agent.ID, params)
@@ -6561,6 +6747,28 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 		if plan != nil {
+			planRemovesFiles := api.DeleteRemovesAgentFiles(plan.req.DeleteFiles, plan.req.Soft, plan.req.Soft && !plan.req.DeleteFiles, false, false)
+			if plan.req.Force && !plan.skipDispatch && (plan.wasHeld || (planRemovesFiles && s.shouldCaptureHold(ctx, plan.snapshot, false))) {
+				if !s.authorizeTrajectoryForceDelete(ctx, identity, plan.snapshot) {
+					s.restoreClaimedDeletionAfterForceGateFailure(ctx, plan)
+					writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
+						"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
+						map[string]interface{}{
+							"agentId":   plan.snapshot.ID,
+							"projectId": plan.snapshot.ProjectID,
+						})
+					return
+				}
+				if err := s.recordTrajectoryForceDeleteAuditAndGap(ctx, plan.snapshot, query.Get("reason")); err != nil {
+					s.restoreClaimedDeletionAfterForceGateFailure(ctx, plan)
+					s.agentLifecycleLog.Error("agent force_delete: failed to record audit/gap rows before dispatch",
+						"agent_id", plan.snapshot.ID, "project_id", plan.snapshot.ProjectID, "error", err)
+					writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+						"Failed to record trajectory force-delete audit", nil)
+					return
+				}
+				plan.forceAuditWritten = true
+			}
 			s.events.PublishAgentStatus(ctx, plan.snapshot)
 			done := s.runAgentDeletion(ctx, plan)
 			s.awaitAgentDeletion(w, r, plan, done, deadline, isAdmin)
@@ -6602,13 +6810,15 @@ func (s *Server) awaitAgentDeletion(w http.ResponseWriter, r *http.Request, plan
 		switch out.kind {
 		case deletionOutcomeDeleted:
 			w.WriteHeader(http.StatusNoContent)
+		case deletionOutcomeHeld:
+			s.writeDeleteAccepted(w, r.Context(), plan.snapshot.ID, isAdmin)
 		case deletionOutcomeFailed:
 			writeDeletionFailureWithRefusal(w, plan.snapshot.ID, out.code, out.message, out.retryAfter, out.refusal, isAdmin)
 		default: // lost: someone else holds the row now
 			s.joinAgentDeletion(w, r, plan.snapshot.ID, plan.claim, deadline, isAdmin)
 		}
 	case <-timer.C:
-		s.writeDeleteAccepted(w, plan.snapshot.ID, isAdmin)
+		s.writeDeleteAccepted(w, r.Context(), plan.snapshot.ID, isAdmin)
 	case <-r.Context().Done():
 		// The client went away; the engine keeps running detached.
 	}
@@ -7573,6 +7783,10 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 	case se.StatusCode == http.StatusBadRequest && code == hostedguard.ErrorCode:
 		// A hosted broker refused member-written config. The broker's
 		// text names the field and entry only, never a host path or value.
+	case se.StatusCode == http.StatusBadRequest && code == api.LaunchCodeAgentPolicyRefused:
+		// A broker policy refused the start (operator agent_policy or
+		// host-networking metadata policy). The broker's text is fixed or
+		// bounded public text, never a host path or raw runtime error.
 	case se.StatusCode == http.StatusPreconditionFailed && code == api.BrokerErrCodeUnsupportedCapability:
 	case se.StatusCode == http.StatusUnprocessableEntity && code == harnessConfigUnusableErrorCode:
 	case se.StatusCode == http.StatusUnprocessableEntity && code == storageMigrationRequiredErrorCode:

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,7 @@ type session struct {
 	cancel context.CancelFunc
 
 	done     chan struct{}
+	readDone chan struct{} // closed when readLoop returns
 	failOnce sync.Once
 	errMu    sync.Mutex
 	err      error
@@ -108,6 +110,7 @@ func newSession(cfg Config, conn transport.Conn, isDialer bool) *session {
 		isDialer:    isDialer,
 		sched:       newScheduler(cfg.BufferBudget),
 		done:        make(chan struct{}),
+		readDone:    make(chan struct{}),
 		openLock:    make(chan struct{}, 1),
 		streams:     map[uint32]*stream{},
 		goAwayRecv:  make(chan struct{}),
@@ -684,6 +687,19 @@ func (s *session) writeLoop() {
 				err = s.conn.WriteFrame(b)
 				t.Stop()
 				if err != nil {
+					// When the transport is already closed (for example, the
+					// peer finished draining and closed the connection while we
+					// were writing a Pong), let readLoop finish draining any
+					// frames the peer wrote before closing (such as a final
+					// RpcResponse and GoAway) before ending the session. For
+					// other write errors (e.g. ErrFrameTooLarge) the peer has
+					// not closed, so fail immediately so readLoop unblocks.
+					if errors.Is(err, transport.ErrClosed) || errors.Is(err, net.ErrClosed) {
+						select {
+						case <-s.readDone:
+						case <-s.done:
+						}
+					}
 					s.fail(s.transportErr("write", err))
 					return
 				}
@@ -716,6 +732,7 @@ func (s *session) transportErr(op string, err error) error {
 // ---------------------------------------------------------------- reader
 
 func (s *session) readLoop() {
+	defer close(s.readDone)
 	for {
 		b, err := s.conn.ReadFrame()
 		if err != nil {

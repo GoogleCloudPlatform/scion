@@ -413,7 +413,8 @@ func (c *client) reresolve(ctx context.Context) (Credential, error) {
 		}
 		return Credential{}, c.restError(ctx, err, "checking the credential")
 	}
-	if cred.Kind != c.id.Kind || user.ID != c.id.Subject {
+	next := c.identityFor(cred, user)
+	if next.Kind != c.id.Kind || next.Subject != c.id.Subject {
 		return Credential{}, Errorf(ExitCredential, "the credential for %s now belongs to a different identity; refusing to mix identities in one process (run the command again)", ep)
 	}
 	return cred, nil

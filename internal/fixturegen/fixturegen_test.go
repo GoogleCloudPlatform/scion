@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 131
+const expectedTableCount = 133
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -225,6 +225,15 @@ func TestFixtureLoadable(t *testing.T) {
 	assert.Equal(t, "b2000000-0000-0000-0000-000000000001", msgDecs.Items[1].ID)
 	assert.Empty(t, msgDecs.Items[1].MessageID)
 
+	ruleProp, err := composite.GetRuleProposal(ctx, "b3000000-0000-0000-0000-000000000001")
+	require.NoError(t, err, "rule_proposals fixture row must be readable via CompositeStore")
+	assert.Equal(t, store.RuleProposalConsumerTrigger, ruleProp.Consumer)
+	assert.Equal(t, store.RuleProposalVerbCreate, ruleProp.Verb)
+	assert.Equal(t, store.RuleProposalStatusPending, ruleProp.Status)
+	assert.Equal(t, store.ComputeRuleProposalDigest([]byte(ruleProp.Content)), ruleProp.ContentDigest)
+	assert.Nil(t, ruleProp.TargetID)
+	assert.Nil(t, ruleProp.BaseRevision)
+
 	// The agent_delivery_holds marker and awaiting_session message row
 	// (ptone/scion#7881) must decode through the real store adapters.
 	hasDeliveryHold, err := composite.HasAgentDeliveryHold(ctx, agentID)
@@ -245,6 +254,11 @@ func TestFixtureLoadable(t *testing.T) {
 	ep, err := composite.GetWebhookEndpoint(ctx, webhookEndpointID)
 	require.NoError(t, err, "webhook_endpoints fixture row must be readable via TriggerStore")
 	assert.Equal(t, "fixture-webhook", ep.Name)
+
+	jiraSA, err := composite.GetJiraServiceAccount(ctx, "9d000000-0000-0000-0000-000000000001")
+	require.NoError(t, err, "jira_service_accounts fixture row must be readable via JiraServiceAccountStore")
+	assert.Equal(t, "eng-agents", jiraSA.Name)
+	assert.Equal(t, store.JiraASAStateOK, jiraSA.Status.State)
 
 	tr, err := composite.GetTrigger(ctx, triggerID)
 	require.NoError(t, err, "triggers fixture row must be readable via TriggerStore")

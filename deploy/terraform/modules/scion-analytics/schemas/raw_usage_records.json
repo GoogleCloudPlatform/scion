@@ -1,0 +1,284 @@
+[
+  {
+    "name": "schema_version",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "L1 usage_records schema version."
+  },
+  {
+    "name": "harness",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Harness identifier."
+  },
+  {
+    "name": "parser_version",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Trajectory converter parser version (e.g. claude-1)."
+  },
+  {
+    "name": "session_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Harness-native session identifier."
+  },
+  {
+    "name": "dedupe_key",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Per-run deterministic deduplication key."
+  },
+  {
+    "name": "native_request_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hashed harness-native request identifier (rid1:<sha256>)."
+  },
+  {
+    "name": "event_ts",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "RFC3339/RFC3339Nano timestamp when the model call occurred (stored as STRING in raw; parsed in curated)."
+  },
+  {
+    "name": "capture_ts",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "RFC3339Nano timestamp of the newest committed segment in the snapshot (stored as STRING in raw; parsed in curated)."
+  },
+  {
+    "name": "model",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Model identifier reported by the harness."
+  },
+  {
+    "name": "model_source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Provenance of the model field."
+  },
+  {
+    "name": "service_tier",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Provider service tier (e.g. priority, flex), when reported."
+  },
+  {
+    "name": "status",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Call outcome status (ok or error)."
+  },
+  {
+    "name": "calls",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Number of API calls represented by this record."
+  },
+  {
+    "name": "input",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Non-cached input token count."
+  },
+  {
+    "name": "output",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Output token count."
+  },
+  {
+    "name": "cache_read",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Cache-read input token count."
+  },
+  {
+    "name": "cache_write",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Default/5m cache-write input token count."
+  },
+  {
+    "name": "cache_write_1h",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "1-hour TTL cache-write input token count."
+  },
+  {
+    "name": "reasoning",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Reasoning/thinking token count."
+  },
+  {
+    "name": "context_input_total",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Derived total input context tokens (input + cache_read + cache_write)."
+  },
+  {
+    "name": "input_derivation",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "How input token counts were derived."
+  },
+  {
+    "name": "token_status",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Token accounting completeness status."
+  },
+  {
+    "name": "reported_cost_micros",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Provider-reported cost in micro-units of reported_cost_currency."
+  },
+  {
+    "name": "reported_cost_currency",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "ISO currency code for reported_cost_micros."
+  },
+  {
+    "name": "reported_cost_source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Provenance of the provider-reported cost."
+  },
+  {
+    "name": "is_subagent",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether this record came from a subagent invocation."
+  },
+  {
+    "name": "subagent_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Subagent identifier when is_subagent is true."
+  },
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hub identifier stamped from the authoritative run manifest."
+  },
+  {
+    "name": "origin_hub_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Origin hub identifier stamped from the authoritative run manifest."
+  },
+  {
+    "name": "project_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion project identifier stamped from the authoritative run manifest."
+  },
+  {
+    "name": "billing_user_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Billing user identifier stamped from the authoritative run manifest."
+  },
+  {
+    "name": "agent_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion agent identifier stamped from the authoritative run manifest."
+  },
+  {
+    "name": "agent_slug",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Human-readable agent slug stamped from the authoritative run manifest."
+  },
+  {
+    "name": "parent_agent_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Parent agent identifier, if spawned by another agent."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion run identifier stamped from the authoritative run manifest."
+  },
+  {
+    "name": "launch_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Launch identifier stamped from the authoritative run manifest."
+  },
+  {
+    "name": "harness_config",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Harness config name stamped from the authoritative run manifest."
+  },
+  {
+    "name": "harness_config_digest",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Harness config digest stamped from the authoritative run manifest."
+  },
+  {
+    "name": "template",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Template name stamped from the authoritative run manifest."
+  },
+  {
+    "name": "template_digest",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Template digest stamped from the authoritative run manifest."
+  },
+  {
+    "name": "labels",
+    "type": "RECORD",
+    "mode": "REPEATED",
+    "description": "Agent labels at launch stamped from the authoritative run manifest.",
+    "fields": [
+      {
+        "name": "key",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "value",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      }
+    ]
+  },
+  {
+    "name": "release_seq",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Converter release inventory sequence number."
+  },
+  {
+    "name": "chunk_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Deterministic 26-hex chunk identifier within the release."
+  },
+  {
+    "name": "row_ordinal",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Zero-based row ordinal within the chunk."
+  },
+  {
+    "name": "trajectory_gcs_uri",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "GCS URI of the paired ATIF trajectory object, when present."
+  }
+]

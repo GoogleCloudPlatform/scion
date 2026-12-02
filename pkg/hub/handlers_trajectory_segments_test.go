@@ -1907,6 +1907,51 @@ func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
 	recGood := doTrajectoryAgentJSON(t, srv, http.MethodPost,
 		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, chunk1Base)
 	require.Equal(t, http.StatusOK, recGood.Code, recGood.Body.String())
+
+	// Concurrent prepares for a brand-new generation with conflicting metadata:
+	// transactional enforcement inside PrepareTrajectorySegment ensures exactly
+	// one returns 200 OK and the other returns 400 invalid_segment.
+	otherFullSize := fullSize + 10
+	reqA := chunk0Req
+	reqA.Generation = 1
+	reqB := chunk1Base
+	reqB.Generation = 1
+	reqB.ArtifactSize = &otherFullSize
+	reqB.ArtifactSHA256 = strings.Repeat("c", 64)
+
+	recs := make([]*httptest.ResponseRecorder, 2)
+	start := make(chan struct{})
+	done := make(chan int, 2)
+	go func() {
+		<-start
+		recs[0] = doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, reqA)
+		done <- 0
+	}()
+	go func() {
+		<-start
+		recs[1] = doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, reqB)
+		done <- 1
+	}()
+	close(start)
+	<-done
+	<-done
+
+	var okCount, badReqCount int
+	for _, rec := range recs {
+		switch rec.Code {
+		case http.StatusOK:
+			okCount++
+		case http.StatusBadRequest:
+			assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, rec))
+			badReqCount++
+		default:
+			t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	assert.Equal(t, 1, okCount, "exactly one conflicting concurrent prepare should succeed")
+	assert.Equal(t, 1, badReqCount, "the conflicting concurrent prepare should fail with 400 invalid_segment")
 }
 
 func TestTrajectorySegments_PrepareHarnessBinding(t *testing.T) {
@@ -1968,5 +2013,167 @@ func TestTrajectorySegments_PrepareHarnessBinding(t *testing.T) {
 		rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
 			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, req)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	// 4. End-to-end stampAgentHarness + EnsureRunAttributionForAgent for a
+	// registered harness outside the legacy 6-harness list (antigravity):
+	// run_attribution.harness must be populated as "antigravity", rejecting
+	// mismatched client harnesses and accepting matching ones.
+	t.Run("antigravity_stamped_and_attributed_binding", func(t *testing.T) {
+		srv, s, _, proj, _, _ := setupTrajectorySegmentFixtureForHarness(t, "")
+		ctx := context.Background()
+		runID := "run-" + api.NewUUID()
+		agent := &store.Agent{
+			ID:            api.NewUUID(),
+			Slug:          "agy-stamped-agent",
+			Name:          "agy-stamped-agent",
+			ProjectID:     proj.ID,
+			RunID:         runID,
+			OwnerID:       DevUserID,
+			CreatedBy:     DevUserID,
+			HarnessConfig: "antigravity",
+			AppliedConfig: &store.AgentAppliedConfig{
+				HarnessConfig: "antigravity",
+			},
+			Template: "developer",
+		}
+		srv.stampAgentHarness(ctx, agent, nil)
+		require.Equal(t, "antigravity", agent.AppliedConfig.Harness)
+		require.NoError(t, s.CreateAgent(ctx, agent))
+
+		tok, cred, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+			AgentID:   agent.ID,
+			ProjectID: proj.ID,
+			Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		}, runID)
+		require.NoError(t, err)
+		_, err = s.SetAgentRunID(ctx, agent.ID, runID, cred)
+		require.NoError(t, err)
+
+		attr, err := s.EnsureRunAttributionForAgent(ctx, agent.ID, runID, srv.usageLedgerHubID())
+		require.NoError(t, err)
+		require.Equal(t, "antigravity", attr.Harness)
+
+		// Mismatch: claude segment from an antigravity agent -> 400 harness_mismatch.
+		claudeRaw := []byte(`{"type":"user","message":{"role":"user","content":"hi"}}` + "\n")
+		claudeComp, claudeRawSHA, claudeCompSHA := gzipAndHash(t, claudeRaw)
+		mismatchReq := telemetrycontract.TrajectorySegmentPrepareRequest{
+			Harness:            "claude",
+			NativeRelativePath: ".claude/projects/test/session.jsonl",
+			ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+			Generation:         0,
+			ByteStart:          0,
+			ByteEnd:            int64(len(claudeRaw)),
+			RawSHA256:          claudeRawSHA,
+			CompressedSize:     int64(len(claudeComp)),
+			CompressedSHA256:   claudeCompSHA,
+			ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+		}
+		recMismatch := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, mismatchReq)
+		require.Equal(t, http.StatusBadRequest, recMismatch.Code, recMismatch.Body.String())
+		assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, recMismatch))
+
+		// Match: antigravity segment -> 200 OK.
+		matchReq := makeSnapReq("antigravity", ".gemini/antigravity-cli/conversations/conv-stamped.db")
+		recMatch := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, matchReq)
+		require.Equal(t, http.StatusOK, recMatch.Code, recMatch.Body.String())
+	})
+
+	// 5. Legacy run_attribution row with empty harness falls back to the
+	// agent's known harness config, rejecting mismatches and accepting matches.
+	t.Run("empty_attr_harness_falls_back_to_agent_harness", func(t *testing.T) {
+		srv, s, _, proj, _, _ := setupTrajectorySegmentFixtureForHarness(t, "")
+		ctx := context.Background()
+		runID := "run-" + api.NewUUID()
+		agent := &store.Agent{
+			ID:            api.NewUUID(),
+			Slug:          "agy-legacy-ra",
+			Name:          "agy-legacy-ra",
+			ProjectID:     proj.ID,
+			RunID:         runID,
+			OwnerID:       DevUserID,
+			CreatedBy:     DevUserID,
+			HarnessConfig: "antigravity",
+			AppliedConfig: &store.AgentAppliedConfig{
+				HarnessConfig: "antigravity",
+			},
+			Template: "developer",
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+		_, err := s.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:         runID,
+			HubID:         srv.usageLedgerHubID(),
+			ProjectID:     proj.ID,
+			AgentID:       agent.ID,
+			AgentSlug:     agent.Slug,
+			Harness:       "",
+			HarnessConfig: "antigravity",
+			Template:      "developer",
+		})
+		require.NoError(t, err)
+
+		tok, cred, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+			AgentID:   agent.ID,
+			ProjectID: proj.ID,
+			Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		}, runID)
+		require.NoError(t, err)
+		require.NoError(t, s.CreateAgentCredential(ctx, cred))
+
+		// Mismatch: opencode segment from an antigravity agent -> 400 harness_mismatch.
+		mismatchReq := makeSnapReq("opencode", ".local/share/opencode/opencode.db")
+		recMismatch := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, mismatchReq)
+		require.Equal(t, http.StatusBadRequest, recMismatch.Code, recMismatch.Body.String())
+		assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, recMismatch))
+
+		// Match: antigravity segment -> 200 OK.
+		matchReq := makeSnapReq("antigravity", ".gemini/antigravity-cli/conversations/conv-fallback.db")
+		recMatch := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, matchReq)
+		require.Equal(t, http.StatusOK, recMatch.Code, recMatch.Body.String())
+	})
+
+	// 6. Alias / case normalization: run_attribution.harness="gemini" matches
+	// canonical req.Harness="gemini-cli" -> 200 OK.
+	t.Run("alias_and_case_match_accepted", func(t *testing.T) {
+		srv, _, _, _, agent, tok := setupTrajectorySegmentFixtureForHarness(t, "gemini")
+		gemRaw := []byte(`{"sessionId":"s1","messages":[]}` + "\n")
+		gemComp, gemRawSHA, gemCompSHA := gzipAndHash(t, gemRaw)
+		req := telemetrycontract.TrajectorySegmentPrepareRequest{
+			Harness:            "gemini-cli",
+			NativeRelativePath: ".gemini/tmp/proj/chats/session-1.jsonl",
+			ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+			Generation:         0,
+			ByteStart:          0,
+			ByteEnd:            int64(len(gemRaw)),
+			RawSHA256:          gemRawSHA,
+			CompressedSize:     int64(len(gemComp)),
+			CompressedSHA256:   gemCompSHA,
+			ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+		}
+		rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	// 7. Omitted client harness & direct helper canonicalization: the wire
+	// validator requires a supported harness (400 invalid_segment), while
+	// validateTrajectoryPrepareHarness itself ignores empty reqHarness and
+	// normalizes aliases/casing on both parameters.
+	t.Run("omitted_client_harness", func(t *testing.T) {
+		require.NoError(t, validateTrajectoryPrepareHarness("", "claude"))
+		require.NoError(t, validateTrajectoryPrepareHarness("GEMINI", "gemini-cli"))
+		require.NoError(t, validateTrajectoryPrepareHarness("gemini-cli", " GEMINI "))
+		require.NoError(t, validateTrajectoryPrepareHarness(" Antigravity ", "antigravity"))
+		require.Error(t, validateTrajectoryPrepareHarness("claude", " Antigravity "))
+		srv, _, _, _, agent, tok := setupTrajectorySegmentFixtureForHarness(t, "claude")
+		req := makeSnapReq("", ".gemini/antigravity-cli/conversations/conv-omitted.db")
+		rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, rec))
 	})
 }

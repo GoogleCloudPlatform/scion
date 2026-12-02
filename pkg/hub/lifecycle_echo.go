@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 	"unicode"
@@ -42,6 +43,12 @@ const lifecycleEchoTimeout = 10 * time.Second
 // (entadapter.AgentStore.SetAgentEffectiveConfig); not part of store.Store.
 type effectiveConfigWriter interface {
 	SetAgentEffectiveConfig(ctx context.Context, agentID, runID string, eff store.AgentEffectiveConfig) (store.EffectiveConfigResult, error)
+}
+
+// runAttributionDigestFiller is the narrow store surface used to populate
+// fill-once digests on run_attribution from a fenced broker echo.
+type runAttributionDigestFiller interface {
+	FillRunAttributionDigests(ctx context.Context, runID string, upd store.RunAttributionDigestUpdate) error
 }
 
 // validEchoString reports whether a broker-echoed string may be recorded:
@@ -78,11 +85,13 @@ func classifyStaleEcho(res store.EffectiveConfigResult, reportLaunchID string) s
 // recordEffectiveEcho writes eff for runID with the store's single writer,
 // on a context detached from the request (a client that leaves after the
 // broker answered must not lose the evidence), and counts a stale echo by
-// path and reason. A store error is logged and the caller continues: a
-// lost echo loses evidence, not the launch. reportLaunchID is the launch
-// of a launch-report echo ("" on the sync path), used only to refine
-// run_mismatch.
-func recordEffectiveEcho(ctx context.Context, w effectiveConfigWriter, counters telemetryemit.LifecycleCounters, log *slog.Logger,
+// path and reason. When the fenced effective_config write succeeds, it also
+// best-effort fills run_attribution digests (template_digest and
+// harness_config_digest) via filler. A store error is logged and the caller
+// continues: a lost echo loses evidence, not the launch. reportLaunchID is
+// the launch of a launch-report echo ("" on the sync path), used only to
+// refine run_mismatch.
+func recordEffectiveEcho(ctx context.Context, w effectiveConfigWriter, filler runAttributionDigestFiller, counters telemetryemit.LifecycleCounters, log *slog.Logger,
 	path, agentID, runID string, eff store.AgentEffectiveConfig, reportLaunchID string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lifecycleEchoTimeout)
 	defer cancel()
@@ -93,6 +102,7 @@ func recordEffectiveEcho(ctx context.Context, w effectiveConfigWriter, counters 
 		return
 	}
 	if res.Written {
+		fillRunAttributionDigestsFromEcho(ctx, filler, counters, log, path, agentID, runID, eff)
 		return
 	}
 	reason := res.StaleReason
@@ -108,6 +118,64 @@ func recordEffectiveEcho(ctx context.Context, w effectiveConfigWriter, counters 
 		// values (addendum v12 section 6).
 		log.Info("lifecycle_echo_unsettled_adoption",
 			"agent_id", agentID, "launch_id", reportLaunchID, "reported_run_id", runID, "row_run_id", res.RowRunID)
+	}
+}
+
+// fillRunAttributionDigestsFromEcho best-effort populates fill-once
+// template_digest and harness_config_digest columns on run_attribution from a
+// fenced broker effective-configuration echo. BrokerBuild is the broker binary
+// version (not the container harness build) and is never written to
+// harness_build. A fill failure or conflict is logged and counted without
+// failing the echo or dispatch.
+//
+// Ordering note: trajectory segment manifests stamp run_attribution digests as
+// they stand at segments:commit time. Segments committed before a late or
+// replayed broker echo lands may therefore carry null digests until L1
+// aggregation supports nil->set late fills.
+func fillRunAttributionDigestsFromEcho(ctx context.Context, filler runAttributionDigestFiller, counters telemetryemit.LifecycleCounters, log *slog.Logger,
+	path, agentID, runID string, eff store.AgentEffectiveConfig) {
+	if filler == nil || runID == "" {
+		return
+	}
+	var upd store.RunAttributionDigestUpdate
+	if eff.TemplateHash != "" {
+		v := eff.TemplateHash
+		upd.TemplateDigest = &v
+	}
+	if eff.HarnessConfigRevision != "" {
+		v := eff.HarnessConfigRevision
+		upd.HarnessConfigDigest = &v
+	}
+	if upd.TemplateDigest == nil && upd.HarnessConfigDigest == nil {
+		return
+	}
+	err := filler.FillRunAttributionDigests(ctx, runID, upd)
+	if err == nil {
+		return
+	}
+	var conflictErr *store.RunAttributionDigestConflictError
+	if errors.As(err, &conflictErr) {
+		if counters != nil {
+			for _, field := range conflictErr.Fields {
+				counters.DigestConflict(path, field)
+			}
+		}
+		if log != nil {
+			log.Warn("lifecycle: broker effective configuration digest conflict on run_attribution",
+				"agent_id", agentID, "run_id", runID, "path", path, "fields", conflictErr.Fields)
+		}
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		if log != nil {
+			log.Debug("lifecycle: run_attribution row not found for broker digest echo",
+				"agent_id", agentID, "run_id", runID, "path", path)
+		}
+		return
+	}
+	if log != nil {
+		log.Warn("lifecycle: failed to fill run_attribution digests from broker echo",
+			"agent_id", agentID, "run_id", runID, "path", path, "error", err)
 	}
 }
 
@@ -138,7 +206,7 @@ func syncDispatchEcho(ctx context.Context, st store.Store, counters telemetryemi
 		return
 	}
 	eff.Source = store.EffectiveConfigSourceSync
-	recordEffectiveEcho(ctx, w, counters, log, telemetryemit.StaleEchoPathSync, agent.ID, agent.RunID, eff, "")
+	recordEffectiveEcho(ctx, w, st, counters, log, telemetryemit.StaleEchoPathSync, agent.ID, agent.RunID, eff, "")
 }
 
 // recordLaunchReportEcho records the effective configuration of an async
@@ -161,7 +229,7 @@ func (s *Server) recordLaunchReportEcho(ctx context.Context, agentID, brokerID, 
 	if validEchoString(launchID) {
 		eff.LaunchID = launchID
 	}
-	recordEffectiveEcho(ctx, w, s.lifecycleCounters(), s.agentLifecycleLog, telemetryemit.StaleEchoPathLaunchReport,
+	recordEffectiveEcho(ctx, w, s.store, s.lifecycleCounters(), s.agentLifecycleLog, telemetryemit.StaleEchoPathLaunchReport,
 		agentID, eff.RunID, eff, launchID)
 }
 

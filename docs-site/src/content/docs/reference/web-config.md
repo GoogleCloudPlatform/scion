@@ -54,7 +54,7 @@ Used for local testing without setting up full OAuth. The CLI sends development 
 
 Feature flags control the availability of Web Dashboard features. Registered experiments (see [Experiments](/scion/reference/experiments/)) are resolved in this order:
 
-1. **Server value** — the client fetches `GET /api/v1/experiments` at boot (signed-in users only). This is the hub-wide value an admin sets from Admin → Server Config → Experiments.
+1. **Server value** — the client fetches `GET /api/v1/experiments` at boot (signed-in users only). This is the hub-wide value an admin sets from Admin → Operations Settings → Experiments.
 2. **localStorage override** — set `scion:feature:<name>` in localStorage for development. Applies only to names the server did not send, or when the experiments fetch fails.
 3. **Compiled default** — flags listed below default to ON; all others default to OFF. Used when the experiments fetch fails.
 

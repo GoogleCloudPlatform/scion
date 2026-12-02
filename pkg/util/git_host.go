@@ -30,6 +30,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 )
 
 // Host-side git invocations.
@@ -235,8 +237,8 @@ type HostGitOptions struct {
 	// without Remote is refused.
 	Network bool
 	// Remote is the remote a Network command talks to and the project
-	// credential offered to it (NewHostGitRemote). It is required with
-	// Network and refused without it.
+	// credential offered to it (NewHostGitRemoteWithProvider or
+	// NewHostGitRemoteSSH). It is required with Network and refused without it.
 	Remote *HostGitRemote
 	// Policy selects the deny-by-default allow-list the repository config is
 	// checked against before the command runs. The zero value,
@@ -535,7 +537,7 @@ func HostGitCommand(ctx context.Context, dir string, opts HostGitOptions, args .
 				return nil, err
 			}
 		} else {
-			env = HostGitRemoteEnv(env, opts.Remote.url, opts.Remote.token)
+			env = HostGitRemoteEnvForProvider(env, opts.Remote.url, opts.Remote.token, opts.Remote.provider)
 		}
 	}
 	discover, err := hostGitDiscovers(dir, env, opts.Audience)
@@ -860,12 +862,19 @@ func DeriveLFSEndpoint(remote string) (endpoint string, ok bool) {
 // installs a one-shot credential helper returning the token, scoped to the
 // clone URL's scheme and host only (credential.<scheme>://<host>.helper), so
 // git offers the token to that host and to no other endpoint (for example an
-// LFS endpoint a tracked .lfsconfig might name). It returns ok=false when the
-// URL has no usable http(s) host, so the caller can decide (a plain host-wide
-// helper is never used for an untrusted endpoint). base is appended to, so an
-// existing GIT_CONFIG_COUNT is respected.
-func ScopedCredentialHelperEnv(base []string, cloneURL, token string) (env []string, ok bool) {
+// LFS endpoint a tracked .lfsconfig might name). provider selects the
+// compile-time credential-helper constant for that provider's username
+// (oauth2 for GitHub/GitLab/empty, pat for Azure DevOps, x-token-auth for
+// Bitbucket). It returns ok=false when the URL has no usable http(s) host or
+// when provider is non-empty and unrecognized, so the caller can decide (a
+// plain host-wide helper is never used for an untrusted endpoint). base is
+// appended to, so an existing GIT_CONFIG_COUNT is respected.
+func ScopedCredentialHelperEnv(base []string, cloneURL, token string, provider scm.Provider) (env []string, ok bool) {
 	scheme, host, ok := httpSchemeHost(cloneURL)
+	if !ok {
+		return base, false
+	}
+	helperText, ok := scopedCredentialHelperFor(provider)
 	if !ok {
 		return base, false
 	}
@@ -874,9 +883,10 @@ func ScopedCredentialHelperEnv(base []string, cloneURL, token string) (env []str
 	// The helper text is a constant that reads the credential from the environment
 	// at run time (scopedGitCredentialEnv), so the credential value appears in no
 	// config value and in no argv — git runs a "!" helper via `sh -c <text>`, and
-	// the text is the same for every call. The value is carried only in this git
-	// command's environment (below); HostGitEnv scrubs scopedGitCredentialEnv from
-	// every host git call, so an inherited value never reaches an unrelated command.
+	// the text is the same for every call of that provider. The value is carried
+	// only in this git command's environment (below); HostGitEnv scrubs
+	// scopedGitCredentialEnv from every host git call, so an inherited value never
+	// reaches an unrelated command.
 	//
 	// First reset the generic credential helper list to empty, so no other
 	// configured helper (for example a global `credential.helper = store`) runs
@@ -891,7 +901,7 @@ func ScopedCredentialHelperEnv(base []string, cloneURL, token string) (env []str
 		fmt.Sprintf("GIT_CONFIG_KEY_%d=credential.helper", start),
 		fmt.Sprintf("GIT_CONFIG_VALUE_%d=", start),
 		fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", start+1, key),
-		fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", start+1, scopedCredentialHelperText),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", start+1, helperText),
 	), true
 }
 
@@ -933,10 +943,32 @@ func NoCredentialHelperEnv(base []string, cloneURL string) []string {
 // readable through /proc/<pid>/environ only by the same uid (and root).
 const scopedGitCredentialEnv = "SCION_SCOPED_GIT_CREDENTIAL"
 
-// scopedCredentialHelperText is the constant git credential-helper command. It
-// expands scopedGitCredentialEnv at run time, so no credential value is ever
-// formatted into a config value or passed on an argv.
-const scopedCredentialHelperText = `!f() { echo username=oauth2; echo "password=${` + scopedGitCredentialEnv + `}"; }; f`
+// Compile-time git credential-helper constants, one per fixed provider
+// username. Each expands scopedGitCredentialEnv at run time, so neither a
+// username nor a credential value is ever formatted into a config value or
+// passed on an argv.
+const (
+	scopedCredentialHelperOAuth2     = `!f() { echo username=oauth2; echo "password=${` + scopedGitCredentialEnv + `}"; }; f`
+	scopedCredentialHelperPAT        = `!f() { echo username=pat; echo "password=${` + scopedGitCredentialEnv + `}"; }; f`
+	scopedCredentialHelperXTokenAuth = `!f() { echo username=x-token-auth; echo "password=${` + scopedGitCredentialEnv + `}"; }; f`
+)
+
+// scopedCredentialHelperFor returns the compile-time credential helper command
+// for provider. An empty provider defaults to oauth2 (matching existing
+// behavior for non-SaaS/local test hosts where the caller already chose to
+// offer a token). Any other unrecognized provider returns "", false.
+func scopedCredentialHelperFor(provider scm.Provider) (string, bool) {
+	switch provider {
+	case "", scm.GitHub, scm.GitLab:
+		return scopedCredentialHelperOAuth2, true
+	case scm.AzureDevOps:
+		return scopedCredentialHelperPAT, true
+	case scm.Bitbucket:
+		return scopedCredentialHelperXTokenAuth, true
+	default:
+		return "", false
+	}
+}
 
 // existingConfigCount returns the GIT_CONFIG_COUNT already set in env, or 0.
 func existingConfigCount(env []string) int {

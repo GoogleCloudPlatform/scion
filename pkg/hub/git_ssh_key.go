@@ -390,13 +390,19 @@ func scanSSHHostKeys(ctx context.Context, dialFn func(context.Context, string, i
 	return result, nil
 }
 
-// readProjectSSHKeySecret is the single hub-internal reader of the project
-// Git SSH key secret envelope.
-func (s *Server) readProjectSSHKeySecret(ctx context.Context, projectID string) (*secret.SecretWithValue, error) {
-	if s.secretBackend == nil {
+// readProjectSSHKeySecretFromBackend is the single hub-internal reader of the
+// project Git SSH key secret envelope.
+func readProjectSSHKeySecretFromBackend(ctx context.Context, sb secret.SecretBackend, projectID string) (*secret.SecretWithValue, error) {
+	if sb == nil {
 		return nil, store.ErrNotFound
 	}
-	return s.secretBackend.Get(ctx, store.ProjectGitSSHKeySecretName, store.ScopeProject, projectID)
+	return sb.Get(ctx, store.ProjectGitSSHKeySecretName, store.ScopeProject, projectID)
+}
+
+// readProjectSSHKeySecret reads the project Git SSH key secret envelope using
+// the server's secret backend.
+func (s *Server) readProjectSSHKeySecret(ctx context.Context, projectID string) (*secret.SecretWithValue, error) {
+	return readProjectSSHKeySecretFromBackend(ctx, s.secretBackend, projectID)
 }
 
 // snapshotProjectSSHKeyEnvelope reads the current raw secret envelope for a
@@ -418,8 +424,16 @@ func (s *Server) snapshotProjectSSHKeyEnvelope(ctx context.Context, projectID st
 // ErrProjectSSHKeyRotating. Returns store.ErrNotFound if the project has no
 // configured SSH key.
 func (s *Server) loadProjectSSHIdentity(ctx context.Context, projectID string) (key []byte, knownHosts string, source string, err error) {
-	if s.store == nil || s.secretBackend == nil {
-		return nil, "", "", store.ErrNotFound
+	key, knownHosts, source, _, err = loadProjectSSHIdentityVerified(ctx, s.store, s.secretBackend, projectID)
+	return key, knownHosts, source, err
+}
+
+// loadProjectSSHIdentityVerified is the shared verified reader of a project's
+// Git SSH identity (row + secret envelope, version and SHA256 fingerprint
+// checked, single retry on torn rotation read), also returning row.KeyVersion.
+func loadProjectSSHIdentityVerified(ctx context.Context, st store.Store, sb secret.SecretBackend, projectID string) (key []byte, knownHosts string, source string, version int, err error) {
+	if st == nil || sb == nil {
+		return nil, "", "", 0, store.ErrNotFound
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
@@ -431,20 +445,20 @@ func (s *Server) loadProjectSSHIdentity(ctx context.Context, projectID string) (
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return nil, "", "", ctx.Err()
+				return nil, "", "", 0, ctx.Err()
 			case <-timer.C:
 			}
 		}
-		row, err := s.store.GetProjectGitSSHKey(ctx, projectID)
+		row, err := st.GetProjectGitSSHKey(ctx, projectID)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", "", 0, err
 		}
-		sec, err := s.readProjectSSHKeySecret(ctx, projectID)
+		sec, err := readProjectSSHKeySecretFromBackend(ctx, sb, projectID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
-			return nil, "", "", errors.New("failed to load project ssh key secret")
+			return nil, "", "", 0, errors.New("failed to load project ssh key secret")
 		}
 		var env projectSSHKeyEnvelope
 		if err := json.Unmarshal([]byte(sec.Value), &env); err != nil {
@@ -461,7 +475,7 @@ func (s *Server) loadProjectSSHIdentity(ctx context.Context, projectID string) (
 		if ssh.FingerprintSHA256(signer.PublicKey()) != row.Fingerprint {
 			continue
 		}
-		return keyBytes, row.KnownHosts, row.KnownHostsSource, nil
+		return keyBytes, row.KnownHosts, row.KnownHostsSource, row.KeyVersion, nil
 	}
-	return nil, "", "", ErrProjectSSHKeyRotating
+	return nil, "", "", 0, ErrProjectSSHKeyRotating
 }

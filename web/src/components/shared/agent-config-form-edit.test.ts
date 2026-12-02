@@ -955,21 +955,74 @@ describe('timezone in edit mode', () => {
 
   it('shows the pin; Clear unpins with ""', async () => {
     const el = await mount('stopped', {
-      editValues: { ...EDIT_VALUES, explicitTimezone: 'Europe/Berlin' },
+      editValues: {
+        ...EDIT_VALUES,
+        explicitTimezone: 'Europe/Berlin',
+        resolvedTimezone: 'Europe/Berlin',
+        timezoneSource: 'explicit',
+      },
     });
     expect(picker(el).value).toBe('Europe/Berlin');
+    expect(picker(el).getAttribute('placeholder')).toBe('Europe/Berlin');
     await clickClear(el, 'explicitTimezone');
     expect(el.collectTopLevel()).toEqual({ explicitTimezone: '' });
+    expect(picker(el).getAttribute('placeholder')).toBe(
+      'Unpinned — Not pinned: resolved at start from a TZ setting (user, project, hub or broker), then the hub default, then UTC'
+    );
   });
 
-  it('an unpinned agent shows how the zone is resolved, and nothing to clear', async () => {
+  it('an unpinned agent without resolved timezone fields shows how the zone is resolved, and nothing to clear', async () => {
     const el = await mount('stopped');
     expect(picker(el).value).toBe('');
-    expect(picker(el).getAttribute('placeholder')).toContain('Not pinned');
+    expect(picker(el).getAttribute('placeholder')).toBe(
+      'Not pinned: resolved at start from a TZ setting (user, project, hub or broker), then the hub default, then UTC'
+    );
     expect(
       field(el, 'explicitTimezone').querySelector('sl-button.clear')!.hasAttribute('disabled')
     ).toBe(true);
   });
+
+  it.each([
+    [
+      'America/New_York',
+      'hub-default',
+      'Not pinned: currently America/New_York (from hub default)',
+    ],
+    ['Europe/Lisbon', 'user', 'Not pinned: currently Europe/Lisbon (from user TZ setting)'],
+    ['Asia/Tokyo', 'project', 'Not pinned: currently Asia/Tokyo (from project TZ setting)'],
+    ['UTC', 'hub', 'Not pinned: currently UTC (from hub TZ setting)'],
+    ['Europe/Berlin', 'broker', 'Not pinned: currently Europe/Berlin (from broker TZ setting)'],
+    [
+      'Asia/Kathmandu',
+      'progeny',
+      'Not pinned: currently Asia/Kathmandu (from ancestor TZ setting)',
+    ],
+    ['', 'none', 'Not pinned: currently UTC (from image default)'],
+    ['Pacific/Auckland', 'template', 'Not pinned: currently Pacific/Auckland (from template)'],
+    ['UTC', 'toString', 'Not pinned: currently UTC (from toString)'],
+    ['UTC', undefined, 'Not pinned: currently UTC'],
+    [
+      '',
+      'user',
+      'Not pinned: resolved at start from a TZ setting (user, project, hub or broker), then the hub default, then UTC',
+    ],
+  ] as [string, string | undefined, string][])(
+    'an unpinned agent with resolvedTimezone=%j and timezoneSource=%j shows %j',
+    async (resolvedTimezone, timezoneSource, expected) => {
+      const el = await mount('stopped', {
+        editValues: {
+          ...EDIT_VALUES,
+          resolvedTimezone,
+          timezoneSource,
+        },
+      });
+      expect(picker(el).value).toBe('');
+      expect(picker(el).getAttribute('placeholder')).toBe(expected);
+      expect(
+        field(el, 'explicitTimezone').querySelector('sl-button.clear')!.hasAttribute('disabled')
+      ).toBe(true);
+    }
+  );
 
   it('labels a pin adopted from an earlier TZ setting', async () => {
     const el = await mount('running', {

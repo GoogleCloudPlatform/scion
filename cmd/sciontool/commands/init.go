@@ -1122,6 +1122,30 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// first also prevents provisioner-created files (e.g. .agents/) from
 	// causing isWorkspaceEmpty to return false and skipping the clone.
 	// See: https://github.com/ptone/scion/issues/739
+	// Copy project SSH git key files from a read-only host-tmpfs bind mount
+	// (Docker/Podman) into the container's in-memory tmpfs (/run/scion/mem)
+	// before any git clone or global gitconfig reconciliation. Readers use only
+	// the /run/scion/mem copy.
+	if srcDir := os.Getenv(stagedsecrets.GitSSHSourceDirEnv); srcDir != "" {
+		if err := stageGitSSHFromSourceMount(harnessSecretsRoot, srcDir, os.Getenv(stagedsecrets.GitSSHDirEnv)); err != nil {
+			log.Error("Failed to stage project SSH git key into in-memory tmpfs: %v", err)
+			reportInitFailure(agentHome, fmt.Errorf("failed to stage project SSH git key: %w", err))
+			return 1
+		}
+		_ = os.Unsetenv(stagedsecrets.GitSSHSourceDirEnv)
+	}
+
+	// Reconcile global $HOME/.gitconfig core.sshCommand before runGitCloneWorkspace
+	// when no staged key is present so a stale entry from an earlier keyed start
+	// cannot affect an unkeyed restart's clone. When a staged key is present,
+	// global configuration runs after runGitCloneWorkspace below so an unbound
+	// initial clone on a fresh home does not inherit it.
+	if _, _, _, hasStagedSSH := stagedGitSSHPaths(os.Getenv(stagedsecrets.GitSSHDirEnv)); !hasStagedSSH {
+		if err := configureGitSSHWithPolicy(agentHome, targetUID, targetGID, opts.RequirePrivilegeDrop, initEnvPolicy); err != nil {
+			log.Error("Refusing git SSH reconciliation: %v", err)
+		}
+	}
+
 	cloneStepStart := time.Now()
 	cloneErr := runGitCloneWorkspace(targetUID, targetGID, agentHome, opts.RequirePrivilegeDrop, initEnvPolicy)
 	slog.Info("sciontool init: clone step complete", "elapsed_ms", time.Since(cloneStepStart).Milliseconds(), "ok", cloneErr == nil)
@@ -1250,6 +1274,13 @@ func RunInit(args []string, opts InitRunOptions) int {
 		if err := configureSharedWorkspaceGitWithPolicy(agentHome, targetUID, targetGID, opts.RequirePrivilegeDrop, initEnvPolicy); err != nil {
 			log.Error("Refusing shared workspace git configuration: %v", err)
 		}
+	}
+
+	// Reconcile global $HOME/.gitconfig core.sshCommand on every start: write it
+	// when staged project SSH git key files exist, or unset a stale Scion-managed
+	// entry when no key is staged (preserving user-configured values).
+	if err := configureGitSSHWithPolicy(agentHome, targetUID, targetGID, opts.RequirePrivilegeDrop, initEnvPolicy); err != nil {
+		log.Error("Refusing git SSH configuration: %v", err)
 	}
 
 	if shellIsolation {
@@ -1695,7 +1726,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 					execOpts.OnLiveWork = func(fn func() *liveness.LiveWork) { execLiveWork.Store(&fn) }
 				}
 				go newPortForwarding(hubClient, opts.DisableConduit, ptyUser, conduitSSH,
-					conduitDeliverOptions(os.Getenv, exec.LookPath, childArgs, ptyUser),
+					conduitDeliverOptions(os.Getenv, exec.LookPath, childArgs, ptyUser, agentHome),
 					execOpts,
 					os.Getenv).run(ctx)
 
@@ -3975,7 +4006,11 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	// Check if workspace already has content (stop/start scenario).
 	// Ignore marker-only directories (e.g. .scion/) that may have been
 	// written during provisioning — they don't indicate a real clone.
-	if !isWorkspaceEmpty(workspacePath) {
+	empty, err := isWorkspaceEmpty(workspacePath)
+	if err != nil {
+		return fmt.Errorf("failed to inspect workspace %s before git clone: %w", workspacePath, err)
+	}
+	if !empty {
 		log.Info("Workspace already populated, skipping git clone")
 		// The agent's .gitconfig outlives the clone: bring its credential
 		// helper to the current binding on every start, so a helper an
@@ -4046,14 +4081,26 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	// GITHUB_TOKEN from the environment, so it is never in a git argv or .git/config.
 	cloneURLNoCredential := normalizeCloneURL(cloneURL)
 
+	// Check whether a staged project SSH key is bound to this clone URL.
+	// If bound, use it exclusively (D11: never offer an HTTPS token on an SSH
+	// URL); if unbound or absent, clone anonymously as before.
+	var cloneSSHCommand string
+	if idPath, khPath, sshRemote, ok := stagedGitSSHPaths(os.Getenv(stagedsecrets.GitSSHDirEnv)); ok {
+		if sshRemote != "" && provision.CloneSSHKeyBound(sshRemote, cloneURLNoCredential) {
+			cloneSSHCommand = buildInContainerGitSSHCommand(idPath, khPath)
+		} else {
+			log.Info("Staged project SSH git key is not bound to clone URL; cloning without SSH key")
+		}
+	}
+
 	// The git token is offered to this clone only when its URL names the
 	// project's recorded remote (api.EnvGitTokenRemote, which the broker relays
 	// from the hub's project record): https, the same host and owner/repo
 	// (provision.CloneTokenAllowed). A clone URL from a label naming any other
 	// host or repository, or no recorded remote at all, gets no credential
 	// helper, on the fetch or in the agent's .gitconfig.
-	offerToken := provision.CloneTokenAllowed(os.Getenv(api.EnvGitTokenRemote), cloneURLNoCredential)
-	if !offerToken {
+	offerToken := cloneSSHCommand == "" && provision.CloneTokenAllowed(os.Getenv(api.EnvGitTokenRemote), cloneURLNoCredential)
+	if !offerToken && cloneSSHCommand == "" {
 		log.Warn("the clone URL does not name the project's recorded git remote; cloning without a git credential")
 	}
 
@@ -4123,7 +4170,9 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		// GITHUB_TOKEN by the helper, never passed on the fetch argv. Installed
 		// only when offerToken.
 		var fetchArgs []string
-		if offerToken {
+		if cloneSSHCommand != "" {
+			fetchArgs = append(fetchArgs, "-c", "core.sshCommand="+cloneSSHCommand)
+		} else if offerToken {
 			fetchArgs = append(fetchArgs, "-c", scopedCredentialConfigArg(cloneURL))
 		}
 		fetchArgs = append(fetchArgs, "-C", workspacePath, "fetch")
@@ -4173,7 +4222,7 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 			// The configured branch doesn't exist. Try to detect the
 			// remote's default branch via ls-remote and fetch that instead.
 			log.Info("Branch %s not found, detecting default branch from remote", branch)
-			detected := detectDefaultBranch(workspacePath, setupAuthGitCmd)
+			detected := detectDefaultBranchWithSSH(workspacePath, cloneSSHCommand, setupAuthGitCmd)
 			if detected != "" && detected != branch {
 				log.Info("Detected default branch: %s", detected)
 				errOutput2, ok2 := fetchBranch(detected)
@@ -4266,7 +4315,12 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 
 		// 2. Try fetching the branch from origin (shallow clone may not have it)
 		if !checked {
-			fetchCmd, err := newInitGitCommand("-C", workspacePath, "fetch", "origin", branchName)
+			var branchFetchArgs []string
+			if cloneSSHCommand != "" {
+				branchFetchArgs = append(branchFetchArgs, "-c", "core.sshCommand="+cloneSSHCommand)
+			}
+			branchFetchArgs = append(branchFetchArgs, "-C", workspacePath, "fetch", "origin", branchName)
+			fetchCmd, err := newInitGitCommand(branchFetchArgs...)
 			if err == nil {
 				setupAuthGitCmd(fetchCmd)
 				if err := procreap.RunManaged(fetchCmd); err == nil {
@@ -4726,7 +4780,16 @@ func newInitGitCommandContext(ctx context.Context, args ...string) (*exec.Cmd, e
 // the remote's default branch. Returns the branch name (e.g. "master") or ""
 // if detection fails.
 func detectDefaultBranch(workspacePath string, setupGitCmd func(*exec.Cmd)) string {
-	cmd, err := newInitGitCommand("-C", workspacePath, "ls-remote", "--symref", "origin", "HEAD")
+	return detectDefaultBranchWithSSH(workspacePath, "", setupGitCmd)
+}
+
+func detectDefaultBranchWithSSH(workspacePath, sshCommand string, setupGitCmd func(*exec.Cmd)) string {
+	var args []string
+	if sshCommand != "" {
+		args = append(args, "-c", "core.sshCommand="+sshCommand)
+	}
+	args = append(args, "-C", workspacePath, "ls-remote", "--symref", "origin", "HEAD")
+	cmd, err := newInitGitCommand(args...)
 	if err != nil {
 		return ""
 	}
@@ -5119,14 +5182,19 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 	return nil
 }
 
-// isWorkspaceEmpty returns true if the directory doesn't exist or contains
-// only provisioning marker entries (e.g. .scion/, .scion-volumes/). A workspace
-// with only marker directories is considered empty for git-clone purposes so
-// that sciontool proceeds with cloning rather than skipping it.
-func isWorkspaceEmpty(path string) bool {
+// isWorkspaceEmpty reports whether path does not exist or contains only
+// provisioning marker entries (e.g. .scion/, .scion-volumes/, .agents/). A
+// workspace with only marker directories is considered empty for git-clone
+// purposes so that sciontool proceeds with cloning rather than skipping it.
+// Any read error other than fs.ErrNotExist is returned so the caller fails
+// closed rather than guessing whether the workspace is empty.
+func isWorkspaceEmpty(path string) (bool, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return true
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, nil
+		}
+		return false, err
 	}
 	// Filter out known marker entries that don't indicate a real workspace
 	// (provisioning markers and shared-dir mount points; see
@@ -5136,9 +5204,9 @@ func isWorkspaceEmpty(path string) bool {
 			continue
 		}
 		log.Debug("Workspace not empty: found %q in %s", e.Name(), path)
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // preExistingWorkspaceEntries returns the set of top-level entry names

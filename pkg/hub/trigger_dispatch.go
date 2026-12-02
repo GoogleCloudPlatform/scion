@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -637,84 +636,24 @@ func (c serverTriggerCore) OnEventEvaluated(ctx context.Context, ev *store.Trigg
 	if outcome.AnyFireRecorded || outcome.MatchCount != 0 || outcome.FireCount != 0 {
 		return
 	}
-	if ev.SourceKind == store.TriggerSourceKindGitHub {
-		c.srv.handleUnmatchedGitHubCommand(ctx, ev, attempts)
+	if reg, ok := LookupTriggerSourceHub(ev.SourceKind); ok && reg.PostEvalHook != nil {
+		reg.PostEvalHook(ctx, c.srv, ev, attempts)
 	}
 }
 
-// AuthorizeEventSource implements trigger.SourceAuthorizer for Stage 3 §4.2
-// step 4 (rev 1.10): before any fire on a github event, verify that the
-// project's GitHub App installation association is authorized now via
-// authorizeGitHubAppAssociation (using existing caches). Definitive
-// errGitHubAssociationUnauthorized updates project.GitHubAppStatus to
-// association_unauthorized and returns (false, nil) so matched candidates
-// record refused "source association not authorized". Inconclusive
-// errGitHubAssociationCheckFailed updates project.GitHubAppStatus to
-// association_check_failed and returns an error so the durable queue backs off
-// and retries until MaxAge without refusing the event.
+// AuthorizeEventSource implements trigger.SourceAuthorizer by dispatching to
+// the per-kind authorizer registered on TriggerSourceHubRegistration. For
+// source kinds declaring SourceKindPolicy.RequiresAssociationAuth without a
+// registered authorizer, it fails closed.
 func (c serverTriggerCore) AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error) {
-	if c.srv == nil {
-		if ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
-			return true, nil
-		}
-		return false, nil
-	}
-	return c.srv.authorizeGitHubEventSource(ctx, ev, true)
-}
-
-// authorizeGitHubEventSource checks whether a github event's installation
-// association is authorized on its project. When persistStatus is true (live
-// dispatch), definitive/inconclusive failures update project.GitHubAppStatus
-// and successes clear prior error status; when false (dry-run simulate), the
-// check is strictly read-only.
-func (s *Server) authorizeGitHubEventSource(ctx context.Context, ev *store.TriggerEvent, persistStatus bool) (bool, error) {
-	if ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
+	if ev == nil {
 		return true, nil
 	}
-	if s == nil || s.store == nil {
+	if reg, ok := LookupTriggerSourceHub(ev.SourceKind); ok && reg.Authorizer != nil {
+		return reg.Authorizer(ctx, c.srv, ev)
+	}
+	if policy, ok := trigger.LookupSourceKind(ev.SourceKind); ok && policy.RequiresAssociationAuth {
 		return false, nil
-	}
-	instID, err := strconv.ParseInt(strings.TrimSpace(ev.SourceID), 10, 64)
-	if err != nil || instID <= 0 {
-		return false, nil
-	}
-	project, err := s.store.GetProject(ctx, ev.ProjectID)
-	if err != nil {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			return false, nil
-		}
-		return false, err
-	}
-	if project == nil || project.GitHubInstallationID == nil || *project.GitHubInstallationID != instID {
-		return false, nil
-	}
-	if _, authzErr := s.authorizeGitHubAppAssociation(ctx, project, instID); authzErr != nil {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		if persistStatus {
-			errCode := githubAssociationErrorCode(authzErr)
-			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateError,
-				errCode, githubAppStatusMessage(errCode))
-		}
-		if errors.Is(authzErr, errGitHubAssociationCheckFailed) {
-			if persistStatus {
-				slog.WarnContext(ctx, "GitHub trigger fire deferred: installation association check inconclusive; will retry",
-					"project_id", project.ID, "installation_id", instID, "event_id", ev.ID, "error", authzErr)
-			}
-			return false, authzErr
-		}
-		if persistStatus {
-			slog.WarnContext(ctx, "GitHub trigger fire refused: installation association not authorized",
-				"project_id", project.ID, "installation_id", instID, "event_id", ev.ID, "error", authzErr)
-		}
-		return false, nil
-	}
-	if persistStatus {
-		s.clearProjectGitHubAssociationErrorStatus(ctx, project)
 	}
 	return true, nil
 }
@@ -1064,8 +1003,11 @@ func verifiedLabelForFireEvent(ev *hubfire.FireEvent) string {
 	if ev == nil {
 		return messaging.ExternalVerifiedUnverified
 	}
-	if ev.SourceKind == store.TriggerSourceKindGitHub {
-		return messaging.ExternalVerifiedGitHubHMACSHA256Projected
+	if policy, ok := trigger.LookupSourceKind(ev.SourceKind); ok && policy.VerifiedLabel != nil {
+		if label := policy.VerifiedLabel(ev); label != "" {
+			return label
+		}
+		return messaging.ExternalVerifiedUnverified
 	}
 	switch ev.Attributes["signature_mode"] {
 	case store.WebhookSignatureModeBodyOnly, messaging.ExternalVerifiedHMACSHA256Body:

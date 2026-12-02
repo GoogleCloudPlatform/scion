@@ -216,6 +216,7 @@ export default defineConfig({
         rollupOptions: {
             input: {
                 main: resolve(__dirname, 'src/client/main.ts'),
+                'atif-parse-worker': resolve(__dirname, 'src/utils/atif-parse-worker.ts'),
             },
             // Milkdown's plugin factories build a plugin object and nothing
             // else, so a plugin the review editor does not use (the presets'

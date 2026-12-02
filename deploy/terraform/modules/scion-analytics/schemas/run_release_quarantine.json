@@ -1,0 +1,38 @@
+[
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Scion run identifier."
+  },
+  {
+    "name": "parser_version",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Quarantined trajectory converter parser version."
+  },
+  {
+    "name": "inventory_seq",
+    "type": "INTEGER",
+    "mode": "REQUIRED",
+    "description": "Quarantined release inventory sequence number."
+  },
+  {
+    "name": "reason",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Machine-readable quarantine reason (e.g. duplicate_dedupe_key, invalid_timestamp)."
+  },
+  {
+    "name": "detected_at",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "UTC timestamp when the quarantine condition was detected."
+  }
+]

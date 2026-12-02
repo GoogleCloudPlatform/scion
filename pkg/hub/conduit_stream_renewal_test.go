@@ -59,9 +59,9 @@ func TestClassifyConduitRenewal(t *testing.T) {
 		want ConduitRenewalOutcome
 	}{
 		{"agent gone", errConduitAgentGone, ConduitRenewalTargetGone},
-		{"forbidden", fmt.Errorf("%w: permission removed", errConduitForbidden), ConduitRenewalDeny},
+		{"forbidden", fmt.Errorf("%w: permission removed", errConduitForbidden), ConduitRenewalForbidden},
 		{"principal inactive", fmt.Errorf("%w: user suspended", errConduitPrincipalInactive), ConduitRenewalDeny},
-		{"project mismatch", fmt.Errorf("%w: agent is no longer in the grant's project", errConduitForbidden), ConduitRenewalDeny},
+		{"project mismatch", fmt.Errorf("%w: agent is no longer in the grant's project", errConduitForbidden), ConduitRenewalForbidden},
 		{"bad signature", wrapped(grant.ErrSignature), ConduitRenewalDeny},
 		{"wrong typ or algorithm", wrapped(grant.ErrAlgorithm), ConduitRenewalDeny},
 		{"wrong audience", wrapped(grant.ErrAudience), ConduitRenewalDeny},
@@ -236,15 +236,18 @@ func TestRenewalDriver_UnavailableClosesAtDeadline(t *testing.T) {
 	}
 }
 
-// TestRenewalDriver_DenyAndGoneClose: with enforce, a deny closes the
-// stream with 4401 at once and a gone agent with 4404.
+// TestRenewalDriver_DenyAndGoneClose: with enforce, a forbidden refusal
+// closes the stream with 4403 forbidden, an inactive principal or grant
+// verification deny closes with 4401 authz_expired, and a gone agent with
+// 4404 target_not_found.
 func TestRenewalDriver_DenyAndGoneClose(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
 		want string
 	}{
-		{"deny", fmt.Errorf("%w: permission removed", errConduitForbidden), "4401 authz_expired"},
+		{"forbidden", fmt.Errorf("%w: permission removed", errConduitForbidden), fmt.Sprintf("%d %s", conduit.CloseForbidden, relay.ReasonForbidden)},
+		{"principal inactive", fmt.Errorf("%w: user suspended", errConduitPrincipalInactive), "4401 authz_expired"},
 		{"deny on verification", fmt.Errorf("%w: %w", errConduitRenewalUnavailable, grant.ErrSignature), "4401 authz_expired"},
 		{"gone", errConduitAgentGone, fmt.Sprintf("%d %s", relay.CloseTargetNotFound, relay.ReasonTargetNotFound)},
 	} {

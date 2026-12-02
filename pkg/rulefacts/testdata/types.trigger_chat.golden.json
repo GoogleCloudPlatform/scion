@@ -131,6 +131,7 @@
       "interaction": "object(trigger_chat.Interaction)",
       "kind": "string",
       "origin": "string",
+      "reaction": "object(trigger_chat.Reaction)",
       "system": "object(trigger_chat.SystemInfo)",
       "type": "string",
       "urgent": "bool"
@@ -149,6 +150,15 @@
     "fields": {
       "id": "string",
       "kind": "string"
+    }
+  },
+  {
+    "name": "trigger_chat.Reaction",
+    "fields": {
+      "emoji": "string",
+      "emoji_name": "string",
+      "target_message_id": "string",
+      "type": "string"
     }
   },
   {

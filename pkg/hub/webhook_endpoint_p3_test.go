@@ -443,6 +443,20 @@ func TestWebhookEndpointSecretRotation_GraceWindowAndMaintenance(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, sendHook(secretV1, "rot-v1-post-purge").Code)
 }
 
+// waitForAgentCredentialRevokeAudit waits for the asynchronous
+// agent_credential_revoke mutation audit emitted by runAgentDeletion to commit
+// before subsequent unfiltered ListMutationAudits count comparisons.
+func waitForAgentCredentialRevokeAudit(t *testing.T, ctx context.Context, st store.Store, agentID string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		recs, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: "agent_credential_revoke",
+			TargetID:     agentID,
+		})
+		return err == nil && len(recs) == 1
+	}, 2*time.Second, 10*time.Millisecond, "expected async agent_credential_revoke mutation audit to commit")
+}
+
 func TestAgentDelete_ReleaseTriggerBindingsCascade(t *testing.T) {
 	f := setupTriggersTestFixture(t)
 	// O1: enable soft-delete retention so the delete is a real soft delete and
@@ -529,6 +543,7 @@ func TestAgentDelete_ReleaseTriggerBindingsCascade(t *testing.T) {
 	delRec := httptest.NewRecorder()
 	f.srv.deleteAgent(delRec, delReq, f.agentA.ID)
 	require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+	waitForAgentCredentialRevokeAudit(t, ctx, f.store, f.agentA.ID)
 
 	deletedAgent, err := f.store.GetAgent(ctx, f.agentA.ID)
 	require.NoError(t, err, "soft delete must retain the agent row")
@@ -611,6 +626,7 @@ func TestWebhookEndpointMaintenanceSweep_OrphanedAgentLifetime(t *testing.T) {
 	delRec := httptest.NewRecorder()
 	f.srv.deleteAgent(delRec, delReq, f.agentA.ID)
 	require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+	waitForAgentCredentialRevokeAudit(t, ctx, f.store, f.agentA.ID)
 
 	mkBoundEP := func(name, ownerKind, ownerID, boundAgentID, lifetime string) *store.WebhookEndpoint {
 		t.Helper()

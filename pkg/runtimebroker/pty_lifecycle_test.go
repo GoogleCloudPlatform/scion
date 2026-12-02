@@ -158,11 +158,32 @@ exec "$TW_LIFECYCLE_TMUX" -S "$TW_LIFECYCLE_SOCKET" "$@"
 			remaining := len(client.streams)
 			client.streamMu.RUnlock()
 			require.Zero(t, remaining, "broker stream registry must release attachment")
-			select {
-			case id := <-closedStreams:
-				require.Equal(t, streamID, id)
-			case <-time.After(5 * time.Second):
-				t.Fatal("Hub did not receive stream close")
+			// Broker-initiated exits (detach / reattach) report stream_close to
+			// the Hub. Hub-only closes (stream-close) already unregistered the
+			// stream via handleStreamClose, so CloseStream drops the frame
+			// instead of echoing a duplicate close. In detach-and-close, Ctrl+B d
+			// and handleStreamClose race: either 0 or 1 close for streamID is
+			// valid depending on which won.
+			switch mode {
+			case "detach", "reattach":
+				select {
+				case id := <-closedStreams:
+					require.Equal(t, streamID, id)
+				case <-time.After(5 * time.Second):
+					t.Fatal("Hub did not receive stream close")
+				}
+			case "stream-close":
+				select {
+				case id := <-closedStreams:
+					t.Fatalf("unexpected stream close for Hub-closed stream %q", id)
+				case <-time.After(100 * time.Millisecond):
+				}
+			case "detach-and-close":
+				select {
+				case id := <-closedStreams:
+					require.Equal(t, streamID, id)
+				case <-time.After(100 * time.Millisecond):
+				}
 			}
 			require.Eventually(t, func() bool {
 				out, err := tmuxCommand("list-clients", "-t", "scion", "-F", "#{client_pid}")

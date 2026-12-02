@@ -704,12 +704,32 @@ func TestRunUserSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 	assert.NotContains(t, receivedSourceURL, "token")
 	assert.NotContains(t, receivedSourceURL, "secret")
 	assert.Contains(t, receivedSourceURL, "github.com/org/repo/tree/main/skills")
+
+	for _, raw := range []string{
+		"https://oauth2:glpat-secret@gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads",
+		"https://pat:ado-secret@dev.azure.com/org/proj/_git/repo?path=/skills&version=GBmain",
+		"https://x-token-auth:bb-secret@bitbucket.org/ws/repo/src/main/skills",
+	} {
+		receivedSourceURL = ""
+		err = runUserSkillsFromDirectory(userSkillsAddCmd, raw)
+		assert.NoError(t, err, raw)
+		assert.NotContains(t, receivedSourceURL, "secret", raw)
+		assert.NotEmpty(t, receivedSourceURL, raw)
+	}
 }
 
 func TestRunUserSkillsFromDirectory_InvalidURL(t *testing.T) {
-	err := runUserSkillsFromDirectory(userSkillsAddCmd, "ftp://example.com/skills")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "--from-directory must be an https://github.com/")
+	const want = fromDirectoryUsageMsg
+	for _, raw := range []string{
+		"ftp://example.com/skills",
+		"https://github.com/org/repo/blob/main/x",
+		"https://github.com:443/org/repo/tree/main/skills",
+		"https://example.com/org/repo/tree/main/skills",
+	} {
+		err := runUserSkillsFromDirectory(userSkillsAddCmd, raw)
+		require.Error(t, err, raw)
+		assert.Equal(t, want, err.Error(), raw)
+	}
 }
 
 func TestRunUserSkillsAdd_FromDirConflictWithAs(t *testing.T) {

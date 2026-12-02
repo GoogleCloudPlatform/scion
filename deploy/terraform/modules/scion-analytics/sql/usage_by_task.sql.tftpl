@@ -1,0 +1,101 @@
+-- Anti-fan-out task-level usage rollup over usage_by_run (contract C7, P8.2c;
+-- design §5.6 item 3; locked decision synth-bq-label-default = final-labels).
+--
+-- Grain: one row per (hub_id, project_id, task_key), where `task_key` is
+-- namespaced ('task:', 'issue:', 'pr:', or 'run:') so identical values across
+-- different label keys never collide.
+--
+-- Label semantics:
+--   - `labels` on usage_by_task is the deduplicated UNION of labels across all
+--     member agents in the task (NULL if no member agent has a row in
+--     agent_dim_current; [] if at least one member agent has zero labels).
+--   - That union is intended for task discovery only. For per-label spend
+--     attribution (e.g. "tokens for pr=1" when a task has multiple agents with
+--     different pr= labels), filter `usage_by_run` with:
+--       WHERE EXISTS (SELECT 1 FROM UNNEST(labels) AS l WHERE l.key = ... AND l.value = ...)
+--
+-- Timing semantics for concurrent multi-agent tasks:
+--   - task_wall_clock_sec      = TIMESTAMP_DIFF(MAX(stopped_at), MIN(started_at), SECOND)
+--   - summed_agent_runtime_sec = SUM(duration_sec)
+--
+-- Summable token contract (pkg/telemetrycontract SummableTokens):
+--   total_tokens = input + output + cache_read + cache_write (inherited from
+--   usage_by_run; reasoning and cache_write_1h are subsets and never added).
+
+WITH task_agg AS (
+  SELECT
+    hub_id,
+    project_id,
+    task_key,
+    ARRAY_AGG(task_label IGNORE NULLS ORDER BY task_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS task_label,
+    ARRAY_AGG(issue_label IGNORE NULLS ORDER BY issue_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS issue_label,
+    ARRAY_AGG(pr_label IGNORE NULLS ORDER BY pr_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS pr_label,
+    COUNT(DISTINCT run_id) AS run_count,
+    COUNT(DISTINCT agent_id) AS agent_count,
+    COUNTIF(duration_sec IS NULL) AS open_run_count,
+    SUM(calls) AS calls,
+    SUM(input) AS input,
+    SUM(output) AS output,
+    SUM(cache_read) AS cache_read,
+    SUM(cache_write) AS cache_write,
+    SUM(cache_write_1h) AS cache_write_1h,
+    SUM(reasoning) AS reasoning,
+    SUM(total_tokens) AS total_tokens,
+    MIN(started_at) AS started_at,
+    MAX(stopped_at) AS stopped_at,
+    CASE
+      WHEN MIN(started_at) IS NOT NULL AND MAX(stopped_at) IS NOT NULL
+      THEN GREATEST(0, TIMESTAMP_DIFF(MAX(stopped_at), MIN(started_at), SECOND))
+      ELSE NULL
+    END AS task_wall_clock_sec,
+    SUM(duration_sec) AS summed_agent_runtime_sec,
+    MIN(task_completed_at) AS first_task_completed_at,
+    MAX(task_completed_at) AS last_task_completed_at,
+    MIN(first_event_ts) AS first_event_ts,
+    MAX(last_event_ts) AS last_event_ts,
+    LOGICAL_OR(source_fallback) AS any_source_fallback,
+    LOGICAL_OR(has_agent_dim) AS has_agent_dim,
+    ARRAY_CONCAT_AGG(
+      COALESCE(labels, ARRAY<STRUCT<key STRING, value STRING>>[])
+    ) AS raw_labels
+  FROM `${project_id}.${dataset_id}.usage_by_run`
+  GROUP BY hub_id, project_id, task_key
+)
+SELECT
+  hub_id,
+  project_id,
+  task_key,
+  task_label,
+  issue_label,
+  pr_label,
+  run_count,
+  agent_count,
+  open_run_count,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  total_tokens,
+  started_at,
+  stopped_at,
+  task_wall_clock_sec,
+  summed_agent_runtime_sec,
+  first_task_completed_at,
+  last_task_completed_at,
+  first_event_ts,
+  last_event_ts,
+  any_source_fallback,
+  IF(
+    has_agent_dim,
+    ARRAY(
+      SELECT AS STRUCT l.key, l.value
+      FROM UNNEST(raw_labels) AS l
+      GROUP BY l.key, l.value
+      ORDER BY l.key ASC, l.value ASC
+    ),
+    NULL
+  ) AS labels
+FROM task_agg

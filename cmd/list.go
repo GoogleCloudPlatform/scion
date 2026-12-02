@@ -716,6 +716,11 @@ func hubAgentToAgentInfo(a hubclient.Agent) api.AgentInfo {
 
 		StalledFromActivity: a.StalledFromActivity,
 	}
+	if a.Deletion != nil {
+		info.DeletionState = a.Deletion.State
+		info.DeletionCode = a.Deletion.Code
+		info.DeletionError = a.Deletion.Error
+	}
 	if a.Message != "" {
 		info.Detail = &api.AgentDetail{Message: a.Message}
 	}
@@ -810,6 +815,18 @@ func neverSuspendPhaseLabel(phase, suspendPolicy string) string {
 		return phase + " ⏻"
 	}
 	return phase
+}
+
+// deletionPhaseLabel annotates the phase column when a Hub deletion custody
+// hold is active on the agent (Tokenomics P6.2, ptone/scion#9254).
+func deletionPhaseLabel(phase, deletionState, deletionCode string) string {
+	if deletionState != hubclient.DeletionStateHeld {
+		return phase
+	}
+	if deletionCode != "" {
+		return phase + " [delete held: " + deletionCode + "]"
+	}
+	return phase + " [delete held]"
 }
 
 // validateListFlags checks that filter and sort flag values are valid.
@@ -984,6 +1001,7 @@ func displayAgents(agents []api.AgentInfo, all bool) error {
 		phase = provisionedPhaseLabel(phase, a.ProvisionedOnly)
 		phase = authorityPhaseLabel(phase, a.Authority)
 		phase = neverSuspendPhaseLabel(phase, a.SuspendPolicy)
+		phase = deletionPhaseLabel(phase, a.DeletionState, a.DeletionCode)
 		containerStatus := a.ContainerStatus
 		if containerStatus == "created" && a.ID == "" {
 			containerStatus = "none"
@@ -1057,9 +1075,9 @@ func provisionedOnlyListHint(agents []api.AgentInfo, all bool) string {
 		a := pending[0]
 		if all && a.Project != "" {
 			return fmt.Sprintf("Agent '%s' is provisioned but not started. Run '%s' in project %s to start it.",
-				label(a), createStartCommand(a.Name), a.Project)
+				label(a), createStartCommand(a.Name, ""), a.Project)
 		}
-		return createNotStartedHint(a.Name)
+		return createNotStartedHint(a.Name, "")
 	default:
 		var names []string
 		for _, a := range pending {
@@ -1073,7 +1091,7 @@ func provisionedOnlyListHint(agents []api.AgentInfo, all bool) string {
 			more = fmt.Sprintf(" and %d more", extra)
 		}
 		return fmt.Sprintf("%d agents are provisioned but not started (%s%s). Run '%s' to start one.",
-			len(pending), strings.Join(names, ", "), more, createStartCommand("NAME"))
+			len(pending), strings.Join(names, ", "), more, createStartCommand("NAME", ""))
 	}
 }
 

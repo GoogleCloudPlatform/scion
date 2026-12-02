@@ -63,6 +63,9 @@ const (
 	// ResourceGitHubTrigger covers project-scoped GitHub App trigger
 	// actions and source settings (ptone/scion#836, ptone/scion#8090).
 	ResourceGitHubTrigger = "github_trigger"
+	// ResourceRule covers cross-consumer rule authoring capabilities
+	// shared across triggers and message policies (ptone/scion#10464).
+	ResourceRule = "rule"
 
 	// ResourceInbox and ResourceUserSkillInjection are self-scoped resource
 	// types: their records belong to one user and carry no project or hub
@@ -74,40 +77,43 @@ const (
 	// (POST /api/v1/auth/federation-token).
 	ResourceFederationToken = "federation_token"
 
-	ActionCreate         = "create"
-	ActionRead           = "read"
-	ActionUpdate         = "update"
-	ActionDelete         = "delete"
-	ActionList           = "list"
-	ActionManage         = "manage"
-	ActionAdmin          = "admin"          // access_constraint.admin: administer access constraints
-	ActionSteward        = "steward"        // artifact.steward: share and retire an agent's artifact within bounds (design D25)
-	ActionRequestReview  = "request_review" // artifact.request_review: ask users to review an artifact (ptone/scion#9296)
-	ActionAttach         = "attach"
-	ActionPortAccess     = "port_access"
-	ActionRegister       = "register"
-	ActionAddMember      = "addMember"
-	ActionRemoveMember   = "removeMember"
-	ActionDispatch       = "dispatch"
-	ActionStopAll        = "stop_all"
-	ActionVerify         = "verify"
-	ActionMint           = "mint"
-	ActionAssign         = "assign"
-	ActionInvite         = "invite"
-	ActionSuspend        = "suspend"
-	ActionPromote        = "promote"
-	ActionClone          = "clone"
-	ActionExecute        = "execute"
-	ActionEvaluate       = "evaluate"
-	ActionMessage        = "message"
-	ActionSend           = "send"
-	ActionSetMessageMode = "set_message_mode"
-	ActionTrajectoryRead = "trajectory_read" // project.trajectory.read: list and download Track 2 raw trajectory segments (ptone/scion#9250)
-	ActionLifecycle      = "lifecycle"
-	ActionCreateGlobal   = "create_global"
-	ActionUpdateGlobal   = "update_global"
-	ActionDeleteGlobal   = "delete_global"
-	ActionAutoProvide    = "auto_provide"
+	ActionCreate                = "create"
+	ActionRead                  = "read"
+	ActionUpdate                = "update"
+	ActionDelete                = "delete"
+	ActionList                  = "list"
+	ActionManage                = "manage"
+	ActionAdmin                 = "admin"          // access_constraint.admin: administer access constraints
+	ActionSteward               = "steward"        // artifact.steward: share and retire an agent's artifact within bounds (design D25)
+	ActionRequestReview         = "request_review" // artifact.request_review: ask users to review an artifact (ptone/scion#9296)
+	ActionAttach                = "attach"
+	ActionPortAccess            = "port_access"
+	ActionRegister              = "register"
+	ActionAddMember             = "addMember"
+	ActionRemoveMember          = "removeMember"
+	ActionDispatch              = "dispatch"
+	ActionStopAll               = "stop_all"
+	ActionVerify                = "verify"
+	ActionMint                  = "mint"
+	ActionAssign                = "assign"
+	ActionInvite                = "invite"
+	ActionSuspend               = "suspend"
+	ActionPromote               = "promote"
+	ActionClone                 = "clone"
+	ActionExport                = "export"
+	ActionImport                = "import"
+	ActionExecute               = "execute"
+	ActionEvaluate              = "evaluate"
+	ActionMessage               = "message"
+	ActionSend                  = "send"
+	ActionSetMessageMode        = "set_message_mode"
+	ActionTrajectoryRead        = "trajectory_read"         // project.trajectory.read: list and download Track 2 raw trajectory segments (ptone/scion#9250)
+	ActionTrajectoryForceDelete = "trajectory_force_delete" // project.trajectory.force_delete: force-delete an agent under trajectory capture custody hold (ptone/scion#9254)
+	ActionLifecycle             = "lifecycle"
+	ActionCreateGlobal          = "create_global"
+	ActionUpdateGlobal          = "update_global"
+	ActionDeleteGlobal          = "delete_global"
+	ActionAutoProvide           = "auto_provide"
 	// ActionDeliver and ActionUse distinguish launch-time material delivery
 	// from an agent's own runtime retrieval or token-mint request over the
 	// same or a related resource (ptone/scion#2129). Neither is a read-only
@@ -143,6 +149,11 @@ const (
 	// (ptone/scion#836, ptone/scion#8090).
 	ActionComment   = "comment"
 	ActionConfigure = "configure"
+	// ActionAuthorDirect permits an agent principal to author rules
+	// (triggers and message policies) directly without creating a
+	// rule_proposal (ptone/scion#10464). Grantable via custom roles only;
+	// never included in any default role ladder.
+	ActionAuthorDirect = "author_direct"
 
 	// PermissionGCPServiceAccountUse is the gcp_service_account.use
 	// permission ID. Named so pkg/hub/authz.go's agent-scope handling for
@@ -283,6 +294,11 @@ var Registry = []Permission{
 	// Never bundled into agent.read or member/viewer roles; downloads write
 	// a mandatory read-audit row.
 	{ID: "project.trajectory.read", Resource: ResourceProject, Action: ActionTrajectoryRead, CapabilityKind: CapabilityResource, UATScope: "project_trajectory:read", Description: "List and download unredacted Track 2 agent trajectory segments and converted ATIF sessions for a project (audit-logged; project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/handlers_trajectory_read.go", "pkg/hub/handlers_trajectory_atif.go"}},
+	// project.trajectory.force_delete governs overriding a Tokenomics P6.2
+	// trajectory capture custody hold via DELETE ?force=true (ptone/scion#9254).
+	// Writes a mandatory MutationAudit row and a terminal trajectory_harvests
+	// capture_gap row before dispatch.
+	{ID: "project.trajectory.force_delete", Resource: ResourceProject, Action: ActionTrajectoryForceDelete, CapabilityKind: CapabilityResource, Description: "Force-delete an agent when trajectory capture custody hold applies, recording audit and capture-gap harvest rows (project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/agent_delete_hold.go"}},
 
 	{ID: "artifact.read", Resource: ResourceArtifact, Action: ActionRead, CapabilityKind: CapabilityResource, UATScope: "artifact:read", AgentScopes: []string{"project:artifact:read"}, Description: "Read artifacts", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/read.go:PermissionRead"}},
 	{ID: "artifact.create", Resource: ResourceArtifact, Action: ActionCreate, CapabilityKind: CapabilityScope, UATScope: "artifact:create", AgentScopes: []string{"project:artifact:write"}, Description: "Publish artifacts", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/publish.go:PermissionCreate", "pkg/artifacts/versions.go:PermissionCreate"}},
@@ -402,8 +418,8 @@ var Registry = []Permission{
 	{ID: "hub.validate.execute", Resource: ResourceHub, Action: ActionExecute, CapabilityKind: CapabilityScope, UATScope: "hub_validate:execute", Description: "Validate resources", Enforcement: []string{"pkg/hub/route_metadata.go:admin.validateResources"}},
 	{ID: "hub.github_app.read", Resource: ResourceHub, Action: ActionRead, CapabilityKind: CapabilityScope, UATScope: "hub_github_app:read", Description: "Read GitHub app configuration", Enforcement: []string{"pkg/hub/route_metadata.go:githubApp.config.read", "pkg/hub/route_metadata.go:githubApp.installations.list", "pkg/hub/route_metadata.go:githubApp.installations.read", "pkg/hub/route_metadata.go:githubApp.repoRouting.list"}},
 	{ID: "hub.github_app.update", Resource: ResourceHub, Action: ActionUpdate, CapabilityKind: CapabilityScope, UATScope: "hub_github_app:update", Description: "Manage GitHub App installations, discover, sync permissions and manage trigger repository routing (configuration updates need an interactive session)", Enforcement: []string{"pkg/hub/route_metadata.go:githubApp.installations.create", "pkg/hub/route_metadata.go:githubApp.installations.update", "pkg/hub/route_metadata.go:githubApp.installations.delete", "pkg/hub/route_metadata.go:githubApp.installations.discover", "pkg/hub/route_metadata.go:githubApp.syncPermissions", "pkg/hub/route_metadata.go:githubApp.repoRouting.set", "pkg/hub/route_metadata.go:githubApp.repoRouting.delete"}},
-	{ID: "hub.jira.read", Resource: ResourceHub, Action: ActionRead, CapabilityKind: CapabilityScope, UATScope: "hub_jira:read", Description: "Read Jira Cloud site configuration and readiness", Enforcement: []string{"pkg/hub/route_metadata.go:jira.config.read"}},
-	{ID: "hub.jira.update", Resource: ResourceHub, Action: ActionUpdate, CapabilityKind: CapabilityScope, Description: "Update Jira Cloud site configuration and rotate webhook secret (interactive session only)", Enforcement: []string{"pkg/hub/route_metadata.go:jira.config.update", "pkg/hub/route_metadata.go:jira.webhookSecret.rotate"}},
+	{ID: "hub.jira.read", Resource: ResourceHub, Action: ActionRead, CapabilityKind: CapabilityScope, UATScope: "hub_jira:read", Description: "Read Jira Cloud site configuration, readiness, and Atlassian service account pool", Enforcement: []string{"pkg/hub/route_metadata.go:jira.config.read", "pkg/hub/route_metadata.go:jira.serviceAccounts.list"}},
+	{ID: "hub.jira.update", Resource: ResourceHub, Action: ActionUpdate, CapabilityKind: CapabilityScope, Description: "Update Jira Cloud site configuration, rotate webhook secret, and manage Atlassian service account pool (interactive session only)", Enforcement: []string{"pkg/hub/route_metadata.go:jira.config.update", "pkg/hub/route_metadata.go:jira.webhookSecret.rotate", "pkg/hub/route_metadata.go:jira.serviceAccounts.create", "pkg/hub/route_metadata.go:jira.serviceAccounts.update", "pkg/hub/route_metadata.go:jira.serviceAccounts.delete", "pkg/hub/route_metadata.go:jira.serviceAccounts.verify"}},
 	{ID: "hub.metrics.read", Resource: ResourceHub, Action: ActionRead, CapabilityKind: CapabilityScope, UATScope: "hub_metrics:read", Description: "Read metrics dashboard", Enforcement: []string{"pkg/hub/route_metadata.go:admin.metricsDashboard", "pkg/hub/route_metadata.go:admin.metricsDashboard.legacy"}},
 	{ID: "hub.env_vars.read", Resource: ResourceHub, Action: ActionRead, CapabilityKind: CapabilityScope, Description: "List hub-level environment variables (read only; excludes secrets)", Enforcement: []string{"pkg/hub/handlers_env_secrets.go:listEnvVars"}},
 	{ID: "hub.audit.read", Resource: ResourceHub, Action: ActionRead, CapabilityKind: CapabilityNone, UATScope: "hub_audit:read", Description: "Explain authorization decisions for other principals (super-admin only)", NonRouteUse: []string{"audit_authz.go explain-for-other-principal gate"}},
@@ -460,6 +476,13 @@ var Registry = []Permission{
 	{ID: "webhook_endpoint.send", Resource: ResourceWebhookEndpoint, Action: ActionSend, CapabilityKind: CapabilityResource, UATScope: "webhook_endpoint:send", Description: "Send an authenticated webhook event to a hub_token endpoint", Enforcement: []string{"pkg/hub/handlers_hooks_ingress.go", "pkg/hub/trigger_authz.go"}},
 	{ID: "webhook_endpoint.delete", Resource: ResourceWebhookEndpoint, Action: ActionDelete, CapabilityKind: CapabilityResource, UATScope: "webhook_endpoint:delete", Description: "Delete a webhook endpoint", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},
 
+	// Cross-consumer direct rule authoring permission for agent principals
+	// (ptone/scion#10464). Grantable via custom roles only; never in any
+	// default built-in project/hub role (other than super-admin's full set)
+	// or default agent role ladder. Inert until direct-authoring enforcement
+	// lands in follow-up slices.
+	{ID: "rule.author_direct", Resource: ResourceRule, Action: ActionAuthorDirect, CapabilityKind: CapabilityScope, Description: "Author triggers and message policies directly as an agent without submitting a rule proposal (custom roles only)", NonRouteUse: []string{"Direct rule authoring permission for agent principals across triggers and message policies (ptone/scion#10464)"}},
+
 	// Extensions to existing resource types (Phase 2 D4 resolution)
 	{ID: "user.invite", Resource: ResourceUser, Action: ActionInvite, CapabilityKind: CapabilityScope, UATScope: "user:invite", Description: "Invite users", Enforcement: []string{"pkg/hub/route_metadata.go:admin.users.invite", "pkg/hub/route_metadata.go:admin.users.invite.bulk", "pkg/hub/route_metadata.go:admin.invites", "pkg/hub/route_metadata.go:admin.invites.byId", "pkg/hub/handlers_users_provision.go:handleProvisionUser"}},
 	{ID: "user.suspend", Resource: ResourceUser, Action: ActionSuspend, CapabilityKind: CapabilityResource, UATScope: "user:suspend", Description: "Suspend users", Enforcement: []string{"pkg/hub/handlers_users_core.go"}},
@@ -467,6 +490,8 @@ var Registry = []Permission{
 	{ID: "user.delete", Resource: ResourceUser, Action: ActionDelete, CapabilityKind: CapabilityResource, UATScope: "user:delete", Description: "Delete users", Enforcement: []string{"pkg/hub/handlers_users_core.go"}},
 	{ID: "user.list", Resource: ResourceUser, Action: ActionList, CapabilityKind: CapabilityScope, UATScope: "user:list", Description: "List users", Enforcement: []string{"pkg/hub/handlers_users_core.go:listUsers"}},
 	{ID: "project.clone", Resource: ResourceProject, Action: ActionClone, CapabilityKind: CapabilityResource, UATScope: "project:clone", Description: "Clone projects", NonRouteUse: []string{"Phase 2 D4 route guard conversion"}},
+	{ID: "project.export", Resource: ResourceProject, Action: ActionExport, CapabilityKind: CapabilityResource, UATScope: "project:export", Description: "Export projects as portable template bundles", NonRouteUse: []string{"Scoped-token ceiling selector checked in authorizeProjectExport"}},
+	{ID: "project.import", Resource: ResourceProject, Action: ActionImport, CapabilityKind: CapabilityResource, UATScope: "project:import", Description: "Import portable project template bundles", NonRouteUse: []string{"Scoped-token ceiling selector checked in authorizeProjectBundleImport"}},
 	{ID: "project.list", Resource: ResourceProject, Action: ActionList, CapabilityKind: CapabilityScope, UATScope: "project:list", Description: "List projects", Enforcement: []string{"pkg/hub/handlers_projects_core.go:listProjects", "pkg/hub/skill_handlers.go:listSkills", "pkg/hub/authz_list.go"}},
 	{ID: "skill.register", Resource: ResourceSkill, Action: ActionRegister, CapabilityKind: CapabilityScope, UATScope: "skill:register", Description: "Register skills in registries", NonRouteUse: []string{"Phase 2 D4 route guard conversion"}},
 

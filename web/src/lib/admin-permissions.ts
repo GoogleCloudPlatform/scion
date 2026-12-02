@@ -101,7 +101,7 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   '/admin/server-config': ['hub.config.read'],
   '/admin/branding': ['hub.config.read'],
   '/admin/federation': ['hub.config.read'],
-  '/admin/integrations': ['hub.integrations.read', 'hub.github_app.read'],
+  '/admin/integrations': ['hub.integrations.read', 'hub.github_app.read', 'skill.register'],
   '/admin/system-one': ['system_one_instance.read'],
   '/admin/scheduler': ['hub.scheduler.read'],
   '/admin/users': ['user.read'],
@@ -110,9 +110,8 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   '/admin/role-bindings': ['role_binding.read'],
   '/admin/access-boundaries': ['access_constraint.read', 'access_constraint.admin'],
   '/admin/quotas': ['quota.read'],
-  '/health': ['hub.health.read'],
-  '/metrics': ['hub.metrics.read'],
-  '/admin/skill-registries': ['skill.register'],
+  '/admin/operations-settings': ['hub.config.read'],
+  '/admin/monitoring': ['hub.health.read', 'hub.metrics.read'],
 };
 
 // ---------------------------------------------------------------------------
@@ -127,9 +126,14 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
 export const ROUTE_PERMISSION_MAP: Record<string, string[]> = {
   'scion-page-settings': SETTINGS_PERMISSIONS,
   'scion-page-admin-server-config': ['hub.config.read'],
+  'scion-page-admin-operations-settings': ['hub.config.read'],
   'scion-page-admin-branding': ['hub.config.read'],
   'scion-page-admin-federation': ['hub.config.read'],
-  'scion-page-admin-integrations': ['hub.integrations.read', 'hub.github_app.read'],
+  'scion-page-admin-integrations': [
+    'hub.integrations.read',
+    'hub.github_app.read',
+    'skill.register',
+  ],
   'scion-page-admin-system-one': ['system_one_instance.read'],
   'scion-page-admin-scheduler': ['hub.scheduler.read'],
   'scion-page-admin-users': ['user.read'],
@@ -142,10 +146,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, string[]> = {
   'scion-page-admin-access-boundary-detail': ['access_constraint.read', 'access_constraint.admin'],
   'scion-page-admin-access-boundary-editor': ['access_constraint.admin'],
   'scion-page-admin-quotas': ['quota.read'],
-  'scion-page-health-dashboard': ['hub.health.read'],
-  'scion-page-metrics': ['hub.metrics.read'],
-  'scion-page-admin-skill-registries': ['skill.register'],
-  'scion-page-admin-skill-registry-detail': ['skill.register'],
+  'scion-page-admin-monitoring': ['hub.health.read', 'hub.metrics.read'],
 };
 
 // ---------------------------------------------------------------------------
@@ -200,6 +201,15 @@ export function canReissueAllScopes(adminStatus: AdminStatus | null): boolean {
   return adminStatus?.isSuperAdmin === true;
 }
 
+/**
+ * Whether the user may view and toggle hub experiments in the Experiments tab.
+ * Super-admins pass implicitly via hasAnyPermission; holders of
+ * hub.experiments.update also pass.
+ */
+export function canManageExperiments(adminStatus: AdminStatus | null): boolean {
+  return hasAnyPermission(adminStatus, ['hub.experiments.update']);
+}
+
 // ---------------------------------------------------------------------------
 // Super-admin-only routes
 // ---------------------------------------------------------------------------
@@ -209,7 +219,4 @@ export function canReissueAllScopes(adminStatus: AdminStatus | null): boolean {
  * These are not gated by the permissions array — only super-admins
  * may access them.
  */
-export const SUPERADMIN_ROUTES = new Set([
-  'scion-page-diagnostics',
-  'scion-page-admin-maintenance',
-]);
+export const SUPERADMIN_ROUTES = new Set(['scion-page-admin-maintenance']);

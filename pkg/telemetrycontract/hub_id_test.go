@@ -20,11 +20,15 @@ import (
 )
 
 func TestValidateHubID(t *testing.T) {
+	if MaxHubIDBytes != 128 {
+		t.Fatalf("MaxHubIDBytes = %d, want 128", MaxHubIDBytes)
+	}
+
 	valid := []string{
 		"hub-1",
 		"hub_prod:us-east.1",
 		"a",
-		strings.Repeat("x", MaxHubIDBytes),
+		strings.Repeat("x", 128),
 	}
 	for _, id := range valid {
 		if err := ValidateHubID(id); err != nil {
@@ -42,7 +46,7 @@ func TestValidateHubID(t *testing.T) {
 		"hub\\1",
 		"hub 1",
 		"hub\x001",
-		strings.Repeat("x", MaxHubIDBytes+1),
+		strings.Repeat("x", 129),
 	}
 	for _, id := range invalid {
 		if err := ValidateHubID(id); err == nil {
