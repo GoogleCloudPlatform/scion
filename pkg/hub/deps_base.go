@@ -39,6 +39,30 @@ var (
 	_ hubdeps.AgentIdentities    = baseDeps{}
 )
 
+// explicitIdentityClassification is an opt-in marker for hub-local test fake
+// identity types that need a PrincipalKind/CredentialKind from
+// baseDeps.Contexts without being one of the explicitly classified concrete
+// production types (ptone/scion#2123). The method is unexported for the same
+// reason localAncestryProvenance is: no type outside package hub can implement
+// it, so classification can never be forged by an external caller.
+type explicitIdentityClassification interface {
+	authzClassification() (PrincipalKind, CredentialKind)
+}
+
+// principalContextForIdentity classifies identity using authz's native arms
+// composed with the hub IdentityClassifier. Hub callers keep calling this
+// unchanged.
+func principalContextForIdentity(identity Identity) PrincipalContext {
+	return ClassifyPrincipal(identity, baseDeps{})
+}
+
+// credentialContextForIdentity classifies identity using authz's native arms
+// composed with the hub IdentityClassifier. Hub callers keep calling this
+// unchanged.
+func credentialContextForIdentity(identity Identity) CredentialContext {
+	return ClassifyCredential(identity, baseDeps{})
+}
+
 // hubSeams returns the production hub-backed authzSeams bundle. Every field is
 // populated with the stateless value-receiver baseDeps{} adapter and is never
 // nil.

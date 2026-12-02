@@ -82,7 +82,7 @@ var decorationGuardAllowed = map[string]bool{
 	"internal/principal/identity.go:newScopedUserIdentity":                          true,
 	"internal/principal/identity.go:(*ScopedUserIdentity).Decoration":               true,
 	"useraccesstoken.go:(*UserAccessTokenService).ValidateToken":                    true,
-	"authz.go:credentialContextForIdentity":                                         true,
+	"authz.go:ClassifyCredential":                                                   true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).IsZero":       true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).LogValue":     true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).Clone":        true,

@@ -2368,45 +2368,20 @@ func brokerOnBehalfOfAuthorizes(ctx context.Context, principal PrincipalContext,
 	return supplied.ID == broker.ID()
 }
 
-// explicitIdentityClassification is an opt-in marker for identity types that
-// need a PrincipalKind/CredentialKind from principalContextForIdentity and
-// credentialContextForIdentity without being one of the explicitly classified
-// concrete production types those functions switch on directly
-// (AuthenticatedUser, ScopedUserIdentity, DevUser, agentIdentityWrapper,
-// storedAgentIdentity, peerAgentIdentity, explainAgentIdentity,
-// brokerIdentityImpl, FederatedUserIdentity, FederatedAgentIdentity,
-// FederatedServiceIdentity, hubDeliveryIdentity — the last classifies to
-// PrincipalKindAgent / CredentialKindHubDelivery and is never hub-attested,
-// see AncestryIsHubAttested). Its only current implementers are package-hub
-// test fakes that stand in for one of those types (ptone/scion#2123). The
-// method is unexported for the same reason localAncestryProvenance is: no
-// type outside package hub can implement it, so classification can never be
-// forged by an external caller, and a package-hub test fake must opt in with
-// an explicit, classified method rather than acquiring a kind by accident —
-// in particular, never by returning a Type() string that happens to match a
-// recognized one. A type that does not implement this interface, and is not
-// one of the concrete types above, is classified with an empty
-// PrincipalKind/CredentialKind, which Decide's fail-closed entry check
-// denies.
-type explicitIdentityClassification interface {
-	authzClassification() (PrincipalKind, CredentialKind)
-}
-
-// principalContextForIdentity classifies identity into its PrincipalKind by
-// concrete type — a type assertion switch, never identity.Type(). Type() is
+// ClassifyPrincipal classifies identity into its PrincipalKind by concrete
+// type — a type assertion switch, never identity.Type(). Type() is
 // informational only (see its doc comment): any concrete type, including one
 // this package has not classified, is free to return "user", "agent", or any
 // other string, and must not thereby be admitted as if it were the classified
-// type that string names. Every known concrete production identity type has
-// an explicit arm. The default arm covers everything else: a nil identity,
-// an unrecognized concrete type, and a package-hub test fake that has not
-// opted into explicitIdentityClassification. It leaves Kind empty, which
-// Decide's fail-closed classification check denies rather than letting it
-// fall through to any implicit default. A typed-nil concrete identity (see
-// isNilIdentity) takes the same empty-context path as a nil interface: this
-// check runs before identity.ID() or the type switch below touch it, since a
-// nil concrete pointer panics on either.
-func principalContextForIdentity(identity Identity) PrincipalContext {
+// type that string names.
+//
+// Native arms classify principal-owned (*AuthenticatedUser, *ScopedUserIdentity)
+// and authz-owned (*hubDeliveryIdentity, *DelegatedAgentIdentity) concrete
+// types. Hub-owned types are delegated to cls (hubdeps.IdentityClassifier) when
+// non-nil. A nil cls, a nil or typed-nil identity, or an unrecognized concrete
+// type leaves Kind empty, which Decide's fail-closed classification check
+// denies rather than falling through to any implicit default.
+func ClassifyPrincipal(identity Identity, cls hubdeps.IdentityClassifier) PrincipalContext {
 	if isNilIdentity(identity) {
 		return PrincipalContext{}
 	}
@@ -2414,48 +2389,36 @@ func principalContextForIdentity(identity Identity) PrincipalContext {
 	switch identity.(type) {
 	case *AuthenticatedUser, *ScopedUserIdentity:
 		principal.Kind = PrincipalKindUser
-	case *DevUser:
-		principal.Kind = PrincipalKindDev
-	case *agentIdentityWrapper, *storedAgentIdentity, *peerAgentIdentity, *explainAgentIdentity, *hubDeliveryIdentity:
+		return principal
+	case *hubDeliveryIdentity:
 		principal.Kind = PrincipalKindAgent
-	case *FederatedUserIdentity:
-		principal.Kind = PrincipalKindFederatedUser
-	case *FederatedAgentIdentity:
-		principal.Kind = PrincipalKindFederatedAgent
-	case *FederatedServiceIdentity:
-		principal.Kind = PrincipalKindFederatedService
-	case *VisitorIdentity:
-		principal.Kind = PrincipalKindVisitor
-	case *brokerIdentityImpl:
-		principal.Kind = PrincipalKindBroker
+		return principal
 	case *DelegatedAgentIdentity:
 		// By concrete type only: a Type() of "agent_delegated" on any other
 		// type classifies to nothing.
 		principal.Kind = PrincipalKindAgentDelegated
+		return principal
 	default:
-		if c, ok := identity.(explicitIdentityClassification); ok {
-			principal.Kind, _ = c.authzClassification()
+		if cls != nil {
+			if pc, _, ok := cls.Contexts(identity); ok {
+				return pc
+			}
 		}
+		return principal
 	}
-	return principal
 }
 
-// credentialContextForIdentity classifies identity into its CredentialKind by
-// concrete type, for the same reason principalContextForIdentity does: a
-// caller-defined or otherwise unclassified type's Type() string must never
-// stand in for classification. The *ScopedUserIdentity check stays first: any
+// ClassifyCredential classifies identity into its CredentialKind by concrete
+// type, for the same reason ClassifyPrincipal does: a caller-defined or
+// otherwise unclassified type's Type() string must never stand in for
+// classification. The typed-nil *ScopedUserIdentity guard stays first: any
 // UAT-backed identity is CredentialKindUAT regardless of what its underlying
-// UserIdentity's concrete type is. Every other known concrete identity type
-// has its own explicit arm, including *AuthenticatedUser for a plain
-// interactive session. The default arm covers a nil identity, an
-// unrecognized concrete type, and a package-hub test fake that has not opted
-// into explicitIdentityClassification: it returns an empty Kind rather than
-// CredentialKindInteractive, so Decide's fail-closed classification check
-// denies it instead of treating an unknown identity as an ordinary
-// interactive session. A typed-nil concrete identity (see isNilIdentity)
-// takes this same empty-context path, checked before the type switch below
-// touches it; see the *ScopedUserIdentity case below for the one exception.
-func credentialContextForIdentity(identity Identity) CredentialContext {
+// UserIdentity's concrete type is. Native arms classify principal-owned and
+// authz-owned types; hub-owned types are delegated to cls when non-nil. Every
+// other identity (including a nil cls on a hub-owned type, nil, other
+// typed-nil pointers, and unrecognized types) returns an empty Kind, which
+// Decide's fail-closed classification check denies.
+func ClassifyCredential(identity Identity, cls hubdeps.IdentityClassifier) CredentialContext {
 	// A typed-nil *ScopedUserIdentity returns Kind == CredentialKindUAT with a
 	// zero Ceiling, not the empty context the other typed-nil types get. A
 	// caller may supply this CredentialContext independently of
@@ -2485,32 +2448,19 @@ func credentialContextForIdentity(identity Identity) CredentialContext {
 		return cc
 	case *AuthenticatedUser:
 		return CredentialContext{Kind: CredentialKindInteractive, Type: identity.Type()}
-	case *DevUser:
-		return CredentialContext{Kind: CredentialKindDev}
-	case *agentIdentityWrapper:
-		credential := CredentialContext{Kind: CredentialKindAgentJWT}
-		if v.AgentTokenClaims != nil {
-			credential.ID = v.Claims.ID
-		}
-		return credential
-	case *storedAgentIdentity, *peerAgentIdentity, *explainAgentIdentity:
-		return CredentialContext{Kind: CredentialKindAgentJWT}
 	case *hubDeliveryIdentity:
 		// No ID: a delivery credential carries no JTI.
 		return CredentialContext{Kind: CredentialKindHubDelivery}
-	case *FederatedUserIdentity, *FederatedAgentIdentity, *FederatedServiceIdentity, *VisitorIdentity:
-		return CredentialContext{Kind: CredentialKindFederation, Type: identity.Type()}
-	case *brokerIdentityImpl:
-		return CredentialContext{Kind: CredentialKindBroker}
 	case *DelegatedAgentIdentity:
 		// Never interactive, UAT or agent JWT. Boundary and Ceiling come
 		// from the grant and the credential row.
 		boundary := v.Boundary()
 		return CredentialContext{Kind: CredentialKindDelegatedAgent, ID: v.CredentialID(), ProjectID: boundary.ProjectID, Boundary: &boundary, Ceiling: v.Ceiling()}
 	default:
-		if c, ok := identity.(explicitIdentityClassification); ok {
-			_, kind := c.authzClassification()
-			return CredentialContext{Kind: kind, Type: identity.Type()}
+		if cls != nil {
+			if _, cc, ok := cls.Contexts(identity); ok {
+				return cc
+			}
 		}
 		return CredentialContext{}
 	}
