@@ -210,6 +210,14 @@ func TestMemoryCounters(t *testing.T) {
 	if m.Get(MetricObserverState, ObserverStateEnabled) != 0 || m.Get(MetricObserverState, ObserverStateDisabledUnpinnedHubID) != 1 {
 		t.Errorf("observer state: %s", m)
 	}
+	m.DigestConflict(StaleEchoPathSync, "template_digest")
+	m.DigestConflict(StaleEchoPathLaunchReport, "harness_config_digest")
+	if got := m.Get(MetricDigestConflict, DigestConflictKey(StaleEchoPathSync, "template_digest")); got != 1 {
+		t.Errorf("digest conflict sync = %d", got)
+	}
+	if got := m.Get(MetricDigestConflict, DigestConflictKey(StaleEchoPathLaunchReport, "harness_config_digest")); got != 1 {
+		t.Errorf("digest conflict launch_report = %d", got)
+	}
 	var _ LifecycleCounters = m
 	var _ LifecycleCounters = NopCounters{}
 }
@@ -227,6 +235,7 @@ func TestOTelCountersExport(t *testing.T) {
 	c.Outbox(OutboxGauges{Pending: 5})
 	c.ObserverState(ObserverStateEnabled)
 	c.DrainerState(DrainerStateRunning)
+	c.DigestConflict(StaleEchoPathSync, "template_digest")
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &rm); err != nil {
 		t.Fatal(err)
@@ -237,7 +246,7 @@ func TestOTelCountersExport(t *testing.T) {
 			names[m.Name] = true
 		}
 	}
-	for _, want := range []string{MetricEventsEnqueued, MetricOutboxDropped, MetricOutboxPending, MetricObserverState, MetricDrainerState} {
+	for _, want := range []string{MetricEventsEnqueued, MetricOutboxDropped, MetricOutboxPending, MetricObserverState, MetricDrainerState, MetricDigestConflict} {
 		if !names[want] {
 			t.Errorf("metric %s not exported; got %v", want, names)
 		}

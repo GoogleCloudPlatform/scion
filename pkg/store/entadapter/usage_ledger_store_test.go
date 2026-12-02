@@ -402,12 +402,17 @@ func TestRunAttribution_EnsureImmutableAndFillOnceDigests(t *testing.T) {
 		HarnessBuild:        &hb,
 	}))
 
-	// Conflicting digest is quarantined (returns ErrRunAttributionDigestConflict) and does not overwrite.
+	// Conflicting digest returns *RunAttributionDigestConflictError (wrapping
+	// ErrRunAttributionDigestConflict) and does not overwrite.
 	otherHCD := "sha256:cfg-conflict"
 	err = cs.FillRunAttributionDigests(ctx, runID, store.RunAttributionDigestUpdate{
 		HarnessConfigDigest: &otherHCD,
 	})
 	assert.ErrorIs(t, err, store.ErrRunAttributionDigestConflict)
+	var conflictErr *store.RunAttributionDigestConflictError
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Equal(t, runID, conflictErr.RunID)
+	assert.Equal(t, []string{"harness_config_digest"}, conflictErr.Fields)
 
 	got, err = cs.GetRunAttribution(ctx, runID)
 	require.NoError(t, err)
@@ -418,6 +423,132 @@ func TestRunAttribution_EnsureImmutableAndFillOnceDigests(t *testing.T) {
 	assert.ErrorIs(t, cs.FillRunAttributionDigests(ctx, "nonexistent", store.RunAttributionDigestUpdate{
 		HarnessConfigDigest: &hcd,
 	}), store.ErrNotFound)
+}
+
+func TestRunAttribution_FillDigestsPerFieldConflict(t *testing.T) {
+	ctx := context.Background()
+	cs := NewCompositeStore(enttest.NewClient(t))
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "attr-perfield")
+	agentID := api.NewUUID()
+
+	t.Run("non-conflicting unset fields still fill when another field conflicts", func(t *testing.T) {
+		runID := "run-perfield-1"
+		created, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:     runID,
+			HubID:     "hub-pf",
+			ProjectID: projectID,
+			AgentID:   agentID,
+			Harness:   "claude",
+		})
+		require.NoError(t, err)
+		require.True(t, created)
+
+		// Pre-fill harness_config_digest only.
+		hcdInitial := "sha256:cfg-initial"
+		require.NoError(t, cs.FillRunAttributionDigests(ctx, runID, store.RunAttributionDigestUpdate{
+			HarnessConfigDigest: &hcdInitial,
+		}))
+
+		// Update with conflicting harness_config_digest + unset template_digest:
+		// template_digest must fill and commit; harness_config_digest stays unchanged.
+		hcdConflict := "sha256:cfg-different"
+		tdNew := "sha256:tmpl-new"
+		err = cs.FillRunAttributionDigests(ctx, runID, store.RunAttributionDigestUpdate{
+			HarnessConfigDigest: &hcdConflict,
+			TemplateDigest:      &tdNew,
+		})
+		require.ErrorIs(t, err, store.ErrRunAttributionDigestConflict)
+		var conflictErr *store.RunAttributionDigestConflictError
+		require.ErrorAs(t, err, &conflictErr)
+		assert.Equal(t, runID, conflictErr.RunID)
+		assert.Equal(t, []string{"harness_config_digest"}, conflictErr.Fields)
+
+		got, err := cs.GetRunAttribution(ctx, runID)
+		require.NoError(t, err)
+		require.NotNil(t, got.HarnessConfigDigest)
+		assert.Equal(t, hcdInitial, *got.HarnessConfigDigest)
+		require.NotNil(t, got.TemplateDigest)
+		assert.Equal(t, tdNew, *got.TemplateDigest)
+		assert.Nil(t, got.HarnessBuild)
+
+		// Idempotent repeat of committed values succeeds with nil error.
+		require.NoError(t, cs.FillRunAttributionDigests(ctx, runID, store.RunAttributionDigestUpdate{
+			HarnessConfigDigest: &hcdInitial,
+			TemplateDigest:      &tdNew,
+		}))
+	})
+
+	t.Run("harness_build pre-filled by segments:prepare does not block digest fills", func(t *testing.T) {
+		runID := "run-perfield-hb"
+		created, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:     runID,
+			HubID:     "hub-pf",
+			ProjectID: projectID,
+			AgentID:   agentID,
+			Harness:   "claude",
+		})
+		require.NoError(t, err)
+		require.True(t, created)
+
+		// Simulate container segments:prepare writing harness_build early.
+		require.NoError(t, cs.SetRunAttributionHarnessBuildIfUnset(ctx, runID, "2.1.280+build_1"))
+
+		// Broker echo fills digests without touching harness_build -> succeeds cleanly.
+		hcd := "sha256:hc-after-hb"
+		td := "sha256:tpl-after-hb"
+		require.NoError(t, cs.FillRunAttributionDigests(ctx, runID, store.RunAttributionDigestUpdate{
+			HarnessConfigDigest: &hcd,
+			TemplateDigest:      &td,
+		}))
+
+		got, err := cs.GetRunAttribution(ctx, runID)
+		require.NoError(t, err)
+		require.NotNil(t, got.HarnessConfigDigest)
+		assert.Equal(t, hcd, *got.HarnessConfigDigest)
+		require.NotNil(t, got.TemplateDigest)
+		assert.Equal(t, td, *got.TemplateDigest)
+		require.NotNil(t, got.HarnessBuild)
+		assert.Equal(t, "2.1.280+build_1", *got.HarnessBuild)
+	})
+
+	t.Run("differing harness_build never blocks digest fills even when passed together", func(t *testing.T) {
+		runID := "run-perfield-hb-conflict"
+		created, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:     runID,
+			HubID:     "hub-pf",
+			ProjectID: projectID,
+			AgentID:   agentID,
+			Harness:   "claude",
+		})
+		require.NoError(t, err)
+		require.True(t, created)
+
+		require.NoError(t, cs.SetRunAttributionHarnessBuildIfUnset(ctx, runID, "2.1.280+build_1"))
+
+		hcd := "sha256:hc-ok"
+		td := "sha256:tpl-ok"
+		hbDiff := "9.9.9-other"
+		err = cs.FillRunAttributionDigests(ctx, runID, store.RunAttributionDigestUpdate{
+			HarnessConfigDigest: &hcd,
+			TemplateDigest:      &td,
+			HarnessBuild:        &hbDiff,
+		})
+		require.ErrorIs(t, err, store.ErrRunAttributionDigestConflict)
+		var conflictErr *store.RunAttributionDigestConflictError
+		require.ErrorAs(t, err, &conflictErr)
+		assert.Equal(t, []string{"harness_build"}, conflictErr.Fields)
+
+		got, err := cs.GetRunAttribution(ctx, runID)
+		require.NoError(t, err)
+		require.NotNil(t, got.HarnessConfigDigest)
+		assert.Equal(t, hcd, *got.HarnessConfigDigest)
+		require.NotNil(t, got.TemplateDigest)
+		assert.Equal(t, td, *got.TemplateDigest)
+		require.NotNil(t, got.HarnessBuild)
+		assert.Equal(t, "2.1.280+build_1", *got.HarnessBuild)
+	})
 }
 
 func TestRunAttribution_SetHarnessBuildIfUnset(t *testing.T) {

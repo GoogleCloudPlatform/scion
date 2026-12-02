@@ -905,3 +905,290 @@ func TestAsyncStartDispatch_BindsLaunchRun(t *testing.T) {
 		})
 	}
 }
+
+// enableRunAttributionOnStore installs the atomic run_attribution writer on st
+// just like Server.reconcileUsageLedger does when tokenomics.usage_ledger is on.
+func enableRunAttributionOnStore(t *testing.T, st store.Store, hubID string) {
+	t.Helper()
+	type runAttrConfigurable interface {
+		SetRunAttributionConfig(cfg *store.RunAttributionConfig)
+	}
+	cfgStore, ok := st.(runAttrConfigurable)
+	require.True(t, ok, "store must support SetRunAttributionConfig")
+	cfgStore.SetRunAttributionConfig(&store.RunAttributionConfig{HubID: hubID})
+}
+
+// TestLifecycleEvents_SyncEchoFillsRunAttributionDigests verifies that a fenced
+// synchronous dispatch echo populates run_attribution.template_digest and
+// run_attribution.harness_config_digest from TemplateHash and
+// HarnessConfigRevision, and never writes BrokerBuild to harness_build.
+func TestLifecycleEvents_SyncEchoFillsRunAttributionDigests(t *testing.T) {
+	e := lcDefaultEcho
+	srv, _, projectID, _, counters, _ := lcEchoServer(t, &e)
+	enableRunAttributionOnStore(t, srv.store, srv.usageLedgerHubID())
+	id := lifecycleCreateAgent(t, srv, projectID, "lc-echo-digest-sync")
+	row := mustGetAgent(t, srv.store, id)
+
+	attr, err := srv.store.GetRunAttribution(context.Background(), row.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, attr.TemplateDigest)
+	assert.Equal(t, "sha256:echo", *attr.TemplateDigest)
+	require.NotNil(t, attr.HarnessConfigDigest)
+	assert.Equal(t, "rev-echo", *attr.HarnessConfigDigest)
+	assert.Nil(t, attr.HarnessBuild, "BrokerBuild must never be written to harness_build")
+	assert.NotContains(t, counters.String(), telemetryemit.MetricDigestConflict)
+}
+
+// TestLifecycleEvents_AsyncEchoFillsRunAttributionDigests verifies that a fenced
+// async launch report echo populates run_attribution digests, is idempotent on
+// replay, never writes BrokerBuild to harness_build, and is not blocked when
+// harness_build was already filled by segments:prepare.
+func TestLifecycleEvents_AsyncEchoFillsRunAttributionDigests(t *testing.T) {
+	f := newEchoReportFixture(t, "lc-echo-digest-async")
+	ctx := context.Background()
+	_, err := f.raw.EnsureRunAttributionForAgent(ctx, f.agent.ID, "run-m", f.srv.usageLedgerHubID())
+	require.NoError(t, err)
+
+	// Simulate segments:prepare filling harness_build before the launch report arrives.
+	require.NoError(t, f.raw.SetRunAttributionHarnessBuildIfUnset(ctx, "run-m", "2.1.280+build_1"))
+
+	require.Equal(t, store.LaunchReportResultApplied, f.report(t, "run-m", false))
+
+	attr, err := f.raw.GetRunAttribution(ctx, "run-m")
+	require.NoError(t, err)
+	require.NotNil(t, attr.TemplateDigest)
+	assert.Equal(t, "sha256:echo", *attr.TemplateDigest)
+	require.NotNil(t, attr.HarnessConfigDigest)
+	assert.Equal(t, "rev-echo", *attr.HarnessConfigDigest)
+	require.NotNil(t, attr.HarnessBuild)
+	assert.Equal(t, "2.1.280+build_1", *attr.HarnessBuild, "BrokerBuild must not overwrite harness_build")
+	assert.NotContains(t, f.counters.String(), telemetryemit.MetricDigestConflict)
+
+	// Idempotent replay succeeds with no conflict metric.
+	require.Equal(t, store.LaunchReportResultCompleted, f.report(t, "run-m", false))
+	assert.NotContains(t, f.counters.String(), telemetryemit.MetricDigestConflict)
+}
+
+// TestLifecycleEvents_EchoDigestConflictPerFieldAndMetrics verifies per-field
+// conflict handling on both sync and async echo paths: non-conflicting unset
+// fields still fill, conflicting fields stay unchanged, echo/dispatch succeeds,
+// and the conflict metric + structured warning log are emitted.
+func TestLifecycleEvents_EchoDigestConflictPerFieldAndMetrics(t *testing.T) {
+	t.Run("sync", func(t *testing.T) {
+		e := lcDefaultEcho
+		srv, _, projectID, _, counters, _ := lcEchoServer(t, &e)
+		enableRunAttributionOnStore(t, srv.store, srv.usageLedgerHubID())
+		ctx := context.Background()
+		id := lifecycleCreateAgent(t, srv, projectID, "lc-echo-conflict-sync")
+
+		// Mint a fresh run with template_digest pre-populated and harness_config_digest nil.
+		nextRun := "run-sync-conflict"
+		_, err := srv.store.SetAgentRunID(ctx, id, nextRun, nil)
+		require.NoError(t, err)
+		existingTD := "sha256:existing-tpl"
+		require.NoError(t, srv.store.FillRunAttributionDigests(ctx, nextRun, store.RunAttributionDigestUpdate{
+			TemplateDigest: &existingTD,
+		}))
+
+		logs := &syncBuffer{}
+		log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		updated := mustGetAgent(t, srv.store, id)
+		resp := &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{
+				ID:                    id,
+				RunID:                 nextRun,
+				TemplateHash:          "sha256:different-tpl",
+				Harness:               "claude",
+				Model:                 "model-echo-1",
+				HarnessConfigRevision: "sha256:hc-filled",
+				BrokerBuild:           "v9.9.9",
+			},
+		}
+		syncDispatchEcho(ctx, srv.store, counters, log, updated, resp)
+
+		// Effective config still succeeded.
+		after := mustGetAgent(t, srv.store, id)
+		require.NotNil(t, after.EffectiveConfig)
+		assert.Equal(t, nextRun, after.EffectiveConfig.RunID)
+
+		// Per-field outcome: harness_config_digest filled, template_digest unchanged.
+		attr, err := srv.store.GetRunAttribution(ctx, nextRun)
+		require.NoError(t, err)
+		require.NotNil(t, attr.TemplateDigest)
+		assert.Equal(t, existingTD, *attr.TemplateDigest)
+		require.NotNil(t, attr.HarnessConfigDigest)
+		assert.Equal(t, "sha256:hc-filled", *attr.HarnessConfigDigest)
+		assert.Nil(t, attr.HarnessBuild)
+
+		assert.Equal(t, int64(1), counters.Get(telemetryemit.MetricDigestConflict,
+			telemetryemit.DigestConflictKey(telemetryemit.StaleEchoPathSync, "template_digest")))
+		assert.Zero(t, counters.Get(telemetryemit.MetricDigestConflict,
+			telemetryemit.DigestConflictKey(telemetryemit.StaleEchoPathSync, "harness_config_digest")))
+		assert.Contains(t, logs.String(), "digest conflict on run_attribution")
+		assert.Contains(t, logs.String(), "template_digest")
+	})
+
+	t.Run("launch_report", func(t *testing.T) {
+		f := newEchoReportFixture(t, "lc-echo-conflict-async")
+		ctx := context.Background()
+		_, err := f.raw.EnsureRunAttributionForAgent(ctx, f.agent.ID, "run-m", f.srv.usageLedgerHubID())
+		require.NoError(t, err)
+
+		existingTD := "sha256:existing-async-tpl"
+		require.NoError(t, f.raw.FillRunAttributionDigests(ctx, "run-m", store.RunAttributionDigestUpdate{
+			TemplateDigest: &existingTD,
+		}))
+
+		require.Equal(t, store.LaunchReportResultApplied, f.report(t, "run-m", false))
+
+		attr, err := f.raw.GetRunAttribution(ctx, "run-m")
+		require.NoError(t, err)
+		require.NotNil(t, attr.TemplateDigest)
+		assert.Equal(t, existingTD, *attr.TemplateDigest)
+		require.NotNil(t, attr.HarnessConfigDigest)
+		assert.Equal(t, "rev-echo", *attr.HarnessConfigDigest)
+		assert.Nil(t, attr.HarnessBuild)
+
+		assert.Equal(t, int64(1), f.counters.Get(telemetryemit.MetricDigestConflict,
+			telemetryemit.DigestConflictKey(telemetryemit.StaleEchoPathLaunchReport, "template_digest")))
+		assert.Zero(t, f.counters.Get(telemetryemit.MetricDigestConflict,
+			telemetryemit.DigestConflictKey(telemetryemit.StaleEchoPathLaunchReport, "harness_config_digest")))
+		assert.Contains(t, f.logs.String(), "digest conflict on run_attribution")
+		assert.Contains(t, f.logs.String(), "template_digest")
+	})
+}
+
+// TestLifecycleEvents_EchoFencingBlocksRunAttributionDigestFill verifies that
+// stale echoes (run_mismatch or broker_mismatch) on either sync or async launch
+// report paths do not fill run_attribution digests.
+func TestLifecycleEvents_EchoFencingBlocksRunAttributionDigestFill(t *testing.T) {
+	t.Run("sync_stale_run_and_broker", func(t *testing.T) {
+		e := lcDefaultEcho
+		srv, _, projectID, _, counters, _ := lcEchoServer(t, &e)
+		enableRunAttributionOnStore(t, srv.store, srv.usageLedgerHubID())
+		ctx := context.Background()
+		id := lifecycleCreateAgent(t, srv, projectID, "lc-echo-fence-sync")
+
+		// Move agent to a fresh run with empty digests.
+		freshRun := "run-sync-fenced"
+		_, err := srv.store.SetAgentRunID(ctx, id, freshRun, nil)
+		require.NoError(t, err)
+		agent := mustGetAgent(t, srv.store, id)
+
+		// Create a run_attribution row for run-older so removing the res.Written
+		// gate would fill it and fail this assertion.
+		olderRun := "run-older"
+		_, err = srv.store.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:     olderRun,
+			HubID:     srv.usageLedgerHubID(),
+			ProjectID: agent.ProjectID,
+			AgentID:   agent.ID,
+			Harness:   "claude",
+		})
+		require.NoError(t, err)
+
+		// 1. Stale run_id (echo names an older run) must not fill olderRun or freshRun.
+		staleRunAgent := *agent
+		staleRunAgent.RunID = olderRun
+		syncDispatchEcho(ctx, srv.store, counters, srv.agentLifecycleLog, &staleRunAgent, &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{
+				ID: id, RunID: olderRun, TemplateHash: "sha256:stale", Harness: "claude",
+				Model: "m1", HarnessConfigRevision: "rev-stale", BrokerBuild: "v1",
+			},
+		})
+		olderAttr, err := srv.store.GetRunAttribution(ctx, olderRun)
+		require.NoError(t, err)
+		assert.Nil(t, olderAttr.TemplateDigest, "fenced stale sync echo must not fill older run's template_digest")
+		assert.Nil(t, olderAttr.HarnessConfigDigest, "fenced stale sync echo must not fill older run's harness_config_digest")
+
+		// 2. Stale broker_id (dispatch target differs from agent's current broker) must not fill freshRun.
+		staleBrokerAgent := *agent
+		staleBrokerAgent.RuntimeBrokerID = "other-broker"
+		syncDispatchEcho(ctx, srv.store, counters, srv.agentLifecycleLog, &staleBrokerAgent, &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{
+				ID: id, RunID: freshRun, TemplateHash: "sha256:stale-broker", Harness: "claude",
+				Model: "m1", HarnessConfigRevision: "rev-stale-broker", BrokerBuild: "v1",
+			},
+		})
+
+		attr, err := srv.store.GetRunAttribution(ctx, freshRun)
+		require.NoError(t, err)
+		assert.Nil(t, attr.TemplateDigest, "fenced stale sync echo must not fill template_digest")
+		assert.Nil(t, attr.HarnessConfigDigest, "fenced stale sync echo must not fill harness_config_digest")
+	})
+
+	t.Run("launch_report_stale_run_and_broker", func(t *testing.T) {
+		f := newEchoReportFixture(t, "lc-echo-fence-async")
+		ctx := context.Background()
+		_, err := f.raw.EnsureRunAttributionForAgent(ctx, f.agent.ID, "run-m", f.srv.usageLedgerHubID())
+		require.NoError(t, err)
+
+		// Create a second run_attribution row for a stale run.
+		staleRun := "run-stale-async"
+		_, err = f.raw.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:     staleRun,
+			HubID:     "hub-test",
+			ProjectID: f.agent.ProjectID,
+			AgentID:   f.agent.ID,
+			Harness:   "claude",
+		})
+		require.NoError(t, err)
+
+		// Stale run echo via recordLaunchReportEcho (agent row holds "run-m", not staleRun).
+		f.srv.recordLaunchReportEcho(ctx, f.agent.ID, f.brokerID, f.launchID, &RemoteAgentInfo{
+			ID: f.agent.ID, RunID: staleRun, TemplateHash: "sha256:stale", Harness: "claude",
+			Model: "m1", HarnessConfigRevision: "rev-stale", BrokerBuild: "v1",
+		})
+		staleAttr, err := f.raw.GetRunAttribution(ctx, staleRun)
+		require.NoError(t, err)
+		assert.Nil(t, staleAttr.TemplateDigest, "stale run launch report must not fill template_digest")
+		assert.Nil(t, staleAttr.HarnessConfigDigest, "stale run launch report must not fill harness_config_digest")
+
+		// Stale broker echo (reporting broker != agent's current RuntimeBrokerID).
+		f.srv.recordLaunchReportEcho(ctx, f.agent.ID, "wrong-broker", f.launchID, &RemoteAgentInfo{
+			ID: f.agent.ID, RunID: "run-m", TemplateHash: "sha256:wrong-broker", Harness: "claude",
+			Model: "m1", HarnessConfigRevision: "rev-wrong-broker", BrokerBuild: "v1",
+		})
+		curAttr, err := f.raw.GetRunAttribution(ctx, "run-m")
+		require.NoError(t, err)
+		assert.Nil(t, curAttr.TemplateDigest, "stale broker launch report must not fill template_digest")
+		assert.Nil(t, curAttr.HarnessConfigDigest, "stale broker launch report must not fill harness_config_digest")
+	})
+}
+
+type failingDigestFiller struct {
+	err error
+}
+
+func (f failingDigestFiller) FillRunAttributionDigests(context.Context, string, store.RunAttributionDigestUpdate) error {
+	return f.err
+}
+
+// TestLifecycleEvents_EchoDigestFillErrorIsBestEffort verifies that a store
+// error from FillRunAttributionDigests is logged and does not fail the echo.
+func TestLifecycleEvents_EchoDigestFillErrorIsBestEffort(t *testing.T) {
+	f := newEchoReportFixture(t, "lc-echo-digest-err")
+	ctx := context.Background()
+	w, ok := f.raw.(effectiveConfigWriter)
+	require.True(t, ok)
+
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	eff := store.AgentEffectiveConfig{
+		RunID:                 "run-m",
+		BrokerID:              f.brokerID,
+		Source:                store.EffectiveConfigSourceSync,
+		TemplateHash:          "sha256:tpl",
+		Harness:               "claude",
+		Model:                 "m1",
+		HarnessConfigRevision: "sha256:hc",
+		BrokerBuild:           "v1",
+	}
+	recordEffectiveEcho(ctx, w, failingDigestFiller{err: errors.New("db unavailable")}, f.counters, log,
+		telemetryemit.StaleEchoPathSync, f.agent.ID, "run-m", eff, "")
+
+	row := mustGetAgent(t, f.raw, f.agent.ID)
+	require.NotNil(t, row.EffectiveConfig, "effective_config write must still have succeeded")
+	assert.Equal(t, "sha256:tpl", row.EffectiveConfig.TemplateHash)
+	assert.Contains(t, logs.String(), "failed to fill run_attribution digests from broker echo")
+}
