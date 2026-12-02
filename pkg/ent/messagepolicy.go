@@ -32,13 +32,9 @@ type MessagePolicy struct {
 	Mode messagepolicy.Mode `json:"mode,omitempty"`
 	// Surfaces and sender/recipient selectors governed by this policy.
 	Scope store.MessagePolicyScope `json:"scope,omitempty"`
-	// Required CEL bool expression (<= 4096 bytes); true means policy violated.
-	ViolationRule string `json:"violation_rule,omitempty"`
-	// Optional System One rule JSON (<= 16 KiB); empty in M1.
-	SystemOneRule string `json:"system_one_rule,omitempty"`
-	// Derived System One instance and pool names referenced by system_one_rule.
+	// Derived System One instance and pool names referenced by chain judgment steps.
 	SystemOneRefs []string `json:"system_one_refs,omitempty"`
-	// Ordered rule chain (versioned). When non-NULL, violation_rule/system_one_rule/reject_* hold a fail-closed downgrade sentinel and are ignored.
+	// Ordered rule chain (versioned, required).
 	Chain *store.MessagePolicyChain `json:"chain,omitempty"`
 	// Outcome when evaluation class is uncertain (admit or reject; empty allowed for CEL-only policies).
 	OnUncertain string `json:"on_uncertain,omitempty"`
@@ -46,10 +42,6 @@ type MessagePolicy struct {
 	OnFailed messagepolicy.OnFailed `json:"on_failed,omitempty"`
 	// Optional per-FailedError reason overrides (admit or reject); unlisted reasons fall back to on_failed.
 	OnFailedReasons map[string]string `json:"on_failed_reasons,omitempty"`
-	// Rejection reason template (<= 1 KiB); never interpolates message body text.
-	RejectReason string `json:"reject_reason,omitempty"`
-	// Optional advisory remediation template (<= 1 KiB); never interpolates message body text.
-	RejectRemediation string `json:"reject_remediation,omitempty"`
 	// Incremented on every policy edit; scopes CEL program cache and decision records.
 	Revision int64 `json:"revision,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
@@ -74,7 +66,7 @@ func (*MessagePolicy) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case messagepolicy.FieldRevision:
 			values[i] = new(sql.NullInt64)
-		case messagepolicy.FieldName, messagepolicy.FieldDescription, messagepolicy.FieldMode, messagepolicy.FieldViolationRule, messagepolicy.FieldSystemOneRule, messagepolicy.FieldOnUncertain, messagepolicy.FieldOnFailed, messagepolicy.FieldRejectReason, messagepolicy.FieldRejectRemediation, messagepolicy.FieldCreatedBy, messagepolicy.FieldUpdatedBy:
+		case messagepolicy.FieldName, messagepolicy.FieldDescription, messagepolicy.FieldMode, messagepolicy.FieldOnUncertain, messagepolicy.FieldOnFailed, messagepolicy.FieldCreatedBy, messagepolicy.FieldUpdatedBy:
 			values[i] = new(sql.NullString)
 		case messagepolicy.FieldCreatedAt, messagepolicy.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
@@ -139,18 +131,6 @@ func (_m *MessagePolicy) assignValues(columns []string, values []any) error {
 					return fmt.Errorf("unmarshal field scope: %w", err)
 				}
 			}
-		case messagepolicy.FieldViolationRule:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field violation_rule", values[i])
-			} else if value.Valid {
-				_m.ViolationRule = value.String
-			}
-		case messagepolicy.FieldSystemOneRule:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field system_one_rule", values[i])
-			} else if value.Valid {
-				_m.SystemOneRule = value.String
-			}
 		case messagepolicy.FieldSystemOneRefs:
 			if value, ok := values[i].(*[]byte); !ok {
 				return fmt.Errorf("unexpected type %T for field system_one_refs", values[i])
@@ -186,18 +166,6 @@ func (_m *MessagePolicy) assignValues(columns []string, values []any) error {
 				if err := json.Unmarshal(*value, &_m.OnFailedReasons); err != nil {
 					return fmt.Errorf("unmarshal field on_failed_reasons: %w", err)
 				}
-			}
-		case messagepolicy.FieldRejectReason:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field reject_reason", values[i])
-			} else if value.Valid {
-				_m.RejectReason = value.String
-			}
-		case messagepolicy.FieldRejectRemediation:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field reject_remediation", values[i])
-			} else if value.Valid {
-				_m.RejectRemediation = value.String
 			}
 		case messagepolicy.FieldRevision:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -283,12 +251,6 @@ func (_m *MessagePolicy) String() string {
 	builder.WriteString("scope=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Scope))
 	builder.WriteString(", ")
-	builder.WriteString("violation_rule=")
-	builder.WriteString(_m.ViolationRule)
-	builder.WriteString(", ")
-	builder.WriteString("system_one_rule=")
-	builder.WriteString(_m.SystemOneRule)
-	builder.WriteString(", ")
 	builder.WriteString("system_one_refs=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SystemOneRefs))
 	builder.WriteString(", ")
@@ -303,12 +265,6 @@ func (_m *MessagePolicy) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("on_failed_reasons=")
 	builder.WriteString(fmt.Sprintf("%v", _m.OnFailedReasons))
-	builder.WriteString(", ")
-	builder.WriteString("reject_reason=")
-	builder.WriteString(_m.RejectReason)
-	builder.WriteString(", ")
-	builder.WriteString("reject_remediation=")
-	builder.WriteString(_m.RejectRemediation)
 	builder.WriteString(", ")
 	builder.WriteString("revision=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Revision))

@@ -777,10 +777,20 @@ func AutoMigrate(ctx context.Context, client *ent.Client, opts ...AutoMigrateOpt
 			}
 		}
 	}
+	if err := deleteLegacyMessagePoliciesBeforeSchemaCreate(ctx, client); err != nil {
+		return err
+	}
+	if err := runMPRDHook(ctx, func() func(context.Context) error { return afterMPLegacyDeleteBeforeCreateHook }); err != nil {
+		return err
+	}
 	if err := client.Schema.Create(ctx, migrateOpts...); err != nil {
+		err = wrapMessagePolicyNotNullRaceError(ctx, client, err)
 		if d := fkResult.diagnostic(); d != "" {
 			return fmt.Errorf("%w\nthe migration may have failed because of %s", err, d)
 		}
+		return err
+	}
+	if err := runMPRDHook(ctx, func() func(context.Context) error { return afterMPSchemaCreateBeforeDropHook }); err != nil {
 		return err
 	}
 	// Downgrade floor rule: a change here that drops a table or column, or
@@ -794,6 +804,15 @@ func AutoMigrate(ctx context.Context, client *ent.Client, opts ...AutoMigrateOpt
 		return err
 	}
 	if err := dropTemplateLegacyColumns(ctx, client); err != nil {
+		return err
+	}
+	if err := dropMessagePolicyLegacyColumns(ctx, client); err != nil {
+		return err
+	}
+	if err := runMPRDHook(ctx, func() func(context.Context) error { return afterMPDropBeforeStripHook }); err != nil {
+		return err
+	}
+	if err := MigrateStripMessagePolicyChainDisabled(ctx, client); err != nil {
 		return err
 	}
 	if err := dropLegacyTriggerUniqueIndexes(ctx, client); err != nil {

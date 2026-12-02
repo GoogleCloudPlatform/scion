@@ -85,26 +85,6 @@ func (_c *MessagePolicyCreate) SetScope(v store.MessagePolicyScope) *MessagePoli
 	return _c
 }
 
-// SetViolationRule sets the "violation_rule" field.
-func (_c *MessagePolicyCreate) SetViolationRule(v string) *MessagePolicyCreate {
-	_c.mutation.SetViolationRule(v)
-	return _c
-}
-
-// SetSystemOneRule sets the "system_one_rule" field.
-func (_c *MessagePolicyCreate) SetSystemOneRule(v string) *MessagePolicyCreate {
-	_c.mutation.SetSystemOneRule(v)
-	return _c
-}
-
-// SetNillableSystemOneRule sets the "system_one_rule" field if the given value is not nil.
-func (_c *MessagePolicyCreate) SetNillableSystemOneRule(v *string) *MessagePolicyCreate {
-	if v != nil {
-		_c.SetSystemOneRule(*v)
-	}
-	return _c
-}
-
 // SetSystemOneRefs sets the "system_one_refs" field.
 func (_c *MessagePolicyCreate) SetSystemOneRefs(v []string) *MessagePolicyCreate {
 	_c.mutation.SetSystemOneRefs(v)
@@ -140,34 +120,6 @@ func (_c *MessagePolicyCreate) SetOnFailed(v messagepolicy.OnFailed) *MessagePol
 // SetOnFailedReasons sets the "on_failed_reasons" field.
 func (_c *MessagePolicyCreate) SetOnFailedReasons(v map[string]string) *MessagePolicyCreate {
 	_c.mutation.SetOnFailedReasons(v)
-	return _c
-}
-
-// SetRejectReason sets the "reject_reason" field.
-func (_c *MessagePolicyCreate) SetRejectReason(v string) *MessagePolicyCreate {
-	_c.mutation.SetRejectReason(v)
-	return _c
-}
-
-// SetNillableRejectReason sets the "reject_reason" field if the given value is not nil.
-func (_c *MessagePolicyCreate) SetNillableRejectReason(v *string) *MessagePolicyCreate {
-	if v != nil {
-		_c.SetRejectReason(*v)
-	}
-	return _c
-}
-
-// SetRejectRemediation sets the "reject_remediation" field.
-func (_c *MessagePolicyCreate) SetRejectRemediation(v string) *MessagePolicyCreate {
-	_c.mutation.SetRejectRemediation(v)
-	return _c
-}
-
-// SetNillableRejectRemediation sets the "reject_remediation" field if the given value is not nil.
-func (_c *MessagePolicyCreate) SetNillableRejectRemediation(v *string) *MessagePolicyCreate {
-	if v != nil {
-		_c.SetRejectRemediation(*v)
-	}
 	return _c
 }
 
@@ -302,21 +254,9 @@ func (_c *MessagePolicyCreate) defaults() {
 		v := messagepolicy.DefaultMode
 		_c.mutation.SetMode(v)
 	}
-	if _, ok := _c.mutation.SystemOneRule(); !ok {
-		v := messagepolicy.DefaultSystemOneRule
-		_c.mutation.SetSystemOneRule(v)
-	}
 	if _, ok := _c.mutation.OnUncertain(); !ok {
 		v := messagepolicy.DefaultOnUncertain
 		_c.mutation.SetOnUncertain(v)
-	}
-	if _, ok := _c.mutation.RejectReason(); !ok {
-		v := messagepolicy.DefaultRejectReason
-		_c.mutation.SetRejectReason(v)
-	}
-	if _, ok := _c.mutation.RejectRemediation(); !ok {
-		v := messagepolicy.DefaultRejectRemediation
-		_c.mutation.SetRejectRemediation(v)
 	}
 	if _, ok := _c.mutation.Revision(); !ok {
 		v := messagepolicy.DefaultRevision
@@ -374,16 +314,8 @@ func (_c *MessagePolicyCreate) check() error {
 	if _, ok := _c.mutation.Scope(); !ok {
 		return &ValidationError{Name: "scope", err: errors.New(`ent: missing required field "MessagePolicy.scope"`)}
 	}
-	if _, ok := _c.mutation.ViolationRule(); !ok {
-		return &ValidationError{Name: "violation_rule", err: errors.New(`ent: missing required field "MessagePolicy.violation_rule"`)}
-	}
-	if v, ok := _c.mutation.ViolationRule(); ok {
-		if err := messagepolicy.ViolationRuleValidator(v); err != nil {
-			return &ValidationError{Name: "violation_rule", err: fmt.Errorf(`ent: validator failed for field "MessagePolicy.violation_rule": %w`, err)}
-		}
-	}
-	if _, ok := _c.mutation.SystemOneRule(); !ok {
-		return &ValidationError{Name: "system_one_rule", err: errors.New(`ent: missing required field "MessagePolicy.system_one_rule"`)}
+	if _, ok := _c.mutation.Chain(); !ok {
+		return &ValidationError{Name: "chain", err: errors.New(`ent: missing required field "MessagePolicy.chain"`)}
 	}
 	if _, ok := _c.mutation.OnUncertain(); !ok {
 		return &ValidationError{Name: "on_uncertain", err: errors.New(`ent: missing required field "MessagePolicy.on_uncertain"`)}
@@ -400,12 +332,6 @@ func (_c *MessagePolicyCreate) check() error {
 		if err := messagepolicy.OnFailedValidator(v); err != nil {
 			return &ValidationError{Name: "on_failed", err: fmt.Errorf(`ent: validator failed for field "MessagePolicy.on_failed": %w`, err)}
 		}
-	}
-	if _, ok := _c.mutation.RejectReason(); !ok {
-		return &ValidationError{Name: "reject_reason", err: errors.New(`ent: missing required field "MessagePolicy.reject_reason"`)}
-	}
-	if _, ok := _c.mutation.RejectRemediation(); !ok {
-		return &ValidationError{Name: "reject_remediation", err: errors.New(`ent: missing required field "MessagePolicy.reject_remediation"`)}
 	}
 	if _, ok := _c.mutation.Revision(); !ok {
 		return &ValidationError{Name: "revision", err: errors.New(`ent: missing required field "MessagePolicy.revision"`)}
@@ -487,14 +413,6 @@ func (_c *MessagePolicyCreate) createSpec() (*MessagePolicy, *sqlgraph.CreateSpe
 		_spec.SetField(messagepolicy.FieldScope, field.TypeJSON, value)
 		_node.Scope = value
 	}
-	if value, ok := _c.mutation.ViolationRule(); ok {
-		_spec.SetField(messagepolicy.FieldViolationRule, field.TypeString, value)
-		_node.ViolationRule = value
-	}
-	if value, ok := _c.mutation.SystemOneRule(); ok {
-		_spec.SetField(messagepolicy.FieldSystemOneRule, field.TypeString, value)
-		_node.SystemOneRule = value
-	}
 	if value, ok := _c.mutation.SystemOneRefs(); ok {
 		_spec.SetField(messagepolicy.FieldSystemOneRefs, field.TypeJSON, value)
 		_node.SystemOneRefs = value
@@ -514,14 +432,6 @@ func (_c *MessagePolicyCreate) createSpec() (*MessagePolicy, *sqlgraph.CreateSpe
 	if value, ok := _c.mutation.OnFailedReasons(); ok {
 		_spec.SetField(messagepolicy.FieldOnFailedReasons, field.TypeJSON, value)
 		_node.OnFailedReasons = value
-	}
-	if value, ok := _c.mutation.RejectReason(); ok {
-		_spec.SetField(messagepolicy.FieldRejectReason, field.TypeString, value)
-		_node.RejectReason = value
-	}
-	if value, ok := _c.mutation.RejectRemediation(); ok {
-		_spec.SetField(messagepolicy.FieldRejectRemediation, field.TypeString, value)
-		_node.RejectRemediation = value
 	}
 	if value, ok := _c.mutation.Revision(); ok {
 		_spec.SetField(messagepolicy.FieldRevision, field.TypeInt64, value)
@@ -655,30 +565,6 @@ func (u *MessagePolicyUpsert) UpdateScope() *MessagePolicyUpsert {
 	return u
 }
 
-// SetViolationRule sets the "violation_rule" field.
-func (u *MessagePolicyUpsert) SetViolationRule(v string) *MessagePolicyUpsert {
-	u.Set(messagepolicy.FieldViolationRule, v)
-	return u
-}
-
-// UpdateViolationRule sets the "violation_rule" field to the value that was provided on create.
-func (u *MessagePolicyUpsert) UpdateViolationRule() *MessagePolicyUpsert {
-	u.SetExcluded(messagepolicy.FieldViolationRule)
-	return u
-}
-
-// SetSystemOneRule sets the "system_one_rule" field.
-func (u *MessagePolicyUpsert) SetSystemOneRule(v string) *MessagePolicyUpsert {
-	u.Set(messagepolicy.FieldSystemOneRule, v)
-	return u
-}
-
-// UpdateSystemOneRule sets the "system_one_rule" field to the value that was provided on create.
-func (u *MessagePolicyUpsert) UpdateSystemOneRule() *MessagePolicyUpsert {
-	u.SetExcluded(messagepolicy.FieldSystemOneRule)
-	return u
-}
-
 // SetSystemOneRefs sets the "system_one_refs" field.
 func (u *MessagePolicyUpsert) SetSystemOneRefs(v []string) *MessagePolicyUpsert {
 	u.Set(messagepolicy.FieldSystemOneRefs, v)
@@ -706,12 +592,6 @@ func (u *MessagePolicyUpsert) SetChain(v *store.MessagePolicyChain) *MessagePoli
 // UpdateChain sets the "chain" field to the value that was provided on create.
 func (u *MessagePolicyUpsert) UpdateChain() *MessagePolicyUpsert {
 	u.SetExcluded(messagepolicy.FieldChain)
-	return u
-}
-
-// ClearChain clears the value of the "chain" field.
-func (u *MessagePolicyUpsert) ClearChain() *MessagePolicyUpsert {
-	u.SetNull(messagepolicy.FieldChain)
 	return u
 }
 
@@ -754,30 +634,6 @@ func (u *MessagePolicyUpsert) UpdateOnFailedReasons() *MessagePolicyUpsert {
 // ClearOnFailedReasons clears the value of the "on_failed_reasons" field.
 func (u *MessagePolicyUpsert) ClearOnFailedReasons() *MessagePolicyUpsert {
 	u.SetNull(messagepolicy.FieldOnFailedReasons)
-	return u
-}
-
-// SetRejectReason sets the "reject_reason" field.
-func (u *MessagePolicyUpsert) SetRejectReason(v string) *MessagePolicyUpsert {
-	u.Set(messagepolicy.FieldRejectReason, v)
-	return u
-}
-
-// UpdateRejectReason sets the "reject_reason" field to the value that was provided on create.
-func (u *MessagePolicyUpsert) UpdateRejectReason() *MessagePolicyUpsert {
-	u.SetExcluded(messagepolicy.FieldRejectReason)
-	return u
-}
-
-// SetRejectRemediation sets the "reject_remediation" field.
-func (u *MessagePolicyUpsert) SetRejectRemediation(v string) *MessagePolicyUpsert {
-	u.Set(messagepolicy.FieldRejectRemediation, v)
-	return u
-}
-
-// UpdateRejectRemediation sets the "reject_remediation" field to the value that was provided on create.
-func (u *MessagePolicyUpsert) UpdateRejectRemediation() *MessagePolicyUpsert {
-	u.SetExcluded(messagepolicy.FieldRejectRemediation)
 	return u
 }
 
@@ -959,34 +815,6 @@ func (u *MessagePolicyUpsertOne) UpdateScope() *MessagePolicyUpsertOne {
 	})
 }
 
-// SetViolationRule sets the "violation_rule" field.
-func (u *MessagePolicyUpsertOne) SetViolationRule(v string) *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.SetViolationRule(v)
-	})
-}
-
-// UpdateViolationRule sets the "violation_rule" field to the value that was provided on create.
-func (u *MessagePolicyUpsertOne) UpdateViolationRule() *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.UpdateViolationRule()
-	})
-}
-
-// SetSystemOneRule sets the "system_one_rule" field.
-func (u *MessagePolicyUpsertOne) SetSystemOneRule(v string) *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.SetSystemOneRule(v)
-	})
-}
-
-// UpdateSystemOneRule sets the "system_one_rule" field to the value that was provided on create.
-func (u *MessagePolicyUpsertOne) UpdateSystemOneRule() *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.UpdateSystemOneRule()
-	})
-}
-
 // SetSystemOneRefs sets the "system_one_refs" field.
 func (u *MessagePolicyUpsertOne) SetSystemOneRefs(v []string) *MessagePolicyUpsertOne {
 	return u.Update(func(s *MessagePolicyUpsert) {
@@ -1019,13 +847,6 @@ func (u *MessagePolicyUpsertOne) SetChain(v *store.MessagePolicyChain) *MessageP
 func (u *MessagePolicyUpsertOne) UpdateChain() *MessagePolicyUpsertOne {
 	return u.Update(func(s *MessagePolicyUpsert) {
 		s.UpdateChain()
-	})
-}
-
-// ClearChain clears the value of the "chain" field.
-func (u *MessagePolicyUpsertOne) ClearChain() *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.ClearChain()
 	})
 }
 
@@ -1075,34 +896,6 @@ func (u *MessagePolicyUpsertOne) UpdateOnFailedReasons() *MessagePolicyUpsertOne
 func (u *MessagePolicyUpsertOne) ClearOnFailedReasons() *MessagePolicyUpsertOne {
 	return u.Update(func(s *MessagePolicyUpsert) {
 		s.ClearOnFailedReasons()
-	})
-}
-
-// SetRejectReason sets the "reject_reason" field.
-func (u *MessagePolicyUpsertOne) SetRejectReason(v string) *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.SetRejectReason(v)
-	})
-}
-
-// UpdateRejectReason sets the "reject_reason" field to the value that was provided on create.
-func (u *MessagePolicyUpsertOne) UpdateRejectReason() *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.UpdateRejectReason()
-	})
-}
-
-// SetRejectRemediation sets the "reject_remediation" field.
-func (u *MessagePolicyUpsertOne) SetRejectRemediation(v string) *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.SetRejectRemediation(v)
-	})
-}
-
-// UpdateRejectRemediation sets the "reject_remediation" field to the value that was provided on create.
-func (u *MessagePolicyUpsertOne) UpdateRejectRemediation() *MessagePolicyUpsertOne {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.UpdateRejectRemediation()
 	})
 }
 
@@ -1460,34 +1253,6 @@ func (u *MessagePolicyUpsertBulk) UpdateScope() *MessagePolicyUpsertBulk {
 	})
 }
 
-// SetViolationRule sets the "violation_rule" field.
-func (u *MessagePolicyUpsertBulk) SetViolationRule(v string) *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.SetViolationRule(v)
-	})
-}
-
-// UpdateViolationRule sets the "violation_rule" field to the value that was provided on create.
-func (u *MessagePolicyUpsertBulk) UpdateViolationRule() *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.UpdateViolationRule()
-	})
-}
-
-// SetSystemOneRule sets the "system_one_rule" field.
-func (u *MessagePolicyUpsertBulk) SetSystemOneRule(v string) *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.SetSystemOneRule(v)
-	})
-}
-
-// UpdateSystemOneRule sets the "system_one_rule" field to the value that was provided on create.
-func (u *MessagePolicyUpsertBulk) UpdateSystemOneRule() *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.UpdateSystemOneRule()
-	})
-}
-
 // SetSystemOneRefs sets the "system_one_refs" field.
 func (u *MessagePolicyUpsertBulk) SetSystemOneRefs(v []string) *MessagePolicyUpsertBulk {
 	return u.Update(func(s *MessagePolicyUpsert) {
@@ -1520,13 +1285,6 @@ func (u *MessagePolicyUpsertBulk) SetChain(v *store.MessagePolicyChain) *Message
 func (u *MessagePolicyUpsertBulk) UpdateChain() *MessagePolicyUpsertBulk {
 	return u.Update(func(s *MessagePolicyUpsert) {
 		s.UpdateChain()
-	})
-}
-
-// ClearChain clears the value of the "chain" field.
-func (u *MessagePolicyUpsertBulk) ClearChain() *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.ClearChain()
 	})
 }
 
@@ -1576,34 +1334,6 @@ func (u *MessagePolicyUpsertBulk) UpdateOnFailedReasons() *MessagePolicyUpsertBu
 func (u *MessagePolicyUpsertBulk) ClearOnFailedReasons() *MessagePolicyUpsertBulk {
 	return u.Update(func(s *MessagePolicyUpsert) {
 		s.ClearOnFailedReasons()
-	})
-}
-
-// SetRejectReason sets the "reject_reason" field.
-func (u *MessagePolicyUpsertBulk) SetRejectReason(v string) *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.SetRejectReason(v)
-	})
-}
-
-// UpdateRejectReason sets the "reject_reason" field to the value that was provided on create.
-func (u *MessagePolicyUpsertBulk) UpdateRejectReason() *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.UpdateRejectReason()
-	})
-}
-
-// SetRejectRemediation sets the "reject_remediation" field.
-func (u *MessagePolicyUpsertBulk) SetRejectRemediation(v string) *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.SetRejectRemediation(v)
-	})
-}
-
-// UpdateRejectRemediation sets the "reject_remediation" field to the value that was provided on create.
-func (u *MessagePolicyUpsertBulk) UpdateRejectRemediation() *MessagePolicyUpsertBulk {
-	return u.Update(func(s *MessagePolicyUpsert) {
-		s.UpdateRejectRemediation()
 	})
 }
 

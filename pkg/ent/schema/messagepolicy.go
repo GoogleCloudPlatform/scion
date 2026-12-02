@@ -63,18 +63,11 @@ func (MessagePolicy) Fields() []ent.Field {
 			Comment("Evaluation mode; defaults to shadow at creation."),
 		field.JSON("scope", store.MessagePolicyScope{}).
 			Comment("Surfaces and sender/recipient selectors governed by this policy."),
-		field.Text("violation_rule").
-			NotEmpty().
-			Comment("Required CEL bool expression (<= 4096 bytes); true means policy violated."),
-		field.Text("system_one_rule").
-			Default("").
-			Comment("Optional System One rule JSON (<= 16 KiB); empty in M1."),
 		field.JSON("system_one_refs", []string{}).
 			Optional().
-			Comment("Derived System One instance and pool names referenced by system_one_rule."),
+			Comment("Derived System One instance and pool names referenced by chain judgment steps."),
 		field.JSON("chain", &store.MessagePolicyChain{}).
-			Optional().
-			Comment("Ordered rule chain (versioned). When non-NULL, violation_rule/system_one_rule/reject_* hold a fail-closed downgrade sentinel and are ignored."),
+			Comment("Ordered rule chain (versioned, required)."),
 		field.String("on_uncertain").
 			Default("").
 			MaxLen(16).
@@ -85,12 +78,6 @@ func (MessagePolicy) Fields() []ent.Field {
 		field.JSON("on_failed_reasons", map[string]string{}).
 			Optional().
 			Comment("Optional per-FailedError reason overrides (admit or reject); unlisted reasons fall back to on_failed."),
-		field.Text("reject_reason").
-			Default("").
-			Comment("Rejection reason template (<= 1 KiB); never interpolates message body text."),
-		field.Text("reject_remediation").
-			Default("").
-			Comment("Optional advisory remediation template (<= 1 KiB); never interpolates message body text."),
 		field.Int64("revision").
 			Default(1).
 			Positive().
