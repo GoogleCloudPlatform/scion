@@ -115,6 +115,10 @@ func TestMessageWaitFlagRegistrationAndParsing(t *testing.T) {
 			require.NotNil(t, f, "--wait flag must be registered")
 			assert.Equal(t, messageWaitDefaultSentinel, f.NoOptDefVal)
 			assert.False(t, f.Hidden)
+
+			usages := tc.cmd.Flags().FlagUsages()
+			assert.NotContains(t, usages, "\x00", "FlagUsages must not contain NUL bytes (pflag uses NUL as its internal usage column marker)")
+			assert.Contains(t, usages, "--wait string", "FlagUsages must render --wait flag cleanly")
 		})
 	}
 
@@ -719,32 +723,38 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 		return c, &waitVal
 	}
 
-	resetMessageWaitFlags := func() {
-		msgWait = ""
-		msgBodyFile = ""
-		if f := messageCmd.Flags().Lookup("wait"); f != nil {
-			_ = f.Value.Set("")
-			f.Changed = false
+	t.Run("isWaitDurationToken", func(t *testing.T) {
+		for _, tc := range []struct {
+			arg  string
+			want bool
+		}{
+			{"", false},
+			{"0", false},
+			{"+0", false},
+			{"-0", false},
+			{"0.0", false},
+			{"hello", false},
+			{"msg-123", false},
+			{"0s", true},
+			{"2m", true},
+			{"500ms", true},
+			{"1m30s", true},
+			{"100µs", true},
+			{"100μs", true},
+		} {
+			assert.Equal(t, tc.want, isWaitDurationToken(tc.arg), "isWaitDurationToken(%q)", tc.arg)
 		}
-		if f := messageCmd.Flags().Lookup("body-file"); f != nil {
-			_ = f.Value.Set("")
-			f.Changed = false
-		}
-		messageStatusWait = ""
-		if f := messageStatusCmd.Flags().Lookup("wait"); f != nil {
-			_ = f.Value.Set("")
-			f.Changed = false
-		}
-	}
+	})
 
 	t.Run("message", func(t *testing.T) {
 		cases := []struct {
-			name        string
-			cliArgs     []string
-			wantErr     string
-			wantUsage   bool
-			wantEnabled bool
-			wantDur     time.Duration
+			name            string
+			cliArgs         []string
+			wantErr         string
+			wantErrContains []string
+			wantUsage       bool
+			wantEnabled     bool
+			wantDur         time.Duration
 		}{
 			{
 				name:        "bare --wait",
@@ -777,7 +787,13 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 				wantDur:     120 * time.Second,
 			},
 			{
-				name:        "bare --wait allows multi-word message containing duration",
+				name:        "bare --wait allows unitless 0.0 body",
+				cliArgs:     []string{"@agent", "0.0", "--wait"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "bare --wait allows multi-word quoted message containing duration",
 				cliArgs:     []string{"@agent", "please wait 2m", "--wait"},
 				wantEnabled: true,
 				wantDur:     120 * time.Second,
@@ -818,6 +834,13 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 				wantErr:   "--wait=0s",
 				wantUsage: true,
 			},
+			{
+				name:            "unquoted multi-word message with duration token suggests quoting and --",
+				cliArgs:         []string{"@agent", "meet", "in", "5m", "--wait"},
+				wantErr:         "--wait=5m",
+				wantErrContains: []string{"quote", "--"},
+				wantUsage:       true,
+			},
 		}
 
 		for _, tc := range cases {
@@ -829,6 +852,9 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 				if tc.wantErr != "" {
 					require.Error(t, err)
 					assert.Contains(t, err.Error(), tc.wantErr)
+					for _, sub := range tc.wantErrContains {
+						assert.Contains(t, err.Error(), sub)
+					}
 					if tc.wantUsage {
 						var ue *usageError
 						assert.True(t, errors.As(err, &ue), "expected usageError, got %T: %v", err, err)
@@ -931,23 +957,5 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 				assert.Equal(t, tc.wantDur, d)
 			})
 		}
-	})
-
-	t.Run("RunE direct guard", func(t *testing.T) {
-		orig := saveMessageTestState()
-		defer orig.restore()
-		resetMessageWaitFlags()
-		defer resetMessageWaitFlags()
-
-		require.NoError(t, messageCmd.ParseFlags([]string{"@agent", "hello", "--wait", "2m"}))
-		err := messageCmd.RunE(messageCmd, messageCmd.Flags().Args())
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "--wait=2m")
-
-		resetMessageWaitFlags()
-		require.NoError(t, messageStatusCmd.ParseFlags([]string{"msg-123", "--wait", "2m"}))
-		err = messageStatusCmd.RunE(messageStatusCmd, messageStatusCmd.Flags().Args())
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "--wait=2m")
 	})
 }

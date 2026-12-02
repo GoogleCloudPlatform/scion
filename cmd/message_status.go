@@ -38,7 +38,9 @@ const (
 	// messageWaitDefaultSentinel is set as NoOptDefVal on --wait so bare
 	// --wait can be distinguished from an explicit --wait=120s when checking
 	// for a mistakenly space-separated duration argument (e.g. --wait 2m).
-	messageWaitDefaultSentinel  = "\x00"
+	// Must be printable: pflag uses NUL ("\x00") as its internal usage column
+	// separator, so a NUL sentinel corrupts --help output.
+	messageWaitDefaultSentinel  = "default"
 	messageWaitMaxDuration      = 10 * time.Minute
 	messageWaitInitialInterval  = 1 * time.Second
 	messageWaitMaxInterval      = 5 * time.Second
@@ -134,12 +136,10 @@ func init() {
 
 // isWaitDurationToken reports whether arg looks like a Go duration token that
 // a caller likely intended as a value for --wait (e.g. "2m", "30s", "1m30s",
-// "500ms", "0s"). Bare "0" (which time.ParseDuration accepts without a unit)
-// is excluded so ordinary numeric tokens are not mistaken for durations.
+// "500ms", "0s"). Requiring a duration unit character excludes unitless zero
+// literals ("0", "+0", "-0", "0.0") that time.ParseDuration otherwise accepts,
+// so ordinary numeric tokens are not mistaken for durations.
 func isWaitDurationToken(arg string) bool {
-	if arg == "" || arg == "0" || arg == "+0" || arg == "-0" {
-		return false
-	}
 	if !strings.ContainsAny(arg, "nsumhµμ") {
 		return false
 	}
@@ -168,8 +168,8 @@ func checkSpaceSeparatedWaitArg(cmd *cobra.Command, args []string) error {
 	for _, arg := range args[:limit] {
 		if isWaitDurationToken(arg) {
 			return newUsageError(
-				"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s)",
-				arg, arg, messageWaitDefaultFlagValue,
+				"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s). If %q is part of the message, quote the message or pass -- before positional arguments",
+				arg, arg, messageWaitDefaultFlagValue, arg,
 			)
 		}
 	}
@@ -203,10 +203,6 @@ func parseMessageWaitDuration(cmd *cobra.Command, raw string) (time.Duration, bo
 func runMessageStatus(cmd *cobra.Command, args []string) error {
 	if messageStatusJSON {
 		outputFormat = "json"
-	}
-
-	if err := checkSpaceSeparatedWaitArg(cmd, args); err != nil {
-		return err
 	}
 
 	waitDur, waitEnabled, err := parseMessageWaitDuration(cmd, messageStatusWait)

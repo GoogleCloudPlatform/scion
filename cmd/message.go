@@ -327,9 +327,6 @@ Examples:
 		if err := checkRemovedMessageFlags(cmd); err != nil {
 			return err
 		}
-		if err := checkSpaceSeparatedWaitArg(cmd, args); err != nil {
-			return err
-		}
 
 		var agentName string
 		var userRecipient string
