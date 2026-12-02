@@ -807,6 +807,13 @@ const TokenomicsTokenBudgets = "tokenomics.token_budgets"
 // deletion custody holds, project.trajectory.read, and ATIF export. Default off.
 const TokenomicsTrajectoryCapture = "tokenomics.trajectory_capture"
 
+// TokenomicsAnalyticsExport gates Hub-to-object-storage analytics export
+// (ptone/scion#9262): periodic singleton batch export of operational analytics
+// streams (starting with usage_events) as gzipped NDJSON objects under
+// {hub_id}/analytics/v1/ and the usage_events retention export-cursor guard.
+// Server-only; default off.
+const TokenomicsAnalyticsExport = "tokenomics.analytics_export"
+
 // AccessConstraints gates the access constraints management API and Web UI
 // (ptone/scion#9080). Server layer: while off, /api/v1/admin/access-constraints*
 // and /api/v1/admin/access-constraint-previews* answer 404. Stored access
@@ -897,6 +904,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#9141",
 		Owner:       "tokenomics",
 		ReviewBy:    "2027-05-25",
+	},
+	{
+		Name:        TokenomicsAnalyticsExport,
+		Title:       "Tokenomics analytics export",
+		Description: "Enables Hub-to-object-storage analytics export of operational tables (starting with usage_events) as gzipped NDJSON batches under {hub_id}/analytics/v1/, and guards usage_events retention so unexported rows are never swept.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#9262",
+		Owner:       "tokenomics",
+		ReviewBy:    "2027-06-02",
 	},
 	{
 		Name:        TemplateDriftWarning,

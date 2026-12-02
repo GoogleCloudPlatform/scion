@@ -567,6 +567,10 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"agentConduitDeliverSessionState rtr",
 		"agentHasConduitSession rtr",
 		"agentPTYPath rtr",
+		// The analytics export settings document's defaults and bounds check
+		// (opsettings.TelemetryAnalyticsExportSettings.Resolve), not a user or
+		// transport resolver.
+		"analyticsExportConfig ae",
 		"authenticateExternalBearer cfg.GoogleResolver",
 		"brokerPTYPath rtr",
 		// The experiments registry (Registry.Resolve), not a user or

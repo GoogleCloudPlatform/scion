@@ -118,6 +118,11 @@ const (
 // watermark across replicas and restarts.
 const UsageRetentionStateSection = "system.usage_retention_state"
 
+// UsageAnalyticsExportStateSection is the internal hub_settings section that
+// persists durable export cursor progress for the usage_events analytics export
+// stream across replicas and restarts (Tokenomics P8, ptone/scion#9262).
+const UsageAnalyticsExportStateSection = "system.analytics_export_usage_events"
+
 // Usage rollup granularities and supported groupBy dimensions.
 const (
 	UsageGranularityHour = "hour"
@@ -754,6 +759,7 @@ type UsageLedgerStore interface {
 
 	UsageRetentionStore
 	UsageBudgetStore
+	UsageAnalyticsExportStore
 }
 
 // UsageExportCursor is the analytics export watermark for usage_events (P8).
@@ -761,10 +767,45 @@ type UsageLedgerStore interface {
 // are eligible for retention deletion; rows newer than the cursor are kept
 // until exported.
 type UsageExportCursor struct {
-	ReceivedAt time.Time
+	ReceivedAt time.Time `json:"received_at"`
 	// EventID is an optional tie-breaker matching the (received_at, event_id)
 	// index. When empty, all rows with received_at <= ReceivedAt are eligible.
-	EventID string
+	EventID string `json:"event_id,omitempty"`
+}
+
+// UsageAnalyticsExportState holds durable state for the Hub analytics exporter's
+// usage_events stream (stored in hub_settings under UsageAnalyticsExportStateSection).
+type UsageAnalyticsExportState struct {
+	// Cursor is the highest (received_at, event_id) durably exported to object
+	// storage. Nil until the first batch has been written and acknowledged.
+	Cursor *UsageExportCursor `json:"cursor,omitempty"`
+	// LastExportAt is the UTC timestamp of the last non-empty object write.
+	LastExportAt *time.Time `json:"last_export_at,omitempty"`
+	// LastObjectKey is the object storage key of the last written batch.
+	LastObjectKey string `json:"last_object_key,omitempty"`
+}
+
+// UsageAnalyticsExportStore defines durable cursor state and commit-order-safe
+// paging queries for exporting usage_events to object storage (P8).
+type UsageAnalyticsExportStore interface {
+	// GetUsageAnalyticsExportState loads the persisted usage_events export state
+	// from hub_settings. Returns a zero-value state (not an error) when no row
+	// exists yet.
+	GetUsageAnalyticsExportState(ctx context.Context) (*UsageAnalyticsExportState, error)
+
+	// SaveUsageAnalyticsExportState persists the usage_events export state in
+	// hub_settings.
+	SaveUsageAnalyticsExportState(ctx context.Context, state *UsageAnalyticsExportState) error
+
+	// ListUsageEventsForExport returns up to limit usage_events rows ordered by
+	// (received_at ASC, event_id ASC) strictly after `after` (when non-nil) and
+	// with received_at <= receivedBefore (commit-order safety lag window).
+	ListUsageEventsForExport(ctx context.Context, after *UsageExportCursor, receivedBefore time.Time, limit int) ([]*UsageEvent, error)
+
+	// OldestUnexportedUsageEventReceivedAt returns the received_at timestamp of
+	// the oldest usage_events row strictly after `after` (ignoring the lag window),
+	// or (nil, nil) when no unexported rows exist.
+	OldestUnexportedUsageEventReceivedAt(ctx context.Context, after *UsageExportCursor) (*time.Time, error)
 }
 
 // UsageRetentionState holds durable state for the Hub DB usage-ledger

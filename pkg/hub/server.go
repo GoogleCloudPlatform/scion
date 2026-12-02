@@ -59,6 +59,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
@@ -448,6 +449,9 @@ type ServerConfig struct {
 	// tokenomics.trajectory_capture is on. Nil (unset) defaults to true.
 	// Read through Server.trajectoryAllowProjectOptOut().
 	TrajectoryAllowProjectOptOut *bool
+	// AnalyticsExport holds DB-backed operational settings for the Hub
+	// analytics exporter (telemetry.analytics_export.*). Nil uses compiled defaults.
+	AnalyticsExport *opsettings.TelemetryAnalyticsExportSettings
 	// AutoExposePortsDefault is the default auto-expose-ports enabled state for new agents.
 	// Exposed via GET /api/v1/settings/public so the web UI can pre-populate the checkbox.
 	AutoExposePortsDefault *bool
@@ -3622,6 +3626,13 @@ type Server struct {
 	// usageRetention holds the bounded Hub DB retention sweeper for Track 1
 	// usage tables (usage_retention.go).
 	usageRetention *UsageRetentionSweeper
+
+	// analyticsExporter, analyticsUsageStream, and analyticsExportMetrics hold
+	// the Hub-to-object-storage analytics export framework and usage_events stream
+	// (analytics_export.go).
+	analyticsExporter      *analyticsexport.Exporter
+	analyticsUsageStream   *analyticsexport.UsageEventsStream
+	analyticsExportMetrics *analyticsexport.Metrics
 
 	// tokenBudgetEvaluator evaluates raw-token budget consumption after usage
 	// ingest commits (token_budget_evaluator.go).
@@ -8183,6 +8194,16 @@ func (s *Server) registerSchedulerHandlers() {
 		1,
 		store.LockUsageRetention,
 		s.usageRetentionHandler(),
+	)
+	// Hub-to-object-storage analytics export (tokenomics.analytics_export,
+	// ptone/scion#9262): checked every minute as a single-leader singleton
+	// (LockAnalyticsExport); enforces telemetry.analytics_export.tick_interval
+	// per stream (default 5m).
+	s.scheduler.RegisterRecurringSingleton(
+		analyticsExportJobName,
+		1,
+		store.LockAnalyticsExport,
+		s.analyticsExportHandler(),
 	)
 	// Pooled user-group budget seed reconciliation (tokenomics.token_budgets,
 	// ptone/scion#9243, D6): runs nightly (24h) as a singleton to enqueue any

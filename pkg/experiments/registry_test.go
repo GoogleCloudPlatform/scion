@@ -1152,3 +1152,24 @@ func TestTokenomicsExperimentsRegistered(t *testing.T) {
 		})
 	}
 }
+
+// TestTokenomicsAnalyticsExportExperimentRegistered pins tokenomics.analytics_export
+// (ptone/scion#9262): server-only, alpha, default off, owned by tokenomics.
+func TestTokenomicsAnalyticsExportExperimentRegistered(t *testing.T) {
+	if TokenomicsAnalyticsExport != "tokenomics.analytics_export" {
+		t.Fatalf("frozen name changed: got %q, want %q", TokenomicsAnalyticsExport, "tokenomics.analytics_export")
+	}
+	e, ok := Default().Lookup(TokenomicsAnalyticsExport)
+	if !ok {
+		t.Fatalf("%s is not registered", TokenomicsAnalyticsExport)
+	}
+	if e.Default {
+		t.Fatalf("%s must default to off", TokenomicsAnalyticsExport)
+	}
+	if len(e.Layers) != 1 || !e.HasLayer(LayerServer) {
+		t.Fatalf("%s must be server-only, got %v", TokenomicsAnalyticsExport, e.Layers)
+	}
+	if e.Stage != StageAlpha || e.Issue != "ptone/scion#9262" || e.Owner != "tokenomics" {
+		t.Fatalf("unexpected registration for %s: %+v", TokenomicsAnalyticsExport, e)
+	}
+}

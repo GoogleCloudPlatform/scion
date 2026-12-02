@@ -703,6 +703,37 @@ At ~200–400 bytes per active cumulative series, `20000` attribute sets on `gen
 | `SCION_HUB_USAGE_OTEL_CARDINALITY` | `project` | **Recommended for large fleets.** Stamps `scion_project_id` only, keeping both SDK memory and Cloud Monitoring descriptor cardinality bounded by `(project, model, token_type)` while per-agent views remain available from Hub DB rollups. |
 | `SCION_HUB_OTEL_CARDINALITY_LIMIT` | `20000` *(default)* | MeterProvider-wide per-instrument OTel SDK cardinality limit applied to **all** Hub metric instruments (`2000`..`250000`; values below `2000` warn and fall back to `20000`). Raise if an `otel.metric.overflow` warning is logged on an `agent`-mode Hub, or switch to `project` mode. |
 
+## Hub Analytics Export (`tokenomics.analytics_export`)
+
+When the server-only `tokenomics.analytics_export` [experiment](/scion/reference/experiments/) is enabled, a single-leader Hub singleton job exports operational analytics tables to the Hub's configured object storage (`storage.bucket`) for downstream warehouse ingestion (for example BigQuery Data Transfer Service). The Hub writes to object storage only and never holds BigQuery credentials.
+
+### Operational Settings
+
+Analytics export settings are stored in the Hub database under `telemetry.analytics_export` (configured via `PUT /api/v1/admin/server-config`; ignored in `settings.yaml` and environment variables):
+
+| Key | Default | Bounds | Description |
+|---|---|---|---|
+| `telemetry.analytics_export.tick_interval` | `5m` | `1m`..`24h` | Minimum interval between export ticks per stream at steady state (~12 objects/hour). Bypassed during catch-up when a batch returns full. |
+| `telemetry.analytics_export.batch_size` | `5000` | `500`..`50000` | Maximum number of rows written per gzipped NDJSON object; primary throughput knob for high-volume hubs. Smaller batch sizes multiply object counts during catch-up and consume BigQuery DTS's 10,000-file-per-run budget faster. |
+| `telemetry.analytics_export.lag_window` | `2m` | `30s`..`1h` | Commit-order safety lag for table-tailed streams (`received_at <= now - lag_window`). Must exceed replica clock skew plus ingest commit latency. |
+
+### Object Layout
+
+Each non-empty batch writes one immutable object using no-overwrite preconditions (`ifGenerationMatch=0` / `DoesNotExist`), `Content-Type: application/x-ndjson`, deterministic gzip compression, and no `Content-Encoding` header (so BigQuery DTS reads raw `.jsonl.gz` directly). Empty ticks write no object.
+
+- **`usage_events`:** `{hub_id}/analytics/v1/usage_events/dt=YYYY-MM-DD/{export_ulid}.jsonl.gz`
+
+`dt` is the UTC date of the export write (not of the events inside the batch), and `export_ulid` is a 26-character Crockford Base32 ULID minted at write time. Each line is a compact `UsageExportRecordV1` JSON object (`schema_version: 1`, all `usage_events` columns except the internal `id`, nullable fields serialized as `null`, timestamps in RFC3339Nano UTC, array columns as `[]`).
+
+### At-Least-Once Semantics, Throughput & Retention Guard
+
+- **At-least-once delivery:** The durable `(received_at, event_id)` export cursor advances only after the object write succeeds. A crash or retry after an object write and before cursor commit can re-export a batch into a new object; downstream consumers must deduplicate `usage_events` on `(hub_id, event_id)`.
+- **Commit-order safety:** Only rows with `received_at <= now - lag_window` are eligible so concurrent database transactions committing out of `received_at` order cannot be skipped. Keep `lag_window` (minimum `30s`) larger than expected replica clock skew plus DB commit latency.
+- **Throughput & catch-up mode:** At steady state (partial or empty batches), each stream writes at most one object per `tick_interval` (~12 objects/hour at the `5m` default). When a batch returns full (`rows == batch_size`), the exporter enters catch-up mode and drains up to 10 consecutive batches per minute without waiting `tick_interval` until a partial or empty batch is observed, then returns to steady-state cadence. Raise `batch_size` (up to `50000`) on high-volume hubs to increase throughput while keeping object counts well below BigQuery DTS's 10,000-file-per-run limit.
+- **First enablement & off→on gaps:** When `tokenomics.analytics_export` is enabled for the first time, the cursor starts empty and backfills all retained `usage_events` rows from the oldest retained row forward. Any rows already swept by retention while the experiment was off cannot be recovered or exported after turning it back on.
+- **Retention guard:** While `tokenomics.analytics_export` is enabled, the Hub's `usage_events` retention sweeper deletes only rows at or before the committed export cursor (failing closed with `export_cursor_unavailable` if nothing has been exported yet or export is failing). When the experiment is off, retention is unaffected.
+- **Metrics:** Emits `scion.analytics_export.rows_total`, `scion.analytics_export.objects_total`, `scion.analytics_export.failures_total` (labeled by `stream` and `stage`, including `storage_unavailable` when Hub storage is unconfigured and `config_invalid` when `hub_id` fails validation), and `scion.analytics_export.lag_seconds` (age of the oldest unexported record, updated on both success and failure paths).
+
 ## Related Guides
 
 - [Metrics & OpenTelemetry](/scion/hosted/single-node/metrics/) - Detailed telemetry configuration

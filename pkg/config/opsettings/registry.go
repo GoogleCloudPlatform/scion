@@ -204,7 +204,12 @@ func init() {
 				"telemetry.retention.meter_health_days", "telemetry.retention.sweep_interval", "telemetry.retention.batch_size",
 				"telemetry.resource",
 			},
-			DBOnlyKeys:      []string{"telemetry.enforced", "telemetry.trajectory", "telemetry.trajectory.allow_project_opt_out"},
+			DBOnlyKeys: []string{
+				"telemetry.enforced",
+				"telemetry.trajectory", "telemetry.trajectory.allow_project_opt_out",
+				"telemetry.analytics_export", "telemetry.analytics_export.tick_interval",
+				"telemetry.analytics_export.batch_size", "telemetry.analytics_export.lag_window",
+			},
 			New:             func() any { return &TelemetrySettings{} },
 			NestedDurations: []string{"telemetry.cloud.batch.timeout", "telemetry.hub.report_interval", "telemetry.retention.sweep_interval"},
 		},
@@ -1179,6 +1184,25 @@ func buildTelemetrySchema(defs map[string]interface{}) map[string]interface{} {
 					"allow_project_opt_out": map[string]interface{}{
 						"type":        "boolean",
 						"description": "Allow projects to lower telemetry.trajectory.capture to metadata_only or off. Defaults to true.",
+					},
+				},
+				"additionalProperties": false,
+			}
+			clonedProps["analytics_export"] = map[string]interface{}{
+				"type":        "object",
+				"description": "Hub-level analytics export settings (gated by tokenomics.analytics_export).",
+				"properties": map[string]interface{}{
+					"tick_interval": map[string]interface{}{
+						"type":        "string",
+						"description": "Minimum interval between export ticks per stream (Go duration, e.g. 5m). Default 5m, min 1m, max 24h.",
+					},
+					"batch_size": map[string]interface{}{
+						"type":        "integer",
+						"description": "Maximum rows written per export object. Default 5000, min 500, max 50000.",
+					},
+					"lag_window": map[string]interface{}{
+						"type":        "string",
+						"description": "Commit-order safety lag for table-tailed streams (Go duration, e.g. 2m). Default 2m, min 30s, max 1h.",
 					},
 				},
 				"additionalProperties": false,
