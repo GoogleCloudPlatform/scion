@@ -44,24 +44,26 @@ type PatchOperation struct {
 // UserPatch is the normalized, IdP-agnostic result of applying all operations
 // in a User SCIM PATCH request.
 type UserPatch struct {
-	Active           *bool
-	UserName         *string
-	ExternalID       *string
-	ClearExternalID  bool
-	DisplayName      *string
-	ClearDisplayName bool
-	Title            *string
-	ClearTitle       bool
-	NameFormatted    *string
-	NameGivenName    *string
-	NameFamilyName   *string
-	ClearName        bool
-	Email            *string
-	WorkEmail        *string
-	PrimaryEmail     *string
-	Emails           []Email
-	EmailsReplaced   bool
-	ClearEmails      bool
+	Active            *bool
+	UserName          *string
+	ExternalID        *string
+	ClearExternalID   bool
+	DisplayName       *string
+	ClearDisplayName  bool
+	Title             *string
+	ClearTitle        bool
+	NameFormatted     *string
+	NameGivenName     *string
+	NameFamilyName    *string
+	ClearName         bool
+	Email             *string
+	WorkEmail         *string
+	PrimaryEmail      *string
+	ClearWorkEmail    bool
+	ClearPrimaryEmail bool
+	Emails            []Email
+	EmailsReplaced    bool
+	ClearEmails       bool
 }
 
 // GroupMemberOpKind identifies an ordered Group membership mutation in a PATCH.
@@ -92,45 +94,81 @@ type GroupPatch struct {
 	ReplaceMembers  []string
 }
 
-// ApplyMembers replays MemberOps in exact RFC 7644 §3.5.2 order against current
-// member IDs, returning a deduplicated slice preserving insertion order.
-func (p GroupPatch) ApplyMembers(current []string) []string {
-	out := dedupeStrings(current)
-	for _, op := range p.MemberOps {
-		switch op.Kind {
-		case MemberOpClear:
-			out = []string{}
-		case MemberOpReplace:
-			out = dedupeStrings(op.MemberIDs)
-		case MemberOpRemove:
-			if len(op.MemberIDs) == 0 || len(out) == 0 {
-				continue
-			}
-			removeSet := make(map[string]struct{}, len(op.MemberIDs))
-			for _, id := range op.MemberIDs {
-				removeSet[id] = struct{}{}
-			}
-			filtered := out[:0]
-			for _, id := range out {
-				if _, drop := removeSet[id]; !drop {
-					filtered = append(filtered, id)
-				}
-			}
-			out = filtered
-		case MemberOpAdd:
-			existing := make(map[string]struct{}, len(out))
-			for _, id := range out {
-				existing[id] = struct{}{}
-			}
-			for _, id := range op.MemberIDs {
-				if _, seen := existing[id]; !seen {
-					existing[id] = struct{}{}
-					out = append(out, id)
-				}
-			}
+// memberSet maintains an ordered, deduplicated set of member IDs in linear
+// time using lazy removal indexed by the latest active position in order.
+type memberSet struct {
+	order   []string
+	present map[string]int
+}
+
+func (m *memberSet) reset(ids []string) {
+	if len(ids) == 0 {
+		m.order = nil
+		m.present = nil
+		return
+	}
+	m.order = make([]string, 0, len(ids))
+	m.present = make(map[string]int, len(ids))
+	for _, id := range ids {
+		if _, ok := m.present[id]; !ok {
+			m.present[id] = len(m.order)
+			m.order = append(m.order, id)
+		}
+	}
+}
+
+func (m *memberSet) add(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	if m.present == nil {
+		m.present = make(map[string]int, len(ids))
+	}
+	for _, id := range ids {
+		if _, ok := m.present[id]; !ok {
+			m.present[id] = len(m.order)
+			m.order = append(m.order, id)
+		}
+	}
+}
+
+func (m *memberSet) remove(ids []string) {
+	if len(m.present) == 0 || len(ids) == 0 {
+		return
+	}
+	for _, id := range ids {
+		delete(m.present, id)
+	}
+}
+
+func (m *memberSet) slice() []string {
+	out := make([]string, 0, len(m.present))
+	for i, id := range m.order {
+		if idx, ok := m.present[id]; ok && idx == i {
+			out = append(out, id)
 		}
 	}
 	return out
+}
+
+// ApplyMembers replays MemberOps in exact RFC 7644 §3.5.2 order against current
+// member IDs, returning a deduplicated slice preserving insertion order.
+func (p GroupPatch) ApplyMembers(current []string) []string {
+	var set memberSet
+	set.reset(current)
+	for _, op := range p.MemberOps {
+		switch op.Kind {
+		case MemberOpClear:
+			set.reset(nil)
+		case MemberOpReplace:
+			set.reset(op.MemberIDs)
+		case MemberOpRemove:
+			set.remove(op.MemberIDs)
+		case MemberOpAdd:
+			set.add(op.MemberIDs)
+		}
+	}
+	return set.slice()
 }
 
 // ParseBoolFlexible parses either a JSON boolean (true/false) or a Microsoft
@@ -158,12 +196,21 @@ func ParseBoolFlexible(raw json.RawMessage) (bool, error) {
 	return false, fmt.Errorf("expected boolean or stringified boolean")
 }
 
+func consumePatchOp(opCount *int) *ProtocolError {
+	*opCount++
+	if *opCount > MaxPatchOps {
+		return invalidValuef("effective PATCH operations exceed maximum of %d", MaxPatchOps)
+	}
+	return nil
+}
+
 // NormalizeUserPatch validates and normalizes a User SCIM PATCH request.
 func NormalizeUserPatch(req PatchRequest) (UserPatch, *ProtocolError) {
 	if perr := validatePatchEnvelope(req); perr != nil {
 		return UserPatch{}, perr
 	}
 	var patch UserPatch
+	opCount := 0
 	for i, rawOp := range req.Operations {
 		op, perr := normalizePatchOpName(rawOp.Op, i)
 		if perr != nil {
@@ -182,7 +229,7 @@ func NormalizeUserPatch(req PatchRequest) (UserPatch, *ProtocolError) {
 			if perr != nil {
 				return UserPatch{}, perr
 			}
-			if perr := applyUserPathlessObject(&patch, op, obj, true); perr != nil {
+			if perr := applyUserPathlessObject(&patch, op, obj, true, &opCount); perr != nil {
 				return UserPatch{}, perr
 			}
 			continue
@@ -195,10 +242,25 @@ func NormalizeUserPatch(req PatchRequest) (UserPatch, *ProtocolError) {
 			if perr != nil {
 				return UserPatch{}, perr
 			}
-			if perr := applyUserPathlessObject(&patch, op, obj, false); perr != nil {
+			if perr := applyUserPathlessObject(&patch, op, obj, false, &opCount); perr != nil {
 				return UserPatch{}, perr
 			}
 			continue
+		}
+		if isBareExtensionSchemaURI(pathStr) {
+			if op == "remove" {
+				if perr := consumePatchOp(&opCount); perr != nil {
+					return UserPatch{}, perr
+				}
+				continue
+			}
+			if perr := validateExtensionObject(pathStr, rawOp.Value, &opCount); perr != nil {
+				return UserPatch{}, perr
+			}
+			continue
+		}
+		if perr := consumePatchOp(&opCount); perr != nil {
+			return UserPatch{}, perr
 		}
 		if perr := applyUserPatchTarget(&patch, op, pathStr, rawOp.Value); perr != nil {
 			return UserPatch{}, perr
@@ -207,7 +269,10 @@ func NormalizeUserPatch(req PatchRequest) (UserPatch, *ProtocolError) {
 	return patch, nil
 }
 
-func applyUserPathlessObject(patch *UserPatch, op string, obj map[string]json.RawMessage, allowSchemaWrapper bool) *ProtocolError {
+func applyUserPathlessObject(patch *UserPatch, op string, obj map[string]json.RawMessage, allowSchemaWrapper bool, opCount *int) *ProtocolError {
+	if *opCount+len(obj) > MaxPatchOps {
+		return invalidValuef("effective PATCH operations exceed maximum of %d", MaxPatchOps)
+	}
 	for _, k := range sortedMapKeys(obj) {
 		key := strings.TrimSpace(k)
 		val := obj[k]
@@ -216,19 +281,19 @@ func applyUserPathlessObject(patch *UserPatch, op string, obj map[string]json.Ra
 			if perr != nil {
 				return perr
 			}
-			if perr := applyUserPathlessObject(patch, op, inner, false); perr != nil {
+			if perr := applyUserPathlessObject(patch, op, inner, false, opCount); perr != nil {
 				return perr
 			}
 			continue
 		}
 		if allowSchemaWrapper && isExtensionSchemaURI(key) {
-			trimmed := bytes.TrimSpace(val)
-			if len(trimmed) > 0 && trimmed[0] == '{' {
-				if perr := validateExtensionObject(key, trimmed); perr != nil {
-					return perr
-				}
-				continue
+			if perr := validateExtensionObject(key, val, opCount); perr != nil {
+				return perr
 			}
+			continue
+		}
+		if perr := consumePatchOp(opCount); perr != nil {
+			return perr
 		}
 		if perr := applyUserPatchTarget(patch, op, key, val); perr != nil {
 			return perr
@@ -243,6 +308,7 @@ func NormalizeGroupPatch(req PatchRequest) (GroupPatch, *ProtocolError) {
 		return GroupPatch{}, perr
 	}
 	var patch GroupPatch
+	opCount := 0
 	for i, rawOp := range req.Operations {
 		op, perr := normalizePatchOpName(rawOp.Op, i)
 		if perr != nil {
@@ -261,7 +327,7 @@ func NormalizeGroupPatch(req PatchRequest) (GroupPatch, *ProtocolError) {
 			if perr != nil {
 				return GroupPatch{}, perr
 			}
-			if perr := applyGroupPathlessObject(&patch, op, obj, true); perr != nil {
+			if perr := applyGroupPathlessObject(&patch, op, obj, true, &opCount); perr != nil {
 				return GroupPatch{}, perr
 			}
 			continue
@@ -274,19 +340,38 @@ func NormalizeGroupPatch(req PatchRequest) (GroupPatch, *ProtocolError) {
 			if perr != nil {
 				return GroupPatch{}, perr
 			}
-			if perr := applyGroupPathlessObject(&patch, op, obj, false); perr != nil {
+			if perr := applyGroupPathlessObject(&patch, op, obj, false, &opCount); perr != nil {
 				return GroupPatch{}, perr
 			}
 			continue
+		}
+		if isBareExtensionSchemaURI(pathStr) {
+			if op == "remove" {
+				if perr := consumePatchOp(&opCount); perr != nil {
+					return GroupPatch{}, perr
+				}
+				continue
+			}
+			if perr := validateExtensionObject(pathStr, rawOp.Value, &opCount); perr != nil {
+				return GroupPatch{}, perr
+			}
+			continue
+		}
+		if perr := consumePatchOp(&opCount); perr != nil {
+			return GroupPatch{}, perr
 		}
 		if perr := applyGroupPatchTarget(&patch, op, pathStr, rawOp.Value); perr != nil {
 			return GroupPatch{}, perr
 		}
 	}
+	syncGroupMemberSummary(&patch)
 	return patch, nil
 }
 
-func applyGroupPathlessObject(patch *GroupPatch, op string, obj map[string]json.RawMessage, allowSchemaWrapper bool) *ProtocolError {
+func applyGroupPathlessObject(patch *GroupPatch, op string, obj map[string]json.RawMessage, allowSchemaWrapper bool, opCount *int) *ProtocolError {
+	if *opCount+len(obj) > MaxPatchOps {
+		return invalidValuef("effective PATCH operations exceed maximum of %d", MaxPatchOps)
+	}
 	for _, k := range sortedMapKeys(obj) {
 		key := strings.TrimSpace(k)
 		val := obj[k]
@@ -295,19 +380,19 @@ func applyGroupPathlessObject(patch *GroupPatch, op string, obj map[string]json.
 			if perr != nil {
 				return perr
 			}
-			if perr := applyGroupPathlessObject(patch, op, inner, false); perr != nil {
+			if perr := applyGroupPathlessObject(patch, op, inner, false, opCount); perr != nil {
 				return perr
 			}
 			continue
 		}
 		if allowSchemaWrapper && isExtensionSchemaURI(key) {
-			trimmed := bytes.TrimSpace(val)
-			if len(trimmed) > 0 && trimmed[0] == '{' {
-				if perr := validateExtensionObject(key, trimmed); perr != nil {
-					return perr
-				}
-				continue
+			if perr := validateExtensionObject(key, val, opCount); perr != nil {
+				return perr
 			}
+			continue
+		}
+		if perr := consumePatchOp(opCount); perr != nil {
+			return perr
 		}
 		if perr := applyGroupPatchTarget(patch, op, key, val); perr != nil {
 			return perr
@@ -329,12 +414,88 @@ func isExtensionSchemaURI(uri string) bool {
 		strings.Contains(lower, ":schemas:extension:")
 }
 
-func validateExtensionObject(schemaURI string, raw json.RawMessage) *ProtocolError {
+// isBareExtensionSchemaURI reports whether uri targets an extension schema
+// object itself (e.g. "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+// or "urn:ietf:params:scim:schemas:extension:custom:1.0") rather than an
+// attribute path beneath an extension schema URN.
+func isBareExtensionSchemaURI(uri string) bool {
+	if !isExtensionSchemaURI(uri) {
+		return false
+	}
+	lower := strings.ToLower(uri)
+	const marker = ":schemas:extension:"
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return false
+	}
+	tail := uri[idx+len(marker):]
+	if tail == "" {
+		return false
+	}
+	parts := strings.Split(tail, ":")
+	if len(parts) == 1 {
+		return true
+	}
+	last := parts[len(parts)-1]
+	if isSchemaVersionSegment(last) {
+		for _, prev := range parts[:len(parts)-1] {
+			if isSchemaVersionSegment(prev) {
+				return false
+			}
+		}
+		return true
+	}
+	prev := parts[len(parts)-2]
+	if (strings.EqualFold(last, "User") || strings.EqualFold(last, "Group")) && isSchemaVersionSegment(prev) {
+		return true
+	}
+	return false
+}
+
+func isSchemaVersionSegment(seg string) bool {
+	if seg == "" {
+		return false
+	}
+	s := seg
+	if (s[0] == 'v' || s[0] == 'V') && len(s) > 1 {
+		s = s[1:]
+	}
+	if !isASCIIDigit(s[0]) || !isASCIIDigit(s[len(s)-1]) {
+		return false
+	}
+	prevDot := false
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			if prevDot {
+				return false
+			}
+			prevDot = true
+			continue
+		}
+		if !isASCIIDigit(c) {
+			return false
+		}
+		prevDot = false
+	}
+	return true
+}
+
+func validateExtensionObject(schemaURI string, raw json.RawMessage, opCount *int) *ProtocolError {
 	extObj, perr := decodeJSONObject(raw, true, schemaURI)
 	if perr != nil {
 		return perr
 	}
+	if len(extObj) == 0 {
+		return consumePatchOp(opCount)
+	}
+	if *opCount+len(extObj) > MaxPatchOps {
+		return invalidValuef("effective PATCH operations exceed maximum of %d", MaxPatchOps)
+	}
 	for _, k := range sortedMapKeys(extObj) {
+		if perr := consumePatchOp(opCount); perr != nil {
+			return perr
+		}
 		if _, err := parseAttrPath(strings.TrimSpace(k)); err != nil {
 			return invalidPathf("invalid extension attribute %q under %q", k, schemaURI)
 		}
@@ -427,7 +588,7 @@ func parsePatchPath(raw, expectedSchema string) (parsedPatchPath, *ProtocolError
 			return parsedPatchPath{}, invalidPathf("unterminated value filter in path %q", raw)
 		}
 		inner := s[openIdx+1 : closeIdx]
-		filterExpr, perr := ParseFilter(inner)
+		filterExpr, perr := parseValueFilter(inner)
 		if perr != nil {
 			return parsedPatchPath{}, invalidPathf("invalid value filter in path %q: %s", raw, perr.Detail)
 		}
@@ -768,14 +929,9 @@ func applyUserNamePatch(patch *UserPatch, op, subAttr string, val json.RawMessag
 		if perr != nil {
 			return perr
 		}
-		if op == "replace" {
-			// Whole-object replace resets all name sub-fields before applying
-			// the newly supplied sub-attributes.
-			patch.ClearName = true
-			patch.NameFormatted = nil
-			patch.NameGivenName = nil
-			patch.NameFamilyName = nil
-		}
+		// Per RFC 7644 §3.5.2.3, replace on a complex attribute merges only the
+		// specified sub-attributes and leaves unspecified sub-attributes intact;
+		// only op=="remove" or value:null sets ClearName=true.
 		if len(obj) == 0 {
 			return nil
 		}
@@ -844,6 +1000,8 @@ func applyUserEmailsPatch(patch *UserPatch, op string, val json.RawMessage) *Pro
 		patch.Email = nil
 		patch.WorkEmail = nil
 		patch.PrimaryEmail = nil
+		patch.ClearWorkEmail = false
+		patch.ClearPrimaryEmail = false
 		return nil
 	}
 	emails, perr := decodeEmails(val, op == "add")
@@ -857,6 +1015,8 @@ func applyUserEmailsPatch(patch *UserPatch, op string, val json.RawMessage) *Pro
 		patch.Email = nil
 		patch.WorkEmail = nil
 		patch.PrimaryEmail = nil
+		patch.ClearWorkEmail = false
+		patch.ClearPrimaryEmail = false
 		if len(emails) == 0 {
 			return nil
 		}
@@ -876,10 +1036,12 @@ func applyUserEmailsPatch(patch *UserPatch, op string, val json.RawMessage) *Pro
 		if e.Primary && patch.PrimaryEmail == nil {
 			v := e.Value
 			patch.PrimaryEmail = &v
+			patch.ClearPrimaryEmail = false
 		}
 		if strings.EqualFold(e.Type, "work") && patch.WorkEmail == nil {
 			v := e.Value
 			patch.WorkEmail = &v
+			patch.ClearWorkEmail = false
 		}
 	}
 	recomputeUserPatchEmail(patch)
@@ -983,6 +1145,65 @@ func flattenAndCompares(expr FilterExpr, errMsg string) ([]*CompareExpr, *Protoc
 	}
 }
 
+type patchEmail struct {
+	Value   string          `json:"value"`
+	Display string          `json:"display,omitempty"`
+	Type    string          `json:"type,omitempty"`
+	Primary json.RawMessage `json:"primary,omitempty"`
+}
+
+func (pe patchEmail) toEmail() (Email, *ProtocolError) {
+	var primary bool
+	trimmed := bytes.TrimSpace(pe.Primary)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		b, err := ParseBoolFlexible(trimmed)
+		if err != nil {
+			return Email{}, invalidValuef("invalid boolean value for emails.primary: %v", err)
+		}
+		primary = b
+	}
+	return Email{
+		Value:   pe.Value,
+		Display: strings.TrimSpace(pe.Display),
+		Type:    strings.TrimSpace(pe.Type),
+		Primary: primary,
+	}, nil
+}
+
+func pruneEmails(emails []Email, drop func(Email) bool) []Email {
+	if len(emails) == 0 {
+		return emails
+	}
+	kept := make([]Email, 0, len(emails))
+	for _, e := range emails {
+		if drop(e) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
+}
+
+func firstPrimaryEmail(emails []Email) *string {
+	for _, e := range emails {
+		if e.Primary {
+			v := e.Value
+			return &v
+		}
+	}
+	return nil
+}
+
+func firstWorkEmail(emails []Email) *string {
+	for _, e := range emails {
+		if strings.EqualFold(e.Type, "work") {
+			v := e.Value
+			return &v
+		}
+	}
+	return nil
+}
+
 func applyUserFilteredEmailPatch(patch *UserPatch, op string, pp parsedPatchPath, val json.RawMessage) *ProtocolError {
 	target, perr := classifyEmailFilter(pp.Filter)
 	if perr != nil {
@@ -994,8 +1215,36 @@ func applyUserFilteredEmailPatch(patch *UserPatch, op string, pp parsedPatchPath
 			switch target {
 			case emailFilterWork:
 				patch.WorkEmail = nil
+				patch.ClearWorkEmail = true
+				prunedPrimary := false
+				patch.Emails = pruneEmails(patch.Emails, func(e Email) bool {
+					if !strings.EqualFold(e.Type, "work") {
+						return false
+					}
+					if e.Primary && patch.PrimaryEmail != nil && e.Value == *patch.PrimaryEmail {
+						prunedPrimary = true
+					}
+					return true
+				})
+				if prunedPrimary {
+					patch.PrimaryEmail = firstPrimaryEmail(patch.Emails)
+				}
 			case emailFilterPrimary:
 				patch.PrimaryEmail = nil
+				patch.ClearPrimaryEmail = true
+				prunedWork := false
+				patch.Emails = pruneEmails(patch.Emails, func(e Email) bool {
+					if !e.Primary {
+						return false
+					}
+					if strings.EqualFold(e.Type, "work") && patch.WorkEmail != nil && e.Value == *patch.WorkEmail {
+						prunedWork = true
+					}
+					return true
+				})
+				if prunedWork {
+					patch.WorkEmail = firstWorkEmail(patch.Emails)
+				}
 			}
 			recomputeUserPatchEmail(patch)
 			return nil
@@ -1011,9 +1260,13 @@ func applyUserFilteredEmailPatch(patch *UserPatch, op string, pp parsedPatchPath
 			// Path without .value may carry either a single Email object or a bare string.
 			trimmed := bytes.TrimSpace(val)
 			if len(trimmed) > 0 && trimmed[0] == '{' {
-				var e Email
-				if err := json.Unmarshal(trimmed, &e); err != nil {
+				var pe patchEmail
+				if err := json.Unmarshal(trimmed, &pe); err != nil {
 					return invalidValue("invalid email object in PATCH value")
+				}
+				e, perr := pe.toEmail()
+				if perr != nil {
+					return perr
 				}
 				rawEmail = e.Value
 			} else {
@@ -1030,11 +1283,19 @@ func applyUserFilteredEmailPatch(patch *UserPatch, op string, pp parsedPatchPath
 		}
 		switch target {
 		case emailFilterWork:
-			patch.ClearEmails = false
+			if patch.ClearEmails {
+				patch.ClearEmails = false
+				patch.EmailsReplaced = true
+			}
+			patch.ClearWorkEmail = false
 			patch.WorkEmail = &norm
 			recomputeUserPatchEmail(patch)
 		case emailFilterPrimary:
-			patch.ClearEmails = false
+			if patch.ClearEmails {
+				patch.ClearEmails = false
+				patch.EmailsReplaced = true
+			}
+			patch.ClearPrimaryEmail = false
 			patch.PrimaryEmail = &norm
 			recomputeUserPatchEmail(patch)
 		case emailFilterOther:
@@ -1069,34 +1330,36 @@ func decodeEmails(raw json.RawMessage, allowSingle bool) ([]Email, *ProtocolErro
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, invalidValue("emails value must not be empty or null")
 	}
-	var items []Email
+	var rawItems []patchEmail
 	switch trimmed[0] {
 	case '[':
-		if err := json.Unmarshal(trimmed, &items); err != nil {
+		if err := json.Unmarshal(trimmed, &rawItems); err != nil {
 			return nil, invalidValue("emails must be an array of email objects")
 		}
 	case '{':
 		if !allowSingle {
 			return nil, invalidValue("emails replace value must be a JSON array")
 		}
-		var single Email
+		var single patchEmail
 		if err := json.Unmarshal(trimmed, &single); err != nil {
 			return nil, invalidValue("invalid email object")
 		}
-		items = []Email{single}
+		rawItems = []patchEmail{single}
 	default:
 		return nil, invalidValue("emails value must be an array of email objects")
 	}
 
-	out := make([]Email, 0, len(items))
-	for _, e := range items {
+	out := make([]Email, 0, len(rawItems))
+	for _, pe := range rawItems {
+		e, perr := pe.toEmail()
+		if perr != nil {
+			return nil, perr
+		}
 		norm, ok := normalizeValidEmail(e.Value)
 		if !ok {
 			return nil, invalidValuef("invalid email address %q", e.Value)
 		}
 		e.Value = norm
-		e.Type = strings.TrimSpace(e.Type)
-		e.Display = strings.TrimSpace(e.Display)
 		out = append(out, e)
 	}
 	return out, nil
@@ -1200,13 +1463,11 @@ func applyGroupMembersPatch(patch *GroupPatch, op string, val json.RawMessage) *
 			Kind:      MemberOpAdd,
 			MemberIDs: ids,
 		})
-		syncGroupMemberSummary(patch)
 		return nil
 
 	case "remove":
 		if isEmptyOrNullJSON(val) {
 			patch.MemberOps = append(patch.MemberOps, GroupMemberOp{Kind: MemberOpClear})
-			syncGroupMemberSummary(patch)
 			return nil
 		}
 		ids, perr := decodeGroupMemberIDs(val, true)
@@ -1231,7 +1492,6 @@ func applyGroupMembersPatch(patch *GroupPatch, op string, val json.RawMessage) *
 			Kind:      MemberOpReplace,
 			MemberIDs: ids,
 		})
-		syncGroupMemberSummary(patch)
 		return nil
 
 	default:
@@ -1244,39 +1504,28 @@ func recordGroupMemberRemove(patch *GroupPatch, ids []string) {
 		Kind:      MemberOpRemove,
 		MemberIDs: ids,
 	})
-	syncGroupMemberSummary(patch)
 }
 
 func syncGroupMemberSummary(patch *GroupPatch) {
 	hasReset := false
 	hasExplicitReplace := false
-	var state []string
+	var set memberSet
 	for _, op := range patch.MemberOps {
 		switch op.Kind {
 		case MemberOpClear:
 			hasReset = true
-			state = []string{}
+			set.reset(nil)
 		case MemberOpReplace:
 			hasReset = true
 			hasExplicitReplace = true
-			state = dedupeStrings(op.MemberIDs)
+			set.reset(op.MemberIDs)
 		case MemberOpRemove:
 			if hasReset {
-				removeSet := make(map[string]struct{}, len(op.MemberIDs))
-				for _, id := range op.MemberIDs {
-					removeSet[id] = struct{}{}
-				}
-				filtered := make([]string, 0, len(state))
-				for _, id := range state {
-					if _, drop := removeSet[id]; !drop {
-						filtered = append(filtered, id)
-					}
-				}
-				state = filtered
+				set.remove(op.MemberIDs)
 			}
 		case MemberOpAdd:
 			if hasReset {
-				state = dedupeStrings(append(state, op.MemberIDs...))
+				set.add(op.MemberIDs)
 			}
 		}
 	}
@@ -1285,9 +1534,9 @@ func syncGroupMemberSummary(patch *GroupPatch) {
 		patch.ReplaceMembers = nil
 		return
 	}
-	patch.ClearMembers = len(state) == 0
-	if hasExplicitReplace || len(state) > 0 {
-		patch.ReplaceMembers = slices.Clone(state)
+	patch.ClearMembers = len(set.present) == 0
+	if hasExplicitReplace || len(set.present) > 0 {
+		patch.ReplaceMembers = set.slice()
 	} else {
 		patch.ReplaceMembers = nil
 	}

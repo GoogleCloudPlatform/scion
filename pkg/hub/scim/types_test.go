@@ -81,6 +81,42 @@ func TestBuildLocation(t *testing.T) {
 			segments:  []string{"Users", "..", ".", scim.SchemaCoreUser},
 			want:      "https://hub.example.com/scim/v2/Users/%2E%2E/%2E/" + scim.SchemaCoreUser,
 		},
+		{
+			name:      "allows http scheme with host",
+			publicURL: "http://localhost:8080/scim/v2",
+			segments:  []string{"Users", "u1"},
+			want:      "http://localhost:8080/scim/v2/Users/u1",
+		},
+		{
+			name:      "rejects https URL without host",
+			publicURL: "https://",
+			segments:  []string{"Users", "u1"},
+			want:      "",
+		},
+		{
+			name:      "rejects http URL without host",
+			publicURL: "http://",
+			segments:  []string{"Users", "u1"},
+			want:      "",
+		},
+		{
+			name:      "rejects non-http scheme ftp",
+			publicURL: "ftp://hub.example.com/scim/v2",
+			segments:  []string{"Users", "u1"},
+			want:      "",
+		},
+		{
+			name:      "rejects relative URL without scheme or host",
+			publicURL: "/scim/v2",
+			segments:  []string{"Users", "u1"},
+			want:      "",
+		},
+		{
+			name:      "rejects javascript scheme",
+			publicURL: "javascript:alert(1)",
+			segments:  []string{"Users", "u1"},
+			want:      "",
+		},
 	}
 
 	for _, tc := range tests {

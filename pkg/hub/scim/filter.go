@@ -164,6 +164,17 @@ func AttrCaseExact(resourceType, attrPath string) bool {
 // AST. Returns HTTP 400 invalidFilter on empty input, syntax errors, trailing
 // tokens, unsupported escapes, or exceeded byte/depth/node limits.
 func ParseFilter(raw string) (FilterExpr, *ProtocolError) {
+	return parseFilter(raw, false)
+}
+
+// parseValueFilter parses an RFC 7644 §3.4.2.2 valFilter (the expression inside
+// a valuePath's "[...]" brackets), disallowing nested valuePath brackets while
+// enforcing the same byte, depth, node, and EOF checks as ParseFilter.
+func parseValueFilter(raw string) (FilterExpr, *ProtocolError) {
+	return parseFilter(raw, true)
+}
+
+func parseFilter(raw string, inValFilter bool) (FilterExpr, *ProtocolError) {
 	if len(raw) > MaxFilterBytes {
 		return nil, invalidFilterf("filter exceeds maximum length of %d bytes", MaxFilterBytes)
 	}
@@ -180,7 +191,7 @@ func ParseFilter(raw string) (FilterExpr, *ProtocolError) {
 		return nil, perr
 	}
 	p := &filterParser{tokens: tokens}
-	expr, perr := p.parseOr(false)
+	expr, perr := p.parseOr(inValFilter)
 	if perr != nil {
 		return nil, perr
 	}
@@ -296,7 +307,7 @@ func lexFilter(s string) ([]filterToken, *ProtocolError) {
 					end:   end,
 				})
 				i = end
-			} else if isASCIIAlpha(c) || (c == '$' && len(tokens) > 0 && tokens[len(tokens)-1].kind == tokDot) {
+			} else if isASCIIAlpha(c) || c == '$' {
 				if len(tokens) > 0 && tokens[len(tokens)-1].end == start && tokens[len(tokens)-1].kind == tokString {
 					return nil, invalidFilter("missing whitespace after string literal")
 				}
@@ -569,7 +580,7 @@ func (p *filterParser) parsePrimary(inValFilter bool) (FilterExpr, *ProtocolErro
 		}
 
 		p.next()
-		path, perr := parseAttrPath(tok.val)
+		path, perr := parseAttrPathWithContext(tok.val, inValFilter)
 		if perr != nil {
 			return nil, perr
 		}
@@ -726,6 +737,10 @@ func parseCompareOp(raw string) (CompareOp, bool) {
 }
 
 func parseAttrPath(raw string) (AttrPath, *ProtocolError) {
+	return parseAttrPathWithContext(raw, false)
+}
+
+func parseAttrPathWithContext(raw string, allowValFilterRef bool) (AttrPath, *ProtocolError) {
 	if raw == "" {
 		return AttrPath{}, invalidFilter("attribute path must not be empty")
 	}
@@ -739,7 +754,11 @@ func parseAttrPath(raw string) (AttrPath, *ProtocolError) {
 		}
 	}
 	name, subAttr, hasDot := strings.Cut(rest, ".")
-	if !isValidAttrName(name) {
+	validName := isValidAttrName(name)
+	if !validName && allowValFilterRef && uri == "" && !hasDot && name == "$ref" {
+		validName = true
+	}
+	if !validName {
 		return AttrPath{}, invalidFilterf("invalid attribute name %q", raw)
 	}
 	if uri == "" && !hasDot && isReservedFilterKeyword(name) {

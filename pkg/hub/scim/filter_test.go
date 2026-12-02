@@ -198,6 +198,38 @@ func TestParseFilterValid(t *testing.T) {
 			t.Fatalf("unexpected ValuePathExpr: %#v", expr)
 		}
 	})
+
+	t.Run("$ref inside valFilter and as sub-attribute", func(t *testing.T) {
+		expr, err := scim.ParseFilter(`members[$ref eq "https://hub.example.com/scim/v2/Users/u1"]`)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		vp, ok := expr.(*scim.ValuePathExpr)
+		if !ok || vp.Path.Name != "members" {
+			t.Fatalf("unexpected ValuePathExpr: %#v", expr)
+		}
+		inner, ok := vp.Filter.(*scim.CompareExpr)
+		if !ok || inner.Path.Name != "$ref" || inner.Op != scim.OpEq || inner.Value.String != "https://hub.example.com/scim/v2/Users/u1" {
+			t.Fatalf("unexpected inner filter: %#v", vp.Filter)
+		}
+
+		compound, err := scim.ParseFilter(`members[value eq "u1" and $ref eq "https://hub.example.com/scim/v2/Users/u1"]`)
+		if err != nil {
+			t.Fatalf("unexpected error for compound $ref valFilter: %v", err)
+		}
+		if _, ok := compound.(*scim.ValuePathExpr); !ok {
+			t.Fatalf("expected *ValuePathExpr, got %T", compound)
+		}
+
+		dotted, err := scim.ParseFilter(`members.$ref eq "https://hub.example.com/scim/v2/Users/u1"`)
+		if err != nil {
+			t.Fatalf("unexpected error for dotted members.$ref: %v", err)
+		}
+		cmp, ok := dotted.(*scim.CompareExpr)
+		if !ok || cmp.Path.Name != "members" || cmp.Path.SubAttr != "$ref" {
+			t.Fatalf("unexpected dotted $ref AST: %#v", dotted)
+		}
+	})
 }
 
 func TestParseFilterErrorsAndDoSLimits(t *testing.T) {
@@ -249,6 +281,9 @@ func TestParseFilterErrorsAndDoSLimits(t *testing.T) {
 		{"ADV-06 high surrogate followed by non-low surrogate", `displayName eq "\uD83D\u0041"`},
 		{"ADV-06 lone low surrogate", `displayName eq "\uDE00"`},
 		{"ADV-08 whitespace before valuePath bracket", `emails [type eq "work"]`},
+		{"top-level $ref outside valFilter", `$ref eq "https://hub.example.com/scim/v2/Users/u1"`},
+		{"nested sub-attribute on $ref inside valFilter", `members[$ref.foo eq "x"]`},
+		{"unknown $ attribute inside valFilter", `members[$other eq "x"]`},
 		{"exceeds MaxFilterBytes", overMaxBytes},
 		{"exceeds MaxFilterDepth", tooDeepParens},
 		{"exceeds MaxFilterNodes", tooManyNodes},

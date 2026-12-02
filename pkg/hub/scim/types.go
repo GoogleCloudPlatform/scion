@@ -287,6 +287,9 @@ func BuildLocation(publicURL string, segments ...string) string {
 	if err != nil {
 		return ""
 	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
 	u.RawQuery = ""
 	u.ForceQuery = false
 	u.Fragment = ""
