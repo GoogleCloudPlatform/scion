@@ -134,7 +134,9 @@ describe('sidebar Admin section permission gating', () => {
     const links = adminLinks(el);
     expect(links).toContain('/settings');
     expect(links).toContain('/admin/operations-settings');
-    expect(links.indexOf('/admin/operations-settings')).toBeLessThan(links.indexOf('/health'));
+    expect(links.indexOf('/admin/operations-settings')).toBeLessThan(
+      links.indexOf('/admin/monitoring')
+    );
     expect(links).toContain('/admin/quotas');
     expect(links).toContain('/admin/monitoring');
     expect(links).not.toContain('/health');
