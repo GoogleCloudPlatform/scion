@@ -423,7 +423,7 @@ func (a *FederationAuthenticator) AuthenticateWithOptions(tokenString string, op
 			} else if uid, ok := identity.(*FederatedUserIdentity); ok {
 				email = uid.Email()
 			}
-			if !matchesAllowedEmails(entry.config.AllowedEmails, email) {
+			if email == "" || !matchesAllowedEmails(entry.config.AllowedEmails, email) {
 				return nil, fmt.Errorf("federation: email %q not in allowed_emails", email)
 			}
 		}
@@ -619,14 +619,13 @@ func extractHubClaims(claims *federationClaims, issuerCfg config.TrustedIssuerCo
 	), nil
 }
 
-// extractServiceAccountClaims extracts GCP service account claims.
+// extractServiceAccountClaims extracts GCP service account and CI OIDC
+// workload claims. The subject claim is required; email is optional because CI
+// OIDC issuers (such as GitHub Actions) omit it (P7 decision D4).
 func extractServiceAccountClaims(claims *federationClaims,
 	issuerCfg config.TrustedIssuerConfig, scopes []AgentTokenScope) (FederatedIdentity, error) {
 	if claims.Subject == "" {
 		return nil, fmt.Errorf("federation: service account token missing sub claim")
-	}
-	if claims.Email == "" {
-		return nil, fmt.Errorf("federation: service account token missing email claim")
 	}
 	return NewFederatedServiceIdentity(
 		claims.Issuer, claims.Subject, claims.Email, scopes,

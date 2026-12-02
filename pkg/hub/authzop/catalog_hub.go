@@ -175,9 +175,32 @@ var hubOperations = []OperationSpec{
 		Bearer:           AdmitOn(BearerTargetHubInstance, BearerBoundaryHub),
 	},
 	{
+		ID:          "hub.federatedworkloads.list",
+		Domain:      "hub",
+		Description: "List registered federated workloads or read one by ID. Gated by federation.project_visitors. Requires hub.config.read on system scope with an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/federated-workloads", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/federated-workloads/{id}", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "hub-scoped",
+		BasePermission:   "hub.config.read",
+		Effects:          []SecurityEffect{EffectListScoped, EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
+			{Package: "pkg/hub", Function: "TestListAndGetFederatedWorkloads_AuthzAndResponses"},
+			{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"},
+		},
+		Bearer: AdmitOn(BearerTargetHubInstance, BearerBoundaryHub),
+	},
+	{
 		ID:          "hub.federatedworkloads.register",
 		Domain:      "hub",
-		Description: "Register a federated workload (trusted issuer, subject) as an active local federated workload account (no grants; project owners grant access separately). Gated by federation.project_visitors. Requires hub.config.update on system scope with an interactive session, dev credential, or hub-bounded UAT carrying hub_config:update",
+		Description: "Register a federated workload (trusted issuer, subject) as an active local federated workload account (no grants; project owners grant access separately). Gated by federation.project_visitors. The route guard checks hub.config.read and POST elevates to hub.config.update on system scope, so an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read and hub_config:update is required",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/federated-workloads", Method: "POST"},
 		},

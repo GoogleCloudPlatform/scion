@@ -119,6 +119,7 @@ type idFixtures struct {
 	projectVisitorUpdate    string
 	projectVisitorRule      string
 	projectVisitorRuleUpd   string
+	federatedWorkload       string
 	projectMemberRoleID     string
 	allowListEmail          string
 	maintenanceOpKey        string
@@ -777,6 +778,25 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 		rule := &store.ProjectVisitorRule{ProjectID: f.project, Issuer: "https://li-issuer.example.com", Domain: v.domain, CreatedBy: f.user}
 		require.NoError(t, s.CreateProjectVisitorRule(ctx, rule))
 		*v.dst = rule.ID
+	}
+	// hub.federatedworkloads.list GET /api/v1/admin/federated-workloads/{id}
+	// addresses a registered workload account by ID.
+	{
+		issuer := "https://li-workload-issuer.example.com"
+		sub := "li-workload-subject"
+		marker, err := store.FederatedWorkloadMarkerEmail(issuer, sub)
+		require.NoError(t, err)
+		wl := &store.User{
+			DisplayName:    "LI Workload",
+			Kind:           store.UserKindFederated,
+			Status:         store.UserStatusActive,
+			HomeIssuer:     &issuer,
+			FederatedEmail: &marker,
+		}
+		require.NoError(t, s.CreateFederatedUser(ctx, wl))
+		_, err = s.LinkFederatedIdentity(ctx, wl.ID, issuer, sub, "")
+		require.NoError(t, err)
+		f.federatedWorkload = wl.ID
 	}
 
 	// Maintenance operations and migrations are seeded once, by key, during
@@ -1592,9 +1612,10 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/auth/tokens/{id}":        {"id": f.uatRevokeDelete},
 
 		// --- invite family ---
-		"/api/v1/admin/invites/{id}":        {"id": f.invite},
-		"/api/v1/admin/invites/{id}/revoke": {"id": f.invite},
-		"/api/v1/admin/allow-list/{email}":  {"email": f.allowListEmail},
+		"/api/v1/admin/invites/{id}":             {"id": f.invite},
+		"/api/v1/admin/invites/{id}/revoke":      {"id": f.invite},
+		"/api/v1/admin/allow-list/{email}":       {"email": f.allowListEmail},
+		"/api/v1/admin/federated-workloads/{id}": {"id": f.federatedWorkload},
 
 		// --- env var family ---
 		"/api/v1/env/{key}":            {"key": f.envVarKey},

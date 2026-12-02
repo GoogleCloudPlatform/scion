@@ -438,3 +438,73 @@ func TestFederatedSyntheticEmailHelpers(t *testing.T) {
 	assert.False(t, store.IsFederatedSyntheticEmail("alice@host.invalid"))
 	assert.False(t, store.IsFederatedSyntheticEmail("no-at-sign"))
 }
+
+func TestListFederatedWorkloads_AndBatchedSubjects(t *testing.T) {
+	withBatchLookupSize(t, 2)
+	cs := newFixtureTestStore(t)
+	ctx := context.Background()
+
+	// Empty store returns empty slice, not error.
+	got, err := cs.ListFederatedWorkloads(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	// Regular human user and federated person user must be excluded.
+	human := &store.User{ID: uuid.NewString(), Email: "human@corp.com", DisplayName: "Human", Status: store.UserStatusActive}
+	require.NoError(t, cs.CreateUser(ctx, human))
+	person := createFederatedUser(t, cs, testFedIssuer, "person@corp.com", store.UserStatusActive)
+	_, err = cs.LinkFederatedIdentity(ctx, person.ID, testFedIssuer, "person-sub-1", "person@corp.com")
+	require.NoError(t, err)
+
+	// Create 3 workloads (more than batchLookupSize=2 to exercise chunking).
+	var wantIDs []string
+	wantSubs := map[string]string{}
+	for i, sub := range []string{"111111", "repo:org/repo:ref:refs/heads/main", "333333"} {
+		marker, err := store.FederatedWorkloadMarkerEmail(testFedIssuer, sub)
+		require.NoError(t, err)
+		issuer := testFedIssuer
+		w := &store.User{
+			ID:             uuid.NewString(),
+			DisplayName:    "Workload " + string(rune('A'+i)),
+			Kind:           store.UserKindFederated,
+			Status:         store.UserStatusActive,
+			HomeIssuer:     &issuer,
+			FederatedEmail: &marker,
+		}
+		require.NoError(t, cs.CreateFederatedUser(ctx, w))
+		_, err = cs.LinkFederatedIdentity(ctx, w.ID, testFedIssuer, sub, "")
+		require.NoError(t, err)
+		wantIDs = append(wantIDs, w.ID)
+		wantSubs[w.ID] = sub
+	}
+
+	got, err = cs.ListFederatedWorkloads(ctx)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	gotByID := map[string]store.FederatedWorkload{}
+	for _, fw := range got {
+		require.NotNil(t, fw.User)
+		assert.True(t, fw.User.IsFederatedWorkload())
+		gotByID[fw.User.ID] = fw
+	}
+	for _, id := range wantIDs {
+		fw, ok := gotByID[id]
+		require.True(t, ok, "missing workload %s", id)
+		assert.Equal(t, wantSubs[id], fw.Subject)
+	}
+
+	// Batched subject lookup across workloads, person, human, missing, and invalid IDs.
+	subs, err := cs.GetFederationSubjectsByUserIDs(ctx, append(wantIDs, person.ID, human.ID, uuid.NewString(), "not-a-uuid", ""))
+	require.NoError(t, err)
+	assert.Len(t, subs, 4)
+	for id, sub := range wantSubs {
+		assert.Equal(t, sub, subs[id])
+	}
+	assert.Equal(t, "person-sub-1", subs[person.ID])
+	_, hasHuman := subs[human.ID]
+	assert.False(t, hasHuman)
+
+	emptySubs, err := cs.GetFederationSubjectsByUserIDs(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, emptySubs)
+}

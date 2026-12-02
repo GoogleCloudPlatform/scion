@@ -9251,8 +9251,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/scheduler", s.guarded("/api/v1/admin/scheduler", s.handleAdminScheduler))
 	s.mux.HandleFunc("/api/v1/admin/allow-list", s.guarded("/api/v1/admin/allow-list", s.handleAdminAllowList))
 	s.mux.HandleFunc("/api/v1/admin/allow-list/", s.guarded("/api/v1/admin/allow-list/", s.handleAdminAllowListByEmail))
-	// Federated workload registration (federation.project_visitors; 404 while off).
+	// Federated workload registration and listing (federation.project_visitors; 404 while off).
 	s.mux.HandleFunc("/api/v1/admin/federated-workloads", s.guarded("/api/v1/admin/federated-workloads", s.handleAdminFederatedWorkloads))
+	s.mux.HandleFunc("/api/v1/admin/federated-workloads/", s.guarded("/api/v1/admin/federated-workloads/", s.handleAdminFederatedWorkloadByID))
 	s.mux.HandleFunc("/api/v1/admin/users/invite/bulk", s.guarded("/api/v1/admin/users/invite/bulk", s.handleAdminUserInviteBulk))
 	s.mux.HandleFunc("/api/v1/admin/users/invite", s.guarded("/api/v1/admin/users/invite", s.handleAdminUserInvite))
 	s.mux.HandleFunc("/api/v1/admin/invites", s.guarded("/api/v1/admin/invites", s.handleAdminInvites))

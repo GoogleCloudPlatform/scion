@@ -332,6 +332,16 @@ type Store interface {
 	// account. It is safe to call on the store passed to WithTx.
 	LinkPendingFederatedUser(ctx context.Context, userID, issuer, subject, email string) (*User, error)
 
+	// ListFederatedWorkloads returns all federated workload accounts
+	// (UserKindFederated with a workload marker FederatedEmail), paired with
+	// their linked federation subject, ordered by created_at ascending then ID.
+	ListFederatedWorkloads(ctx context.Context) ([]FederatedWorkload, error)
+
+	// GetFederationSubjectsByUserIDs returns the linked federation subject
+	// (Provider == FederationIdentityProvider) for each user ID in userIDs that
+	// has one, using batched queries.
+	GetFederationSubjectsByUserIDs(ctx context.Context, userIDs []string) (map[string]string, error)
+
 	// CreateProjectVisitorRule creates a project visitor rule. It requires
 	// a ProjectID, an Issuer (normalized with NormalizeFederatedIssuer) and
 	// a Domain (normalized with NormalizeVisitorRuleDomain) that passes

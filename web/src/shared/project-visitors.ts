@@ -51,19 +51,71 @@ export interface ProjectVisitor {
   /** The federated account ID; the item routes address it. */
   id: string;
   bindingId: string;
-  email: string;
+  /** "person" for a human visitor, "workload" for a registered federated workload. */
+  principal?: 'person' | 'workload';
+  /** Lower-case email for person visitors; omitted/empty for workloads. */
+  email?: string;
+  /** Exact issuer subject for workload visitors; omitted for persons. */
+  subject?: string;
+  /** Workload class ("service" or "agent") when the issuer is accepted. */
+  workloadClass?: string;
+  /** Account display name. */
+  displayName?: string;
   issuer: string;
   /** pending | active | suspended */
   status: string;
-  /** Whether the hub accepts visitors from the issuer now. */
+  /** Whether the hub accepts visitors (or workloads) from the issuer now. */
   issuerAccepted: boolean;
   grantedBy?: string;
   notBefore?: string;
   expiresAt?: string;
   createdAt: string;
-  /** "email" for a grant by email, "rule" for a binding a visitor rule created. */
-  source: 'email' | 'rule';
+  /** "email" for a grant by email, "subject" for a workload grant, "rule" for a visitor rule. */
+  source: 'email' | 'subject' | 'rule';
   sourceRuleId?: string;
+}
+
+/** Whether a visitor row represents a registered federated workload. */
+export function isWorkloadVisitor(visitor: ProjectVisitor): boolean {
+  return visitor.principal === 'workload' || visitor.source === 'subject';
+}
+
+/**
+ * Whether an address has the reserved workload marker shape
+ * (`fed+wl-*@*.invalid`). Used as defense-in-depth so the UI never displays
+ * the internal marker even if a malformed payload includes one.
+ */
+export function isWorkloadMarkerEmail(value: string | undefined): boolean {
+  if (!value) return false;
+  const trimmed = value.trim().toLowerCase();
+  const at = trimmed.lastIndexOf('@');
+  if (at < 0) return false;
+  const local = trimmed.slice(0, at);
+  const domain = trimmed.slice(at + 1).replace(/\.$/, '');
+  return local.startsWith('fed+wl-') && domain.endsWith('.invalid');
+}
+
+/** Primary display label for a visitor row (and its extend/revoke prompts). */
+export function visitorDisplayLabel(visitor: ProjectVisitor): string {
+  if (isWorkloadVisitor(visitor)) {
+    return visitor.displayName?.trim() || visitor.subject?.trim() || visitor.id;
+  }
+  if (visitor.email && !isWorkloadMarkerEmail(visitor.email)) {
+    return visitor.email;
+  }
+  return visitor.displayName?.trim() || visitor.id;
+}
+
+/** Human-readable badge text for a workload visitor's class. */
+export function workloadClassLabel(workloadClass: string | undefined): string {
+  switch (workloadClass) {
+    case 'service':
+      return 'Workload · service';
+    case 'agent':
+      return 'Workload · agent';
+    default:
+      return 'Workload';
+  }
 }
 
 /** One visitor rule, as GET /visitors/rules returns it (ProjectVisitorRuleView). */
