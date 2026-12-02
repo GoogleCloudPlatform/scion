@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -282,78 +281,6 @@ const (
 	deliverExecPreStart
 )
 
-var (
-	// execWrapperPrefix strips the outer runtime command wrapper that
-	// runCommand/commandError ("docker failed: exit status 1: ...") and
-	// Kubernetes wrapExecStreamError ("exec failed: ...") prepend to the
-	// runtime's own error message.
-	execWrapperPrefix = regexp.MustCompile(`^(?:\S+ failed: (?:exit status \d+: )?|exec failed: )`)
-
-	// preStartCLIErrorPatterns match anchored runtime CLI / daemon error lines
-	// that provably occur before `sciontool deliver` can start inside the
-	// container. Keep this list conservative: misclassifying a started exec as
-	// pre-start would allow hold/redrive to produce a duplicate delivery.
-	preStartCLIErrorPatterns = []*regexp.Regexp{
-		// Docker: "Error response from daemon: container <id> is not running"
-		regexp.MustCompile(`(?i)^error response from daemon:\s*container\s+\S+\s+is not running(?:\s|$)`),
-		// Docker: "Error response from daemon: Container <id> is restarting, wait until the container is running"
-		regexp.MustCompile(`(?i)^error response from daemon:\s*container\s+\S+\s+is restarting\b`),
-		// Podman: "Error: can only create exec sessions on running containers: container state improper"
-		regexp.MustCompile(`(?i)^error:\s*can only create exec sessions on running containers\b`),
-		// Cloud Run Sandbox: "Error: sandbox <id> is not running"
-		regexp.MustCompile(`(?i)^error:\s*sandbox\s+\S+\s+is not running$`),
-	}
-
-	// preStartK8sErrorPatterns match anchored Kubernetes API/kubelet exec
-	// upgrade errors, checked only against err.Error() after stripping the
-	// "exec failed: " prefix and any trailing " (stderr: ...)" from the
-	// in-container command.
-	preStartK8sErrorPatterns = []*regexp.Regexp{
-		// Kubernetes: `container "agent" in pod "p1" is waiting to start: PodInitializing`
-		regexp.MustCompile(`(?i)^container\s+"[^"]+"\s+in pod\s+"[^"]+"\s+is waiting to start\b`),
-		// Kubernetes: "cannot exec into a container in a completed pod; current phase is Succeeded"
-		regexp.MustCompile(`(?i)^cannot exec into a container in a completed pod\b`),
-	}
-)
-
-// isPreStartDeliverError reports whether err/out carries an anchored runtime
-// daemon/CLI pre-start rejection rather than free-text output from an
-// in-container command. Non-sentinel matches must also be corroborated by
-// confirmContainerNotRunning before classifying a failure as pre-start.
-func isPreStartDeliverError(out string, err error) bool {
-	if err == nil {
-		return false
-	}
-	errMsg := strings.TrimSpace(execWrapperPrefix.ReplaceAllString(err.Error(), ""))
-	k8sMsg := errMsg
-	if idx := strings.Index(k8sMsg, " (stderr:"); idx >= 0 {
-		k8sMsg = strings.TrimSpace(k8sMsg[:idx])
-	}
-	for _, re := range preStartK8sErrorPatterns {
-		if re.MatchString(k8sMsg) {
-			return true
-		}
-	}
-	for _, re := range preStartCLIErrorPatterns {
-		if re.MatchString(errMsg) {
-			return true
-		}
-	}
-	// Some runtimes (e.g. Cloud Run Sandbox's runSandboxExec) do not embed
-	// stderr into err.Error(); inspect out ONLY when it is a single line
-	// starting with the exact CLI error header (never multi-line command
-	// stdout/stderr).
-	trimmedOut := strings.TrimSpace(out)
-	if trimmedOut != "" && !strings.Contains(trimmedOut, "\n") {
-		for _, re := range preStartCLIErrorPatterns {
-			if re.MatchString(trimmedOut) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func isRunningAgentInfo(a api.AgentInfo) bool {
 	if strings.EqualFold(a.Phase, string(state.PhaseRunning)) {
 		return true
@@ -365,28 +292,39 @@ func isRunningAgentInfo(a api.AgentInfo) bool {
 		status == "condition_succeeded"
 }
 
-// confirmContainerNotRunning queries the runtime for containerID's current
-// state and returns true only when the listing succeeds and shows that
-// containerID is absent or not running (e.g. exited, stopped, restarting,
-// pending). Any uncertainty (cancelled ctx, nil runtime, list error, or the
-// container still running) returns false so a started exec whose output
-// happens to mimic a CLI error is never misclassified as pre-start.
-func (m *AgentManager) confirmContainerNotRunning(ctx context.Context, containerID string) bool {
-	if containerID == "" || m.Runtime == nil || ctx.Err() != nil {
-		return false
+// checkContainerRunningBeforeExec verifies via a bounded Runtime.List call
+// BEFORE execRunner.Run is invoked that containerID is still running. If the
+// container is absent or not running (e.g. exited, stopped, restarting,
+// pending, succeeded), it returns a non-nil error so deliverViaSciontool skips
+// execRunner.Run and reports deliverExecPreStart (provably pre-start). If
+// Runtime.List fails with a non-not-found error while ctx is still live, it
+// returns nil so delivery proceeds fail-closed (any subsequent exec failure
+// stays unconfirmed rather than falsely holding not_ready).
+func (m *AgentManager) checkContainerRunningBeforeExec(ctx context.Context, containerID string) error {
+	if containerID == "" || m.Runtime == nil {
+		return nil
 	}
 	lctx, cancel := context.WithTimeout(ctx, deliverCapsProbeTimeout)
 	defer cancel()
 	agents, err := m.Runtime.List(lctx, nil)
 	if err != nil {
-		return false
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if errors.Is(err, runtime.ErrContainerNotFound) {
+			return err
+		}
+		return nil
 	}
 	for _, a := range agents {
 		if a.ContainerID == containerID {
-			return !isRunningAgentInfo(a)
+			if isRunningAgentInfo(a) {
+				return nil
+			}
+			return fmt.Errorf("container %s is not running (status: %s)", containerID, a.ContainerStatus)
 		}
 	}
-	return true
+	return fmt.Errorf("container %s %w", containerID, runtime.ErrContainerNotFound)
 }
 
 // deliverViaSciontool runs `sciontool deliver` inside containerID in a single
@@ -395,10 +333,11 @@ func (m *AgentManager) confirmContainerNotRunning(ctx context.Context, container
 //   - deliverExecOK: valid JSON Result parsed from stdout;
 //   - deliverExecUnavailable: definitive absence of `sciontool deliver`
 //     (unknown command / 127), so the caller can evict stale caps and re-probe;
-//   - deliverExecPreStart: failure provably occurred before `sciontool deliver`
-//     started (ctx already done before execRunner.Run, or container not running
-//     / restarting);
-//   - deliverExecFailed: ambiguous post-start or unparseable-output failure.
+//   - deliverExecPreStart: failure provably occurred before `execRunner.Run`
+//     was invoked (ctx already done, or pre-run container-state check showed
+//     the container is absent / not running / restarting);
+//   - deliverExecFailed: any error once `execRunner.Run` has been called, or
+//     unparseable stdout (never text-classified as pre-start).
 func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, deliverExecStatus, error) {
 	argv := []string{"sciontool", "deliver"}
 	for _, id := range messageIDs {
@@ -428,18 +367,18 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 		return tmuxdeliver.Result{}, deliverExecPreStart, err
 	}
 
+	if preErr := m.checkContainerRunningBeforeExec(ctx, containerID); preErr != nil {
+		slog.Warn("sciontool deliver skipped because container is not running",
+			"container_id", containerID, "error", preErr)
+		return tmuxdeliver.Result{}, deliverExecPreStart, preErr
+	}
+
 	out, err := m.execRunner(containerID).Run(ctx, argv, strings.NewReader(req.Text))
 	if err != nil {
 		if isDefinitiveDeliverUnavailable(out, err) {
 			slog.Warn("sciontool deliver exited non-zero",
 				"container_id", containerID, "error", err)
 			return tmuxdeliver.Result{}, deliverExecUnavailable, err
-		}
-		if errors.Is(err, runtime.ErrContainerNotFound) ||
-			(isPreStartDeliverError(out, err) && m.confirmContainerNotRunning(ctx, containerID)) {
-			slog.Warn("sciontool deliver failed before container process start",
-				"container_id", containerID, "error", err)
-			return tmuxdeliver.Result{}, deliverExecPreStart, err
 		}
 		slog.Warn("sciontool deliver exited non-zero",
 			"container_id", containerID, "error", err)

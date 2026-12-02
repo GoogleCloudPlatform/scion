@@ -37,13 +37,21 @@ type deliverExecMockRuntime struct {
 	execCalls   [][]string
 	stdinCalls  []string
 	execHandler func(cmd []string, stdin string) (string, error)
+	listHandler func(call int) ([]api.AgentInfo, error)
+	listCalls   int
 }
 
 func (r *deliverExecMockRuntime) List(_ context.Context, _ map[string]string) ([]api.AgentInfo, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.listCalls++
+	call := r.listCalls
+	lh := r.listHandler
 	out := make([]api.AgentInfo, len(r.agents))
 	copy(out, r.agents)
+	r.mu.Unlock()
+	if lh != nil {
+		return lh(call)
+	}
 	return out, nil
 }
 
@@ -1351,73 +1359,78 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 		}
 	})
 
-	t.Run("container not running or restarting returns not_ready", func(t *testing.T) {
+	t.Run("container not running, restarting, or absent before execRunner.Run skips exec and returns not_ready", func(t *testing.T) {
 		cases := []struct {
 			name        string
-			out         string
-			retErr      error
-			afterStatus string
+			preRunState func(containerID string) ([]api.AgentInfo, error)
 		}{
 			{
-				name:        "docker container not running",
-				out:         "Error response from daemon: container ctr-1 is not running\n",
-				retErr:      errors.New("docker failed: exit status 1: Error response from daemon: container ctr-1 is not running"),
-				afterStatus: "Exited (1) 1 second ago",
+				name: "exited",
+				preRunState: func(cid string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: cid, ContainerStatus: "Exited (1) 1 second ago"}}, nil
+				},
 			},
 			{
-				name:        "docker container restarting",
-				out:         "Error response from daemon: Container ctr-1 is restarting, wait until the container is running\n",
-				retErr:      errors.New("docker failed: exit status 1: Error response from daemon: Container ctr-1 is restarting, wait until the container is running"),
-				afterStatus: "Restarting (1) 1 second ago",
+				name: "restarting",
+				preRunState: func(cid string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: cid, ContainerStatus: "Restarting (1) 1 second ago"}}, nil
+				},
 			},
 			{
-				name:        "podman container state improper",
-				out:         "Error: can only create exec sessions on running containers: container state improper\n",
-				retErr:      errors.New("podman failed: exit status 125: Error: can only create exec sessions on running containers: container state improper"),
-				afterStatus: "Exited (0) 1 second ago",
+				name: "stopped",
+				preRunState: func(cid string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: cid, ContainerStatus: "stopped"}}, nil
+				},
 			},
 			{
-				name:        "cloudrun sandbox not running",
-				out:         "Error: sandbox sb-1 is not running\n",
-				retErr:      errors.New("sandbox failed: exit status 1"),
-				afterStatus: "stopped",
+				name: "pending",
+				preRunState: func(cid string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: cid, ContainerStatus: "Pending"}}, nil
+				},
 			},
 			{
-				name:        "k8s container waiting to start",
-				out:         "",
-				retErr:      errors.New(`exec failed: container "agent" in pod "p1" is waiting to start: PodInitializing (stderr: )`),
-				afterStatus: "Pending",
+				name: "succeeded",
+				preRunState: func(cid string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: cid, ContainerStatus: "Succeeded"}}, nil
+				},
 			},
 			{
-				name:        "k8s completed pod",
-				out:         "",
-				retErr:      errors.New("exec failed: cannot exec into a container in a completed pod; current phase is Succeeded (stderr: )"),
-				afterStatus: "Succeeded",
+				name: "absent from runtime list",
+				preRunState: func(string) ([]api.AgentInfo, error) {
+					return nil, nil
+				},
 			},
 			{
-				name:        "runtime ErrContainerNotFound",
-				out:         "",
-				retErr:      runtime.ErrContainerNotFound,
-				afterStatus: "running", // typed sentinel needs no list confirmation
+				name: "pre-run list returns ErrContainerNotFound",
+				preRunState: func(string) ([]api.AgentInfo, error) {
+					return nil, runtime.ErrContainerNotFound
+				},
 			},
 		}
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				cid := "ctr-pre-" + tc.name
+				var deliverCalls int
 				var legacyPasteCalls int
-				var rt *deliverExecMockRuntime
-				rt = &deliverExecMockRuntime{
-					agents: []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: "ctr-pre-" + tc.name, ContainerStatus: "running"}},
+				rt := &deliverExecMockRuntime{
+					agents: []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: cid, ContainerStatus: "running"}},
+					listHandler: func(call int) ([]api.AgentInfo, error) {
+						if call == 1 {
+							// Initial target lookup in deliver() sees the running container.
+							return []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: cid, ContainerStatus: "running"}}, nil
+						}
+						// Pre-exec state check in deliverViaSciontool sees the non-running/absent container.
+						return tc.preRunState(cid)
+					},
 					execHandler: func(cmd []string, _ string) (string, error) {
 						joined := strings.Join(cmd, " ")
 						if joined == "sciontool deliver --capabilities" {
 							return hookCapsJSON, nil
 						}
 						if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
-							rt.mu.Lock()
-							rt.agents[0].ContainerStatus = tc.afterStatus
-							rt.mu.Unlock()
-							return tc.out, tc.retErr
+							deliverCalls++
+							return "", errors.New("unexpected sciontool deliver exec")
 						}
 						if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
 							legacyPasteCalls++
@@ -1437,6 +1450,9 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 				if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
 					t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession for %q, got %v", tc.name, err)
 				}
+				if deliverCalls != 0 {
+					t.Fatalf("expected 0 sciontool deliver exec calls when container is %q, got %d", tc.name, deliverCalls)
+				}
 				if outcomeCalled || successCalled {
 					t.Fatalf("expected neither outcome nor success handler to fire (outcome=%v success=%v)", outcomeCalled, successCalled)
 				}
@@ -1447,22 +1463,25 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 		}
 	})
 
-	t.Run("buffered flush container not running reports not_ready failure", func(t *testing.T) {
+	t.Run("buffered flush skips exec and reports not_ready when container stopped before Run", func(t *testing.T) {
+		var deliverCalls int
 		var legacyPasteCalls int
-		var rt *deliverExecMockRuntime
-		rt = &deliverExecMockRuntime{
+		rt := &deliverExecMockRuntime{
 			agents: []api.AgentInfo{{ID: "hook-buf-pre", Name: "hook-buf-pre", ContainerID: "ctr-hook-buf-pre", ContainerStatus: "running"}},
+			listHandler: func(call int) ([]api.AgentInfo, error) {
+				if call == 1 {
+					return []api.AgentInfo{{ID: "hook-buf-pre", Name: "hook-buf-pre", ContainerID: "ctr-hook-buf-pre", ContainerStatus: "running"}}, nil
+				}
+				return []api.AgentInfo{{ID: "hook-buf-pre", Name: "hook-buf-pre", ContainerID: "ctr-hook-buf-pre", ContainerStatus: "Exited (1)"}}, nil
+			},
 			execHandler: func(cmd []string, _ string) (string, error) {
 				joined := strings.Join(cmd, " ")
 				if joined == "sciontool deliver --capabilities" {
 					return hookCapsJSON, nil
 				}
 				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
-					rt.mu.Lock()
-					rt.agents[0].ContainerStatus = "Exited (1)"
-					rt.mu.Unlock()
-					return "Error response from daemon: container ctr-hook-buf-pre is not running\n",
-						errors.New("docker failed: exit status 1: Error response from daemon: container ctr-hook-buf-pre is not running")
+					deliverCalls++
+					return "", errors.New("unexpected sciontool deliver exec")
 				}
 				if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
 					legacyPasteCalls++
@@ -1505,50 +1524,153 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for not_ready failure")
 		}
+		if deliverCalls != 0 {
+			t.Fatalf("expected 0 sciontool deliver exec calls, got %d", deliverCalls)
+		}
 		if legacyPasteCalls != 0 {
 			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
 		}
 	})
 
-	t.Run("ambiguous post-start errors stay unconfirmed", func(t *testing.T) {
+	t.Run("pre-run List error fails closed and proceeds to exec", func(t *testing.T) {
+		var deliverCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "hook-listerr", Name: "hook-listerr", ContainerID: "ctr-hook-listerr", ContainerStatus: "running"}},
+			listHandler: func(call int) ([]api.AgentInfo, error) {
+				if call == 1 {
+					return []api.AgentInfo{{ID: "hook-listerr", Name: "hook-listerr", ContainerID: "ctr-hook-listerr", ContainerStatus: "running"}}, nil
+				}
+				return nil, errors.New("transient daemon list error")
+			},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+					return hookCapsJSON, nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					deliverCalls++
+					return "", errors.New("exit status 1: exec failed")
+				}
+				return "", nil
+			},
+		}
+
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		var gotOutcome tmuxdeliver.Result
+		ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) { gotOutcome = res })
+		err := mgr.Message(ctx, "hook-listerr", "", "hello", true)
+		if err != nil {
+			t.Fatalf("expected nil error (unconfirmed) on post-Run failure after List error, got %v", err)
+		}
+		if deliverCalls != 1 {
+			t.Fatalf("expected 1 sciontool deliver call when pre-run List fails transiently, got %d", deliverCalls)
+		}
+		if gotOutcome.Outcome != tmuxdeliver.OutcomeUnconfirmed || gotOutcome.Verified {
+			t.Fatalf("expected OutcomeUnconfirmed verified=false, got %+v", gotOutcome)
+		}
+	})
+
+	t.Run("any post-Run error stays unconfirmed even with runtime-like text and mid-exec container exit", func(t *testing.T) {
 		cases := []struct {
 			name        string
 			out         string
 			retErr      error
 			afterStatus string
+			removeAfter bool
 		}{
-			{name: "generic exec exit 1", out: "", retErr: errors.New("exit status 1: container exec failed")},
-			{name: "stream closed", out: "", retErr: errors.New("exit status 137: stream closed")},
-			{name: "stream closed and container exited mid-exec", out: "", retErr: errors.New("exit status 137: stream closed"), afterStatus: "Exited (137)"},
-			{name: "tmux no server running", out: "no server running on /tmp/tmux-1000/default\n", retErr: errors.New("exit status 1")},
-			{name: "ctx deadline during exec", out: "", retErr: context.DeadlineExceeded},
-			{name: "ctx canceled during exec", out: "", retErr: context.Canceled},
-			{name: "unparseable stdout", out: "not-json\n", retErr: nil},
 			{
-				name:   "in-container free-text output says container is not running",
-				out:    "debug log: container foo is not running in test fixture\n",
-				retErr: errors.New("docker failed: exit status 1: debug log: container foo is not running in test fixture"),
+				name:        "docker container not running text + exited mid-run",
+				out:         "Error response from daemon: container ctr-post-1 is not running\n",
+				retErr:      errors.New("docker failed: exit status 1: Error response from daemon: container ctr-post-1 is not running"),
+				afterStatus: "Exited (1) 1 second ago",
 			},
 			{
-				name:   "in-container k8s stderr says completed pod",
-				out:    "cannot exec into a container in a completed pod\n",
-				retErr: errors.New("exec failed: command terminated with exit code 1 (stderr: cannot exec into a container in a completed pod)"),
+				name:        "docker container restarting text + restarting mid-run",
+				out:         "Error response from daemon: Container ctr-post-1 is restarting, wait until the container is running\n",
+				retErr:      errors.New("docker failed: exit status 1: Error response from daemon: Container ctr-post-1 is restarting, wait until the container is running"),
+				afterStatus: "Restarting (1) 1 second ago",
 			},
 			{
-				name:   "multi-line command output embeds daemon error line",
-				out:    "sciontool: started\nError response from daemon: container ctr-1 is not running\n",
-				retErr: errors.New("sandbox failed: exit status 1"),
+				name:        "podman state improper text + exited mid-run",
+				out:         "Error: can only create exec sessions on running containers: container state improper\n",
+				retErr:      errors.New("podman failed: exit status 125: Error: can only create exec sessions on running containers: container state improper"),
+				afterStatus: "Exited (0) 1 second ago",
 			},
 			{
-				name:        "daemon-like error line while container is still running",
-				out:         "Error response from daemon: container ctr-1 is not running\n",
-				retErr:      errors.New("docker failed: exit status 1: Error response from daemon: container ctr-1 is not running"),
-				afterStatus: "running",
+				name:        "cloudrun sandbox not running text + stopped mid-run",
+				out:         "Error: sandbox sb-1 is not running\n",
+				retErr:      errors.New("sandbox failed: exit status 1"),
+				afterStatus: "stopped",
+			},
+			{
+				name:        "k8s container waiting to start text + pending mid-run",
+				out:         "",
+				retErr:      errors.New(`exec failed: container "agent" in pod "p1" is waiting to start: PodInitializing (stderr: )`),
+				afterStatus: "Pending",
+			},
+			{
+				name:        "k8s completed pod text + succeeded mid-run",
+				out:         "",
+				retErr:      errors.New("exec failed: cannot exec into a container in a completed pod; current phase is Succeeded (stderr: )"),
+				afterStatus: "Succeeded",
+			},
+			{
+				name:        "runtime ErrContainerNotFound from Run + absent mid-run",
+				out:         "",
+				retErr:      runtime.ErrContainerNotFound,
+				removeAfter: true,
+			},
+			{
+				name:        "generic exec exit 1 + exited mid-run",
+				out:         "",
+				retErr:      errors.New("exit status 1: container exec failed"),
+				afterStatus: "Exited (1)",
+			},
+			{
+				name:        "stream closed + exited mid-run",
+				out:         "",
+				retErr:      errors.New("exit status 137: stream closed"),
+				afterStatus: "Exited (137)",
+			},
+			{
+				name:        "tmux no server running + exited mid-run",
+				out:         "no server running on /tmp/tmux-1000/default\n",
+				retErr:      errors.New("exit status 1"),
+				afterStatus: "Exited (1)",
+			},
+			{
+				name:        "in-container free-text output says container is not running + exited mid-run",
+				out:         "debug log: container foo is not running in test fixture\n",
+				retErr:      errors.New("docker failed: exit status 1: debug log: container foo is not running in test fixture"),
+				afterStatus: "Exited (1)",
+			},
+			{
+				name:        "multi-line command output embeds daemon error line + exited mid-run",
+				out:         "sciontool: started\nError response from daemon: container ctr-1 is not running\n",
+				retErr:      errors.New("sandbox failed: exit status 1"),
+				afterStatus: "stopped",
+			},
+			{
+				name:   "ctx deadline during exec",
+				out:    "",
+				retErr: context.DeadlineExceeded,
+			},
+			{
+				name:   "ctx canceled during exec",
+				out:    "",
+				retErr: context.Canceled,
+			},
+			{
+				name:   "unparseable stdout",
+				out:    "not-json\n",
+				retErr: nil,
 			},
 		}
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				var deliverCalls int
 				var legacyPasteCalls int
 				var rt *deliverExecMockRuntime
 				rt = &deliverExecMockRuntime{
@@ -1559,11 +1681,14 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 							return hookCapsJSON, nil
 						}
 						if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
-							if tc.afterStatus != "" {
-								rt.mu.Lock()
+							deliverCalls++
+							rt.mu.Lock()
+							if tc.removeAfter {
+								rt.agents = nil
+							} else if tc.afterStatus != "" {
 								rt.agents[0].ContainerStatus = tc.afterStatus
-								rt.mu.Unlock()
 							}
+							rt.mu.Unlock()
 							return tc.out, tc.retErr
 						}
 						if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
@@ -1584,6 +1709,9 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 				err := mgr.Message(ctx, "hook-post", "", "hello", true)
 				if err != nil {
 					t.Fatalf("expected nil error (unconfirmed) for post-start %q, got %v", tc.name, err)
+				}
+				if deliverCalls != 1 {
+					t.Fatalf("expected 1 sciontool deliver call for %q, got %d", tc.name, deliverCalls)
 				}
 				if gotOutcome.Outcome != tmuxdeliver.OutcomeUnconfirmed || gotOutcome.Verified {
 					t.Fatalf("expected OutcomeUnconfirmed verified=false for %q, got %+v", tc.name, gotOutcome)
@@ -1630,21 +1758,24 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 
 	t.Run("verify=none container hitting deliverExecPreStart falls through to legacy path", func(t *testing.T) {
 		const noneCapsJSON = `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"none"}` + "\n"
+		var deliverCalls int
 		var legacyPasteCalls int
-		var rt *deliverExecMockRuntime
-		rt = &deliverExecMockRuntime{
+		rt := &deliverExecMockRuntime{
 			agents: []api.AgentInfo{{ID: "none-pre", Name: "none-pre", ContainerID: "ctr-none-pre", ContainerStatus: "running"}},
+			listHandler: func(call int) ([]api.AgentInfo, error) {
+				if call == 1 {
+					return []api.AgentInfo{{ID: "none-pre", Name: "none-pre", ContainerID: "ctr-none-pre", ContainerStatus: "running"}}, nil
+				}
+				return []api.AgentInfo{{ID: "none-pre", Name: "none-pre", ContainerID: "ctr-none-pre", ContainerStatus: "Exited (1)"}}, nil
+			},
 			execHandler: func(cmd []string, _ string) (string, error) {
 				joined := strings.Join(cmd, " ")
 				if joined == "sciontool deliver --capabilities" {
 					return noneCapsJSON, nil
 				}
 				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
-					rt.mu.Lock()
-					rt.agents[0].ContainerStatus = "Exited (1)"
-					rt.mu.Unlock()
-					return "Error response from daemon: container ctr-none-pre is not running\n",
-						errors.New("docker failed: exit status 1: Error response from daemon: container ctr-none-pre is not running")
+					deliverCalls++
+					return "", errors.New("unexpected sciontool deliver exec")
 				}
 				if strings.Contains(joined, "paste-buffer") {
 					legacyPasteCalls++
@@ -1664,6 +1795,9 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatalf("expected legacy fallback to succeed on verify=none, got %v", err)
+		}
+		if deliverCalls != 0 {
+			t.Fatalf("expected 0 sciontool deliver calls when container stopped before Run, got %d", deliverCalls)
 		}
 		if legacyPasteCalls != 1 {
 			t.Fatalf("expected 1 legacy paste-buffer call, got %d", legacyPasteCalls)
