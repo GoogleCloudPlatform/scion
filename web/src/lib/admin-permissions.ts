@@ -200,6 +200,15 @@ export function canReissueAllScopes(adminStatus: AdminStatus | null): boolean {
   return adminStatus?.isSuperAdmin === true;
 }
 
+/**
+ * Whether the user may view and toggle hub experiments in the Experiments tab.
+ * Super-admins pass implicitly via hasAnyPermission; holders of
+ * hub.experiments.update also pass.
+ */
+export function canManageExperiments(adminStatus: AdminStatus | null): boolean {
+  return hasAnyPermission(adminStatus, ['hub.experiments.update']);
+}
+
 // ---------------------------------------------------------------------------
 // Super-admin-only routes
 // ---------------------------------------------------------------------------

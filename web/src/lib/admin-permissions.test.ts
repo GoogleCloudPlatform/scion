@@ -26,6 +26,7 @@ import {
   NAV_PERMISSION_MAP,
   ROUTE_PERMISSION_MAP,
   canEditHubEnvVars,
+  canManageExperiments,
   hasAnyPermission,
   TAB_PERMISSION_MAP,
   isSettingsTabVisible,
@@ -320,5 +321,25 @@ describe('admin-permissions: integrations page (M2.1)', () => {
     expect(hasAnyPermission(neither, ROUTE_PERMISSION_MAP['scion-page-admin-integrations'])).toBe(
       false
     );
+  });
+});
+
+describe('admin-permissions: canManageExperiments', () => {
+  it('returns false when admin status is null', () => {
+    expect(canManageExperiments(null)).toBe(false);
+  });
+
+  it('returns false for a hub admin without hub.experiments.update', () => {
+    const hubAdmin = adminWithPermissions('hub.config.read', 'hub.config.update');
+    expect(canManageExperiments(hubAdmin)).toBe(false);
+  });
+
+  it('returns true for a super-admin', () => {
+    expect(canManageExperiments({ isAdmin: true, isSuperAdmin: true, permissions: [] })).toBe(true);
+  });
+
+  it('returns true for a holder of hub.experiments.update', () => {
+    const holder = adminWithPermissions('hub.config.read', 'hub.experiments.update');
+    expect(canManageExperiments(holder)).toBe(true);
   });
 });

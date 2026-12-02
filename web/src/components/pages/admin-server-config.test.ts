@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import { clearAdminStatus } from '../../client/admin-status.js';
+import type { AdminStatus } from '../../lib/admin-permissions.js';
+import type { PageData } from '../../shared/types.js';
 import { setPreferredTimeZone } from '../../utils/time.js';
 import { getPublicSettings, invalidatePublicSettings } from '../../client/server-feature-flags.js';
 import {
@@ -148,11 +151,28 @@ function createFetchHandler(
     messagingResponse?: Record<string, unknown>;
     /** update-status body; null answers 403, undefined uses a default. */
     updateStatusResponse?: Record<string, unknown> | null;
+    /** admin-status body; null answers 500, undefined answers 404. */
+    adminStatusResponse?: AdminStatus | null;
     onOperationRun?: (path: string, body: unknown) => void;
   }
 ) {
   return (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+
+    if (path.includes('/api/v1/auth/admin-status')) {
+      if (opts?.adminStatusResponse === null) {
+        return Promise.resolve(new Response('', { status: 500 }));
+      }
+      if (opts?.adminStatusResponse !== undefined) {
+        return Promise.resolve(
+          new Response(JSON.stringify(opts.adminStatusResponse), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('', { status: 404 }));
+    }
 
     if (
       init?.method === 'PUT' &&
@@ -286,12 +306,16 @@ function makeUpdateStatus(version = 'nightly-20261101', channel = 'nightly') {
 // Import the component module once so the custom element is only registered once.
 
 async function createComponent(
-  fetchHandler: (url: string | URL | Request, init?: RequestInit) => Promise<Response>
+  fetchHandler: (url: string | URL | Request, init?: RequestInit) => Promise<Response>,
+  pageData?: PageData
 ) {
   vi.stubGlobal('fetch', vi.fn(fetchHandler));
   const el = document.createElement('scion-page-admin-server-config') as InstanceType<
     typeof ScionPageAdminServerConfig
   >;
+  if (pageData) {
+    el.pageData = pageData;
+  }
   document.body.appendChild(el);
   await el.updateComplete;
   await new Promise((resolve) => setTimeout(resolve, 200));
@@ -346,6 +370,7 @@ describe('scion-page-admin-server-config', () => {
   afterEach(() => {
     element?.remove();
     element = null;
+    clearAdminStatus();
     vi.restoreAllMocks();
   });
 
@@ -3287,6 +3312,22 @@ describe('scion-page-admin-server-config', () => {
   // ── Experiments tab (ptone/scion#2217) ──
 
   describe('Experiments tab', () => {
+    const TEST_PAGE_DATA: PageData = {
+      path: '/admin/server-config',
+      title: 'Server Config',
+      user: { id: 'u-admin', email: 'admin@example.com', name: 'Admin', role: 'admin' },
+    };
+    const SUPER_ADMIN_STATUS: AdminStatus = {
+      isAdmin: true,
+      isSuperAdmin: true,
+      permissions: [],
+    };
+    const HUB_ADMIN_STATUS: AdminStatus = {
+      isAdmin: true,
+      isSuperAdmin: false,
+      permissions: ['hub.config.read', 'hub.config.update'],
+    };
+
     function showTab(el: HTMLElement, name: string): void {
       const tabGroup = query(el, 'sl-tab-group');
       tabGroup?.dispatchEvent(new CustomEvent('sl-tab-show', { detail: { name } }));
@@ -3301,8 +3342,49 @@ describe('scion-page-admin-server-config', () => {
       return Array.from(candidates).find((c) => c.parentNode === el.shadowRoot) ?? null;
     }
 
-    it('appears last in the tab nav', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+    it('hides the Experiments tab for hub admins without hub.experiments.update', async () => {
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), { adminStatusResponse: HUB_ADMIN_STATUS }),
+        TEST_PAGE_DATA
+      );
+      const outerTabGroup = query(element, 'sl-tab-group');
+      const tabs = Array.from(outerTabGroup?.querySelectorAll(':scope > sl-tab[slot="nav"]') ?? []);
+      expect(tabs.map((t) => t.getAttribute('panel'))).not.toContain('experiments');
+      expect(query(element, 'sl-tab-panel[name="experiments"]')).toBeNull();
+      expect(query(element, 'scion-admin-experiments')).toBeNull();
+    });
+
+    it('hides the Experiments tab when admin status is unavailable (fail closed)', async () => {
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), { adminStatusResponse: null }),
+        TEST_PAGE_DATA
+      );
+      expect(query(element, 'sl-tab[panel="experiments"]')).toBeNull();
+      expect(query(element, 'sl-tab-panel[name="experiments"]')).toBeNull();
+    });
+
+    it('shows the Experiments tab for a role holding hub.experiments.update', async () => {
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), {
+          adminStatusResponse: {
+            isAdmin: false,
+            isSuperAdmin: false,
+            permissions: ['hub.config.read', 'hub.experiments.update'],
+          },
+        }),
+        TEST_PAGE_DATA
+      );
+      expect(query(element, 'sl-tab[panel="experiments"]')).not.toBeNull();
+      expect(
+        query(element, 'sl-tab-panel[name="experiments"] scion-admin-experiments')
+      ).not.toBeNull();
+    });
+
+    it('appears last in the tab nav for super-admins', async () => {
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
+        TEST_PAGE_DATA
+      );
       // Scope to the outer tab group's direct children — the Runtimes &
       // Profiles panel nests its own sl-tab-group for agent-defaults, whose
       // tabs also carry slot="nav" but belong to a different tab group.
@@ -3311,15 +3393,21 @@ describe('scion-page-admin-server-config', () => {
       expect(tabs[tabs.length - 1].getAttribute('panel')).toBe('experiments');
     });
 
-    it('renders <scion-admin-experiments> in its panel', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+    it('renders <scion-admin-experiments> in its panel for super-admins', async () => {
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
+        TEST_PAGE_DATA
+      );
       expect(
         query(element, 'sl-tab-panel[name="experiments"] scion-admin-experiments')
       ).not.toBeNull();
     });
 
     it('hides the actions bar and the harness-config error message while the Experiments tab is active', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
+        TEST_PAGE_DATA
+      );
 
       // Force the harness-config error message's condition on, as if the
       // Runtimes & Profiles tab had an invalid JSON entry, so we can prove
@@ -3346,7 +3434,10 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('sets .active on <scion-admin-experiments> only while its tab is shown', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
+        TEST_PAGE_DATA
+      );
       const experimentsEl = query(element, 'scion-admin-experiments') as HTMLElement & {
         active: boolean;
       };
@@ -3359,6 +3450,38 @@ describe('scion-page-admin-server-config', () => {
       showTab(element, 'general');
       await element.updateComplete;
       expect(experimentsEl.active).toBe(false);
+    });
+
+    it('resets activeTab to general and restores the actions bar if Experiments permission is lost', async () => {
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
+        TEST_PAGE_DATA
+      );
+
+      showTab(element, 'experiments');
+      await element.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((element as any).activeTab).toBe('experiments');
+      expect(topLevelActions(element)).toBeNull();
+
+      clearAdminStatus();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(createFetchHandler(makeBaseConfig(), { adminStatusResponse: HUB_ADMIN_STATUS }))
+      );
+      (element as InstanceType<typeof ScionPageAdminServerConfig>).pageData = {
+        ...TEST_PAGE_DATA,
+        user: { id: 'u-hub-admin', email: 'hub@example.com', name: 'Hub Admin', role: 'member' },
+      };
+
+      await vi.waitFor(() => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        expect((element as any).activeTab).toBe('general');
+      });
+      await element.updateComplete;
+
+      expect(query(element, 'sl-tab[panel="experiments"]')).toBeNull();
+      expect(topLevelActions(element)).not.toBeNull();
     });
   });
 
@@ -6343,6 +6466,7 @@ describe('save report', () => {
   afterEach(() => {
     element?.remove();
     element = null;
+    clearAdminStatus();
     vi.restoreAllMocks();
   });
 
@@ -6479,6 +6603,7 @@ describe('hub observability export switches', () => {
   afterEach(() => {
     element?.remove();
     element = null;
+    clearAdminStatus();
     vi.restoreAllMocks();
   });
 
@@ -6736,6 +6861,7 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
   afterEach(() => {
     element?.remove();
     element = null;
+    clearAdminStatus();
     vi.restoreAllMocks();
   });
 
@@ -7055,6 +7181,7 @@ describe('env values in effect (env_values)', () => {
   afterEach(() => {
     element?.remove();
     element = null;
+    clearAdminStatus();
     vi.restoreAllMocks();
   });
 
@@ -7287,6 +7414,7 @@ describe('scion-page-admin-server-config — section-level saves with revisions'
   afterEach(() => {
     element?.remove();
     element = null;
+    clearAdminStatus();
     vi.restoreAllMocks();
   });
 

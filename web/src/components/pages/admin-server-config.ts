@@ -23,15 +23,18 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import type { TemplateResult } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import type { PropertyValues, TemplateResult } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
+import { loadAdminStatus } from '../../client/admin-status.js';
 import { getPublicSettings, invalidatePublicSettings } from '../../client/server-feature-flags.js';
+import { stateManager } from '../../client/state.js';
+import { canManageExperiments, type AdminStatus } from '../../lib/admin-permissions.js';
 import { KNOWN_HARNESS_NAMES, harnessDisplayName } from '../../shared/harness-utils.js';
 import { normalizeModelAlias } from '../../shared/model-utils.js';
 import { isKubernetesRuntimeType } from '../../shared/runtime-kind.js';
-import type { RuntimeBroker, GCPServiceAccount } from '../../shared/types.js';
+import type { PageData, RuntimeBroker, GCPServiceAccount } from '../../shared/types.js';
 import { formatInstantWithZone, isValidTimeZone } from '../../utils/time.js';
 import { isHttpUrl } from '../../utils/http-url.js';
 import '../shared/timezone-picker.js';
@@ -1517,9 +1520,13 @@ function stripInstanceRemovedStorageOverrides(
 
 @customElement('scion-page-admin-server-config')
 export class ScionPageAdminServerConfig extends LitElement {
+  /** Page data from the router (provides current user id for admin-status lookup). */
+  @property({ type: Object }) pageData?: PageData;
+
   /** Re-renders absolute times when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
 
+  @state() protected adminStatus: AdminStatus | null = null;
   @state() private loading = true;
   @state() private saving = false;
   @state() private error: string | null = null;
@@ -2606,6 +2613,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     super.connectedCallback();
     this.customDefaultRoleFlagEnabled = isFeatureEnabled(CUSTOM_DEFAULT_USER_ROLE_FLAG);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFlagsChanged);
+    void this.refreshAdminStatus();
     void this.loadConfig();
     void this.loadHarnessConfigs();
     void this.loadRuntimeBrokers();
@@ -2614,9 +2622,39 @@ export class ScionPageAdminServerConfig extends LitElement {
     void this.loadUpdateStatus();
   }
 
+  override updated(changedProperties: PropertyValues): void {
+    super.updated(changedProperties);
+    if (changedProperties.has('pageData')) {
+      void this.refreshAdminStatus();
+    }
+  }
+
   override disconnectedCallback(): void {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFlagsChanged);
     super.disconnectedCallback();
+  }
+
+  protected get canViewExperimentsTab(): boolean {
+    return canManageExperiments(this.adminStatus);
+  }
+
+  private async refreshAdminStatus(): Promise<void> {
+    const userId = this.pageData?.user?.id ?? stateManager.getCurrentUserId();
+    if (!userId) {
+      this.adminStatus = null;
+      return;
+    }
+    try {
+      const status = await loadAdminStatus(userId);
+      if (!this.isConnected) return;
+      this.adminStatus = status;
+      if (!this.canViewExperimentsTab && this.activeTab === 'experiments') {
+        this.activeTab = 'general';
+      }
+    } catch {
+      if (!this.isConnected) return;
+      this.adminStatus = null;
+    }
   }
 
   private async refreshDefaultUserRoles(): Promise<void> {
@@ -5070,9 +5108,11 @@ export class ScionPageAdminServerConfig extends LitElement {
         <sl-tab slot="nav" panel="gcp-identity" ?active=${this.activeTab === 'gcp-identity'}
           >GCP Identity</sl-tab
         >
-        <sl-tab slot="nav" panel="experiments" ?active=${this.activeTab === 'experiments'}
-          >Experiments</sl-tab
-        >
+        ${this.canViewExperimentsTab
+          ? html`<sl-tab slot="nav" panel="experiments" ?active=${this.activeTab === 'experiments'}
+              >Experiments</sl-tab
+            >`
+          : nothing}
 
         <sl-tab-panel name="general">${this.renderGeneralTab()}</sl-tab-panel>
         <sl-tab-panel name="hub-server">${this.renderHubServerTab()}</sl-tab-panel>
@@ -5082,11 +5122,13 @@ export class ScionPageAdminServerConfig extends LitElement {
         <sl-tab-panel name="auth">${this.renderAuthTab()}</sl-tab-panel>
         <sl-tab-panel name="telemetry">${this.renderTelemetryTab()}</sl-tab-panel>
         <sl-tab-panel name="gcp-identity">${this.renderGCPIdentityTab()}</sl-tab-panel>
-        <sl-tab-panel name="experiments">
-          <scion-admin-experiments
-            .active=${this.activeTab === 'experiments'}
-          ></scion-admin-experiments>
-        </sl-tab-panel>
+        ${this.canViewExperimentsTab
+          ? html`<sl-tab-panel name="experiments">
+              <scion-admin-experiments
+                .active=${this.activeTab === 'experiments'}
+              ></scion-admin-experiments>
+            </sl-tab-panel>`
+          : nothing}
       </sl-tab-group>
 
       <div class="moved-notice" data-github-app-moved-notice>
