@@ -1063,7 +1063,8 @@ func TestChatReactions_AgentReactors(t *testing.T) {
 		MessageMode: store.MessageModeOwner,
 	}
 	require.NoError(t, f.s.CreateAgent(ctx, ownerAgentIn))
-	require.NoError(t, f.s.AddConversationParticipant(ctx, &store.ConversationParticipant{
+	require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             api.NewUUID(),
 		ConversationID: f.conv.ID,
 		PrincipalKind:  "agent",
 		PrincipalID:    ownerAgentIn.ID,
@@ -1361,6 +1362,17 @@ func TestChatReactions_GetDetailRoute(t *testing.T) {
 	// Scoped UATs: inbox:read on matching project succeeds; missing inbox:read or wrong project -> 403.
 	otherProj := &store.Project{ID: api.NewUUID(), Name: "OtherDetail", Slug: "other-detail-" + api.NewUUID()[:8]}
 	require.NoError(t, f.s.CreateProject(ctx, otherProj))
+	memberRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: memberRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      f.alice.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          otherProj.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
 	doAsUAT := func(projID string, scopes []string) *httptest.ResponseRecorder {
 		tok := mintHubConfigToken(t, f.srv, f.alice.ID, projectBoundary(projID), scopes...)
 		req := httptest.NewRequest(http.MethodGet, detailPath, nil)
@@ -1369,9 +1381,11 @@ func TestChatReactions_GetDetailRoute(t *testing.T) {
 		f.srv.Handler().ServeHTTP(w, req)
 		return w
 	}
-	assert.Equal(t, http.StatusOK, doAsUAT(f.project.ID, []string{"inbox:read", "project:read"}).Code)
-	assert.Equal(t, http.StatusForbidden, doAsUAT(f.project.ID, []string{"project:read"}).Code)
-	assert.Equal(t, http.StatusForbidden, doAsUAT(otherProj.ID, []string{"inbox:read", "project:read"}).Code)
+	// Project-group reads require project:read within the matching project boundary
+	// (matching authorizeConversationMessageRead / tokenMayReadConversation).
+	assert.Equal(t, http.StatusOK, doAsUAT(f.project.ID, []string{"project:read"}).Code)
+	assert.Equal(t, http.StatusForbidden, doAsUAT(f.project.ID, []string{"agent:read"}).Code)
+	assert.Equal(t, http.StatusForbidden, doAsUAT(otherProj.ID, []string{"project:read"}).Code)
 }
 
 func TestChatReactions_AgentEditLockHazard(t *testing.T) {
@@ -1426,8 +1440,8 @@ func TestChatReactions_AgentEditLockHazard(t *testing.T) {
 	assert.False(t, hasAgentReplyAfter(ctx, f.s, f.conv.ID, targetMsg.CreatedAt),
 		"agent reaction-notice row must not lock human message edits")
 
-	// Human can still edit the message via chat-v2 PATCH.
-	editRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPatch,
+	// Human can still edit the message via chat-v2 PUT.
+	editRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
 		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+f.targetID,
 		map[string]string{"content": "edited after agent reaction"})
 	require.Equal(t, http.StatusOK, editRec.Code, editRec.Body.String())
@@ -1477,7 +1491,7 @@ func TestChatReactions_CanonicalEditedAt(t *testing.T) {
 	}))
 
 	// Edit f.targetID via the chat-v2 edit endpoint.
-	editRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPatch,
+	editRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
 		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+f.targetID,
 		map[string]string{"content": "updated plan"})
 	require.Equal(t, http.StatusOK, editRec.Code, editRec.Body.String())
