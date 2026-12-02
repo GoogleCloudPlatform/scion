@@ -168,8 +168,8 @@ func checkSpaceSeparatedWaitArg(cmd *cobra.Command, args []string) error {
 	for _, arg := range args[:limit] {
 		if isWaitDurationToken(arg) {
 			return newUsageError(
-				"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s). If %q is part of the message, quote the message or pass -- before positional arguments",
-				arg, arg, messageWaitDefaultFlagValue, arg,
+				"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s). If %q is the message, pass -- before positional arguments (e.g., -- %s). If it is part of a multi-word message, quote the entire message.",
+				arg, arg, messageWaitDefaultFlagValue, arg, arg,
 			)
 		}
 	}

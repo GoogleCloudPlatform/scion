@@ -835,10 +835,17 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 				wantUsage: true,
 			},
 			{
+				name:            "single-word duration message with bare --wait clarifies -- vs multi-word quoting",
+				cliArgs:         []string{"@agent", "2m", "--wait"},
+				wantErr:         "--wait=2m",
+				wantErrContains: []string{"-- 2m", "multi-word message, quote the entire message"},
+				wantUsage:       true,
+			},
+			{
 				name:            "unquoted multi-word message with duration token suggests quoting and --",
 				cliArgs:         []string{"@agent", "meet", "in", "5m", "--wait"},
 				wantErr:         "--wait=5m",
-				wantErrContains: []string{"quote", "--"},
+				wantErrContains: []string{"-- 5m", "multi-word message, quote the entire message"},
 				wantUsage:       true,
 			},
 		}
