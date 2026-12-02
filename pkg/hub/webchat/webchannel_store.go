@@ -3387,7 +3387,7 @@ DO UPDATE SET edited_at = excluded.edited_at
 // removing its mentions and stars in the same transaction
 // (markMessageDeletedTx).
 func (s *SqliteWebChatStore) SetMessageDeleted(ctx context.Context, messageID string, deletedAt time.Time) error {
-	_, err := s.markMessageDeletedTx(ctx, messageID, deletedAt)
+	_, _, err := s.markMessageDeletedTx(ctx, messageID, deletedAt)
 	return err
 }
 

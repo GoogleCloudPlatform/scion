@@ -112,6 +112,9 @@ type EventPublisher interface {
 	// PublishChatMessageDeleted publishes a message-deleted event so SSE
 	// subscribers can show the "[deleted]" placeholder in real time.
 	PublishChatMessageDeleted(ctx context.Context, projectID, conversationKey string, evt ChatMessageDeletedEvent)
+	// PublishChatMessageReactions publishes a message-reactions event so SSE
+	// subscribers update reaction chips in real time (ptone/scion#1039, design §3.5).
+	PublishChatMessageReactions(ctx context.Context, projectID, conversationKey string, evt ChatMessageReactionsEvent)
 	// PublishDMPromotedEvent publishes a DM-promoted event to each user
 	// participant of the DM on user.<id>.chat.dm.promoted so the client
 	// can close the DM view and navigate to the new thread.
@@ -219,6 +222,8 @@ func (noopEventPublisher) PublishChatMemberMessage(_ context.Context, _ *store.M
 func (noopEventPublisher) PublishChatMessageEdited(_ context.Context, _ string, _ string, _ ChatMessageEditedEvent) {
 }
 func (noopEventPublisher) PublishChatMessageDeleted(_ context.Context, _ string, _ string, _ ChatMessageDeletedEvent) {
+}
+func (noopEventPublisher) PublishChatMessageReactions(_ context.Context, _ string, _ string, _ ChatMessageReactionsEvent) {
 }
 func (noopEventPublisher) PublishDMPromotedEvent(_ context.Context, _ string, _ WebChatTopic) {}
 func (noopEventPublisher) PublishChatDMLifecycleEvent(_ context.Context, _, _, _ string)      {}
@@ -1747,6 +1752,19 @@ func (p *eventBuilder) PublishChatMessageDeleted(_ context.Context, projectID, c
 		}
 	} else if projectID != "" {
 		p.sink("project."+projectID+".chat.message.deleted", evt)
+	}
+}
+
+// PublishChatMessageReactions publishes a message-reactions event on the
+// project or DM user subjects so SSE subscribers can update reaction chips in
+// real time (ptone/scion#1039, design §3.5).
+func (p *eventBuilder) PublishChatMessageReactions(_ context.Context, projectID, conversationKey string, evt ChatMessageReactionsEvent) {
+	if strings.HasPrefix(conversationKey, "dm:") {
+		for _, participantID := range dmUserParticipants(conversationKey) {
+			p.sink("user."+participantID+".chat.message.reactions", evt)
+		}
+	} else if projectID != "" {
+		p.sink("project."+projectID+".chat.message.reactions", evt)
 	}
 }
 

@@ -3326,9 +3326,9 @@ func (s *Server) handleMessageDelete(w http.ResponseWriter, r *http.Request, key
 	// Soft-delete: set deleted_at in extension table and redact content
 	// in the main messages table so no other component can read it.
 	now := time.Now().UTC()
-	// The stars of the message go in the same transaction; their owners
-	// are told to refetch after the commit (markChatMessageDeleted).
-	starOwners, err := markChatMessageDeleted(ctx, wcs, messageID, now)
+	// The stars and reactions of the message go in the same transaction;
+	// star owners and live reaction viewers are notified after the commit.
+	starOwners, clearedReactionRev, err := markChatMessageDeleted(ctx, wcs, messageID, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete message", nil)
 		return
@@ -3345,6 +3345,31 @@ func (s *Server) handleMessageDelete(w http.ResponseWriter, r *http.Request, key
 		MessageID:       messageID,
 		DeletedAt:       now.Format(time.RFC3339Nano),
 	})
+	if clearedReactionRev > 0 && s.experimentEnabled(experiments.ChatReactions) {
+		displayActor := user.DisplayName()
+		if displayActor == "" {
+			displayActor = user.Email()
+		}
+		if displayActor == "" {
+			displayActor = "user:" + user.ID()
+		}
+		s.events.PublishChatMessageReactions(ctx, projectID, key, ChatMessageReactionsEvent{
+			ConversationKey: key,
+			ConversationID:  convID,
+			MessageID:       messageID,
+			Rev:             clearedReactionRev,
+			Op:              "clear",
+			Actor: &ChatReactionEventActor{
+				Kind: "user",
+				ID:   user.ID(),
+				Name: displayActor,
+			},
+			Reactions: store.MessageReactions{
+				Rev:   clearedReactionRev,
+				Items: []store.ReactionSummary{},
+			},
+		})
+	}
 	s.publishStarsChangedTo(ctx, starOwners)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

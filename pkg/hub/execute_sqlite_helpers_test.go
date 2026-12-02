@@ -313,6 +313,9 @@ func (e *agentKeysEventSpy) PublishChatMessageEdited(_ context.Context, _, _ str
 func (e *agentKeysEventSpy) PublishChatMessageDeleted(_ context.Context, _, _ string, _ ChatMessageDeletedEvent) {
 	e.record("PublishChatMessageDeleted")
 }
+func (e *agentKeysEventSpy) PublishChatMessageReactions(_ context.Context, _, _ string, _ ChatMessageReactionsEvent) {
+	e.record("PublishChatMessageReactions")
+}
 func (e *agentKeysEventSpy) PublishDMPromotedEvent(_ context.Context, _ string, _ WebChatTopic) {
 	e.record("PublishDMPromotedEvent")
 }

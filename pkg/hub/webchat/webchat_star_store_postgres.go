@@ -364,8 +364,9 @@ func pgUUIDText(expr string) string {
 // (as AddMessageStar, ApplyReaction, and a promotion's re-key do), so a
 // concurrent star or reaction add either commits first and is deleted here,
 // or waits and then finds the message deleted; the star owners are collected
-// after the lock and reactions are cleared with a rev bump.
-func (s *PgWebChatStore) markMessageDeletedTx(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error) {
+// after the lock and reactions are cleared with a rev bump (returning the
+// bumped rev, or 0 when no active reactions were removed).
+func (s *PgWebChatStore) markMessageDeletedTx(ctx context.Context, messageID string, deletedAt time.Time) ([]string, int64, error) {
 	const query = `
 INSERT INTO webchat_message_ext (message_id, deleted_at)
 VALUES ($1, $2)
@@ -374,14 +375,14 @@ DO UPDATE SET deleted_at = EXCLUDED.deleted_at
 `
 	messagesTable, err := s.table(ctx, "messages")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// One transaction: the soft delete, its mention cleanup and its star
 	// cleanup land together, so a deleted message never keeps lighting a
 	// mention dot or a star.
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("webchat store: set message deleted begin tx: %w", err)
+		return nil, 0, fmt.Errorf("webchat store: set message deleted begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 	// A message that is already gone (or an ID that is not a UUID, which
@@ -389,41 +390,43 @@ DO UPDATE SET deleted_at = EXCLUDED.deleted_at
 	var one int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+messagesTable+` WHERE id = `+pgUUIDText("$1::text")+` FOR UPDATE`, messageID).Scan(&one)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("webchat store: set message deleted: lock message: %w", err)
+		return nil, 0, fmt.Errorf("webchat store: set message deleted: lock message: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, query, messageID, deletedAt); err != nil {
-		return nil, fmt.Errorf("webchat store: set message deleted: %w", err)
+		return nil, 0, fmt.Errorf("webchat store: set message deleted: %w", err)
 	}
 	// A deleted message no longer mentions anyone.
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM webchat_mention WHERE message_id = $1`, messageID); err != nil {
-		return nil, fmt.Errorf("webchat store: delete message mentions: %w", err)
+		return nil, 0, fmt.Errorf("webchat store: delete message mentions: %w", err)
 	}
 	owners, err := queryStarOwners(ctx, tx,
 		`WITH gone AS (DELETE FROM webchat_message_star WHERE message_id = $1 RETURNING user_id)
 		 SELECT DISTINCT user_id FROM gone ORDER BY user_id`, messageID)
 	if err != nil {
-		return nil, fmt.Errorf("webchat store: delete message stars: %w", err)
+		return nil, 0, fmt.Errorf("webchat store: delete message stars: %w", err)
 	}
+	var clearedReactionRev int64
 	reactRes, err := tx.ExecContext(ctx,
 		`DELETE FROM webchat_message_reaction WHERE message_id = $1`, messageID)
 	if err != nil {
-		return nil, fmt.Errorf("webchat store: delete message reactions: %w", err)
+		return nil, 0, fmt.Errorf("webchat store: delete message reactions: %w", err)
 	}
 	if n, err := reactRes.RowsAffected(); err == nil && n > 0 {
-		if _, err := tx.ExecContext(ctx, `
+		if err := tx.QueryRowContext(ctx, `
 INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES ($1, 1)
-ON CONFLICT (message_id) DO UPDATE SET rev = webchat_message_reaction_rev.rev + 1`, messageID); err != nil {
-			return nil, fmt.Errorf("webchat store: bump message reaction rev on delete: %w", err)
+ON CONFLICT (message_id) DO UPDATE SET rev = webchat_message_reaction_rev.rev + 1
+RETURNING rev`, messageID).Scan(&clearedReactionRev); err != nil {
+			return nil, 0, fmt.Errorf("webchat store: bump message reaction rev on delete: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("webchat store: set message deleted: %w", err)
+		return nil, 0, fmt.Errorf("webchat store: set message deleted: %w", err)
 	}
-	return owners, nil
+	return owners, clearedReactionRev, nil
 }
 
-func (s *PgWebChatStore) MarkMessageDeletedAndClearDependents(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error) {
+func (s *PgWebChatStore) MarkMessageDeletedAndClearDependents(ctx context.Context, messageID string, deletedAt time.Time) ([]string, int64, error) {
 	return s.markMessageDeletedTx(ctx, messageID, deletedAt)
 }
 
