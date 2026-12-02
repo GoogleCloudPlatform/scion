@@ -314,6 +314,12 @@ const ConversationWatch = "hub.conversation_watch"
 // answer 404.
 const ConversationLifecycle = "hub.conversation_lifecycle"
 
+// ChatReactions gates semantic emoji reactions on native chat messages
+// (ptone/scion#1039). It has both layers: the hub enforces it on the
+// reaction routes, read enrichment, and agent notice minting; the web
+// layer hides reaction chips and picker affordances while it is off.
+const ChatReactions = "web.chat_reactions"
+
 // SCMMultiProvider gates multi-provider SCM support (GitLab, Azure DevOps,
 // Bitbucket) in the Hub (ptone/scion#1421): default-allowing their SaaS web
 // hosts in CheckHubImportSource, routing their import URLs through the
@@ -1754,6 +1760,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#1174",
 		Owner:       "@ptone",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        ChatReactions,
+		Title:       "Native chat emoji reactions",
+		Description: "Enables semantic, agent-readable emoji reactions on native chat messages (ptone/scion#1039). While off, reaction routes answer 404 experiment_disabled, read enrichment is omitted, and reaction UI stays hidden.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#1039",
+		Owner:       "chat-reactions-owner",
+		ReviewBy:    "2027-03-01",
 	},
 }
 

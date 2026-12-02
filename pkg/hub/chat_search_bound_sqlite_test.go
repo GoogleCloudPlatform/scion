@@ -237,6 +237,7 @@ func newReaderBackedSearchStore(t *testing.T) (WebChatStore, *sql.DB) {
 	require.NoError(t, err)
 	_, err = main.Exec(`CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'chat',
     msg TEXT NOT NULL DEFAULT '', channel TEXT, thread_id TEXT, conversation_id TEXT, created DATETIME NOT NULL)`)
 	require.NoError(t, err)
 	return wcs, main

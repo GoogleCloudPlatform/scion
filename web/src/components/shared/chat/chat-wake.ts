@@ -145,6 +145,26 @@ export function postStateFromHistory(data: {
   return undefined;
 }
 
+/**
+ * Whether the caller may add/remove emoji reactions in this thread from a
+ * history response: `_capabilities.actions` decides when present (`'react'`);
+ * otherwise falls back to legacy `canPost`; otherwise `undefined` (unknown,
+ * e.g. DMs omit `_capabilities` and DM participants can always react).
+ */
+export function canReactFromHistory(data: {
+  _capabilities?: ChatCapabilities;
+  canPost?: boolean;
+}): boolean | undefined {
+  const caps = data._capabilities;
+  if (caps && Array.isArray(caps.actions)) {
+    return caps.actions.includes('react');
+  }
+  if (typeof data.canPost === 'boolean') {
+    return data.canPost;
+  }
+  return undefined;
+}
+
 /** Text of the notice shown in place of the composer of a read-only thread. */
 export function readOnlyNoticeText(reason: ChatPostDeniedReason): string {
   if (reason === 'token_scope') {

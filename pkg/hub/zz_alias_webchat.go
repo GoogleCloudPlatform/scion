@@ -112,6 +112,10 @@ func messageStarStoreFrom(p0 webchat.WebChatStore) webchat.MessageStarStore {
 	return webchat.MessageStarStoreFrom(p0)
 }
 
+func messageReactionStoreFrom(p0 webchat.WebChatStore) webchat.MessageReactionStore {
+	return webchat.MessageReactionStoreFrom(p0)
+}
+
 func parseStarActivityKey(p0 string) (time.Time, error) {
 	return webchat.ParseStarActivityKey(p0)
 }

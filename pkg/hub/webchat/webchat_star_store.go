@@ -203,13 +203,14 @@ type MessageStarStore interface {
 	// the associations of a message, conversation, user or project that
 	// changed, and never return message content.
 
-	// MarkMessageDeletedAndClearStars soft-deletes the message as
+	// MarkMessageDeletedAndClearDependents soft-deletes the message as
 	// SetMessageDeleted does (the extension row and its mentions) and
-	// deletes every star of it in the same transaction. It returns the
+	// deletes every star and current reaction of it (bumping reaction rev
+	// when reactions were present) in the same transaction. It returns the
 	// distinct owners whose star was deleted, collected inside that
 	// transaction. SetMessageDeleted shares the transaction and discards
 	// the owners.
-	MarkMessageDeletedAndClearStars(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error)
+	MarkMessageDeletedAndClearDependents(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error)
 	// DeleteMessageStarsForConversation deletes the stars listed under a
 	// conversation key (a deleted topic or DM); it returns how many.
 	DeleteMessageStarsForConversation(ctx context.Context, conversationKey string) (int64, error)
@@ -658,6 +659,18 @@ DO UPDATE SET deleted_at = excluded.deleted_at
 		`DELETE FROM webchat_message_star WHERE message_id = ?`, messageID); err != nil {
 		return nil, fmt.Errorf("webchat store: delete message stars: %w", err)
 	}
+	reactRes, err := tx.ExecContext(ctx,
+		`DELETE FROM webchat_message_reaction WHERE message_id = ?`, messageID)
+	if err != nil {
+		return nil, fmt.Errorf("webchat store: delete message reactions: %w", err)
+	}
+	if n, err := reactRes.RowsAffected(); err == nil && n > 0 {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, 1)
+ON CONFLICT (message_id) DO UPDATE SET rev = webchat_message_reaction_rev.rev + 1`, messageID); err != nil {
+			return nil, fmt.Errorf("webchat store: bump message reaction rev on delete: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("webchat store: set message deleted: %w", err)
 	}
@@ -682,7 +695,7 @@ func queryStarOwners(ctx context.Context, tx *sql.Tx, query string, args ...any)
 	return owners, rows.Err()
 }
 
-func (s *SqliteWebChatStore) MarkMessageDeletedAndClearStars(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error) {
+func (s *SqliteWebChatStore) MarkMessageDeletedAndClearDependents(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error) {
 	return s.markMessageDeletedTx(ctx, messageID, deletedAt)
 }
 

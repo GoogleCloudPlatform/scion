@@ -1963,6 +1963,37 @@ export interface Message {
   decisionResponse?: DecisionResponseView;
   /** Set submit carried by a "decision-response" message. */
   decisionResponseSet?: DecisionResponseSetView;
+  /** Canonical conversation UUID, used for conversation-scoped routes such as reactions. */
+  conversationId?: string;
+  /** Aggregated emoji reactions on this message (present when web.chat_reactions is enabled and >=1 reaction exists). */
+  reactions?: MessageReactions;
+}
+
+// ---------------------------------------------------------------------------
+// Chat Reactions (mirror of pkg/store/models.go MessageReactions)
+// ---------------------------------------------------------------------------
+
+/** One actor who added an emoji reaction to a message. */
+export interface ReactionActorView {
+  kind: string;
+  id: string;
+  name: string;
+  reactedAt: string;
+}
+
+/** Aggregated state for one emoji on a message. */
+export interface ReactionSummary {
+  emoji: string;
+  name: string;
+  count: number;
+  mine?: boolean;
+  actors: ReactionActorView[];
+}
+
+/** Per-message reactions summary and monotonic revision. */
+export interface MessageReactions {
+  rev: number;
+  items: ReactionSummary[];
 }
 
 // ---------------------------------------------------------------------------

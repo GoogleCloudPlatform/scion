@@ -116,6 +116,17 @@ const (
 	// see IsHubMintedType.
 	TypeCommandRequest  = "command-request"
 	TypeCommandResponse = "command-response"
+
+	// TypeReaction is a hub-minted conversation history entry recording an
+	// emoji reaction add or remove on a native chat message (ptone/scion#1039).
+	// Hub-minted: see IsHubMintedType.
+	TypeReaction = "reaction"
+
+	// TypeReactionNotice is reserved for hub-minted per-recipient agent
+	// reaction notices (ptone/scion#1039, P4). Defined here so guards and
+	// search/edit/delete filters reference the constant instead of a bare
+	// string; added to validTypes and IsHubMintedType when P4 lands.
+	TypeReactionNotice = "reaction-notice"
 )
 
 // IsHubMintedType reports whether t is a message type only the hub may set.
@@ -124,7 +135,8 @@ const (
 func IsHubMintedType(t string) bool {
 	return t == TypeDecisionPrompt || t == TypeDecisionResponse ||
 		t == TypeSecretRequest || t == TypeSecretResponse ||
-		t == TypeCommandRequest || t == TypeCommandResponse
+		t == TypeCommandRequest || t == TypeCommandResponse ||
+		t == TypeReaction
 }
 
 // System message category constants identify the origin of a system message.
@@ -166,6 +178,7 @@ var validTypes = map[string]bool{
 	TypeSecretResponse:   true,
 	TypeCommandRequest:   true,
 	TypeCommandResponse:  true,
+	TypeReaction:         true,
 }
 
 // StructuredMessage represents a formatted Scion message.

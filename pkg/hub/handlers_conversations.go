@@ -429,6 +429,10 @@ func (s *Server) handleConversationRoutes(w http.ResponseWriter, r *http.Request
 				s.handleDownloadConversationMessageAttachment(w, r, id, messageID, attID)
 				return
 			}
+			if emojiSeg, ok := strings.CutPrefix(sub, "reactions/"); ok && messageID != "" && emojiSeg != "" && !strings.Contains(emojiSeg, "/") {
+				s.handleConversationMessageReaction(w, r, id, messageID, emojiSeg)
+				return
+			}
 			NotFound(w, "Message")
 			return
 		}
@@ -615,6 +619,9 @@ func (s *Server) handleConvListMessages(w http.ResponseWriter, r *http.Request, 
 	// Populate readable artifact-backed attachments (ptone/scion#9579) and
 	// deferred attachment notices (ptone/scion#4596, D15) in one pass.
 	s.noteMessageAttachments(ctx, result.Items)
+	// Populate emoji reaction summaries and reaction-event metadata when
+	// web.chat_reactions is enabled (ptone/scion#1039).
+	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), result.Items)
 
 	writeJSON(w, http.StatusOK, result)
 }
@@ -702,6 +709,7 @@ func (s *Server) handleGetConversationMessage(w http.ResponseWriter, r *http.Req
 
 	items := []store.Message{*msg}
 	s.noteMessageAttachments(ctx, items)
+	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), items)
 	*msg = items[0]
 
 	writeJSON(w, http.StatusOK, msg)

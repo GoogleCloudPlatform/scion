@@ -80,6 +80,7 @@
         "experiments.web.agents_column_picker:boolean",
         "experiments.web.artifact_manage_access:boolean",
         "experiments.web.artifact_review_editor:boolean",
+        "experiments.web.chat_reactions:boolean",
         "experiments.web.decisions:boolean",
         "experiments.web.inbox_dashboard:boolean",
         "experiments.web.sse_hidden_tab_close:boolean",

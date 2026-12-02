@@ -3139,6 +3139,13 @@ func (s *Server) handleMessageEdit(w http.ResponseWriter, r *http.Request, key, 
 		return
 	}
 
+	// Hub-minted reaction rows are immutable history records and cannot be
+	// edited through the chat edit route.
+	if isReactionRowType(msg.Type) {
+		writeError(w, http.StatusBadRequest, "invalid_target", "cannot edit a reaction message", nil)
+		return
+	}
+
 	// A token is re-checked against the conversation the message is in.
 	if !s.authorizeChatTokenMessageTarget(w, r, token, wcs, key) {
 		return
@@ -3273,6 +3280,13 @@ func (s *Server) handleMessageDelete(w http.ResponseWriter, r *http.Request, key
 	// Verify the caller is the message sender.
 	if msg.SenderID != user.ID() {
 		Forbidden(w)
+		return
+	}
+
+	// Hub-minted reaction rows are immutable history records and cannot be
+	// soft-deleted through the chat delete route.
+	if isReactionRowType(msg.Type) {
+		writeError(w, http.StatusBadRequest, "invalid_target", "cannot delete a reaction message", nil)
 		return
 	}
 
@@ -3504,6 +3518,7 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	filter := target.Filter
+	filter.ExcludeTypes = append(filter.ExcludeTypes, messages.TypeReaction)
 	// historyConvID is the conversation the page is listed by; reply
 	// previews are matched against it.
 	historyConvID := target.ConversationID
@@ -3542,7 +3557,8 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if (filter.Channel != "" && anchor.Channel != filter.Channel) ||
-			filter.ConversationID == "" || anchor.ConversationID != filter.ConversationID {
+			filter.ConversationID == "" || anchor.ConversationID != filter.ConversationID ||
+			anchor.Type == messages.TypeReaction {
 			writeAroundMessageUnavailable(w)
 			return
 		}
@@ -3763,6 +3779,8 @@ func (s *Server) chatHistoryPage(ctx context.Context, wcs WebChatStore, key, his
 			messageArtifactsUnavailable = msgIDs
 		}
 	}
+
+	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), result.Items)
 
 	resp := chatHistoryResponse{
 		Messages:                    result.Items,
@@ -4277,7 +4295,7 @@ func (s *Server) conversationRecentMessages(
 		filter = store.MessageFilter{
 			Channel:        nativeDMMessageScope.Channel,
 			ConversationID: conv.ConversationID,
-			ExcludeType:    nativeDMMessageScope.ExcludeType,
+			ExcludeTypes:   nativeDMMessageScope.ExcludeTypes,
 		}
 	} else {
 		if wcs == nil {
@@ -4298,7 +4316,11 @@ func (s *Server) conversationRecentMessages(
 		if convResult == nil {
 			return nil, nil
 		}
-		filter = store.MessageFilter{Channel: "web", ConversationID: convResult.ConversationID}
+		filter = store.MessageFilter{
+			Channel:        "web",
+			ConversationID: convResult.ConversationID,
+			ExcludeTypes:   []string{messages.TypeReaction},
+		}
 	}
 
 	result, err := s.store.ListMessages(ctx, filter, store.ListOptions{Limit: limit, SkipTotalCount: true})
@@ -4994,7 +5016,10 @@ func (s *Server) handleSpaceEmoji(w http.ResponseWriter, r *http.Request, projec
 // nativeDMLastMessagesFromConversations (the DM list's "unread compared to what") both build
 // their filters from it, so a mention-exclusion fix cannot reach only one
 // of them and let a mention row mask mark-unread's effect.
-var nativeDMMessageScope = store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
+var nativeDMMessageScope = store.LatestMessageOptions{
+	Channel:      "web",
+	ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction},
+}
 
 // resolveDMConversations normalizes a slice of DM conversation keys to their
 // canonical native external refs and batch-loads the corresponding

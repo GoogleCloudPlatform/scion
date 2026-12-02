@@ -244,6 +244,7 @@ var (
 		"secret-response":   true,
 		"command-request":   true,
 		"command-response":  true,
+		"reaction":          true,
 	}
 
 	validConversationKinds = map[string]bool{

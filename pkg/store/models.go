@@ -4060,6 +4060,11 @@ type Message struct {
 	// API responses expose opaque cursors instead.
 	ConversationSeq int64 `json:"-"`
 
+	// SkipConversationActivity tells CreateMessage to allocate conversation_seq
+	// without advancing conversations.last_activity_at or clearing archived_at
+	// (ptone/scion#1039). Internal store field only — never serialized.
+	SkipConversationActivity bool `json:"-"`
+
 	// DeferredAttachments is never stored. For a deferred message, the
 	// conversation messages route lists its attachments stored as
 	// artifacts here, to a reader only, so catch-up can say they were not
@@ -4069,6 +4074,47 @@ type Message struct {
 	// Attachments lists the attachments of the message the caller may read,
 	// filled on conversation read routes only. Never persisted (ptone/scion#9579).
 	Attachments []MessageAttachment `json:"attachments,omitempty"`
+
+	// Reactions summarises reactions on the message (ptone/scion#1039).
+	// Filled on read routes only. Never persisted.
+	Reactions *MessageReactions `json:"reactions,omitempty"`
+
+	// ReactionEvent describes a TypeReaction row (ptone/scion#1039).
+	// Filled on read routes only. Never persisted.
+	ReactionEvent *ReactionEventView `json:"reactionEvent,omitempty"`
+}
+
+// MessageReactions summarises reactions on a message (ptone/scion#1039).
+type MessageReactions struct {
+	Rev   int64             `json:"rev"`
+	Items []ReactionSummary `json:"items"`
+}
+
+// ReactionSummary summarises one emoji's reactions on a message.
+type ReactionSummary struct {
+	Emoji  string              `json:"emoji"`
+	Name   string              `json:"name"`
+	Count  int                 `json:"count"`
+	Mine   bool                `json:"mine,omitempty"`
+	Actors []ReactionActorView `json:"actors"`
+}
+
+// ReactionActorView identifies one actor who reacted with a given emoji.
+type ReactionActorView struct {
+	Kind      string    `json:"kind"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	ReactedAt time.Time `json:"reactedAt"`
+}
+
+// ReactionEventView describes a hub-minted reaction history row.
+type ReactionEventView struct {
+	Op              string `json:"op"`
+	Emoji           string `json:"emoji"`
+	Name            string `json:"name"`
+	TargetMessageID string `json:"targetMessageId"`
+	TargetSender    string `json:"targetSender,omitempty"`
+	TargetExcerpt   string `json:"targetExcerpt,omitempty"`
 }
 
 // DeferredAttachment names one attachment of a deferred message: its
@@ -4112,7 +4158,7 @@ type MessageFilter struct {
 	Sender         string
 	OnlyUnread     bool      // Only unread messages
 	Type           string    // Filter by message type
-	ExcludeType    string    // Exclude a message type (e.g. mention fan-out copies)
+	ExcludeTypes   []string  // Exclude message types (e.g. mention fan-out copies, reaction history rows)
 	Channel        string    // Filter by channel (e.g. "web", "discord")
 	ThreadID       string    // Filter by thread_id (wave-2 conversation key)
 	ConversationID string    // Filter by conversation_id (S4 conversation model)
@@ -4124,8 +4170,8 @@ type MessageFilter struct {
 // (LatestMessagesByConversationIDs). Each field has the meaning of the
 // MessageFilter field of the same name; empty fields do not filter.
 type LatestMessageOptions struct {
-	Channel     string // Only messages on this channel
-	ExcludeType string // Ignore messages of this type
+	Channel      string   // Only messages on this channel
+	ExcludeTypes []string // Ignore messages of these types
 }
 
 // ConversationFeedFilter selects which messages in a conversation a feed query returns.

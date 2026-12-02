@@ -1113,6 +1113,26 @@ func seedAllTablesSQLiteSource(t *testing.T, ctx context.Context, path string) a
 			`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES (?, ?, ?, ?, ?)`,
 			[]any{seed.user1ID.String(), "msg-p1", "topic:topic-p3", seed.projectRef, tsRFC},
 		},
+		{
+			"webchat_message_reaction",
+			`INSERT INTO webchat_message_reaction (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"msg-p1", "👍", "user", seed.user1ID.String(), "user:alice@example.com", "topic:topic-p3", "conv-p3", seed.projectRef, tsRFC},
+		},
+		{
+			"webchat_message_reaction_rev",
+			`INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, ?)`,
+			[]any{"msg-p1", 1},
+		},
+		{
+			"webchat_message_recipient",
+			`INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES (?, ?, ?)`,
+			[]any{"msg-p1", seed.agentID.String(), "explicit"},
+		},
+		{
+			"webchat_reaction_event",
+			`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"msg-rx-1", "evt-rx-1", "msg-p1", "👍", "add", "user", seed.user1ID.String()},
+		},
 	}
 	for _, s := range webchatSeeds {
 		if _, err := db.ExecContext(ctx, s.sql, s.args...); err != nil {

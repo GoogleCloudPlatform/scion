@@ -160,12 +160,14 @@ func (s *MessageStore) LatestMessagesByConversationIDs(ctx context.Context, conv
 // Each group key is resolved by a correlated scalar subquery with
 // ORDER BY created DESC, id DESC LIMIT 1 over a VALUES list of the keys, and
 // the outer query fetches the winning message rows by primary key. When
-// opts.ExcludeType is messages.TypeMention ("mention"), the predicate is
-// inlined as a literal so SQLite and Postgres (including generic plans) match
-// the partial covering index message_non_mention_conv_channel_created_id
-// (conversation_id, channel, created, id) WHERE type <> 'mention', answering
-// each group with a single backward index-only seek instead of scanning the
-// conversation's messages (ptone/scion#10548).
+// opts.ExcludeTypes includes messages.TypeMention ("mention"), that predicate
+// is inlined as a literal so SQLite and Postgres (including generic plans)
+// match the partial covering index message_non_mention_conv_channel_created_id
+// (conversation_id, channel, created, id, type) WHERE type <> 'mention'; any
+// additional excluded types (e.g. messages.TypeReaction, or reaction notices)
+// are filtered against the indexed type column in the same subquery, keeping
+// each group a backward index-only seek instead of scanning the conversation's
+// messages (ptone/scion#10548).
 func (s *MessageStore) latestMessagesPerGroup(
 	ctx context.Context, groupCol string, keys []uuid.UUID, opts store.LatestMessageOptions,
 ) ([]*store.Message, error) {
@@ -181,12 +183,27 @@ func (s *MessageStore) latestMessagesPerGroup(
 		if opts.Channel != "" {
 			inner.Where(entsql.EQ(innerTbl.C(message.FieldChannel), opts.Channel))
 		}
-		if opts.ExcludeType == messages.TypeMention {
+		var excludeMention bool
+		var otherExcluded []any
+		for _, t := range opts.ExcludeTypes {
+			if t == "" {
+				continue
+			}
+			if t == messages.TypeMention {
+				excludeMention = true
+				continue
+			}
+			otherExcluded = append(otherExcluded, t)
+		}
+		if excludeMention {
 			inner.Where(entsql.P(func(b *entsql.Builder) {
 				b.Ident(innerTbl.C(message.FieldType)).WriteString(" <> '" + messages.TypeMention + "'")
 			}))
-		} else if opts.ExcludeType != "" {
-			inner.Where(entsql.NEQ(innerTbl.C(message.FieldType), opts.ExcludeType))
+		}
+		if len(otherExcluded) == 1 {
+			inner.Where(entsql.NEQ(innerTbl.C(message.FieldType), otherExcluded[0]))
+		} else if len(otherExcluded) > 1 {
+			inner.Where(entsql.NotIn(innerTbl.C(message.FieldType), otherExcluded...))
 		}
 		inner.OrderBy(
 			entsql.Desc(innerTbl.C(message.FieldCreated)),

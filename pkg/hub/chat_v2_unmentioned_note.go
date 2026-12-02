@@ -92,7 +92,7 @@ func (s *Server) recentThreadPosters(ctx context.Context, key, senderUserID stri
 	}
 	res, err := s.store.ListMessages(ctx, store.MessageFilter{
 		ConversationID: convID,
-		ExcludeType:    messages.TypeMention,
+		ExcludeTypes:   []string{messages.TypeMention, messages.TypeReaction},
 	}, store.ListOptions{Limit: unmentionedNoteScanLimit, SkipTotalCount: true})
 	if err != nil {
 		return "", nil, false, err

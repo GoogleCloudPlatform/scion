@@ -50,6 +50,10 @@ func pgIndexExists(db *sql.DB, indexName string) bool {
 func pgDropWebchatTables(t *testing.T, db *sql.DB) {
 	t.Helper()
 	tables := []string{
+		"webchat_reaction_event",
+		"webchat_message_recipient",
+		"webchat_message_reaction_rev",
+		"webchat_message_reaction",
 		"webchat_mention",
 		"webchat_message_star",
 		"webchat_scheduled_message",
