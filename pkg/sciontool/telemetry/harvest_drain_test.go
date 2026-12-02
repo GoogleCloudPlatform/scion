@@ -848,14 +848,15 @@ func TestDrainOutboxOnce_RefusesCharDeviceWithoutOpening(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
 			t.Fatalf("write hub_id: %v", err)
 		}
-		// Char device 1:3 (/dev/null) planted at outbox lock must be refused
-		// via O_PATH+fstat before any open() call.
-		if err := unix.Mknod(filepath.Join(outboxDir, "lock"), unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+		// Unopenable char device 511:0 (no driver; open() fails with ENXIO)
+		// planted at outbox lock must be refused via O_PATH+fstat before any
+		// open() call.
+		if err := unix.Mknod(filepath.Join(outboxDir, "lock"), unix.S_IFCHR|0o600, int(unix.Mkdev(511, 0))); err != nil {
 			t.Fatalf("mknod lock: %v", err)
 		}
 		_, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
-		if err == nil || !strings.Contains(err.Error(), "non-regular") {
-			t.Fatalf("expected non-regular refusal for char device at lock, got %v", err)
+		if err == nil || errors.Is(err, unix.ENXIO) || !strings.Contains(err.Error(), "non-regular") {
+			t.Fatalf("expected non-regular refusal (without ENXIO open) for char device at lock, got %v", err)
 		}
 	})
 
@@ -868,12 +869,12 @@ func TestDrainOutboxOnce_RefusesCharDeviceWithoutOpening(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(outboxDir, "hub_id"), []byte("hub-1"), 0o600); err != nil {
 			t.Fatalf("write hub_id: %v", err)
 		}
-		if err := unix.Mknod(filepath.Join(outboxDir, "staging.jsonl"), unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+		if err := unix.Mknod(filepath.Join(outboxDir, "staging.jsonl"), unix.S_IFCHR|0o600, int(unix.Mkdev(511, 0))); err != nil {
 			t.Fatalf("mknod staging.jsonl: %v", err)
 		}
 		_, err := DrainOutboxOnce(context.Background(), homeDir, nil, postOK, "hub-1")
-		if err == nil || !strings.Contains(err.Error(), "non-regular") {
-			t.Fatalf("expected non-regular refusal for char device at staging.jsonl, got %v", err)
+		if err == nil || errors.Is(err, unix.ENXIO) || !strings.Contains(err.Error(), "non-regular") {
+			t.Fatalf("expected non-regular refusal (without ENXIO open) for char device at staging.jsonl, got %v", err)
 		}
 	})
 }

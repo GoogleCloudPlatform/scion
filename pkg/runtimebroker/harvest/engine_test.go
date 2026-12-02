@@ -1041,3 +1041,181 @@ func TestBrokerUploader_ForwardsSnapshotFields(t *testing.T) {
 		t.Fatalf("SnapshotMethod = %q, want %q", req.SnapshotMethod, telemetrycontract.TrajectorySnapshotMethodRawCopyTar)
 	}
 }
+
+type blockingPrepareHub struct {
+	*fakeHub
+}
+
+func (b *blockingPrepareHub) PrepareTrajectorySegment(ctx context.Context, _ string, _ PrepareSegmentRequest) (*telemetrycontract.TrajectorySegmentPrepareResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestEngine_Harvest_PostAttemptAccountingDeadlineSeam exercises slow
+// post-attempt accounting through a blocking-stat seam to verify three wired
+// invariants end-to-end:
+//  1. The attempt budget reserves headroom before parentDL so post-attempt
+//     trajectory and usage accounting still have time to run when the attempt
+//     times out.
+//  2. Engine.Harvest wires telemetry.WithOutboxAccountingDeadline(attemptCtx,
+//     parentDL) into DrainOutboxOnce.
+//  3. DrainOutboxOnce caps its detached accounting context at min(now+2s,
+//     parentDL) so a slow/blocking stat cannot run past the caller fence.
+func TestEngine_Harvest_PostAttemptAccountingDeadlineSeam(t *testing.T) {
+	seedPendingHome := func(t *testing.T) (string, int64) {
+		t.Helper()
+		homeDir := t.TempDir()
+		sessDir := filepath.Join(homeDir, ".claude", "projects", "p")
+		if err := os.MkdirAll(sessDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		sessPath := filepath.Join(sessDir, "s.jsonl")
+		if err := os.WriteFile(sessPath, nil, 0o600); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		sh, err := shipper.New(shipper.Config{HomeDir: homeDir, RunID: "run-1", Harness: "claude"})
+		if err != nil {
+			t.Fatalf("shipper.New: %v", err)
+		}
+		if _, err := sh.Baseline(context.Background()); err != nil {
+			t.Fatalf("Baseline: %v", err)
+		}
+		pendingLine := []byte("{\"turn\":1,\"unshipped\":true}\n")
+		if err := os.WriteFile(sessPath, pendingLine, 0o600); err != nil {
+			t.Fatalf("write pending: %v", err)
+		}
+		writeTestUsageEvent(t, homeDir, "hub-1", "ev-pending-1", "run-1", "agent-1")
+		return homeDir, int64(len(pendingLine))
+	}
+
+	t.Run("reserve_gives_post_attempt_accounting_headroom", func(t *testing.T) {
+		homeDir, wantPendingBytes := seedPendingHome(t)
+		hub := &blockingPrepareHub{fakeHub: newFakeHub()}
+		eng := New(Config{Hub: hub, HubID: "hub-1"})
+
+		var (
+			mu          sync.Mutex
+			hookCalled  bool
+			hookHasDL   bool
+			hookDL      time.Time
+			hookErrPre  error
+			hookErrPost error
+		)
+		t.Cleanup(telemetry.SetOutboxPendingStatHookForTest(func(ctx context.Context, _ string) error {
+			dl, ok := ctx.Deadline()
+			errPre := ctx.Err()
+			var errPost error
+			select {
+			case <-time.After(20 * time.Millisecond):
+			case <-ctx.Done():
+				errPost = ctx.Err()
+			}
+			mu.Lock()
+			hookCalled = true
+			hookHasDL = ok
+			hookDL = dl
+			hookErrPre = errPre
+			hookErrPost = errPost
+			mu.Unlock()
+			return errPost
+		}))
+
+		parentCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		parentDL, _ := parentCtx.Deadline()
+
+		rep := eng.Harvest(parentCtx, Target{
+			AgentID:      "agent-1",
+			RunID:        "run-1",
+			Harness:      "claude",
+			HomeDir:      homeDir,
+			RuntimeName:  "docker",
+			HomeReadable: true,
+		}, TriggerPreDelete)
+
+		mu.Lock()
+		called, hasDL, dl, errPre, errPost := hookCalled, hookHasDL, hookDL, hookErrPre, hookErrPost
+		mu.Unlock()
+
+		if !called {
+			t.Fatalf("post-attempt usage stat hook was never called (reserve missing? report=%+v)", rep)
+		}
+		if errPre != nil || errPost != nil {
+			t.Fatalf("post-attempt stat saw expired ctx within reserve: pre=%v post=%v (report=%+v)", errPre, errPost, rep)
+		}
+		if !hasDL || dl.After(parentDL) {
+			t.Fatalf("post-attempt accounting deadline %v (hasDL=%v) exceeded parentDL %v", dl, hasDL, parentDL)
+		}
+		if rep.PendingUnknown || rep.PendingBytes != wantPendingBytes {
+			t.Fatalf("trajectory post-attempt accounting failed within reserve: PendingBytes=%d (want %d) PendingUnknown=%v",
+				rep.PendingBytes, wantPendingBytes, rep.PendingUnknown)
+		}
+		if rep.UsageEventsPending != 1 {
+			t.Fatalf("UsageEventsPending = %d, want 1 (report=%+v)", rep.UsageEventsPending, rep)
+		}
+	})
+
+	t.Run("slow_post_attempt_stat_bounded_by_parent_deadline", func(t *testing.T) {
+		homeDir, _ := seedPendingHome(t)
+		hub := &blockingPrepareHub{fakeHub: newFakeHub()}
+		eng := New(Config{Hub: hub, HubID: "hub-1"})
+
+		errSafetyTimeout := errors.New("blocking stat did not observe parent deadline")
+		var (
+			mu         sync.Mutex
+			hookCalled bool
+			hookHasDL  bool
+			hookDL     time.Time
+			hookErr    error
+		)
+		t.Cleanup(telemetry.SetOutboxPendingStatHookForTest(func(ctx context.Context, _ string) error {
+			dl, ok := ctx.Deadline()
+			var err error
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-time.After(1500 * time.Millisecond):
+				err = errSafetyTimeout
+			}
+			mu.Lock()
+			hookCalled = true
+			hookHasDL = ok
+			hookDL = dl
+			hookErr = err
+			mu.Unlock()
+			return err
+		}))
+
+		parentCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer cancel()
+		parentDL, _ := parentCtx.Deadline()
+
+		start := time.Now()
+		rep := eng.Harvest(parentCtx, Target{
+			AgentID:      "agent-1",
+			RunID:        "run-1",
+			Harness:      "claude",
+			HomeDir:      homeDir,
+			RuntimeName:  "docker",
+			HomeReadable: true,
+		}, TriggerPreDelete)
+		elapsed := time.Since(start)
+
+		mu.Lock()
+		called, hasDL, dl, err := hookCalled, hookHasDL, hookDL, hookErr
+		mu.Unlock()
+
+		if !called {
+			t.Fatalf("blocking-stat hook was never called (report=%+v)", rep)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("blocking-stat hook err = %v, want context.DeadlineExceeded", err)
+		}
+		if !hasDL || dl.After(parentDL) {
+			t.Fatalf("post-attempt accounting deadline %v (hasDL=%v) exceeded parentDL %v", dl, hasDL, parentDL)
+		}
+		if elapsed > 900*time.Millisecond {
+			t.Fatalf("Harvest took %v with 250ms parent deadline; expected cap well below 2s outboxAccountingTimeout", elapsed)
+		}
+	})
+}

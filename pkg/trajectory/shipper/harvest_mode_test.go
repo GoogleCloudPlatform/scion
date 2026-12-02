@@ -450,7 +450,9 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 		if err := os.Remove(lockPath); err != nil {
 			t.Fatalf("remove lock: %v", err)
 		}
-		if err := unix.Mknod(lockPath, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+		// Unopenable char device 511:0 (no driver; open() fails with ENXIO)
+		// proves O_PATH+fstat refuses the inode before calling open().
+		if err := unix.Mknod(lockPath, unix.S_IFCHR|0o600, int(unix.Mkdev(511, 0))); err != nil {
 			t.Fatalf("mknod state.lock: %v", err)
 		}
 
@@ -466,8 +468,8 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 			t.Fatalf("New harvest: %v", err)
 		}
 		_, err = sh.RunRound(context.Background(), RoundOptions{Final: true, Reason: "test"})
-		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
-			t.Fatalf("expected non-regular refusal for char device at state.lock, got %v", err)
+		if err == nil || errors.Is(err, unix.ENXIO) || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("expected non-regular refusal (without ENXIO open) for char device at state.lock, got %v", err)
 		}
 	})
 
@@ -491,7 +493,9 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 		if err := os.Remove(sessPath); err != nil {
 			t.Fatalf("remove artifact: %v", err)
 		}
-		if err := unix.Mknod(sessPath, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+		// Unopenable char device 511:0 (no driver; open() fails with ENXIO)
+		// proves O_PATH+fstat refuses the inode before calling open().
+		if err := unix.Mknod(sessPath, unix.S_IFCHR|0o600, int(unix.Mkdev(511, 0))); err != nil {
 			t.Fatalf("mknod artifact: %v", err)
 		}
 
@@ -511,8 +515,8 @@ func TestShipper_RefusesCharDeviceWithoutOpening(t *testing.T) {
 			t.Fatalf("RunRound: %v", err)
 		}
 		artErr := res.ArtifactErrors[".claude/projects/p/s.jsonl"]
-		if artErr == nil || !strings.Contains(artErr.Error(), "not a regular file") {
-			t.Fatalf("expected non-regular refusal for char device artifact, got %v", artErr)
+		if artErr == nil || errors.Is(artErr, unix.ENXIO) || !strings.Contains(artErr.Error(), "not a regular file") {
+			t.Fatalf("expected non-regular refusal (without ENXIO open) for char device artifact, got %v", artErr)
 		}
 	})
 }

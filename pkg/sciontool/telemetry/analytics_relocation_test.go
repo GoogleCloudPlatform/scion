@@ -475,6 +475,109 @@ func TestRelocationDualRunHubOutboxRequiresConfirm(t *testing.T) {
 	}
 }
 
+// TestRelocationDualRunSecondaryReResolveBackoff pins the exponential backoff
+// (1s .. 5m) and recovery reset when the secondary Hub outbox's confirmation
+// re-resolve fails in dual-run mode.
+func TestRelocationDualRunSecondaryReResolveBackoff(t *testing.T) {
+	gcpOutbox := testOutbox(t) // unpinned fresh primary
+	hubOutbox := testOutbox(t)
+	if _, err := hubOutbox.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev := draftFor("agent-A", "rid1:dual-backoff", outboxTestTS)
+	ev.RunID = "run-A"
+	mustAppend(t, hubOutbox, ev, AppendWritten)
+	if _, err := hubOutbox.finalize(context.Background(), "hub-A"); err != nil {
+		t.Fatal(err)
+	}
+
+	var resolveCalls int
+	var resolveErr error
+	resolveHub := "hub-B"
+	resolve := func(context.Context) (string, error) {
+		resolveCalls++
+		if resolveErr != nil {
+			return "", resolveErr
+		}
+		return resolveHub, nil
+	}
+
+	sink := NewHubUsageSink(hubOutbox, HubUsageSinkConfig{
+		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		},
+		RunID: "run-B",
+	})
+	d := NewDualAnalyticsDrainer(gcpOutbox, (&capture{}).send, sink, resolve)
+	clock := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return clock }
+
+	// Tick 1: primary pins to hub-B; secondary enters 5-minute confirmation.
+	d.RunOnce(context.Background())
+	if resolveCalls != 1 {
+		t.Fatalf("initial resolveCalls = %d, want 1", resolveCalls)
+	}
+	if d.hubPinConfirmed {
+		t.Fatal("hubPinConfirmed should be false while awaiting 5-minute confirmation")
+	}
+
+	// Advance past 5-minute confirmation window and inject resolve failures.
+	// Expected backoff sequence: 1s, 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 300s (capped), 300s.
+	clock = clock.Add(analyticsRelocationConfirm)
+	resolveErr = errors.New("transient healthz timeout")
+
+	wantBackoffs := []time.Duration{
+		1 * time.Second,
+		2 * time.Second,
+		4 * time.Second,
+		8 * time.Second,
+		16 * time.Second,
+		32 * time.Second,
+		64 * time.Second,
+		128 * time.Second,
+		256 * time.Second,
+		5 * time.Minute, // capped at analyticsBackoffMax
+		5 * time.Minute, // remains capped on subsequent failures
+	}
+	for i, wantBackoff := range wantBackoffs {
+		before := resolveCalls
+		d.RunOnce(context.Background())
+		if resolveCalls != before+1 {
+			t.Fatalf("failure %d: resolveCalls = %d, want %d", i+1, resolveCalls, before+1)
+		}
+		if d.hubResolveBackoff != wantBackoff {
+			t.Fatalf("failure %d: hubResolveBackoff = %v, want %v", i+1, d.hubResolveBackoff, wantBackoff)
+		}
+
+		// Calling RunOnce 1ms before backoff elapses must NOT invoke resolve.
+		clock = clock.Add(wantBackoff - time.Millisecond)
+		d.RunOnce(context.Background())
+		if resolveCalls != before+1 {
+			t.Fatalf("failure %d (before backoff %v elapsed): resolveCalls = %d, want %d", i+1, wantBackoff, resolveCalls, before+1)
+		}
+
+		// Advance the final 1ms so the next iteration is due.
+		clock = clock.Add(time.Millisecond)
+	}
+
+	// Clear the error: the next due tick succeeds, resets backoff, and relocates hubOutbox.
+	resolveErr = nil
+	before := resolveCalls
+	d.RunOnce(context.Background())
+	if resolveCalls != before+1 {
+		t.Fatalf("recovery: resolveCalls = %d, want %d", resolveCalls, before+1)
+	}
+	if d.hubResolveBackoff != 0 {
+		t.Fatalf("recovery: hubResolveBackoff = %v, want 0", d.hubResolveBackoff)
+	}
+	if !d.hubPinConfirmed {
+		t.Fatal("recovery: hubPinConfirmed = false, want true")
+	}
+	if l := ledger(t, hubOutbox); l.PinnedHubID != "hub-B" || l.RelocatedUndelivered != 1 || l.RelocatedHubCount != 1 {
+		t.Fatalf("hubOutbox after recovery = %+v, want pin=hub-B undelivered=1 hubs=1", l)
+	}
+}
+
 // TestRelocationParkedErrorDoesNotBlockActiveDrain verifies O2: a local error
 // confined to a parked directory does not prevent the active outbox from
 // draining new-period usage events.
@@ -671,6 +774,13 @@ func TestRelocationParkedCountReadErrorSkipsCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parkDir removed despite read error: %v", err)
 	}
+	// Verify both that the unreadable data file survived AND that removable
+	// bookkeeping (hub_id) was not deleted — otherwise a mutant that drops the
+	// countErr guard in cleanupParkedUnit would still leave finalizing-* intact
+	// via file classification while silently deleting hub_id.
+	if _, err := os.Stat(filepath.Join(parkDir, "hub_id")); err != nil {
+		t.Fatalf("removable bookkeeping hub_id was deleted despite countErr: %v", err)
+	}
 	foundData := false
 	for _, e := range entries {
 		if e.Name() == "staging.jsonl" || (len(e.Name()) > 11 && e.Name()[:11] == "finalizing-") {
@@ -681,6 +791,39 @@ func TestRelocationParkedCountReadErrorSkipsCleanup(t *testing.T) {
 	if !foundData {
 		t.Fatalf("unreadable parked data file was deleted; entries=%v", entries)
 	}
+
+	// Direct cleanupParkedUnit check without po.finalize masking the returned error:
+	// an unreadable ready-1.jsonl must cause cleanupParkedUnit itself to return
+	// countErr and leave removable bookkeeping (hub_id) untouched.
+	t.Run("direct_cleanupParkedUnit_propagates_countErr", func(t *testing.T) {
+		o2 := testOutbox(t)
+		if _, err := o2.PinHubID("hub-A"); err != nil {
+			t.Fatal(err)
+		}
+		parkDir2 := filepath.Join(o2.Dir(), "relocated", "hub-A")
+		if err := os.MkdirAll(parkDir2, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(parkDir2, "hub_id"), []byte("hub-A"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		readyPath := filepath.Join(parkDir2, "ready-1.jsonl")
+		if err := os.WriteFile(readyPath, []byte("{\"event_id\":\"keep\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(readyPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(readyPath, 0o600) })
+
+		po := newOutboxHandle(parkDir2, o2.owner)
+		if err := o2.cleanupParkedUnit(po, parkDir2, parkDir2); err == nil {
+			t.Fatal("cleanupParkedUnit with unreadable ready-1.jsonl = nil, want countErr")
+		}
+		if _, err := os.Stat(filepath.Join(parkDir2, "hub_id")); err != nil {
+			t.Fatalf("removable bookkeeping hub_id was deleted despite countErr: %v", err)
+		}
+	})
 }
 
 // TestRelocationPeriodDirsSortedNumerically verifies round-2 O3: period-2 is
