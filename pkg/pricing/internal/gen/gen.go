@@ -34,9 +34,10 @@ type Options struct {
 	CommitSHA   string
 	RetrievedAt string
 	// Previous, when non-nil, preserves effective-dated price history: unchanged
-	// rows stay byte-identical, changed rows close the prior open row at
+	// rows stay byte-identical; changed rows close the prior open row at
 	// TransitionAt (default RetrievedAt + "T00:00:00Z") and append a new open
-	// row, and models dropped by LiteLLM stay open.
+	// row; a tier/threshold dropped from a model that LiteLLM still lists is
+	// closed at TransitionAt; models absent entirely from LiteLLM stay open.
 	Previous *pricing.Catalog
 	// TransitionAt is the optional RFC3339 UTC timestamp used when closing prior
 	// open rows and opening changed rows against Previous. Ignored when Previous
@@ -83,6 +84,12 @@ var DefaultProviderRules = []ProviderRule{
 	},
 	{
 		LiteLLMProvider:   "vertex_ai",
+		CanonicalProvider: "vertex_ai",
+		StripPrefix:       "vertex_ai/",
+		ModelPrefixes:     []string{"gemini-"},
+	},
+	{
+		LiteLLMProvider:   "vertex_ai-language-models",
 		CanonicalProvider: "vertex_ai",
 		StripPrefix:       "vertex_ai/",
 		ModelPrefixes:     []string{"gemini-"},
@@ -330,11 +337,6 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 		}
 		prices = append(prices, rows...)
 
-		// Emit [1m] alias for 1M-context Claude models (e.g. claude-opus-4-6[1m]).
-		if strings.HasPrefix(canon, "claude-") && maxInputTokens(cand.fields) >= 1_000_000 {
-			aliases[canon+"[1m]"] = canon
-		}
-
 		// Emit dot-versioned Claude alias (e.g. claude-haiku-4.5 -> claude-haiku-4-5).
 		if m := claudeDashVersionPattern.FindStringSubmatch(canon); m != nil {
 			dotAlias := m[1] + "." + m[2]
@@ -400,6 +402,7 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 			License:     LiteLLMLicense,
 			Attribution: LiteLLMAttribution,
 		},
+		Normalization:     pricing.DefaultNormalizationRules(),
 		Prices:            prices,
 		ModelAliases:      aliases,
 		UnpriceableModels: unpriceable,
@@ -583,6 +586,7 @@ func mergeWithPrevious(
 	transitionTime time.Time,
 ) ([]pricing.PriceRow, map[string]string, error) {
 	nextBySeries := make(map[seriesKey]pricing.PriceRow, len(nextRows))
+	nextModels := make(map[string]bool, len(nextRows))
 	for _, r := range nextRows {
 		k := seriesKey{
 			modelKey:  r.ModelKey,
@@ -591,6 +595,7 @@ func mergeWithPrevious(
 			priority:  r.Priority,
 		}
 		nextBySeries[k] = r
+		nextModels[r.ModelKey] = true
 	}
 
 	merged := make([]pricing.PriceRow, 0, len(prev.Prices)+len(nextRows))
@@ -612,8 +617,26 @@ func mergeWithPrevious(
 
 		nr, existsInNext := nextBySeries[k]
 		if !existsInNext {
-			// Models/tiers dropped by LiteLLM stay open to avoid unpricing history.
-			merged = append(merged, cloneRow(pr))
+			if !nextModels[pr.ModelKey] {
+				// Whole model absent from LiteLLM: stay open to avoid unpricing history.
+				merged = append(merged, cloneRow(pr))
+				continue
+			}
+			// Model is still listed by LiteLLM, but this tier/threshold was dropped:
+			// close the prior open row at transitionAt so future calls do not keep
+			// matching a withdrawn surcharge or service tier.
+			prevFrom, err := time.Parse(time.RFC3339, pr.EffectiveFrom)
+			if err != nil {
+				return nil, nil, fmt.Errorf("pricinggen: parse previous effective_from %q for %s: %w", pr.EffectiveFrom, pr.ModelKey, err)
+			}
+			if !transitionTime.After(prevFrom) {
+				return nil, nil, fmt.Errorf("pricinggen: transition_at %q must be after prior effective_from %q for (%s, tier=%s, threshold=%d)",
+					transitionAt, pr.EffectiveFrom, pr.ModelKey, pr.ServiceTier, pr.ContextTierThresholdTokens)
+			}
+			closed := cloneRow(pr)
+			effTo := transitionAt
+			closed.EffectiveTo = &effTo
+			merged = append(merged, closed)
 			continue
 		}
 
@@ -713,20 +736,4 @@ func cloneStrPtr(p *string) *string {
 	}
 	v := *p
 	return &v
-}
-
-func maxInputTokens(fields map[string]any) int64 {
-	raw, ok := fields["max_input_tokens"]
-	if !ok || raw == nil {
-		return 0
-	}
-	num, ok := raw.(json.Number)
-	if !ok {
-		return 0
-	}
-	n, err := num.Int64()
-	if err != nil {
-		return 0
-	}
-	return n
 }

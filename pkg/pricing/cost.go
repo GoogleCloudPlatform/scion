@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"math"
 	"math/big"
 	"strings"
 	"time"
@@ -90,6 +91,7 @@ type tokenBreakdown struct {
 	summable       int64
 	contextTotal   *int64
 	negativeTokens bool
+	overflow       bool
 }
 
 // Price computes the exact cost of a single usage observation implementing the
@@ -110,6 +112,14 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 			SummableTokens: tb.summable,
 			UnpricedTokens: tb.summable,
 			UnpricedReason: "negative_tokens",
+		}
+	}
+	if tb.overflow {
+		return PricedUsage{
+			CostSource:     CostSourceUnpriced,
+			SummableTokens: math.MaxInt64,
+			UnpricedTokens: math.MaxInt64,
+			UnpricedReason: "token_count_overflow",
 		}
 	}
 
@@ -229,7 +239,11 @@ func AggregateGroup(items []PricedUsage) GroupCost {
 		}
 		if item.SummableTokens > 0 {
 			unpricedRows++
-			unpricedTokens += item.SummableTokens
+			if sum, ok := addInt64Checked(unpricedTokens, item.SummableTokens); ok {
+				unpricedTokens = sum
+			} else {
+				unpricedTokens = math.MaxInt64
+			}
 		}
 	}
 
@@ -353,17 +367,42 @@ func extractTokens(u UsageInput) tokenBreakdown {
 		cacheWriteTotal = tb.cacheWrite1h
 	}
 
-	tb.summable = tb.input + tb.output + tb.cacheRead + cacheWriteTotal
+	sum, ok := addInt64Checked(tb.input, tb.output)
+	if ok {
+		sum, ok = addInt64Checked(sum, tb.cacheRead)
+	}
+	if ok {
+		sum, ok = addInt64Checked(sum, cacheWriteTotal)
+	}
+	if !ok {
+		tb.overflow = true
+		return tb
+	}
+	tb.summable = sum
 
 	if u.ContextInputTotal != nil {
 		v := *u.ContextInputTotal
 		tb.contextTotal = &v
 	} else if u.Input != nil || u.CacheRead != nil || u.CacheWrite != nil || u.CacheWrite1h != nil {
-		v := tb.input + tb.cacheRead + cacheWriteTotal
-		tb.contextTotal = &v
+		ctxSum, ok := addInt64Checked(tb.input, tb.cacheRead)
+		if ok {
+			ctxSum, ok = addInt64Checked(ctxSum, cacheWriteTotal)
+		}
+		if !ok {
+			tb.overflow = true
+			return tb
+		}
+		tb.contextTotal = &ctxSum
 	}
 
 	return tb
+}
+
+func addInt64Checked(a, b int64) (int64, bool) {
+	if b > 0 && a > math.MaxInt64-b {
+		return 0, false
+	}
+	return a + b, true
 }
 
 func tokenCost(tokens int64, ratePer1M *big.Rat, speedMultiplier *big.Rat) *big.Rat {

@@ -23,20 +23,6 @@ const (
 	LookupStatusNotFound LookupStatus = "not_found"
 )
 
-// firstPartyPrefixes are stripped during fallback model normalization when a
-// harness reports a provider-qualified model ID (e.g. "google/gemini-3.5-flash"
-// or "anthropic/claude-opus-4-6"). Reseller prefixes (e.g. "bedrock/", "azure/")
-// are intentionally NOT in this list.
-var firstPartyPrefixes = []string{
-	"anthropic/",
-	"openai/",
-	"gemini/",
-	"google/",
-	"vertex_ai/",
-	"xai/",
-	"meta/",
-}
-
 // LookupRequest specifies the lookup key for effective-dated pricing resolution.
 type LookupRequest struct {
 	// Model is the raw model string from a usage record (may include aliases,
@@ -103,11 +89,15 @@ type compiledRow struct {
 
 // Resolver performs effective-dated, context-tiered, priority-aware pricing
 // lookups and cost calculations over an immutable Catalog plus optional
-// operator overrides and aliases.
+// operator overrides and aliases. All model and service-tier normalization
+// rules are read directly from catalog.Normalization.
 type Resolver struct {
-	rowsByModel map[string][]compiledRow
-	aliases     map[string]string
-	unpriceable map[string]struct{}
+	rowsByModel         map[string][]compiledRow
+	aliases             map[string]string
+	unpriceable         map[string]struct{}
+	stripPrefixes       []string
+	stripSuffixes       []string
+	serviceTierSynonyms map[string]string
 }
 
 // NewDefaultResolver constructs a Resolver over the embedded catalog.json.
@@ -187,10 +177,24 @@ func NewResolver(catalog *Catalog, opts ...ResolverOption) (*Resolver, error) {
 		aliases[nk] = nv
 	}
 
+	stripPrefixes := make([]string, len(catalog.Normalization.StripProviderPrefixes))
+	copy(stripPrefixes, catalog.Normalization.StripProviderPrefixes)
+
+	stripSuffixes := make([]string, len(catalog.Normalization.StripSuffixes))
+	copy(stripSuffixes, catalog.Normalization.StripSuffixes)
+
+	tierSynonyms := make(map[string]string, len(catalog.Normalization.ServiceTierSynonyms))
+	for k, v := range catalog.Normalization.ServiceTierSynonyms {
+		tierSynonyms[k] = v
+	}
+
 	return &Resolver{
-		rowsByModel: rowsByModel,
-		aliases:     aliases,
-		unpriceable: unpriceable,
+		rowsByModel:         rowsByModel,
+		aliases:             aliases,
+		unpriceable:         unpriceable,
+		stripPrefixes:       stripPrefixes,
+		stripSuffixes:       stripSuffixes,
+		serviceTierSynonyms: tierSynonyms,
 	}, nil
 }
 
@@ -211,7 +215,7 @@ func (r *Resolver) lookupCompiled(req LookupRequest, minPriority, maxPriority in
 		}, nil
 	}
 
-	tier := normalizeServiceTier(req.ServiceTier)
+	tier := r.normalizeServiceTier(req.ServiceTier)
 	candidates := r.rowsByModel[canonical]
 
 	var best *compiledRow
@@ -323,22 +327,26 @@ func (r *Resolver) resolveModel(raw string) (string, LookupStatus) {
 		return canonical, status
 	}
 
-	// Try stripping [1m] suffix.
-	if stripped, had1M := strings.CutSuffix(norm, "[1m]"); had1M {
-		if canonical, status, ok := r.tryResolveExact(stripped); ok {
-			return canonical, status
+	// Try stripping catalog-declared suffixes (e.g. "[1m]").
+	for _, suf := range r.stripSuffixes {
+		if stripped, ok := strings.CutSuffix(norm, suf); ok {
+			if canonical, status, found := r.tryResolveExact(stripped); found {
+				return canonical, status
+			}
 		}
 	}
 
-	// Try stripping first-party provider prefix (and optional [1m] suffix).
-	for _, p := range firstPartyPrefixes {
+	// Try stripping catalog-declared first-party provider prefixes (and optional suffixes).
+	for _, p := range r.stripPrefixes {
 		if after, ok := strings.CutPrefix(norm, p); ok {
 			if canonical, status, found := r.tryResolveExact(after); found {
 				return canonical, status
 			}
-			if stripped, had1M := strings.CutSuffix(after, "[1m]"); had1M {
-				if canonical, status, found := r.tryResolveExact(stripped); found {
-					return canonical, status
+			for _, suf := range r.stripSuffixes {
+				if stripped, hasSuf := strings.CutSuffix(after, suf); hasSuf {
+					if canonical, status, found := r.tryResolveExact(stripped); found {
+						return canonical, status
+					}
 				}
 			}
 		}
@@ -362,9 +370,12 @@ func (r *Resolver) tryResolveExact(name string) (string, LookupStatus, bool) {
 	return "", LookupStatusNotFound, false
 }
 
-func normalizeServiceTier(tier string) string {
+func (r *Resolver) normalizeServiceTier(tier string) string {
 	t := strings.ToLower(strings.TrimSpace(tier))
-	if t == "" || t == "standard" {
+	if mapped, ok := r.serviceTierSynonyms[t]; ok {
+		return mapped
+	}
+	if t == "" {
 		return ServiceTierDefault
 	}
 	return t

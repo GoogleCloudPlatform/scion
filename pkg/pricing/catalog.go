@@ -35,11 +35,51 @@ const (
 
 // Catalog is the checked-in effective-dated pricing catalog (design §5.6 item 4).
 type Catalog struct {
-	SchemaVersion     int               `json:"schema_version"`
-	Source            CatalogSource     `json:"source"`
-	Prices            []PriceRow        `json:"prices"`
-	ModelAliases      map[string]string `json:"model_aliases"`
-	UnpriceableModels []string          `json:"unpriceable_models"`
+	SchemaVersion     int                `json:"schema_version"`
+	Source            CatalogSource      `json:"source"`
+	Normalization     NormalizationRules `json:"normalization"`
+	Prices            []PriceRow         `json:"prices"`
+	ModelAliases      map[string]string  `json:"model_aliases"`
+	UnpriceableModels []string           `json:"unpriceable_models"`
+}
+
+// NormalizationRules exports the model and service-tier normalization rules
+// consumed by both the Go Resolver and downstream BigQuery SQL views so both
+// share a single data-driven source of truth.
+type NormalizationRules struct {
+	// StripProviderPrefixes lists first-party provider prefixes (each ending in
+	// "/") stripped during fallback model resolution. Reseller prefixes (e.g.
+	// "bedrock/", "azure/") must never appear here.
+	StripProviderPrefixes []string `json:"strip_provider_prefixes"`
+	// StripSuffixes lists model suffixes (e.g. "[1m]") stripped during fallback
+	// model resolution.
+	StripSuffixes []string `json:"strip_suffixes"`
+	// ServiceTierSynonyms maps raw service_tier strings (e.g. "", "standard")
+	// to their canonical service_tier value (e.g. "default").
+	ServiceTierSynonyms map[string]string `json:"service_tier_synonyms"`
+}
+
+// DefaultNormalizationRules returns a fresh copy of the canonical normalization
+// rules emitted into catalog.json.
+func DefaultNormalizationRules() NormalizationRules {
+	return NormalizationRules{
+		StripProviderPrefixes: []string{
+			"anthropic/",
+			"gemini/",
+			"google/",
+			"meta/",
+			"openai/",
+			"vertex_ai/",
+			"xai/",
+		},
+		StripSuffixes: []string{
+			"[1m]",
+		},
+		ServiceTierSynonyms: map[string]string{
+			"":         ServiceTierDefault,
+			"standard": ServiceTierDefault,
+		},
+	}
 }
 
 // CatalogSource records provenance and license attribution for the catalog snapshot.
@@ -108,6 +148,9 @@ func (c *Catalog) Validate() error {
 	}
 	if strings.TrimSpace(c.Source.License) == "" {
 		return errors.New("pricing: source.license is required")
+	}
+	if err := validateNormalizationRules(c.Normalization); err != nil {
+		return err
 	}
 
 	type rangeKey struct {
@@ -287,4 +330,41 @@ func validateNonNegativeRate(field, val string) error {
 
 func normalizeModelKey(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func validateNormalizationRules(n NormalizationRules) error {
+	seenPrefix := make(map[string]struct{}, len(n.StripProviderPrefixes))
+	for i, p := range n.StripProviderPrefixes {
+		norm := normalizeModelKey(p)
+		if norm == "" || norm != p || !strings.HasSuffix(p, "/") {
+			return fmt.Errorf("pricing: normalization.strip_provider_prefixes[%d] %q must be lowercase, trimmed, and end with '/'", i, p)
+		}
+		if _, dup := seenPrefix[p]; dup {
+			return fmt.Errorf("pricing: duplicate normalization.strip_provider_prefixes entry %q", p)
+		}
+		seenPrefix[p] = struct{}{}
+	}
+
+	seenSuffix := make(map[string]struct{}, len(n.StripSuffixes))
+	for i, s := range n.StripSuffixes {
+		norm := normalizeModelKey(s)
+		if norm == "" || norm != s {
+			return fmt.Errorf("pricing: normalization.strip_suffixes[%d] %q must be non-empty, lowercase, and trimmed", i, s)
+		}
+		if _, dup := seenSuffix[s]; dup {
+			return fmt.Errorf("pricing: duplicate normalization.strip_suffixes entry %q", s)
+		}
+		seenSuffix[s] = struct{}{}
+	}
+
+	for raw, canon := range n.ServiceTierSynonyms {
+		if raw != normalizeModelKey(raw) {
+			return fmt.Errorf("pricing: normalization.service_tier_synonyms key %q must be lowercase and trimmed", raw)
+		}
+		normCanon := normalizeModelKey(canon)
+		if normCanon == "" || normCanon != canon {
+			return fmt.Errorf("pricing: normalization.service_tier_synonyms[%q] target %q must be non-empty, lowercase, and trimmed", raw, canon)
+		}
+	}
+	return nil
 }

@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"math"
 	"math/big"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ func testCatalog() *Catalog {
 			License:     "MIT",
 			Attribution: "test",
 		},
+		Normalization: DefaultNormalizationRules(),
 		Prices: []PriceRow{
 			// Effective-dated model with old and new rates + 200k context tier.
 			{
@@ -516,6 +518,135 @@ func TestResolver_Price_AggregatedMultiCallOnTieredModel(t *testing.T) {
 	})
 	if negCalls.CostSource != CostSourceUnpriced || negCalls.UnpricedReason != "negative_calls" {
 		t.Fatalf("negative calls = (%s, %q), want (unpriced, negative_calls)", negCalls.CostSource, negCalls.UnpricedReason)
+	}
+
+	// O1: Override with a context tier + aggregated multi-call without context -> unpriced.
+	tieredOverrides := []PriceRow{
+		{
+			ModelKey:                   "model-nocache",
+			Provider:                   "openai",
+			ServiceTier:                ServiceTierDefault,
+			ContextTierThresholdTokens: 0,
+			EffectiveFrom:              "2026-01-01T00:00:00Z",
+			InputPer1M:                 "1",
+			OutputPer1M:                "2",
+			PricingSource:              PricingSourceOverride,
+			Priority:                   PriorityOverride,
+		},
+		{
+			ModelKey:                   "model-nocache",
+			Provider:                   "openai",
+			ServiceTier:                ServiceTierDefault,
+			ContextTierThresholdTokens: 200000,
+			EffectiveFrom:              "2026-01-01T00:00:00Z",
+			InputPer1M:                 "2",
+			OutputPer1M:                "4",
+			PricingSource:              PricingSourceOverride,
+			Priority:                   PriorityOverride,
+		},
+	}
+	resTieredOv, err := NewResolver(testCatalog(), WithOverrides(tieredOverrides))
+	if err != nil {
+		t.Fatalf("NewResolver tiered overrides: %v", err)
+	}
+	aggOv := resTieredOv.Price(UsageInput{
+		Model:   "model-nocache",
+		EventTS: at,
+		Calls:   5,
+		Input:   int64Ptr(300_000),
+		Output:  int64Ptr(10_000),
+	})
+	if aggOv.CostSource != CostSourceUnpriced || aggOv.UnpricedReason != "aggregated_calls_on_tiered_model" {
+		t.Fatalf("aggregated tiered override = (%s, %q), want (unpriced, aggregated_calls_on_tiered_model)", aggOv.CostSource, aggOv.UnpricedReason)
+	}
+
+	// O1: Reported USD cost on a tiered catalog model with aggregated calls keeps
+	// the reported total but leaves the category breakdown nil.
+	aggReported := res.Price(UsageInput{
+		Model:                "model-a",
+		EventTS:              at,
+		Calls:                5,
+		Input:                int64Ptr(300_000),
+		Output:               int64Ptr(10_000),
+		ReportedCostMicros:   int64Ptr(5_000_000),
+		ReportedCostCurrency: "USD",
+	})
+	if aggReported.CostSource != CostSourceReported || ratStr(aggReported.TotalCostUSD) != "5" {
+		t.Fatalf("aggregated reported = (%s, %v), want (reported, 5)", aggReported.CostSource, aggReported.TotalCostUSD)
+	}
+	if aggReported.InputCostUSD != nil || aggReported.OutputCostUSD != nil || aggReported.CacheReadCostUSD != nil || aggReported.CacheSavingsUSD != nil {
+		t.Errorf("aggregated reported must leave category breakdown nil, got in=%v out=%v cr=%v sav=%v",
+			aggReported.InputCostUSD, aggReported.OutputCostUSD, aggReported.CacheReadCostUSD, aggReported.CacheSavingsUSD)
+	}
+}
+
+func TestResolver_NormalizationDrivenByCatalogData(t *testing.T) {
+	at := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+
+	// With DefaultNormalizationRules (no [1m] alias on model-nocache):
+	resWithNorm, err := NewResolver(testCatalog())
+	if err != nil {
+		t.Fatalf("NewResolver with normalization: %v", err)
+	}
+	if got := resWithNorm.Lookup(LookupRequest{Model: "model-nocache[1m]", At: at}); got.Status != LookupStatusMatched {
+		t.Errorf("model-nocache[1m] with StripSuffixes = %s, want matched", got.Status)
+	}
+	if got := resWithNorm.Lookup(LookupRequest{Model: "google/model-nocache", At: at}); got.Status != LookupStatusMatched {
+		t.Errorf("google/model-nocache with StripProviderPrefixes = %s, want matched", got.Status)
+	}
+	if got := resWithNorm.Lookup(LookupRequest{Model: "model-nocache", ServiceTier: "standard", At: at}); got.Status != LookupStatusMatched {
+		t.Errorf("service_tier=standard with ServiceTierSynonyms = %s, want matched", got.Status)
+	}
+
+	// With empty NormalizationRules: none of those fallback rules apply, proving
+	// Resolver reads normalization solely from catalog.Normalization.
+	catNoNorm := testCatalog()
+	catNoNorm.Normalization = NormalizationRules{}
+	resNoNorm, err := NewResolver(catNoNorm)
+	if err != nil {
+		t.Fatalf("NewResolver without normalization: %v", err)
+	}
+	if got := resNoNorm.Lookup(LookupRequest{Model: "model-nocache[1m]", At: at}); got.Status != LookupStatusNotFound {
+		t.Errorf("model-nocache[1m] without StripSuffixes = %s, want not_found", got.Status)
+	}
+	if got := resNoNorm.Lookup(LookupRequest{Model: "google/model-nocache", At: at}); got.Status != LookupStatusNotFound {
+		t.Errorf("google/model-nocache without StripProviderPrefixes = %s, want not_found", got.Status)
+	}
+	if got := resNoNorm.Lookup(LookupRequest{Model: "model-nocache", ServiceTier: "standard", At: at}); got.Status != LookupStatusNotFound {
+		t.Errorf("service_tier=standard without ServiceTierSynonyms = %s, want not_found", got.Status)
+	}
+}
+
+func TestResolver_Price_TokenCountOverflow(t *testing.T) {
+	res, err := NewResolver(testCatalog())
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	at := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+
+	overflow := res.Price(UsageInput{
+		Model:   "model-nocache",
+		EventTS: at,
+		Input:   int64Ptr(math.MaxInt64),
+		Output:  int64Ptr(1),
+	})
+	if overflow.CostSource != CostSourceUnpriced || overflow.UnpricedReason != "token_count_overflow" || overflow.TotalCostUSD != nil {
+		t.Fatalf("overflow = (%s, %q, %v), want (unpriced, token_count_overflow, nil)",
+			overflow.CostSource, overflow.UnpricedReason, overflow.TotalCostUSD)
+	}
+	if overflow.SummableTokens <= 0 {
+		t.Fatalf("overflow SummableTokens = %d, want > 0 so it poisons AggregateGroup", overflow.SummableTokens)
+	}
+
+	priced := res.Price(UsageInput{
+		Model:   "model-nocache",
+		EventTS: at,
+		Input:   int64Ptr(1_000_000),
+	})
+	group := AggregateGroup([]PricedUsage{priced, overflow})
+	if group.TotalCostUSD != nil || group.UnpricedRows != 1 {
+		t.Fatalf("group with overflow row = (total=%v, unpricedRows=%d), want (nil, 1)",
+			group.TotalCostUSD, group.UnpricedRows)
 	}
 }
 

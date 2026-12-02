@@ -125,6 +125,16 @@ func TestGenerate_SyntheticFixture(t *testing.T) {
 			g20.CacheReadPer1M, g20.CacheWrite5mPer1M, g20.CacheWrite1hPer1M)
 	}
 
+	// 3b. vertex_ai-language-models supplies Vertex-only Gemini previews (lower precedence).
+	g25Prev, ok := byKey[rowKey{"gemini-2.5-flash-preview-09-2025", "default", 0}]
+	if !ok {
+		t.Fatal("missing vertex_ai-language-models gemini-2.5-flash-preview-09-2025 row")
+	}
+	if g25Prev.Provider != "vertex_ai" || g25Prev.InputPer1M != "0.3" || g25Prev.OutputPer1M != "2.5" {
+		t.Errorf("gemini-2.5-flash-preview-09-2025 = (%s, %s/%s), want (vertex_ai, 0.3/2.5)",
+			g25Prev.Provider, g25Prev.InputPer1M, g25Prev.OutputPer1M)
+	}
+
 	// 4. OpenAI service tiers (priority, flex) + context tier (272k), excluding ft: and image.
 	if _, ok := byKey[rowKey{"gpt-5.4", "priority", 0}]; !ok {
 		t.Error("missing gpt-5.4 priority tier row")
@@ -296,6 +306,122 @@ func TestGenerate_FailsOnIncompleteTierRatePair(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "incomplete rate pair") {
 		t.Fatalf("expected incomplete rate pair error, got %v", err)
+	}
+}
+
+func TestGenerate_DroppedTierClosedWhileWholeModelStaysOpen(t *testing.T) {
+	v1JSON := []byte(`{
+		"claude-opus-4-6": {
+			"litellm_provider": "anthropic",
+			"mode": "chat",
+			"input_cost_per_token": 3e-06,
+			"output_cost_per_token": 1.5e-05,
+			"input_cost_per_token_above_200k_tokens": 6e-06,
+			"output_cost_per_token_above_200k_tokens": 2.25e-05,
+			"input_cost_per_token_priority": 5e-06,
+			"output_cost_per_token_priority": 2.5e-05
+		},
+		"xai/grok-4.6": {
+			"litellm_provider": "xai",
+			"mode": "chat",
+			"input_cost_per_token": 1e-06,
+			"output_cost_per_token": 4e-06
+		}
+	}`)
+
+	// v2 keeps claude-opus-4-6 base only (dropping _above_200k and _priority)
+	// and drops grok-4.6 completely.
+	v2JSON := []byte(`{
+		"claude-opus-4-6": {
+			"litellm_provider": "anthropic",
+			"mode": "chat",
+			"input_cost_per_token": 3e-06,
+			"output_cost_per_token": 1.5e-05
+		}
+	}`)
+
+	catA, err := Generate(v1JSON, Options{
+		CommitSHA:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		RetrievedAt: "2026-12-02",
+	})
+	if err != nil {
+		t.Fatalf("Generate v1: %v", err)
+	}
+
+	catB, err := Generate(v2JSON, Options{
+		CommitSHA:   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		RetrievedAt: "2027-01-15",
+		Previous:    catA,
+	})
+	if err != nil {
+		t.Fatalf("Generate v2: %v", err)
+	}
+
+	res, err := pricing.NewResolver(catB)
+	if err != nil {
+		t.Fatalf("NewResolver(catB): %v", err)
+	}
+
+	d := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
+	ctx300k := int64(300_000)
+
+	// Before D: 300k lookup returns old 200k row ($6).
+	before := res.Lookup(pricing.LookupRequest{
+		Model:             "claude-opus-4-6",
+		ContextInputTotal: &ctx300k,
+		At:                d.Add(-time.Second),
+	})
+	if before.Status != pricing.LookupStatusMatched || before.Row.InputPer1M != "6" || before.Row.ContextTierThresholdTokens != 200000 {
+		t.Fatalf("before D 300k = %+v, want input=6 threshold=200000", before)
+	}
+
+	// At and after D: 300k lookup returns base row ($3) because 200k tier was closed.
+	for _, ts := range []time.Time{d, d.Add(30 * 24 * time.Hour)} {
+		after := res.Lookup(pricing.LookupRequest{
+			Model:             "claude-opus-4-6",
+			ContextInputTotal: &ctx300k,
+			At:                ts,
+		})
+		if after.Status != pricing.LookupStatusMatched || after.Row.InputPer1M != "3" || after.Row.ContextTierThresholdTokens != 0 {
+			t.Fatalf("at/after D (%s) 300k = %+v, want input=3 threshold=0", ts, after)
+		}
+	}
+
+	// At and after D: dropped priority tier returns not_found.
+	prioAfter := res.Lookup(pricing.LookupRequest{
+		Model:       "claude-opus-4-6",
+		ServiceTier: pricing.ServiceTierPriority,
+		At:          d,
+	})
+	if prioAfter.Status != pricing.LookupStatusNotFound {
+		t.Fatalf("at D priority = %+v, want not_found", prioAfter)
+	}
+
+	// Whole-model-absent grok-4.6 stays open.
+	grokRows := findRows(catB, "grok-4.6")
+	if len(grokRows) != 1 || grokRows[0].EffectiveTo != nil {
+		t.Fatalf("whole-model-absent grok-4.6 should stay open, got %+v", grokRows)
+	}
+
+	// Idempotent re-run against merged result is byte-identical.
+	bytesB1, err := MarshalCatalog(catB)
+	if err != nil {
+		t.Fatalf("MarshalCatalog(catB): %v", err)
+	}
+	catB2, err := Generate(v2JSON, Options{
+		CommitSHA:   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		RetrievedAt: "2027-01-15",
+		Previous:    catB,
+	})
+	if err != nil {
+		t.Fatalf("Generate v2 idempotent: %v", err)
+	}
+	bytesB2, err := MarshalCatalog(catB2)
+	if err != nil {
+		t.Fatalf("MarshalCatalog(catB2): %v", err)
+	}
+	if !bytes.Equal(bytesB1, bytesB2) {
+		t.Fatal("idempotent re-run after tier drop produced different bytes")
 	}
 }
 

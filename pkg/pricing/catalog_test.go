@@ -92,6 +92,7 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 		{"gpt-5.4", "gpt-5.4"},
 		{"gpt-6.2-sol", "gpt-6.2-sol"},
 		{"gemini-2.5-pro", "gemini-2.5-pro"},
+		{"gemini-2.5-flash-preview-09-2025", "gemini-2.5-flash-preview-09-2025"},
 		{"gemini-3.5-flash-lite", "gemini-3.5-flash-lite"},
 		{"google/gemini-3.5-flash", "gemini-3.5-flash"},
 		{"gemini-4-neon-medium", "gemini-4-neon"},
