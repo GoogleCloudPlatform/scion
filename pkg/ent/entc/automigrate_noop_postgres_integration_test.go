@@ -53,7 +53,9 @@ func TestAutoMigrateNoOp_Postgres(t *testing.T) {
 	var plan bytes.Buffer
 	err = client.Schema.WriteTo(ctx, &plan, entc.AutoMigrateOptionsForTest(dialect.Postgres)...)
 	require.NoError(t, err)
-	assert.Empty(t, plan.String(), "second AutoMigrate on unchanged Postgres schema must plan no DDL changes")
+	assert.Empty(t, plan.String(),
+		"second AutoMigrate on unchanged Postgres schema must plan no DDL changes; "+
+			"if a new partial index drifted or an existing predicate changed, add or update its entry in postgresNormalizedIndexPredicates (pkg/ent/entc/pg_predicate_diff.go)")
 
 	// Running AutoMigrate a second time succeeds cleanly.
 	require.NoError(t, entc.AutoMigrate(ctx, client))
