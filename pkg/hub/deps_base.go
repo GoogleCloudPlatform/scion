@@ -168,7 +168,21 @@ func (baseDeps) Contexts(id principal.Identity) (authzkernel.PrincipalContext, p
 			cc.ID = v.Claims.ID
 		}
 		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: idStr, Identity: id}, cc, true
-	case *storedAgentIdentity, *peerAgentIdentity, *explainAgentIdentity:
+	case *storedAgentIdentity:
+		var idStr string
+		if v.agent != nil {
+			idStr = v.ID()
+		}
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: idStr, Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}, true
+	case *peerAgentIdentity:
+		var idStr string
+		if v.agent != nil {
+			idStr = v.ID()
+		}
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: idStr, Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}, true
+	case *explainAgentIdentity:
 		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: id.ID(), Identity: id},
 			principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}, true
 	case *FederatedUserIdentity:
