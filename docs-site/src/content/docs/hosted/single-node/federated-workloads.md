@@ -191,14 +191,14 @@ server:
 ```
 
 :::caution[Shared issuer trust boundary]
-`https://token.actions.githubusercontent.com` is shared by every repository on GitHub. The **exact `(issuer, sub)` registration plus `expected_audience`** is the entire trust boundary. Keep `expected_audience` specific to your Hub, and scope every registered `sub` tightly to a protected branch or deployment environment.
+`https://token.actions.githubusercontent.com` is shared by every repository on GitHub. `expected_audience` only prevents replay of tokens minted for other services; any GitHub repository can request a token with your Hub's audience. The **registered `sub` is the only binding** to your repository, so it must include `repository_owner_id` and `repository_id` (or `repo`). Do not set `default_scopes` on a shared CI issuer, because they would apply to every repository that authenticates against it.
 :::
 
 ### 2. Harden your GitHub OIDC subject template (recommended)
 
 By default, GitHub Actions emits subjects using mutable names such as `repo:ORG/REPO:ref:refs/heads/main` or `repo:ORG/REPO:environment:prod`. If a repository or organization is ever renamed, transferred, or deleted and recreated under the same name, a name-only subject could match the new repository.
 
-In addition, a template containing only `repository_owner_id`, `repository_id`, and `ref` allows **any workflow** running on that ref — including `pull_request_target` workflows — to mint the same subject. Include **`job_workflow_ref`** (to pin the exact workflow file) or a protected **`environment`** claim alongside the immutable IDs:
+In addition, a template containing only `repository_owner_id`, `repository_id`, and `ref` allows **any workflow** running on that ref to mint the same subject, and adding only `job_workflow_ref` still admits other triggers of that workflow on the same ref (`pull_request_target`, `workflow_run`, `issue_comment`, `pull_request_review`, `schedule`, `workflow_dispatch`). Include **`job_workflow_ref`** and **`event_name`** alongside the immutable repository IDs (or use a protected **`environment`** whose **deployment branches** are restricted to protected branches, and ideally also requires reviewers):
 
 ```json
 {
@@ -207,21 +207,24 @@ In addition, a template containing only `repository_owner_id`, `repository_id`, 
     "repository_owner_id",
     "repository_id",
     "ref",
-    "job_workflow_ref"
+    "job_workflow_ref",
+    "event_name"
   ]
 }
 ```
 
-This produces an immutable, workflow-pinned subject such as:
+This produces an immutable, workflow- and trigger-pinned subject such as:
 
 ```text
-repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main
+repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main:event_name:push
 ```
 
-:::danger[Never register `pull_request` subjects — and watch `pull_request_target`]
-Never register a `pull_request` subject (for example `repo:ORG/REPO:pull_request` or `...:ref:refs/pull/123/merge`). While fork pull requests normally do not receive `id-token: write`, any same-repository pull request branch can mint a `pull_request` subject without naming a protected branch. The Hub **refuses** any subject containing a `:`-separated `pull_request` segment or a `refs/pull/` reference at registration (`400 Bad Request`).
+:::danger[Never register `pull_request` subjects — and restrict triggers and environments]
+Never register a `pull_request` subject (for example `repo:ORG/REPO:pull_request`, `...:ref:refs/pull/123/merge`, or `...:event_name:pull_request`). While fork pull requests normally do not receive `id-token: write`, any same-repository pull request branch can mint a `pull_request` subject without naming a protected branch. The Hub **refuses** any subject containing a `:`-separated `pull_request` segment or a `refs/pull/` reference at registration (`400 Bad Request`).
 
-Be equally careful with **`pull_request_target`**: workflows triggered by `pull_request_target` run in the context of the base branch (`ref:refs/heads/main`) with `id-token: write` available. Including `job_workflow_ref` (or a protected `environment` requiring reviewer approval) in your custom subject template ensures a `pull_request_target` workflow cannot impersonate your deploy workflow — and the deploy workflow itself must never trigger on `pull_request_target`.
+Be equally careful with **other base-ref triggers** (`pull_request_target`, `workflow_run`, `issue_comment`, `pull_request_review`, `schedule`): they run in the context of the base branch (`ref:refs/heads/main`) with `id-token: write` available. Pinning `job_workflow_ref` and `event_name` (for example `:event_name:push`) — and ensuring the pinned deploy workflow triggers only on `push` (never on `pull_request_target`, `workflow_run`, `issue_comment`, or other untrusted triggers) — prevents untrusted runs from minting your deploy subject.
+
+If you use a protected **`environment`** instead of ref/event pinning, restrict the environment's **deployment branches** to protected branches (in addition to required reviewers): GitHub's default environment subject (`repo:ORG/REPO:environment:NAME`) carries no ref or event, so a same-repository PR job targeting that environment can otherwise mint it without hitting the Hub's `pull_request` refusal.
 :::
 
 ### 3. Register and grant the CI workload
@@ -233,7 +236,7 @@ curl -fsS -X POST "https://hub.example.com/api/v1/admin/federated-workloads" \
   -H "Content-Type: application/json" \
   -d '{
     "issuer": "https://token.actions.githubusercontent.com",
-    "subject": "repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main",
+    "subject": "repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main:event_name:push",
     "display_name": "deploy (org/repo@main)"
   }'
 
@@ -243,7 +246,7 @@ curl -fsS -X POST "https://hub.example.com/api/v1/projects/${PROJECT_ID}/visitor
   -H "Content-Type: application/json" \
   -d '{
     "issuer": "https://token.actions.githubusercontent.com",
-    "subject": "repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main"
+    "subject": "repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main:event_name:push"
   }'
 ```
 
@@ -273,7 +276,7 @@ jobs:
             -H "X-Scion-Federation-Token: ${WORKLOAD_FEDERATION_TOKEN}"
 ```
 
-GitLab CI works the same way using `id_tokens:` with `aud: "https://hub.example.com"` and registering the exact GitLab `sub` claim (for example `project_path:group/project:ref_type:branch:ref:main`).
+GitLab CI works the same way using `id_tokens:` with `aud: "https://hub.example.com"` and registering the exact GitLab `sub` claim (for example `project_path:group/project:ref_type:branch:ref:main`). Register only **protected branch or tag refs** on GitLab: GitLab's `sub` does not carry `ref_protected`, and the Hub's `refs/pull/` refusal does not cover GitLab merge-request refs.
 
 ---
 

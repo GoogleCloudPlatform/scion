@@ -188,7 +188,8 @@ func (s *Server) handleAdminFederatedWorkloads(w http.ResponseWriter, r *http.Re
 	ctx := r.Context()
 	// Defense-in-depth credential boundary: interactive session, dev, or UAT
 	// only. Refuses federation, agent, broker, and delegated credentials.
-	if _, _, ok := s.sessionOrUserTokenCredential(w, ctx, authzop.ReasonGovernancePending); !ok {
+	actor, _, ok := s.sessionOrUserTokenCredential(w, ctx, authzop.ReasonGovernancePending)
+	if !ok {
 		return
 	}
 
@@ -198,20 +199,16 @@ func (s *Server) handleAdminFederatedWorkloads(w http.ResponseWriter, r *http.Re
 	}
 
 	// The route guard checks hub.config.read; POST elevates to hub.config.update.
-	if s.authzService != nil {
-		if user, ok := GetIdentityFromContext(ctx).(UserIdentity); ok {
-			decision := s.authzService.Decide(ctx, AuthzRequest{
-				Principal:  principalContextForIdentity(user),
-				Credential: credentialContextForIdentity(user),
-				Resource:   Resource{Type: "hub", ID: "hub"},
-				Action:     Action("update"),
-				Permission: "hub.config.update",
-			})
-			if !decision.Allowed {
-				Forbidden(w)
-				return
-			}
-		}
+	decision := s.authzService.Decide(ctx, AuthzRequest{
+		Principal:  principalContextForIdentity(actor),
+		Credential: credentialContextForIdentity(actor),
+		Resource:   Resource{Type: "hub", ID: "hub"},
+		Action:     Action("update"),
+		Permission: "hub.config.update",
+	})
+	if !decision.Allowed {
+		Forbidden(w)
+		return
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxVisitorRequestBytes)
