@@ -119,6 +119,11 @@ on:
       - 'pkg/hub/decisions_*.go'
       - 'pkg/hub/agenttoken.go'
       - 'pkg/hub/agent_token_verify.go'
+      # chat-reactions suite (ptone/scion#10501): see the header.
+      - 'pkg/hub/handlers_reactions.go'
+      - 'pkg/hub/webchat/webchat_reaction_*.go'
+      - 'pkg/hub/webchat/reaction_emoji.go'
+      - 'pkg/store/entadapter/reaction_store.go'
       # inbox suite (ptone/scion#8962): see the header.
       - 'pkg/hub/inbox_*.go'
       - 'pkg/hub/handlers_pending_secrets.go'
@@ -156,6 +161,11 @@ on:
       - 'pkg/hub/decisions_*.go'
       - 'pkg/hub/agenttoken.go'
       - 'pkg/hub/agent_token_verify.go'
+      # chat-reactions suite (ptone/scion#10501): see the header.
+      - 'pkg/hub/handlers_reactions.go'
+      - 'pkg/hub/webchat/webchat_reaction_*.go'
+      - 'pkg/hub/webchat/reaction_emoji.go'
+      - 'pkg/store/entadapter/reaction_store.go'
       # inbox suite (ptone/scion#8962): see the header.
       - 'pkg/hub/inbox_*.go'
       - 'pkg/hub/handlers_pending_secrets.go'
@@ -218,6 +228,7 @@ jobs:
           - test-identity-session
           - page-policy
           - chat-decisions
+          - chat-reactions
           - decision-retention
           - inbox
           - port-proxy
@@ -242,14 +253,14 @@ jobs:
       # test-identity-session, page-policy, chat-decisions, inbox, port-proxy
       # and the artifacts suites start the real hub binary.
       - name: Setup Go (real hub suites)
-        if: matrix.suite == 'test-identity-session' || matrix.suite == 'page-policy' || matrix.suite == 'chat-decisions' || matrix.suite == 'inbox' || matrix.suite == 'port-proxy' || matrix.suite == 'artifacts-review' || matrix.suite == 'artifacts-access' || matrix.suite == 'artifacts-agent-owned'
+        if: matrix.suite == 'test-identity-session' || matrix.suite == 'page-policy' || matrix.suite == 'chat-decisions' || matrix.suite == 'chat-reactions' || matrix.suite == 'inbox' || matrix.suite == 'port-proxy' || matrix.suite == 'artifacts-review' || matrix.suite == 'artifacts-access' || matrix.suite == 'artifacts-agent-owned'
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: 'go.mod'
           cache: true
 
       - name: Build hub binary and web assets (real hub suites)
-        if: matrix.suite == 'test-identity-session' || matrix.suite == 'page-policy' || matrix.suite == 'chat-decisions' || matrix.suite == 'inbox' || matrix.suite == 'artifacts-review' || matrix.suite == 'artifacts-access' || matrix.suite == 'artifacts-agent-owned'
+        if: matrix.suite == 'test-identity-session' || matrix.suite == 'page-policy' || matrix.suite == 'chat-decisions' || matrix.suite == 'chat-reactions' || matrix.suite == 'inbox' || matrix.suite == 'artifacts-review' || matrix.suite == 'artifacts-access' || matrix.suite == 'artifacts-agent-owned'
         run: |
           make build
           npm --prefix web run build

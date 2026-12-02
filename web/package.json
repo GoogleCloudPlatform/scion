@@ -35,6 +35,7 @@
     "test:e2e:agent-create-secrets": "playwright test -c e2e/agent-create-secrets/playwright.config.ts",
     "test:e2e:chat-decisions": "playwright test -c e2e/chat-decisions/playwright.config.ts",
     "test:e2e:chat-mobile": "playwright test -c e2e/chat-mobile/playwright.config.ts",
+    "test:e2e:chat-reactions": "playwright test -c e2e/chat-reactions/playwright.config.ts",
     "test:e2e:inbox": "playwright test -c e2e/inbox/playwright.config.ts",
     "test:e2e:secret-request": "playwright test -c e2e/secret-request/playwright.config.ts",
     "test:e2e:perf-budgets": "playwright test -c e2e-perf/budgets/playwright.config.ts"
