@@ -180,16 +180,18 @@ func PodmanSupportsHostGateway(ctx context.Context, command string) bool {
 
 const podmanHostGatewayProbeTimeout = 5 * time.Second
 
+type podmanCommandRunner func(ctx context.Context, command string, args ...string) (string, error)
+
 func probePodmanHostGateway(ctx context.Context, command, clientVersionFallback string) bool {
-	return probePodmanHostGatewayWithTimeout(ctx, command, clientVersionFallback, podmanHostGatewayProbeTimeout)
+	return probePodmanHostGatewayWithRunner(ctx, command, clientVersionFallback, podmanHostGatewayProbeTimeout, runSimpleCommand)
 }
 
-func probePodmanHostGatewayWithTimeout(ctx context.Context, command, clientVersionFallback string, timeout time.Duration) bool {
+func probePodmanHostGatewayWithRunner(ctx context.Context, command, clientVersionFallback string, timeout time.Duration, run podmanCommandRunner) bool {
 	if command == "" {
 		command = "podman"
 	}
 	jsonCtx, jsonCancel := context.WithTimeout(ctx, timeout)
-	out, err := runSimpleCommand(jsonCtx, command, "version", "--format", "json")
+	out, err := run(jsonCtx, command, "version", "--format", "json")
 	jsonCancel()
 	if err == nil {
 		if major, minor, ok := parsePodmanVersionJSON(out); ok {
@@ -202,7 +204,7 @@ func probePodmanHostGatewayWithTimeout(ctx context.Context, command, clientVersi
 
 	if clientVersionFallback == "" {
 		fallbackCtx, fallbackCancel := context.WithTimeout(ctx, timeout)
-		fallbackOut, fallbackErr := runSimpleCommand(fallbackCtx, command, "--version")
+		fallbackOut, fallbackErr := run(fallbackCtx, command, "--version")
 		fallbackCancel()
 		if fallbackErr != nil {
 			runtimeLog().Debug("Unable to probe Podman client version for host-gateway support", "error", fallbackErr)
