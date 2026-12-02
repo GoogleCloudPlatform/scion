@@ -93,27 +93,28 @@ func replaceIndexPredicate(attrs []atlasschema.Attr, pred string) []atlasschema.
 }
 
 // postgresPredicatesEquivalent reports whether two SQL partial-index WHERE
-// predicates are equivalent after stripping Postgres pg_get_expr formatting
-// artifacts (redundant grouping parentheses, implicit string type casts such
-// as ::text / ::character varying, != vs <>, keyword casing, and whitespace).
+// predicates are structurally equivalent after stripping Postgres pg_get_expr
+// formatting artifacts (redundant grouping parentheses, implicit string type
+// casts such as ::text / ::character varying, != vs <>, unquoted keyword
+// casing, and whitespace).
 //
-// It preserves string literal contents and casing, operator precedence
-// (e.g. (a OR b) AND c vs a OR (b AND c)), and fails closed (returns false)
-// for syntax it cannot parse, so genuine predicate changes are never
-// suppressed.
+// Comparison uses direct structural AST equality (never flattened string
+// comparison), preserves string literal contents and casing, distinguishes
+// quoted identifiers from SQL keywords, and fails closed (returns false) for
+// syntax it cannot parse, so genuine predicate changes are never suppressed.
 func postgresPredicatesEquivalent(a, b string) bool {
 	if a == b {
 		return true
 	}
-	na, ok := canonicalizePostgresPredicate(a)
+	ea, ok := parsePostgresPredicate(a)
 	if !ok {
 		return false
 	}
-	nb, ok := canonicalizePostgresPredicate(b)
+	eb, ok := parsePostgresPredicate(b)
 	if !ok {
 		return false
 	}
-	return na == nb
+	return ea.equal(eb)
 }
 
 type predTokKind int
@@ -130,8 +131,9 @@ const (
 )
 
 type predTok struct {
-	kind predTokKind
-	val  string
+	kind   predTokKind
+	val    string
+	quoted bool // true when tokIdent came from a double-quoted identifier
 }
 
 func tokenizePredicate(s string) ([]predTok, bool) {
@@ -194,7 +196,7 @@ func tokenizePredicate(s string) ([]predTok, bool) {
 			if !closed || b.Len() == 0 {
 				return nil, false
 			}
-			toks = append(toks, predTok{kind: tokIdent, val: b.String()})
+			toks = append(toks, predTok{kind: tokIdent, val: b.String(), quoted: true})
 		case ':':
 			if i+1 < n && s[i+1] == ':' {
 				toks = append(toks, predTok{kind: tokCast, val: "::"})
@@ -269,46 +271,39 @@ const (
 	exprOr
 )
 
+type predAtomKind int
+
+const (
+	atomNone predAtomKind = iota
+	atomIdent
+	atomKeyword // TRUE, FALSE, NULL (unquoted only)
+	atomString
+	atomNumber
+)
+
 type predExpr struct {
 	kind     predExprKind
-	val      string      // for exprAtom, exprCmp (op), exprIs ("IS NULL", "IS NOT NULL", etc.)
-	children []*predExpr // for exprCmp (lhs, rhs), exprIs (lhs), exprNot (child), exprAnd/exprOr (terms)
+	atomKind predAtomKind // populated when kind == exprAtom
+	val      string       // for exprAtom, exprCmp (op), exprIs ("IS NULL", "IS NOT NULL", etc.)
+	children []*predExpr  // for exprCmp (lhs, rhs), exprIs (lhs), exprNot (child), exprAnd/exprOr (terms)
 }
 
-func (e *predExpr) canonical() string {
-	switch e.kind {
-	case exprAtom:
-		return e.val
-	case exprCmp:
-		return e.children[0].canonical() + " " + e.val + " " + e.children[1].canonical()
-	case exprIs:
-		return e.children[0].canonical() + " " + e.val
-	case exprNot:
-		child := e.children[0]
-		s := child.canonical()
-		if child.kind == exprAnd || child.kind == exprOr {
-			return "NOT (" + s + ")"
-		}
-		return "NOT " + s
-	case exprAnd:
-		parts := make([]string, len(e.children))
-		for i, c := range e.children {
-			s := c.canonical()
-			if c.kind == exprOr {
-				s = "(" + s + ")"
-			}
-			parts[i] = s
-		}
-		return strings.Join(parts, " AND ")
-	case exprOr:
-		parts := make([]string, len(e.children))
-		for i, c := range e.children {
-			parts[i] = c.canonical()
-		}
-		return strings.Join(parts, " OR ")
-	default:
-		return ""
+func (e *predExpr) equal(other *predExpr) bool {
+	if e == other {
+		return true
 	}
+	if e == nil || other == nil {
+		return false
+	}
+	if e.kind != other.kind || e.atomKind != other.atomKind || e.val != other.val || len(e.children) != len(other.children) {
+		return false
+	}
+	for i := range e.children {
+		if !e.children[i].equal(other.children[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 type predParser struct {
@@ -316,17 +311,17 @@ type predParser struct {
 	pos  int
 }
 
-func canonicalizePostgresPredicate(s string) (string, bool) {
+func parsePostgresPredicate(s string) (*predExpr, bool) {
 	toks, ok := tokenizePredicate(s)
 	if !ok {
-		return "", false
+		return nil, false
 	}
 	p := &predParser{toks: toks}
 	expr, ok := p.parseOr()
 	if !ok || p.peek().kind != tokEOF {
-		return "", false
+		return nil, false
 	}
-	return expr.canonical(), true
+	return expr, true
 }
 
 func (p *predParser) peek() predTok {
@@ -343,7 +338,7 @@ func (p *predParser) next() predTok {
 
 func (p *predParser) matchKeyword(kw string) bool {
 	t := p.peek()
-	if t.kind == tokIdent && strings.EqualFold(t.val, kw) {
+	if t.kind == tokIdent && !t.quoted && strings.EqualFold(t.val, kw) {
 		p.next()
 		return true
 	}
@@ -454,17 +449,22 @@ func (p *predParser) parsePrimary() (*predExpr, bool) {
 		expr = inner
 	case tokString:
 		p.next()
-		expr = &predExpr{kind: exprAtom, val: t.val}
+		expr = &predExpr{kind: exprAtom, atomKind: atomString, val: t.val}
 	case tokNumber:
 		p.next()
-		expr = &predExpr{kind: exprAtom, val: t.val}
+		expr = &predExpr{kind: exprAtom, atomKind: atomNumber, val: t.val}
 	case tokIdent:
 		p.next()
-		val := t.val
-		if strings.EqualFold(val, "TRUE") || strings.EqualFold(val, "FALSE") || strings.EqualFold(val, "NULL") {
-			val = strings.ToUpper(val)
+		if !t.quoted && (strings.EqualFold(t.val, "TRUE") || strings.EqualFold(t.val, "FALSE") || strings.EqualFold(t.val, "NULL")) {
+			expr = &predExpr{kind: exprAtom, atomKind: atomKeyword, val: strings.ToUpper(t.val)}
+		} else {
+			val := t.val
+			if !t.quoted {
+				// Postgres folds unquoted identifiers to lowercase.
+				val = strings.ToLower(val)
+			}
+			expr = &predExpr{kind: exprAtom, atomKind: atomIdent, val: val}
 		}
-		expr = &predExpr{kind: exprAtom, val: val}
 	default:
 		return nil, false
 	}
@@ -488,7 +488,7 @@ func (p *predParser) consumeImplicitStringCast() bool {
 	}
 	p.next()
 	t := p.peek()
-	if t.kind != tokIdent {
+	if t.kind != tokIdent || t.quoted {
 		return false
 	}
 	switch strings.ToLower(t.val) {

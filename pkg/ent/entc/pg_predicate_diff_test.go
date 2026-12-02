@@ -90,6 +90,21 @@ func TestPostgresPredicatesEquivalent(t *testing.T) {
 			current: "((name)::text <> 'it''s'::text)",
 			desired: "name <> 'it''s'",
 		},
+		{
+			name:    "not_comparison_parens",
+			current: "((NOT (a = 1)))",
+			desired: "NOT a = 1",
+		},
+		{
+			name:    "not_and_parens",
+			current: "(NOT ((a AND b)))",
+			desired: "NOT (a AND b)",
+		},
+		{
+			name:    "quoted_keyword_column_matches_itself",
+			current: `("not" IS NULL)`,
+			desired: `"not" IS NULL`,
+		},
 	}
 
 	for _, tc := range equivalent {
@@ -158,6 +173,53 @@ func TestPostgresPredicatesEquivalent(t *testing.T) {
 			name:    "unsupported_syntax_fails_closed",
 			current: "((status)::text = ANY (ARRAY['a'::text, 'b'::text]))",
 			desired: "status IN ('a', 'b')",
+		},
+		// review-1 Required #1: grouping/precedence differences across NOT, IS, comparisons, AND/OR.
+		{
+			name:    "not_is_null_grouping_opposite",
+			current: "(NOT a) IS NULL",
+			desired: "NOT (a IS NULL)",
+		},
+		{
+			name:    "and_eq_false_grouping",
+			current: "(a AND b) = false",
+			desired: "a AND (b = false)",
+		},
+		{
+			name:    "and_is_false_grouping",
+			current: "(a AND b) IS FALSE",
+			desired: "a AND (b IS FALSE)",
+		},
+		{
+			name:    "or_eq_false_grouping",
+			current: "(a OR b) = false",
+			desired: "a OR (b = false)",
+		},
+		{
+			name:    "nested_comparison_grouping",
+			current: "(a = 1) = (b = 2)",
+			desired: "a = (1 = (b = 2))",
+		},
+		{
+			name:    "not_eq_grouping",
+			current: "(NOT a) = 1",
+			desired: "NOT (a = 1)",
+		},
+		// review-1 Optional #1: quoted identifiers must not be conflated with keywords or expressions.
+		{
+			name:    "quoted_true_identifier_vs_bool_literal",
+			current: `"true" = true`,
+			desired: "true = true",
+		},
+		{
+			name:    "quoted_expression_text_vs_comparison",
+			current: `"a = 'x'"`,
+			desired: "a = 'x'",
+		},
+		{
+			name:    "quoted_uppercase_ident_vs_unquoted",
+			current: `"External_Ref" <> ''`,
+			desired: "external_ref <> ''",
 		},
 	}
 
