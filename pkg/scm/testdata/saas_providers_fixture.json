@@ -9,7 +9,8 @@
         "github.com",
         "ssh.github.com"
       ],
-      "defaultTokenEnv": "GITHUB_TOKEN"
+      "defaultTokenEnv": "GITHUB_TOKEN",
+      "tokenKeyPrefix": "GH_"
     },
     {
       "provider": "gitlab",
@@ -20,7 +21,8 @@
         "gitlab.com",
         "altssh.gitlab.com"
       ],
-      "defaultTokenEnv": "GITLAB_TOKEN"
+      "defaultTokenEnv": "GITLAB_TOKEN",
+      "tokenKeyPrefix": "GL_"
     },
     {
       "provider": "azuredevops",
@@ -35,7 +37,8 @@
         "*.visualstudio.com",
         "vs-ssh.visualstudio.com"
       ],
-      "defaultTokenEnv": "AZURE_DEVOPS_EXT_PAT"
+      "defaultTokenEnv": "AZURE_DEVOPS_EXT_PAT",
+      "tokenKeyPrefix": "ADO_"
     },
     {
       "provider": "bitbucket",
@@ -46,7 +49,8 @@
         "bitbucket.org",
         "altssh.bitbucket.org"
       ],
-      "defaultTokenEnv": "BITBUCKET_TOKEN"
+      "defaultTokenEnv": "BITBUCKET_TOKEN",
+      "tokenKeyPrefix": "BB_"
     }
   ],
   "hostLookupCases": [
@@ -435,6 +439,282 @@
       ],
       "canonical": "git.internal.example/team/repo",
       "error": "unknown_provider"
+    },
+    {
+      "input": "https://github.com/acme/my%20repo",
+      "provider": "github",
+      "host": "github.com",
+      "path": [
+        "acme",
+        "my repo"
+      ],
+      "canonical": "github.com/acme/my repo",
+      "error": ""
+    },
+    {
+      "input": "https://github.com/acme/my repo",
+      "provider": "github",
+      "host": "github.com",
+      "path": [
+        "acme",
+        "my repo"
+      ],
+      "canonical": "github.com/acme/my repo",
+      "error": ""
+    },
+    {
+      "input": "https://github.com/acme/caf%C3%A9",
+      "provider": "github",
+      "host": "github.com",
+      "path": [
+        "acme",
+        "café"
+      ],
+      "canonical": "github.com/acme/café",
+      "error": ""
+    },
+    {
+      "input": "https://github.com/acme/café",
+      "provider": "github",
+      "host": "github.com",
+      "path": [
+        "acme",
+        "café"
+      ],
+      "canonical": "github.com/acme/café",
+      "error": ""
+    },
+    {
+      "input": "https://github.com/acme/api%2Fx",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://github.com/a/b/../c",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://github.com/a/b/%2E%2E/c",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://github.com/acme/./api",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://github.com/acme/%zz",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://gitlab.com/grp/my%20proj.git",
+      "provider": "gitlab",
+      "host": "gitlab.com",
+      "path": [
+        "grp",
+        "my proj"
+      ],
+      "canonical": "gitlab.com/grp/my proj",
+      "error": ""
+    },
+    {
+      "input": "https://gitlab.com/grp/my proj",
+      "provider": "gitlab",
+      "host": "gitlab.com",
+      "path": [
+        "grp",
+        "my proj"
+      ],
+      "canonical": "gitlab.com/grp/my proj",
+      "error": ""
+    },
+    {
+      "input": "https://gitlab.com/grp/caf%C3%A9/proj",
+      "provider": "gitlab",
+      "host": "gitlab.com",
+      "path": [
+        "grp",
+        "café",
+        "proj"
+      ],
+      "canonical": "gitlab.com/grp/café/proj",
+      "error": ""
+    },
+    {
+      "input": "https://gitlab.com/grp/sub%2Fx/proj",
+      "provider": "gitlab",
+      "host": "gitlab.com",
+      "path": [
+        "grp",
+        "sub",
+        "x",
+        "proj"
+      ],
+      "canonical": "gitlab.com/grp/sub/x/proj",
+      "error": ""
+    },
+    {
+      "input": "https://gitlab.com/grp/sub/../proj",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://gitlab.com/grp/./proj",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://dev.azure.com/org/My%20Project/_git/repo",
+      "provider": "azuredevops",
+      "host": "dev.azure.com",
+      "path": [
+        "org",
+        "My Project",
+        "repo"
+      ],
+      "canonical": "dev.azure.com/org/my project/repo",
+      "error": ""
+    },
+    {
+      "input": "https://dev.azure.com/org/My Project/_git/My Repo",
+      "provider": "azuredevops",
+      "host": "dev.azure.com",
+      "path": [
+        "org",
+        "My Project",
+        "My Repo"
+      ],
+      "canonical": "dev.azure.com/org/my project/my repo",
+      "error": ""
+    },
+    {
+      "input": "https://dev.azure.com/org/Caf%C3%A9%20Proj/_git/repo",
+      "provider": "azuredevops",
+      "host": "dev.azure.com",
+      "path": [
+        "org",
+        "Café Proj",
+        "repo"
+      ],
+      "canonical": "dev.azure.com/org/café proj/repo",
+      "error": ""
+    },
+    {
+      "input": "https://acme.visualstudio.com/My%20Project/_git/My%20Repo",
+      "provider": "azuredevops",
+      "host": "dev.azure.com",
+      "path": [
+        "acme",
+        "My Project",
+        "My Repo"
+      ],
+      "canonical": "dev.azure.com/acme/my project/my repo",
+      "error": ""
+    },
+    {
+      "input": "https://dev.azure.com/org/proj%2Fx/_git/repo",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://dev.azure.com/org/a/../proj/_git/repo",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://dev.azure.com/org/./proj/_git/repo",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://bitbucket.org/ws/my%20repo.git",
+      "provider": "bitbucket",
+      "host": "bitbucket.org",
+      "path": [
+        "ws",
+        "my repo"
+      ],
+      "canonical": "bitbucket.org/ws/my repo",
+      "error": ""
+    },
+    {
+      "input": "https://bitbucket.org/ws/my repo",
+      "provider": "bitbucket",
+      "host": "bitbucket.org",
+      "path": [
+        "ws",
+        "my repo"
+      ],
+      "canonical": "bitbucket.org/ws/my repo",
+      "error": ""
+    },
+    {
+      "input": "https://bitbucket.org/ws/caf%C3%A9",
+      "provider": "bitbucket",
+      "host": "bitbucket.org",
+      "path": [
+        "ws",
+        "café"
+      ],
+      "canonical": "bitbucket.org/ws/café",
+      "error": ""
+    },
+    {
+      "input": "https://bitbucket.org/ws/repo%2Fx",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://bitbucket.org/ws/a/../repo",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
+    },
+    {
+      "input": "https://bitbucket.org/ws/./repo",
+      "provider": "",
+      "host": "",
+      "path": [],
+      "canonical": "",
+      "error": "invalid_remote"
     },
     {
       "input": "",

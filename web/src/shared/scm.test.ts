@@ -40,6 +40,7 @@ interface FixtureProvider {
   webHostAliases: string[];
   gitHosts: string[];
   defaultTokenEnv: string;
+  tokenKeyPrefix: string;
 }
 
 interface FixtureHostLookupCase {
@@ -76,6 +77,7 @@ describe('scm.ts parity with pkg/scm fixture', () => {
       webHostAliases: [...p.webHostAliases],
       gitHosts: [...p.gitHosts],
       defaultTokenEnv: p.defaultTokenEnv,
+      tokenKeyPrefix: p.tokenKeyPrefix,
     }));
     expect(actual).toEqual(fixture.providers);
   });

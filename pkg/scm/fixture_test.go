@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package scm
+package scm_test
 
 import (
 	"bytes"
@@ -22,6 +22,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
 )
 
 var updateWebFixture = flag.Bool("update", false, "regenerate pkg/scm/testdata/saas_providers_fixture.json")
@@ -33,6 +36,7 @@ type webFixtureProvider struct {
 	WebHostAliases []string `json:"webHostAliases"`
 	GitHosts       []string `json:"gitHosts"`
 	DefaultToken   string   `json:"defaultTokenEnv"`
+	TokenKeyPrefix string   `json:"tokenKeyPrefix"`
 }
 
 type webFixtureParseCase struct {
@@ -57,7 +61,7 @@ type webFixture struct {
 }
 
 func buildWebFixture() webFixture {
-	tbl := DefaultHostTable()
+	tbl := scm.DefaultHostTable()
 	entries := tbl.Entries()
 	providers := make([]webFixtureProvider, 0, len(entries))
 	for _, e := range entries {
@@ -76,6 +80,7 @@ func buildWebFixture() webFixture {
 			WebHostAliases: aliases,
 			GitHosts:       gitHosts,
 			DefaultToken:   e.Provider.GitAuth().EnvName,
+			TokenKeyPrefix: scmauth.Prefix(e.Provider),
 		})
 	}
 
@@ -146,6 +151,39 @@ func buildWebFixture() webFixture {
 		// Unknown host (still parses host+path)
 		"https://git.internal.example/team/repo.git",
 		"git@git.internal.example:team/repo.git",
+		// Percent-encoded, space, non-ASCII, %2F, and dot-segment cases per provider
+		// GitHub
+		"https://github.com/acme/my%20repo",
+		"https://github.com/acme/my repo",
+		"https://github.com/acme/caf%C3%A9",
+		"https://github.com/acme/café",
+		"https://github.com/acme/api%2Fx",
+		"https://github.com/a/b/../c",
+		"https://github.com/a/b/%2E%2E/c",
+		"https://github.com/acme/./api",
+		"https://github.com/acme/%zz",
+		// GitLab
+		"https://gitlab.com/grp/my%20proj.git",
+		"https://gitlab.com/grp/my proj",
+		"https://gitlab.com/grp/caf%C3%A9/proj",
+		"https://gitlab.com/grp/sub%2Fx/proj",
+		"https://gitlab.com/grp/sub/../proj",
+		"https://gitlab.com/grp/./proj",
+		// Azure DevOps
+		"https://dev.azure.com/org/My%20Project/_git/repo",
+		"https://dev.azure.com/org/My Project/_git/My Repo",
+		"https://dev.azure.com/org/Caf%C3%A9%20Proj/_git/repo",
+		"https://acme.visualstudio.com/My%20Project/_git/My%20Repo",
+		"https://dev.azure.com/org/proj%2Fx/_git/repo",
+		"https://dev.azure.com/org/a/../proj/_git/repo",
+		"https://dev.azure.com/org/./proj/_git/repo",
+		// Bitbucket
+		"https://bitbucket.org/ws/my%20repo.git",
+		"https://bitbucket.org/ws/my repo",
+		"https://bitbucket.org/ws/caf%C3%A9",
+		"https://bitbucket.org/ws/repo%2Fx",
+		"https://bitbucket.org/ws/a/../repo",
+		"https://bitbucket.org/ws/./repo",
 		// Invalid inputs
 		"",
 		"/local/path/repo",
@@ -156,14 +194,14 @@ func buildWebFixture() webFixture {
 	}
 	parseCases := make([]webFixtureParseCase, 0, len(remoteInputs))
 	for _, in := range remoteInputs {
-		repo, err := ParseRemote(in, tbl)
+		repo, err := scm.ParseRemote(in, tbl)
 		var errCode string
 		switch {
 		case err == nil:
 			errCode = ""
-		case errors.Is(err, ErrUnknownProvider):
+		case errors.Is(err, scm.ErrUnknownProvider):
 			errCode = "unknown_provider"
-		case errors.Is(err, ErrInvalidRemote):
+		case errors.Is(err, scm.ErrInvalidRemote):
 			errCode = "invalid_remote"
 		default:
 			errCode = err.Error()

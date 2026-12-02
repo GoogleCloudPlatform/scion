@@ -219,6 +219,14 @@ export function detectScmProvider(raw: string | undefined | null): ScmProviderEn
   return null;
 }
 
+function hasAsciiControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function splitRemoteHostAndPath(s: string): { host: string; rawPath: string } | null {
   if (s.startsWith('/') || s.startsWith('./') || s.startsWith('../')) {
     return null;
@@ -228,6 +236,11 @@ function splitRemoteHostAndPath(s: string): { host: string; rawPath: string } | 
   if (schemeIdx > 0) {
     const scheme = s.slice(0, schemeIdx).toLowerCase();
     if (scheme !== 'https' && scheme !== 'http' && scheme !== 'ssh' && scheme !== 'git') {
+      return null;
+    }
+    // Go's net/url.Parse rejects ASCII control characters in URLs; WHATWG URL
+    // silently strips \t, \r, \n.
+    if (hasAsciiControlChar(s)) {
       return null;
     }
     let u: URL;
@@ -242,7 +255,25 @@ function splitRemoteHostAndPath(s: string): { host: string; rawPath: string } | 
     if (h.startsWith('[') && h.endsWith(']')) {
       h = h.slice(1, -1);
     }
-    return { host: h, rawPath: u.pathname };
+    // Extract the raw path directly from the input string rather than WHATWG
+    // u.pathname (which stays percent-encoded and resolves dot-segments) and
+    // percent-decode it to match Go's url.URL.Path.
+    const afterScheme = s.slice(schemeIdx + 3);
+    const queryOrFragIdx = afterScheme.search(/[?#]/);
+    const withoutQuery = queryOrFragIdx >= 0 ? afterScheme.slice(0, queryOrFragIdx) : afterScheme;
+    const pathStart = withoutQuery.indexOf('/');
+    const authority = pathStart >= 0 ? withoutQuery.slice(0, pathStart) : withoutQuery;
+    if (authority.includes('\\')) {
+      return null;
+    }
+    const rawPathEncoded = pathStart >= 0 ? withoutQuery.slice(pathStart) : '';
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(rawPathEncoded);
+    } catch {
+      return null;
+    }
+    return { host: h, rawPath: decodedPath };
   }
 
   // SCP-style SSH shorthand: [user@]host:path

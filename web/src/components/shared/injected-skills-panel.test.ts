@@ -36,6 +36,9 @@
  * dispatch the sl-* events the component listens for.
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import {
@@ -1371,11 +1374,51 @@ describe('injected-skills-panel — multi-provider URI normalization (mirrors P5
       'https://dev.azure.com/org/proj/_git/repo?path=/custom/100%25&version=GBmain',
       'https://dev.azure.com/org/proj/_git/repo?path=/custom/c%23&version=GBmain',
       'https://dev.azure.com/org/proj/_git/repo?path=/custom/caf%C3%A9%20c%2B%2B%20%26%20co&version=GBmain&token=ADO_TOK',
+      'https://dev.azure.com/org/My%20Project/_git/repo?path=/other/x',
     ];
     for (const u of urls) {
       const res = normalizeSkillURIClient(u, true);
       expect(res.canonical).toBe(u);
       expect(normalizeSkillURIClient(res.canonical, true).canonical).toBe(u);
+    }
+  });
+
+  it('matches Go NormalizeSkillURIWithMultiProvider for every pkg/api fixture case', () => {
+    interface SkillURIFixtureCase {
+      input: string;
+      multiProvider: boolean;
+      canonical?: string;
+      errorClass?: string;
+    }
+    const fixturePath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../../pkg/api/testdata/skill_uri_normalize_fixture.json'
+    );
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf-8')) as {
+      cases: SkillURIFixtureCase[];
+    };
+    expect(fixture.cases.length).toBeGreaterThan(0);
+
+    for (const tc of fixture.cases) {
+      const label = `${tc.input} (multiProvider=${tc.multiProvider})`;
+      if (!tc.errorClass) {
+        const res = normalizeSkillURIClient(tc.input, tc.multiProvider);
+        expect(res.canonical, label).toBe(tc.canonical);
+      } else if (tc.errorClass === 'unsupported_scheme') {
+        // The client passes unknown or flag-disabled schemes through to the Hub.
+        const res = normalizeSkillURIClient(tc.input, tc.multiProvider);
+        expect(res, label).toEqual({ canonical: tc.input.trim(), transformed: false });
+      } else if (tc.errorClass === 'nested_gitlab_delimiter') {
+        expect(() => normalizeSkillURIClient(tc.input, tc.multiProvider), label).toThrow(
+          "nested GitLab groups need '//' before the skill name"
+        );
+      } else if (tc.errorClass === 'scion_scheme') {
+        expect(() => normalizeSkillURIClient(tc.input, tc.multiProvider), label).toThrow(
+          'scion:// is not a supported scheme'
+        );
+      } else {
+        expect(() => normalizeSkillURIClient(tc.input, tc.multiProvider), label).toThrow();
+      }
     }
   });
 

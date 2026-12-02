@@ -452,7 +452,7 @@ function normalizeSCMWebURL(entry: ScmProviderEntry, u: URL, raw: string): strin
     case 'gitlab':
       return normalizeGitLabURL(u, entry.webHost);
     case 'azuredevops':
-      return normalizeADOURL(u, entry.webHost);
+      return normalizeADOURL(u, entry.webHost, raw);
     case 'bitbucket':
       return normalizeBitbucketURL(u, entry.webHost);
     default:
@@ -584,9 +584,8 @@ function escapeQuerySegmentLikeGo(seg: string): string {
   );
 }
 
-function normalizeADOURL(u: URL, webHost: string): string {
-  const baseURL = `https://${u.hostname.toLowerCase()}${u.pathname}`;
-  const parsed = parseScmRemote(baseURL);
+function normalizeADOURL(u: URL, webHost: string, raw: string): string {
+  const parsed = parseScmRemote(raw);
   if (!parsed.ok || parsed.repo.provider !== 'azuredevops' || parsed.repo.path.length !== 3) {
     throw new Error(
       `Invalid Azure DevOps URL: expected https://${webHost}/org/project/_git/repo?path=/skills/name`
