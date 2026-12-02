@@ -68,7 +68,7 @@ func runProjectJiraBind(ctx context.Context, svc hubclient.JiraService, projectI
 			}
 			oldCloud, _ := apiErr.Details["cloud_id"].(string)
 			if oldKey != "" {
-				return fmt.Errorf("Jira project %s has the same project ID as %s, which was bound on the previous Jira site (%s). Unbind %s first (scion project jira unbind %s), then bind %s",
+				return fmt.Errorf("jira project %s has the same project ID as %s, which was bound on the previous Jira site (%s); unbind %s first (scion project jira unbind %s), then bind %s",
 					singleLine(key), singleLine(oldKey), singleLine(oldCloud), singleLine(oldKey), singleLine(oldKey), singleLine(key))
 			}
 		}
