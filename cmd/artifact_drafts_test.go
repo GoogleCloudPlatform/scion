@@ -175,6 +175,11 @@ func TestArtifactDraftsListFormatting(t *testing.T) {
 	require.NoError(t, listArtifactReviewDrafts(context.Background(), svc, &out, false))
 	assert.Contains(t, out.String(), "No saved review drafts.")
 
+	// Nil response from service returns error rather than panicking.
+	svc.listErr = nil
+	svc.listResp = nil
+	require.Error(t, listArtifactReviewDrafts(context.Background(), svc, &out, false))
+
 	// Error propagation (e.g. experiment off / 404): must mention
 	// hub.artifacts_review_drafts and must not claim an artifact does not exist.
 	svc.listErr = &apiclient.APIError{StatusCode: http.StatusNotFound, Code: apiclient.ErrCodeNotFound, Message: "not found"}
@@ -253,6 +258,15 @@ func TestArtifactDraftsPullWritesPrivateFileAndRefusesOverwrite(t *testing.T) {
 	assert.Equal(t, artID, res.ArtifactID)
 	assert.Equal(t, dest, res.Path)
 	assert.Equal(t, len("# Updated draft\n"), res.Bytes)
+
+	// Nil response from service returns clear error rather than panicking.
+	svc.getResp = nil
+	err = pullArtifactReviewDraft(context.Background(), svc, &out, pullArtifactReviewDraftParams{
+		Ref: artID,
+		Out: filepath.Join(dir, "nil.md"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no saved review draft")
 
 	// No saved draft -> clear error.
 	svc.getResp = &hubclient.ArtifactReviewDraftResponse{Draft: nil, CurrentSeq: 2}

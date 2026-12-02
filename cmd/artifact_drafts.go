@@ -82,6 +82,9 @@ func listArtifactReviewDrafts(ctx context.Context, svc hubclient.ArtifactService
 	if err != nil {
 		return fmt.Errorf("list review drafts: %w%s", err, reviewDraftErrorHint(err, true))
 	}
+	if resp == nil {
+		return errors.New("list review drafts: received empty response")
+	}
 	if jsonOut {
 		if resp.Drafts == nil {
 			resp.Drafts = []hubclient.ArtifactReviewDraftListItem{}

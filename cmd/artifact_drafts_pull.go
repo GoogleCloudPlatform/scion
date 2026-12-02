@@ -105,7 +105,7 @@ func pullArtifactReviewDraft(ctx context.Context, svc hubclient.ArtifactService,
 	if err != nil {
 		return fmt.Errorf("get review draft: %w%s", err, reviewDraftErrorHint(err, false))
 	}
-	if resp.Draft == nil {
+	if resp == nil || resp.Draft == nil {
 		return fmt.Errorf("no saved review draft for %s", artifacts.FormatRef(id, 0))
 	}
 
@@ -192,22 +192,27 @@ func writePrivateDraftFile(destPath string, data []byte, force bool) error {
 	if err != nil {
 		return fmt.Errorf("create temp file for %s: %w", destPath, err)
 	}
-	cleanup := func() {
-		_ = tmpFile.Close()
-		_ = tree.Remove(tmpRel)
-	}
+	renamed := false
+	closed := false
+	defer func() {
+		if !closed {
+			_ = tmpFile.Close()
+		}
+		if !renamed {
+			_ = tree.Remove(tmpRel)
+		}
+	}()
 	if _, err := tmpFile.Write(data); err != nil {
-		cleanup()
 		return fmt.Errorf("write %s: %w", destPath, err)
 	}
 	if err := tmpFile.Sync(); err != nil {
-		cleanup()
 		return fmt.Errorf("sync %s: %w", destPath, err)
 	}
 	if err := tree.RenameOpen(tmpFile, base); err != nil {
-		cleanup()
 		return fmt.Errorf("replace %s: %w", destPath, err)
 	}
+	renamed = true
+	closed = true
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("close %s: %w", destPath, err)
 	}
@@ -258,7 +263,7 @@ func draftPullFilename(entry string) string {
 	if clean == "" || clean == "." || clean == ".." {
 		return defaultDraftPullFilename
 	}
-	// Reject names consisting solely of underscores/dots when original was traversal-like.
+	// Prepend an underscore if the clean name is a Windows reserved device name.
 	if isWindowsReservedDeviceName(clean) {
 		clean = "_" + clean
 	}

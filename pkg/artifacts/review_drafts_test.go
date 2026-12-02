@@ -1541,4 +1541,47 @@ func TestListReviewDraftsMetadataAndAccess(t *testing.T) {
 	if len(gotBob.Drafts) != 1 || gotBob.Drafts[0].ArtifactID != id1 {
 		t.Fatalf("bob drafts = %+v, want only %s", gotBob.Drafts, id1)
 	}
+
+	// Verify batching: Alice's 4 drafts use 1 GetArtifacts call and 1 ListGrantsFor
+	// call (zero per-row GetArtifact/ListGrants N+1 calls).
+	cs := &draftBatchCountStore{Store: f.store}
+	f.svc.SetStore(cs)
+	recBatched := f.do(&alice, http.MethodGet, listPath, nil, nil)
+	if recBatched.Code != http.StatusOK {
+		t.Fatalf("batched alice GET = %d %s", recBatched.Code, recBatched.Body.String())
+	}
+	if cs.getArtifacts != 1 || cs.getArtifact != 0 {
+		t.Errorf("artifact calls: GetArtifacts=%d GetArtifact=%d, want 1 and 0", cs.getArtifacts, cs.getArtifact)
+	}
+	if cs.listGrantsFor != 1 || cs.listGrants != 0 {
+		t.Errorf("grant calls: ListGrantsFor=%d ListGrants=%d, want 1 and 0", cs.listGrantsFor, cs.listGrants)
+	}
+}
+
+type draftBatchCountStore struct {
+	Store
+	getArtifact   int
+	getArtifacts  int
+	listGrants    int
+	listGrantsFor int
+}
+
+func (s *draftBatchCountStore) GetArtifact(ctx context.Context, id string) (*Artifact, error) {
+	s.getArtifact++
+	return s.Store.GetArtifact(ctx, id)
+}
+
+func (s *draftBatchCountStore) GetArtifacts(ctx context.Context, ids []string) (map[string]*Artifact, error) {
+	s.getArtifacts++
+	return s.Store.GetArtifacts(ctx, ids)
+}
+
+func (s *draftBatchCountStore) ListGrants(ctx context.Context, artifactID string) ([]Grant, error) {
+	s.listGrants++
+	return s.Store.ListGrants(ctx, artifactID)
+}
+
+func (s *draftBatchCountStore) ListGrantsFor(ctx context.Context, artifactIDs []string) (map[string][]Grant, error) {
+	s.listGrantsFor++
+	return s.Store.ListGrantsFor(ctx, artifactIDs)
 }

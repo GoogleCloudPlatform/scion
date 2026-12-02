@@ -713,29 +713,77 @@ func (s *Service) handleListReviewDrafts(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "internal", "could not list review drafts")
 		return
 	}
-	now := time.Now()
-	items := make([]ReviewDraftListItem, 0, len(rows))
-	for _, row := range rows {
-		a, err := b.store.GetArtifact(ctx, row.ArtifactID)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
+	if len(rows) == 0 {
+		w.Header().Set("Cache-Control", "private, no-store")
+		writeJSON(w, http.StatusOK, ReviewDraftListResponse{Drafts: []ReviewDraftListItem{}})
+		return
+	}
+
+	// Batch-fetch live artifacts in chunks of MaxGrantsForIDs (typically 1
+	// query, since MaxDraftsPerPrincipal <= MaxGrantsForIDs).
+	artIDs := make([]string, len(rows))
+	for i, row := range rows {
+		artIDs[i] = row.ArtifactID
+	}
+	artsByID := make(map[string]*Artifact, len(rows))
+	for start := 0; start < len(artIDs); start += MaxGrantsForIDs {
+		end := min(start+MaxGrantsForIDs, len(artIDs))
+		batch, err := b.store.GetArtifacts(ctx, artIDs[start:end])
 		if err != nil {
-			slog.ErrorContext(ctx, "artifacts: get artifact for review draft list failed", "error", err)
+			slog.ErrorContext(ctx, "artifacts: batch get artifacts for review draft list failed", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal", "could not list review drafts")
 			return
 		}
-		var (
-			grantsLoaded bool
-			grants       []Grant
-			grantsErr    error
-		)
-		loadGrants := func() ([]Grant, error) {
-			if !grantsLoaded {
-				grants, grantsErr = b.store.ListGrants(ctx, a.ID)
-				grantsLoaded = true
+		for id, a := range batch {
+			artsByID[id] = a
+		}
+	}
+
+	// Lazily batch-load grants for all live candidate artifacts on first need.
+	var (
+		grantsLoaded bool
+		grantsByID   map[string][]Grant
+		grantsErr    error
+	)
+	loadAllGrants := func() error {
+		if grantsLoaded {
+			return grantsErr
+		}
+		grantsLoaded = true
+		liveIDs := make([]string, 0, len(artsByID))
+		for _, row := range rows {
+			if _, ok := artsByID[row.ArtifactID]; ok {
+				liveIDs = append(liveIDs, row.ArtifactID)
 			}
-			return grants, grantsErr
+		}
+		grantsByID = make(map[string][]Grant, len(liveIDs))
+		for start := 0; start < len(liveIDs); start += MaxGrantsForIDs {
+			end := min(start+MaxGrantsForIDs, len(liveIDs))
+			batch, err := b.store.ListGrantsFor(ctx, liveIDs[start:end])
+			if err != nil {
+				grantsErr = err
+				return err
+			}
+			for id, gs := range batch {
+				grantsByID[id] = gs
+			}
+		}
+		return nil
+	}
+
+	now := time.Now()
+	items := make([]ReviewDraftListItem, 0, len(rows))
+	for _, row := range rows {
+		a, ok := artsByID[row.ArtifactID]
+		if !ok {
+			continue
+		}
+		artID := a.ID
+		loadGrants := func() ([]Grant, error) {
+			if err := loadAllGrants(); err != nil {
+				return nil, err
+			}
+			return grantsByID[artID], nil
 		}
 		if !canReadWithAt(ctx, host, a, now, loadGrants) {
 			if grantsErr != nil {
