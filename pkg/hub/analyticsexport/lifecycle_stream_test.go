@@ -425,3 +425,55 @@ func TestLifecycleStream_PoisonIsolationAndTrim(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, int64(2), overflowDropped)
 }
+
+func TestLifecycleStream_LeaseUsesFreshClockPerBatchClaim(t *testing.T) {
+	ctx := context.Background()
+	cs := newLifecycleTestStore(t)
+
+	tickStart := time.Now().UTC().Truncate(time.Second)
+	claimTime := tickStart.Add(3 * time.Minute) // exceeds 2m lease duration from tickStart
+	leaseDur := 2 * time.Minute
+
+	line := []byte(`{"schema_version":1,"event_type":"agent.lifecycle","event_id":"ev-fresh-lease","transition":"created"}`)
+	enqueueLifecycleItem(t, cs, "ev-fresh-lease", "proj-1", line, tickStart.Add(-time.Minute))
+
+	stream := analyticsexport.NewLifecycleEventsStream(
+		cs,
+		analyticsexport.WithLifecycleLeaseOwner("replica-fresh"),
+		analyticsexport.WithLifecycleLeaseDuration(leaseDur),
+		analyticsexport.WithLifecycleClock(func(context.Context) (time.Time, error) { return claimTime, nil }),
+	)
+
+	// Pass tickStart as the exporter's tick-start timestamp; NextBatch must
+	// lease from claimTime (current DB time) so the lease is still live at claimTime.
+	batch, err := stream.NextBatch(ctx, tickStart, analyticsexport.Config{BatchSize: 10})
+	require.NoError(t, err)
+	require.Len(t, batch.Rows, 1)
+
+	// At claimTime + 1m (3m+1m after tickStart, well past tickStart+2m), the
+	// item must still be leased (not re-claimable by another replica).
+	otherClaim, err := cs.ClaimDurableItems(
+		ctx,
+		store.DurableQueueKindAnalyticsLifecycleExport,
+		"replica-other",
+		claimTime.Add(time.Minute),
+		claimTime.Add(3*time.Minute),
+		10,
+		1,
+	)
+	require.NoError(t, err)
+	assert.Empty(t, otherClaim, "lease computed from current DB time must not already be expired after a slow preceding stream")
+
+	// After claimTime + leaseDur + 1s, the lease expires as expected.
+	expiredClaim, err := cs.ClaimDurableItems(
+		ctx,
+		store.DurableQueueKindAnalyticsLifecycleExport,
+		"replica-other",
+		claimTime.Add(leaseDur+time.Second),
+		claimTime.Add(leaseDur+2*time.Minute),
+		10,
+		1,
+	)
+	require.NoError(t, err)
+	assert.Len(t, expiredClaim, 1)
+}

@@ -124,6 +124,18 @@ func WithLifecycleLogger(l *slog.Logger) LifecycleStreamOption {
 	}
 }
 
+// WithLifecycleClock sets the clock used at each batch claim to compute
+// leaseUntil and retry backoff (typically store.DBNow), so a slow preceding
+// stream during catch-up never leaves the lifecycle batch with an already-
+// expired lease. When nil, NextBatch falls back to the tick's now timestamp.
+func WithLifecycleClock(fn func(context.Context) (time.Time, error)) LifecycleStreamOption {
+	return func(s *LifecycleEventsStream) {
+		if fn != nil {
+			s.clock = fn
+		}
+	}
+}
+
 // LifecycleEventsStream exports serialized telemetrycontract.LifecycleEvent
 // payloads from durable_queue_items (kind analytics.lifecycle_export) verbatim
 // as gzipped NDJSON objects with ack-after-write, poison isolation, and
@@ -138,6 +150,7 @@ type LifecycleEventsStream struct {
 	maxPermanent     int
 	retryBackoffBase time.Duration
 	retryBackoffMax  time.Duration
+	clock            func(context.Context) (time.Time, error)
 	metrics          *Metrics
 	logger           *slog.Logger
 }
@@ -215,15 +228,20 @@ func (s *LifecycleEventsStream) NextBatch(ctx context.Context, now time.Time, cf
 	if s.store == nil {
 		return Batch{}, errors.New("lifecycle_events stream: durable queue store is nil")
 	}
-	now = now.UTC()
-	leaseUntil := now.Add(s.leaseDuration)
+	claimNow := now.UTC()
+	if s.clock != nil {
+		if t, err := s.clock(ctx); err == nil {
+			claimNow = t.UTC()
+		}
+	}
+	leaseUntil := claimNow.Add(s.leaseDuration)
 
 	var validRows []store.DurableQueueRow
 	for loop := 0; loop < defaultLifecycleMaxPoisonLoops; loop++ {
 		if ctx.Err() != nil {
 			return Batch{}, ctx.Err()
 		}
-		claimed, err := s.store.ClaimDurableItems(ctx, s.kind, s.owner, now, leaseUntil, cfg.BatchSize, s.maxPermanent)
+		claimed, err := s.store.ClaimDurableItems(ctx, s.kind, s.owner, claimNow, leaseUntil, cfg.BatchSize, s.maxPermanent)
 		if err != nil {
 			return Batch{}, fmt.Errorf("claim lifecycle export queue items: %w", err)
 		}
@@ -233,7 +251,7 @@ func (s *LifecycleEventsStream) NextBatch(ctx context.Context, now time.Time, cf
 
 		for _, row := range claimed {
 			if err := validateLifecyclePayload(row.Payload); err != nil {
-				s.failPoisonItem(ctx, row, now, err)
+				s.failPoisonItem(ctx, row, claimNow, err)
 				continue
 			}
 			validRows = append(validRows, row)
@@ -265,7 +283,7 @@ func (s *LifecycleEventsStream) NextBatch(ctx context.Context, now time.Time, cf
 			return s.completeItems(ackCtx, seqs)
 		},
 		Release: func(relCtx context.Context, cause error) {
-			s.releaseItems(relCtx, seqs, now, maxAttempts, cause)
+			s.releaseItems(relCtx, seqs, claimNow, maxAttempts, cause)
 		},
 	}, nil
 }

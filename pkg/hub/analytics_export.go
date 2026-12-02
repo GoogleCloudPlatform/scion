@@ -22,6 +22,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
 )
 
 const analyticsExportJobName = "analytics-export"
@@ -58,6 +59,7 @@ func (s *Server) lifecycleAnalyticsStreamLocked() *analyticsexport.LifecycleEven
 		if dq, ok := s.store.(store.DurableQueueStore); ok {
 			s.analyticsLifecycleStream = analyticsexport.NewLifecycleEventsStream(
 				dq,
+				analyticsexport.WithLifecycleClock(s.store.DBNow),
 				analyticsexport.WithLifecycleMetrics(s.analyticsExportMetricsLocked()),
 			)
 		}
@@ -144,10 +146,13 @@ func (s *Server) analyticsExportHandler() func(ctx context.Context) {
 }
 
 // checkLifecycleExportDependency logs and records a metric once when
-// tokenomics.analytics_export is enabled while hub.lifecycle_events is off,
-// because lifecycle event derivation requires hub.lifecycle_events.
+// tokenomics.analytics_export is enabled while hub.lifecycle_events is off or
+// the lifecycle observer is refused (for example due to an unpinned hub ID),
+// because lifecycle event derivation requires an active lifecycle observer.
 func (s *Server) checkLifecycleExportDependency(ctx context.Context) {
-	if s.experimentEnabled(experiments.LifecycleEvents) {
+	lifecycleOn := s.experimentEnabled(experiments.LifecycleEvents)
+	obsState := s.lifecycleObserverState(lifecycleOn)
+	if lifecycleOn && obsState == telemetryemit.ObserverStateEnabled {
 		s.mu.Lock()
 		s.lifecycleExportDepWarned = false
 		s.mu.Unlock()
@@ -162,7 +167,12 @@ func (s *Server) checkLifecycleExportDependency(ctx context.Context) {
 	m := s.analyticsExportMetricsLocked()
 	s.mu.Unlock()
 
-	slog.Warn("analytics export: tokenomics.analytics_export is enabled but hub.lifecycle_events is off; lifecycle_events stream will not receive new events until hub.lifecycle_events is enabled")
+	if !lifecycleOn {
+		slog.Warn("analytics export: tokenomics.analytics_export is enabled but hub.lifecycle_events is off; lifecycle_events stream will not receive new events until hub.lifecycle_events is enabled")
+	} else {
+		slog.Warn("analytics export: tokenomics.analytics_export is enabled but lifecycle observer is refused; lifecycle_events stream will not receive new events until a pinned hub ID is configured",
+			"lifecycle_observer_state", obsState)
+	}
 	if m != nil {
 		m.RecordFailure(ctx, analyticsexport.StreamLifecycleEvents, analyticsexport.StageDependencyDisabled)
 	}

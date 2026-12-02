@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -192,4 +193,78 @@ func TestLifecycleAnalyticsExport_DependencyWarningOnceWhenLifecycleOff(t *testi
 		}
 	}
 	assert.Equal(t, int64(1), depCount, "dependency_disabled metric must be recorded once while hub.lifecycle_events remains off")
+}
+
+func TestLifecycleAnalyticsExport_StorageUnavailableTrimsQueue(t *testing.T) {
+	ctx := context.Background()
+	srv, _, projectID, _, _ := lifecycleTestServer(t, true)
+	srv.SetStorage(nil)
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := analyticsexport.NewMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+
+	dq, ok := srv.store.(store.DurableQueueStore)
+	require.True(t, ok)
+
+	stream := analyticsexport.NewLifecycleEventsStream(
+		dq,
+		analyticsexport.WithLifecycleMaxRows(3),
+		analyticsexport.WithLifecycleClock(srv.store.DBNow),
+		analyticsexport.WithLifecycleMetrics(metrics),
+	)
+	srv.mu.Lock()
+	srv.analyticsExportMetrics = metrics
+	srv.analyticsLifecycleStream = stream
+	srv.mu.Unlock()
+
+	setLifecycleExportExperimentsForTest(t, srv, true, true)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	for i := 0; i < 5; i++ {
+		id := "ev-nostore-" + uuid.NewString()
+		_, err := dq.EnqueueDurableItem(ctx, nil, store.DurableQueueRow{
+			Kind:          store.DurableQueueKindAnalyticsLifecycleExport,
+			DedupKey:      id,
+			ProjectID:     projectID,
+			Payload:       []byte(`{"schema_version":1,"event_type":"agent.lifecycle","event_id":"` + id + `","transition":"created"}`),
+			CreatedAt:     now.Add(-time.Duration(5-i) * time.Second),
+			NotBefore:     now.Add(-time.Duration(5-i) * time.Second),
+			NextAttemptAt: now.Add(-time.Duration(5-i) * time.Second),
+		})
+		require.NoError(t, err)
+	}
+
+	// One handler tick with storage == nil must still invoke Maintain and trim
+	// overflow items down to MaxRows (3) while recording dropped_total{reason="overflow"}.
+	srv.analyticsExportHandler()(ctx)
+
+	stats, err := dq.DurableQueueStats(ctx, store.DurableQueueKindAnalyticsLifecycleExport, "", now)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, stats.Pending, int64(3), "storage-unavailable tick must trim queue to MaxRows")
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+
+	var overflowDropped int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != analyticsexport.MetricDroppedTotal {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				continue
+			}
+			for _, dp := range sum.DataPoints {
+				sVal, _ := dp.Attributes.Value("stream")
+				rVal, _ := dp.Attributes.Value("reason")
+				if sVal.AsString() == analyticsexport.StreamLifecycleEvents && rVal.AsString() == analyticsexport.DropReasonOverflow {
+					overflowDropped += dp.Value
+				}
+			}
+		}
+	}
+	assert.Equal(t, int64(2), overflowDropped, "storage-unavailable trim must record dropped_total{reason=overflow}")
 }
