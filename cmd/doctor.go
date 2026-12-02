@@ -174,7 +174,7 @@ shape and the reason codes are in the CLI reference ("scion doctor").`,
 func init() {
 	rootCmd.AddCommand(doctorCmd)
 	doctorCmd.Flags().BoolVar(&doctorVerbose, "verbose", false, "Show the full runtime broker and Hub instance tables in Platform Health")
-	doctorCmd.Flags().StringSliceVar(&doctorSections, "section", nil, "Diagnostic section(s) to run (repeatable or comma-separated: general, hub, platform, runtime; default: all)")
+	doctorCmd.Flags().StringArrayVar(&doctorSections, "section", nil, "Diagnostic section(s) to run (repeatable or comma-separated: general, hub, platform, runtime; default: all)")
 }
 
 // doctorReport collects every check doctor runs, by section, and prints
@@ -600,10 +600,10 @@ func runDoctor(cmd *cobra.Command) error {
 }
 
 func (r *doctorReport) execute(sections doctorSectionSet, deps doctorDeps) error {
-	r.text(fmt.Sprintf("%sScion Doctor%s\n\n", util.Bold, util.Reset))
+	r.text(fmt.Sprintf("%sScion Doctor%s\n", util.Bold, util.Reset))
 
 	if sections.general {
-		r.text(fmt.Sprintf("%sGeneral%s\n", util.Bold, util.Reset))
+		r.heading("General")
 		for _, c := range deps.generalChecks() {
 			r.add(&r.General, c)
 		}

@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -113,6 +114,7 @@ func decodeDoctorJSON(t *testing.T, b []byte) map[string]json.RawMessage {
 func TestDoctorSectionFlag_Registered(t *testing.T) {
 	f := doctorCmd.Flags().Lookup("section")
 	require.NotNil(t, f, "doctorCmd must register --section flag")
+	assert.Equal(t, "stringArray", f.Value.Type(), "--section must use StringArrayVar so empty values are not dropped")
 }
 
 func TestDoctorSectionFlag_Parse(t *testing.T) {
@@ -120,7 +122,7 @@ func TestDoctorSectionFlag_Parse(t *testing.T) {
 		t.Helper()
 		fs := pflag.NewFlagSet("doctor", pflag.ContinueOnError)
 		var raw []string
-		fs.StringSliceVar(&raw, "section", nil, "")
+		fs.StringArrayVar(&raw, "section", nil, "")
 		require.NoError(t, fs.Parse(args))
 		return parseDoctorSections(raw, fs.Changed("section"))
 	}
@@ -169,6 +171,8 @@ func TestDoctorSectionFlag_Parse(t *testing.T) {
 			{"--section", "hub,bogus"},
 			{"--section", ""},
 			{"--section", "hub,"},
+			{"--section", "hub", "--section", ""},
+			{"--section", "", "--section", "hub"},
 		} {
 			_, err := parseArgs(t, args...)
 			require.Error(t, err, "args: %v", args)
@@ -397,6 +401,8 @@ func TestDoctorSections_CombinationsAndTextOutput(t *testing.T) {
 		require.NoError(t, r.execute(doctorSectionSet{hub: true, platform: true}, deps))
 
 		out := text.String()
+		assert.True(t, strings.HasPrefix(out, "Scion Doctor\n\nHub Health\n"), "no extra blank line when general is unselected; got %q", out)
+		assert.NotContains(t, out, "\n\n\n")
 		assert.NotContains(t, out, "General\n")
 		assert.Contains(t, out, "Hub Health\n")
 		assert.Contains(t, out, "Platform Health\n")
@@ -412,6 +418,8 @@ func TestDoctorSections_CombinationsAndTextOutput(t *testing.T) {
 		require.NoError(t, r.execute(doctorSectionSet{general: true, runtime: true}, deps))
 
 		out := text.String()
+		assert.True(t, strings.HasPrefix(out, "Scion Doctor\n\nGeneral\n"), "default first-section spacing unchanged; got %q", out)
+		assert.NotContains(t, out, "\n\n\n")
 		assert.Contains(t, out, "General\n")
 		assert.NotContains(t, out, "Hub Health\n")
 		assert.NotContains(t, out, "Platform Health\n")
