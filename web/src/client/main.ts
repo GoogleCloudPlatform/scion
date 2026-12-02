@@ -1263,6 +1263,10 @@ function startRouteLoads(route: RouteConfig, shellType: ShellType): Promise<unkn
   return Promise.all(loads);
 }
 
+function legacyAdminRedirect(pathname: string): string | null {
+  return legacyIntegrationRedirect(pathname) ?? legacyMonitoringRedirect(pathname);
+}
+
 /**
  * Fetches the initial path's page chunk while the boot requests are in
  * flight (ptone/scion#5307). Nothing is rendered: renderRoute starts the same
@@ -1279,10 +1283,7 @@ function preloadInitialRoute(pathname: string): void {
     return;
   }
   const route = resolveRoute(
-    legacyAgentRedirect(pathname) ??
-      legacyIntegrationRedirect(pathname) ??
-      legacyMonitoringRedirect(pathname) ??
-      pathname
+    legacyAgentRedirect(pathname) ?? legacyAdminRedirect(pathname) ?? pathname
   );
   startRouteLoads(route, getShellType(route)).catch(() => undefined);
 }
@@ -1324,10 +1325,7 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
     window.history.replaceState({}, '', browserPath(path));
     noteShownEntry();
   }
-  const redirected =
-    legacyAgentRedirect(pathname) ??
-    legacyIntegrationRedirect(pathname) ??
-    legacyMonitoringRedirect(pathname);
+  const redirected = legacyAgentRedirect(pathname) ?? legacyAdminRedirect(pathname);
   if (redirected) {
     pathname = redirected;
     path = redirected;
