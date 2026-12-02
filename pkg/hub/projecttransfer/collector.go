@@ -16,14 +16,19 @@ package projecttransfer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"golang.org/x/mod/semver"
 )
 
 // ExportSource is the read-only port through which Collector reads a project's
@@ -32,17 +37,28 @@ type ExportSource interface {
 	GetProject(ctx context.Context, projectID string) (*store.Project, error)
 	ListProjectTemplates(ctx context.Context, projectID string) ([]store.Template, error)
 	ReadTemplateFiles(ctx context.Context, tmpl *store.Template) ([]projectbundle.FileContent, error)
+	ListProjectHarnessConfigs(ctx context.Context, projectID string) ([]store.HarnessConfig, error)
+	ReadHarnessConfigFiles(ctx context.Context, hc *store.HarnessConfig) ([]projectbundle.FileContent, error)
+	ListProjectSkills(ctx context.Context, projectID string) ([]store.Skill, error)
+	ListSkillVersions(ctx context.Context, skillID string) ([]store.SkillVersion, error)
+	ReadSkillVersionFiles(ctx context.Context, skill *store.Skill, ver *store.SkillVersion) ([]projectbundle.FileContent, error)
+	ListProjectSkillInjections(ctx context.Context, projectID string) ([]store.SkillInjection, error)
+	ListProjectEnvVars(ctx context.Context, projectID string) ([]store.EnvVar, error)
+	ListProjectSecrets(ctx context.Context, projectID string) ([]store.Secret, error)
+	GetActiveProjectPreStartHook(ctx context.Context, projectID string) (*store.ProjectPreStartHook, error)
 }
 
 // ExportMetadataOverride holds optional caller-supplied manifest metadata.
 type ExportMetadataOverride struct {
-	Name        string   `json:"name,omitempty"`
-	DisplayName string   `json:"displayName,omitempty"`
-	Version     string   `json:"version,omitempty"`
-	Description string   `json:"description,omitempty"`
-	License     string   `json:"license,omitempty"`
-	Homepage    string   `json:"homepage,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
+	Name         string                 `json:"name,omitempty"`
+	DisplayName  string                 `json:"displayName,omitempty"`
+	Version      string                 `json:"version,omitempty"`
+	Description  string                 `json:"description,omitempty"`
+	Authors      []projectbundle.Author `json:"authors,omitempty"`
+	License      string                 `json:"license,omitempty"`
+	Homepage     string                 `json:"homepage,omitempty"`
+	Tags         []string               `json:"tags,omitempty"`
+	Integrations []string               `json:"integrations,omitempty"`
 }
 
 // CollectResult holds the assembled manifest and files ready for
@@ -54,14 +70,17 @@ type CollectResult struct {
 }
 
 // Collector gathers a project's portable resources into a bundle manifest and
-// file list. In Phase 1, Collector collects metadata and project-scoped
-// templates only.
+// file list across all v1 resource kinds (§5.1).
 type Collector struct {
 	ScionVersion string
 	Now          func() time.Time
+	// FilterLabels, when set, filters project labels to the portable custom
+	// subset (shared with project_clone.go's filterPortableProjectLabels).
+	// When nil, defaultFilterPortableLabels is used.
+	FilterLabels func(map[string]string) map[string]string
 }
 
-// Collect reads the source project and its project-scoped templates via src.
+// Collect reads the source project and all portable v1 resources via src.
 func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID string, meta *ExportMetadataOverride) (*CollectResult, error) {
 	project, err := src.GetProject(ctx, projectID)
 	if err != nil {
@@ -96,6 +115,46 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		},
 	}
 
+	var (
+		files        []projectbundle.FileContent
+		warnings     []string
+		reqTemplates = make(map[string]bool)
+		reqHCs       = make(map[string]bool)
+		reqSkills    = make(map[string]bool)
+		reqProfiles  = make(map[string]bool)
+		reqIntegs    = make(map[string]bool)
+		secretMap    = make(map[string]api.RequiredSecret)
+	)
+
+	mergeSecret := func(rs api.RequiredSecret) {
+		key := strings.TrimSpace(rs.Key)
+		if key == "" {
+			return
+		}
+		rs.Key = key
+		if rs.Type == "" {
+			rs.Type = store.SecretTypeEnvironment
+		}
+		if existing, ok := secretMap[key]; ok {
+			// Preserve existing non-empty fields; enrich missing ones.
+			if existing.Description == "" && rs.Description != "" {
+				existing.Description = rs.Description
+			}
+			if existing.Target == "" && rs.Target != "" {
+				existing.Target = rs.Target
+			}
+			if len(existing.AlternativeEnvKeys) == 0 && len(rs.AlternativeEnvKeys) > 0 {
+				existing.AlternativeEnvKeys = append([]string(nil), rs.AlternativeEnvKeys...)
+			}
+			secretMap[key] = existing
+			return
+		}
+		if len(rs.AlternativeEnvKeys) > 0 {
+			rs.AlternativeEnvKeys = append([]string(nil), rs.AlternativeEnvKeys...)
+		}
+		secretMap[key] = rs
+	}
+
 	if meta != nil {
 		if strings.TrimSpace(meta.Name) != "" {
 			m.Metadata.Name = strings.TrimSpace(meta.Name)
@@ -109,6 +168,9 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		if strings.TrimSpace(meta.Description) != "" {
 			m.Metadata.Description = strings.TrimSpace(meta.Description)
 		}
+		if len(meta.Authors) > 0 {
+			m.Metadata.Authors = append([]projectbundle.Author(nil), meta.Authors...)
+		}
 		if strings.TrimSpace(meta.License) != "" {
 			m.Metadata.License = strings.TrimSpace(meta.License)
 		}
@@ -118,8 +180,21 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		if len(meta.Tags) > 0 {
 			m.Metadata.Tags = append([]string(nil), meta.Tags...)
 		}
+		for _, integ := range meta.Integrations {
+			if s := strings.TrimSpace(integ); s != "" {
+				reqIntegs[s] = true
+			}
+		}
 	}
 
+	// ── 1. Project spec: workspace, shared dirs, custom labels ───────────
+	projSpec := collectProjectSpec(project, c.FilterLabels)
+	if projSpec != nil {
+		m.Project = projSpec
+	}
+
+	// ── 2. Templates (project scope) ─────────────────────────────────────
+	bundledTemplates := make(map[string]bool)
 	templates, err := src.ListProjectTemplates(ctx, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list project templates: %w", err)
@@ -127,11 +202,6 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	sort.Slice(templates, func(i, j int) bool {
 		return templates[i].Slug < templates[j].Slug
 	})
-
-	var (
-		files    []projectbundle.FileContent
-		warnings []string
-	)
 	for i := range templates {
 		tmpl := &templates[i]
 		if tmpl.Status != store.TemplateStatusActive {
@@ -154,7 +224,73 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 			Description: tmpl.Description,
 			Path:        basePath,
 		})
+		bundledTemplates[tmpl.Slug] = true
+		if tmpl.Name != "" {
+			bundledTemplates[tmpl.Name] = true
+		}
+		if tmpl.AgentConfig != nil {
+			for _, rs := range tmpl.AgentConfig.Secrets {
+				mergeSecret(rs)
+			}
+		}
 		for _, f := range tmplFiles {
+			rel := strings.TrimPrefix(f.Path, "/")
+			files = append(files, projectbundle.FileContent{
+				Path: basePath + "/" + rel,
+				Data: f.Data,
+				Mode: f.Mode,
+			})
+			if rel == "scion-agent.yaml" || rel == "scion-agent.yml" || rel == "scion-agent.json" {
+				if cfg, parseErr := config.ParseScionAgentConfig(rel, f.Data); parseErr == nil && cfg != nil {
+					for _, rs := range cfg.Secrets {
+						mergeSecret(rs)
+					}
+				}
+			}
+		}
+	}
+
+	// ── 3. Harness configs (project scope) ───────────────────────────────
+	bundledHCs := make(map[string]bool)
+	hcs, err := src.ListProjectHarnessConfigs(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list project harness configs: %w", err)
+	}
+	sort.Slice(hcs, func(i, j int) bool {
+		return hcs[i].Slug < hcs[j].Slug
+	})
+	for i := range hcs {
+		hc := &hcs[i]
+		if hc.Status != store.HarnessConfigStatusActive {
+			warnings = append(warnings, fmt.Sprintf("harness config %q has status %q and was omitted from the bundle", hc.Slug, hc.Status))
+			continue
+		}
+		hcFiles, err := src.ReadHarnessConfigFiles(ctx, hc)
+		if err != nil {
+			return nil, fmt.Errorf("read harness config %q files: %w", hc.Slug, err)
+		}
+		if len(hcFiles) == 0 {
+			warnings = append(warnings, fmt.Sprintf("harness config %q has no files and was omitted from the bundle", hc.Slug))
+			continue
+		}
+		basePath := "harness-configs/" + hc.Slug
+		m.HarnessConfigs = append(m.HarnessConfigs, projectbundle.HarnessConfigEntry{
+			Slug:        hc.Slug,
+			Name:        hc.Name,
+			DisplayName: hc.DisplayName,
+			Description: hc.Description,
+			Path:        basePath,
+		})
+		bundledHCs[hc.Slug] = true
+		if hc.Name != "" {
+			bundledHCs[hc.Name] = true
+		}
+		if hc.Config != nil {
+			for _, rs := range hc.Config.Secrets {
+				mergeSecret(rs)
+			}
+		}
+		for _, f := range hcFiles {
 			rel := strings.TrimPrefix(f.Path, "/")
 			files = append(files, projectbundle.FileContent{
 				Path: basePath + "/" + rel,
@@ -164,9 +300,445 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		}
 	}
 
+	// ── 4. Project skills + latest published non-deprecated version ──────
+	skills, err := src.ListProjectSkills(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list project skills: %w", err)
+	}
+	sort.Slice(skills, func(i, j int) bool {
+		return skills[i].Slug < skills[j].Slug
+	})
+	for i := range skills {
+		sk := &skills[i]
+		versions, err := src.ListSkillVersions(ctx, sk.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list versions for skill %q: %w", sk.Slug, err)
+		}
+		latest := selectLatestPublishedSkillVersion(versions)
+		if latest == nil {
+			warnings = append(warnings, fmt.Sprintf("skill %q has no published non-deprecated version and was omitted from the bundle", sk.Slug))
+			continue
+		}
+		svFiles, err := src.ReadSkillVersionFiles(ctx, sk, latest)
+		if err != nil {
+			return nil, fmt.Errorf("read skill %q version %q files: %w", sk.Slug, latest.Version, err)
+		}
+		if len(svFiles) == 0 {
+			warnings = append(warnings, fmt.Sprintf("skill %q version %q has no files and was omitted from the bundle", sk.Slug, latest.Version))
+			continue
+		}
+		verPath := "skills/" + sk.Slug + "/" + latest.Version
+		m.Skills = append(m.Skills, projectbundle.SkillEntry{
+			Slug:        sk.Slug,
+			Name:        sk.Name,
+			Description: sk.Description,
+			Tags:        append([]string(nil), sk.Tags...),
+			Versions: []projectbundle.SkillVersionEntry{
+				{
+					Version: latest.Version,
+					Path:    verPath,
+				},
+			},
+		})
+		for _, f := range svFiles {
+			rel := strings.TrimPrefix(f.Path, "/")
+			files = append(files, projectbundle.FileContent{
+				Path: verPath + "/" + rel,
+				Data: f.Data,
+				Mode: f.Mode,
+			})
+		}
+	}
+
+	// ── 5. Skill injections (rewrite own-project, warn non-portable) ─────
+	injections, err := src.ListProjectSkillInjections(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list project skill injections: %w", err)
+	}
+	sort.Slice(injections, func(i, j int) bool {
+		if injections[i].SortOrder != injections[j].SortOrder {
+			return injections[i].SortOrder < injections[j].SortOrder
+		}
+		return injections[i].SkillURI < injections[j].SkillURI
+	})
+	for _, si := range injections {
+		rewritten, external, warn := rewriteSkillInjectionForExport(si.SkillURI, project)
+		if warn != "" {
+			warnings = append(warnings, warn)
+			continue
+		}
+		m.SkillInjections = append(m.SkillInjections, projectbundle.SkillInjectionEntry{
+			URI:       rewritten,
+			As:        si.SkillAs,
+			Optional:  si.Optional,
+			SortOrder: si.SortOrder,
+		})
+		if external {
+			reqSkills[rewritten] = true
+		}
+	}
+
+	// ── 6. Env vars (plain, sensitive decl-only, secret -> requiredSecrets)
+	envVars, err := src.ListProjectEnvVars(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list project env vars: %w", err)
+	}
+	sort.Slice(envVars, func(i, j int) bool {
+		return envVars[i].Key < envVars[j].Key
+	})
+	for _, ev := range envVars {
+		if isReservedEnvKey(ev.Key) {
+			warnings = append(warnings, fmt.Sprintf("reserved env var %q was omitted from the bundle", ev.Key))
+			continue
+		}
+		if ev.Secret {
+			mergeSecret(api.RequiredSecret{
+				Key:         ev.Key,
+				Type:        store.SecretTypeEnvironment,
+				Description: ev.Description,
+			})
+			continue
+		}
+		entry := projectbundle.EnvVarEntry{
+			Key:           ev.Key,
+			Description:   ev.Description,
+			InjectionMode: ev.InjectionMode,
+		}
+		if ev.Sensitive {
+			entry.Sensitive = true
+			// Value intentionally dropped (declaration-only, OQ-2).
+		} else {
+			entry.Value = ev.Value
+		}
+		m.EnvVars = append(m.EnvVars, entry)
+	}
+
+	// ── 7. Project secrets (metadata only, omit internal) ────────────────
+	secrets, err := src.ListProjectSecrets(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list project secrets: %w", err)
+	}
+	for _, sec := range secrets {
+		if sec.SecretType == store.SecretTypeInternal {
+			continue
+		}
+		secType := sec.SecretType
+		if secType == "" {
+			secType = store.SecretTypeEnvironment
+		}
+		// Never copy EncryptedValue, SecretRef, Version, or InjectionMode.
+		mergeSecret(api.RequiredSecret{
+			Key:         sec.Key,
+			Type:        secType,
+			Target:      sec.Target,
+			Description: sec.Description,
+		})
+	}
+
+	if len(secretMap) > 0 {
+		keys := make([]string, 0, len(secretMap))
+		for k := range secretMap {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		m.RequiredSecrets = make([]api.RequiredSecret, 0, len(keys))
+		for _, k := range keys {
+			rs := secretMap[k]
+			// Skip reserved env-type required secrets so the exported manifest
+			// never fails validation.
+			if rs.Type == "" || rs.Type == store.SecretTypeEnvironment {
+				eff := rs.Target
+				if eff == "" {
+					eff = rs.Key
+				}
+				if isReservedEnvKey(eff) {
+					warnings = append(warnings, fmt.Sprintf("reserved required secret %q was omitted from the bundle", rs.Key))
+					continue
+				}
+			}
+			m.RequiredSecrets = append(m.RequiredSecrets, rs)
+		}
+	}
+
+	// ── 8. Pre-start hook (active only) ──────────────────────────────────
+	hook, err := src.GetActiveProjectPreStartHook(ctx, project.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("get active pre-start hook: %w", err)
+	}
+	if hook != nil && hook.Status == store.ProjectPreStartHookStatusActive {
+		hookSlug := api.Slugify(hook.Slug)
+		if hookSlug == "" {
+			hookSlug = api.Slugify(hook.Name)
+		}
+		if hookSlug == "" {
+			hookSlug = "pre-start"
+		}
+		hookPath := "hooks/pre-start/" + hookSlug + ".sh"
+		m.PreStartHook = &projectbundle.PreStartHookEntry{
+			Slug:        hookSlug,
+			Name:        hook.Name,
+			Description: hook.Description,
+			Path:        hookPath,
+		}
+		files = append(files, projectbundle.FileContent{
+			Path: hookPath,
+			Data: []byte(hook.Script),
+			Mode: 0o755,
+		})
+	}
+
+	// ── 9. Portable project settings (§5.2 allowlist) ────────────────────
+	if len(project.Annotations) > 0 {
+		annKeys := make([]string, 0, len(ProjectSettingPortability))
+		for k := range ProjectSettingPortability {
+			annKeys = append(annKeys, k)
+		}
+		sort.Strings(annKeys)
+
+		settings := make(map[string]any)
+		for _, annKey := range annKeys {
+			sp := ProjectSettingPortability[annKey]
+			if !sp.Portable {
+				continue
+			}
+			raw, ok := project.Annotations[annKey]
+			if !ok || raw == "" {
+				continue
+			}
+			typedVal, ok := parsePortableSettingAnnotation(sp, raw)
+			if !ok {
+				continue
+			}
+			settings[sp.APIKey] = typedVal
+
+			if sp.AddsProfileRequirement {
+				if s, ok := typedVal.(string); ok && s != "" {
+					reqProfiles[s] = true
+				}
+			}
+			if sp.APIKey == "defaultTemplate" {
+				if s, ok := typedVal.(string); ok && s != "" && !bundledTemplates[s] {
+					reqTemplates[s] = true
+				}
+			}
+			if sp.APIKey == "defaultHarnessConfig" {
+				if s, ok := typedVal.(string); ok && s != "" && !bundledHCs[s] {
+					reqHCs[s] = true
+				}
+			}
+		}
+		if len(settings) > 0 {
+			m.Settings = settings
+		}
+	}
+
+	// ── 10. Requirements ─────────────────────────────────────────────────
+	reqs := &projectbundle.Requirements{
+		GlobalTemplates:      sortedKeys(reqTemplates),
+		GlobalHarnessConfigs: sortedKeys(reqHCs),
+		Skills:               sortedKeys(reqSkills),
+		Profiles:             sortedKeys(reqProfiles),
+		Integrations:         sortedKeys(reqIntegs),
+	}
+	if len(reqs.GlobalTemplates) > 0 || len(reqs.GlobalHarnessConfigs) > 0 ||
+		len(reqs.Skills) > 0 || len(reqs.Profiles) > 0 || len(reqs.Integrations) > 0 {
+		m.Requirements = reqs
+	}
+
 	return &CollectResult{
 		Manifest: m,
 		Files:    files,
 		Warnings: warnings,
 	}, nil
+}
+
+func collectProjectSpec(project *store.Project, filterLabels func(map[string]string) map[string]string) *projectbundle.ProjectSpec {
+	var spec projectbundle.ProjectSpec
+	hasAny := false
+
+	// Workspace mode, sanitized git remote, and default branch.
+	wsMode := ""
+	if project.Labels != nil {
+		wsMode = project.Labels[store.LabelWorkspaceMode]
+	}
+	switch wsMode {
+	case "linked":
+		wsMode = "unspecified"
+	case "", "git", "shared", "empty-per-agent", "unspecified":
+	default:
+		wsMode = "unspecified"
+	}
+
+	gitRemote := sanitizeExportGitRemote(project.GitRemote)
+	defaultBranch := ""
+	if project.Labels != nil {
+		defaultBranch = strings.TrimSpace(project.Labels[store.LabelDefaultBranch])
+	}
+	if wsMode != "" || gitRemote != "" || defaultBranch != "" {
+		spec.Workspace = &projectbundle.WorkspaceSpec{
+			Mode:          wsMode,
+			GitRemote:     gitRemote,
+			DefaultBranch: defaultBranch,
+		}
+		hasAny = true
+	}
+
+	// Shared-dir declarations (metadata only, OQ-4).
+	if len(project.SharedDirs) > 0 {
+		spec.SharedDirs = append([]api.SharedDir(nil), project.SharedDirs...)
+		hasAny = true
+	}
+
+	// Custom labels (scion.io/* and derived scion.dev/* stripped).
+	if filterLabels == nil {
+		filterLabels = defaultFilterPortableLabels
+	}
+	if labels := filterLabels(project.Labels); len(labels) > 0 {
+		spec.Labels = labels
+		hasAny = true
+	}
+
+	if !hasAny {
+		return nil
+	}
+	return &spec
+}
+
+func sanitizeExportGitRemote(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	stripped := util.StripGitURLCredentials(trimmed)
+	if strings.Contains(stripped, "://") {
+		if clean := util.SanitizeGitSourceURL(stripped); clean != "" {
+			return clean
+		}
+	}
+	return util.NormalizeGitRemote(stripped)
+}
+
+func defaultFilterPortableLabels(labels map[string]string) map[string]string {
+	if len(labels) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		if strings.HasPrefix(k, "scion.io/") {
+			continue
+		}
+		switch k {
+		case store.LabelWorkspaceMode, store.LabelProjectOrigin,
+			store.LabelCloneURL, store.LabelSourceURL, store.LabelDefaultBranch:
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func selectLatestPublishedSkillVersion(versions []store.SkillVersion) *store.SkillVersion {
+	var published []store.SkillVersion
+	for _, v := range versions {
+		if v.Status == store.SkillVersionStatusPublished {
+			published = append(published, v)
+		}
+	}
+	if len(published) == 0 {
+		return nil
+	}
+	sort.Slice(published, func(i, j int) bool {
+		vi := "v" + strings.TrimPrefix(published[i].Version, "v")
+		vj := "v" + strings.TrimPrefix(published[j].Version, "v")
+		iValid := semver.IsValid(vi)
+		jValid := semver.IsValid(vj)
+		if iValid && jValid {
+			if cmp := semver.Compare(vi, vj); cmp != 0 {
+				return cmp > 0
+			}
+		} else if iValid != jValid {
+			return iValid
+		}
+		if !published[i].Created.Equal(published[j].Created) {
+			return published[i].Created.After(published[j].Created)
+		}
+		return published[i].Version > published[j].Version
+	})
+	best := published[0]
+	return &best
+}
+
+func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewritten string, external bool, warning string) {
+	trimmed := strings.TrimSpace(rawURI)
+	if trimmed == "" {
+		return "", false, "empty skill injection URI was omitted"
+	}
+	if strings.HasPrefix(trimmed, api.PlatformSkillScheme+"://") {
+		return trimmed, true, ""
+	}
+	u, err := api.ParseSkillURI(trimmed)
+	if err != nil {
+		return "", false, fmt.Sprintf("unparseable skill injection URI %q was omitted: %v", trimmed, err)
+	}
+	switch u.Scope {
+	case "user":
+		return "", false, fmt.Sprintf("user-scoped skill injection %q is not portable and was omitted", trimmed)
+	case "project":
+		ownProject := u.ScopeID == "" || u.ScopeID == project.ID || (project.Slug != "" && u.ScopeID == project.Slug)
+		if !ownProject {
+			return "", false, fmt.Sprintf("skill injection %q references another project and was omitted", trimmed)
+		}
+		out := "skill://project/" + u.Name
+		if u.Version != "" && u.Version != "latest" {
+			out += "@" + u.Version
+		}
+		return out, false, ""
+	default:
+		// Global, registry, or search-order URIs are external and kept verbatim.
+		return trimmed, true, ""
+	}
+}
+
+func parsePortableSettingAnnotation(sp SettingPortability, raw string) (any, bool) {
+	switch sp.EffectiveValueType() {
+	case SettingTypeInt:
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, false
+		}
+		return n, true
+	case SettingTypeBool:
+		b, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, false
+		}
+		return b, true
+	default:
+		return raw, true
+	}
+}
+
+func isReservedEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	for _, prefix := range api.ReservedEnvPrefixes() {
+		if strings.HasPrefix(upper, strings.ToUpper(prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedKeys(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

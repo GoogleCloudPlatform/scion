@@ -29,8 +29,9 @@ import (
 )
 
 const (
-	errCodeImportConflicts = "import_conflicts"
-	errCodeDigestMismatch  = "digest_mismatch"
+	errCodeImportConflicts         = "import_conflicts"
+	errCodeDigestMismatch          = "digest_mismatch"
+	errCodeAcknowledgementRequired = "executable_content_acknowledgement_required"
 
 	// Extra allowance on top of MaxCompressedBytes for multipart headers and
 	// the small JSON request part.
@@ -39,9 +40,10 @@ const (
 
 // ProjectImportResponse is returned on 201 Created for a real import.
 type ProjectImportResponse struct {
-	Project  *store.Project `json:"project"`
-	Digest   string         `json:"digest"`
-	Warnings []string       `json:"warnings,omitempty"`
+	Project   *store.Project                  `json:"project"`
+	Digest    string                          `json:"digest"`
+	Checklist []projecttransfer.ChecklistItem `json:"checklist,omitempty"`
+	Warnings  []string                        `json:"warnings,omitempty"`
 }
 
 // handleProjectImport handles POST /api/v1/projects/import.
@@ -157,11 +159,27 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	s.validatePlannedTemplates(ctx, bundle, plan)
+	importedSettings := s.validateImportPlan(ctx, bundle, plan)
 
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, plan)
 		return
+	}
+
+	// Importing as a Hub project template requires hub-scope project.clone
+	// (matching clone's AsTemplate authorization, design-1174.md §4.6, AC-F8).
+	if req.AsTemplate {
+		if !s.authzService.Decide(ctx, AuthzRequest{
+			Principal:  principalContextForIdentity(userIdent),
+			Credential: credentialContextForIdentity(userIdent),
+			Resource:   Resource{Type: "project", ID: "hub"},
+			Action:     Action("clone"),
+			Permission: "project.clone",
+		}).Allowed {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"Insufficient permission to import project as a Hub template", nil)
+			return
+		}
 	}
 
 	if req.ExpectedDigest != "" && req.ExpectedDigest != bundle.Digest {
@@ -188,7 +206,16 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.executeProjectImport(ctx, w, userIdent.ID(), bundle, plan, req)
+	// Require explicit human acknowledgement when the plan contains executable
+	// content (e.g. an active pre-start hook, design-1174.md §4.7 S8/S9, AC-S5).
+	if len(plan.Acknowledgements) > 0 && !req.AcknowledgeExecutableContent {
+		writeError(w, http.StatusUnprocessableEntity, errCodeAcknowledgementRequired,
+			"Bundle contains executable content that must be acknowledged before import (set acknowledgeExecutableContent: true)",
+			map[string]interface{}{"acknowledgements": plan.Acknowledgements})
+		return
+	}
+
+	s.executeProjectImport(ctx, w, userIdent.ID(), bundle, plan, req, importedSettings)
 }
 
 func (s *Server) authorizeProjectBundleImport(ctx context.Context, w http.ResponseWriter) (UserIdentity, error) {

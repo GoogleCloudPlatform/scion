@@ -132,20 +132,8 @@ func Write(w io.Writer, manifest *Manifest, files []FileContent, limits Limits) 
 		return "", err
 	}
 
-	// Verify every template entry has at least one file under its path.
-	for _, tmpl := range m.Templates {
-		prefix := tmpl.Path + "/"
-		hasFile := false
-		for _, fe := range m.Files {
-			if strings.HasPrefix(fe.Path, prefix) {
-				hasFile = true
-				break
-			}
-		}
-		if !hasFile {
-			return "", newError(ErrCodeInvalidBundle, tmpl.Path,
-				fmt.Sprintf("template %q has no files under %s", tmpl.Slug, prefix), nil)
-		}
+	if err := validateResourceFilesPresent(&m); err != nil {
+		return "", err
 	}
 
 	var manifestBuf bytes.Buffer

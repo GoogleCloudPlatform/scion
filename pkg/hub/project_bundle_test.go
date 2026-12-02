@@ -17,7 +17,9 @@
 package hub
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,9 +27,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -734,10 +738,10 @@ func TestProjectBundle_DefaultsQuotaAndStrictJSON(t *testing.T) {
 	}, projectbundle.HostedLimits())
 	require.NoError(t, err)
 
-	// 1. Strict request JSON: unknown field (e.g. asTemplate) is rejected with 400.
+	// 1. Strict request JSON: unknown field is rejected with 400.
 	unknownRec := doMultipartImport(t, srv, map[string]any{
-		"dryRun":     true,
-		"asTemplate": true,
+		"dryRun":       true,
+		"unknownField": true,
 	}, buf.Bytes(), "")
 	assert.Equal(t, http.StatusBadRequest, unknownRec.Code, unknownRec.Body.String())
 
@@ -822,4 +826,750 @@ func TestProjectBundle_ExportSkipsNonActiveTemplates(t *testing.T) {
 
 	require.Len(t, b.Manifest.Templates, 1, "export must include only active templates")
 	assert.Equal(t, "coder", b.Manifest.Templates[0].Slug)
+}
+
+func seedHarnessConfigOnProject(t *testing.T, srv *Server, projectID, slug string, files map[string]string) *store.HarnessConfig {
+	t.Helper()
+	ctx := context.Background()
+	stor := srv.GetStorage()
+	require.NotNil(t, stor)
+
+	hc := &store.HarnessConfig{
+		ID:          api.NewUUID(),
+		Name:        slug,
+		Slug:        slug,
+		DisplayName: "HC " + slug,
+		Description: "Project harness config " + slug,
+		Scope:       store.HarnessConfigScopeProject,
+		ScopeID:     projectID,
+		Status:      store.HarnessConfigStatusActive,
+		CreatedBy:   DevUserID,
+		Layout:      store.HarnessConfigLayoutBlobs,
+	}
+	storagePath := srv.harnessConfigBlobStoragePath(hc)
+	hc.StoragePath = storagePath
+	hc.StorageBucket = stor.Bucket()
+	hc.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+
+	var manifest []store.TemplateFile
+	written := make(map[string]bool)
+	for rel, content := range files {
+		data := []byte(content)
+		sum := sha256.Sum256(data)
+		hexSum := hex.EncodeToString(sum[:])
+		bp := templateBlobPath(storagePath, hexSum)
+		if !written[bp] {
+			_, err := stor.Upload(ctx, bp, bytes.NewReader(data), storage.UploadOptions{
+				ContentType: "application/octet-stream",
+			})
+			require.NoError(t, err)
+			written[bp] = true
+		}
+		manifest = append(manifest, store.TemplateFile{
+			Path: rel,
+			Size: int64(len(data)),
+			Hash: "sha256:" + hexSum,
+			Mode: "0644",
+		})
+	}
+	require.NoError(t, srv.commitHarnessConfigFiles(ctx, hc, manifest, harnessConfigCommitOpts{
+		create:  true,
+		written: written,
+	}))
+	return hc
+}
+
+func seedSkillOnProject(t *testing.T, srv *Server, s store.Store, projectID, slug, version, status string, files map[string]string) (*store.Skill, *store.SkillVersion) {
+	t.Helper()
+	ctx := context.Background()
+	stor := srv.GetStorage()
+	require.NotNil(t, stor)
+
+	storagePath := storage.SkillStoragePath(srv.HubID(), store.SkillScopeProject, projectID, slug)
+	sk, err := s.GetSkillBySlug(ctx, slug, store.SkillScopeProject, projectID)
+	if errors.Is(err, store.ErrNotFound) {
+		sk = &store.Skill{
+			ID:            api.NewUUID(),
+			Name:          slug,
+			Slug:          slug,
+			Description:   "Skill " + slug,
+			Scope:         store.SkillScopeProject,
+			ScopeID:       projectID,
+			Tags:          []string{"lint"},
+			OwnerID:       DevUserID,
+			CreatedBy:     DevUserID,
+			StoragePath:   storagePath,
+			StorageBucket: stor.Bucket(),
+			StorageURI:    storage.StorageURIForPath(stor.Bucket(), storagePath),
+		}
+		require.NoError(t, s.CreateSkill(ctx, sk))
+	} else {
+		require.NoError(t, err)
+	}
+
+	var manifest []store.TemplateFile
+	for rel, content := range files {
+		data := []byte(content)
+		sum := sha256.Sum256(data)
+		objPath := sk.StoragePath + "/" + version + "/" + rel
+		_, err := stor.Upload(ctx, objPath, bytes.NewReader(data), storage.UploadOptions{})
+		require.NoError(t, err)
+		manifest = append(manifest, store.TemplateFile{
+			Path: rel,
+			Size: int64(len(data)),
+			Hash: "sha256:" + hex.EncodeToString(sum[:]),
+			Mode: "0644",
+		})
+	}
+	sv := &store.SkillVersion{
+		ID:          api.NewUUID(),
+		SkillID:     sk.ID,
+		Version:     version,
+		Status:      status,
+		PublisherID: DevUserID,
+		Files:       manifest,
+		ContentHash: computeSkillContentHash(manifest),
+	}
+	require.NoError(t, s.CreateSkillVersion(ctx, sv))
+	return sk, sv
+}
+
+// TestProjectBundle_FullRoundTrip_ACF1 verifies AC-F1: exporting a project
+// containing every v1 resource kind and importing it on a second Hub yields
+// identical template, HC, and skill file trees, rebound skill injections,
+// non-sensitive env vars, portable settings, custom labels, shared-dir
+// declarations, active pre-start hook, provenance annotations, and audit log.
+func TestProjectBundle_FullRoundTrip_ACF1(t *testing.T) {
+	srv1, s1 := setupBundleTestServer(t, true)
+	srv2, s2 := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// Seed source project on Hub 1 with every v1 resource kind.
+	src := seedProjectWithTemplate(t, srv1, s1, "full-src", "coder", map[string]string{
+		"scion-agent.yaml": "harness: claude\nmodel: sonnet\n",
+		"system-prompt.md": "You are a helpful coder.\n",
+	})
+	src.GitRemote = "https://user:secretpass@github.com/example/webapp.git"
+	src.SharedDirs = []api.SharedDir{
+		{Name: "assets", ReadOnly: false, InWorkspace: false},
+	}
+	src.Labels = map[string]string{
+		"team":                   "web",
+		store.LabelWorkspaceMode: "git",
+		store.LabelDefaultBranch: "main",
+		store.LabelProjectOrigin: store.ProjectOriginHub,
+		store.LabelTemplate:      "true",
+	}
+	src.Annotations = map[string]string{
+		projectSettingDefaultTemplate:        "coder",
+		projectSettingDefaultModel:           "large",
+		projectSettingDefaultMaxTurns:        "120",
+		projectSettingTelemetryEnabled:       "true",
+		projectSettingActiveProfile:          "vertex",
+		projectSettingDefaultGCPIdentitySAID: "hub1-sa-do-not-export",
+		projectSettingSystemOneEvaluation:    "on",
+	}
+	require.NoError(t, s1.UpdateProject(ctx, src))
+
+	// Harness config.
+	seedHarnessConfigOnProject(t, srv1, src.ID, "custom-claude", map[string]string{
+		"config.yaml": "harness: claude\n",
+	})
+
+	// Project skill with multiple versions: latest published non-deprecated (1.2.0) must win.
+	seedSkillOnProject(t, srv1, s1, src.ID, "lint-helper", "1.0.0", store.SkillVersionStatusPublished, map[string]string{
+		"SKILL.md": "# Lint 1.0.0\n",
+	})
+	seedSkillOnProject(t, srv1, s1, src.ID, "lint-helper", "1.2.0", store.SkillVersionStatusPublished, map[string]string{
+		"SKILL.md":  "# Lint 1.2.0\n",
+		"rules.txt": "no-eval\n",
+	})
+	seedSkillOnProject(t, srv1, s1, src.ID, "lint-helper", "2.0.0", store.SkillVersionStatusDraft, map[string]string{
+		"SKILL.md": "# Draft 2.0.0\n",
+	})
+
+	// Skill injections: own-project (rebound), external (verbatim), other-project & user (omitted).
+	require.NoError(t, s1.SetSkillInjections(ctx, store.SkillInjectionScopeProject, src.ID, []store.SkillInjection{
+		{SkillURI: "skill://project/" + src.ID + "/lint-helper@1.2.0", SkillAs: "lint", SortOrder: 0},
+		{SkillURI: "skill://scion/global/scion@^1.0", Optional: true, SortOrder: 1},
+		{SkillURI: "skill://project/other-proj-id/private@1.0.0", SortOrder: 2},
+		{SkillURI: "skill://user/u-123/personal@1.0.0", SortOrder: 3},
+	}, DevUserID))
+
+	// Env vars: plain, sensitive (decl-only), secret (requiredSecrets).
+	require.NoError(t, s1.CreateEnvVar(ctx, &store.EnvVar{
+		ID: api.NewUUID(), Key: "LOG_LEVEL", Value: "debug", Scope: store.ScopeProject, ScopeID: src.ID,
+		Description: "Logging verbosity", InjectionMode: "always", CreatedBy: DevUserID,
+	}))
+	require.NoError(t, s1.CreateEnvVar(ctx, &store.EnvVar{
+		ID: api.NewUUID(), Key: "API_BASE_TOKEN", Value: "SENSITIVE_CANARY_VAL", Scope: store.ScopeProject, ScopeID: src.ID,
+		Sensitive: true, Description: "API token", InjectionMode: "as_needed", CreatedBy: DevUserID,
+	}))
+	require.NoError(t, s1.CreateEnvVar(ctx, &store.EnvVar{
+		ID: api.NewUUID(), Key: "ENV_SECRET_KEY", Value: "SECRET_ENV_CANARY_VAL", Scope: store.ScopeProject, ScopeID: src.ID,
+		Secret: true, Description: "Secret env", CreatedBy: DevUserID,
+	}))
+
+	// Project secrets: environment, file, and internal (omitted).
+	require.NoError(t, s1.CreateSecret(ctx, &store.Secret{
+		ID: api.NewUUID(), Key: "OPENAI_API_KEY", SecretType: store.SecretTypeEnvironment,
+		Scope: store.ScopeProject, ScopeID: src.ID, Description: "OpenAI API key",
+		EncryptedValue: "ENC_CANARY_OPENAI", CreatedBy: DevUserID,
+	}))
+	require.NoError(t, s1.CreateSecret(ctx, &store.Secret{
+		ID: api.NewUUID(), Key: "DEPLOY_KEY", SecretType: store.SecretTypeFile, Target: "~/.ssh/deploy_key",
+		Scope: store.ScopeProject, ScopeID: src.ID, Description: "Deploy SSH key",
+		EncryptedValue: "ENC_CANARY_DEPLOY", CreatedBy: DevUserID,
+	}))
+	require.NoError(t, s1.CreateSecret(ctx, &store.Secret{
+		ID: api.NewUUID(), Key: "INTERNAL_SECRET", SecretType: store.SecretTypeInternal,
+		Scope: store.ScopeProject, ScopeID: src.ID, EncryptedValue: "ENC_CANARY_INTERNAL", CreatedBy: DevUserID,
+	}))
+
+	// Pre-start hooks: archived + active (only active exported).
+	_, err := s1.CreateProjectPreStartHook(ctx, &store.ProjectPreStartHook{
+		ID: api.NewUUID(), Scope: store.PreStartHookScopeProject, ProjectID: src.ID,
+		Name: "Old Hook", Slug: "old-hook", Script: "#!/bin/sh\necho old\n",
+		Status: store.ProjectPreStartHookStatusActive, CreatedBy: DevUserID,
+	})
+	require.NoError(t, err)
+	activeScript := "#!/bin/sh\necho setup-ready\n"
+	_, err = s1.CreateProjectPreStartHook(ctx, &store.ProjectPreStartHook{
+		ID: api.NewUUID(), Scope: store.PreStartHookScopeProject, ProjectID: src.ID,
+		Name: "Setup", Slug: "setup", Description: "Bootstrap tools", Script: activeScript,
+		Status: store.ProjectPreStartHookStatusActive, CreatedBy: DevUserID,
+	})
+	require.NoError(t, err)
+
+	// Export from Hub 1.
+	expRec := doRequest(t, srv1, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", ExportProjectRequest{
+		Metadata: &projecttransfer.ExportMetadataOverride{
+			Version:      "1.0.0",
+			Description:  "Full matrix export",
+			Integrations: []string{"slack"},
+		},
+	})
+	require.Equal(t, http.StatusOK, expRec.Code, expRec.Body.String())
+	digest := expRec.Header().Get("X-Scion-Bundle-Digest")
+	require.NotEmpty(t, digest)
+	tgz := expRec.Body.Bytes()
+
+	// Capture slog output to verify project.import audit event carries hook_imported & hook_script_sha256.
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	// Import onto Hub 2 with acknowledgement.
+	impRec := doMultipartImport(t, srv2, projecttransfer.ImportRequest{
+		Name:                         "Imported Full",
+		Slug:                         "imported-full",
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
+	}, tgz, "")
+	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+
+	var resp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(impRec.Body).Decode(&resp))
+	require.NotNil(t, resp.Project)
+	dst := resp.Project
+
+	// Verify provenance and bundle-requirements annotations.
+	assert.Equal(t, "full-src", dst.Annotations[AnnotationBundleName])
+	assert.Equal(t, "1.0.0", dst.Annotations[AnnotationBundleVersion])
+	assert.Equal(t, digest, dst.Annotations[AnnotationBundleDigest])
+	assert.Equal(t, "upload", dst.Annotations[AnnotationBundleSource])
+	assert.NotEmpty(t, dst.Annotations[AnnotationBundleImportedAt])
+	assert.NotEmpty(t, dst.Annotations[AnnotationBundleRequirements])
+
+	// Verify portable settings applied and non-portable absent.
+	assert.Equal(t, "coder", dst.Annotations[projectSettingDefaultTemplate])
+	assert.Equal(t, "large", dst.Annotations[projectSettingDefaultModel])
+	assert.Equal(t, "120", dst.Annotations[projectSettingDefaultMaxTurns])
+	assert.Equal(t, "true", dst.Annotations[projectSettingTelemetryEnabled])
+	assert.Equal(t, "vertex", dst.Annotations[projectSettingActiveProfile])
+	assert.Empty(t, dst.Annotations[projectSettingDefaultGCPIdentitySAID])
+	assert.Empty(t, dst.Annotations[projectSettingSystemOneEvaluation])
+
+	// Verify custom labels preserved, system labels re-derived, shared dirs & sanitized git remote.
+	assert.Equal(t, "web", dst.Labels["team"])
+	assert.Equal(t, store.ProjectOriginHub, dst.Labels[store.LabelProjectOrigin])
+	assert.Equal(t, "git", dst.Labels[store.LabelWorkspaceMode])
+	assert.Empty(t, dst.Labels[store.LabelTemplate])
+	assert.Equal(t, "github.com/example/webapp", dst.GitRemote)
+	assert.NotContains(t, dst.Labels[store.LabelCloneURL], "secretpass")
+	require.Len(t, dst.SharedDirs, 1)
+	assert.Equal(t, "assets", dst.SharedDirs[0].Name)
+
+	// Verify templates, harness configs, and skills (with exact file content).
+	tmpls, err := s2.ListTemplates(ctx, store.TemplateFilter{Scope: store.TemplateScopeProject, ScopeID: dst.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, tmpls.Items, 1)
+	assert.Equal(t, "coder", tmpls.Items[0].Slug)
+
+	hcs, err := s2.ListHarnessConfigs(ctx, store.HarnessConfigFilter{Scope: store.HarnessConfigScopeProject, ScopeID: dst.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, hcs.Items, 1)
+	assert.Equal(t, "custom-claude", hcs.Items[0].Slug)
+
+	skills, err := s2.ListSkills(ctx, store.SkillFilter{Scope: store.SkillScopeProject, ScopeID: dst.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, skills.Items, 1)
+	assert.Equal(t, "lint-helper", skills.Items[0].Slug)
+	vers, err := s2.ListSkillVersions(ctx, skills.Items[0].ID, store.SkillVersionFilter{}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, vers.Items, 1)
+	assert.Equal(t, "1.2.0", vers.Items[0].Version)
+	assert.Equal(t, store.SkillVersionStatusPublished, vers.Items[0].Status)
+	rc, _, err := srv2.GetStorage().Download(ctx, skills.Items[0].StoragePath+"/1.2.0/rules.txt")
+	require.NoError(t, err)
+	rulesBytes, err := io.ReadAll(rc)
+	_ = rc.Close()
+	require.NoError(t, err)
+	assert.Equal(t, "no-eval\n", string(rulesBytes))
+
+	// Verify skill injections: own-project rebound to dst.ID, external verbatim.
+	injs, err := s2.ListSkillInjections(ctx, store.SkillInjectionScopeProject, dst.ID)
+	require.NoError(t, err)
+	require.Len(t, injs, 2)
+	assert.Equal(t, "skill://project/"+dst.ID+"/lint-helper@1.2.0", injs[0].SkillURI)
+	assert.Equal(t, "skill://scion/global/scion@^1.0", injs[1].SkillURI)
+
+	// Verify env vars: plain created, sensitive NOT created, secrets NOT auto-bound.
+	evs, err := s2.ListEnvVars(ctx, store.EnvVarFilter{Scope: store.ScopeProject, ScopeID: dst.ID})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	assert.Equal(t, "LOG_LEVEL", evs[0].Key)
+	assert.Equal(t, "debug", evs[0].Value)
+
+	secs, err := s2.ListSecrets(ctx, store.SecretFilter{Scope: store.ScopeProject, ScopeID: dst.ID})
+	require.NoError(t, err)
+	assert.Empty(t, secs, "secrets must never be auto-bound on import")
+	assert.GreaterOrEqual(t, len(resp.Checklist), 4, "checklist should list sensitive env + required secrets")
+
+	// Verify pre-start hook created with status: active and matching script.
+	hook, err := s2.GetActiveProjectPreStartHook(ctx, dst.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ProjectPreStartHookStatusActive, hook.Status)
+	assert.Equal(t, activeScript, hook.Script)
+
+	// Verify audit event recorded hook_imported=true and script sha256.
+	wantHookSHA := sha256.Sum256([]byte(activeScript))
+	logOut := logBuf.String()
+	assert.Contains(t, logOut, `"event":"project.import"`)
+	assert.Contains(t, logOut, `"hook_imported":true`)
+	assert.Contains(t, logOut, hex.EncodeToString(wantHookSHA[:]))
+}
+
+// TestProjectBundle_ExportLeakPrevention_ACS1 verifies AC-S1 / S12: seeding
+// every secret-bearing or Hub-specific field with canary strings and exporting
+// yields zero occurrences of any canary in either the raw archive bytes or any
+// unpacked tar entry.
+func TestProjectBundle_ExportLeakPrevention_ACS1(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	canaries := []string{
+		"CANARY_SECRET_ENCRYPTED_VAL",
+		"CANARY_SECRET_REF_PATH",
+		"CANARY_INTERNAL_SECRET_KEY",
+		"CANARY_INTERNAL_SECRET_VAL",
+		"CANARY_SENSITIVE_ENV_VALUE",
+		"CANARY_SECRET_ENV_VALUE",
+		"CANARY_WEBHOOK_SIGNING_SECRET",
+		"CANARY_SA_EMAIL@secret-proj.iam.gserviceaccount.com",
+		"CANARY_DEFAULT_SA_ID",
+		"CANARY_BROKER_ID_99999",
+		"canary-visitor-domain.internal",
+		"CANARY_GIT_IDENTITY_NAME",
+		"CANARY_GIT_IDENTITY_EMAIL@corp.internal",
+		"CANARY_GIT_REMOTE_PASSWORD",
+		"987654321098", // GitHub installation ID canary
+	}
+
+	ghInstID := int64(987654321098)
+	proj := seedProjectWithTemplate(t, srv, s, "leak-test", "coder", map[string]string{
+		"scion-agent.yaml": "harness: claude\n",
+	})
+	proj.GitRemote = "https://bot:CANARY_GIT_REMOTE_PASSWORD@github.com/example/repo.git"
+	proj.DefaultRuntimeBrokerID = "CANARY_BROKER_ID_99999"
+	proj.GitHubInstallationID = &ghInstID
+	proj.GitIdentity = &store.GitIdentityConfig{
+		Mode:  "custom",
+		Name:  "CANARY_GIT_IDENTITY_NAME",
+		Email: "CANARY_GIT_IDENTITY_EMAIL@corp.internal",
+	}
+	proj.Annotations = map[string]string{
+		projectSettingDefaultModel:           "large",
+		projectSettingDefaultGCPIdentityMode: "assign",
+		projectSettingDefaultGCPIdentitySAID: "CANARY_DEFAULT_SA_ID",
+	}
+	require.NoError(t, s.UpdateProject(ctx, proj))
+
+	// Secret with encrypted value and secret ref.
+	require.NoError(t, s.CreateSecret(ctx, &store.Secret{
+		ID: api.NewUUID(), Key: "PROD_API_KEY", SecretType: store.SecretTypeEnvironment,
+		Scope: store.ScopeProject, ScopeID: proj.ID,
+		EncryptedValue: "CANARY_SECRET_ENCRYPTED_VAL",
+		SecretRef:      "projects/p/secrets/CANARY_SECRET_REF_PATH",
+		CreatedBy:      DevUserID,
+	}))
+	// Internal secret (must be omitted completely, including key).
+	require.NoError(t, s.CreateSecret(ctx, &store.Secret{
+		ID: api.NewUUID(), Key: "CANARY_INTERNAL_SECRET_KEY", SecretType: store.SecretTypeInternal,
+		Scope: store.ScopeProject, ScopeID: proj.ID,
+		EncryptedValue: "CANARY_INTERNAL_SECRET_VAL",
+		CreatedBy:      DevUserID,
+	}))
+	// Sensitive & Secret env vars.
+	require.NoError(t, s.CreateEnvVar(ctx, &store.EnvVar{
+		ID: api.NewUUID(), Key: "SENSITIVE_VAR", Value: "CANARY_SENSITIVE_ENV_VALUE",
+		Scope: store.ScopeProject, ScopeID: proj.ID, Sensitive: true, CreatedBy: DevUserID,
+	}))
+	require.NoError(t, s.CreateEnvVar(ctx, &store.EnvVar{
+		ID: api.NewUUID(), Key: "SECRET_VAR", Value: "CANARY_SECRET_ENV_VALUE",
+		Scope: store.ScopeProject, ScopeID: proj.ID, Secret: true, CreatedBy: DevUserID,
+	}))
+	// GCP SA.
+	require.NoError(t, s.CreateGCPServiceAccount(ctx, &store.GCPServiceAccount{
+		ID: api.NewUUID(), Scope: store.ScopeProject, ScopeID: proj.ID,
+		Email: "CANARY_SA_EMAIL@secret-proj.iam.gserviceaccount.com", ProjectID: "gcp-proj", CreatedBy: DevUserID,
+	}))
+	// Webhook endpoint with canary description (signing secrets also live as internal secrets above).
+	require.NoError(t, s.CreateWebhookEndpoint(ctx, &store.WebhookEndpoint{
+		ID: api.NewUUID(), ProjectID: proj.ID, Name: "wh-1",
+		Description:         "CANARY_WEBHOOK_SIGNING_SECRET",
+		OwnerPrincipalKind:  "user",
+		OwnerPrincipalID:    DevUserID,
+		OwnerCredentialKind: "session",
+		AuthMode:            "hmac_sha256",
+		SignatureMode:       "hmac_sha256",
+		Status:              "active",
+		CreatedBy:           DevUserID,
+	}))
+	// Visitor rule with domain.
+	require.NoError(t, s.CreateProjectVisitorRule(ctx, &store.ProjectVisitorRule{
+		ID: api.NewUUID(), ProjectID: proj.ID,
+		Issuer: "https://accounts.google.com", Domain: "canary-visitor-domain.internal",
+		CreatedBy: DevUserID,
+	}))
+
+	expRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/export", nil)
+	require.Equal(t, http.StatusOK, expRec.Code, expRec.Body.String())
+	rawTgz := expRec.Body.Bytes()
+
+	// Check raw compressed bytes.
+	for _, canary := range canaries {
+		assert.NotContains(t, string(rawTgz), canary, "canary leaked in raw compressed bundle")
+	}
+
+	// Decompress and check EVERY tar header and file body.
+	gzr, err := gzip.NewReader(bytes.NewReader(rawTgz))
+	require.NoError(t, err)
+	defer func() { _ = gzr.Close() }()
+	tr := tar.NewReader(gzr)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		body, err := io.ReadAll(tr)
+		require.NoError(t, err)
+		for _, canary := range canaries {
+			assert.NotContains(t, hdr.Name, canary, "canary leaked in tar header %s", hdr.Name)
+			assert.NotContains(t, string(body), canary, "canary leaked in tar entry %s", hdr.Name)
+		}
+	}
+}
+
+// TestProjectBundle_HostedDryRunRefusals_ACS3 verifies AC-S3: hosted-mode dry
+// run rejects host bind-mount volumes, reserved SCION_* env, and $VAR host
+// expansion in templates with hostedguard violations and writes nothing.
+func TestProjectBundle_HostedDryRunRefusals_ACS3(t *testing.T) {
+	srv, _ := setupBundleTestServer(t, true)
+	srv.workstation = false
+
+	cases := []struct {
+		name      string
+		agentYAML string
+	}{
+		{
+			name:      "host bind-mount volume",
+			agentYAML: "harness: claude\nvolumes:\n  - source: /etc/passwd\n    target: /mnt/passwd\n",
+		},
+		{
+			name:      "reserved SCION_ env in template",
+			agentYAML: "harness: claude\nenv:\n  SCION_AUTH_TOKEN: stolen\n",
+		},
+		{
+			name:      "$VAR host expansion in template",
+			agentYAML: "harness: claude\nenv:\n  API_KEY: $HOST_SECRET\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			var buf bytes.Buffer
+			_, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+				Metadata:  projectbundle.Metadata{Name: "bad-tmpl", ExportedAt: &now},
+				Templates: []projectbundle.TemplateEntry{{Slug: "bad", Name: "bad", Path: "templates/bad"}},
+			}, []projectbundle.FileContent{
+				{Path: "templates/bad/scion-agent.yaml", Data: []byte(tc.agentYAML), Mode: 0o644},
+			}, projectbundle.HostedLimits())
+			require.NoError(t, err)
+
+			dryRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, buf.Bytes(), "")
+			require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+			var plan projecttransfer.ImportPlan
+			require.NoError(t, json.NewDecoder(dryRec.Body).Decode(&plan))
+			require.NotEmpty(t, plan.Violations, "expected hostedguard violation for %s", tc.name)
+			assert.Equal(t, hostedguard.ErrorCode, plan.Violations[0].Code)
+		})
+	}
+}
+
+// TestProjectBundle_SettingsRoleClamp_ACS4 verifies AC-S4: imported role
+// settings above the Hub ceiling are clamped (with a warning) and invalid role
+// values are rejected with 422.
+func TestProjectBundle_SettingsRoleClamp_ACS4(t *testing.T) {
+	srv, _ := setupBundleTestServer(t, true)
+	srv.config.AgentDefaults.DefaultMaxAgentRole = "baseline"
+
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "role-clamp", ExportedAt: &now},
+		Settings: map[string]any{
+			"maxAgentRole":     "full",
+			"defaultAgentRole": "full",
+		},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	impRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Clamped Project",
+		Slug:           "clamped-project",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+	var resp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(impRec.Body).Decode(&resp))
+	assert.Equal(t, "baseline", resp.Project.Annotations[projectSettingMaxAgentRole])
+	assert.Equal(t, "baseline", resp.Project.Annotations[projectSettingDefaultAgentRole])
+	assert.NotEmpty(t, resp.Warnings)
+
+	// Invalid role must be rejected with 422.
+	var badBuf bytes.Buffer
+	_, err = projectbundle.Write(&badBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "bad-role", ExportedAt: &now},
+		Settings: map[string]any{"maxAgentRole": "superadmin"},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	badRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{}, badBuf.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, badRec.Code, badRec.Body.String())
+}
+
+// TestProjectBundle_HookAcknowledgement_ACS5 verifies AC-S5 / S8: importing a
+// bundle with a pre-start hook without acknowledgeExecutableContent returns 422
+// and writes nothing; with acknowledgement, creates the hook with status active.
+func TestProjectBundle_HookAcknowledgement_ACS5(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	script := "#!/bin/sh\necho hello-hook\n"
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "hook-ack", ExportedAt: &now},
+		PreStartHook: &projectbundle.PreStartHookEntry{
+			Slug: "setup", Name: "Setup", Path: "hooks/pre-start/setup.sh",
+		},
+	}, []projectbundle.FileContent{
+		{Path: "hooks/pre-start/setup.sh", Data: []byte(script), Mode: 0o755},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	// 1. Without acknowledgement -> 422, zero projects written.
+	noAckRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Hook No Ack",
+		Slug:           "hook-no-ack",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, noAckRec.Code, noAckRec.Body.String())
+	assert.Contains(t, noAckRec.Body.String(), errCodeAcknowledgementRequired)
+
+	_, err = s.GetProjectBySlug(ctx, "hook-no-ack")
+	assert.ErrorIs(t, err, store.ErrNotFound, "no project must be created when acknowledgement is missing")
+
+	// 2. With acknowledgement -> 201, hook is active with matching script.
+	ackRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:                         "Hook Acked",
+		Slug:                         "hook-acked",
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, ackRec.Code, ackRec.Body.String())
+	var resp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(ackRec.Body).Decode(&resp))
+	hook, err := s.GetActiveProjectPreStartHook(ctx, resp.Project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ProjectPreStartHookStatusActive, hook.Status)
+	assert.Equal(t, script, hook.Script)
+}
+
+// TestProjectBundle_PatchGuardProvenance_ACS8 verifies AC-S8: project PATCH
+// refuses any attempt to modify or delete scion.io/bundle-* annotations.
+func TestProjectBundle_PatchGuardProvenance_ACS8(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "prov-guard", Version: "1.0.0", ExportedAt: &now},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	impRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name: "Prov Guard", Slug: "prov-guard", ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+	var resp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(impRec.Body).Decode(&resp))
+	projID := resp.Project.ID
+
+	patchRec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+projID, map[string]any{
+		"annotations": map[string]string{
+			AnnotationBundleDigest: "sha256:tampered",
+		},
+	})
+	assert.Equal(t, http.StatusConflict, patchRec.Code, patchRec.Body.String())
+	assert.Contains(t, patchRec.Body.String(), ErrCodeProtectedAnnotation)
+
+	stored, err := s.GetProject(ctx, projID)
+	require.NoError(t, err)
+	assert.Equal(t, digest, stored.Annotations[AnnotationBundleDigest])
+}
+
+// TestProjectBundle_FailureInjectionRollback_ACF10 verifies AC-F10: injecting
+// a store failure at each P2 executor step leaves no project row, child rows,
+// or storage prefixes behind.
+func TestProjectBundle_FailureInjectionRollback_ACF10(t *testing.T) {
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata:        projectbundle.Metadata{Name: "rb-full", ExportedAt: &now},
+		HarnessConfigs:  []projectbundle.HarnessConfigEntry{{Slug: "rb-hc", Name: "rb-hc", Path: "harness-configs/rb-hc"}},
+		Templates:       []projectbundle.TemplateEntry{{Slug: "rb-tmpl", Name: "rb-tmpl", Path: "templates/rb-tmpl"}},
+		Skills:          []projectbundle.SkillEntry{{Slug: "rb-skill", Name: "rb-skill", Versions: []projectbundle.SkillVersionEntry{{Version: "1.0.0", Path: "skills/rb-skill/1.0.0"}}}},
+		SkillInjections: []projectbundle.SkillInjectionEntry{{URI: "skill://project/rb-skill@1.0.0"}},
+		EnvVars:         []projectbundle.EnvVarEntry{{Key: "RB_KEY", Value: "val"}},
+		PreStartHook:    &projectbundle.PreStartHookEntry{Slug: "rb-hook", Name: "RB Hook", Path: "hooks/pre-start/rb-hook.sh"},
+	}, []projectbundle.FileContent{
+		{Path: "harness-configs/rb-hc/config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "templates/rb-tmpl/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "skills/rb-skill/1.0.0/SKILL.md", Data: []byte("# Skill\n"), Mode: 0o644},
+		{Path: "hooks/pre-start/rb-hook.sh", Data: []byte("#!/bin/sh\necho ok\n"), Mode: 0o755},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+	tgz := buf.Bytes()
+
+	steps := []struct {
+		name  string
+		build func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore
+	}{
+		{
+			name: "CreateHarnessConfig",
+			build: func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{Store: inner, Fault: sw, OnCreateHarnessConfig: func(context.Context, *store.HarnessConfig) error {
+					return errors.New("injected CreateHarnessConfig fault")
+				}}
+			},
+		},
+		{
+			name: "CreateSkill",
+			build: func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{Store: inner, Fault: sw, OnCreateSkill: func(context.Context, *store.Skill) error {
+					return errors.New("injected CreateSkill fault")
+				}}
+			},
+		},
+		{
+			name: "CreateSkillVersion",
+			build: func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{Store: inner, Fault: sw, OnCreateSkillVersion: func(context.Context, *store.SkillVersion) error {
+					return errors.New("injected CreateSkillVersion fault")
+				}}
+			},
+		},
+		{
+			name: "SetSkillInjections",
+			build: func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{Store: inner, Fault: sw, OnSetSkillInjections: func(context.Context, string, string, []store.SkillInjection, string) error {
+					return errors.New("injected SetSkillInjections fault")
+				}}
+			},
+		},
+		{
+			name: "CreateEnvVar",
+			build: func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{Store: inner, Fault: sw, OnCreateEnvVar: func(context.Context, *store.EnvVar) error {
+					return errors.New("injected CreateEnvVar fault")
+				}}
+			},
+		},
+		{
+			name: "CreateProjectPreStartHook",
+			build: func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{Store: inner, Fault: sw, OnCreateProjectPreStartHook: func(context.Context, *store.ProjectPreStartHook) (*store.ProjectPreStartHook, error) {
+					return nil, errors.New("injected CreateProjectPreStartHook fault")
+				}}
+			},
+		},
+	}
+
+	for _, step := range steps {
+		t.Run(step.name, func(t *testing.T) {
+			srv, s := setupBundleTestServer(t, true)
+			ctx := context.Background()
+
+			_, fault := installStoreFault(t, srv, step.build)
+			fault.Arm()
+
+			rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+				Name:                         "Rollback " + step.name,
+				Slug:                         "rb-" + strings.ToLower(step.name),
+				ExpectedDigest:               digest,
+				AcknowledgeExecutableContent: true,
+			}, tgz, "")
+			require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+
+			// Verify zero project rows, child rows, or storage objects remain.
+			_, err := s.GetProjectBySlug(ctx, "rb-"+strings.ToLower(step.name))
+			assert.ErrorIs(t, err, store.ErrNotFound, "project row leaked on %s failure", step.name)
+
+			tmpls, err := s.ListTemplates(ctx, store.TemplateFilter{Scope: store.TemplateScopeProject}, store.ListOptions{Limit: 10})
+			require.NoError(t, err)
+			assert.Empty(t, tmpls.Items, "template rows leaked on %s failure", step.name)
+
+			hcs, err := s.ListHarnessConfigs(ctx, store.HarnessConfigFilter{Scope: store.HarnessConfigScopeProject}, store.ListOptions{Limit: 10})
+			require.NoError(t, err)
+			assert.Empty(t, hcs.Items, "harness config rows leaked on %s failure", step.name)
+
+			skills, err := s.ListSkills(ctx, store.SkillFilter{Scope: store.SkillScopeProject, Status: "active"}, store.ListOptions{Limit: 10})
+			require.NoError(t, err)
+			assert.Empty(t, skills.Items, "active skill rows leaked on %s failure", step.name)
+
+			evs, err := s.ListEnvVars(ctx, store.EnvVarFilter{Scope: store.ScopeProject})
+			require.NoError(t, err)
+			assert.Empty(t, evs, "env var rows leaked on %s failure", step.name)
+
+			objs, err := srv.GetStorage().List(ctx, storage.ListOptions{})
+			require.NoError(t, err)
+			assert.Empty(t, objs.Objects, "storage objects leaked on %s failure", step.name)
+		})
+	}
 }

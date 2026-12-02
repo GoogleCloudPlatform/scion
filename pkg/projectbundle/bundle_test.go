@@ -18,6 +18,8 @@ import (
 	"bytes"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
 func sampleManifest(exportedAt *time.Time) *Manifest {
@@ -140,5 +142,110 @@ func TestShortDigest(t *testing.T) {
 	full := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if got := ShortDigest(full); got != "sha256:0123456789ab" {
 		t.Fatalf("ShortDigest = %q, want sha256:0123456789ab", got)
+	}
+}
+
+func TestWriteAndRead_FullV1MatrixRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m := &Manifest{
+		Metadata: Metadata{
+			Name:        "full-matrix",
+			DisplayName: "Full Matrix",
+			Version:     "2.0.0",
+			Description: "All v1 resource kinds",
+			ExportedAt:  &now,
+		},
+		Generator: &Generator{ScionVersion: "v0.42.0"},
+		Requirements: &Requirements{
+			GlobalTemplates:      []string{"default"},
+			GlobalHarnessConfigs: []string{"claude"},
+			Skills:               []string{"skill://scion/global/scion@^1.0"},
+			Profiles:             []string{"vertex"},
+			Integrations:         []string{"slack"},
+		},
+		Project: &ProjectSpec{
+			Workspace: &WorkspaceSpec{
+				Mode:          "git",
+				GitRemote:     "https://github.com/example/app.git",
+				DefaultBranch: "main",
+			},
+			SharedDirs: []api.SharedDir{
+				{Name: "assets", ReadOnly: false, InWorkspace: false},
+			},
+			Labels: map[string]string{"team": "web"},
+		},
+		Settings: map[string]any{
+			"defaultModel":    "large",
+			"defaultMaxTurns": 100,
+		},
+		Templates: []TemplateEntry{
+			{Slug: "coder", Name: "coder", Path: "templates/coder"},
+		},
+		HarnessConfigs: []HarnessConfigEntry{
+			{Slug: "custom-claude", Name: "custom-claude", Path: "harness-configs/custom-claude"},
+		},
+		Skills: []SkillEntry{
+			{
+				Slug: "lint-helper",
+				Name: "lint-helper",
+				Tags: []string{"lint"},
+				Versions: []SkillVersionEntry{
+					{Version: "1.0.0", Path: "skills/lint-helper/1.0.0"},
+				},
+			},
+		},
+		SkillInjections: []SkillInjectionEntry{
+			{URI: "skill://project/lint-helper@1.0.0", As: "lint", SortOrder: 0},
+			{URI: "skill://scion/global/scion@^1.0", Optional: true, SortOrder: 1},
+		},
+		EnvVars: []EnvVarEntry{
+			{Key: "LOG_LEVEL", Value: "debug", InjectionMode: "always"},
+			{Key: "API_TOKEN", Sensitive: true, Description: "API token"},
+		},
+		RequiredSecrets: []api.RequiredSecret{
+			{Key: "OPENAI_API_KEY", Type: "environment", Description: "OpenAI key"},
+			{Key: "DEPLOY_KEY", Type: "file", Target: "~/.ssh/deploy_key"},
+		},
+		PreStartHook: &PreStartHookEntry{
+			Slug:        "setup",
+			Name:        "Setup",
+			Description: "Install deps",
+			Path:        "hooks/pre-start/setup.sh",
+		},
+	}
+
+	files := []FileContent{
+		{Path: "templates/coder/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "harness-configs/custom-claude/config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "skills/lint-helper/1.0.0/SKILL.md", Data: []byte("# Lint Helper\n"), Mode: 0o644},
+		{Path: "hooks/pre-start/setup.sh", Data: []byte("#!/bin/sh\necho ready\n"), Mode: 0o755},
+	}
+
+	var buf bytes.Buffer
+	digest, err := Write(&buf, m, files, HostedLimits())
+	if err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+
+	b, err := Read(bytes.NewReader(buf.Bytes()), HostedLimits())
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	if b.Digest != digest {
+		t.Fatalf("digest mismatch: %s vs %s", b.Digest, digest)
+	}
+	if len(b.Manifest.HarnessConfigs) != 1 || len(b.Manifest.Skills) != 1 ||
+		len(b.Manifest.SkillInjections) != 2 || len(b.Manifest.EnvVars) != 2 ||
+		len(b.Manifest.RequiredSecrets) != 2 || b.Manifest.PreStartHook == nil {
+		t.Fatalf("unexpected round-trip manifest: %+v", b.Manifest)
+	}
+	hookBytes, err := b.ReadFile("hooks/pre-start/setup.sh")
+	if err != nil {
+		t.Fatalf("ReadFile hook: %v", err)
+	}
+	if string(hookBytes) != "#!/bin/sh\necho ready\n" {
+		t.Fatalf("unexpected hook bytes: %q", string(hookBytes))
 	}
 }

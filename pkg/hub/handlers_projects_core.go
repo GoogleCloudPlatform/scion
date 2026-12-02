@@ -4005,6 +4005,11 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 				"project annotations under scion.dev/github-triggers. are managed via /trigger-sources/github and cannot be modified by project PATCH", nil)
 			return
 		}
+		if changesBundleProvenanceAnnotations(project.Annotations, patchedAnnotations) {
+			writeError(w, http.StatusConflict, ErrCodeProtectedAnnotation,
+				"project annotations under scion.io/bundle- are server-managed import provenance and cannot be modified by project PATCH", nil)
+			return
+		}
 	}
 
 	// A default runtime broker must already be associated with the project

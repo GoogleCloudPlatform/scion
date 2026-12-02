@@ -19,6 +19,16 @@ package projecttransfer
 
 import "sort"
 
+// SettingValueType describes the typed representation of a portable setting
+// in the bundle manifest's settings map.
+type SettingValueType string
+
+const (
+	SettingTypeString SettingValueType = "string"
+	SettingTypeInt    SettingValueType = "int"
+	SettingTypeBool   SettingValueType = "bool"
+)
+
 // SettingPortability classifies one project setting annotation key for
 // portable bundle export and import (design-1174.md §5.2).
 type SettingPortability struct {
@@ -26,6 +36,8 @@ type SettingPortability struct {
 	AnnotationKey string
 	// APIKey is the JSON/YAML key name used in the bundle manifest settings map.
 	APIKey string
+	// ValueType is the typed YAML/JSON representation for portable settings.
+	ValueType SettingValueType
 	// Portable reports whether this setting is exported and imported in bundles.
 	Portable bool
 	// ClampRole reports whether the setting is an agent authorization role that
@@ -66,11 +78,13 @@ var ProjectSettingPortability = map[string]SettingPortability{
 	"scion.io/default-thinking-level": {
 		AnnotationKey: "scion.io/default-thinking-level",
 		APIKey:        "defaultThinkingLevel",
+		ValueType:     SettingTypeInt,
 		Portable:      true,
 	},
 	"scion.io/telemetry-enabled": {
 		AnnotationKey: "scion.io/telemetry-enabled",
 		APIKey:        "telemetryEnabled",
+		ValueType:     SettingTypeBool,
 		Portable:      true,
 	},
 	"scion.io/trajectory-capture": {
@@ -81,6 +95,7 @@ var ProjectSettingPortability = map[string]SettingPortability{
 	"scion.io/auto-expose-ports-enabled": {
 		AnnotationKey: "scion.io/auto-expose-ports-enabled",
 		APIKey:        "autoExposePortsEnabled",
+		ValueType:     SettingTypeBool,
 		Portable:      true,
 	},
 	"scion.io/active-profile": {
@@ -92,11 +107,13 @@ var ProjectSettingPortability = map[string]SettingPortability{
 	"scion.io/default-max-turns": {
 		AnnotationKey: "scion.io/default-max-turns",
 		APIKey:        "defaultMaxTurns",
+		ValueType:     SettingTypeInt,
 		Portable:      true,
 	},
 	"scion.io/default-max-model-calls": {
 		AnnotationKey: "scion.io/default-max-model-calls",
 		APIKey:        "defaultMaxModelCalls",
+		ValueType:     SettingTypeInt,
 		Portable:      true,
 	},
 	"scion.io/default-max-duration": {
@@ -198,6 +215,27 @@ var ProjectSettingPortability = map[string]SettingPortability{
 func ClassifyProjectSetting(annotationKey string) (SettingPortability, bool) {
 	p, ok := ProjectSettingPortability[annotationKey]
 	return p, ok
+}
+
+// EffectiveValueType returns the setting's value type, defaulting to
+// SettingTypeString when ValueType is empty.
+func (sp SettingPortability) EffectiveValueType() SettingValueType {
+	if sp.ValueType == "" {
+		return SettingTypeString
+	}
+	return sp.ValueType
+}
+
+// PortableSettingByAPIKey looks up a portable setting classification by its
+// manifest APIKey name (e.g. "defaultModel"). Returns false for unknown or
+// non-portable keys.
+func PortableSettingByAPIKey(apiKey string) (SettingPortability, bool) {
+	for _, sp := range ProjectSettingPortability {
+		if sp.Portable && sp.APIKey == apiKey {
+			return sp, true
+		}
+	}
+	return SettingPortability{}, false
 }
 
 // CheckAllProjectSettingKeysClassified compares authoritativeKeys (pkg/hub's

@@ -191,34 +191,10 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 		}
 	}
 
-	// Skip system labels (scion.io/* prefix). Project settings annotations
-	// live in project.Annotations, not Labels, and are copied separately
-	// via projectSettingKeys above. scion.dev/* labels are copied.
-	// workspace-mode is re-derived below, not copied raw.
-	if src.Labels != nil {
-		clone.Labels = make(map[string]string)
-		for k, v := range src.Labels {
-			if strings.HasPrefix(k, "scion.io/") {
-				continue // system markers — not propagated
-			}
-			if k == store.LabelWorkspaceMode {
-				continue // re-derived, not copied raw
-			}
-			if k == store.LabelProjectOrigin {
-				continue // set below: a clone is created on the hub
-			}
-			if remoteOverridden && isGitSourceLabel(k) {
-				continue // describe the template's repo; re-derived below
-			}
-			clone.Labels[k] = v
-		}
-		// Labels copied from the source may predate write-time validation.
-		sanitizeSourceURLLabel(clone.Labels)
-		sanitizeCopiedCloneURLLabel(clone.Labels)
-		if len(clone.Labels) == 0 {
-			clone.Labels = nil
-		}
-	}
+	// Skip system labels (scion.io/* prefix) and derived workspace/origin
+	// labels. Project settings annotations live in project.Annotations, not
+	// Labels, and are copied separately via projectSettingKeys above.
+	clone.Labels = filterPortableProjectLabels(src.Labels, remoteOverridden)
 
 	// When the git remote is overridden, the template's clone-url/source-url/
 	// default-branch labels describe the wrong repository. clone-url takes
@@ -1299,6 +1275,41 @@ func isGitSourceLabel(k string) bool {
 		return true
 	}
 	return false
+}
+
+// filterPortableProjectLabels copies custom project labels, stripping system
+// markers (scion.io/*) and server-derived workspace/origin labels. When
+// stripGitSource is true (e.g., clone with gitRemote override, or portable
+// bundle export where git remote and default branch live in project.workspace),
+// derived git-source labels (scion.dev/clone-url, source-url, default-branch)
+// are stripped as well. Any remaining source/clone URL labels are sanitized.
+func filterPortableProjectLabels(labels map[string]string, stripGitSource bool) map[string]string {
+	if len(labels) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		if strings.HasPrefix(k, "scion.io/") {
+			continue // system markers — not propagated
+		}
+		if k == store.LabelWorkspaceMode {
+			continue // re-derived, not copied raw
+		}
+		if k == store.LabelProjectOrigin {
+			continue // set by server on create/clone/import
+		}
+		if stripGitSource && isGitSourceLabel(k) {
+			continue // describe the source repo; re-derived on target
+		}
+		out[k] = v
+	}
+	// Labels copied from the source may predate write-time validation.
+	sanitizeSourceURLLabel(out)
+	sanitizeCopiedCloneURLLabel(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // autoLinkClonedProviders auto-links the auto-provide brokers to a new clone

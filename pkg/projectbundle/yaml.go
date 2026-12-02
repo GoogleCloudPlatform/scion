@@ -21,11 +21,14 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"gopkg.in/yaml.v3"
 )
+
+var envKeyRegexp = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 var allowedYAMLTags = map[string]bool{
 	"":            true,
@@ -259,31 +262,171 @@ func validateManifest(m *Manifest, l Limits) error {
 		}
 	}
 
-	// Refuse non-empty resource sections not yet supported by this release so
-	// callers never have bundle sections silently accepted and dropped.
-	if m.Project != nil {
-		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"project\" is not supported yet", nil)
+	seenHCs := make(map[string]bool, len(m.HarnessConfigs))
+	for _, hc := range m.HarnessConfigs {
+		if !isValidSlug(hc.Slug) {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("harness config slug %q is invalid", hc.Slug), nil)
+		}
+		if hc.Name != "" && !api.IsSingleNameComponent(hc.Name) {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("harness config %q name %q must be a single name component", hc.Slug, hc.Name), nil)
+		}
+		if seenHCs[hc.Slug] {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("duplicate harness config slug %q", hc.Slug), nil)
+		}
+		seenHCs[hc.Slug] = true
+		wantPath := "harness-configs/" + hc.Slug
+		if hc.Path != wantPath {
+			return newError(ErrCodeInvalidBundle, hc.Path,
+				fmt.Sprintf("harness config %q path must be %q", hc.Slug, wantPath), nil)
+		}
 	}
-	if len(m.Settings) > 0 {
-		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"settings\" is not supported yet", nil)
+
+	seenSkills := make(map[string]bool, len(m.Skills))
+	for _, sk := range m.Skills {
+		if err := api.ValidateSkillName(sk.Slug); err != nil {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("skill slug %q is invalid: %v", sk.Slug, err), nil)
+		}
+		if seenSkills[sk.Slug] {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("duplicate skill slug %q", sk.Slug), nil)
+		}
+		seenSkills[sk.Slug] = true
+		if len(sk.Versions) == 0 {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("skill %q must list at least one version", sk.Slug), nil)
+		}
+		seenVersions := make(map[string]bool, len(sk.Versions))
+		for _, v := range sk.Versions {
+			if v.Version == "" || !api.IsSingleNameComponent(v.Version) {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("skill %q version %q is invalid", sk.Slug, v.Version), nil)
+			}
+			if seenVersions[v.Version] {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("skill %q has duplicate version %q", sk.Slug, v.Version), nil)
+			}
+			seenVersions[v.Version] = true
+			wantPath := "skills/" + sk.Slug + "/" + v.Version
+			if v.Path != wantPath {
+				return newError(ErrCodeInvalidBundle, v.Path,
+					fmt.Sprintf("skill %q version %q path must be %q", sk.Slug, v.Version, wantPath), nil)
+			}
+		}
 	}
-	if len(m.HarnessConfigs) > 0 {
-		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"harnessConfigs\" is not supported yet", nil)
+
+	for i, si := range m.SkillInjections {
+		if strings.TrimSpace(si.URI) == "" {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("skillInjections[%d] is missing required field uri", i), nil)
+		}
+		if !strings.HasPrefix(si.URI, api.PlatformSkillScheme+"://") {
+			if _, err := api.ParseSkillURI(si.URI); err != nil {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("skillInjections[%d] has invalid uri %q: %v", i, si.URI, err), nil)
+			}
+		}
 	}
-	if len(m.Skills) > 0 {
-		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"skills\" is not supported yet", nil)
+
+	seenEnvKeys := make(map[string]bool, len(m.EnvVars))
+	for _, ev := range m.EnvVars {
+		if !envKeyRegexp.MatchString(ev.Key) {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("env var key %q is invalid", ev.Key), nil)
+		}
+		if isReservedEnvKey(ev.Key) {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("env var key %q is reserved for scion control-plane variables", ev.Key), nil)
+		}
+		if seenEnvKeys[ev.Key] {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("duplicate env var key %q", ev.Key), nil)
+		}
+		seenEnvKeys[ev.Key] = true
+		if ev.Sensitive && ev.Value != "" {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("sensitive env var %q must not include a value in a portable bundle", ev.Key), nil)
+		}
+		switch ev.InjectionMode {
+		case "", "always", "as_needed":
+		default:
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("env var %q has invalid injectionMode %q", ev.Key, ev.InjectionMode), nil)
+		}
 	}
-	if len(m.SkillInjections) > 0 {
-		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"skillInjections\" is not supported yet", nil)
+
+	seenSecrets := make(map[string]bool, len(m.RequiredSecrets))
+	for _, rs := range m.RequiredSecrets {
+		if strings.TrimSpace(rs.Key) == "" {
+			return newError(ErrCodeInvalidBundle, ManifestFilename, "requiredSecrets entry is missing key", nil)
+		}
+		if seenSecrets[rs.Key] {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("duplicate requiredSecret key %q", rs.Key), nil)
+		}
+		seenSecrets[rs.Key] = true
+		switch rs.Type {
+		case "", "environment":
+			effectiveTarget := rs.Target
+			if effectiveTarget == "" {
+				effectiveTarget = rs.Key
+			}
+			if isReservedEnvKey(effectiveTarget) {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("requiredSecret %q targets reserved env key %q", rs.Key, effectiveTarget), nil)
+			}
+		case "file":
+			if err := ValidateFileSecretTarget(rs.Target); err != nil {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("requiredSecret %q: %v", rs.Key, err), nil)
+			}
+		case "on_demand":
+			if rs.Target != "" && rs.Target != rs.Key {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("on_demand requiredSecret %q target must be empty or equal to key", rs.Key), nil)
+			}
+		default:
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("requiredSecret %q has invalid type %q", rs.Key, rs.Type), nil)
+		}
 	}
-	if len(m.EnvVars) > 0 {
-		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"envVars\" is not supported yet", nil)
-	}
-	if len(m.RequiredSecrets) > 0 {
-		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"requiredSecrets\" is not supported yet", nil)
-	}
+
 	if m.PreStartHook != nil {
-		return newError(ErrCodeInvalidBundle, ManifestFilename, "manifest section \"preStartHook\" is not supported yet", nil)
+		if !isValidSlug(m.PreStartHook.Slug) {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("preStartHook slug %q is invalid", m.PreStartHook.Slug), nil)
+		}
+		wantPath := "hooks/pre-start/" + m.PreStartHook.Slug + ".sh"
+		if m.PreStartHook.Path != wantPath {
+			return newError(ErrCodeInvalidBundle, m.PreStartHook.Path,
+				fmt.Sprintf("preStartHook %q path must be %q", m.PreStartHook.Slug, wantPath), nil)
+		}
+	}
+
+	if m.Project != nil {
+		if m.Project.Workspace != nil {
+			switch m.Project.Workspace.Mode {
+			case "", "git", "shared", "empty-per-agent", "unspecified":
+			default:
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("project.workspace.mode %q is invalid", m.Project.Workspace.Mode), nil)
+			}
+		}
+		if len(m.Project.SharedDirs) > 0 {
+			if err := api.ValidateSharedDirs(m.Project.SharedDirs); err != nil {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("project.sharedDirs: %v", err), nil)
+			}
+		}
+		for k := range m.Project.Labels {
+			if strings.HasPrefix(k, "scion.io/") {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("project.labels must not contain system label %q", k), nil)
+			}
+		}
 	}
 
 	seenFiles := make(map[string]bool, len(m.Files))
@@ -294,18 +437,10 @@ func validateManifest(m *Manifest, l Limits) error {
 		if f.Path == ManifestFilename || f.Path == ReadmeFilename {
 			return newError(ErrCodeInvalidBundle, f.Path, "manifest files index must not include root manifest or README", nil)
 		}
-		// Every indexed file must belong to a declared template under
-		// templates/<slug>/ so orphan files are rejected rather than silently
-		// ignored during import.
-		owned := false
-		for _, tmpl := range m.Templates {
-			if strings.HasPrefix(f.Path, tmpl.Path+"/") {
-				owned = true
-				break
-			}
-		}
-		if !owned {
-			return newError(ErrCodeInvalidBundle, f.Path, "indexed file does not belong to any declared template", nil)
+		// Every indexed file must belong to a declared resource so orphan files
+		// are rejected rather than silently ignored during import.
+		if !isFileOwnedByManifest(m, f.Path) {
+			return newError(ErrCodeInvalidBundle, f.Path, "indexed file does not belong to any declared resource", nil)
 		}
 		if seenFiles[f.Path] {
 			return newError(ErrCodeInvalidBundle, f.Path, "duplicate entry in manifest files index", nil)
@@ -333,6 +468,134 @@ func isValidSlug(s string) bool {
 		return false
 	}
 	return api.Slugify(s) == s
+}
+
+// isReservedEnvKey reports whether key falls under a reserved control-plane
+// environment variable prefix (SCION_*, matched case-insensitively).
+func isReservedEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	for _, prefix := range api.ReservedEnvPrefixes() {
+		if strings.HasPrefix(upper, strings.ToUpper(prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateFileSecretTarget validates the target path of a file-type secret
+// declaration using the same constraints enforced by the Hub secret endpoints
+// (design-1174.md §4.7 S10): non-empty, no "..", and must be an absolute path
+// or start with "~/".
+func ValidateFileSecretTarget(target string) error {
+	if target == "" {
+		return fmt.Errorf("file secret target must not be empty")
+	}
+	if strings.Contains(target, "..") {
+		return fmt.Errorf("target path must not contain '..'")
+	}
+	if !strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "~/") {
+		return fmt.Errorf("file secret target must be an absolute path (or start with ~/)")
+	}
+	return nil
+}
+
+func isFileOwnedByManifest(m *Manifest, relPath string) bool {
+	for _, tmpl := range m.Templates {
+		if strings.HasPrefix(relPath, tmpl.Path+"/") {
+			return true
+		}
+	}
+	for _, hc := range m.HarnessConfigs {
+		if strings.HasPrefix(relPath, hc.Path+"/") {
+			return true
+		}
+	}
+	for _, sk := range m.Skills {
+		for _, v := range sk.Versions {
+			if strings.HasPrefix(relPath, v.Path+"/") {
+				return true
+			}
+		}
+	}
+	if m.PreStartHook != nil && relPath == m.PreStartHook.Path {
+		return true
+	}
+	return false
+}
+
+// validateResourceFilesPresent checks that every declared file-bearing resource
+// (templates, harness configs, skill versions, and pre-start hook) has its
+// required files present in m.Files.
+func validateResourceFilesPresent(m *Manifest) error {
+	for _, tmpl := range m.Templates {
+		prefix := tmpl.Path + "/"
+		hasFile := false
+		for _, fe := range m.Files {
+			if strings.HasPrefix(fe.Path, prefix) {
+				hasFile = true
+				break
+			}
+		}
+		if !hasFile {
+			return newError(ErrCodeInvalidBundle, tmpl.Path,
+				fmt.Sprintf("template %q has no files under %s", tmpl.Slug, prefix), nil)
+		}
+	}
+
+	for _, hc := range m.HarnessConfigs {
+		prefix := hc.Path + "/"
+		hasFile := false
+		for _, fe := range m.Files {
+			if strings.HasPrefix(fe.Path, prefix) {
+				hasFile = true
+				break
+			}
+		}
+		if !hasFile {
+			return newError(ErrCodeInvalidBundle, hc.Path,
+				fmt.Sprintf("harness config %q has no files under %s", hc.Slug, prefix), nil)
+		}
+	}
+
+	for _, sk := range m.Skills {
+		for _, v := range sk.Versions {
+			prefix := v.Path + "/"
+			hasFile := false
+			hasSkillMD := false
+			for _, fe := range m.Files {
+				if strings.HasPrefix(fe.Path, prefix) {
+					hasFile = true
+					if fe.Path == prefix+"SKILL.md" {
+						hasSkillMD = true
+					}
+				}
+			}
+			if !hasFile {
+				return newError(ErrCodeInvalidBundle, v.Path,
+					fmt.Sprintf("skill %q version %q has no files under %s", sk.Slug, v.Version, prefix), nil)
+			}
+			if !hasSkillMD {
+				return newError(ErrCodeInvalidBundle, v.Path,
+					fmt.Sprintf("skill %q version %q is missing required SKILL.md", sk.Slug, v.Version), nil)
+			}
+		}
+	}
+
+	if m.PreStartHook != nil {
+		found := false
+		for _, fe := range m.Files {
+			if fe.Path == m.PreStartHook.Path {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return newError(ErrCodeInvalidBundle, m.PreStartHook.Path,
+				fmt.Sprintf("preStartHook %q file %q is missing from bundle", m.PreStartHook.Slug, m.PreStartHook.Path), nil)
+		}
+	}
+
+	return nil
 }
 
 func isValidSHA256Hex(s string) bool {

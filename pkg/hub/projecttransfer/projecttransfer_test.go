@@ -21,14 +21,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 type fakeExportSource struct {
-	project   *store.Project
-	templates []store.Template
-	files     map[string][]projectbundle.FileContent
+	project        *store.Project
+	templates      []store.Template
+	files          map[string][]projectbundle.FileContent
+	harnessConfigs []store.HarnessConfig
+	hcFiles        map[string][]projectbundle.FileContent
+	skills         []store.Skill
+	skillVersions  map[string][]store.SkillVersion
+	skillFiles     map[string][]projectbundle.FileContent
+	injections     []store.SkillInjection
+	envVars        []store.EnvVar
+	secrets        []store.Secret
+	activeHook     *store.ProjectPreStartHook
 }
 
 func (f *fakeExportSource) GetProject(_ context.Context, _ string) (*store.Project, error) {
@@ -44,6 +54,45 @@ func (f *fakeExportSource) ReadTemplateFiles(_ context.Context, tmpl *store.Temp
 		return nil, fmt.Errorf("unexpected ReadTemplateFiles call for non-active template %q (%s)", tmpl.Slug, tmpl.Status)
 	}
 	return f.files[tmpl.ID], nil
+}
+
+func (f *fakeExportSource) ListProjectHarnessConfigs(_ context.Context, _ string) ([]store.HarnessConfig, error) {
+	return f.harnessConfigs, nil
+}
+
+func (f *fakeExportSource) ReadHarnessConfigFiles(_ context.Context, hc *store.HarnessConfig) ([]projectbundle.FileContent, error) {
+	return f.hcFiles[hc.ID], nil
+}
+
+func (f *fakeExportSource) ListProjectSkills(_ context.Context, _ string) ([]store.Skill, error) {
+	return f.skills, nil
+}
+
+func (f *fakeExportSource) ListSkillVersions(_ context.Context, skillID string) ([]store.SkillVersion, error) {
+	return f.skillVersions[skillID], nil
+}
+
+func (f *fakeExportSource) ReadSkillVersionFiles(_ context.Context, skill *store.Skill, ver *store.SkillVersion) ([]projectbundle.FileContent, error) {
+	return f.skillFiles[skill.ID+"/"+ver.Version], nil
+}
+
+func (f *fakeExportSource) ListProjectSkillInjections(_ context.Context, _ string) ([]store.SkillInjection, error) {
+	return f.injections, nil
+}
+
+func (f *fakeExportSource) ListProjectEnvVars(_ context.Context, _ string) ([]store.EnvVar, error) {
+	return f.envVars, nil
+}
+
+func (f *fakeExportSource) ListProjectSecrets(_ context.Context, _ string) ([]store.Secret, error) {
+	return f.secrets, nil
+}
+
+func (f *fakeExportSource) GetActiveProjectPreStartHook(_ context.Context, _ string) (*store.ProjectPreStartHook, error) {
+	if f.activeHook == nil {
+		return nil, store.ErrNotFound
+	}
+	return f.activeHook, nil
 }
 
 func TestCollector_CollectTemplatesOnly(t *testing.T) {
@@ -185,5 +234,162 @@ func TestProjectSettingPortability_Invariants(t *testing.T) {
 		} else if sp.Reason == "" {
 			t.Errorf("non-portable key %q missing Reason", key)
 		}
+	}
+}
+
+func TestCollector_FullV1Matrix(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	src := &fakeExportSource{
+		project: &store.Project{
+			ID:        "proj-1",
+			Name:      "Full Matrix",
+			Slug:      "full-matrix",
+			GitRemote: "https://user:supersecretpass@github.com/example/app.git",
+			SharedDirs: []api.SharedDir{
+				{Name: "assets", ReadOnly: true},
+			},
+			Labels: map[string]string{
+				"team":                   "platform",
+				"scion.io/template":      "true",
+				store.LabelWorkspaceMode: "linked",
+				store.LabelProjectOrigin: store.ProjectOriginHub,
+				store.LabelDefaultBranch: "develop",
+				store.LabelCloneURL:      "https://github.com/example/app.git",
+			},
+			Annotations: map[string]string{
+				"scion.io/default-template":                        "global-base",
+				"scion.io/default-harness-config":                  "custom-hc",
+				"scion.io/default-model":                           "large",
+				"scion.io/default-max-turns":                       "150",
+				"scion.io/telemetry-enabled":                       "true",
+				"scion.io/active-profile":                          "vertex",
+				"scion.io/default-gcp-identity-service-account-id": "sa-secret-id",
+			},
+		},
+		templates: []store.Template{
+			{
+				ID:     "t1",
+				Slug:   "coder",
+				Name:   "coder",
+				Status: store.TemplateStatusActive,
+				AgentConfig: &api.ScionConfig{
+					Secrets: []api.RequiredSecret{
+						{Key: "TMPL_SECRET", Type: "environment", Description: "From template"},
+					},
+				},
+			},
+		},
+		files: map[string][]projectbundle.FileContent{
+			"t1": {{Path: "scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+		harnessConfigs: []store.HarnessConfig{
+			{ID: "hc1", Slug: "custom-hc", Name: "custom-hc", Status: store.HarnessConfigStatusActive},
+		},
+		hcFiles: map[string][]projectbundle.FileContent{
+			"hc1": {{Path: "config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+		skills: []store.Skill{
+			{ID: "sk1", Slug: "lint-helper", Name: "lint-helper", Tags: []string{"lint"}},
+		},
+		skillVersions: map[string][]store.SkillVersion{
+			"sk1": {
+				{ID: "v1", SkillID: "sk1", Version: "1.0.0", Status: store.SkillVersionStatusPublished},
+				{ID: "v2", SkillID: "sk1", Version: "1.2.0", Status: store.SkillVersionStatusPublished},
+				{ID: "v3", SkillID: "sk1", Version: "2.0.0", Status: store.SkillVersionStatusDraft},
+				{ID: "v4", SkillID: "sk1", Version: "1.5.0", Status: store.SkillVersionStatusDeprecated},
+			},
+		},
+		skillFiles: map[string][]projectbundle.FileContent{
+			"sk1/1.2.0": {{Path: "SKILL.md", Data: []byte("# Lint 1.2.0\n"), Mode: 0o644}},
+		},
+		injections: []store.SkillInjection{
+			{SkillURI: "skill://project/proj-1/lint-helper@1.2.0", SkillAs: "lint", SortOrder: 0},
+			{SkillURI: "skill://project/other-proj/private@1.0.0", SortOrder: 1},
+			{SkillURI: "skill://user/u1/personal@1.0.0", SortOrder: 2},
+			{SkillURI: "skill://scion/global/scion@^1.0", Optional: true, SortOrder: 3},
+		},
+		envVars: []store.EnvVar{
+			{Key: "LOG_LEVEL", Value: "info", InjectionMode: "always"},
+			{Key: "API_SECRET", Value: "NEVER_EXPORT_ME", Sensitive: true, Description: "Sensitive val"},
+			{Key: "ENV_SECRET", Value: "NEVER_EXPORT_ME_2", Secret: true, Description: "Secret env"},
+			{Key: "SCION_INTERNAL", Value: "skip", InjectionMode: "always"},
+		},
+		secrets: []store.Secret{
+			{Key: "DEPLOY_KEY", SecretType: store.SecretTypeFile, Target: "~/.ssh/id_ed25519", Description: "SSH key", EncryptedValue: "CANARY_ENC"},
+			{Key: "INTERNAL_KEY", SecretType: store.SecretTypeInternal, EncryptedValue: "CANARY_INTERNAL"},
+		},
+		activeHook: &store.ProjectPreStartHook{
+			ID:     "hook-1",
+			Slug:   "setup",
+			Name:   "Setup",
+			Script: "#!/bin/sh\necho hi\n",
+			Status: store.ProjectPreStartHookStatusActive,
+		},
+	}
+
+	c := &Collector{ScionVersion: "v0.42.0", Now: func() time.Time { return now }}
+	res, err := c.Collect(context.Background(), src, "proj-1", &ExportMetadataOverride{
+		Integrations: []string{"slack"},
+	})
+	if err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+
+	m := res.Manifest
+	if m.Project == nil || m.Project.Workspace == nil || m.Project.Workspace.Mode != "unspecified" {
+		t.Fatalf("expected linked workspace mode to become unspecified, got %+v", m.Project)
+	}
+	if m.Project.Workspace.GitRemote != "https://github.com/example/app.git" {
+		t.Fatalf("expected sanitized gitRemote without creds, got %q", m.Project.Workspace.GitRemote)
+	}
+	if m.Project.Labels["team"] != "platform" || len(m.Project.Labels) != 1 {
+		t.Fatalf("expected only custom label team=platform, got %+v", m.Project.Labels)
+	}
+	if len(m.Skills) != 1 || len(m.Skills[0].Versions) != 1 || m.Skills[0].Versions[0].Version != "1.2.0" {
+		t.Fatalf("expected latest published non-deprecated skill version 1.2.0, got %+v", m.Skills)
+	}
+	if len(m.SkillInjections) != 2 || m.SkillInjections[0].URI != "skill://project/lint-helper@1.2.0" || m.SkillInjections[1].URI != "skill://scion/global/scion@^1.0" {
+		t.Fatalf("unexpected skillInjections: %+v", m.SkillInjections)
+	}
+	if len(m.EnvVars) != 2 || m.EnvVars[0].Key != "API_SECRET" || m.EnvVars[0].Value != "" || !m.EnvVars[0].Sensitive || m.EnvVars[1].Key != "LOG_LEVEL" || m.EnvVars[1].Value != "info" {
+		t.Fatalf("unexpected envVars: %+v", m.EnvVars)
+	}
+	if len(m.RequiredSecrets) != 3 {
+		t.Fatalf("expected 3 required secrets (DEPLOY_KEY, ENV_SECRET, TMPL_SECRET), got %+v", m.RequiredSecrets)
+	}
+	if _, hasNonPortable := m.Settings["defaultGcpIdentityServiceAccountId"]; hasNonPortable {
+		t.Fatalf("non-portable setting leaked into manifest: %+v", m.Settings)
+	}
+	if m.Requirements == nil || len(m.Requirements.GlobalTemplates) != 1 || m.Requirements.GlobalTemplates[0] != "global-base" ||
+		len(m.Requirements.Profiles) != 1 || m.Requirements.Profiles[0] != "vertex" ||
+		len(m.Requirements.Skills) != 1 || len(m.Requirements.Integrations) != 1 {
+		t.Fatalf("unexpected requirements: %+v", m.Requirements)
+	}
+	// Ensure Write + Read + Plan succeed cleanly.
+	var buf bytes.Buffer
+	if _, err := projectbundle.Write(&buf, res.Manifest, res.Files, projectbundle.HostedLimits()); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	plan, err := Plan(b, ImportRequest{}, TargetFacts{
+		Hosted:                   true,
+		GlobalHarnessConfigSlugs: map[string]bool{"custom-hc": true},
+	})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Conflicts) != 1 || plan.Conflicts[0].ItemID != "harness-config/custom-hc" {
+		t.Fatalf("expected HC global-shadow conflict, got %+v", plan.Conflicts)
+	}
+	if len(plan.Acknowledgements) != 1 || plan.Acknowledgements[0].Kind != "pre_start_hook" || plan.Acknowledgements[0].Script != "#!/bin/sh\necho hi\n" {
+		t.Fatalf("expected pre_start_hook acknowledgement with script, got %+v", plan.Acknowledgements)
+	}
+	if len(plan.Checklist) != 4 {
+		t.Fatalf("expected 4 checklist items (1 sensitive env + 3 required secrets), got %+v", plan.Checklist)
 	}
 }

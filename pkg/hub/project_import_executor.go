@@ -22,20 +22,26 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
-// executeProjectImport creates the imported project and its bundled resources
+// executeProjectImport creates the imported project and all bundled resources
 // in a rollback-protected sequence mirroring handleProjectClone.
 //
 // On any failure before committed is set, the deferred LIFO rollback stack
-// cleans up created templates, blobs, role bindings, and the project row using
-// context.WithoutCancel so client disconnects do not leave orphaned state.
+// cleans up created hooks, env vars, skill injections, skills, templates,
+// harness configs, storage prefixes, groups, role bindings, quota, and the
+// project row using context.WithoutCancel so client disconnects do not leave
+// orphaned state.
 func (s *Server) executeProjectImport(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -43,8 +49,9 @@ func (s *Server) executeProjectImport(
 	bundle *projectbundle.Bundle,
 	plan *projecttransfer.ImportPlan,
 	req projecttransfer.ImportRequest,
+	importedSettings *hubclient.ProjectSettings,
 ) {
-	// ── Step 1: Resolve project name and slug ────────────────────────────
+	// ── Step 1: Resolve project name, slug, labels, workspace & annotations ─
 	baseSlug := strings.TrimSpace(req.Slug)
 	explicitSlug := baseSlug != ""
 	if !explicitSlug {
@@ -71,17 +78,87 @@ func (s *Server) executeProjectImport(
 		displayName = api.DisplayNameWithSerial(plan.Name, slug, baseSlug)
 	}
 
+	// Encode bundle-requirements annotation before writing anything so an
+	// over-limit payload fails cleanly with 422.
+	reqAnnotation, err := encodeBundleRequirementsAnnotation(plan)
+	if err != nil {
+		ValidationError(w, err.Error(), nil)
+		return
+	}
+
+	labels := make(map[string]string)
+	if plan.Project != nil && len(plan.Project.Labels) > 0 {
+		for k, v := range filterPortableProjectLabels(plan.Project.Labels, true) {
+			labels[k] = v
+		}
+	}
+
+	var (
+		gitRemote  string
+		sharedDirs []api.SharedDir
+	)
+	if plan.Project != nil {
+		if len(plan.Project.SharedDirs) > 0 {
+			sharedDirs = append([]api.SharedDir(nil), plan.Project.SharedDirs...)
+		}
+		if ws := plan.Project.Workspace; ws != nil {
+			if rawRemote := trimRemote(ws.GitRemote); rawRemote != "" {
+				stripped := util.StripGitURLCredentials(rawRemote)
+				canonical := dropDefaultPort(stripped)
+				gitRemote = util.NormalizeGitRemote(canonical)
+				labels[store.LabelCloneURL] = util.ToHTTPSCloneURL(canonical)
+				if srcURL := util.SanitizeGitSourceURL(stripped); srcURL != "" {
+					labels[store.LabelSourceURL] = srcURL
+				}
+				defaultBranch := strings.TrimSpace(ws.DefaultBranch)
+				if defaultBranch == "" {
+					defaultBranch = "main"
+				}
+				labels[store.LabelDefaultBranch] = defaultBranch
+			}
+			switch ws.Mode {
+			case "git", "shared", "empty-per-agent":
+				labels[store.LabelWorkspaceMode] = ws.Mode
+			case "", "unspecified":
+				if mode := deriveCloneWorkspaceMode("", gitRemote != "", gitRemote != ""); mode != "" {
+					labels[store.LabelWorkspaceMode] = mode
+				}
+			}
+		}
+	}
+
+	labels[store.LabelProjectOrigin] = store.ProjectOriginHub
+	if req.AsTemplate {
+		labels[store.LabelTemplate] = "true"
+	}
+
 	project := &store.Project{
-		ID:        api.NewUUID(),
-		Name:      displayName,
-		Slug:      slug,
-		CreatedBy: callerID,
-		OwnerID:   callerID,
-		Labels: map[string]string{
-			store.LabelProjectOrigin: store.ProjectOriginHub,
-		},
+		ID:         api.NewUUID(),
+		Name:       displayName,
+		Slug:       slug,
+		GitRemote:  gitRemote,
+		SharedDirs: sharedDirs,
+		CreatedBy:  callerID,
+		OwnerID:    callerID,
+		Labels:     labels,
 	}
 	s.applyNewProjectDefaults(project)
+	if importedSettings != nil {
+		applyProjectSettingsToAnnotations(project, importedSettings)
+	}
+	if project.Annotations == nil {
+		project.Annotations = make(map[string]string)
+	}
+	project.Annotations[AnnotationBundleName] = bundle.Manifest.Metadata.Name
+	if bundle.Manifest.Metadata.Version != "" {
+		project.Annotations[AnnotationBundleVersion] = bundle.Manifest.Metadata.Version
+	}
+	project.Annotations[AnnotationBundleDigest] = bundle.Digest
+	project.Annotations[AnnotationBundleSource] = "upload"
+	project.Annotations[AnnotationBundleImportedAt] = time.Now().UTC().Format(time.RFC3339)
+	if reqAnnotation != "" {
+		project.Annotations[AnnotationBundleRequirements] = reqAnnotation
+	}
 
 	// ── Rollback stack (LIFO, context.WithoutCancel) ─────────────────────
 	var rollback []func()
@@ -165,7 +242,19 @@ func (s *Server) executeProjectImport(
 		}
 	})
 
-	// ── Step 4: Import project-scoped templates ──────────────────────────
+	// ── Step 4: Import project-scoped harness configs ────────────────────
+	if err := s.importProjectHarnessConfigs(ctx, bundle, plan.HarnessConfigs, project, callerID, &rollback); err != nil {
+		slog.Error("project import: harness config import failed",
+			"project_id", project.ID, "error", err)
+		if errors.Is(err, errGlobalNameReserved) {
+			Conflict(w, err.Error())
+			return
+		}
+		writeHarnessConfigCommitError(w, err)
+		return
+	}
+
+	// ── Step 5: Import project-scoped templates ──────────────────────────
 	if err := s.importProjectTemplates(ctx, bundle, plan.Templates, project, callerID, &rollback); err != nil {
 		slog.Error("project import: template import failed",
 			"project_id", project.ID, "error", err)
@@ -182,28 +271,225 @@ func (s *Server) executeProjectImport(
 		return
 	}
 
-	// ── Step 5: Workspace init (best-effort except unavailable storage) ──
-	if err := s.initHubManagedProject(ctx, project); err != nil {
-		if writeWorkspaceStorageUnavailable(w, err) {
-			slog.Error("project import: workspace storage did not respond, rolling back",
-				"project_id", project.ID, "error", err)
-			return
-		}
-		slog.Warn("project import: failed to initialize hub-managed workspace",
+	// ── Step 6: Import project-scoped skills and published versions ──────
+	if err := s.importProjectSkills(ctx, bundle, plan.Skills, project, callerID, &rollback); err != nil {
+		slog.Error("project import: skill import failed",
 			"project_id", project.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to import skills: "+err.Error(), nil)
+		return
 	}
 
-	// ── Step 6: Best-effort post-commit steps ────────────────────────────
-	s.ensureProjectGeneralTopic(ctx, project)
+	// ── Step 7: Import skill injections (rebind own-project URIs) ────────
+	if err := s.importProjectSkillInjections(ctx, plan.SkillInjections, project.ID, callerID, &rollback); err != nil {
+		slog.Error("project import: skill injection import failed",
+			"project_id", project.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to import skill injections: "+err.Error(), nil)
+		return
+	}
+
+	// ── Step 8: Import non-sensitive env vars ────────────────────────────
+	if err := s.importProjectEnvVars(ctx, plan.EnvVars, project.ID, callerID, &rollback); err != nil {
+		slog.Error("project import: env var import failed",
+			"project_id", project.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to import environment variables: "+err.Error(), nil)
+		return
+	}
+
+	// ── Step 9: Import pre-start hook (active after acknowledgement, S8) ─
+	hookImported := false
+	hookScriptSHA256 := ""
+	if plan.PreStartHook != nil {
+		if err := s.importProjectPreStartHook(ctx, plan.PreStartHook, project.ID, callerID, &rollback); err != nil {
+			slog.Error("project import: pre-start hook import failed",
+				"project_id", project.ID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to import pre-start hook: "+err.Error(), nil)
+			return
+		}
+		hookImported = true
+		hookScriptSHA256 = plan.PreStartHook.SHA256
+	}
+
+	// ── Step 10: Workspace init (mirrors clone §4.9) ─────────────────────
+	if project.IsSharedWorkspace() {
+		if err := s.cloneSharedWorkspaceProject(ctx, project); err != nil {
+			slog.Error("project import: shared workspace init failed",
+				"project_id", project.ID, "error", err)
+			if writeSharedCloneSourceRefused(w, err) {
+				return
+			}
+			if writeWorkspaceStorageUnavailable(w, err) {
+				return
+			}
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to initialize workspace: "+err.Error(), nil)
+			return
+		}
+	} else if project.GitRemote == "" {
+		if err := s.initHubManagedProject(ctx, project); err != nil {
+			if writeWorkspaceStorageUnavailable(w, err) {
+				slog.Error("project import: workspace storage did not respond, rolling back",
+					"project_id", project.ID, "error", err)
+				return
+			}
+			slog.Warn("project import: failed to initialize hub-managed workspace",
+				"project_id", project.ID, "error", err)
+		}
+	} else {
+		s.ensureSharedProjectIdentityBestEffort(project)
+	}
+
+	// ── Step 11: Best-effort post-commit steps (mirrors clone) ───────────
+	if project.GitRemote != "" && project.GitHubInstallationID == nil {
+		s.autoAssociateGitHubInstallation(ctx, project)
+	}
+	s.autoLinkClonedProviders(ctx, project)
+	if !req.AsTemplate {
+		s.ensureProjectGeneralTopic(ctx, project)
+	}
 	s.events.PublishProjectCreated(ctx, project)
 
 	committed = true
 
+	// Emit structured audit event (design-1174.md §4.5, §4.7 S8).
+	auditAttrs := []any{
+		"event", "project.import",
+		"project_id", project.ID,
+		"actor_id", callerID,
+		"bundle_digest", bundle.Digest,
+		"bundle_source", "upload",
+		"bundle_name", bundle.Manifest.Metadata.Name,
+		"bundle_version", bundle.Manifest.Metadata.Version,
+		"as_template", req.AsTemplate,
+		"template_count", len(plan.Templates),
+		"harness_config_count", len(plan.HarnessConfigs),
+		"skill_count", len(plan.Skills),
+		"skill_injection_count", len(plan.SkillInjections),
+		"env_var_count", countNonSensitiveEnvVars(plan.EnvVars),
+		"hook_imported", hookImported,
+	}
+	if hookImported {
+		auditAttrs = append(auditAttrs, "hook_script_sha256", hookScriptSHA256)
+	}
+	slog.InfoContext(ctx, "audit: project.import", auditAttrs...)
+
 	writeJSON(w, http.StatusCreated, ProjectImportResponse{
-		Project:  project,
-		Digest:   bundle.Digest,
-		Warnings: plan.Warnings,
+		Project:   project,
+		Digest:    bundle.Digest,
+		Checklist: plan.Checklist,
+		Warnings:  plan.Warnings,
 	})
+}
+
+func countNonSensitiveEnvVars(vars []projectbundle.EnvVarEntry) int {
+	n := 0
+	for _, ev := range vars {
+		if !ev.Sensitive {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) importProjectHarnessConfigs(
+	ctx context.Context,
+	bundle *projectbundle.Bundle,
+	planned []projecttransfer.PlannedHarnessConfig,
+	project *store.Project,
+	callerID string,
+	rollback *[]func(),
+) error {
+	if len(planned) == 0 {
+		return nil
+	}
+
+	stor := s.GetStorage()
+	if stor == nil {
+		return errHarnessConfigStorageNotConfigured
+	}
+
+	// Register scope-wide idempotent rollback before creating any harness config.
+	*rollback = append(*rollback, func() {
+		rbCtx := context.WithoutCancel(ctx)
+		if st := s.GetStorage(); st != nil {
+			prefix := storage.HarnessConfigStoragePath(s.HubID(), store.HarnessConfigScopeProject, project.ID, "")
+			_ = st.DeletePrefix(rbCtx, storage.DirPrefix(prefix))
+		}
+		if _, err := s.store.DeleteHarnessConfigsByScope(rbCtx, store.HarnessConfigScopeProject, project.ID); err != nil {
+			slog.Warn("project import rollback: failed to delete harness configs",
+				"project_id", project.ID, "error", err)
+		}
+	})
+
+	for _, phc := range planned {
+		name := phc.Entry.Name
+		if name == "" {
+			name = phc.Entry.Slug
+		}
+		if !s.workstation {
+			if err := s.checkHarnessConfigNotGlobal(ctx, store.HarnessConfigScopeProject, name, phc.Entry.Slug); err != nil {
+				return err
+			}
+		}
+
+		newHC := &store.HarnessConfig{
+			ID:          api.NewUUID(),
+			Name:        name,
+			Slug:        phc.Entry.Slug,
+			DisplayName: phc.Entry.DisplayName,
+			Description: phc.Entry.Description,
+			Scope:       store.HarnessConfigScopeProject,
+			ScopeID:     project.ID,
+			Status:      store.HarnessConfigStatusActive,
+			CreatedBy:   callerID,
+			Layout:      store.HarnessConfigLayoutBlobs,
+		}
+		storagePath := s.harnessConfigBlobStoragePath(newHC)
+		newHC.StoragePath = storagePath
+		newHC.StorageBucket = stor.Bucket()
+		newHC.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+
+		prefix := phc.Entry.Path + "/"
+		nextFiles := make([]store.TemplateFile, 0, len(phc.Files))
+		written := make(map[string]bool, len(phc.Files))
+
+		for _, fe := range phc.Files {
+			data, err := bundle.ReadFile(fe.Path)
+			if err != nil {
+				_ = stor.DeletePrefix(ctx, templateBlobPrefix(storagePath))
+				return fmt.Errorf("read bundle file %q: %w", fe.Path, err)
+			}
+			blobPath := templateBlobPath(storagePath, fe.SHA256)
+			if !written[blobPath] {
+				if _, err := stor.Upload(ctx, blobPath, bytes.NewReader(data), storage.UploadOptions{
+					ContentType: "application/octet-stream",
+				}); err != nil {
+					_ = stor.DeletePrefix(ctx, templateBlobPrefix(storagePath))
+					return fmt.Errorf("upload harness config %q blob %q: %w", phc.Entry.Slug, fe.Path, err)
+				}
+				written[blobPath] = true
+			}
+			nextFiles = append(nextFiles, store.TemplateFile{
+				Path: strings.TrimPrefix(fe.Path, prefix),
+				Size: fe.Size,
+				Hash: "sha256:" + fe.SHA256,
+				Mode: fe.Mode,
+			})
+		}
+
+		if err := s.commitHarnessConfigFiles(ctx, newHC, nextFiles, harnessConfigCommitOpts{
+			create:  true,
+			written: written,
+		}); err != nil {
+			_ = stor.DeletePrefix(ctx, templateBlobPrefix(storagePath))
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (s *Server) importProjectTemplates(
@@ -301,5 +587,270 @@ func (s *Server) importProjectTemplates(
 		}
 	}
 
+	return nil
+}
+
+func (s *Server) importProjectSkills(
+	ctx context.Context,
+	bundle *projectbundle.Bundle,
+	planned []projecttransfer.PlannedSkill,
+	project *store.Project,
+	callerID string,
+	rollback *[]func(),
+) error {
+	if len(planned) == 0 {
+		return nil
+	}
+
+	stor := s.GetStorage()
+	if stor == nil {
+		return errors.New("storage not configured")
+	}
+
+	var (
+		createdSkillIDs   []string
+		createdVersionIDs []string
+	)
+	*rollback = append(*rollback, func() {
+		rbCtx := context.WithoutCancel(ctx)
+		if st := s.GetStorage(); st != nil {
+			prefix := storage.SkillStoragePath(s.HubID(), store.SkillScopeProject, project.ID, "")
+			_ = st.DeletePrefix(rbCtx, storage.DirPrefix(prefix))
+		}
+		for i := len(createdVersionIDs) - 1; i >= 0; i-- {
+			if err := s.store.DeleteSkillVersion(rbCtx, createdVersionIDs[i]); err != nil {
+				slog.Warn("project import rollback: failed to delete skill version",
+					"project_id", project.ID, "version_id", createdVersionIDs[i], "error", err)
+			}
+		}
+		for i := len(createdSkillIDs) - 1; i >= 0; i-- {
+			if err := s.store.DeleteSkill(rbCtx, createdSkillIDs[i]); err != nil {
+				slog.Warn("project import rollback: failed to delete skill",
+					"project_id", project.ID, "skill_id", createdSkillIDs[i], "error", err)
+			}
+		}
+	})
+
+	for _, ps := range planned {
+		name := ps.Entry.Name
+		if name == "" {
+			name = ps.Entry.Slug
+		}
+		storagePath := storage.SkillStoragePath(s.HubID(), store.SkillScopeProject, project.ID, ps.Entry.Slug)
+		newSkill := &store.Skill{
+			ID:            api.NewUUID(),
+			Name:          name,
+			Slug:          ps.Entry.Slug,
+			Description:   ps.Entry.Description,
+			Scope:         store.SkillScopeProject,
+			ScopeID:       project.ID,
+			Tags:          append([]string(nil), ps.Entry.Tags...),
+			OwnerID:       callerID,
+			CreatedBy:     callerID,
+			StoragePath:   storagePath,
+			StorageBucket: stor.Bucket(),
+			StorageURI:    storage.StorageURIForPath(stor.Bucket(), storagePath),
+		}
+		if err := s.store.CreateSkill(ctx, newSkill); err != nil {
+			return fmt.Errorf("create skill %q: %w", ps.Entry.Slug, err)
+		}
+		createdSkillIDs = append(createdSkillIDs, newSkill.ID)
+
+		for _, pv := range ps.Versions {
+			sv := &store.SkillVersion{
+				ID:          api.NewUUID(),
+				SkillID:     newSkill.ID,
+				Version:     pv.Entry.Version,
+				Status:      store.SkillVersionStatusDraft,
+				PublisherID: callerID,
+			}
+			if err := s.store.CreateSkillVersion(ctx, sv); err != nil {
+				return fmt.Errorf("create skill %q version %q: %w", ps.Entry.Slug, pv.Entry.Version, err)
+			}
+			createdVersionIDs = append(createdVersionIDs, sv.ID)
+
+			prefix := pv.Entry.Path + "/"
+			manifest := make([]store.TemplateFile, 0, len(pv.Files))
+			for _, fe := range pv.Files {
+				rel := strings.TrimPrefix(fe.Path, prefix)
+				if !validSkillFilePath(rel) {
+					return fmt.Errorf("skill %q version %q has invalid file path %q", ps.Entry.Slug, pv.Entry.Version, rel)
+				}
+				data, err := bundle.ReadFile(fe.Path)
+				if err != nil {
+					return fmt.Errorf("read skill file %q: %w", fe.Path, err)
+				}
+				if int64(len(data)) > maxSkillFileSize {
+					return fmt.Errorf("skill %q file %q exceeds %d byte limit", ps.Entry.Slug, rel, maxSkillFileSize)
+				}
+				objectPath := storagePath + "/" + pv.Entry.Version + "/" + rel
+				if _, err := stor.Upload(ctx, objectPath, bytes.NewReader(data), storage.UploadOptions{}); err != nil {
+					return fmt.Errorf("upload skill %q version %q file %q: %w", ps.Entry.Slug, pv.Entry.Version, rel, err)
+				}
+				manifest = append(manifest, store.TemplateFile{
+					Path: rel,
+					Size: int64(len(data)),
+					Hash: transfer.HashBytes(data),
+					Mode: fe.Mode,
+				})
+			}
+
+			sv.Status = store.SkillVersionStatusPublished
+			sv.Files = manifest
+			sv.ContentHash = computeSkillContentHash(manifest)
+			if err := s.store.UpdateSkillVersion(ctx, sv); err != nil {
+				return fmt.Errorf("publish skill %q version %q: %w", ps.Entry.Slug, pv.Entry.Version, err)
+			}
+		}
+	}
+
+	return nil
+}
+
+func (s *Server) importProjectSkillInjections(
+	ctx context.Context,
+	planned []projectbundle.SkillInjectionEntry,
+	projectID, callerID string,
+	rollback *[]func(),
+) error {
+	if len(planned) == 0 {
+		return nil
+	}
+
+	injections := make([]store.SkillInjection, len(planned))
+	for i, si := range planned {
+		injections[i] = store.SkillInjection{
+			SkillURI:  rebindSkillInjectionForImport(si.URI, projectID),
+			SkillAs:   si.As,
+			Optional:  si.Optional,
+			SortOrder: si.SortOrder,
+		}
+	}
+
+	if err := s.store.SetSkillInjections(ctx, store.SkillInjectionScopeProject, projectID, injections, callerID); err != nil {
+		return err
+	}
+
+	*rollback = append(*rollback, func() {
+		rbCtx := context.WithoutCancel(ctx)
+		if _, err := s.store.DeleteSkillInjectionsByScope(rbCtx, store.SkillInjectionScopeProject, projectID); err != nil {
+			slog.Warn("project import rollback: failed to delete skill injections",
+				"project_id", projectID, "error", err)
+		}
+	})
+
+	return nil
+}
+
+// rebindSkillInjectionForImport rewrites scope-relative project URIs
+// (skill://project/<name>[@<version>]) to bind explicitly to the newly imported
+// project's ID, leaving external URIs verbatim.
+func rebindSkillInjectionForImport(rawURI, newProjectID string) string {
+	if strings.HasPrefix(rawURI, api.PlatformSkillScheme+"://") {
+		return rawURI
+	}
+	u, err := api.ParseSkillURI(rawURI)
+	if err != nil {
+		return rawURI
+	}
+	if u.Scope == "project" && u.ScopeID == "" {
+		out := "skill://project/" + newProjectID + "/" + u.Name
+		if u.Version != "" && u.Version != "latest" {
+			out += "@" + u.Version
+		}
+		return out
+	}
+	return rawURI
+}
+
+func (s *Server) importProjectEnvVars(
+	ctx context.Context,
+	planned []projectbundle.EnvVarEntry,
+	projectID, callerID string,
+	rollback *[]func(),
+) error {
+	if len(planned) == 0 {
+		return nil
+	}
+
+	// Register rollback before creating any env var so partial failures clean up.
+	*rollback = append(*rollback, func() {
+		rbCtx := context.WithoutCancel(ctx)
+		if _, err := s.store.DeleteEnvVarsByScope(rbCtx, store.ScopeProject, projectID); err != nil {
+			slog.Warn("project import rollback: failed to delete env vars",
+				"project_id", projectID, "error", err)
+		}
+	})
+
+	for _, ev := range planned {
+		// Sensitive env vars are declaration-only and are NOT created on import
+		// (they appear in the setup checklist, design-1174.md §4.5, §5.1).
+		if ev.Sensitive {
+			continue
+		}
+		newEV := &store.EnvVar{
+			ID:            api.NewUUID(),
+			Key:           ev.Key,
+			Value:         ev.Value,
+			Scope:         store.ScopeProject,
+			ScopeID:       projectID,
+			Description:   ev.Description,
+			Sensitive:     false,
+			InjectionMode: ev.InjectionMode,
+			CreatedBy:     callerID,
+		}
+		if err := s.store.CreateEnvVar(ctx, newEV); err != nil {
+			return fmt.Errorf("create env var %q: %w", ev.Key, err)
+		}
+	}
+
+	return nil
+}
+
+func (s *Server) importProjectPreStartHook(
+	ctx context.Context,
+	planned *projecttransfer.PlannedPreStartHook,
+	projectID, callerID string,
+	rollback *[]func(),
+) error {
+	if planned == nil {
+		return nil
+	}
+	name := planned.Entry.Name
+	if name == "" {
+		name = planned.Entry.Slug
+	}
+	newHook := &store.ProjectPreStartHook{
+		ID:          api.NewUUID(),
+		Scope:       store.PreStartHookScopeProject,
+		ProjectID:   projectID,
+		Name:        name,
+		Slug:        planned.Entry.Slug,
+		Description: planned.Entry.Description,
+		Script:      planned.Script,
+		Status:      store.ProjectPreStartHookStatusActive,
+		CreatedBy:   callerID,
+	}
+	created, err := s.store.CreateProjectPreStartHook(ctx, newHook)
+	if err != nil {
+		return err
+	}
+	hookID := newHook.ID
+	if created != nil && created.ID != "" {
+		hookID = created.ID
+	}
+	*rollback = append(*rollback, func() {
+		rbCtx := context.WithoutCancel(ctx)
+		if delErr := s.store.DeleteProjectPreStartHook(rbCtx, hookID, projectID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+			slog.Warn("project import rollback: failed to delete pre-start hook",
+				"project_id", projectID, "hook_id", hookID, "error", delErr)
+		}
+	})
+
+	// Belt-and-braces: ensure the hook is active (mirrors cloneProjectPreStartHook).
+	if _, err := s.store.ActivateProjectPreStartHook(ctx, hookID, projectID); err != nil {
+		slog.Warn("project import: failed to activate pre-start hook (may already be active)",
+			"project_id", projectID, "hook_id", hookID, "error", err)
+	}
 	return nil
 }
