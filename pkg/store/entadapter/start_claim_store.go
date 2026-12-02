@@ -605,12 +605,14 @@ func (s *AgentStore) ClaimAgentReincarnation(ctx context.Context, agentID string
 	}
 	// One conditional update, so the claim is atomic on its own and also
 	// inside a caller's transaction (it opens none of its own).
+	now := time.Now()
 	newVersion := expectedVersion + 1
 	claim := func(ac *ent.AgentClient) (int, error) {
 		n, err := ac.Update().
 			Where(
 				agent.IDEQ(uid),
 				agent.StateVersionEQ(expectedVersion),
+				runIDWritable(now),
 				agent.StartClaimIDIsNil(),
 				agent.ReincarnationStateIn(store.ReincarnationStateNone, store.ReincarnationStateFailed),
 			).
@@ -618,7 +620,7 @@ func (s *AgentStore) ClaimAgentReincarnation(ctx context.Context, agentID string
 			SetReincarnationUpdatedAt(at).
 			ClearIdleSuspendClaimUntil().
 			SetStateVersion(newVersion).
-			SetUpdated(time.Now()).
+			SetUpdated(now).
 			Save(ctx)
 		return n, mapError(err)
 	}
@@ -642,6 +644,8 @@ func (s *AgentStore) ClaimAgentReincarnation(ctx context.Context, agentID string
 		return 0, mapError(err)
 	}
 	switch {
+	case row.DeletedAt != nil || store.DeletionHoldsRow(row.DeletionState, row.DeletionLeaseAt, now):
+		return 0, store.ErrDeleteInProgress
 	case row.StateVersion != expectedVersion:
 		return 0, store.ErrVersionConflict
 	case heldClaimError(row) != nil:

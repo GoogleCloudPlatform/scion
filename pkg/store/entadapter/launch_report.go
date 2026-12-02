@@ -506,8 +506,12 @@ func (s *AgentStore) applyLaunchReportPreRunning(ctx context.Context, ltx *launc
 			SetLaunchLastReportAt(now)
 		// A report that changes none of step, phase or message is a
 		// keepalive even though its seq advanced; Changed tracks that
-		// so the P1a-ii caller knows not to publish or bump.
+		// so the P1a-ii caller knows not to publish. Any change to phase
+		// or message also bumps state_version so a concurrent stale
+		// UpdateAgent gets ErrVersionConflict instead of rewinding
+		// launch progress (ptone/scion#10606 D4).
 		changed := ownerToSet != ""
+		bumpVersion := false
 		if r.Step != "" && r.Step != current.LaunchStep {
 			upd.SetLaunchStep(r.Step)
 			changed = true
@@ -515,6 +519,7 @@ func (s *AgentStore) applyLaunchReportPreRunning(ctx context.Context, ltx *launc
 		if r.Message != "" && r.Message != current.Message {
 			upd.SetMessage(r.Message)
 			changed = true
+			bumpVersion = true
 		}
 		// Cap report-driven phase moves at the last pre-running phase. A
 		// plain progress/claim/checkpoint report must never move phase to
@@ -529,7 +534,11 @@ func (s *AgentStore) applyLaunchReportPreRunning(ctx context.Context, ltx *launc
 			if newOrdinal > curOrdinal && newOrdinal < state.PhaseRunning.Ordinal() {
 				upd.SetPhase(r.Phase)
 				changed = true
+				bumpVersion = true
 			}
+		}
+		if bumpVersion {
+			upd.SetStateVersion(current.StateVersion + 1)
 		}
 		if ownerToSet != "" {
 			upd.SetLaunchOwner(ownerToSet)
