@@ -103,6 +103,7 @@ type HookStore struct {
 	OnGetUserByEmail                             func(ctx context.Context, email string) (*store.User, error)
 	OnGetUsersByIDs                              func(ctx context.Context, ids []string) (map[string]*store.User, error)
 	OnHasActiveAgentHold                         func(ctx context.Context, agentID string) (bool, error)
+	OnHasAgentDeliveryHold                       func(ctx context.Context, agentID string) (bool, error)
 	OnHasOutstandingBrokerDispatch               func(ctx context.Context, agentID, op string) (bool, error)
 	OnIncrementSkillVersionDownloadCount         func(ctx context.Context, versionID string) error
 	OnIsEmailAllowListed                         func(ctx context.Context, email string) (bool, error)
@@ -570,6 +571,13 @@ func (h *HookStore) HasActiveAgentHold(ctx context.Context, agentID string) (boo
 		return h.OnHasActiveAgentHold(ctx, agentID)
 	}
 	return h.Store.HasActiveAgentHold(ctx, agentID)
+}
+
+func (h *HookStore) HasAgentDeliveryHold(ctx context.Context, agentID string) (bool, error) {
+	if h.OnHasAgentDeliveryHold != nil && h.Fault.Active() {
+		return h.OnHasAgentDeliveryHold(ctx, agentID)
+	}
+	return h.Store.HasAgentDeliveryHold(ctx, agentID)
 }
 
 func (h *HookStore) HasOutstandingBrokerDispatch(ctx context.Context, agentID, op string) (bool, error) {
