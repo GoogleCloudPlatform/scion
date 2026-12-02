@@ -95,7 +95,7 @@ func runMigrationSafe(ctx context.Context, s store.Store, label string, fn func(
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error(fmt.Sprintf("%s: recovered from panic; migration did not complete, will retry next boot", label),
-				"panic", r,
+				"panic_type", fmt.Sprintf("%T", r),
 			)
 		}
 	}()
