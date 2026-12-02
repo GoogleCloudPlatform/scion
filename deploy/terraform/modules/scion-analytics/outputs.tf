@@ -111,3 +111,32 @@ output "warehouse_view_ids" {
     usage_by_task                     = google_bigquery_table.view_usage_by_task[0].table_id
   } : {}
 }
+
+output "warehouse_pricing_table_ids" {
+  description = "Map of native pricing table keys to BigQuery table IDs (empty map when enable_warehouse = false)."
+  value = var.enable_warehouse ? {
+    model_price_overrides = google_bigquery_table.model_price_overrides[0].table_id
+  } : {}
+}
+
+output "warehouse_pricing_catalog_view_ids" {
+  description = "Map of immutable pricing catalog literal/UNION ALL view names to BigQuery view table IDs (empty map when enable_warehouse = false)."
+  value = var.enable_warehouse ? {
+    pricing_snapshots     = google_bigquery_table.view_pricing_snapshots[0].table_id
+    model_prices          = google_bigquery_table.view_model_prices[0].table_id
+    model_aliases         = google_bigquery_table.view_model_aliases[0].table_id
+    pricing_normalization = google_bigquery_table.view_pricing_normalization[0].table_id
+    unpriceable_models    = google_bigquery_table.view_unpriceable_models[0].table_id
+  } : {}
+}
+
+output "warehouse_pricing_view_ids" {
+  description = "Map of pricing analytical and override-validation view names to BigQuery view table IDs (empty map when enable_warehouse = false)."
+  value = var.enable_warehouse ? {
+    model_price_overrides_effective = google_bigquery_table.view_model_price_overrides_effective[0].table_id
+    model_price_overrides_issues    = google_bigquery_table.view_model_price_overrides_issues[0].table_id
+    usage_priced                    = google_bigquery_table.view_usage_priced[0].table_id
+    usage_priced_by_run             = google_bigquery_table.view_usage_priced_by_run[0].table_id
+    usage_priced_by_task            = google_bigquery_table.view_usage_priced_by_task[0].table_id
+  } : {}
+}

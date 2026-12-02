@@ -1,0 +1,11 @@
+-- Immutable per-snapshot literal view for model_aliases (${snapshot_date}).
+-- Scans 0 bytes in BigQuery; rendered directly from pkg/pricing/snapshots/${snapshot_date}.json.
+SELECT
+  DATE ${jsonencode(snapshot_date)} AS snapshot_date,
+  r.alias,
+  r.model_key
+FROM UNNEST(ARRAY<STRUCT<alias STRING, model_key STRING>>[
+%{ for idx, a in model_aliases ~}
+(${jsonencode(a.alias)},${jsonencode(a.model_key)})%{ if idx < length(model_aliases) - 1 },%{ endif }
+%{ endfor ~}
+]) AS r

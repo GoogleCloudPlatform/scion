@@ -1,0 +1,28 @@
+-- Diagnostic view listing every invalid or overlapping/ambiguous row in
+-- operator-owned model_price_overrides with its specific rejection reason (R3).
+--
+-- Derived directly from the single validating view
+-- `model_price_overrides_effective` so validation rules live in one place.
+-- Operators should confirm this view returns 0 rows after editing
+-- model_price_overrides.
+
+SELECT
+  model_key,
+  provider,
+  service_tier,
+  context_tier_threshold_tokens,
+  effective_from,
+  effective_to,
+  input_per_1m,
+  output_per_1m,
+  cache_read_per_1m,
+  cache_write_5m_per_1m,
+  cache_write_1h_per_1m,
+  speed_multiplier,
+  pricing_source,
+  priority,
+  notes,
+  updated_at,
+  IF(is_invalid, invalid_reason, 'overlapping_window') AS issue_reason
+FROM `${project_id}.${dataset_id}.model_price_overrides_effective`
+WHERE is_invalid OR is_ambiguous

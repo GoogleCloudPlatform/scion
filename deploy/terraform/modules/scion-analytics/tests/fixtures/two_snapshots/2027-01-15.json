@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "effective_date": "2027-01-15",
+  "source": {
+    "name": "LiteLLM",
+    "repository": "https://github.com/BerriAI/litellm",
+    "file": "model_prices_and_context_window.json",
+    "commit_sha": "2222222222222222222222222222222222222222",
+    "retrieved_at": "2027-01-15",
+    "license": "MIT",
+    "attribution": "Test fixture snapshot 2"
+  },
+  "normalization": {
+    "strip_provider_prefixes": ["anthropic/"],
+    "strip_suffixes": ["[1m]"],
+    "service_tier_synonyms": {"": "default", "standard": "default"}
+  },
+  "prices": [
+    {
+      "model_key": "claude-haiku-4-5",
+      "provider": "anthropic",
+      "service_tier": "default",
+      "context_tier_threshold_tokens": 0,
+      "input": "1.5",
+      "output": "7.5",
+      "cache_read": "0.15",
+      "cache_write_5m": "1.875",
+      "cache_write_1h": "3",
+      "pricing_source": "litellm",
+      "priority": 10
+    }
+  ],
+  "model_aliases": {"claude-haiku-4.5": "claude-haiku-4-5"},
+  "unpriceable_models": ["claude-sonnet"]
+}

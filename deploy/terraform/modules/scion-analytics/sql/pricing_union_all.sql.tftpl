@@ -1,0 +1,7 @@
+-- Thin UNION ALL view combining immutable per-snapshot literal views.
+-- Scans 0 bytes in BigQuery.
+%{ for idx, v in source_views ~}
+SELECT ${join(", ", columns)} FROM `${project_id}.${dataset_id}.${v}`%{ if idx < length(source_views) - 1 }
+UNION ALL
+%{ endif }
+%{ endfor ~}

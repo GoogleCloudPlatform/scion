@@ -33,10 +33,11 @@ var curatedSchemaFiles = map[string]bool{
 	"curation_event_quarantine.json": true,
 }
 
-// referenceSchemaFiles are non-raw, non-curation-script data tables (such as
-// operator-editable reference/seed tables owned by P8.2c views).
+// referenceSchemaFiles are non-raw, non-curation-script native data tables
+// (operator-editable reference/override tables owned by P8.2c and P8.3b).
 var referenceSchemaFiles = map[string]bool{
 	"usage_source_precedence.json": true,
+	"model_price_overrides.json":   true,
 }
 
 func sqlTemplatePath(t *testing.T) string {
