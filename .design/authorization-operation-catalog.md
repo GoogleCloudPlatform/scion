@@ -78,8 +78,9 @@
 - [project.update](#projectupdate) — Update project settings and metadata
 - [project.register](#projectregister) — Register a project from an external source. Register checks project.create as a collection-level create at the hub scope; a token needs project:create on a hub boundary. An existing project named by id or matched by slug needs project.update on it. The embedded-broker form (a broker in the request body) is session-only (CREDENTIAL_MANAGEMENT): a token or any other non-session credential is refused before any lookup or write
 - [project.clone](#projectclone) — Clone a project into a new project owned by the caller. The caller needs project.update on the source and project.create as a collection-level create at the hub scope; a token also needs the project:clone selector
-- [project.export](#projectexport) — Export a project as a portable .scion-project.tgz template bundle. Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)
-- [project.import](#projectimport) — Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; user identities only (404 while project.template_bundles is off)
+- [project.export](#projectexport) — Inspect export inventory or export a project as a portable .scion-project.tgz template bundle (or manifest YAML). Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)
+- [project.import](#projectimport) — Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; asTemplate additionally requires hub project.clone; importing a pre-start hook additionally requires an interactive session credential and hub project.manage_pre_start_hooks (scoped tokens are refused); user identities only (404 while project.template_bundles is off)
+- [project.import.checklist](#projectimportchecklist) — Re-derive the post-import setup checklist (missing required secrets, sensitive env declarations, and unmet Hub requirements) for an imported project (404 while project.template_bundles is off)
 - [schedule.event.list](#scheduleeventlist) — List scheduled events or recurring schedules in a project
 - [schedule.event.read](#scheduleeventread) — Read a scheduled event, a recurring schedule or a schedule's run history
 - [schedule.event.create](#scheduleeventcreate) — Create a scheduled event or recurring schedule of any event type. A user access token needs scheduled_event:create and passes the event type's target checks
@@ -3544,12 +3545,13 @@
 
 **Domain:** project
 
-**Description:** Export a project as a portable .scion-project.tgz template bundle. Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)
+**Description:** Inspect export inventory or export a project as a portable .scion-project.tgz template bundle (or manifest YAML). Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/export-inventory` |
 | http_route | POST | `/api/v1/projects/{id}/export` |
 
 **Principals:** `user`
@@ -3578,7 +3580,7 @@
 
 **Domain:** project
 
-**Description:** Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; user identities only (404 while project.template_bundles is off)
+**Description:** Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; asTemplate additionally requires hub project.clone; importing a pre-start hook additionally requires an interactive session credential and hub project.manage_pre_start_hooks (scoped tokens are refused); user identities only (404 while project.template_bundles is off)
 
 ### Entry Points
 
@@ -3617,6 +3619,39 @@
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestProjectBundle_AuthzAndExperimentGate`
 - `pkg/hub:TestProjectBundle_ScopedTokenAuthz`
+
+---
+
+## project.import.checklist
+
+**Domain:** project
+
+**Description:** Re-derive the post-import setup checklist (missing required secrets, sensitive env declarations, and unmet Hub requirements) for an imported project (404 while project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/import-checklist` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectBundle_ImportChecklist_ACF9`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectBundle_ImportChecklist_ACF9`
 
 ---
 

@@ -387,11 +387,20 @@ func TestCollector_FullV1Matrix(t *testing.T) {
 	if len(plan.Conflicts) != 1 || plan.Conflicts[0].ItemID != "harness-config/custom-hc" {
 		t.Fatalf("expected HC global-shadow conflict, got %+v", plan.Conflicts)
 	}
-	if len(plan.Acknowledgements) != 1 || plan.Acknowledgements[0].Kind != "pre_start_hook" || plan.Acknowledgements[0].Script != "#!/bin/sh\necho hi\n" {
-		t.Fatalf("expected pre_start_hook acknowledgement with script, got %+v", plan.Acknowledgements)
+	var sawHookAck, sawSkillAck bool
+	for _, ack := range plan.Acknowledgements {
+		if ack.Kind == "pre_start_hook" && ack.Script == "#!/bin/sh\necho hi\n" {
+			sawHookAck = true
+		}
+		if ack.Kind == "skill" && ack.ItemID == "skill/lint-helper" {
+			sawSkillAck = true
+		}
 	}
-	if len(plan.Checklist) != 4 {
-		t.Fatalf("expected 4 checklist items (1 sensitive env + 3 required secrets), got %+v", plan.Checklist)
+	if !sawHookAck || !sawSkillAck {
+		t.Fatalf("expected pre_start_hook and skill acknowledgements, got %+v", plan.Acknowledgements)
+	}
+	if len(plan.Checklist) != 5 {
+		t.Fatalf("expected 5 checklist items (1 sensitive env + 3 required secrets + 1 unmet globalTemplate requirement), got %+v", plan.Checklist)
 	}
 }
 

@@ -1990,6 +1990,9 @@ func validateServerPreflight(cfg *config.GlobalConfig) error {
 	if err := cfg.Hub.Uploads.Validate(); err != nil {
 		return err
 	}
+	if err := cfg.Hub.ProjectBundles.Validate(); err != nil {
+		return err
+	}
 	if err := validateLongLivedRequestSettings(cfg); err != nil {
 		return err
 	}
@@ -3381,6 +3384,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		ChatSearchTimeout:             chatSearchTimeout(cfg),
 		ChatSearchMaxConcurrent:       cfg.Hub.Chat.Search.MaxConcurrent,
 		Uploads:                       cfg.Hub.Uploads,
+		ProjectBundles:                cfg.Hub.ProjectBundles,
 		DatabaseMaxOpenConns:          cfg.Database.MaxOpenConns,
 		PerfTrace:                     cfg.Hub.PerfTrace,
 		CSPReportRawSamples:           cfg.Hub.CSPReportRawSamples,

@@ -121,3 +121,65 @@ func TestProjectService_ExportAndImport(t *testing.T) {
 		t.Fatalf("unexpected import response: %+v", imp)
 	}
 }
+
+func TestProjectService_ExportInventoryAndImportChecklist(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/projects/proj-1/export-inventory":
+			if r.Method != http.MethodGet {
+				http.Error(w, "wrong method", http.StatusMethodNotAllowed)
+				return
+			}
+			excludes := r.URL.Query()["exclude"]
+			if len(excludes) != 1 || excludes[0] != "template/coder" {
+				http.Error(w, "missing exclude query param", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(ExportProjectBundleInventory{
+				MetadataDefaults: ExportProjectBundleMetadataDefaults{Name: "demo", DisplayName: "Demo"},
+				Items: []ExportProjectBundleInventoryItem{
+					{ID: "template/coder", Kind: "template", Slug: "coder", Mode: "full", DefaultSelected: true, Selected: false},
+				},
+				Warnings: []string{"deselecting template/coder clears setting/defaultTemplate"},
+			})
+		case "/api/v1/projects/proj-1/import-checklist":
+			if r.Method != http.MethodGet {
+				http.Error(w, "wrong method", http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(ImportProjectBundleChecklistResponse{
+				Checklist: []ImportProjectBundleChecklistItem{
+					{Kind: "secret", Key: "OPENAI_API_KEY", SecretType: "environment"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatalf("New client: %v", err)
+	}
+
+	inv, err := c.Projects().ExportInventory(context.Background(), "proj-1", &ProjectBundleSelection{
+		Exclude: []string{"template/coder"},
+	})
+	if err != nil {
+		t.Fatalf("ExportInventory: %v", err)
+	}
+	if inv.MetadataDefaults.Name != "demo" || len(inv.Items) != 1 || len(inv.Warnings) != 1 {
+		t.Fatalf("unexpected inventory: %+v", inv)
+	}
+
+	cl, err := c.Projects().ImportChecklist(context.Background(), "proj-1")
+	if err != nil {
+		t.Fatalf("ImportChecklist: %v", err)
+	}
+	if len(cl.Checklist) != 1 || cl.Checklist[0].Key != "OPENAI_API_KEY" {
+		t.Fatalf("unexpected checklist: %+v", cl)
+	}
+}

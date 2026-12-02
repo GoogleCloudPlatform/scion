@@ -83,10 +83,20 @@ type Collector struct {
 
 // Collect reads the source project and all portable v1 resources via src.
 func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID string, meta *ExportMetadataOverride) (*CollectResult, error) {
+	return c.CollectWithSelection(ctx, src, projectID, meta, nil)
+}
+
+// CollectWithSelection reads the source project and collects the selected
+// portable v1 resources via src. If sel explicitly includes an excluded-mode
+// item, CollectWithSelection returns a *SelectionError.
+func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, projectID string, meta *ExportMetadataOverride, sel *Selection) (*CollectResult, error) {
 	project, err := src.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
+
+	matcher := newSelectionMatcher(sel)
+	excludedReasons := make(map[string]string)
 
 	nowFn := c.Now
 	if nowFn == nil {
@@ -128,32 +138,7 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	)
 
 	mergeSecret := func(rs api.RequiredSecret) {
-		key := strings.TrimSpace(rs.Key)
-		if key == "" {
-			return
-		}
-		rs.Key = key
-		if rs.Type == "" {
-			rs.Type = store.SecretTypeEnvironment
-		}
-		if existing, ok := secretMap[key]; ok {
-			// Preserve existing non-empty fields; enrich missing ones.
-			if existing.Description == "" && rs.Description != "" {
-				existing.Description = rs.Description
-			}
-			if existing.Target == "" && rs.Target != "" {
-				existing.Target = rs.Target
-			}
-			if len(existing.AlternativeEnvKeys) == 0 && len(rs.AlternativeEnvKeys) > 0 {
-				existing.AlternativeEnvKeys = append([]string(nil), rs.AlternativeEnvKeys...)
-			}
-			secretMap[key] = existing
-			return
-		}
-		if len(rs.AlternativeEnvKeys) > 0 {
-			rs.AlternativeEnvKeys = append([]string(nil), rs.AlternativeEnvKeys...)
-		}
-		secretMap[key] = rs
+		mergeRequiredSecret(secretMap, rs)
 	}
 
 	if meta != nil {
@@ -189,12 +174,37 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	}
 
 	// ── 1. Project spec: workspace, shared dirs, custom labels ───────────
-	projSpec := collectProjectSpec(project, c.FilterLabels)
-	if projSpec != nil {
-		m.Project = projSpec
+	if projSpec := collectProjectSpec(project, c.FilterLabels); projSpec != nil {
+		var filtered projectbundle.ProjectSpec
+		hasAny := false
+		if projSpec.Workspace != nil && matcher.isSelected("project/workspace", true) {
+			filtered.Workspace = projSpec.Workspace
+			hasAny = true
+		}
+		if len(projSpec.SharedDirs) > 0 && matcher.isSelected("project/shared-dirs", true) {
+			filtered.SharedDirs = projSpec.SharedDirs
+			hasAny = true
+		}
+		if len(projSpec.Labels) > 0 && matcher.isSelected("project/labels", true) {
+			filtered.Labels = projSpec.Labels
+			hasAny = true
+		}
+		if hasAny {
+			m.Project = &filtered
+		}
+	}
+	if project.DefaultRuntimeBrokerID != "" {
+		excludedReasons["project/default-runtime-broker"] = "Runtime Broker bindings are specific to this Hub"
+	}
+	if project.GitHubInstallationID != nil {
+		excludedReasons["project/github-installation"] = "GitHub App installation bindings are specific to this Hub"
+	}
+	if project.GitIdentity != nil {
+		excludedReasons["project/git-identity"] = "Personal Git identity is not exported"
 	}
 
 	// ── 2. Templates (project scope) ─────────────────────────────────────
+	projectTemplateRef := make(map[string]string)
 	bundledTemplates := make(map[string]bool)
 	templates, err := src.ListProjectTemplates(ctx, project.ID)
 	if err != nil {
@@ -205,8 +215,17 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	})
 	for i := range templates {
 		tmpl := &templates[i]
+		itemID := "template/" + tmpl.Slug
 		if tmpl.Status != store.TemplateStatusActive {
+			excludedReasons[itemID] = fmt.Sprintf("template status is %q", tmpl.Status)
 			warnings = append(warnings, fmt.Sprintf("template %q has status %q and was omitted from the bundle", tmpl.Slug, tmpl.Status))
+			continue
+		}
+		projectTemplateRef[tmpl.Slug] = itemID
+		if tmpl.Name != "" {
+			projectTemplateRef[tmpl.Name] = itemID
+		}
+		if !matcher.isSelected(itemID, true) {
 			continue
 		}
 		tmplFiles, err := src.ReadTemplateFiles(ctx, tmpl)
@@ -214,6 +233,7 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 			return nil, fmt.Errorf("read template %q files: %w", tmpl.Slug, err)
 		}
 		if len(tmplFiles) == 0 {
+			excludedReasons[itemID] = "template has no files"
 			warnings = append(warnings, fmt.Sprintf("template %q has no files and was omitted from the bundle", tmpl.Slug))
 			continue
 		}
@@ -252,6 +272,7 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	}
 
 	// ── 3. Harness configs (project scope) ───────────────────────────────
+	projectHCRef := make(map[string]string)
 	bundledHCs := make(map[string]bool)
 	hcs, err := src.ListProjectHarnessConfigs(ctx, project.ID)
 	if err != nil {
@@ -262,8 +283,17 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	})
 	for i := range hcs {
 		hc := &hcs[i]
+		itemID := "harness-config/" + hc.Slug
 		if hc.Status != store.HarnessConfigStatusActive {
+			excludedReasons[itemID] = fmt.Sprintf("harness config status is %q", hc.Status)
 			warnings = append(warnings, fmt.Sprintf("harness config %q has status %q and was omitted from the bundle", hc.Slug, hc.Status))
+			continue
+		}
+		projectHCRef[hc.Slug] = itemID
+		if hc.Name != "" {
+			projectHCRef[hc.Name] = itemID
+		}
+		if !matcher.isSelected(itemID, true) {
 			continue
 		}
 		hcFiles, err := src.ReadHarnessConfigFiles(ctx, hc)
@@ -271,6 +301,7 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 			return nil, fmt.Errorf("read harness config %q files: %w", hc.Slug, err)
 		}
 		if len(hcFiles) == 0 {
+			excludedReasons[itemID] = "harness config has no files"
 			warnings = append(warnings, fmt.Sprintf("harness config %q has no files and was omitted from the bundle", hc.Slug))
 			continue
 		}
@@ -302,7 +333,7 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	}
 
 	// ── 4. List skill injections early so pinned own-project versions are ─
-	//       included alongside the latest published version (R2).
+	//       included alongside the latest published version.
 	injections, err := src.ListProjectSkillInjections(ctx, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list project skill injections: %w", err)
@@ -325,10 +356,17 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		ownVer   string
 		external bool
 	}
+	excludedInjSeq := 0
 	for _, si := range injections {
 		rewritten, external, warn := rewriteSkillInjectionForExport(si.SkillURI, project)
 		if warn != "" {
+			excludedInjSeq++
+			excludedReasons["skill-injection/"+sanitizeExcludedInjectionSlug(si.SkillURI, excludedInjSeq)] = warn
 			warnings = append(warnings, warn)
+			continue
+		}
+		itemID := "skill-injection/" + rewritten
+		if !matcher.isSelected(itemID, true) {
 			continue
 		}
 		var ownSkill, ownVer string
@@ -368,16 +406,26 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	sort.Slice(skills, func(i, j int) bool {
 		return skills[i].Slug < skills[j].Slug
 	})
+	projectSkillRef := make(map[string]string)
 	exportedSkillVersions := make(map[string]map[string]bool)
 	for i := range skills {
 		sk := &skills[i]
+		itemID := "skill/" + sk.Slug
 		versions, err := src.ListSkillVersions(ctx, sk.ID)
 		if err != nil {
 			return nil, fmt.Errorf("list versions for skill %q: %w", sk.Slug, err)
 		}
 		latest := selectLatestPublishedSkillVersion(versions)
 		if latest == nil {
+			excludedReasons[itemID] = "skill has no published non-deprecated version"
 			warnings = append(warnings, fmt.Sprintf("skill %q has no published non-deprecated version and was omitted from the bundle", sk.Slug))
+			continue
+		}
+		projectSkillRef[sk.Slug] = itemID
+		if sk.Name != "" {
+			projectSkillRef[sk.Name] = itemID
+		}
+		if !matcher.isSelected(itemID, true) {
 			continue
 		}
 
@@ -428,6 +476,12 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 				exportedSkillVersions[sk.Slug] = make(map[string]bool)
 			}
 			exportedSkillVersions[sk.Slug][sv.Version] = true
+			if sk.Name != "" && sk.Name != sk.Slug {
+				if exportedSkillVersions[sk.Name] == nil {
+					exportedSkillVersions[sk.Name] = make(map[string]bool)
+				}
+				exportedSkillVersions[sk.Name][sv.Version] = true
+			}
 			for _, f := range svFiles {
 				rel := strings.TrimPrefix(f.Path, "/")
 				files = append(files, projectbundle.FileContent{
@@ -449,11 +503,15 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		})
 	}
 
-	// Emit rewritten skill injections and warn if an own-project injection
-	// references a skill that was not exported.
+	// Emit rewritten skill injections; drop own-project injections whose
+	// bundled skill was deselected (dependency closure, §4.4).
 	for _, ri := range rewrittenInjections {
 		if !ri.external && ri.ownSkill != "" {
 			if len(exportedSkillVersions[ri.ownSkill]) == 0 {
+				if depID, wasSelectable := projectSkillRef[ri.ownSkill]; wasSelectable {
+					warnings = append(warnings, fmt.Sprintf("deselecting %s drops skill injection %q", depID, ri.entry.URI))
+					continue
+				}
 				warnings = append(warnings, fmt.Sprintf("skill injection %q references project skill %q which has no exported published version", ri.entry.URI, ri.ownSkill))
 			}
 		}
@@ -472,7 +530,9 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		return envVars[i].Key < envVars[j].Key
 	})
 	for _, ev := range envVars {
+		itemID := "env/" + ev.Key
 		if isReservedEnvKey(ev.Key) {
+			excludedReasons[itemID] = "reserved scion control-plane variable"
 			warnings = append(warnings, fmt.Sprintf("reserved env var %q was omitted from the bundle", ev.Key))
 			continue
 		}
@@ -485,7 +545,11 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 			continue
 		}
 		if !projectbundle.IsValidEnvKey(ev.Key) {
+			excludedReasons[itemID] = "key is incompatible with portable bundles"
 			warnings = append(warnings, fmt.Sprintf("env var %q has a key incompatible with portable bundles and was omitted", ev.Key))
+			continue
+		}
+		if !matcher.isSelected(itemID, true) {
 			continue
 		}
 		entry := projectbundle.EnvVarEntry{
@@ -509,6 +573,7 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	}
 	for _, sec := range secrets {
 		if sec.SecretType == store.SecretTypeInternal {
+			excludedReasons["secret/"+sec.Key] = "internal Hub secret is never exported"
 			continue
 		}
 		secType := sec.SecretType
@@ -533,34 +598,19 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		m.RequiredSecrets = make([]api.RequiredSecret, 0, len(keys))
 		for _, k := range keys {
 			rs := secretMap[k]
-			// Validate aggregated required secrets so an invalid template/HC
-			// declaration emits a warning and is omitted rather than failing
-			// the entire export.
-			switch rs.Type {
-			case "", store.SecretTypeEnvironment:
-				eff := rs.Target
-				if eff == "" {
-					eff = rs.Key
-				}
-				if isReservedEnvKey(eff) {
-					warnings = append(warnings, fmt.Sprintf("reserved required secret %q was omitted from the bundle", rs.Key))
-					continue
-				}
-			case store.SecretTypeFile:
-				if err := projectbundle.ValidateFileSecretTarget(rs.Target); err != nil {
-					warnings = append(warnings, fmt.Sprintf("required secret %q has invalid file target and was omitted: %v", rs.Key, err))
-					continue
-				}
-			case store.SecretTypeOnDemand:
-				if rs.Target != "" && rs.Target != rs.Key {
-					warnings = append(warnings, fmt.Sprintf("on_demand required secret %q has mismatched target and was omitted", rs.Key))
-					continue
-				}
-			default:
-				warnings = append(warnings, fmt.Sprintf("required secret %q has unsupported type %q and was omitted", rs.Key, rs.Type))
+			itemID := "secret/" + rs.Key
+			if reason := invalidRequiredSecretReason(rs); reason != "" {
+				excludedReasons[itemID] = reason
+				warnings = append(warnings, fmt.Sprintf("required secret %q was omitted: %s", rs.Key, reason))
+				continue
+			}
+			if !matcher.isSelected(itemID, true) {
 				continue
 			}
 			m.RequiredSecrets = append(m.RequiredSecrets, rs)
+		}
+		if len(m.RequiredSecrets) == 0 {
+			m.RequiredSecrets = nil
 		}
 	}
 
@@ -570,25 +620,21 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		return nil, fmt.Errorf("get active pre-start hook: %w", err)
 	}
 	if hook != nil && hook.Status == store.ProjectPreStartHookStatusActive {
-		hookSlug := api.Slugify(hook.Slug)
-		if hookSlug == "" {
-			hookSlug = api.Slugify(hook.Name)
+		hookSlug := resolveHookSlug(hook)
+		if matcher.isSelected("hook/"+hookSlug, true) {
+			hookPath := "hooks/pre-start/" + hookSlug + ".sh"
+			m.PreStartHook = &projectbundle.PreStartHookEntry{
+				Slug:        hookSlug,
+				Name:        hook.Name,
+				Description: hook.Description,
+				Path:        hookPath,
+			}
+			files = append(files, projectbundle.FileContent{
+				Path: hookPath,
+				Data: []byte(hook.Script),
+				Mode: 0o755,
+			})
 		}
-		if hookSlug == "" {
-			hookSlug = "pre-start"
-		}
-		hookPath := "hooks/pre-start/" + hookSlug + ".sh"
-		m.PreStartHook = &projectbundle.PreStartHookEntry{
-			Slug:        hookSlug,
-			Name:        hook.Name,
-			Description: hook.Description,
-			Path:        hookPath,
-		}
-		files = append(files, projectbundle.FileContent{
-			Path: hookPath,
-			Data: []byte(hook.Script),
-			Mode: 0o755,
-		})
 	}
 
 	// ── 9. Portable project settings (§5.2 allowlist) ────────────────────
@@ -602,38 +648,64 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		settings := make(map[string]any)
 		for _, annKey := range annKeys {
 			sp := ProjectSettingPortability[annKey]
-			if !sp.Portable {
-				continue
-			}
 			raw, ok := project.Annotations[annKey]
 			if !ok || raw == "" {
+				continue
+			}
+			if !sp.Portable {
+				slug := annKey
+				if _, after, ok := strings.Cut(annKey, "/"); ok {
+					slug = after
+				}
+				excludedReasons["setting/"+slug] = sp.Reason
 				continue
 			}
 			typedVal, ok := parsePortableSettingAnnotation(sp, raw)
 			if !ok {
 				continue
 			}
-			settings[sp.APIKey] = typedVal
-
-			if sp.AddsProfileRequirement {
-				if s, ok := typedVal.(string); ok && s != "" {
-					reqProfiles[s] = true
-				}
+			if !matcher.isSelected("setting/"+sp.APIKey, true) {
+				continue
 			}
+			// Dependency closure: deselecting a referenced project template or
+			// harness config clears the default setting with a warning (§4.4).
 			if sp.APIKey == "defaultTemplate" {
-				if s, ok := typedVal.(string); ok && s != "" && !bundledTemplates[s] {
-					reqTemplates[s] = true
+				if s, ok := typedVal.(string); ok && s != "" {
+					if depID, isProjectTmpl := projectTemplateRef[s]; isProjectTmpl && !bundledTemplates[s] {
+						warnings = append(warnings, fmt.Sprintf("deselecting %s clears setting/defaultTemplate", depID))
+						continue
+					}
+					if !bundledTemplates[s] {
+						reqTemplates[s] = true
+					}
 				}
 			}
 			if sp.APIKey == "defaultHarnessConfig" {
-				if s, ok := typedVal.(string); ok && s != "" && !bundledHCs[s] {
-					reqHCs[s] = true
+				if s, ok := typedVal.(string); ok && s != "" {
+					if depID, isProjectHC := projectHCRef[s]; isProjectHC && !bundledHCs[s] {
+						warnings = append(warnings, fmt.Sprintf("deselecting %s clears setting/defaultHarnessConfig", depID))
+						continue
+					}
+					if !bundledHCs[s] {
+						reqHCs[s] = true
+					}
+				}
+			}
+			settings[sp.APIKey] = typedVal
+			if sp.AddsProfileRequirement {
+				if s, ok := typedVal.(string); ok && s != "" {
+					reqProfiles[s] = true
 				}
 			}
 		}
 		if len(settings) > 0 {
 			m.Settings = settings
 		}
+	}
+
+	// Validate that no excluded-mode item was explicitly requested.
+	if err := matcher.validateNotExcluded(excludedReasons); err != nil {
+		return nil, err
 	}
 
 	// ── 10. Requirements ─────────────────────────────────────────────────

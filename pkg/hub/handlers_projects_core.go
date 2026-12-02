@@ -3147,9 +3147,17 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check for nested /export path (project template bundle export, ptone/scion#1174)
+	// Check for nested /export and /export-inventory paths (project template bundle export, ptone/scion#1174)
 	if subPath == "export" {
 		s.handleProjectExport(w, r, projectID)
+		return
+	}
+	if subPath == "export-inventory" {
+		s.handleProjectExportInventory(w, r, projectID)
+		return
+	}
+	if subPath == "import-checklist" {
+		s.handleProjectImportChecklist(w, r, projectID)
 		return
 	}
 

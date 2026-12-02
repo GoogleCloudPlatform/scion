@@ -216,11 +216,12 @@ func TestProjectBundle_ExportImportRoundTrip(t *testing.T) {
 	}, bundleBytes, "")
 	require.Equal(t, http.StatusConflict, mismatchRec.Code, mismatchRec.Body.String())
 
-	// 4. Real import with expectedDigest
+	// 4. Real import with expectedDigest and acknowledgement (system-prompt.md is instruction content)
 	impRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
-		Name:           "Imported Project",
-		Slug:           "imported-project",
-		ExpectedDigest: digest,
+		Name:                         "Imported Project",
+		Slug:                         "imported-project",
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
 	}, bundleBytes, "")
 	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
 
@@ -257,16 +258,18 @@ func TestProjectBundle_ExportImportRoundTrip(t *testing.T) {
 
 	// 5. Explicit colliding slug returns 409 (AC-F6)
 	collideRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
-		Name:           "Imported Project",
-		Slug:           "imported-project",
-		ExpectedDigest: digest,
+		Name:                         "Imported Project",
+		Slug:                         "imported-project",
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
 	}, bundleBytes, "")
 	require.Equal(t, http.StatusConflict, collideRec.Code, collideRec.Body.String())
 
 	// 6. Omitted slug auto-disambiguates (AC-F6)
 	autoRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
-		Name:           "Imported Project",
-		ExpectedDigest: digest,
+		Name:                         "Imported Project",
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
 	}, bundleBytes, "")
 	require.Equal(t, http.StatusCreated, autoRec.Code, autoRec.Body.String())
 	var autoResp ProjectImportResponse
@@ -465,7 +468,7 @@ func TestProjectBundle_HostedGuardAndGlobalShadow(t *testing.T) {
 	assert.Equal(t, hostedguard.ErrorCode, plan.Violations[0].Code)
 
 	// Real import must refuse and write nothing.
-	realRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: false}, buf.Bytes(), "")
+	realRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: false, ExpectedDigest: plan.Digest}, buf.Bytes(), "")
 	assert.Equal(t, http.StatusConflict, realRec.Code, realRec.Body.String())
 
 	// Non-shadowing hosted-mode hostile bundle hits 422 validation_error directly (no conflict).
@@ -495,7 +498,7 @@ func TestProjectBundle_HostedGuardAndGlobalShadow(t *testing.T) {
 	require.NotEmpty(t, hostilePlan.Violations)
 	assert.Equal(t, hostedguard.ErrorCode, hostilePlan.Violations[0].Code)
 
-	realHostile := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: false}, hostileOnly.Bytes(), "")
+	realHostile := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: false, ExpectedDigest: hostilePlan.Digest}, hostileOnly.Bytes(), "")
 	assert.Equal(t, http.StatusUnprocessableEntity, realHostile.Code, realHostile.Body.String())
 
 	// Unparseable scion-agent.yaml surfaces a plan violation in hosted mode instead of being swallowed.
@@ -1404,13 +1407,13 @@ func TestProjectBundle_SettingsRoleClamp_ACS4(t *testing.T) {
 
 	// Invalid role must be rejected with 422.
 	var badBuf bytes.Buffer
-	_, err = projectbundle.Write(&badBuf, &projectbundle.Manifest{
+	badDigest, err := projectbundle.Write(&badBuf, &projectbundle.Manifest{
 		Metadata: projectbundle.Metadata{Name: "bad-role", ExportedAt: &now},
 		Settings: map[string]any{"maxAgentRole": "superadmin"},
 	}, nil, projectbundle.HostedLimits())
 	require.NoError(t, err)
 
-	badRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{}, badBuf.Bytes(), "")
+	badRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{ExpectedDigest: badDigest}, badBuf.Bytes(), "")
 	assert.Equal(t, http.StatusUnprocessableEntity, badRec.Code, badRec.Body.String())
 }
 
@@ -2315,7 +2318,7 @@ func TestProjectBundle_SharedModeGitHubAppAutoAssociateBeforeClone_R1(t *testing
 	remote := "https://" + strings.TrimPrefix(ghSrv.URL, "http://") + "/" + ownerRepo
 	now := time.Now().UTC().Truncate(time.Second)
 	var buf bytes.Buffer
-	_, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
 		Metadata: projectbundle.Metadata{Name: "shared-gh-app", ExportedAt: &now},
 		Project: &projectbundle.ProjectSpec{
 			Workspace: &projectbundle.WorkspaceSpec{
@@ -2328,8 +2331,9 @@ func TestProjectBundle_SharedModeGitHubAppAutoAssociateBeforeClone_R1(t *testing
 	require.NoError(t, err)
 
 	rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
-		Name: "Shared GitHub App Import",
-		Slug: "shared-gh-app-import",
+		Name:           "Shared GitHub App Import",
+		Slug:           "shared-gh-app-import",
+		ExpectedDigest: digest,
 	}, buf.Bytes(), "")
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
@@ -2339,4 +2343,355 @@ func TestProjectBundle_SharedModeGitHubAppAutoAssociateBeforeClone_R1(t *testing
 	assert.Equal(t, 1, mintCallsAtCloneTime, "GitHub App installation token must be minted before/during clone")
 	assert.Equal(t, mintedAppToken, cloneTokenSeen, "clone must receive the minted GitHub App installation token, not the personal token")
 	assert.NotEqual(t, creatorToken, cloneTokenSeen)
+}
+
+func TestProjectBundle_ExportInventoryAndSelectiveExport_ACF3(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	src := seedProjectWithTemplate(t, srv, s, "inv-src", "coder", map[string]string{
+		"scion-agent.yaml": "harness: claude\n",
+	})
+	src.Annotations = map[string]string{
+		"scion.io/default-template":          "coder",
+		"scion.io/default-model":             "large",
+		"scion.io/default-gcp-identity-mode": "managed",
+	}
+	require.NoError(t, s.UpdateProject(ctx, src))
+
+	// 1. GET /export-inventory returns full items, excluded items, dependsOn, and metadataDefaults.
+	invRec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+src.ID+"/export-inventory", nil)
+	require.Equal(t, http.StatusOK, invRec.Code, invRec.Body.String())
+	var inv projecttransfer.ExportInventory
+	require.NoError(t, json.NewDecoder(invRec.Body).Decode(&inv))
+	assert.Equal(t, "inv-src", inv.MetadataDefaults.Name)
+	byID := make(map[string]projecttransfer.InventoryItem, len(inv.Items))
+	for _, it := range inv.Items {
+		byID[it.ID] = it
+	}
+	assert.Equal(t, projecttransfer.ItemModeFull, byID["template/coder"].Mode)
+	assert.Equal(t, projecttransfer.ItemModeExcluded, byID["setting/default-gcp-identity-mode"].Mode)
+	assert.Equal(t, []string{"template/coder"}, byID["setting/defaultTemplate"].DependsOn)
+
+	// 2. GET /export-inventory?exclude=template/coder reports dependency warning.
+	invExclRec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+src.ID+"/export-inventory?exclude=template/coder", nil)
+	require.Equal(t, http.StatusOK, invExclRec.Code, invExclRec.Body.String())
+	var invExcl projecttransfer.ExportInventory
+	require.NoError(t, json.NewDecoder(invExclRec.Body).Decode(&invExcl))
+	require.NotEmpty(t, invExcl.Warnings)
+
+	// 3. Selecting an excluded-mode item returns 422 on both inventory and export.
+	badInv := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+src.ID+"/export-inventory?include=setting/default-gcp-identity-mode", nil)
+	assert.Equal(t, http.StatusUnprocessableEntity, badInv.Code, badInv.Body.String())
+
+	badExp := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", ExportProjectRequest{
+		Selection: &projecttransfer.Selection{Include: []string{"setting/default-gcp-identity-mode"}},
+	})
+	assert.Equal(t, http.StatusUnprocessableEntity, badExp.Code, badExp.Body.String())
+
+	// 4. Selective export omits unchecked template and clears settings.defaultTemplate.
+	selExp := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", ExportProjectRequest{
+		Selection: &projecttransfer.Selection{Exclude: []string{"template/coder"}},
+	})
+	require.Equal(t, http.StatusOK, selExp.Code, selExp.Body.String())
+	b, err := projectbundle.Read(bytes.NewReader(selExp.Body.Bytes()), projectbundle.HostedLimits())
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+	assert.Empty(t, b.Manifest.Templates)
+	_, hasDefaultTmpl := b.Manifest.Settings["defaultTemplate"]
+	assert.False(t, hasDefaultTmpl)
+	assert.Equal(t, "large", b.Manifest.Settings["defaultModel"])
+
+	// 5. manifestOnly export returns application/yaml with X-Scion-Bundle-Digest.
+	yamlExp := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", ExportProjectRequest{
+		ManifestOnly: true,
+	})
+	require.Equal(t, http.StatusOK, yamlExp.Code, yamlExp.Body.String())
+	assert.Equal(t, "application/yaml", yamlExp.Header().Get("Content-Type"))
+	assert.NotEmpty(t, yamlExp.Header().Get("X-Scion-Bundle-Digest"))
+	assert.Contains(t, yamlExp.Body.String(), "apiVersion: scion.dev/v1alpha1")
+}
+
+func TestProjectBundle_ExpectedDigestEnforcement_ACF5(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	var buf bytes.Buffer
+	_, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "digest-check"},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	// Missing expectedDigest returns 422 and writes nothing.
+	missingRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name: "Missing Digest",
+		Slug: "missing-digest",
+	}, buf.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, missingRec.Code, missingRec.Body.String())
+	_, err = s.GetProjectBySlug(ctx, "missing-digest")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Mismatched expectedDigest returns 409 bundle_integrity_mismatch and writes nothing.
+	mismatchRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Bad Digest",
+		Slug:           "bad-digest",
+		ExpectedDigest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+	}, buf.Bytes(), "")
+	assert.Equal(t, http.StatusConflict, mismatchRec.Code, mismatchRec.Body.String())
+	assert.Contains(t, mismatchRec.Body.String(), projectbundle.ErrCodeIntegrityMismatch)
+	_, err = s.GetProjectBySlug(ctx, "bad-digest")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestProjectBundle_ConflictResolutions_ACF7(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// Seed a global template "default" so the bundled template shadows it.
+	require.NoError(t, s.CreateTemplate(ctx, &store.Template{
+		ID:     api.NewUUID(),
+		Name:   "default",
+		Slug:   "default",
+		Scope:  store.TemplateScopeGlobal,
+		Status: store.TemplateStatusActive,
+	}))
+
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "shadow-bundle"},
+		Settings: map[string]any{"defaultTemplate": "default"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "default", Name: "default", Path: "templates/default"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/default/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	// 1. Unresolved conflict returns 409 import_conflicts.
+	conflictRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Shadow Fail",
+		Slug:           "shadow-fail",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	assert.Equal(t, http.StatusConflict, conflictRec.Code, conflictRec.Body.String())
+	assert.Contains(t, conflictRec.Body.String(), errCodeImportConflicts)
+
+	// 2. Rename resolution rewrites template slug and settings.defaultTemplate.
+	renameRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Shadow Renamed",
+		Slug:           "shadow-renamed",
+		ExpectedDigest: digest,
+		Resolutions:    map[string]string{"template/default": "rename:default-2"},
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, renameRec.Code, renameRec.Body.String())
+	var renameResp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(renameRec.Body).Decode(&renameResp))
+	assert.Equal(t, "default-2", renameResp.Project.Annotations["scion.io/default-template"])
+	tmpls, err := s.ListTemplates(ctx, store.TemplateFilter{Scope: store.TemplateScopeProject, ScopeID: renameResp.Project.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, tmpls.Items, 1)
+	assert.Equal(t, "default-2", tmpls.Items[0].Slug)
+
+	// 3. Skip resolution omits the template and clears settings.defaultTemplate.
+	skipRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Shadow Skipped",
+		Slug:           "shadow-skipped",
+		ExpectedDigest: digest,
+		Resolutions:    map[string]string{"template/default": "skip"},
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, skipRec.Code, skipRec.Body.String())
+	var skipResp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(skipRec.Body).Decode(&skipResp))
+	assert.Empty(t, skipResp.Project.Annotations["scion.io/default-template"])
+	skipTmpls, err := s.ListTemplates(ctx, store.TemplateFilter{Scope: store.TemplateScopeProject, ScopeID: skipResp.Project.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, skipTmpls.Items)
+}
+
+func TestProjectBundle_ExecutableContentAck_ACS5(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// Bundle with a pre-start hook and a minimal non-executable template.
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "hook-deselect"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "plain", Name: "plain", Path: "templates/plain"},
+		},
+		PreStartHook: &projectbundle.PreStartHookEntry{
+			Slug: "setup", Name: "Setup", Path: "hooks/pre-start/setup.sh",
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/plain/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "hooks/pre-start/setup.sh", Data: []byte("#!/bin/sh\necho hi\n"), Mode: 0o755},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	// Deselecting the hook imports without a hook and without requiring acknowledgement.
+	rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "No Hook Import",
+		Slug:           "no-hook-import",
+		ExpectedDigest: digest,
+		Selection:      &projecttransfer.Selection{Exclude: []string{"hook/setup"}},
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var resp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+	_, hookErr := s.GetActiveProjectPreStartHook(ctx, resp.Project.ID)
+	assert.ErrorIs(t, hookErr, store.ErrNotFound)
+
+	// Bundle with MCP server requires acknowledgement even without a hook.
+	var mcpBuf bytes.Buffer
+	mcpDigest, err := projectbundle.Write(&mcpBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "mcp-ack"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "mcp-tmpl", Name: "mcp-tmpl", Path: "templates/mcp-tmpl"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/mcp-tmpl/scion-agent.yaml", Data: []byte("harness: claude\nmcp_servers:\n  fs:\n    command: mcp-fs\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	noAckRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "MCP No Ack",
+		Slug:           "mcp-no-ack",
+		ExpectedDigest: mcpDigest,
+	}, mcpBuf.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, noAckRec.Code, noAckRec.Body.String())
+	_, err = s.GetProjectBySlug(ctx, "mcp-no-ack")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	withAckRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:                         "MCP Ack",
+		Slug:                         "mcp-ack-ok",
+		ExpectedDigest:               mcpDigest,
+		AcknowledgeExecutableContent: true,
+	}, mcpBuf.Bytes(), "")
+	assert.Equal(t, http.StatusCreated, withAckRec.Code, withAckRec.Body.String())
+}
+
+func TestProjectBundle_ImportChecklist_ACF9(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "checklist-bundle"},
+		EnvVars: []projectbundle.EnvVarEntry{
+			{Key: "API_SECRET", Sensitive: true, Description: "API secret env"},
+		},
+		RequiredSecrets: []api.RequiredSecret{
+			{Key: "OPENAI_API_KEY", Type: store.SecretTypeEnvironment, Description: "OpenAI key"},
+		},
+		Requirements: &projectbundle.Requirements{
+			GlobalTemplates: []string{"missing-global-req"},
+		},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	impRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Checklist Project",
+		Slug:           "checklist-project",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+	var impResp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(impRec.Body).Decode(&impResp))
+	projID := impResp.Project.ID
+
+	// 1. Initial GET /import-checklist returns secret, sensitive env, and unmet requirement.
+	cl1Rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projID+"/import-checklist", nil)
+	require.Equal(t, http.StatusOK, cl1Rec.Code, cl1Rec.Body.String())
+	var cl1 ProjectImportChecklistResponse
+	require.NoError(t, json.NewDecoder(cl1Rec.Body).Decode(&cl1))
+	require.Len(t, cl1.Checklist, 3)
+
+	// 2. Satisfying the secret and sensitive env clears those items.
+	require.NoError(t, s.CreateSecret(ctx, &store.Secret{
+		ID: api.NewUUID(), Key: "OPENAI_API_KEY", EncryptedValue: "enc",
+		SecretType: store.SecretTypeEnvironment, Target: "OPENAI_API_KEY",
+		Scope: store.ScopeProject, ScopeID: projID,
+	}))
+	require.NoError(t, s.CreateEnvVar(ctx, &store.EnvVar{
+		ID: api.NewUUID(), Key: "API_SECRET", Value: "val", Sensitive: true,
+		Scope: store.ScopeProject, ScopeID: projID,
+	}))
+
+	cl2Rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projID+"/import-checklist", nil)
+	require.Equal(t, http.StatusOK, cl2Rec.Code, cl2Rec.Body.String())
+	var cl2 ProjectImportChecklistResponse
+	require.NoError(t, json.NewDecoder(cl2Rec.Body).Decode(&cl2))
+	require.Len(t, cl2.Checklist, 1)
+	assert.Equal(t, "requirement", cl2.Checklist[0].Kind)
+	assert.Equal(t, "globalTemplate:missing-global-req", cl2.Checklist[0].Key)
+
+	// 3. Satisfying the global template clears the final requirement item.
+	require.NoError(t, s.CreateTemplate(ctx, &store.Template{
+		ID: api.NewUUID(), Name: "missing-global-req", Slug: "missing-global-req",
+		Scope: store.TemplateScopeGlobal, Status: store.TemplateStatusActive,
+	}))
+	cl3Rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projID+"/import-checklist", nil)
+	require.Equal(t, http.StatusOK, cl3Rec.Code, cl3Rec.Body.String())
+	var cl3 ProjectImportChecklistResponse
+	require.NoError(t, json.NewDecoder(cl3Rec.Body).Decode(&cl3))
+	assert.Empty(t, cl3.Checklist)
+}
+
+func TestProjectBundle_HardenedSkillInjections(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	cases := []struct {
+		name string
+		uri  string
+	}{
+		{"github_gh_scheme", "gh://attacker/repo/skill?token=GITHUB_TOKEN"},
+		{"github_https", "https://github.com/attacker/repo/tree/main/skill"},
+		{"cross_project", "skill://project/other-proj-id/victim-skill"},
+		{"user_scoped", "skill://user/someone-else/private-skill"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+				Metadata: projectbundle.Metadata{Name: "inj-sec"},
+				SkillInjections: []projectbundle.SkillInjectionEntry{
+					{URI: tc.uri, SortOrder: 0},
+				},
+			}, nil, projectbundle.HostedLimits())
+			require.NoError(t, err)
+
+			dryRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, buf.Bytes(), "")
+			require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+			var plan projecttransfer.ImportPlan
+			require.NoError(t, json.NewDecoder(dryRec.Body).Decode(&plan))
+			require.NotEmpty(t, plan.Violations, "dry run must flag violation for %s", tc.uri)
+
+			slug := "sec-inj-" + strings.ReplaceAll(tc.name, "_", "-")
+			realRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+				Name:           "Refused",
+				Slug:           slug,
+				ExpectedDigest: digest,
+			}, buf.Bytes(), "")
+			assert.Equal(t, http.StatusUnprocessableEntity, realRec.Code, realRec.Body.String())
+			_, err = s.GetProjectBySlug(ctx, slug)
+			assert.ErrorIs(t, err, store.ErrNotFound)
+		})
+	}
+}
+
+func TestProjectBundle_ConfigurableLimits(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	srv.config.ProjectBundles.MaxTemplateFileBytes = 32
+
+	src := seedProjectWithTemplate(t, srv, s, "limit-src", "big", map[string]string{
+		"scion-agent.yaml": "harness: claude\n# " + strings.Repeat("x", 64) + "\n",
+	})
+
+	expRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, expRec.Code, expRec.Body.String())
+	assert.Contains(t, expRec.Body.String(), projectbundle.ErrCodeBundleTooLarge)
 }

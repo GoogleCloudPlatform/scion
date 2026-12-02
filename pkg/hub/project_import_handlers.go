@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -30,7 +31,6 @@ import (
 
 const (
 	errCodeImportConflicts         = "import_conflicts"
-	errCodeDigestMismatch          = "digest_mismatch"
 	errCodeAcknowledgementRequired = "executable_content_acknowledgement_required"
 
 	// Extra allowance on top of MaxCompressedBytes for multipart headers and
@@ -46,6 +46,62 @@ type ProjectImportResponse struct {
 	Warnings  []string                        `json:"warnings,omitempty"`
 }
 
+// ProjectImportChecklistResponse is returned by
+// GET /api/v1/projects/{id}/import-checklist.
+type ProjectImportChecklistResponse struct {
+	Checklist []projecttransfer.ChecklistItem `json:"checklist"`
+}
+
+// handleProjectImportChecklist handles GET /api/v1/projects/{id}/import-checklist.
+//
+// Gated behind project.template_bundles. Requires project read permission.
+// Statelessly re-derives the post-import checklist from AnnotationBundleRequirements
+// and the project's current secrets, env vars, and Hub target state.
+func (s *Server) handleProjectImportChecklist(w http.ResponseWriter, r *http.Request, projectID string) {
+	if !s.experimentEnabled(experiments.ProjectTemplateBundles) {
+		NotFound(w, "route")
+		return
+	}
+	if r.Method != http.MethodGet {
+		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if !checkAgentReadScope(w, r) {
+		return
+	}
+
+	ctx := r.Context()
+	project, err := s.store.GetProject(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Project")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil {
+		Unauthorized(w)
+		return
+	}
+	if decision := s.authzService.CheckAccess(ctx, identity, projectResource(project), ActionRead); !decision.Allowed {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Insufficient permission to read project checklist", nil)
+		return
+	}
+
+	checklist, err := s.computeProjectImportChecklist(ctx, project)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if checklist == nil {
+		checklist = []projecttransfer.ChecklistItem{}
+	}
+	writeJSON(w, http.StatusOK, ProjectImportChecklistResponse{Checklist: checklist})
+}
+
 // handleProjectImport handles POST /api/v1/projects/import.
 //
 // Gated behind project.template_bundles via requireExperiment in Server.New.
@@ -57,7 +113,8 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), s.projectBundleImportTimeout())
+	defer cancel()
 
 	userIdent, err := s.authorizeProjectBundleImport(ctx, w)
 	if err != nil {
@@ -191,8 +248,14 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.ExpectedDigest != "" && req.ExpectedDigest != bundle.Digest {
-		writeError(w, http.StatusConflict, errCodeDigestMismatch,
+	if strings.TrimSpace(req.ExpectedDigest) == "" {
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+			"expectedDigest is required for non-dryRun import",
+			map[string]interface{}{"field": "expectedDigest"})
+		return
+	}
+	if req.ExpectedDigest != bundle.Digest {
+		writeError(w, http.StatusConflict, projectbundle.ErrCodeIntegrityMismatch,
 			"Bundle digest does not match expectedDigest",
 			map[string]interface{}{
 				"expectedDigest": req.ExpectedDigest,

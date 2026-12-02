@@ -85,6 +85,8 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"set-template":             projectSubRouteTemplate,
 	"clone":                    projectSubRouteTemplate,
 	"export":                   projectSubRouteTemplate,
+	"export-inventory":         projectSubRouteTemplate,
+	"import-checklist":         projectSubRouteTemplate,
 	"discover-templates":       projectSubRouteCatalogImport,
 	"discover-harness-configs": projectSubRouteCatalogImport,
 	"import-templates":         projectSubRouteCatalogImport,

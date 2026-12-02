@@ -25,48 +25,139 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 )
 
+// ProjectBundleSelection controls which bundle items are included during
+// export or import.
+type ProjectBundleSelection struct {
+	Include []string `json:"include,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
+}
+
+// ProjectBundleAuthor is free-text author attribution in bundle metadata.
+type ProjectBundleAuthor struct {
+	Name string `json:"name"`
+	URL  string `json:"url,omitempty"`
+}
+
 // ProjectBundleMetadataOverride holds optional metadata overrides for export.
 type ProjectBundleMetadataOverride struct {
-	Name        string   `json:"name,omitempty"`
-	DisplayName string   `json:"displayName,omitempty"`
-	Version     string   `json:"version,omitempty"`
-	Description string   `json:"description,omitempty"`
-	License     string   `json:"license,omitempty"`
-	Homepage    string   `json:"homepage,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
+	Name         string                `json:"name,omitempty"`
+	DisplayName  string                `json:"displayName,omitempty"`
+	Version      string                `json:"version,omitempty"`
+	Description  string                `json:"description,omitempty"`
+	Authors      []ProjectBundleAuthor `json:"authors,omitempty"`
+	License      string                `json:"license,omitempty"`
+	Homepage     string                `json:"homepage,omitempty"`
+	Tags         []string              `json:"tags,omitempty"`
+	Integrations []string              `json:"integrations,omitempty"`
+}
+
+// ProjectBundleRequirements lists advisory prerequisites declared by a bundle.
+type ProjectBundleRequirements struct {
+	MinScionVersion      string   `json:"minScionVersion,omitempty"`
+	GlobalTemplates      []string `json:"globalTemplates,omitempty"`
+	GlobalHarnessConfigs []string `json:"globalHarnessConfigs,omitempty"`
+	Skills               []string `json:"skills,omitempty"`
+	Profiles             []string `json:"profiles,omitempty"`
+	Integrations         []string `json:"integrations,omitempty"`
+}
+
+// ExportProjectBundleInventoryItem describes one candidate item in an export inventory.
+type ExportProjectBundleInventoryItem struct {
+	ID              string   `json:"id"`
+	Kind            string   `json:"kind"`
+	Slug            string   `json:"slug"`
+	Name            string   `json:"name,omitempty"`
+	Description     string   `json:"description,omitempty"`
+	Mode            string   `json:"mode"` // "full" | "declaration" | "excluded"
+	DefaultSelected bool     `json:"defaultSelected"`
+	Selected        bool     `json:"selected"`
+	Reason          string   `json:"reason,omitempty"`
+	Warnings        []string `json:"warnings,omitempty"`
+	DependsOn       []string `json:"dependsOn,omitempty"`
+	FileCount       int      `json:"fileCount,omitempty"`
+}
+
+// ExportProjectBundleMetadataDefaults holds default export metadata from the source project.
+type ExportProjectBundleMetadataDefaults struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ExportProjectBundleInventory is returned by GET /api/v1/projects/{id}/export-inventory.
+type ExportProjectBundleInventory struct {
+	Items            []ExportProjectBundleInventoryItem  `json:"items"`
+	Requirements     *ProjectBundleRequirements          `json:"requirements,omitempty"`
+	MetadataDefaults ExportProjectBundleMetadataDefaults `json:"metadataDefaults"`
+	Warnings         []string                            `json:"warnings,omitempty"`
 }
 
 // ExportProjectBundleRequest is the request body for POST /api/v1/projects/{id}/export.
 type ExportProjectBundleRequest struct {
-	Metadata *ProjectBundleMetadataOverride `json:"metadata,omitempty"`
+	Metadata     *ProjectBundleMetadataOverride `json:"metadata,omitempty"`
+	Selection    *ProjectBundleSelection        `json:"selection,omitempty"`
+	ManifestOnly bool                           `json:"manifestOnly,omitempty"`
 }
 
-// ExportProjectBundleResult holds the downloaded bundle archive and headers.
+// ExportProjectBundleResult holds the downloaded bundle archive (or YAML
+// manifest when ManifestOnly was requested) and response headers.
 type ExportProjectBundleResult struct {
-	Data     []byte
-	Digest   string
-	Filename string
+	Data        []byte
+	Digest      string
+	Filename    string
+	ContentType string
 }
 
 // ImportProjectBundleRequest is the JSON request part for POST /api/v1/projects/import.
 type ImportProjectBundleRequest struct {
-	DryRun         bool   `json:"dryRun,omitempty"`
-	Name           string `json:"name,omitempty"`
-	Slug           string `json:"slug,omitempty"`
-	ExpectedDigest string `json:"expectedDigest,omitempty"`
+	DryRun                       bool                    `json:"dryRun,omitempty"`
+	Name                         string                  `json:"name,omitempty"`
+	Slug                         string                  `json:"slug,omitempty"`
+	AsTemplate                   bool                    `json:"asTemplate,omitempty"`
+	GitRemote                    string                  `json:"gitRemote,omitempty"`
+	WorkspaceMode                string                  `json:"workspaceMode,omitempty"`
+	Selection                    *ProjectBundleSelection `json:"selection,omitempty"`
+	Resolutions                  map[string]string       `json:"resolutions,omitempty"`
+	AcknowledgeExecutableContent bool                    `json:"acknowledgeExecutableContent,omitempty"`
+	ExpectedDigest               string                  `json:"expectedDigest,omitempty"`
 }
 
 // ImportProjectBundleManifestSummary is the manifest summary in an import plan.
 type ImportProjectBundleManifestSummary struct {
-	APIVersion    string `json:"apiVersion"`
-	Name          string `json:"name"`
-	DisplayName   string `json:"displayName,omitempty"`
-	Version       string `json:"version,omitempty"`
-	Description   string `json:"description,omitempty"`
-	TemplateCount int    `json:"templateCount"`
+	APIVersion          string                `json:"apiVersion"`
+	Name                string                `json:"name"`
+	DisplayName         string                `json:"displayName,omitempty"`
+	Version             string                `json:"version,omitempty"`
+	Description         string                `json:"description,omitempty"`
+	Authors             []ProjectBundleAuthor `json:"authors,omitempty"`
+	License             string                `json:"license,omitempty"`
+	Homepage            string                `json:"homepage,omitempty"`
+	Tags                []string              `json:"tags,omitempty"`
+	TemplateCount       int                   `json:"templateCount"`
+	HarnessConfigCount  int                   `json:"harnessConfigCount,omitempty"`
+	SkillCount          int                   `json:"skillCount,omitempty"`
+	SkillInjectionCount int                   `json:"skillInjectionCount,omitempty"`
+	EnvVarCount         int                   `json:"envVarCount,omitempty"`
+	RequiredSecretCount int                   `json:"requiredSecretCount,omitempty"`
+	HasPreStartHook     bool                  `json:"hasPreStartHook,omitempty"`
+}
+
+// ImportProjectBundleWorkspaceSpec describes workspace settings in an import plan.
+type ImportProjectBundleWorkspaceSpec struct {
+	Mode          string `json:"mode,omitempty"`
+	GitRemote     string `json:"gitRemote,omitempty"`
+	DefaultBranch string `json:"defaultBranch,omitempty"`
+}
+
+// ImportProjectBundleProjectSpec describes portable project-level settings in an import plan.
+type ImportProjectBundleProjectSpec struct {
+	Workspace  *ImportProjectBundleWorkspaceSpec `json:"workspace,omitempty"`
+	SharedDirs []api.SharedDir                   `json:"sharedDirs,omitempty"`
+	Labels     map[string]string                 `json:"labels,omitempty"`
 }
 
 // ImportProjectBundleItem describes one item in an import plan.
@@ -76,7 +167,30 @@ type ImportProjectBundleItem struct {
 	Slug        string `json:"slug"`
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
+	Mode        string `json:"mode,omitempty"`
 	FileCount   int    `json:"fileCount,omitempty"`
+}
+
+// ImportProjectBundleAcknowledgement describes executable or instruction content
+// requiring human acknowledgement before import.
+type ImportProjectBundleAcknowledgement struct {
+	ItemID      string   `json:"itemId"`
+	Kind        string   `json:"kind"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Script      string   `json:"script,omitempty"`
+	SHA256      string   `json:"sha256,omitempty"`
+	Files       []string `json:"files,omitempty"`
+}
+
+// ImportProjectBundleChecklistItem describes one post-import setup step.
+type ImportProjectBundleChecklistItem struct {
+	Kind               string   `json:"kind"` // "secret", "env", "requirement"
+	Key                string   `json:"key"`
+	SecretType         string   `json:"secretType,omitempty"`
+	Target             string   `json:"target,omitempty"`
+	Description        string   `json:"description,omitempty"`
+	AlternativeEnvKeys []string `json:"alternativeEnvKeys,omitempty"`
 }
 
 // ImportProjectBundleConflict describes a naming conflict on the target Hub.
@@ -97,22 +211,59 @@ type ImportProjectBundleViolation struct {
 
 // ImportProjectBundlePlan is returned by POST /api/v1/projects/import when dryRun=true.
 type ImportProjectBundlePlan struct {
-	Digest     string                             `json:"digest"`
-	Name       string                             `json:"name"`
-	Slug       string                             `json:"slug"`
-	Manifest   ImportProjectBundleManifestSummary `json:"manifest"`
-	Readme     string                             `json:"readme,omitempty"`
-	Items      []ImportProjectBundleItem          `json:"items"`
-	Conflicts  []ImportProjectBundleConflict      `json:"conflicts,omitempty"`
-	Warnings   []string                           `json:"warnings,omitempty"`
-	Violations []ImportProjectBundleViolation     `json:"violations,omitempty"`
+	Digest           string                               `json:"digest"`
+	Name             string                               `json:"name"`
+	Slug             string                               `json:"slug"`
+	Manifest         ImportProjectBundleManifestSummary   `json:"manifest"`
+	Readme           string                               `json:"readme,omitempty"`
+	Project          *ImportProjectBundleProjectSpec      `json:"project,omitempty"`
+	Settings         map[string]any                       `json:"settings,omitempty"`
+	Requirements     *ProjectBundleRequirements           `json:"requirements,omitempty"`
+	Items            []ImportProjectBundleItem            `json:"items"`
+	Acknowledgements []ImportProjectBundleAcknowledgement `json:"acknowledgements,omitempty"`
+	Checklist        []ImportProjectBundleChecklistItem   `json:"checklist,omitempty"`
+	Conflicts        []ImportProjectBundleConflict        `json:"conflicts,omitempty"`
+	Warnings         []string                             `json:"warnings,omitempty"`
+	Violations       []ImportProjectBundleViolation       `json:"violations,omitempty"`
 }
 
 // ImportProjectBundleResponse is returned on 201 Created for a real import.
 type ImportProjectBundleResponse struct {
-	Project  *Project `json:"project"`
-	Digest   string   `json:"digest"`
-	Warnings []string `json:"warnings,omitempty"`
+	Project   *Project                           `json:"project"`
+	Digest    string                             `json:"digest"`
+	Checklist []ImportProjectBundleChecklistItem `json:"checklist,omitempty"`
+	Warnings  []string                           `json:"warnings,omitempty"`
+}
+
+// ImportProjectBundleChecklistResponse is returned by GET /api/v1/projects/{id}/import-checklist.
+type ImportProjectBundleChecklistResponse struct {
+	Checklist []ImportProjectBundleChecklistItem `json:"checklist"`
+}
+
+// ExportInventory inspects exportable and excluded items via
+// GET /api/v1/projects/{id}/export-inventory.
+func (s *projectService) ExportInventory(ctx context.Context, projectID string, sel *ProjectBundleSelection) (*ExportProjectBundleInventory, error) {
+	u := s.c.transport.BaseURL + "/api/v1/projects/" + url.PathEscape(projectID) + "/export-inventory"
+	if sel != nil && (len(sel.Include) > 0 || len(sel.Exclude) > 0) {
+		q := url.Values{}
+		for _, id := range sel.Include {
+			q.Add("include", id)
+		}
+		for _, id := range sel.Exclude {
+			q.Add("exclude", id)
+		}
+		u += "?" + q.Encode()
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create export-inventory request: %w", err)
+	}
+	resp, err := s.c.transport.Do(ctx, httpReq)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ExportProjectBundleInventory](resp)
 }
 
 // Export downloads a project template bundle via POST /api/v1/projects/{id}/export.
@@ -158,9 +309,10 @@ func (s *projectService) Export(ctx context.Context, projectID string, req *Expo
 	}
 
 	return &ExportProjectBundleResult{
-		Data:     data,
-		Digest:   resp.Header.Get("X-Scion-Bundle-Digest"),
-		Filename: filename,
+		Data:        data,
+		Digest:      resp.Header.Get("X-Scion-Bundle-Digest"),
+		Filename:    filename,
+		ContentType: resp.Header.Get("Content-Type"),
 	}, nil
 }
 
@@ -182,6 +334,21 @@ func (s *projectService) Import(ctx context.Context, req ImportProjectBundleRequ
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ImportProjectBundleResponse](resp)
+}
+
+// ImportChecklist retrieves the statelessly re-derived post-import setup
+// checklist via GET /api/v1/projects/{id}/import-checklist.
+func (s *projectService) ImportChecklist(ctx context.Context, projectID string) (*ImportProjectBundleChecklistResponse, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		s.c.transport.BaseURL+"/api/v1/projects/"+url.PathEscape(projectID)+"/import-checklist", nil)
+	if err != nil {
+		return nil, fmt.Errorf("create import-checklist request: %w", err)
+	}
+	resp, err := s.c.transport.Do(ctx, httpReq)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ImportProjectBundleChecklistResponse](resp)
 }
 
 func (s *projectService) doImportMultipart(ctx context.Context, req ImportProjectBundleRequest, bundle io.Reader) (*http.Response, error) {

@@ -1,0 +1,356 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package projecttransfer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+func TestCollector_InventoryAndSelectiveExport(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	installID := int64(42)
+	src := &fakeExportSource{
+		project: &store.Project{
+			ID:                     "proj-1",
+			Name:                   "Demo Team",
+			Slug:                   "demo-team",
+			GitRemote:              "https://github.com/example/demo.git",
+			DefaultRuntimeBrokerID: "broker-1",
+			GitHubInstallationID:   &installID,
+			Labels: map[string]string{
+				store.LabelWorkspaceMode: "git",
+				"team":                   "platform",
+			},
+			Annotations: map[string]string{
+				"scion.io/default-template":                        "coder",
+				"scion.io/default-harness-config":                  "custom-hc",
+				"scion.io/default-model":                           "large",
+				"scion.io/default-gcp-identity-mode":               "managed",
+				"scion.io/default-gcp-identity-service-account-id": "sa-123",
+			},
+		},
+		templates: []store.Template{
+			{
+				ID:     "t-1",
+				Slug:   "coder",
+				Name:   "Coder",
+				Status: store.TemplateStatusActive,
+				Files:  []store.TemplateFile{{Path: "scion-agent.yaml"}},
+			},
+			{
+				ID:     "t-2",
+				Slug:   "archived-tmpl",
+				Name:   "Archived",
+				Status: store.TemplateStatusArchived,
+				Files:  []store.TemplateFile{{Path: "scion-agent.yaml"}},
+			},
+		},
+		files: map[string][]projectbundle.FileContent{
+			"t-1": {{Path: "scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+		harnessConfigs: []store.HarnessConfig{
+			{
+				ID:     "hc-1",
+				Slug:   "custom-hc",
+				Name:   "custom-hc",
+				Status: store.HarnessConfigStatusActive,
+				Files:  []store.TemplateFile{{Path: "config.yaml"}},
+			},
+		},
+		hcFiles: map[string][]projectbundle.FileContent{
+			"hc-1": {{Path: "config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+		skills: []store.Skill{
+			{ID: "sk-1", Slug: "lint", Name: "lint", Scope: store.SkillScopeProject, ScopeID: "proj-1"},
+		},
+		skillVersions: map[string][]store.SkillVersion{
+			"sk-1": {{
+				ID: "sv-1", SkillID: "sk-1", Version: "1.0.0",
+				Status: store.SkillVersionStatusPublished,
+				Files:  []store.TemplateFile{{Path: "SKILL.md"}},
+			}},
+		},
+		skillFiles: map[string][]projectbundle.FileContent{
+			"sk-1/1.0.0": {{Path: "SKILL.md", Data: []byte("# Lint\n"), Mode: 0o644}},
+		},
+		injections: []store.SkillInjection{
+			{SkillURI: "skill://project/proj-1/lint@1.0.0", SortOrder: 0},
+			{SkillURI: "gh://owner/repo/skill?token=SECRET_TOK", SortOrder: 1},
+		},
+		envVars: []store.EnvVar{
+			{Key: "LOG_LEVEL", Value: "info"},
+			{Key: "API_SECRET", Value: "s3cr3t", Sensitive: true},
+			{Key: "SCION_INTERNAL", Value: "nope"},
+		},
+		secrets: []store.Secret{
+			{Key: "OPENAI_API_KEY", SecretType: store.SecretTypeEnvironment},
+			{Key: "INTERNAL_KEY", SecretType: store.SecretTypeInternal},
+		},
+		activeHook: &store.ProjectPreStartHook{
+			ID: "h-1", Slug: "setup", Name: "Setup",
+			Status: store.ProjectPreStartHookStatusActive,
+			Script: "#!/bin/sh\necho hi\n",
+		},
+	}
+
+	c := &Collector{ScionVersion: "v0.50.0", Now: func() time.Time { return now }}
+
+	// 1. Default inventory lists full, declaration, and excluded items with dependsOn.
+	inv, err := c.Inventory(context.Background(), src, "proj-1", nil)
+	if err != nil {
+		t.Fatalf("Inventory: %v", err)
+	}
+	if inv.MetadataDefaults.Name != "demo-team" || inv.MetadataDefaults.DisplayName != "Demo Team" {
+		t.Fatalf("unexpected metadataDefaults: %+v", inv.MetadataDefaults)
+	}
+	byID := make(map[string]InventoryItem, len(inv.Items))
+	for _, it := range inv.Items {
+		byID[it.ID] = it
+	}
+	if byID["template/archived-tmpl"].Mode != ItemModeExcluded || byID["template/archived-tmpl"].Reason == "" {
+		t.Fatalf("expected archived template excluded with reason, got %+v", byID["template/archived-tmpl"])
+	}
+	if byID["setting/default-gcp-identity-mode"].Mode != ItemModeExcluded {
+		t.Fatalf("expected non-portable setting excluded, got %+v", byID["setting/default-gcp-identity-mode"])
+	}
+	if byID["project/default-runtime-broker"].Mode != ItemModeExcluded {
+		t.Fatalf("expected broker binding excluded, got %+v", byID["project/default-runtime-broker"])
+	}
+	if byID["env/API_SECRET"].Mode != ItemModeDeclaration {
+		t.Fatalf("expected sensitive env declaration mode, got %+v", byID["env/API_SECRET"])
+	}
+	if len(byID["setting/defaultTemplate"].DependsOn) != 1 || byID["setting/defaultTemplate"].DependsOn[0] != "template/coder" {
+		t.Fatalf("expected setting/defaultTemplate to depend on template/coder, got %+v", byID["setting/defaultTemplate"])
+	}
+	if len(byID["skill-injection/skill://project/lint@1.0.0"].DependsOn) != 1 || byID["skill-injection/skill://project/lint@1.0.0"].DependsOn[0] != "skill/lint" {
+		t.Fatalf("expected own-project skill injection to depend on skill/lint, got %+v", byID["skill-injection/skill://project/lint@1.0.0"])
+	}
+	// Verify GitHub token is never echoed in inventory.
+	rawInv, _ := json.Marshal(inv)
+	if strings.Contains(string(rawInv), "SECRET_TOK") {
+		t.Fatalf("inventory leaked query token: %s", string(rawInv))
+	}
+
+	// 2. Selecting an excluded item returns *SelectionError.
+	_, err = c.Inventory(context.Background(), src, "proj-1", &Selection{Include: []string{"template/archived-tmpl"}})
+	var selErr *SelectionError
+	if !errors.As(err, &selErr) || selErr.ItemID != "template/archived-tmpl" {
+		t.Fatalf("expected SelectionError for excluded item, got %v", err)
+	}
+	_, err = c.CollectWithSelection(context.Background(), src, "proj-1", nil, &Selection{Include: []string{"setting/default-gcp-identity-mode"}})
+	if !errors.As(err, &selErr) {
+		t.Fatalf("expected SelectionError from CollectWithSelection, got %v", err)
+	}
+
+	// 3. Deselecting template/coder, skill/lint, and hook/setup triggers dependency closure.
+	sel := &Selection{Exclude: []string{"template/coder", "skill/lint", "hook/setup"}}
+	invSel, err := c.Inventory(context.Background(), src, "proj-1", sel)
+	if err != nil {
+		t.Fatalf("Inventory with exclude: %v", err)
+	}
+	if len(invSel.Warnings) < 2 {
+		t.Fatalf("expected dependency warnings for cleared defaultTemplate and dropped injection, got %v", invSel.Warnings)
+	}
+
+	res, err := c.CollectWithSelection(context.Background(), src, "proj-1", nil, sel)
+	if err != nil {
+		t.Fatalf("CollectWithSelection: %v", err)
+	}
+	if len(res.Manifest.Templates) != 0 {
+		t.Fatalf("expected template/coder omitted, got %+v", res.Manifest.Templates)
+	}
+	if len(res.Manifest.Skills) != 0 {
+		t.Fatalf("expected skill/lint omitted, got %+v", res.Manifest.Skills)
+	}
+	if len(res.Manifest.SkillInjections) != 0 {
+		t.Fatalf("expected dependent skill injection dropped, got %+v", res.Manifest.SkillInjections)
+	}
+	if res.Manifest.PreStartHook != nil {
+		t.Fatalf("expected hook/setup omitted, got %+v", res.Manifest.PreStartHook)
+	}
+	if _, ok := res.Manifest.Settings["defaultTemplate"]; ok {
+		t.Fatalf("expected settings.defaultTemplate cleared, got %+v", res.Manifest.Settings)
+	}
+	if res.Manifest.Settings["defaultModel"] != "large" {
+		t.Fatalf("expected unrelated setting defaultModel preserved, got %+v", res.Manifest.Settings)
+	}
+}
+
+func TestPlan_ConflictsResolutionsSelectionAndAck(t *testing.T) {
+	m := &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "conflict-bundle", DisplayName: "Conflict Bundle", Version: "1.0.0"},
+		Project: &projectbundle.ProjectSpec{
+			Workspace: &projectbundle.WorkspaceSpec{Mode: "git", GitRemote: "https://github.com/example/repo.git"},
+			Labels:    map[string]string{"env": "prod"},
+		},
+		Settings: map[string]any{
+			"defaultTemplate":      "default",
+			"defaultHarnessConfig": "claude",
+			"defaultModel":         "large",
+		},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "default", Name: "default", Path: "templates/default"},
+		},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{
+			{Slug: "claude", Name: "claude", Path: "harness-configs/claude"},
+		},
+		PreStartHook: &projectbundle.PreStartHookEntry{
+			Slug: "setup", Name: "Setup", Path: "hooks/pre-start/setup.sh",
+		},
+		Requirements: &projectbundle.Requirements{
+			MinScionVersion:      "v99.0.0",
+			GlobalTemplates:      []string{"missing-global-tmpl"},
+			GlobalHarnessConfigs: []string{"present-global-hc"},
+			Profiles:             []string{"vertex"},
+			Integrations:         []string{"slack"},
+		},
+	}
+	files := []projectbundle.FileContent{
+		{Path: "templates/default/scion-agent.yaml", Data: []byte("harness: claude\nimage: ghcr.io/example/img:v1\nmcp_servers:\n  fs:\n    command: mcp-fs\n"), Mode: 0o644},
+		{Path: "templates/default/system-prompt.md", Data: []byte("Be helpful.\n"), Mode: 0o644},
+		{Path: "harness-configs/claude/config.yaml", Data: []byte("harness: claude\nenv_template:\n  FOO: bar\n"), Mode: 0o644},
+		{Path: "hooks/pre-start/setup.sh", Data: []byte("#!/bin/sh\necho setup\n"), Mode: 0o755},
+	}
+
+	var buf bytes.Buffer
+	if _, err := projectbundle.Write(&buf, m, files, projectbundle.HostedLimits()); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	hostedFacts := TargetFacts{
+		Hosted:                   true,
+		ScionVersion:             "v0.50.0",
+		GlobalTemplateSlugs:      map[string]bool{"default": true},
+		GlobalHarnessConfigSlugs: map[string]bool{"claude": true, "present-global-hc": true},
+		KnownProfiles:            map[string]bool{"default": true},
+		ConfiguredIntegrations:   map[string]bool{},
+	}
+
+	// 1. Unresolved conflicts + executable acks + requirements + preview transparency.
+	plan, err := Plan(b, ImportRequest{DryRun: true}, hostedFacts)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Conflicts) != 2 {
+		t.Fatalf("expected 2 conflicts (template/default, harness-config/claude), got %+v", plan.Conflicts)
+	}
+	ackKinds := make(map[string]bool)
+	for _, a := range plan.Acknowledgements {
+		ackKinds[a.Kind] = true
+	}
+	for _, want := range []string{"pre_start_hook", "mcp_servers", "image", "instructions", "env_template"} {
+		if !ackKinds[want] {
+			t.Errorf("expected acknowledgement kind %q, got %+v", want, plan.Acknowledgements)
+		}
+	}
+	// Requirements evaluation (minScionVersion, missing-global-tmpl, vertex, slack; present-global-hc is satisfied).
+	reqKeys := make(map[string]bool)
+	for _, ci := range plan.Checklist {
+		if ci.Kind == "requirement" {
+			reqKeys[ci.Key] = true
+		}
+	}
+	for _, want := range []string{"minScionVersion:v99.0.0", "globalTemplate:missing-global-tmpl", "profile:vertex", "integration:slack"} {
+		if !reqKeys[want] {
+			t.Errorf("expected requirement checklist key %q, got %+v", want, plan.Checklist)
+		}
+	}
+	if reqKeys["globalHarnessConfig:present-global-hc"] {
+		t.Errorf("did not expect satisfied requirement present-global-hc in checklist")
+	}
+	// Preview transparency: Project and Settings serialize in JSON.
+	rawPlan, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	if !strings.Contains(string(rawPlan), "https://github.com/example/repo.git") || !strings.Contains(string(rawPlan), `"defaultModel":"large"`) {
+		t.Fatalf("expected project workspace and settings in plan JSON, got %s", string(rawPlan))
+	}
+
+	// 2. Resolutions: rename template/default -> default-2, skip harness-config/claude.
+	resolved, err := Plan(b, ImportRequest{
+		Resolutions: map[string]string{
+			"template/default":      "rename:default-2",
+			"harness-config/claude": "skip",
+		},
+	}, hostedFacts)
+	if err != nil {
+		t.Fatalf("Plan with resolutions: %v", err)
+	}
+	if len(resolved.Conflicts) != 0 {
+		t.Fatalf("expected conflicts resolved, got %+v", resolved.Conflicts)
+	}
+	if len(resolved.Templates) != 1 || resolved.Templates[0].Entry.Slug != "default-2" || resolved.Templates[0].Entry.Path != "templates/default" {
+		t.Fatalf("unexpected renamed template: %+v", resolved.Templates)
+	}
+	if resolved.Settings["defaultTemplate"] != "default-2" {
+		t.Fatalf("expected settings.defaultTemplate rewritten to default-2, got %+v", resolved.Settings)
+	}
+	if _, ok := resolved.Settings["defaultHarnessConfig"]; ok {
+		t.Fatalf("expected settings.defaultHarnessConfig cleared when skipped, got %+v", resolved.Settings)
+	}
+	if len(resolved.HarnessConfigs) != 0 {
+		t.Fatalf("expected harness-config/claude skipped, got %+v", resolved.HarnessConfigs)
+	}
+
+	// 3. Invalid resolution produces PlanViolation.
+	badRes, err := Plan(b, ImportRequest{
+		Resolutions: map[string]string{"template/default": "overwrite"},
+	}, hostedFacts)
+	if err != nil {
+		t.Fatalf("Plan with invalid resolution: %v", err)
+	}
+	if len(badRes.Violations) == 0 {
+		t.Fatalf("expected violation for invalid resolution")
+	}
+
+	// 4. Deselecting all executable items clears Acknowledgements.
+	cleanPlan, err := Plan(b, ImportRequest{
+		Selection: &Selection{Exclude: []string{"template/default", "harness-config/claude", "hook/setup"}},
+	}, hostedFacts)
+	if err != nil {
+		t.Fatalf("Plan with excluded executable items: %v", err)
+	}
+	if len(cleanPlan.Acknowledgements) != 0 {
+		t.Fatalf("expected no acknowledgements when executable items deselected, got %+v", cleanPlan.Acknowledgements)
+	}
+
+	// 5. Workstation Hub reports shadowing as warning rather than conflict.
+	wsFacts := hostedFacts
+	wsFacts.Hosted = false
+	wsPlan, err := Plan(b, ImportRequest{}, wsFacts)
+	if err != nil {
+		t.Fatalf("Plan workstation: %v", err)
+	}
+	if len(wsPlan.Conflicts) != 0 {
+		t.Fatalf("expected no conflicts on workstation Hub, got %+v", wsPlan.Conflicts)
+	}
+}

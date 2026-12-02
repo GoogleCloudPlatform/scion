@@ -150,6 +150,9 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 	}
 
 	req.ExpectedDigest = plan.Digest
+	if len(plan.Acknowledgements) > 0 {
+		req.AcknowledgeExecutableContent = true
+	}
 	resp, err := projects.Import(ctx, req, bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("failed to import project: %w", err)
