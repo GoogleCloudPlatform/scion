@@ -4082,6 +4082,12 @@ type Message struct {
 	// ReactionEvent describes a TypeReaction row (ptone/scion#1039).
 	// Filled on read routes only. Never persisted.
 	ReactionEvent *ReactionEventView `json:"reactionEvent,omitempty"`
+
+	// EditedAt is the timestamp when the message was last edited (from
+	// webchat_message_ext). Filled on canonical read routes only so callers
+	// (including agents comparing reactedAt with editedAt, design §3.1 D6)
+	// can tell whether a message was edited. Never persisted.
+	EditedAt *time.Time `json:"editedAt,omitempty"`
 }
 
 // MessageReactions summarises reactions on a message (ptone/scion#1039).

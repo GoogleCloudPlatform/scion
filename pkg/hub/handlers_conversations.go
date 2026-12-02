@@ -429,6 +429,10 @@ func (s *Server) handleConversationRoutes(w http.ResponseWriter, r *http.Request
 				s.handleDownloadConversationMessageAttachment(w, r, id, messageID, attID)
 				return
 			}
+			if sub == "reactions" && messageID != "" {
+				s.handleGetConversationMessageReactions(w, r, id, messageID)
+				return
+			}
 			if emojiSeg, ok := strings.CutPrefix(sub, "reactions/"); ok && messageID != "" && emojiSeg != "" && !strings.Contains(emojiSeg, "/") {
 				s.handleConversationMessageReaction(w, r, id, messageID, emojiSeg)
 				return
@@ -619,11 +623,49 @@ func (s *Server) handleConvListMessages(w http.ResponseWriter, r *http.Request, 
 	// Populate readable artifact-backed attachments (ptone/scion#9579) and
 	// deferred attachment notices (ptone/scion#4596, D15) in one pass.
 	s.noteMessageAttachments(ctx, result.Items)
+	// Populate editedAt from webchat_message_ext for edited messages so callers
+	// (including agents comparing reactedAt with editedAt, design §3.1 D6) see it.
+	s.noteMessageEditedAt(ctx, result.Items)
 	// Populate emoji reaction summaries and reaction-event metadata when
 	// web.chat_reactions is enabled (ptone/scion#1039).
 	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), result.Items)
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// noteMessageEditedAt populates EditedAt on canonical read responses from
+// webchat_message_ext so edited messages expose editedAt just as web chat
+// history does (design §3.1 D6).
+func (s *Server) noteMessageEditedAt(ctx context.Context, items []store.Message) {
+	if len(items) == 0 {
+		return
+	}
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	if wcs == nil {
+		return
+	}
+	msgIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.ID != "" {
+			msgIDs = append(msgIDs, item.ID)
+		}
+	}
+	if len(msgIDs) == 0 {
+		return
+	}
+	exts, err := wcs.GetMessageExts(ctx, msgIDs)
+	if err != nil {
+		slog.WarnContext(ctx, "noteMessageEditedAt: load message extensions failed", "error", err)
+		return
+	}
+	for i := range items {
+		if ext := exts[items[i].ID]; ext != nil && ext.EditedAt != nil {
+			edited := *ext.EditedAt
+			items[i].EditedAt = &edited
+		}
+	}
 }
 
 // authorizeConversationMessageRead authorizes a caller to read messageID in
@@ -709,6 +751,7 @@ func (s *Server) handleGetConversationMessage(w http.ResponseWriter, r *http.Req
 
 	items := []store.Message{*msg}
 	s.noteMessageAttachments(ctx, items)
+	s.noteMessageEditedAt(ctx, items)
 	s.noteMessageReactions(ctx, GetIdentityFromContext(ctx), items)
 	*msg = items[0]
 

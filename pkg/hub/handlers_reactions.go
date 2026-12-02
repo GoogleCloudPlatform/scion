@@ -61,8 +61,8 @@ func isReactionRowType(t string) bool {
 //   - PUT    /api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}
 //   - DELETE /api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}
 //
-// Gated behind web.chat_reactions. In P1a, only human principals may react;
-// agent reactors and push notices are added in P4.
+// Gated behind web.chat_reactions. Both human and agent principals may react
+// (design §3.1 D2). Push notices are added in P4b.
 func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *http.Request, conversationID, messageID, emojiSeg string) {
 	var op store.ReactionOp
 	switch r.Method {
@@ -82,9 +82,9 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 	}
 
 	ctx := r.Context()
-	// P1a: human actors only (agent actors are P4).
+	agentIdent := GetAgentIdentityFromContext(ctx)
 	user := GetUserIdentityFromContext(ctx)
-	if user == nil || GetAgentIdentityFromContext(ctx) != nil {
+	if agentIdent == nil && user == nil {
 		Forbidden(w)
 		return
 	}
@@ -93,7 +93,20 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		return
 	}
 
-	if !s.enforceReactionWriteRateLimit(w, "user", user.ID()) {
+	var agent *store.Agent
+	if agentIdent != nil {
+		var err error
+		agent, err = s.store.GetAgent(ctx, agentIdent.ID())
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				Forbidden(w)
+				return
+			}
+			writeErrorFromErr(w, err, "Message")
+			return
+		}
+	}
+	if user != nil && !s.enforceReactionWriteRateLimit(w, "user", user.ID()) {
 		return
 	}
 
@@ -125,37 +138,76 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 	)
 	switch conv.Kind {
 	case "direct":
-		if !authorizeDMRead(conv, "user", user.ID()) {
-			NotFound(w, "Message")
-			return
-		}
-		if cls == inboxCredentialToken && !(&conversationLifecycle{s: s}).authorizeTokenConversationWrite(w, r, token, conv) {
-			return
+		if agent != nil {
+			if !authorizeDMRead(conv, "agent", agent.ID) {
+				NotFound(w, "Message")
+				return
+			}
+			if serr := s.authorizeAgentDMPeer(ctx, agentIdent, agent, conv.ExternalRef); serr != nil {
+				serr.write(w)
+				return
+			}
+		} else {
+			if !authorizeDMRead(conv, "user", user.ID()) {
+				NotFound(w, "Message")
+				return
+			}
+			if serr := s.authorizeDMPeer(ctx, user, conv.ExternalRef); serr != nil {
+				serr.write(w)
+				return
+			}
+			if cls == inboxCredentialToken && !(&conversationLifecycle{s: s}).authorizeTokenConversationWrite(w, r, token, conv) {
+				return
+			}
 		}
 		conversationKey = conv.ExternalRef
 		if conv.ProjectID != nil {
 			projectID = *conv.ProjectID
 		}
 	case "group":
-		if conv.ProjectID == nil || *conv.ProjectID == "" {
-			NotFound(w, "Message")
-			return
+		if agent != nil {
+			if readErr := s.checkGroupConversationAccess(ctx, agentIdent, conv, ActionRead); readErr != nil {
+				var denial *convReadDenial
+				if errors.As(readErr, &denial) && denial.storeErr != nil {
+					writeErrorFromErr(w, denial.storeErr, "Message")
+					return
+				}
+				NotFound(w, "Message")
+				return
+			}
+			access, policyErr := s.agentThreadPostPolicy(ctx, agent, conv.ID)
+			if policyErr != nil {
+				writeErrorFromErr(w, policyErr, "Message")
+				return
+			}
+			if !access.Can(ChatActionReact) {
+				writeGroupModeDenied(w, access.postDenial.Reason, agent.MessageMode)
+				return
+			}
+			if conv.ProjectID != nil {
+				projectID = *conv.ProjectID
+			}
+		} else {
+			if conv.ProjectID == nil || *conv.ProjectID == "" {
+				NotFound(w, "Message")
+				return
+			}
+			project, projErr := s.store.GetProject(ctx, *conv.ProjectID)
+			if projErr != nil {
+				NotFound(w, "Message")
+				return
+			}
+			if cls == inboxCredentialToken && !s.authorizeChatTokenProject(w, r, token, permInboxWrite, project.ID, chatRefuseForbidden) {
+				return
+			}
+			if !s.requireChatThreadAction(w, r, user, chatThreadRef{
+				Project:        project,
+				ConversationID: conv.ID,
+			}, "Message", ChatActionReact) {
+				return
+			}
+			projectID = project.ID
 		}
-		project, projErr := s.store.GetProject(ctx, *conv.ProjectID)
-		if projErr != nil {
-			NotFound(w, "Message")
-			return
-		}
-		if cls == inboxCredentialToken && !s.authorizeChatTokenProject(w, r, token, permInboxWrite, project.ID, chatRefuseForbidden) {
-			return
-		}
-		if !s.requireChatThreadAction(w, r, user, chatThreadRef{
-			Project:        project,
-			ConversationID: conv.ID,
-		}, "Message", ChatActionReact) {
-			return
-		}
-		projectID = project.ID
 		if _, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); parseErr == nil && topicID != "" {
 			conversationKey = topicID
 		} else {
@@ -181,6 +233,11 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 	if targetMsg == nil || targetMsg.ConversationID != conv.ID {
 		NotFound(w, "Message")
 		return
+	}
+	if agent != nil && conv.Kind == "direct" {
+		if !s.enforceCrossProjectReadGate(w, r, conv, targetMsg) {
+			return
+		}
 	}
 	s.mu.RLock()
 	wcs := s.webChatStore
@@ -226,16 +283,44 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		return
 	}
 
-	actorRef := "user:" + user.Email()
-	if user.Email() == "" {
-		actorRef = "user:" + user.ID()
-	}
-	displayActor := user.DisplayName()
-	if displayActor == "" {
-		displayActor = user.Email()
-	}
-	if displayActor == "" {
-		displayActor = actorRef
+	var (
+		actor        store.ReactionActor
+		displayActor string
+	)
+	if agent != nil {
+		agentSnap := agent.Slug
+		if agentSnap == "" {
+			agentSnap = agent.Name
+		}
+		if agentSnap == "" {
+			agentSnap = agent.ID
+		}
+		actor = store.ReactionActor{
+			Kind: "agent",
+			ID:   agent.ID,
+			Ref:  "agent:" + agentSnap,
+		}
+		displayActor = agent.Name
+		if displayActor == "" {
+			displayActor = agentSnap
+		}
+	} else {
+		actorRef := "user:" + user.Email()
+		if user.Email() == "" {
+			actorRef = "user:" + user.ID()
+		}
+		actor = store.ReactionActor{
+			Kind: "user",
+			ID:   user.ID(),
+			Ref:  actorRef,
+		}
+		displayActor = user.DisplayName()
+		if displayActor == "" {
+			displayActor = user.Email()
+		}
+		if displayActor == "" {
+			displayActor = actorRef
+		}
 	}
 	var historyBody string
 	if op == store.ReactionOpAdd {
@@ -252,12 +337,8 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		ProjectID:       projectID,
 		Emoji:           glyph,
 		EmojiName:       emojiName,
-		Actor: store.ReactionActor{
-			Kind: "user",
-			ID:   user.ID(),
-			Ref:  actorRef,
-		},
-		HistoryMsgBody: historyBody,
+		Actor:           actor,
+		HistoryMsgBody:  historyBody,
 	})
 	if err != nil {
 		switch {
@@ -303,6 +384,109 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		Pushed:           []reactionPushedEntry{},
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// authorizeAgentDMPeer mirrors authorizeDMPeer for an agent caller in a direct
+// conversation: refuses suspended or missing user peers, refuses agent callers
+// with MessageModeNone, and checks authorizeAgentMessage for agent peers.
+func (s *Server) authorizeAgentDMPeer(ctx context.Context, agentIdent AgentIdentity, agent *store.Agent, key string) *chatSendError {
+	kindA, idA, kindB, idB, err := messages.ParseDMKey(key)
+	if err != nil {
+		return chatSendBadRequest("invalid DM key format")
+	}
+	if canonical, cerr := messages.DMConversationKey(kindA, idA, kindB, idB); cerr != nil || canonical != key {
+		return chatSendBadRequest("invalid DM key format")
+	}
+	peerKind, peerID := kindA, idA
+	if kindA == "agent" && idA == agent.ID {
+		peerKind, peerID = kindB, idB
+	}
+
+	switch peerKind {
+	case "user":
+		peer, err := s.store.GetUser(ctx, peerID)
+		if err != nil || peer == nil {
+			if err == nil || errors.Is(err, store.ErrNotFound) {
+				return chatSendRefusedAsNotFound("Message")
+			}
+			slog.WarnContext(ctx, "reaction agent DM peer user lookup failed", "error", err)
+			return newChatSendError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Chat not available", nil)
+		}
+		if peer.Status == store.UserStatusSuspended {
+			return chatSendRefusedAsNotFound("Message")
+		}
+		if agent.MessageMode == store.MessageModeNone {
+			return chatSendMessageDenied("agent messaging is disabled", agent)
+		}
+		return nil
+	case "agent":
+		peerAgent, err := s.store.GetAgent(ctx, peerID)
+		if err != nil || peerAgent == nil {
+			if err == nil || errors.Is(err, store.ErrNotFound) {
+				return chatSendRefusedAsNotFound("Message")
+			}
+			slog.WarnContext(ctx, "reaction agent DM peer agent lookup failed", "error", err)
+			return newChatSendError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Chat not available", nil)
+		}
+		allowed, reason, _ := s.authorizeAgentMessage(ctx, agentIdent, peerAgent, false)
+		if !allowed {
+			return chatSendMessageDenied(reason, peerAgent)
+		}
+		return nil
+	default:
+		return chatSendRefusedAsNotFound("Message")
+	}
+}
+
+// handleGetConversationMessageReactions handles:
+//   - GET /api/v1/conversations/{id}/messages/{messageId}/reactions
+//
+// Returns the full, uncapped reaction breakdown (every actor per emoji with
+// reactedAt) for the target message. Gated behind web.chat_reactions; read
+// authorization uses authorizeConversationMessageRead.
+func (s *Server) handleGetConversationMessageReactions(w http.ResponseWriter, r *http.Request, conversationID, messageID string) {
+	if r.Method != http.MethodGet {
+		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+
+	if !s.experimentEnabled(experiments.ChatReactions) {
+		writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled,
+			"experiment_disabled: "+experiments.ChatReactions+" is off; chat reactions are not enabled on this hub", nil)
+		return
+	}
+
+	_, msg, ok := s.authorizeConversationMessageRead(w, r, conversationID, messageID)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	rs := messageReactionStoreFrom(wcs)
+	if rs == nil {
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Reactions are not available", nil)
+		return
+	}
+
+	var viewerKind, viewerID string
+	if identity := GetIdentityFromContext(ctx); identity != nil {
+		viewerKind = normalizeFeedPrincipalKind(identity.Type())
+		viewerID = identity.ID()
+	}
+
+	detail, err := rs.GetMessageReactionDetail(ctx, msg.ID, viewerKind, viewerID)
+	if err != nil {
+		writeErrorFromErr(w, err, "Message")
+		return
+	}
+	if detail.Items == nil {
+		detail.Items = []store.ReactionSummary{}
+	}
+	s.enrichReactionSummaries(ctx, []*store.MessageReactions{&detail})
+	writeJSON(w, http.StatusOK, detail)
 }
 
 // noteMessageReactions populates Reactions and ReactionEvent on read routes

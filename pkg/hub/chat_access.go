@@ -290,5 +290,5 @@ func (s *Server) agentThreadPostPolicy(ctx context.Context, agent *store.Agent, 
 	if !decision.Allowed {
 		return ChatAccess{postDenial: Decision{Allowed: false, Reason: decision.Reason}}, nil
 	}
-	return ChatAccess{Actions: []string{ChatActionPost}}, nil
+	return ChatAccess{Actions: []string{ChatActionPost, ChatActionReact}}, nil
 }

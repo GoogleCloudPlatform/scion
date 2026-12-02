@@ -983,3 +983,531 @@ func TestReactionsSSE_RoutingChangedSoftDeleteAndNoReactionRowEvents(t *testing.
 		"user." + f.bob.ID + ".chat.message.reactions",
 	}, dmClearSubjects, "DM soft-delete op=clear must fan out to both DM participants")
 }
+
+func TestChatReactions_AgentReactors(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+
+	reactPath := func(convID, msgID, emoji string) string {
+		return "/api/v1/conversations/" + convID + "/messages/" + msgID + "/reactions/" + url.PathEscape(emoji)
+	}
+	doAsAgent := func(ag *store.Agent, method, path string) *httptest.ResponseRecorder {
+		tok, err := f.srv.GenerateAgentToken(ag.ID, ag.ProjectID, nil, AgentRoleBaseline, nil)
+		require.NoError(t, err)
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Thread: agent with MessageModeProject in same project can PUT and DELETE.
+	projAgent := &store.Agent{
+		ID:          api.NewUUID(),
+		Slug:        "code-reviewer",
+		Name:        "Code Reviewer",
+		ProjectID:   f.project.ID,
+		OwnerID:     f.alice.ID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, projAgent))
+
+	rec := doAsAgent(projAgent, http.MethodPut, reactPath(f.conv.ID, f.targetID, "+1"))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var addResp reactionChangeResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &addResp))
+	assert.True(t, addResp.Changed)
+	require.Len(t, addResp.Reactions.Items, 1)
+	assert.Equal(t, "👍", addResp.Reactions.Items[0].Emoji)
+	assert.True(t, addResp.Reactions.Items[0].Mine)
+	require.Len(t, addResp.Reactions.Items[0].Actors, 1)
+	assert.Equal(t, "agent", addResp.Reactions.Items[0].Actors[0].Kind)
+	assert.Equal(t, projAgent.ID, addResp.Reactions.Items[0].Actors[0].ID)
+	assert.Equal(t, "Code Reviewer", addResp.Reactions.Items[0].Actors[0].Name)
+
+	// Verify stored history row uses agent:<slug> snapshot.
+	histMsg, err := f.s.GetMessage(ctx, addResp.HistoryMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, "agent:code-reviewer", histMsg.Sender)
+	assert.Equal(t, projAgent.ID, histMsg.SenderID)
+	assert.Equal(t, messages.TypeReaction, histMsg.Type)
+
+	// Agent removes its own reaction.
+	rec = doAsAgent(projAgent, http.MethodDelete, reactPath(f.conv.ID, f.targetID, "+1"))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var rmResp reactionChangeResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rmResp))
+	assert.True(t, rmResp.Changed)
+	assert.Empty(t, rmResp.Reactions.Items)
+
+	// 2. Thread: narrow-mode agent (MessageModeOwner) allowed only when active participant.
+	ownerAgentOut := &store.Agent{
+		ID:          api.NewUUID(),
+		Slug:        "owner-outsider",
+		Name:        "Owner Outsider",
+		ProjectID:   f.project.ID,
+		OwnerID:     f.alice.ID,
+		MessageMode: store.MessageModeOwner,
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, ownerAgentOut))
+	rec = doAsAgent(ownerAgentOut, http.MethodPut, reactPath(f.conv.ID, f.targetID, "eyes"))
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	ownerAgentIn := &store.Agent{
+		ID:          api.NewUUID(),
+		Slug:        "owner-member",
+		Name:        "Owner Member",
+		ProjectID:   f.project.ID,
+		OwnerID:     f.alice.ID,
+		MessageMode: store.MessageModeOwner,
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, ownerAgentIn))
+	require.NoError(t, f.s.AddConversationParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: f.conv.ID,
+		PrincipalKind:  "agent",
+		PrincipalID:    ownerAgentIn.ID,
+		JoinedAt:       time.Now().UTC(),
+	}))
+	rec = doAsAgent(ownerAgentIn, http.MethodPut, reactPath(f.conv.ID, f.targetID, "eyes"))
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 3. Thread: agent with MessageModeNone is refused (403); agent from another project gets 404.
+	noneAgent := &store.Agent{
+		ID:          api.NewUUID(),
+		Slug:        "none-agent",
+		Name:        "None Agent",
+		ProjectID:   f.project.ID,
+		OwnerID:     f.alice.ID,
+		MessageMode: store.MessageModeNone,
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, noneAgent))
+	rec = doAsAgent(noneAgent, http.MethodPut, reactPath(f.conv.ID, f.targetID, "rocket"))
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	otherProj := &store.Project{ID: api.NewUUID(), Name: "OtherProj", Slug: "other-proj-" + api.NewUUID()[:8]}
+	require.NoError(t, f.s.CreateProject(ctx, otherProj))
+	otherAgent := &store.Agent{
+		ID:          api.NewUUID(),
+		Slug:        "other-proj-agent",
+		Name:        "Other Proj Agent",
+		ProjectID:   otherProj.ID,
+		OwnerID:     f.alice.ID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, otherAgent))
+	rec = doAsAgent(otherAgent, http.MethodPut, reactPath(f.conv.ID, f.targetID, "rocket"))
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+
+	// 4. DM: canonical agent participant can PUT and DELETE; non-participant agent gets 404.
+	dmKey, err := messages.DMConversationKey("user", f.alice.ID, "agent", projAgent.ID)
+	require.NoError(t, err)
+	dmConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		ProjectID:   &f.project.ID,
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: dmKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConv))
+	dmMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      dmKey,
+		Msg:            "hey reviewer",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: dmConv.ID,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, dmMsg))
+
+	rec = doAsAgent(projAgent, http.MethodPut, reactPath(dmConv.ID, dmMsg.ID, "white_check_mark"))
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = doAsAgent(projAgent, http.MethodDelete, reactPath(dmConv.ID, dmMsg.ID, "white_check_mark"))
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Non-participant agent in same project gets 404 on DM.
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rec = doAsAgent(ownerAgentIn, method, reactPath(dmConv.ID, dmMsg.ID, "white_check_mark"))
+		assert.Equal(t, http.StatusNotFound, rec.Code, "%s: %s", method, rec.Body.String())
+	}
+
+	// 5. DM peer authorization (P1 security audit):
+	// (a) Downgraded/read-only human member (f.viewer) in a DM with projAgent cannot react.
+	viewerDMKey, err := messages.DMConversationKey("user", f.viewer.ID, "agent", projAgent.ID)
+	require.NoError(t, err)
+	viewerDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		ProjectID:   &f.project.ID,
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: viewerDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, viewerDMConv))
+	viewerDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + projAgent.Slug,
+		SenderID:       projAgent.ID,
+		Recipient:      viewerDMKey,
+		Msg:            "hi viewer",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: viewerDMConv.ID,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, viewerDMMsg))
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rec = doRequestAsUser(t, f.srv, f.viewer, method, reactPath(viewerDMConv.ID, viewerDMMsg.ID, "eyes"), nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "read-only viewer DM %s: %s", method, rec.Body.String())
+	}
+
+	// (b) Suspended peer user in a DM: both user and agent reactors are refused.
+	suspendedUser := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "suspended@test.com",
+		DisplayName: "Suspended User",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusSuspended,
+		Created:     time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateUser(ctx, suspendedUser))
+
+	suspUserDMKey, err := messages.DMConversationKey("user", f.alice.ID, "user", suspendedUser.ID)
+	require.NoError(t, err)
+	suspUserDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: suspUserDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, suspUserDMConv))
+	suspUserDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      "00000000-0000-0000-0000-000000000000",
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      suspUserDMKey,
+		Msg:            "hi suspended",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: suspUserDMConv.ID,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, suspUserDMMsg))
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rec = doRequestAsUser(t, f.srv, f.alice, method, reactPath(suspUserDMConv.ID, suspUserDMMsg.ID, "+1"), nil)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "user DM to suspended peer %s: %s", method, rec.Body.String())
+	}
+
+	suspAgentDMKey, err := messages.DMConversationKey("agent", projAgent.ID, "user", suspendedUser.ID)
+	require.NoError(t, err)
+	suspAgentDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		ProjectID:   &f.project.ID,
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: suspAgentDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, suspAgentDMConv))
+	suspAgentDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + suspendedUser.Email,
+		SenderID:       suspendedUser.ID,
+		Recipient:      suspAgentDMKey,
+		Msg:            "hi agent",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: suspAgentDMConv.ID,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, suspAgentDMMsg))
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rec = doAsAgent(projAgent, method, reactPath(suspAgentDMConv.ID, suspAgentDMMsg.ID, "+1"))
+		assert.Equal(t, http.StatusNotFound, rec.Code, "agent DM to suspended peer %s: %s", method, rec.Body.String())
+	}
+
+	// (c) Agent with MessageModeNone in an agent-user DM is refused (403).
+	noneDMKey, err := messages.DMConversationKey("user", f.alice.ID, "agent", noneAgent.ID)
+	require.NoError(t, err)
+	noneDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		ProjectID:   &f.project.ID,
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: noneDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, noneDMConv))
+	noneDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      noneDMKey,
+		Msg:            "hi none agent",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: noneDMConv.ID,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, noneDMMsg))
+	rec = doAsAgent(noneAgent, http.MethodPut, reactPath(noneDMConv.ID, noneDMMsg.ID, "+1"))
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+}
+
+func TestChatReactions_GetDetailRoute(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+
+	detailPath := "/api/v1/conversations/" + f.conv.ID + "/messages/" + f.targetID + "/reactions"
+	reactPath := func(emoji string) string {
+		return detailPath + "/" + url.PathEscape(emoji)
+	}
+
+	// Experiment off -> 404 experiment_disabled, unsupported method -> 405.
+	setChatReactionsExperiment(t, f.srv, false)
+	rec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet, detailPath, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "experiment_disabled")
+
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPost, detailPath, nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code, rec.Body.String())
+
+	// Enable experiment.
+	setChatReactionsExperiment(t, f.srv, true)
+
+	// Empty message returns rev=0, items=[].
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodGet, detailPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var emptyDetail store.MessageReactions
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &emptyDetail))
+	assert.Equal(t, int64(0), emptyDetail.Rev)
+	assert.NotNil(t, emptyDetail.Items)
+	assert.Empty(t, emptyDetail.Items)
+
+	// Add 12 distinct actors (1 user + 11 agents) on the same emoji to verify
+	// GET detail returns all 12 actors uncapped (whereas summary caps at 10).
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath("+1"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var lastAgent *store.Agent
+	for i := 0; i < 11; i++ {
+		ag := &store.Agent{
+			ID:          api.NewUUID(),
+			Slug:        fmt.Sprintf("detail-agent-%02d", i),
+			Name:        fmt.Sprintf("Detail Agent %02d", i),
+			ProjectID:   f.project.ID,
+			OwnerID:     f.alice.ID,
+			MessageMode: store.MessageModeProject,
+		}
+		require.NoError(t, f.s.CreateAgent(ctx, ag))
+		tok, err := f.srv.GenerateAgentToken(ag.ID, ag.ProjectID, nil, AgentRoleBaseline, nil)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPut, reactPath("+1"), nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		lastAgent = ag
+	}
+
+	// User alice gets all 12 actors with mine=true and non-zero reactedAt.
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodGet, detailPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var detail store.MessageReactions
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &detail))
+	assert.Equal(t, int64(12), detail.Rev)
+	require.Len(t, detail.Items, 1)
+	assert.Equal(t, "👍", detail.Items[0].Emoji)
+	assert.Equal(t, "+1", detail.Items[0].Name)
+	assert.Equal(t, 12, detail.Items[0].Count)
+	assert.True(t, detail.Items[0].Mine)
+	require.Len(t, detail.Items[0].Actors, 12)
+	for _, a := range detail.Items[0].Actors {
+		assert.False(t, a.ReactedAt.IsZero(), "actor %s missing reactedAt", a.ID)
+		assert.NotEmpty(t, a.Name)
+	}
+
+	// Read-only viewer can read detail (mine=false).
+	rec = doRequestAsUser(t, f.srv, f.viewer, http.MethodGet, detailPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var viewerDetail store.MessageReactions
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &viewerDetail))
+	require.Len(t, viewerDetail.Items, 1)
+	assert.False(t, viewerDetail.Items[0].Mine)
+	assert.Len(t, viewerDetail.Items[0].Actors, 12)
+
+	// Agent caller can read detail (mine=true for lastAgent).
+	agTok, err := f.srv.GenerateAgentToken(lastAgent.ID, lastAgent.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+	agReq := httptest.NewRequest(http.MethodGet, detailPath, nil)
+	agReq.Header.Set("Authorization", "Bearer "+agTok)
+	rec = httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(rec, agReq)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var agDetail store.MessageReactions
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &agDetail))
+	require.Len(t, agDetail.Items, 1)
+	assert.True(t, agDetail.Items[0].Mine)
+
+	// Outsider is refused (403).
+	rec = doRequestAsUser(t, f.srv, f.bob, http.MethodGet, detailPath, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	// Scoped UATs: inbox:read on matching project succeeds; missing inbox:read or wrong project -> 403.
+	otherProj := &store.Project{ID: api.NewUUID(), Name: "OtherDetail", Slug: "other-detail-" + api.NewUUID()[:8]}
+	require.NoError(t, f.s.CreateProject(ctx, otherProj))
+	doAsUAT := func(projID string, scopes []string) *httptest.ResponseRecorder {
+		tok := mintHubConfigToken(t, f.srv, f.alice.ID, projectBoundary(projID), scopes...)
+		req := httptest.NewRequest(http.MethodGet, detailPath, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(w, req)
+		return w
+	}
+	assert.Equal(t, http.StatusOK, doAsUAT(f.project.ID, []string{"inbox:read", "project:read"}).Code)
+	assert.Equal(t, http.StatusForbidden, doAsUAT(f.project.ID, []string{"project:read"}).Code)
+	assert.Equal(t, http.StatusForbidden, doAsUAT(otherProj.ID, []string{"inbox:read", "project:read"}).Code)
+}
+
+func TestChatReactions_AgentEditLockHazard(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+
+	// Target message was sent by alice. Create an agent and have it react to
+	// alice's message — this mints a TypeReaction row with Sender="agent:...".
+	ag := &store.Agent{
+		ID:          api.NewUUID(),
+		Slug:        "lock-check-agent",
+		Name:        "Lock Check Agent",
+		ProjectID:   f.project.ID,
+		OwnerID:     f.alice.ID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, ag))
+	tok, err := f.srv.GenerateAgentToken(ag.ID, ag.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+
+	reactReq := httptest.NewRequest(http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+f.targetID+"/reactions/+1", nil)
+	reactReq.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(rec, reactReq)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	targetMsg, err := f.s.GetMessage(ctx, f.targetID)
+	require.NoError(t, err)
+
+	// Agent's reaction history row must NOT trigger hasAgentReplyAfter.
+	assert.False(t, hasAgentReplyAfter(ctx, f.s, f.conv.ID, targetMsg.CreatedAt),
+		"agent reaction history row must not lock human message edits")
+
+	// Also verify a TypeReactionNotice row from an agent does not trigger it.
+	noticeMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + ag.Slug,
+		SenderID:       ag.ID,
+		Recipient:      "agent:" + ag.Slug,
+		RecipientID:    ag.ID,
+		Msg:            "notice",
+		Type:           messages.TypeReactionNotice,
+		DispatchState:  store.MessageDispatchPending,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		CreatedAt:      targetMsg.CreatedAt.Add(2 * time.Second),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, noticeMsg))
+	assert.False(t, hasAgentReplyAfter(ctx, f.s, f.conv.ID, targetMsg.CreatedAt),
+		"agent reaction-notice row must not lock human message edits")
+
+	// Human can still edit the message via chat-v2 PATCH.
+	editRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPatch,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+f.targetID,
+		map[string]string{"content": "edited after agent reaction"})
+	require.Equal(t, http.StatusOK, editRec.Code, editRec.Body.String())
+
+	// recentThreadPosters must also ignore the agent's reaction/notice rows.
+	agentSlug, _, agentLast, err := f.srv.recentThreadPosters(ctx, f.topicID, f.alice.ID)
+	require.NoError(t, err)
+	assert.Empty(t, agentSlug)
+	assert.False(t, agentLast)
+
+	// Once the agent sends an actual chat reply after the message, hasAgentReplyAfter returns true.
+	replyMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + ag.Slug,
+		SenderID:       ag.ID,
+		Recipient:      "thread:" + f.topicID,
+		Msg:            "real agent reply",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		CreatedAt:      targetMsg.CreatedAt.Add(5 * time.Second),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, replyMsg))
+	assert.True(t, hasAgentReplyAfter(ctx, f.s, f.conv.ID, targetMsg.CreatedAt),
+		"real agent chat reply must lock human message edits")
+}
+
+func TestChatReactions_CanonicalEditedAt(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+
+	// Create a second, unedited message in the same conversation.
+	uneditedID := api.NewUUID()
+	require.NoError(t, f.s.CreateMessage(ctx, &store.Message{
+		ID:             uneditedID,
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "thread:" + f.topicID,
+		Msg:            "unedited message",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+	}))
+
+	// Edit f.targetID via the chat-v2 edit endpoint.
+	editRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPatch,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+f.targetID,
+		map[string]string{"content": "updated plan"})
+	require.Equal(t, http.StatusOK, editRec.Code, editRec.Body.String())
+
+	// Canonical single-message GET exposes editedAt on the edited message and omits it on the unedited one.
+	rec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+f.targetID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var gotEdited store.Message
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotEdited))
+	require.NotNil(t, gotEdited.EditedAt, "edited message must expose editedAt on canonical get")
+	assert.False(t, gotEdited.EditedAt.IsZero())
+
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+uneditedID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var gotUnedited store.Message
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUnedited))
+	assert.Nil(t, gotUnedited.EditedAt, "unedited message must omit editedAt")
+
+	// Canonical list GET exposes editedAt on the edited message and omits it on the unedited one.
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
+		"/api/v1/conversations/"+f.conv.ID+"/messages", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var listResp store.ListResult[store.Message]
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	byID := make(map[string]store.Message, len(listResp.Items))
+	for _, m := range listResp.Items {
+		byID[m.ID] = m
+	}
+	require.NotNil(t, byID[f.targetID].EditedAt, "edited message must expose editedAt on canonical list")
+	assert.Nil(t, byID[uneditedID].EditedAt, "unedited message must omit editedAt on canonical list")
+}
