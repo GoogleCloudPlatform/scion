@@ -68,17 +68,26 @@ func TestStartBackgroundServices_ConcurrentWithCleanupResources(t *testing.T) {
 		t.Fatal("StartBackgroundServices and CleanupResources did not both return (lock ordering)")
 	}
 
-	// If CleanupResources ran first, cleanupStarted prevented
-	// StartBackgroundServices from installing a scheduler (ptone/scion#3996),
-	// so sched is nil. If StartBackgroundServices installed one before the
-	// snapshot, CleanupResources already stopped it; Stop is idempotent.
-	cancel()
+	// After both goroutines return, enforce the post-race invariant
+	// (ptone/scion#3996): either StartBackgroundServices installed a scheduler
+	// before CleanupResources snapshotted (in which case CleanupResources has
+	// already closed sched.stopCh), or CleanupResources set cleanupStarted
+	// first and StartBackgroundServices installed nothing.
 	srv.mu.RLock()
 	sched := srv.scheduler
+	cleanupStarted := srv.cleanupStarted
 	srv.mu.RUnlock()
 	if sched != nil {
-		sched.Stop()
+		defer sched.Stop()
+		select {
+		case <-sched.stopCh:
+		default:
+			t.Fatal("StartBackgroundServices installed a scheduler that CleanupResources did not stop")
+		}
+	} else if !cleanupStarted {
+		t.Fatal("StartBackgroundServices did not set scheduler even though cleanupStarted is false")
 	}
+	cancel()
 }
 
 // TestSetLocalImageChecker_ConcurrentWithGetImageManager covers the runtime
