@@ -501,7 +501,7 @@ func (s *Server) authorizeAgentDMPeer(ctx context.Context, agentIdent AgentIdent
 			return chatSendRefusedAsNotFound("Message")
 		}
 		if agent.MessageMode == store.MessageModeNone {
-			return chatSendMessageDenied("agent messaging is disabled", agent)
+			return agentReactionMessageDenied("agent messaging is disabled", agent, nil)
 		}
 		return nil
 	case "agent":
@@ -515,12 +515,25 @@ func (s *Server) authorizeAgentDMPeer(ctx context.Context, agentIdent AgentIdent
 		}
 		allowed, reason, _ := s.authorizeAgentMessage(ctx, agentIdent, peerAgent, false)
 		if !allowed {
-			return chatSendMessageDenied(reason, peerAgent)
+			return agentReactionMessageDenied(reason, agent, peerAgent)
 		}
 		return nil
 	default:
 		return chatSendRefusedAsNotFound("Message")
 	}
+}
+
+func agentReactionMessageDenied(reason string, senderAgent, peerAgent *store.Agent) *chatSendError {
+	details := map[string]interface{}{
+		"reason": mapReasonToCode(reason),
+	}
+	if senderAgent != nil {
+		details["senderMode"] = senderAgent.MessageMode
+	}
+	if peerAgent != nil {
+		details["recipientMode"] = peerAgent.MessageMode
+	}
+	return newChatSendError(http.StatusForbidden, ErrCodeMessageDenied, "Message delivery denied", details)
 }
 
 // handleGetConversationMessageReactions handles:

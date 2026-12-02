@@ -32,7 +32,8 @@ import (
 func TestFormatReactionHistoryLine(t *testing.T) {
 	addMsg := &store.Message{
 		Type:   messages.TypeReaction,
-		Sender: "user:alice",
+		Sender: "user:alice@example.com",
+		Msg:    "alice reacted 👍 (+1)",
 		ReactionEvent: &store.ReactionEventView{
 			Op:              "add",
 			Emoji:           "👍",
@@ -50,6 +51,7 @@ func TestFormatReactionHistoryLine(t *testing.T) {
 	rmMsg := &store.Message{
 		Type:   messages.TypeReaction,
 		Sender: "agent:code-reviewer",
+		Msg:    "Code Reviewer removed 👀 (eyes)",
 		ReactionEvent: &store.ReactionEventView{
 			Op:              "remove",
 			Emoji:           "👀",
@@ -142,7 +144,7 @@ func TestConversationMessages_ReactionRenderingAndJSON(t *testing.T) {
 		},
 		{
 			ID:        "2b3c4d5e-0000-0000-0000-000000000002",
-			Sender:    "user:alice",
+			Sender:    "user:alice@example.com",
 			Recipient: "thread:general",
 			Msg:       "Alice reacted 👍 (+1)",
 			Type:      messages.TypeReaction,
@@ -162,13 +164,13 @@ func TestConversationMessages_ReactionRenderingAndJSON(t *testing.T) {
 	require.NoError(t, writeConversationMessagesTable(&tableBuf, items, func(id string) string { return id }, true))
 	tableOut := tableBuf.String()
 	assert.Contains(t, tableOut, "reactions: 👍 1 (alice)")
-	assert.Contains(t, tableOut, `[reaction] alice 👍 (+1) on code-reviewer's message 1a2b3c4d… "Plan: migrate the database"`)
+	assert.Contains(t, tableOut, `[reaction] Alice 👍 (+1) on code-reviewer's message 1a2b3c4d… "Plan: migrate the database"`)
 
 	var fullBuf bytes.Buffer
 	require.NoError(t, writeConversationMessagesFull(&fullBuf, items, func(id string) string { return id }))
 	fullOut := fullBuf.String()
 	assert.Contains(t, fullOut, "  reactions: 👍 1 (alice)")
-	assert.Contains(t, fullOut, `[reaction] alice 👍 (+1) on code-reviewer's message 1a2b3c4d… "Plan: migrate the database"`)
+	assert.Contains(t, fullOut, `[reaction] Alice 👍 (+1) on code-reviewer's message 1a2b3c4d… "Plan: migrate the database"`)
 
 	var getBuf bytes.Buffer
 	require.NoError(t, writeGetMessageText(context.Background(), nil, &getBuf, &items[0]))
@@ -180,7 +182,7 @@ func TestConversationMessages_ReactionRenderingAndJSON(t *testing.T) {
 	var getReactBuf bytes.Buffer
 	require.NoError(t, writeGetMessageText(context.Background(), nil, &getReactBuf, &items[1]))
 	assert.Contains(t, getReactBuf.String(), "REACTION")
-	assert.Contains(t, getReactBuf.String(), `[reaction] alice 👍 (+1)`)
+	assert.Contains(t, getReactBuf.String(), `[reaction] Alice 👍 (+1)`)
 
 	var watchBuf bytes.Buffer
 	require.NoError(t, writeWatchEventPlain(&watchBuf, hubclient.WatchEvent{
@@ -193,7 +195,7 @@ func TestConversationMessages_ReactionRenderingAndJSON(t *testing.T) {
 	}))
 	watchOut := watchBuf.String()
 	assert.Contains(t, watchOut, "  reactions: 👍 1 (alice)")
-	assert.Contains(t, watchOut, `[reaction] alice 👍 (+1) on code-reviewer's message 1a2b3c4d… "Plan: migrate the database"`)
+	assert.Contains(t, watchOut, `[reaction] Alice 👍 (+1) on code-reviewer's message 1a2b3c4d… "Plan: migrate the database"`)
 
 	// Verify JSON serialization passes reactions, reactionEvent, and editedAt through.
 	raw, err := json.Marshal(items)

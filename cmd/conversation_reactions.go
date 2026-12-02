@@ -137,6 +137,28 @@ func shortReactionTargetID(id string) string {
 	return string(runes[:8]) + "…"
 }
 
+func reactionActorDisplayName(msg *store.Message) string {
+	if msg == nil {
+		return "someone"
+	}
+	// For user reactors, msg.Sender is "user:<email>"; prefer the display name
+	// recorded at the start of the hub-generated history body ("<name> reacted …"
+	// or "<name> removed …") so CLI output prints names instead of emails.
+	if strings.HasPrefix(msg.Sender, "user:") && msg.Msg != "" {
+		for _, sep := range []string{" reacted ", " removed "} {
+			if idx := strings.Index(msg.Msg, sep); idx > 0 {
+				if name := strings.TrimSpace(msg.Msg[:idx]); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	if actor := stripReactionActorPrefix(msg.Sender); actor != "" {
+		return actor
+	}
+	return "someone"
+}
+
 // formatReactionHistoryLine formats a TypeReaction history row for CLI display:
 //
 //	[reaction] alice 👍 (+1) on code-reviewer's message 1a2b3c4d… "Plan: migrate the…"
@@ -153,10 +175,7 @@ func formatReactionHistoryLine(msg *store.Message) string {
 		return "[reaction]"
 	}
 
-	actor := stripReactionActorPrefix(msg.Sender)
-	if actor == "" {
-		actor = "someone"
-	}
+	actor := reactionActorDisplayName(msg)
 
 	verb := ""
 	if ev.Op == "remove" {

@@ -2859,3 +2859,201 @@ func TestChatReactions_AgentReactorSSEAndRateLimit(t *testing.T) {
 	humanRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut, threadReactPath, nil)
 	assert.Equal(t, http.StatusOK, humanRec.Code, humanRec.Body.String())
 }
+
+func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+
+	spy := &reactionNoticeSpyDispatcher{}
+	f.srv.SetDispatcher(spy)
+
+	doAsAgent := func(ag *store.Agent, method, path string) *httptest.ResponseRecorder {
+		tok, err := f.srv.GenerateAgentToken(ag.ID, ag.ProjectID, nil, AgentRoleBaseline, nil)
+		require.NoError(t, err)
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// --- Part 1: Agent-to-agent DM peer authorization ---
+	// Control (permitted): two project-mode agents share a canonical agent<->agent DM.
+	projA := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "dm-proj-a", store.MessageModeProject)
+	projB := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "dm-proj-b", store.MessageModeProject)
+	okDMKey, err := messages.DMConversationKey("agent", projA.ID, "agent", projB.ID)
+	require.NoError(t, err)
+	okDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: okDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, okDMConv))
+	okDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + projB.Slug,
+		SenderID:       projB.ID,
+		Recipient:      "agent:" + projA.Slug,
+		RecipientID:    projA.ID,
+		AgentID:        projA.ID,
+		Msg:            "project dm message",
+		Type:           messages.TypeInstruction,
+		Channel:        "web",
+		ConversationID: okDMConv.ID,
+		ThreadID:       okDMKey,
+		DispatchState:  store.MessageDispatchDelivered,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, okDMMsg))
+	okReactPath := "/api/v1/conversations/" + okDMConv.ID + "/messages/" + okDMMsg.ID + "/reactions/+1"
+	rec := doAsAgent(projA, http.MethodPut, okReactPath)
+	require.Equal(t, http.StatusOK, rec.Code, "permitted agent<->agent DM PUT must succeed: %s", rec.Body.String())
+	rec = doAsAgent(projA, http.MethodDelete, okReactPath)
+	require.Equal(t, http.StatusOK, rec.Code, "permitted agent<->agent DM DELETE must succeed: %s", rec.Body.String())
+
+	// Denied: two direct-mode agents with no parent edge share a canonical agent<->agent DM.
+	directA := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "dm-direct-a", store.MessageModeDirect)
+	directB := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "dm-direct-b", store.MessageModeDirect)
+	deniedDMKey, err := messages.DMConversationKey("agent", directA.ID, "agent", directB.ID)
+	require.NoError(t, err)
+	deniedDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: deniedDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, deniedDMConv))
+	deniedDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + directB.Slug,
+		SenderID:       directB.ID,
+		Recipient:      "agent:" + directA.Slug,
+		RecipientID:    directA.ID,
+		AgentID:        directA.ID,
+		Msg:            "direct dm message",
+		Type:           messages.TypeInstruction,
+		Channel:        "web",
+		ConversationID: deniedDMConv.ID,
+		ThreadID:       deniedDMKey,
+		DispatchState:  store.MessageDispatchDelivered,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, deniedDMMsg))
+	deniedReactPath := "/api/v1/conversations/" + deniedDMConv.ID + "/messages/" + deniedDMMsg.ID + "/reactions/+1"
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rec = doAsAgent(directA, method, deniedReactPath)
+		require.Equal(t, http.StatusForbidden, rec.Code, "denied agent<->agent DM %s must return 403: %s", method, rec.Body.String())
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeMessageDenied, errResp.Error.Code)
+		assert.Equal(t, "mode_direct_no_edge", errResp.Error.Details["reason"])
+		assert.Equal(t, store.MessageModeDirect, errResp.Error.Details["senderMode"],
+			"agent<->agent DM denial must report the agent's real senderMode")
+		assert.Equal(t, store.MessageModeDirect, errResp.Error.Details["recipientMode"])
+	}
+	deniedHist, err := f.s.ListMessages(ctx, store.MessageFilter{
+		ConversationID: deniedDMConv.ID,
+		Type:           messages.TypeReaction,
+	}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, deniedHist.Items, "denied agent<->agent DM reaction must not mint any history row")
+
+	// User-peer DM with MessageModeNone reports truthful senderMode="none" without a bogus recipientMode.
+	noneAg := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "dm-none-ag", store.MessageModeNone)
+	userDMKey, err := messages.DMConversationKey("user", f.alice.ID, "agent", noneAg.ID)
+	require.NoError(t, err)
+	userDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: userDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, userDMConv))
+	userDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "agent:" + noneAg.Slug,
+		RecipientID:    noneAg.ID,
+		AgentID:        noneAg.ID,
+		Msg:            "hi disabled agent",
+		Type:           messages.TypeInstruction,
+		Channel:        "web",
+		ConversationID: userDMConv.ID,
+		ThreadID:       userDMKey,
+		DispatchState:  store.MessageDispatchDelivered,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, userDMMsg))
+	rec = doAsAgent(noneAg, http.MethodPut,
+		"/api/v1/conversations/"+userDMConv.ID+"/messages/"+userDMMsg.ID+"/reactions/+1")
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	var noneErrResp ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &noneErrResp))
+	assert.Equal(t, ErrCodeMessageDenied, noneErrResp.Error.Code)
+	assert.Equal(t, store.MessageModeNone, noneErrResp.Error.Details["senderMode"])
+	_, hasRecipMode := noneErrResp.Error.Details["recipientMode"]
+	assert.False(t, hasRecipMode, "user-peer MessageModeNone denial must not report caller agent as recipientMode")
+
+	// --- Part 2: Agent-reactor notice messaging-authz filter ---
+	reactorAg := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "notice-reactor", store.MessageModeProject)
+	openSender := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "notice-open-sender", store.MessageModeProject)
+	closedSender := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "notice-closed-sender", store.MessageModeDirect)
+
+	// Control (permitted): reactorAg (project) reacts to openSender's (project) thread message -> notice dispatched.
+	openMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + openSender.Slug,
+		SenderID:       openSender.ID,
+		Recipient:      "thread:" + f.topicID,
+		Msg:            "open sender thread post",
+		Type:           messages.TypeChat,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		ThreadID:       f.topicID,
+		DispatchState:  store.MessageDispatchNoRecipient,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, openMsg))
+	spy.take()
+	rec = doAsAgent(reactorAg, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+openMsg.ID+"/reactions/+1")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var openResp reactionChangeResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &openResp))
+	require.Len(t, openResp.Pushed, 1)
+	assert.Equal(t, openSender.Slug, openResp.Pushed[0].Agent)
+	assert.Equal(t, store.MessageDispatchDispatched, openResp.Pushed[0].State)
+	openNotices := spy.noticesForType(messages.TypeReactionNotice)
+	require.Len(t, openNotices, 1)
+	assert.Equal(t, openSender.ID, openNotices[0].AgentID)
+
+	// Denied: reactorAg (project) reacts to closedSender's (direct, no parent edge) thread message -> unauthorized, no notice.
+	closedMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + closedSender.Slug,
+		SenderID:       closedSender.ID,
+		Recipient:      "thread:" + f.topicID,
+		Msg:            "closed sender thread post",
+		Type:           messages.TypeChat,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		ThreadID:       f.topicID,
+		DispatchState:  store.MessageDispatchNoRecipient,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, closedMsg))
+	spy.take()
+	rec = doAsAgent(reactorAg, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+closedMsg.ID+"/reactions/+1")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var closedResp reactionChangeResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &closedResp))
+	require.Len(t, closedResp.Pushed, 1)
+	assert.Equal(t, closedSender.Slug, closedResp.Pushed[0].Agent)
+	assert.Equal(t, "unauthorized", closedResp.Pushed[0].State)
+	assert.Empty(t, spy.noticesForType(messages.TypeReactionNotice),
+		"agent reactor must not dispatch reaction notice to an agent it may not message")
+}
