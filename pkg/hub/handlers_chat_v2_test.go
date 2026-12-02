@@ -3417,11 +3417,11 @@ func TestDEF96_PromoteDM_ProceedsOnErrNotFound(t *testing.T) {
 	msgIDs := []string{tid("def96-nf-msg-0"), tid("def96-nf-msg-1"), tid("def96-nf-msg-2")}
 	for i, id := range msgIDs {
 		msg := &store.Message{
-			ID:             id,
-			ProjectID:      proj.ID,
-			Sender:         "user:dev@localhost",
-			SenderID:       DevUserID,
-			Recipient:      "agent:" + agentID,
+			ID:            id,
+			ProjectID:     proj.ID,
+			Sender:        "user:dev@localhost",
+			SenderID:      DevUserID,
+			Recipient:     "agent:" + agentID,
 			Msg:           fmt.Sprintf("legacy msg %d", i),
 			Type:          "chat",
 			Channel:       "web",
