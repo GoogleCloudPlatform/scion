@@ -1,0 +1,507 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package entc
+
+import (
+	"slices"
+	"strings"
+	"unicode"
+
+	"ariga.io/atlas/sql/postgres"
+	atlasschema "ariga.io/atlas/sql/schema"
+	entschema "entgo.io/ent/dialect/sql/schema"
+)
+
+// normalizePostgresIndexPredicates is an Ent schema DiffHook for Postgres that
+// prevents spurious DROP+CREATE index plans caused by Postgres storing partial
+// index predicates in pg_get_expr normalized form (extra parentheses and
+// implicit ::text / ::character varying casts) while Ent declares them in
+// portable SQL.
+//
+// Before delegating to next.Diff, any inspected index in current whose
+// IndexPredicate is semantically equivalent to the desired index's predicate
+// has its current IndexPredicate aligned to desired's string (on a cloned
+// Attrs slice; desired is never mutated). All other index attributes (Unique,
+// Parts, IndexType, Include, storage params, etc.) and genuine predicate
+// changes continue to be diffed normally by Atlas.
+func normalizePostgresIndexPredicates(next entschema.Differ) entschema.Differ {
+	return entschema.DiffFunc(func(current, desired *atlasschema.Schema) ([]atlasschema.Change, error) {
+		if current != nil && desired != nil {
+			for _, desTable := range desired.Tables {
+				curTable, ok := current.Table(desTable.Name)
+				if !ok {
+					continue
+				}
+				for _, desIdx := range desTable.Indexes {
+					desPred, ok := indexPredicateValue(desIdx.Attrs)
+					if !ok {
+						continue
+					}
+					curIdx, ok := curTable.Index(desIdx.Name)
+					if !ok {
+						continue
+					}
+					curPred, ok := indexPredicateValue(curIdx.Attrs)
+					if !ok || curPred == desPred {
+						continue
+					}
+					if postgresPredicatesEquivalent(curPred, desPred) {
+						curIdx.Attrs = replaceIndexPredicate(curIdx.Attrs, desPred)
+					}
+				}
+			}
+		}
+		return next.Diff(current, desired)
+	})
+}
+
+func indexPredicateValue(attrs []atlasschema.Attr) (string, bool) {
+	for _, a := range attrs {
+		switch p := a.(type) {
+		case *postgres.IndexPredicate:
+			if p != nil {
+				return p.P, true
+			}
+		case postgres.IndexPredicate:
+			return p.P, true
+		}
+	}
+	return "", false
+}
+
+func replaceIndexPredicate(attrs []atlasschema.Attr, pred string) []atlasschema.Attr {
+	cloned := slices.Clone(attrs)
+	for i, a := range cloned {
+		switch a.(type) {
+		case *postgres.IndexPredicate, postgres.IndexPredicate:
+			cloned[i] = &postgres.IndexPredicate{P: pred}
+		}
+	}
+	return cloned
+}
+
+// postgresPredicatesEquivalent reports whether two SQL partial-index WHERE
+// predicates are equivalent after stripping Postgres pg_get_expr formatting
+// artifacts (redundant grouping parentheses, implicit string type casts such
+// as ::text / ::character varying, != vs <>, keyword casing, and whitespace).
+//
+// It preserves string literal contents and casing, operator precedence
+// (e.g. (a OR b) AND c vs a OR (b AND c)), and fails closed (returns false)
+// for syntax it cannot parse, so genuine predicate changes are never
+// suppressed.
+func postgresPredicatesEquivalent(a, b string) bool {
+	if a == b {
+		return true
+	}
+	na, ok := canonicalizePostgresPredicate(a)
+	if !ok {
+		return false
+	}
+	nb, ok := canonicalizePostgresPredicate(b)
+	if !ok {
+		return false
+	}
+	return na == nb
+}
+
+type predTokKind int
+
+const (
+	tokEOF predTokKind = iota
+	tokIdent
+	tokString
+	tokNumber
+	tokLParen
+	tokRParen
+	tokOp   // =, <>, <, <=, >, >=
+	tokCast // ::
+)
+
+type predTok struct {
+	kind predTokKind
+	val  string
+}
+
+func tokenizePredicate(s string) ([]predTok, bool) {
+	var toks []predTok
+	i := 0
+	n := len(s)
+	for i < n {
+		c := s[i]
+		if unicode.IsSpace(rune(c)) {
+			i++
+			continue
+		}
+		switch c {
+		case '(':
+			toks = append(toks, predTok{kind: tokLParen, val: "("})
+			i++
+		case ')':
+			toks = append(toks, predTok{kind: tokRParen, val: ")"})
+			i++
+		case '\'':
+			// SQL single-quoted string literal with '' escape.
+			start := i
+			i++
+			closed := false
+			for i < n {
+				if s[i] == '\'' {
+					if i+1 < n && s[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			toks = append(toks, predTok{kind: tokString, val: s[start:i]})
+		case '"':
+			// Double-quoted SQL identifier with "" escape.
+			i++
+			var b strings.Builder
+			closed := false
+			for i < n {
+				if s[i] == '"' {
+					if i+1 < n && s[i+1] == '"' {
+						b.WriteByte('"')
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			if !closed || b.Len() == 0 {
+				return nil, false
+			}
+			toks = append(toks, predTok{kind: tokIdent, val: b.String()})
+		case ':':
+			if i+1 < n && s[i+1] == ':' {
+				toks = append(toks, predTok{kind: tokCast, val: "::"})
+				i += 2
+				continue
+			}
+			return nil, false
+		case '=':
+			toks = append(toks, predTok{kind: tokOp, val: "="})
+			i++
+		case '!':
+			if i+1 < n && s[i+1] == '=' {
+				toks = append(toks, predTok{kind: tokOp, val: "<>"})
+				i += 2
+				continue
+			}
+			return nil, false
+		case '<':
+			if i+1 < n && (s[i+1] == '>' || s[i+1] == '=') {
+				toks = append(toks, predTok{kind: tokOp, val: s[i : i+2]})
+				i += 2
+			} else {
+				toks = append(toks, predTok{kind: tokOp, val: "<"})
+				i++
+			}
+		case '>':
+			if i+1 < n && s[i+1] == '=' {
+				toks = append(toks, predTok{kind: tokOp, val: ">="})
+				i += 2
+			} else {
+				toks = append(toks, predTok{kind: tokOp, val: ">"})
+				i++
+			}
+		default:
+			if c >= '0' && c <= '9' {
+				start := i
+				for i < n && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.') {
+					i++
+				}
+				toks = append(toks, predTok{kind: tokNumber, val: s[start:i]})
+			} else if isIdentStart(c) {
+				start := i
+				for i < n && isIdentPart(s[i]) {
+					i++
+				}
+				toks = append(toks, predTok{kind: tokIdent, val: s[start:i]})
+			} else {
+				return nil, false
+			}
+		}
+	}
+	toks = append(toks, predTok{kind: tokEOF})
+	return toks, true
+}
+
+func isIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isIdentPart(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9') || c == '$'
+}
+
+type predExprKind int
+
+const (
+	exprAtom predExprKind = iota
+	exprCmp
+	exprIs
+	exprNot
+	exprAnd
+	exprOr
+)
+
+type predExpr struct {
+	kind     predExprKind
+	val      string      // for exprAtom, exprCmp (op), exprIs ("IS NULL", "IS NOT NULL", etc.)
+	children []*predExpr // for exprCmp (lhs, rhs), exprIs (lhs), exprNot (child), exprAnd/exprOr (terms)
+}
+
+func (e *predExpr) canonical() string {
+	switch e.kind {
+	case exprAtom:
+		return e.val
+	case exprCmp:
+		return e.children[0].canonical() + " " + e.val + " " + e.children[1].canonical()
+	case exprIs:
+		return e.children[0].canonical() + " " + e.val
+	case exprNot:
+		child := e.children[0]
+		s := child.canonical()
+		if child.kind == exprAnd || child.kind == exprOr {
+			return "NOT (" + s + ")"
+		}
+		return "NOT " + s
+	case exprAnd:
+		parts := make([]string, len(e.children))
+		for i, c := range e.children {
+			s := c.canonical()
+			if c.kind == exprOr {
+				s = "(" + s + ")"
+			}
+			parts[i] = s
+		}
+		return strings.Join(parts, " AND ")
+	case exprOr:
+		parts := make([]string, len(e.children))
+		for i, c := range e.children {
+			parts[i] = c.canonical()
+		}
+		return strings.Join(parts, " OR ")
+	default:
+		return ""
+	}
+}
+
+type predParser struct {
+	toks []predTok
+	pos  int
+}
+
+func canonicalizePostgresPredicate(s string) (string, bool) {
+	toks, ok := tokenizePredicate(s)
+	if !ok {
+		return "", false
+	}
+	p := &predParser{toks: toks}
+	expr, ok := p.parseOr()
+	if !ok || p.peek().kind != tokEOF {
+		return "", false
+	}
+	return expr.canonical(), true
+}
+
+func (p *predParser) peek() predTok {
+	return p.toks[p.pos]
+}
+
+func (p *predParser) next() predTok {
+	t := p.toks[p.pos]
+	if p.pos < len(p.toks)-1 {
+		p.pos++
+	}
+	return t
+}
+
+func (p *predParser) matchKeyword(kw string) bool {
+	t := p.peek()
+	if t.kind == tokIdent && strings.EqualFold(t.val, kw) {
+		p.next()
+		return true
+	}
+	return false
+}
+
+func (p *predParser) parseOr() (*predExpr, bool) {
+	first, ok := p.parseAnd()
+	if !ok {
+		return nil, false
+	}
+	terms := flattenKind(exprOr, first)
+	for p.matchKeyword("OR") {
+		rhs, ok := p.parseAnd()
+		if !ok {
+			return nil, false
+		}
+		terms = append(terms, flattenKind(exprOr, rhs)...)
+	}
+	if len(terms) == 1 {
+		return terms[0], true
+	}
+	return &predExpr{kind: exprOr, children: terms}, true
+}
+
+func (p *predParser) parseAnd() (*predExpr, bool) {
+	first, ok := p.parseNot()
+	if !ok {
+		return nil, false
+	}
+	terms := flattenKind(exprAnd, first)
+	for p.matchKeyword("AND") {
+		rhs, ok := p.parseNot()
+		if !ok {
+			return nil, false
+		}
+		terms = append(terms, flattenKind(exprAnd, rhs)...)
+	}
+	if len(terms) == 1 {
+		return terms[0], true
+	}
+	return &predExpr{kind: exprAnd, children: terms}, true
+}
+
+func flattenKind(kind predExprKind, e *predExpr) []*predExpr {
+	if e.kind == kind {
+		return e.children
+	}
+	return []*predExpr{e}
+}
+
+func (p *predParser) parseNot() (*predExpr, bool) {
+	if p.matchKeyword("NOT") {
+		child, ok := p.parseNot()
+		if !ok {
+			return nil, false
+		}
+		return &predExpr{kind: exprNot, children: []*predExpr{child}}, true
+	}
+	return p.parseCmp()
+}
+
+func (p *predParser) parseCmp() (*predExpr, bool) {
+	lhs, ok := p.parsePrimary()
+	if !ok {
+		return nil, false
+	}
+	if p.matchKeyword("IS") {
+		neg := p.matchKeyword("NOT")
+		var rhsKw string
+		switch {
+		case p.matchKeyword("NULL"):
+			rhsKw = "NULL"
+		case p.matchKeyword("TRUE"):
+			rhsKw = "TRUE"
+		case p.matchKeyword("FALSE"):
+			rhsKw = "FALSE"
+		default:
+			return nil, false
+		}
+		op := "IS " + rhsKw
+		if neg {
+			op = "IS NOT " + rhsKw
+		}
+		return &predExpr{kind: exprIs, val: op, children: []*predExpr{lhs}}, true
+	}
+	if p.peek().kind == tokOp {
+		op := p.next().val
+		rhs, ok := p.parsePrimary()
+		if !ok {
+			return nil, false
+		}
+		return &predExpr{kind: exprCmp, val: op, children: []*predExpr{lhs, rhs}}, true
+	}
+	return lhs, true
+}
+
+func (p *predParser) parsePrimary() (*predExpr, bool) {
+	var expr *predExpr
+	switch t := p.peek(); t.kind {
+	case tokLParen:
+		p.next()
+		inner, ok := p.parseOr()
+		if !ok || p.peek().kind != tokRParen {
+			return nil, false
+		}
+		p.next()
+		expr = inner
+	case tokString:
+		p.next()
+		expr = &predExpr{kind: exprAtom, val: t.val}
+	case tokNumber:
+		p.next()
+		expr = &predExpr{kind: exprAtom, val: t.val}
+	case tokIdent:
+		p.next()
+		val := t.val
+		if strings.EqualFold(val, "TRUE") || strings.EqualFold(val, "FALSE") || strings.EqualFold(val, "NULL") {
+			val = strings.ToUpper(val)
+		}
+		expr = &predExpr{kind: exprAtom, val: val}
+	default:
+		return nil, false
+	}
+	// Strip implicit string-coercion casts that Postgres pg_get_expr adds
+	// around varchar columns and string literals (e.g. (col)::text,
+	// 'active'::text, 'active'::character varying).
+	for p.peek().kind == tokCast {
+		if !p.consumeImplicitStringCast() {
+			return nil, false
+		}
+	}
+	return expr, true
+}
+
+// consumeImplicitStringCast consumes "::text", "::varchar", "::bpchar", or
+// "::character varying". Any other cast (e.g. ::integer, ::jsonb) returns
+// false so the parser fails closed rather than erasing a meaningful cast.
+func (p *predParser) consumeImplicitStringCast() bool {
+	if p.peek().kind != tokCast {
+		return false
+	}
+	p.next()
+	t := p.peek()
+	if t.kind != tokIdent {
+		return false
+	}
+	switch strings.ToLower(t.val) {
+	case "text", "varchar", "bpchar":
+		p.next()
+		return true
+	case "character":
+		p.next()
+		if p.matchKeyword("varying") {
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
