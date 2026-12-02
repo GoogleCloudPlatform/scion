@@ -133,8 +133,13 @@ type FanOutEventBus struct {
 	buses []NamedEventBus
 	log   *slog.Logger
 
+	// subMu serializes subscription registration/unsubscription with spoke
+	// topology changes (AddSpoke, ReplaceSpoke, RemoveSpoke) so concurrent
+	// Subscribe and spoke changes cannot lose or resurrect subscriptions.
+	// Lock ordering: subMu is always acquired before mu; Publish never
+	// acquires subMu.
 	subMu         sync.Mutex
-	subscriptions []string
+	subscriptions []*fanOutSubscription
 
 	// SpokePublishTimeout, ObserverWait and ObserverCallTimeout are the
 	// publish bounds described on the type. Set them before the first
@@ -394,12 +399,14 @@ func (f *FanOutEventBus) Subscribe(pattern string, handler EventHandler) (Subscr
 		return nil, ErrNilHandler
 	}
 
+	f.subMu.Lock()
+
 	f.mu.RLock()
 	buses := make([]NamedEventBus, len(f.buses))
 	copy(buses, f.buses)
 	f.mu.RUnlock()
 
-	subs := make([]Subscription, 0, len(buses))
+	spokes := make([]spokeSub, 0, len(buses))
 	for _, nb := range buses {
 		// Only the inprocess spoke invokes handlers. External spokes
 		// get the pattern for remote filtering but discard the handler.
@@ -411,19 +418,26 @@ func (f *FanOutEventBus) Subscribe(pattern string, handler EventHandler) (Subscr
 		if err != nil {
 			f.log.Error("fan-out subscribe failed",
 				"bus", nb.Name, "pattern", pattern, "error", err)
-			for _, s := range subs {
-				_ = s.Unsubscribe()
+			f.subMu.Unlock()
+			for _, sp := range spokes {
+				_ = sp.sub.Unsubscribe()
 			}
 			return nil, err
 		}
-		subs = append(subs, sub)
+		if sub != nil {
+			spokes = append(spokes, spokeSub{spoke: nb.state, sub: sub})
+		}
 	}
 
-	f.subMu.Lock()
-	f.subscriptions = append(f.subscriptions, pattern)
+	fanSub := &fanOutSubscription{
+		fan:     f,
+		pattern: pattern,
+		spokes:  spokes,
+	}
+	f.subscriptions = append(f.subscriptions, fanSub)
 	f.subMu.Unlock()
 
-	return &fanOutSubscription{subs: subs}, nil
+	return fanSub, nil
 }
 
 // Close shuts down all child event buses and returns an aggregate error.
@@ -495,6 +509,10 @@ func (f *FanOutEventBus) AddSpoke(bus NamedEventBus) error {
 		}
 	}
 	bus.state = &spokeState{}
+
+	f.subMu.Lock()
+	defer f.subMu.Unlock()
+
 	f.mu.Lock()
 	for _, nb := range f.buses {
 		if nb.Name == bus.Name {
@@ -505,7 +523,7 @@ func (f *FanOutEventBus) AddSpoke(bus NamedEventBus) error {
 	f.buses = append(f.buses, bus)
 	f.mu.Unlock()
 
-	return f.replaySubscriptions(bus)
+	return f.replaySubscriptionsLocked(bus)
 }
 
 // ReplaceSpoke replaces an existing spoke by name. It tears down the old
@@ -525,11 +543,17 @@ func (f *FanOutEventBus) ReplaceSpoke(name string, newBus NamedEventBus) error {
 	}
 
 	newBus.state = &spokeState{}
+
+	f.subMu.Lock()
+	defer f.subMu.Unlock()
+
 	var oldBus EventBus
+	var oldState *spokeState
 	f.mu.Lock()
 	for i, nb := range f.buses {
 		if nb.Name == name {
 			oldBus = nb.Bus
+			oldState = nb.state
 			f.buses[i] = newBus
 			break
 		}
@@ -539,36 +563,55 @@ func (f *FanOutEventBus) ReplaceSpoke(name string, newBus NamedEventBus) error {
 	if oldBus == nil {
 		return fmt.Errorf("%w: %q", ErrSpokeNotFound, name)
 	}
+	f.dropSpokeSubscriptionsLocked(oldState)
 	if err := oldBus.Close(); err != nil {
 		f.log.Error("failed to close old spoke during replace", "bus", name, "error", err)
 	}
 
-	return f.replaySubscriptions(newBus)
+	return f.replaySubscriptionsLocked(newBus)
 }
 
-// replaySubscriptions replays all existing subscriptions onto a spoke so it
-// receives the same event patterns as the other spokes. The handler is nil
-// because only the inprocess spoke invokes handlers — external spokes use
-// the pattern for remote-side filtering only. It returns the joined errors
-// of the failed Subscribe calls.
-func (f *FanOutEventBus) replaySubscriptions(bus NamedEventBus) error {
+// replaySubscriptionsLocked replays all active subscriptions onto a spoke so
+// it receives the same event patterns as the other spokes, and records the
+// returned per-spoke handles on each active fanOutSubscription so a later
+// Unsubscribe cleans them up. The handler is nil because only the inprocess
+// spoke invokes handlers — external spokes use the pattern for remote-side
+// filtering only. Caller must hold f.subMu.
+func (f *FanOutEventBus) replaySubscriptionsLocked(bus NamedEventBus) error {
 	if bus.Name == InProcessBusName {
 		return nil
 	}
-	f.subMu.Lock()
-	subs := make([]string, len(f.subscriptions))
-	copy(subs, f.subscriptions)
-	f.subMu.Unlock()
 
 	var errs []error
-	for _, pattern := range subs {
-		if _, err := bus.Bus.Subscribe(pattern, nil); err != nil {
+	for _, fanSub := range f.subscriptions {
+		sub, err := bus.Bus.Subscribe(fanSub.pattern, nil)
+		if err != nil {
 			f.log.Error("failed to replay subscription to spoke",
-				"spoke", bus.Name, "pattern", pattern, "error", err.Error())
-			errs = append(errs, fmt.Errorf("replay subscription %q to spoke %q: %w", pattern, bus.Name, err))
+				"spoke", bus.Name, "pattern", fanSub.pattern, "error", err.Error())
+			errs = append(errs, fmt.Errorf("replay subscription %q to spoke %q: %w", fanSub.pattern, bus.Name, err))
+			continue
+		}
+		if sub != nil {
+			fanSub.spokes = append(fanSub.spokes, spokeSub{spoke: bus.state, sub: sub})
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// dropSpokeSubscriptionsLocked removes tracked handles belonging to the given
+// spoke registration from all active subscriptions. Caller must hold f.subMu.
+func (f *FanOutEventBus) dropSpokeSubscriptionsLocked(spoke *spokeState) {
+	for _, s := range f.subscriptions {
+		n := 0
+		for _, sp := range s.spokes {
+			if sp.spoke != spoke {
+				s.spokes[n] = sp
+				n++
+			}
+		}
+		clear(s.spokes[n:])
+		s.spokes = s.spokes[:n]
+	}
 }
 
 // HasSpoke reports whether a spoke with the given name exists.
@@ -589,11 +632,14 @@ func (f *FanOutEventBus) RemoveSpoke(name string) error {
 		return fmt.Errorf("cannot remove the %q spoke", InProcessBusName)
 	}
 
+	f.subMu.Lock()
 	var oldBus EventBus
+	var oldState *spokeState
 	f.mu.Lock()
 	for i, nb := range f.buses {
 		if nb.Name == name {
 			oldBus = nb.Bus
+			oldState = nb.state
 			f.buses = append(f.buses[:i], f.buses[i+1:]...)
 			break
 		}
@@ -601,23 +647,56 @@ func (f *FanOutEventBus) RemoveSpoke(name string) error {
 	f.mu.Unlock()
 
 	if oldBus == nil {
+		f.subMu.Unlock()
 		return fmt.Errorf("%w: %q", ErrSpokeNotFound, name)
 	}
+	f.dropSpokeSubscriptionsLocked(oldState)
+	f.subMu.Unlock()
+
 	if err := oldBus.Close(); err != nil {
 		f.log.Error("failed to close spoke during remove", "bus", name, "error", err)
 	}
 	return nil
 }
 
-// fanOutSubscription aggregates subscriptions from all child event buses.
+// spokeSub pairs a per-spoke Subscription handle with the spoke registration
+// that created it so ReplaceSpoke/RemoveSpoke can prune stale handles.
+type spokeSub struct {
+	spoke *spokeState
+	sub   Subscription
+}
+
+// fanOutSubscription aggregates subscriptions from all child event buses,
+// including spokes added or replaced after Subscribe returned.
 type fanOutSubscription struct {
-	subs []Subscription
+	fan          *FanOutEventBus
+	pattern      string
+	unsubscribed bool
+	spokes       []spokeSub
 }
 
 func (s *fanOutSubscription) Unsubscribe() error {
+	s.fan.subMu.Lock()
+	if s.unsubscribed {
+		s.fan.subMu.Unlock()
+		return nil
+	}
+	s.unsubscribed = true
+	for i, existing := range s.fan.subscriptions {
+		if existing == s {
+			copy(s.fan.subscriptions[i:], s.fan.subscriptions[i+1:])
+			s.fan.subscriptions[len(s.fan.subscriptions)-1] = nil
+			s.fan.subscriptions = s.fan.subscriptions[:len(s.fan.subscriptions)-1]
+			break
+		}
+	}
+	spokes := s.spokes
+	s.spokes = nil
+	s.fan.subMu.Unlock()
+
 	var errs []error
-	for _, sub := range s.subs {
-		if err := sub.Unsubscribe(); err != nil {
+	for _, sp := range spokes {
+		if err := sp.sub.Unsubscribe(); err != nil {
 			errs = append(errs, err)
 		}
 	}

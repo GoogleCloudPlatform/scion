@@ -1315,3 +1315,409 @@ func TestFanOut_ConversationSurfaceRouting(t *testing.T) {
 			len(inproc.published), len(slack.published), len(observer.published))
 	}
 }
+
+// trackingEventBus records active subscribed patterns and unsubscribe calls.
+type trackingEventBus struct {
+	mu           sync.Mutex
+	active       map[string]int
+	subHistory   []string
+	unsubHistory []string
+	onSubscribe  func(pattern string)
+}
+
+func newTrackingEventBus() *trackingEventBus {
+	return &trackingEventBus{
+		active: make(map[string]int),
+	}
+}
+
+func (b *trackingEventBus) Publish(_ context.Context, _ string, _ *messages.StructuredMessage) error {
+	return nil
+}
+
+func (b *trackingEventBus) Subscribe(pattern string, _ EventHandler) (Subscription, error) {
+	if b.onSubscribe != nil {
+		b.onSubscribe(pattern)
+	}
+	b.mu.Lock()
+	b.active[pattern]++
+	b.subHistory = append(b.subHistory, pattern)
+	b.mu.Unlock()
+	var once sync.Once
+	return &trackingSub{
+		unsubscribe: func() error {
+			once.Do(func() {
+				b.mu.Lock()
+				b.active[pattern]--
+				if b.active[pattern] <= 0 {
+					delete(b.active, pattern)
+				}
+				b.unsubHistory = append(b.unsubHistory, pattern)
+				b.mu.Unlock()
+			})
+			return nil
+		},
+	}, nil
+}
+
+func (b *trackingEventBus) Close() error { return nil }
+
+func (b *trackingEventBus) hasActive(pattern string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.active[pattern] > 0
+}
+
+func (b *trackingEventBus) activeCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.active)
+}
+
+type trackingSub struct {
+	unsubscribe func() error
+}
+
+func (s *trackingSub) Unsubscribe() error { return s.unsubscribe() }
+
+// TestFanOutEventBus_AsyncHandlerContextNotCanceled is a regression test for
+// D1 (ptone/scion#10602): publishing with a live deadline-less context through
+// FanOutEventBus must not hand a cancelled context to async InProcessEventBus
+// handlers after callSpoke's timeout wrapper defers cancel().
+func TestFanOutEventBus_AsyncHandlerContextNotCanceled(t *testing.T) {
+	inproc := NewInProcessEventBus(slog.Default())
+	fan := NewFanOutEventBus([]NamedEventBus{
+		{Name: InProcessBusName, Bus: inproc},
+	}, slog.Default())
+	defer func() { _ = fan.Close() }()
+
+	type ctxKey string
+	const key ctxKey = "req"
+
+	allowHandler := make(chan struct{})
+	type result struct {
+		err error
+		val string
+	}
+	got := make(chan result, 1)
+
+	if _, err := fan.Subscribe("test.>", func(ctx context.Context, _ string, _ *messages.StructuredMessage) {
+		<-allowHandler
+		v, _ := ctx.Value(key).(string)
+		got <- result{err: ctx.Err(), val: v}
+	}); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+
+	ctx := context.WithValue(context.Background(), key, "req-42")
+	if err := fan.Publish(ctx, "test.topic", messages.NewInstruction("u:a", "a:b", "hello")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	// Publish has returned (so callSpoke's defer cancel() has already run).
+	close(allowHandler)
+
+	select {
+	case res := <-got:
+		if res.err != nil {
+			t.Fatalf("async handler got ctx.Err() = %v, want nil", res.err)
+		}
+		if res.val != "req-42" {
+			t.Fatalf("async handler got ctx value %q, want %q", res.val, "req-42")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async handler")
+	}
+}
+
+// TestFanOutEventBus_ConcurrentSubscribeAndAddSpokeNoLoss is a regression test
+// for D3 (ptone/scion#10602): a Subscribe racing with AddSpoke must never lose
+// the subscription on the newly added spoke.
+func TestFanOutEventBus_ConcurrentSubscribeAndAddSpokeNoLoss(t *testing.T) {
+	inSubscribe := make(chan struct{})
+	releaseSubscribe := make(chan struct{})
+
+	inproc := newTrackingEventBus()
+	inproc.onSubscribe = func(string) {
+		close(inSubscribe)
+		<-releaseSubscribe
+	}
+
+	fan := NewFanOutEventBus([]NamedEventBus{
+		{Name: InProcessBusName, Bus: inproc},
+	}, slog.Default())
+
+	subDone := make(chan error, 1)
+	go func() {
+		_, err := fan.Subscribe("events.>", func(context.Context, string, *messages.StructuredMessage) {})
+		subDone <- err
+	}()
+
+	<-inSubscribe
+
+	added := newTrackingEventBus()
+	addDone := make(chan error, 1)
+	go func() {
+		addDone <- fan.AddSpoke(NamedEventBus{Name: "spoke-new", Bus: added})
+	}()
+
+	// Give AddSpoke a chance to race past Subscribe if unsynchronized.
+	select {
+	case err := <-addDone:
+		addDone <- err
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(releaseSubscribe)
+
+	if err := <-subDone; err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if err := <-addDone; err != nil {
+		t.Fatalf("AddSpoke: %v", err)
+	}
+
+	if !added.hasActive("events.>") {
+		t.Fatal("added spoke lost subscription 'events.>' during concurrent Subscribe + AddSpoke")
+	}
+}
+
+// TestFanOutEventBus_ConcurrentSubscribeAndReplaceSpokeNoLoss is a regression
+// test for D3 (ptone/scion#10602): a Subscribe racing with ReplaceSpoke must
+// never lose the subscription on the replacement spoke.
+func TestFanOutEventBus_ConcurrentSubscribeAndReplaceSpokeNoLoss(t *testing.T) {
+	inSubscribe := make(chan struct{})
+	releaseSubscribe := make(chan struct{})
+
+	inproc := newTrackingEventBus()
+	inproc.onSubscribe = func(string) {
+		close(inSubscribe)
+		<-releaseSubscribe
+	}
+	oldSpoke := newTrackingEventBus()
+
+	fan := NewFanOutEventBus([]NamedEventBus{
+		{Name: InProcessBusName, Bus: inproc},
+		{Name: "relay", Bus: oldSpoke},
+	}, slog.Default())
+
+	subDone := make(chan error, 1)
+	go func() {
+		_, err := fan.Subscribe("events.>", func(context.Context, string, *messages.StructuredMessage) {})
+		subDone <- err
+	}()
+
+	<-inSubscribe
+
+	newSpoke := newTrackingEventBus()
+	replaceDone := make(chan error, 1)
+	go func() {
+		replaceDone <- fan.ReplaceSpoke("relay", NamedEventBus{Name: "relay", Bus: newSpoke})
+	}()
+
+	select {
+	case err := <-replaceDone:
+		replaceDone <- err
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(releaseSubscribe)
+
+	if err := <-subDone; err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if err := <-replaceDone; err != nil {
+		t.Fatalf("ReplaceSpoke: %v", err)
+	}
+
+	if !newSpoke.hasActive("events.>") {
+		t.Fatal("replacement spoke lost subscription 'events.>' during concurrent Subscribe + ReplaceSpoke")
+	}
+}
+
+// TestFanOutEventBus_UnsubscribeRemovesReplayedAndPreventsResurrection is a
+// regression test for D4 (ptone/scion#10602): Unsubscribe must unsubscribe
+// spokes added or replaced after Subscribe, and must remove the pattern so
+// later AddSpoke/ReplaceSpoke calls do not resurrect it.
+func TestFanOutEventBus_UnsubscribeRemovesReplayedAndPreventsResurrection(t *testing.T) {
+	inproc := newTrackingEventBus()
+	spoke1 := newTrackingEventBus()
+
+	fan := NewFanOutEventBus([]NamedEventBus{
+		{Name: InProcessBusName, Bus: inproc},
+		{Name: "spoke1", Bus: spoke1},
+	}, slog.Default())
+
+	sub1, err := fan.Subscribe("events.>", func(context.Context, string, *messages.StructuredMessage) {})
+	if err != nil {
+		t.Fatalf("Subscribe(events.>): %v", err)
+	}
+
+	// Add spoke2 while sub1 is active: spoke2 must receive the replayed pattern.
+	spoke2 := newTrackingEventBus()
+	if err := fan.AddSpoke(NamedEventBus{Name: "spoke2", Bus: spoke2}); err != nil {
+		t.Fatalf("AddSpoke(spoke2): %v", err)
+	}
+	if !spoke2.hasActive("events.>") {
+		t.Fatal("spoke2 did not receive replayed subscription 'events.>'")
+	}
+
+	// Unsubscribe sub1: both original spokes and the replayed spoke2 must be unsubscribed.
+	if err := sub1.Unsubscribe(); err != nil {
+		t.Fatalf("sub1.Unsubscribe(): %v", err)
+	}
+	// Idempotent second call must succeed.
+	if err := sub1.Unsubscribe(); err != nil {
+		t.Fatalf("second sub1.Unsubscribe(): %v", err)
+	}
+	if spoke1.hasActive("events.>") {
+		t.Fatal("spoke1 still has 'events.>' active after Unsubscribe")
+	}
+	if spoke2.hasActive("events.>") {
+		t.Fatal("replayed spoke2 still has 'events.>' active after Unsubscribe")
+	}
+
+	// Later AddSpoke must NOT resurrect the cancelled pattern.
+	spoke3 := newTrackingEventBus()
+	if err := fan.AddSpoke(NamedEventBus{Name: "spoke3", Bus: spoke3}); err != nil {
+		t.Fatalf("AddSpoke(spoke3): %v", err)
+	}
+	if spoke3.activeCount() != 0 {
+		t.Fatalf("spoke3 received resurrected subscriptions: %v", spoke3.subHistory)
+	}
+
+	// Later ReplaceSpoke must NOT resurrect the cancelled pattern.
+	spoke2Replacement := newTrackingEventBus()
+	if err := fan.ReplaceSpoke("spoke2", NamedEventBus{Name: "spoke2", Bus: spoke2Replacement}); err != nil {
+		t.Fatalf("ReplaceSpoke(spoke2): %v", err)
+	}
+	if spoke2Replacement.activeCount() != 0 {
+		t.Fatalf("spoke2Replacement received resurrected subscriptions: %v", spoke2Replacement.subHistory)
+	}
+
+	// Active subscription replayed across ReplaceSpoke must also be unsubscribed cleanly.
+	sub2, err := fan.Subscribe("commands.*", func(context.Context, string, *messages.StructuredMessage) {})
+	if err != nil {
+		t.Fatalf("Subscribe(commands.*): %v", err)
+	}
+	spoke2Replacement2 := newTrackingEventBus()
+	if err := fan.ReplaceSpoke("spoke2", NamedEventBus{Name: "spoke2", Bus: spoke2Replacement2}); err != nil {
+		t.Fatalf("ReplaceSpoke(spoke2 #2): %v", err)
+	}
+	if !spoke2Replacement2.hasActive("commands.*") {
+		t.Fatal("spoke2Replacement2 did not receive replayed 'commands.*'")
+	}
+	if err := sub2.Unsubscribe(); err != nil {
+		t.Fatalf("sub2.Unsubscribe(): %v", err)
+	}
+	if spoke2Replacement2.hasActive("commands.*") {
+		t.Fatal("spoke2Replacement2 still has 'commands.*' active after Unsubscribe")
+	}
+}
+
+// TestFanOutEventBus_ConcurrentSubscribeUnsubscribeAndSpokeChurn exercises
+// concurrent Subscribe, Unsubscribe, AddSpoke, ReplaceSpoke, RemoveSpoke, and
+// Publish under -race to verify no lost or leaked subscriptions (D3/D4).
+func TestFanOutEventBus_ConcurrentSubscribeUnsubscribeAndSpokeChurn(t *testing.T) {
+	inproc := NewInProcessEventBus(slog.Default())
+	initial := newTrackingEventBus()
+	fan := NewFanOutEventBus([]NamedEventBus{
+		{Name: InProcessBusName, Bus: inproc},
+		{Name: "stable", Bus: initial},
+	}, slog.Default())
+	defer func() { _ = fan.Close() }()
+
+	// Keep a set of persistent subscriptions and churn ephemeral ones concurrently.
+	persistentPatterns := []string{"persist.a", "persist.b", "persist.c"}
+	var persistentSubs []Subscription
+
+	var wg sync.WaitGroup
+	// Persistent subscribers racing with spoke churn.
+	var persistMu sync.Mutex
+	for _, pat := range persistentPatterns {
+		wg.Add(1)
+		go func(pattern string) {
+			defer wg.Done()
+			sub, err := fan.Subscribe(pattern, func(context.Context, string, *messages.StructuredMessage) {})
+			if err != nil {
+				t.Errorf("Subscribe(%s): %v", pattern, err)
+				return
+			}
+			persistMu.Lock()
+			persistentSubs = append(persistentSubs, sub)
+			persistMu.Unlock()
+		}(pat)
+	}
+
+	// Ephemeral subscribe/unsubscribe churn.
+	for i := 0; i < 15; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			pat := "ephemeral." + string(rune('a'+(n%26)))
+			sub, err := fan.Subscribe(pat, func(context.Context, string, *messages.StructuredMessage) {})
+			if err != nil {
+				t.Errorf("ephemeral Subscribe(%s): %v", pat, err)
+				return
+			}
+			_ = fan.Publish(context.Background(), pat, messages.NewInstruction("u:a", "a:b", "hi"))
+			if err := sub.Unsubscribe(); err != nil {
+				t.Errorf("ephemeral Unsubscribe(%s): %v", pat, err)
+			}
+		}(i)
+	}
+
+	// Concurrent spoke additions and replacements.
+	addedSpokes := make([]*trackingEventBus, 5)
+	for i := range addedSpokes {
+		addedSpokes[i] = newTrackingEventBus()
+		wg.Add(1)
+		go func(idx int, bus *trackingEventBus) {
+			defer wg.Done()
+			name := "dyn-" + string(rune('a'+idx))
+			if err := fan.AddSpoke(NamedEventBus{Name: name, Bus: bus}); err != nil {
+				t.Errorf("AddSpoke(%s): %v", name, err)
+			}
+		}(i, addedSpokes[i])
+	}
+
+	finalReplaced := newTrackingEventBus()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		mid := newTrackingEventBus()
+		if err := fan.ReplaceSpoke("stable", NamedEventBus{Name: "stable", Bus: mid}); err != nil {
+			t.Errorf("ReplaceSpoke(mid): %v", err)
+			return
+		}
+		if err := fan.ReplaceSpoke("stable", NamedEventBus{Name: "stable", Bus: finalReplaced}); err != nil {
+			t.Errorf("ReplaceSpoke(final): %v", err)
+		}
+	}()
+
+	wg.Wait()
+
+	// Every surviving spoke must have every persistent pattern and zero ephemeral patterns.
+	surviving := append([]*trackingEventBus{finalReplaced}, addedSpokes...)
+	for i, sp := range surviving {
+		for _, pat := range persistentPatterns {
+			if !sp.hasActive(pat) {
+				t.Errorf("surviving spoke %d missing persistent pattern %q", i, pat)
+			}
+		}
+		if got := sp.activeCount(); got != len(persistentPatterns) {
+			t.Errorf("surviving spoke %d has %d active patterns, want %d", i, got, len(persistentPatterns))
+		}
+	}
+
+	// Unsubscribing all persistent subscriptions must leave every surviving spoke with 0 active patterns.
+	for _, sub := range persistentSubs {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Fatalf("persistent Unsubscribe: %v", err)
+		}
+	}
+	for i, sp := range surviving {
+		if got := sp.activeCount(); got != 0 {
+			t.Errorf("surviving spoke %d still has %d active patterns after Unsubscribe", i, got)
+		}
+	}
+}
