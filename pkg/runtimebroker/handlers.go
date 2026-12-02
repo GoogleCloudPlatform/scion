@@ -3320,6 +3320,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	removeBranch := query.Get("removeBranch") == "true"
 	softDelete := query.Get("softDelete") == "true"
 	forceDelete := query.Get(api.ForceDeleteQueryParam) == "true"
+	captureHold := query.Get(api.CaptureHoldQueryParam) == "true"
 	// localOnly removes only this broker's own state for the agent (its
 	// container, broker-local agent directory and home): never the agent's
 	// files on the shared NFS export and never its branch. The hub sends it
@@ -3758,19 +3759,75 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 		}
 	}
 
-	// Tokenomics P6.1 pre_delete harvest: runs before ownership transitions
-	// and file removal whenever files will be deleted (including purgeRetained)
-	// and at soft-delete time — skipped for localOnly deletes (where a moved
-	// agent's shared NFS home is now owned by another broker).
+	// Tokenomics P6.1/P6.2 pre_delete harvest: runs before ownership
+	// transitions and file removal whenever files will be deleted (including
+	// purgeRetained) and at soft-delete time — skipped for localOnly deletes
+	// (where a moved agent's shared NFS home is now owned by another broker).
 	//
 	// Bounded by the delete's notAfter fence (if set), and the fence is
 	// rechecked immediately after harvest before beginOwnedDelete/DeleteTarget
 	// so a slow harvest never pushes file deletion past the Hub's deadline.
-	// [P6.2 hook]: returns *harvest.Report for future custody-hold checks; in
-	// P6.1 the delete proceeds unless the fence has expired.
-	if (filesToDelete || softDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")) && !filesOfOtherRun && !localOnly {
-		_ = s.runPreDeleteHarvest(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
+	//
+	// When captureHold=true and the delete will actually remove agent files
+	// (hard delete, soft delete with retain_files=false, NFS home delete, or
+	// purgeRetained; never soft delete with retained files or localOnly), a
+	// harvest leaving pending capture or failing to run refuses with
+	// 409 capture_pending while leaving the container stopped and all files
+	// intact (P6.2 H2/R1).
+	willRemoveFiles := filesToDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")
+	if (willRemoveFiles || softDelete) && !filesOfOtherRun && !localOnly {
+		rep, harvestStopFailed := s.runPreDeleteHarvestWithStopStatus(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
 		if s.refuseStaleDelete(w, fence, "harvested", id, projectID, runID) {
+			return
+		}
+		retainFiles := softDelete && !deleteFiles
+		if captureHold && api.DeleteRemovesAgentFiles(willRemoveFiles, softDelete, retainFiles, purgeRetained, localOnly) && shouldHoldPreDelete(rep) {
+			span.SetStatus(codes.Error, "capture pending custody hold")
+			if rep == nil {
+				// H2 ("the container stays stopped"): runPreDeleteHarvest
+				// returned nil before reaching StopTarget (fence budget <= 0
+				// or no harvest engine/hub client resolvable). Perform a
+				// bounded stop before refusing so the container does not keep
+				// running while held; report stop failure in 409 details so
+				// the Hub does not falsely record phase=stopped (P6.2 O2).
+				stopFailed := false
+				if target.containerID != "" && target.mgr != nil {
+					stopTimeout := 5 * time.Second
+					skipStop := false
+					if fence.set {
+						remaining := fence.notAfter.Sub(s.deleteNow())
+						if remaining <= 0 {
+							skipStop = true
+							stopFailed = true
+							s.agentLifecycleLog.Warn("Agent delete held (harvest_not_run): skipped container stop because notAfter fence already elapsed",
+								"agent_id", id, "project_id", agentProjectID, "run_id", runID)
+						} else if remaining < stopTimeout {
+							stopTimeout = remaining
+						}
+					}
+					if !skipStop {
+						stopCtx, stopCancel := context.WithTimeout(ctx, stopTimeout)
+						stopErr := target.mgr.StopTarget(stopCtx, deleteRunRef(target, runID))
+						stopCancel()
+						if stopErr != nil {
+							stopFailed = true
+							s.agentLifecycleLog.Warn("Agent delete held (harvest_not_run): failed to stop container before 409",
+								"agent_id", id, "project_id", agentProjectID, "run_id", runID, "error", stopErr)
+						}
+					}
+				}
+				s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest did not run under captureHold; files kept intact",
+					"agent_id", id, "project_id", agentProjectID, "run_id", runID,
+					"error_code", errCodeHarvestNotRun, "container_stop_failed", stopFailed)
+				CapturePendingWithStopStatus(w, 0, nil, 0, errCodeHarvestNotRun, stopFailed)
+				return
+			}
+			s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest left capture pending; files kept intact",
+				"agent_id", id, "project_id", agentProjectID, "run_id", runID,
+				"outcome", rep.Outcome, "trajectory", rep.Trajectory, "usage", rep.Usage,
+				"pending_bytes", rep.PendingBytes, "usage_events_pending", rep.UsageEventsPending,
+				"error_code", rep.ErrorCode, "container_stop_failed", harvestStopFailed)
+			CapturePendingWithStopStatus(w, rep.PendingBytes, rep.OldestPendingAt, rep.UsageEventsPending, rep.ErrorCode, harvestStopFailed)
 			return
 		}
 	}

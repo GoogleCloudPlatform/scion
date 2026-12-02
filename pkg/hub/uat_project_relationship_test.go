@@ -984,10 +984,11 @@ func TestProjectRoles_AttachAndPortAccessLockIn(t *testing.T) {
 	// R17/R15 added project.manage_system_one_instances (ptone/scion#8045);
 	// R18/R16/R11 added artifact.request_review (ptone/scion#9296);
 	// R19/R17 added project.trajectory.read (ptone/scion#9250);
-	// R20/R18/R12 added system_one.evaluate (ptone/scion#10138).
+	// R20/R18/R12 added system_one.evaluate (ptone/scion#10138);
+	// R21/R19 added project.trajectory.force_delete (ptone/scion#9254).
 	revisions := map[string]int{
-		store.ProjectRoleOwner:  20,
-		store.ProjectRoleAdmin:  18,
+		store.ProjectRoleOwner:  21,
+		store.ProjectRoleAdmin:  19,
 		store.ProjectRoleMember: 12,
 	}
 	portAccess := map[string]bool{

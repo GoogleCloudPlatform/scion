@@ -1324,10 +1324,10 @@ export interface TrajectoryCapturePolicyStatus {
 }
 
 /** `DeletionInfo.state` values the hub publishes (`finalizing` reads as `deleting`). */
-export type DeletionState = 'deleting' | 'failed';
+export type DeletionState = 'deleting' | 'failed' | 'held';
 
 /**
- * Failure codes on a `failed` deletion (pkg/store/deletion_view.go). Kept
+ * Failure or hold codes on a deletion (pkg/store/deletion_view.go). Kept
  * open-ended so an unknown future code still renders its `error` text.
  */
 export type DeletionCode =
@@ -1339,6 +1339,7 @@ export type DeletionCode =
   | 'revoke_failed'
   | 'finalize_failed'
   | 'runtime_unavailable'
+  | 'capture_pending'
   | (string & Record<never, never>);
 
 /**

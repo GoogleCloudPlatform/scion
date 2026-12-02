@@ -177,6 +177,7 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 		DeletionError:       a.DeletionError,
 		DeletionPrior:       a.DeletionPrior,
 		DeletionRequest:     a.DeletionRequest,
+		DeletionRetryCount:  a.DeletionRetryCount,
 	}
 	if a.RunIDUpdatedAt != nil {
 		t := *a.RunIDUpdatedAt
@@ -194,6 +195,7 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 	sa.DeletionLeaseAt = copyTimePtr(a.DeletionLeaseAt)
 	sa.DeletionStartedAt = copyTimePtr(a.DeletionStartedAt)
 	sa.DeletionFailedAt = copyTimePtr(a.DeletionFailedAt)
+	sa.DeletionNextRetryAt = copyTimePtr(a.DeletionNextRetryAt)
 	if a.LaunchDeadline != nil {
 		sa.LaunchDeadline = *a.LaunchDeadline
 	}
@@ -2335,17 +2337,19 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	statusOwned := true
 
 	// Guard 0c, enforced inside the transaction (design ptone/scion#2483
-	// §2.1 Guards): while a delete holds a live lease, or once the row is
+	// §2.1 Guards, P6.2 H3): while a delete holds a live lease, while the row
+	// is held awaiting trajectory capture harvest, or once the row is
 	// soft-deleted, a status report must not move phase, activity or the
 	// exit fields — a report read before the delete claim cannot land after
 	// it. The handler applies the same guard (guardAgentPhaseTransition);
 	// this repeats it on the locked row. A start's own write (StartWrite)
 	// is held by the start-block rule instead, which also covers a
 	// finalizing row whose lease expired.
-	// DeletionHoldsRow is a superset of entAgentDeletionActive.
-	deleteHolds := entAgentDeletionActive(current, now)
+	// DeletionHoldsRow is a superset of DeletionActive || IsUnderCaptureHold.
+	sa := entAgentToStore(current)
+	deleteHolds := sa.DeletionActive(now) || sa.IsUnderCaptureHold()
 	if su.StartWrite {
-		deleteHolds = store.DeletionHoldsRow(current.DeletionState, current.DeletionLeaseAt, now)
+		deleteHolds = sa.DeletionHoldsRow(now)
 	}
 	if current.DeletedAt != nil || deleteHolds {
 		statusOwned = false
@@ -4769,7 +4773,7 @@ func runIDWritable(now time.Time) predicate.Agent {
 		agent.DeletedAtIsNil(),
 		agent.Or(
 			agent.DeletionStateIsNil(),
-			agent.DeletionStateNotIn(store.DeletionStateDeleting, store.DeletionStateFinalizing),
+			agent.DeletionStateNotIn(store.DeletionStateDeleting, store.DeletionStateFinalizing, store.DeletionStateHeld),
 			agent.And(
 				agent.DeletionStateEQ(store.DeletionStateDeleting),
 				agent.Or(agent.DeletionLeaseAtIsNil(), agent.DeletionLeaseAtLTE(now)),

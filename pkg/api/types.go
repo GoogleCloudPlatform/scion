@@ -798,6 +798,9 @@ type AgentInfo struct {
 	ExitReason      string       `json:"exitReason,omitempty"`      // Terminal reason (see state.ExitReason), e.g. "crashed", "preempted", "oom_killed"; "signaled" is agent-reported
 	SuspendReason   string       `json:"suspendReason,omitempty"`   // Why a suspended agent was suspended (see state.SuspendReason): user, idle or stalled
 	SuspendPolicy   string       `json:"suspendPolicy,omitempty"`   // Automatic suspension policy ("auto" or "never")
+	DeletionState   string       `json:"deletionState,omitempty"`   // Active/held/failed deletion state from Hub
+	DeletionCode    string       `json:"deletionCode,omitempty"`    // Deletion failure/hold code from Hub (e.g. capture_pending)
+	DeletionError   string       `json:"deletionError,omitempty"`   // Deletion error/hold summary from Hub
 	Detail          *AgentDetail `json:"detail,omitempty"`          // Freeform context about the current activity
 	// StalledFromActivity is the activity the agent had when the Hub marked
 	// it stalled; empty when it is not stalled (Hub agents only).

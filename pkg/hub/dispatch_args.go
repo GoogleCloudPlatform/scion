@@ -124,6 +124,9 @@ type DeleteDispatchArgs struct {
 	// Force marks a forced agent delete (ptone/scion#5597); the executing
 	// node sends the delete with force=true to the broker.
 	Force bool `json:"force,omitempty"`
+	// CaptureHold requests a Tokenomics P6.2 custody hold on cross-node
+	// deletes (ptone/scion#9254).
+	CaptureHold bool `json:"captureHold,omitempty"`
 }
 
 // DeleteIntentTarget is what a delete intent records about its agent so

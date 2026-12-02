@@ -117,6 +117,10 @@ type DeletionFields struct {
 	Prior   *string
 	Request *string
 
+	RetryCount       *int
+	NextRetryAt      *time.Time
+	ClearNextRetryAt bool
+
 	Phase    *string
 	Activity *string
 
@@ -146,9 +150,160 @@ type DeletionFields struct {
 	SoftFinishRunID          *string
 	SoftFinishPreviousRunIDs *[]string
 
+	// HoldExit explicitly authorizes a transition out of trajectory capture
+	// custody hold (Tokenomics P6.2 H3a). When the current row is under a
+	// capture hold (Agent.IsUnderCaptureHold), UpdateAgentDeletion enforces
+	// the hold-survival invariant via EnforceDeletionHoldSurvival: only the
+	// three valid DeletionHoldExit values permit leaving the held state; any
+	// other non-retry transition is rewritten to stay DeletionStateHeld.
+	// The field name is unique in the module so the hub's closed-set test
+	// (pkg/hub/agent_deletion_writers_test.go) can enumerate every caller
+	// that authorizes exiting a hold.
+	HoldExit DeletionHoldExit
+
 	// Derive, when set, is called with the current row (as read inside the
 	// transaction) after the predicate matched, before the write.
 	Derive func(current *Agent, f *DeletionFields)
+}
+
+// DeletionHoldExit names the only authorized exits from a P6.2 trajectory
+// capture custody hold (H3a).
+type DeletionHoldExit string
+
+const (
+	// DeletionHoldExitNone is the default: no hold exit is authorized.
+	DeletionHoldExitNone DeletionHoldExit = ""
+	// DeletionHoldExitCompleted authorizes exiting hold after a delete
+	// dispatch whose harvest left nothing holdable (confirmed teardown).
+	DeletionHoldExitCompleted DeletionHoldExit = "completed"
+	// DeletionHoldExitForce authorizes exiting hold after an authorized
+	// force delete that synchronously wrote its MutationAudit and terminal
+	// capture_gap row before dispatch.
+	DeletionHoldExitForce DeletionHoldExit = "force"
+	// DeletionHoldExitLoss authorizes exiting hold on an explicit loss path
+	// after synchronously writing its MutationAudit (trajectory_harvest=lost)
+	// and terminal capture_gap row.
+	DeletionHoldExitLoss DeletionHoldExit = "loss"
+)
+
+// Valid reports whether e is one of the three authorized hold exits.
+func (e DeletionHoldExit) Valid() bool {
+	switch e {
+	case DeletionHoldExitCompleted, DeletionHoldExitForce, DeletionHoldExitLoss:
+		return true
+	}
+	return false
+}
+
+// Default backoff bounds for held-delete retries enforced by the store choke
+// point when a non-exit transition restores DeletionStateHeld without an
+// explicit NextRetryAt (1m exponential up to 1h).
+const (
+	DeletionHoldBackoffBase = 1 * time.Minute
+	DeletionHoldBackoffMax  = 1 * time.Hour
+)
+
+// DeletionHoldBackoff returns the exponential backoff delay for retry attempt
+// (0-indexed: attempt 0 -> 1m, 1 -> 2m, 2 -> 4m, ..., capped at 1h).
+func DeletionHoldBackoff(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	d := DeletionHoldBackoffBase
+	for i := 0; i < attempt && d < DeletionHoldBackoffMax; i++ {
+		d *= 2
+		if d > DeletionHoldBackoffMax {
+			return DeletionHoldBackoffMax
+		}
+	}
+	if d > DeletionHoldBackoffMax {
+		return DeletionHoldBackoffMax
+	}
+	return d
+}
+
+// EnforceDeletionHoldSurvival is the single store-layer choke point for the
+// Tokenomics P6.2 H3a hold-survival invariant.
+//
+// Once an agent row is under trajectory capture custody hold
+// (current.IsUnderCaptureHold()), only an explicit HoldExit
+// (completed, force, or loss) may move it out of hold. Every other write
+// through UpdateAgentDeletion either:
+//   - keeps an in-flight retry claim in deleting with
+//     deletion_code=capture_pending (preserving deletion_error if blanked), or
+//   - stays in (or rewrites back to) deletion_state=held with
+//     deletion_code=capture_pending, clearing lease_at/failed_at, dropping any
+//     Phase/Activity rollback (so a held agent never revives phase=running),
+//     and advancing exponential backoff for live rows.
+func EnforceDeletionHoldSurvival(current *Agent, set *DeletionFields, now time.Time) {
+	if current == nil || set == nil || !current.IsUnderCaptureHold() {
+		return
+	}
+	if set.HoldExit.Valid() {
+		return
+	}
+
+	targetState := current.DeletionState
+	if set.State != nil {
+		targetState = *set.State
+	}
+
+	// An in-flight retry claim or lease renewal on a held row stays in
+	// deleting with deletion_code=capture_pending so the row remains visibly
+	// under hold even if the hub crashes mid-retry. If the caller is
+	// abandoning the lease (ClearLeaseAt, or writing an expired LeaseAt on an
+	// existing claim without bumping the claim or renewing), fall through and
+	// restore held immediately.
+	if targetState == DeletionStateDeleting {
+		abandoning := set.ClearLeaseAt ||
+			(set.State == nil && !set.BumpClaim && !set.KeepUpdated && set.LeaseAt != nil && !set.LeaseAt.After(now))
+		if !abandoning {
+			code := DeletionCodeCapturePending
+			if set.Code == nil || *set.Code != DeletionCodeCapturePending {
+				set.Code = &code
+			}
+			if set.Error != nil && *set.Error == "" && current.DeletionError != "" {
+				prevErr := current.DeletionError
+				set.Error = &prevErr
+			}
+			return
+		}
+	}
+
+	// A caller explicitly writing held keeps held with capture_pending.
+	if targetState == DeletionStateHeld {
+		if (set.Code != nil && *set.Code == "") || (set.Code == nil && current.DeletionCode != DeletionCodeCapturePending) {
+			code := DeletionCodeCapturePending
+			set.Code = &code
+		}
+		set.FailedAt = nil
+		set.ClearFailedAt = true
+		return
+	}
+
+	// Any other target state (none, failed, finalizing without HoldExit, or
+	// abandoning deleting) is rewritten to stay held.
+	held := DeletionStateHeld
+	code := DeletionCodeCapturePending
+	set.State = &held
+	set.Code = &code
+	set.LeaseAt = nil
+	set.ClearLeaseAt = true
+	set.FailedAt = nil
+	set.ClearFailedAt = true
+	set.Phase = nil
+	set.Activity = nil
+	if (set.Error == nil || *set.Error == "") && current.DeletionError != "" {
+		prevErr := current.DeletionError
+		set.Error = &prevErr
+	}
+	if current.DeletedAt.IsZero() && set.NextRetryAt == nil {
+		nextCount := current.DeletionRetryCount + 1
+		nextAt := now.Add(DeletionHoldBackoff(current.DeletionRetryCount)).UTC().Truncate(time.Microsecond)
+		set.RetryCount = &nextCount
+		set.NextRetryAt = &nextAt
+		set.ClearNextRetryAt = false
+	}
 }
 
 // SetsSoftFinishRunIDs reports whether f writes the agent's run_id or

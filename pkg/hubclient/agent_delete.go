@@ -30,7 +30,12 @@ import (
 const (
 	DeletionStateDeleting = "deleting" // includes the hub's finalizing step
 	DeletionStateFailed   = "failed"
+	DeletionStateHeld     = "held" // awaiting trajectory capture harvest (P6.2)
 )
+
+// DeletionCodeCapturePending is the DeletionInfo.Code value for a held delete
+// awaiting trajectory capture harvest (Tokenomics P6.2, ptone/scion#9254).
+const DeletionCodeCapturePending = "capture_pending"
 
 // DeletionStageFinalizing is the DeletionInfo.Stage value for a row whose
 // teardown has run and that is finalizing. It mirrors
@@ -165,6 +170,11 @@ const (
 	// is then the last poll error), or ctx was canceled (Err carries
 	// ctx.Err()).
 	DeletionTimedOut
+	// DeletionHeld: the hub placed the delete in deletion_state=held awaiting
+	// trajectory capture harvest (Tokenomics P6.2). The hub retries
+	// automatically in the background; polling stops immediately instead of
+	// hanging for DefaultDeletionPollTimeout.
+	DeletionHeld
 )
 
 // String returns a short, stable name for the outcome.
@@ -180,6 +190,8 @@ func (o DeletionWaitOutcome) String() string {
 		return "unobservable"
 	case DeletionTimedOut:
 		return "timed_out"
+	case DeletionHeld:
+		return "held"
 	}
 	return fmt.Sprintf("outcome(%d)", int(o))
 }
@@ -310,6 +322,11 @@ func WaitForAgentDeletion(ctx context.Context, svc AgentService, agentID string,
 			}
 		case ag.Deletion.State == DeletionStateFailed:
 			res.Outcome = DeletionFailed
+			res.Deletion = ag.Deletion
+			res.Err = nil
+			return res
+		case ag.Deletion.State == DeletionStateHeld:
+			res.Outcome = DeletionHeld
 			res.Deletion = ag.Deletion
 			res.Err = nil
 			return res

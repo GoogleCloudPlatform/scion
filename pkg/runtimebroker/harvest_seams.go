@@ -248,8 +248,22 @@ func (s *Server) runPreDeleteHarvest(
 	target *deleteTarget,
 	hubAgentID, projectID, runID, projectPath string,
 ) *harvest.Report {
+	rep, _ := s.runPreDeleteHarvestWithStopStatus(ctx, r, fence, target, hubAgentID, projectID, runID, projectPath)
+	return rep
+}
+
+// runPreDeleteHarvestWithStopStatus is like runPreDeleteHarvest and also
+// reports stopFailed=true if the pre-harvest StopTarget call failed (P6.2 O2)
+// so a subsequent 409 capture_pending tells the Hub not to mark phase=stopped.
+func (s *Server) runPreDeleteHarvestWithStopStatus(
+	ctx context.Context,
+	r *http.Request,
+	fence deleteFence,
+	target *deleteTarget,
+	hubAgentID, projectID, runID, projectPath string,
+) (*harvest.Report, bool) {
 	if target == nil {
-		return nil
+		return nil, false
 	}
 
 	effectiveAgentID := hubAgentID
@@ -283,7 +297,7 @@ func (s *Server) runPreDeleteHarvest(
 	if fence.set {
 		budget := fence.notAfter.Sub(s.deleteNow()) - deleteHarvestFenceMargin
 		if budget <= 0 {
-			return nil
+			return nil, false
 		}
 		if budget > harvest.DefaultAttemptTimeout {
 			budget = harvest.DefaultAttemptTimeout
@@ -294,7 +308,7 @@ func (s *Server) runPreDeleteHarvest(
 
 	eng, hubAdapter, hubID := s.resolveHarvestEngineAndHub(harvestCtx, r, effectiveProjectID)
 	if eng == nil {
-		return nil
+		return nil, false
 	}
 
 	var ht harvest.Target
@@ -329,8 +343,10 @@ func (s *Server) runPreDeleteHarvest(
 	// beginOwnedDelete so that if the post-harvest notAfter fence recheck
 	// refuses the delete, ownership state remains unmutated; in that rare
 	// deadline race the container is left stopped and the Hub retries the delete.
+	stopFailed := false
 	if ht.HomeReadable && ht.HomeDir != "" && target.containerID != "" && target.mgr != nil {
 		if stopErr := target.mgr.StopTarget(harvestCtx, deleteRunRef(target, runID)); stopErr != nil {
+			stopFailed = true
 			ht.ContainerRunning = isHarvestAgentRunning(harvestCtx, target.mgr, target.name, effectiveAgentID, effectiveProjectID)
 		}
 	}
@@ -349,7 +365,74 @@ func (s *Server) runPreDeleteHarvest(
 			"usage_events_drained", rep.UsageEventsDrained,
 			"error_code", rep.ErrorCode)
 	}
-	return &rep
+	return &rep, stopFailed
+}
+
+// shouldHoldPreDelete decides whether a pre_delete harvest Report warrants a
+// Tokenomics P6.2 custody hold (409 capture_pending) when captureHold=true.
+//
+// Proceed (return false) when:
+//   - rep.Outcome is complete, nothing_pending, or unavailable (the runtime
+//     cannot read the home, so a hold could never succeed);
+//   - neither harvestable trajectory bytes nor deliverable usage events remain
+//     (hub_mismatch and usage_rejected are never hold conditions, nor are
+//     trajectory=no_state/capture_refused/skipped).
+//
+// Hold (return true) when:
+//   - rep is nil (harvest could not run: fence budget <= 0 or no harvest
+//     engine/hub client resolvable; refuses with error_code=harvest_not_run);
+//   - rep.Outcome is failed or partial and either:
+//   - trajectory is not no_state/capture_refused/skipped and either
+//     pending_bytes > 0 or trajectory failed transiently; OR
+//   - usage failed (not skipped/hub_mismatch, not usage_rejected) and either
+//     usage_events_pending > 0 or error_code is transient.
+func shouldHoldPreDelete(rep *harvest.Report) bool {
+	if rep == nil {
+		return true
+	}
+	switch rep.Outcome {
+	case harvest.OutcomeComplete, harvest.OutcomeNothingPending, harvest.OutcomeUnavailable:
+		return false
+	}
+	trajCode := rep.TrajectoryErrorCode
+	if trajCode == "" && rep.Trajectory == harvest.TrajectoryError {
+		trajCode = rep.ErrorCode
+	}
+	usageCode := rep.UsageErrorCode
+	if usageCode == "" && (rep.Usage == harvest.UsageError || rep.Usage == harvest.UsageSkipped) {
+		usageCode = rep.ErrorCode
+	}
+
+	trajIgnored := rep.Trajectory == harvest.TrajectoryNoState ||
+		rep.Trajectory == harvest.TrajectoryCaptureRefused ||
+		rep.Trajectory == harvest.TrajectorySkipped
+	if !trajIgnored {
+		if rep.PendingBytes > 0 || rep.PendingUnknown {
+			return true
+		}
+		if rep.Trajectory == harvest.TrajectoryError && isTransientHarvestErrorCode(trajCode) {
+			return true
+		}
+	}
+	if rep.Usage == harvest.UsageError &&
+		usageCode != harvest.ErrCodeHubMismatch &&
+		usageCode != harvest.ErrCodeUsageRejected {
+		if rep.UsageEventsPending > 0 || isTransientHarvestErrorCode(usageCode) {
+			return true
+		}
+	}
+	return false
+}
+
+const errCodeHarvestNotRun = harvest.ErrCodeHarvestNotRun
+
+func isTransientHarvestErrorCode(code string) bool {
+	switch code {
+	case harvest.ErrCodeHubUnavailable, harvest.ErrCodeLockTimeout, harvest.ErrCodeDeadline, "":
+		return true
+	default:
+		return false
+	}
 }
 
 // runPreResetHarvest runs a bounded pre_reset harvest before Reprovision with

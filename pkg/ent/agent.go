@@ -192,6 +192,10 @@ type Agent struct {
 	DeletionPrior string `json:"deletion_prior,omitempty"`
 	// DeletionRequest holds the value of the "deletion_request" field.
 	DeletionRequest string `json:"deletion_request,omitempty"`
+	// DeletionRetryCount holds the value of the "deletion_retry_count" field.
+	DeletionRetryCount int `json:"deletion_retry_count,omitempty"`
+	// DeletionNextRetryAt holds the value of the "deletion_next_retry_at" field.
+	DeletionNextRetryAt *time.Time `json:"deletion_next_retry_at,omitempty"`
 	// RunIntent holds the value of the "run_intent" field.
 	RunIntent *string `json:"run_intent,omitempty"`
 	// RunIntentAt holds the value of the "run_intent_at" field.
@@ -322,11 +326,11 @@ func (*Agent) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case agent.FieldDelegationEnabled, agent.FieldDetached, agent.FieldWebPtyEnabled, agent.FieldLaunchAsyncOptIn, agent.FieldLaunchRevokeOnFail:
 			values[i] = new(sql.NullBool)
-		case agent.FieldExitCode, agent.FieldCurrentTurns, agent.FieldCurrentModelCalls, agent.FieldStateVersion, agent.FieldGeneration, agent.FieldLaunchSeq, agent.FieldDeletionClaim:
+		case agent.FieldExitCode, agent.FieldCurrentTurns, agent.FieldCurrentModelCalls, agent.FieldStateVersion, agent.FieldGeneration, agent.FieldLaunchSeq, agent.FieldDeletionClaim, agent.FieldDeletionRetryCount:
 			values[i] = new(sql.NullInt64)
 		case agent.FieldSlug, agent.FieldName, agent.FieldTemplate, agent.FieldStatus, agent.FieldMessageMode, agent.FieldPhase, agent.FieldActivity, agent.FieldToolName, agent.FieldConnectionState, agent.FieldContainerStatus, agent.FieldExitReason, agent.FieldRuntimeState, agent.FieldStalledFromActivity, agent.FieldSuspendReason, agent.FieldSuspendPolicy, agent.FieldImage, agent.FieldRuntime, agent.FieldRuntimeBrokerID, agent.FieldWorkspacePlacement, agent.FieldPinnedRuntimeBrokerID, agent.FieldPinnedRuntimeTargetID, agent.FieldPinnedRuntimeTargetType, agent.FieldTaskSummary, agent.FieldMessage, agent.FieldAppliedConfig, agent.FieldEffectiveConfig, agent.FieldPendingConfig, agent.FieldHarnessConfig, agent.FieldReincarnationState, agent.FieldLaunchID, agent.FieldLaunchRunID, agent.FieldRunID, agent.FieldSSHHostKey, agent.FieldSSHHostKeyRunID, agent.FieldLaunchState, agent.FieldLaunchEndReason, agent.FieldLaunchKind, agent.FieldLaunchOwner, agent.FieldLaunchStep, agent.FieldLaunchError, agent.FieldLaunchCause, agent.FieldLaunchPriorPhase, agent.FieldLaunchResumePhase, agent.FieldDeletionState, agent.FieldDeletionCode, agent.FieldDeletionError, agent.FieldDeletionPrior, agent.FieldDeletionRequest, agent.FieldRunIntent, agent.FieldStartClaimID, agent.FieldStartClaimKind, agent.FieldStartClaimState, agent.FieldStartClaimOwner, agent.FieldStartClaimTarget, agent.FieldStartClaimLaunchID, agent.FieldSoftDeleteOpID:
 			values[i] = new(sql.NullString)
-		case agent.FieldCreated, agent.FieldUpdated, agent.FieldLastSeen, agent.FieldLastActivityEvent, agent.FieldLastLiveProcessAt, agent.FieldLastLiveWorkAt, agent.FieldStartedAt, agent.FieldDeletedAt, agent.FieldReincarnationUpdatedAt, agent.FieldRunIDUpdatedAt, agent.FieldLaunchDeadline, agent.FieldLaunchLastReportAt, agent.FieldDeletionLeaseAt, agent.FieldDeletionStartedAt, agent.FieldDeletionFailedAt, agent.FieldRunIntentAt, agent.FieldRunIntentMarkedAt, agent.FieldStartClaimAt, agent.FieldStartClaimLeaseUntil, agent.FieldStartClaimUnconfirmedAt, agent.FieldStartClaimHoldUntil, agent.FieldActivitySince, agent.FieldLastDeliveryAt, agent.FieldLastAttachedAt, agent.FieldIdleSuspendClaimUntil:
+		case agent.FieldCreated, agent.FieldUpdated, agent.FieldLastSeen, agent.FieldLastActivityEvent, agent.FieldLastLiveProcessAt, agent.FieldLastLiveWorkAt, agent.FieldStartedAt, agent.FieldDeletedAt, agent.FieldReincarnationUpdatedAt, agent.FieldRunIDUpdatedAt, agent.FieldLaunchDeadline, agent.FieldLaunchLastReportAt, agent.FieldDeletionLeaseAt, agent.FieldDeletionStartedAt, agent.FieldDeletionFailedAt, agent.FieldDeletionNextRetryAt, agent.FieldRunIntentAt, agent.FieldRunIntentMarkedAt, agent.FieldStartClaimAt, agent.FieldStartClaimLeaseUntil, agent.FieldStartClaimUnconfirmedAt, agent.FieldStartClaimHoldUntil, agent.FieldActivitySince, agent.FieldLastDeliveryAt, agent.FieldLastAttachedAt, agent.FieldIdleSuspendClaimUntil:
 			values[i] = new(sql.NullTime)
 		case agent.FieldID, agent.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -894,6 +898,19 @@ func (_m *Agent) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.DeletionRequest = value.String
 			}
+		case agent.FieldDeletionRetryCount:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field deletion_retry_count", values[i])
+			} else if value.Valid {
+				_m.DeletionRetryCount = int(value.Int64)
+			}
+		case agent.FieldDeletionNextRetryAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field deletion_next_retry_at", values[i])
+			} else if value.Valid {
+				_m.DeletionNextRetryAt = new(time.Time)
+				*_m.DeletionNextRetryAt = value.Time
+			}
 		case agent.FieldRunIntent:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field run_intent", values[i])
@@ -1381,6 +1398,14 @@ func (_m *Agent) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("deletion_request=")
 	builder.WriteString(_m.DeletionRequest)
+	builder.WriteString(", ")
+	builder.WriteString("deletion_retry_count=")
+	builder.WriteString(fmt.Sprintf("%v", _m.DeletionRetryCount))
+	builder.WriteString(", ")
+	if v := _m.DeletionNextRetryAt; v != nil {
+		builder.WriteString("deletion_next_retry_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	if v := _m.RunIntent; v != nil {
 		builder.WriteString("run_intent=")

@@ -5128,6 +5128,8 @@ func (d *HTTPAgentDispatcher) DispatchAgentDelete(ctx context.Context, agent *st
 		PurgeRetained: purgeRetainedFrom(ctx),
 		// Forced delete (ptone/scion#5597).
 		Force: api.IsForceDeleteFromContext(ctx),
+		// Tokenomics P6.2 custody hold (ptone/scion#9254).
+		CaptureHold: captureHoldFrom(ctx),
 	}
 	err = d.client.DeleteAgent(ctx, agent.RuntimeBrokerID, endpoint, agent.Slug, agent.ProjectID, opts)
 	if errors.Is(err, ErrLifecycleDeferred) {
@@ -5697,6 +5699,7 @@ func (d *HTTPAgentDispatcher) deferredDelete(ctx context.Context, agent *store.A
 		PreviousRunIDs: agent.PreviousRunIDs,
 		PurgeRetained:  purgeRetainedFrom(ctx),
 		Force:          api.IsForceDeleteFromContext(ctx),
+		CaptureHold:    captureHoldFrom(ctx),
 		// The target lets the executing node send the delete even after
 		// the agent row is gone, as after a project delete
 		// (ptone/scion#3665).

@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery"
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
@@ -46,6 +47,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/google/uuid"
 )
@@ -4258,9 +4260,25 @@ func (s *Server) preEnumerateDeletionEffects(ctx context.Context, projectID stri
 		inputs.project = p
 	}
 
-	// Enumerate agents for broker dispatch.
-	if result, err := s.store.ListAgents(ctx, store.AgentFilter{ProjectID: projectID}, store.ListOptions{Limit: 1000}); err == nil {
-		inputs.agents = result.Items
+	// Enumerate all agents (including soft-deleted rows so purge-held and
+	// retained-file agents on full-capture projects get capture-gap audit and
+	// harvest records, P6.2 H3a). Paginate through all pages so a large number
+	// of soft-deleted rows cannot crowd live agents out of the first page (O2).
+	var cursor string
+	for {
+		result, err := s.store.ListAgents(ctx, store.AgentFilter{ProjectID: projectID, IncludeDeleted: true}, store.ListOptions{
+			Limit:          1000,
+			Cursor:         cursor,
+			SkipTotalCount: true,
+		})
+		if err != nil {
+			break
+		}
+		inputs.agents = append(inputs.agents, result.Items...)
+		if result.NextCursor == "" || result.NextCursor == cursor || len(result.Items) == 0 {
+			break
+		}
+		cursor = result.NextCursor
 	}
 
 	// Enumerate templates for storage file cleanup.
@@ -4294,7 +4312,9 @@ func (s *Server) executePostDeletionEffects(ctx context.Context, projectID strin
 	// target-specific info for denied requests).
 	s.warnManagedGCPServiceAccounts(ctx, projectID)
 
-	// Effect 1: Dispatch agent deletions to runtime brokers.
+	// Effect 1: Record privileged capture-gap audits for full-capture projects
+	// (Tokenomics P6.2 O1) and dispatch agent deletions to runtime brokers.
+	s.recordProjectDeleteTrajectoryGaps(ctx, project, inputs.agents)
 	s.dispatchAgentDeletions(ctx, inputs.agents)
 
 	// Effect 2: Delete template storage files (GCS/local).
@@ -4343,7 +4363,14 @@ func (s *Server) executePostDeletionEffects(ctx context.Context, projectID strin
 	// their brokers: their project tree is not removed now but after a
 	// grace (forcedDeleteGrace), by the maintenance pass.
 	var deferUntil time.Time
-	if inputs.forced && len(inputs.agents) > 0 {
+	hasLiveAgents := false
+	for i := range inputs.agents {
+		if inputs.agents[i].DeletedAt.IsZero() {
+			hasLiveAgents = true
+			break
+		}
+	}
+	if inputs.forced && hasLiveAgents {
 		deferUntil = time.Now().Add(s.forcedDeleteGrace())
 	}
 	s.startProjectStorageCleanup(project, deferUntil)
@@ -4488,6 +4515,32 @@ func (s *Server) removeEmbeddedBrokerProjectDir(slug, removedPath string) {
 	}
 	if err := util.RemoveAllSafe(localPath); err != nil {
 		s.projectsLogger().Warn("embedded broker project directory removal did not complete")
+	}
+}
+
+// recordProjectDeleteTrajectoryGaps records a privileged MutationAudit row and
+// a terminal trajectory_harvests capture_gap row (trigger=force_delete,
+// outcome=forced) for each agent when a full-capture project is deleted (or
+// for any agent already held awaiting capture harvest), including soft-deleted
+// purge-held and retained-file agents, before broker deletes are dispatched
+// (Tokenomics P6.2 O1/H3a).
+func (s *Server) recordProjectDeleteTrajectoryGaps(ctx context.Context, project *store.Project, agents []store.Agent) {
+	fullCapture := s.experimentEnabled(experiments.TokenomicsTrajectoryCapture) &&
+		s.effectiveTrajectoryCapturePolicy(ctx, project) == telemetrycontract.TrajectoryCapturePolicyFull
+	for i := range agents {
+		agent := &agents[i]
+		record := false
+		if agent.DeletedAt.IsZero() {
+			record = fullCapture || agent.IsUnderCaptureHold()
+		} else {
+			record = agent.IsUnderCaptureHold() || (fullCapture && agent.RuntimeBrokerID != "" && agent.RunID != "")
+		}
+		if record {
+			if err := s.recordTrajectoryForceDeleteAuditAndGap(ctx, agent, "project_delete"); err != nil {
+				s.agentLifecycleLog.Warn("failed to record trajectory capture gap during project deletion",
+					"agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
+			}
+		}
 	}
 }
 

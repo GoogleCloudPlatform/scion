@@ -4839,6 +4839,7 @@ func (s *Server) enrichAgents(ctx context.Context, agents []store.Agent) {
 	// the compact view read the items built here, so the redaction is
 	// upstream of toCompact.
 	seesDeletionDetail := callerSeesDeletionDetail(ctx)
+	holdDetailByProject := make(map[string]bool)
 	// The `suspension` view (ptone/scion#3433), one hold read per project.
 	suspensions := s.agentSuspensionViews(ctx, agents)
 	for i := range agents {
@@ -4846,7 +4847,7 @@ func (s *Server) enrichAgents(ctx context.Context, agents []store.Agent) {
 		// The client-facing `launch` view (design §3.2), computed fresh per response.
 		agents[i].Launch = store.ComputeAgentLaunch(&agents[i], now)
 		// The client-facing `deletion` view (design ptone/scion#2483 §2.2).
-		agents[i].Deletion = deletionViewForCaller(&agents[i], now, seesDeletionDetail)
+		agents[i].Deletion = s.agentDeletionViewForCaller(ctx, &agents[i], now, seesDeletionDetail, holdDetailByProject)
 		agents[i].ProvisionedOnly = store.ComputeAgentProvisionedOnly(&agents[i])
 		// The read-only pinned placement view (flat Runtime Brokers).
 		agents[i].PinnedRuntimeTarget = store.ComputeAgentPinnedRuntimeTarget(&agents[i])
@@ -4927,7 +4928,7 @@ func (s *Server) enrichAgent(ctx context.Context, agent *store.Agent, project *s
 	agent.Launch = store.ComputeAgentLaunch(agent, now)
 	// The client-facing `deletion` view (design ptone/scion#2483 §2.2),
 	// with its detail fields for platform admins only (ptone/scion#3122).
-	agent.Deletion = deletionViewForCaller(agent, now, callerSeesDeletionDetail(ctx))
+	agent.Deletion = s.agentDeletionViewForCaller(ctx, agent, now, callerSeesDeletionDetail(ctx))
 	agent.ProvisionedOnly = store.ComputeAgentProvisionedOnly(agent)
 	// The read-only pinned placement view (flat Runtime Brokers).
 	agent.PinnedRuntimeTarget = store.ComputeAgentPinnedRuntimeTarget(agent)
@@ -5523,6 +5524,10 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 	// authenticated caller could rename, relabel and rewrite the config of any
 	// agent on the hub, including its GCP identity.
 	if !s.authorize(w, r, agentResource(agent), ActionUpdate) {
+		return
+	}
+	if agent.IsUnderCaptureHold() {
+		deleteInProgressRefusal(agent.ID).write(w)
 		return
 	}
 
@@ -6614,12 +6619,19 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 	}
 
 	for attempt := 0; ; attempt++ {
-		// Idempotency: an already-deleted agent returns 204.
+		// Idempotency: an already-deleted agent returns 204, except when
+		// force=true targets a soft-deleted row whose retained-files purge is
+		// under trajectory capture custody hold (P6.2 R3b/N2).
 		if !agent.DeletedAt.IsZero() {
+			if params.force && agent.IsUnderCaptureHold() {
+				s.forceDeletePurgeHeldAgent(w, r, identity, agent, query.Get("reason"))
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		// A live delete: join it rather than starting a second one.
+		// A live delete: join it rather than starting a second one. Never write
+		// a force_delete audit/gap pair here because no forced dispatch is made.
 		if deletionActive(agent) {
 			s.joinAgentDeletion(w, r, agent.ID, agent.DeletionClaim, deadline, isAdmin)
 			return
@@ -6634,6 +6646,27 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 				writeErrorFromErr(w, err, "")
 			}
 			return
+		}
+
+		// Tokenomics P6.2 H4/O5/R1: check project.trajectory.force_delete before
+		// claiming whenever force=true targets an agent already under capture
+		// hold (regardless of deleteFiles), or a non-held agent whose delete
+		// removes files under custody hold. Audit and gap rows are written only
+		// after the claim succeeds so no false gap is recorded on a lost race,
+		// soft-deleted 204, or live-delete join (R3).
+		retention, retainFiles := s.softDeleteSettings()
+		wouldSoft := retention > 0 && !params.force && !params.hard && !agent.IsIncompleteCreate()
+		preRemovesFiles := api.DeleteRemovesAgentFiles(params.deleteFiles, wouldSoft, retainFiles, false, false)
+		if params.force && (agent.IsUnderCaptureHold() || (preRemovesFiles && s.shouldCaptureHold(ctx, agent, false))) {
+			if !s.authorizeTrajectoryForceDelete(ctx, identity, agent) {
+				writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
+					"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
+					map[string]interface{}{
+						"agentId":   agent.ID,
+						"projectId": agent.ProjectID,
+					})
+				return
+			}
 		}
 
 		// Verify the broker is reachable before claiming, to avoid orphaned
@@ -6658,6 +6691,28 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 		if plan != nil {
+			planRemovesFiles := api.DeleteRemovesAgentFiles(plan.req.DeleteFiles, plan.req.Soft, plan.req.Soft && !plan.req.DeleteFiles, false, false)
+			if plan.req.Force && !plan.skipDispatch && (plan.wasHeld || (planRemovesFiles && s.shouldCaptureHold(ctx, plan.snapshot, false))) {
+				if !s.authorizeTrajectoryForceDelete(ctx, identity, plan.snapshot) {
+					s.restoreClaimedDeletionAfterForceGateFailure(ctx, plan)
+					writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
+						"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
+						map[string]interface{}{
+							"agentId":   plan.snapshot.ID,
+							"projectId": plan.snapshot.ProjectID,
+						})
+					return
+				}
+				if err := s.recordTrajectoryForceDeleteAuditAndGap(ctx, plan.snapshot, query.Get("reason")); err != nil {
+					s.restoreClaimedDeletionAfterForceGateFailure(ctx, plan)
+					s.agentLifecycleLog.Error("agent force_delete: failed to record audit/gap rows before dispatch",
+						"agent_id", plan.snapshot.ID, "project_id", plan.snapshot.ProjectID, "error", err)
+					writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+						"Failed to record trajectory force-delete audit", nil)
+					return
+				}
+				plan.forceAuditWritten = true
+			}
 			s.events.PublishAgentStatus(ctx, plan.snapshot)
 			done := s.runAgentDeletion(ctx, plan)
 			s.awaitAgentDeletion(w, r, plan, done, deadline, isAdmin)
@@ -6699,13 +6754,15 @@ func (s *Server) awaitAgentDeletion(w http.ResponseWriter, r *http.Request, plan
 		switch out.kind {
 		case deletionOutcomeDeleted:
 			w.WriteHeader(http.StatusNoContent)
+		case deletionOutcomeHeld:
+			s.writeDeleteAccepted(w, r.Context(), plan.snapshot.ID, isAdmin)
 		case deletionOutcomeFailed:
 			writeDeletionFailureWithRefusal(w, plan.snapshot.ID, out.code, out.message, out.retryAfter, out.refusal, isAdmin)
 		default: // lost: someone else holds the row now
 			s.joinAgentDeletion(w, r, plan.snapshot.ID, plan.claim, deadline, isAdmin)
 		}
 	case <-timer.C:
-		s.writeDeleteAccepted(w, plan.snapshot.ID, isAdmin)
+		s.writeDeleteAccepted(w, r.Context(), plan.snapshot.ID, isAdmin)
 	case <-r.Context().Done():
 		// The client went away; the engine keeps running detached.
 	}

@@ -301,6 +301,65 @@ func TestPendingBytesForTracked_CountsTrackedOnlyNoPreBaseline(t *testing.T) {
 	}
 }
 
+func TestPendingBytesForTrackedChecked_RemovedParentDirIsNotIncomplete(t *testing.T) {
+	home := t.TempDir()
+	projDir := filepath.Join(home, ".claude", "projects", "demo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	trackedPath := filepath.Join(projDir, "session.jsonl")
+	if err := os.WriteFile(trackedPath, []byte("{\"msg\":\"hi\"}\n"), 0o600); err != nil {
+		t.Fatalf("write tracked: %v", err)
+	}
+	baseSh, err := New(Config{HomeDir: home, RunID: "run-1", Harness: "claude"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := baseSh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	st, exists, err := LoadState(home)
+	if err != nil || !exists {
+		t.Fatalf("LoadState: exists=%v err=%v", exists, err)
+	}
+	spec, _ := HarnessSpecFor("claude")
+
+	// Leaf removed: openArtifactNoFollow returns bare ENOENT -> incomplete=false.
+	if err := os.Remove(trackedPath); err != nil {
+		t.Fatalf("remove leaf: %v", err)
+	}
+	pending, _, incomplete := PendingBytesForTrackedChecked(context.Background(), home, spec, st)
+	if pending != 0 || incomplete {
+		t.Fatalf("leaf removed: pending=%d incomplete=%v, want 0, false", pending, incomplete)
+	}
+
+	// Parent dir removed: openArtifactNoFollow returns fmt-wrapped ENOENT
+	// ("open dir component ...: no such file or directory") -> must still
+	// unwrap via errors.Is(err, os.ErrNotExist) and return incomplete=false.
+	if err := os.RemoveAll(projDir); err != nil {
+		t.Fatalf("remove parent dir: %v", err)
+	}
+	pending, _, incomplete = PendingBytesForTrackedChecked(context.Background(), home, spec, st)
+	if pending != 0 || incomplete {
+		t.Fatalf("parent dir removed: pending=%d incomplete=%v, want 0, false", pending, incomplete)
+	}
+
+	// Non-NotExist open error (permission denied) must still report incomplete=true.
+	if os.Geteuid() != 0 {
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatalf("recreate parent dir: %v", err)
+		}
+		if err := os.WriteFile(trackedPath, []byte("{\"msg\":\"hi\"}\n"), 0o000); err != nil {
+			t.Fatalf("write unreadable tracked: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(trackedPath, 0o600) })
+		_, _, incomplete = PendingBytesForTrackedChecked(context.Background(), home, spec, st)
+		if !incomplete {
+			t.Fatalf("chmod 0000 artifact: incomplete=false, want true")
+		}
+	}
+}
+
 func TestShipper_UploaderErrorsWrappedWithSentinels(t *testing.T) {
 	home := t.TempDir()
 	projDir := filepath.Join(home, ".claude", "projects", "p")

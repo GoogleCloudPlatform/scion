@@ -132,6 +132,7 @@ export class DeletionLeaseController implements ReactiveController {
 /** Short badge text for {@link ScionDeletionBadge.compact}. */
 export function compactDeletionLabel(d: DeletionInfo): string {
   if (d.state === 'deleting') return 'Deleting…';
+  if (d.state === 'held') return 'Held';
   return d.code === 'abandoned' ? 'Interrupted' : 'Delete failed';
 }
 
@@ -232,7 +233,8 @@ export class ScionDeletionBadge extends LitElement {
       max-width: 6.5rem;
     }
 
-    .badge.deleting {
+    .badge.deleting,
+    .badge.held {
       background: var(--scion-badge-warning-bg, #fef3c7);
       color: var(--scion-badge-warning-text, #92400e);
     }
@@ -260,17 +262,19 @@ export class ScionDeletionBadge extends LitElement {
     if (!d) return nothing;
     const label = deletionBadgeLabel(d);
     const deleting = d.state === 'deleting';
+    const held = d.state === 'held';
     const shown = this.compact ? compactDeletionLabel(d) : label;
+    const tooltip = held && d.error ? `${label}: ${d.error}` : label;
+    const cls = deleting ? 'deleting' : held ? 'held' : 'failed';
+    const icon = deleting ? 'trash' : held ? 'clock-history' : 'exclamation-triangle';
     return html`
       <span
-        class="badge ${deleting ? 'deleting' : 'failed'} ${this.size} ${this.compact
-          ? 'compact'
-          : ''}"
-        title=${label}
-        aria-label=${this.compact ? label : nothing}
+        class="badge ${cls} ${this.size} ${this.compact ? 'compact' : ''}"
+        title=${tooltip}
+        aria-label=${this.compact ? tooltip : nothing}
         data-state=${d.state}
       >
-        <sl-icon name=${deleting ? 'trash' : 'exclamation-triangle'}></sl-icon>
+        <sl-icon name=${icon}></sl-icon>
         <span class="label">${shown}</span>
       </span>
     `;

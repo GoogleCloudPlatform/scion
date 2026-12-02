@@ -5,7 +5,7 @@
 ## Table of Contents
 
 - [agent.lifecycle.create](#agentlifecyclecreate) — Create an agent in a project
-- [agent.lifecycle.delete](#agentlifecycledelete) — Delete an agent
+- [agent.lifecycle.delete](#agentlifecycledelete) — Delete an agent; force=true while trajectory capture custody hold applies (or on a held agent) additionally requires project.trajectory.force_delete on the project (403 capture_force_delete_forbidden) and records audit + capture-gap harvest rows
 - [agent.lifecycle.control](#agentlifecyclecontrol) — Start, stop, suspend or restart an agent; suspending a never-suspend agent requires force=true from a human principal (agent principals are refused with 403 force_suspend_forbidden)
 - [agent.lifecycle.restore](#agentlifecyclerestore) — Restore a soft-deleted agent
 - [agent.lifecycle.exec](#agentlifecycleexec) — Run a command in an agent's container
@@ -575,7 +575,7 @@
 
 **Domain:** agent
 
-**Description:** Delete an agent
+**Description:** Delete an agent; force=true while trajectory capture custody hold applies (or on a held agent) additionally requires project.trajectory.force_delete on the project (403 capture_force_delete_forbidden) and records audit + capture-gap harvest rows
 
 ### Entry Points
 

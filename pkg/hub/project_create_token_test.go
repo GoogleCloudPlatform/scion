@@ -471,7 +471,8 @@ func TestProjectRegisterToken_EmbeddedBrokerFormIsSessionOnly(t *testing.T) {
 }
 
 // TestBuiltInRoles_SuperAdminRevision pins the super-admin revision and its
-// latest changes: revision 25 adds rule.author_direct (ptone/scion#10464),
+// latest changes: revision 26 adds project.trajectory.force_delete
+// (ptone/scion#9254), revision 25 adds rule.author_direct (ptone/scion#10464),
 // revision 24 adds project.export and project.import (ptone/scion#10269),
 // revision 23 adds system_one.evaluate (ptone/scion#10138), revision 22 adds
 // project.trajectory.read (ptone/scion#9250), revision 21 adds
@@ -493,7 +494,8 @@ func TestProjectRegisterToken_EmbeddedBrokerFormIsSessionOnly(t *testing.T) {
 // revision 8 drops project.register, a reserved row.
 func TestBuiltInRoles_SuperAdminRevision(t *testing.T) {
 	admin := builtInRoleByName(t, store.SystemRoleSuperAdmin)
-	assert.Equal(t, 25, admin.Revision)
+	assert.Equal(t, 26, admin.Revision)
+	assert.Contains(t, admin.Permissions, "project.trajectory.force_delete")
 	assert.Contains(t, admin.Permissions, "rule.author_direct")
 	assert.Contains(t, admin.Permissions, "project.export")
 	assert.Contains(t, admin.Permissions, "project.import")

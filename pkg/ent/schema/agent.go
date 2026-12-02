@@ -496,6 +496,14 @@ func (Agent) Fields() []ent.Field {
 		field.String("deletion_request").
 			Optional().
 			Default(""),
+		// deletion_retry_count and deletion_next_retry_at track per-agent
+		// exponential backoff (1m..1h) for a held delete awaiting trajectory
+		// capture harvest (Tokenomics P6.2, ptone/scion#9254). Strictly additive.
+		field.Int("deletion_retry_count").
+			Default(0),
+		field.Time("deletion_next_retry_at").
+			Optional().
+			Nillable(),
 
 		// --- Run intent ---
 		// run_intent records whether the user (or the system acting for the

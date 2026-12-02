@@ -4737,6 +4737,9 @@ type AgentMutation struct {
 	deletion_error             *string
 	deletion_prior             *string
 	deletion_request           *string
+	deletion_retry_count       *int
+	adddeletion_retry_count    *int
+	deletion_next_retry_at     *time.Time
 	run_intent                 *string
 	run_intent_at              *time.Time
 	run_intent_marked_at       *time.Time
@@ -8988,6 +8991,111 @@ func (m *AgentMutation) ResetDeletionRequest() {
 	delete(m.clearedFields, agent.FieldDeletionRequest)
 }
 
+// SetDeletionRetryCount sets the "deletion_retry_count" field.
+func (m *AgentMutation) SetDeletionRetryCount(i int) {
+	m.deletion_retry_count = &i
+	m.adddeletion_retry_count = nil
+}
+
+// DeletionRetryCount returns the value of the "deletion_retry_count" field in the mutation.
+func (m *AgentMutation) DeletionRetryCount() (r int, exists bool) {
+	v := m.deletion_retry_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeletionRetryCount returns the old "deletion_retry_count" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldDeletionRetryCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeletionRetryCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeletionRetryCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeletionRetryCount: %w", err)
+	}
+	return oldValue.DeletionRetryCount, nil
+}
+
+// AddDeletionRetryCount adds i to the "deletion_retry_count" field.
+func (m *AgentMutation) AddDeletionRetryCount(i int) {
+	if m.adddeletion_retry_count != nil {
+		*m.adddeletion_retry_count += i
+	} else {
+		m.adddeletion_retry_count = &i
+	}
+}
+
+// AddedDeletionRetryCount returns the value that was added to the "deletion_retry_count" field in this mutation.
+func (m *AgentMutation) AddedDeletionRetryCount() (r int, exists bool) {
+	v := m.adddeletion_retry_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetDeletionRetryCount resets all changes to the "deletion_retry_count" field.
+func (m *AgentMutation) ResetDeletionRetryCount() {
+	m.deletion_retry_count = nil
+	m.adddeletion_retry_count = nil
+}
+
+// SetDeletionNextRetryAt sets the "deletion_next_retry_at" field.
+func (m *AgentMutation) SetDeletionNextRetryAt(t time.Time) {
+	m.deletion_next_retry_at = &t
+}
+
+// DeletionNextRetryAt returns the value of the "deletion_next_retry_at" field in the mutation.
+func (m *AgentMutation) DeletionNextRetryAt() (r time.Time, exists bool) {
+	v := m.deletion_next_retry_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeletionNextRetryAt returns the old "deletion_next_retry_at" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldDeletionNextRetryAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeletionNextRetryAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeletionNextRetryAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeletionNextRetryAt: %w", err)
+	}
+	return oldValue.DeletionNextRetryAt, nil
+}
+
+// ClearDeletionNextRetryAt clears the value of the "deletion_next_retry_at" field.
+func (m *AgentMutation) ClearDeletionNextRetryAt() {
+	m.deletion_next_retry_at = nil
+	m.clearedFields[agent.FieldDeletionNextRetryAt] = struct{}{}
+}
+
+// DeletionNextRetryAtCleared returns if the "deletion_next_retry_at" field was cleared in this mutation.
+func (m *AgentMutation) DeletionNextRetryAtCleared() bool {
+	_, ok := m.clearedFields[agent.FieldDeletionNextRetryAt]
+	return ok
+}
+
+// ResetDeletionNextRetryAt resets all changes to the "deletion_next_retry_at" field.
+func (m *AgentMutation) ResetDeletionNextRetryAt() {
+	m.deletion_next_retry_at = nil
+	delete(m.clearedFields, agent.FieldDeletionNextRetryAt)
+}
+
 // SetRunIntent sets the "run_intent" field.
 func (m *AgentMutation) SetRunIntent(s string) {
 	m.run_intent = &s
@@ -10186,7 +10294,7 @@ func (m *AgentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentMutation) Fields() []string {
-	fields := make([]string, 0, 103)
+	fields := make([]string, 0, 105)
 	if m.fixture_root_id != nil {
 		fields = append(fields, agent.FieldFixtureRootID)
 	}
@@ -10442,6 +10550,12 @@ func (m *AgentMutation) Fields() []string {
 	if m.deletion_request != nil {
 		fields = append(fields, agent.FieldDeletionRequest)
 	}
+	if m.deletion_retry_count != nil {
+		fields = append(fields, agent.FieldDeletionRetryCount)
+	}
+	if m.deletion_next_retry_at != nil {
+		fields = append(fields, agent.FieldDeletionNextRetryAt)
+	}
 	if m.run_intent != nil {
 		fields = append(fields, agent.FieldRunIntent)
 	}
@@ -10674,6 +10788,10 @@ func (m *AgentMutation) Field(name string) (ent.Value, bool) {
 		return m.DeletionPrior()
 	case agent.FieldDeletionRequest:
 		return m.DeletionRequest()
+	case agent.FieldDeletionRetryCount:
+		return m.DeletionRetryCount()
+	case agent.FieldDeletionNextRetryAt:
+		return m.DeletionNextRetryAt()
 	case agent.FieldRunIntent:
 		return m.RunIntent()
 	case agent.FieldRunIntentAt:
@@ -10889,6 +11007,10 @@ func (m *AgentMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldDeletionPrior(ctx)
 	case agent.FieldDeletionRequest:
 		return m.OldDeletionRequest(ctx)
+	case agent.FieldDeletionRetryCount:
+		return m.OldDeletionRetryCount(ctx)
+	case agent.FieldDeletionNextRetryAt:
+		return m.OldDeletionNextRetryAt(ctx)
 	case agent.FieldRunIntent:
 		return m.OldRunIntent(ctx)
 	case agent.FieldRunIntentAt:
@@ -11529,6 +11651,20 @@ func (m *AgentMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetDeletionRequest(v)
 		return nil
+	case agent.FieldDeletionRetryCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeletionRetryCount(v)
+		return nil
+	case agent.FieldDeletionNextRetryAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeletionNextRetryAt(v)
+		return nil
 	case agent.FieldRunIntent:
 		v, ok := value.(string)
 		if !ok {
@@ -11684,6 +11820,9 @@ func (m *AgentMutation) AddedFields() []string {
 	if m.adddeletion_claim != nil {
 		fields = append(fields, agent.FieldDeletionClaim)
 	}
+	if m.adddeletion_retry_count != nil {
+		fields = append(fields, agent.FieldDeletionRetryCount)
+	}
 	return fields
 }
 
@@ -11706,6 +11845,8 @@ func (m *AgentMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedLaunchSeq()
 	case agent.FieldDeletionClaim:
 		return m.AddedDeletionClaim()
+	case agent.FieldDeletionRetryCount:
+		return m.AddedDeletionRetryCount()
 	}
 	return nil, false
 }
@@ -11763,6 +11904,13 @@ func (m *AgentMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddDeletionClaim(v)
+		return nil
+	case agent.FieldDeletionRetryCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddDeletionRetryCount(v)
 		return nil
 	}
 	return fmt.Errorf("unknown Agent numeric field %s", name)
@@ -11969,6 +12117,9 @@ func (m *AgentMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(agent.FieldDeletionRequest) {
 		fields = append(fields, agent.FieldDeletionRequest)
+	}
+	if m.FieldCleared(agent.FieldDeletionNextRetryAt) {
+		fields = append(fields, agent.FieldDeletionNextRetryAt)
 	}
 	if m.FieldCleared(agent.FieldRunIntent) {
 		fields = append(fields, agent.FieldRunIntent)
@@ -12235,6 +12386,9 @@ func (m *AgentMutation) ClearField(name string) error {
 		return nil
 	case agent.FieldDeletionRequest:
 		m.ClearDeletionRequest()
+		return nil
+	case agent.FieldDeletionNextRetryAt:
+		m.ClearDeletionNextRetryAt()
 		return nil
 	case agent.FieldRunIntent:
 		m.ClearRunIntent()
@@ -12552,6 +12706,12 @@ func (m *AgentMutation) ResetField(name string) error {
 		return nil
 	case agent.FieldDeletionRequest:
 		m.ResetDeletionRequest()
+		return nil
+	case agent.FieldDeletionRetryCount:
+		m.ResetDeletionRetryCount()
+		return nil
+	case agent.FieldDeletionNextRetryAt:
+		m.ResetDeletionNextRetryAt()
 		return nil
 	case agent.FieldRunIntent:
 		m.ResetRunIntent()

@@ -77,42 +77,43 @@ const (
 	// (POST /api/v1/auth/federation-token).
 	ResourceFederationToken = "federation_token"
 
-	ActionCreate         = "create"
-	ActionRead           = "read"
-	ActionUpdate         = "update"
-	ActionDelete         = "delete"
-	ActionList           = "list"
-	ActionManage         = "manage"
-	ActionAdmin          = "admin"          // access_constraint.admin: administer access constraints
-	ActionSteward        = "steward"        // artifact.steward: share and retire an agent's artifact within bounds (design D25)
-	ActionRequestReview  = "request_review" // artifact.request_review: ask users to review an artifact (ptone/scion#9296)
-	ActionAttach         = "attach"
-	ActionPortAccess     = "port_access"
-	ActionRegister       = "register"
-	ActionAddMember      = "addMember"
-	ActionRemoveMember   = "removeMember"
-	ActionDispatch       = "dispatch"
-	ActionStopAll        = "stop_all"
-	ActionVerify         = "verify"
-	ActionMint           = "mint"
-	ActionAssign         = "assign"
-	ActionInvite         = "invite"
-	ActionSuspend        = "suspend"
-	ActionPromote        = "promote"
-	ActionClone          = "clone"
-	ActionExport         = "export"
-	ActionImport         = "import"
-	ActionExecute        = "execute"
-	ActionEvaluate       = "evaluate"
-	ActionMessage        = "message"
-	ActionSend           = "send"
-	ActionSetMessageMode = "set_message_mode"
-	ActionTrajectoryRead = "trajectory_read" // project.trajectory.read: list and download Track 2 raw trajectory segments (ptone/scion#9250)
-	ActionLifecycle      = "lifecycle"
-	ActionCreateGlobal   = "create_global"
-	ActionUpdateGlobal   = "update_global"
-	ActionDeleteGlobal   = "delete_global"
-	ActionAutoProvide    = "auto_provide"
+	ActionCreate                = "create"
+	ActionRead                  = "read"
+	ActionUpdate                = "update"
+	ActionDelete                = "delete"
+	ActionList                  = "list"
+	ActionManage                = "manage"
+	ActionAdmin                 = "admin"          // access_constraint.admin: administer access constraints
+	ActionSteward               = "steward"        // artifact.steward: share and retire an agent's artifact within bounds (design D25)
+	ActionRequestReview         = "request_review" // artifact.request_review: ask users to review an artifact (ptone/scion#9296)
+	ActionAttach                = "attach"
+	ActionPortAccess            = "port_access"
+	ActionRegister              = "register"
+	ActionAddMember             = "addMember"
+	ActionRemoveMember          = "removeMember"
+	ActionDispatch              = "dispatch"
+	ActionStopAll               = "stop_all"
+	ActionVerify                = "verify"
+	ActionMint                  = "mint"
+	ActionAssign                = "assign"
+	ActionInvite                = "invite"
+	ActionSuspend               = "suspend"
+	ActionPromote               = "promote"
+	ActionClone                 = "clone"
+	ActionExport                = "export"
+	ActionImport                = "import"
+	ActionExecute               = "execute"
+	ActionEvaluate              = "evaluate"
+	ActionMessage               = "message"
+	ActionSend                  = "send"
+	ActionSetMessageMode        = "set_message_mode"
+	ActionTrajectoryRead        = "trajectory_read"         // project.trajectory.read: list and download Track 2 raw trajectory segments (ptone/scion#9250)
+	ActionTrajectoryForceDelete = "trajectory_force_delete" // project.trajectory.force_delete: force-delete an agent under trajectory capture custody hold (ptone/scion#9254)
+	ActionLifecycle             = "lifecycle"
+	ActionCreateGlobal          = "create_global"
+	ActionUpdateGlobal          = "update_global"
+	ActionDeleteGlobal          = "delete_global"
+	ActionAutoProvide           = "auto_provide"
 	// ActionDeliver and ActionUse distinguish launch-time material delivery
 	// from an agent's own runtime retrieval or token-mint request over the
 	// same or a related resource (ptone/scion#2129). Neither is a read-only
@@ -293,6 +294,11 @@ var Registry = []Permission{
 	// Never bundled into agent.read or member/viewer roles; downloads write
 	// a mandatory read-audit row.
 	{ID: "project.trajectory.read", Resource: ResourceProject, Action: ActionTrajectoryRead, CapabilityKind: CapabilityResource, UATScope: "project_trajectory:read", Description: "List and download unredacted Track 2 agent trajectory segments and converted ATIF sessions for a project (audit-logged; project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/handlers_trajectory_read.go", "pkg/hub/handlers_trajectory_atif.go"}},
+	// project.trajectory.force_delete governs overriding a Tokenomics P6.2
+	// trajectory capture custody hold via DELETE ?force=true (ptone/scion#9254).
+	// Writes a mandatory MutationAudit row and a terminal trajectory_harvests
+	// capture_gap row before dispatch.
+	{ID: "project.trajectory.force_delete", Resource: ResourceProject, Action: ActionTrajectoryForceDelete, CapabilityKind: CapabilityResource, Description: "Force-delete an agent when trajectory capture custody hold applies, recording audit and capture-gap harvest rows (project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/agent_delete_hold.go"}},
 
 	{ID: "artifact.read", Resource: ResourceArtifact, Action: ActionRead, CapabilityKind: CapabilityResource, UATScope: "artifact:read", AgentScopes: []string{"project:artifact:read"}, Description: "Read artifacts", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/read.go:PermissionRead"}},
 	{ID: "artifact.create", Resource: ResourceArtifact, Action: ActionCreate, CapabilityKind: CapabilityScope, UATScope: "artifact:create", AgentScopes: []string{"project:artifact:write"}, Description: "Publish artifacts", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/publish.go:PermissionCreate", "pkg/artifacts/versions.go:PermissionCreate"}},

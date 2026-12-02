@@ -60,7 +60,7 @@ var agentOperations = []OperationSpec{
 	{
 		ID:          "agent.lifecycle.delete",
 		Domain:      "agent",
-		Description: "Delete an agent",
+		Description: "Delete an agent; force=true while trajectory capture custody hold applies (or on a held agent) additionally requires project.trajectory.force_delete on the project (403 capture_force_delete_forbidden) and records audit + capture-gap harvest rows",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/agents/{id}", Method: "DELETE"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{projectId}/agents/{id}", Method: "DELETE"},

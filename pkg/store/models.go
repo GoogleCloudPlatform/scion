@@ -331,15 +331,17 @@ type Agent struct {
 	// UpdateAgent never writes them (they are absent from its Ent builder
 	// chain); the only writer is UpdateAgentDeletion. See deletion_view.go
 	// for the client-facing Deletion view and the predicates.
-	DeletionState     string     `json:"-"` // "" | "deleting" | "finalizing" | "failed"
-	DeletionClaim     int64      `json:"-"` // claim epoch, bumped on every successful claim
-	DeletionLeaseAt   *time.Time `json:"-"` // lease expiry; renewed by the live engine
-	DeletionStartedAt *time.Time `json:"-"`
-	DeletionFailedAt  *time.Time `json:"-"`
-	DeletionCode      string     `json:"-"`
-	DeletionError     string     `json:"-"`
-	DeletionPrior     string     `json:"-"` // JSON DeletionPriorState
-	DeletionRequest   string     `json:"-"` // JSON DeletionRequestInfo
+	DeletionState       string     `json:"-"` // "" | "deleting" | "finalizing" | "failed" | "held"
+	DeletionClaim       int64      `json:"-"` // claim epoch, bumped on every successful claim
+	DeletionLeaseAt     *time.Time `json:"-"` // lease expiry; renewed by the live engine
+	DeletionStartedAt   *time.Time `json:"-"`
+	DeletionFailedAt    *time.Time `json:"-"`
+	DeletionCode        string     `json:"-"`
+	DeletionError       string     `json:"-"`
+	DeletionPrior       string     `json:"-"` // JSON DeletionPriorState
+	DeletionRequest     string     `json:"-"` // JSON DeletionRequestInfo
+	DeletionRetryCount  int        `json:"-"` // per-agent held-delete retry attempt count
+	DeletionNextRetryAt *time.Time `json:"-"` // next backoff-scheduled retry time for held delete
 
 	// SoftDeleteOpID is the operation ID of the soft delete that set
 	// DeletedAt ("" when the agent is live or was soft-deleted before the

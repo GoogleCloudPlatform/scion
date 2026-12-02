@@ -76,6 +76,7 @@ const (
 	ErrCodeSegmentConflict = "segment_conflict"
 	ErrCodeUsageRejected   = "usage_rejected"
 	ErrCodeNotQuiescent    = "not_quiescent"
+	ErrCodeHarvestNotRun   = "harvest_not_run"
 )
 
 // Target identifies the agent home and metadata to harvest.

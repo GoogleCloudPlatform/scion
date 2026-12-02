@@ -36,13 +36,6 @@ func copyTimePtr(t *time.Time) *time.Time {
 	return &c
 }
 
-// entAgentDeletionActive is store.Agent.DeletionActive on an ent row, for
-// writers that already hold the locked ent.Agent. It delegates through
-// entAgentToStore so there is a single definition of the predicate.
-func entAgentDeletionActive(a *ent.Agent, now time.Time) bool {
-	return entAgentToStore(a).DeletionActive(now)
-}
-
 // updateAgentDeletionAttempts bounds UpdateAgentDeletion's retry when its
 // state_version CAS misses (only possible on dialects without row locks).
 const updateAgentDeletionAttempts = 5
@@ -101,6 +94,10 @@ func (s *AgentStore) updateAgentDeletionOnce(ctx context.Context, uid uuid.UUID,
 	if set.Derive != nil {
 		set.Derive(current, &set)
 	}
+	// Single store-layer choke point for the P6.2 H3a hold-survival invariant:
+	// once a row is under trajectory capture custody hold, only an explicit
+	// HoldExit (completed, force, or loss) may move it out of hold.
+	store.EnforceDeletionHoldSurvival(current, &set, time.Now())
 
 	if updateAgentDeletionHook != nil {
 		updateAgentDeletionHook(ctx, tx, uid.String())
@@ -186,6 +183,10 @@ func applyAgentDeletionFields(ctx context.Context, tx *ent.Tx, row *ent.Agent, s
 	if set.Request != nil {
 		upd.SetDeletionRequest(*set.Request)
 	}
+	if set.RetryCount != nil {
+		upd.SetDeletionRetryCount(*set.RetryCount)
+	}
+	applyTime(set.NextRetryAt, set.ClearNextRetryAt, upd.SetDeletionNextRetryAt, upd.ClearDeletionNextRetryAt)
 	if set.Phase != nil {
 		upd.SetPhase(*set.Phase)
 	}
@@ -222,6 +223,48 @@ func applyAgentDeletionFields(ctx context.Context, tx *ent.Tx, row *ent.Agent, s
 		return 0, mapError(err)
 	}
 	return n, nil
+}
+
+// ListHeldDeletionAgents implements store.AgentStore. It returns live rows
+// in DeletionStateHeld whose backoff timer is ready, as well as lease-expired
+// Deleting rows with DeletionCodeCapturePending (a held retry whose hub
+// crashed mid-dispatch) so they are automatically retried.
+func (s *AgentStore) ListHeldDeletionAgents(ctx context.Context, readyBefore time.Time, limit int) ([]store.Agent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.client.Agent.Query().
+		Where(
+			agent.DeletedAtIsNil(),
+			agent.Or(
+				agent.And(
+					agent.DeletionStateEQ(store.DeletionStateHeld),
+					agent.Or(
+						agent.DeletionNextRetryAtIsNil(),
+						agent.DeletionNextRetryAtLTE(readyBefore),
+					),
+				),
+				agent.And(
+					agent.DeletionStateEQ(store.DeletionStateDeleting),
+					agent.DeletionCodeEQ(store.DeletionCodeCapturePending),
+					agent.DeletionLeaseAtNotNil(),
+					agent.DeletionLeaseAtLTE(readyBefore),
+				),
+			),
+		).
+		Order(ent.Asc(agent.FieldDeletionNextRetryAt), ent.Asc(agent.FieldID)).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]store.Agent, 0, len(rows))
+	for _, r := range rows {
+		if sa := entAgentToStore(r); sa != nil {
+			out = append(out, *sa)
+		}
+	}
+	return out, nil
 }
 
 // outstandingDispatchStates are the broker_dispatch states that mean an

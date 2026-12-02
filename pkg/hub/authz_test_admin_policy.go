@@ -122,6 +122,12 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	// project scope (testAdminGrantableAtProjectScope) so built-in
 	// project-owner and project-admin roles remain assignable by test admins.
 	"project.trajectory.read": testAdminPolicyDeny,
+	// Overriding trajectory capture custody hold via DELETE ?force=true
+	// (Tokenomics P6.2, ptone/scion#9254): deny, consistent with
+	// project.trajectory.read. Still grantable at project scope
+	// (testAdminGrantableAtProjectScope) so built-in project-owner and
+	// project-admin roles remain assignable by test admins.
+	"project.trajectory.force_delete": testAdminPolicyDeny,
 	// Visitor access for federated accounts (ptone/scion#4603): deny. A
 	// test hub is not federated (A0 gate), like federation.project_visitors.
 	// Still grantable at project scope (testAdminGrantableAtProjectScope):
@@ -352,6 +358,7 @@ var testAdminGrantableAtProjectScope = map[string]bool{
 	"project.manage_visitors":             true,
 	"project.manage_system_one_instances": true,
 	"project.trajectory.read":             true,
+	"project.trajectory.force_delete":     true,
 	"github_trigger.comment":              true,
 	"github_trigger.configure":            true,
 }

@@ -370,6 +370,11 @@ const (
 	// ensuring at most one replica scans for missing/incomplete seeds at a time.
 	LockUsageGroupSeedReconcile AdvisoryLockKey = 0x5C10003A
 
+	// LockDeletionHoldRetry guards the 1-minute deletion custody-hold retry
+	// singleton ("deletion-hold-retry", ptone/scion#9254), ensuring at most
+	// one replica re-dispatches held agent deletes per tick.
+	LockDeletionHoldRetry AdvisoryLockKey = 0x5C10003B
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

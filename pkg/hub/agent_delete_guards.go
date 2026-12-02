@@ -37,14 +37,25 @@ func deletionActive(a *store.Agent) bool {
 	return a.DeletionActive(time.Now())
 }
 
+// deleteOwnsStatus reports whether a delete owns the agent's status fields
+// (Phase/Activity/Message/ExitCode/ExitReason): either a delete holds a live
+// lease (deleting/finalizing) or the row is held awaiting trajectory capture
+// harvest (P6.2 H3/L1).
+func deleteOwnsStatus(a *store.Agent) bool {
+	if a == nil {
+		return false
+	}
+	return deletionActive(a) || a.IsUnderCaptureHold()
+}
+
 // deleteStopNoop reports whether a stop request is a 200 no-op because the
-// agent is already going down: a delete is active, or the row is
-// finalizing (teardown has run, even if the lease expired).
+// agent is already going down: a delete is active, held awaiting trajectory
+// capture harvest, or finalizing (teardown has run, even if the lease expired).
 func deleteStopNoop(a *store.Agent) bool {
 	if a == nil {
 		return false
 	}
-	return deletionActive(a) || a.DeletionState == store.DeletionStateFinalizing
+	return deletionActive(a) || a.DeletionState == store.DeletionStateFinalizing || a.IsUnderCaptureHold()
 }
 
 // deletedOrDeleteHeld reports whether an agent row that still exists is
@@ -404,7 +415,7 @@ func (s *Server) clearFailedDeletion(ctx context.Context, a *store.Agent) {
 // explicitly, for callers (the reincarnate worker) whose a was re-read after
 // the action and so may already carry a newer claim.
 func (s *Server) clearFailedDeletionAtClaim(ctx context.Context, a *store.Agent, claim int64) {
-	if a == nil || a.DeletionState == store.DeletionStateNone {
+	if a == nil || a.DeletionState == store.DeletionStateNone || a.IsUnderCaptureHold() {
 		return
 	}
 	// Keep the marker (and its banner and force affordance) while an older
@@ -523,6 +534,8 @@ func (s *Server) reloadGuardedColumns(ctx context.Context, a *store.Agent) error
 	a.DeletionError = fresh.DeletionError
 	a.DeletionPrior = fresh.DeletionPrior
 	a.DeletionRequest = fresh.DeletionRequest
+	a.DeletionRetryCount = fresh.DeletionRetryCount
+	a.DeletionNextRetryAt = fresh.DeletionNextRetryAt
 	return nil
 }
 
