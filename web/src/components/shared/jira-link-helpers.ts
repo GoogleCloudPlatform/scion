@@ -193,8 +193,35 @@ export function formatJiraBindingError(code: string): string {
   }
 }
 
-export function formatJiraLinkApiError(code?: string, fallbackMessage?: string): string {
+export interface JiraLinkApiErrorDetails {
+  jira_project_key?: string;
+  existing_jira_project_key?: string;
+  existing_key?: string;
+  cloud_id?: string;
+}
+
+export function formatJiraLinkApiError(
+  code?: string,
+  fallbackMessage?: string,
+  details?: JiraLinkApiErrorDetails,
+  context?: { newKey?: string }
+): string {
   switch (code) {
+    case 'previous_site_binding_conflict': {
+      const oldKey =
+        details?.jira_project_key || details?.existing_jira_project_key || details?.existing_key;
+      const newKey = context?.newKey;
+      if (oldKey && newKey) {
+        return `Jira project ${newKey} has the same project ID as ${oldKey}, which was bound on the previous Jira site. Remove ${oldKey} first, then add ${newKey}.`;
+      }
+      if (oldKey) {
+        return `This Jira project has the same project ID as ${oldKey}, which was bound on the previous Jira site. Remove ${oldKey} first, then try again.`;
+      }
+      return (
+        fallbackMessage ||
+        'This Jira project has the same project ID as a binding from the previous Jira site. Remove the previous-site binding first, then try again.'
+      );
+    }
     case 'jira_project_not_visible':
       return 'The assigned Atlassian service account cannot access that Jira project. A Jira admin must grant this Atlassian service account a project role in that Jira project before it can be bound.';
     case 'invalid_jira_project_key':

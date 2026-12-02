@@ -40,12 +40,14 @@ import {
   hasWriteJiraWorkScope,
   PREVIOUS_SITE_BINDING_GUIDANCE,
   REPROOF_REQUIRED_BINDING_GUIDANCE,
+  type JiraLinkApiErrorDetails,
 } from './jira-link-helpers.js';
 
 interface JiraApiErrorBody {
   error?: {
     code?: string;
     message?: string;
+    details?: JiraLinkApiErrorDetails;
   };
 }
 
@@ -458,7 +460,8 @@ export class ScionProjectJiraCard extends LitElement {
 
   private async parseErrorResponse(
     res: Response,
-    fallback: string
+    fallback: string,
+    context?: { newKey?: string }
   ): Promise<{ code?: string | undefined; message: string }> {
     let body: JiraApiErrorBody | null;
     try {
@@ -468,10 +471,11 @@ export class ScionProjectJiraCard extends LitElement {
     }
     const code = body?.error?.code;
     const serverMessage = body?.error?.message;
+    const details = body?.error?.details;
     if (code) {
       return {
         code,
-        message: formatJiraLinkApiError(code, serverMessage),
+        message: formatJiraLinkApiError(code, serverMessage, details, context),
       };
     }
     return { message: await extractApiError(res, fallback) };
@@ -605,7 +609,9 @@ export class ScionProjectJiraCard extends LitElement {
         }
       );
       if (!res.ok) {
-        const parsed = await this.parseErrorResponse(res, 'Failed to bind Jira project');
+        const parsed = await this.parseErrorResponse(res, 'Failed to bind Jira project', {
+          newKey: key.toUpperCase(),
+        });
         this.bindingError = parsed.message;
         return;
       }

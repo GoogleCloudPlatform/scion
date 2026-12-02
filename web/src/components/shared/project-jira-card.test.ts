@@ -654,4 +654,38 @@ describe('scion-project-jira-card', () => {
 
     expect(requested.every((r) => r.path.includes(`/api/v1/projects/${encoded}/jira`))).toBe(true);
   });
+
+  it('shows inline conflict guidance on 409 previous_site_binding_conflict', async () => {
+    element = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (init?.method === 'POST' && path.endsWith('/api/v1/projects/proj-1/jira/bindings')) {
+        return jsonResponse(
+          {
+            error: {
+              code: 'previous_site_binding_conflict',
+              message: 'conflicts with previous-site binding ABC',
+              details: {
+                jira_project_key: 'ABC',
+                cloud_id: 'cloud-old',
+              },
+            },
+          },
+          409
+        );
+      }
+      return jsonResponse(SAMPLE_LINKED);
+    });
+
+    setInputValue(element, 'sl-input[data-field="jira_project_key"]', 'XYZ');
+    await element.updateComplete;
+    (query(element, '[data-project-jira-add-binding-form]') as HTMLFormElement).dispatchEvent(
+      new Event('submit', { cancelable: true })
+    );
+
+    await vi.waitFor(() => {
+      expect(query(element!, '[data-project-jira-binding-error]')?.textContent?.trim()).toBe(
+        'Jira project XYZ has the same project ID as ABC, which was bound on the previous Jira site. Remove ABC first, then add XYZ.'
+      );
+    });
+  });
 });
