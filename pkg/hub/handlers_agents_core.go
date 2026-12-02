@@ -195,8 +195,8 @@ type ListAgentsResponse struct {
 	// with a phase filter must apply phase filtering locally when Complete is
 	// true (when Complete is false, Agents is a page of rows with the full
 	// phase filter applied). On the project user path it is also false when
-	// the complete response would exceed the per-request decision budget for
-	// the caller (completeBranchMaxCandidates); the response is then an
+	// the complete response would exceed the per-request decision budget
+	// (completeBranchMaxCandidates); the response is then an
 	// ordinary paged one. A pointer so "fit not sent" (nil, omitted) is
 	// distinguishable from "fit sent, complete: false".
 	Complete *bool `json:"complete,omitempty"`
