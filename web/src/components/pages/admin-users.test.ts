@@ -412,7 +412,7 @@ describe('scion-page-admin-users — invited users and role filter', () => {
     expect(dialog).not.toBeNull();
     expect(
       dialog!.querySelector('.invite-role-hint')?.textContent?.replace(/\s+/g, ' ').trim()
-    ).toBe('Role is assigned at first sign-in using the hub default (Admin > Server Config).');
+    ).toBe('Role is assigned at first sign-in using the hub default (Admin > Access Settings).');
     expect(dialog!.querySelector('sl-select, sl-radio-group')).toBeNull();
     expect(dialog!.textContent).not.toContain('Viewer');
   });
