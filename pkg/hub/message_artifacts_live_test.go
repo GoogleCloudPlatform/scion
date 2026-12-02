@@ -554,3 +554,249 @@ func TestLiveChatArtifacts_ChatV2TopicSendFansOutRefs(t *testing.T) {
 		t.Fatal("the member did not receive the topic message on their user chat subject")
 	}
 }
+
+// TestLiveChatArtifacts_HumanToHumanDM (ptone/scion#4905): a user-to-user DM
+// admits, records, publishes and returns artifact references under the same
+// per-reader and direct-recipient-warning rules as sendAgentRouted.
+func TestLiveChatArtifacts_HumanToHumanDM(t *testing.T) {
+	f := newArtifactSiteFixture(t)
+	newChatV2WebChatStore(t, f.srv, f.s)
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	f.srv.SetEventPublisher(pub)
+
+	ctx := context.Background()
+	peerID := tid("h2h-dm-peer")
+	createTestUserWithProjectRole(t, f.s, peerID, "peer@test.example", f.project.ID, store.ProjectRoleMember)
+	outsider := hubMemberUser(t, f.s, tid("h2h-dm-outsider"))
+
+	ownerUser := f.ownerIdentity()
+	outsiderUser := NewAuthenticatedUser(outsider.ID, outsider.Email, outsider.DisplayName, "member", "web")
+
+	sendDM := func(key, text string, md map[string]string) *chatMessageResponse {
+		t.Helper()
+		reqCtx := requestAuthCtx(ctx, ownerUser)
+		resp, serr := f.srv.sendChatMessage(reqCtx, ownerUser, key, chatSendInput{
+			Content:  text,
+			Metadata: md,
+		})
+		require.Nil(t, serr, "sendChatMessage(%s) failed: %v", key, serr)
+		require.NotNil(t, resp)
+		return resp
+	}
+
+	t.Run("member peer gets admitted ref without recipient warning", func(t *testing.T) {
+		key, err := messages.DMConversationKey("user", f.owner.ID, "user", peerID)
+		require.NoError(t, err)
+		ownerCh, unsubOwner := pub.Subscribe("user." + f.owner.ID + ".chat.dm")
+		t.Cleanup(unsubOwner)
+		peerCh, unsubPeer := pub.Subscribe("user." + peerID + ".chat.dm")
+		t.Cleanup(unsubPeer)
+
+		resp := sendDM(key, "see these", map[string]string{
+			artifacts.MessageMetadataKey: refsValue(
+				artifacts.MessageRef{ArtifactID: f.userOwned, Seq: 1},
+				artifacts.MessageRef{ArtifactID: f.unreadable},
+			),
+		})
+		wantRefs := []artifacts.MessageRef{{ArtifactID: f.userOwned, Seq: 1}}
+		assert.Equal(t, artifactRefsWarning(1, 0), resp.ArtifactWarning)
+		require.Len(t, resp.Artifacts, 1)
+		assert.True(t, resp.Artifacts[0].Available)
+		assert.Equal(t, "Owner notes", resp.Artifacts[0].Title)
+		assert.Equal(t, wantRefs, f.recorded(t, resp.ID))
+
+		wantEncoded := artifacts.EncodeMessageRefs(wantRefs)
+		for _, ch := range []struct {
+			name string
+			c    <-chan Event
+		}{{"owner", ownerCh}, {"peer", peerCh}} {
+			evt := receiveEvent(t, ch.c, ch.name)
+			assert.Equal(t, wantEncoded, eventArtifacts(t, evt.Data), ch.name)
+			assert.NotContains(t, string(evt.Data), "Secret title", ch.name)
+			assert.NotContains(t, string(evt.Data), f.unreadable, ch.name)
+		}
+
+		// History returns the resolved chip for the sender.
+		hreq := httptest.NewRequest(http.MethodGet, "/api/v1/chat/conversations/"+key+"/messages?limit=5", nil)
+		hreq = hreq.WithContext(requestAuthCtx(hreq.Context(), ownerUser))
+		hrr := httptest.NewRecorder()
+		f.srv.handleConversationHistory(hrr, hreq, key)
+		require.Equal(t, http.StatusOK, hrr.Code, hrr.Body.String())
+		var h chatHistoryResponse
+		require.NoError(t, json.Unmarshal(hrr.Body.Bytes(), &h))
+		require.Len(t, h.MessageArtifacts[resp.ID], 1)
+		assert.True(t, h.MessageArtifacts[resp.ID][0].Available)
+		assert.Equal(t, "Owner notes", h.MessageArtifacts[resp.ID][0].Title)
+	})
+
+	t.Run("outsider peer triggers recipient warning and sees unavailable in history", func(t *testing.T) {
+		key, err := messages.DMConversationKey("user", f.owner.ID, "user", outsider.ID)
+		require.NoError(t, err)
+
+		resp := sendDM(key, "cross-project ref", map[string]string{
+			artifacts.MessageMetadataKey: refsValue(
+				artifacts.MessageRef{ArtifactID: f.userOwned},
+				artifacts.MessageRef{ArtifactID: f.unreadable},
+			),
+		})
+		assert.Equal(t,
+			artifactRefsWarning(1, 0)+"; "+fmt.Sprintf(artifactRefsRecipientWarning, 1, outsider.Email),
+			resp.ArtifactWarning,
+		)
+		assert.Equal(t, []artifacts.MessageRef{{ArtifactID: f.userOwned}}, f.recorded(t, resp.ID))
+
+		// Outsider's own history view sees the reference as unavailable with no title leak.
+		hreq := httptest.NewRequest(http.MethodGet, "/api/v1/chat/conversations/"+key+"/messages?limit=5", nil)
+		hreq = hreq.WithContext(requestAuthCtx(hreq.Context(), outsiderUser))
+		hrr := httptest.NewRecorder()
+		f.srv.handleConversationHistory(hrr, hreq, key)
+		require.Equal(t, http.StatusOK, hrr.Code, hrr.Body.String())
+		var h chatHistoryResponse
+		require.NoError(t, json.Unmarshal(hrr.Body.Bytes(), &h))
+		require.Len(t, h.MessageArtifacts[resp.ID], 1)
+		assert.False(t, h.MessageArtifacts[resp.ID][0].Available)
+		assert.Empty(t, h.MessageArtifacts[resp.ID][0].Title)
+		assert.NotContains(t, hrr.Body.String(), "Owner notes")
+	})
+
+	t.Run("only unreadable refs drops all and emits no metadata", func(t *testing.T) {
+		key, err := messages.DMConversationKey("user", f.owner.ID, "user", peerID)
+		require.NoError(t, err)
+		ownerCh, unsub := pub.Subscribe("user." + f.owner.ID + ".chat.dm")
+		t.Cleanup(unsub)
+
+		resp := sendDM(key, "inaccessible only", map[string]string{
+			artifacts.MessageMetadataKey: refsValue(artifacts.MessageRef{ArtifactID: f.unreadable}),
+		})
+		assert.Equal(t, artifactRefsWarning(1, 0), resp.ArtifactWarning)
+		assert.Empty(t, resp.Artifacts)
+		assert.Empty(t, f.recorded(t, resp.ID))
+
+		evt := receiveEvent(t, ownerCh, "owner")
+		assert.NotContains(t, string(evt.Data), `"metadata"`)
+		assert.NotContains(t, string(evt.Data), f.unreadable)
+	})
+
+	t.Run("no artifact refs unchanged", func(t *testing.T) {
+		key, err := messages.DMConversationKey("user", f.owner.ID, "user", peerID)
+		require.NoError(t, err)
+		ownerCh, unsub := pub.Subscribe("user." + f.owner.ID + ".chat.dm")
+		t.Cleanup(unsub)
+
+		resp := sendDM(key, "plain hello", nil)
+		assert.Empty(t, resp.ArtifactWarning)
+		assert.Empty(t, resp.Artifacts)
+		assert.Empty(t, f.recorded(t, resp.ID))
+
+		evt := receiveEvent(t, ownerCh, "owner")
+		assert.NotContains(t, string(evt.Data), `"metadata"`)
+	})
+
+	t.Run("record failure omits refs from live event and response", func(t *testing.T) {
+		key, err := messages.DMConversationKey("user", f.owner.ID, "user", peerID)
+		require.NoError(t, err)
+		ownerCh, unsub := pub.Subscribe("user." + f.owner.ID + ".chat.dm")
+		t.Cleanup(unsub)
+
+		f.srv.SetArtifactStore(failingMessageRefsStore{f.st})
+		t.Cleanup(func() { f.srv.SetArtifactStore(f.st) })
+
+		resp := sendDM(key, "write fails", map[string]string{
+			artifacts.MessageMetadataKey: refsValue(
+				artifacts.MessageRef{ArtifactID: f.userOwned},
+				artifacts.MessageRef{ArtifactID: f.unreadable},
+			),
+		})
+		assert.Equal(t, artifactRefsWarning(1, 0), resp.ArtifactWarning)
+		assert.Empty(t, resp.Artifacts)
+		evt := receiveEvent(t, ownerCh, "owner")
+		assert.NotContains(t, string(evt.Data), `"metadata"`)
+		assert.NotContains(t, string(evt.Data), f.userOwned)
+	})
+}
+
+// TestLiveChatArtifacts_HumanToHumanThread (ptone/scion#4905): a human-to-human
+// topic thread (and an unreachable-default-agent topic thread) admits, records,
+// publishes (including member fan-out) and returns artifact references without
+// a direct-recipient warning.
+func TestLiveChatArtifacts_HumanToHumanThread(t *testing.T) {
+	f := newArtifactSiteFixture(t)
+	wcs := newChatV2WebChatStore(t, f.srv, f.s)
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	f.srv.SetEventPublisher(pub)
+
+	ctx := context.Background()
+	peerID := tid("h2h-thread-peer")
+	createTestUserWithProjectRole(t, f.s, peerID, "thread-peer@test.example", f.project.ID, store.ProjectRoleMember)
+	ownerUser := f.ownerIdentity()
+
+	t.Run("ordinary human thread", func(t *testing.T) {
+		topicID := api.NewUUID()
+		require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+			ID:        topicID,
+			ProjectID: f.project.ID,
+			Name:      "human-chat",
+			CreatedBy: f.owner.ID,
+			CreatedAt: time.Now().UTC(),
+		}))
+		projectCh, unsubProject := pub.Subscribe("project." + f.project.ID + ".chat.message")
+		t.Cleanup(unsubProject)
+		peerCh, unsubPeer := pub.Subscribe("user." + peerID + ".chat.message")
+		t.Cleanup(unsubPeer)
+
+		reqCtx := requestAuthCtx(ctx, ownerUser)
+		resp, serr := f.srv.sendChatMessage(reqCtx, ownerUser, topicID, chatSendInput{
+			Content: "hey @thread-peer@test.example check this",
+			Metadata: map[string]string{
+				artifacts.MessageMetadataKey: refsValue(
+					artifacts.MessageRef{ArtifactID: f.userOwned, Seq: 1},
+					artifacts.MessageRef{ArtifactID: f.unreadable},
+				),
+			},
+		})
+		require.Nil(t, serr)
+		wantRefs := []artifacts.MessageRef{{ArtifactID: f.userOwned, Seq: 1}}
+		assert.Equal(t, artifactRefsWarning(1, 0), resp.ArtifactWarning)
+		require.Len(t, resp.Artifacts, 1)
+		assert.True(t, resp.Artifacts[0].Available)
+		assert.Equal(t, "Owner notes", resp.Artifacts[0].Title)
+		assert.Equal(t, wantRefs, f.recorded(t, resp.ID))
+
+		wantEncoded := artifacts.EncodeMessageRefs(wantRefs)
+		projEvt := receiveEvent(t, projectCh, "project.chat.message")
+		assert.Equal(t, wantEncoded, eventArtifacts(t, projEvt.Data))
+		peerEvt := receiveEvent(t, peerCh, "peer.chat.message")
+		assert.Equal(t, wantEncoded, eventArtifacts(t, peerEvt.Data))
+	})
+
+	t.Run("unreachable default agent override", func(t *testing.T) {
+		topicID := api.NewUUID()
+		require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+			ID:           topicID,
+			ProjectID:    f.project.ID,
+			Name:         "gone-agent-chat",
+			DefaultAgent: "deleted-agent-slug",
+			CreatedBy:    f.owner.ID,
+			CreatedAt:    time.Now().UTC(),
+		}))
+
+		reqCtx := requestAuthCtx(ctx, ownerUser)
+		resp, serr := f.srv.sendChatMessage(reqCtx, ownerUser, topicID, chatSendInput{
+			Content: "are you there?",
+			Metadata: map[string]string{
+				artifacts.MessageMetadataKey: refsValue(
+					artifacts.MessageRef{ArtifactID: f.userOwned},
+					artifacts.MessageRef{ArtifactID: f.unreadable},
+				),
+			},
+		})
+		require.Nil(t, serr)
+		assert.Equal(t, store.MessageDispatchFailed, resp.DispatchState)
+		assert.Equal(t, artifactRefsWarning(1, 0), resp.ArtifactWarning)
+		require.Len(t, resp.Artifacts, 1)
+		assert.Equal(t, f.userOwned, resp.Artifacts[0].ID)
+		assert.Equal(t, []artifacts.MessageRef{{ArtifactID: f.userOwned}}, f.recorded(t, resp.ID))
+	})
+}

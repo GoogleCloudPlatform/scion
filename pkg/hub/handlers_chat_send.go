@@ -1010,7 +1010,7 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 	// plan reflects a routing-plan failure, not the deleted default, so keep
 	// the pre-existing human-to-human error handling below instead.
 	if unresolvedDefaultAgent != nil && planErr == nil && !plan.LeadingHumanMention {
-		return s.sendHumanToHuman(ctx, key, projectID, user, content, senderLabel, isDM, false, humanMentionNames, attachmentRefs, now, in.ReplyToID,
+		return s.sendHumanToHuman(ctx, key, projectID, user, content, senderLabel, isDM, false, humanMentionNames, attachmentRefs, now, in.ReplyToID, in.Metadata,
 			&unreachableAgentOverride{
 				AgentSlug: unresolvedDefaultAgent.Slug,
 				AgentID:   unresolvedDefaultAgent.ID,
@@ -1040,7 +1040,7 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 			noRecipient = false
 		}
 	}
-	return s.sendHumanToHuman(ctx, key, projectID, user, content, senderLabel, isDM, noRecipient, mentionNames, attachmentRefs, now, in.ReplyToID, nil, humans)
+	return s.sendHumanToHuman(ctx, key, projectID, user, content, senderLabel, isDM, noRecipient, mentionNames, attachmentRefs, now, in.ReplyToID, in.Metadata, nil, humans)
 }
 
 // conversationHumanParticipantsOnce returns a memoized loader for the human
