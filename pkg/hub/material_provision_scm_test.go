@@ -420,14 +420,9 @@ func TestInjectedSkills_MultiProviderGatedOnExperiment(t *testing.T) {
 
 	srv, s := testServer(t)
 	ctx := context.Background()
-	admin := &store.User{
-		ID:          api.NewUUID(),
-		Email:       "admin@example.com",
-		DisplayName: "Admin",
-		Role:        store.UserRoleAdmin,
-		Status:      "active",
-	}
-	require.NoError(t, s.CreateUser(ctx, admin))
+	createTestUserWithRole(t, s, tid("scm-inj-admin"), "scm-inj-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin, err := s.GetUser(ctx, tid("scm-inj-admin"))
+	require.NoError(t, err)
 	project := &store.Project{
 		ID:        api.NewUUID(),
 		Slug:      "scm-inj-proj",
@@ -444,43 +439,47 @@ func TestInjectedSkills_MultiProviderGatedOnExperiment(t *testing.T) {
 		} `json:"error"`
 	}
 
-	// Experiment OFF: all four endpoints must refuse all 7 URIs with 422 and exact base message.
+	// Experiment OFF: all four endpoints must refuse all 7 URIs with 400 validation_error and exact base message.
 	setP5SCMMultiProviderExperiment(t, srv, false)
 	for _, tc := range cases {
 		t.Run("off/project_post/"+tc.uri, func(t *testing.T) {
 			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/projects/"+project.ID+"/injected-skills", api.SkillInjectionEntry{
 				SkillURI: tc.uri,
 			})
-			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			var env errEnvelope
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, ErrCodeValidationError, env.Error.Code)
 			assert.Equal(t, tc.wantOffErr, env.Error.Message)
 		})
 		t.Run("off/project_put/"+tc.uri, func(t *testing.T) {
 			rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+project.ID+"/injected-skills", map[string]any{
 				"entries": []api.SkillInjectionEntry{{SkillURI: tc.uri}},
 			})
-			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			var env errEnvelope
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, ErrCodeValidationError, env.Error.Code)
 			assert.Equal(t, "entry 0: "+tc.wantOffErr, env.Error.Message)
 		})
 		t.Run("off/user_post/"+tc.uri, func(t *testing.T) {
 			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/users/me/injected-skills", api.SkillInjectionEntry{
 				SkillURI: tc.uri,
 			})
-			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			var env errEnvelope
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, ErrCodeValidationError, env.Error.Code)
 			assert.Equal(t, tc.wantOffErr, env.Error.Message)
 		})
 		t.Run("off/user_put/"+tc.uri, func(t *testing.T) {
 			rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/users/me/injected-skills", map[string]any{
 				"entries": []api.SkillInjectionEntry{{SkillURI: tc.uri}},
 			})
-			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			var env errEnvelope
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, ErrCodeValidationError, env.Error.Code)
 			assert.Equal(t, "entry 0: "+tc.wantOffErr, env.Error.Message)
 		})
 	}
