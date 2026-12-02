@@ -18,7 +18,6 @@ package webchat
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -281,12 +280,9 @@ func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
 }
 
 func TestMessageReactionStore_SQLite(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	require.NoError(t, err)
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = db.Close() })
+	db := hubtestutil.OpenTestMemorySQLite(t, "sqlite")
 
-	_, err = db.Exec(`CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, created TEXT, channel TEXT, thread_id TEXT, conversation_id TEXT, type TEXT, msg TEXT, sender TEXT, sender_id TEXT, recipient TEXT, recipient_id TEXT)`)
+	_, err := db.Exec(`CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, created TEXT, channel TEXT, thread_id TEXT, conversation_id TEXT, type TEXT, msg TEXT, sender TEXT, sender_id TEXT, recipient TEXT, recipient_id TEXT)`)
 	require.NoError(t, err)
 	_, err = db.Exec(`CREATE TABLE conversations (id TEXT PRIMARY KEY, project_id TEXT, kind TEXT, surface TEXT, external_ref TEXT, parent_ref TEXT, display_name TEXT, default_agent_id TEXT, drift_state TEXT, last_activity_at TEXT, last_message_seq BIGINT NOT NULL DEFAULT 0, created_at TEXT, deleted_at TEXT)`)
 	require.NoError(t, err)

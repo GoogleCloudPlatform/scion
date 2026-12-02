@@ -101,7 +101,7 @@ func TestNonEntTableCoverage_SQLite(t *testing.T) {
 		t.Fatalf("unclassified non-Ent tables created by Init() (must be covered or listed in ignoredSourceTables): %v", unclassified)
 	}
 
-	const wantWebchatCount = 14
+	const wantWebchatCount = 18
 	const wantArtifactCount = 12
 	if len(webchatTables) != wantWebchatCount {
 		t.Errorf("webchat_* table count = %d, want %d; found: %v", len(webchatTables), wantWebchatCount, webchatTables)
