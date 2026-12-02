@@ -180,9 +180,6 @@ func typeString(k MessageKind, isMention bool, isReply bool) string {
 	if k == KindEvent {
 		return "event"
 	}
-	if k == KindReaction {
-		return "reaction"
-	}
 	if isReply {
 		return "reply"
 	}
