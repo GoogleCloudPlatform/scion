@@ -79,6 +79,7 @@ const (
 	doctorPHReasonPermissionDenied  = "permission_denied"
 	doctorPHReasonNotSupported      = "not_supported"
 	doctorPHReasonHubUnavailable    = "hub_unavailable"
+	doctorPHReasonNotSelected       = "not_selected"
 	doctorPHReasonError             = "error"
 )
 
