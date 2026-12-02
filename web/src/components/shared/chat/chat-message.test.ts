@@ -2617,6 +2617,57 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     expect(el.shadowRoot?.querySelector('sl-popup')).toBeNull();
   });
 
+  it('uses top-end placement for right-aligned (.from-user) messages, top-start for .from-agent, and binds shift/flip boundaries to enclosing shadow host', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+
+    // Mount inside a host element's shadow root (mirroring `<scion-chat-thread>`).
+    const host = document.createElement('div');
+    const hostShadow = host.attachShadow({ mode: 'open' });
+    document.body.appendChild(host);
+    try {
+      const ownMsg = document.createElement('scion-chat-message') as ScionChatMessage;
+      ownMsg.body = 'Own right-aligned message';
+      ownMsg.messageId = 'msg-own';
+      ownMsg.fromAgent = false;
+      ownMsg.canReact = true;
+      hostShadow.appendChild(ownMsg);
+      await ownMsg.updateComplete;
+
+      ownMsg.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!.click();
+      await ownMsg.updateComplete;
+      const ownPopup = ownMsg.shadowRoot!.querySelector('sl-popup') as HTMLElement & {
+        flipBoundary?: Element;
+        shiftBoundary?: Element;
+      };
+      expect(ownPopup).not.toBeNull();
+      expect(ownPopup.getAttribute('placement')).toBe('top-end');
+      expect(ownPopup.getAttribute('shift-padding')).toBe('8');
+      expect(ownPopup.shiftBoundary).toBe(host);
+      expect(ownPopup.flipBoundary).toBe(host);
+
+      const otherMsg = document.createElement('scion-chat-message') as ScionChatMessage;
+      otherMsg.body = 'Left-aligned message from another participant';
+      otherMsg.messageId = 'msg-other';
+      otherMsg.fromAgent = true;
+      otherMsg.canReact = true;
+      hostShadow.appendChild(otherMsg);
+      await otherMsg.updateComplete;
+
+      otherMsg.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!.click();
+      await otherMsg.updateComplete;
+      const otherPopup = otherMsg.shadowRoot!.querySelector('sl-popup') as HTMLElement & {
+        flipBoundary?: Element;
+        shiftBoundary?: Element;
+      };
+      expect(otherPopup).not.toBeNull();
+      expect(otherPopup.getAttribute('placement')).toBe('top-start');
+      expect(otherPopup.shiftBoundary).toBe(host);
+      expect(otherPopup.flipBoundary).toBe(host);
+    } finally {
+      host.remove();
+    }
+  });
+
   it('supports keyboard navigation (arrows, Home/End, Enter, Space, Escape) and focus return in the picker grid', async () => {
     window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
     const el = await mount('Keyboard picker');

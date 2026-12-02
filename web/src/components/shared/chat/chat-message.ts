@@ -4794,12 +4794,23 @@ export class ScionChatMessage extends LitElement {
     for (let i = 0; i < REACTION_EMOJIS.length; i += cols) {
       rows.push(REACTION_EMOJIS.slice(i, i + cols));
     }
+    // Right-aligned (.from-user) messages sit adjacent to the right-hand
+    // Members sidebar, so align the popup to the trigger's right edge
+    // (`top-end`) and keep shift/flip bounded to the enclosing thread host
+    // (when mounted inside `<scion-chat-thread>`'s shadow root) so the picker
+    // never extends underneath `.v2-members`.
+    const placement = this.fromAgent ? 'top-start' : 'top-end';
+    const root = this.getRootNode();
+    const boundary = root instanceof ShadowRoot ? root.host : undefined;
     return html`<sl-popup
       active
-      placement="top-start"
+      placement=${placement}
       distance="6"
       flip
+      .flipBoundary=${boundary}
       shift
+      shift-padding="8"
+      .shiftBoundary=${boundary}
       strategy="fixed"
       .anchor=${this._reactionPickerAnchorEl}
     >
