@@ -134,6 +134,9 @@ Most segments are optional. Common forms:
 | `skill://global/deploy-checklist` | Scope-alias form for a global skill; the same as `skill://scion/global/deploy-checklist`. Prefer the full form: older Hubs read `skill://global/...` as a federated registry named `global`. |
 | `skill://registry.example.com/global/tool@^2.0` | External registry (federation). |
 | `gh://<owner>/<repo>/<path>[@<ref>][?token=<SECRET>]` | Skill sourced from a GitHub repository. Supports private repos and per-URI credentials. |
+| `gl://<group>/[<sub...>/]<project>[//]<skill>[@<ref>][?token=<SECRET>]` | Skill sourced from a GitLab repository (requires the `scm.multi_provider` [experiment](/scion/reference/experiments/) on the Hub). |
+| `ado://<org>/<project>/<repo>/<skill>[@<ref>][?token=<SECRET>]` | Skill sourced from an Azure DevOps repository (requires `scm.multi_provider` on the Hub). |
+| `bb://<workspace>/<repo>/<skill>[@<ref>][?token=<SECRET>]` | Skill sourced from a Bitbucket Cloud repository (requires `scm.multi_provider` on the Hub). |
 | `gcp-skill://<alias>/<skillId>@<version>` | Skill sourced from GCP Vertex AI. |
 
 ### Version specifiers
@@ -184,6 +187,53 @@ The old `scion://` scheme is no longer supported and is rejected during validati
 :::note[The `core` scope is retired]
 Skills used to have a fourth scope, `core`. It is retired: a reference with a `core` scope segment, such as `skill://core/<name>`, `skill://scion/core/<name>` or `skill://<registry>/core/<name>`, is rejected with an error that names the `global` replacement (for example `skill://scion/global/<name>`). The `skill://global/` and `skill://core/` prefixes always mean the local Hub's scope, even if a federated registry named `global` or `core` is configured. Existing `core` skills became `global` skills when the Hub was upgraded; see the [release notes](/scion/release-notes/#global-catalog-writes-need-the-global-permissions-and-the-core-skill-scope-is-retired).
 :::
+
+### Multi-provider SCM skill URIs (`gl://`, `ado://`, `bb://`)
+
+:::note[Experiment required on the Hub]
+Accepting, discovering, and dispatching GitLab, Azure DevOps, and Bitbucket skill references on a Hub requires enabling the `scm.multi_provider` [experiment](/scion/reference/experiments/). While `scm.multi_provider` is off, the Hub rejects these schemes and web URLs with the same unsupported-scheme error as unknown schemes and omits their credentials from `ProvisionCredentials`.
+:::
+
+When `scm.multi_provider` is enabled on the Hub, Scion resolves skills directly on the Runtime Broker from `gitlab.com`, `dev.azure.com` (and `*.visualstudio.com`), and `bitbucket.org`:
+
+```text
+gl://<group>/<project>/<skill>[@<ref>][?token=<SECRET>]               # top-level GitLab project
+gl://<group>/<sub...>/<project>//<skill>[@<ref>][?token=<SECRET>]     # nested GitLab groups ('//' required)
+ado://<org>/<project>/<repo>/<skill>[@<ref>][?token=<SECRET>]         # Azure DevOps (fixed 3-segment repo)
+bb://<workspace>/<repo>/<skill>[@<ref>][?token=<SECRET>]              # Bitbucket Cloud (fixed 2-segment repo)
+```
+
+- **Nested GitLab groups:** when a `gl://` path has more than three segments, you must separate the repository path from the skill name with `//` (for example `gl://org/team/skills-repo//deploy-checklist@main`). Without `//`, validation rejects it with `nested GitLab groups need '//' before the skill name`. Explicit `//` is also accepted for top-level `gl://`, `ado://`, and `bb://` URIs.
+- **Full HTTPS web URLs:** you can also paste a provider web URL:
+  - GitLab: `https://gitlab.com/<group>/<project>/-/tree/<ref>/<path>`
+  - Azure DevOps: `https://dev.azure.com/<org>/<project>/_git/<repo>?path=/<path>&version=GB<ref>` (or `https://<org>.visualstudio.com/<project>/_git/<repo>?path=/<path>`)
+  - Bitbucket Cloud: `https://bitbucket.org/<workspace>/<repo>/src/<ref>/<path>`
+
+  URLs pointing to `skills/<name>` normalize to the corresponding shorthand (`gl://`, `ado://`, `bb://`); custom paths outside `skills/` stay canonical `https://` URLs. Directory discovery (`--from-directory`) accepts GitLab (`/-/tree/`), Azure DevOps (`/_git/`), and Bitbucket (`/src/`) directory URLs alongside GitHub (`/tree/`).
+
+#### Credentials and `?token=` rules
+
+Multi-provider skill credentials reuse the same project-scope `ProvisionCredentials` delivery path as `gh://` (authorized per secret via `secret.deliver`, project scope only; user-scope secrets are never delivered to a Runtime Broker, and provision credentials are never forwarded into the agent container environment).
+
+For a bare ref without `?token=`, Scion looks up credentials **only for that ref's provider**, walking deepest-first through convention keys and then the provider's default key (see [Secrets & Environment](/scion/hosted/user/secrets/#naming-convention)):
+
+| Provider | Convention keys (deepest-first) | Default key |
+| :--- | :--- | :--- |
+| GitLab (`gl://`) | `GL_<GROUP>__<SUB>__<PROJECT>`, `GL_<GROUP>__<SUB>`, `GL_<GROUP>` | `GITLAB_TOKEN` |
+| Azure DevOps (`ado://`) | `ADO_<ORG>__<PROJECT>__<REPO>`, `ADO_<ORG>__<PROJECT>`, `ADO_<ORG>` | `AZURE_DEVOPS_EXT_PAT` |
+| Bitbucket (`bb://`) | `BB_<WORKSPACE>__<REPO>`, `BB_<WORKSPACE>` | `BITBUCKET_TOKEN` |
+
+For an explicit `?token=SECRET_NAME` override that is not already a convention key of a bare ref for the **same** provider, the Hub delivers the project secret to the Runtime Broker only if:
+
+1. **Value matches that provider's token shape** — GitLab prefixes (`glpat-`, `gloas-`, `gldt-`, `glrt-`, `glcbt-`, `glimt-`, `glft-`, `glsoat-`, `glagent-`), Bitbucket prefixes (`ATCTT`, `ATBB`, `ATATT`), or GitHub prefixes (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`); Azure DevOps PATs have no fixed prefix; **or**
+2. **Name starts with that provider's convention prefix** (`GL_`, `ADO_`, or `BB_` followed by at least one character; GitHub `?token=` continues to require a GitHub-shaped token value).
+
+Arbitrary project secrets (such as `?token=OPENAI_API_KEY`) are never delivered to a Runtime Broker. Cross-provider isolation is enforced at both layers: a secret named with another provider's prefix or default key (such as `?token=GL_TEAM` on a `bb://` ref) is neither delivered for that ref nor accepted by the Runtime Broker's resolver.
+
+#### Mixed-version Runtime Brokers
+
+- **New Hub, older Runtime Broker:** each Runtime Broker advertises its supported non-GitHub skill providers in `Capabilities.SCMSkillProviders`. When `scm.multi_provider` is enabled and an agent's merged skill references include a `gl://`, `ado://`, or `bb://` ref (or its web URL) that the target broker does not advertise, the Hub refuses Create, Start, Restart, and FinalizeEnv with HTTP `412` and typed launch failure code `skill_scheme_unsupported_by_broker` (`the runtime broker does not support the skill provider; upgrade the broker`).
+- **Older Hub, newer Runtime Broker:** an older Hub does not send `GL_*`, `ADO_*`, or `BB_*` credentials in `ProvisionCredentials`, so public multi-provider refs resolve while private refs fail as not found or rejected until the Hub is upgraded.
 
 ### Scopes and resolution order
 

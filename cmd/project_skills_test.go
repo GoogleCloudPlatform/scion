@@ -31,10 +31,10 @@ import (
 )
 
 // =============================================================================
-// Tests for looksLikeGitHubDirectoryURL
+// Tests for validateFromDirectoryURL
 // =============================================================================
 
-func TestLooksLikeGitHubDirectoryURL(t *testing.T) {
+func TestValidateFromDirectoryURL(t *testing.T) {
 	cases := []struct {
 		name  string
 		input string
@@ -44,9 +44,9 @@ func TestLooksLikeGitHubDirectoryURL(t *testing.T) {
 		{"valid github with nested path", "https://github.com/org/repo/tree/v1.0/skills/sub", true},
 		{"valid github with uppercase host", "https://GitHub.com/org/repo/tree/main/skills", true},
 		{"github with explicit port 443 rejected client-side", "https://github.com:443/org/repo/tree/main/skills", false},
-		{"gitlab directory URL not yet supported", "https://gitlab.com/org/repo/-/tree/main/skills", false},
-		{"ado directory URL not yet supported", "https://dev.azure.com/org/proj/_git/repo?path=/skills", false},
-		{"bitbucket directory URL not yet supported", "https://bitbucket.org/ws/repo/src/main/skills", false},
+		{"valid gitlab directory URL", "https://gitlab.com/org/repo/-/tree/main/skills", true},
+		{"valid ado directory URL", "https://dev.azure.com/org/proj/_git/repo?path=/skills", true},
+		{"valid bitbucket directory URL", "https://bitbucket.org/ws/repo/src/main/skills", true},
 		{"missing tree segment github", "https://github.com/org/repo/blob/main/file.go", false},
 		{"gitlab without dash tree", "https://gitlab.com/org/repo/tree/main/skills", false},
 		{"gitlab blob URL", "https://gitlab.com/org/repo/-/blob/main/SKILL.md", false},
@@ -62,7 +62,12 @@ func TestLooksLikeGitHubDirectoryURL(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, looksLikeGitHubDirectoryURL(c.input))
+			err := validateFromDirectoryURL(c.input)
+			if c.want {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
 		})
 	}
 }
@@ -895,7 +900,7 @@ func TestRunProjectSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 }
 
 func TestRunProjectSkillsFromDirectory_InvalidURL(t *testing.T) {
-	const want = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
+	const want = fromDirectoryUsageMsg
 	for _, raw := range []string{
 		"ftp://example.com/skills",
 		"https://github.com/org/repo/blob/main/x",

@@ -362,20 +362,7 @@ func printSkillInjectionTable(entries []api.SkillInjectionEntry) {
 	_ = tw.Flush()
 }
 
-// looksLikeGitHubDirectoryURL returns true if s appears to be an HTTPS GitHub
-// repository directory URL (matching base's exact Host check, so explicit ports
-// like :443 are rejected client-side).
-func looksLikeGitHubDirectoryURL(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil {
-		return false
-	}
-	return u.Scheme == "https" &&
-		strings.EqualFold(u.Host, "github.com") &&
-		strings.Contains(u.Path, "/tree/")
-}
-
-const fromDirectoryUsageMsg = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
+const fromDirectoryUsageMsg = "--from-directory must be a GitHub (/tree/), GitLab (/-/tree/), Azure DevOps (/_git/), or Bitbucket (/src/) HTTPS directory URL"
 
 // validateFromDirectoryURL validates a --from-directory URL before calling the
 // Hub. Supports GitHub (/tree/), GitLab (/-/tree/), Azure DevOps (/_git/), and

@@ -393,14 +393,14 @@ func detectScheme(uri string) string {
 	if strings.HasPrefix(lower, "gcp-skill://") {
 		return "gcp-skill"
 	}
-	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+	if strings.HasPrefix(lower, "https://github.com/") || strings.HasPrefix(lower, "http://github.com/") {
+		return "gh"
+	}
+	if strings.HasPrefix(lower, "https://") {
 		if u, err := url.Parse(uri); err == nil && u.Opaque == "" && u.Host != "" && strings.HasPrefix(u.Path, "/") {
-			if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Host); ok {
+			if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Host); ok && entry.Provider != scm.GitHub {
 				if scheme := entry.Provider.SkillScheme(); scheme != "" {
-					// Preserve legacy http://github.com/ routing; new providers route https:// only.
-					if entry.Provider == scm.GitHub || strings.HasPrefix(lower, "https://") {
-						return scheme
-					}
+					return scheme
 				}
 			}
 		}

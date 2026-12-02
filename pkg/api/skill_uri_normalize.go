@@ -58,6 +58,19 @@ const supportedSkillInputs = "supported inputs: gh://owner/repo/skill, skill://n
 // Returns a non-nil error with an actionable message for unsupported or
 // ambiguous inputs (bare repo URL, unknown scheme, invalid component, etc.).
 func NormalizeSkillURI(input string) (string, error) {
+	return normalizeSkillURI(input, true)
+}
+
+// NormalizeSkillURIWithMultiProvider is NormalizeSkillURI with multi-provider
+// SCM schemes (gl://, ado://, bb://, and GitLab/ADO/Bitbucket web URLs)
+// gated by multiProvider. When multiProvider is false, those inputs return the
+// exact unsupported-scheme error produced before multi-provider support was
+// added, keeping Hub experiment-off behavior byte-identical.
+func NormalizeSkillURIWithMultiProvider(input string, multiProvider bool) (string, error) {
+	return normalizeSkillURI(input, multiProvider)
+}
+
+func normalizeSkillURI(input string, multiProvider bool) (string, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
 		return "", fmt.Errorf("skill URI must not be empty")
@@ -68,16 +81,16 @@ func NormalizeSkillURI(input string) (string, error) {
 	switch {
 	case strings.HasPrefix(lower, "gh://"):
 		return normalizeGHShorthand(input)
-	case strings.HasPrefix(lower, "gl://"):
+	case multiProvider && strings.HasPrefix(lower, "gl://"):
 		return normalizeSCMShorthand(scm.GitLab, input)
-	case strings.HasPrefix(lower, "ado://"):
+	case multiProvider && strings.HasPrefix(lower, "ado://"):
 		return normalizeSCMShorthand(scm.AzureDevOps, input)
-	case strings.HasPrefix(lower, "bb://"):
+	case multiProvider && strings.HasPrefix(lower, "bb://"):
 		return normalizeSCMShorthand(scm.Bitbucket, input)
 	case strings.HasPrefix(lower, "https://github.com/"),
 		strings.HasPrefix(lower, "http://github.com/"):
 		return normalizeGitHubURL(input)
-	case strings.HasPrefix(lower, "https://"):
+	case multiProvider && strings.HasPrefix(lower, "https://"):
 		if u, err := url.Parse(input); err == nil && u.Opaque == "" && u.Hostname() != "" {
 			if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Hostname()); ok && entry.Provider != scm.GitHub {
 				return normalizeSCMWebURL(entry, input)
@@ -652,7 +665,9 @@ func normalizeADOURL(u *url.URL, webHost, raw string) (string, error) {
 func formatADOPathQuery(segs []string) string {
 	escaped := make([]string, len(segs))
 	for i, seg := range segs {
-		escaped[i] = url.PathEscape(seg)
+		// Escape each segment as a query component so '+', '&', '=', '%', and
+		// '#' survive url.ParseQuery round-trips; use %20 for spaces.
+		escaped[i] = strings.ReplaceAll(url.QueryEscape(seg), "+", "%20")
 	}
 	return "/" + strings.Join(escaped, "/")
 }

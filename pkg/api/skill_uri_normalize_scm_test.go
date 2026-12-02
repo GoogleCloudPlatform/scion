@@ -320,3 +320,87 @@ func TestNormalizeSkillURI_MultiProviderErrorsNeverEchoQueryOrUserinfo(t *testin
 		}
 	}
 }
+
+func TestNormalizeSkillURI_ADQueryEscapingRoundTrip(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "plus_sign",
+			input: "https://dev.azure.com/org/proj/_git/repo?path=/custom/c%2B%2B&version=GBmain",
+			want:  "https://dev.azure.com/org/proj/_git/repo?path=/custom/c%2B%2B&version=GBmain",
+		},
+		{
+			name:  "ampersand",
+			input: "https://dev.azure.com/org/proj/_git/repo?path=/custom/a%26b&version=GBmain",
+			want:  "https://dev.azure.com/org/proj/_git/repo?path=/custom/a%26b&version=GBmain",
+		},
+		{
+			name:  "equals_sign",
+			input: "https://dev.azure.com/org/proj/_git/repo?path=/custom/k%3Dv&version=GBmain",
+			want:  "https://dev.azure.com/org/proj/_git/repo?path=/custom/k%3Dv&version=GBmain",
+		},
+		{
+			name:  "percent_sign",
+			input: "https://dev.azure.com/org/proj/_git/repo?path=/custom/100%25&version=GBmain",
+			want:  "https://dev.azure.com/org/proj/_git/repo?path=/custom/100%25&version=GBmain",
+		},
+		{
+			name:  "hash_sign",
+			input: "https://dev.azure.com/org/proj/_git/repo?path=/custom/c%23&version=GBmain",
+			want:  "https://dev.azure.com/org/proj/_git/repo?path=/custom/c%23&version=GBmain",
+		},
+		{
+			name:  "space_and_non_ascii",
+			input: "https://dev.azure.com/org/proj/_git/repo?path=/custom/caf%C3%A9%20c%2B%2B%20%26%20co&version=GBmain&token=ADO_TOK",
+			want:  "https://dev.azure.com/org/proj/_git/repo?path=/custom/caf%C3%A9%20c%2B%2B%20%26%20co&version=GBmain&token=ADO_TOK",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NormalizeSkillURI(tc.input)
+			if err != nil {
+				t.Fatalf("NormalizeSkillURI(%q) error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Errorf("NormalizeSkillURI(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+			got2, err2 := NormalizeSkillURI(got)
+			if err2 != nil {
+				t.Fatalf("NormalizeSkillURI(output=%q) round-trip error: %v", got, err2)
+			}
+			if got2 != got {
+				t.Errorf("NormalizeSkillURI not idempotent: %q -> %q -> %q", tc.input, got, got2)
+			}
+		})
+	}
+}
+
+func TestNormalizeSkillURIWithMultiProvider_DisabledMatchesBaseErrors(t *testing.T) {
+	tests := []struct {
+		input   string
+		wantErr string
+	}{
+		{"gl://g/p/s", `unsupported scheme "gl"; ` + supportedSkillInputs},
+		{"gl://a/b/c//s", `unsupported scheme "gl"; ` + supportedSkillInputs},
+		{"ado://o/p/r/s", `unsupported scheme "ado"; ` + supportedSkillInputs},
+		{"bb://w/r/s", `unsupported scheme "bb"; ` + supportedSkillInputs},
+		{"https://gitlab.com/g/p/-/tree/main/skills/s", `unsupported scheme "https"; ` + supportedSkillInputs},
+		{"https://dev.azure.com/o/p/_git/r?path=/skills/s", `unsupported scheme "https"; ` + supportedSkillInputs},
+		{"https://bitbucket.org/w/r/src/main/skills/s", `unsupported scheme "https"; ` + supportedSkillInputs},
+	}
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			got, err := NormalizeSkillURIWithMultiProvider(tc.input, false)
+			if err == nil {
+				t.Fatalf("NormalizeSkillURIWithMultiProvider(%q, false) = %q, want error", tc.input, got)
+			}
+			if err.Error() != tc.wantErr {
+				t.Errorf("error = %q, want %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}

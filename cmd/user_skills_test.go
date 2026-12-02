@@ -719,7 +719,7 @@ func TestRunUserSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 }
 
 func TestRunUserSkillsFromDirectory_InvalidURL(t *testing.T) {
-	const want = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
+	const want = fromDirectoryUsageMsg
 	for _, raw := range []string{
 		"ftp://example.com/skills",
 		"https://github.com/org/repo/blob/main/x",

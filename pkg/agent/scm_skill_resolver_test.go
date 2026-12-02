@@ -492,6 +492,8 @@ func TestDetectScheme_MultiProvider(t *testing.T) {
 		{"gh://owner/repo/skill", "gh"},
 		{"https://github.com/owner/repo/tree/main/skills/s", "gh"},
 		{"http://github.com/owner/repo/tree/main/skills/s", "gh"},
+		{"https://github.com/owner/repo/tree/main/a%zz", "gh"},
+		{"http://github.com/owner/repo/tree/main/a%zz", "gh"},
 		{"skill://scion/global/foo", "skill"},
 		{"bare-skill", "skill"},
 		{"gcp-skill://alias/id", "gcp-skill"},
@@ -500,5 +502,140 @@ func TestDetectScheme_MultiProvider(t *testing.T) {
 		if got := detectScheme(tc.uri); got != tc.want {
 			t.Errorf("detectScheme(%q) = %q, want %q", tc.uri, got, tc.want)
 		}
+	}
+}
+
+func TestSCMSkillResolver_CrossProviderTokenParamRefused(t *testing.T) {
+	const sha = "4444444444444444444444444444444444444444"
+	gl := gitlabfake.New()
+	defer gl.Close()
+	glRepo := gitlabfake.NewRepo("grp/p")
+	glRepo.Branches["main"] = sha
+	glRepo.AddCommit(sha, map[string][]byte{
+		"skills/a/SKILL.md": []byte("# A\n"),
+	})
+	glRepo.Private = true
+	glRepo.AcceptedTokens = []string{"gl-opaque-secret"}
+	gl.AddRepo(glRepo)
+
+	bb := bitbucketfake.New()
+	defer bb.Close()
+	bbRepo := bitbucketfake.NewRepo("ws", "r")
+	bbRepo.Branches["main"] = sha
+	bbRepo.AddCommit(sha, map[string][]byte{
+		"skills/s/SKILL.md": []byte("# S\n"),
+	})
+	bb.AddRepo(bbRepo)
+
+	ado := adofake.New()
+	defer ado.Close()
+
+	reg := buildFakeSCMRegistry(t, gl, ado, bb)
+	resolver := NewSCMSkillResolver(reg, nil, map[string]string{
+		"GL_GRP":               "gl-opaque-secret",
+		"GITLAB_TOKEN":         "gl-default-secret",
+		"GITHUB_TOKEN":         "gh-default-secret",
+		"GH_ACME":              "gh-acme-secret",
+		"BB_WS":                "bb-ws-secret",
+		"BITBUCKET_TOKEN":      "bb-default-secret",
+		"ADO_ORG":              "ado-org-secret",
+		"AZURE_DEVOPS_EXT_PAT": "ado-default-secret",
+	}, nil)
+	resolver.envLookup = func(string) string { return "" }
+
+	// Mixed case: gl://grp/p/a resolves with GL_GRP while bb://ws/r/s?token=GL_GRP is refused
+	// without making any HTTP request to Bitbucket.
+	res, err := resolver.Resolve(context.Background(), []api.SkillReference{
+		{URI: "gl://grp/p/a@main"},
+		{URI: "bb://ws/r/s@main?token=GL_GRP"},
+	}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("Resolve error: %v", err)
+	}
+	if len(res.Resolved) != 1 || res.Resolved[0].Name != "a" {
+		t.Fatalf("got resolved=%+v, want only gl skill 'a'", res.Resolved)
+	}
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Message, "belongs to provider gitlab") {
+		t.Fatalf("got errors=%+v, want cross-provider refusal for bb ref", res.Errors)
+	}
+	if len(bb.Requests()) != 0 {
+		t.Errorf("Bitbucket received %d requests for refused ?token=GL_GRP, want 0", len(bb.Requests()))
+	}
+
+	// Additional foreign prefix and default-key pairs.
+	foreignCases := []struct {
+		uri         string
+		wantForeign string
+	}{
+		{"bb://ws/r/s@main?token=GITLAB_TOKEN", "gitlab"},
+		{"gl://grp/p/a@main?token=GITHUB_TOKEN", "github"},
+		{"gl://grp/p/a@main?token=GH_ACME", "github"},
+		{"gl://grp/p/a@main?token=BB_WS", "bitbucket"},
+		{"ado://org/proj/repo/s@main?token=BITBUCKET_TOKEN", "bitbucket"},
+		{"bb://ws/r/s@main?token=ADO_ORG", "azuredevops"},
+		{"bb://ws/r/s@main?token=AZURE_DEVOPS_EXT_PAT", "azuredevops"},
+	}
+	for _, tc := range foreignCases {
+		t.Run(tc.uri, func(t *testing.T) {
+			r, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: tc.uri}}, ResolveOpts{})
+			if err != nil {
+				t.Fatalf("Resolve error: %v", err)
+			}
+			if len(r.Resolved) != 0 || len(r.Errors) != 1 {
+				t.Fatalf("got resolved=%d errors=%+v, want 0 resolved and 1 error", len(r.Resolved), r.Errors)
+			}
+			if !strings.Contains(r.Errors[0].Message, "belongs to provider "+tc.wantForeign) {
+				t.Errorf("error = %q, want mention of %q", r.Errors[0].Message, tc.wantForeign)
+			}
+		})
+	}
+}
+
+func TestSCMSkillResolver_ADOSpecialCharPathRoundTrip(t *testing.T) {
+	const sha = "5555555555555555555555555555555555555555"
+	ado := adofake.New()
+	defer ado.Close()
+	repo := adofake.NewRepo("org", "proj", "repo")
+	repo.Branches["main"] = sha
+	repo.AddCommit(sha, map[string][]byte{
+		"custom/c++/SKILL.md":           []byte("# C++\n"),
+		"custom/a&b/SKILL.md":           []byte("# A&B\n"),
+		"custom/100%/SKILL.md":          []byte("# 100%\n"),
+		"custom/café c++ & co/SKILL.md": []byte("# Cafe\n"),
+	})
+	ado.AddRepo(repo)
+
+	reg := buildFakeSCMRegistry(t, nil, ado, nil)
+	resolver := NewSCMSkillResolver(reg, nil, nil, nil)
+	resolver.envLookup = func(string) string { return "" }
+
+	tests := []struct {
+		name     string
+		rawInput string
+		wantBody string
+	}{
+		{"plus", "https://dev.azure.com/org/proj/_git/repo?path=/custom/c%2B%2B&version=GBmain", "# C++\n"},
+		{"ampersand", "https://dev.azure.com/org/proj/_git/repo?path=/custom/a%26b&version=GBmain", "# A&B\n"},
+		{"percent", "https://dev.azure.com/org/proj/_git/repo?path=/custom/100%25&version=GBmain", "# 100%\n"},
+		{"space_and_non_ascii", "https://dev.azure.com/org/proj/_git/repo?path=/custom/caf%C3%A9%20c%2B%2B%20%26%20co&version=GBmain", "# Cafe\n"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			norm, err := api.NormalizeSkillURI(tc.rawInput)
+			if err != nil {
+				t.Fatalf("NormalizeSkillURI(%q) error: %v", tc.rawInput, err)
+			}
+			res, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: norm}}, ResolveOpts{})
+			if err != nil {
+				t.Fatalf("Resolve(%q) error: %v", norm, err)
+			}
+			if len(res.Errors) != 0 || len(res.Resolved) != 1 {
+				t.Fatalf("got resolved=%d errors=%+v, want 1 resolved", len(res.Resolved), res.Errors)
+			}
+			if len(res.Resolved[0].Files) != 1 || string(res.Resolved[0].Files[0].Content) != tc.wantBody {
+				t.Errorf("resolved files = %+v, want SKILL.md with body %q", res.Resolved[0].Files, tc.wantBody)
+			}
+		})
 	}
 }

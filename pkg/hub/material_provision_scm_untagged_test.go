@@ -141,6 +141,16 @@ func TestSCMCredentialKeysForSkills(t *testing.T) {
 			wantTokenOnly: nil,
 		},
 		{
+			name:          "cross_provider_convention_overlap_not_exempt",
+			multiProvider: true,
+			uris: []string{
+				"gl://grp/p/a",
+				"bb://ws/r/s?token=GL_GRP",
+			},
+			wantKeys:      []string{"GITLAB_TOKEN", "GL_GRP", "GL_GRP__P"},
+			wantTokenOnly: map[string][]scm.Provider{"GL_GRP": {scm.Bitbucket}},
+		},
+		{
 			name:          "mixed_providers_deduplicated",
 			multiProvider: true,
 			uris: []string{
@@ -164,7 +174,7 @@ func TestSCMCredentialKeysForSkills(t *testing.T) {
 			for _, u := range tc.uris {
 				refs = append(refs, api.SkillReference{URI: u})
 			}
-			keys, tokenOnly := scmCredentialKeysForSkills(refs, tc.multiProvider)
+			keys, tokenOnly, _ := scmCredentialKeysForSkills(refs, tc.multiProvider)
 			assert.Equal(t, tc.wantKeys, keys)
 			assert.Equal(t, tc.wantTokenOnly, tokenOnly)
 		})

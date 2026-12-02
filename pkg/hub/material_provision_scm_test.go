@@ -18,6 +18,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -248,6 +250,22 @@ func TestProvisionCredentials_SCMMultiProvider_TokenParamHardening(t *testing.T)
 			}
 		})
 	}
+
+	t.Run("cross_provider_convention_overlap_warns_foreign_keeps_owner", func(t *testing.T) {
+		m, _, buf := newProvisionCredsFixture(t, "scm-tok-cross-overlap", ldOptions{})
+		m.d.SetSCMMultiProviderEnabledProvider(func() bool { return true })
+		m.d.SetSkillRefLister(provisionSkillRefs("gl://grp/p/a", "bb://ws/r/s?token=GL_GRP"))
+		m.secret(t, "GL_GRP", "opaque-gitlab-group-val", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
+
+		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
+		// GL_GRP stays delivered for the bare gl:// ref's own resolution,
+		// while the foreign ?token=GL_GRP reference is NOT exempt and logs a warning.
+		assert.Equal(t, map[string]string{"GL_GRP": "opaque-gitlab-group-val"}, got)
+		warn := findProvisionCredsRecord(buf.records(t), "WARN", "ProvisionCredentials ?token= secret does not match provider token shape or prefix; not sent")
+		require.NotNil(t, warn, "log: %s", buf.String())
+		assert.Equal(t, "GL_GRP", warn["secret"])
+		assert.NotContains(t, buf.String(), "opaque-gitlab-group-val")
+	})
 }
 
 // TestSCMSkillProvider_OldBrokerRefusalAllDispatchOps pins
@@ -360,4 +378,154 @@ func TestSCMSkillProvider_OldBrokerRefusalAllDispatchOps(t *testing.T) {
 		d.SetSkillRefLister(provisionSkillRefs("gl://acme/tools/review", "ado://org/proj/repo/s", "bb://ws/repo/s"))
 		require.NoError(t, d.scmSkillProviderPrecheck(ctx, agent))
 	})
+}
+
+func setSCMMultiProviderExperiment(t *testing.T, srv *Server, on bool) {
+	t.Helper()
+	defs := experiments.Default().Active()
+	active := make([]experiments.Definition, 0, len(defs))
+	for _, e := range defs {
+		if e.Name == experiments.SCMMultiProvider {
+			e.Default = on
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, experiments.Default().Retired())
+	require.NoError(t, err)
+	srv.mu.Lock()
+	srv.experiments = reg
+	srv.mu.Unlock()
+	require.Equal(t, on, srv.experimentEnabled(experiments.SCMMultiProvider))
+}
+
+// TestInjectedSkills_MultiProviderGatedOnExperiment verifies that all four
+// Hub injected-skills write endpoints (POST/PUT project and POST/PUT user)
+// reject multi-provider skill URIs with HTTP 422 and the exact pre-multi-provider
+// unsupported-scheme error when scm.multi_provider is off, and accept them
+// when scm.multi_provider is on.
+func TestInjectedSkills_MultiProviderGatedOnExperiment(t *testing.T) {
+	const supportedInputs = "supported inputs: gh://owner/repo/skill, skill://name, or a GitHub URL (https://github.com/...)"
+	cases := []struct {
+		uri        string
+		wantOffErr string
+		wantNorm   string
+	}{
+		{"gl://g/p/s", `unsupported scheme "gl"; ` + supportedInputs, "gl://g/p/s"},
+		{"gl://a/b/c//s", `unsupported scheme "gl"; ` + supportedInputs, "gl://a/b/c//s"},
+		{"ado://o/p/r/s", `unsupported scheme "ado"; ` + supportedInputs, "ado://o/p/r/s"},
+		{"bb://w/r/s", `unsupported scheme "bb"; ` + supportedInputs, "bb://w/r/s"},
+		{"https://gitlab.com/g/p/-/tree/main/skills/s", `unsupported scheme "https"; ` + supportedInputs, "gl://g/p/s@main"},
+		{"https://dev.azure.com/o/p/_git/r?path=/skills/s", `unsupported scheme "https"; ` + supportedInputs, "ado://o/p/r/s"},
+		{"https://bitbucket.org/w/r/src/main/skills/s", `unsupported scheme "https"; ` + supportedInputs, "bb://w/r/s@main"},
+	}
+
+	srv, s := testServer(t)
+	ctx := context.Background()
+	admin := NewAuthenticatedUser("scm-inj-admin", "admin@example.com", "Admin", "admin", "api")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID:          admin.ID(),
+		Email:       admin.Email(),
+		DisplayName: admin.DisplayName(),
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+	}))
+	project := &store.Project{
+		ID:        api.NewUUID(),
+		Slug:      "scm-inj-proj",
+		Name:      "SCM Inj Proj",
+		OwnerID:   admin.ID(),
+		CreatedBy: admin.ID(),
+	}
+	require.NoError(t, s.CreateProject(ctx, project))
+
+	type errEnvelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+
+	// Experiment OFF: all four endpoints must refuse all 7 URIs with 422 and exact base message.
+	setSCMMultiProviderExperiment(t, srv, false)
+	for _, tc := range cases {
+		t.Run("off/project_post/"+tc.uri, func(t *testing.T) {
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/projects/"+project.ID+"/injected-skills", api.SkillInjectionEntry{
+				SkillURI: tc.uri,
+			})
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			var env errEnvelope
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, tc.wantOffErr, env.Error.Message)
+		})
+		t.Run("off/project_put/"+tc.uri, func(t *testing.T) {
+			rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+project.ID+"/injected-skills", map[string]any{
+				"entries": []api.SkillInjectionEntry{{SkillURI: tc.uri}},
+			})
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			var env errEnvelope
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, "entry 0: "+tc.wantOffErr, env.Error.Message)
+		})
+		t.Run("off/user_post/"+tc.uri, func(t *testing.T) {
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/users/me/injected-skills", api.SkillInjectionEntry{
+				SkillURI: tc.uri,
+			})
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			var env errEnvelope
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, tc.wantOffErr, env.Error.Message)
+		})
+		t.Run("off/user_put/"+tc.uri, func(t *testing.T) {
+			rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/users/me/injected-skills", map[string]any{
+				"entries": []api.SkillInjectionEntry{{SkillURI: tc.uri}},
+			})
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			var env errEnvelope
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, "entry 0: "+tc.wantOffErr, env.Error.Message)
+		})
+	}
+
+	// Experiment ON: all four endpoints accept all 7 URIs and store normalized URIs.
+	setSCMMultiProviderExperiment(t, srv, true)
+	for _, tc := range cases {
+		t.Run("on/project_post/"+tc.uri, func(t *testing.T) {
+			clr := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+project.ID+"/injected-skills", map[string]any{
+				"entries": []api.SkillInjectionEntry{},
+			})
+			require.Equal(t, http.StatusOK, clr.Code, clr.Body.String())
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/projects/"+project.ID+"/injected-skills", api.SkillInjectionEntry{
+				SkillURI: tc.uri,
+			})
+			assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+			var entry api.SkillInjectionEntry
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &entry))
+			assert.Equal(t, tc.wantNorm, entry.SkillURI)
+		})
+		t.Run("on/project_put/"+tc.uri, func(t *testing.T) {
+			rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+project.ID+"/injected-skills", map[string]any{
+				"entries": []api.SkillInjectionEntry{{SkillURI: tc.uri}},
+			})
+			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+		t.Run("on/user_post/"+tc.uri, func(t *testing.T) {
+			clr := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/users/me/injected-skills", map[string]any{
+				"entries": []api.SkillInjectionEntry{},
+			})
+			require.Equal(t, http.StatusOK, clr.Code, clr.Body.String())
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/users/me/injected-skills", api.SkillInjectionEntry{
+				SkillURI: tc.uri,
+			})
+			assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+			var entry api.SkillInjectionEntry
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &entry))
+			assert.Equal(t, tc.wantNorm, entry.SkillURI)
+		})
+		t.Run("on/user_put/"+tc.uri, func(t *testing.T) {
+			rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/users/me/injected-skills", map[string]any{
+				"entries": []api.SkillInjectionEntry{{SkillURI: tc.uri}},
+			})
+			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+	}
 }

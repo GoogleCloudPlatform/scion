@@ -224,3 +224,75 @@ func TestNormalizeThenParseSCMSkillURI_RoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeThenParseSCMSkillURI_ADOSpecialCharsRoundTrip(t *testing.T) {
+	tests := []struct {
+		name          string
+		input         string
+		wantSkillPath string
+		wantSkillName string
+	}{
+		{
+			name:          "plus",
+			input:         "https://dev.azure.com/org/proj/_git/repo?path=/custom/c%2B%2B&version=GBmain",
+			wantSkillPath: "custom/c++",
+			wantSkillName: "c++",
+		},
+		{
+			name:          "ampersand",
+			input:         "https://dev.azure.com/org/proj/_git/repo?path=/custom/a%26b&version=GBmain",
+			wantSkillPath: "custom/a&b",
+			wantSkillName: "a&b",
+		},
+		{
+			name:          "equals",
+			input:         "https://dev.azure.com/org/proj/_git/repo?path=/custom/k%3Dv&version=GBmain",
+			wantSkillPath: "custom/k=v",
+			wantSkillName: "k=v",
+		},
+		{
+			name:          "percent",
+			input:         "https://dev.azure.com/org/proj/_git/repo?path=/custom/100%25&version=GBmain",
+			wantSkillPath: "custom/100%",
+			wantSkillName: "100%",
+		},
+		{
+			name:          "hash",
+			input:         "https://dev.azure.com/org/proj/_git/repo?path=/custom/c%23&version=GBmain",
+			wantSkillPath: "custom/c#",
+			wantSkillName: "c#",
+		},
+		{
+			name:          "space_and_non_ascii",
+			input:         "https://dev.azure.com/org/proj/_git/repo?path=/custom/caf%C3%A9%20c%2B%2B%20%26%20co&version=GBmain",
+			wantSkillPath: "custom/café c++ & co",
+			wantSkillName: "café c++ & co",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			norm, err := api.NormalizeSkillURI(tc.input)
+			if err != nil {
+				t.Fatalf("NormalizeSkillURI(%q) error: %v", tc.input, err)
+			}
+			norm2, err := api.NormalizeSkillURI(norm)
+			if err != nil {
+				t.Fatalf("second NormalizeSkillURI(%q) error: %v", norm, err)
+			}
+			if norm2 != norm {
+				t.Fatalf("not idempotent: %q -> %q -> %q", tc.input, norm, norm2)
+			}
+			ref, err := ParseSCMSkillURI(norm)
+			if err != nil {
+				t.Fatalf("ParseSCMSkillURI(%q) error: %v", norm, err)
+			}
+			if ref.SkillPath != tc.wantSkillPath {
+				t.Errorf("SkillPath = %q, want %q", ref.SkillPath, tc.wantSkillPath)
+			}
+			if ref.SkillName != tc.wantSkillName {
+				t.Errorf("SkillName = %q, want %q", ref.SkillName, tc.wantSkillName)
+			}
+		})
+	}
+}

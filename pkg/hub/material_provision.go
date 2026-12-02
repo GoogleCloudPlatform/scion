@@ -61,7 +61,7 @@ import (
 // A name that is also a convention key of a bare ref (GH_*, GITHUB_TOKEN)
 // is not in tokenOnly: the broker uses it for that ref whatever its value.
 func ghCredentialKeysForSkills(refs []api.SkillReference) (keys []string, tokenOnly map[string]bool) {
-	keys, tokenProviders := scmCredentialKeysForSkills(refs, false)
+	keys, tokenProviders, _ := scmCredentialKeysForSkills(refs, false)
 	if len(tokenProviders) == 0 {
 		return keys, nil
 	}
@@ -80,19 +80,33 @@ func ghCredentialKeysForSkills(refs []api.SkillReference) (keys []string, tokenO
 //
 // For each parsed non-GitHub ref:
 //   - a ref with ?token=NAME records NAME under ref.Provider in tokenOnly
-//     (unless NAME is also a convention key of a bare ref);
-//   - any other ref emits scmauth.Keys(ref.Repo) and scmauth.DefaultKey(ref.Provider).
+//     unless NAME is a convention key of the same provider;
+//   - any other ref emits scmauth.Keys(ref.Repo) and scmauth.DefaultKey(ref.Provider)
+//     under its provider in conventionKeys.
 //
-// tokenOnly maps each ?token=-only secret name to the sorted, deduplicated
-// list of providers whose ?token= refs named it, so delivery enforces
-// provider-scoped token-shape / prefix validation (scmauth.TokenParamAllowed).
-func scmCredentialKeysForSkills(refs []api.SkillReference, multiProvider bool) (keys []string, tokenOnly map[string][]scm.Provider) {
+// tokenOnly maps each ?token= secret name (for providers where it is not a
+// same-provider convention key) to the sorted, deduplicated list of those
+// providers, so delivery enforces provider-scoped token-shape / prefix
+// validation (scmauth.TokenParamAllowed). conventionKeys is the set of keys
+// needed by at least one bare ref (so a cross-provider ?token= ref naming
+// another bare ref's convention key still triggers the warning without
+// stripping the key from its owning bare ref; SCMSkillResolver.lookupToken
+// refuses cross-provider ?token= use on the broker).
+func scmCredentialKeysForSkills(refs []api.SkillReference, multiProvider bool) (keys []string, tokenOnly map[string][]scm.Provider, conventionKeys map[string]bool) {
 	named := make(map[string][]scm.Provider)
-	convention := make(map[string]bool)
+	conventionByProvider := make(map[scm.Provider]map[string]bool)
+	conventionKeys = make(map[string]bool)
 	addNamed := func(name string, p scm.Provider) {
 		if !slices.Contains(named[name], p) {
 			named[name] = append(named[name], p)
 		}
+	}
+	addConvention := func(p scm.Provider, key string) {
+		if conventionByProvider[p] == nil {
+			conventionByProvider[p] = make(map[string]bool)
+		}
+		conventionByProvider[p][key] = true
+		conventionKeys[key] = true
 	}
 	for _, ref := range refs {
 		if gh, err := agent.ParseGitHubSkillURI(ref.URI); err == nil {
@@ -100,9 +114,9 @@ func scmCredentialKeysForSkills(refs []api.SkillReference, multiProvider bool) (
 				addNamed(gh.TokenSecretName, scm.GitHub)
 				continue
 			}
-			convention[ghauth.RepoKey(gh.Owner, gh.Repo)] = true
-			convention[ghauth.OwnerKey(gh.Owner)] = true
-			convention[ghauth.DefaultKey] = true
+			addConvention(scm.GitHub, ghauth.RepoKey(gh.Owner, gh.Repo))
+			addConvention(scm.GitHub, ghauth.OwnerKey(gh.Owner))
+			addConvention(scm.GitHub, ghauth.DefaultKey)
 			continue
 		}
 		if !multiProvider {
@@ -117,28 +131,40 @@ func scmCredentialKeysForSkills(refs []api.SkillReference, multiProvider bool) (
 			continue
 		}
 		for _, k := range scmauth.Keys(scmRef.Repo) {
-			convention[k] = true
+			addConvention(scmRef.Provider, k)
 		}
 		if def := scmauth.DefaultKey(scmRef.Provider); def != "" {
-			convention[def] = true
+			addConvention(scmRef.Provider, def)
 		}
 	}
-	for k := range convention {
+	emitted := make(map[string]bool, len(conventionKeys)+len(named))
+	for k := range conventionKeys {
 		keys = append(keys, k)
+		emitted[k] = true
 	}
 	for k, providers := range named {
-		if convention[k] {
+		var checked []scm.Provider
+		for _, p := range providers {
+			if conventionByProvider[p][k] {
+				continue
+			}
+			checked = append(checked, p)
+		}
+		if len(checked) == 0 {
 			continue
 		}
-		keys = append(keys, k)
+		if !emitted[k] {
+			keys = append(keys, k)
+			emitted[k] = true
+		}
 		if tokenOnly == nil {
 			tokenOnly = make(map[string][]scm.Provider)
 		}
-		slices.Sort(providers)
-		tokenOnly[k] = providers
+		slices.Sort(checked)
+		tokenOnly[k] = checked
 	}
 	sort.Strings(keys)
-	return keys, tokenOnly
+	return keys, tokenOnly, conventionKeys
 }
 
 // githubTokenShaped reports whether v looks like a GitHub token: a
@@ -184,8 +210,9 @@ func (d *HTTPAgentDispatcher) resolveProvisionCredentials(ctx context.Context, a
 	}
 	var keys []string
 	var tokenOnly map[string][]scm.Provider
+	var conventionKeys map[string]bool
 	if d.skillRefLister != nil {
-		keys, tokenOnly = scmCredentialKeysForSkills(d.skillRefLister(ctx, agent), d.scmMultiProviderEnabled())
+		keys, tokenOnly, conventionKeys = scmCredentialKeysForSkills(d.skillRefLister(ctx, agent), d.scmMultiProviderEnabled())
 	}
 	if len(keys) == 0 {
 		d.log.Info(callerName+": ProvisionCredentials resolved",
@@ -310,7 +337,9 @@ func (d *HTTPAgentDispatcher) resolveProvisionCredentials(ctx context.Context, a
 					d.log.Warn(callerName+": ProvisionCredentials ?token= secret does not match provider token shape or prefix; not sent",
 						"agent_id", agent.ID, "project_id", agent.ProjectID, "secret", m.Name)
 				}
-				continue
+				if !conventionKeys[m.Name] {
+					continue
+				}
 			}
 		}
 		creds[m.Name] = r.Value

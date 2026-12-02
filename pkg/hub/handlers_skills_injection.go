@@ -24,8 +24,15 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// normalizeSkillURI normalizes a skill URI with multi-provider SCM schemes
+// gated on the Hub's scm.multi_provider experiment.
+func (s *Server) normalizeSkillURI(input string) (string, error) {
+	return api.NormalizeSkillURIWithMultiProvider(input, s.experimentEnabled(experiments.SCMMultiProvider))
+}
 
 // =============================================================================
 // Project-scope injected skills
@@ -143,7 +150,7 @@ func (s *Server) addProjectInjectedSkill(w http.ResponseWriter, r *http.Request,
 		ValidationError(w, "skillUri is required", nil)
 		return
 	}
-	normalizedURI, err := api.NormalizeSkillURI(entry.SkillURI)
+	normalizedURI, err := s.normalizeSkillURI(entry.SkillURI)
 	if err != nil {
 		ValidationError(w, err.Error(), nil)
 		return
@@ -260,7 +267,7 @@ func (s *Server) setProjectInjectedSkills(w http.ResponseWriter, r *http.Request
 			BadRequest(w, fmt.Sprintf("entry %d: skillUri is required", i))
 			return
 		}
-		normalized, normErr := api.NormalizeSkillURI(uri)
+		normalized, normErr := s.normalizeSkillURI(uri)
 		if normErr != nil {
 			ValidationError(w, fmt.Sprintf("entry %d: %s", i, normErr.Error()), nil)
 			return
@@ -490,7 +497,7 @@ func (s *Server) addUserInjectedSkill(w http.ResponseWriter, r *http.Request) {
 		ValidationError(w, "skillUri is required", nil)
 		return
 	}
-	normalizedURI, err := api.NormalizeSkillURI(entry.SkillURI)
+	normalizedURI, err := s.normalizeSkillURI(entry.SkillURI)
 	if err != nil {
 		ValidationError(w, err.Error(), nil)
 		return
@@ -569,7 +576,7 @@ func (s *Server) setUserInjectedSkills(w http.ResponseWriter, r *http.Request) {
 			BadRequest(w, fmt.Sprintf("entry %d: skillUri is required", i))
 			return
 		}
-		normalized, normErr := api.NormalizeSkillURI(uri)
+		normalized, normErr := s.normalizeSkillURI(uri)
 		if normErr != nil {
 			ValidationError(w, fmt.Sprintf("entry %d: %s", i, normErr.Error()), nil)
 			return
