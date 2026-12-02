@@ -1,0 +1,55 @@
+{
+  "v": 1,
+  "instances": [
+    {
+      "name": "gemini-main",
+      "adapter": "gemini_decisions",
+      "model": "gemini-decision-1",
+      "revision": 1,
+      "is_default": true,
+      "capabilities": {
+        "primitives": [
+          "binary",
+          "choice"
+        ],
+        "max_questions_per_request": 8,
+        "max_input_tokens": 262144,
+        "returns_distribution": true,
+        "native_metrics": [
+          {
+            "name": "gemini.confidence",
+            "unit": "fraction",
+            "min": 0,
+            "max": 1,
+            "higher_means": "more_probable_top_outcome"
+          }
+        ]
+      }
+    },
+    {
+      "name": "typesafe-secondary",
+      "adapter": "typesafe",
+      "model": "jev-1.14.0",
+      "revision": 1,
+      "is_default": false,
+      "capabilities": {
+        "primitives": [
+          "binary",
+          "choice"
+        ],
+        "max_questions_per_request": 8,
+        "max_input_tokens": 16384,
+        "returns_distribution": true,
+        "native_metrics": [
+          {
+            "name": "typesafe.confidence",
+            "unit": "fraction",
+            "min": 0,
+            "max": 1,
+            "higher_means": "more_concentrated"
+          }
+        ]
+      }
+    }
+  ]
+}

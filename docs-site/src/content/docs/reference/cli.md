@@ -621,6 +621,13 @@ Run standalone System One semantic evaluations against Hub-managed provider inst
   - **Cancellation:** `SIGINT`/`SIGTERM` cancels the in-flight HTTP request with no client retry.
   - **Exit codes:** `0` (`class: "success"`), `2` (`class: "uncertain"`), `3` (`class: "failed"`), `4` (HTTP `400` validation refusal), `5` (HTTP `401`/`403`/`404` not permitted or not enabled), `75` (HTTP `429` rate limited, `Retry-After` printed), `1` (client/transport error or unknown response `v`). Always sends `v: 1` and refuses responses with an unknown `v`.
 
+#### `scion system-one instances`
+
+- `scion system-one instances [--project P] [--json]`: List Hub System One provider instances enabled for standalone evaluation in the project (`GET /api/v1/projects/:id/system-one/evaluation-instances`; see [API Reference — Projects](/scion/reference/api/#projects-apiv1projects)). Available in human and agent modes (and on Windows); requires the same `hub.system_one` and `hub.system_one_evaluate` experiments, `system_one.evaluate` permission, project opt-in, and agent same-project isolation as `evaluate`.
+  - `--json`: Print the exact v1 JSON response (`{"v": 1, "instances": [...]}`) on stdout, or the Hub error envelope JSON on refusal. Without `--json`, prints a table (`NAME`, `ADAPTER`, `MODEL`, `DEFAULT`, `PRIMITIVES`, `MAX_QUESTIONS`, `MAX_TOKENS`, `DISTRIBUTION`).
+  - **Effective question cap:** `max_questions_per_request` reports the effective single-request question limit (clamped to the portable spec ceiling, e.g. `8`), matching spec validation and the evaluate endpoint. A value of `0` indicates that the instance's capabilities are currently unavailable.
+  - **Exit codes:** `0` (success), `5` (HTTP `401`/`403`/`404` not permitted or not enabled), `75` (HTTP `429` rate limited, `Retry-After` printed), `1` (client/transport error or unknown response `v`).
+
 ### `scion conversation` (alias: `conv`)
 
 Manages conversations — the surface-agnostic containers for message threads. Running `scion conversation` without a subcommand defaults to `list`. It also works inside Hub-connected agent containers, as does `scion notifications`; this requires a harness image built from this release or later.

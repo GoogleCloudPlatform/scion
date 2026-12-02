@@ -156,6 +156,7 @@
 - [project.systemoneinstances.manage](#projectsystemoneinstancesmanage) — Set, add, or remove entries in a project's System One hub instance allowlist. Caller must hold project.manage_system_one_instances and be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8045 D1; 404 while hub.system_one is off)
 - [project.systemoneinstances.available](#projectsystemoneinstancesavailable) — Read-only discovery summary of Hub System One provider instances (name, adapter, model, enabled, question types, distribution completeness, native metrics, abstains; no secrets or endpoints) for callers who already pass project System One binding authorization (404 unless both hub.system_one and hub.message_policies are on)
 - [project.systemone.evaluate](#projectsystemoneevaluate) — Run a standalone System One rule evaluation against an opted-in project's hub-credentialed provider instance (ptone/scion#10138; 404 unless both hub.system_one and hub.system_one_evaluate are on; project opt-in and caller-kind policy enforced on top of system_one.evaluate)
+- [project.systemone.evaluationinstances.list](#projectsystemoneevaluationinstanceslist) — List credential-free capability summaries of System One provider instances enabled for standalone evaluation in an opted-in project (ptone/scion#10139; 404 unless both hub.system_one and hub.system_one_evaluate are on; same permission and opt-in/caller-kind policy as evaluate; zero provider calls and zero secret reads)
 - [project.messagepolicy.read](#projectmessagepolicyread) — List or read a project's configured message policies and surface coverage declaration (ptone/scion#8047; 404 while hub.message_policies is off)
 - [project.messagepolicy.create](#projectmessagepolicycreate) — Create a message policy on covered outbound surfaces in a project. The caller must also be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8047; 404 while hub.message_policies is off)
 - [project.messagepolicy.update](#projectmessagepolicyupdate) — Update a project message policy, bump its revision, and invalidate its compiled rule cache entry. The caller must also be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8047; 404 while hub.message_policies is off)
@@ -6447,6 +6448,38 @@
 ### Tests
 
 - `pkg/hub:TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate`
+
+---
+
+## project.systemone.evaluationinstances.list
+
+**Domain:** project
+
+**Description:** List credential-free capability summaries of System One provider instances enabled for standalone evaluation in an opted-in project (ptone/scion#10139; 404 unless both hub.system_one and hub.system_one_evaluate are on; same permission and opt-in/caller-kind policy as evaluate; zero provider calls and zero secret reads)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/system-one/evaluation-instances` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO`)
+
+**Base Permission:** `system_one.evaluate`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO`
 
 ---
 
