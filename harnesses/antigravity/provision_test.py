@@ -1030,6 +1030,306 @@ class ProvisionThinkingWiringTest(unittest.TestCase):
                 )
 
 
+class ProvisionModelEffortConflictTest(unittest.TestCase):
+    """Covers ptone/scion#10674 (Option a, precedence P1): when
+    SCION_THINKING_LEVEL resolves to a tier (`--effort <tier>`), any trailing
+    effort suffix (`-low`, `-medium`, `-high`, `-xhigh`, `-max`) on `--model`
+    is stripped in both the provisioner fallback and the wrapper's caller argv
+    rewriting so agy never sees a conflicting `--model` + `--effort` pair.
+    When SCION_THINKING_LEVEL is unset, suffixed model IDs are preserved."""
+
+    def _run_wrapper_with_thinking(
+        self,
+        tmp: str,
+        wrapper_args: list[str],
+        *,
+        scion_model: str | None = None,
+        thinking_level: str | None = None,
+        harness_config: dict[str, Any] | None = None,
+    ) -> list[str]:
+        if harness_config is None:
+            harness_config = _load_shipped_config()
+            harness_config["thinking"] = ANTIGRAVITY_THINKING
+        provision_env: dict[str, str | None] = {
+            "SCION_MODEL": scion_model,
+            "SCION_THINKING_LEVEL": thinking_level,
+            "GOOGLE_CLOUD_PROJECT": "test-proj",
+            "GOOGLE_CLOUD_LOCATION": "global",
+            "GOOGLE_CLOUD_REGION": None,
+        }
+        with env_vars(**provision_env), unittest.mock.patch.object(
+            provision,
+            "_probe_agy_version",
+            return_value=provision._AgyVersionProbe((1, 5, 22), "ok", ""),
+        ):
+            _invoke(
+                tmp,
+                env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+                explicit_type="vertex-ai",
+                harness_config=harness_config,
+            )
+
+        wrapper_path = os.path.join(tmp, ".scion", "harness", "agy-wrapper.sh")
+        check = subprocess.run(["bash", "-n", wrapper_path], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, f"bash -n failed: {check.stderr}")
+
+        stub_bin = os.path.join(tmp, "stub-bin")
+        os.makedirs(stub_bin, exist_ok=True)
+        argv_out = os.path.join(tmp, "agy-argv.json")
+        stub_agy = os.path.join(stub_bin, "agy")
+        with open(stub_agy, "w", encoding="utf-8") as f:
+            f.write(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                f"with open({argv_out!r}, 'w', encoding='utf-8') as out:\n"
+                "    json.dump(sys.argv[1:], out)\n"
+            )
+        os.chmod(stub_agy, 0o755)
+
+        run_env = {
+            "PATH": stub_bin + os.pathsep + os.environ.get("PATH", ""),
+            "HOME": tmp,
+            "GOOGLE_CLOUD_PROJECT": "test-proj",
+            "GOOGLE_CLOUD_LOCATION": "global",
+        }
+        res = subprocess.run(
+            [wrapper_path, *wrapper_args],
+            env=run_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"wrapper failed: {res.stderr}")
+        with open(argv_out, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_strip_effort_suffix_helper(self) -> None:
+        cases = (
+            ("gemini-4-neon-low", "gemini-4-neon"),
+            ("gemini-4-neon-medium", "gemini-4-neon"),
+            ("gemini-4-neon-high", "gemini-4-neon"),
+            ("gemini-4-neon-xhigh", "gemini-4-neon"),
+            ("gemini-4-neon-max", "gemini-4-neon"),
+            ("gemini-4-neon", "gemini-4-neon"),
+            ("gemini-3.1-pro", "gemini-3.1-pro"),
+            ("my-custom-model-v2", "my-custom-model-v2"),
+            ("-low", "-low"),
+            ("-medium", "-medium"),
+            ("", ""),
+        )
+        for raw, want in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(provision._strip_effort_suffix(raw), want)
+
+    def test_broker_supplied_model_flag_stripped_across_all_forms_and_suffixes(self) -> None:
+        cases = (
+            (["--model", "gemini-4-neon-medium", "-prompt-interactive", "hi"], ["--model", "gemini-4-neon", "-prompt-interactive", "hi"]),
+            (["--model=gemini-4-neon-medium", "-prompt-interactive", "hi"], ["--model=gemini-4-neon", "-prompt-interactive", "hi"]),
+            (["-model", "gemini-4-neon-high", "-prompt-interactive", "hi"], ["-model", "gemini-4-neon", "-prompt-interactive", "hi"]),
+            (["-model=gemini-4-neon-xhigh", "-prompt-interactive", "hi"], ["-model=gemini-4-neon", "-prompt-interactive", "hi"]),
+            (["--model", "gemini-4-hydrogen-low", "-prompt-interactive", "hi"], ["--model", "gemini-4-hydrogen", "-prompt-interactive", "hi"]),
+            (["--model=custom-model-max", "-prompt-interactive", "hi"], ["--model=custom-model", "-prompt-interactive", "hi"]),
+        )
+        for wrapper_args, want_tail in cases:
+            with self.subTest(wrapper_args=wrapper_args), tempfile.TemporaryDirectory() as tmp:
+                argv = self._run_wrapper_with_thinking(
+                    tmp,
+                    wrapper_args,
+                    scion_model="large",
+                    thinking_level="10",
+                )
+                self.assertEqual(
+                    argv,
+                    ["--dangerously-skip-permissions", "--effort", "low", *want_tail],
+                )
+
+    def test_fallback_model_args_stripped_when_caller_omits_model_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self._run_wrapper_with_thinking(
+                tmp,
+                ["-prompt-interactive", "hello"],
+                scion_model="large",
+                thinking_level="10",
+            )
+        self.assertEqual(
+            argv,
+            [
+                "--dangerously-skip-permissions",
+                "--effort",
+                "low",
+                "--model",
+                "gemini-4-neon",
+                "-prompt-interactive",
+                "hello",
+            ],
+        )
+
+    def test_fallback_model_args_empty_wrapper_argv_with_thinking_level(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self._run_wrapper_with_thinking(
+                tmp,
+                [],
+                scion_model="extra-large",
+                thinking_level="50",
+            )
+        self.assertEqual(
+            argv,
+            [
+                "--dangerously-skip-permissions",
+                "--effort",
+                "medium",
+                "--model",
+                "gemini-4-neon",
+            ],
+        )
+
+    def test_unset_thinking_level_preserves_suffixed_models(self) -> None:
+        # Broker-supplied suffixed model preserved intact when SCION_THINKING_LEVEL is unset.
+        for model_id in ("gemini-4-neon-medium", "gemini-4-hydrogen-low", "gemini-4-neon-high"):
+            with self.subTest(path="broker", model_id=model_id), tempfile.TemporaryDirectory() as tmp:
+                argv = self._run_wrapper_with_thinking(
+                    tmp,
+                    ["--model", model_id, "-prompt-interactive", "hi"],
+                    thinking_level=None,
+                )
+                self.assertEqual(
+                    argv,
+                    ["--dangerously-skip-permissions", "--model", model_id, "-prompt-interactive", "hi"],
+                )
+
+        # Fallback _model_args preserved intact when SCION_THINKING_LEVEL is unset.
+        for alias, want_id in ANTIGRAVITY_MODEL_ALIASES.items():
+            with self.subTest(path="fallback", alias=alias), tempfile.TemporaryDirectory() as tmp:
+                argv = self._run_wrapper_with_thinking(
+                    tmp,
+                    ["-prompt-interactive", "hi"],
+                    scion_model=alias,
+                    thinking_level=None,
+                )
+                self.assertEqual(
+                    argv,
+                    ["--dangerously-skip-permissions", "--model", want_id, "-prompt-interactive", "hi"],
+                )
+
+    def test_unsuffixed_and_non_effort_hyphenated_models_unchanged(self) -> None:
+        for model_id in ("gemini-4-neon", "gemini-3.1-pro", "my-custom-model-v2", "-low"):
+            with self.subTest(model_id=model_id), tempfile.TemporaryDirectory() as tmp:
+                argv = self._run_wrapper_with_thinking(
+                    tmp,
+                    ["--model", model_id, "-prompt-interactive", "hi"],
+                    thinking_level="10",
+                )
+                self.assertEqual(
+                    argv,
+                    [
+                        "--dangerously-skip-permissions",
+                        "--effort",
+                        "low",
+                        "--model",
+                        model_id,
+                        "-prompt-interactive",
+                        "hi",
+                    ],
+                )
+
+    def test_double_dash_and_prompt_interactive_args_untouched(self) -> None:
+        with self.subTest(case="double_dash"), tempfile.TemporaryDirectory() as tmp:
+            argv = self._run_wrapper_with_thinking(
+                tmp,
+                ["--", "--model", "foo-medium", "--model=bar-high"],
+                scion_model="large",
+                thinking_level="10",
+            )
+            self.assertEqual(
+                argv,
+                [
+                    "--dangerously-skip-permissions",
+                    "--effort",
+                    "low",
+                    "--model",
+                    "gemini-4-neon",
+                    "--",
+                    "--model",
+                    "foo-medium",
+                    "--model=bar-high",
+                ],
+            )
+
+        for prompt_args in (
+            ["-prompt-interactive", "--model foo-medium"],
+            ["-prompt-interactive", "--model=foo-medium"],
+            ["--prompt-interactive", "-model=foo-high"],
+            ["--model", "gemini-4-neon-medium", "-prompt-interactive", "--model foo-high"],
+        ):
+            with self.subTest(case="prompt_interactive", prompt_args=prompt_args), tempfile.TemporaryDirectory() as tmp:
+                argv = self._run_wrapper_with_thinking(
+                    tmp,
+                    prompt_args,
+                    scion_model="large",
+                    thinking_level="10",
+                )
+                if prompt_args[0] == "--model":
+                    self.assertEqual(
+                        argv,
+                        [
+                            "--dangerously-skip-permissions",
+                            "--effort",
+                            "low",
+                            "--model",
+                            "gemini-4-neon",
+                            "-prompt-interactive",
+                            "--model foo-high",
+                        ],
+                    )
+                else:
+                    self.assertEqual(
+                        argv,
+                        [
+                            "--dangerously-skip-permissions",
+                            "--effort",
+                            "low",
+                            "--model",
+                            "gemini-4-neon",
+                            *prompt_args,
+                        ],
+                    )
+
+    def test_wrapper_rewrites_caller_model_even_when_fallback_model_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            provision._generate_wrapper_script(
+                tmp, has_token=False, is_enterprise=False, is_adc=True,
+                model="", thinking_tier="low",
+            )
+            wrapper_path = os.path.join(tmp, ".scion", "harness", "agy-wrapper.sh")
+            check = subprocess.run(["bash", "-n", wrapper_path], capture_output=True, text=True)
+            self.assertEqual(check.returncode, 0, f"bash -n failed: {check.stderr}")
+
+            stub_bin = os.path.join(tmp, "stub-bin")
+            os.makedirs(stub_bin, exist_ok=True)
+            argv_out = os.path.join(tmp, "agy-argv.json")
+            stub_agy = os.path.join(stub_bin, "agy")
+            with open(stub_agy, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    f"with open({argv_out!r}, 'w', encoding='utf-8') as out:\n"
+                    "    json.dump(sys.argv[1:], out)\n"
+                )
+            os.chmod(stub_agy, 0o755)
+            res = subprocess.run(
+                [wrapper_path, "--model", "gemini-4-neon-medium", "-prompt-interactive", "hi"],
+                env={"PATH": stub_bin + os.pathsep + os.environ.get("PATH", ""), "HOME": tmp},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"wrapper failed: {res.stderr}")
+            with open(argv_out, "r", encoding="utf-8") as f:
+                argv = json.load(f)
+        self.assertEqual(
+            argv,
+            ["--dangerously-skip-permissions", "--effort", "low", "--model", "gemini-4-neon", "-prompt-interactive", "hi"],
+        )
+
+
 class AgyVersionProbeTest(unittest.TestCase):
     """Covers ptone/scion#3569 / GoogleCloudPlatform/scion#6130: agy version
     probe timeout, failure classification, stderr logging, and vertex-ai gate

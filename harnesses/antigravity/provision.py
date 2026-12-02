@@ -36,6 +36,10 @@ DEFAULT_MODEL_ALIAS = "medium"
 # Last-resort fallback only when harness_config.model_aliases is missing or
 # omits DEFAULT_MODEL_ALIAS.
 FLASH_MODEL = "Gemini 3.8 Flash (Medium)"
+# Effort suffixes accepted on agy model IDs. Stripped whenever --effort is
+# passed so the resolved thinking level overrides the alias's embedded level
+# without triggering agy's model/effort conflict error.
+_EFFORT_SUFFIXES = ("-low", "-medium", "-high", "-xhigh", "-max")
 
 
 AGY_MCP_MAPPING: dict[str, Any] = {
@@ -136,6 +140,17 @@ def _probe_agy_version(
         return _AgyVersionProbe(None, "unparseable", detail)
 
     return _AgyVersionProbe(version, "ok", "")
+
+
+def _strip_effort_suffix(model: str) -> str:
+    """Strip a trailing AGY effort suffix so --model and --effort do not conflict.
+
+    Preserves the input unchanged if stripping would leave an empty base.
+    """
+    for suffix in _EFFORT_SUFFIXES:
+        if model.endswith(suffix) and len(model) > len(suffix):
+            return model[: -len(suffix)]
+    return model
 
 
 def _resolve_model(ctx: scion_harness.ProvisionContext) -> str:
@@ -405,11 +420,12 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
             "(update the harness-config)"
         )
     thinking_tier = scion_harness.resolve_thinking(ctx)
-    ctx.info(f"model={model} tier={thinking_tier or '<agy default>'}")
+    effective_model = _strip_effort_suffix(model) if thinking_tier else model
+    ctx.info(f"model={effective_model} tier={thinking_tier or '<agy default>'}")
 
     _generate_wrapper_script(
         ctx.home, has_token, is_enterprise, is_adc=is_adc,
-        model=model, thinking_tier=thinking_tier,
+        model=effective_model, thinking_tier=thinking_tier,
         secrets_dir=scion_harness.harness_dir_override(scion_harness.HARNESS_SECRETS_DIR_ENV),
     )
     ctx.write_outputs(resolved, env=env_overlay)
@@ -618,7 +634,85 @@ fi
 """
 
     effort_flag = f" --effort {shlex.quote(thinking_tier)}" if thinking_tier else ""
-    if model:
+    effective_model = _strip_effort_suffix(model) if thinking_tier else model
+    if thinking_tier:
+        fallback_block = ""
+        fallback_exec_ref = ""
+        if effective_model:
+            fallback_block = f"""
+_model_args=()
+if [ "$_has_model_flag" = "false" ]; then
+    _model_args=(--model {shlex.quote(effective_model)})
+fi
+"""
+            fallback_exec_ref = ' "${_model_args[@]}"'
+        model_block = f"""
+# Strip trailing effort suffixes from caller-supplied --model values so they
+# do not conflict with the resolved effort flag (SCION_THINKING_LEVEL wins).
+_strip_effort_suffix() {{
+    _stripped="$1"
+    case "$_stripped" in
+        ?*-low) _stripped="${{_stripped%-low}}" ;;
+        ?*-medium) _stripped="${{_stripped%-medium}}" ;;
+        ?*-high) _stripped="${{_stripped%-high}}" ;;
+        ?*-xhigh) _stripped="${{_stripped%-xhigh}}" ;;
+        ?*-max) _stripped="${{_stripped%-max}}" ;;
+    esac
+}}
+_has_model_flag=false
+_skip_next=false
+_rewrite_next_model=false
+_after_double_dash=false
+_exec_args=()
+for _arg in "$@"; do
+    if [ "$_after_double_dash" = "true" ]; then
+        _exec_args+=("$_arg")
+        continue
+    fi
+    if [ "$_skip_next" = "true" ]; then
+        _skip_next=false
+        _exec_args+=("$_arg")
+        continue
+    fi
+    if [ "$_rewrite_next_model" = "true" ]; then
+        _rewrite_next_model=false
+        _strip_effort_suffix "$_arg"
+        _exec_args+=("$_stripped")
+        continue
+    fi
+    case "$_arg" in
+        --)
+            _after_double_dash=true
+            _exec_args+=("$_arg")
+            ;;
+        -prompt-interactive|--prompt-interactive)
+            _skip_next=true
+            _exec_args+=("$_arg")
+            ;;
+        --model|-model)
+            _has_model_flag=true
+            _rewrite_next_model=true
+            _exec_args+=("$_arg")
+            ;;
+        --model=*)
+            _has_model_flag=true
+            _strip_effort_suffix "${{_arg#--model=}}"
+            _exec_args+=("--model=${{_stripped}}")
+            ;;
+        -model=*)
+            _has_model_flag=true
+            _strip_effort_suffix "${{_arg#-model=}}"
+            _exec_args+=("-model=${{_stripped}}")
+            ;;
+        *)
+            _exec_args+=("$_arg")
+            ;;
+    esac
+done{fallback_block}
+# Exec AGY with all arguments passed through
+exec agy --dangerously-skip-permissions{effort_flag}{fallback_exec_ref} "${{_exec_args[@]}}"
+"""
+    elif effective_model:
         model_block = f"""
 # Default model fallback: pass --model when caller argv omits it (e.g. older
 # brokers or resumed agents). agy's --model accepts model IDs, whereas
@@ -638,16 +732,16 @@ for _arg in "$@"; do
 done
 _model_args=()
 if [ "$_has_model_flag" = "false" ]; then
-    _model_args=(--model {shlex.quote(model)})
+    _model_args=(--model {shlex.quote(effective_model)})
 fi
 
 # Exec AGY with all arguments passed through
-exec agy --dangerously-skip-permissions{effort_flag} "${{_model_args[@]}}" "$@"
+exec agy --dangerously-skip-permissions "${{_model_args[@]}}" "$@"
 """
     else:
-        model_block = f"""
+        model_block = """
 # Exec AGY with all arguments passed through
-exec agy --dangerously-skip-permissions{effort_flag} "$@"
+exec agy --dangerously-skip-permissions "$@"
 """
 
     script = f"""#!/bin/bash
