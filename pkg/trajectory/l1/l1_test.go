@@ -17,6 +17,8 @@ package l1
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -493,5 +495,59 @@ func TestSegmentManifest_ParsesProducerSnapshotFields(t *testing.T) {
 				t.Fatalf("ArtifactSHA256 = %q, want %q", got.ArtifactSHA256, producer.ArtifactSHA256)
 			}
 		})
+	}
+}
+
+func TestStampedUsageRecordFieldsMatchesStamper(t *testing.T) {
+	rt := reflect.TypeOf(StampedUsageRecordFields{})
+	structKeys := make(map[string]struct{}, rt.NumField())
+	for i := 0; i < rt.NumField(); i++ {
+		tag := rt.Field(i).Tag.Get("json")
+		name := strings.Split(tag, ",")[0]
+		if name == "" || name == "-" {
+			t.Fatalf("StampedUsageRecordFields.%s has missing json tag", rt.Field(i).Name)
+		}
+		structKeys[name] = struct{}{}
+	}
+
+	if len(structKeys) != len(reservedUsageRecordKeys) {
+		t.Fatalf("StampedUsageRecordFields has %d keys, reservedUsageRecordKeys has %d", len(structKeys), len(reservedUsageRecordKeys))
+	}
+	for k := range reservedUsageRecordKeys {
+		if _, ok := structKeys[k]; !ok {
+			t.Errorf("reservedUsageRecordKeys contains %q missing from StampedUsageRecordFields", k)
+		}
+	}
+	for k := range structKeys {
+		if _, ok := reservedUsageRecordKeys[k]; !ok {
+			t.Errorf("StampedUsageRecordFields contains %q missing from reservedUsageRecordKeys", k)
+		}
+	}
+
+	stamped := map[string]any{}
+	StampUsageRecordMap(stamped, RunAttribution{
+		HubID:         "hub-1",
+		OriginHubID:   "hub-1",
+		ProjectID:     "proj-1",
+		AgentID:       "agent-1",
+		RunID:         "run-1",
+		HarnessConfig: "claude",
+		Template:      "default",
+		LabelsPresent: true,
+		Labels:        []LabelKV{{Key: "env", Value: "test"}},
+	}, 1, "0123456789abcdef0123456789", 0, "gs://b/h/trajectories/v1/atif/x.json")
+
+	if len(stamped) != len(structKeys) {
+		t.Fatalf("StampUsageRecordMap wrote %d keys, StampedUsageRecordFields has %d", len(stamped), len(structKeys))
+	}
+	for k := range stamped {
+		if _, ok := structKeys[k]; !ok {
+			t.Errorf("StampUsageRecordMap wrote key %q missing from StampedUsageRecordFields", k)
+		}
+	}
+	for k := range structKeys {
+		if _, ok := stamped[k]; !ok {
+			t.Errorf("StampedUsageRecordFields key %q not written by StampUsageRecordMap", k)
+		}
 	}
 }

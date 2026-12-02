@@ -1,0 +1,58 @@
+[
+  {
+    "name": "schema_version",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "L1 run_inventory schema version."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion run identifier."
+  },
+  {
+    "name": "parser_version",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Trajectory converter parser version."
+  },
+  {
+    "name": "inventory_seq",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Cumulative segment count / release sequence number."
+  },
+  {
+    "name": "chunks",
+    "type": "RECORD",
+    "mode": "REPEATED",
+    "description": "Usage record chunks belonging to this release (empty array for zero-row releases).",
+    "fields": [
+      {
+        "name": "chunk_id",
+        "type": "STRING",
+        "mode": "NULLABLE",
+        "description": "Deterministic 26-hex chunk identifier."
+      },
+      {
+        "name": "expected_row_count",
+        "type": "INTEGER",
+        "mode": "NULLABLE",
+        "description": "Expected number of usage_records rows in the chunk."
+      },
+      {
+        "name": "sha256",
+        "type": "STRING",
+        "mode": "NULLABLE",
+        "description": "SHA-256 hex digest of the chunk object."
+      }
+    ]
+  },
+  {
+    "name": "final",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether this release inventory is final."
+  }
+]

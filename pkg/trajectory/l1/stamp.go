@@ -50,6 +50,31 @@ var reservedUsageRecordKeys = map[string]struct{}{
 	"trajectory_gcs_uri":    {},
 }
 
+// StampedUsageRecordFields defines the typed Go wire shape of the attribution
+// and release-metadata fields stamped onto every Tier A usage_records JSONL
+// row by StampUsageRecordMap. Downstream BigQuery schema contract tests reflect
+// over this struct alongside telemetrycontract.UsageRecord.
+type StampedUsageRecordFields struct {
+	HubID               string    `json:"hub_id"`
+	OriginHubID         string    `json:"origin_hub_id"`
+	ProjectID           string    `json:"project_id"`
+	BillingUserID       *string   `json:"billing_user_id"`
+	AgentID             string    `json:"agent_id"`
+	AgentSlug           *string   `json:"agent_slug"`
+	ParentAgentID       *string   `json:"parent_agent_id"`
+	RunID               string    `json:"run_id"`
+	LaunchID            *string   `json:"launch_id"`
+	HarnessConfig       string    `json:"harness_config"`
+	HarnessConfigDigest *string   `json:"harness_config_digest"`
+	Template            string    `json:"template"`
+	TemplateDigest      *string   `json:"template_digest"`
+	Labels              []LabelKV `json:"labels"`
+	ReleaseSeq          int       `json:"release_seq"`
+	ChunkID             string    `json:"chunk_id"`
+	RowOrdinal          int64     `json:"row_ordinal"`
+	TrajectoryGCSURI    *string   `json:"trajectory_gcs_uri"`
+}
+
 // SessionIndexSchemaVersion is the schema_version stamped onto completion
 // marker / session index documents (contract-v3 §C).
 const SessionIndexSchemaVersion = 1
