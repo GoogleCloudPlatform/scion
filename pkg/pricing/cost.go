@@ -26,10 +26,20 @@ const (
 // UsageInput is a single LLM usage observation to price against a Resolver.
 // Token semantics match pkg/telemetrycontract: CacheWrite is total cache write
 // tokens (5m + 1h), and CacheWrite1h is the 1-hour TTL subset of CacheWrite.
+//
+// Per-call precondition: context-tier pricing (e.g. >200k tokens) is defined
+// per LLM API call. Calls <= 1 (including omitted 0) is treated as a single
+// call, where ContextInputTotal defaults to input + cache_read + cache_write
+// when omitted. When Calls > 1 (an aggregated multi-call record) and
+// ContextInputTotal is nil, summed tokens cannot distinguish per-call context
+// size, so pricing a context-tiered model via the catalog returns unpriced
+// (UnpricedReason: "aggregated_calls_on_tiered_model"). Untiered models and
+// records with an explicit per-call ContextInputTotal still price normally.
 type UsageInput struct {
 	Model                string
 	ServiceTier          string
 	EventTS              time.Time
+	Calls                int64
 	Input                *int64
 	Output               *int64
 	CacheRead            *int64
@@ -87,6 +97,12 @@ type tokenBreakdown struct {
 //
 //	Operator Override (priority >= 100) > Provider-Reported USD > Catalog Price > Unpriced (nil)
 func (r *Resolver) Price(u UsageInput) PricedUsage {
+	if u.Calls < 0 {
+		return PricedUsage{
+			CostSource:     CostSourceUnpriced,
+			UnpricedReason: "negative_calls",
+		}
+	}
 	tb := extractTokens(u)
 	if tb.negativeTokens {
 		return PricedUsage{
@@ -97,16 +113,32 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 		}
 	}
 
+	aggregatedWithoutContext := u.Calls > 1 && u.ContextInputTotal == nil
+	lookupCtx := tb.contextTotal
+	if aggregatedWithoutContext {
+		// Do not pass summed multi-call tokens as a single-call context size.
+		lookupCtx = nil
+	}
+
 	req := LookupRequest{
 		Model:             u.Model,
 		ServiceTier:       u.ServiceTier,
-		ContextInputTotal: tb.contextTotal,
+		ContextInputTotal: lookupCtx,
 		At:                u.EventTS,
 	}
 
 	// Tier 1: Operator Override (priority >= PriorityOverride).
 	ovRes, ovRow := r.lookupCompiled(req, PriorityOverride, -1)
 	if ovRes.Status == LookupStatusMatched && ovRow != nil {
+		if aggregatedWithoutContext && r.hasActiveContextTiers(ovRes.CanonicalModel, u.EventTS, PriorityOverride, -1) {
+			return PricedUsage{
+				CostSource:     CostSourceUnpriced,
+				CanonicalModel: ovRes.CanonicalModel,
+				SummableTokens: tb.summable,
+				UnpricedTokens: tb.summable,
+				UnpricedReason: "aggregated_calls_on_tiered_model",
+			}
+		}
 		return priceFromRow(ovRow, ovRes.CanonicalModel, tb, CostSourceOverride)
 	}
 
@@ -122,7 +154,9 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 			SummableTokens: tb.summable,
 			TotalCostUSD:   reportedUSD,
 		}
-		if catRes.Status == LookupStatusMatched && catRow != nil {
+		canScale := catRes.Status == LookupStatusMatched && catRow != nil &&
+			(!aggregatedWithoutContext || !r.hasActiveContextTiers(catRes.CanonicalModel, u.EventTS, 0, PriorityOverride-1))
+		if canScale {
 			rowCopy := clonePriceRow(catRow.row)
 			out.MatchedRow = &rowCopy
 			catPriced := priceFromRow(catRow, catRes.CanonicalModel, tb, CostSourceCatalog)
@@ -144,6 +178,15 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 	// Tier 3: Catalog Price (priority < PriorityOverride).
 	catRes, catRow := r.lookupCompiled(req, 0, PriorityOverride-1)
 	if catRes.Status == LookupStatusMatched && catRow != nil {
+		if aggregatedWithoutContext && r.hasActiveContextTiers(catRes.CanonicalModel, u.EventTS, 0, PriorityOverride-1) {
+			return PricedUsage{
+				CostSource:     CostSourceUnpriced,
+				CanonicalModel: catRes.CanonicalModel,
+				SummableTokens: tb.summable,
+				UnpricedTokens: tb.summable,
+				UnpricedReason: "aggregated_calls_on_tiered_model",
+			}
+		}
 		return priceFromRow(catRow, catRes.CanonicalModel, tb, CostSourceCatalog)
 	}
 

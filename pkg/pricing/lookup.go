@@ -136,6 +136,11 @@ func NewResolver(catalog *Catalog, opts ...ResolverOption) (*Resolver, error) {
 		}
 	}
 
+	unpriceable := make(map[string]struct{}, len(catalog.UnpriceableModels))
+	for _, m := range catalog.UnpriceableModels {
+		unpriceable[normalizeModelKey(m)] = struct{}{}
+	}
+
 	rowsByModel := make(map[string][]compiledRow, len(catalog.Prices))
 	addRow := func(row PriceRow) error {
 		cr, err := compileRow(row)
@@ -152,6 +157,9 @@ func NewResolver(catalog *Catalog, opts ...ResolverOption) (*Resolver, error) {
 		}
 	}
 	for i, row := range cfg.overrides {
+		if _, isUnpriceable := unpriceable[normalizeModelKey(row.ModelKey)]; isUnpriceable {
+			return nil, fmt.Errorf("pricing: override[%d] (%s): targets unpriceable model", i, row.ModelKey)
+		}
 		if err := addRow(row); err != nil {
 			return nil, fmt.Errorf("pricing: override[%d] (%s): %w", i, row.ModelKey, err)
 		}
@@ -161,11 +169,6 @@ func NewResolver(catalog *Catalog, opts ...ResolverOption) (*Resolver, error) {
 	// same (model_key, service_tier, context_tier_threshold_tokens, priority).
 	if err := checkOverlaps(rowsByModel); err != nil {
 		return nil, err
-	}
-
-	unpriceable := make(map[string]struct{}, len(catalog.UnpriceableModels))
-	for _, m := range catalog.UnpriceableModels {
-		unpriceable[normalizeModelKey(m)] = struct{}{}
 	}
 
 	aliases := make(map[string]string, len(catalog.ModelAliases)+len(cfg.aliases))
@@ -246,12 +249,68 @@ func (r *Resolver) lookupCompiled(req LookupRequest, minPriority, maxPriority in
 		}, nil
 	}
 
+	// Guard against silent long-context fallback on a service tier that lacks a
+	// high-context row: if any row of this model at the winning priority (in any
+	// service tier, effective at req.At) has a threshold T > 0 triggered by
+	// ContextInputTotal > T, the requested tier must have a row with
+	// threshold >= T; otherwise return not_found (unpriced).
+	if req.ContextInputTotal != nil {
+		var maxTriggeredThreshold int64
+		for i := range candidates {
+			c := &candidates[i]
+			if c.row.Priority != best.row.Priority {
+				continue
+			}
+			if req.At.Before(c.effectiveFrom) {
+				continue
+			}
+			if c.effectiveTo != nil && !req.At.Before(*c.effectiveTo) {
+				continue
+			}
+			if c.row.ContextTierThresholdTokens > 0 && *req.ContextInputTotal > c.row.ContextTierThresholdTokens {
+				if c.row.ContextTierThresholdTokens > maxTriggeredThreshold {
+					maxTriggeredThreshold = c.row.ContextTierThresholdTokens
+				}
+			}
+		}
+		if best.row.ContextTierThresholdTokens < maxTriggeredThreshold {
+			return LookupResult{
+				Status:         LookupStatusNotFound,
+				CanonicalModel: canonical,
+			}, nil
+		}
+	}
+
 	rowCopy := clonePriceRow(best.row)
 	return LookupResult{
 		Status:         LookupStatusMatched,
 		CanonicalModel: canonical,
 		Row:            &rowCopy,
 	}, best
+}
+
+// hasActiveContextTiers reports whether canonical has any row with
+// ContextTierThresholdTokens > 0 effective at at within [minPriority, maxPriority].
+func (r *Resolver) hasActiveContextTiers(canonical string, at time.Time, minPriority, maxPriority int) bool {
+	for i := range r.rowsByModel[canonical] {
+		c := &r.rowsByModel[canonical][i]
+		if minPriority >= 0 && c.row.Priority < minPriority {
+			continue
+		}
+		if maxPriority >= 0 && c.row.Priority > maxPriority {
+			continue
+		}
+		if at.Before(c.effectiveFrom) {
+			continue
+		}
+		if c.effectiveTo != nil && !at.Before(*c.effectiveTo) {
+			continue
+		}
+		if c.row.ContextTierThresholdTokens > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Resolver) resolveModel(raw string) (string, LookupStatus) {

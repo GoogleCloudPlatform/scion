@@ -113,10 +113,45 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 		}
 	}
 
-	// Reseller-prefixed models must not match first-party catalog entries.
-	gotBedrock := res.Lookup(LookupRequest{Model: "bedrock/anthropic.claude-opus-4-6", At: at})
-	if gotBedrock.Status != LookupStatusNotFound {
-		t.Errorf("Lookup(bedrock/...) status = %s, want not_found", gotBedrock.Status)
+	// Reseller-prefixed models must not match first-party catalog entries
+	// (including when the suffix after bedrock/ is an exact canonical model_key).
+	for _, m := range []string{"bedrock/anthropic.claude-opus-4-6", "bedrock/claude-opus-4-6"} {
+		gotBedrock := res.Lookup(LookupRequest{Model: m, At: at})
+		if gotBedrock.Status != LookupStatusNotFound {
+			t.Errorf("Lookup(%q) status = %s, want not_found", m, gotBedrock.Status)
+		}
+	}
+
+	// Real catalog R1 check: gpt-5.4 has default/flex @272k but priority @0 only.
+	p300k := res.Price(UsageInput{
+		Model:       "gpt-5.4",
+		ServiceTier: ServiceTierPriority,
+		EventTS:     at,
+		Input:       int64Ptr(300_000),
+		Output:      int64Ptr(10_000),
+	})
+	if p300k.CostSource != CostSourceUnpriced || p300k.UnpricedReason != "no_matching_tier" {
+		t.Errorf("gpt-5.4 priority@300k = (%s, %q), want (unpriced, no_matching_tier)", p300k.CostSource, p300k.UnpricedReason)
+	}
+	p100k := res.Price(UsageInput{
+		Model:       "gpt-5.4",
+		ServiceTier: ServiceTierPriority,
+		EventTS:     at,
+		Input:       int64Ptr(100_000),
+		Output:      int64Ptr(10_000),
+	})
+	if p100k.CostSource != CostSourceCatalog || p100k.MatchedRow == nil || p100k.MatchedRow.ServiceTier != ServiceTierPriority {
+		t.Errorf("gpt-5.4 priority@100k = (%s, %+v), want catalog priority@0", p100k.CostSource, p100k.MatchedRow)
+	}
+	flex300k := res.Price(UsageInput{
+		Model:       "gpt-5.4",
+		ServiceTier: ServiceTierFlex,
+		EventTS:     at,
+		Input:       int64Ptr(300_000),
+		Output:      int64Ptr(10_000),
+	})
+	if flex300k.CostSource != CostSourceCatalog || flex300k.MatchedRow == nil || flex300k.MatchedRow.ContextTierThresholdTokens != 272000 {
+		t.Errorf("gpt-5.4 flex@300k = (%s, %+v), want catalog flex@272000", flex300k.CostSource, flex300k.MatchedRow)
 	}
 }
 

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 )
@@ -167,4 +169,142 @@ func TestGenerate_SyntheticFixture(t *testing.T) {
 	if !bytes.Equal(out1, out2) {
 		t.Fatal("generator output is not deterministic across runs")
 	}
+}
+
+func TestGenerate_EffectiveDatedHistoryAndIdempotency(t *testing.T) {
+	v1JSON := []byte(`{
+		"claude-opus-4-6": {
+			"litellm_provider": "anthropic",
+			"mode": "chat",
+			"input_cost_per_token": 3e-06,
+			"output_cost_per_token": 1.5e-05
+		},
+		"gpt-5.4": {
+			"litellm_provider": "openai",
+			"mode": "chat",
+			"input_cost_per_token": 2e-06,
+			"output_cost_per_token": 1e-05
+		},
+		"xai/grok-4.6": {
+			"litellm_provider": "xai",
+			"mode": "chat",
+			"input_cost_per_token": 1e-06,
+			"output_cost_per_token": 4e-06
+		}
+	}`)
+
+	v2JSON := []byte(`{
+		"claude-opus-4-6": {
+			"litellm_provider": "anthropic",
+			"mode": "chat",
+			"input_cost_per_token": 2e-06,
+			"output_cost_per_token": 1.5e-05
+		},
+		"gpt-5.4": {
+			"litellm_provider": "openai",
+			"mode": "chat",
+			"input_cost_per_token": 2e-06,
+			"output_cost_per_token": 1e-05
+		}
+	}`)
+
+	catA, err := Generate(v1JSON, Options{
+		CommitSHA:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		RetrievedAt: "2026-12-02",
+	})
+	if err != nil {
+		t.Fatalf("Generate v1: %v", err)
+	}
+
+	// Merge v2 onto v1 with effective transition date D = 2027-01-15T00:00:00Z.
+	catB, err := Generate(v2JSON, Options{
+		CommitSHA:   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		RetrievedAt: "2027-01-15",
+		Previous:    catA,
+	})
+	if err != nil {
+		t.Fatalf("Generate v2 with previous: %v", err)
+	}
+
+	res, err := pricing.NewResolver(catB)
+	if err != nil {
+		t.Fatalf("NewResolver(catB): %v", err)
+	}
+
+	d := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
+
+	// Event at D-1s prices claude-opus-4-6 at v1 rate (3).
+	before := res.Lookup(pricing.LookupRequest{Model: "claude-opus-4-6", At: d.Add(-time.Second)})
+	if before.Status != pricing.LookupStatusMatched || before.Row.InputPer1M != "3" {
+		t.Fatalf("D-1s lookup = %+v, want input=3", before)
+	}
+	// Event at D prices claude-opus-4-6 at v2 rate (2).
+	atD := res.Lookup(pricing.LookupRequest{Model: "claude-opus-4-6", At: d})
+	if atD.Status != pricing.LookupStatusMatched || atD.Row.InputPer1M != "2" {
+		t.Fatalf("D lookup = %+v, want input=2", atD)
+	}
+
+	// Unchanged gpt-5.4 row is identical in A and B (same effective_from, open).
+	gptA := findRows(catA, "gpt-5.4")
+	gptB := findRows(catB, "gpt-5.4")
+	if len(gptA) != 1 || len(gptB) != 1 || gptA[0].EffectiveFrom != gptB[0].EffectiveFrom || gptB[0].EffectiveTo != nil {
+		t.Fatalf("gpt-5.4 rows changed unexpectedly: A=%+v B=%+v", gptA, gptB)
+	}
+
+	// Model dropped by LiteLLM (grok-4.6) stays open in B.
+	grokB := findRows(catB, "grok-4.6")
+	if len(grokB) != 1 || grokB[0].EffectiveTo != nil {
+		t.Fatalf("dropped grok-4.6 should stay open, got %+v", grokB)
+	}
+
+	// Idempotent regeneration: re-running v2 against catB yields byte-identical JSON.
+	bytesB1, err := MarshalCatalog(catB)
+	if err != nil {
+		t.Fatalf("MarshalCatalog(catB): %v", err)
+	}
+	catB2, err := Generate(v2JSON, Options{
+		CommitSHA:   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		RetrievedAt: "2027-01-15",
+		Previous:    catB,
+	})
+	if err != nil {
+		t.Fatalf("Generate v2 idempotent: %v", err)
+	}
+	bytesB2, err := MarshalCatalog(catB2)
+	if err != nil {
+		t.Fatalf("MarshalCatalog(catB2): %v", err)
+	}
+	if !bytes.Equal(bytesB1, bytesB2) {
+		t.Fatal("idempotent regeneration against previous catalog produced different bytes")
+	}
+}
+
+func TestGenerate_FailsOnIncompleteTierRatePair(t *testing.T) {
+	badJSON := []byte(`{
+		"gpt-5.4": {
+			"litellm_provider": "openai",
+			"mode": "chat",
+			"input_cost_per_token": 2.5e-06,
+			"output_cost_per_token": 1.5e-05,
+			"input_cost_per_token_above_272k_tokens": 5e-06
+		}
+	}`)
+
+	_, err := Generate(badJSON, Options{
+		CommitSHA:   "0123456789abcdef0123456789abcdef01234567",
+		RetrievedAt: "2026-12-02",
+	})
+	if err == nil || !strings.Contains(err.Error(), "incomplete rate pair") {
+		t.Fatalf("expected incomplete rate pair error, got %v", err)
+	}
+}
+
+func findRows(cat *pricing.Catalog, model string) []pricing.PriceRow {
+	var out []pricing.PriceRow
+	for _, r := range cat.Prices {
+		if r.ModelKey == model {
+			out = append(out, r)
+		}
+	}
+	return out
 }

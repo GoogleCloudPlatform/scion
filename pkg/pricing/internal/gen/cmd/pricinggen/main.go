@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing/internal/gen"
 )
 
@@ -18,13 +20,21 @@ var githubRawSHAPattern = regexp.MustCompile(`raw\.githubusercontent\.com/[^/]+/
 
 func main() {
 	var (
-		input         = flag.String("input", "", "path or HTTP(S) URL to LiteLLM model_prices_and_context_window.json (required)")
-		output        = flag.String("output", "catalog.json", "output path for generated pricing catalog JSON")
-		commitSHA     = flag.String("commit", "", "LiteLLM source commit SHA (auto-detected if input is a pinned raw.githubusercontent.com URL)")
-		retrievedAt   = flag.String("retrieved-at", "", "UTC retrieval date YYYY-MM-DD (defaults to today UTC)")
-		effectiveFrom = flag.String("effective-from", gen.DefaultEffectiveFrom, "RFC3339 effective_from timestamp for generated rows")
+		input        = flag.String("input", "", "path or HTTP(S) URL to LiteLLM model_prices_and_context_window.json (required)")
+		output       = flag.String("output", "catalog.json", "output path for generated pricing catalog JSON")
+		previous     = flag.String("previous", "", "path to previous catalog.json for effective-dated history merge (defaults to -output if it exists; pass -previous='' to start fresh)")
+		commitSHA    = flag.String("commit", "", "LiteLLM source commit SHA (auto-detected if input is a pinned raw.githubusercontent.com URL)")
+		retrievedAt  = flag.String("retrieved-at", "", "UTC retrieval date YYYY-MM-DD (defaults to today UTC)")
+		transitionAt = flag.String("transition-at", "", "RFC3339 UTC timestamp for price changes when merging with -previous (defaults to <retrieved-at>T00:00:00Z)")
 	)
 	flag.Parse()
+
+	previousSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "previous" {
+			previousSet = true
+		}
+	})
 
 	if strings.TrimSpace(*input) == "" {
 		fmt.Fprintln(os.Stderr, "error: -input is required (local file path or HTTP(S) URL)")
@@ -47,6 +57,12 @@ func main() {
 		retrieved = time.Now().UTC().Format("2006-01-02")
 	}
 
+	prevCatalog, err := loadPreviousCatalog(*previous, previousSet, *output)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error loading previous catalog: %v\n", err)
+		os.Exit(1)
+	}
+
 	data, err := readInput(*input)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error reading input: %v\n", err)
@@ -54,9 +70,10 @@ func main() {
 	}
 
 	cat, err := gen.Generate(data, gen.Options{
-		CommitSHA:     sha,
-		RetrievedAt:   retrieved,
-		EffectiveFrom: *effectiveFrom,
+		CommitSHA:    sha,
+		RetrievedAt:  retrieved,
+		Previous:     prevCatalog,
+		TransitionAt: *transitionAt,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error generating catalog: %v\n", err)
@@ -76,6 +93,30 @@ func main() {
 
 	fmt.Fprintf(os.Stderr, "wrote %s (%d price rows, %d aliases, %d unpriceable models)\n",
 		*output, len(cat.Prices), len(cat.ModelAliases), len(cat.UnpriceableModels))
+}
+
+func loadPreviousCatalog(prevFlag string, prevFlagSet bool, outputPath string) (*pricing.Catalog, error) {
+	path := strings.TrimSpace(prevFlag)
+	if prevFlagSet {
+		if path == "" {
+			return nil, nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		return pricing.ParseCatalog(raw)
+	}
+
+	// Default: merge with existing output file if present.
+	raw, err := os.ReadFile(outputPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return pricing.ParseCatalog(raw)
 }
 
 func readInput(src string) ([]byte, error) {

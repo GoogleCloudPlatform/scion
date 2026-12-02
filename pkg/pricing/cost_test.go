@@ -350,3 +350,261 @@ func TestAggregateGroup_AllOrNothingHonesty(t *testing.T) {
 			mixed.UnpricedTokens, mixed.UnpricedRows, mixed.PricedRows)
 	}
 }
+
+func TestResolver_ServiceTierAboveContextThresholdNoSilentFallback(t *testing.T) {
+	cat := &Catalog{
+		SchemaVersion: CatalogSchemaVersion,
+		Source: CatalogSource{
+			CommitSHA:   "0123456789abcdef0123456789abcdef01234567",
+			RetrievedAt: "2026-12-02",
+			License:     "MIT",
+		},
+		Prices: []PriceRow{
+			{
+				ModelKey:                   "tiered-model",
+				Provider:                   "openai",
+				ServiceTier:                ServiceTierDefault,
+				ContextTierThresholdTokens: 0,
+				EffectiveFrom:              "2026-01-01T00:00:00Z",
+				InputPer1M:                 "2.5",
+				OutputPer1M:                "15",
+				PricingSource:              PricingSourceLiteLLM,
+				Priority:                   PriorityCatalog,
+			},
+			{
+				ModelKey:                   "tiered-model",
+				Provider:                   "openai",
+				ServiceTier:                ServiceTierDefault,
+				ContextTierThresholdTokens: 272000,
+				EffectiveFrom:              "2026-01-01T00:00:00Z",
+				InputPer1M:                 "5",
+				OutputPer1M:                "22.5",
+				PricingSource:              PricingSourceLiteLLM,
+				Priority:                   PriorityCatalog,
+			},
+			{
+				ModelKey:                   "tiered-model",
+				Provider:                   "openai",
+				ServiceTier:                ServiceTierPriority,
+				ContextTierThresholdTokens: 0,
+				EffectiveFrom:              "2026-01-01T00:00:00Z",
+				InputPer1M:                 "5",
+				OutputPer1M:                "30",
+				PricingSource:              PricingSourceLiteLLM,
+				Priority:                   PriorityCatalog,
+			},
+			{
+				ModelKey:                   "tiered-model",
+				Provider:                   "openai",
+				ServiceTier:                ServiceTierFlex,
+				ContextTierThresholdTokens: 0,
+				EffectiveFrom:              "2026-01-01T00:00:00Z",
+				InputPer1M:                 "1.25",
+				OutputPer1M:                "7.5",
+				PricingSource:              PricingSourceLiteLLM,
+				Priority:                   PriorityCatalog,
+			},
+			{
+				ModelKey:                   "tiered-model",
+				Provider:                   "openai",
+				ServiceTier:                ServiceTierFlex,
+				ContextTierThresholdTokens: 272000,
+				EffectiveFrom:              "2026-01-01T00:00:00Z",
+				InputPer1M:                 "2.5",
+				OutputPer1M:                "11.25",
+				PricingSource:              PricingSourceLiteLLM,
+				Priority:                   PriorityCatalog,
+			},
+		},
+	}
+
+	res, err := NewResolver(cat)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	at := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+
+	// Priority at 300k context MUST be unpriced (must not fall back to priority@0).
+	prio300k := res.Price(UsageInput{
+		Model:       "tiered-model",
+		ServiceTier: ServiceTierPriority,
+		EventTS:     at,
+		Input:       int64Ptr(300_000),
+		Output:      int64Ptr(10_000),
+	})
+	if prio300k.CostSource != CostSourceUnpriced || prio300k.TotalCostUSD != nil || prio300k.UnpricedReason != "no_matching_tier" {
+		t.Fatalf("priority@300k = (%s, %v, %q), want (unpriced, nil, no_matching_tier)",
+			prio300k.CostSource, prio300k.TotalCostUSD, prio300k.UnpricedReason)
+	}
+
+	// Priority at 100k context prices at priority@0 ($0.50 + $0.30 = $0.80).
+	prio100k := res.Price(UsageInput{
+		Model:       "tiered-model",
+		ServiceTier: ServiceTierPriority,
+		EventTS:     at,
+		Input:       int64Ptr(100_000),
+		Output:      int64Ptr(10_000),
+	})
+	if prio100k.CostSource != CostSourceCatalog || ratStr(prio100k.TotalCostUSD) != "0.8" {
+		t.Fatalf("priority@100k = (%s, %v), want (catalog, 0.8)", prio100k.CostSource, prio100k.TotalCostUSD)
+	}
+
+	// Flex with a full tier set prices at flex@272000 (300k*2.5 + 10k*11.25 = 0.75 + 0.1125 = 0.8625).
+	flex300k := res.Price(UsageInput{
+		Model:       "tiered-model",
+		ServiceTier: ServiceTierFlex,
+		EventTS:     at,
+		Input:       int64Ptr(300_000),
+		Output:      int64Ptr(10_000),
+	})
+	if flex300k.CostSource != CostSourceCatalog || ratStr(flex300k.TotalCostUSD) != "0.8625" || flex300k.MatchedRow.ContextTierThresholdTokens != 272000 {
+		t.Fatalf("flex@300k = (%s, %v, threshold=%v), want (catalog, 0.8625, 272000)",
+			flex300k.CostSource, flex300k.TotalCostUSD, flex300k.MatchedRow)
+	}
+}
+
+func TestResolver_Price_AggregatedMultiCallOnTieredModel(t *testing.T) {
+	res, err := NewResolver(testCatalog())
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	at := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+
+	// Aggregated Calls > 1 without per-call ContextInputTotal on a tiered model -> unpriced.
+	agg := res.Price(UsageInput{
+		Model:   "model-a",
+		EventTS: at,
+		Calls:   5,
+		Input:   int64Ptr(300_000),
+		Output:  int64Ptr(10_000),
+	})
+	if agg.CostSource != CostSourceUnpriced || agg.UnpricedReason != "aggregated_calls_on_tiered_model" {
+		t.Fatalf("aggregated tiered = (%s, %q), want (unpriced, aggregated_calls_on_tiered_model)", agg.CostSource, agg.UnpricedReason)
+	}
+
+	// Same record with explicit per-call ContextInputTotal prices cleanly at base tier.
+	withCtx := res.Price(UsageInput{
+		Model:             "model-a",
+		EventTS:           at,
+		Calls:             5,
+		Input:             int64Ptr(300_000),
+		Output:            int64Ptr(10_000),
+		ContextInputTotal: int64Ptr(60_000),
+	})
+	if withCtx.CostSource != CostSourceCatalog || withCtx.MatchedRow.ContextTierThresholdTokens != 0 {
+		t.Fatalf("aggregated with explicit context = (%s, %+v), want catalog@0", withCtx.CostSource, withCtx.MatchedRow)
+	}
+
+	// Aggregated Calls > 1 on an untiered model (model-nocache) prices cleanly.
+	untiered := res.Price(UsageInput{
+		Model:   "model-nocache",
+		EventTS: at,
+		Calls:   5,
+		Input:   int64Ptr(300_000),
+		Output:  int64Ptr(10_000),
+	})
+	if untiered.CostSource != CostSourceCatalog {
+		t.Fatalf("aggregated untiered = (%s, %q), want catalog", untiered.CostSource, untiered.UnpricedReason)
+	}
+
+	// Negative Calls -> unpriced.
+	negCalls := res.Price(UsageInput{
+		Model:   "model-a",
+		EventTS: at,
+		Calls:   -1,
+		Input:   int64Ptr(100),
+	})
+	if negCalls.CostSource != CostSourceUnpriced || negCalls.UnpricedReason != "negative_calls" {
+		t.Fatalf("negative calls = (%s, %q), want (unpriced, negative_calls)", negCalls.CostSource, negCalls.UnpricedReason)
+	}
+}
+
+func TestNewResolver_RejectsUnpriceableOverride(t *testing.T) {
+	ov := PriceRow{
+		ModelKey:      "opus",
+		Provider:      "anthropic",
+		ServiceTier:   ServiceTierDefault,
+		EffectiveFrom: "2026-01-01T00:00:00Z",
+		InputPer1M:    "5",
+		OutputPer1M:   "25",
+		PricingSource: PricingSourceOverride,
+		Priority:      PriorityOverride,
+	}
+	if _, err := NewResolver(testCatalog(), WithOverrides([]PriceRow{ov})); err == nil {
+		t.Fatal("expected NewResolver to reject override targeting unpriceable model")
+	}
+}
+
+func TestResolver_MutantKillers_CacheRead1hExclusiveEndAndNegativeTokens(t *testing.T) {
+	closedEnd := "2026-06-01T00:00:00Z"
+	cat := &Catalog{
+		SchemaVersion: CatalogSchemaVersion,
+		Source: CatalogSource{
+			CommitSHA:   "0123456789abcdef0123456789abcdef01234567",
+			RetrievedAt: "2026-12-02",
+			License:     "MIT",
+		},
+		Prices: []PriceRow{
+			{
+				ModelKey:          "closed-nocache",
+				Provider:          "openai",
+				ServiceTier:       ServiceTierDefault,
+				EffectiveFrom:     "2026-01-01T00:00:00Z",
+				EffectiveTo:       &closedEnd,
+				InputPer1M:        "2",
+				OutputPer1M:       "8",
+				CacheReadPer1M:    nil,
+				CacheWrite5mPer1M: strPtr("2.5"),
+				CacheWrite1hPer1M: nil,
+				PricingSource:     PricingSourceLiteLLM,
+				Priority:          PriorityCatalog,
+			},
+		},
+	}
+
+	res, err := NewResolver(cat)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	inRange := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+
+	// 1. Missing cache_read rate when CacheRead > 0 -> unpriced.
+	noRead := res.Price(UsageInput{
+		Model:     "closed-nocache",
+		EventTS:   inRange,
+		Input:     int64Ptr(1000),
+		CacheRead: int64Ptr(500),
+	})
+	if noRead.CostSource != CostSourceUnpriced || noRead.UnpricedReason != "missing_cache_read_rate" {
+		t.Errorf("missing cache_read = (%s, %q), want (unpriced, missing_cache_read_rate)", noRead.CostSource, noRead.UnpricedReason)
+	}
+
+	// 2. Missing cache_write_1h rate when CacheWrite1h > 0 -> unpriced.
+	no1h := res.Price(UsageInput{
+		Model:        "closed-nocache",
+		EventTS:      inRange,
+		Input:        int64Ptr(1000),
+		CacheWrite:   int64Ptr(500),
+		CacheWrite1h: int64Ptr(200),
+	})
+	if no1h.CostSource != CostSourceUnpriced || no1h.UnpricedReason != "missing_cache_write_1h_rate" {
+		t.Errorf("missing cache_write_1h = (%s, %q), want (unpriced, missing_cache_write_1h_rate)", no1h.CostSource, no1h.UnpricedReason)
+	}
+
+	// 3. Exclusive effective_to with NO successor row: lookup at exact effective_to -> not_found.
+	atEnd := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	gotEnd := res.Lookup(LookupRequest{Model: "closed-nocache", At: atEnd})
+	if gotEnd.Status != LookupStatusNotFound {
+		t.Errorf("lookup at exact effective_to = %s, want not_found", gotEnd.Status)
+	}
+
+	// 4. Negative tokens -> unpriced (negative_tokens).
+	negTok := res.Price(UsageInput{
+		Model:   "closed-nocache",
+		EventTS: inRange,
+		Input:   int64Ptr(-100),
+	})
+	if negTok.CostSource != CostSourceUnpriced || negTok.UnpricedReason != "negative_tokens" {
+		t.Errorf("negative tokens = (%s, %q), want (unpriced, negative_tokens)", negTok.CostSource, negTok.UnpricedReason)
+	}
+}

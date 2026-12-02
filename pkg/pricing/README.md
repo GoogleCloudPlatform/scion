@@ -1,6 +1,6 @@
 # `pkg/pricing` — Effective-Dated Model Pricing Catalog & Cost Oracle
 
-`pkg/pricing` provides Scion's checked-in, LiteLLM-derived pricing catalog (`catalog.json`), a deterministic generator, effective-dated model/tier lookup, and an exact-decimal Go cost oracle used by downstream BigQuery SQL views and Hub/CLI cost estimation.
+`pkg/pricing` provides Scion's checked-in, LiteLLM-derived pricing catalog (`catalog.json`), a deterministic generator with effective-dated history preservation, effective-dated model/tier lookup, and an exact-decimal Go cost oracle designed for downstream BigQuery SQL views (`usage_priced`) and future Hub/CLI cost estimation.
 
 ## Provenance & Attribution
 
@@ -17,7 +17,7 @@ Top-level fields:
   - `provider`: first-party provider (`anthropic`, `openai`, `gemini`, `vertex_ai`, `xai`, `meta`).
   - `service_tier`: `"default"`, `"priority"`, or `"flex"`.
   - `context_tier_threshold_tokens`: `0` for the base tier, or `N * 1000` for context-tiered rates (e.g. `100000`, `128000`, `200000`, `272000`, matched when `context_input_total > threshold`).
-  - `effective_from` / `effective_to`: RFC3339 UTC half-open interval `[effective_from, effective_to)` (`effective_to: null` means open-ended).
+  - `effective_from` / `effective_to`: RFC3339 UTC half-open interval `[effective_from, effective_to)` (`effective_to: null` means open-ended). The initial checked-in snapshot uses `1970-01-01T00:00:00Z` as `effective_from` so historical usage recorded prior to the first snapshot still prices cleanly; subsequent refreshes preserve history via `-previous`.
   - `input`, `output`: exact decimal strings in USD per 1,000,000 tokens.
   - `cache_read`, `cache_write_5m`, `cache_write_1h`: nullable exact decimal strings in USD per 1,000,000 tokens.
   - `speed_multiplier` *(optional)*: positive decimal multiplier for speed-tier overrides.
@@ -34,12 +34,13 @@ Rather than ingesting all 7,000+ entries in LiteLLM, the generator applies an ex
    - `anthropic`: `claude-*` (strips `anthropic/`)
    - `openai`: `gpt-*`, `o1*`, `o3*`, `o4*`, `codex*` (strips `openai/`, excludes `ft:*`)
    - `gemini`: `gemini-*` (strips `gemini/`)
-   - `vertex_ai`: `gemini-*` only (strips `vertex_ai/`; fills Google-hosted Gemini models absent from `gemini`, never third-party resold models)
+   - `vertex_ai`: matches LiteLLM `litellm_provider == "vertex_ai"` and `gemini-*` only (strips `vertex_ai/`; lower precedence than `gemini`). Does not ingest `vertex_ai-language-models` or third-party resold models under Vertex AI.
    - `xai`: `grok-*` (strips `xai/`)
    - `meta`: `muse-*` (strips `meta/`, used by `harnesses/muse-code`)
 2. **Excluded providers & modalities:**
    - All Bedrock (`bedrock`, `bedrock_converse`, `bedrock_mantle`), Azure (`azure`, `azure_ai`), Vertex AI third-party reseller models (`vertex_ai-anthropic_models`, etc.), and aggregator/gateway providers (`openrouter`, `github_copilot`, `fireworks_ai`, `together_ai`, etc.) are excluded.
    - Only `mode` in `{"chat", "responses", ""}` with both `input_cost_per_token` and `output_cost_per_token` are included; non-text-coding modalities (`audio`, `realtime`, `tts`, `transcribe`, `image`, `live`, `whisper`, `search-api`) are excluded.
+   - Any `(service_tier, context_tier_threshold_tokens)` combination with only one of `input` or `output` fails generation explicitly rather than being silently dropped.
 3. **Exact decimal conversion:**
    - LiteLLM JSON is decoded with `json.Decoder.UseNumber()` and scaled by `1,000,000` using exact `math/big.Rat` arithmetic — no `float64` rounding artefacts.
 4. **Context tiers & cache writes:**
@@ -53,17 +54,25 @@ Rather than ingesting all 7,000+ entries in LiteLLM, the generator applies an ex
    - `[1m]` suffixes are stripped into canonical `model_key` and recorded in `model_aliases` (plus `[1m]` aliases for 1M-context Claude models).
    - Dot-versioned Claude aliases (`claude-haiku-4.5 -> claude-haiku-4-5`, used by Copilot CLI) and Antigravity effort-suffixed aliases (`gemini-4-neon-medium -> gemini-4-neon`) are emitted when the target `model_key` exists in `prices`.
 
-## Cost Precedence & Group Honesty
+## Cost Precedence, Lookup Semantics & Group Honesty
 
-`Resolver.Price` implements the reference oracle for downstream SQL (`usage_priced`):
+`Resolver.Lookup` and `Resolver.Price` implement the reference oracle for downstream SQL (`usage_priced`):
 
-1. **Operator Override (`priority >= 100`)** > **Provider-Reported USD Cost** (`reported_cost_micros / 1e6`, proportionally scaling category costs when a catalog breakdown exists) > **Catalog Price** > **Unpriced (`NULL`)**.
-2. If a row has non-zero `cache_read`, `cache_write_5m`, or `cache_write_1h` tokens and the matched price row has `null` for that rate, catalog pricing refuses to guess and returns `CostSourceUnpriced`.
-3. `AggregateGroup` enforces **all-or-nothing group cost honesty**: `TotalCostUSD` is `nil` whenever any token-bearing row in the group is unpriced, while always returning `PricedSubtotalUSD`, `UnpricedTokens`, and `CacheSavingsUSD`.
+1. **4-tier precedence:** **Operator Override (`priority >= 100`)** > **Provider-Reported USD Cost** (`reported_cost_micros / 1e6`, proportionally scaling category costs when a catalog breakdown exists) > **Catalog Price** > **Unpriced (`NULL`)**.
+2. **Override priority beats catalog context tiers:** Priority is evaluated before context-tier threshold, so an operator override at `context_tier_threshold_tokens = 0` (`priority = 100`) takes precedence over a catalog long-context row (`priority = 10`) even for long-context requests.
+3. **No silent service-tier × context-tier fallback:** Within a model, effective date, and winning priority, if *any* service tier defines a context threshold `T > 0` triggered by `context_input_total > T`, and the requested service tier has no row with `threshold >= T`, lookup returns `not_found` (`unpriced` / `no_matching_tier`) rather than silently falling back to a lower-threshold row.
+4. **Per-call precondition (`Calls`):** Context-tier thresholds are defined per LLM API call. When `UsageInput.Calls > 1` (an aggregated multi-call record) and `ContextInputTotal` is `nil`, summed tokens cannot determine per-call context size, so pricing a context-tiered model returns `unpriced` (`aggregated_calls_on_tiered_model`). Untiered models and records with an explicit per-call `ContextInputTotal` still price normally.
+5. **Zero silent cache fallback:** If a row has non-zero `cache_read`, `cache_write_5m`, or `cache_write_1h` tokens and the matched price row has `null` for that rate, pricing refuses to guess and returns `CostSourceUnpriced`.
+6. **All-or-nothing group cost honesty (`AggregateGroup`):** `TotalCostUSD` is `nil` whenever any token-bearing row (`SummableTokens > 0`) in the group is unpriced, while always returning `PricedSubtotalUSD`, `UnpricedTokens`, and `CacheSavingsUSD`. Zero-token unpriced rows do not poison `TotalCostUSD`.
 
-## Regenerating `catalog.json`
+## Regenerating `catalog.json` (Effective-Dated History)
 
-Network access is used only at generation time, never in tests:
+Network access is used only at generation time, never in tests. By default, `pricinggen` reads the existing `-output` file as `-previous` to preserve effective-dated history:
+
+- Unchanged rows stay byte-identical (preserving their original `effective_from`).
+- When a series' rates change, the prior open row is closed with `effective_to = <retrieved-at>T00:00:00Z` (or `-transition-at`) and a new open row is appended starting at that timestamp.
+- Models or tiers dropped from LiteLLM stay open so historical events remain priceable.
+- Re-running against the same LiteLLM input is idempotent (byte-for-byte identical output).
 
 ```bash
 LIT_SHA=$(git ls-remote https://github.com/BerriAI/litellm.git refs/heads/main | awk '{print $1}')
@@ -74,4 +83,4 @@ go run -buildvcs=false ./pkg/pricing/internal/gen/cmd/pricinggen \
   -retrieved-at "$(date -u +%Y-%m-%d)"
 ```
 
-You can also pass a local file path to `-input` with an explicit `-commit` SHA.
+You can also pass a local file path to `-input` with an explicit `-commit` SHA, or pass `-previous ""` to generate a fresh initial snapshot without merging prior history.

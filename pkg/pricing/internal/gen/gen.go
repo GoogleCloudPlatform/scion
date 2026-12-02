@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 )
@@ -30,9 +31,17 @@ const (
 
 // Options controls deterministic catalog generation from a LiteLLM JSON payload.
 type Options struct {
-	CommitSHA     string
-	RetrievedAt   string
-	EffectiveFrom string
+	CommitSHA   string
+	RetrievedAt string
+	// Previous, when non-nil, preserves effective-dated price history: unchanged
+	// rows stay byte-identical, changed rows close the prior open row at
+	// TransitionAt (default RetrievedAt + "T00:00:00Z") and append a new open
+	// row, and models dropped by LiteLLM stay open.
+	Previous *pricing.Catalog
+	// TransitionAt is the optional RFC3339 UTC timestamp used when closing prior
+	// open rows and opening changed rows against Previous. Ignored when Previous
+	// is nil; defaults to RetrievedAt + "T00:00:00Z".
+	TransitionAt string
 }
 
 // ProviderRule defines one first-party provider in precedence order.
@@ -192,13 +201,31 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 	if strings.TrimSpace(opts.CommitSHA) == "" {
 		return nil, errors.New("pricinggen: CommitSHA is required")
 	}
-	if strings.TrimSpace(opts.RetrievedAt) == "" {
+	retrievedAt := strings.TrimSpace(opts.RetrievedAt)
+	if retrievedAt == "" {
 		return nil, errors.New("pricinggen: RetrievedAt is required")
 	}
-	effectiveFrom := strings.TrimSpace(opts.EffectiveFrom)
-	if effectiveFrom == "" {
-		effectiveFrom = DefaultEffectiveFrom
+	if _, err := time.Parse("2006-01-02", retrievedAt); err != nil {
+		return nil, fmt.Errorf("pricinggen: invalid RetrievedAt %q (want YYYY-MM-DD): %w", retrievedAt, err)
 	}
+	var transitionAt string
+	var transitionTime time.Time
+	if opts.Previous != nil {
+		if err := opts.Previous.Validate(); err != nil {
+			return nil, fmt.Errorf("pricinggen: invalid previous catalog: %w", err)
+		}
+		transitionAt = strings.TrimSpace(opts.TransitionAt)
+		if transitionAt == "" {
+			transitionAt = retrievedAt + "T00:00:00Z"
+		}
+		var err error
+		transitionTime, err = time.Parse(time.RFC3339, transitionAt)
+		if err != nil {
+			return nil, fmt.Errorf("pricinggen: invalid TransitionAt %q: %w", transitionAt, err)
+		}
+		transitionAt = transitionTime.UTC().Format(time.RFC3339)
+	}
+	effectiveFrom := DefaultEffectiveFrom
 
 	rawTop := make(map[string]json.RawMessage)
 	if err := json.Unmarshal(litellmJSON, &rawTop); err != nil {
@@ -333,6 +360,14 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 		}
 	}
 
+	if opts.Previous != nil {
+		var err error
+		prices, aliases, err = mergeWithPrevious(opts.Previous, prices, aliases, transitionAt, transitionTime)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	sort.Slice(prices, func(i, j int) bool {
 		a, b := prices[i], prices[j]
 		if a.ModelKey != b.ModelKey {
@@ -361,7 +396,7 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Catalog, error) {
 			Repository:  LiteLLMRepository,
 			File:        LiteLLMFile,
 			CommitSHA:   strings.TrimSpace(opts.CommitSHA),
-			RetrievedAt: strings.TrimSpace(opts.RetrievedAt),
+			RetrievedAt: retrievedAt,
 			License:     LiteLLMLicense,
 			Attribution: LiteLLMAttribution,
 		},
@@ -507,7 +542,11 @@ func extractRows(cand rawCandidate, effectiveFrom string) ([]pricing.PriceRow, e
 
 	rows := make([]pricing.PriceRow, 0, len(tiers))
 	for tk, tr := range tiers {
-		if !tr.hasInput || !tr.hasOutput {
+		if tr.hasInput != tr.hasOutput {
+			return nil, fmt.Errorf("incomplete rate pair for tier=%s threshold=%d (has_input=%t, has_output=%t)",
+				tk.serviceTier, tk.threshold, tr.hasInput, tr.hasOutput)
+		}
+		if !tr.hasInput {
 			continue
 		}
 		rows = append(rows, pricing.PriceRow{
@@ -527,6 +566,153 @@ func extractRows(cand rawCandidate, effectiveFrom string) ([]pricing.PriceRow, e
 		})
 	}
 	return rows, nil
+}
+
+type seriesKey struct {
+	modelKey  string
+	tier      string
+	threshold int64
+	priority  int
+}
+
+func mergeWithPrevious(
+	prev *pricing.Catalog,
+	nextRows []pricing.PriceRow,
+	nextAliases map[string]string,
+	transitionAt string,
+	transitionTime time.Time,
+) ([]pricing.PriceRow, map[string]string, error) {
+	nextBySeries := make(map[seriesKey]pricing.PriceRow, len(nextRows))
+	for _, r := range nextRows {
+		k := seriesKey{
+			modelKey:  r.ModelKey,
+			tier:      r.ServiceTier,
+			threshold: r.ContextTierThresholdTokens,
+			priority:  r.Priority,
+		}
+		nextBySeries[k] = r
+	}
+
+	merged := make([]pricing.PriceRow, 0, len(prev.Prices)+len(nextRows))
+	seenSeries := make(map[seriesKey]bool, len(prev.Prices))
+
+	for _, pr := range prev.Prices {
+		k := seriesKey{
+			modelKey:  pr.ModelKey,
+			tier:      pr.ServiceTier,
+			threshold: pr.ContextTierThresholdTokens,
+			priority:  pr.Priority,
+		}
+		// Keep already-closed historical rows verbatim.
+		if pr.EffectiveTo != nil {
+			merged = append(merged, cloneRow(pr))
+			continue
+		}
+		seenSeries[k] = true
+
+		nr, existsInNext := nextBySeries[k]
+		if !existsInNext {
+			// Models/tiers dropped by LiteLLM stay open to avoid unpricing history.
+			merged = append(merged, cloneRow(pr))
+			continue
+		}
+
+		if priceRowRatesEqual(pr, nr) {
+			// Unchanged row stays byte-identical (preserving original EffectiveFrom).
+			merged = append(merged, cloneRow(pr))
+			continue
+		}
+
+		// Rates (or provider) changed: close prior open row at transitionAt and
+		// append a new open row starting at transitionAt.
+		prevFrom, err := time.Parse(time.RFC3339, pr.EffectiveFrom)
+		if err != nil {
+			return nil, nil, fmt.Errorf("pricinggen: parse previous effective_from %q for %s: %w", pr.EffectiveFrom, pr.ModelKey, err)
+		}
+		if !transitionTime.After(prevFrom) {
+			return nil, nil, fmt.Errorf("pricinggen: transition_at %q must be after prior effective_from %q for (%s, tier=%s, threshold=%d)",
+				transitionAt, pr.EffectiveFrom, pr.ModelKey, pr.ServiceTier, pr.ContextTierThresholdTokens)
+		}
+
+		closed := cloneRow(pr)
+		effTo := transitionAt
+		closed.EffectiveTo = &effTo
+		merged = append(merged, closed)
+
+		opened := cloneRow(nr)
+		opened.EffectiveFrom = transitionAt
+		opened.EffectiveTo = nil
+		merged = append(merged, opened)
+	}
+
+	// Append brand-new series not present in prev.
+	for _, nr := range nextRows {
+		k := seriesKey{
+			modelKey:  nr.ModelKey,
+			tier:      nr.ServiceTier,
+			threshold: nr.ContextTierThresholdTokens,
+			priority:  nr.Priority,
+		}
+		if !seenSeries[k] {
+			merged = append(merged, cloneRow(nr))
+		}
+	}
+
+	// Preserve previous aliases whose target still exists in merged prices, then
+	// overlay new aliases.
+	knownModels := make(map[string]struct{}, len(merged))
+	for _, r := range merged {
+		knownModels[r.ModelKey] = struct{}{}
+	}
+	mergedAliases := make(map[string]string, len(prev.ModelAliases)+len(nextAliases))
+	for alias, target := range prev.ModelAliases {
+		if _, ok := knownModels[target]; ok {
+			mergedAliases[alias] = target
+		}
+	}
+	for alias, target := range nextAliases {
+		if _, ok := knownModels[target]; ok {
+			mergedAliases[alias] = target
+		}
+	}
+
+	return merged, mergedAliases, nil
+}
+
+func priceRowRatesEqual(a, b pricing.PriceRow) bool {
+	return a.Provider == b.Provider &&
+		a.InputPer1M == b.InputPer1M &&
+		a.OutputPer1M == b.OutputPer1M &&
+		strPtrEqual(a.CacheReadPer1M, b.CacheReadPer1M) &&
+		strPtrEqual(a.CacheWrite5mPer1M, b.CacheWrite5mPer1M) &&
+		strPtrEqual(a.CacheWrite1hPer1M, b.CacheWrite1hPer1M) &&
+		strPtrEqual(a.SpeedMultiplier, b.SpeedMultiplier) &&
+		a.PricingSource == b.PricingSource
+}
+
+func strPtrEqual(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func cloneRow(r pricing.PriceRow) pricing.PriceRow {
+	out := r
+	out.EffectiveTo = cloneStrPtr(r.EffectiveTo)
+	out.CacheReadPer1M = cloneStrPtr(r.CacheReadPer1M)
+	out.CacheWrite5mPer1M = cloneStrPtr(r.CacheWrite5mPer1M)
+	out.CacheWrite1hPer1M = cloneStrPtr(r.CacheWrite1hPer1M)
+	out.SpeedMultiplier = cloneStrPtr(r.SpeedMultiplier)
+	return out
+}
+
+func cloneStrPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func maxInputTokens(fields map[string]any) int64 {
