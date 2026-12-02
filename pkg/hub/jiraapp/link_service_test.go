@@ -387,6 +387,144 @@ func (f *fakeLinkStore) DeleteJiraProjectBinding(_ context.Context, projectID, j
 	return nil
 }
 
+func (f *fakeLinkStore) MutateJiraProjectLink(_ context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cur, ok := f.links[projectID]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	if op.ExpectedServiceAccountID != "" && cur.ServiceAccountID != op.ExpectedServiceAccountID {
+		return nil, store.ErrJiraLinkServiceAccountChanged
+	}
+	deriveClearing := func(locked store.JiraProjectLinkStatus, clearedID string) store.JiraProjectLinkStatus {
+		var rem map[string]string
+		for k, v := range locked.Bindings {
+			if k == clearedID {
+				continue
+			}
+			if rem == nil {
+				rem = make(map[string]string)
+			}
+			rem[k] = v
+		}
+		if locked.State == store.JiraLinkStateSiteMismatch {
+			return store.JiraProjectLinkStatus{State: store.JiraLinkStateSiteMismatch, Bindings: rem}
+		}
+		if len(rem) > 0 {
+			return store.JiraProjectLinkStatus{State: store.JiraLinkStateBindingLost, Bindings: rem}
+		}
+		return store.JiraProjectLinkStatus{State: store.JiraLinkStateOK}
+	}
+	setMatches := func(expected []string) bool {
+		curMap := f.bindings[projectID]
+		expSet := make(map[string]struct{}, len(expected))
+		for _, id := range expected {
+			expSet[id] = struct{}{}
+		}
+		if len(curMap) != len(expSet) {
+			return false
+		}
+		for id := range curMap {
+			if _, ok := expSet[id]; !ok {
+				return false
+			}
+		}
+		return true
+	}
+	bumpChecked := func(prev *time.Time, req time.Time) time.Time {
+		c := req.UTC().Truncate(time.Microsecond)
+		if c.IsZero() {
+			c = time.Now().UTC().Truncate(time.Microsecond)
+		}
+		if prev != nil && !c.After(prev.UTC().Truncate(time.Microsecond)) {
+			return prev.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		}
+		return c
+	}
+
+	switch op.Kind {
+	case store.JiraLinkMutationBind:
+		if f.bindings[projectID] == nil {
+			f.bindings[projectID] = make(map[string]store.JiraProjectBinding)
+		}
+		var bOut store.JiraProjectBinding
+		created := false
+		if existing, exists := f.bindings[projectID][op.Binding.JiraProjectID]; exists {
+			bOut = existing
+		} else {
+			f.nextID++
+			bOut = *op.Binding
+			if bOut.ID == "" {
+				bOut.ID = fmt.Sprintf("bind-%d", f.nextID)
+			}
+			f.bindings[projectID][bOut.JiraProjectID] = bOut
+			created = true
+		}
+		st := deriveClearing(cur.Status, bOut.JiraProjectID)
+		c := bumpChecked(cur.Status.CheckedAt, op.CheckedAt)
+		st.CheckedAt = &c
+		cur.Status = st
+		cur.Updated = cur.Updated.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		f.links[projectID] = cur
+		cpLink := cur
+		return &store.JiraProjectLinkMutationResult{Link: &cpLink, Binding: &bOut, Created: created}, nil
+
+	case store.JiraLinkMutationUnbind:
+		if _, exists := f.bindings[projectID][op.JiraProjectID]; !exists {
+			return nil, store.ErrNotFound
+		}
+		delete(f.bindings[projectID], op.JiraProjectID)
+		st := deriveClearing(cur.Status, op.JiraProjectID)
+		c := bumpChecked(cur.Status.CheckedAt, op.CheckedAt)
+		st.CheckedAt = &c
+		cur.Status = st
+		cur.Updated = cur.Updated.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		f.links[projectID] = cur
+		cpLink := cur
+		return &store.JiraProjectLinkMutationResult{Link: &cpLink}, nil
+
+	case store.JiraLinkMutationVerify:
+		if op.CheckBindingSet && !setMatches(op.ExpectedBindingIDs) {
+			return nil, store.ErrVersionConflict
+		}
+		c := op.CheckedAt.UTC().Truncate(time.Microsecond)
+		if cur.Status.CheckedAt != nil && !c.After(cur.Status.CheckedAt.UTC().Truncate(time.Microsecond)) {
+			return nil, store.ErrVersionConflict
+		}
+		st := *op.Status
+		st.CheckedAt = &c
+		cur.Status = st
+		f.links[projectID] = cur
+		cpLink := cur
+		return &store.JiraProjectLinkMutationResult{Link: &cpLink}, nil
+
+	case store.JiraLinkMutationAssign:
+		if _, exists := f.asas[op.ServiceAccountID]; !exists {
+			return nil, store.ErrNotFound
+		}
+		if !cur.Updated.UTC().Truncate(time.Microsecond).Equal(op.ExpectedUpdated.UTC().Truncate(time.Microsecond)) {
+			return nil, store.ErrVersionConflict
+		}
+		if op.CheckBindingSet && !setMatches(op.ExpectedBindingIDs) {
+			return nil, store.ErrVersionConflict
+		}
+		cur.ServiceAccountID = op.ServiceAccountID
+		cur.AccessLevel = op.AccessLevel
+		cur.Updated = cur.Updated.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		if op.Status != nil {
+			st := *op.Status
+			c := bumpChecked(cur.Status.CheckedAt, op.CheckedAt)
+			st.CheckedAt = &c
+			cur.Status = st
+		}
+		f.links[projectID] = cur
+		cpLink := cur
+		return &store.JiraProjectLinkMutationResult{Link: &cpLink}, nil
+	}
+	return nil, store.ErrInvalidInput
+}
+
 type fakeMinter struct {
 	mu      sync.Mutex
 	calls   []string // "asaID:accessLevel"
@@ -528,7 +666,9 @@ func TestLinkService_AssignBindReassignVerifyUnbind(t *testing.T) {
 	assert.Equal(t, ErrCodeProjectNotVisible, ErrorCodeOf(err))
 
 	// 5. Reassign with stale OCC timestamp -> ErrVersionConflict.
-	stale := link.Updated.Add(-time.Minute)
+	curLink, err := st.GetJiraProjectLink(ctx, "proj-1")
+	require.NoError(t, err)
+	stale := curLink.Updated.Add(-time.Minute)
 	_, err = svc.AssignLink(ctx, AssignLinkInput{
 		ProjectID:        "proj-1",
 		ServiceAccountID: "asa-ro",
@@ -543,7 +683,7 @@ func TestLinkService_AssignBindReassignVerifyUnbind(t *testing.T) {
 		ProjectID:        "proj-1",
 		ServiceAccountID: "asa-ro",
 		AccessLevel:      store.JiraAccessLevelRead,
-		ExpectedUpdated:  &link.Updated,
+		ExpectedUpdated:  &curLink.Updated,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "asa-ro", updatedLink.ServiceAccountID)
@@ -780,10 +920,16 @@ func TestLinkService_SiteMismatchDominantAndSkipsOldSiteProof(t *testing.T) {
 	assert.Equal(t, store.JiraLinkStateSiteMismatch, afterUnbindNew.Status.State)
 	assert.Empty(t, afterUnbindNew.Status.Bindings)
 
-	// Unbinding the old-site binding restores state=ok.
+	// Unbinding the old-site binding keeps site_mismatch (unbind never clears
+	// site_mismatch; only verify/re-proof against the current site may).
 	afterUnbindOld, err := svc.UnbindProject(context.Background(), "p1", "10000")
 	require.NoError(t, err)
-	assert.Equal(t, store.JiraLinkStateOK, afterUnbindOld.Status.State)
+	assert.Equal(t, store.JiraLinkStateSiteMismatch, afterUnbindOld.Status.State)
+
+	// VerifyProject against the current site clears site_mismatch -> ok.
+	afterVerify, err := svc.VerifyProject(context.Background(), "p1")
+	require.NoError(t, err)
+	assert.Equal(t, store.JiraLinkStateOK, afterVerify.Link.Status.State)
 }
 
 // O3/N2: DisconnectSite marks links site_mismatch BEFORE persisting config.
