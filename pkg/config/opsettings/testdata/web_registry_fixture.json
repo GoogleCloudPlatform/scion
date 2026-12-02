@@ -166,6 +166,7 @@
     "quotas": [
       "quotas.enforce_broker_quotas"
     ],
+    "rule_proposals": [],
     "runtimes": [
       "runtimes"
     ],

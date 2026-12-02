@@ -386,6 +386,11 @@ const (
 	// usage_events and advances the forwarder cursor per tick.
 	LockCloudLoggingUsageForwarder AdvisoryLockKey = 0x5C10003D
 
+	// LockRuleProposalExpiry guards the periodic rule-proposal expiry sweeper
+	// ("rule-proposal-expiry", ptone/scion#10465), ensuring at most one replica
+	// per tick transitions overdue pending proposals to expired.
+	LockRuleProposalExpiry AdvisoryLockKey = 0x5C10003E
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

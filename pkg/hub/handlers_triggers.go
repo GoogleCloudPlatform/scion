@@ -597,10 +597,15 @@ func (s *Server) handleTriggers(w http.ResponseWriter, r *http.Request, projectI
 		//   - POST  /triggers/{id}/resume  (re-enable)
 		// Reads (GET list/get/history, POST render) and authority-reducing routes
 		// (POST pause, DELETE) stay at project:read.
-		if authoring && !checkAgentAuthoringFloor(w, r) {
+		// When hub.rule_proposals is enabled for an agent caller, defer the
+		// baseline authoring floor and deferred-credential checks to the direct
+		// carve-out branch inside createTrigger/resumeTrigger so readonly and
+		// delegated agents can submit proposals (design §7.3 Q5, §3.7).
+		deferAgentAuthoringChecks := s.ruleProposalsEnabled() && isTriggerAgentCaller(r.Context())
+		if authoring && !deferAgentAuthoringChecks && !checkAgentAuthoringFloor(w, r) {
 			return
 		}
-		if authoring && !authorizeDeferredAuthoringCredential(w, r) {
+		if authoring && !deferAgentAuthoringChecks && !authorizeDeferredAuthoringCredential(w, r) {
 			return
 		}
 		if !s.authorizeTriggerAccess(w, r, projectID, authzAction) {
@@ -905,8 +910,48 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	var req CreateTriggerRequest
-	if !readTriggerRequestJSON(w, r, &req) {
+	rawBody, ok := readRawTriggerRequestJSON(w, r, &req)
+	if !ok {
 		return
+	}
+
+	// Agent rule proposals flip (ptone/scion#10465, design §3.5–§3.7, §7):
+	// When hub.rule_proposals is enabled, an agent principal's create becomes
+	// a pending proposal UNLESS the fail-closed keep_direct carve-out applies
+	// (non-delegated agent, CEL-only match rules, all actions message-to-self).
+	// rule.author_direct is intentionally not honoured in this slice.
+	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
+		var scalarAction *TriggerActionSpec
+		if !isZeroTriggerActionSpec(req.Action) {
+			scalarAction = &req.Action
+		}
+		actionSpecs, _, ok := resolveRequestTriggerActions(w, scalarAction, req.Actions, true)
+		if !ok {
+			return
+		}
+		matchRules := extractMatchRulesForClassify(req.Match)
+		if !s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, actionSpecs, req.Notify) {
+			if _, err := s.store.GetProject(ctx, projectID); err != nil {
+				if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+					NotFound(w, "Project")
+					return
+				}
+				writeErrorFromErr(w, err, "")
+				return
+			}
+			if !s.validateTriggerCreateProposalSubmission(w, r, &req) {
+				return
+			}
+			s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbCreate, nil, rawBody)
+			return
+		}
+		// keep_direct carve-out: enforce the deferred direct-authoring checks.
+		if !checkAgentAuthoringFloor(w, r) {
+			return
+		}
+		if !authorizeDeferredAuthoringCredential(w, r) {
+			return
+		}
 	}
 
 	name, err := validateTriggerName(req.Name)
@@ -1251,6 +1296,18 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	ctx := r.Context()
 	tr, ok := s.loadTriggerForProject(w, r, projectID, triggerID)
 	if !ok {
+		return
+	}
+	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
+		var req UpdateTriggerRequest
+		rawBody, ok := readRawTriggerRequestJSON(w, r, &req)
+		if !ok {
+			return
+		}
+		if !s.validateTriggerUpdateProposalSubmission(w, r, tr, &req) {
+			return
+		}
+		s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbUpdate, tr, rawBody)
 		return
 	}
 	if !s.authorizeTriggerRow(w, r, projectID, ActionUpdate, triggerEditRowOf(tr)) {
@@ -1818,6 +1875,17 @@ func (s *Server) pauseTrigger(w http.ResponseWriter, r *http.Request, projectID,
 	if !ok {
 		return
 	}
+	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
+		identity := GetIdentityFromContext(ctx)
+		if !s.agentHoldsScheduledRow(identity, tr.InitiatorAttribution) || !s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, tr) {
+			if tr.Status != store.TriggerStatusActive {
+				ValidationError(w, "only active triggers can be paused", nil)
+				return
+			}
+			s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbEnable, tr, []byte(`{"enabled":false}`))
+			return
+		}
+	}
 	if !s.authorizeTriggerRow(w, r, projectID, ActionUpdate, triggerRowOf(tr)) {
 		return
 	}
@@ -1855,6 +1923,23 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 	tr, ok := s.loadTriggerForProject(w, r, projectID, triggerID)
 	if !ok {
 		return
+	}
+	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
+		identity := GetIdentityFromContext(ctx)
+		if !s.agentHoldsScheduledRow(identity, tr.InitiatorAttribution) || !s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, tr) {
+			if tr.Status != store.TriggerStatusPaused {
+				ValidationError(w, "only paused triggers can be resumed", nil)
+				return
+			}
+			s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbEnable, tr, []byte(`{"enabled":true}`))
+			return
+		}
+		if !checkAgentAuthoringFloor(w, r) {
+			return
+		}
+		if !authorizeDeferredAuthoringCredential(w, r) {
+			return
+		}
 	}
 	if !s.authorizeTriggerRow(w, r, projectID, ActionUpdate, triggerRowOf(tr)) {
 		return
@@ -2016,6 +2101,13 @@ func (s *Server) deleteTrigger(w http.ResponseWriter, r *http.Request, projectID
 	tr, ok := s.loadTriggerForProject(w, r, projectID, triggerID)
 	if !ok {
 		return
+	}
+	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
+		identity := GetIdentityFromContext(ctx)
+		if !s.agentHoldsScheduledRow(identity, tr.InitiatorAttribution) || !s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, tr) {
+			s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbDelete, tr, []byte(`{"action":"delete"}`))
+			return
+		}
 	}
 	if !s.authorizeTriggerRow(w, r, projectID, ActionDelete, triggerRowOf(tr)) {
 		return

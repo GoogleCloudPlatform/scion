@@ -3023,6 +3023,12 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		s.handleWebhookEndpoints(w, r, projectID, endpointPath)
 		return
 	}
+	if subPath == "rule-proposals" || strings.HasPrefix(subPath, "rule-proposals/") {
+		proposalPath := strings.TrimPrefix(subPath, "rule-proposals")
+		proposalPath = strings.TrimPrefix(proposalPath, "/")
+		s.handleRuleProposals(w, r, projectID, proposalPath)
+		return
+	}
 
 	// Check for nested /metrics-summary path (lightweight project metrics summary)
 	if subPath == "metrics-summary" {

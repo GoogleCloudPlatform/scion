@@ -543,6 +543,26 @@ func (a *AuthzService) SetDecisionAuditEmitter(emitter DecisionAuditEmitter) {
 	a.decisionAuditEmitter = emitter
 }
 
+// withStore returns a shallowly configured AuthzService backed by tx (typically
+// a transactional store inside WithTx) without copying synchronization fields.
+func (a *AuthzService) withStore(tx store.Store) *AuthzService {
+	if a == nil {
+		return nil
+	}
+	return &AuthzService{
+		store:                   wrapAuthzStoreWithTestFixtureClamp(tx),
+		logger:                  a.logger,
+		decisionAuditEmitter:    a.decisionAuditEmitter,
+		DecisionAuditSampleRate: a.DecisionAuditSampleRate,
+		legacyDeliveryLog:       a.legacyDeliveryLog,
+		sourceResolver:          a.sourceResolver,
+		devLocalEnabled:         a.devLocalEnabled,
+		mintDevAuthOverride:     a.mintDevAuthOverride,
+		saIAMCheckMode:          a.saIAMCheckMode,
+		agentDelegation:         a.agentDelegation,
+	}
+}
+
 // CheckAccess evaluates whether the given identity is allowed to perform
 // the specified action on the resource. All authorization decisions route
 // through the AK1 kernel — there are no privileged early-allow bypasses.

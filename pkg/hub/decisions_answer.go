@@ -186,6 +186,22 @@ func (s *Server) authorizeDecisionChatKey(ctx context.Context, user UserIdentity
 	if user == nil {
 		return chatSendForbidden()
 	}
+	if rpProjectID, ok := isRuleProposalChatKey(key); ok {
+		if !s.ruleProposalsEnabled() {
+			return chatSendRefusedAsNotFound("Decision")
+		}
+		if answering {
+			if !s.triggerAccessDecision(ctx, rpProjectID, ActionCreate, nil).allowed {
+				return chatSendForbidden()
+			}
+			return nil
+		}
+		if s.triggerAccessDecision(ctx, rpProjectID, ActionCreate, nil).allowed ||
+			s.triggerAccessDecision(ctx, rpProjectID, ActionRead, nil).allowed {
+			return nil
+		}
+		return chatSendRefusedAsNotFound("Decision")
+	}
 	s.mu.RLock()
 	wcs := s.webChatStore
 	s.mu.RUnlock()
@@ -402,6 +418,36 @@ func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request, ro
 			"field": verr.Field,
 			"code":  verr.Code,
 		})
+		return
+	}
+
+	// Rule proposal decision cards (ptone/scion#10465) delegate directly to
+	// the atomic rule-proposal approve/reject handlers.
+	if rpProjectID, ok := isRuleProposalChatKey(chatKey); ok {
+		res, lerr := s.store.ListRuleProposals(ctx, store.RuleProposalFilter{
+			ProjectID:   rpProjectID,
+			DecisionRef: d.ID,
+		}, store.ListOptions{Limit: 1, SkipTotalCount: true})
+		if lerr != nil {
+			writeErrorFromErr(w, lerr, "")
+			return
+		}
+		if len(res.Items) == 0 {
+			NotFound(w, "Rule proposal")
+			return
+		}
+		prop := &res.Items[0]
+		switch choice.ID {
+		case ruleProposalChoiceApprove:
+			s.approveRuleProposalCore(w, r, rpProjectID, prop.ID, ApproveRuleProposalRequest{
+				ContentDigest: prop.ContentDigest,
+				BaseRevision:  prop.BaseRevision,
+			})
+		case ruleProposalChoiceReject:
+			s.rejectRuleProposalCore(w, r, rpProjectID, prop.ID, comment)
+		default:
+			ValidationError(w, fmt.Sprintf("unsupported rule proposal choice %q", choice.ID), nil)
+		}
 		return
 	}
 

@@ -145,6 +145,7 @@ type RuleProposalFilter struct {
 	ProposerPrincipalID string
 	TargetID            string
 	DecisionRef         string
+	ExpiresBefore       *time.Time
 }
 
 // RuleProposalTransition carries optional metadata recorded atomically when
