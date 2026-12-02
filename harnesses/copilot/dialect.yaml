@@ -57,6 +57,7 @@ mappings:
   errorOccurred:
     event: model-end
     uncounted: true
+    failed: true
     skip_when:
       - field: errorContext
         not_equals: model_call
