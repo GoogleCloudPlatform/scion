@@ -228,10 +228,27 @@ type authzInputMemo struct {
 	// maskAuthzInputs below.
 	edges map[string][]*store.DelegationEdge
 
-	// users memoizes the requester's users-row lookup for decide's
-	// account-status gate (principalStatusGate), keyed by user ID. A found
-	// row and a not-found result are stored; a store fault is not.
+	// users memoizes users-row lookups for decide's account-status gate
+	// (principalStatusGate) and clampTestIdentityBindings, keyed by user ID.
+	// A found row and a not-found result are stored; a store fault is not.
 	users map[string]memoUser
+
+	// directUserBindings memoizes direct user role bindings for
+	// activeDirectProjectRoles, keyed by (userID, clamp). Successful loads
+	// only; stored capacity-capped so callers cannot mutate the backing array.
+	directUserBindings map[directBindingsKey][]*store.RoleBinding
+
+	// roleDefsByID memoizes raw RoleDefinition lookups (by ID) for
+	// activeDirectProjectRoles. Successful non-nil loads only.
+	roleDefsByID map[string]*store.RoleDefinition
+}
+
+// directBindingsKey keys directUserBindings by user ID and whether the
+// bindings were passed through clampBindingsForUser (vs read from the
+// authorization service's already-clamped store).
+type directBindingsKey struct {
+	userID string
+	clamp  bool
 }
 
 // memoUser is one memoized users-row lookup: the row, or notFound when the
@@ -269,9 +286,11 @@ func withAuthzInputMemo(ctx context.Context) context.Context {
 		return ctx
 	}
 	holder := &authzMemoHolder{memo: &authzInputMemo{
-		principals: make(map[principalKey]*memoEntry),
-		edges:      make(map[string][]*store.DelegationEdge),
-		users:      make(map[string]memoUser),
+		principals:         make(map[principalKey]*memoEntry),
+		edges:              make(map[string][]*store.DelegationEdge),
+		users:              make(map[string]memoUser),
+		directUserBindings: make(map[directBindingsKey][]*store.RoleBinding),
+		roleDefsByID:       make(map[string]*store.RoleDefinition),
 	}}
 	ctx = context.WithValue(ctx, authzInputsContextKey{}, holder)
 	ctx = context.WithValue(ctx, authzEdgesContextKey{}, holder)
@@ -353,6 +372,92 @@ func (m *authzInputMemo) entryFor(key principalKey) *memoEntry {
 		m.principals[key] = e
 	}
 	return e
+}
+
+// getUser loads the users row for id through users, sharing successful rows
+// and store.ErrNotFound across the memo's request phase. Store faults (and
+// other errors such as ErrInvalidInput) are returned and never stored.
+func (m *authzInputMemo) getUser(ctx context.Context, users store.UserStore, id string) (*store.User, error) {
+	if m == nil || ctx.Err() != nil {
+		return users.GetUser(ctx, id)
+	}
+	m.mu.Lock()
+	cached, ok := m.users[id]
+	m.mu.Unlock()
+	if ok {
+		if cached.notFound {
+			return nil, store.ErrNotFound
+		}
+		return cached.user, nil
+	}
+	user, err := users.GetUser(ctx, id)
+	switch {
+	case err == nil:
+		m.mu.Lock()
+		if _, exists := m.users[id]; !exists {
+			m.users[id] = memoUser{user: user}
+		}
+		m.mu.Unlock()
+	case errors.Is(err, store.ErrNotFound):
+		m.mu.Lock()
+		if _, exists := m.users[id]; !exists {
+			m.users[id] = memoUser{notFound: true}
+		}
+		m.mu.Unlock()
+	}
+	return user, err
+}
+
+// lookupDirectUserBindings returns the memoized direct role bindings for
+// (userID, clamp), if already loaded in this request phase.
+func (m *authzInputMemo) lookupDirectUserBindings(userID string, clamp bool) ([]*store.RoleBinding, bool) {
+	if m == nil {
+		return nil, false
+	}
+	key := directBindingsKey{userID: userID, clamp: clamp}
+	m.mu.Lock()
+	bindings, ok := m.directUserBindings[key]
+	m.mu.Unlock()
+	return bindings, ok
+}
+
+// storeDirectUserBindings stores successfully loaded (and clamped) direct
+// role bindings for (userID, clamp). First store wins.
+func (m *authzInputMemo) storeDirectUserBindings(userID string, clamp bool, bindings []*store.RoleBinding) {
+	if m == nil {
+		return
+	}
+	key := directBindingsKey{userID: userID, clamp: clamp}
+	clipped := slices.Clip(bindings)
+	m.mu.Lock()
+	if _, exists := m.directUserBindings[key]; !exists {
+		m.directUserBindings[key] = clipped
+	}
+	m.mu.Unlock()
+}
+
+// getRoleDefinition loads the raw RoleDefinition for id through st, sharing
+// successful non-nil definitions across the memo's request phase. Errors and
+// nil definitions are returned and never stored.
+func (m *authzInputMemo) getRoleDefinition(ctx context.Context, st store.Store, id string) (*store.RoleDefinition, error) {
+	if m == nil || ctx.Err() != nil {
+		return st.GetRoleDefinition(ctx, id)
+	}
+	m.mu.Lock()
+	rd, ok := m.roleDefsByID[id]
+	m.mu.Unlock()
+	if ok {
+		return rd, nil
+	}
+	rd, err := st.GetRoleDefinition(ctx, id)
+	if err == nil && rd != nil {
+		m.mu.Lock()
+		if _, exists := m.roleDefsByID[id]; !exists {
+			m.roleDefsByID[id] = rd
+		}
+		m.mu.Unlock()
+	}
+	return rd, err
 }
 
 // principalInputs is a per-decision handle over one principal's UNFILTERED

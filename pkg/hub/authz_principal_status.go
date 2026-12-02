@@ -102,33 +102,5 @@ func (a *AuthzService) principalStatusGate(ctx context.Context, principal Princi
 // the phase; a store fault is returned and not stored, so the next decision
 // retries.
 func (a *AuthzService) userForStatusGate(ctx context.Context, id string) (*store.User, error) {
-	memo := authzInputMemoFromContext(ctx)
-	if memo == nil || ctx.Err() != nil {
-		return a.store.GetUser(ctx, id)
-	}
-	memo.mu.Lock()
-	cached, ok := memo.users[id]
-	memo.mu.Unlock()
-	if ok {
-		if cached.notFound {
-			return nil, store.ErrNotFound
-		}
-		return cached.user, nil
-	}
-	user, err := a.store.GetUser(ctx, id)
-	switch {
-	case err == nil:
-		memo.mu.Lock()
-		if _, ok := memo.users[id]; !ok {
-			memo.users[id] = memoUser{user: user}
-		}
-		memo.mu.Unlock()
-	case errors.Is(err, store.ErrNotFound):
-		memo.mu.Lock()
-		if _, ok := memo.users[id]; !ok {
-			memo.users[id] = memoUser{notFound: true}
-		}
-		memo.mu.Unlock()
-	}
-	return user, err
+	return authzInputMemoFromContext(ctx).getUser(ctx, a.store, id)
 }

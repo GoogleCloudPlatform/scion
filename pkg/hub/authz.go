@@ -2727,13 +2727,27 @@ func activeDirectProjectRoles(ctx context.Context, st store.Store, authz *AuthzS
 	if st == nil {
 		return nil, errors.New("active direct project roles: no store")
 	}
-	bindings, err := st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, userID)
-	if err != nil {
-		return nil, err
+	memo := authzInputMemoFromContext(ctx)
+	var (
+		bindings []*store.RoleBinding
+		err      error
+		ok       bool
+	)
+	if memo != nil && ctx.Err() == nil {
+		bindings, ok = memo.lookupDirectUserBindings(userID, clamp)
 	}
-	if clamp {
-		if bindings, err = clampBindingsForUser(ctx, st, authz, userID, bindings); err != nil {
+	if !ok {
+		bindings, err = st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, userID)
+		if err != nil {
 			return nil, err
+		}
+		if clamp {
+			if bindings, err = clampBindingsForUser(ctx, st, authz, userID, bindings); err != nil {
+				return nil, err
+			}
+		}
+		if memo != nil && ctx.Err() == nil {
+			memo.storeDirectUserBindings(userID, clamp, bindings)
 		}
 	}
 	now := time.Now()
@@ -2742,7 +2756,7 @@ func activeDirectProjectRoles(ctx context.Context, st store.Store, authz *AuthzS
 		if b == nil || b.ScopeType != store.RoleScopeProject || b.ScopeID != projectID || !isBindingActive(b, now) {
 			continue
 		}
-		rd, err := st.GetRoleDefinition(ctx, b.RoleDefinitionID)
+		rd, err := memo.getRoleDefinition(ctx, st, b.RoleDefinitionID)
 		if err != nil {
 			return nil, err
 		}

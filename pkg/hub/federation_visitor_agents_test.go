@@ -882,16 +882,19 @@ func TestVisitorAgents_RuleVisitorRevokedStaysRefused(t *testing.T) {
 
 // GET /api/v1/projects/{id}/agents?messageable=true for a visitor installs the
 // per-request authz input memo before the per-agent messageability loop, so
-// authz inputs (role bindings and caller user status) are loaded once across
-// all agents rather than once per agent (ptone/scion#5466).
+// authz inputs (role bindings, direct role bindings, role definitions, and
+// caller user status) are loaded once across all agents rather than once per
+// agent (ptone/scion#5466, ptone/scion#10657).
 func TestVisitorAgents_MessageableFilterMemoizesAuthzInputs(t *testing.T) {
 	f := newVisitorMessagingFixture(t)
 	ctx := context.Background()
 
 	var (
-		counting                     atomic.Bool
-		listRoleBindingsForPrincipal atomic.Int32
-		getUser                      atomic.Int32
+		counting                      atomic.Bool
+		listRoleBindingsForPrincipals atomic.Int32
+		listRoleBindingsForPrincipal  atomic.Int32
+		getRoleDefinition             atomic.Int32
+		getUser                       atomic.Int32
 	)
 	hook, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
 		return &hubstorefakes.HookStore{
@@ -904,9 +907,21 @@ func TestVisitorAgents_MessageableFilterMemoizesAuthzInputs(t *testing.T) {
 			},
 			OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
 				if counting.Load() {
-					listRoleBindingsForPrincipal.Add(1)
+					listRoleBindingsForPrincipals.Add(1)
 				}
 				return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+			},
+			OnListRoleBindingsForPrincipal: func(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error) {
+				if counting.Load() {
+					listRoleBindingsForPrincipal.Add(1)
+				}
+				return inner.ListRoleBindingsForPrincipal(ctx, principalType, principalID)
+			},
+			OnGetRoleDefinition: func(ctx context.Context, id string) (*store.RoleDefinition, error) {
+				if counting.Load() {
+					getRoleDefinition.Add(1)
+				}
+				return inner.GetRoleDefinition(ctx, id)
 			},
 			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
 				if counting.Load() {
@@ -949,28 +964,28 @@ func TestVisitorAgents_MessageableFilterMemoizesAuthzInputs(t *testing.T) {
 		gotSlugs = append(gotSlugs, a.Slug)
 	}
 	assert.ElementsMatch(t, wantSlugs, gotSlugs, "all messageable agents listed, sealed excluded")
-	assert.Equal(t, int32(1), listRoleBindingsForPrincipal.Load(), "role bindings must be loaded once across all agents via authz input memo")
-	// CheckAccess's principalStatusGate reads the caller user row once via the
-	// authz input memo (instead of once per agent); isProjectOwner still reads
-	// it once per agent through clampBindingsForUser, so 6 agents -> 7 (vs 12
-	// without the memo).
-	assert.Equal(t, int32(len(wantSlugs)+1), getUser.Load(), "CheckAccess caller user row must be memoized across all agents")
+	assert.Equal(t, int32(1), listRoleBindingsForPrincipals.Load(), "role bindings must be loaded once across all agents via authz input memo")
+	assert.Equal(t, int32(1), listRoleBindingsForPrincipal.Load(), "direct role bindings in isProjectOwner must be loaded once across all agents via authz input memo")
+	assert.Equal(t, int32(1), getRoleDefinition.Load(), "role definition in activeDirectProjectRoles must be loaded once across all agents via authz input memo")
+	assert.Equal(t, int32(1), getUser.Load(), "caller user row must be loaded once across all agents (shared by clampBindingsForUser and CheckAccess) via authz input memo")
 }
 
 // GET /api/v1/users/me/visitor-dms batches agent lookups with GetAgentsByIDs
 // and reuses one per-request authz input memo across all conversations, while
 // preserving filtering (deleted / unmessageable agents excluded), ordering,
-// and error handling (ptone/scion#5466).
+// and error handling (ptone/scion#5466, ptone/scion#10657).
 func TestVisitorDMs_BatchesAgentReadsAndMemoizesAuthzInputs(t *testing.T) {
 	f := newVisitorMessagingFixture(t)
 	ctx := context.Background()
 
 	var (
-		getAgentCalls                atomic.Int32
-		getAgentsByIDsCalls          atomic.Int32
-		listRoleBindingsForPrincipal atomic.Int32
-		getUserCalls                 atomic.Int32
-		failGetAgentsByIDs           atomic.Bool
+		getAgentCalls                 atomic.Int32
+		getAgentsByIDsCalls           atomic.Int32
+		listRoleBindingsForPrincipals atomic.Int32
+		listRoleBindingsForPrincipal  atomic.Int32
+		getRoleDefinitionCalls        atomic.Int32
+		getUserCalls                  atomic.Int32
+		failGetAgentsByIDs            atomic.Bool
 	)
 	hook, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
 		return &hubstorefakes.HookStore{
@@ -988,8 +1003,16 @@ func TestVisitorDMs_BatchesAgentReadsAndMemoizesAuthzInputs(t *testing.T) {
 				return inner.GetAgentsByIDs(ctx, ids)
 			},
 			OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
-				listRoleBindingsForPrincipal.Add(1)
+				listRoleBindingsForPrincipals.Add(1)
 				return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+			},
+			OnListRoleBindingsForPrincipal: func(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error) {
+				listRoleBindingsForPrincipal.Add(1)
+				return inner.ListRoleBindingsForPrincipal(ctx, principalType, principalID)
+			},
+			OnGetRoleDefinition: func(ctx context.Context, id string) (*store.RoleDefinition, error) {
+				getRoleDefinitionCalls.Add(1)
+				return inner.GetRoleDefinition(ctx, id)
 			},
 			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
 				getUserCalls.Add(1)
@@ -1053,7 +1076,9 @@ func TestVisitorDMs_BatchesAgentReadsAndMemoizesAuthzInputs(t *testing.T) {
 	resetCounts := func() {
 		getAgentCalls.Store(0)
 		getAgentsByIDsCalls.Store(0)
+		listRoleBindingsForPrincipals.Store(0)
 		listRoleBindingsForPrincipal.Store(0)
+		getRoleDefinitionCalls.Store(0)
 		getUserCalls.Store(0)
 	}
 
@@ -1080,12 +1105,10 @@ func TestVisitorDMs_BatchesAgentReadsAndMemoizesAuthzInputs(t *testing.T) {
 	}
 	assert.Equal(t, int32(0), getAgentCalls.Load(), "visitor DM list must not call GetAgent per conversation")
 	assert.Equal(t, int32(1), getAgentsByIDsCalls.Load(), "visitor DM list must batch agent reads in one GetAgentsByIDs call")
-	assert.Equal(t, int32(1), listRoleBindingsForPrincipal.Load(), "role bindings must be loaded once across all DMs via authz input memo")
-	// CheckAccess's principalStatusGate reads the caller user row once via the
-	// authz input memo (instead of once per DM); isProjectOwner still reads it
-	// once per active agent through clampBindingsForUser, so 5 DMs -> 6 (vs 10
-	// without the memo).
-	assert.Equal(t, int32(len(activeAgents)+1), getUserCalls.Load(), "CheckAccess caller user row must be memoized across all DMs")
+	assert.Equal(t, int32(1), listRoleBindingsForPrincipals.Load(), "role bindings must be loaded once across all DMs via authz input memo")
+	assert.Equal(t, int32(1), listRoleBindingsForPrincipal.Load(), "direct role bindings in isProjectOwner must be loaded once across all DMs via authz input memo")
+	assert.Equal(t, int32(1), getRoleDefinitionCalls.Load(), "role definition in activeDirectProjectRoles must be loaded once across all DMs via authz input memo")
+	assert.Equal(t, int32(1), getUserCalls.Load(), "caller user row must be loaded once across all DMs (shared by clampBindingsForUser and CheckAccess) via authz input memo")
 
 	// Empty DM list makes no GetAgentsByIDs call.
 	resetCounts()
@@ -1099,4 +1122,210 @@ func TestVisitorDMs_BatchesAgentReadsAndMemoizesAuthzInputs(t *testing.T) {
 	t.Cleanup(func() { failGetAgentsByIDs.Store(false) })
 	rec = f.do(t, alice, http.MethodGet, "/api/v1/users/me/visitor-dms", nil)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+}
+
+// Memoizing direct user role bindings, user kind reads, and role definitions
+// in authzInputMemo preserves identical authorization outcomes for owners,
+// non-owners, and visitors, stays strictly request-scoped (no cross-request or
+// cross-user leakage), and respects maskAuthzInputs (ptone/scion#10657).
+func TestIsProjectOwner_MemoAuthzEquivalenceAndScoping(t *testing.T) {
+	f := newVisitorMessagingFixture(t)
+	ctx := context.Background()
+
+	// Create a non-owner human user (no project-owner role) and a visitor.
+	nonOwner := &store.User{
+		ID:          tid(t.Name() + "-non-owner"),
+		Email:       "non-owner@example.com",
+		DisplayName: "Non Owner",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, f.st.CreateUser(ctx, nonOwner))
+	memberRole, err := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	memberRB, err := f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid(t.Name() + "-non-owner-member-rb"),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      nonOwner.ID,
+		RoleDefinitionID: memberRole.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.projectID,
+	})
+	require.NoError(t, err)
+	nonOwnerIdent := NewAuthenticatedUser(nonOwner.ID, nonOwner.Email, nonOwner.DisplayName, nonOwner.Role, "web")
+	ownerIdent := NewAuthenticatedUser(f.owner.ID, f.owner.Email, f.owner.DisplayName, f.owner.Role, "web")
+
+	visitorID, visitorToken := f.visitor(t, "sub-equiv-visitor", "equiv-visitor@corp.example")
+	visitorIdent := f.visitorThrough(t, visitorToken)
+	require.NotNil(t, visitorIdent)
+	require.Equal(t, visitorID, visitorIdent.ID())
+
+	// Create an owner-mode agent and a sealed (none) agent in addition to f.agent (project mode).
+	ownerModeAgent := &store.Agent{
+		ID:              tid(t.Name() + "-owner-mode"),
+		Name:            "owner-mode-agent",
+		Slug:            "owner-mode-agent",
+		ProjectID:       f.projectID,
+		RuntimeBrokerID: f.agent.RuntimeBrokerID,
+		Phase:           "running",
+		MessageMode:     store.MessageModeOwner,
+	}
+	require.NoError(t, f.st.CreateAgent(ctx, ownerModeAgent))
+	noneModeAgent := &store.Agent{
+		ID:              tid(t.Name() + "-none-mode"),
+		Name:            "none-mode-agent",
+		Slug:            "none-mode-agent",
+		ProjectID:       f.projectID,
+		RuntimeBrokerID: f.agent.RuntimeBrokerID,
+		Phase:           "running",
+		MessageMode:     store.MessageModeNone,
+	}
+	require.NoError(t, f.st.CreateAgent(ctx, noneModeAgent))
+
+	agents := []*store.Agent{f.agent, ownerModeAgent, noneModeAgent}
+	actors := []struct {
+		name      string
+		ident     UserIdentity
+		wantOwner bool
+	}{
+		{name: "owner", ident: ownerIdent, wantOwner: true},
+		{name: "non-owner-member", ident: nonOwnerIdent, wantOwner: false},
+		{name: "visitor", ident: visitorIdent, wantOwner: false},
+	}
+
+	// 1. Authz equivalence: memoized and unmemoized decisions must match across
+	//    all actors and agent message modes, including when multiple actors share
+	//    a memo context (proving no cross-user leakage).
+	sharedMemoCtx := withAuthzInputMemo(ctx)
+	for _, actor := range actors {
+		assert.Equal(t, actor.wantOwner, f.srv.isProjectOwner(ctx, actor.ident.ID(), f.projectID),
+			"unmemoized isProjectOwner for %s", actor.name)
+		assert.Equal(t, actor.wantOwner, f.srv.isProjectOwner(sharedMemoCtx, actor.ident.ID(), f.projectID),
+			"memoized isProjectOwner for %s", actor.name)
+		// Second call in same memo must match too.
+		assert.Equal(t, actor.wantOwner, f.srv.isProjectOwner(sharedMemoCtx, actor.ident.ID(), f.projectID),
+			"repeat memoized isProjectOwner for %s", actor.name)
+
+		for _, ag := range agents {
+			wantAllowed, wantReason, _ := f.srv.authorizeAgentMessage(ctx, actor.ident, ag, false)
+			gotAllowed, gotReason, _ := f.srv.authorizeAgentMessage(sharedMemoCtx, actor.ident, ag, false)
+			assert.Equal(t, wantAllowed, gotAllowed, "authorizeAgentMessage allowed mismatch for %s on %s", actor.name, ag.Slug)
+			assert.Equal(t, wantReason, gotReason, "authorizeAgentMessage reason mismatch for %s on %s", actor.name, ag.Slug)
+		}
+	}
+
+	// 2. Request-scoping: promoting nonOwner to project-owner after one request's
+	//    memo is observed immediately by a fresh request's memo.
+	require.NoError(t, f.st.DeleteRoleBinding(ctx, memberRB.ID))
+	ownerRole, err := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid(t.Name() + "-non-owner-promoted-rb"),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      nonOwner.ID,
+		RoleDefinitionID: ownerRole.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.projectID,
+	})
+	require.NoError(t, err)
+	freshMemoCtx := withAuthzInputMemo(ctx)
+	assert.True(t, f.srv.isProjectOwner(freshMemoCtx, nonOwner.ID, f.projectID),
+		"fresh request memo must see newly granted owner binding")
+
+	// 3. Query-count, maskAuthzInputs, and transient-error non-caching:
+	//    repeated calls on one memo hit the store once; masked ctx bypasses
+	//    the memo on every call; a transient store fault on any of the three
+	//    memoized reads fails closed and is never cached, so a later call in
+	//    the same memo retries and succeeds.
+	var (
+		listDirect     atomic.Int32
+		getUser        atomic.Int32
+		getRoleDef     atomic.Int32
+		failNextDirect atomic.Bool
+		failNextUser   atomic.Bool
+		failNextRole   atomic.Bool
+	)
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: fault,
+			OnListRoleBindingsForPrincipal: func(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error) {
+				listDirect.Add(1)
+				if failNextDirect.Swap(false) {
+					return nil, errors.New("transient ListRoleBindingsForPrincipal error")
+				}
+				return inner.ListRoleBindingsForPrincipal(ctx, principalType, principalID)
+			},
+			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+				getUser.Add(1)
+				if failNextUser.Swap(false) {
+					return nil, errors.New("transient GetUser error")
+				}
+				return inner.GetUser(ctx, id)
+			},
+			OnGetRoleDefinition: func(ctx context.Context, id string) (*store.RoleDefinition, error) {
+				getRoleDef.Add(1)
+				if failNextRole.Swap(false) {
+					return nil, errors.New("transient GetRoleDefinition error")
+				}
+				return inner.GetRoleDefinition(ctx, id)
+			},
+		}
+	})
+	fault.Arm()
+
+	reqMemoCtx := withAuthzInputMemo(ctx)
+	for i := 0; i < 4; i++ {
+		assert.True(t, f.srv.isProjectOwner(reqMemoCtx, f.owner.ID, f.projectID))
+	}
+	assert.Equal(t, int32(1), listDirect.Load(), "memoized isProjectOwner must load direct bindings once")
+	assert.Equal(t, int32(1), getUser.Load(), "memoized isProjectOwner must load user once")
+	assert.Equal(t, int32(1), getRoleDef.Load(), "memoized isProjectOwner must load role def once")
+
+	listDirect.Store(0)
+	getUser.Store(0)
+	getRoleDef.Store(0)
+	maskedCtx := maskAuthzInputs(reqMemoCtx)
+	for i := 0; i < 3; i++ {
+		assert.True(t, f.srv.isProjectOwner(maskedCtx, f.owner.ID, f.projectID))
+	}
+	assert.Equal(t, int32(3), listDirect.Load(), "maskAuthzInputs must bypass direct bindings memo")
+	assert.Equal(t, int32(3), getUser.Load(), "maskAuthzInputs must bypass user memo")
+	assert.Equal(t, int32(3), getRoleDef.Load(), "maskAuthzInputs must bypass role def memo")
+
+	// Transient store error on ListRoleBindingsForPrincipal must fail closed
+	// and not be cached in directUserBindings.
+	t.Run("transient_ListRoleBindingsForPrincipal_not_cached", func(t *testing.T) {
+		listDirect.Store(0)
+		failNextDirect.Store(true)
+		mctx := withAuthzInputMemo(ctx)
+		assert.False(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "transient direct-bindings error must fail closed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "subsequent call in same memo must retry and succeed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "third call must reuse memoized success")
+		assert.Equal(t, int32(2), listDirect.Load(), "1 failed + 1 retried load, then cached")
+	})
+
+	// Transient store error on GetUser must fail closed and not be cached in
+	// memo.users (nor poison directUserBindings).
+	t.Run("transient_GetUser_not_cached", func(t *testing.T) {
+		getUser.Store(0)
+		failNextUser.Store(true)
+		mctx := withAuthzInputMemo(ctx)
+		assert.False(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "transient GetUser error must fail closed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "subsequent call in same memo must retry and succeed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "third call must reuse memoized success")
+		assert.Equal(t, int32(2), getUser.Load(), "1 failed + 1 retried load, then cached")
+	})
+
+	// Transient store error on GetRoleDefinition must fail closed and not be
+	// cached in roleDefsByID.
+	t.Run("transient_GetRoleDefinition_not_cached", func(t *testing.T) {
+		getRoleDef.Store(0)
+		failNextRole.Store(true)
+		mctx := withAuthzInputMemo(ctx)
+		assert.False(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "transient GetRoleDefinition error must fail closed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "subsequent call in same memo must retry and succeed")
+		assert.True(t, f.srv.isProjectOwner(mctx, f.owner.ID, f.projectID), "third call must reuse memoized success")
+		assert.Equal(t, int32(2), getRoleDef.Load(), "1 failed + 1 retried load, then cached")
+	})
 }
