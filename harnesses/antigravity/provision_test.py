@@ -654,6 +654,130 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
         self.assertIs(settings["onboardingComplete"], True)
         self.assertEqual(settings["trustedWorkspaces"], [workspace])
 
+    def test_existing_settings_stale_gemini_model_provider_removed_on_vertex_ai_reprovision(self) -> None:
+        # ptone/scion#10702: an agent first provisioned under api-key has
+        # modelProvider="gemini" in settings.json; reprovisioning under
+        # vertex-ai (or any non-api-key auth) must drop that stale key while
+        # preserving other existing keys.
+        with tempfile.TemporaryDirectory() as tmp:
+            cli_dir = os.path.join(tmp, ".gemini", "antigravity-cli")
+            os.makedirs(cli_dir, exist_ok=True)
+            settings_path = os.path.join(cli_dir, "settings.json")
+            workspace = os.path.join(tmp, "workspace")
+            with open(settings_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "colorScheme": "light",
+                        "onboardingComplete": True,
+                        "trustedWorkspaces": [workspace],
+                        "modelProvider": "gemini",
+                        "customUserSetting": "keep-me",
+                    },
+                    f,
+                )
+
+            provision._prestage_onboarding(
+                tmp,
+                workspace=workspace,
+                auth_method="vertex-ai",
+            )
+
+            with open(settings_path, "r", encoding="utf-8") as f:
+                settings = json.load(f)
+
+        self.assertNotIn("modelProvider", settings)
+        self.assertEqual(settings["colorScheme"], "light")
+        self.assertEqual(settings["customUserSetting"], "keep-me")
+        self.assertIs(settings["onboardingComplete"], True)
+        self.assertEqual(settings["trustedWorkspaces"], [workspace])
+
+    def test_existing_settings_non_gemini_model_provider_preserved_on_non_api_key_reprovision(self) -> None:
+        # ptone/scion#10702: only the api-key-provisioned "gemini" value is
+        # removed; an explicit/unknown modelProvider value is left untouched.
+        with tempfile.TemporaryDirectory() as tmp:
+            cli_dir = os.path.join(tmp, ".gemini", "antigravity-cli")
+            os.makedirs(cli_dir, exist_ok=True)
+            settings_path = os.path.join(cli_dir, "settings.json")
+            workspace = os.path.join(tmp, "workspace")
+            with open(settings_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "colorScheme": "dark",
+                        "onboardingComplete": True,
+                        "trustedWorkspaces": [workspace],
+                        "modelProvider": "custom-provider",
+                    },
+                    f,
+                )
+
+            provision._prestage_onboarding(
+                tmp,
+                workspace=workspace,
+                auth_method="vertex-ai",
+            )
+
+            with open(settings_path, "r", encoding="utf-8") as f:
+                settings = json.load(f)
+
+        self.assertEqual(settings["modelProvider"], "custom-provider")
+
+    def test_provision_api_key_then_reprovision_vertex_ai_drops_stale_model_provider(self) -> None:
+        # ptone/scion#10702: end-to-end provision() across an api-key ->
+        # vertex-ai (ADC) resume on the same agent home.
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = os.path.join(
+                tmp, ".gemini", "antigravity-cli", "settings.json"
+            )
+            with unittest.mock.patch.dict(
+                os.environ,
+                {
+                    "GEMINI_API_KEY": "test-key",
+                    "GOOGLE_API_KEY": "",
+                    "GOOGLE_CLOUD_PROJECT": "",
+                    "GOOGLE_CLOUD_LOCATION": "",
+                    "GOOGLE_CLOUD_REGION": "",
+                    "AGY_TOKEN": "",
+                },
+            ):
+                _invoke(tmp, env_vars=["GEMINI_API_KEY"])
+
+            with open(settings_path, "r", encoding="utf-8") as f:
+                first_settings = json.load(f)
+            self.assertEqual(first_settings["modelProvider"], "gemini")
+
+            first_settings["customUserSetting"] = "keep-me"
+            with open(settings_path, "w", encoding="utf-8") as f:
+                json.dump(first_settings, f)
+
+            with unittest.mock.patch.object(
+                provision,
+                "_probe_agy_version",
+                return_value=provision._AgyVersionProbe((1, 2, 12), "ok", ""),
+            ):
+                with unittest.mock.patch.dict(
+                    os.environ,
+                    {
+                        "GEMINI_API_KEY": "",
+                        "GOOGLE_API_KEY": "",
+                        "GOOGLE_CLOUD_PROJECT": "proj-1",
+                        "GOOGLE_CLOUD_REGION": "us-central1",
+                        "GOOGLE_CLOUD_LOCATION": "",
+                        "AGY_TOKEN": "",
+                    },
+                ):
+                    env = _invoke(
+                        tmp,
+                        env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"],
+                    )
+
+            with open(settings_path, "r", encoding="utf-8") as f:
+                resumed_settings = json.load(f)
+
+        self.assertEqual(env.get("AGY_ADC_AUTH"), "true")
+        self.assertNotIn("modelProvider", resumed_settings)
+        self.assertEqual(resumed_settings["customUserSetting"], "keep-me")
+        self.assertIs(resumed_settings["onboardingComplete"], True)
+
 
 def _load_shipped_config() -> dict[str, Any]:
     """Load model and model_aliases from the shipped harnesses/antigravity/config.yaml."""
