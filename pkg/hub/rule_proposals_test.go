@@ -264,15 +264,7 @@ func TestRuleProposals_StoredBytesVerbatimAndApproverRevocation(t *testing.T) {
 
 	// Revoke admin's project role binding between pre-check and commit via test hook.
 	f.srv.ruleProposalApproveBeforeTxHook = func(hctx context.Context) {
-		bindings, err := f.store.ListRoleBindings(hctx, store.RoleBindingFilter{
-			PrincipalID: f.admin.ID,
-			ScopeID:     f.projectID,
-		})
-		if err == nil {
-			for _, b := range bindings {
-				_ = f.store.DeleteRoleBinding(hctx, b.ID)
-			}
-		}
+		_ = f.store.DeleteRoleBinding(hctx, f.adminBindingID)
 	}
 	defer func() { f.srv.ruleProposalApproveBeforeTxHook = nil }()
 

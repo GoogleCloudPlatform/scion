@@ -42,12 +42,13 @@ import (
 const oracleRuleProposalsExperimentName = "hub.rule_proposals"
 
 type ruleProposalTestFixture struct {
-	srv          *Server
-	store        store.Store
-	projectID    string
-	owner        *store.User
-	admin        *store.User
-	viewer       *store.User
+	srv            *Server
+	store          store.Store
+	projectID      string
+	owner          *store.User
+	admin          *store.User
+	adminBindingID string
+	viewer         *store.User
 	ownerAuth    UserIdentity
 	adminAuth    UserIdentity
 	viewerAuth   UserIdentity
@@ -106,10 +107,10 @@ func setupRuleProposalTestFixture(t *testing.T) *ruleProposalTestFixture {
 	}
 	require.NoError(t, s.CreateProject(ctx, proj))
 
-	bindRole := func(userID, roleName string) {
+	bindRole := func(userID, roleName string) string {
 		rd, err := s.GetRoleDefinitionByName(ctx, roleName, store.RoleScopeProject)
 		require.NoError(t, err)
-		_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		b, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
 			RoleDefinitionID: rd.ID,
 			PrincipalType:    store.RoleBindingPrincipalUser,
 			PrincipalID:      userID,
@@ -119,9 +120,10 @@ func setupRuleProposalTestFixture(t *testing.T) *ruleProposalTestFixture {
 			CreatedAt:        now,
 		})
 		require.NoError(t, err)
+		return b.ID
 	}
 	bindRole(owner.ID, store.ProjectRoleOwner)
-	bindRole(admin.ID, store.ProjectRoleAdmin)
+	adminBindingID := bindRole(admin.ID, store.ProjectRoleAdmin)
 	bindRole(viewer.ID, store.ProjectRoleViewer)
 
 	mkAgent := func(slug string, role AgentRole, scopes ...AgentTokenScope) (*store.Agent, AgentIdentity) {
@@ -168,9 +170,10 @@ func setupRuleProposalTestFixture(t *testing.T) *ruleProposalTestFixture {
 		srv:          srv,
 		store:        s,
 		projectID:    proj.ID,
-		owner:        owner,
-		admin:        admin,
-		viewer:       viewer,
+		owner:          owner,
+		admin:          admin,
+		adminBindingID: adminBindingID,
+		viewer:         viewer,
 		ownerAuth:    ownerAuth,
 		adminAuth:    adminAuth,
 		viewerAuth:   viewerAuth,
