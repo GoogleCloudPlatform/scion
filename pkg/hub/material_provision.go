@@ -90,8 +90,9 @@ func ghCredentialKeysForSkills(refs []api.SkillReference) (keys []string, tokenO
 // validation (scmauth.TokenParamAllowed). conventionKeys is the set of keys
 // needed by at least one bare ref (so a cross-provider ?token= ref naming
 // another bare ref's convention key still triggers the warning without
-// stripping the key from its owning bare ref; SCMSkillResolver.lookupToken
-// refuses cross-provider ?token= use on the broker).
+// stripping the key from its owning bare ref; both GitHubSkillResolver.lookupToken
+// and SCMSkillResolver.lookupToken refuse cross-provider ?token= names on the
+// broker before any network call).
 func scmCredentialKeysForSkills(refs []api.SkillReference, multiProvider bool) (keys []string, tokenOnly map[string][]scm.Provider, conventionKeys map[string]bool) {
 	named := make(map[string][]scm.Provider)
 	conventionByProvider := make(map[scm.Provider]map[string]bool)
@@ -187,16 +188,18 @@ func isProvisionCredentialSecretType(t string) bool {
 
 // resolveProvisionCredentials returns the provision credentials for agent:
 // its project-scope secrets whose names are in the key set of its merged
-// skill references (ghCredentialKeysForSkills), each one authorized as a
-// project-association delivery to the agent (Decide(secret.deliver) under
-// the delivery credential) before any value is read. Values are then
-// fetched by recorded metadata (FetchValues). A secret named only by a
-// ?token= reference is then dropped unless its value is GitHub-token shaped
-// (githubTokenShaped), so such a reference cannot carry an arbitrary
-// project secret to the broker. User-scope secrets are never sent. With no
-// gh:// references, nothing is listed, authorized or sent.
+// skill references (scmCredentialKeysForSkills, gated on scm.multi_provider for
+// gl://, ado://, and bb:// refs), each one authorized as a project-association
+// delivery to the agent (Decide(secret.deliver) under the delivery credential)
+// before any value is read. Values are then fetched by recorded metadata
+// (FetchValues). A secret named by a ?token= reference that is not a convention
+// or default key of a bare ref for the same provider is validated with
+// scmauth.TokenParamAllowed for the requesting provider(s), so arbitrary
+// project secrets (such as OPENAI_API_KEY) and cross-provider credentials are
+// not delivered for that reference. User-scope secrets are never sent. With no
+// matching SCM skill references, nothing is listed, authorized or sent.
 //
-// It is shared by the create, start and restart paths, so a gh:// skill
+// It is shared by the create, start and restart paths, so an SCM skill
 // re-provisioned through any of them gets the same credentials. Failures
 // do not fail the dispatch: they are logged at Warn and the affected
 // credentials are left out, so the skill resolves with the default
@@ -330,14 +333,17 @@ func (d *HTTPAgentDispatcher) resolveProvisionCredentials(ctx context.Context, a
 			}
 			if !allowed {
 				// Secret name only; never the value or any part of it.
-				if len(providers) == 1 && providers[0] == scm.GitHub {
-					d.log.Warn(callerName+": ProvisionCredentials ?token= secret is not a GitHub token; not sent",
+				if conventionKeys[m.Name] {
+					d.log.Warn(callerName+": ProvisionCredentials ?token= use refused for foreign provider; delivered only for its own provider's convention ref",
 						"agent_id", agent.ID, "project_id", agent.ProjectID, "secret", m.Name)
 				} else {
-					d.log.Warn(callerName+": ProvisionCredentials ?token= secret does not match provider token shape or prefix; not sent",
-						"agent_id", agent.ID, "project_id", agent.ProjectID, "secret", m.Name)
-				}
-				if !conventionKeys[m.Name] {
+					if len(providers) == 1 && providers[0] == scm.GitHub {
+						d.log.Warn(callerName+": ProvisionCredentials ?token= secret is not a GitHub token; not sent",
+							"agent_id", agent.ID, "project_id", agent.ProjectID, "secret", m.Name)
+					} else {
+						d.log.Warn(callerName+": ProvisionCredentials ?token= secret does not match provider token shape or prefix; not sent",
+							"agent_id", agent.ID, "project_id", agent.ProjectID, "secret", m.Name)
+					}
 					continue
 				}
 			}

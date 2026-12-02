@@ -16,7 +16,14 @@ package agent
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
@@ -637,5 +644,344 @@ func TestSCMSkillResolver_ADOSpecialCharPathRoundTrip(t *testing.T) {
 				t.Errorf("resolved files = %+v, want SKILL.md with body %q", res.Resolved[0].Files, tc.wantBody)
 			}
 		})
+	}
+}
+
+// TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix tests the full 4x8
+// (32-cell) matrix of (ref provider: gh, gl, ado, bb) x (?token= name/value
+// class) across BOTH GitHubSkillResolver and SCMSkillResolver wired through
+// RoutingSkillResolver against fake HTTP servers for all four providers.
+//
+// For every refused cell, it asserts that resolution fails AND that zero
+// Authorization headers / zero requests reach the target provider's fake server.
+func TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix(t *testing.T) {
+	const sha = "6666666666666666666666666666666666666666"
+	ghShaped := "ghp_" + strings.Repeat("aB3_", 9)
+	glShaped := "glpat-" + strings.Repeat("xY9_", 5)
+	bbShaped := "ATCTT" + "3xFfGN0" + strings.Repeat("Cd45", 4) + "=0123"
+	adoOpaque := strings.Repeat("a2b3", 13)
+
+	ghBody := []byte("# GH\n")
+	ghBlobHeader := fmt.Sprintf("blob %d\x00", len(ghBody))
+	ghBlobSum := sha1.Sum(append([]byte(ghBlobHeader), ghBody...))
+	ghBlobSHA := hex.EncodeToString(ghBlobSum[:])
+
+	type fakeGH struct {
+		srv   *httptest.Server
+		mu    sync.Mutex
+		auths []string
+	}
+	newFakeGH := func(t *testing.T) *fakeGH {
+		t.Helper()
+		f := &fakeGH{}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			f.mu.Lock()
+			f.auths = append(f.auths, r.Header.Get("Authorization"))
+			f.mu.Unlock()
+			switch {
+			case strings.Contains(r.URL.Path, "/commits/"):
+				_, _ = w.Write([]byte(sha))
+			case strings.Contains(r.URL.Path, "/git/trees/"):
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sha": sha,
+					"tree": []map[string]any{
+						{"path": "SKILL.md", "mode": "100644", "type": "blob", "size": len(ghBody), "sha": ghBlobSHA},
+					},
+				})
+			case strings.HasPrefix(r.URL.Path, "/raw/"):
+				_, _ = w.Write(ghBody)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		f.srv = httptest.NewServer(mux)
+		t.Cleanup(f.srv.Close)
+		return f
+	}
+	ghAuths := func(f *fakeGH) []string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		out := make([]string, len(f.auths))
+		copy(out, f.auths)
+		return out
+	}
+
+	type providerSpec struct {
+		name             string
+		provider         scm.Provider
+		bareRef          string
+		tokenRefBase     string
+		ownConvKey       string
+		ownDefKey        string
+		ownValidName     string
+		ownValidVal      string
+		foreignProvider  scm.Provider
+		foreignBareRef   string
+		foreignConvKey   string
+		foreignPrefixKey string
+		foreignDefKey    string
+	}
+
+	specs := []providerSpec{
+		{
+			name:             "gh",
+			provider:         scm.GitHub,
+			bareRef:          "gh://acme/tools/a@main",
+			tokenRefBase:     "gh://other/repo/s@main",
+			ownConvKey:       "GH_ACME",
+			ownDefKey:        "GITHUB_TOKEN",
+			ownValidName:     "CUSTOM_GH_TOK",
+			ownValidVal:      ghShaped,
+			foreignProvider:  scm.GitLab,
+			foreignBareRef:   "gl://grp/p/a@main",
+			foreignConvKey:   "GL_GRP",
+			foreignPrefixKey: "GL_FOREIGN",
+			foreignDefKey:    "GITLAB_TOKEN",
+		},
+		{
+			name:             "gl",
+			provider:         scm.GitLab,
+			bareRef:          "gl://grp/p/a@main",
+			tokenRefBase:     "gl://other/repo/s@main",
+			ownConvKey:       "GL_GRP",
+			ownDefKey:        "GITLAB_TOKEN",
+			ownValidName:     "CUSTOM_GL_TOK",
+			ownValidVal:      glShaped,
+			foreignProvider:  scm.GitHub,
+			foreignBareRef:   "gh://acme/tools/a@main",
+			foreignConvKey:   "GH_ACME",
+			foreignPrefixKey: "GH_FOREIGN",
+			foreignDefKey:    "GITHUB_TOKEN",
+		},
+		{
+			name:             "ado",
+			provider:         scm.AzureDevOps,
+			bareRef:          "ado://org/proj/repo/a@main",
+			tokenRefBase:     "ado://other/proj/repo/s@main",
+			ownConvKey:       "ADO_ORG",
+			ownDefKey:        "AZURE_DEVOPS_EXT_PAT",
+			ownValidName:     "ADO_CUSTOM_PAT",
+			ownValidVal:      adoOpaque,
+			foreignProvider:  scm.Bitbucket,
+			foreignBareRef:   "bb://ws/repo/a@main",
+			foreignConvKey:   "BB_WS",
+			foreignPrefixKey: "BB_FOREIGN",
+			foreignDefKey:    "BITBUCKET_TOKEN",
+		},
+		{
+			name:             "bb",
+			provider:         scm.Bitbucket,
+			bareRef:          "bb://ws/repo/a@main",
+			tokenRefBase:     "bb://other/repo/s@main",
+			ownConvKey:       "BB_WS",
+			ownDefKey:        "BITBUCKET_TOKEN",
+			ownValidName:     "CUSTOM_BB_TOK",
+			ownValidVal:      bbShaped,
+			foreignProvider:  scm.AzureDevOps,
+			foreignBareRef:   "ado://org/proj/repo/a@main",
+			foreignConvKey:   "ADO_ORG",
+			foreignPrefixKey: "ADO_FOREIGN",
+			foreignDefKey:    "AZURE_DEVOPS_EXT_PAT",
+		},
+	}
+
+	for _, sp := range specs {
+		type cell struct {
+			class         string
+			refs          []string
+			creds         map[string]string
+			wantTargetOK  bool
+			wantForeignOK bool
+			wantErrSubstr string
+		}
+		cells := []cell{
+			{
+				class:        "own_convention_key",
+				refs:         []string{sp.tokenRefBase + "?token=" + sp.ownConvKey},
+				creds:        map[string]string{sp.ownConvKey: "own-conv-token"},
+				wantTargetOK: true,
+			},
+			{
+				class:        "own_default_key",
+				refs:         []string{sp.tokenRefBase + "?token=" + sp.ownDefKey},
+				creds:        map[string]string{sp.ownDefKey: "own-def-token"},
+				wantTargetOK: true,
+			},
+			{
+				class:         "foreign_convention_key_with_foreign_bare_ref",
+				refs:          []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignConvKey},
+				creds:         map[string]string{sp.foreignConvKey: "foreign-conv-secret"},
+				wantTargetOK:  false,
+				wantForeignOK: true,
+				wantErrSubstr: "belongs to provider " + string(sp.foreignProvider),
+			},
+			{
+				class:         "foreign_prefix_name",
+				refs:          []string{sp.tokenRefBase + "?token=" + sp.foreignPrefixKey},
+				creds:         map[string]string{sp.foreignPrefixKey: "foreign-prefix-secret"},
+				wantTargetOK:  false,
+				wantErrSubstr: "belongs to provider " + string(sp.foreignProvider),
+			},
+			{
+				class:         "foreign_default_key",
+				refs:          []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignDefKey},
+				creds:         map[string]string{sp.foreignDefKey: "foreign-def-secret"},
+				wantTargetOK:  false,
+				wantForeignOK: true,
+				wantErrSubstr: "belongs to provider " + string(sp.foreignProvider),
+			},
+			{
+				class:         "arbitrary_name_openai",
+				refs:          []string{sp.tokenRefBase + "?token=OPENAI_API_KEY"},
+				creds:         map[string]string{}, // withheld by Hub
+				wantTargetOK:  false,
+				wantErrSubstr: "not found in ProvisionCredentials",
+			},
+			{
+				class:        "own_token_shaped_value",
+				refs:         []string{sp.tokenRefBase + "?token=" + sp.ownValidName},
+				creds:        map[string]string{sp.ownValidName: sp.ownValidVal},
+				wantTargetOK: true,
+			},
+			{
+				class:         "foreign_token_shaped_value",
+				refs:          []string{sp.tokenRefBase + "?token=CUSTOM_FOREIGN_VAL"},
+				creds:         map[string]string{}, // withheld by Hub
+				wantTargetOK:  false,
+				wantErrSubstr: "not found in ProvisionCredentials",
+			},
+		}
+
+		for _, c := range cells {
+			t.Run(sp.name+"/"+c.class, func(t *testing.T) {
+				gh := newFakeGH(t)
+
+				gl := gitlabfake.New()
+				t.Cleanup(gl.Close)
+				for _, path := range []string{"grp/p", "other/repo"} {
+					r := gitlabfake.NewRepo(path)
+					r.AcceptedTokens = []string{"own-conv-token", "own-def-token", "foreign-conv-secret", "foreign-def-secret", glShaped}
+					r.Branches["main"] = sha
+					r.AddCommit(sha, map[string][]byte{
+						"skills/a/SKILL.md": []byte("# GL A\n"),
+						"skills/s/SKILL.md": []byte("# GL S\n"),
+					})
+					gl.AddRepo(r)
+				}
+
+				ado := adofake.New()
+				t.Cleanup(ado.Close)
+				for _, org := range []string{"org", "other"} {
+					r := adofake.NewRepo(org, "proj", "repo")
+					r.AcceptedTokens = []string{"own-conv-token", "own-def-token", "foreign-conv-secret", "foreign-def-secret", adoOpaque}
+					r.Branches["main"] = sha
+					r.AddCommit(sha, map[string][]byte{
+						"skills/a/SKILL.md": []byte("# ADO A\n"),
+						"skills/s/SKILL.md": []byte("# ADO S\n"),
+					})
+					ado.AddRepo(r)
+				}
+
+				bb := bitbucketfake.New()
+				t.Cleanup(bb.Close)
+				for _, ws := range []string{"ws", "other"} {
+					r := bitbucketfake.NewRepo(ws, "repo")
+					r.AcceptedTokens = []string{"own-conv-token", "own-def-token", "foreign-conv-secret", "foreign-def-secret", bbShaped}
+					r.Branches["main"] = sha
+					r.AddCommit(sha, map[string][]byte{
+						"skills/a/SKILL.md": []byte("# BB A\n"),
+						"skills/s/SKILL.md": []byte("# BB S\n"),
+					})
+					bb.AddRepo(r)
+				}
+
+				ghResolver := &GitHubSkillResolver{
+					httpClient:           gh.srv.Client(),
+					apiBase:              gh.srv.URL,
+					rawBase:              gh.srv.URL + "/raw",
+					token:                c.creds["GITHUB_TOKEN"],
+					provisionCredentials: c.creds,
+				}
+				reg := buildFakeSCMRegistry(t, gl, ado, bb)
+				scmResolver := NewSCMSkillResolver(reg, nil, c.creds, nil)
+				scmResolver.envLookup = func(string) string { return "" }
+
+				router := NewRoutingSkillResolver(nil)
+				router.Register("gh", ghResolver)
+				router.Register("gl", scmResolver)
+				router.Register("ado", scmResolver)
+				router.Register("bb", scmResolver)
+
+				var refs []api.SkillReference
+				for _, u := range c.refs {
+					refs = append(refs, api.SkillReference{URI: u})
+				}
+				res, err := router.Resolve(context.Background(), refs, ResolveOpts{})
+				if err != nil {
+					t.Fatalf("Resolve error: %v", err)
+				}
+
+				reqCount := func(p scm.Provider) int {
+					switch p {
+					case scm.GitHub:
+						return len(ghAuths(gh))
+					case scm.GitLab:
+						return len(gl.Requests())
+					case scm.AzureDevOps:
+						return len(ado.Requests())
+					case scm.Bitbucket:
+						return len(bb.Requests())
+					default:
+						return 0
+					}
+				}
+
+				if c.wantTargetOK {
+					if len(res.Errors) != 0 || len(res.Resolved) != 1 {
+						t.Fatalf("expected target ref to resolve cleanly; got resolved=%d errors=%+v", len(res.Resolved), res.Errors)
+					}
+					if reqCount(sp.provider) == 0 {
+						t.Errorf("expected requests to target provider %s, got 0", sp.provider)
+					}
+					for _, other := range []scm.Provider{scm.GitHub, scm.GitLab, scm.AzureDevOps, scm.Bitbucket} {
+						if other == sp.provider {
+							continue
+						}
+						if n := reqCount(other); n != 0 {
+							t.Errorf("unrelated provider %s received %d requests, want 0", other, n)
+						}
+					}
+					return
+				}
+
+				// Refused cell: target provider MUST receive 0 requests (no Authorization header).
+				if n := reqCount(sp.provider); n != 0 {
+					t.Errorf("target provider %s received %d requests for refused ?token= ref, want 0", sp.provider, n)
+				}
+				if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Message, c.wantErrSubstr) {
+					t.Fatalf("got errors=%+v, want 1 error containing %q", res.Errors, c.wantErrSubstr)
+				}
+				if c.wantForeignOK {
+					if len(res.Resolved) != 1 {
+						t.Fatalf("expected foreign bare ref to resolve cleanly; got resolved=%d", len(res.Resolved))
+					}
+					if reqCount(sp.foreignProvider) == 0 {
+						t.Errorf("expected foreign bare ref to hit %s, got 0 requests", sp.foreignProvider)
+					}
+				} else if len(res.Resolved) != 0 {
+					t.Fatalf("expected 0 resolved skills, got %d", len(res.Resolved))
+				}
+
+				// Also assert GitHubSkillResolver.CredentialForURI returns "" on refused gh:// cells.
+				if sp.provider == scm.GitHub {
+					targetURI := c.refs[len(c.refs)-1]
+					if tok := ghResolver.CredentialForURI(targetURI); tok != "" {
+						t.Errorf("CredentialForURI(%q) = non-empty, want empty for refused cell", targetURI)
+					}
+				}
+			})
+		}
 	}
 }

@@ -164,6 +164,10 @@ func TestTokenParamAllowed(t *testing.T) {
 		{"github_custom_name_shaped", scm.GitHub, "MY_SKILL_TOKEN", ghp, true},
 		{"github_gh_prefix_unshaped_rejected", scm.GitHub, "GH_ACME", "not-shaped-value", false},
 		{"github_gitlab_token_rejected", scm.GitHub, "MY_TOKEN", glPat, false},
+		{"github_foreign_gl_prefix_even_with_ghp_val_rejected", scm.GitHub, "GL_TEAM", ghp, false},
+		{"github_foreign_gitlab_default_even_with_ghp_val_rejected", scm.GitHub, "GITLAB_TOKEN", ghp, false},
+		{"github_foreign_ado_prefix_even_with_ghp_val_rejected", scm.GitHub, "ADO_ORG", ghp, false},
+		{"github_foreign_bb_default_even_with_ghp_val_rejected", scm.GitHub, "BITBUCKET_TOKEN", ghp, false},
 
 		// GitLab: token-shaped value OR GL_ name prefix
 		{"gitlab_custom_name_shaped", scm.GitLab, "MY_CUSTOM_TOKEN", glPat, true},
@@ -196,5 +200,50 @@ func TestTokenParamAllowed(t *testing.T) {
 				t.Errorf("TokenParamAllowed(%q, %q, <val>) = %v, want %v", tc.provider, tc.secretName, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestForeignProviderForSecretName(t *testing.T) {
+	tests := []struct {
+		target      scm.Provider
+		secretName  string
+		wantForeign scm.Provider
+		wantOK      bool
+	}{
+		{scm.GitHub, "GH_ACME", "", false},
+		{scm.GitHub, "GITHUB_TOKEN", "", false},
+		{scm.GitHub, "CUSTOM_TOKEN", "", false},
+		{scm.GitHub, "GL_GRP", scm.GitLab, true},
+		{scm.GitHub, "GITLAB_TOKEN", scm.GitLab, true},
+		{scm.GitHub, "ADO_ORG", scm.AzureDevOps, true},
+		{scm.GitHub, "AZURE_DEVOPS_EXT_PAT", scm.AzureDevOps, true},
+		{scm.GitHub, "BB_WS", scm.Bitbucket, true},
+		{scm.GitHub, "BITBUCKET_TOKEN", scm.Bitbucket, true},
+
+		{scm.GitLab, "GL_GRP", "", false},
+		{scm.GitLab, "GITLAB_TOKEN", "", false},
+		{scm.GitLab, "GH_ACME", scm.GitHub, true},
+		{scm.GitLab, "GITHUB_TOKEN", scm.GitHub, true},
+		{scm.GitLab, "ADO_ORG", scm.AzureDevOps, true},
+		{scm.GitLab, "BB_WS", scm.Bitbucket, true},
+
+		{scm.AzureDevOps, "ADO_ORG", "", false},
+		{scm.AzureDevOps, "AZURE_DEVOPS_EXT_PAT", "", false},
+		{scm.AzureDevOps, "GH_ACME", scm.GitHub, true},
+		{scm.AzureDevOps, "GL_GRP", scm.GitLab, true},
+		{scm.AzureDevOps, "BITBUCKET_TOKEN", scm.Bitbucket, true},
+
+		{scm.Bitbucket, "BB_WS", "", false},
+		{scm.Bitbucket, "BITBUCKET_TOKEN", "", false},
+		{scm.Bitbucket, "GH_ACME", scm.GitHub, true},
+		{scm.Bitbucket, "GITLAB_TOKEN", scm.GitLab, true},
+		{scm.Bitbucket, "AZURE_DEVOPS_EXT_PAT", scm.AzureDevOps, true},
+	}
+	for _, tc := range tests {
+		got, ok := ForeignProviderForSecretName(tc.target, tc.secretName)
+		if got != tc.wantForeign || ok != tc.wantOK {
+			t.Errorf("ForeignProviderForSecretName(%q, %q) = (%q, %v), want (%q, %v)",
+				tc.target, tc.secretName, got, ok, tc.wantForeign, tc.wantOK)
+		}
 	}
 }

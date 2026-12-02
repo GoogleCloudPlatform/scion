@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -261,7 +262,7 @@ func TestProvisionCredentials_SCMMultiProvider_TokenParamHardening(t *testing.T)
 		// GL_GRP stays delivered for the bare gl:// ref's own resolution,
 		// while the foreign ?token=GL_GRP reference is NOT exempt and logs a warning.
 		assert.Equal(t, map[string]string{"GL_GRP": "opaque-gitlab-group-val"}, got)
-		warn := findProvisionCredsRecord(buf.records(t), "WARN", "ProvisionCredentials ?token= secret does not match provider token shape or prefix; not sent")
+		warn := findProvisionCredsRecord(buf.records(t), "WARN", "ProvisionCredentials ?token= use refused for foreign provider; delivered only for its own provider's convention ref")
 		require.NotNil(t, warn, "log: %s", buf.String())
 		assert.Equal(t, "GL_GRP", warn["secret"])
 		assert.NotContains(t, buf.String(), "opaque-gitlab-group-val")
@@ -525,5 +526,209 @@ func TestInjectedSkills_MultiProviderGatedOnExperiment(t *testing.T) {
 			})
 			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		})
+	}
+}
+
+// TestProvisionCredentials_ExhaustiveProviderMatrix tests the full 4x8 (32-cell)
+// matrix of (ref provider: gh, gl, ado, bb) x (?token= name/value class) at the
+// Hub layer (scmCredentialKeysForSkills + resolveProvisionCredentials).
+func TestProvisionCredentials_ExhaustiveProviderMatrix(t *testing.T) {
+	ghShaped := "ghp_" + strings.Repeat("aB3_", 9)
+	glShaped := "glpat-" + strings.Repeat("xY9_", 5)
+	bbShaped := "ATCTT" + "3xFfGN0" + strings.Repeat("Cd45", 4) + "=0123"
+	adoOpaque := strings.Repeat("a2b3", 13)
+	openAIVal := "sk-proj-MATRIX99mustNotLeak"
+
+	type providerSpec struct {
+		name             string
+		provider         scm.Provider
+		bareRef          string
+		tokenRefBase     string // append "?token=NAME"
+		ownConvKey       string
+		ownDefKey        string
+		ownValidName     string // secret name for own_token_shaped_value
+		ownValidVal      string
+		foreignBareRef   string
+		foreignConvKey   string
+		foreignPrefixKey string
+		foreignDefKey    string
+		foreignShapedVal string
+	}
+
+	specs := []providerSpec{
+		{
+			name:             "gh",
+			provider:         scm.GitHub,
+			bareRef:          "gh://acme/tools/a",
+			tokenRefBase:     "gh://other/repo/s",
+			ownConvKey:       "GH_ACME",
+			ownDefKey:        "GITHUB_TOKEN",
+			ownValidName:     "CUSTOM_GH_TOK",
+			ownValidVal:      ghShaped,
+			foreignBareRef:   "gl://grp/p/a",
+			foreignConvKey:   "GL_GRP",
+			foreignPrefixKey: "GL_FOREIGN",
+			foreignDefKey:    "GITLAB_TOKEN",
+			foreignShapedVal: glShaped,
+		},
+		{
+			name:             "gl",
+			provider:         scm.GitLab,
+			bareRef:          "gl://grp/p/a",
+			tokenRefBase:     "gl://other/repo/s",
+			ownConvKey:       "GL_GRP",
+			ownDefKey:        "GITLAB_TOKEN",
+			ownValidName:     "CUSTOM_GL_TOK",
+			ownValidVal:      glShaped,
+			foreignBareRef:   "gh://acme/tools/a",
+			foreignConvKey:   "GH_ACME",
+			foreignPrefixKey: "GH_FOREIGN",
+			foreignDefKey:    "GITHUB_TOKEN",
+			foreignShapedVal: ghShaped,
+		},
+		{
+			name:             "ado",
+			provider:         scm.AzureDevOps,
+			bareRef:          "ado://org/proj/repo/a",
+			tokenRefBase:     "ado://other/proj/repo/s",
+			ownConvKey:       "ADO_ORG",
+			ownDefKey:        "AZURE_DEVOPS_EXT_PAT",
+			ownValidName:     "ADO_CUSTOM_PAT",
+			ownValidVal:      adoOpaque,
+			foreignBareRef:   "bb://ws/repo/a",
+			foreignConvKey:   "BB_WS",
+			foreignPrefixKey: "BB_FOREIGN",
+			foreignDefKey:    "BITBUCKET_TOKEN",
+			foreignShapedVal: bbShaped,
+		},
+		{
+			name:             "bb",
+			provider:         scm.Bitbucket,
+			bareRef:          "bb://ws/repo/a",
+			tokenRefBase:     "bb://other/repo/s",
+			ownConvKey:       "BB_WS",
+			ownDefKey:        "BITBUCKET_TOKEN",
+			ownValidName:     "CUSTOM_BB_TOK",
+			ownValidVal:      bbShaped,
+			foreignBareRef:   "ado://org/proj/repo/a",
+			foreignConvKey:   "ADO_ORG",
+			foreignPrefixKey: "ADO_FOREIGN",
+			foreignDefKey:    "AZURE_DEVOPS_EXT_PAT",
+			foreignShapedVal: glShaped,
+		},
+	}
+
+	const foreignWarn = "ProvisionCredentials ?token= use refused for foreign provider; delivered only for its own provider's convention ref"
+
+	for _, sp := range specs {
+		type cell struct {
+			class           string
+			refs            []string
+			secretName      string
+			secretVal       string
+			wantDelivered   bool
+			wantInTokenOnly bool
+			wantForeignWarn bool
+		}
+		cells := []cell{
+			{
+				class:         "own_convention_key",
+				refs:          []string{sp.bareRef, sp.tokenRefBase + "?token=" + sp.ownConvKey},
+				secretName:    sp.ownConvKey,
+				secretVal:     "opaque-own-conv",
+				wantDelivered: true,
+			},
+			{
+				class:         "own_default_key",
+				refs:          []string{sp.bareRef, sp.tokenRefBase + "?token=" + sp.ownDefKey},
+				secretName:    sp.ownDefKey,
+				secretVal:     "opaque-own-def",
+				wantDelivered: true,
+			},
+			{
+				class:           "foreign_convention_key_with_foreign_bare_ref",
+				refs:            []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignConvKey},
+				secretName:      sp.foreignConvKey,
+				secretVal:       "opaque-foreign-conv",
+				wantDelivered:   true, // delivered ONLY for foreignBareRef; tokenOnly records refusal for sp.provider
+				wantInTokenOnly: true,
+				wantForeignWarn: true,
+			},
+			{
+				class:           "foreign_prefix_name",
+				refs:            []string{sp.tokenRefBase + "?token=" + sp.foreignPrefixKey},
+				secretName:      sp.foreignPrefixKey,
+				secretVal:       sp.ownValidVal, // refused even when value matches sp.provider's own shape
+				wantDelivered:   false,
+				wantInTokenOnly: true,
+			},
+			{
+				class:           "foreign_default_key",
+				refs:            []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignDefKey},
+				secretName:      sp.foreignDefKey,
+				secretVal:       "opaque-foreign-def",
+				wantDelivered:   true, // delivered ONLY for foreignBareRef; tokenOnly records refusal for sp.provider
+				wantInTokenOnly: true,
+				wantForeignWarn: true,
+			},
+			{
+				class:           "arbitrary_name_openai",
+				refs:            []string{sp.tokenRefBase + "?token=OPENAI_API_KEY"},
+				secretName:      "OPENAI_API_KEY",
+				secretVal:       openAIVal,
+				wantDelivered:   false,
+				wantInTokenOnly: true,
+			},
+			{
+				class:           "own_token_shaped_value",
+				refs:            []string{sp.tokenRefBase + "?token=" + sp.ownValidName},
+				secretName:      sp.ownValidName,
+				secretVal:       sp.ownValidVal,
+				wantDelivered:   true,
+				wantInTokenOnly: true,
+			},
+			{
+				class:           "foreign_token_shaped_value",
+				refs:            []string{sp.tokenRefBase + "?token=CUSTOM_FOREIGN_VAL"},
+				secretName:      "CUSTOM_FOREIGN_VAL",
+				secretVal:       sp.foreignShapedVal,
+				wantDelivered:   false,
+				wantInTokenOnly: true,
+			},
+		}
+
+		for _, c := range cells {
+			t.Run(sp.name+"/"+c.class, func(t *testing.T) {
+				var apiRefs []api.SkillReference
+				for _, u := range c.refs {
+					apiRefs = append(apiRefs, api.SkillReference{URI: u})
+				}
+				_, tokenOnly, _ := scmCredentialKeysForSkills(apiRefs, true)
+				if c.wantInTokenOnly {
+					assert.Equal(t, []scm.Provider{sp.provider}, tokenOnly[c.secretName], "tokenOnly[%s]", c.secretName)
+				} else {
+					assert.NotContains(t, tokenOnly, c.secretName)
+				}
+
+				m, _, buf := newProvisionCredsFixture(t, "mtx-"+sp.name+"-"+c.class, ldOptions{})
+				m.d.SetSCMMultiProviderEnabledProvider(func() bool { return true })
+				m.d.SetSkillRefLister(provisionSkillRefs(c.refs...))
+				m.secret(t, c.secretName, c.secretVal, store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
+
+				got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
+				if c.wantDelivered {
+					assert.Equal(t, map[string]string{c.secretName: c.secretVal}, got)
+				} else {
+					assert.Nil(t, got)
+					assert.NotContains(t, buf.String(), c.secretVal, "rejected secret value must never be logged")
+				}
+				if c.wantForeignWarn {
+					warn := findProvisionCredsRecord(buf.records(t), "WARN", foreignWarn)
+					require.NotNil(t, warn, "expected foreign-provider fall-through Warn; log: %s", buf.String())
+					assert.Equal(t, c.secretName, warn["secret"])
+					assert.NotContains(t, buf.String(), c.secretVal)
+				}
+			})
+		}
 	}
 }

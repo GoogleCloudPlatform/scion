@@ -228,7 +228,7 @@ For an explicit `?token=SECRET_NAME` override that is not already a convention k
 1. **Value matches that provider's token shape** — GitLab prefixes (`glpat-`, `gloas-`, `gldt-`, `glrt-`, `glcbt-`, `glimt-`, `glft-`, `glsoat-`, `glagent-`), Bitbucket prefixes (`ATCTT`, `ATBB`, `ATATT`), or GitHub prefixes (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`); Azure DevOps PATs have no fixed prefix; **or**
 2. **Name starts with that provider's convention prefix** (`GL_`, `ADO_`, or `BB_` followed by at least one character; GitHub `?token=` continues to require a GitHub-shaped token value).
 
-Arbitrary project secrets (such as `?token=OPENAI_API_KEY`) are never delivered to a Runtime Broker. Cross-provider isolation is enforced at both layers: a secret named with another provider's prefix or default key (such as `?token=GL_TEAM` on a `bb://` ref) is neither delivered for that ref nor accepted by the Runtime Broker's resolver.
+Arbitrary project secrets (such as `?token=OPENAI_API_KEY`) are never delivered to a Runtime Broker. Cross-provider isolation is enforced across all four providers (`gh://`, `gl://`, `ado://`, `bb://`): a `?token=` naming another provider's convention prefix or default key (such as `?token=GL_TEAM` or `?token=GITLAB_TOKEN` on a `gh://` or `bb://` ref) is never delivered for that ref (if an owning bare ref for that other provider is also present on the agent, the Hub delivers the secret only for that bare ref), and both `GitHubSkillResolver` and `SCMSkillResolver` on the Runtime Broker refuse foreign-provider `?token=` names before making any network request.
 
 #### Mixed-version Runtime Brokers
 

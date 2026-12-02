@@ -77,12 +77,43 @@ func TokenShaped(p scm.Provider, v string) bool {
 	}
 }
 
+var allSCMProviders = []scm.Provider{
+	scm.GitHub,
+	scm.GitLab,
+	scm.AzureDevOps,
+	scm.Bitbucket,
+}
+
+// ForeignProviderForSecretName reports whether secretName carries another SCM
+// provider's convention prefix (GH_, GL_, ADO_, BB_) or default key
+// (GITHUB_TOKEN, GITLAB_TOKEN, AZURE_DEVOPS_EXT_PAT, BITBUCKET_TOKEN).
+//
+// It is used by both Hub delivery validation (TokenParamAllowed) and Runtime
+// Broker skill resolvers (GitHubSkillResolver.lookupToken and
+// SCMSkillResolver.lookupToken) to prevent cross-provider credential use.
+func ForeignProviderForSecretName(target scm.Provider, secretName string) (scm.Provider, bool) {
+	for _, p := range allSCMProviders {
+		if p == target {
+			continue
+		}
+		if def := DefaultKey(p); def != "" && secretName == def {
+			return p, true
+		}
+		if prefix := Prefix(p); prefix != "" && strings.HasPrefix(secretName, prefix) {
+			return p, true
+		}
+	}
+	return "", false
+}
+
 // TokenParamAllowed reports whether a secret named secretName with value
 // may be delivered to a runtime broker solely because a skill reference for
 // provider p named it via ?token=NAME (and no bare ref used it as a
-// convention key).
+// convention key of the same provider).
 //
 // Rules:
+//   - Any secretName carrying another provider's convention prefix or default
+//     key (ForeignProviderForSecretName) is always refused.
 //   - GitHub: value must be GitHub-token shaped (TokenShaped(scm.GitHub, value)).
 //   - GitLab, Azure DevOps, Bitbucket: either value is token-shaped for p
 //     (TokenShaped(p, value)), OR secretName starts with p's convention prefix
@@ -90,10 +121,13 @@ func TokenShaped(p scm.Provider, v string) bool {
 //   - Any unknown provider: always false.
 //
 // This prevents arbitrary project secrets (such as OPENAI_API_KEY) or
-// cross-provider secrets (such as GL_TOKEN on a bb:// ref) from being
+// cross-provider secrets (such as GL_TOKEN on a bb:// or gh:// ref) from being
 // delivered to a broker via ?token=.
 func TokenParamAllowed(p scm.Provider, secretName, value string) bool {
 	if value == "" {
+		return false
+	}
+	if _, foreign := ForeignProviderForSecretName(p, secretName); foreign {
 		return false
 	}
 	switch p {

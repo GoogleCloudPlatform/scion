@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -188,31 +187,6 @@ func scmBrokerCredential(provider scm.Provider, token string) scmfetch.Credentia
 	}
 }
 
-var allSCMProviders = []scm.Provider{
-	scm.GitHub,
-	scm.GitLab,
-	scm.AzureDevOps,
-	scm.Bitbucket,
-}
-
-// foreignProviderForSecretName reports whether secretName carries another SCM
-// provider's convention prefix (GH_, GL_, ADO_, BB_) or default key
-// (GITHUB_TOKEN, GITLAB_TOKEN, AZURE_DEVOPS_EXT_PAT, BITBUCKET_TOKEN).
-func foreignProviderForSecretName(target scm.Provider, secretName string) (scm.Provider, bool) {
-	for _, p := range allSCMProviders {
-		if p == target {
-			continue
-		}
-		if def := scmauth.DefaultKey(p); def != "" && secretName == def {
-			return p, true
-		}
-		if prefix := scmauth.Prefix(p); prefix != "" && strings.HasPrefix(secretName, prefix) {
-			return p, true
-		}
-	}
-	return "", false
-}
-
 // lookupToken resolves the credential for ref using the precedence:
 //  1. Explicit ?token=NAME from provisionCredentials (error if missing or
 //     carrying another provider's convention prefix or default key).
@@ -223,7 +197,7 @@ func foreignProviderForSecretName(target scm.Provider, secretName string) (scm.P
 func (r *SCMSkillResolver) lookupToken(ref *SCMSkillRef) (scmfetch.Credential, scmTokenSource, string, error) {
 	// Priority 1: Explicit ?token= override.
 	if ref.TokenSecretName != "" {
-		if foreign, ok := foreignProviderForSecretName(ref.Provider, ref.TokenSecretName); ok {
+		if foreign, ok := scmauth.ForeignProviderForSecretName(ref.Provider, ref.TokenSecretName); ok {
 			return scmfetch.Credential{}, scmTokenSourceNone, "", fmt.Errorf("secret %q belongs to provider %s and cannot be used with %s skill refs", ref.TokenSecretName, foreign, ref.Provider)
 		}
 		if val := r.provisionCredentials[ref.TokenSecretName]; val != "" {
