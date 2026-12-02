@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
@@ -31,7 +32,31 @@ import (
 // rules over a shared *ruleengine.Engine. It owns no cel.Env or program cache
 // of its own.
 type Evaluator struct {
-	engine *ruleengine.Engine
+	engine        *ruleengine.Engine
+	batchObserver atomic.Pointer[func(context.Context, ruleengine.BatchReport)]
+}
+
+// SetBatchReportObserver installs an optional observer invoked after each
+// scheduler round that executes one or more batched dialect calls (O-7).
+// Passing nil clears the observer.
+func (e *Evaluator) SetBatchReportObserver(fn func(ctx context.Context, report ruleengine.BatchReport)) {
+	if e == nil {
+		return
+	}
+	if fn == nil {
+		e.batchObserver.Store(nil)
+		return
+	}
+	e.batchObserver.Store(&fn)
+}
+
+func (e *Evaluator) notifyBatchReport(ctx context.Context, report ruleengine.BatchReport) {
+	if e == nil || len(report.Entries) == 0 {
+		return
+	}
+	if p := e.batchObserver.Load(); p != nil && *p != nil {
+		(*p)(ctx, report)
+	}
 }
 
 // Engine aliases Evaluator for callers referencing *messagepolicy.Engine.

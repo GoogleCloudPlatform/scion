@@ -388,11 +388,12 @@ func compareMetricValue(observed float64, op string, target float64) bool {
 	}
 }
 
-// stepGroupProvenance records consumer-side group provenance for one step of a
-// ChainRun when that step executed as a non-leader member of a group.
+// stepGroupProvenance records consumer-side group and batch-cloning provenance
+// for one step of a ChainRun.
 type stepGroupProvenance struct {
-	isSecondary  bool
-	sourceEvalID string
+	isSecondary     bool
+	sourceEvalID    string
+	sharedBatchEval bool
 }
 
 // classifyChainResultWithMeta maps a completed ChainResult (with StepPolicy
@@ -440,7 +441,8 @@ func classifyChainResultWithMeta(
 			continue
 		}
 		info := stepEvalInfo{eval: eval}
-		if gp, ok := groupProv[s.Index]; ok && gp.isSecondary {
+		gp := groupProv[s.Index]
+		if gp.isSecondary {
 			leaderEvalID := gp.sourceEvalID
 			if leaderEvalID == "" {
 				leaderEvalID = eval.EvalID
@@ -449,6 +451,12 @@ func classifyChainResultWithMeta(
 			info.eval = cloned
 			info.sourceEvalID = leaderEvalID
 			info.cacheHit = true
+		} else if gp.sharedBatchEval || (policyID != "" && eval.Rule.RuleID != policyID) {
+			// Part I (B)(iii) / P2: deterministically clone any shared read-only
+			// Evaluation for distinct non-secondary members (fresh EvalID, own
+			// RuleID/Revision, Usage=nil, cache_hit=false, no source_eval_id),
+			// never mutating the source.
+			info.eval = CloneEvaluationForBatchMember(eval, policyID, revision)
 		}
 		stepEvals[s.Index] = info
 		if s.Index >= 0 && s.Index < len(steps) && steps[s.Index].Role == StepRoleJudgment {
@@ -502,6 +510,19 @@ func classifyChainResultWithMeta(
 				reason = ReasonBodyTruncated
 			}
 		}
+		var batchSummary *ruleengine.BatchSummary
+		if s.Provenance != nil {
+			switch b := s.Provenance[ruleengine.ProvenanceKeyBatch].(type) {
+			case ruleengine.BatchSummary:
+				cp := b
+				batchSummary = &cp
+			case *ruleengine.BatchSummary:
+				if b != nil {
+					cp := *b
+					batchSummary = &cp
+				}
+			}
+		}
 		tr := ChainDecisionStepTrace{
 			Index:      s.Index,
 			ID:         id,
@@ -511,6 +532,7 @@ func classifyChainResultWithMeta(
 			Reason:     reason,
 			DurationMs: durMs,
 			GroupID:    s.GroupID,
+			Batch:      batchSummary,
 		}
 		if rec != nil {
 			if sr, ok := rec.get(s.Index); ok {

@@ -97,10 +97,11 @@ type ChainDecisionStepTrace struct {
 	DurationMs   int64                 `json:"duration_ms"`
 	Handling     string                `json:"handling,omitempty"`
 	GroupID      string                `json:"group_id,omitempty"`
-	EvalID       string                `json:"eval_id,omitempty"`
-	SourceEvalID string                `json:"source_eval_id,omitempty"`
-	CacheHit     bool                  `json:"cache_hit,omitempty"`
-	Evaluation   *EvaluationProjection `json:"evaluation,omitempty"`
+	EvalID       string                   `json:"eval_id,omitempty"`
+	SourceEvalID string                   `json:"source_eval_id,omitempty"`
+	CacheHit     bool                     `json:"cache_hit,omitempty"`
+	Batch        *ruleengine.BatchSummary `json:"batch,omitempty"`
+	Evaluation   *EvaluationProjection    `json:"evaluation,omitempty"`
 }
 
 // ChainDecisionProvenance is the versioned, content-free JSON document stored
