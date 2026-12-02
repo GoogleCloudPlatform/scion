@@ -33,6 +33,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/internal/pinnedfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 	"golang.org/x/sys/unix"
@@ -165,7 +166,7 @@ func openPinnedFileNoFollow(dirFD int, name string, flags int, homeUID uint32) (
 	if err := validatePinnedFileName(name); err != nil {
 		return nil, unix.Stat_t{}, err
 	}
-	fd, st, err := openPinnedRegularFD(dirFD, name, flags)
+	fd, st, err := pinnedfd.OpenRegularFD(dirFD, name, flags, "analytics outbox")
 	if err != nil {
 		return nil, unix.Stat_t{}, err
 	}

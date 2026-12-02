@@ -14,7 +14,7 @@
 
 //go:build linux
 
-package shipper
+package pinnedfd
 
 import (
 	"errors"
@@ -29,7 +29,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestOpenPinnedRegularFD_ProcENOENTFallback(t *testing.T) {
+func TestOpenRegularFD_ProcENOENTFallback(t *testing.T) {
 	openDirFD := func(t *testing.T, dir string) int {
 		t.Helper()
 		fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -61,9 +61,9 @@ func TestOpenPinnedRegularFD_ProcENOENTFallback(t *testing.T) {
 		}
 
 		dirFD := openDirFD(t, dir)
-		fd, st, err := openPinnedRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
+		fd, st, err := OpenRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
 		if err != nil {
-			t.Fatalf("openPinnedRegularFD fallback: %v", err)
+			t.Fatalf("OpenRegularFD fallback: %v", err)
 		}
 		f := os.NewFile(uintptr(fd), p)
 		defer func() { _ = f.Close() }()
@@ -108,7 +108,7 @@ func TestOpenPinnedRegularFD_ProcENOENTFallback(t *testing.T) {
 		}
 
 		dirFD := openDirFD(t, dir)
-		fd, _, err := openPinnedRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
+		fd, _, err := OpenRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
 		if err == nil {
 			_ = unix.Close(fd)
 			t.Fatal("expected symlink swap during /proc fallback to be refused")
@@ -135,7 +135,7 @@ func TestOpenPinnedRegularFD_ProcENOENTFallback(t *testing.T) {
 		}
 
 		dirFD := openDirFD(t, dir)
-		fd, _, err := openPinnedRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
+		fd, _, err := OpenRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
 		if err == nil {
 			_ = unix.Close(fd)
 			t.Fatal("expected os.ErrNotExist when leaf unlinked during /proc fallback")
@@ -166,7 +166,7 @@ func TestOpenPinnedRegularFD_ProcENOENTFallback(t *testing.T) {
 		}
 
 		dirFD := openDirFD(t, dir)
-		fd, _, err := openPinnedRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
+		fd, _, err := OpenRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
 		if err == nil {
 			_ = unix.Close(fd)
 			t.Fatal("expected inode swap during /proc fallback to be refused")
@@ -190,7 +190,7 @@ func TestOpenPinnedRegularFD_ProcENOENTFallback(t *testing.T) {
 		}
 
 		dirFD := openDirFD(t, dir)
-		fd, _, err := openPinnedRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
+		fd, _, err := OpenRegularFD(dirFD, "s.jsonl", unix.O_RDONLY, "artifact s.jsonl")
 		if err == nil {
 			_ = unix.Close(fd)
 			t.Fatal("expected EACCES reopen error without fallback")

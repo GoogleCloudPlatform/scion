@@ -23,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/GoogleCloudPlatform/scion/internal/pinnedfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 	"golang.org/x/sys/unix"
@@ -75,7 +76,7 @@ func openArtifactNoFollow(resolvedHome, nativeRelativePath string) (*os.File, os
 	}
 
 	leaf := parts[len(parts)-1]
-	leafFD, st, err := openPinnedRegularFD(dirFD, leaf, unix.O_RDONLY, "artifact "+nativeRelativePath)
+	leafFD, st, err := pinnedfd.OpenRegularFD(dirFD, leaf, unix.O_RDONLY, "artifact "+nativeRelativePath)
 	_ = unix.Close(dirFD)
 	if err != nil {
 		return nil, nil, err

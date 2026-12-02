@@ -14,7 +14,7 @@
 
 //go:build linux
 
-package shipper
+package pinnedfd
 
 import (
 	"errors"
@@ -31,16 +31,18 @@ var reopenProcFDFn = func(path string, flags int) (int, error) {
 	return unix.Open(path, flags, 0)
 }
 
-// openPinnedRegularFD opens an existing regular file strictly under dirFD
-// without ever calling open() on a non-regular inode (device node, FIFO,
-// socket, directory, or symlink):
+// OpenRegularFD opens an existing regular file strictly under dirFD without
+// ever calling open() on a non-regular inode (device node, FIFO, socket,
+// directory, or symlink):
 //  1. openat(dirFD, name, O_PATH|O_NOFOLLOW|O_CLOEXEC) pins the inode without
 //     invoking any device driver's open().
 //  2. fstat(pathFD) rejects symlinks (S_IFLNK -> privatefs.ErrReparsePoint)
 //     and any non-regular file (S_IFMT != S_IFREG) before reopening.
 //  3. Reopens the verified regular inode via /proc/self/fd/<pathFD> with
-//     flags|O_NOCTTY|O_NONBLOCK|O_CLOEXEC (race-free against directory swaps).
-func openPinnedRegularFD(dirFD int, name string, flags int, label string) (int, unix.Stat_t, error) {
+//     flags|O_NOCTTY|O_NONBLOCK|O_CLOEXEC (race-free against directory swaps),
+//     falling back to openat(O_NOFOLLOW) with dev/ino verification when /proc
+//     is not mounted.
+func OpenRegularFD(dirFD int, name string, flags int, label string) (int, unix.Stat_t, error) {
 	pathFD, err := unix.Openat(dirFD, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) {
@@ -70,6 +72,8 @@ func openPinnedRegularFD(dirFD int, name string, flags int, label string) (int, 
 	fd, err := reopenProcFDFn(fmt.Sprintf("/proc/self/fd/%d", pathFD), reopenFlags)
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) {
+			// Fallback when /proc is not mounted: openat with O_NOFOLLOW and
+			// verify dev/ino match the O_PATH stat.
 			fd, err = unix.Openat(dirFD, name, reopenFlags|unix.O_NOFOLLOW, 0)
 			if err != nil {
 				if errors.Is(err, syscall.ENOENT) {
