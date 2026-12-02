@@ -780,6 +780,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "same as the PUT entry above: the generic refusal probes get the artifact service's 404 for a caller that cannot read the artifact where the matrix expects 403, and the admitting super-admin is neither the owner nor a grantee; TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded drives DELETE with user access tokens and TestArtifactsOpenReviewOnRoutes with principals",
 		Pin:    "TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded",
 	},
+	{OperationID: "artifact.review.draft.list", Method: "GET", Pattern: "/api/v1/artifacts/review-drafts"}: {
+		Reason: "the review-draft list filters each row by the caller's own principal plus read and review access instead of refusing the request, so a token without artifact:read/create or bounded to another project gets 200 with no rows rather than 403 or 404 (no existence oracle); TestArtifactsReviewDraftsListRoute drives GET /api/v1/artifacts/review-drafts with session, agent, and scoped UAT callers",
+		Pin:    "TestArtifactsReviewDraftsListRoute",
+	},
 	{OperationID: "artifact.review.draft.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/review-draft"}: {
 		Reason: "the admitting token carries only artifact:create, not artifact:read, so readableArtifact answers it 404; with artifact:read added, the super-admin is neither the fixture artifact's owner nor a write, admin or review grantee, so canWriteErr would answer 403. TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded drives GET, PUT and DELETE with user access tokens (without artifact:read or bounded to another project 404, read only 403, artifact:read and artifact:create reach the handler) and TestArtifactsReviewDraftsAgentCreatorAndScopedTokenIsolation pins C1 scoped-token isolation",
 		Pin:    "TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded",
@@ -1514,6 +1518,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"artifact.read", http.MethodGet, "/api/v1/artifacts/{id}/files/{path}"}:                                                "gated by project:artifact:read scope rather than project:read",
 	{"artifact.read", http.MethodGet, "/api/v1/artifacts/{id}/versions/{seq}/files/{path}"}:                                 "gated by project:artifact:read scope rather than project:read",
 	{"artifact.read", http.MethodGet, "/api/v1/artifacts/{id}/versions/{seq}/archive"}:                                      "gated by project:artifact:read scope rather than project:read",
+	{"artifact.review.draft.list", http.MethodGet, "/api/v1/artifacts/review-drafts"}:                                       "gated per row by project:artifact:read/create scope rather than project:read",
 	{"artifact.review.draft.read", http.MethodGet, "/api/v1/artifacts/{id}/review-draft"}:                                   "gated by project:artifact:read/create scope rather than project:read",
 	{"artifact.review.request.list", http.MethodGet, "/api/v1/artifacts/{id}/review-requests"}:                              "gated by project:artifact:read scope rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions"}:                                            "gated by project:artifact:read scope rather than project:read",

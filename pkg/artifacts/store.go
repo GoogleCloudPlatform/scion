@@ -481,6 +481,12 @@ type Store interface {
 	// when non-nil. It reads only the key columns, never bodies or notes.
 	ListReviewDraftKeys(ctx context.Context, after *ReviewDraftKey, limit int) ([]ReviewDraftKey, error)
 
+	// ListReviewDraftsByPrincipal returns metadata for all saved review drafts
+	// held by (kind, ref), newest save (updated_at) first, with artifact_id
+	// ascending as tie-breaker. It reads only metadata columns and never
+	// selects draft bodies, carried bodies, or notes.
+	ListReviewDraftsByPrincipal(ctx context.Context, kind, ref string) ([]ReviewDraftMeta, error)
+
 	// GetArtifact returns the artifact with id unless it is absent or
 	// soft-deleted, in which case it returns ErrNotFound.
 	GetArtifact(ctx context.Context, id string) (*Artifact, error)

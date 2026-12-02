@@ -514,6 +514,7 @@ func (s *Service) RegisterRoutes(mux Mux, guard Guard) {
 //	DELETE /api/v1/artifacts/{id}/links/{linkId}            revoke a share link
 //	PUT  /api/v1/artifacts/{id}/review-sessions/{sid}       heartbeat of an open review tab
 //	DELETE /api/v1/artifacts/{id}/review-sessions/{sid}     the review was closed, or its page left
+//	GET  /api/v1/artifacts/review-drafts                    metadata list of the caller's saved review drafts
 //	GET  /api/v1/artifacts/{id}/review-draft                the caller's saved draft review of the artifact
 //	PUT  /api/v1/artifacts/{id}/review-draft                create or replace the caller's saved draft review
 //	DELETE /api/v1/artifacts/{id}/review-draft              delete the caller's saved draft review
@@ -559,6 +560,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleView(w, r, segs[1:])
+		return
+	}
+	if len(segs) == 1 && segs[0] == reviewDraftsSegment {
+		s.handleListReviewDrafts(w, r)
 		return
 	}
 	id := segs[0]

@@ -348,6 +348,10 @@ func routeTemplate(r *http.Request) string {
 		return RouteCollection + "/shared/{token}"
 	case "view":
 		return RouteCollection + "/view/{capability}"
+	case reviewDraftsSegment:
+		if len(segs) == 1 {
+			return RouteCollection + "/" + reviewDraftsSegment
+		}
 	}
 	base := RouteCollection + "/{id}"
 	sub := segs[1:]

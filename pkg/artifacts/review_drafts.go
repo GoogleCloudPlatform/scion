@@ -83,6 +83,32 @@ const (
 // reviewDraftSegment is the path segment of the per-artifact review-draft routes.
 const reviewDraftSegment = "review-draft"
 
+// reviewDraftsSegment is the path segment of the caller's review-draft list route
+// (GET /api/v1/artifacts/review-drafts).
+const reviewDraftsSegment = "review-drafts"
+
+// ReviewDraftListResponse is the body of GET /api/v1/artifacts/review-drafts
+// (ptone/scion#8473). It carries metadata only for the caller's own saved
+// review drafts on artifacts the caller can still read and review; draft
+// bodies, notes, carried text, and inaccessible artifacts are never included.
+type ReviewDraftListResponse struct {
+	Drafts []ReviewDraftListItem `json:"drafts"`
+}
+
+// ReviewDraftListItem is one metadata-only entry in ReviewDraftListResponse.
+type ReviewDraftListItem struct {
+	ArtifactID string    `json:"artifactId"`
+	Title      string    `json:"title,omitempty"`
+	ScopeRef   string    `json:"scopeRef,omitempty"`
+	CurrentSeq int       `json:"currentSeq"`
+	Rev        int       `json:"rev"`
+	Base       int       `json:"base"`
+	Entry      string    `json:"entry"`
+	HasCarried bool      `json:"hasCarried,omitempty"`
+	SavedAt    time.Time `json:"savedAt"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
 // ReviewDraftResponse is the body of GET /api/v1/artifacts/{id}/review-draft.
 // Draft is null when the caller has no saved draft on the artifact, keeping
 // "no draft" distinct from 404 "no access".
@@ -652,6 +678,95 @@ func ReapReviewRequests(ctx context.Context, st Store, host Host, now time.Time,
 		log.LogAttrs(ctx, level, "artifacts: "+logActionReviewRequestReapPass, attrs...)
 	}
 	return res, firstErr
+}
+
+// handleListReviewDrafts implements GET /api/v1/artifacts/review-drafts
+// (ptone/scion#8473): returns metadata only for the caller's own saved review
+// drafts, newest save first, omitting any artifact that is missing, expired,
+// unreadable, or no longer reviewable by the caller so no titles or metadata
+// of inaccessible artifacts leak.
+func (s *Service) handleListReviewDrafts(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if !s.featureEnabled(ctx, FeatureReviewDrafts) {
+		writeNotFound(w)
+		return
+	}
+	if !isRead(r.Method) {
+		writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+		return
+	}
+	b, ok := s.backend()
+	if !ok {
+		writeBackendUnavailable(w, b, "artifact storage is not configured")
+		return
+	}
+	host := newMemoHost(s.host)
+	kind, ref, _, ok := host.Principal(ctx)
+	if !ok {
+		w.Header().Set("Cache-Control", "private, no-store")
+		writeJSON(w, http.StatusOK, ReviewDraftListResponse{Drafts: []ReviewDraftListItem{}})
+		return
+	}
+	rows, err := b.store.ListReviewDraftsByPrincipal(ctx, kind, ref)
+	if err != nil {
+		slog.ErrorContext(ctx, "artifacts: list review drafts failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not list review drafts")
+		return
+	}
+	now := time.Now()
+	items := make([]ReviewDraftListItem, 0, len(rows))
+	for _, row := range rows {
+		a, err := b.store.GetArtifact(ctx, row.ArtifactID)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "artifacts: get artifact for review draft list failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal", "could not list review drafts")
+			return
+		}
+		var (
+			grantsLoaded bool
+			grants       []Grant
+			grantsErr    error
+		)
+		loadGrants := func() ([]Grant, error) {
+			if !grantsLoaded {
+				grants, grantsErr = b.store.ListGrants(ctx, a.ID)
+				grantsLoaded = true
+			}
+			return grants, grantsErr
+		}
+		if !canReadWithAt(ctx, host, a, now, loadGrants) {
+			if grantsErr != nil {
+				writeGrantsReadFailed(w, r, grantsErr)
+				return
+			}
+			continue
+		}
+		access, err := canWriteWith(ctx, host, a, now, host.Permits(ctx, a.ScopeRef, PermissionCreate), loadGrants)
+		if err != nil {
+			writeGrantsReadFailed(w, r, err)
+			return
+		}
+		if access == accessNone {
+			continue
+		}
+		items = append(items, ReviewDraftListItem{
+			ArtifactID: a.ID,
+			Title:      a.Title,
+			ScopeRef:   a.ScopeRef,
+			CurrentSeq: a.CurrentSeq,
+			Rev:        row.Rev,
+			Base:       row.BaseSeq,
+			Entry:      row.EntryPath,
+			HasCarried: row.HasCarried,
+			SavedAt:    row.UpdatedAt,
+			CreatedAt:  row.CreatedAt,
+		})
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, ReviewDraftListResponse{Drafts: items})
 }
 
 // handleReviewDraft implements GET, PUT and DELETE
