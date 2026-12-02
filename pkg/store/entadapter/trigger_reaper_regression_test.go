@@ -98,7 +98,7 @@ func TestReapExpiredTriggerFires_ABARaceSkipsFreshlyLeasedFire(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, reaped, "reaper must not reap a fire that acquired a fresh unexpired lease")
 	assert.Equal(t, store.TriggerFireStatusFiring, got.Status)
-	assert.Empty(t, got.Error)
+	assert.Equal(t, "target not running", got.Error, "prior retry error must remain intact rather than being overwritten by reaper")
 	assert.True(t, got.LeaseUntil.After(reapNow), "expected unexpired lease_until > %v, got %v", reapNow, got.LeaseUntil)
 }
 
