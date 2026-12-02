@@ -214,6 +214,8 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `logs` | Y | Y (also with a target-hub profile, as for `create`) |
 | `look` | Y | Y (also with a target-hub profile, as for `create`) |
 | `message` | Y | Y (not with a target-hub profile) |
+| `message get` | Y | - |
+| `message status` | Y | Y |
 | `messages` | Y | - |
 | `messages read` | Y | - |
 | `notifications` (all) | Y | Y |

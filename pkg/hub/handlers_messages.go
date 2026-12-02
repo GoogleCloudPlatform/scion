@@ -240,6 +240,10 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 		if cls == inboxCredentialToken && !s.authorizeSelfScoped(w, r, permInboxRead, msg.ProjectID) {
 			return
 		}
+		items := []store.Message{*msg}
+		s.noteMessageAttachments(r.Context(), items)
+		s.appendLegacyMessageAttachments(r.Context(), items)
+		*msg = items[0]
 		writeJSON(w, http.StatusOK, msg)
 		return
 	}
@@ -248,6 +252,63 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 		MethodNotAllowed(w, http.MethodPost)
 	} else {
 		MethodNotAllowed(w, http.MethodGet)
+	}
+}
+
+// appendLegacyMessageAttachments appends any attachments linked to each message
+// in items in the legacy WebChatStore that are not already present on
+// item.Attachments (ptone/scion#3672). Legacy entries leave SHA256 and Ref
+// empty because they are not backed by the artifact service (not downloadable
+// via the conversation attachment download route and not resolvable by
+// `scion artifact publish`). Lookup errors are logged and do not fail the read.
+func (s *Server) appendLegacyMessageAttachments(ctx context.Context, items []store.Message) {
+	if len(items) == 0 {
+		return
+	}
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	if wcs == nil {
+		return
+	}
+	ids := make([]string, 0, len(items))
+	for i := range items {
+		if items[i].ID != "" {
+			ids = append(ids, items[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	byMsg, err := wcs.GetAttachmentsByMessages(ctx, ids)
+	if err != nil {
+		s.messageLog.Error("Failed to list legacy message attachments", "error", err)
+		return
+	}
+	if len(byMsg) == 0 {
+		return
+	}
+	for i := range items {
+		atts := byMsg[items[i].ID]
+		if len(atts) == 0 {
+			continue
+		}
+		seen := make(map[string]struct{}, len(items[i].Attachments))
+		for _, existing := range items[i].Attachments {
+			seen[existing.ID] = struct{}{}
+		}
+		for _, a := range atts {
+			if _, dup := seen[a.ID]; dup {
+				continue
+			}
+			items[i].Attachments = append(items[i].Attachments, store.MessageAttachment{
+				ID:          a.ID,
+				Name:        a.Filename,
+				Size:        a.Size,
+				ContentType: a.MimeType,
+				Source:      "legacy",
+			})
+		}
 	}
 }
 

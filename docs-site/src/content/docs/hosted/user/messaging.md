@@ -268,6 +268,10 @@ See [`scion message`](/scion/reference/cli/#scion-message-or-msg) for what each 
 Every `scion message` send is **non-blocking by default**: it returns as soon as the Hub accepts the message. When `hub.message_delivery_status` is enabled, a sender (user or agent), recipient, or conversation reader can query a body-free delivery status projection by bare message ID — or opt into waiting for delivery to settle:
 
 ```bash
+# Inspect a single inbox message and its attachment metadata (human mode)
+scion message get <message-id>
+scion message get <message-id> --json
+
 # Check delivery status once (human or agent mode, including Windows)
 scion message status <message-id>
 scion message status <message-id> --json

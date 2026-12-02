@@ -246,16 +246,69 @@ func TestHandleAgentMessage_AgentSenderMissingAttachmentReturnsWarning(t *testin
 }
 
 func TestExecuteAgentDM_ReadableAttachmentNoWarning(t *testing.T) {
-	srv, _, _, sharedDir, sender, target := attachmentDMSetup(t)
+	srv, s, _, sharedDir, sender, target := attachmentDMSetup(t)
 	staged := stageAgentFile(t, sharedDir, "notes.md", "# hello\n")
 
+	dm := seedDirectConversation(t, s, dmKeyFor(t, "agent", sender.ID, "agent", target.ID))
 	input := deliveryDMInput(sender, target, "with attachment")
+	input.ConversationID = dm.ID
 	input.Attachments = []string{staged}
 	result, dmErr := srv.ExecuteAgentDM(context.Background(), input)
 
 	require.Nil(t, dmErr)
 	assert.Equal(t, AgentDMAccepted, result.Outcome)
 	assert.Empty(t, result.AttachmentWarnings)
+
+	// ptone/scion#3672: agent DM attachments must be linked to the persisted
+	// message row just like the outbound and broker paths.
+	linked, err := srv.webChatStore.GetAttachmentsByMessage(context.Background(), result.MessageID)
+	require.NoError(t, err)
+	require.Len(t, linked, 1)
+	assert.Equal(t, "notes.md", linked[0].Filename)
+	assert.Equal(t, "text/markdown", linked[0].MimeType)
+	assert.Equal(t, int64(len("# hello\n")), linked[0].Size)
+
+	// ptone/scion#3672 / #3667: both the sender and target agents must see the
+	// legacy DM attachment on GET /api/v1/conversations/{conv}/messages/{msgID},
+	// with sha256 and ref omitted, while the artifact-only download route stays 404.
+	require.NotEmpty(t, result.ConversationID)
+	for _, caller := range []*store.Agent{sender, target} {
+		t.Run("get_message_as_"+caller.Slug, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet,
+				"/api/v1/conversations/"+result.ConversationID+"/messages/"+result.MessageID, nil)
+			req = req.WithContext(contextWithIdentity(req.Context(), &agentIdentityWrapper{&AgentTokenClaims{
+				Claims:    jwt.Claims{Subject: caller.ID},
+				ProjectID: caller.ProjectID,
+				Ancestry:  caller.Ancestry,
+			}}))
+			rr := httptest.NewRecorder()
+			srv.handleConversationRoutes(rr, req)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+			var got store.Message
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &got))
+			require.Len(t, got.Attachments, 1)
+			assert.Equal(t, linked[0].ID, got.Attachments[0].ID)
+			assert.Equal(t, "notes.md", got.Attachments[0].Name)
+			assert.Equal(t, "text/markdown", got.Attachments[0].ContentType)
+			assert.Equal(t, int64(len("# hello\n")), got.Attachments[0].Size)
+			assert.Empty(t, got.Attachments[0].SHA256)
+			assert.Empty(t, got.Attachments[0].Ref)
+			assert.Equal(t, "legacy", got.Attachments[0].Source)
+
+			// Download route remains artifact-only (D5): 404 for legacy IDs.
+			dlReq := httptest.NewRequest(http.MethodGet,
+				"/api/v1/conversations/"+result.ConversationID+"/messages/"+result.MessageID+"/attachments/"+linked[0].ID, nil)
+			dlReq = dlReq.WithContext(contextWithIdentity(dlReq.Context(), &agentIdentityWrapper{&AgentTokenClaims{
+				Claims:    jwt.Claims{Subject: caller.ID},
+				ProjectID: caller.ProjectID,
+				Ancestry:  caller.Ancestry,
+			}}))
+			dlRR := httptest.NewRecorder()
+			srv.handleConversationRoutes(dlRR, dlReq)
+			assert.Equal(t, http.StatusNotFound, dlRR.Code)
+		})
+	}
 }
 
 func TestWriteAgentDMResult_IncludesAttachmentWarnings(t *testing.T) {

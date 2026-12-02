@@ -19,15 +19,19 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -156,4 +160,149 @@ func TestAgentMessages_NoAccessForbidden(t *testing.T) {
 		"/api/v1/agents/"+agentID+"/messages", nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code,
 		"user without any agent read policy should be forbidden")
+}
+
+func TestGetMessage_IncludesAttachments(t *testing.T) {
+	f := newRefFixture(t)
+	enableAttachmentArtifacts(t, f)
+	ctx := context.Background()
+
+	dm := seedDirectConversation(t, f.st, dmKeyFor(t, "user", f.ua.ID, "agent", f.aa.ID))
+	now := time.Now().UTC()
+
+	// 1. Message with both an artifact-backed attachment and a legacy WebChatStore attachment.
+	msgBoth := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      f.projA.ID,
+		Sender:         "agent:aa",
+		SenderID:       f.aa.ID,
+		Recipient:      "user:alice",
+		RecipientID:    f.ua.ID,
+		AgentID:        f.aa.ID,
+		Msg:            "see both attachments",
+		Type:           "instruction",
+		Channel:        "web",
+		ConversationID: dm.ID,
+		ThreadID:       dm.ExternalRef,
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      now,
+	}
+	require.NoError(t, f.st.CreateMessage(ctx, msgBoth))
+
+	const artBody = "artifact attachment payload"
+	sum := sha256.Sum256([]byte(artBody))
+	wantSHA := hex.EncodeToString(sum[:])
+
+	artAttID := f.uploadAs(t, f.ua, f.projA.ID, "report.txt", artBody)
+	require.NoError(t, f.srv.attachmentService().BindAttachment(ctx, artAttID, artifacts.PrincipalKindUser, f.ua.ID, msgBoth.ID, f.projA.ID))
+
+	legacyAtt := AttachmentMeta{
+		ID:         uuid.NewString(),
+		Filename:   "legacy.md",
+		MimeType:   "text/markdown",
+		Size:       14,
+		UploadedBy: f.aa.ID,
+		ProjectID:  f.projA.ID,
+		CreatedAt:  now,
+	}
+	require.NoError(t, f.srv.webChatStore.CreateAttachment(ctx, legacyAtt))
+	require.NoError(t, f.srv.webChatStore.LinkAttachmentToMessage(ctx, msgBoth.ID, legacyAtt.ID))
+
+	// Also link a legacy row with the same ID as the artifact-backed attachment
+	// to verify appendLegacyMessageAttachments deduplicates by ID and keeps the
+	// richer artifact-backed entry.
+	dupAtt := AttachmentMeta{
+		ID:         artAttID,
+		Filename:   "duplicate-should-be-skipped.txt",
+		MimeType:   "text/plain",
+		Size:       1,
+		UploadedBy: f.aa.ID,
+		ProjectID:  f.projA.ID,
+		CreatedAt:  now,
+	}
+	require.NoError(t, f.srv.webChatStore.CreateAttachment(ctx, dupAtt))
+	require.NoError(t, f.srv.webChatStore.LinkAttachmentToMessage(ctx, msgBoth.ID, dupAtt.ID))
+
+	// 2. Message without attachments.
+	msgPlain := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      f.projA.ID,
+		Sender:         "agent:aa",
+		SenderID:       f.aa.ID,
+		Recipient:      "user:alice",
+		RecipientID:    f.ua.ID,
+		AgentID:        f.aa.ID,
+		Msg:            "no attachments here",
+		Type:           "instruction",
+		Channel:        "web",
+		ConversationID: dm.ID,
+		ThreadID:       dm.ExternalRef,
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      now,
+	}
+	require.NoError(t, f.st.CreateMessage(ctx, msgPlain))
+
+	t.Run("with_artifact_and_legacy_attachments", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/messages/"+msgBoth.ID, nil)
+		req = req.WithContext(f.sessionContext(f.ua))
+		rec := httptest.NewRecorder()
+		f.srv.handleMessageRoutes(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var got store.Message
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		assert.Equal(t, msgBoth.ID, got.ID)
+		require.Len(t, got.Attachments, 2)
+
+		assert.Equal(t, artAttID, got.Attachments[0].ID)
+		assert.Equal(t, "report.txt", got.Attachments[0].Name)
+		assert.Equal(t, int64(len(artBody)), got.Attachments[0].Size)
+		assert.Equal(t, "text/plain", got.Attachments[0].ContentType)
+		assert.Equal(t, wantSHA, got.Attachments[0].SHA256)
+		assert.Equal(t, artifacts.FormatAttachmentRef(artAttID), got.Attachments[0].Ref)
+
+		assert.Equal(t, legacyAtt.ID, got.Attachments[1].ID)
+		assert.Equal(t, "legacy.md", got.Attachments[1].Name)
+		assert.Equal(t, int64(14), got.Attachments[1].Size)
+		assert.Equal(t, "text/markdown", got.Attachments[1].ContentType)
+		assert.Empty(t, got.Attachments[1].SHA256)
+		assert.Empty(t, got.Attachments[1].Ref)
+		assert.Equal(t, "legacy", got.Attachments[1].Source)
+
+		// Verify artifact attachment omits source and legacy attachment omits sha256 and ref.
+		var raw struct {
+			Attachments []map[string]any `json:"attachments"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		require.Len(t, raw.Attachments, 2)
+		_, hasArtSource := raw.Attachments[0]["source"]
+		assert.False(t, hasArtSource, "artifact attachment should omit source")
+		_, hasLegacySHA := raw.Attachments[1]["sha256"]
+		_, hasLegacyRef := raw.Attachments[1]["ref"]
+		assert.False(t, hasLegacySHA, "legacy attachment should omit sha256")
+		assert.False(t, hasLegacyRef, "legacy attachment should omit ref")
+		assert.Equal(t, "legacy", raw.Attachments[1]["source"])
+	})
+
+	t.Run("without_attachments", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/messages/"+msgPlain.ID, nil)
+		req = req.WithContext(f.sessionContext(f.ua))
+		rec := httptest.NewRecorder()
+		f.srv.handleMessageRoutes(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		assert.Equal(t, msgPlain.ID, raw["id"])
+		_, hasAttachments := raw["attachments"]
+		assert.False(t, hasAttachments, "attachments should be omitted when message has none")
+	})
+
+	t.Run("non_recipient_forbidden", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/messages/"+msgBoth.ID, nil)
+		req = req.WithContext(f.sessionContext(f.ub))
+		rec := httptest.NewRecorder()
+		f.srv.handleMessageRoutes(rec, req)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+	})
 }

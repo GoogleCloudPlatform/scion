@@ -63,6 +63,10 @@ func warnRemovedMode(source string) {
 // ptone/scion#8962): GET /api/v1/users/me/inbox/summary refuses agent
 // identities, and agents already have scion decisions and scion notifications.
 //
+// Deliberately absent: "message.get". Human-mode only (ptone/scion#3672):
+// GET /api/v1/messages/{id} requires a user identity and refuses agent tokens
+// (agents read messages via scion conversation get-message).
+//
 // Deliberately absent: "login". Human-mode only (ptone/scion#9744): top-level
 // alias for 'scion hub auth login', which performs interactive user OAuth.
 //

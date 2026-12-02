@@ -639,3 +639,78 @@ func TestConversationAttachments_PublishedAsDisplayAndSave(t *testing.T) {
 	err = runConversationGetMessage(&cobra.Command{}, []string{convID, msgID})
 	require.EqualError(t, err, "--include-published requires --save-attachments")
 }
+
+func TestSaveMessageAttachments_LegacyAttachmentSkipped(t *testing.T) {
+	const (
+		convID      = "conv-legacy-1"
+		msgID       = "msg-legacy-1"
+		artAttID    = "aaaaaaaa-2222-2222-2222-222222222222"
+		legacyAttID = "bbbbbbbb-3333-3333-3333-333333333333"
+		artBody     = "artifact content\n"
+	)
+
+	msg := &store.Message{
+		ID:             msgID,
+		ConversationID: convID,
+		Sender:         "agent:sender",
+		Recipient:      "agent:target",
+		Msg:            "check attachments",
+		Type:           "instruction",
+		CreatedAt:      time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC),
+		Attachments: []store.MessageAttachment{
+			{
+				ID:          artAttID,
+				Name:        "artifact.txt",
+				Size:        int64(len(artBody)),
+				ContentType: "text/plain",
+				SHA256:      strSHA256(artBody),
+				Ref:         artifacts.FormatAttachmentRef(artAttID),
+			},
+			{
+				ID:          legacyAttID,
+				Name:        "notes.md",
+				Size:        8,
+				ContentType: "text/markdown",
+				Source:      "legacy",
+			},
+		},
+	}
+
+	// Text display omits scion://attachment/ ref for legacy entry.
+	var textBuf bytes.Buffer
+	require.NoError(t, writeGetMessageText(context.Background(), nil, &textBuf, msg))
+	assert.Contains(t, textBuf.String(), "Attachment: artifact.txt (17 bytes, text/plain) scion://attachment/"+artAttID+"\n")
+	assert.Contains(t, textBuf.String(), "Attachment: notes.md (8 bytes, text/markdown)\n")
+	assert.NotContains(t, textBuf.String(), "scion://attachment/"+legacyAttID)
+
+	// --save-attachments skips the legacy entry with a warning and downloads the artifact entry.
+	var downloaded []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloaded = append(downloaded, r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/"+artAttID) {
+			_, _ = w.Write([]byte(artBody))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	var stderr bytes.Buffer
+	anns, err := saveMessageAttachments(context.Background(), client.Conversations(), &stderr, convID, msg, dir, nil, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/api/v1/conversations/" + convID + "/messages/" + msgID + "/attachments/" + artAttID}, downloaded)
+	assert.Contains(t, stderr.String(), "skipped notes.md: legacy attachment (not downloadable via --save-attachments)\n")
+	require.Len(t, anns, 2)
+	assert.Equal(t, filepath.Join(dir, "artifact.txt"), anns[0].SavedPath)
+	assert.Empty(t, anns[0].Skipped)
+	assert.Empty(t, anns[1].SavedPath)
+	assert.Equal(t, "legacy", anns[1].Skipped)
+
+	gotArt, err := os.ReadFile(filepath.Join(dir, "artifact.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, artBody, string(gotArt))
+}

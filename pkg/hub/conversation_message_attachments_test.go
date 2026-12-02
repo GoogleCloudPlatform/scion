@@ -70,7 +70,8 @@ func TestConversationMessageAttachment_GetMessagePayload(t *testing.T) {
 	artAttID := f.uploadAs(t, f.ua, f.projA.ID, "report.txt", body)
 	require.NoError(t, f.srv.attachmentService().BindAttachment(ctx, artAttID, artifacts.PrincipalKindUser, f.ua.ID, msg.ID, f.projA.ID))
 
-	// Also link a legacy AttachmentStore attachment to verify D5 excludes it.
+	// Also link a legacy AttachmentStore attachment to verify it is listed
+	// without sha256 or ref (ptone/scion#3672) while download remains D5-only.
 	legacyAtt := AttachmentMeta{
 		ID:         uuid.NewString(),
 		Filename:   "legacy.txt",
@@ -112,13 +113,20 @@ func TestConversationMessageAttachment_GetMessagePayload(t *testing.T) {
 
 	var got store.Message
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	require.Len(t, got.Attachments, 1, "only artifact-backed attachment should be listed (D5)")
+	require.Len(t, got.Attachments, 2, "both artifact-backed and legacy attachments should be listed")
 	assert.Equal(t, artAttID, got.Attachments[0].ID)
 	assert.Equal(t, "report.txt", got.Attachments[0].Name)
 	assert.Equal(t, int64(len(body)), got.Attachments[0].Size)
 	assert.Equal(t, "text/plain", got.Attachments[0].ContentType)
 	assert.Equal(t, wantSHA, got.Attachments[0].SHA256)
 	assert.Equal(t, artifacts.FormatAttachmentRef(artAttID), got.Attachments[0].Ref)
+	assert.Equal(t, legacyAtt.ID, got.Attachments[1].ID)
+	assert.Equal(t, "legacy.txt", got.Attachments[1].Name)
+	assert.Equal(t, int64(6), got.Attachments[1].Size)
+	assert.Equal(t, "text/plain", got.Attachments[1].ContentType)
+	assert.Empty(t, got.Attachments[1].SHA256)
+	assert.Empty(t, got.Attachments[1].Ref)
+	assert.Equal(t, "legacy", got.Attachments[1].Source)
 	assert.Empty(t, got.DeferredAttachments)
 
 	// Read deferred message as user ua: both Attachments and DeferredAttachments populated.
@@ -371,9 +379,9 @@ func TestConversationMessageAttachment_AgentE2E(t *testing.T) {
 }
 
 // TestConversationMessageAttachment_ListMessagesPayload validates Phase 2
-// (ptone/scion#9579, #9607): GET /api/v1/conversations/{id}/messages populates
-// attachments[] and deferredAttachments in one pass, enforces MayReadAttachments,
-// and omits legacy AttachmentStore attachments (D5).
+// (ptone/scion#9579, #9607, #3672): GET /api/v1/conversations/{id}/messages
+// populates attachments[] (artifact-backed and legacy) and deferredAttachments
+// in one pass, enforcing MayReadAttachments for artifact-backed entries.
 func TestConversationMessageAttachment_ListMessagesPayload(t *testing.T) {
 	f := newRefFixture(t)
 	enableAttachmentArtifacts(t, f)
@@ -425,7 +433,7 @@ func TestConversationMessageAttachment_ListMessagesPayload(t *testing.T) {
 	artAttID := f.uploadAs(t, f.ua, f.projA.ID, "summary.txt", deliveredBody)
 	require.NoError(t, f.srv.attachmentService().BindAttachment(ctx, artAttID, artifacts.PrincipalKindUser, f.ua.ID, deliveredMsg.ID, f.projA.ID))
 
-	// Link a legacy AttachmentStore row to verify D5 omits it on ListMessages too.
+	// Link a legacy AttachmentStore row to verify ListMessages lists it without sha256/ref.
 	legacyAtt := AttachmentMeta{
 		ID:         uuid.NewString(),
 		Filename:   "legacy-list.txt",
@@ -491,15 +499,22 @@ func TestConversationMessageAttachment_ListMessagesPayload(t *testing.T) {
 	assert.Empty(t, gotPlain.Attachments)
 	assert.Empty(t, gotPlain.DeferredAttachments)
 
-	// Delivered message has artifact-backed attachment only (legacy omitted) and no deferredAttachments.
+	// Delivered message has both artifact-backed and legacy attachments and no deferredAttachments.
 	gotDelivered := byID[deliveredMsg.ID]
-	require.Len(t, gotDelivered.Attachments, 1, "only artifact-backed attachment should be listed (D5)")
+	require.Len(t, gotDelivered.Attachments, 2, "both artifact-backed and legacy attachments should be listed")
 	assert.Equal(t, artAttID, gotDelivered.Attachments[0].ID)
 	assert.Equal(t, "summary.txt", gotDelivered.Attachments[0].Name)
 	assert.Equal(t, int64(len(deliveredBody)), gotDelivered.Attachments[0].Size)
 	assert.Equal(t, "text/plain", gotDelivered.Attachments[0].ContentType)
 	assert.Equal(t, wantDeliveredSHA, gotDelivered.Attachments[0].SHA256)
 	assert.Equal(t, artifacts.FormatAttachmentRef(artAttID), gotDelivered.Attachments[0].Ref)
+	assert.Equal(t, legacyAtt.ID, gotDelivered.Attachments[1].ID)
+	assert.Equal(t, "legacy-list.txt", gotDelivered.Attachments[1].Name)
+	assert.Equal(t, int64(11), gotDelivered.Attachments[1].Size)
+	assert.Equal(t, "text/plain", gotDelivered.Attachments[1].ContentType)
+	assert.Empty(t, gotDelivered.Attachments[1].SHA256)
+	assert.Empty(t, gotDelivered.Attachments[1].Ref)
+	assert.Equal(t, "legacy", gotDelivered.Attachments[1].Source)
 	assert.Empty(t, gotDelivered.DeferredAttachments)
 
 	// Deferred message carries BOTH attachments (original name) and deferredAttachments (reduced name).
