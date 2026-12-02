@@ -906,6 +906,18 @@ func TestAsyncStartDispatch_BindsLaunchRun(t *testing.T) {
 	}
 }
 
+// enableRunAttributionOnStore installs the atomic run_attribution writer on st
+// just like Server.reconcileUsageLedger does when tokenomics.usage_ledger is on.
+func enableRunAttributionOnStore(t *testing.T, st store.Store, hubID string) {
+	t.Helper()
+	type runAttrConfigurable interface {
+		SetRunAttributionConfig(cfg *store.RunAttributionConfig)
+	}
+	cfgStore, ok := st.(runAttrConfigurable)
+	require.True(t, ok, "store must support SetRunAttributionConfig")
+	cfgStore.SetRunAttributionConfig(&store.RunAttributionConfig{HubID: hubID})
+}
+
 // TestLifecycleEvents_SyncEchoFillsRunAttributionDigests verifies that a fenced
 // synchronous dispatch echo populates run_attribution.template_digest and
 // run_attribution.harness_config_digest from TemplateHash and
@@ -913,6 +925,7 @@ func TestAsyncStartDispatch_BindsLaunchRun(t *testing.T) {
 func TestLifecycleEvents_SyncEchoFillsRunAttributionDigests(t *testing.T) {
 	e := lcDefaultEcho
 	srv, _, projectID, _, counters, _ := lcEchoServer(t, &e)
+	enableRunAttributionOnStore(t, srv.store, srv.usageLedgerHubID())
 	id := lifecycleCreateAgent(t, srv, projectID, "lc-echo-digest-sync")
 	row := mustGetAgent(t, srv.store, id)
 
@@ -933,6 +946,8 @@ func TestLifecycleEvents_SyncEchoFillsRunAttributionDigests(t *testing.T) {
 func TestLifecycleEvents_AsyncEchoFillsRunAttributionDigests(t *testing.T) {
 	f := newEchoReportFixture(t, "lc-echo-digest-async")
 	ctx := context.Background()
+	_, err := f.raw.EnsureRunAttributionForAgent(ctx, f.agent.ID, "run-m", f.srv.usageLedgerHubID())
+	require.NoError(t, err)
 
 	// Simulate segments:prepare filling harness_build before the launch report arrives.
 	require.NoError(t, f.raw.SetRunAttributionHarnessBuildIfUnset(ctx, "run-m", "2.1.280+build_1"))
@@ -962,6 +977,7 @@ func TestLifecycleEvents_EchoDigestConflictPerFieldAndMetrics(t *testing.T) {
 	t.Run("sync", func(t *testing.T) {
 		e := lcDefaultEcho
 		srv, _, projectID, _, counters, _ := lcEchoServer(t, &e)
+		enableRunAttributionOnStore(t, srv.store, srv.usageLedgerHubID())
 		ctx := context.Background()
 		id := lifecycleCreateAgent(t, srv, projectID, "lc-echo-conflict-sync")
 		row := mustGetAgent(t, srv.store, id)
@@ -1017,6 +1033,8 @@ func TestLifecycleEvents_EchoDigestConflictPerFieldAndMetrics(t *testing.T) {
 	t.Run("launch_report", func(t *testing.T) {
 		f := newEchoReportFixture(t, "lc-echo-conflict-async")
 		ctx := context.Background()
+		_, err := f.raw.EnsureRunAttributionForAgent(ctx, f.agent.ID, "run-m", f.srv.usageLedgerHubID())
+		require.NoError(t, err)
 
 		existingTD := "sha256:existing-async-tpl"
 		require.NoError(t, f.raw.FillRunAttributionDigests(ctx, "run-m", store.RunAttributionDigestUpdate{
@@ -1049,6 +1067,7 @@ func TestLifecycleEvents_EchoFencingBlocksRunAttributionDigestFill(t *testing.T)
 	t.Run("sync_stale_run_and_broker", func(t *testing.T) {
 		e := lcDefaultEcho
 		srv, _, projectID, _, counters, _ := lcEchoServer(t, &e)
+		enableRunAttributionOnStore(t, srv.store, srv.usageLedgerHubID())
 		ctx := context.Background()
 		id := lifecycleCreateAgent(t, srv, projectID, "lc-echo-fence-sync")
 
@@ -1086,10 +1105,12 @@ func TestLifecycleEvents_EchoFencingBlocksRunAttributionDigestFill(t *testing.T)
 	t.Run("launch_report_stale_run_and_broker", func(t *testing.T) {
 		f := newEchoReportFixture(t, "lc-echo-fence-async")
 		ctx := context.Background()
+		_, err := f.raw.EnsureRunAttributionForAgent(ctx, f.agent.ID, "run-m", f.srv.usageLedgerHubID())
+		require.NoError(t, err)
 
 		// Create a second run_attribution row for a stale run.
 		staleRun := "run-stale-async"
-		_, err := f.raw.EnsureRunAttribution(ctx, &store.RunAttribution{
+		_, err = f.raw.EnsureRunAttribution(ctx, &store.RunAttribution{
 			RunID:     staleRun,
 			HubID:     "hub-test",
 			ProjectID: f.agent.ProjectID,
