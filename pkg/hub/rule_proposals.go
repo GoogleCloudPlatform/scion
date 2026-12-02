@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
@@ -99,10 +100,6 @@ type ruleProposalContentEnvelope struct {
 
 type ruleProposalEnablePayload struct {
 	Enabled bool `json:"enabled"`
-}
-
-type ruleProposalDeletePayload struct {
-	Action string `json:"action"`
 }
 
 type triggerCanonicalAction struct {
@@ -904,7 +901,297 @@ func extractProposalEnvelope(proposal *store.RuleProposal) (base *ruleProposalBa
 	return env.Base, env.Payload, nil
 }
 
-func renderRuleProposalCardText(proposal *store.RuleProposal, proposerLabel string, proposerDeleted bool, targetTr *store.Trigger, governsProposer bool, governsReason string) (question, intro string) {
+// agentAuthoringFlipOutcome reports whether a trigger write path may proceed
+// directly or was already handled (proposed, refused, or errored) by the
+// single agentAuthoringFlip gate.
+type agentAuthoringFlipOutcome int
+
+const (
+	agentAuthoringFlipDirect agentAuthoringFlipOutcome = iota
+	agentAuthoringFlipHandled
+)
+
+// agentAuthoringFlipRequest describes a trigger-mutating operation evaluated
+// by the single (*Server).agentAuthoringFlip gate (ptone/scion#10465, design
+// §3.5–§3.7, §7.5).
+type agentAuthoringFlipRequest struct {
+	Verb               string // store.RuleProposalVerb{Create,Update,Enable,Delete}
+	Target             *store.Trigger
+	RawPayload         []byte
+	MatchRules         []store.TriggerMatchRule
+	ActionSpecs        []TriggerActionSpec
+	Notify             *TriggerNotifySpec
+	CreateReq          *CreateTriggerRequest
+	UpdateReq          *UpdateTriggerRequest
+	EnableTarget       *bool
+	RequireCreateCheck bool
+	DeferredDirectAuth bool
+	RefuseIfNotDirect  bool
+	RefuseField        string
+	RefuseMessage      string
+}
+
+// agentAuthoringFlip is the SINGLE structural gate every trigger write path in
+// pkg/hub passes through (enforced by hack/checktriggerflip). When
+// hub.rule_proposals is off or the caller is not an agent, it returns
+// agentAuthoringFlipDirect immediately. When hub.rule_proposals is on and the
+// caller is an agent:
+//   - For create (and webhook-endpoint defaultTrigger): classifies via
+//     classifyTriggerKeepDirect. If keep_direct holds, enforces deferred
+//     direct-authoring checks (when requested) and returns Direct. Otherwise,
+//     either refuses with 400 validation_error (RefuseIfNotDirect) or submits
+//     a pending 202 proposal.
+//   - For update: agents cannot directly PATCH triggers; submits a 202 proposal
+//     (or refuses if RefuseIfNotDirect is set).
+//   - For pause/resume/delete: checks agentHoldsScheduledRow &&
+//     classifyStoredTriggerKeepDirect. If keep_direct holds, enforces deferred
+//     direct-authoring checks (for resume) and returns Direct. Otherwise,
+//     refuses (RefuseIfNotDirect) or validates status and submits a 202 proposal.
+//
+// isRuleProposalAgentCaller reports whether ctx carries an agent identity
+// (either a direct AgentIdentity or a DelegatedAgentIdentity).
+func isRuleProposalAgentCaller(ctx context.Context) bool {
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil || isNilIdentity(identity) {
+		return false
+	}
+	return identity.Type() == "agent" || isDelegatedAgentIdentity(identity)
+}
+
+func (s *Server) agentAuthoringFlip(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID string,
+	req agentAuthoringFlipRequest,
+) agentAuthoringFlipOutcome {
+	ctx := r.Context()
+	if !s.ruleProposalsEnabled() || !isRuleProposalAgentCaller(ctx) {
+		return agentAuthoringFlipDirect
+	}
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil || isNilIdentity(identity) {
+		Unauthorized(w)
+		return agentAuthoringFlipHandled
+	}
+
+	refuse := func() agentAuthoringFlipOutcome {
+		msg := req.RefuseMessage
+		if msg == "" {
+			msg = "submit the trigger as a proposal via POST /triggers"
+		}
+		var details map[string]any
+		if req.RefuseField != "" {
+			details = map[string]any{"field": req.RefuseField}
+		}
+		ValidationError(w, msg, details)
+		return agentAuthoringFlipHandled
+	}
+
+	switch req.Verb {
+	case store.RuleProposalVerbCreate:
+		actionSpecs := req.ActionSpecs
+		matchRules := req.MatchRules
+		notify := req.Notify
+		if req.CreateReq != nil {
+			var scalarAction *TriggerActionSpec
+			if !isZeroTriggerActionSpec(req.CreateReq.Action) {
+				scalarAction = &req.CreateReq.Action
+			}
+			var ok bool
+			actionSpecs, _, ok = resolveRequestTriggerActions(w, scalarAction, req.CreateReq.Actions, true)
+			if !ok {
+				return agentAuthoringFlipHandled
+			}
+			matchRules = extractMatchRulesForClassify(req.CreateReq.Match)
+			notify = req.CreateReq.Notify
+		}
+		if s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, actionSpecs, notify) {
+			if req.DeferredDirectAuth {
+				if !checkAgentAuthoringFloor(w, r) {
+					return agentAuthoringFlipHandled
+				}
+				if !authorizeDeferredAuthoringCredential(w, r) {
+					return agentAuthoringFlipHandled
+				}
+			}
+			return agentAuthoringFlipDirect
+		}
+		if req.RefuseIfNotDirect {
+			return refuse()
+		}
+		if _, err := s.store.GetProject(ctx, projectID); err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				NotFound(w, "Project")
+				return agentAuthoringFlipHandled
+			}
+			writeErrorFromErr(w, err, "")
+			return agentAuthoringFlipHandled
+		}
+		if req.RequireCreateCheck && req.CreateReq != nil {
+			if !s.validateTriggerCreateProposalSubmission(w, r, req.CreateReq) {
+				return agentAuthoringFlipHandled
+			}
+		}
+		s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbCreate, nil, req.RawPayload)
+		return agentAuthoringFlipHandled
+
+	case store.RuleProposalVerbUpdate:
+		if req.RefuseIfNotDirect {
+			return refuse()
+		}
+		if req.UpdateReq != nil {
+			if !s.validateTriggerUpdateProposalSubmission(w, r, req.Target, req.UpdateReq) {
+				return agentAuthoringFlipHandled
+			}
+		}
+		s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbUpdate, req.Target, req.RawPayload)
+		return agentAuthoringFlipHandled
+
+	case store.RuleProposalVerbEnable:
+		if req.Target != nil &&
+			s.agentHoldsScheduledRow(identity, req.Target.InitiatorAttribution) &&
+			s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, req.Target) {
+			if req.DeferredDirectAuth {
+				if !checkAgentAuthoringFloor(w, r) {
+					return agentAuthoringFlipHandled
+				}
+				if !authorizeDeferredAuthoringCredential(w, r) {
+					return agentAuthoringFlipHandled
+				}
+			}
+			return agentAuthoringFlipDirect
+		}
+		if req.RefuseIfNotDirect {
+			return refuse()
+		}
+		if req.Target != nil && req.EnableTarget != nil {
+			if *req.EnableTarget && req.Target.Status != store.TriggerStatusPaused {
+				ValidationError(w, "only paused triggers can be resumed", nil)
+				return agentAuthoringFlipHandled
+			}
+			if !*req.EnableTarget && req.Target.Status != store.TriggerStatusActive {
+				ValidationError(w, "only active triggers can be paused", nil)
+				return agentAuthoringFlipHandled
+			}
+		}
+		s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbEnable, req.Target, req.RawPayload)
+		return agentAuthoringFlipHandled
+
+	case store.RuleProposalVerbDelete:
+		if req.Target != nil &&
+			s.agentHoldsScheduledRow(identity, req.Target.InitiatorAttribution) &&
+			s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, req.Target) {
+			return agentAuthoringFlipDirect
+		}
+		if req.RefuseIfNotDirect {
+			return refuse()
+		}
+		s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbDelete, req.Target, req.RawPayload)
+		return agentAuthoringFlipHandled
+
+	default:
+		return refuse()
+	}
+}
+
+// redactExecActionMapForDisplay applies the same agent.attach redaction used
+// by live trigger read paths (newExecRevealer / redactExecPayload) to a
+// decoded trigger action object for display only. Returns true if the map was
+// modified.
+func (s *Server) redactExecActionMapForDisplay(ctx context.Context, projectID string, actionMap map[string]any, revealer *execRevealer) bool {
+	if actionMap == nil {
+		return false
+	}
+	t, _ := actionMap["type"].(string)
+	if strings.TrimSpace(t) != store.TriggerActionExec {
+		return false
+	}
+	targetID := ""
+	if rawID, ok := actionMap["agentId"].(string); ok && strings.TrimSpace(rawID) != "" {
+		targetID = strings.TrimSpace(rawID)
+	} else if rawName, ok := actionMap["agentName"].(string); ok && strings.TrimSpace(rawName) != "" && s != nil && s.store != nil {
+		if ag, err := s.store.GetAgentBySlug(ctx, projectID, strings.TrimSpace(rawName)); err == nil && ag != nil && ag.DeletedAt.IsZero() {
+			targetID = ag.ID
+		}
+	}
+	if revealer != nil && targetID != "" && revealer.reveals(targetID) {
+		return false
+	}
+	// Caller does not hold live agent.attach on the target (or target could not
+	// be resolved): redact command argv, matching redactExecPayload semantics.
+	var argv []string
+	if rawCmd, ok := actionMap["command"].([]any); ok {
+		argv = make([]string, 0, len(rawCmd))
+		for _, elem := range rawCmd {
+			if sv, ok := elem.(string); ok {
+				argv = append(argv, sv)
+			}
+		}
+	}
+	delete(actionMap, "command")
+	actionMap["commandRedacted"] = true
+	if len(argv) > 0 {
+		actionMap["argc"] = len(argv)
+		actionMap["commandSha256"] = agentcontrol.ExecArgvDigest(argv)
+	}
+	return true
+}
+
+// redactTriggerPayloadMapForDisplay redacts exec argv in a decoded create or
+// update trigger request map for display. Returns true if any action changed.
+func (s *Server) redactTriggerPayloadMapForDisplay(ctx context.Context, projectID string, payload map[string]any, revealer *execRevealer) bool {
+	if payload == nil {
+		return false
+	}
+	changed := false
+	if act, ok := payload["action"].(map[string]any); ok {
+		if s.redactExecActionMapForDisplay(ctx, projectID, act, revealer) {
+			changed = true
+		}
+	}
+	if acts, ok := payload["actions"].([]any); ok {
+		for _, elem := range acts {
+			if act, ok := elem.(map[string]any); ok {
+				if s.redactExecActionMapForDisplay(ctx, projectID, act, revealer) {
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// redactProposalContentForDisplay returns proposal.Content with exec action
+// command argv redacted when revealer does not hold live agent.attach on the
+// target. Stored bytes and content_digest are never mutated; when no exec
+// action needs redaction, content is returned verbatim.
+func (s *Server) redactProposalContentForDisplay(ctx context.Context, projectID, verb, content string, revealer *execRevealer) string {
+	if verb != store.RuleProposalVerbCreate && verb != store.RuleProposalVerbUpdate {
+		return content
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(content), &root); err != nil {
+		return content
+	}
+	var changed bool
+	if verb == store.RuleProposalVerbCreate {
+		changed = s.redactTriggerPayloadMapForDisplay(ctx, projectID, root, revealer)
+	} else {
+		if payload, ok := root["payload"].(map[string]any); ok {
+			changed = s.redactTriggerPayloadMapForDisplay(ctx, projectID, payload, revealer)
+		}
+	}
+	if !changed {
+		return content
+	}
+	b, err := json.Marshal(root)
+	if err != nil {
+		return content
+	}
+	return string(b)
+}
+
+func renderRuleProposalCardText(proposal *store.RuleProposal, displayContent, proposerLabel string, proposerDeleted bool, targetTr *store.Trigger, governsProposer bool, governsReason string) (question, intro string) {
 	who := proposerLabel
 	if proposerDeleted {
 		who = proposerLabel + " (proposer deleted)"
@@ -927,9 +1214,9 @@ func renderRuleProposalCardText(proposal *store.RuleProposal, proposerLabel stri
 	if governsProposer {
 		fmt.Fprintf(&b, "WARNING: %s\n", governsReason)
 	}
-	// Render directly from stored bytes.
+	// Render directly from stored bytes (with exec argv redacted for shared card display).
 	b.WriteString("\nStored proposal payload:\n```json\n")
-	b.WriteString(proposal.Content)
+	b.WriteString(displayContent)
 	b.WriteString("\n```")
 	return question, b.String()
 }
@@ -960,13 +1247,19 @@ func (s *Server) buildRuleProposalView(ctx context.Context, proposal *store.Rule
 		baseTargetDigest = base.TargetDigest
 	}
 
+	revealer := s.newExecRevealer(ctx)
+	displayContent := s.redactProposalContentForDisplay(ctx, proposal.ProjectID, proposal.Verb, proposal.Content, revealer)
+
 	governs, governsReason := detectProposalGovernsProposer(targetTr, proposal.Verb, proposal.ProposerPrincipalID, rawPayload)
-	question, _ := renderRuleProposalCardText(proposal, proposerLabel, proposerDeleted, targetTr, governs, governsReason)
+	question, _ := renderRuleProposalCardText(proposal, displayContent, proposerLabel, proposerDeleted, targetTr, governs, governsReason)
 
 	var diff *RuleProposalDiffView
 	if targetTr != nil && (proposal.Verb == store.RuleProposalVerbUpdate || proposal.Verb == store.RuleProposalVerbEnable) {
 		after := map[string]any{}
 		_ = json.Unmarshal(rawPayload, &after)
+		if proposal.Verb == store.RuleProposalVerbUpdate {
+			s.redactTriggerPayloadMapForDisplay(ctx, proposal.ProjectID, after, revealer)
+		}
 		diff = &RuleProposalDiffView{
 			TargetName:   targetTr.Name,
 			TargetStatus: targetTr.Status,
@@ -988,7 +1281,7 @@ func (s *Server) buildRuleProposalView(ctx context.Context, proposal *store.Rule
 		BaseRevision:          proposal.BaseRevision,
 		BaseTargetDigest:      baseTargetDigest,
 		Verb:                  proposal.Verb,
-		Content:               proposal.Content,
+		Content:               displayContent,
 		ContentDigest:         proposal.ContentDigest,
 		ProposerPrincipalKind: proposal.ProposerPrincipalKind,
 		ProposerPrincipalID:   proposal.ProposerPrincipalID,
@@ -1008,6 +1301,8 @@ func (s *Server) buildRuleProposalView(ctx context.Context, proposal *store.Rule
 		GovernsProposerReason: governsReason,
 	}
 }
+
+var errTooManyPendingRuleProposals = errors.New("too many pending rule proposals")
 
 // submitTriggerRuleProposal stores a pending rule_proposal and creates its
 // linked decision card in one transaction, returning 202 Accepted.
@@ -1082,17 +1377,6 @@ func (s *Server) submitTriggerRuleProposal(
 	}
 
 	cfg := s.ruleProposalsConfig(ctx)
-	pendingCount, err := s.store.CountPendingRuleProposalsByProposer(ctx, projectID, proposerID)
-	if err != nil {
-		writeErrorFromErr(w, err, "")
-		return false
-	}
-	if pendingCount >= cfg.MaxPendingPerAgent {
-		writeError(w, http.StatusConflict, ErrCodeTooManyPendingProposals,
-			fmt.Sprintf("agent has reached the maximum of %d pending rule proposals in this project", cfg.MaxPendingPerAgent),
-			map[string]any{"limit": cfg.MaxPendingPerAgent})
-		return false
-	}
 
 	proposerName := proposerID
 	if ag, gerr := s.store.GetAgent(ctx, proposerID); gerr == nil && ag != nil {
@@ -1120,7 +1404,10 @@ func (s *Server) submitTriggerRuleProposal(
 	}
 
 	governs, governsReason := detectProposalGovernsProposer(targetTr, verb, proposerID, rawPayload)
-	question, intro := renderRuleProposalCardText(proposal, proposerName, false, targetTr, governs, governsReason)
+	// R5: shared decision cards always redact exec argv (callers with live
+	// agent.attach can inspect full argv via GET /rule-proposals/{id}).
+	cardContent := s.redactProposalContentForDisplay(ctx, projectID, verb, proposal.Content, s.noExecRevealer(ctx))
+	question, intro := renderRuleProposalCardText(proposal, cardContent, proposerName, false, targetTr, governs, governsReason)
 	decKey := ruleProposalDecisionKey(proposalID)
 	normalizedDecs, err := messages.NormalizeDecisions("decisions", []messages.DecisionInput{{
 		ID:       decKey,
@@ -1137,7 +1424,20 @@ func (s *Server) submitTriggerRuleProposal(
 
 	var decisionRowID string
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
+		// O2: enforce per-agent pending cap inside the creating tx under a lock.
+		if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
+			return lErr
+		}
+		pendingCount, cErr := tx.CountPendingRuleProposalsByProposer(ctx, projectID, proposerID)
+		if cErr != nil {
+			return cErr
+		}
+		if pendingCount >= cfg.MaxPendingPerAgent {
+			return errTooManyPendingRuleProposals
+		}
 		// Create linked decision card if proposerID is a valid UUID (standard agent ID).
+		// O3: if the agent hit the pending-decisions cap, refuse the submission
+		// with 409 rather than storing a card-less proposal.
 		if _, parseErr := uuid.Parse(proposerID); parseErr == nil {
 			msg := &store.Message{
 				ID:        api.NewUUID(),
@@ -1158,12 +1458,9 @@ func (s *Server) submitTriggerRuleProposal(
 				Decisions:      normalizedDecs,
 			})
 			if derr != nil {
-				// Best-effort if agent hit the separate 50-pending decisions cap;
-				// do not fail proposal storage when decision prompt creation is refused.
-				if !errors.Is(derr, store.ErrTooManyPendingDecisions) {
-					return derr
-				}
-			} else if res != nil && len(res.Decisions) > 0 {
+				return derr
+			}
+			if res != nil && len(res.Decisions) > 0 {
 				decisionRowID = res.Decisions[0].RowID
 				proposal.DecisionRef = &decisionRowID
 			}
@@ -1171,7 +1468,17 @@ func (s *Server) submitTriggerRuleProposal(
 		return tx.CreateRuleProposal(ctx, proposal)
 	})
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		switch {
+		case errors.Is(err, errTooManyPendingRuleProposals):
+			writeError(w, http.StatusConflict, ErrCodeTooManyPendingProposals,
+				fmt.Sprintf("agent has reached the maximum of %d pending rule proposals in this project", cfg.MaxPendingPerAgent),
+				map[string]any{"limit": cfg.MaxPendingPerAgent})
+		case errors.Is(err, store.ErrTooManyPendingDecisions):
+			writeError(w, http.StatusConflict, ErrCodeTooManyPendingProposals,
+				"agent has reached the maximum number of pending decision cards; resolve existing cards before submitting new proposals", nil)
+		default:
+			writeErrorFromErr(w, err, "")
+		}
 		return false
 	}
 

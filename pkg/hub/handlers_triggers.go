@@ -601,7 +601,7 @@ func (s *Server) handleTriggers(w http.ResponseWriter, r *http.Request, projectI
 		// baseline authoring floor and deferred-credential checks to the direct
 		// carve-out branch inside createTrigger/resumeTrigger so readonly and
 		// delegated agents can submit proposals (design §7.3 Q5, §3.7).
-		deferAgentAuthoringChecks := s.ruleProposalsEnabled() && isTriggerAgentCaller(r.Context())
+		deferAgentAuthoringChecks := s.ruleProposalsEnabled() && isRuleProposalAgentCaller(r.Context())
 		if authoring && !deferAgentAuthoringChecks && !checkAgentAuthoringFloor(w, r) {
 			return
 		}
@@ -901,6 +901,26 @@ func readTriggerRequestJSON(w http.ResponseWriter, r *http.Request, v any) bool 
 	return true
 }
 
+// triggerAuditCause optionally attaches proposal/decision provenance to
+// trigger mutation audits emitted during rule-proposal approval.
+type triggerAuditCause struct {
+	ProposalID  string
+	DecisionRef string
+}
+
+// triggerTxHooks lets rule-proposal approval reuse the exact trigger authoring
+// cores (create/update/pause/resume/delete) while wrapping proposal-specific
+// in-tx checks (approver permission re-check, pending/expiry/digest, base
+// revision + target projection digest), atomic single-use CAS transition, and
+// proposal audit inside the same database transaction.
+type triggerTxHooks struct {
+	beforeTx    func(ctx context.Context)
+	beforeWrite func(tx store.Store) error
+	afterWrite  func(tx store.Store, triggerID string) error
+	handleTxErr func(w http.ResponseWriter, err error) bool
+	auditCause  *triggerAuditCause
+}
+
 func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID string) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
@@ -909,85 +929,92 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
-	var req CreateTriggerRequest
-	rawBody, ok := readRawTriggerRequestJSON(w, r, &req)
+	var (
+		req     CreateTriggerRequest
+		rawBody []byte
+	)
+	if s.ruleProposalsEnabled() && isRuleProposalAgentCaller(ctx) {
+		var ok bool
+		rawBody, ok = readRawTriggerRequestJSON(w, r, &req)
+		if !ok {
+			return
+		}
+	} else {
+		if !readTriggerRequestJSON(w, r, &req) {
+			return
+		}
+	}
+
+	tr, ok := s.createTriggerCore(w, r, projectID, &req, rawBody, nil)
 	if !ok {
 		return
 	}
 
+	setTriggerETag(w, tr.AuthorizationRevision)
+	writeJSON(w, http.StatusCreated, buildTriggerResponse(s.newExecRevealer(ctx), *tr))
+}
+
+func (s *Server) createTriggerCore(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID string,
+	req *CreateTriggerRequest,
+	rawBody []byte,
+	hooks *triggerTxHooks,
+) (*store.Trigger, bool) {
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil {
+		Unauthorized(w)
+		return nil, false
+	}
+
 	// Agent rule proposals flip (ptone/scion#10465, design §3.5–§3.7, §7):
-	// When hub.rule_proposals is enabled, an agent principal's create becomes
-	// a pending proposal UNLESS the fail-closed keep_direct carve-out applies
-	// (non-delegated agent, CEL-only match rules, all actions message-to-self).
-	// rule.author_direct is intentionally not honoured in this slice.
-	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
-		var scalarAction *TriggerActionSpec
-		if !isZeroTriggerActionSpec(req.Action) {
-			scalarAction = &req.Action
-		}
-		actionSpecs, _, ok := resolveRequestTriggerActions(w, scalarAction, req.Actions, true)
-		if !ok {
-			return
-		}
-		matchRules := extractMatchRulesForClassify(req.Match)
-		if !s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, actionSpecs, req.Notify) {
-			if _, err := s.store.GetProject(ctx, projectID); err != nil {
-				if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-					NotFound(w, "Project")
-					return
-				}
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			if !s.validateTriggerCreateProposalSubmission(w, r, &req) {
-				return
-			}
-			s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbCreate, nil, rawBody)
-			return
-		}
-		// keep_direct carve-out: enforce the deferred direct-authoring checks.
-		if !checkAgentAuthoringFloor(w, r) {
-			return
-		}
-		if !authorizeDeferredAuthoringCredential(w, r) {
-			return
-		}
+	// Every create path passes through the single agentAuthoringFlip gate.
+	if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+		Verb:               store.RuleProposalVerbCreate,
+		RawPayload:         rawBody,
+		CreateReq:          req,
+		RequireCreateCheck: true,
+		DeferredDirectAuth: true,
+	}) == agentAuthoringFlipHandled {
+		return nil, false
 	}
 
 	name, err := validateTriggerName(req.Name)
 	if err != nil {
 		ValidationError(w, err.Error(), nil)
-		return
+		return nil, false
 	}
 	if err := validateTriggerResourceDescription(req.Description, maxTriggerDescriptionLen); err != nil {
 		ValidationError(w, err.Error(), nil)
-		return
+		return nil, false
 	}
 
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 			NotFound(w, "Project")
-			return
+			return nil, false
 		}
 		writeErrorFromErr(w, err, "")
-		return
+		return nil, false
 	}
 
 	sourceKind := strings.TrimSpace(req.Source.Kind)
 	sourcePolicy, ok := trigger.LookupSourceKind(sourceKind)
 	if !ok || !sourcePolicy.AuthoringSupported {
 		unsupportedTriggerSourceKindError(w, sourceKind)
-		return
+		return nil, false
 	}
 	if !s.sourceKindPolicyEnabled(ctx, sourcePolicy) {
 		writeError(w, http.StatusBadRequest, ErrCodeExperimentDisabled,
 			sourcePolicy.ExperimentDisabledMessage(sourceKind), nil)
-		return
+		return nil, false
 	}
 	if reg, hasReg := LookupTriggerSourceHub(sourceKind); hasReg && reg.Authoring != nil && reg.Authoring.ValidateCreate != nil {
 		if !reg.Authoring.ValidateCreate(w, r, s, req.Source.ID) {
-			return
+			return nil, false
 		}
 	}
 
@@ -998,20 +1025,20 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 		explicitScalarDialect: explicitMatchDialect,
 	})
 	if !ok {
-		return
+		return nil, false
 	}
 	var matchForm string
 	if req.Match != nil && len(req.Match.Form) > 0 {
 		matchForm, err = validateTriggerMatchForm(req.Match.Form)
 		if err != nil {
 			ValidationError(w, err.Error(), nil)
-			return
+			return nil, false
 		}
 	}
 	explicitSubjectDialect := req.Subject != nil && strings.TrimSpace(req.Subject.Dialect) != ""
 	subjectDialect, subjectRule, subjectMode, coalesceSeconds, ok := s.writeAndValidateTriggerSubject(w, ctx, req.Subject, explicitSubjectDialect)
 	if !ok {
-		return
+		return nil, false
 	}
 
 	var resolvedSourceID string
@@ -1020,7 +1047,7 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 		var ok bool
 		ep, ok = s.resolveTriggerWebhookSource(w, r, projectID, req.Source.ID)
 		if !ok {
-			return
+			return nil, false
 		}
 		resolvedSourceID = ep.ID
 	} else {
@@ -1028,18 +1055,18 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 		if !hasReg || reg.Authoring == nil || reg.Authoring.AuthorizeCreate == nil {
 			slog.ErrorContext(ctx, "trigger source kind missing required AuthorizeCreate hook", "source_kind", sourceKind)
 			InternalError(w)
-			return
+			return nil, false
 		}
 		var ok bool
 		resolvedSourceID, ok = reg.Authoring.AuthorizeCreate(w, r, s, project, req.Source.ID)
 		if !ok {
-			return
+			return nil, false
 		}
 	}
 
 	ceiling, prov, ok := s.triggerRevisionAuthorityCeiling(w, r, projectID, ActionCreate)
 	if !ok {
-		return
+		return nil, false
 	}
 
 	var scalarAction *TriggerActionSpec
@@ -1048,22 +1075,22 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 	actionSpecs, _, ok := resolveRequestTriggerActions(w, scalarAction, req.Actions, true)
 	if !ok {
-		return
+		return nil, false
 	}
 	if !authorizeTriggerReuseSubject(w, subjectMode, actionSpecsHasType(actionSpecs, store.TriggerActionDispatchAgent), ceiling, prov) {
-		return
+		return nil, false
 	}
 	actions, _, ok := s.authorizeTriggerActionSpecs(w, r, projectID, "", sourceKind, ep, matchTypes, subjectMode, actionSpecs, ceiling, prov)
 	if !ok {
-		return
+		return nil, false
 	}
 	if err := validateTriggerLimits(actionsHasType(actions, store.TriggerActionDispatchAgent), req.MaxFiresPerMinute, req.MaxConcurrentDispatches); err != nil {
 		ValidationError(w, err.Error(), nil)
-		return
+		return nil, false
 	}
 	notifyPolicy, ok := s.authorizeTriggerNotifyAuthoring(w, r, projectID, sourceKind, req.Notify)
 	if !ok {
-		return
+		return nil, false
 	}
 
 	tr := store.Trigger{
@@ -1090,8 +1117,17 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 		AuthorityCeiling:        ceiling,
 	}
 
+	if hooks != nil && hooks.beforeTx != nil {
+		hooks.beforeTx(ctx)
+	}
+
 	fp := fixturePrincipalFromContext(ctx)
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
+		if hooks != nil && hooks.beforeWrite != nil {
+			if bErr := hooks.beforeWrite(tx); bErr != nil {
+				return bErr
+			}
+		}
 		if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
 			return lErr
 		}
@@ -1127,11 +1163,22 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 				return capErr
 			}
 		}
-		return tx.CreateTrigger(ctx, &tr)
+		if cErr := tx.CreateTrigger(ctx, &tr); cErr != nil {
+			return cErr
+		}
+		if hooks != nil && hooks.afterWrite != nil {
+			if aErr := hooks.afterWrite(tx, tr.ID); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
 	})
 	if err != nil {
+		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+			return nil, false
+		}
 		if writeFixtureRootError(w, err) {
-			return
+			return nil, false
 		}
 		switch {
 		case errors.Is(err, errTriggerWebhookSourceNotFound):
@@ -1157,11 +1204,10 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 		default:
 			writeErrorFromErr(w, err, "")
 		}
-		return
+		return nil, false
 	}
 
-	setTriggerETag(w, tr.AuthorizationRevision)
-	writeJSON(w, http.StatusCreated, buildTriggerResponse(s.newExecRevealer(ctx), tr))
+	return &tr, true
 }
 
 func (s *Server) listTriggerDialects(w http.ResponseWriter, r *http.Request, projectID string) {
@@ -1298,17 +1344,24 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !ok {
 		return
 	}
-	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
+	if s.ruleProposalsEnabled() && isRuleProposalAgentCaller(ctx) {
+		// R2: proposals require read access to the target (same 403/404 as GET).
+		if !s.authorizeTriggerRow(w, r, projectID, ActionRead, triggerRowOf(tr)) {
+			return
+		}
 		var req UpdateTriggerRequest
 		rawBody, ok := readRawTriggerRequestJSON(w, r, &req)
 		if !ok {
 			return
 		}
-		if !s.validateTriggerUpdateProposalSubmission(w, r, tr, &req) {
+		if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+			Verb:       store.RuleProposalVerbUpdate,
+			Target:     tr,
+			RawPayload: rawBody,
+			UpdateReq:  &req,
+		}) == agentAuthoringFlipHandled {
 			return
 		}
-		s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbUpdate, tr, rawBody)
-		return
 	}
 	if !s.authorizeTriggerRow(w, r, projectID, ActionUpdate, triggerEditRowOf(tr)) {
 		return
@@ -1337,11 +1390,43 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
+	updated, ok := s.updateTriggerCore(w, r, projectID, tr, &req, tr.AuthorizationRevision, tr.AuthorizationRevision != 0, nil)
+	if !ok {
+		return
+	}
+
+	setTriggerETag(w, updated.AuthorizationRevision)
+	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *updated))
+}
+
+func (s *Server) updateTriggerCore(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID string,
+	tr *store.Trigger,
+	req *UpdateTriggerRequest,
+	prevRevision int,
+	prevRevisionKnown bool,
+	hooks *triggerTxHooks,
+) (*store.Trigger, bool) {
+	ctx := r.Context()
+	// Defense-in-depth structural gate: every UpdateTrigger sink passes through
+	// agentAuthoringFlip (no-op for user callers and flag-off; refuses any
+	// un-flipped flag-on agent caller).
+	if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+		Verb:              store.RuleProposalVerbUpdate,
+		Target:            tr,
+		RefuseIfNotDirect: true,
+		RefuseField:       "trigger",
+		RefuseMessage:     "submit trigger updates as a proposal via PATCH /triggers/{id}",
+	}) == agentAuthoringFlipHandled {
+		return nil, false
+	}
+
+	triggerID := tr.ID
 	oldSourceID := tr.SourceID
 	oldSourceKind := tr.SourceKind
 	oldActions, oldActionsErr := triggerActions(*tr)
-	prevRevision := tr.AuthorizationRevision
-	prevRevisionKnown := tr.AuthorizationRevision != 0
 
 	var fields store.TriggerFieldMask
 	changesFutureDispatch := false
@@ -1351,7 +1436,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		name, err := validateTriggerName(*req.Name)
 		if err != nil {
 			ValidationError(w, err.Error(), nil)
-			return
+			return nil, false
 		}
 		tr.Name = name
 		fields.Name = true
@@ -1359,7 +1444,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if req.Description != nil {
 		if err := validateTriggerResourceDescription(*req.Description, maxTriggerDescriptionLen); err != nil {
 			ValidationError(w, err.Error(), nil)
-			return
+			return nil, false
 		}
 		tr.Description = *req.Description
 		fields.Description = true
@@ -1369,7 +1454,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		if sourceKind == store.TriggerSourceKindWebhook {
 			ep, ok := s.resolveTriggerWebhookSource(w, r, projectID, req.Source.ID)
 			if !ok {
-				return
+				return nil, false
 			}
 			resolvedEP = ep
 			tr.SourceKind = store.TriggerSourceKindWebhook
@@ -1378,23 +1463,23 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			sourcePolicy, ok := trigger.LookupSourceKind(sourceKind)
 			if !ok || !sourcePolicy.AuthoringSupported {
 				unsupportedTriggerSourceKindError(w, sourceKind)
-				return
+				return nil, false
 			}
 			if !s.sourceKindPolicyEnabled(ctx, sourcePolicy) {
 				writeError(w, http.StatusBadRequest, ErrCodeExperimentDisabled,
 					sourcePolicy.ExperimentDisabledMessage(sourceKind), nil)
-				return
+				return nil, false
 			}
 			matchTypesProvided := req.Match != nil && req.Match.Types != nil && len(*req.Match.Types) > 0
 			reg, hasReg := LookupTriggerSourceHub(sourceKind)
 			if !hasReg || reg.Authoring == nil || reg.Authoring.ValidateAndAuthorizeUpdate == nil {
 				slog.ErrorContext(ctx, "trigger source kind missing required ValidateAndAuthorizeUpdate hook", "source_kind", sourceKind)
 				InternalError(w)
-				return
+				return nil, false
 			}
 			resolvedSourceID, ok := reg.Authoring.ValidateAndAuthorizeUpdate(w, r, s, projectID, oldSourceKind, req.Source.ID, matchTypesProvided)
 			if !ok {
-				return
+				return nil, false
 			}
 			tr.SourceKind = sourceKind
 			tr.SourceID = resolvedSourceID
@@ -1413,7 +1498,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		}
 		if req.Match.Rules != nil && hasAmbiguousScalarWithRules(patchDialect, patchExpr) {
 			writeAmbiguousTriggerMatchError(w)
-			return
+			return nil, false
 		}
 		existingRules, existingRulesErr := triggerMatchRules(*tr)
 		merged := TriggerMatchSpec{
@@ -1422,7 +1507,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		if req.Match.Types != nil {
 			if len(*req.Match.Types) == 0 {
 				ValidationError(w, "match.types must contain at least 1 entry", nil)
-				return
+				return nil, false
 			}
 			merged.Types = *req.Match.Types
 			fields.MatchTypes = true
@@ -1438,12 +1523,12 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			if existingRulesErr != nil {
 				if req.Match.Expr == nil {
 					writeCorruptTriggerMatchRulesError(w)
-					return
+					return nil, false
 				}
 			} else {
 				if req.Match.Expr == nil && len(existingRules) > 1 {
 					writeAmbiguousTriggerMatchError(w)
-					return
+					return nil, false
 				}
 				if len(existingRules) == 1 {
 					merged.Dialect = existingRules[0].Dialect
@@ -1460,7 +1545,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		default:
 			if existingRulesErr != nil {
 				writeCorruptTriggerMatchRulesError(w)
-				return
+				return nil, false
 			}
 			merged.Rules = triggerRulesToSpecs(existingRules)
 		}
@@ -1470,7 +1555,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			storedRules:              existingRules,
 		})
 		if !ok {
-			return
+			return nil, false
 		}
 		tr.MatchTypes = matchTypes
 		if updatingRules {
@@ -1486,7 +1571,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			validatedForm, fErr := validateTriggerMatchForm(req.Match.Form.Raw)
 			if fErr != nil {
 				ValidationError(w, fErr.Error(), nil)
-				return
+				return nil, false
 			}
 			tr.MatchForm = validatedForm
 			fields.MatchForm = true
@@ -1525,7 +1610,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		explicitSubjectDialect := req.Subject.Dialect != nil && strings.TrimSpace(*req.Subject.Dialect) != ""
 		subjectDialect, subjectRule, subjectMode, coalesceSeconds, ok := s.writeAndValidateTriggerSubject(w, ctx, &merged, explicitSubjectDialect)
 		if !ok {
-			return
+			return nil, false
 		}
 		tr.SubjectDialect = subjectDialect
 		tr.SubjectRule = subjectRule
@@ -1537,7 +1622,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 	reqActionSpecs, updatingActions, ok := resolveRequestTriggerActions(w, req.Action, req.Actions, false)
 	if !ok {
-		return
+		return nil, false
 	}
 	if updatingActions {
 		for _, spec := range reqActionSpecs {
@@ -1548,7 +1633,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				actionType != store.TriggerActionGitHubComment {
 				ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s)",
 					actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment), nil)
-				return
+				return nil, false
 			}
 		}
 		fields.Actions = true
@@ -1574,7 +1659,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		}
 		if err := validateTriggerLimits(hasDispatch, tr.MaxFiresPerMinute, tr.MaxConcurrentDispatches); err != nil {
 			ValidationError(w, err.Error(), nil)
-			return
+			return nil, false
 		}
 	}
 
@@ -1625,23 +1710,23 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			if tr.SourceKind == store.TriggerSourceKindWebhook {
 				ep, ok := s.resolveTriggerWebhookSource(w, r, projectID, tr.SourceID)
 				if !ok {
-					return
+					return nil, false
 				}
 				resolvedEP = ep
 			} else {
 				sourcePolicy, ok := trigger.LookupSourceKind(tr.SourceKind)
 				if !ok || !sourcePolicy.AuthoringSupported {
 					unsupportedTriggerSourceKindError(w, tr.SourceKind)
-					return
+					return nil, false
 				}
 				reg, hasReg := LookupTriggerSourceHub(tr.SourceKind)
 				if !hasReg || reg.Authoring == nil || reg.Authoring.ReauthorizeStored == nil {
 					slog.ErrorContext(ctx, "trigger source kind missing required ReauthorizeStored hook", "source_kind", tr.SourceKind)
 					InternalError(w)
-					return
+					return nil, false
 				}
 				if !reg.Authoring.ReauthorizeStored(w, r, s, projectID, tr) {
-					return
+					return nil, false
 				}
 			}
 		}
@@ -1649,7 +1734,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			existingRules, rErr := triggerMatchRules(*tr)
 			if rErr != nil {
 				writeCorruptTriggerMatchRulesError(w)
-				return
+				return nil, false
 			}
 			if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 				Types: tr.MatchTypes,
@@ -1658,7 +1743,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				allowStoredAdmissionSkip: true,
 				storedRules:              existingRules,
 			}); !ok {
-				return
+				return nil, false
 			}
 		}
 		if req.Subject == nil {
@@ -1668,24 +1753,24 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				Mode:           tr.SubjectMode,
 				CoalesceWindow: formatTriggerCoalesceWindow(tr.CoalesceWindowSeconds),
 			}, false); !ok {
-				return
+				return nil, false
 			}
 		}
 		ceiling, prov, ok := s.triggerRevisionAuthorityCeiling(w, r, projectID, ActionUpdate)
 		if !ok {
-			return
+			return nil, false
 		}
 		hasDispatchAgent := actionsHasType(oldActions, store.TriggerActionDispatchAgent)
 		if updatingActions {
 			hasDispatchAgent = actionSpecsHasType(reqActionSpecs, store.TriggerActionDispatchAgent)
 		}
 		if !authorizeTriggerReuseSubject(w, tr.SubjectMode, hasDispatchAgent, ceiling, prov) {
-			return
+			return nil, false
 		}
 		if !updatingActions && oldActionsErr == nil {
 			if reg, hasReg := LookupTriggerSourceHub(tr.SourceKind); hasReg && reg.Authoring != nil && reg.Authoring.ValidateSourceChangeWithoutActions != nil {
 				if !reg.Authoring.ValidateSourceChangeWithoutActions(w, r, oldSourceKind, tr, oldActions) {
-					return
+					return nil, false
 				}
 			}
 		}
@@ -1696,17 +1781,17 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				}
 				prevLive, ok := s.authorizeStoredExecTargetForUpdate(w, r, projectID, execPayloadTarget(oldAct.Payload))
 				if !ok {
-					return
+					return nil, false
 				}
 				if !prevLive {
 					if !updatingActions {
 						ValidationError(w, "retargeting an exec trigger whose previous target was deleted requires command", nil)
-						return
+						return nil, false
 					}
 					for _, ns := range reqActionSpecs {
 						if strings.TrimSpace(ns.Type) == store.TriggerActionExec && len(ns.Command) == 0 {
 							ValidationError(w, "retargeting an exec trigger whose previous target was deleted requires command", nil)
-							return
+							return nil, false
 						}
 					}
 				}
@@ -1718,17 +1803,17 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			legacyTarget := execPayloadTarget(tr.ActionPayload)
 			if legacyTarget == "" {
 				Forbidden(w)
-				return
+				return nil, false
 			}
 			prevLive, ok := s.authorizeStoredExecTargetForUpdate(w, r, projectID, legacyTarget)
 			if !ok {
-				return
+				return nil, false
 			}
 			if !prevLive {
 				for _, ns := range reqActionSpecs {
 					if strings.TrimSpace(ns.Type) == store.TriggerActionExec && len(ns.Command) == 0 {
 						ValidationError(w, "retargeting an exec trigger whose previous target was deleted requires command", nil)
-						return
+						return nil, false
 					}
 				}
 			}
@@ -1740,7 +1825,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			}
 			newActions, records, ok := s.authorizeTriggerActionSpecs(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, reqActionSpecs, ceiling, prov, prevActions...)
 			if !ok {
-				return
+				return nil, false
 			}
 			roleChangeRecords = records
 			tr.Actions = newActions
@@ -1750,11 +1835,11 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		} else {
 			if oldActionsErr != nil {
 				writeCorruptTriggerActionsError(w)
-				return
+				return nil, false
 			}
 			normalizedActions, records, ok := s.authorizeStoredTriggerActions(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, oldActions, ceiling, prov)
 			if !ok {
-				return
+				return nil, false
 			}
 			roleChangeRecords = records
 			tr.Actions = normalizedActions
@@ -1768,7 +1853,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		if mergedNotifySpec != nil {
 			normalizedNotify, ok := s.authorizeTriggerNotifyAuthoring(w, r, projectID, tr.SourceKind, mergedNotifySpec)
 			if !ok {
-				return
+				return nil, false
 			}
 			tr.Notify = normalizedNotify
 		} else if tr.Notify != nil && (tr.Notify.AgentID != "" || tr.Notify.AgentName != "") {
@@ -1780,7 +1865,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			}
 			normalizedNotify, ok := s.authorizeTriggerNotifyAuthoring(w, r, projectID, tr.SourceKind, storedSpec)
 			if !ok {
-				return
+				return nil, false
 			}
 			tr.Notify = normalizedNotify
 			fields.Notify = true
@@ -1788,20 +1873,31 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		resultingMatchRules, rErr := triggerMatchRules(*tr)
 		if rErr != nil {
 			writeCorruptTriggerMatchRulesError(w)
-			return
+			return nil, false
 		}
 		attr, ok := s.reattributeTriggerRevision(w, ctx, projectID, tr, resultingMatchRules, ceiling)
 		if !ok {
-			return
+			return nil, false
 		}
 		newAttr = &attr
 	}
 
+	if hooks != nil && hooks.beforeTx != nil {
+		hooks.beforeTx(ctx)
+	}
+
 	err := s.store.WithTx(ctx, func(tx store.Store) error {
-		if changesFutureDispatch {
+		if changesFutureDispatch || hooks != nil {
 			if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
 				return lErr
 			}
+		}
+		if hooks != nil && hooks.beforeWrite != nil {
+			if bErr := hooks.beforeWrite(tx); bErr != nil {
+				return bErr
+			}
+		}
+		if changesFutureDispatch {
 			if tr.SourceKind == store.TriggerSourceKindWebhook {
 				if vErr := verifyActiveWebhookSourceInTx(ctx, tx, projectID, tr.SourceID, actionsRequireReplayProtection(tr.Actions)); vErr != nil {
 					return vErr
@@ -1828,9 +1924,20 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				}
 			}
 		}
-		return tx.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, newAttr)
+		if uErr := tx.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, newAttr); uErr != nil {
+			return uErr
+		}
+		if hooks != nil && hooks.afterWrite != nil {
+			if aErr := hooks.afterWrite(tx, tr.ID); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
 	})
 	if err != nil {
+		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+			return nil, false
+		}
 		switch {
 		case errors.Is(err, errTriggerWebhookSourceNotFound):
 			writeWebhookEndpointNotFound(w)
@@ -1855,7 +1962,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		default:
 			writeErrorFromErr(w, err, "")
 		}
-		return
+		return nil, false
 	}
 
 	if changesFutureDispatch {
@@ -1865,8 +1972,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevRevision))
 	}
 
-	setTriggerETag(w, tr.AuthorizationRevision)
-	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *tr))
+	return tr, true
 }
 
 func (s *Server) pauseTrigger(w http.ResponseWriter, r *http.Request, projectID, triggerID string) {
@@ -1875,14 +1981,18 @@ func (s *Server) pauseTrigger(w http.ResponseWriter, r *http.Request, projectID,
 	if !ok {
 		return
 	}
-	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
-		identity := GetIdentityFromContext(ctx)
-		if !s.agentHoldsScheduledRow(identity, tr.InitiatorAttribution) || !s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, tr) {
-			if tr.Status != store.TriggerStatusActive {
-				ValidationError(w, "only active triggers can be paused", nil)
-				return
-			}
-			s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbEnable, tr, []byte(`{"enabled":false}`))
+	if s.ruleProposalsEnabled() && isRuleProposalAgentCaller(ctx) {
+		// R2: proposals require read access to the target (same 403/404 as GET).
+		if !s.authorizeTriggerRow(w, r, projectID, ActionRead, triggerRowOf(tr)) {
+			return
+		}
+		en := false
+		if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+			Verb:         store.RuleProposalVerbEnable,
+			Target:       tr,
+			RawPayload:   []byte(`{"enabled":false}`),
+			EnableTarget: &en,
+		}) == agentAuthoringFlipHandled {
 			return
 		}
 	}
@@ -1894,28 +2004,93 @@ func (s *Server) pauseTrigger(w http.ResponseWriter, r *http.Request, projectID,
 		return
 	}
 
+	paused, ok := s.pauseTriggerCore(w, r, projectID, tr, nil)
+	if !ok {
+		return
+	}
+
+	setTriggerETag(w, paused.AuthorizationRevision)
+	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *paused))
+}
+
+func (s *Server) pauseTriggerCore(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID string,
+	tr *store.Trigger,
+	hooks *triggerTxHooks,
+) (*store.Trigger, bool) {
+	ctx := r.Context()
+	// Defense-in-depth structural gate: every UpdateTriggerStatus sink passes
+	// through agentAuthoringFlip (no-op for users, flag-off, and keep_direct).
+	en := false
+	if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+		Verb:              store.RuleProposalVerbEnable,
+		Target:            tr,
+		EnableTarget:      &en,
+		RefuseIfNotDirect: true,
+		RefuseField:       "trigger",
+		RefuseMessage:     "submit trigger pause as a proposal via POST /triggers/{id}/pause",
+	}) == agentAuthoringFlipHandled {
+		return nil, false
+	}
+
+	triggerID := tr.ID
 	audit := newTriggerAudit(ctx, mutationTypeTriggerPause, triggerID)
-	afterBytes, _ := json.Marshal(map[string]any{
+	afterSummary := map[string]any{
 		"project_id": projectID,
 		"trigger_id": triggerID,
 		"name":       tr.Name,
-	})
+	}
+	if hooks != nil && hooks.auditCause != nil {
+		if hooks.auditCause.ProposalID != "" {
+			afterSummary["proposal_id"] = hooks.auditCause.ProposalID
+		}
+		if hooks.auditCause.DecisionRef != "" {
+			afterSummary["decision_ref"] = hooks.auditCause.DecisionRef
+		}
+	}
+	afterBytes, _ := json.Marshal(afterSummary)
 	audit.AfterSummary = string(afterBytes)
 
+	if hooks != nil && hooks.beforeTx != nil {
+		hooks.beforeTx(ctx)
+	}
+
 	if err := s.store.WithTx(ctx, func(tx store.Store) error {
+		if hooks != nil {
+			if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
+				return lErr
+			}
+			if hooks.beforeWrite != nil {
+				if bErr := hooks.beforeWrite(tx); bErr != nil {
+					return bErr
+				}
+			}
+		}
 		if uErr := tx.UpdateTriggerStatus(ctx, triggerID, store.TriggerStatusPaused, store.TriggerStatusReasonNone); uErr != nil {
 			return uErr
 		}
-		return tx.CreateMutationAudit(ctx, audit)
+		if aErr := tx.CreateMutationAudit(ctx, audit); aErr != nil {
+			return aErr
+		}
+		if hooks != nil && hooks.afterWrite != nil {
+			if aErr := hooks.afterWrite(tx, triggerID); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
 	}); err != nil {
+		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+			return nil, false
+		}
 		writeErrorFromErr(w, err, "")
-		return
+		return nil, false
 	}
 
 	tr.Status = store.TriggerStatusPaused
 	tr.StatusReason = store.TriggerStatusReasonNone
-	setTriggerETag(w, tr.AuthorizationRevision)
-	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *tr))
+	return tr, true
 }
 
 func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID, triggerID string) {
@@ -1924,20 +2099,19 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !ok {
 		return
 	}
-	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
-		identity := GetIdentityFromContext(ctx)
-		if !s.agentHoldsScheduledRow(identity, tr.InitiatorAttribution) || !s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, tr) {
-			if tr.Status != store.TriggerStatusPaused {
-				ValidationError(w, "only paused triggers can be resumed", nil)
-				return
-			}
-			s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbEnable, tr, []byte(`{"enabled":true}`))
+	if s.ruleProposalsEnabled() && isRuleProposalAgentCaller(ctx) {
+		// R2: proposals require read access to the target (same 403/404 as GET).
+		if !s.authorizeTriggerRow(w, r, projectID, ActionRead, triggerRowOf(tr)) {
 			return
 		}
-		if !checkAgentAuthoringFloor(w, r) {
-			return
-		}
-		if !authorizeDeferredAuthoringCredential(w, r) {
+		en := true
+		if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+			Verb:               store.RuleProposalVerbEnable,
+			Target:             tr,
+			RawPayload:         []byte(`{"enabled":true}`),
+			EnableTarget:       &en,
+			DeferredDirectAuth: true,
+		}) == agentAuthoringFlipHandled {
 			return
 		}
 	}
@@ -1949,39 +2123,73 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
+	resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, tr.AuthorizationRevision, tr.AuthorizationRevision != 0, nil)
+	if !ok {
+		return
+	}
+
+	setTriggerETag(w, resumed.AuthorizationRevision)
+	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *resumed))
+}
+
+func (s *Server) resumeTriggerCore(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID string,
+	tr *store.Trigger,
+	prevRevision int,
+	prevRevisionKnown bool,
+	hooks *triggerTxHooks,
+) (*store.Trigger, bool) {
+	ctx := r.Context()
+	// Defense-in-depth structural gate: every resume UpdateTrigger sink passes
+	// through agentAuthoringFlip (no-op for users, flag-off, and keep_direct).
+	en := true
+	if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+		Verb:              store.RuleProposalVerbEnable,
+		Target:            tr,
+		EnableTarget:      &en,
+		RefuseIfNotDirect: true,
+		RefuseField:       "trigger",
+		RefuseMessage:     "submit trigger resume as a proposal via POST /triggers/{id}/resume",
+	}) == agentAuthoringFlipHandled {
+		return nil, false
+	}
+
+	triggerID := tr.ID
 	var ep *store.WebhookEndpoint
 	if tr.SourceKind == store.TriggerSourceKindWebhook {
 		var ok bool
 		ep, ok = s.resolveTriggerWebhookSource(w, r, projectID, tr.SourceID)
 		if !ok {
-			return
+			return nil, false
 		}
 	} else {
 		sourcePolicy, ok := trigger.LookupSourceKind(tr.SourceKind)
 		if !ok || !sourcePolicy.AuthoringSupported {
 			unsupportedTriggerSourceKindError(w, tr.SourceKind)
-			return
+			return nil, false
 		}
 		reg, hasReg := LookupTriggerSourceHub(tr.SourceKind)
 		if !hasReg || reg.Authoring == nil || reg.Authoring.AuthorizeResume == nil {
 			slog.ErrorContext(ctx, "trigger source kind missing required AuthorizeResume hook", "source_kind", tr.SourceKind)
 			InternalError(w)
-			return
+			return nil, false
 		}
 		if !reg.Authoring.AuthorizeResume(w, r, s, projectID, tr) {
-			return
+			return nil, false
 		}
 	}
 	existingRules, rErr := triggerMatchRules(*tr)
 	if rErr != nil {
 		writeCorruptTriggerMatchRulesError(w)
-		return
+		return nil, false
 	}
 	if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 		Types: tr.MatchTypes,
 		Rules: triggerRulesToSpecs(existingRules),
 	}, triggerMatchValidationOpts{}); !ok {
-		return
+		return nil, false
 	}
 	if _, _, _, _, ok := s.writeAndValidateTriggerSubject(w, ctx, &TriggerSubjectSpec{
 		Dialect:        tr.SubjectDialect,
@@ -1989,23 +2197,23 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 		Mode:           tr.SubjectMode,
 		CoalesceWindow: formatTriggerCoalesceWindow(tr.CoalesceWindowSeconds),
 	}, false); !ok {
-		return
+		return nil, false
 	}
 	ceiling, prov, ok := s.triggerRevisionAuthorityCeiling(w, r, projectID, ActionUpdate)
 	if !ok {
-		return
+		return nil, false
 	}
 	storedActions, actErr := triggerActions(*tr)
 	if actErr != nil {
 		writeCorruptTriggerActionsError(w)
-		return
+		return nil, false
 	}
 	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, actionsHasType(storedActions, store.TriggerActionDispatchAgent), ceiling, prov) {
-		return
+		return nil, false
 	}
 	normalizedActions, _, ok := s.authorizeStoredTriggerActions(w, r, projectID, tr.SourceKind, tr.SourceKind, ep, tr.MatchTypes, tr.SubjectMode, storedActions, ceiling, prov)
 	if !ok {
-		return
+		return nil, false
 	}
 	resumeFields := store.TriggerFieldMask{Status: true, Actions: true, ActionType: true, ActionPayload: true}
 	if tr.Notify != nil && (tr.Notify.AgentID != "" || tr.Notify.AgentName != "") {
@@ -2017,14 +2225,12 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 		}
 		normalizedNotify, ok := s.authorizeTriggerNotifyAuthoring(w, r, projectID, tr.SourceKind, storedSpec)
 		if !ok {
-			return
+			return nil, false
 		}
 		tr.Notify = normalizedNotify
 		resumeFields.Notify = true
 	}
 
-	prevRevision := tr.AuthorizationRevision
-	prevRevisionKnown := tr.AuthorizationRevision != 0
 	tr.Status = store.TriggerStatusActive
 	tr.StatusReason = store.TriggerStatusReasonNone
 	tr.Actions = normalizedActions
@@ -2033,13 +2239,22 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 	tr.ActionPayload = ""
 	newAttr, ok := s.reattributeTriggerRevision(w, ctx, projectID, tr, existingRules, ceiling)
 	if !ok {
-		return
+		return nil, false
+	}
+
+	if hooks != nil && hooks.beforeTx != nil {
+		hooks.beforeTx(ctx)
 	}
 
 	fields := resumeFields
 	err := s.store.WithTx(ctx, func(tx store.Store) error {
 		if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
 			return lErr
+		}
+		if hooks != nil && hooks.beforeWrite != nil {
+			if bErr := hooks.beforeWrite(tx); bErr != nil {
+				return bErr
+			}
 		}
 		if tr.SourceKind == store.TriggerSourceKindWebhook {
 			if vErr := verifyActiveWebhookSourceInTx(ctx, tx, projectID, tr.SourceID, actionsRequireReplayProtection(tr.Actions)); vErr != nil {
@@ -2063,9 +2278,20 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 				return capErr
 			}
 		}
-		return tx.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, &newAttr)
+		if uErr := tx.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, &newAttr); uErr != nil {
+			return uErr
+		}
+		if hooks != nil && hooks.afterWrite != nil {
+			if aErr := hooks.afterWrite(tx, tr.ID); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
 	})
 	if err != nil {
+		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+			return nil, false
+		}
 		switch {
 		case errors.Is(err, errTriggerWebhookSourceNotFound):
 			writeWebhookEndpointNotFound(w)
@@ -2087,13 +2313,11 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 		default:
 			writeErrorFromErr(w, err, "")
 		}
-		return
+		return nil, false
 	}
 
 	s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevRevision))
-
-	setTriggerETag(w, tr.AuthorizationRevision)
-	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *tr))
+	return tr, true
 }
 
 func (s *Server) deleteTrigger(w http.ResponseWriter, r *http.Request, projectID, triggerID string) {
@@ -2102,10 +2326,16 @@ func (s *Server) deleteTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !ok {
 		return
 	}
-	if s.ruleProposalsEnabled() && isTriggerAgentCaller(ctx) {
-		identity := GetIdentityFromContext(ctx)
-		if !s.agentHoldsScheduledRow(identity, tr.InitiatorAttribution) || !s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, tr) {
-			s.submitTriggerRuleProposal(w, r, projectID, store.RuleProposalVerbDelete, tr, []byte(`{"action":"delete"}`))
+	if s.ruleProposalsEnabled() && isRuleProposalAgentCaller(ctx) {
+		// R2: proposals require read access to the target (same 403/404 as GET).
+		if !s.authorizeTriggerRow(w, r, projectID, ActionRead, triggerRowOf(tr)) {
+			return
+		}
+		if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+			Verb:       store.RuleProposalVerbDelete,
+			Target:     tr,
+			RawPayload: []byte(`{"action":"delete"}`),
+		}) == agentAuthoringFlipHandled {
 			return
 		}
 	}
@@ -2113,27 +2343,88 @@ func (s *Server) deleteTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
-	audit := newTriggerAudit(ctx, mutationTypeTriggerDelete, triggerID)
-	beforeBytes, _ := json.Marshal(map[string]any{
-		"trigger_id": triggerID,
-		"project_id": projectID,
-		"name":       tr.Name,
-	})
-	audit.BeforeSummary = string(beforeBytes)
-
-	if err := s.store.WithTx(ctx, func(tx store.Store) error {
-		if dErr := tx.DeleteTrigger(ctx, triggerID); dErr != nil {
-			return dErr
-		}
-		return tx.CreateMutationAudit(ctx, audit)
-	}); err != nil {
-		writeErrorFromErr(w, err, "")
+	if !s.deleteTriggerCore(w, r, projectID, tr, nil) {
 		return
 	}
 
-	s.invalidateTriggerRuleCache(projectID, triggerID, 0)
-
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteTriggerCore(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID string,
+	tr *store.Trigger,
+	hooks *triggerTxHooks,
+) bool {
+	ctx := r.Context()
+	// Defense-in-depth structural gate: every DeleteTrigger sink passes through
+	// agentAuthoringFlip (no-op for users, flag-off, and keep_direct).
+	if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+		Verb:              store.RuleProposalVerbDelete,
+		Target:            tr,
+		RefuseIfNotDirect: true,
+		RefuseField:       "trigger",
+		RefuseMessage:     "submit trigger deletion as a proposal via DELETE /triggers/{id}",
+	}) == agentAuthoringFlipHandled {
+		return false
+	}
+
+	triggerID := tr.ID
+	audit := newTriggerAudit(ctx, mutationTypeTriggerDelete, triggerID)
+	beforeSummary := map[string]any{
+		"trigger_id": triggerID,
+		"project_id": projectID,
+		"name":       tr.Name,
+	}
+	if hooks != nil && hooks.auditCause != nil {
+		if hooks.auditCause.ProposalID != "" {
+			beforeSummary["proposal_id"] = hooks.auditCause.ProposalID
+		}
+		if hooks.auditCause.DecisionRef != "" {
+			beforeSummary["decision_ref"] = hooks.auditCause.DecisionRef
+		}
+	}
+	beforeBytes, _ := json.Marshal(beforeSummary)
+	audit.BeforeSummary = string(beforeBytes)
+
+	if hooks != nil && hooks.beforeTx != nil {
+		hooks.beforeTx(ctx)
+	}
+
+	if err := s.store.WithTx(ctx, func(tx store.Store) error {
+		if hooks != nil {
+			if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
+				return lErr
+			}
+			if hooks.beforeWrite != nil {
+				if bErr := hooks.beforeWrite(tx); bErr != nil {
+					return bErr
+				}
+			}
+		}
+		if dErr := tx.DeleteTrigger(ctx, triggerID); dErr != nil {
+			return dErr
+		}
+		if aErr := tx.CreateMutationAudit(ctx, audit); aErr != nil {
+			return aErr
+		}
+		if hooks != nil && hooks.afterWrite != nil {
+			if aErr := hooks.afterWrite(tx, triggerID); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
+	}); err != nil {
+		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+			return false
+		}
+		writeErrorFromErr(w, err, "")
+		return false
+	}
+
+	s.invalidateTriggerRuleCache(projectID, triggerID, 0)
+	return true
 }
 
 // getTriggerHistory handles GET /api/v1/projects/{projectId}/triggers/{id}/history.

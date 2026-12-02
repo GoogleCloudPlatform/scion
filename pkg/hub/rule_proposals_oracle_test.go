@@ -567,13 +567,14 @@ func TestRuleProposalOracle_DigestAndBaseProjectionBinding(t *testing.T) {
 	enableRuleProposalsExperimentByName(t, f.srv, true)
 	ctx := context.Background()
 
-	ep1ID := oracleCreateWebhookEndpoint(t, f, f.ownerAuth, "oracle-bind-ep1")
+	ep1ID := oracleCreateWebhookEndpoint(t, f, f.agentAAuth, "oracle-bind-ep1")
 	ep2ID := oracleCreateWebhookEndpoint(t, f, f.ownerAuth, "oracle-bind-ep2")
 
-	// Helper to create a fresh baseline trigger as owner.
+	// Helper to create a fresh baseline trigger held by agentA (keep_direct
+	// message-to-self, so agentA has read access per R2 and can propose PATCHes).
 	createBaseline := func(t *testing.T, name string) *store.Trigger {
 		t.Helper()
-		rec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+		rec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
 			"/api/v1/projects/"+f.projectID+"/triggers",
 			CreateTriggerRequest{
 				Name:        name,
@@ -755,4 +756,134 @@ func TestRuleProposalOracle_DigestAndBaseProjectionBinding(t *testing.T) {
 			}
 		})
 	}
+
+	// Sub-oracle C (R6): in-tx drift between pre-tx check and commit inside
+	// ruleProposalApproveBeforeTxHook (kills M8: removing in-tx revision &
+	// projection digest re-check).
+	t.Run("in_tx_drift_name_only_update", func(t *testing.T) {
+		tr := createBaseline(t, "oracle-intx-name")
+		newDesc := "should not apply after in-tx name drift"
+		subRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPatch,
+			"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID,
+			UpdateTriggerRequest{Description: &newDesc})
+		require.Equal(t, http.StatusAccepted, subRec.Code, subRec.Body.String())
+		var subResp oracleProposalSubmitResp
+		require.NoError(t, json.Unmarshal(subRec.Body.Bytes(), &subResp))
+
+		f.srv.ruleProposalApproveBeforeTxHook = func(hctx context.Context) {
+			renamed := "oracle-intx-name-drifted"
+			rec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPatch,
+				"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID,
+				UpdateTriggerRequest{Name: &renamed})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		}
+		defer func() { f.srv.ruleProposalApproveBeforeTxHook = nil }()
+
+		appRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/rule-proposals/%s/approve", f.projectID, subResp.Proposal.ID),
+			map[string]any{"contentDigest": subResp.Proposal.ContentDigest})
+		require.Equal(t, http.StatusConflict, appRec.Code, "in-tx name drift must return 409 stale: %s", appRec.Body.String())
+
+		prop, err := f.store.GetRuleProposal(ctx, subResp.Proposal.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.RuleProposalStatusStale, prop.Status)
+
+		after, err := f.store.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "oracle-intx-name-drifted", after.Name)
+		assert.Equal(t, "baseline desc", after.Description, "drifted proposal must not overwrite description")
+	})
+
+	t.Run("in_tx_drift_status_pause_update", func(t *testing.T) {
+		tr := createBaseline(t, "oracle-intx-pause")
+		newDesc := "should not apply after in-tx pause drift"
+		subRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPatch,
+			"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID,
+			UpdateTriggerRequest{Description: &newDesc})
+		require.Equal(t, http.StatusAccepted, subRec.Code, subRec.Body.String())
+		var subResp oracleProposalSubmitResp
+		require.NoError(t, json.Unmarshal(subRec.Body.Bytes(), &subResp))
+
+		f.srv.ruleProposalApproveBeforeTxHook = func(hctx context.Context) {
+			rec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+				"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/pause", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		}
+		defer func() { f.srv.ruleProposalApproveBeforeTxHook = nil }()
+
+		appRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/rule-proposals/%s/approve", f.projectID, subResp.Proposal.ID),
+			map[string]any{"contentDigest": subResp.Proposal.ContentDigest})
+		require.Equal(t, http.StatusConflict, appRec.Code, "in-tx pause drift must return 409 stale: %s", appRec.Body.String())
+
+		after, err := f.store.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, after.Status)
+		assert.Equal(t, "baseline desc", after.Description)
+	})
+
+	t.Run("in_tx_drift_on_delete_and_enable_verbs", func(t *testing.T) {
+		// Create a non-keep_direct trigger held by agentA (flag off briefly) so
+		// agentA can propose DELETE and PAUSE against it.
+		enableRuleProposalsExperimentByName(t, f.srv, false)
+		rec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+			"/api/v1/projects/"+f.projectID+"/triggers",
+			CreateTriggerRequest{
+				Name:        "oracle-intx-del-en",
+				Description: "before-drift",
+				Source:      TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep1ID},
+				Match:       &TriggerMatchSpec{Types: []string{"webhook.received"}},
+				Action:      TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentB.ID, Message: "hi"},
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		enableRuleProposalsExperimentByName(t, f.srv, true)
+		tr, err := f.store.GetTriggerByName(ctx, f.projectID, "oracle-intx-del-en")
+		require.NoError(t, err)
+
+		// Delete proposal + in-tx description drift -> 409 stale, trigger still exists.
+		delSub := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodDelete,
+			"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID, nil)
+		require.Equal(t, http.StatusAccepted, delSub.Code, delSub.Body.String())
+		var delResp oracleProposalSubmitResp
+		require.NoError(t, json.Unmarshal(delSub.Body.Bytes(), &delResp))
+
+		f.srv.ruleProposalApproveBeforeTxHook = func(hctx context.Context) {
+			d := "drifted-before-delete"
+			r := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPatch,
+				"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID,
+				UpdateTriggerRequest{Description: &d})
+			require.Equal(t, http.StatusOK, r.Code, r.Body.String())
+		}
+		delApp := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/rule-proposals/%s/approve", f.projectID, delResp.Proposal.ID),
+			map[string]any{"contentDigest": delResp.Proposal.ContentDigest})
+		f.srv.ruleProposalApproveBeforeTxHook = nil
+		require.Equal(t, http.StatusConflict, delApp.Code, "in-tx drift during delete approval must return 409 stale: %s", delApp.Body.String())
+		stillThere, gerr := f.store.GetTrigger(ctx, tr.ID)
+		require.NoError(t, gerr, "trigger must NOT be deleted after in-tx drift")
+		assert.Equal(t, "drifted-before-delete", stillThere.Description)
+
+		// Enable (pause) proposal + in-tx name drift -> 409 stale, trigger stays active.
+		pauseSub := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+			"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/pause", nil)
+		require.Equal(t, http.StatusAccepted, pauseSub.Code, pauseSub.Body.String())
+		var pauseResp oracleProposalSubmitResp
+		require.NoError(t, json.Unmarshal(pauseSub.Body.Bytes(), &pauseResp))
+
+		f.srv.ruleProposalApproveBeforeTxHook = func(hctx context.Context) {
+			n := "oracle-intx-del-en-renamed"
+			r := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPatch,
+				"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID,
+				UpdateTriggerRequest{Name: &n})
+			require.Equal(t, http.StatusOK, r.Code, r.Body.String())
+		}
+		pauseApp := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/rule-proposals/%s/approve", f.projectID, pauseResp.Proposal.ID),
+			map[string]any{"contentDigest": pauseResp.Proposal.ContentDigest})
+		f.srv.ruleProposalApproveBeforeTxHook = nil
+		require.Equal(t, http.StatusConflict, pauseApp.Code, "in-tx drift during pause approval must return 409 stale: %s", pauseApp.Body.String())
+		stillActive, gerr := f.store.GetTrigger(ctx, tr.ID)
+		require.NoError(t, gerr)
+		assert.Equal(t, store.TriggerStatusActive, stillActive.Status, "trigger must stay active after in-tx drift")
+	})
 }

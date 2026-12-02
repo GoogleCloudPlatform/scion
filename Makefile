@@ -20,7 +20,7 @@ GOLANGCI_LINT         ?= $(GOLANGCI_LINT_PATCHED)
 
 .DEFAULT_GOAL := help
 
-.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-fast-ci-shard build-fast-ci-shard fastshard-parity fastshard-selftest test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hangwatch-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-webchat-pkg-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-embeds check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution check-dispatch-role cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-pi-harness-version check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-check ent-check tidy-check check-entsql-driver-assert
+.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-fast-ci-shard build-fast-ci-shard fastshard-parity fastshard-selftest test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hangwatch-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-webchat-pkg-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-embeds check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution check-trigger-flip check-dispatch-role cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-pi-harness-version check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-check ent-check tidy-check check-entsql-driver-assert
 
 ## all: Build the web frontend and compile the Go binary (run 'make install' separately to install)
 all: web build
@@ -1082,6 +1082,10 @@ check-agent-mutators:
 check-trigger-reattribution:
 	@./hack/check-trigger-reattribution.sh
 
+## check-trigger-flip: Verify every trigger write site under pkg/hub/... passes through (*Server).agentAuthoringFlip or is an allow-listed non-authoring path (type-checks pkg/hub, so ci-full and the CI workflow, not make ci)
+check-trigger-flip:
+	@./hack/check-trigger-flip.sh
+
 ## check-dispatch-role: Verify every DispatchAgentEventPayload.AgentRole and AgentRoleSource write under pkg/hub/... goes through (*Server).nextDispatchRole (ptone/scion#9837 §8; type-checks pkg/hub, so ci-full and the CI workflow, not make ci)
 check-dispatch-role:
 	@./hack/check-dispatch-role.sh --self-test
@@ -1343,7 +1347,7 @@ ci: fmt-check tidy-check lint check-custom test-fast build
 ifneq ($(filter ci-full,$(MAKECMDGOALS)),)
 .NOTPARALLEL: ci-full
 endif
-ci-full: fmt-check tidy-check ent-check web web-budget web-typecheck web-lint web-test lint vet-integration vet-integration-extras check-custom check-agent-mutators check-trigger-reattribution check-dispatch-role golangci-lint-split-selftest golangci-lint test-fast test-fixture-coverage test-tz-contract build
+ci-full: fmt-check tidy-check ent-check web web-budget web-typecheck web-lint web-test lint vet-integration vet-integration-extras check-custom check-agent-mutators check-trigger-reattribution check-trigger-flip check-dispatch-role golangci-lint-split-selftest golangci-lint test-fast test-fixture-coverage test-tz-contract build
 	@echo ""
 	@echo "CI (full) passed."
 

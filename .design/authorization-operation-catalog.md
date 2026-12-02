@@ -99,12 +99,12 @@
 - [trigger.read](#triggerread) — Read a trigger definition, a trigger's fire history, a trigger event, or the project's admitted trigger match-rule dialects. An agent caller reading an event it neither received on its own endpoint nor fired through a trigger it holds receives the same 404 as not-found
 - [trigger.render](#triggerrender) — Dry-run compile and render a trigger's template slots against a stored trigger event without firing or exercising recorded authority. Requires trigger.read on the trigger and read visibility on the event (agents without visibility on the event receive 404)
 - [trigger.simulate](#triggersimulate) — Dry-run evaluate a project's triggers against a stored trigger event without firing, claiming, or enqueuing. Requires trigger.read on the project and read visibility on the event (agents without visibility on the event receive 404); includeValues defaults to true for users and false for agents
-- [trigger.create](#triggercreate) — Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); all actions pass their target checks
-- [trigger.update](#triggerupdate) — Update or resume a trigger in a project. Agents cannot PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3) and record the caller's attribution and frozen ceiling
-- [trigger.pause](#triggerpause) — Pause an event trigger. Pausing only stops future fires, so a user access token with trigger:update is admitted
-- [trigger.delete](#triggerdelete) — Delete an event trigger in a project
-- [trigger.proposals.read](#triggerproposalsread) — List or inspect rule proposals in a project (gated by hub.rule_proposals). Users need trigger.read or trigger.create; proposing agents see only their own proposals
-- [trigger.proposals.approve](#triggerproposalsapprove) — Approve a pending rule proposal in a project (gated by hub.rule_proposals). Users only, holding trigger.create (plus verb permission); atomically verifies digest, base revision and projection digest, re-validates and re-attributes as the approver, applies the stored bytes, and transitions pending to approved
+- [trigger.create](#triggercreate) — Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); all actions pass their target checks. When hub.rule_proposals is enabled, agent creates outside the keep_direct carve-out return 202 Accepted with a pending rule proposal
+- [trigger.update](#triggerupdate) — Update or resume a trigger in a project. Agents cannot directly PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3) and record the caller's attribution and frozen ceiling. When hub.rule_proposals is enabled, agent PATCHes (and agent resumes outside keep_direct) on readable targets return 202 Accepted with a pending rule proposal
+- [trigger.pause](#triggerpause) — Pause an event trigger. Pausing only stops future fires, so a user access token with trigger:update is admitted. When hub.rule_proposals is enabled, agent pauses outside keep_direct on readable targets return 202 Accepted with a pending rule proposal
+- [trigger.delete](#triggerdelete) — Delete an event trigger in a project. When hub.rule_proposals is enabled, agent deletes outside keep_direct on readable targets return 202 Accepted with a pending rule proposal
+- [trigger.proposals.read](#triggerproposalsread) — List or inspect rule proposals in a project (gated by hub.rule_proposals). Users need trigger.create (readers without trigger.create cannot view proposed content); proposing agents see only their own proposals. Exec action argv is redacted unless the caller holds live agent.attach on the target
+- [trigger.proposals.approve](#triggerproposalsapprove) — Approve a pending rule proposal in a project (gated by hub.rule_proposals). Users only, holding trigger.create (plus verb permission); atomically verifies digest, base revision and projection digest, re-validates and re-attributes via the shared trigger authoring cores (keeping prior principal on metadata-only edits), applies the stored bytes, and transitions pending to approved. A supplied digest mismatch marks the proposal stale (equivalent to rejecting)
 - [trigger.proposals.reject](#triggerproposalsreject) — Reject a pending rule proposal in a project without mutating any trigger (gated by hub.rule_proposals). Users only, holding trigger.create
 - [trigger.proposals.withdraw](#triggerproposalswithdraw) — Withdraw a pending rule proposal submitted by the calling agent (gated by hub.rule_proposals)
 - [trigger.fire](#triggerfire) — Fire a matched event trigger's message, dispatch_agent, or github.comment action through the shared fire core under the authority recorded by the trigger's current revision; a dispatch_agent fire re-checks agent.create, CanDelegate, the frozen ceiling and standing, and creates the agent under the recorded principal
@@ -4373,7 +4373,7 @@
 
 **Domain:** trigger
 
-**Description:** Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); all actions pass their target checks
+**Description:** Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); all actions pass their target checks. When hub.rule_proposals is enabled, agent creates outside the keep_direct carve-out return 202 Accepted with a pending rule proposal
 
 ### Entry Points
 
@@ -4411,7 +4411,7 @@
 
 **Domain:** trigger
 
-**Description:** Update or resume a trigger in a project. Agents cannot PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3) and record the caller's attribution and frozen ceiling
+**Description:** Update or resume a trigger in a project. Agents cannot directly PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3) and record the caller's attribution and frozen ceiling. When hub.rule_proposals is enabled, agent PATCHes (and agent resumes outside keep_direct) on readable targets return 202 Accepted with a pending rule proposal
 
 ### Entry Points
 
@@ -4450,7 +4450,7 @@
 
 **Domain:** trigger
 
-**Description:** Pause an event trigger. Pausing only stops future fires, so a user access token with trigger:update is admitted
+**Description:** Pause an event trigger. Pausing only stops future fires, so a user access token with trigger:update is admitted. When hub.rule_proposals is enabled, agent pauses outside keep_direct on readable targets return 202 Accepted with a pending rule proposal
 
 ### Entry Points
 
@@ -4490,7 +4490,7 @@
 
 **Domain:** trigger
 
-**Description:** Delete an event trigger in a project
+**Description:** Delete an event trigger in a project. When hub.rule_proposals is enabled, agent deletes outside keep_direct on readable targets return 202 Accepted with a pending rule proposal
 
 ### Entry Points
 
@@ -4530,7 +4530,7 @@
 
 **Domain:** trigger
 
-**Description:** List or inspect rule proposals in a project (gated by hub.rule_proposals). Users need trigger.read or trigger.create; proposing agents see only their own proposals
+**Description:** List or inspect rule proposals in a project (gated by hub.rule_proposals). Users need trigger.create (readers without trigger.create cannot view proposed content); proposing agents see only their own proposals. Exec action argv is redacted unless the caller holds live agent.attach on the target
 
 ### Entry Points
 
@@ -4545,7 +4545,7 @@
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
-**Base Permission:** `trigger.read`
+**Base Permission:** `trigger.create`
 
 **Resource Resolver:** project-from-url
 
@@ -4564,7 +4564,7 @@
 
 **Domain:** trigger
 
-**Description:** Approve a pending rule proposal in a project (gated by hub.rule_proposals). Users only, holding trigger.create (plus verb permission); atomically verifies digest, base revision and projection digest, re-validates and re-attributes as the approver, applies the stored bytes, and transitions pending to approved
+**Description:** Approve a pending rule proposal in a project (gated by hub.rule_proposals). Users only, holding trigger.create (plus verb permission); atomically verifies digest, base revision and projection digest, re-validates and re-attributes via the shared trigger authoring cores (keeping prior principal on metadata-only edits), applies the stored bytes, and transitions pending to approved. A supplied digest mismatch marks the proposal stale (equivalent to rejecting)
 
 ### Entry Points
 

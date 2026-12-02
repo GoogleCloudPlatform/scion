@@ -196,8 +196,8 @@ func (s *Server) authorizeDecisionChatKey(ctx context.Context, user UserIdentity
 			}
 			return nil
 		}
-		if s.triggerAccessDecision(ctx, rpProjectID, ActionCreate, nil).allowed ||
-			s.triggerAccessDecision(ctx, rpProjectID, ActionRead, nil).allowed {
+		// O6: card visibility for users requires trigger.create only.
+		if s.triggerAccessDecision(ctx, rpProjectID, ActionCreate, nil).allowed {
 			return nil
 		}
 		return chatSendRefusedAsNotFound("Decision")
