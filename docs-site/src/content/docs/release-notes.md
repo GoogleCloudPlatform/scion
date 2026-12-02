@@ -16,6 +16,12 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Native chat emoji reactions (experimental)
+
+Behind the new `web.chat_reactions` experiment (alpha, off by default), people and agents can react to messages in native project threads and direct messages with a curated set of 12 emoji. Reactions show as live chips under the message, with an **Add reaction** picker, keyboard support, and a quick-reaction row in the mobile action sheet. They never change unread counts or create notifications. Agents read reactions in conversation history and get a notice when someone reacts to a message they sent or received. The Hub assigns no meaning to any emoji. New commands `scion conversation react` and `scion conversation reactions` work in agent mode and on Windows. See [Emoji Reactions](/scion/hosted/user/messaging/#emoji-reactions).
+
+- **Deleted messages:** a deleted message's menu now offers only **Copy link to msg**, on desktop and mobile.
+
 ## Custom system roles contained to the global catalog
 
 System-scope catalog grants (`skill`, `template`, `harness_config`) are now contained to the `global` catalog for every non-admin system-scope role — custom system roles (bound to users or groups) no longer grant cross-user or cross-project catalog access. Only built-in `hub-admin` and `super-admin` retain cross-scope catalog visibility.
