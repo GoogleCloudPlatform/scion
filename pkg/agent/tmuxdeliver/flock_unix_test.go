@@ -37,7 +37,7 @@ func TestReadRegularFileBounded_RejectsHostileFiles(t *testing.T) {
 		}
 		done := make(chan bool, 1)
 		go func() {
-			_, ok := readRegularFileBounded(fifoPath, 4096)
+			_, ok := ReadRegularFileBounded(fifoPath, 4096)
 			done <- ok
 		}()
 		select {
@@ -55,7 +55,7 @@ func TestReadRegularFileBounded_RejectsHostileFiles(t *testing.T) {
 		if err := os.Symlink("/dev/zero", linkPath); err != nil {
 			t.Fatalf("symlink: %v", err)
 		}
-		if _, ok := readRegularFileBounded(linkPath, 4096); ok {
+		if _, ok := ReadRegularFileBounded(linkPath, 4096); ok {
 			t.Fatal("readRegularFileBounded followed symlink to /dev/zero")
 		}
 	})
@@ -69,7 +69,7 @@ func TestReadRegularFileBounded_RejectsHostileFiles(t *testing.T) {
 		if err := os.Symlink(target, linkPath); err != nil {
 			t.Fatalf("symlink: %v", err)
 		}
-		if _, ok := readRegularFileBounded(linkPath, 4096); ok {
+		if _, ok := ReadRegularFileBounded(linkPath, 4096); ok {
 			t.Fatal("readRegularFileBounded followed symlink to regular file")
 		}
 	})
@@ -79,7 +79,7 @@ func TestReadRegularFileBounded_RejectsHostileFiles(t *testing.T) {
 		if err := os.WriteFile(bigPath, []byte(strings.Repeat("a", 129)), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := readRegularFileBounded(bigPath, 128); ok {
+		if _, ok := ReadRegularFileBounded(bigPath, 128); ok {
 			t.Fatal("readRegularFileBounded accepted oversize file")
 		}
 	})
@@ -89,7 +89,7 @@ func TestReadRegularFileBounded_RejectsHostileFiles(t *testing.T) {
 		if err := os.WriteFile(okPath, []byte("hello"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, ok := readRegularFileBounded(okPath, 128)
+		got, ok := ReadRegularFileBounded(okPath, 128)
 		if !ok || got != "hello" {
 			t.Fatalf("got (%q, %t), want (%q, true)", got, ok, "hello")
 		}

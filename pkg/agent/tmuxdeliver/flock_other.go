@@ -71,7 +71,9 @@ func writeFileNoFollow(path string, data []byte, perm os.FileMode, _, _ int) err
 	return os.WriteFile(path, data, perm)
 }
 
-func readRegularFileBounded(path string, maxBytes int64) (string, bool) {
+// ReadRegularFileBounded reads up to maxBytes from a regular file at path
+// without following a symlink at the leaf.
+func ReadRegularFileBounded(path string, maxBytes int64) (string, bool) {
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
 		return "", false

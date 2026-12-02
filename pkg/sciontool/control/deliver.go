@@ -33,7 +33,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	core "github.com/GoogleCloudPlatform/scion/pkg/conduit"
-	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
 
@@ -385,11 +384,11 @@ func (d *deliverRoute) checkLocalReadyBounds() string {
 	if initPath == "" {
 		initPath = state.HarnessInitRunFile
 	}
-	raw, err := dirfd.ReadFileNoFollow(initPath, 256)
-	if err != nil {
+	raw, ok := tmuxdeliver.ReadRegularFileBounded(initPath, 256)
+	if !ok {
 		return ""
 	}
-	run, ok := state.ParseInitRunSpec(string(raw))
+	run, ok := state.ParseInitRunSpec(raw)
 	if !ok || !run.HasSpec {
 		return ""
 	}

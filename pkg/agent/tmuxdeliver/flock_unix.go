@@ -156,11 +156,11 @@ func createChownedLockFile(path string, ownerUID, ownerGID int) (*os.File, error
 	return f, nil
 }
 
-// readRegularFileBounded opens path without following symlinks and without
+// ReadRegularFileBounded opens path without following symlinks and without
 // blocking on a FIFO (O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC), verifies via fstat on
 // the opened descriptor that it is a regular file within maxBytes, and reads
 // through io.LimitReader. Safe for root reads of harness-writable paths.
-func readRegularFileBounded(path string, maxBytes int64) (string, bool) {
+func ReadRegularFileBounded(path string, maxBytes int64) (string, bool) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return "", false

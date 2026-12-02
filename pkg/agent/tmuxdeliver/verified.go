@@ -256,7 +256,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		// (e.g. interrupt on verify=none).
 		var nonce string
 		if skipReadyWait {
-			if raw, ok := readRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+			if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
 				if run, parsed := state.ParseInitRunSpec(raw); parsed {
 					nonce = run.Nonce
 				}
@@ -501,7 +501,7 @@ func waitReadyInContainer(
 
 	// Read init-run file if present to obtain nonce and any image-side spec.
 	nonce := ""
-	if raw, ok := readRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+	if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
 		if run, parsed := state.ParseInitRunSpec(raw); parsed {
 			nonce = run.Nonce
 			if strategy == "" {
@@ -539,7 +539,7 @@ func waitReadyInContainer(
 	// marker is still absent, do not re-wait the full deadline.
 	if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" {
 		if _, readyNow := readReadyMarkerTime(readyMarkerPath, nonce); !readyNow {
-			if rawTO, ok := readRegularFileBounded(readyTimedOutPath, maxReadFileBytes); ok {
+			if rawTO, ok := ReadRegularFileBounded(readyTimedOutPath, maxReadFileBytes); ok {
 				if toNonce, parsed := state.ParseReadyMarker(rawTO); parsed && toNonce == nonce {
 					return false, nonce
 				}
@@ -557,7 +557,7 @@ func waitReadyInContainer(
 	for {
 		// Re-read init-run file if we didn't have a nonce yet.
 		if nonce == "" {
-			if raw, ok := readRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+			if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
 				if run, parsed := state.ParseInitRunSpec(raw); parsed {
 					nonce = run.Nonce
 				}
@@ -662,7 +662,7 @@ func probeSessionCreated(ctx context.Context, runner Runner) (int64, bool) {
 // expectedNonce is empty). Falls back to file mtime if an older marker omits
 // at_ms.
 func readReadyMarkerTime(path, expectedNonce string) (time.Time, bool) {
-	raw, ok := readRegularFileBounded(path, maxReadFileBytes)
+	raw, ok := ReadRegularFileBounded(path, maxReadFileBytes)
 	if !ok {
 		return time.Time{}, false
 	}
@@ -687,7 +687,7 @@ func readReadyMarkerTime(path, expectedNonce string) (time.Time, bool) {
 // configured verifyEvents (or overall seq if verifyEvents is empty or event_seq
 // is absent) and the most recent event name.
 func readPromptEventSeq(path, expectedNonce string, verifyEvents []string) (int64, string) {
-	raw, ok := readRegularFileBounded(path, maxReadFileBytes)
+	raw, ok := ReadRegularFileBounded(path, maxReadFileBytes)
 	if !ok {
 		return 0, ""
 	}
@@ -718,7 +718,7 @@ func agentInfoIsBusy(path string) bool {
 	if path == "" {
 		return false
 	}
-	raw, ok := readRegularFileBounded(path, 64*1024)
+	raw, ok := ReadRegularFileBounded(path, 64*1024)
 	if !ok {
 		return false
 	}
@@ -744,7 +744,7 @@ func promptEventsHookIsBusy(path, expectedNonce string) bool {
 	if path == "" {
 		return false
 	}
-	raw, ok := readRegularFileBounded(path, maxReadFileBytes)
+	raw, ok := ReadRegularFileBounded(path, maxReadFileBytes)
 	if !ok {
 		return false
 	}
@@ -810,7 +810,7 @@ func ResolveVerifiedSpec(opts ResolveSpecOptions) (VerifiedSpec, error) {
 		}
 	}
 	if readyStrategy == "" && opts.InitRunPath != "" {
-		if raw, ok := readRegularFileBounded(opts.InitRunPath, 256); ok {
+		if raw, ok := ReadRegularFileBounded(opts.InitRunPath, 256); ok {
 			if run, parsed := state.ParseInitRunSpec(raw); parsed && run.HasSpec {
 				readyStrategy = run.Spec.Strategy
 				readySettle = run.Spec.Settle
