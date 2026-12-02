@@ -1,0 +1,27 @@
+-- Immutable literal view for pricing_snapshots metadata (contract C6, C7 P8.3b).
+-- Scans 0 bytes in BigQuery; no BigQuery job required.
+SELECT
+  r.snapshot_date,
+  r.schema_version,
+  r.source_name,
+  r.source_repository,
+  r.source_file,
+  r.source_commit_sha,
+  r.retrieved_at,
+  r.license,
+  r.attribution
+FROM UNNEST(ARRAY<STRUCT<
+  snapshot_date DATE,
+  schema_version INT64,
+  source_name STRING,
+  source_repository STRING,
+  source_file STRING,
+  source_commit_sha STRING,
+  retrieved_at STRING,
+  license STRING,
+  attribution STRING
+>>[
+%{ for idx, s in snapshots ~}
+  STRUCT(DATE ${jsonencode(s.effective_date)}, ${s.schema_version}, ${jsonencode(s.source.name)}, ${jsonencode(s.source.repository)}, ${jsonencode(s.source.file)}, ${jsonencode(s.source.commit_sha)}, ${jsonencode(s.source.retrieved_at)}, ${jsonencode(s.source.license)}, ${jsonencode(s.source.attribution)})%{ if idx < length(snapshots) - 1 },%{ endif }
+%{ endfor ~}
+]) AS r

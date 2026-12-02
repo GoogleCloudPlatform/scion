@@ -270,6 +270,14 @@ override_models AS (
   SELECT DISTINCT
     model_key
   FROM `${project_id}.${dataset_id}.model_price_overrides_effective`
+  WHERE NOT is_invalid
+),
+invalid_override_models AS (
+  SELECT DISTINCT
+    normalized_model_key AS model_key
+  FROM `${project_id}.${dataset_id}.model_price_overrides_effective`
+  WHERE is_invalid
+    AND normalized_model_key != ''
 ),
 -- Candidate model strings generated per (natural key, eligible snapshot_date)
 -- following pkg/pricing/lookup.go resolveModelIn exact precedence order:
@@ -473,10 +481,74 @@ override_active_context_tiers AS (
     AND u.row_key = r.row_key
     AND u.event_ts = r.event_ts
   INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
-    ON ov.model_key = r.canonical_model
+    ON NOT ov.is_invalid
+    AND ov.model_key = r.canonical_model
     AND u.event_ts >= ov.effective_from
     AND (ov.effective_to IS NULL OR u.event_ts < ov.effective_to)
   WHERE r.resolution_status = 'matched'
+  GROUP BY r.hub_id, r.track, r.join_run_id, r.row_key, r.event_ts
+),
+-- Fail-closed check for invalid/case-variant overrides (R3): matches usage
+-- rows tier-agnostically against normalized_model_key of any invalid override
+-- whose window contains event_ts (or any row with an invalid/NULL window,
+-- which poisons the whole model).
+invalid_override_resolutions AS (
+  SELECT
+    c.hub_id,
+    c.track,
+    c.join_run_id,
+    c.row_key,
+    c.event_ts,
+    c.candidate AS canonical_model,
+    c.step_priority,
+    c.prefix_order,
+    c.suffix_order,
+    1 AS exact_priority
+  FROM model_candidates AS c
+  INNER JOIN invalid_override_models AS im
+    ON im.model_key = c.candidate
+  WHERE c.snapshot_date = c.active_snapshot_date
+
+  UNION ALL
+
+  SELECT
+    c.hub_id,
+    c.track,
+    c.join_run_id,
+    c.row_key,
+    c.event_ts,
+    a.model_key AS canonical_model,
+    c.step_priority,
+    c.prefix_order,
+    c.suffix_order,
+    2 AS exact_priority
+  FROM model_candidates AS c
+  INNER JOIN `${project_id}.${dataset_id}.model_aliases` AS a
+    ON a.snapshot_date = c.snapshot_date
+    AND a.alias = c.candidate
+  INNER JOIN invalid_override_models AS im
+    ON im.model_key = a.model_key
+  WHERE c.snapshot_date = c.active_snapshot_date
+),
+invalid_override_hit AS (
+  SELECT
+    r.hub_id,
+    r.track,
+    r.join_run_id,
+    r.row_key,
+    r.event_ts,
+    ARRAY_AGG(r.canonical_model ORDER BY r.step_priority ASC, r.prefix_order ASC, r.suffix_order ASC, r.exact_priority ASC LIMIT 1)[SAFE_OFFSET(0)] AS canonical_model
+  FROM invalid_override_resolutions AS r
+  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
+    ON ov.is_invalid
+    AND ov.normalized_model_key = r.canonical_model
+    AND (
+      NOT ov.effective_window_valid
+      OR (
+        r.event_ts >= ov.effective_from
+        AND (ov.effective_to IS NULL OR r.event_ts < ov.effective_to)
+      )
+    )
   GROUP BY r.hub_id, r.track, r.join_run_id, r.row_key, r.event_ts
 ),
 override_best_candidate AS (
@@ -510,7 +582,8 @@ override_best_candidate AS (
     ON syn.snapshot_date = u.active_snapshot_date
     AND syn.raw_value = u.raw_tier
   INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
-    ON ov.model_key = r.canonical_model
+    ON NOT ov.is_invalid
+    AND ov.model_key = r.canonical_model
     AND ov.service_tier = COALESCE(syn.canonical_value, IF(u.raw_tier = '', 'default', u.raw_tier))
     AND u.event_ts >= ov.effective_from
     AND (ov.effective_to IS NULL OR u.event_ts < ov.effective_to)
@@ -557,7 +630,8 @@ override_max_triggered AS (
     AND u.row_key = b.row_key
     AND u.event_ts = b.event_ts
   INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
-    ON ov.model_key = b.canonical_model
+    ON NOT ov.is_invalid
+    AND ov.model_key = b.canonical_model
     AND ov.priority = b.priority
     AND u.event_ts >= ov.effective_from
     AND (ov.effective_to IS NULL OR u.event_ts < ov.effective_to)
@@ -889,8 +963,16 @@ computed AS (
         CAST(0 AS BIGNUMERIC)
       ),
       CAST(NULL AS BIGNUMERIC)
-    ) AS cat_cache_savings
+    ) AS cat_cache_savings,
+    (inv.row_key IS NOT NULL) AS has_invalid_override,
+    inv.canonical_model AS invalid_ov_canonical_model
   FROM usage_with_active_snap AS u
+  LEFT JOIN invalid_override_hit AS inv
+    ON inv.hub_id = u.hub_id
+    AND inv.track = u.track
+    AND inv.join_run_id = u.join_run_id
+    AND inv.row_key = u.row_key
+    AND inv.event_ts = u.event_ts
   LEFT JOIN override_matched AS ov
     ON ov.hub_id = u.hub_id
     AND ov.track = u.track
@@ -939,6 +1021,7 @@ final_priced AS (
     t.*,
     CASE
       WHEN t.malformed THEN 'unpriced'
+      WHEN t.has_invalid_override THEN 'unpriced'
       WHEN t.has_ov_match AND t.ov_is_ambiguous THEN 'unpriced'
       WHEN t.ov_prices_row THEN 'override'
       WHEN t.has_ov_match AND NOT t.has_reported_usd THEN 'unpriced'
@@ -979,6 +1062,7 @@ SELECT
   cost_source,
   CASE
     WHEN malformed THEN CAST(NULL AS STRING)
+    WHEN has_invalid_override THEN invalid_ov_canonical_model
     WHEN cost_source = 'override' THEN ov_canonical_model
     WHEN has_ov_match AND (ov_is_ambiguous OR NOT has_reported_usd) THEN ov_canonical_model
     WHEN cost_source = 'reported' THEN cat_resolved_canonical_model
@@ -986,6 +1070,7 @@ SELECT
     ELSE cat_resolved_canonical_model
   END AS canonical_model,
   CASE
+    WHEN has_invalid_override THEN CAST(NULL AS STRING)
     WHEN cost_source = 'override' THEN ov_pricing_source
     WHEN has_ov_match AND NOT ov_is_ambiguous AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_pricing_source
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_pricing_source
@@ -994,12 +1079,14 @@ SELECT
     ELSE CAST(NULL AS STRING)
   END AS pricing_source,
   CASE
+    WHEN has_invalid_override THEN CAST(NULL AS DATE)
     WHEN cost_source = 'catalog' THEN cat_matched_snapshot_date
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_matched_snapshot_date
     WHEN cost_source = 'unpriced' AND NOT malformed AND NOT has_ov_match AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_matched_snapshot_date
     ELSE CAST(NULL AS DATE)
   END AS matched_snapshot_date,
   CASE
+    WHEN has_invalid_override THEN CAST(NULL AS STRING)
     WHEN cost_source = 'override' THEN ov_service_tier
     WHEN has_ov_match AND NOT ov_is_ambiguous AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_service_tier
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_service_tier
@@ -1008,6 +1095,7 @@ SELECT
     ELSE CAST(NULL AS STRING)
   END AS matched_service_tier,
   CASE
+    WHEN has_invalid_override THEN CAST(NULL AS INT64)
     WHEN cost_source = 'override' THEN ov_threshold
     WHEN has_ov_match AND NOT ov_is_ambiguous AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_threshold
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_threshold
@@ -1016,6 +1104,7 @@ SELECT
     ELSE CAST(NULL AS INT64)
   END AS matched_context_tier_threshold_tokens,
   CASE
+    WHEN has_invalid_override THEN CAST(NULL AS INT64)
     WHEN cost_source = 'override' THEN ov_priority
     WHEN has_ov_match AND NOT ov_is_ambiguous AND NOT has_reported_usd AND NOT (aggregated_without_context AND ov_has_context_tiers) THEN ov_priority
     WHEN cost_source = 'reported' AND has_cat_match AND NOT (aggregated_without_context AND cat_has_context_tiers) THEN cat_priority
@@ -1028,6 +1117,7 @@ SELECT
   CASE
     WHEN malformed THEN malformed_reason
     WHEN cost_source != 'unpriced' THEN CAST(NULL AS STRING)
+    WHEN has_invalid_override THEN 'invalid_override'
     WHEN has_ov_match AND ov_is_ambiguous THEN 'ambiguous_override'
     WHEN has_ov_match AND NOT has_reported_usd THEN
       IF(aggregated_without_context AND ov_has_context_tiers, 'aggregated_calls_on_tiered_model', ov_missing_reason)

@@ -36,11 +36,12 @@ Service) can be added alongside without restructuring existing state:
   `run_aliases`, `agent_dim_history`, `agent_dim_current`, `agent_runs`,
   `usage_rows`, `usage_best`, `usage_reconciliation`, `usage_by_run`,
   `usage_by_task`) rendered via `templatefile()`.
-- `warehouse_pricing.tf` — Immutable pricing catalog seed tables
-  (`pricing_snapshots`, `model_prices`, `model_aliases`, `pricing_normalization`,
-  `unpriceable_models`) seeded idempotently via ONE combined transactional job
-  from `pkg/pricing/snapshots/*.json`, operator-owned `model_price_overrides`
-  table (never overwritten by Terraform), override validating/diagnostic views
+- `warehouse_pricing.tf` — Immutable pricing catalog literal views
+  (`pricing_snapshots`, per-snapshot `pricing_snapshot_<yyyymmdd>_{prices,aliases,normalization,unpriceable}`,
+  and thin `UNION ALL` views `model_prices`, `model_aliases`,
+  `pricing_normalization`, `unpriceable_models` — zero BigQuery jobs, 0 bytes
+  scanned), operator-owned `model_price_overrides` table (never overwritten by
+  Terraform), fail-closed override validating/diagnostic views
   (`model_price_overrides_effective`, `model_price_overrides_issues`), and the
   3 pricing views (`usage_priced`, `usage_priced_by_run`,
   `usage_priced_by_task`).
@@ -503,28 +504,35 @@ upstream `GROUP BY`, window `PARTITION BY`, or `COALESCE` expression:
 | `agent_dim_history` / `agent_dim_current` | `curated_lifecycle_events` | `WHERE agent_id = ...` or `hub_id = ...` (window `PARTITION BY` keys). Filtering on `project_id` alone does **not** push past the window function; do not prune `event_ts` narrowly if agents outlive the window. | Unfiltered or `project_id`-only queries **scan full history** of `curated_lifecycle_events` (~50–150 MB per 1M lifecycle rows). |
 | `agent_runs` | `curated_lifecycle_events` (direct + via `run_aliases`) | `WHERE agent_id = ...` / `hub_id = ...` can prune only the direct `curated_lifecycle_events` branch; `run_id` (`COALESCE(ra.canonical_run_id, e.launch_id)`) does **not** prune, and `agent_id` / `run_id` predicates do **not** push inside the recursive `run_aliases` CTE. Filtering on `project_id` alone does **not** push down. | **Scans full history** of referenced lifecycle columns (direct + `run_aliases` pass) on every query (~90–220 MB per 1M lifecycle rows). |
 | `usage_by_run` / `usage_by_task` | `usage_best`, `agent_dim_current`, `agent_runs` | `WHERE agent_id = ...` on `usage_by_run` can prune `agent_dim_current` and the direct `agent_runs` branch, but `run_id` (`COALESCE`), `project_id` (`COALESCE`), `first_event_ts` (`MIN`), and `run_aliases` (`WITH RECURSIVE`) do **not** prune. | **Scans full history** of referenced columns in both curated usage tables plus three full-history passes of `curated_lifecycle_events` (`agent_dim_history`, `agent_runs`, and `run_aliases` via `usage_best`/`agent_runs`) on every query (~350–700 MB per 1M rows). Remains a plain view by default because label updates mutate attribution; materialize only if dashboard query volume justifies scheduled refresh cost. |
-| `usage_priced` | `usage_rows` (`curated_usage_events`, `curated_usage_records`) + tiny pricing catalog/override views | `WHERE event_ts >= ...` (plus `project_id` / `model`) | Joins on the natural row key `(hub_id, track, run_id, row_key, event_ts)` (no unordered `ROW_NUMBER`), allowing outer `event_ts` predicates to prune underlying `DAY` partitions. Assumes `(hub_id, track, run_id, row_key)` is unique in `usage_rows` (enforced by C7 curation dedupe/quarantine; duplicate keys would cross-match). |
-| `usage_priced_by_run` | `usage_best`, `usage_priced` | `WHERE first_event_ts >= ...` or query `usage_priced` with `event_ts` filter | Joins `usage_best` to `usage_priced` on the natural key (never reads `usage_source_precedence` directly); saturates INT64 token sums in `BIGNUMERIC` to match Go `AggregateGroup`. |
-| `usage_priced_by_task` | `usage_priced_by_run`, `agent_dim_current`, `agent_runs` | `WHERE project_id = ...` (plus `first_event_ts >= ...`) | Anti-fan-out rollup over `usage_priced_by_run` + lifecycle views with saturating INT64 token sums; consider scheduled materialization only if dashboard volume warrants it. |
+| `pricing_snapshots`, `model_prices`, `model_aliases`, `pricing_normalization`, `unpriceable_models` | Literal views (no underlying tables) | N/A | **0 bytes scanned** (pure literal `UNNEST(ARRAY<STRUCT<...>>)` views; zero BigQuery jobs). |
+| `usage_priced` | `usage_rows` (`curated_usage_events`, `curated_usage_records`) + literal catalog views + `model_price_overrides` | `WHERE event_ts >= ...` (prunes `DAY` partitions on `usage_rows`); `project_id`, `model`, `billing_user_id` (clustering) | Joins on the natural row key `(hub_id, track, run_id, row_key, event_ts)` (no unordered `ROW_NUMBER`), allowing outer `event_ts` predicates to prune underlying `DAY` partitions (~150–300 MB per 1M rows scanned; literal catalog views scan 0 bytes). Assumes `(hub_id, track, run_id, row_key)` is unique in `usage_rows` (enforced by C7 curation dedupe/quarantine; duplicate keys would cross-match). Per-query slot compute grows linearly with snapshot count `N` because `row_snap_pairs` evaluates eligible snapshots `<= active_snapshot_date`. |
+| `usage_priced_by_run` | `usage_best`, `usage_priced` | `WHERE run_id = ...` / `agent_id = ...` (grouping keys); `first_event_ts` (`MIN`) and `project_id` (`ARRAY_AGG`) do **not** prune. | **Scans full history** of the referenced usage columns across both curated usage tables plus `run_aliases` on every query (~200–400 MB per 1M rows, inheriting `usage_best`'s full-history `run_tracks` aggregation). Joins `usage_best` on `raw_run_id` and groups by canonical `run_id` (never reads `usage_source_precedence` directly); saturates INT64 token sums in `BIGNUMERIC` to match Go `AggregateGroup`. |
+| `usage_priced_by_task` | `usage_priced_by_run`, `agent_dim_current`, `agent_runs` | `WHERE agent_id = ...` / `run_id = ...` do not push past `GROUP BY task_key`; `project_id` (`COALESCE`) and `first_event_ts` (`MIN`) do **not** prune. | **Scans full history** of referenced curated usage columns plus `curated_lifecycle_events` (`agent_dim_history` + `agent_runs`) on every query (~350–650 MB per 1M rows). Remains a plain view by default because label updates mutate attribution; materialize only if dashboard query volume warrants scheduled refresh cost. |
 
 ### Pricing Layer (`warehouse_pricing.tf`, P8.3b)
 
 When `enable_warehouse = true`, the module provisions:
 
-- **Immutable catalog seed tables** (`pricing_snapshots`, `model_prices`,
-  `model_aliases`, `pricing_normalization`, `unpriceable_models`), seeded
-  idempotently by **one combined transactional BigQuery job**
-  (`sql/seed_pricing_snapshot.sql.tftpl`) rendered from every
-  `pkg/pricing/snapshots/*.json` file via Terraform `fileset()` +
-  `jsondecode(file(...))`. Using one serialized job prevents BigQuery concurrent
-  multi-statement transaction aborts when multiple snapshots exist.
-- **Operator override table & validating/diagnostic views:**
+- **Immutable catalog literal views (zero BigQuery jobs, 0 bytes scanned):**
+  for every `pkg/pricing/snapshots/<YYYY-MM-DD>.json` file discovered via
+  `fileset()` + `jsondecode(file(...))`, Terraform creates 4 immutable
+  per-snapshot literal views (`pricing_snapshot_<yyyymmdd>_prices`,
+  `_aliases`, `_normalization`, `_unpriceable`), plus thin `UNION ALL` views
+  (`model_prices`, `model_aliases`, `pricing_normalization`,
+  `unpriceable_models`) and the `pricing_snapshots` metadata literal view.
+  There are **no `google_bigquery_job` resources** in the pricing layer (no
+  `job_id` reuse/409 collisions, no DML transactions, linear render cost). Each
+  view enforces BigQuery's 256K-character view query length limit
+  (`https://cloud.google.com/bigquery/quotas#view_limits`) via Terraform
+  precondition and Go test.
+- **Operator override table & fail-closed validating/diagnostic views:**
   `model_price_overrides` is a native BigQuery table with
-  `deletion_protection = var.deletion_protection` and **no** Terraform seed job
+  `deletion_protection = var.deletion_protection` and **no** Terraform job
   targeting it, so subsequent `terraform apply` runs never clobber operator rows.
   `usage_priced` reads overrides exclusively through the single validating view
-  `model_price_overrides_effective`; invalid or overlapping/duplicate rows are
-  surfaced in `model_price_overrides_issues`.
+  `model_price_overrides_effective` (failing **closed** with
+  `unpriced_reason = 'invalid_override'` or `'ambiguous_override'`); all
+  rejected or overlapping rows are surfaced in `model_price_overrides_issues`.
 - **Pricing views** (`usage_priced`, `usage_priced_by_run`,
   `usage_priced_by_task`) implementing the exact Go `pkg/pricing.Resolver` and
   `pkg/pricing.AggregateGroup` contract (`pkg/pricing/README.md`).
@@ -582,12 +590,21 @@ surfaces every violation:
   (open-ended) or `effective_to > effective_from`.
 - **Rates:** `input_per_1m >= 0`, `output_per_1m >= 0`, nullable cache rates
   `>= 0`, nullable `speed_multiplier > 0`.
-- **No overlapping windows:** for any `(model_key, service_tier,
-  context_tier_threshold_tokens, priority)`, windows must not overlap (including
-  exact duplicates or conflicting same-`effective_from` rows). Overlapping rows
-  are flagged `is_ambiguous = TRUE` and cause matching usage rows to return
-  `unpriced` (`unpriced_reason = 'ambiguous_override'`, never silently picking
-  one or fanning out).
+- **Fail-closed invalid & overlapping overrides (Go parity):** Go's
+  `pricing.NewResolver` refuses to construct a resolver when any override row
+  violates an invariant or overlaps another row. In BigQuery SQL,
+  `model_price_overrides_effective` mirrors this fail-closed guarantee without
+  breaking unrelated models:
+  - Any row violating an invariant (`is_invalid = TRUE`) poisons matching usage
+    rows (matched tier-agnostically on `LOWER(TRIM(model_key))` within the
+    override's window, or across all timestamps if the window is NULL/reversed),
+    producing `cost_source = 'unpriced'`, `unpriced_reason = 'invalid_override'`,
+    and `total_cost_usd = NULL` (never silently failing open to catalog).
+  - Valid rows whose `[effective_from, effective_to)` windows overlap within
+    `(model_key, service_tier, context_tier_threshold_tokens, priority)`
+    (including exact duplicates or conflicting same-`effective_from` rows) are
+    flagged `is_ambiguous = TRUE` and produce `cost_source = 'unpriced'`,
+    `unpriced_reason = 'ambiguous_override'`, and zero row fan-out.
 
 After any edit to `model_price_overrides`, confirm zero issues:
 
@@ -613,20 +630,15 @@ VALUES (
 );
 ```
 
-#### Refreshing Catalog Prices & Seed Job Recovery
+#### Refreshing Catalog Prices (Adding a New Snapshot)
 
 1. Generate a new immutable snapshot file `pkg/pricing/snapshots/<YYYY-MM-DD>.json`
    using `pricinggen` (see `pkg/pricing/README.md`). Never edit prior snapshot files.
-2. Run `terraform apply`. Terraform discovers all `*.json` files via `fileset()`,
-   renders the single combined transactional seed SQL, computes a new `job_id`
-   hash, and atomically refreshes all 5 seed tables without touching
-   `model_price_overrides`.
-3. **Table replacement & `job_id` reuse recovery:** `warehouse_pricing_seed`
-   declares `replace_triggered_by` on all 5 seed tables so recreating a table
-   triggers a re-seed. Because BigQuery retains completed `job_id`s for months,
-   if a seed table is manually dropped and recreated with identical snapshot SQL,
-   set `pricing_seed_nonce` (e.g. `pricing_seed_nonce = "reseed-2026-12-02"`) to
-   generate a fresh `job_id`.
+2. Run `terraform apply`. Terraform discovers the new `*.json` file via
+   `fileset()`, creates 4 new per-snapshot literal views for that date, and
+   updates the thin `UNION ALL` catalog views (`model_prices`, `model_aliases`,
+   `pricing_normalization`, `unpriceable_models`) + `pricing_snapshots` without
+   modifying prior snapshot views or `model_price_overrides` (no BigQuery jobs).
 
 #### What Unpriced Means & Finding Unpriced Models
 
@@ -765,22 +777,20 @@ first real GCP apply:
      re-apply idempotency (noting BigQuery retains job metadata for ~6 months,
      so confirm re-creation with the same `job_id` succeeds cleanly if job
      history ages out).
-9. **Pricing seed tables, overrides, & views verification (P8.3b):** after
-   `terraform apply` with `enable_warehouse = true`, verify:
+9. **Pricing catalog literal views, overrides, & cost views verification (P8.3b):**
+   after `terraform apply` with `enable_warehouse = true`, verify:
    - `pricing_snapshots`, `model_prices`, `model_aliases`,
      `pricing_normalization`, and `unpriceable_models` match the row counts of
-     every checked-in `pkg/pricing/snapshots/*.json` file, and a second
-     `terraform apply` is a no-op (zero job re-runs, zero row churn).
-   - Multi-snapshot seed safety (R2): test both a fresh apply with >=2 snapshot
-     files and a seed-template edit with >=2 existing snapshots; confirm the
-     single combined job completes cleanly with all snapshots seeded and a
-     second apply is a no-op.
+     every checked-in `pkg/pricing/snapshots/*.json` file with **0 bytes billed**,
+     and a second `terraform apply` is a no-op.
    - Inserting a test row into `model_price_overrides` survives a subsequent
      `terraform apply` untouched, and `SELECT * FROM model_price_overrides_issues`
      returns 0 rows.
-   - Partition pruning check (C1): run `bq query --dry_run --use_legacy_sql=false`
-     on `usage_priced` with and without a narrow `WHERE event_ts >= ...` filter
-     and confirm the filtered query reports strictly fewer bytes scanned.
+   - Dry-run & partition pruning check (C1 + non-equality `LEFT JOIN` check):
+     run `bq query --dry_run --use_legacy_sql=false` on `usage_priced` with and
+     without a narrow `WHERE event_ts >= ...` filter; confirm BigQuery accepts
+     the `usage_with_active_snap` window join and the filtered query reports
+     strictly fewer bytes scanned.
    - Run `bq query --dry_run --use_legacy_sql=false` on `usage_priced_by_run`
      and `usage_priced_by_task`, and confirm `usage_priced` produces zero
      unexpected `unpriced` rows on known models while `usage_priced_by_run`

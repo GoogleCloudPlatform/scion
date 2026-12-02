@@ -1,62 +1,11 @@
 -- Diagnostic view listing every invalid or overlapping/ambiguous row in
 -- operator-owned model_price_overrides with its specific rejection reason (R3).
 --
+-- Derived directly from the single validating view
+-- `model_price_overrides_effective` so validation rules live in one place.
 -- Operators should confirm this view returns 0 rows after editing
 -- model_price_overrides.
 
-WITH all_unpriceable AS (
-  SELECT DISTINCT model_key
-  FROM `${project_id}.${dataset_id}.unpriceable_models`
-),
-classified AS (
-  SELECT
-    o.model_key,
-    o.provider,
-    o.service_tier,
-    o.context_tier_threshold_tokens,
-    o.effective_from,
-    o.effective_to,
-    o.input_per_1m,
-    o.output_per_1m,
-    o.cache_read_per_1m,
-    o.cache_write_5m_per_1m,
-    o.cache_write_1h_per_1m,
-    o.speed_multiplier,
-    o.pricing_source,
-    o.priority,
-    o.notes,
-    o.updated_at,
-    CASE
-      WHEN o.model_key IS NULL OR TRIM(o.model_key) = '' OR o.model_key != LOWER(TRIM(o.model_key))
-        THEN 'invalid_model_key'
-      WHEN u.model_key IS NOT NULL
-        THEN 'targets_unpriceable_model'
-      WHEN o.provider IS NULL OR TRIM(o.provider) = ''
-        THEN 'invalid_provider'
-      WHEN o.service_tier IS NULL OR TRIM(o.service_tier) = '' OR o.service_tier != LOWER(TRIM(o.service_tier)) OR o.service_tier = 'standard'
-        THEN 'invalid_service_tier'
-      WHEN o.context_tier_threshold_tokens IS NULL OR o.context_tier_threshold_tokens < 0
-        THEN 'invalid_context_threshold'
-      WHEN o.pricing_source IS NULL OR TRIM(o.pricing_source) = ''
-        THEN 'invalid_pricing_source'
-      WHEN o.priority IS NULL OR o.priority < 100
-        THEN 'priority_below_100'
-      WHEN o.effective_from IS NULL OR (o.effective_to IS NOT NULL AND o.effective_to <= o.effective_from)
-        THEN 'invalid_effective_window'
-      WHEN o.input_per_1m IS NULL OR o.input_per_1m < CAST(0 AS BIGNUMERIC)
-        OR o.output_per_1m IS NULL OR o.output_per_1m < CAST(0 AS BIGNUMERIC)
-        OR (o.cache_read_per_1m IS NOT NULL AND o.cache_read_per_1m < CAST(0 AS BIGNUMERIC))
-        OR (o.cache_write_5m_per_1m IS NOT NULL AND o.cache_write_5m_per_1m < CAST(0 AS BIGNUMERIC))
-        OR (o.cache_write_1h_per_1m IS NOT NULL AND o.cache_write_1h_per_1m < CAST(0 AS BIGNUMERIC))
-        THEN 'negative_rate'
-      WHEN o.speed_multiplier IS NOT NULL AND o.speed_multiplier <= CAST(0 AS BIGNUMERIC)
-        THEN 'invalid_speed_multiplier'
-      ELSE CAST(NULL AS STRING)
-    END AS issue_reason
-  FROM `${project_id}.${dataset_id}.model_price_overrides` AS o
-  LEFT JOIN all_unpriceable AS u
-    ON u.model_key = o.model_key
-)
 SELECT
   model_key,
   provider,
@@ -74,29 +23,6 @@ SELECT
   priority,
   notes,
   updated_at,
-  issue_reason
-FROM classified
-WHERE issue_reason IS NOT NULL
-
-UNION ALL
-
-SELECT
-  model_key,
-  provider,
-  service_tier,
-  context_tier_threshold_tokens,
-  effective_from,
-  effective_to,
-  input_per_1m,
-  output_per_1m,
-  cache_read_per_1m,
-  cache_write_5m_per_1m,
-  cache_write_1h_per_1m,
-  speed_multiplier,
-  pricing_source,
-  priority,
-  notes,
-  updated_at,
-  'overlapping_window' AS issue_reason
+  IF(is_invalid, invalid_reason, 'overlapping_window') AS issue_reason
 FROM `${project_id}.${dataset_id}.model_price_overrides_effective`
-WHERE is_ambiguous
+WHERE is_invalid OR is_ambiguous

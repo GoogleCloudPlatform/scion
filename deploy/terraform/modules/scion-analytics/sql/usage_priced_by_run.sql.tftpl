@@ -23,14 +23,35 @@
 
 WITH selected_rows AS (
   SELECT
-    u.*,
+    u.hub_id,
+    u.track,
+    u.row_key,
+    b.run_id AS run_id,
+    u.project_id,
+    u.agent_id,
+    u.billing_user_id,
+    u.harness,
+    u.harness_config,
+    u.event_ts,
+    u.calls,
+    u.input,
+    u.output,
+    u.cache_read,
+    u.cache_write,
+    u.cache_write_1h,
+    u.reasoning,
+    u.summable_tokens,
+    u.cost_source,
+    u.malformed,
+    u.total_cost_usd,
+    u.cache_savings_usd,
     b.track AS selected_track,
     b.source_fallback
   FROM `${project_id}.${dataset_id}.usage_best` AS b
   INNER JOIN `${project_id}.${dataset_id}.usage_priced` AS u
     ON u.hub_id = b.hub_id
     AND u.track = b.track
-    AND u.run_id = b.run_id
+    AND u.run_id = b.raw_run_id
     AND u.row_key = b.row_key
     AND u.event_ts = b.event_ts
 ),

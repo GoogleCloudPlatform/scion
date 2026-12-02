@@ -434,9 +434,3 @@ variable "pricing_snapshots_dir" {
   type        = string
   default     = null
 }
-
-variable "pricing_seed_nonce" {
-  description = "Optional nonce mixed into the pricing seed BigQuery job_id hash. Bump only if a seed table was manually recreated with identical snapshot SQL and BigQuery rejects reuse of the previous job_id."
-  type        = string
-  default     = ""
-}

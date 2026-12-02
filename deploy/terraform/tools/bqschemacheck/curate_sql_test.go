@@ -33,15 +33,10 @@ var curatedSchemaFiles = map[string]bool{
 	"curation_event_quarantine.json": true,
 }
 
-// referenceSchemaFiles are non-raw, non-curation-script data tables (such as
-// operator-editable reference/seed tables owned by P8.2c views and P8.3b pricing).
+// referenceSchemaFiles are non-raw, non-curation-script native data tables
+// (operator-editable reference/override tables owned by P8.2c and P8.3b).
 var referenceSchemaFiles = map[string]bool{
 	"usage_source_precedence.json": true,
-	"pricing_snapshots.json":       true,
-	"model_prices.json":            true,
-	"model_aliases.json":           true,
-	"pricing_normalization.json":   true,
-	"unpriceable_models.json":      true,
 	"model_price_overrides.json":   true,
 }
 

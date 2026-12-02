@@ -14,8 +14,8 @@
 # limitations under the License.
 
 """Offline ZetaSQL parser, analyzer, Go-oracle reference-evaluator, and
-mutation-probe harness for the P8.3b BigQuery pricing seed tables, override
-validating/diagnostic views, and pricing views.
+mutation-probe harness for the P8.3b BigQuery pricing literal views, override
+validating/diagnostic views, and cost views.
 
 Dev-time verification tool (not a CI dependency). Uses the same pinned
 `zetasql==0.1.5` virtualenv as `curatesim.py` and `viewsim.py`:
@@ -25,39 +25,43 @@ Dev-time verification tool (not a CI dependency). Uses the same pinned
     /tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/pricingsim.py
 
 What this harness reports separately:
-  1. PARSED (ZetaSQL Parser, maximum_features): Terraform-rendered
-     `seed_pricing_snapshot.sql.tftpl` script across ALL `pkg/pricing/snapshots/*.json`
-     and all 5 pricing views (`model_price_overrides_effective`,
-     `model_price_overrides_issues`, `usage_priced`, `usage_priced_by_run`,
-     `usage_priced_by_task`).
-  2. ANALYZED (ZetaSQL Analyzer, maximum_features): all 5 MERGE statements
-     from the verbatim Terraform-rendered seed script and all 5 pricing views
-     in DAG order against checked-in schemas and upstream views (`usage_rows`,
-     `usage_best`, `agent_dim_current`, `agent_runs`), plus a bad-column
-     analysis mutation probe.
+  1. PARSED (ZetaSQL Parser, maximum_features): all Terraform-rendered
+     per-snapshot literal views (`pricing_snapshots`, `pricing_snapshot_*_*`),
+     thin UNION ALL catalog views (`model_prices`, `model_aliases`,
+     `pricing_normalization`, `unpriceable_models`), and all 5 pricing views
+     (`model_price_overrides_effective`, `model_price_overrides_issues`,
+     `usage_priced`, `usage_priced_by_run`, `usage_priced_by_task`).
+  2. ANALYZED (ZetaSQL Analyzer, maximum_features): every catalog literal view,
+     UNION ALL view, and pricing view in DAG order against checked-in schemas
+     and upstream views (including `usage_source_precedence_effective`,
+     `run_aliases`, `usage_rows`, `usage_best`, `agent_dim_current`,
+     `agent_runs`), plus a bad-column analysis mutation probe.
   3. EXECUTED (ZetaSQL PreparedQuery reference evaluator vs. Go pkg/pricing
      oracle):
-     - Executes all 5 `USING (...)` SELECTs from the verbatim Terraform-rendered
-       seed SQL and asserts exact row equality with `pkg/pricing/snapshots/*.json`,
-       plus a control-character/newline escaping roundtrip probe (O6).
-     - Executes `usage_priced` verbatim over 56+ parity & adversarial cases
-       across all real snapshots + a synthetic second snapshot (in both forward
-       and reversed row order for C1), asserting EXACT equality (diff == 0) on
-       all unscaled costs and <= 1e-24 USD on reported-cost scaled categories (O1),
-       plus strict 1:1 row count / zero fan-out (O2).
-     - Executes `usage_best` -> `usage_priced_by_run` -> `usage_priced_by_task`
-       including the INT64 overflow saturation group (R1) and non-zero
-       `reasoning`/`cache_write_1h` subsets.
-     - Executes all 11 operator-edit invalid/overlapping override scenarios
-       through both Go `pricing.NewResolver` (must refuse) and SQL
-       (`model_price_overrides_effective`, `model_price_overrides_issues`,
-       `usage_priced`: zero fan-out, non-silent outcomes, no negative prices).
-  4. MUTATION PROBES (5/5 semantic + 1 analysis):
+     - Executes all Terraform-rendered literal + UNION ALL catalog views
+       verbatim (measuring render time and asserting < 256K chars per view),
+       comparing row-for-row against `pkg/pricing/snapshots/*.json`, plus an
+       O6 newline/quote/control-char escaping roundtrip probe.
+     - Executes `usage_priced` verbatim over 61 parity & adversarial cases
+       (incl. per-snapshot varied prefixes/suffixes/synonyms, O1) across 2
+       snapshots in forward + reversed row order (C1), asserting EXACT equality
+       (diff == 0) on unscaled costs and <= 1e-24 USD on reported-scaled
+       categories, plus strict 1:1 row count / zero fan-out.
+     - Executes `usage_best` (with `run_aliases` adoption) ->
+       `usage_priced_by_run` -> `usage_priced_by_task` incl. INT64 overflow
+       saturation (R1) and non-zero `reasoning`/`cache_write_1h` subsets.
+     - Executes all 12 invalid/overlapping operator-edit scenarios through Go
+       `NewResolver` (must refuse) and SQL (fail closed: `invalid_override` /
+       `ambiguous_override`, zero catalog fail-open, zero fan-out, unrelated
+       models unaffected).
+  4. MUTATION PROBES (7/7 semantic + 1 analysis):
      - bad column reference fails Analyzer
      - drop whole-model-absent fallback fails parity
      - swap override/reported precedence fails parity
      - `>=` on catalog context threshold fails parity
      - `>=` on override context threshold fails parity
+     - M2: catalog tier synonyms from active snapshot instead of matched fails parity
+     - M6: override ignores tier synonyms fails parity
      - allow partial group sums fails group honesty
 """
 
@@ -68,13 +72,13 @@ import datetime as dt
 from decimal import Decimal
 from fractions import Fraction
 import json
-import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
 import zetasql
@@ -110,18 +114,11 @@ HUB_ID = "hub-prod-1"
 QUALIFIED_PREFIX = f"`{PROJECT_ID}.{DATASET_ID}."
 
 MAX_INT64 = 9223372036854775807
-
-PRICING_SEED_TABLES = (
-    "pricing_snapshots",
-    "model_prices",
-    "model_aliases",
-    "pricing_normalization",
-    "unpriceable_models",
-    "model_price_overrides",
-)
+BQ_VIEW_QUERY_LIMIT = 256000
 
 UPSTREAM_VIEW_DAG = (
     "usage_source_precedence_effective",
+    "run_aliases",
     "agent_dim_history",
     "agent_runs",
     "usage_rows",
@@ -140,9 +137,6 @@ PRICING_VIEW_DAG = (
 EPOCH_DATE = dt.date(1970, 1, 1)
 BIGNUMERIC_SCALE = Decimal("1e38")
 NUMERIC_SCALE = Decimal("1e9")
-# Reported-cost proportional scaling involves rational division rounded to
-# BIGNUMERIC's 38 fractional digits; 1e-24 USD is 10^18x tighter than a
-# micro-dollar while accommodating repeating decimals cleanly.
 SCALED_FRAC_TOLERANCE = Fraction(1, 10**24)
 
 
@@ -160,93 +154,76 @@ def render_view_template(filename: str) -> str:
     return rendered
 
 
-def render_seed_sql_via_terraform(snapshots_dir: pathlib.Path) -> tuple[str, str]:
-    """Renders seed_pricing_snapshot.sql.tftpl verbatim through Terraform's
-    templatefile() using the exact same flattening logic as warehouse_pricing.tf.
-    Falls back to Python only if terraform is absent from PATH.
-    """
+def find_terraform() -> str:
     tf_bin = shutil.which("terraform")
     if tf_bin is None and pathlib.Path("/tmp/bin/terraform").is_file():
         tf_bin = "/tmp/bin/terraform"
+    if tf_bin is None:
+        raise RuntimeError("terraform binary not found on PATH or /tmp/bin/terraform")
+    return tf_bin
 
-    if tf_bin is not None:
-        with tempfile.TemporaryDirectory(prefix="pricingsim-tf-") as tmpdir:
-            tmppath = pathlib.Path(tmpdir)
-            tpl_path = SQL_DIR / "seed_pricing_snapshot.sql.tftpl"
-            (tmppath / "main.tf").write_text(f"""
-locals {{
-  snapshot_files = sort(tolist(fileset({json.dumps(str(snapshots_dir))}, "*.json")))
-  snapshots_list = [
-    for fname in local.snapshot_files :
-    jsondecode(file("{snapshots_dir}/${{fname}}"))
-  ]
-  all_prices = flatten([
-    for snap in local.snapshots_list : [
-      for p in snap.prices : {{
-        snapshot_date                 = snap.effective_date
-        model_key                     = p.model_key
-        provider                      = p.provider
-        service_tier                  = p.service_tier
-        context_tier_threshold_tokens = p.context_tier_threshold_tokens
-        input                         = p.input
-        output                        = p.output
-        cache_read                    = p.cache_read
-        cache_write_5m                = p.cache_write_5m
-        cache_write_1h                = p.cache_write_1h
-        speed_multiplier              = try(p.speed_multiplier, null)
-        pricing_source                = p.pricing_source
-        priority                      = p.priority
-      }}
-    ]
-  ])
-  all_aliases = flatten([
-    for snap in local.snapshots_list : [
-      for alias in sort(keys(snap.model_aliases)) : {{
-        snapshot_date = snap.effective_date
-        alias         = alias
-        model_key     = snap.model_aliases[alias]
-      }}
-    ]
-  ])
-  all_normalization = flatten([
-    for snap in local.snapshots_list : concat(
-      [for idx, prefix in snap.normalization.strip_provider_prefixes : {{ snapshot_date = snap.effective_date, rule_type = "strip_provider_prefix", raw_value = prefix, canonical_value = null, rule_order = idx + 1 }}],
-      [for idx, suffix in snap.normalization.strip_suffixes : {{ snapshot_date = snap.effective_date, rule_type = "strip_suffix", raw_value = suffix, canonical_value = null, rule_order = idx + 1 }}],
-      [for idx, raw_tier in sort(keys(snap.normalization.service_tier_synonyms)) : {{ snapshot_date = snap.effective_date, rule_type = "service_tier_synonym", raw_value = raw_tier, canonical_value = snap.normalization.service_tier_synonyms[raw_tier], rule_order = idx + 1 }}],
-    )
-  ])
-  all_unpriceable = flatten([
-    for snap in local.snapshots_list : [
-      for m in snap.unpriceable_models : {{ snapshot_date = snap.effective_date, model_key = m }}
-    ]
-  ])
-  seed_sql = templatefile({json.dumps(str(tpl_path))}, {{
-    project_id        = {json.dumps(PROJECT_ID)}
-    dataset_id        = {json.dumps(DATASET_ID)}
-    snapshots         = local.snapshots_list
-    all_prices        = local.all_prices
-    all_aliases       = local.all_aliases
-    all_normalization = local.all_normalization
-    all_unpriceable   = local.all_unpriceable
-  }})
-}}
-""")
-            proc = subprocess.run(
-                [tf_bin, "console"],
-                cwd=tmppath,
-                input="jsonencode(local.seed_sql)\n",
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(f"terraform console failed (rc={proc.returncode}):\n{proc.stderr}")
-            # terraform console prints a JSON-encoded string literal wrapped in quotes
-            raw_line = proc.stdout.strip()
-            rendered = json.loads(json.loads(raw_line))
-            return rendered, f"terraform templatefile ({tf_bin})"
 
-    raise RuntimeError("terraform binary not found on PATH or /tmp/bin/terraform (required for verbatim O3 seed verification)")
+def render_catalog_views_via_terraform(snapshots_dir: pathlib.Path) -> tuple[dict[str, str], float]:
+    """Evaluates warehouse_pricing.tf's OWN template files via Terraform console
+    (using a thin wrapper referencing the module's exact locals structure) and
+    returns (view_name -> sql, elapsed_seconds).
+    """
+    tf_bin = find_terraform()
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="pricingsim-views-") as tmpdir:
+        tmppath = pathlib.Path(tmpdir)
+        # Copy only warehouse_pricing.tf locals + minimal stubs so we evaluate
+        # the module's exact locals verbatim without duplicating flattening logic (O4)!
+        wp_text = (MODULE_DIR / "warehouse_pricing.tf").read_text()
+        locals_match = re.search(r"locals\s*\{.*?\n\}\n", wp_text, flags=re.DOTALL)
+        assert locals_match is not None, "could not extract locals block from warehouse_pricing.tf"
+        # Replace ${path.module} with absolute MODULE_DIR path and warehouse dataset ref.
+        locals_hcl = locals_match.group(0).replace("${path.module}", str(MODULE_DIR))
+        locals_hcl = locals_hcl.replace("google_bigquery_dataset.warehouse[0].dataset_id", json.dumps(DATASET_ID))
+        locals_hcl = locals_hcl.replace("local.warehouse_view_template_vars", f"{{ project_id = {json.dumps(PROJECT_ID)}, dataset_id = {json.dumps(DATASET_ID)} }}")
+        (tmppath / "main.tf").write_text(
+            f"""
+variable "enable_warehouse" {{ default = true }}
+variable "project_id" {{ default = {json.dumps(PROJECT_ID)} }}
+variable "pricing_snapshots_dir" {{ default = {json.dumps(str(snapshots_dir))} }}
+{locals_hcl}
+"""
+        )
+        expr = (
+            "jsonencode({"
+            "pricing_snapshots = local.pricing_snapshots_view_sql, "
+            "per_prices = local.pricing_snapshot_prices_sql, "
+            "per_aliases = local.pricing_snapshot_aliases_sql, "
+            "per_norm = local.pricing_snapshot_normalization_sql, "
+            "per_unp = local.pricing_snapshot_unpriceable_sql, "
+            "unions = local.pricing_union_view_sql"
+            "})\n"
+        )
+        proc = subprocess.run(
+            [tf_bin, "console"],
+            cwd=tmppath,
+            input=expr,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"terraform console failed (rc={proc.returncode}):\n{proc.stderr}")
+        data = json.loads(json.loads(proc.stdout.strip()))
+    elapsed = time.monotonic() - t0
+
+    views: dict[str, str] = {"pricing_snapshots": data["pricing_snapshots"]}
+    for d, q in sorted(data["per_prices"].items()):
+        views[f"pricing_snapshot_{d.replace('-', '')}_prices"] = q
+    for d, q in sorted(data["per_aliases"].items()):
+        views[f"pricing_snapshot_{d.replace('-', '')}_aliases"] = q
+    for d, q in sorted(data["per_norm"].items()):
+        views[f"pricing_snapshot_{d.replace('-', '')}_normalization"] = q
+    for d, q in sorted(data["per_unp"].items()):
+        views[f"pricing_snapshot_{d.replace('-', '')}_unpriceable"] = q
+    for name, q in sorted(data["unions"].items()):
+        views[name] = q
+    return views, elapsed
 
 
 def bq_field_to_type(field: dict[str, Any]):
@@ -428,13 +405,23 @@ def snapshots_to_seed_rows(snapshots: list[dict[str, Any]]) -> dict[str, list[di
 
 
 def build_second_test_snapshot(latest_real: dict[str, Any]) -> dict[str, Any]:
-    """Synthesizes an in-memory second snapshot (2027-01-15) for multi-snapshot
+    """Synthesizes an in-memory second snapshot (2027-01-15) with varied
+    prefixes, suffixes, and service-tier synonyms (O1) for multi-snapshot
     parity testing. Never written to pkg/pricing/snapshots/.
     """
     snap2 = copy.deepcopy(latest_real)
     snap2["effective_date"] = "2027-01-15"
     snap2["source"]["retrieved_at"] = "2027-01-15"
     snap2["source"]["commit_sha"] = "0000000000000000000000000000000000000002"
+
+    # O1: vary normalization across snapshots!
+    snap2["normalization"]["strip_provider_prefixes"] = sorted(
+        set(snap2["normalization"]["strip_provider_prefixes"]) | {"alt/"}
+    )
+    snap2["normalization"]["strip_suffixes"] = sorted(
+        set(snap2["normalization"]["strip_suffixes"]) | {"[2m]"}
+    )
+    snap2["normalization"]["service_tier_synonyms"]["fast"] = "priority"
 
     new_prices = []
     for p in snap2["prices"]:
@@ -510,7 +497,24 @@ def build_test_overrides() -> list[dict[str, Any]]:
             "pricing_source": "operator_override",
             "priority": 100,
         },
-        # 4. Partial override missing cache_write_1h rate on claude-fable-5
+        # 4. Priority-tier override on claude-haiku-4-5 active during snapshot 2 (tests O1 a04: override reached via snap2-only synonym "fast"->"priority"!)
+        {
+            "model_key": "claude-haiku-4-5",
+            "provider": "anthropic",
+            "service_tier": "priority",
+            "context_tier_threshold_tokens": 0,
+            "effective_from": "2027-01-20T00:00:00Z",
+            "effective_to": "2027-01-25T00:00:00Z",
+            "input": "2.2",
+            "output": "11",
+            "cache_read": "0.22",
+            "cache_write_5m": "2.75",
+            "cache_write_1h": "4.4",
+            "speed_multiplier": None,
+            "pricing_source": "operator_override",
+            "priority": 100,
+        },
+        # 5. Partial override missing cache_write_1h rate on claude-fable-5
         {
             "model_key": "claude-fable-5",
             "provider": "anthropic",
@@ -527,7 +531,7 @@ def build_test_overrides() -> list[dict[str, Any]]:
             "pricing_source": "operator_override",
             "priority": 100,
         },
-        # 5. Context-tiered override on claude-haiku-5-5 (default base + 150k tier, priority base only -> tests override threshold ==/+1, cross-tier guard, aggregated tiered override!)
+        # 6. Context-tiered override on claude-haiku-5-5
         {
             "model_key": "claude-haiku-5-5",
             "provider": "anthropic",
@@ -653,7 +657,7 @@ def make_usage_row(
 
 
 def build_parity_fixture_rows() -> list[dict[str, Any]]:
-    """56 parity + adversarial fixture rows covering every rule in pkg/pricing/README.md and O4."""
+    """61 parity + adversarial fixture rows covering every rule in pkg/pricing/README.md, O4, and O1."""
     return [
         # 1-42: Core pricing rules
         make_usage_row("r01_before_first_snap", "claude-haiku-4-5", "2026-11-01T12:00:00Z",
@@ -743,56 +747,59 @@ def build_parity_fixture_rows() -> list[dict[str, Any]]:
         make_usage_row("r42_malformed_inconsistent_cw", "claude-haiku-4-5", "2026-12-03T12:09:00Z",
                        input_tok=1000, output_tok=500, cache_write=100, cache_write_1h=200),
         # 43-56: O4 adversarial cases
-        # O4.1: context-tiered override == threshold (150000 -> base) and threshold + 1 (150001 -> 150k tier)
         make_usage_row("r43_ov_ctx_eq_150k", "claude-haiku-5-5", "2026-12-07T12:00:00Z",
                        input_tok=1000, output_tok=500, context_input_total=150000),
         make_usage_row("r44_ov_ctx_gt_150k", "claude-haiku-5-5", "2026-12-07T12:01:00Z",
                        input_tok=1000, output_tok=500, context_input_total=150001),
-        # O4.2: override cross-tier guard (priority tier has no 150k row while default does -> no_matching_tier -> falls to catalog/unpriced)
         make_usage_row("r45_ov_cross_tier_guard", "claude-haiku-5-5", "2026-12-07T12:02:00Z",
                        service_tier="priority", input_tok=1000, output_tok=500, context_input_total=160000),
-        # O4.3: aggregated calls on tiered override, without and with reported cost
         make_usage_row("r46_ov_agg_tiered_no_reported", "claude-haiku-5-5", "2026-12-07T12:03:00Z",
                        calls=2, input_tok=1000, output_tok=500, context_input_total=None),
         make_usage_row("r47_ov_agg_tiered_with_reported", "claude-haiku-5-5", "2026-12-07T12:04:00Z",
                        calls=2, input_tok=1000, output_tok=500, context_input_total=None,
                        reported_cost_micros=75000, reported_cost_currency="USD"),
-        # O4.4: override resolved via alias + prefix + [1m]
         make_usage_row("r48_ov_alias_prefix_suffix", "anthropic/claude-haiku-4.5[1m]", "2026-12-11T12:00:00Z",
                        input_tok=1000, output_tok=500),
-        # O4.5: override priority ordering (150 beats 100)
         make_usage_row("r49_ov_priority_150_beats_100", "claude-haiku-4-5", "2026-12-15T12:00:00Z",
                        input_tok=1000, output_tok=500),
-        # O4.6: overflow-malformed row
         make_usage_row("r50_malformed_overflow", "claude-haiku-4-5", "2026-12-03T12:10:00Z",
                        input_tok=MAX_INT64 - 5, output_tok=10),
-        # O4.7: negative reported_cost_micros (ignored -> catalog)
         make_usage_row("r51_neg_reported_micros", "claude-haiku-4-5", "2026-12-03T12:11:00Z",
                        input_tok=1000, output_tok=500, reported_cost_micros=-50, reported_cost_currency="USD"),
-        # O4.8: NULL and blank model
         make_usage_row("r52_null_model", None, "2026-12-03T12:12:00Z",
                        input_tok=1000, output_tok=500),
         make_usage_row("r53_blank_model", "   ", "2026-12-03T12:13:00Z",
                        input_tok=1000, output_tok=500),
-        # O4.9: reported cost where catalog is missing cache rate (total kept, categories NULL)
         make_usage_row("r54_reported_cat_missing_cache", "gemini-2.5-flash", "2026-12-03T12:14:00Z",
                        input_tok=1000, output_tok=500, cache_write=100, cache_write_1h=100,
                        reported_cost_micros=25000, reported_cost_currency=" usd "),
-        # O4.10: cache_write NULL with cache_write_1h > 0
         make_usage_row("r55_cw_null_cw1h_pos", "claude-haiku-4-5", "2026-12-03T12:15:00Z",
                        input_tok=1000, output_tok=500, cache_write=None, cache_write_1h=200),
-        # O4.11: 1 microsecond before snapshot 2 boundary (must use snapshot 0!)
         make_usage_row("r56_1us_before_snap1", "claude-haiku-4-5", "2027-01-14T23:59:59.999999Z",
+                       input_tok=1000, output_tok=500),
+        # 57-61: O1 per-snapshot varied normalization cases (kills M2 and M6!)
+        # a04: override reached through snapshot-2-only synonym "fast" -> "priority"
+        make_usage_row("r57_ov_via_snap2_synonym", "claude-haiku-4-5", "2027-01-21T12:00:00Z",
+                       service_tier="fast", input_tok=1000, output_tok=500),
+        # a29: fallback model gemini-2.5-flash (absent in snap2, matched in snap0) with
+        # snap2-only synonym "fast" -> MUST use snap0's synonyms (not active snap2's) -> no_matching_tier!
+        make_usage_row("r58_fallback_uses_matched_snap_synonym", "gemini-2.5-flash", "2027-01-21T12:01:00Z",
+                       service_tier="fast", input_tok=1000, output_tok=500),
+        # a01/a06: snap2-only prefix "alt/" and suffix "[2m]"
+        make_usage_row("r59_snap2_only_prefix", "alt/claude-haiku-4-5", "2027-01-16T12:00:00Z",
+                       input_tok=1000, output_tok=500),
+        make_usage_row("r60_snap0_no_alt_prefix", "alt/claude-haiku-4-5", "2026-12-03T12:20:00Z",
+                       input_tok=1000, output_tok=500),
+        make_usage_row("r61_snap2_only_suffix", "claude-haiku-4-5[2m]", "2027-01-16T12:01:00Z",
                        input_tok=1000, output_tok=500),
     ]
 
 
 def build_group_fixture_rows() -> list[dict[str, Any]]:
-    """Rows for testing usage_best -> usage_priced_by_run -> usage_priced_by_task
-    honesty, single-track precedence, and INT64 overflow saturation (R1).
+    """Rows for testing usage_best (incl. run_aliases) -> usage_priced_by_run ->
+    usage_priced_by_task honesty, single-track precedence, and INT64 overflow saturation.
     """
     return [
-        # run-clean: two priced rows (t2 preferred for codex) + ignored t1 row
         make_usage_row("g1_t2_a", "claude-haiku-4-5", "2026-12-03T10:00:00Z",
                        track="t2", run_id="run-clean", agent_id="ag-clean", harness="codex",
                        input_tok=1000, output_tok=500, cache_read=2000, cache_write=300, cache_write_1h=100, reasoning=250),
@@ -802,34 +809,37 @@ def build_group_fixture_rows() -> list[dict[str, Any]]:
         make_usage_row("g1_t1_ignored", "claude-haiku-4-5", "2026-12-03T10:00:00Z",
                        track="t1", run_id="run-clean", agent_id="ag-clean", harness="codex",
                        input_tok=999999, output_tok=999999),
-        # run-poisoned: 1 priced + 1 token-bearing unpriced -> total_cost_usd NULL
         make_usage_row("g2_priced", "claude-haiku-4-5", "2026-12-03T11:00:00Z",
                        track="t2", run_id="run-poisoned", agent_id="ag-poison", harness="codex",
                        input_tok=1000, output_tok=500, reasoning=100),
         make_usage_row("g2_unpriced", "unknown-model-xyz", "2026-12-03T11:01:00Z",
                        track="t2", run_id="run-poisoned", agent_id="ag-poison", harness="codex",
                        input_tok=500, output_tok=200),
-        # run-zero-tok: 1 priced + 1 valid zero-token unpriced -> does NOT poison
         make_usage_row("g3_priced", "claude-haiku-4-5", "2026-12-03T12:00:00Z",
                        track="t2", run_id="run-zero-tok", agent_id="ag-zero", harness="codex",
                        input_tok=1000, output_tok=500),
         make_usage_row("g3_zero_unpriced", "unknown-model-xyz", "2026-12-03T12:01:00Z",
                        track="t2", run_id="run-zero-tok", agent_id="ag-zero", harness="codex",
                        input_tok=0, output_tok=0),
-        # run-malformed-zero: 1 priced + 1 malformed zero-token -> MUST poison
         make_usage_row("g4_priced", "claude-haiku-4-5", "2026-12-03T13:00:00Z",
                        track="t2", run_id="run-malformed-zero", agent_id="ag-mal", harness="codex",
                        input_tok=1000, output_tok=500),
         make_usage_row("g4_malformed", "claude-haiku-4-5", "2026-12-03T13:01:00Z",
                        track="t2", run_id="run-malformed-zero", agent_id="ag-mal", harness="codex",
                        calls=-1, input_tok=0, output_tok=0),
-        # run-overflow (R1): overflow-malformed row + token-bearing unpriced row -> must saturate at MaxInt64, not error!
         make_usage_row("g5_over", "claude-haiku-4-5", "2026-12-03T14:00:00Z",
                        track="t2", run_id="run-overflow", agent_id="ag-over", harness="codex",
                        input_tok=MAX_INT64 - 5, output_tok=10),
         make_usage_row("g5_unp", "unknown-model-xyz", "2026-12-03T14:01:00Z",
                        track="t2", run_id="run-overflow", agent_id="ag-over", harness="codex",
                        input_tok=15, output_tok=5),
+        # Adopted run: raw run_id 'run-adopted-raw' aliased to canonical 'run-adopted-canon'
+        make_usage_row("g6_adopted_raw", "claude-haiku-4-5", "2026-12-03T15:00:00Z",
+                       track="t2", run_id="run-adopted-raw", agent_id="ag-adopt", harness="codex",
+                       input_tok=1000, output_tok=500),
+        make_usage_row("g6_adopted_canon", "claude-haiku-4-5", "2026-12-03T15:01:00Z",
+                       track="t2", run_id="run-adopted-canon", agent_id="ag-adopt", harness="codex",
+                       input_tok=2000, output_tok=1000),
     ]
 
 
@@ -899,7 +909,7 @@ class PricingSimulator:
         self.lang = LanguageOptions.maximum_features()
         self.opts = AnalyzerOptions(language_options=self.lang)
         self.real_snapshots = load_all_real_snapshots()
-        self.seed_sql, self.seed_renderer = render_seed_sql_via_terraform(SNAPSHOTS_DIR)
+        self.catalog_views, self.catalog_render_sec = render_catalog_views_via_terraform(SNAPSHOTS_DIR)
         self.upstream_view_sql = {v: render_view_template(f"{v}.sql.tftpl") for v in UPSTREAM_VIEW_DAG}
         self.pricing_view_sql = {v: render_view_template(f"{v}.sql.tftpl") for v in PRICING_VIEW_DAG}
 
@@ -909,7 +919,7 @@ class PricingSimulator:
             "curated_usage_records",
             "curated_lifecycle_events",
             "usage_source_precedence",
-            *PRICING_SEED_TABLES,
+            "model_price_overrides",
         ):
             fields = json.loads((SCHEMAS_DIR / f"{name}.json").read_text())
             self.base_schemas[name] = [(f["name"], bq_field_to_type(f)) for f in fields]
@@ -966,35 +976,44 @@ class PricingSimulator:
         return out_cols, self._rows_to_tc(out_cols, out_rows), out_rows
 
     def verify_parse(self) -> None:
-        # C1 structural guard: no unordered ROW_NUMBER() OVER () anywhere.
         assert "ROW_NUMBER() OVER ()" not in self.pricing_view_sql["usage_priced"], (
             "usage_priced.sql.tftpl must not use nondeterministic ROW_NUMBER() OVER ()"
         )
-        Parser.parse_script_static(self.seed_sql, self.lang)
-        parsed = [f"seed_pricing_snapshot.sql.tftpl via {self.seed_renderer}"]
+        max_len = 0
+        for name, q in self.catalog_views.items():
+            assert len(q) < BQ_VIEW_QUERY_LIMIT, (
+                f"catalog view {name} length {len(q)} >= {BQ_VIEW_QUERY_LIMIT}"
+            )
+            max_len = max(max_len, len(q))
+            Parser.parse_statement_static(q, self.lang)
         for v in PRICING_VIEW_DAG:
             Parser.parse_statement_static(self.pricing_view_sql[v], self.lang)
-            parsed.append(f"{v}.sql.tftpl")
-        print(f"[PASS] PARSED ({len(parsed)}): {', '.join(parsed)}")
+        print(
+            f"[PASS] PARSED ({len(self.catalog_views)} catalog literal/UNION views rendered via warehouse_pricing.tf locals in {self.catalog_render_sec:.2f}s, "
+            f"max={max_len} chars < {BQ_VIEW_QUERY_LIMIT} + {len(PRICING_VIEW_DAG)} pricing views)"
+        )
 
     def verify_analyze(self) -> dict[str, list[tuple[str, Any]]]:
         table_cols: dict[str, list[tuple[str, Any]]] = dict(self.base_schemas)
 
-        # 1. Analyze every MERGE statement in the verbatim Terraform-rendered seed script.
-        merge_stmts = re.findall(r"(?is)\bMERGE\b.*?;", self.seed_sql)
-        assert len(merge_stmts) == 5, f"expected 5 MERGE statements in seed SQL, got {len(merge_stmts)}"
-        cat_seed = self._build_catalog(table_cols)
-        for stmt in merge_stmts:
-            Analyzer(self.opts, cat_seed).analyze_statement(self._rewrite_qualified(stmt))
+        # 1. Analyze per-snapshot literal views first, then thin UNION ALL catalog views.
+        per_snap_names = [n for n in self.catalog_views if n.startswith("pricing_snapshot_") or n == "pricing_snapshots"]
+        union_names = [n for n in self.catalog_views if n not in per_snap_names]
+        for name in (*per_snap_names, *union_names):
+            q = self._rewrite_qualified(self.catalog_views[name])
+            cat = self._build_catalog(table_cols)
+            Analyzer(self.opts, cat).analyze_statement(q)
+            with PreparedQuery.builder().set_sql(q).set_catalog(cat).set_analyzer_options(self.opts).prepare() as pq:
+                table_cols[name] = [(c.name, c.type) for c in pq.columns]
 
-        # 2. Register upstream views (usage_rows, usage_best, agent_dim_current, agent_runs).
+        # 2. Register upstream views in DAG order.
         for v in UPSTREAM_VIEW_DAG:
             q = self._rewrite_qualified(self.upstream_view_sql[v])
             cat = self._build_catalog(table_cols)
             with PreparedQuery.builder().set_sql(q).set_catalog(cat).set_analyzer_options(self.opts).prepare() as pq:
                 table_cols[v] = [(c.name, c.type) for c in pq.columns]
 
-        # 3. Analyze every new pricing view in DAG order.
+        # 3. Analyze every pricing view in DAG order.
         for v in PRICING_VIEW_DAG:
             q = self._rewrite_qualified(self.pricing_view_sql[v])
             cat = self._build_catalog(table_cols)
@@ -1008,9 +1027,7 @@ class PricingSimulator:
             "reported_cost_currency, nonexistent_pricing_col_probe,\n    COALESCE(calls < 0, FALSE)",
             1,
         )
-        assert bad_sql != self._rewrite_qualified(self.pricing_view_sql["usage_priced"]), (
-            "analysis mutation probe failed to inject bad column"
-        )
+        assert bad_sql != self._rewrite_qualified(self.pricing_view_sql["usage_priced"])
         failed = False
         try:
             Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(bad_sql)
@@ -1019,32 +1036,36 @@ class PricingSimulator:
         assert failed, "analysis mutation probe: nonexistent column unexpectedly passed Analyzer!"
 
         print(
-            "[PASS] ANALYZED (5 Terraform-rendered seed MERGEs + 5 pricing views: "
-            + ", ".join(PRICING_VIEW_DAG)
-            + ") + bad-column mutation probe failed as expected"
+            f"[PASS] ANALYZED ({len(self.catalog_views)} catalog literal/UNION views + {len(PRICING_VIEW_DAG)} pricing views) "
+            "+ bad-column mutation probe failed as expected"
         )
         return table_cols
 
-    def verify_seed_sql_verbatim_and_escaping(self, table_cols: dict[str, list[tuple[str, Any]]]) -> None:
-        """O3 + O6: Execute all 5 USING (...) SELECTs extracted verbatim from the
-        Terraform-rendered seed SQL and compare row-for-row against the JSON
-        snapshots, plus verify newline/quote/control-char escaping roundtrip.
+    def verify_catalog_views_verbatim_and_escaping(self, table_cols: dict[str, list[tuple[str, Any]]]) -> None:
+        """Executes all Terraform-rendered per-snapshot literal views + UNION ALL
+        catalog views verbatim and compares row-for-row against snapshot JSONs,
+        plus O6 newline/quote/control-char escaping roundtrip.
         """
         expected = snapshots_to_seed_rows(self.real_snapshots)
-        merge_pattern = re.compile(
-            r"(?is)MERGE\s+`[^`]+\.([a-z_]+)`\s+AS\s+T\s+USING\s*\((.*?)\)\s+AS\s+S\s+ON\b"
-        )
-        matches = merge_pattern.findall(self.seed_sql)
-        assert len(matches) == 5, f"expected 5 MERGE USING blocks, got {len(matches)}"
-        empty_tables: dict[str, tuple[list[tuple[str, Any]], TableContent]] = {}
-        counts = []
-        for tbl_name, using_sql in matches:
-            _, _, got_rows = self._run_select(using_sql.strip(), empty_tables)
-            want_rows = expected[tbl_name]
-            assert len(got_rows) == len(want_rows), f"seed {tbl_name}: got {len(got_rows)} rows, want {len(want_rows)}"
+        eval_tables: dict[str, tuple[list[tuple[str, Any]], TableContent]] = {}
+
+        # Execute per-snapshot literal views first.
+        for name, q in self.catalog_views.items():
+            if name.startswith("pricing_snapshot_") or name == "pricing_snapshots":
+                cols, tc, rows = self._run_select(q, {})
+                eval_tables[name] = (cols, tc)
+                if name == "pricing_snapshots":
+                    assert rows == expected["pricing_snapshots"], "pricing_snapshots literal view mismatch"
+
+        # Execute thin UNION ALL catalog views over the per-snapshot views.
+        counts = [f"pricing_snapshots={len(expected['pricing_snapshots'])}"]
+        for name in ("model_prices", "model_aliases", "pricing_normalization", "unpriceable_models"):
+            _, _, got_rows = self._run_select(self.catalog_views[name], eval_tables)
+            want_rows = expected[name]
+            assert len(got_rows) == len(want_rows), f"{name}: got {len(got_rows)} rows, want {len(want_rows)}"
             for i, (g, w) in enumerate(zip(got_rows, want_rows)):
-                assert g == w, f"seed {tbl_name}[{i}] mismatch:\n  got:  {g}\n  want: {w}"
-            counts.append(f"{tbl_name}={len(got_rows)}")
+                assert g == w, f"{name}[{i}] mismatch:\n  got:  {g}\n  want: {w}"
+            counts.append(f"{name}={len(got_rows)}")
 
         # O6: synthetic snapshot with newline, tab, quotes, backslash, and control char
         ctrl_snap = copy.deepcopy(self.real_snapshots[0])
@@ -1055,15 +1076,13 @@ class PricingSimulator:
         ctrl_snap["unpriceable_models"] = []
         with tempfile.TemporaryDirectory(prefix="pricingsim-ctrl-") as tmpdir:
             (pathlib.Path(tmpdir) / f"{ctrl_snap['effective_date']}.json").write_text(json.dumps(ctrl_snap))
-            ctrl_sql, _ = render_seed_sql_via_terraform(pathlib.Path(tmpdir))
-        Parser.parse_script_static(ctrl_sql, self.lang)
-        m_ctrl = merge_pattern.search(ctrl_sql)
-        assert m_ctrl is not None
-        _, _, ctrl_rows = self._run_select(m_ctrl.group(2).strip(), empty_tables)
+            ctrl_views, _ = render_catalog_views_via_terraform(pathlib.Path(tmpdir))
+        Parser.parse_statement_static(ctrl_views["pricing_snapshots"], self.lang)
+        _, _, ctrl_rows = self._run_select(ctrl_views["pricing_snapshots"], {})
         assert ctrl_rows[0]["attribution"] == tricky, (
             f"O6 escaping roundtrip failed: got {ctrl_rows[0]['attribution']!r}, want {tricky!r}"
         )
-        print(f"[PASS] EXECUTED SEED VERBATIM ({', '.join(counts)}) + O6 newline/control-char escaping roundtrip")
+        print(f"[PASS] EXECUTED CATALOG VIEWS VERBATIM ({', '.join(counts)}) + O6 newline/control-char escaping roundtrip")
 
     def _build_eval_tables(
         self,
@@ -1071,6 +1090,8 @@ class PricingSimulator:
         snapshots: list[dict[str, Any]],
         overrides: list[dict[str, Any]],
         usage_rows: list[dict[str, Any]],
+        *,
+        run_aliases_rows: list[dict[str, Any]] | None = None,
     ) -> dict[str, tuple[list[tuple[str, Any]], TableContent]]:
         seed_rows = snapshots_to_seed_rows(snapshots)
         tables: dict[str, tuple[list[tuple[str, Any]], TableContent]] = {}
@@ -1090,6 +1111,8 @@ class PricingSimulator:
                 {"harness": "codex", "preferred_track": "t2", "notes": "C6", "updated_at": "2026-12-02T00:00:00Z"},
             ]),
         )
+        ra_cols = table_cols["run_aliases"]
+        tables["run_aliases"] = (ra_cols, self._rows_to_tc(ra_cols, run_aliases_rows or []))
         dim_cols = table_cols["agent_dim_current"]
         tables["agent_dim_current"] = (
             dim_cols,
@@ -1112,6 +1135,12 @@ class PricingSimulator:
                     "labels": [{"key": "task", "value": "task-overflow"}],
                     "valid_from": "2026-12-03T09:00:00Z", "valid_to": None, "is_current": True,
                 },
+                {
+                    "hub_id": HUB_ID, "agent_id": "ag-adopt", "project_id": "proj-1",
+                    "harness_config": "codex-default", "requested_template": "dev", "effective_template": "dev",
+                    "labels": [{"key": "task", "value": "task-adopted"}],
+                    "valid_from": "2026-12-03T14:50:00Z", "valid_to": None, "is_current": True,
+                },
             ]),
         )
         runs_cols = table_cols["agent_runs"]
@@ -1133,11 +1162,15 @@ class PricingSimulator:
                     "started_at": "2026-12-03T13:59:00Z", "stopped_at": "2026-12-03T14:05:00Z",
                     "duration_sec": 360, "task_completed_at": None,
                 },
+                {
+                    "hub_id": HUB_ID, "agent_id": "ag-adopt", "run_id": "run-adopted-canon",
+                    "started_at": "2026-12-03T14:59:00Z", "stopped_at": "2026-12-03T15:05:00Z",
+                    "duration_sec": 360, "task_completed_at": "2026-12-03T15:04:00Z",
+                },
             ]),
         )
 
-        # Evaluate model_price_overrides_effective, usage_source_precedence_effective,
-        # and usage_best as in the production DAG.
+        # Evaluate validating & upstream views in production DAG order.
         eff_cols, eff_tc, _ = self._run_select(self.pricing_view_sql["model_price_overrides_effective"], tables)
         tables["model_price_overrides_effective"] = (eff_cols, eff_tc)
         pe_cols, pe_tc, _ = self._run_select(self.upstream_view_sql["usage_source_precedence_effective"], tables)
@@ -1151,7 +1184,6 @@ class PricingSimulator:
         sql_rows: list[dict[str, Any]],
         oracle_rows: list[dict[str, Any]],
     ) -> None:
-        # O2: strict 1:1 row count BEFORE dict construction (detects fan-out!).
         assert len(sql_rows) == len(oracle_rows), (
             f"row count / fan-out mismatch: sql={len(sql_rows)}, oracle={len(oracle_rows)}"
         )
@@ -1178,8 +1210,6 @@ class PricingSimulator:
             )
             assert got["matched_priority"] == want["matched_priority"], f"{rk}: matched_priority got={got['matched_priority']} want={want['matched_priority']}"
 
-            # O1: total_cost_usd is ALWAYS exact (even for reported); category costs are
-            # exact for catalog/override and <= 1e-24 USD for reported proportional scaling.
             assert_cost_equal(f"{rk}.total_cost_usd", got["total_cost_usd"], want["total_cost_usd"], exact=True)
             is_unscaled = want["cost_source"] != "reported"
             for col in (
@@ -1209,12 +1239,13 @@ class PricingSimulator:
             assert_cost_equal(f"{run_id}.priced_subtotal_usd", got["priced_subtotal_usd"], want["priced_subtotal_usd"], exact=True)
             assert_cost_equal(f"{run_id}.cache_savings_usd", got["cache_savings_usd"], want["cache_savings_usd"], exact=True)
 
-        # Verify SummableTokens excludes reasoning & cache_write_1h subsets.
         assert by_run["run-clean"]["summable_tokens"] == (1000 + 500 + 2000 + 300) + (2000 + 1000)
-        # Verify R1 overflow saturation at run and task levels.
         assert by_run["run-overflow"]["unpriced_tokens"] == MAX_INT64
         assert by_run["run-overflow"]["unpriced_rows"] == 2
         assert by_run["run-overflow"]["total_cost_usd"] is None
+        # Adopted run: both raw + canonical rows collapsed under canonical run-adopted-canon
+        assert "run-adopted-raw" not in by_run
+        assert by_run["run-adopted-canon"]["priced_rows"] == 2
 
         by_task = {t["task_key"]: t for t in task_rows}
         assert by_task["task-clean"]["total_cost_usd"] is not None
@@ -1226,11 +1257,15 @@ class PricingSimulator:
         assert by_task["task-overflow"]["total_cost_usd"] is None
         assert by_task["task-overflow"]["unpriced_tokens"] == MAX_INT64
         assert by_task["task-overflow"]["unpriced_rows"] == 2
+        assert by_task["task-adopted"]["priced_rows"] == 2
+        assert_cost_equal("task-adopted.total_cost_usd", by_task["task-adopted"]["total_cost_usd"], oracle_groups["run-adopted-canon"]["total_cost_usd"], exact=True)
 
     def verify_operator_override_edits(self, table_cols: dict[str, list[tuple[str, Any]]]) -> None:
-        """R3: Test every invalid/overlapping operator edit against BOTH Go
-        NewResolver (must refuse) and SQL (validating + diagnostic views +
-        usage_priced: zero fan-out, non-silent outcome, never negative price).
+        """R3 (fail closed): Every invalid or overlapping operator edit MUST be
+        refused by Go NewResolver, surfaced in model_price_overrides_issues, and
+        fail closed in usage_priced ('invalid_override' or 'ambiguous_override',
+        never silently failing open to catalog, zero fan-out). Unrelated models
+        remain priced normally.
         """
         base_ov = {
             "model_key": "claude-haiku-4-5",
@@ -1248,46 +1283,47 @@ class PricingSimulator:
             "pricing_source": "operator_override",
             "priority": 100,
         }
-        probe_usage = [
-            make_usage_row("op_row", "claude-haiku-4-5", "2026-12-15T12:00:00Z", input_tok=1000, output_tok=500)
+
+        cases: list[tuple[str, list[dict[str, Any]], str, str, str]] = [
+            # (name, overrides, target_model, want_issue_reason, want_unpriced_reason)
+            ("exact_duplicate", [base_ov, copy.deepcopy(base_ov)], "claude-haiku-4-5", "overlapping_window", "ambiguous_override"),
+            ("conflicting_same_start", [base_ov, {**base_ov, "input": "3"}], "claude-haiku-4-5", "overlapping_window", "ambiguous_override"),
+            ("overlapping_windows", [base_ov, {**base_ov, "effective_from": "2026-12-12T00:00:00Z", "effective_to": "2026-12-25T00:00:00Z", "input": "3"}], "claude-haiku-4-5", "overlapping_window", "ambiguous_override"),
+            ("tier_uppercase", [{**base_ov, "service_tier": "Default"}], "claude-haiku-4-5", "invalid_service_tier", "invalid_override"),
+            ("tier_standard_synonym", [{**base_ov, "service_tier": "standard"}], "claude-haiku-4-5", "invalid_service_tier", "invalid_override"),
+            ("model_uppercase", [{**base_ov, "model_key": "Claude-Haiku-4-5"}], "claude-haiku-4-5", "invalid_model_key", "invalid_override"),
+            ("model_whitespace", [{**base_ov, "model_key": " claude-haiku-4-5 "}], "claude-haiku-4-5", "invalid_model_key", "invalid_override"),
+            ("priority_below_100", [{**base_ov, "priority": 50}], "claude-haiku-4-5", "priority_below_100", "invalid_override"),
+            ("reversed_window", [{**base_ov, "effective_from": "2026-12-20T00:00:00Z", "effective_to": "2026-12-10T00:00:00Z"}], "claude-haiku-4-5", "invalid_effective_window", "invalid_override"),
+            ("targets_unpriceable", [{**base_ov, "model_key": "claude-sonnet"}], "claude-sonnet", "targets_unpriceable_model", "invalid_override"),
+            ("negative_input_rate", [{**base_ov, "input": "-1"}], "claude-haiku-4-5", "negative_rate", "invalid_override"),
+            ("zero_speed_multiplier", [{**base_ov, "speed_multiplier": "0"}], "claude-haiku-4-5", "invalid_speed_multiplier", "invalid_override"),
         ]
 
-        cases: list[tuple[str, list[dict[str, Any]], str, str, str | None]] = [
-            # (name, overrides, want_issue_reason, want_cost_source, want_unpriced_reason)
-            ("exact_duplicate", [base_ov, copy.deepcopy(base_ov)], "overlapping_window", "unpriced", "ambiguous_override"),
-            ("conflicting_same_start", [base_ov, {**base_ov, "input": "3"}], "overlapping_window", "unpriced", "ambiguous_override"),
-            ("overlapping_windows", [base_ov, {**base_ov, "effective_from": "2026-12-12T00:00:00Z", "effective_to": "2026-12-25T00:00:00Z", "input": "3"}], "overlapping_window", "unpriced", "ambiguous_override"),
-            ("tier_uppercase", [{**base_ov, "service_tier": "Default"}], "invalid_service_tier", "catalog", None),
-            ("tier_standard_synonym", [{**base_ov, "service_tier": "standard"}], "invalid_service_tier", "catalog", None),
-            ("model_uppercase", [{**base_ov, "model_key": "Claude-Haiku-4-5"}], "invalid_model_key", "catalog", None),
-            ("model_whitespace", [{**base_ov, "model_key": " claude-haiku-4-5 "}], "invalid_model_key", "catalog", None),
-            ("priority_below_100", [{**base_ov, "priority": 50}], "priority_below_100", "catalog", None),
-            ("reversed_window", [{**base_ov, "effective_from": "2026-12-20T00:00:00Z", "effective_to": "2026-12-10T00:00:00Z"}], "invalid_effective_window", "catalog", None),
-            ("targets_unpriceable", [{**base_ov, "model_key": "claude-sonnet"}], "targets_unpriceable_model", "catalog", None),
-            ("negative_input_rate", [{**base_ov, "input": "-1"}], "negative_rate", "catalog", None),
-            ("zero_speed_multiplier", [{**base_ov, "speed_multiplier": "0"}], "invalid_speed_multiplier", "catalog", None),
-        ]
-
-        for name, ovs, want_issue, want_src, want_reason in cases:
-            # 1. Confirm Go NewResolver refuses the override set.
+        for name, ovs, target_model, want_issue, want_reason in cases:
             go_res = invoke_go_oracle(self.real_snapshots, ovs, [], {}, validate_only_err=True)
             assert go_res.get("validation_error"), f"R3 case {name}: Go NewResolver unexpectedly accepted invalid override!"
 
-            # 2. Confirm SQL diagnostic view surfaces the exact issue_reason,
-            #    and usage_priced produces strictly 1 row with expected outcome.
+            probe_usage = [
+                make_usage_row("op_target", target_model, "2026-12-15T12:00:00Z", input_tok=1000, output_tok=500),
+                # Unrelated model must remain priced from catalog!
+                make_usage_row("op_unrelated", "claude-fable-5", "2026-12-15T12:00:00Z", input_tok=1000, output_tok=500),
+            ]
             tables = self._build_eval_tables(table_cols, self.real_snapshots, ovs, probe_usage)
             _, _, issues = self._run_select(self.pricing_view_sql["model_price_overrides_issues"], tables)
             got_reasons = {r["issue_reason"] for r in issues}
             assert want_issue in got_reasons, f"R3 case {name}: expected issue {want_issue!r}, got {got_reasons}"
 
             _, _, priced = self._run_select(self.pricing_view_sql["usage_priced"], tables)
-            assert len(priced) == 1, f"R3 case {name}: fan-out! got {len(priced)} rows"
-            assert priced[0]["cost_source"] == want_src, f"R3 case {name}: cost_source got={priced[0]['cost_source']} want={want_src}"
-            assert priced[0]["unpriced_reason"] == want_reason, f"R3 case {name}: unpriced_reason got={priced[0]['unpriced_reason']} want={want_reason}"
-            if priced[0]["total_cost_usd"] is not None:
-                assert priced[0]["total_cost_usd"] >= 0, f"R3 case {name}: negative total_cost_usd!"
+            assert len(priced) == 2, f"R3 case {name}: fan-out! got {len(priced)} rows"
+            by_k = {r["row_key"]: r for r in priced}
+            tgt = by_k["op_target"]
+            assert tgt["cost_source"] == "unpriced", f"R3 case {name}: failed open! got cost_source={tgt['cost_source']}"
+            assert tgt["unpriced_reason"] == want_reason, f"R3 case {name}: unpriced_reason got={tgt['unpriced_reason']} want={want_reason}"
+            assert tgt["total_cost_usd"] is None
+            assert by_k["op_unrelated"]["cost_source"] == "catalog", f"R3 case {name}: unrelated model poisoned!"
 
-        print(f"[PASS] OPERATOR OVERRIDE VALIDATION ({len(cases)}/{len(cases)} invalid/overlapping edits refused by Go, surfaced in issues view, 1:1 non-silent SQL output)")
+        print(f"[PASS] OPERATOR OVERRIDE FAIL-CLOSED VALIDATION ({len(cases)}/{len(cases)} invalid/overlapping edits refused by Go, surfaced in issues view, fail-closed in usage_priced)")
 
     def verify_execute_and_mutations(self, table_cols: dict[str, list[tuple[str, Any]]]) -> None:
         snap2 = build_second_test_snapshot(self.real_snapshots[-1])
@@ -1303,12 +1339,12 @@ class PricingSimulator:
             "run-zero-tok": ["g3_priced", "g3_zero_unpriced"],
             "run-malformed-zero": ["g4_priced", "g4_malformed"],
             "run-overflow": ["g5_over", "g5_unp"],
+            "run-adopted-canon": ["g6_adopted_raw", "g6_adopted_canon"],
         }
 
         oracle = invoke_go_oracle(snapshots, overrides, all_rows, groups)
         oracle_parity = [r for r in oracle["rows"] if r["row_key"].startswith("r")]
 
-        # Execute usage_priced over parity rows (forward AND reversed order for C1).
         tables_parity = self._build_eval_tables(table_cols, snapshots, overrides, parity_rows)
         _, _, priced_parity = self._run_select(self.pricing_view_sql["usage_priced"], tables_parity)
         self._assert_parity(priced_parity, oracle_parity)
@@ -1317,8 +1353,17 @@ class PricingSimulator:
         _, _, priced_parity_rev = self._run_select(self.pricing_view_sql["usage_priced"], tables_parity_rev)
         self._assert_parity(priced_parity_rev, oracle_parity)
 
-        # Execute usage_priced -> usage_priced_by_run (via usage_best) -> usage_priced_by_task.
-        tables_group = self._build_eval_tables(table_cols, snapshots, overrides, group_rows)
+        run_aliases_rows = [
+            {
+                "hub_id": HUB_ID,
+                "agent_id": "ag-adopt",
+                "raw_run_id": "run-adopted-raw",
+                "canonical_run_id": "run-adopted-canon",
+            }
+        ]
+        tables_group = self._build_eval_tables(
+            table_cols, snapshots, overrides, group_rows, run_aliases_rows=run_aliases_rows
+        )
         up_cols, up_tc, _ = self._run_select(self.pricing_view_sql["usage_priced"], tables_group)
         tables_group["usage_priced"] = (up_cols, up_tc)
         run_cols, run_tc, run_rows = self._run_select(self.pricing_view_sql["usage_priced_by_run"], tables_group)
@@ -1328,11 +1373,12 @@ class PricingSimulator:
 
         print(
             f"[PASS] EXECUTED (Go-oracle exact parity: {len(parity_rows)}/{len(parity_rows)} usage_priced cases "
-            f"[forward + reversed order] across {len(snapshots)} snapshots + {len(groups)}/{len(groups)} group-honesty/overflow runs + task rollup; "
+            f"[forward + reversed order] across {len(snapshots)} snapshots with varied normalization + "
+            f"{len(groups)}/{len(groups)} group-honesty/overflow/adoption runs + task rollup; "
             f"unscaled=EXACT diff==0, scaled<={float(SCALED_FRAC_TOLERANCE):.0e} USD)"
         )
 
-        # --- Semantic Mutation Probes (5/5) ---
+        # --- Semantic Mutation Probes (7/7) ---
         probes = [
             (
                 "drop_whole_model_fallback",
@@ -1366,6 +1412,24 @@ class PricingSimulator:
                     1,
                 ),
             ),
+            # O1 M2: catalog tier synonyms from active snapshot instead of matched snapshot
+            (
+                "M2_catalog_synonym_active_not_matched",
+                self.pricing_view_sql["usage_priced"].replace(
+                    "ON syn.snapshot_date = r.matched_snapshot_date",
+                    "ON syn.snapshot_date = u.active_snapshot_date",
+                    1,
+                ),
+            ),
+            # O1 M6: override path ignores tier synonyms
+            (
+                "M6_override_ignores_tier_synonyms",
+                self.pricing_view_sql["usage_priced"].replace(
+                    "AND ov.service_tier = COALESCE(syn.canonical_value, IF(u.raw_tier = '', 'default', u.raw_tier))",
+                    "AND ov.service_tier = IF(u.raw_tier = '', 'default', u.raw_tier)",
+                    1,
+                ),
+            ),
         ]
         for name, mutated_sql in probes:
             assert mutated_sql != self.pricing_view_sql["usage_priced"], f"probe {name} failed to mutate SQL"
@@ -1377,7 +1441,7 @@ class PricingSimulator:
                 caught = True
             assert caught, f"mutation probe {name} unexpectedly passed parity!"
 
-        # Probe 5: allow partial group sums in usage_priced_by_run.
+        # Probe 7: allow partial group sums in usage_priced_by_run.
         mut_run_sql = self.pricing_view_sql["usage_priced_by_run"].replace(
             "IF(unpriced_rows = 0, priced_subtotal_usd, CAST(NULL AS BIGNUMERIC)) AS total_cost_usd",
             "priced_subtotal_usd AS total_cost_usd",
@@ -1393,9 +1457,10 @@ class PricingSimulator:
         assert caught_group, "mutation probe partial_group_sum unexpectedly passed group honesty!"
 
         print(
-            "[PASS] MUTATION PROBES (5/5 caught): "
+            "[PASS] MUTATION PROBES (7/7 caught): "
             "drop_whole_model_fallback, swap_override_reported_precedence, "
-            "gte_catalog_context_threshold, gte_override_context_threshold, partial_group_sum"
+            "gte_catalog_context_threshold, gte_override_context_threshold, "
+            "M2_catalog_synonym_active_not_matched, M6_override_ignores_tier_synonyms, partial_group_sum"
         )
 
 
@@ -1409,7 +1474,7 @@ def main() -> int:
     sim = PricingSimulator()
     sim.verify_parse()
     table_cols = sim.verify_analyze()
-    sim.verify_seed_sql_verbatim_and_escaping(table_cols)
+    sim.verify_catalog_views_verbatim_and_escaping(table_cols)
     sim.verify_operator_override_edits(table_cols)
     sim.verify_execute_and_mutations(table_cols)
     return 0
