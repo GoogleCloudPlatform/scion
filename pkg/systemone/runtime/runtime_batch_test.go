@@ -837,3 +837,135 @@ func TestSystemOneBatch_UsageTruncated_FailsAllMembers_Optional1(t *testing.T) {
 		}
 	}
 }
+
+type countingInstanceSource struct {
+	inner     runtime.InstanceSource
+	getCalls  atomic.Int32
+	listCalls atomic.Int32
+}
+
+func (c *countingInstanceSource) GetInstance(ctx context.Context, name string) (runtime.Instance, bool, error) {
+	c.getCalls.Add(1)
+	return c.inner.GetInstance(ctx, name)
+}
+
+func (c *countingInstanceSource) ListInstances(ctx context.Context) ([]runtime.Instance, error) {
+	c.listCalls.Add(1)
+	return c.inner.ListInstances(ctx)
+}
+
+func TestSystemOneBatch_ResolveBatchConfig_CacheAndLiveRevert_Obligation2(t *testing.T) {
+	adapter := newAttestedFakeAdapter("jev-1.14.0", nil)
+	reg := provider.NewRegistry()
+	reg.MustRegister(adapter)
+
+	instSrc := &countingInstanceSource{inner: runtime.StaticInstances(defaultTestInstance())}
+	reverts := runtime.NewBatchRevertStore()
+	rt := runtime.New(runtime.Config{
+		Registry:     reg,
+		Instances:    instSrc,
+		BatchReverts: reverts,
+	})
+
+	c := compileTestSpec(t, `{"version":1,"questions":[{"id":"q","type":"binary","instructions":"Check probe.text?"}]}`, spec.KindJudgments)
+
+	// Two back-to-back calls (matching BatchCompatKey + QuestionLimit in one
+	// planning round) must hit the cache on the second call (1 store lookup total).
+	cfg1, ok1 := rt.ResolveBatchConfig(context.Background(), c)
+	require.True(t, ok1)
+	cfg2, ok2 := rt.ResolveBatchConfig(context.Background(), c)
+	require.True(t, ok2)
+	assert.Equal(t, cfg1.CompatKey, cfg2.CompatKey)
+	assert.Equal(t, int32(1), instSrc.getCalls.Load()+instSrc.listCalls.Load(),
+		"second ResolveBatchConfig within TTL must hit cache without extra store query")
+
+	// Live revert MUST invalidate the cached entry immediately (no waiting for TTL).
+	reverts.RecordRevert(cfg1.Attestation.Key, "jev-1.14.0", "jev-1.15.0")
+	_, okAfterRevert := rt.ResolveBatchConfig(context.Background(), c)
+	assert.False(t, okAfterRevert, "live revert must immediately override cached BatchConfig")
+	assert.Equal(t, int32(1), instSrc.getCalls.Load()+instSrc.listCalls.Load(),
+		"live revert check on cache hit must not perform extra store I/O")
+}
+
+func TestSystemOneBatch_DefenceLayers_Y1b_Y2b_Y7_Obligation7(t *testing.T) {
+	in := runtime.Input{Fields: []provider.InputField{{Name: spec.ProbeFieldText, Kind: spec.FieldKindText, Value: "hi", Trust: spec.TrustUntrusted}}}
+
+	t.Run("Y1b_ResolveBatchConfig_rejects_adapter_Validate_failure", func(t *testing.T) {
+		adapter := newAttestedFakeAdapter("jev-1.14.0", nil)
+		adapter.validateFn = func(_ provider.InstanceView, rule provider.RuleSpec) error {
+			for _, q := range rule.Questions {
+				if q.ID == "bad_y1b" {
+					return errors.New("rejected by adapter.Validate")
+				}
+			}
+			return nil
+		}
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		rt := runtime.New(runtime.Config{
+			Registry:  reg,
+			Instances: runtime.StaticInstances(defaultTestInstance()),
+		})
+		cBad := compileTestSpec(t, `{"version":1,"questions":[{"id":"bad_y1b","type":"binary","instructions":"Check probe.text?"}]}`, spec.KindJudgments)
+		_, ok := rt.ResolveBatchConfig(context.Background(), cBad)
+		assert.False(t, ok, "Y1b: ResolveBatchConfig must return false when adapter.Validate fails")
+	})
+
+	t.Run("Y2b_EvaluateBatch_pooled_leader_with_plain_returns_ErrBatchTooLarge_zero_calls", func(t *testing.T) {
+		var credCalls atomic.Int32
+		adapter := newAttestedFakeAdapter("jev-1.14.0", func(_ context.Context, _ provider.Transport, _ provider.InstanceView, _ provider.ModelRequest) (provider.ModelResult, error) {
+			return provider.ModelResult{}, nil
+		})
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		rt := runtime.New(runtime.Config{
+			Registry:  reg,
+			Instances: runtime.StaticInstances(defaultTestInstance()),
+			Credentials: func(context.Context, runtime.Instance) (string, error) {
+				credCalls.Add(1)
+				return "sk-test", nil
+			},
+		})
+		cPooled := compileTestSpec(t, `{"version":1,"binding":{"pool":"fast-pool"},"questions":[{"id":"q1","type":"binary","instructions":"Pooled probe.text?"}]}`, spec.KindJudgments)
+		cPlain := compileTestSpec(t, `{"version":1,"questions":[{"id":"q2","type":"binary","instructions":"Plain probe.text?"}]}`, spec.KindJudgments)
+		_, err := rt.EvaluateBatch(context.Background(), []runtime.BatchEvalItem{
+			{Compiled: cPooled, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r1", ProjectID: "p1"}, QuestionIDs: []string{"q1"}},
+			{Compiled: cPlain, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r2", ProjectID: "p1"}, QuestionIDs: []string{"q2"}},
+		})
+		require.ErrorIs(t, err, runtime.ErrBatchTooLarge)
+		assert.Equal(t, 0, adapter.callCount())
+		assert.Equal(t, int32(0), credCalls.Load())
+	})
+
+	t.Run("Y7_EvaluateBatch_two_members_bound_to_different_instances_returns_ErrBatchTooLarge", func(t *testing.T) {
+		var credCalls atomic.Int32
+		adapter := newAttestedFakeAdapter("jev-1.14.0", func(_ context.Context, _ provider.Transport, _ provider.InstanceView, _ provider.ModelRequest) (provider.ModelResult, error) {
+			return provider.ModelResult{}, nil
+		})
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		inst1 := defaultTestInstance()
+		inst1.ID = "i1"
+		inst1.Name = "inst-one"
+		inst2 := defaultTestInstance()
+		inst2.ID = "i2"
+		inst2.Name = "inst-two"
+		rt := runtime.New(runtime.Config{
+			Registry:  reg,
+			Instances: runtime.StaticInstances(inst1, inst2),
+			Credentials: func(context.Context, runtime.Instance) (string, error) {
+				credCalls.Add(1)
+				return "sk-test", nil
+			},
+		})
+		c1 := compileTestSpec(t, `{"version":1,"binding":{"instance":"inst-one"},"questions":[{"id":"q1","type":"binary","instructions":"Inst1 probe.text?"}]}`, spec.KindJudgments)
+		c2 := compileTestSpec(t, `{"version":1,"binding":{"instance":"inst-two"},"questions":[{"id":"q2","type":"binary","instructions":"Inst2 probe.text?"}]}`, spec.KindJudgments)
+		_, err := rt.EvaluateBatch(context.Background(), []runtime.BatchEvalItem{
+			{Compiled: c1, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r1", ProjectID: "p1"}, QuestionIDs: []string{"q1"}},
+			{Compiled: c2, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r2", ProjectID: "p1"}, QuestionIDs: []string{"q2"}},
+		})
+		require.ErrorIs(t, err, runtime.ErrBatchTooLarge)
+		assert.Equal(t, 0, adapter.callCount())
+		assert.Equal(t, int32(0), credCalls.Load())
+	})
+}

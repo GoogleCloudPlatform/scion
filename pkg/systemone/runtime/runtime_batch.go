@@ -41,6 +41,23 @@ var ErrBatchTooLarge = errors.New("systemone runtime: batch request too large")
 // ResolveBatchConfig so batch planning cannot stall indefinitely on a slow store.
 const resolveBatchConfigTimeout = 500 * time.Millisecond
 
+const (
+	// batchConfigCacheTTL bounds how long ResolveBatchConfig caches a
+	// per-*spec.Compiled lookup so back-to-back BatchCompatKey + QuestionLimit
+	// calls during one planning round avoid duplicate store queries while
+	// remaining fresh for non-Hub dynamic InstanceSources. On Hub, instance
+	// mutations rebuild Runtime (yielding an empty cache); reverts are always
+	// re-checked live against r.batchReverts on every cache hit.
+	batchConfigCacheTTL        = 250 * time.Millisecond
+	maxBatchConfigCacheEntries = 256
+)
+
+type batchConfigCacheEntry struct {
+	cfg       BatchConfig
+	ok        bool
+	expiresAt time.Time
+}
+
 // BatchRevertRecord captures content-free metadata for a configuration reverted
 // to singleton evaluation after a post-response served_version_mismatch (Part G O-4(b)).
 type BatchRevertRecord struct {
@@ -137,11 +154,56 @@ func (r *Runtime) ResolveBatchConfig(ctx context.Context, compiled *spec.Compile
 	if strings.TrimSpace(compiled.Spec.Binding.Pool) != "" {
 		return BatchConfig{}, false
 	}
+
+	now := time.Now()
+	if cfg, ok, hit := r.lookupBatchConfigCache(compiled, now); hit {
+		if ok && r.batchReverts.IsReverted(cfg.Attestation.Key) {
+			return BatchConfig{}, false
+		}
+		if ok {
+			cfg.Instance = cloneInstance(cfg.Instance)
+		}
+		return cfg, ok
+	}
+
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, resolveBatchConfigTimeout)
 	defer cancel()
+
+	cfg, ok := r.resolveBatchConfigUncached(lookupCtx, compiled)
+	r.storeBatchConfigCache(compiled, cfg, ok, now.Add(batchConfigCacheTTL))
+	if ok {
+		cfg.Instance = cloneInstance(cfg.Instance)
+	}
+	return cfg, ok
+}
+
+func (r *Runtime) lookupBatchConfigCache(compiled *spec.Compiled, now time.Time) (BatchConfig, bool, bool) {
+	r.batchCfgMu.RLock()
+	entry, found := r.batchCfgCache[compiled]
+	r.batchCfgMu.RUnlock()
+	if !found || !now.Before(entry.expiresAt) {
+		return BatchConfig{}, false, false
+	}
+	return entry.cfg, entry.ok, true
+}
+
+func (r *Runtime) storeBatchConfigCache(compiled *spec.Compiled, cfg BatchConfig, ok bool, expiresAt time.Time) {
+	r.batchCfgMu.Lock()
+	if r.batchCfgCache == nil || len(r.batchCfgCache) >= maxBatchConfigCacheEntries {
+		r.batchCfgCache = make(map[*spec.Compiled]batchConfigCacheEntry, 16)
+	}
+	r.batchCfgCache[compiled] = batchConfigCacheEntry{
+		cfg:       cfg,
+		ok:        ok,
+		expiresAt: expiresAt,
+	}
+	r.batchCfgMu.Unlock()
+}
+
+func (r *Runtime) resolveBatchConfigUncached(lookupCtx context.Context, compiled *spec.Compiled) (BatchConfig, bool) {
 
 	var (
 		inst Instance
