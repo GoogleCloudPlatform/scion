@@ -107,6 +107,11 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 				})
 			return
 		}
+		if errors.Is(err, store.ErrRevisionConflict) || errors.Is(err, store.ErrVersionConflict) {
+			writeError(w, http.StatusConflict, ErrCodeJiraASAVersionConflict,
+				"Jira site configuration was modified concurrently; refresh and retry", nil)
+			return
+		}
 		if errors.Is(err, ErrSectionValidation) {
 			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), nil)
 			return

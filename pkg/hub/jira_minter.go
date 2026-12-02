@@ -223,7 +223,10 @@ func (s *Server) DisconnectJiraSite(
 		return fn(lockCtx)
 	}
 	persistDisconnected := func(pCtx context.Context) error {
-		next := s.authoritativeJiraConfig(pCtx)
+		next, expectedRev, err := s.authoritativeJiraConfigWithRevision(pCtx)
+		if err != nil {
+			return err
+		}
 
 		next.SiteURL = ""
 		next.CloudID = ""
@@ -231,7 +234,7 @@ func (s *Server) DisconnectJiraSite(
 		next.MCPEnabled = false
 
 		if ops := s.GetOperationalSettings(); ops != nil {
-			if err := s.persistJiraConfigToDB(pCtx, ops, next, updatedBy); err != nil {
+			if err := s.persistJiraConfigToDB(pCtx, ops, next, updatedBy, expectedRev); err != nil {
 				return err
 			}
 		} else if err := s.persistJiraConfigToYAML(next); err != nil {

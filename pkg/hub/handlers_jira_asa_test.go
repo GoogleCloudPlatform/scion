@@ -3119,3 +3119,73 @@ func TestJiraLinksAPI_ForceSiteChangeRebindUpdatedAndSiteChanged409(t *testing.T
 	require.Equal(t, http.StatusConflict, raceRec.Code, raceRec.Body.String())
 	assert.Contains(t, raceRec.Body.String(), "site_changed")
 }
+
+// TestJiraSiteAPI_ConcurrentSiteChangePreventsStaleToggleRevert reproduces
+// rev5-O1: a forced site change (A -> B) committing between a non-site toggle
+// PUT's read (base A, rev R1) and its persist must fail the toggle PUT with
+// 409 version_conflict instead of silently reverting the site back to A.
+func TestJiraSiteAPI_ConcurrentSiteChangePreventsStaleToggleRevert(t *testing.T) {
+	var hooks *hubstorefakes.HookStore
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+		hooks = &hubstorefakes.HookStore{Store: inner}
+		return hooks
+	})
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	ops := NewOperationalSettings(hooks, nil, nil, nil)
+	srv.SetOperationalSettings(ops)
+
+	const (
+		cloudA = "a1111111-1111-4111-8111-111111111111"
+		cloudB = "b2222222-2222-4222-8222-222222222222"
+	)
+
+	// Persist initial site A (mcp_enabled=true).
+	initRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+		"site_url":    "https://site-a.atlassian.net",
+		"cloud_id":    cloudA,
+		"mcp_enabled": true,
+	})
+	require.Equal(t, http.StatusOK, initRec.Code, initRec.Body.String())
+
+	// Seed a linked project so a site change without ?force=true would be 409.
+	ctx := context.Background()
+	asa := &store.JiraServiceAccount{
+		Name: "asa-r5o1", ClientID: "cid-r5o1", AccountID: "712020:r5o1", DisplayName: "R5O1",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+	proj := &store.Project{ID: uuid.New().String(), Name: "R5O1Proj", Slug: "r5o1-proj"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: proj.ID, ServiceAccountID: asa.ID, AccessLevel: store.JiraAccessLevelRead,
+	}))
+
+	// Intercept the toggle-PUT's UpsertHubSetting("jira"): before it executes,
+	// commit a forced A -> B site change so the toggle-PUT's base revision is stale.
+	var injected atomic.Bool
+	hooks.OnUpsertHubSetting = func(hCtx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error) {
+		if section == "jira" && injected.CompareAndSwap(false, true) {
+			forceRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+				"site_url": "https://site-b.atlassian.net",
+				"cloud_id": cloudB,
+			})
+			require.Equal(t, http.StatusOK, forceRec.Code, "forced site change A->B must succeed: %s", forceRec.Body.String())
+		}
+		return hooks.Store.UpsertHubSetting(hCtx, section, value, updatedBy, expectedRevision, origin)
+	}
+	fault.Enable()
+	defer fault.Disable()
+
+	toggleRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+		"mcp_enabled": false,
+	})
+	require.Equal(t, http.StatusConflict, toggleRec.Code, "stale toggle PUT must fail with 409 version_conflict: %s", toggleRec.Body.String())
+	assert.Contains(t, toggleRec.Body.String(), ErrCodeJiraASAVersionConflict)
+
+	// Site must remain at B (not reverted to A).
+	cfg := srv.authoritativeJiraConfig(ctx)
+	assert.Equal(t, "https://site-b.atlassian.net", cfg.SiteURL)
+	assert.Equal(t, cloudB, cfg.CloudID)
+}

@@ -161,30 +161,33 @@ func (s *Server) effectiveJiraConfig() JiraServerConfig {
 	return withJiraDefaults(cfg)
 }
 
-// authoritativeJiraConfig returns the authoritative Jira Cloud site
-// configuration for security decisions (bind commit, derived site_mismatch in
-// read models, and future delivery/Authorizer checks, §3.3). When DB-backed
-// OperationalSettings is active, it reads the persisted "jira" section from
-// hub_settings so a stale replica never serves or commits against an outdated
-// in-memory cloud_id. On DB or parse failure it fails closed with an empty
-// site/cloud_id. In YAML mode (OperationalSettings == nil) or before any "jira"
-// DB row has been persisted, the in-memory config is authoritative.
-func (s *Server) authoritativeJiraConfig(ctx context.Context) JiraServerConfig {
+// authoritativeJiraConfigWithRevision returns the authoritative Jira Cloud site
+// configuration together with the hub_settings revision for compare-and-swap
+// writes (rev5-O1).
+//
+//   - DB-backed OperationalSettings active, row exists: returns (cfg, setting.Revision, nil).
+//   - DB-backed OperationalSettings active, row absent (ErrNotFound): returns (in-memory cfg, 0, nil)
+//     so the first write uses create-only CAS (expectedRevision=0).
+//   - DB-backed OperationalSettings active, DB/parse error: returns an empty
+//     fail-closed config and a non-nil error so write paths fail closed (500)
+//     instead of persisting from a blank base.
+//   - YAML mode (OperationalSettings == nil): returns (in-memory cfg, -1, nil).
+//     YAML mode has no hub_settings revision counter; persistJiraConfigToYAML
+//     serializes file writes with config.LockSettingsDir on the single-node hub.
+func (s *Server) authoritativeJiraConfigWithRevision(ctx context.Context) (JiraServerConfig, int64, error) {
 	if s.GetOperationalSettings() == nil || s.store == nil {
-		return s.effectiveJiraConfig()
+		return s.effectiveJiraConfig(), -1, nil
 	}
 	setting, err := s.store.GetHubSetting(ctx, "jira")
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return s.effectiveJiraConfig()
+			return s.effectiveJiraConfig(), 0, nil
 		}
-		slog.Warn("authoritativeJiraConfig: failed to read persisted jira settings, failing closed", "error", err)
-		return withJiraDefaults(JiraServerConfig{})
+		return withJiraDefaults(JiraServerConfig{}), -1, fmt.Errorf("read persisted jira settings: %w", err)
 	}
 	var js opsettings.JiraSettings
 	if err := json.Unmarshal(setting.Value, &js); err != nil {
-		slog.Warn("authoritativeJiraConfig: failed to parse persisted jira settings, failing closed", "error", err)
-		return withJiraDefaults(JiraServerConfig{})
+		return withJiraDefaults(JiraServerConfig{}), -1, fmt.Errorf("parse persisted jira settings: %w", err)
 	}
 	cloudID, err := opsettings.NormalizeJiraCloudID(js.CloudID)
 	if err != nil {
@@ -209,7 +212,19 @@ func (s *Server) authoritativeJiraConfig(ctx context.Context) JiraServerConfig {
 	if js.AuthURL != "" {
 		cfg.AuthURL = js.AuthURL
 	}
-	return withJiraDefaults(cfg)
+	return withJiraDefaults(cfg), setting.Revision, nil
+}
+
+// authoritativeJiraConfig returns the authoritative Jira Cloud site
+// configuration for security decisions (bind commit, derived site_mismatch in
+// read models, and future delivery/Authorizer checks, §3.3). On DB or parse
+// failure it logs and fails closed with an empty site/cloud_id.
+func (s *Server) authoritativeJiraConfig(ctx context.Context) JiraServerConfig {
+	cfg, _, err := s.authoritativeJiraConfigWithRevision(ctx)
+	if err != nil {
+		slog.Warn("authoritativeJiraConfig: failing closed", "error", err)
+	}
+	return cfg
 }
 
 func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConfig, cloudIDError string) JiraConfigResponse {
@@ -269,9 +284,16 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		updatedBy = user.Email()
 	}
 
-	// Read authoritative persisted site config (rev4-O1) so a stale replica
-	// cannot misclassify a site change or revert other persisted Jira settings.
-	next := s.authoritativeJiraConfig(ctx)
+	// Read authoritative persisted site config + hub_settings revision
+	// (rev4-O1, rev5-O1) so a stale read cannot silently overwrite a concurrent
+	// forced site change or revert other persisted Jira settings.
+	next, expectedRev, err := s.authoritativeJiraConfigWithRevision(ctx)
+	if err != nil {
+		slog.Error("Failed to read authoritative Jira config for update", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to read Jira configuration", nil)
+		return
+	}
 
 	prevSiteURL := next.SiteURL
 	if normPrev, err := opsettings.NormalizeJiraSiteURL(prevSiteURL); err == nil {
@@ -404,9 +426,19 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Persist first when OperationalSettings is wired so a failed DB write
-	// does not leave stale in-memory state behind.
+	// does not leave stale in-memory state behind. Passes expectedRev as CAS so
+	// a concurrent site PUT/DELETE fails this write with 409 version_conflict
+	// instead of reverting the site from a stale base (rev5-O1).
+	// In YAML mode (OperationalSettings == nil), there is no hub_settings
+	// revision counter; persistJiraConfigToYAML serializes file writes under
+	// config.LockSettingsDir on the single-node workstation hub.
 	if ops := s.GetOperationalSettings(); ops != nil {
-		if err := s.persistJiraConfigToDB(ctx, ops, next, updatedBy); err != nil {
+		if err := s.persistJiraConfigToDB(ctx, ops, next, updatedBy, expectedRev); err != nil {
+			if errors.Is(err, store.ErrRevisionConflict) || errors.Is(err, store.ErrVersionConflict) {
+				writeError(w, http.StatusConflict, ErrCodeJiraASAVersionConflict,
+					"Jira site configuration was modified concurrently; refresh and retry", nil)
+				return
+			}
 			if errors.Is(err, ErrSectionValidation) {
 				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), nil)
 				return
@@ -568,7 +600,7 @@ func (s *Server) loadJiraHubSecret(ctx context.Context, name string) (string, er
 	return s.openHubSecret(ctx, stored)
 }
 
-func (s *Server) persistJiraConfigToDB(ctx context.Context, ops *OperationalSettings, cfg JiraServerConfig, updatedBy string) error {
+func (s *Server) persistJiraConfigToDB(ctx context.Context, ops *OperationalSettings, cfg JiraServerConfig, updatedBy string, expectedRevision int64) error {
 	wh := cfg.WebhooksEnabled
 	mc := cfg.MCPEnabled
 	doc := &opsettings.JiraSettings{
@@ -584,7 +616,7 @@ func (s *Server) persistJiraConfigToDB(ctx context.Context, ops *OperationalSett
 	if err != nil {
 		return fmt.Errorf("marshal jira section: %w", err)
 	}
-	if _, err := ops.Update(ctx, "jira", json.RawMessage(docBytes), updatedBy, -1, "managed"); err != nil {
+	if _, err := ops.Update(ctx, "jira", json.RawMessage(docBytes), updatedBy, expectedRevision, "managed"); err != nil {
 		return fmt.Errorf("update jira section: %w", err)
 	}
 	return nil
