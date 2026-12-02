@@ -136,6 +136,75 @@ func statSiblingWALNoFollow(resolvedHome, nativeRelativePath string) (size, mtim
 	return fi.Size(), fi.ModTime().UnixNano(), true, nil
 }
 
+// hashFileSHA256Fn is a test seam wrapping hashFileSHA256 so tests can assert
+// snapshot-resume hash cache hits and misses.
+var hashFileSHA256Fn = hashFileSHA256
+
+// snapshotResumeHashKey identifies a verified snapshot temp file by device,
+// inode, byte size, and nanosecond mtime so resume rounds do not re-hash an
+// unchanged temp file.
+type snapshotResumeHashKey struct {
+	Dev     uint64
+	Ino     uint64
+	Size    int64
+	MtimeNS int64
+}
+
+type cachedSnapshotHash struct {
+	key    snapshotResumeHashKey
+	sha256 string
+}
+
+func makeSnapshotHashKey(fi os.FileInfo) (snapshotResumeHashKey, bool) {
+	if fi == nil {
+		return snapshotResumeHashKey{}, false
+	}
+	fid, err := fileIdentityFn(fi)
+	if err != nil {
+		return snapshotResumeHashKey{}, false
+	}
+	return snapshotResumeHashKey{
+		Dev:     fid.Dev,
+		Ino:     fid.Ino,
+		Size:    fi.Size(),
+		MtimeNS: fi.ModTime().UnixNano(),
+	}, true
+}
+
+func (s *Shipper) getCachedSnapshotHash(tempName string, key snapshotResumeHashKey) (string, bool) {
+	if tempName == "" {
+		return "", false
+	}
+	s.mu.RLock()
+	entry, ok := s.snapshotHashCache[tempName]
+	s.mu.RUnlock()
+	if !ok || entry.key != key {
+		return "", false
+	}
+	return entry.sha256, true
+}
+
+func (s *Shipper) putCachedSnapshotHash(tempName string, key snapshotResumeHashKey, sha string) {
+	if tempName == "" || sha == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.snapshotHashCache == nil {
+		s.snapshotHashCache = make(map[string]cachedSnapshotHash)
+	}
+	s.snapshotHashCache[tempName] = cachedSnapshotHash{key: key, sha256: sha}
+	s.mu.Unlock()
+}
+
+func (s *Shipper) deleteCachedSnapshotHash(tempName string) {
+	if tempName == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.snapshotHashCache, tempName)
+	s.mu.Unlock()
+}
+
 func hashFileSHA256(f *os.File) (string, int64, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", 0, err
@@ -358,6 +427,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 		res.GapArtifacts++
 		gapDirty := false
 		if entry.SnapshotInProgress != nil {
+			s.deleteCachedSnapshotHash(entry.SnapshotInProgress.TempName)
 			_ = removeTmpFileNoFollow(resolvedHome, entry.SnapshotInProgress.TempName)
 			entry.SnapshotInProgress = nil
 			entry.SnapshotAttemptedAt = nil
@@ -385,8 +455,10 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 	}
 
 	// Step A: Resume an in-progress snapshot generation if its temp file is
-	// still present and hash-verified; otherwise abandon the generation and
-	// take a fresh snapshot below.
+	// still present and hash-verified (reusing the in-memory hash cache keyed
+	// by temp-file dev/inode, size, and mtime to avoid re-hashing the whole
+	// temp file every round); otherwise abandon the generation and take a
+	// fresh snapshot below.
 	var tmpFile *os.File
 	if entry.SnapshotInProgress != nil {
 		snap := entry.SnapshotInProgress
@@ -394,9 +466,20 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 		valid := false
 		if oerr == nil {
 			if fi.Size() == snap.ArtifactSize {
-				gotHash, _, herr := hashFileSHA256(f)
-				if herr == nil && gotHash == snap.ArtifactSHA256 {
-					valid = true
+				cacheKey, cacheable := makeSnapshotHashKey(fi)
+				if cacheable {
+					if cachedSHA, hit := s.getCachedSnapshotHash(snap.TempName, cacheKey); hit && cachedSHA == snap.ArtifactSHA256 {
+						valid = true
+					}
+				}
+				if !valid {
+					gotHash, _, herr := hashFileSHA256Fn(f)
+					if herr == nil && gotHash == snap.ArtifactSHA256 {
+						valid = true
+						if cacheable {
+							s.putCachedSnapshotHash(snap.TempName, cacheKey, gotHash)
+						}
+					}
 				}
 			}
 			if !valid {
@@ -406,6 +489,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 		if valid {
 			tmpFile = f
 		} else {
+			s.deleteCachedSnapshotHash(snap.TempName)
 			_ = removeTmpFileNoFollow(resolvedHome, snap.TempName)
 			entry.SnapshotInProgress = nil
 			entry.SnapshotAttemptedAt = nil
@@ -562,7 +646,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			return false, nil
 		}
 
-		tmpSHA256, hashedSize, herr := hashFileSHA256(f)
+		tmpSHA256, hashedSize, herr := hashFileSHA256Fn(f)
 		if herr != nil || hashedSize != tmpSize {
 			_ = f.Close()
 			_ = removeTmpFileNoFollow(resolvedHome, tmpName)
@@ -612,6 +696,9 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 		if err := SaveState(s.cfg.HomeDir, st); err != nil {
 			_ = f.Close()
 			return true, err
+		}
+		if cacheKey, cacheable := makeSnapshotHashKey(fi); cacheable {
+			s.putCachedSnapshotHash(tmpName, cacheKey, tmpSHA256)
 		}
 		tmpFile = f
 	}
@@ -799,6 +886,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 				}
 				_ = tmpFile.Close()
 				tmpFile = nil
+				s.deleteCachedSnapshotHash(tempToRemove)
 				_ = removeTmpFileNoFollow(resolvedHome, tempToRemove)
 				return false, nil
 			}
@@ -826,6 +914,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			}
 			_ = tmpFile.Close()
 			tmpFile = nil
+			s.deleteCachedSnapshotHash(tempToRemove)
 			_ = removeTmpFileNoFollow(resolvedHome, tempToRemove)
 			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("segment conflict: %s", msg)
 			if *remainingBudget <= 0 {
@@ -855,6 +944,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			}
 			_ = tmpFile.Close()
 			tmpFile = nil
+			s.deleteCachedSnapshotHash(tempToRemove)
 			_ = removeTmpFileNoFollow(resolvedHome, tempToRemove)
 			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("segment rejected: %s", msg)
 			return false, nil
@@ -904,6 +994,7 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			}
 			_ = tmpFile.Close()
 			tmpFile = nil
+			s.deleteCachedSnapshotHash(tempToRemove)
 			_ = removeTmpFileNoFollow(resolvedHome, tempToRemove)
 			res.Truncated = true
 			return true, nil

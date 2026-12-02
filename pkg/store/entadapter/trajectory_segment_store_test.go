@@ -18,6 +18,7 @@ package entadapter
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -512,4 +513,107 @@ func TestTrajectorySegmentStore_ListCommittedTrajectoryRuns(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, moreOther)
 	assert.Empty(t, other)
+}
+
+func TestTrajectorySegmentStore_GenerationMetadataConsistency(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	sizeA := int64(8192)
+	sizeB := int64(16384)
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+
+	makeSnapSeg := func(gen int, byteStart, byteEnd int64, artSize int64, artSHA, method, objSuffix string) *store.TrajectorySegment {
+		sz := artSize
+		return &store.TrajectorySegment{
+			HubID:              "hub-1",
+			OriginHubID:        "hub-1",
+			ProjectID:          "proj-1",
+			AgentID:            "agent-1",
+			RunID:              "run-snap-1",
+			Harness:            "opencode",
+			NativeRelativePath: ".local/share/opencode/opencode.db",
+			ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+			Generation:         gen,
+			ByteStart:          byteStart,
+			ByteEnd:            byteEnd,
+			RawSHA256:          strings.Repeat("1", 64),
+			CompressedSize:     100,
+			CompressedSHA256:   strings.Repeat("2", 64),
+			ArtifactSize:       &sz,
+			ArtifactSHA256:     artSHA,
+			SnapshotMethod:     method,
+			ObjectPath:         "hub-1/run-snap-1/" + objSuffix + ".seg.gz",
+			CreatedAt:          now,
+			PrepareExpiresAt:   now.Add(15 * time.Minute),
+		}
+	}
+
+	// Sole pending segment in generation 0 can be refreshed freely.
+	seg0, err := cs.PrepareTrajectorySegment(ctx, makeSnapSeg(0, 0, 4096, sizeA, shaA, telemetrycontract.TrajectorySnapshotMethodVacuumInto, "g0-0"))
+	require.NoError(t, err)
+	require.NotNil(t, seg0)
+
+	seg0Refreshed, err := cs.PrepareTrajectorySegment(ctx, makeSnapSeg(0, 0, 4096, sizeB, shaB, telemetrycontract.TrajectorySnapshotMethodVacuumInto, "g0-0"))
+	require.NoError(t, err)
+	require.NotNil(t, seg0Refreshed.ArtifactSize)
+	assert.Equal(t, sizeB, *seg0Refreshed.ArtifactSize)
+	assert.Equal(t, shaB, seg0Refreshed.ArtifactSHA256)
+
+	// Sibling segment in generation 0 with matching metadata succeeds.
+	seg1, err := cs.PrepareTrajectorySegment(ctx, makeSnapSeg(0, 4096, 8192, sizeB, shaB, telemetrycontract.TrajectorySnapshotMethodVacuumInto, "g0-1"))
+	require.NoError(t, err)
+	require.NotNil(t, seg1)
+
+	// Sibling segment with mismatched artifact_size, artifact_sha256, or snapshot_method is rejected.
+	_, err = cs.PrepareTrajectorySegment(ctx, makeSnapSeg(0, 8192, 12288, sizeA, shaB, telemetrycontract.TrajectorySnapshotMethodVacuumInto, "g0-2a"))
+	assert.ErrorIs(t, err, store.ErrTrajectoryGenerationMismatch)
+
+	_, err = cs.PrepareTrajectorySegment(ctx, makeSnapSeg(0, 8192, 12288, sizeB, shaA, telemetrycontract.TrajectorySnapshotMethodVacuumInto, "g0-2b"))
+	assert.ErrorIs(t, err, store.ErrTrajectoryGenerationMismatch)
+
+	_, err = cs.PrepareTrajectorySegment(ctx, makeSnapSeg(0, 8192, 12288, sizeB, shaB, telemetrycontract.TrajectorySnapshotMethodRawCopy, "g0-2c"))
+	assert.ErrorIs(t, err, store.ErrTrajectoryGenerationMismatch)
+
+	// Refreshing seg0 with different metadata while sibling seg1 exists is also rejected.
+	_, err = cs.PrepareTrajectorySegment(ctx, makeSnapSeg(0, 0, 4096, sizeA, shaA, telemetrycontract.TrajectorySnapshotMethodVacuumInto, "g0-0"))
+	assert.ErrorIs(t, err, store.ErrTrajectoryGenerationMismatch)
+
+	// Concurrent prepares for a brand-new generation with conflicting metadata:
+	// exactly one wins and the other fails with ErrTrajectoryGenerationMismatch.
+	const workers = 2
+	errs := make([]error, workers)
+	start := make(chan struct{})
+	done := make(chan int, workers)
+	go func() {
+		<-start
+		_, errs[0] = cs.PrepareTrajectorySegment(ctx, makeSnapSeg(1, 0, 4096, sizeA, shaA, telemetrycontract.TrajectorySnapshotMethodVacuumInto, "g1-0"))
+		done <- 0
+	}()
+	go func() {
+		<-start
+		_, errs[1] = cs.PrepareTrajectorySegment(ctx, makeSnapSeg(1, 4096, 8192, sizeB, shaB, telemetrycontract.TrajectorySnapshotMethodVacuumInto, "g1-1"))
+		done <- 1
+	}()
+	close(start)
+	for range workers {
+		<-done
+	}
+
+	var okCount, mismatchCount int
+	for _, e := range errs {
+		switch {
+		case e == nil:
+			okCount++
+		case errors.Is(e, store.ErrTrajectoryGenerationMismatch):
+			mismatchCount++
+		default:
+			t.Fatalf("unexpected concurrent prepare error: %v", e)
+		}
+	}
+	assert.Equal(t, 1, okCount, "exactly one conflicting concurrent prepare should succeed")
+	assert.Equal(t, 1, mismatchCount, "the losing conflicting concurrent prepare should return ErrTrajectoryGenerationMismatch")
 }

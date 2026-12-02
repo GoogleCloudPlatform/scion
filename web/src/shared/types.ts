@@ -2922,6 +2922,9 @@ export interface TrajectorySegmentSummary {
   compressed_sha256: string;
   incomplete_tail: boolean;
   session_id?: string;
+  artifact_size?: number;
+  artifact_sha256?: string;
+  snapshot_method?: string;
   committed_at?: string;
 }
 

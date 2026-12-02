@@ -14,7 +14,7 @@
 
 //go:build unix && !linux
 
-package telemetry
+package pinnedfd
 
 import (
 	"errors"
@@ -26,24 +26,24 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// openPinnedRegularFD pre-checks name with fstatat(AT_SYMLINK_NOFOLLOW) to
-// refuse symlinks and non-regular files (such as device nodes) before calling
+// OpenRegularFD pre-checks name with fstatat(AT_SYMLINK_NOFOLLOW) to refuse
+// symlinks and non-regular files (such as device nodes or FIFOs) before calling
 // openat(O_NOFOLLOW|O_NOCTTY|O_NONBLOCK|O_CLOEXEC), then verifies the opened
 // fd is still a regular file with the same dev/ino.
-func openPinnedRegularFD(dirFD int, name string, flags int) (int, unix.Stat_t, error) {
+func OpenRegularFD(dirFD int, name string, flags int, label string) (int, unix.Stat_t, error) {
 	var pre unix.Stat_t
 	if err := unix.Fstatat(dirFD, name, &pre, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if errors.Is(err, syscall.ENOENT) {
 			return -1, unix.Stat_t{}, os.ErrNotExist
 		}
-		return -1, unix.Stat_t{}, fmt.Errorf("analytics outbox: fstatat: %w", err)
+		return -1, unix.Stat_t{}, fmt.Errorf("fstatat %s: %w", label, err)
 	}
 	switch pre.Mode & unix.S_IFMT {
 	case unix.S_IFLNK:
-		return -1, unix.Stat_t{}, fmt.Errorf("analytics outbox: refusing symlink: %w", privatefs.ErrReparsePoint)
+		return -1, unix.Stat_t{}, fmt.Errorf("refusing symlink %s: %w", label, privatefs.ErrReparsePoint)
 	case unix.S_IFREG:
 	default:
-		return -1, unix.Stat_t{}, errors.New("analytics outbox: refusing non-regular file")
+		return -1, unix.Stat_t{}, fmt.Errorf("refusing %s: not a regular file", label)
 	}
 
 	fd, err := unix.Openat(dirFD, name, flags|unix.O_NOFOLLOW|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -52,19 +52,19 @@ func openPinnedRegularFD(dirFD int, name string, flags int) (int, unix.Stat_t, e
 			return -1, unix.Stat_t{}, os.ErrNotExist
 		}
 		if errors.Is(err, syscall.ELOOP) {
-			return -1, unix.Stat_t{}, fmt.Errorf("analytics outbox: refusing symlink: %w", privatefs.ErrReparsePoint)
+			return -1, unix.Stat_t{}, fmt.Errorf("refusing symlink %s: %w", label, privatefs.ErrReparsePoint)
 		}
-		return -1, unix.Stat_t{}, fmt.Errorf("analytics outbox: openat: %w", err)
+		return -1, unix.Stat_t{}, fmt.Errorf("openat %s: %w", label, err)
 	}
 
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		_ = unix.Close(fd)
-		return -1, unix.Stat_t{}, fmt.Errorf("analytics outbox: fstat: %w", err)
+		return -1, unix.Stat_t{}, fmt.Errorf("fstat %s: %w", label, err)
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Dev != pre.Dev || st.Ino != pre.Ino {
 		_ = unix.Close(fd)
-		return -1, unix.Stat_t{}, errors.New("analytics outbox: refusing non-regular file")
+		return -1, unix.Stat_t{}, fmt.Errorf("refusing %s: not a regular file", label)
 	}
 	return fd, st, nil
 }
