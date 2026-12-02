@@ -817,7 +817,12 @@ func (s *Server) execDispatchFinalizeEnv(ctx context.Context, d store.BrokerDisp
 	if err != nil {
 		return "", fmt.Errorf("dispatch finalize_env: %w", err)
 	}
-	result, err := json.Marshal(FinalizeEnvResult{Success: true, Launch: finalized.AcceptedLaunch(), Warnings: warns.Warnings()})
+	result, err := json.Marshal(FinalizeEnvResult{
+		Success:              true,
+		Launch:               finalized.AcceptedLaunch(),
+		Warnings:             warns.Warnings(),
+		GatheredAsNeededKeys: agentGatheredAsNeededKeys(agent),
+	})
 	if err != nil {
 		return "", fmt.Errorf("marshal finalize_env result: %w", err)
 	}
@@ -852,7 +857,12 @@ func (s *Server) execDispatchCreate(ctx context.Context, d store.BrokerDispatch)
 	if err != nil {
 		return "", fmt.Errorf("dispatch create: %w", err)
 	}
-	cr := CreateWithGatherResult{EnvRequirements: created.EnvRequirements(), Launch: created.AcceptedLaunch(), Warnings: warns.Warnings()}
+	cr := CreateWithGatherResult{
+		EnvRequirements:      created.EnvRequirements(),
+		Launch:               created.AcceptedLaunch(),
+		Warnings:             warns.Warnings(),
+		GatheredAsNeededKeys: agentGatheredAsNeededKeys(agent),
+	}
 	result, err := json.Marshal(cr)
 	if err != nil {
 		return "", fmt.Errorf("marshal create result: %w", err)

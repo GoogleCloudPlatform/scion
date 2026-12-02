@@ -202,6 +202,112 @@ func TestReincarnateMoveStartCarriesProvisionGatheredEnv(t *testing.T) {
 	})
 }
 
+// TestPlainResumeCarriesCreateGatheredAsNeededEnv is the ptone/scion#10706
+// regression test: an agent created via DispatchAgentCreateWithGather whose
+// two-pass gather admitted as_needed env vars and environment secrets must
+// receive that same gathered set (re-resolved live, under canonical keys,
+// classified as secret-fetchable) on a later plain suspend -> resume
+// (DispatchAgentStart with a plain context after a store round-trip), without
+// widening admission to unrelated as_needed items and without persisting
+// values into AppliedConfig.Env.
+func TestPlainResumeCarriesCreateGatheredAsNeededEnv(t *testing.T) {
+	m := newLDFixture(t, "plain-resume-gathered", ldOptions{})
+	m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "vertex-project-value", store.ScopeProject)
+	m.asNeededSecret(t, "GOOGLE_CLOUD_LOCATION", "vertex-location-value", store.ScopeProject)
+	m.asNeededSecret(t, "UNRELATED_AS_NEEDED_SECRET", "must-not-leak", store.ScopeProject)
+
+	m.agent.AppliedConfig.HarnessConfig = "claude"
+	m.client.createWithGatherFunc = vertexGatherFunc()
+
+	ctx := context.Background()
+	res, err := m.d.DispatchAgentCreateWithGather(ctx, m.agent)
+	require.NoError(t, err)
+	require.Nil(t, res, "two-pass gather should satisfy all needs without returning partial requirements")
+
+	// Persist and reload the agent to mirror a separate suspend -> resume request.
+	require.NoError(t, m.store.UpdateAgent(ctx, m.agent))
+	reloaded, err := m.store.GetAgent(ctx, m.agent.ID)
+	require.NoError(t, err)
+
+	// Plain resume with a fresh context (no reprovisionGatheredEnv holder).
+	require.NoError(t, m.d.DispatchAgentStart(ctx, reloaded, "", true))
+	require.True(t, m.client.startCalled)
+
+	env := m.client.lastResolvedEnv
+	assert.Equal(t, "vertex-project-value", env["GOOGLE_CLOUD_PROJECT"])
+	assert.Equal(t, "vertex-location-value", env["GOOGLE_CLOUD_REGION"], "the alternative secret name fills the canonical key")
+	assert.NotContains(t, env, "UNRELATED_AS_NEEDED_SECRET", "unrelated as_needed secrets must not be admitted on resume")
+	for _, s := range m.client.lastStartResolvedSecrets {
+		assert.NotEqual(t, "UNRELATED_AS_NEEDED_SECRET", s.Target, "unrelated as_needed secret must not be delivered in resolved secrets")
+	}
+	for _, k := range []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"} {
+		kind, ok := api.ClassifyEnvKey(m.client.lastStartExtras.EnvClassifications, k)
+		require.True(t, ok, "%s must carry a classification", k)
+		assert.Equal(t, api.EnvKindSecretFetchable, kind, "%s is as_needed storage env", k)
+	}
+	// Values are never persisted to AppliedConfig.Env.
+	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
+	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
+	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_LOCATION")
+}
+
+// TestPlainResumeAuthorizesCreateGatheredAsNeededEnv pins that persisted
+// create-time gathered as_needed key names are still subject to start-time
+// delivery authorization on plain resume: an item whose delivery decision is
+// refused is not delivered on resume, while an admitted item is.
+func TestPlainResumeAuthorizesCreateGatheredAsNeededEnv(t *testing.T) {
+	assertReincarnateStartAuthorizesGatheredEnv(t, "plain-resume-denied", func(t *testing.T, m *ldFixture) {
+		m.agent.AppliedConfig.HarnessConfig = "claude"
+		m.client.createWithGatherFunc = vertexGatherFunc()
+		ctx := context.Background()
+		res, err := m.d.DispatchAgentCreateWithGather(ctx, m.agent)
+		require.NoError(t, err)
+		require.Nil(t, res)
+		require.NoError(t, m.store.UpdateAgent(ctx, m.agent))
+		reloaded, err := m.store.GetAgent(ctx, m.agent.ID)
+		require.NoError(t, err)
+		require.NoError(t, m.d.DispatchAgentStart(ctx, reloaded, "", true))
+		require.True(t, m.client.startCalled)
+	})
+}
+
+// TestReincarnatePersistsGatheredAsNeededKeysForLaterResume pins that a
+// reincarnation reprovision persists its gathered as_needed key names on
+// AppliedConfig so a subsequent plain suspend -> resume (with no context
+// holder) receives them, and a later reprovision that needs no as_needed keys
+// clears any previously recorded keys.
+func TestReincarnatePersistsGatheredAsNeededKeysForLaterResume(t *testing.T) {
+	m := newLDFixture(t, "reincarnate-then-resume", ldOptions{})
+	m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "vertex-project-value", store.ScopeProject)
+	m.asNeededSecret(t, "GOOGLE_CLOUD_LOCATION", "vertex-location-value", store.ScopeProject)
+
+	reincarnateStart(t, m, false)
+	ctx := context.Background()
+	require.NoError(t, m.store.UpdateAgent(ctx, m.agent))
+	reloaded, err := m.store.GetAgent(ctx, m.agent.ID)
+	require.NoError(t, err)
+
+	// Plain resume without a context holder still gets the reincarnated set.
+	m.client.startCalled = false
+	m.client.lastResolvedEnv = nil
+	require.NoError(t, m.d.DispatchAgentStart(ctx, reloaded, "", true))
+	require.True(t, m.client.startCalled)
+	assert.Equal(t, "vertex-project-value", m.client.lastResolvedEnv["GOOGLE_CLOUD_PROJECT"])
+	assert.Equal(t, "vertex-location-value", m.client.lastResolvedEnv["GOOGLE_CLOUD_REGION"])
+
+	// A subsequent reprovision whose broker needs no as_needed env clears the persisted keys.
+	m.client.createWithGatherFunc = func(_ context.Context, _, _ string, req *RemoteCreateAgentRequest) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		return &RemoteAgentResponse{
+			Agent:         &RemoteAgentInfo{ID: req.ID, Slug: req.Slug, Name: req.Name},
+			Created:       true,
+			Reprovisioned: req.Reprovision,
+		}, nil, nil
+	}
+	reprovCtx := withReprovisionGatheredEnv(ctx)
+	require.NoError(t, m.d.DispatchAgentReprovision(reprovCtx, reloaded, ReprovisionOptions{}))
+	assert.Empty(t, reloaded.AppliedConfig.GatheredAsNeededKeys, "reprovision with no gathered needs clears prior gathered keys")
+}
+
 // ldHiddenKeyStore answers not-found for the record of one secret or env
 // var key, so the delivery association refuses that item only.
 type ldHiddenKeyStore struct {

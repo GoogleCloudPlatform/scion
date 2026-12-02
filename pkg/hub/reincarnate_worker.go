@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -315,6 +316,9 @@ func copyBrokerEcho(dst, src *store.AgentAppliedConfig, includeImage bool) {
 	}
 	if includeImage && src.Image != "" {
 		dst.Image = src.Image
+	}
+	if len(src.GatheredAsNeededKeys) > 0 {
+		dst.GatheredAsNeededKeys = maps.Clone(src.GatheredAsNeededKeys)
 	}
 }
 

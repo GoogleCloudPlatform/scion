@@ -237,4 +237,35 @@ func TestAgentAppliedConfigMarshalJSONHidesEnvByDefault(t *testing.T) {
 			t.Errorf("a store.Agent serialized without going through the response-view gate must not expose env, got: %s", data)
 		}
 	})
+
+	t.Run("gatheredAsNeededKeys is always omitted from API JSON responses", func(t *testing.T) {
+		withGathered := &AgentAppliedConfig{
+			Image:                "test:latest",
+			GatheredAsNeededKeys: map[string]string{"GOOGLE_CLOUD_PROJECT": "GOOGLE_CLOUD_PROJECT"},
+		}
+		for _, tc := range []struct {
+			name string
+			cfg  *AgentAppliedConfig
+		}{
+			{"raw", withGathered},
+			{"ResponseView(false)", withGathered.ResponseView(false)},
+			{"ResponseView(true)", withGathered.ResponseView(true)},
+		} {
+			data, err := json.Marshal(tc.cfg)
+			if err != nil {
+				t.Fatalf("%s marshal: %v", tc.name, err)
+			}
+			var decoded map[string]interface{}
+			if err := json.Unmarshal(data, &decoded); err != nil {
+				t.Fatalf("%s unmarshal: %v", tc.name, err)
+			}
+			if _, ok := decoded["gatheredAsNeededKeys"]; ok {
+				t.Errorf("%s must omit gatheredAsNeededKeys from API responses, got: %s", tc.name, data)
+			}
+		}
+		// Original struct is not mutated by ResponseView.
+		if withGathered.GatheredAsNeededKeys["GOOGLE_CLOUD_PROJECT"] != "GOOGLE_CLOUD_PROJECT" {
+			t.Errorf("ResponseView mutated original GatheredAsNeededKeys: %+v", withGathered.GatheredAsNeededKeys)
+		}
+	})
 }
