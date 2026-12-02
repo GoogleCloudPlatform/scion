@@ -368,3 +368,132 @@ func TestInProcessEventBus_SubscribeNilHandler(t *testing.T) {
 		t.Fatalf("Publish after rejected Subscribe: %v", err)
 	}
 }
+
+// TestInProcessEventBus_PublishDetachesHandlerContext is a regression test for
+// D1 (ptone/scion#10602): InProcessEventBus.Publish is enqueue-only, so
+// cancelling the publish context after Publish returns must not cancel the
+// asynchronously executed handler, while still preserving context values.
+func TestInProcessEventBus_PublishDetachesHandlerContext(t *testing.T) {
+	b := newTestEventBus()
+	defer func() { _ = b.Close() }()
+
+	type ctxKey string
+	const key ctxKey = "trace"
+
+	allowHandler := make(chan struct{})
+	type result struct {
+		err error
+		val string
+	}
+	got := make(chan result, 1)
+
+	_, err := b.Subscribe("scion.project.g1.broadcast", func(ctx context.Context, _ string, _ *messages.StructuredMessage) {
+		<-allowHandler
+		v, _ := ctx.Value(key).(string)
+		got <- result{err: ctx.Err(), val: v}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), key, "trace-1"))
+	if err := b.Publish(ctx, "scion.project.g1.broadcast", messages.NewInstruction("u:a", "project:g1", "hi")); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	close(allowHandler)
+
+	select {
+	case res := <-got:
+		if res.err != nil {
+			t.Fatalf("handler saw ctx.Err() = %v, want nil", res.err)
+		}
+		if res.val != "trace-1" {
+			t.Fatalf("handler saw ctx value %q, want %q", res.val, "trace-1")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for handler")
+	}
+}
+
+// TestInProcessEventBus_CloseNoDeadlockWhenHandlerCallsBusMethods is a
+// regression test for D2 (ptone/scion#10602): Close() must not hold b.mu while
+// waiting on subscriber goroutines, or an active handler calling Publish,
+// Subscribe, or Unsubscribe deadlocks Close() permanently.
+func TestInProcessEventBus_CloseNoDeadlockWhenHandlerCallsBusMethods(t *testing.T) {
+	cases := []struct {
+		name   string
+		action func(b *InProcessEventBus, selfSub Subscription)
+	}{
+		{
+			name: "Publish",
+			action: func(b *InProcessEventBus, _ Subscription) {
+				_ = b.Publish(context.Background(), "scion.project.g1.broadcast",
+					messages.NewInstruction("u:a", "project:g1", "nested"))
+			},
+		},
+		{
+			name: "Subscribe",
+			action: func(b *InProcessEventBus, _ Subscription) {
+				_, _ = b.Subscribe("scion.project.g1.other", func(context.Context, string, *messages.StructuredMessage) {})
+			},
+		},
+		{
+			name: "Unsubscribe",
+			action: func(_ *InProcessEventBus, selfSub Subscription) {
+				_ = selfSub.Unsubscribe()
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newTestEventBus()
+
+			inHandler := make(chan struct{})
+			proceed := make(chan struct{})
+			var subMu sync.Mutex
+			var sub Subscription
+
+			s, err := b.Subscribe("scion.project.g1.broadcast", func(_ context.Context, _ string, _ *messages.StructuredMessage) {
+				close(inHandler)
+				<-proceed
+				subMu.Lock()
+				self := sub
+				subMu.Unlock()
+				tc.action(b, self)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			subMu.Lock()
+			sub = s
+			subMu.Unlock()
+
+			if err := b.Publish(context.Background(), "scion.project.g1.broadcast",
+				messages.NewInstruction("u:a", "project:g1", "trigger")); err != nil {
+				t.Fatal(err)
+			}
+
+			<-inHandler
+
+			closeDone := make(chan error, 1)
+			go func() {
+				closeDone <- b.Close()
+			}()
+
+			// Give Close() a brief moment to acquire b.mu and reach <-sub.done.
+			time.Sleep(20 * time.Millisecond)
+			close(proceed)
+
+			select {
+			case err := <-closeDone:
+				if err != nil {
+					t.Fatalf("Close() returned unexpected error: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("Close() deadlocked when active handler called %s", tc.name)
+			}
+		})
+	}
+}
