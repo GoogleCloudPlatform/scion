@@ -356,3 +356,43 @@ describe('admin-permissions: canManageExperiments', () => {
     expect(canManageExperiments(holder)).toBe(true);
   });
 });
+
+describe('admin-permissions: monitoring page (P6)', () => {
+  it('admits hub.health.read, hub.metrics.read, or super-admin on nav and route', () => {
+    expect(NAV_PERMISSION_MAP['/admin/monitoring']).toEqual([
+      'hub.health.read',
+      'hub.metrics.read',
+    ]);
+    expect(ROUTE_PERMISSION_MAP['scion-page-admin-monitoring']).toEqual([
+      'hub.health.read',
+      'hub.metrics.read',
+    ]);
+    expect(
+      hasAnyPermission(
+        adminWithPermissions('hub.health.read'),
+        NAV_PERMISSION_MAP['/admin/monitoring']
+      )
+    ).toBe(true);
+    expect(
+      hasAnyPermission(
+        adminWithPermissions('hub.metrics.read'),
+        NAV_PERMISSION_MAP['/admin/monitoring']
+      )
+    ).toBe(true);
+    expect(
+      hasAnyPermission(
+        { isAdmin: true, isSuperAdmin: true, permissions: [] },
+        NAV_PERMISSION_MAP['/admin/monitoring']
+      )
+    ).toBe(true);
+    expect(
+      hasAnyPermission(adminWithPermissions('quota.read'), NAV_PERMISSION_MAP['/admin/monitoring'])
+    ).toBe(false);
+  });
+
+  it('removes scion-page-diagnostics from SUPERADMIN_ROUTES', async () => {
+    const { SUPERADMIN_ROUTES } = await import('./admin-permissions.js');
+    expect(SUPERADMIN_ROUTES.has('scion-page-diagnostics')).toBe(false);
+    expect(SUPERADMIN_ROUTES.has('scion-page-admin-maintenance')).toBe(true);
+  });
+});

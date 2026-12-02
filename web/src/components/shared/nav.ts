@@ -141,8 +141,7 @@ const ADMIN_SCOPEABLE_ITEMS: NavItem[] = [
   },
   { path: '/admin/quotas', label: 'Quotas', icon: 'speedometer2' },
   { path: '/admin/operations-settings', label: 'Operations Settings', icon: 'toggles' },
-  { path: '/health', label: 'Health', icon: 'heart-pulse' },
-  { path: '/metrics', label: 'Metrics', icon: 'graph-up' },
+  { path: '/admin/monitoring', label: 'Monitoring', icon: 'activity' },
 ];
 
 /**
@@ -150,7 +149,6 @@ const ADMIN_SCOPEABLE_ITEMS: NavItem[] = [
  * These cover system-level operations that require full admin privileges.
  */
 const ADMIN_SUPERADMIN_ITEMS: NavItem[] = [
-  { path: '/admin/diagnostics', label: 'Diagnostics', icon: 'journal-text' },
   { path: '/admin/maintenance', label: 'Maintenance', icon: 'wrench-adjustable' },
 ];
 

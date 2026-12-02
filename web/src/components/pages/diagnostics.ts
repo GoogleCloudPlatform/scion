@@ -23,7 +23,7 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch } from '../../client/api.js';
 import { navigateTo } from '../../client/navigation.js';
 import '../shared/unified-log-viewer.js';
@@ -39,6 +39,9 @@ interface HealthResponse {
 
 @customElement('scion-page-diagnostics')
 export class ScionPageDiagnostics extends LitElement {
+  /** When true, hides the standalone h1 and outer padding (used inside Monitoring tabs). */
+  @property({ type: Boolean, reflect: true }) embedded = false;
+
   @state() private hubHealth: HealthResponse | null = null;
   @state() private cloudLoggingAvailable = false;
   @state() private cloudLoggingChecked = false;
@@ -51,11 +54,20 @@ export class ScionPageDiagnostics extends LitElement {
       padding: 1.5rem;
     }
 
+    :host([embedded]) {
+      padding: 0;
+    }
+
     .page-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       margin-bottom: 1.5rem;
+    }
+
+    .page-header.embedded {
+      justify-content: flex-end;
+      margin-bottom: 1rem;
     }
 
     .page-header h1 {
@@ -262,23 +274,27 @@ export class ScionPageDiagnostics extends LitElement {
 
   override render() {
     return html`
-      <div class="page-header">
-        <h1>Diagnostics</h1>
-        ${this.gcpProjectId
-          ? html`
-              <sl-button
-                size="small"
-                variant="default"
-                class="popout-button"
-                href=${this.buildCloudLoggingUrl(this.currentSeverity)}
-                target="_blank"
-              >
-                <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                Cloud Logging
-              </sl-button>
-            `
-          : nothing}
-      </div>
+      ${!this.embedded || this.gcpProjectId
+        ? html`
+            <div class="page-header ${this.embedded ? 'embedded' : ''}">
+              ${this.embedded ? nothing : html`<h1>Diagnostics</h1>`}
+              ${this.gcpProjectId
+                ? html`
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      class="popout-button"
+                      href=${this.buildCloudLoggingUrl(this.currentSeverity)}
+                      target="_blank"
+                    >
+                      <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                      Cloud Logging
+                    </sl-button>
+                  `
+                : nothing}
+            </div>
+          `
+        : nothing}
       ${this.renderStatusBanner()}
       ${this.cloudLoggingChecked
         ? this.cloudLoggingAvailable
@@ -337,7 +353,9 @@ export class ScionPageDiagnostics extends LitElement {
             : nothing}
         </div>
         <div class="status-right">
-          <a class="health-link" @click=${() => navigateTo('/health')}> View Health → </a>
+          <a class="health-link" @click=${() => navigateTo('/admin/monitoring/health')}>
+            View Health →
+          </a>
         </div>
       </div>
     `;

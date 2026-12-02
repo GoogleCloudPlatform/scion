@@ -32,6 +32,7 @@ import { readInitialPageData, setInitialPageData, takeInitialPageData } from './
 import { configureReadinessMarks, readinessNavigationStarted } from './readiness-marks.js';
 import { legacyAgentRedirect } from './agent-routes.js';
 import { legacyIntegrationRedirect } from '../components/pages/admin-integrations-tabs.js';
+import { legacyMonitoringRedirect } from '../components/pages/admin-monitoring-tabs.js';
 import { CHAT_DM_ROUTE, CHAT_SPACE_ROUTE, CHAT_THREAD_ROUTE } from './chat-routes.js';
 import { chatUnread, startChatUnreadIfEligible } from './chat-unread.js';
 import type { TerminalCoordinator } from './terminal-coordinator.js';
@@ -589,29 +590,9 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-group-detail.js'),
   },
   {
-    pattern: /^\/health$/,
-    tag: 'scion-page-health-dashboard',
-    load: () => import('../components/pages/health-dashboard.js'),
-  },
-  {
-    pattern: /^\/admin\/health$/,
-    tag: 'scion-page-health-dashboard',
-    load: () => import('../components/pages/health-dashboard.js'),
-  },
-  {
-    pattern: /^\/metrics$/,
-    tag: 'scion-page-metrics',
-    load: () => import('../components/pages/metrics-dashboard.js'),
-  },
-  {
-    pattern: /^\/admin\/metrics$/,
-    tag: 'scion-page-metrics',
-    load: () => import('../components/pages/metrics-dashboard.js'),
-  },
-  {
-    pattern: /^\/admin\/diagnostics$/,
-    tag: 'scion-page-diagnostics',
-    load: () => import('../components/pages/diagnostics.js'),
+    pattern: /^\/admin\/monitoring(?:\/(?:health|metrics|diagnostics))?$/,
+    tag: 'scion-page-admin-monitoring',
+    load: () => import('../components/pages/admin-monitoring.js'),
   },
   {
     pattern: /^\/admin\/maintenance$/,
@@ -982,9 +963,7 @@ const ADMIN_ROUTES = new Set([
   'scion-page-admin-federation',
   'scion-page-admin-integrations',
   'scion-page-admin-system-one',
-  'scion-page-diagnostics',
-  'scion-page-health-dashboard',
-  'scion-page-metrics',
+  'scion-page-admin-monitoring',
 ]);
 
 setAdminPathChecker((pathname) => ADMIN_ROUTES.has(resolveRoute(pathname).tag));
@@ -1300,7 +1279,10 @@ function preloadInitialRoute(pathname: string): void {
     return;
   }
   const route = resolveRoute(
-    legacyAgentRedirect(pathname) ?? legacyIntegrationRedirect(pathname) ?? pathname
+    legacyAgentRedirect(pathname) ??
+      legacyIntegrationRedirect(pathname) ??
+      legacyMonitoringRedirect(pathname) ??
+      pathname
   );
   startRouteLoads(route, getShellType(route)).catch(() => undefined);
 }
@@ -1342,7 +1324,10 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
     window.history.replaceState({}, '', browserPath(path));
     noteShownEntry();
   }
-  const redirected = legacyAgentRedirect(pathname) ?? legacyIntegrationRedirect(pathname);
+  const redirected =
+    legacyAgentRedirect(pathname) ??
+    legacyIntegrationRedirect(pathname) ??
+    legacyMonitoringRedirect(pathname);
   if (redirected) {
     pathname = redirected;
     path = redirected;
