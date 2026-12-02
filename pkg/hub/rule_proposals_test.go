@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -944,36 +945,6 @@ func TestRuleProposals_ExecArgvRedaction(t *testing.T) {
 	assert.Contains(t, getWithAttach.Body.String(), secretArg, "caller with agent.attach must see exec argv")
 }
 
-// newFaultRuleProposalStore returns a *hubstorefakes.HookStore that injects
-// deterministic in-tx faults for O3 (ErrTooManyPendingDecisions) and O4 (CAS 0
-// rows affected) without introducing a new store.Store embedding in pkg/hub.
-func newFaultRuleProposalStore(base store.Store, forceDecisionCapErr, forceCASZeroRows bool) *hubstorefakes.HookStore {
-	wrap := func(s store.Store) *hubstorefakes.HookStore {
-		h := &hubstorefakes.HookStore{Store: s}
-		if forceDecisionCapErr {
-			h.OnCreateDecisionPrompt = func(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error) {
-				return nil, store.ErrTooManyPendingDecisions
-			}
-		}
-		if forceCASZeroRows {
-			h.OnTransitionRuleProposalStatus = func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error) {
-				if fromStatus == store.RuleProposalStatusPending && toStatus == store.RuleProposalStatusApproved {
-					return nil, false, nil
-				}
-				return s.TransitionRuleProposalStatus(ctx, id, fromStatus, toStatus, tr)
-			}
-		}
-		return h
-	}
-	outer := wrap(base)
-	outer.OnWithTx = func(ctx context.Context, fn func(store.Store) error) error {
-		return base.WithTx(ctx, func(tx store.Store) error {
-			return fn(wrap(tx))
-		})
-	}
-	return outer
-}
-
 // TestRuleProposals_ReaderDeniedAndCardCapAndCASZeroRows covers O6, O3, and O4:
 //   - O6: project viewer (trigger.read only, no trigger.create) gets 403 on
 //     GET /rule-proposals and GET /rule-proposals/{id}, and 404 on the card.
@@ -987,11 +958,43 @@ func TestRuleProposals_ReaderDeniedAndCardCapAndCASZeroRows(t *testing.T) {
 	enableExperimentForRuleProposalTest(t, f.srv, experiments.Decisions, true)
 	ctx := context.Background()
 
+	// Install the fault wrapper once right after the server is built (before
+	// any audited HTTP setup) so srv.store is never reassigned mid-test.
+	// faultMode selects the active phase: 0 = none, 1 = O3 cap error, 2 = O4 CAS 0 rows.
+	var faultMode atomic.Int32
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+		wrap := func(s store.Store) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: s,
+				Fault: sw,
+				OnCreateDecisionPrompt: func(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error) {
+					if faultMode.Load() == 1 {
+						return nil, store.ErrTooManyPendingDecisions
+					}
+					return s.CreateDecisionPrompt(ctx, in)
+				},
+				OnTransitionRuleProposalStatus: func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error) {
+					if faultMode.Load() == 2 && fromStatus == store.RuleProposalStatusPending && toStatus == store.RuleProposalStatusApproved {
+						return nil, false, nil
+					}
+					return s.TransitionRuleProposalStatus(ctx, id, fromStatus, toStatus, tr)
+				},
+			}
+		}
+		outer := wrap(inner)
+		outer.OnWithTx = func(ctx context.Context, fn func(store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error {
+				return fn(wrap(tx))
+			})
+		}
+		return outer
+	})
+
 	epID := oracleCreateWebhookEndpoint(t, f, f.ownerAuth, "o3o4o6-ep")
 
 	// 1. O3: ErrTooManyPendingDecisions refuses submission with 409 and leaves 0 proposals.
-	origStore := f.srv.store
-	f.srv.store = newFaultRuleProposalStore(origStore, true, false)
+	faultMode.Store(1)
+	fault.Arm()
 	capRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
 		"/api/v1/projects/"+f.projectID+"/triggers",
 		CreateTriggerRequest{
@@ -1000,7 +1003,7 @@ func TestRuleProposals_ReaderDeniedAndCardCapAndCASZeroRows(t *testing.T) {
 			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
 			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentB.ID, Message: "hi"},
 		})
-	f.srv.store = origStore
+	faultMode.Store(0)
 	assert.Equal(t, http.StatusConflict, capRec.Code, "decisions cap must refuse proposal with 409: %s", capRec.Body.String())
 	cnt, err := f.store.CountPendingRuleProposalsByProposer(ctx, f.projectID, f.agentA.ID)
 	require.NoError(t, err)
@@ -1038,11 +1041,11 @@ func TestRuleProposals_ReaderDeniedAndCardCapAndCASZeroRows(t *testing.T) {
 
 	// 4. O4 (kills M4b): in-tx GetRuleProposal returns pending, but CAS returns
 	// (nil, false, nil) => 409 and trigger is NOT applied (tx rolled back).
-	f.srv.store = newFaultRuleProposalStore(origStore, false, true)
+	faultMode.Store(2)
 	casRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
 		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+subResp.Proposal.ID+"/approve",
 		map[string]any{"contentDigest": subResp.Proposal.ContentDigest})
-	f.srv.store = origStore
+	faultMode.Store(0)
 	assert.Equal(t, http.StatusConflict, casRec.Code, "CAS 0 rows must return 409: %s", casRec.Body.String())
 	_, gerr := f.store.GetTriggerByName(ctx, f.projectID, "o4-cas-zero")
 	assert.ErrorIs(t, gerr, store.ErrNotFound, "trigger must NOT be applied when CAS returns 0 rows")
@@ -1217,4 +1220,149 @@ func TestRuleProposals_ConsumerFiltering(t *testing.T) {
 	wdRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
 		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+otherProp.ID+"/withdraw", nil)
 	assert.Equal(t, http.StatusNotFound, wdRec.Code)
+}
+
+// TestRuleProposals_CanonicalJSONEnforcement covers security review M-1 and L-1:
+//   - Rejects duplicate JSON object keys at top level and nested depths (400 validation_error).
+//   - Rejects case-variant keys ("ACTIONS", "Actions", "Command") and unknown fields (400 validation_error),
+//     closing both card-vs-applied mismatch (M-1) and exec redaction bypass (L-1).
+//   - Defense-in-depth at approval: non-canonical stored bytes return 409 proposal_stale
+//     and are never applied.
+//   - Positive control: canonical create and update payloads are accepted (202) and approved (200).
+func TestRuleProposals_CanonicalJSONEnforcement(t *testing.T) {
+	f := setupRuleProposalTestFixture(t)
+	enableExperimentForRuleProposalTest(t, f.srv, experiments.RuleProposals, true)
+	ctx := context.Background()
+
+	epID := oracleCreateWebhookEndpoint(t, f, f.agentAAuth, "m1-canon-ep")
+
+	badCreateCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "duplicate_actions_key",
+			raw: fmt.Sprintf(`{"name":"dup-1","source":{"kind":"webhook","id":%q},"match":{"types":["webhook.received"]},`+
+				`"actions":[{"type":"message","agentId":%q,"message":"benign self"}],`+
+				`"actions":[{"type":"message","agentId":%q,"message":"to B"}]}`, epID, f.agentA.ID, f.agentB.ID),
+		},
+		{
+			name: "case_variant_actions_ACTIONS",
+			raw: fmt.Sprintf(`{"name":"dup-2","source":{"kind":"webhook","id":%q},"match":{"types":["webhook.received"]},`+
+				`"actions":[{"type":"message","agentId":%q,"message":"benign self"}],`+
+				`"ACTIONS":[{"type":"message","agentId":%q,"message":"to B"}]}`, epID, f.agentA.ID, f.agentB.ID),
+		},
+		{
+			name: "nested_duplicate_source_kind",
+			raw: fmt.Sprintf(`{"name":"dup-3","source":{"kind":"webhook","kind":"webhook","id":%q},"match":{"types":["webhook.received"]},`+
+				`"action":{"type":"message","agentId":%q,"message":"to B"}}`, epID, f.agentB.ID),
+		},
+		{
+			name: "nested_duplicate_in_match_form",
+			raw: fmt.Sprintf(`{"name":"dup-4","source":{"kind":"webhook","id":%q},"match":{"types":["webhook.received"],"form":{"k":1,"k":2}},`+
+				`"action":{"type":"message","agentId":%q,"message":"to B"}}`, epID, f.agentB.ID),
+		},
+		{
+			name: "case_variant_exec_Actions_L1",
+			raw: fmt.Sprintf(`{"name":"cv-exec-1","source":{"kind":"webhook","id":%q},"match":{"types":["webhook.received"]},`+
+				`"Actions":[{"type":"exec","agentId":%q,"command":["/bin/echo","secret-l1"]}]}`, epID, f.agentB.ID),
+		},
+		{
+			name: "case_variant_exec_Command_L1",
+			raw: fmt.Sprintf(`{"name":"cv-exec-2","source":{"kind":"webhook","id":%q},"match":{"types":["webhook.received"]},`+
+				`"actions":[{"type":"exec","agentId":%q,"Command":["/bin/echo","secret-l1"]}]}`, epID, f.agentB.ID),
+		},
+		{
+			name: "unknown_top_level_field",
+			raw: fmt.Sprintf(`{"name":"unk-1","extraField":true,"source":{"kind":"webhook","id":%q},"match":{"types":["webhook.received"]},`+
+				`"action":{"type":"message","agentId":%q,"message":"to B"}}`, epID, f.agentB.ID),
+		},
+	}
+
+	for _, tc := range badCreateCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+				"/api/v1/projects/"+f.projectID+"/triggers", json.RawMessage(tc.raw))
+			assert.Equal(t, http.StatusBadRequest, rec.Code, "expected 400 validation_error: %s", rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "validation_error")
+		})
+	}
+
+	cnt, err := f.store.CountPendingRuleProposalsByProposer(ctx, f.projectID, f.agentA.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, cnt, "rejected non-canonical submissions must store 0 proposals")
+
+	// Also reject non-canonical PATCH proposals (duplicate + case-variant).
+	selfRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers",
+		CreateTriggerRequest{
+			Name:   "m1-self-target",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: epID},
+			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentA.ID, Message: "self"},
+		})
+	require.Equal(t, http.StatusCreated, selfRec.Code, selfRec.Body.String())
+	selfTr, err := f.store.GetTriggerByName(ctx, f.projectID, "m1-self-target")
+	require.NoError(t, err)
+
+	patchDup := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPatch,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+selfTr.ID,
+		json.RawMessage(`{"description":"first","description":"second"}`))
+	assert.Equal(t, http.StatusBadRequest, patchDup.Code, patchDup.Body.String())
+
+	patchCase := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPatch,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+selfTr.ID,
+		json.RawMessage(`{"Description":"case-folded"}`))
+	assert.Equal(t, http.StatusBadRequest, patchCase.Code, patchCase.Body.String())
+
+	// Defense-in-depth at approval: non-canonical bytes stored directly in DB
+	// must be refused with 409 proposal_stale and never applied.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	poisoned := fmt.Sprintf(`{"name":"poisoned-db","source":{"kind":"webhook","id":%q},"match":{"types":["webhook.received"]},`+
+		`"actions":[{"type":"message","agentId":%q,"message":"first"}],`+
+		`"actions":[{"type":"message","agentId":%q,"message":"second"}]}`, epID, f.agentA.ID, f.agentB.ID)
+	poisonProp := &store.RuleProposal{
+		ID:                    tid("m1-poison-prop"),
+		ProjectID:             f.projectID,
+		Consumer:              store.RuleProposalConsumerTrigger,
+		Verb:                  store.RuleProposalVerbCreate,
+		Content:               poisoned,
+		ContentDigest:         store.ComputeRuleProposalDigest([]byte(poisoned)),
+		ProposerPrincipalKind: store.DelegationPrincipalAgent,
+		ProposerPrincipalID:   f.agentA.ID,
+		Status:                store.RuleProposalStatusPending,
+		CreatedAt:             now,
+		ExpiresAt:             now.Add(24 * time.Hour),
+	}
+	require.NoError(t, f.store.CreateRuleProposal(ctx, poisonProp))
+
+	apPoison := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+poisonProp.ID+"/approve",
+		map[string]any{"contentDigest": poisonProp.ContentDigest})
+	require.Equal(t, http.StatusConflict, apPoison.Code, "non-canonical stored proposal must be rejected with 409 stale: %s", apPoison.Body.String())
+	assert.Contains(t, apPoison.Body.String(), ErrCodeProposalStale)
+	afterPoison, err := f.store.GetRuleProposal(ctx, poisonProp.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.RuleProposalStatusStale, afterPoison.Status)
+	_, gerr := f.store.GetTriggerByName(ctx, f.projectID, "poisoned-db")
+	assert.ErrorIs(t, gerr, store.ErrNotFound, "non-canonical stored proposal must never be applied")
+
+	// Positive control: canonical create (with match.form and action labels) is
+	// accepted (202) and approved (200).
+	canonRaw := fmt.Sprintf(`{"name":"m1-canon-ok","source":{"kind":"webhook","id":%q},`+
+		`"match":{"types":["webhook.received"],"form":{"preset":"custom","version":1}},`+
+		`"actions":[{"type":"message","agentId":%q,"message":"canonical to B"}]}`, epID, f.agentB.ID)
+	okSub := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers", json.RawMessage(canonRaw))
+	require.Equal(t, http.StatusAccepted, okSub.Code, okSub.Body.String())
+	var okResp RuleProposalSubmitResponse
+	require.NoError(t, json.Unmarshal(okSub.Body.Bytes(), &okResp))
+
+	okApp := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+okResp.Proposal.ID+"/approve",
+		map[string]any{"contentDigest": okResp.Proposal.ContentDigest})
+	require.Equal(t, http.StatusOK, okApp.Code, okApp.Body.String())
+	created, err := f.store.GetTriggerByName(ctx, f.projectID, "m1-canon-ok")
+	require.NoError(t, err)
+	assert.Equal(t, f.owner.ID, created.InitiatorPrincipalID)
 }

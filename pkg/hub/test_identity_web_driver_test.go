@@ -602,6 +602,10 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"resolveNFSSharedDir layout",
 		"resolveOutboundRouting messaging",
 		"resolveSecrets d.secretBackend",
+		// The rule_proposals settings document's defaults/bounds check
+		// (opsettings.RuleProposalsSettings.Resolve), not a user or
+		// transport resolver.
+		"ruleProposalsConfig doc",
 		// The conduit router (router.Resolve: whether the execution container
 		// session advertises exec routes and features), not a user or transport resolver.
 		"waitForConduitExecReady rtr",

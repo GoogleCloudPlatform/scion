@@ -16,7 +16,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -513,8 +512,8 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 	switch prop.Verb {
 	case store.RuleProposalVerbCreate:
 		var creq CreateTriggerRequest
-		if err := json.Unmarshal(rawPayload, &creq); err != nil {
-			ValidationError(w, "invalid stored create proposal payload: "+err.Error(), nil)
+		if err := decodeCanonicalProposalJSON(rawPayload, &creq); err != nil {
+			markStaleAndWrite("stored create proposal content is not canonical: " + err.Error())
 			return
 		}
 		tr, ok := s.createTriggerCore(w, r, projectID, &creq, nil, makeApprovalHooks(false))
@@ -529,8 +528,8 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		var ureq UpdateTriggerRequest
-		if err := json.Unmarshal(rawPayload, &ureq); err != nil {
-			ValidationError(w, "invalid stored update proposal payload: "+err.Error(), nil)
+		if err := decodeCanonicalProposalJSON(rawPayload, &ureq); err != nil {
+			markStaleAndWrite("stored update proposal content is not canonical: " + err.Error())
 			return
 		}
 		updated, ok := s.updateTriggerCore(w, r, projectID, tr, &ureq, int(*prop.BaseRevision), true, makeApprovalHooks(true))
@@ -541,8 +540,8 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 
 	case store.RuleProposalVerbEnable:
 		var epayload ruleProposalEnablePayload
-		if err := json.Unmarshal(rawPayload, &epayload); err != nil {
-			ValidationError(w, "invalid stored enable proposal payload: "+err.Error(), nil)
+		if err := decodeCanonicalProposalJSON(rawPayload, &epayload); err != nil {
+			markStaleAndWrite("stored enable proposal content is not canonical: " + err.Error())
 			return
 		}
 		tr, ok := loadAndCheckExistingTarget()

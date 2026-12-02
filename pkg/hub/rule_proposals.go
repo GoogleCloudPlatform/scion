@@ -23,6 +23,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -363,11 +364,196 @@ func extractMatchRulesForClassify(spec *TriggerMatchSpec) []store.TriggerMatchRu
 	return nil
 }
 
+// rejectDuplicateJSONKeys walks the JSON token stream of raw and rejects any
+// duplicate object key at any nesting depth, as well as any trailing tokens
+// after the root JSON value (security review M-1).
+func rejectDuplicateJSONKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := scanJSONValueNoDuplicateKeys(dec); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected trailing data after JSON value")
+	}
+	return nil
+}
+
+func scanJSONValueNoDuplicateKeys(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return fmt.Errorf("expected string object key, got %T", keyTok)
+			}
+			if _, dup := seen[key]; dup {
+				return fmt.Errorf("duplicate JSON object key %q", key)
+			}
+			seen[key] = struct{}{}
+			if err := scanJSONValueNoDuplicateKeys(dec); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if endTok != json.Delim('}') {
+			return fmt.Errorf("expected closing '}', got %v", endTok)
+		}
+	case '[':
+		for dec.More() {
+			if err := scanJSONValueNoDuplicateKeys(dec); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if endTok != json.Delim(']') {
+			return fmt.Errorf("expected closing ']', got %v", endTok)
+		}
+	}
+	return nil
+}
+
+var (
+	rawMessageReflectType     = reflect.TypeOf(json.RawMessage{})
+	triggerMatchFormPatchType = reflect.TypeOf(TriggerMatchFormPatch{})
+)
+
+func collectStructCanonicalJSONFields(t reflect.Type, out map[string]reflect.Type) {
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if f.Anonymous && name == "" {
+			ft := f.Type
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct {
+				collectStructCanonicalJSONFields(ft, out)
+			}
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		out[name] = f.Type
+	}
+}
+
+// validateCanonicalStructKeys walks a decoded generic JSON tree against
+// targetType and rejects any object key that does not EXACTLY match a
+// canonical json struct tag name (preventing encoding/json case-folding such
+// as "Actions" or "ACTIONS" for json:"actions", security review M-1 / L-1).
+func validateCanonicalStructKeys(val any, targetType reflect.Type) error {
+	if val == nil || targetType == nil {
+		return nil
+	}
+	for targetType.Kind() == reflect.Pointer {
+		targetType = targetType.Elem()
+	}
+	if targetType == rawMessageReflectType || targetType == triggerMatchFormPatchType {
+		// Opaque raw JSON (e.g. match.form): already checked for duplicate keys.
+		return nil
+	}
+	switch targetType.Kind() {
+	case reflect.Struct:
+		obj, ok := val.(map[string]any)
+		if !ok {
+			return nil
+		}
+		allowed := make(map[string]reflect.Type, targetType.NumField())
+		collectStructCanonicalJSONFields(targetType, allowed)
+		for k, child := range obj {
+			ft, ok := allowed[k]
+			if !ok {
+				return fmt.Errorf("non-canonical or unknown JSON key %q", k)
+			}
+			if err := validateCanonicalStructKeys(child, ft); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		arr, ok := val.([]any)
+		if !ok {
+			return nil
+		}
+		elemType := targetType.Elem()
+		for _, elem := range arr {
+			if err := validateCanonicalStructKeys(elem, elemType); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		obj, ok := val.(map[string]any)
+		if !ok {
+			return nil
+		}
+		elemType := targetType.Elem()
+		for _, child := range obj {
+			if err := validateCanonicalStructKeys(child, elemType); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// decodeCanonicalProposalJSON strictly decodes raw JSON bytes into dst:
+//  1. Rejects duplicate object keys at any nesting level (token stream scan).
+//  2. Decodes with DisallowUnknownFields() so unknown fields fail closed.
+//  3. Rejects case-variant keys that only match a struct tag via case-folding.
+//
+// Ensures the verbatim stored bytes, the decision card rendering, and the
+// applied struct at approval are provably the exact same object (M-1 / L-1).
+func decodeCanonicalProposalJSON(raw []byte, dst any) error {
+	if err := rejectDuplicateJSONKeys(raw); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected trailing data after JSON object")
+	}
+	var generic any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		return err
+	}
+	return validateCanonicalStructKeys(generic, reflect.TypeOf(dst))
+}
+
 // readRawTriggerRequestJSON reads up to maxTriggerRequestBodyBytes from r.Body,
-// returning the exact raw bytes and unmarshaling into v.
+// enforces canonical JSON (no duplicate keys, no unknown or case-variant keys),
+// and returns the exact raw bytes alongside the decoded struct v.
 func readRawTriggerRequestJSON(w http.ResponseWriter, r *http.Request, v any) ([]byte, bool) {
 	if r.Body == nil {
-		BadRequest(w, "Invalid JSON body: empty body")
+		ValidationError(w, "Invalid JSON body: empty body", nil)
 		return nil, false
 	}
 	limited := http.MaxBytesReader(w, r.Body, maxTriggerRequestBodyBytes)
@@ -378,16 +564,16 @@ func readRawTriggerRequestJSON(w http.ResponseWriter, r *http.Request, v any) ([
 				fmt.Sprintf("request body exceeds %d byte limit", maxTriggerRequestBodyBytes), nil)
 			return nil, false
 		}
-		BadRequest(w, "Invalid JSON body: "+err.Error())
+		ValidationError(w, "Invalid JSON body: "+err.Error(), nil)
 		return nil, false
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' || !utf8.Valid(trimmed) {
-		BadRequest(w, "Invalid JSON body: expected UTF-8 JSON object")
+		ValidationError(w, "Invalid JSON body: expected UTF-8 JSON object", nil)
 		return nil, false
 	}
-	if err := json.Unmarshal(trimmed, v); err != nil {
-		BadRequest(w, "Invalid JSON body: "+err.Error())
+	if err := decodeCanonicalProposalJSON(trimmed, v); err != nil {
+		ValidationError(w, "Invalid proposal JSON: "+err.Error(), nil)
 		return nil, false
 	}
 	return trimmed, true
