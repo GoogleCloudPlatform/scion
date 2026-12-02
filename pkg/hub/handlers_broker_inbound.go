@@ -475,6 +475,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	// Stamp the effectiveConv — the same value the envelope carried.
 	if effectiveConv != nil {
 		storeMsg.ConversationID = effectiveConv.ConversationID
+		storeMsg.FanoutCopy = req.Message.Type == messages.TypeMention && effectiveConv.Kind == "group"
 	}
 	// persistInbound runs the divergence and consistency logging and
 	// writes storeMsg.

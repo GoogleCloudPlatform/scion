@@ -138,6 +138,11 @@ func (Message) Fields() []ent.Field {
 		// POST /agents/{id}/message rows without reading thread_id (ptone/scion#9633).
 		field.Bool("chat_v2_origin").
 			Default(false),
+		// fanout_copy marks TypeMention fan-out copies that share a conversation
+		// with their primary message so conversation listings can exclude
+		// duplicates while keeping sole-copy mention rows visible (ptone/scion#8303).
+		field.Bool("fanout_copy").
+			Default(false),
 		// channel identifies the integration that originated or targets
 		// this message (e.g. "web", "discord", "telegram").
 		field.String("channel").

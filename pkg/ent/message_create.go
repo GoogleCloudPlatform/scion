@@ -342,6 +342,20 @@ func (_c *MessageCreate) SetNillableChatV2Origin(v *bool) *MessageCreate {
 	return _c
 }
 
+// SetFanoutCopy sets the "fanout_copy" field.
+func (_c *MessageCreate) SetFanoutCopy(v bool) *MessageCreate {
+	_c.mutation.SetFanoutCopy(v)
+	return _c
+}
+
+// SetNillableFanoutCopy sets the "fanout_copy" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableFanoutCopy(v *bool) *MessageCreate {
+	if v != nil {
+		_c.SetFanoutCopy(*v)
+	}
+	return _c
+}
+
 // SetChannel sets the "channel" field.
 func (_c *MessageCreate) SetChannel(v string) *MessageCreate {
 	_c.mutation.SetChannel(v)
@@ -555,6 +569,10 @@ func (_c *MessageCreate) defaults() {
 		v := message.DefaultChatV2Origin
 		_c.mutation.SetChatV2Origin(v)
 	}
+	if _, ok := _c.mutation.FanoutCopy(); !ok {
+		v := message.DefaultFanoutCopy
+		_c.mutation.SetFanoutCopy(v)
+	}
 	if _, ok := _c.mutation.Created(); !ok {
 		v := message.DefaultCreated()
 		_c.mutation.SetCreated(v)
@@ -631,6 +649,9 @@ func (_c *MessageCreate) check() error {
 	}
 	if _, ok := _c.mutation.ChatV2Origin(); !ok {
 		return &ValidationError{Name: "chat_v2_origin", err: errors.New(`ent: missing required field "Message.chat_v2_origin"`)}
+	}
+	if _, ok := _c.mutation.FanoutCopy(); !ok {
+		return &ValidationError{Name: "fanout_copy", err: errors.New(`ent: missing required field "Message.fanout_copy"`)}
 	}
 	if v, ok := _c.mutation.Channel(); ok {
 		if err := message.ChannelValidator(v); err != nil {
@@ -785,6 +806,10 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ChatV2Origin(); ok {
 		_spec.SetField(message.FieldChatV2Origin, field.TypeBool, value)
 		_node.ChatV2Origin = value
+	}
+	if value, ok := _c.mutation.FanoutCopy(); ok {
+		_spec.SetField(message.FieldFanoutCopy, field.TypeBool, value)
+		_node.FanoutCopy = value
 	}
 	if value, ok := _c.mutation.Channel(); ok {
 		_spec.SetField(message.FieldChannel, field.TypeString, value)
@@ -1265,6 +1290,18 @@ func (u *MessageUpsert) SetChatV2Origin(v bool) *MessageUpsert {
 // UpdateChatV2Origin sets the "chat_v2_origin" field to the value that was provided on create.
 func (u *MessageUpsert) UpdateChatV2Origin() *MessageUpsert {
 	u.SetExcluded(message.FieldChatV2Origin)
+	return u
+}
+
+// SetFanoutCopy sets the "fanout_copy" field.
+func (u *MessageUpsert) SetFanoutCopy(v bool) *MessageUpsert {
+	u.Set(message.FieldFanoutCopy, v)
+	return u
+}
+
+// UpdateFanoutCopy sets the "fanout_copy" field to the value that was provided on create.
+func (u *MessageUpsert) UpdateFanoutCopy() *MessageUpsert {
+	u.SetExcluded(message.FieldFanoutCopy)
 	return u
 }
 
@@ -1864,6 +1901,20 @@ func (u *MessageUpsertOne) SetChatV2Origin(v bool) *MessageUpsertOne {
 func (u *MessageUpsertOne) UpdateChatV2Origin() *MessageUpsertOne {
 	return u.Update(func(s *MessageUpsert) {
 		s.UpdateChatV2Origin()
+	})
+}
+
+// SetFanoutCopy sets the "fanout_copy" field.
+func (u *MessageUpsertOne) SetFanoutCopy(v bool) *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.SetFanoutCopy(v)
+	})
+}
+
+// UpdateFanoutCopy sets the "fanout_copy" field to the value that was provided on create.
+func (u *MessageUpsertOne) UpdateFanoutCopy() *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.UpdateFanoutCopy()
 	})
 }
 
@@ -2643,6 +2694,20 @@ func (u *MessageUpsertBulk) SetChatV2Origin(v bool) *MessageUpsertBulk {
 func (u *MessageUpsertBulk) UpdateChatV2Origin() *MessageUpsertBulk {
 	return u.Update(func(s *MessageUpsert) {
 		s.UpdateChatV2Origin()
+	})
+}
+
+// SetFanoutCopy sets the "fanout_copy" field.
+func (u *MessageUpsertBulk) SetFanoutCopy(v bool) *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.SetFanoutCopy(v)
+	})
+}
+
+// UpdateFanoutCopy sets the "fanout_copy" field to the value that was provided on create.
+func (u *MessageUpsertBulk) UpdateFanoutCopy() *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.UpdateFanoutCopy()
 	})
 }
 

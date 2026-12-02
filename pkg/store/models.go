@@ -4096,6 +4096,12 @@ type Message struct {
 	// consulting ThreadID (ptone/scion#9633). Internal store field only.
 	ChatV2Origin bool `json:"-"`
 
+	// FanoutCopy marks TypeMention fan-out copies that share a conversation
+	// with their primary message so conversation listings can exclude
+	// duplicates while keeping sole-copy mention rows visible (ptone/scion#8303).
+	// Internal store field only — never serialized.
+	FanoutCopy bool `json:"-"`
+
 	// ConversationSeq is the commit-ordered per-conversation sequence number
 	// allocated in CreateMessage (ptone/scion#8136). Internal store field only;
 	// API responses expose opaque cursors instead.
@@ -4206,15 +4212,19 @@ type MessageFilter struct {
 	// the sender_id UUID column), this matches the human-readable
 	// sender label. Useful for finding messages from agents that were
 	// persisted before SenderID was reliably populated.
-	Sender         string
-	OnlyUnread     bool      // Only unread messages
-	Type           string    // Filter by message type
-	ExcludeTypes   []string  // Exclude message types (e.g. mention fan-out copies, reaction history rows)
-	Channel        string    // Filter by channel (e.g. "web", "discord")
-	ThreadID       string    // Filter by thread_id (wave-2 conversation key)
-	ConversationID string    // Filter by conversation_id (S4 conversation model)
-	Before         time.Time // Upper bound for created_at (exclusive)
-	After          time.Time // Lower bound for created_at (exclusive)
+	Sender       string
+	OnlyUnread   bool     // Only unread messages
+	Type         string   // Filter by message type
+	ExcludeTypes []string // Exclude message types (e.g. mention fan-out copies, reaction history rows)
+	// ExcludeFanoutCopies hides TypeMention fan-out copies that share a
+	// conversation with their primary message (fanout_copy = true), while
+	// keeping sole-copy mention rows visible (ptone/scion#8303).
+	ExcludeFanoutCopies bool
+	Channel             string    // Filter by channel (e.g. "web", "discord")
+	ThreadID            string    // Filter by thread_id (wave-2 conversation key)
+	ConversationID      string    // Filter by conversation_id (S4 conversation model)
+	Before              time.Time // Upper bound for created_at (exclusive)
+	After               time.Time // Lower bound for created_at (exclusive)
 }
 
 // LatestMessageOptions narrows the per-conversation latest-message lookup

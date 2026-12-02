@@ -543,6 +543,7 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 		// deliverAgentMentionCopy may set copyIntent; ExecuteAgentDM uses
 		// copyIntent alone as the mode discriminator.
 		copyIntent:               true,
+		copyFanoutCopy:           registerAfter,
 		copyAdmission:            in.CopyAdmission,
 		copyBoundAttachmentCount: len(in.ParentAttachments) + len(in.ParentInlineAttachments),
 		copyParentMessageID:      in.ParentMessageID,

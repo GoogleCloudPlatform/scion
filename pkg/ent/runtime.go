@@ -2665,20 +2665,24 @@ func init() {
 	messageDescChatV2Origin := messageFields[25].Descriptor()
 	// message.DefaultChatV2Origin holds the default value on creation for the chat_v2_origin field.
 	message.DefaultChatV2Origin = messageDescChatV2Origin.Default.(bool)
+	// messageDescFanoutCopy is the schema descriptor for fanout_copy field.
+	messageDescFanoutCopy := messageFields[26].Descriptor()
+	// message.DefaultFanoutCopy holds the default value on creation for the fanout_copy field.
+	message.DefaultFanoutCopy = messageDescFanoutCopy.Default.(bool)
 	// messageDescChannel is the schema descriptor for channel field.
-	messageDescChannel := messageFields[26].Descriptor()
+	messageDescChannel := messageFields[27].Descriptor()
 	// message.ChannelValidator is a validator for the "channel" field. It is called by the builders before save.
 	message.ChannelValidator = messageDescChannel.Validators[0].(func(string) error)
 	// messageDescThreadID is the schema descriptor for thread_id field.
-	messageDescThreadID := messageFields[27].Descriptor()
+	messageDescThreadID := messageFields[28].Descriptor()
 	// message.ThreadIDValidator is a validator for the "thread_id" field. It is called by the builders before save.
 	message.ThreadIDValidator = messageDescThreadID.Validators[0].(func(string) error)
 	// messageDescScheduledEventID is the schema descriptor for scheduled_event_id field.
-	messageDescScheduledEventID := messageFields[34].Descriptor()
+	messageDescScheduledEventID := messageFields[35].Descriptor()
 	// message.ScheduledEventIDValidator is a validator for the "scheduled_event_id" field. It is called by the builders before save.
 	message.ScheduledEventIDValidator = messageDescScheduledEventID.Validators[0].(func(string) error)
 	// messageDescCreated is the schema descriptor for created field.
-	messageDescCreated := messageFields[35].Descriptor()
+	messageDescCreated := messageFields[36].Descriptor()
 	// message.DefaultCreated holds the default value on creation for the created field.
 	message.DefaultCreated = messageDescCreated.Default.(func() time.Time)
 	// messageDescID is the schema descriptor for id field.

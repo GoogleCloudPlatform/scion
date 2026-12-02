@@ -193,6 +193,60 @@ func TestListMessagesExcludeTypeAndSkipCount(t *testing.T) {
 	assert.Empty(t, next.NextCursor)
 }
 
+func TestListMessagesExcludeFanoutCopies(t *testing.T) {
+	s := newTestMessageStore(t)
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	base := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	rows := []struct {
+		body       string
+		kind       string
+		fanoutCopy bool
+	}{
+		{"primary-1", "instruction", false},
+		{"primary-1-copy", "mention", true},
+		{"sole-mention", "mention", false},
+		{"primary-2", "reply", false},
+		{"primary-2-copy", "mention", true},
+	}
+	for i, r := range rows {
+		msg := newTestMessage(projectID, "agent-1")
+		msg.Msg = r.body
+		msg.Type = r.kind
+		msg.FanoutCopy = r.fanoutCopy
+		msg.CreatedAt = base.Add(time.Duration(i) * time.Second)
+		require.NoError(t, s.CreateMessage(ctx, msg))
+	}
+
+	// Unfiltered returns all 5 rows with FanoutCopy round-tripped.
+	all, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: projectID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Equal(t, 5, all.TotalCount)
+	require.Len(t, all.Items, 5)
+	assert.True(t, all.Items[0].FanoutCopy)
+	assert.False(t, all.Items[1].FanoutCopy)
+
+	// ExcludeFanoutCopies hides only fanout_copy=true rows, keeping the sole
+	// TypeMention row visible, with stable TotalCount across cursor pages.
+	filter := store.MessageFilter{ProjectID: projectID, ExcludeFanoutCopies: true}
+	page1, err := s.ListMessages(ctx, filter, store.ListOptions{Limit: 2})
+	require.NoError(t, err)
+	require.Equal(t, 3, page1.TotalCount)
+	require.Len(t, page1.Items, 2)
+	assert.Equal(t, "primary-2", page1.Items[0].Msg)
+	assert.Equal(t, "sole-mention", page1.Items[1].Msg)
+	assert.Equal(t, "mention", page1.Items[1].Type)
+	require.NotEmpty(t, page1.NextCursor)
+
+	page2, err := s.ListMessages(ctx, filter, store.ListOptions{Limit: 2, Cursor: page1.NextCursor})
+	require.NoError(t, err)
+	require.Equal(t, 3, page2.TotalCount)
+	require.Len(t, page2.Items, 1)
+	assert.Equal(t, "primary-1", page2.Items[0].Msg)
+	assert.Empty(t, page2.NextCursor)
+}
+
 // fakePublisher records PublishUserMessage calls to verify the LISTEN/NOTIFY
 // design-in hook fires on create.
 type fakePublisher struct {

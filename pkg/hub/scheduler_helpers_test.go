@@ -163,6 +163,9 @@ func (m *mockScheduledEventStore) ListMessages(_ context.Context, filter store.M
 		if filter.RecipientID != "" && msg.RecipientID != filter.RecipientID {
 			continue
 		}
+		if filter.ExcludeFanoutCopies && msg.FanoutCopy {
+			continue
+		}
 		items = append(items, *msg)
 	}
 	if opts.Limit > 0 && len(items) > opts.Limit {

@@ -180,6 +180,11 @@ func ChatV2Origin(v bool) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldChatV2Origin, v))
 }
 
+// FanoutCopy applies equality check predicate on the "fanout_copy" field. It's identical to FanoutCopyEQ.
+func FanoutCopy(v bool) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldFanoutCopy, v))
+}
+
 // Channel applies equality check predicate on the "channel" field. It's identical to ChannelEQ.
 func Channel(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldChannel, v))
@@ -1633,6 +1638,16 @@ func ChatV2OriginEQ(v bool) predicate.Message {
 // ChatV2OriginNEQ applies the NEQ predicate on the "chat_v2_origin" field.
 func ChatV2OriginNEQ(v bool) predicate.Message {
 	return predicate.Message(sql.FieldNEQ(FieldChatV2Origin, v))
+}
+
+// FanoutCopyEQ applies the EQ predicate on the "fanout_copy" field.
+func FanoutCopyEQ(v bool) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldFanoutCopy, v))
+}
+
+// FanoutCopyNEQ applies the NEQ predicate on the "fanout_copy" field.
+func FanoutCopyNEQ(v bool) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldFanoutCopy, v))
 }
 
 // ChannelEQ applies the EQ predicate on the "channel" field.

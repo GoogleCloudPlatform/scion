@@ -68,6 +68,8 @@ type Message struct {
 	NotReachedAt *time.Time `json:"not_reached_at,omitempty"`
 	// ChatV2Origin holds the value of the "chat_v2_origin" field.
 	ChatV2Origin bool `json:"chat_v2_origin,omitempty"`
+	// FanoutCopy holds the value of the "fanout_copy" field.
+	FanoutCopy bool `json:"fanout_copy,omitempty"`
 	// Channel holds the value of the "channel" field.
 	Channel string `json:"channel,omitempty"`
 	// ThreadID holds the value of the "thread_id" field.
@@ -98,7 +100,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case message.FieldConversationID, message.FieldSenderProjectID, message.FieldRecipientProjectID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
-		case message.FieldUrgent, message.FieldBroadcasted, message.FieldRead, message.FieldChatV2Origin:
+		case message.FieldUrgent, message.FieldBroadcasted, message.FieldRead, message.FieldChatV2Origin, message.FieldFanoutCopy:
 			values[i] = new(sql.NullBool)
 		case message.FieldConversationSeq:
 			values[i] = new(sql.NullInt64)
@@ -289,6 +291,12 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field chat_v2_origin", values[i])
 			} else if value.Valid {
 				_m.ChatV2Origin = value.Bool
+			}
+		case message.FieldFanoutCopy:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field fanout_copy", values[i])
+			} else if value.Valid {
+				_m.FanoutCopy = value.Bool
 			}
 		case message.FieldChannel:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -489,6 +497,9 @@ func (_m *Message) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("chat_v2_origin=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ChatV2Origin))
+	builder.WriteString(", ")
+	builder.WriteString("fanout_copy=")
+	builder.WriteString(fmt.Sprintf("%v", _m.FanoutCopy))
 	builder.WriteString(", ")
 	builder.WriteString("channel=")
 	builder.WriteString(_m.Channel)
