@@ -50,7 +50,7 @@ WITH run_enriched AS (
   FROM `${project_id}.${dataset_id}.usage_priced_by_run` AS u
   INNER JOIN `${project_id}.${dataset_id}.usage_by_run` AS r
     ON r.hub_id = u.hub_id
-    AND r.agent_id = u.agent_id
+    AND r.agent_id IS NOT DISTINCT FROM u.agent_id
     AND r.run_id = u.run_id
 ),
 task_agg AS (

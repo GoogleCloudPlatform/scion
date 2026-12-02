@@ -1201,37 +1201,37 @@ SELECT
   END AS total_cost_usd,
   CASE
     WHEN cost_source = 'override' THEN ov_input_cost
-    WHEN cost_source = 'reported' AND can_scale_reported THEN cat_input_cost * (reported_usd / cat_total_cost)
+    WHEN cost_source = 'reported' AND can_scale_reported THEN (cat_input_cost * reported_usd) / cat_total_cost
     WHEN cost_source = 'catalog' THEN cat_input_cost
     ELSE CAST(NULL AS BIGNUMERIC)
   END AS input_cost_usd,
   CASE
     WHEN cost_source = 'override' THEN ov_output_cost
-    WHEN cost_source = 'reported' AND can_scale_reported THEN cat_output_cost * (reported_usd / cat_total_cost)
+    WHEN cost_source = 'reported' AND can_scale_reported THEN (cat_output_cost * reported_usd) / cat_total_cost
     WHEN cost_source = 'catalog' THEN cat_output_cost
     ELSE CAST(NULL AS BIGNUMERIC)
   END AS output_cost_usd,
   CASE
     WHEN cost_source = 'override' THEN ov_cache_read_cost
-    WHEN cost_source = 'reported' AND can_scale_reported THEN cat_cache_read_cost * (reported_usd / cat_total_cost)
+    WHEN cost_source = 'reported' AND can_scale_reported THEN (cat_cache_read_cost * reported_usd) / cat_total_cost
     WHEN cost_source = 'catalog' THEN cat_cache_read_cost
     ELSE CAST(NULL AS BIGNUMERIC)
   END AS cache_read_cost_usd,
   CASE
     WHEN cost_source = 'override' THEN ov_cache_write_5m_cost
-    WHEN cost_source = 'reported' AND can_scale_reported THEN cat_cache_write_5m_cost * (reported_usd / cat_total_cost)
+    WHEN cost_source = 'reported' AND can_scale_reported THEN (cat_cache_write_5m_cost * reported_usd) / cat_total_cost
     WHEN cost_source = 'catalog' THEN cat_cache_write_5m_cost
     ELSE CAST(NULL AS BIGNUMERIC)
   END AS cache_write_5m_cost_usd,
   CASE
     WHEN cost_source = 'override' THEN ov_cache_write_1h_cost
-    WHEN cost_source = 'reported' AND can_scale_reported THEN cat_cache_write_1h_cost * (reported_usd / cat_total_cost)
+    WHEN cost_source = 'reported' AND can_scale_reported THEN (cat_cache_write_1h_cost * reported_usd) / cat_total_cost
     WHEN cost_source = 'catalog' THEN cat_cache_write_1h_cost
     ELSE CAST(NULL AS BIGNUMERIC)
   END AS cache_write_1h_cost_usd,
   CASE
     WHEN cost_source = 'override' THEN ov_cache_savings
-    WHEN cost_source = 'reported' AND can_scale_reported THEN cat_cache_savings * (reported_usd / cat_total_cost)
+    WHEN cost_source = 'reported' AND can_scale_reported THEN (cat_cache_savings * reported_usd) / cat_total_cost
     WHEN cost_source = 'catalog' THEN cat_cache_savings
     ELSE CAST(NULL AS BIGNUMERIC)
   END AS cache_savings_usd

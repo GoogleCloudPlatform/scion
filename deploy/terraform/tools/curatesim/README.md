@@ -35,9 +35,12 @@ analytical views (`usage_source_precedence_effective`, `run_aliases`,
 
 `pricingsim.py` uses the same virtualenv plus the Go oracle helper
 (`deploy/terraform/tools/pricingoracle`) to parse, analyze, execute, and
-mutation-probe the P8.3b pricing seed script (`seed_pricing_snapshot.sql.tftpl`)
-and pricing views (`usage_priced`, `usage_priced_by_run`, `usage_priced_by_task`)
-for exact decimal parity against Go `pkg/pricing.Resolver` and `AggregateGroup`.
+mutation-probe the P8.3b per-snapshot literal & `UNION ALL` catalog views
+(`pricing_snapshots`, `model_prices`, `model_aliases`, `pricing_normalization`,
+`unpriceable_models`), override validation views
+(`model_price_overrides_effective`, `model_price_overrides_issues`), and pricing
+views (`usage_priced`, `usage_priced_by_run`, `usage_priced_by_task`) for exact
+decimal parity against Go `pkg/pricing.Resolver` and `AggregateGroup`.
 
 ## What Is Analyzed vs. Executed vs. Simulated
 

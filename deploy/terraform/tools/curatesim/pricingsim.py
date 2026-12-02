@@ -69,8 +69,14 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import decimal
 from decimal import Decimal
 from fractions import Fraction
+
+# Set Decimal precision well above BigQuery BIGNUMERIC's 76.76 total significant
+# digits (38 integer + 38 fractional) so raw_pb_value_to_py never truncates at
+# Python's default 28-digit precision (r4 O3).
+decimal.getcontext().prec = 120
 import json
 import pathlib
 import re
@@ -139,7 +145,10 @@ PRICING_VIEW_DAG = (
 EPOCH_DATE = dt.date(1970, 1, 1)
 BIGNUMERIC_SCALE = Decimal("1e38")
 NUMERIC_SCALE = Decimal("1e9")
-SCALED_FRAC_TOLERANCE = Fraction(1, 10**24)
+# Multiply-before-divide `(cat_X * reported_usd) / cat_total_cost` rounds once
+# at BIGNUMERIC's 38-fractional-digit scale, bounding every scaled category
+# error to <= 0.5e-38 (<= 1e-38 USD absolute, independent of token scale; r4 O2).
+SCALED_FRAC_TOLERANCE = Fraction(1, 10**38)
 
 
 def load_all_real_snapshots() -> list[dict[str, Any]]:
@@ -833,6 +842,10 @@ def build_parity_fixture_rows() -> list[dict[str, Any]]:
                        reported_cost_micros=0, reported_cost_currency="USD"),
         make_usage_row("r63_exact_override_beats_stripped", "openai/gpt-5.4", "2026-12-28T12:00:00Z",
                        input_tok=1000, output_tok=500),
+        # 64: r4 O2 maximal tokens with tiny reported cost (defeats divide-before-multiply!)
+        make_usage_row("r64_max_tokens_tiny_reported", "claude-haiku-4-5", "2026-12-03T12:27:00Z",
+                       input_tok=4_000_000_000_000_000_000, output_tok=4_000_000_000_000_000_000,
+                       reported_cost_micros=1, reported_cost_currency="USD"),
     ]
 
 
@@ -889,6 +902,10 @@ def build_group_fixture_rows() -> list[dict[str, Any]]:
         make_usage_row("g8_ns_pr42", "claude-haiku-4-5", "2026-12-03T16:01:00Z",
                        track="t2", run_id="run-ns-pr42", agent_id="ag-ns-pr42", harness="codex",
                        input_tok=2000, output_tok=1000),
+        # r4 O1: run with NULL agent_id MUST survive in usage_priced_by_task just like usage_by_task
+        make_usage_row("g9_null_agent", "claude-haiku-4-5", "2026-12-03T16:02:00Z",
+                       track="t2", run_id="run-noagent", agent_id=None, harness="codex",
+                       input_tok=1000, output_tok=500),
     ]
 
 
@@ -1330,6 +1347,9 @@ class PricingSimulator:
         assert by_task["task:42"]["run_count"] == 1 and by_task["pr:42"]["run_count"] == 1
         assert_cost_equal("task:42.total_cost_usd", by_task["task:42"]["total_cost_usd"], oracle_groups["run-ns-task42"]["total_cost_usd"], exact=True)
         assert_cost_equal("pr:42.total_cost_usd", by_task["pr:42"]["total_cost_usd"], oracle_groups["run-ns-pr42"]["total_cost_usd"], exact=True)
+        # r4 O1: run with NULL agent_id MUST appear in usage_priced_by_task under run:run-noagent
+        assert "run:run-noagent" in by_task, f"NULL agent_id run dropped from usage_priced_by_task: {sorted(by_task)}"
+        assert_cost_equal("run:run-noagent.total_cost_usd", by_task["run:run-noagent"]["total_cost_usd"], oracle_groups["run-noagent"]["total_cost_usd"], exact=True)
 
     def verify_operator_override_edits(self, table_cols: dict[str, list[tuple[str, Any]]]) -> None:
         """R3 (fail closed): Every invalid or overlapping operator edit MUST be
@@ -1413,6 +1433,7 @@ class PricingSimulator:
             "run-adopted-canon": ["g6_adopted_raw", "g6_adopted_canon"],
             "run-ns-task42": ["g7_ns_task42"],
             "run-ns-pr42": ["g8_ns_pr42"],
+            "run-noagent": ["g9_null_agent"],
         }
 
         oracle = invoke_go_oracle(snapshots, overrides, all_rows, groups)
@@ -1464,7 +1485,7 @@ class PricingSimulator:
             FROM usage_priced_by_run AS p
             FULL OUTER JOIN usage_by_run AS u
               ON p.hub_id = u.hub_id
-              AND p.agent_id = u.agent_id
+              AND p.agent_id IS NOT DISTINCT FROM u.agent_id
               AND p.run_id = u.run_id
             """,
             tables_group,
@@ -1481,7 +1502,7 @@ class PricingSimulator:
             FROM usage_priced_by_task AS p
             FULL OUTER JOIN usage_by_task AS u
               ON p.hub_id = u.hub_id
-              AND p.project_id = u.project_id
+              AND p.project_id IS NOT DISTINCT FROM u.project_id
               AND p.task_key = u.task_key
             """,
             tables_group,
