@@ -543,8 +543,8 @@ func normalizeGitLabURL(u *url.URL, webHost, raw string) (string, error) {
 
 	pathSegs := parts[dashIdx+3:]
 	for _, seg := range pathSegs {
-		if seg == "" || seg == "." || strings.Contains(seg, "..") || strings.ContainsAny(seg, "\\\x00") {
-			return "", fmt.Errorf("invalid GitLab URL %q: invalid skill path", shown)
+		if seg == "" || seg == "." || strings.Contains(seg, "..") || strings.ContainsAny(seg, "\\\x00?#") {
+			return "", fmt.Errorf("invalid GitLab URL: invalid skill path")
 		}
 	}
 
@@ -738,8 +738,8 @@ func normalizeBitbucketURL(u *url.URL, webHost, raw string) (string, error) {
 
 	pathSegs := parts[4:]
 	for _, seg := range pathSegs {
-		if seg == "" || seg == "." || strings.Contains(seg, "..") || strings.ContainsAny(seg, "\\\x00") {
-			return "", fmt.Errorf("invalid Bitbucket URL %q: invalid skill path", shown)
+		if seg == "" || seg == "." || strings.Contains(seg, "..") || strings.ContainsAny(seg, "\\\x00?#") {
+			return "", fmt.Errorf("invalid Bitbucket URL: invalid skill path")
 		}
 	}
 

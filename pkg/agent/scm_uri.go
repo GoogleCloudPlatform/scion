@@ -298,8 +298,8 @@ func parseGitLabSkillWebURL(u *url.URL, entry scm.HostEntry, raw string) (*SCMSk
 
 	pathSegs := parts[dashIdx+3:]
 	for _, seg := range pathSegs {
-		if seg == "" || seg == "." || strings.Contains(seg, "..") || strings.ContainsAny(seg, "\\\x00") {
-			return nil, fmt.Errorf("invalid GitLab URL %q: invalid skill path", shown)
+		if seg == "" || seg == "." || strings.Contains(seg, "..") || strings.ContainsAny(seg, "\\\x00?#") {
+			return nil, fmt.Errorf("invalid GitLab URL: invalid skill path")
 		}
 	}
 
@@ -474,8 +474,8 @@ func parseBitbucketSkillWebURL(u *url.URL, entry scm.HostEntry, raw string) (*SC
 
 	pathSegs := parts[4:]
 	for _, seg := range pathSegs {
-		if seg == "" || seg == "." || strings.Contains(seg, "..") || strings.ContainsAny(seg, "\\\x00") {
-			return nil, fmt.Errorf("invalid Bitbucket URL %q: invalid skill path", shown)
+		if seg == "" || seg == "." || strings.Contains(seg, "..") || strings.ContainsAny(seg, "\\\x00?#") {
+			return nil, fmt.Errorf("invalid Bitbucket URL: invalid skill path")
 		}
 	}
 
