@@ -707,6 +707,18 @@ func clampTestIdentityBindings(ctx context.Context, st store.Store, authz *Authz
 		src.mu.Unlock()
 	}
 	c := &testFixtureGrantClamp{Store: st, cache: cache}
+	if memo := authzInputMemoFromContext(ctx); memo != nil && ctx.Err() == nil {
+		return c.clampAllWith(ctx, principals, bindings, func(ctx context.Context, userID string) (principalKind, error) {
+			u, err := memo.getUser(ctx, st, userID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+					return principalKind{}, nil
+				}
+				return principalKind{}, err
+			}
+			return classifyUserKind(u)
+		})
+	}
 	return c.clampAll(ctx, principals, bindings)
 }
 
