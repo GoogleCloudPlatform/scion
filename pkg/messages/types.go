@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 	"unicode/utf8"
 )
@@ -459,32 +460,76 @@ var logMetadataSkipKeys = map[string]bool{
 // pipelines or exceed Cloud Logging entry limits (ptone/scion#10624).
 const MaxLogContentBytes = 1024
 
-const logContentTruncatedSuffix = "...[truncated]"
+// MaxLogAttrValueBytes bounds each non-content string attribute value emitted
+// by LogAttrs (such as sender, recipient, recipients, channel, IDs, and meta_*
+// values) so oversized fields cannot produce unbounded log lines
+// (ptone/scion#10653).
+const MaxLogAttrValueBytes = 256
 
-// truncateLogContent returns s unchanged when len(s) <= maxBytes; otherwise it
-// returns a UTF-8 rune-aligned prefix of s of at most maxBytes bytes (empty
-// when maxBytes <= 0) followed by logContentTruncatedSuffix.
-func truncateLogContent(s string, maxBytes int) string {
+// MaxLogAttrKeyBytes bounds each metadata key emitted as a meta_<key>
+// attribute by LogAttrs (ptone/scion#10653).
+const MaxLogAttrKeyBytes = 64
+
+// MaxLogMetaTotalBytes bounds the combined byte length of all emitted meta_*
+// attribute keys and values in a single LogAttrs call (ptone/scion#10653).
+const MaxLogMetaTotalBytes = 1024
+
+const (
+	logContentTruncatedSuffix = "...[truncated]"
+	logAttrKeyTruncatedSuffix = "_trunc"
+)
+
+// truncateLogWithSuffix returns s unchanged when len(s) <= maxBytes; otherwise
+// it returns a UTF-8 rune-aligned prefix of s of at most maxBytes bytes (empty
+// when maxBytes <= 0) followed by suffix.
+func truncateLogWithSuffix(s string, maxBytes int, suffix string) string {
 	if len(s) <= maxBytes {
 		return s
 	}
 	if maxBytes <= 0 {
-		return logContentTruncatedSuffix
+		return suffix
 	}
 	cut := maxBytes
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + logContentTruncatedSuffix
+	return s[:cut] + suffix
+}
+
+// truncateLogContent returns s unchanged when len(s) <= maxBytes; otherwise it
+// returns a UTF-8 rune-aligned prefix of s of at most maxBytes bytes (empty
+// when maxBytes <= 0) followed by logContentTruncatedSuffix.
+func truncateLogContent(s string, maxBytes int) string {
+	return truncateLogWithSuffix(s, maxBytes, logContentTruncatedSuffix)
+}
+
+// truncateLogAttrKey bounds a metadata key name using an alphanumeric/underscore
+// suffix so truncated slog field keys remain safe for structured logging
+// backends (such as Cloud Logging, BigQuery, and Elasticsearch).
+func truncateLogAttrKey(k string, maxBytes int) string {
+	return truncateLogWithSuffix(k, maxBytes, logAttrKeyTruncatedSuffix)
 }
 
 // LogAttrs returns slog attributes for structured logging of this message.
 func (m *StructuredMessage) LogAttrs() []any {
-	attrs := []any{
-		"sender", m.Sender,
-		"recipient", m.Recipient,
-		"msg_type", m.Type,
+	// Pre-allocate for base attributes plus emitted metadata entries, capped
+	// against MaxLogMetaTotalBytes so untrusted metadata maps cannot force an
+	// unbounded slice allocation.
+	const maxEmittedMetaEntries = MaxLogMetaTotalBytes / len("meta_")
+	metaCap := 0
+	if len(m.Metadata) > 0 {
+		n := min(len(m.Metadata), maxEmittedMetaEntries)
+		metaCap = n * 2
+		if len(m.Metadata) > n {
+			metaCap += 4 // meta_truncated + meta_omitted_count
+		}
 	}
+	attrs := make([]any, 0, 18+metaCap)
+	attrs = append(attrs,
+		"sender", truncateLogContent(m.Sender, MaxLogAttrValueBytes),
+		"recipient", truncateLogContent(m.Recipient, MaxLogAttrValueBytes),
+		"msg_type", truncateLogContent(m.Type, MaxLogAttrValueBytes),
+	)
 	if m.Type == TypeCommandRequest || m.Type == TypeCommandResponse {
 		// Command request messages embed the proposed script in their Markdown
 		// fallback body, and command response messages may embed a shared
@@ -508,25 +553,48 @@ func (m *StructuredMessage) LogAttrs() []any {
 		"plain", m.Plain,
 	)
 	if m.SenderID != "" {
-		attrs = append(attrs, "sender_id", m.SenderID)
+		attrs = append(attrs, "sender_id", truncateLogContent(m.SenderID, MaxLogAttrValueBytes))
 	}
 	if m.RecipientID != "" {
-		attrs = append(attrs, "recipient_id", m.RecipientID)
+		attrs = append(attrs, "recipient_id", truncateLogContent(m.RecipientID, MaxLogAttrValueBytes))
 	}
 	if m.Recipients != "" {
-		attrs = append(attrs, "recipients", m.Recipients)
+		attrs = append(attrs, "recipients", truncateLogContent(m.Recipients, MaxLogAttrValueBytes))
 	}
 	if m.Channel != "" {
-		attrs = append(attrs, "channel", m.Channel)
+		attrs = append(attrs, "channel", truncateLogContent(m.Channel, MaxLogAttrValueBytes))
 	}
 	if m.ConversationID != "" {
-		attrs = append(attrs, "conversation_id", m.ConversationID)
+		attrs = append(attrs, "conversation_id", truncateLogContent(m.ConversationID, MaxLogAttrValueBytes))
 	}
-	for k, v := range m.Metadata {
-		if logMetadataSkipKeys[k] {
-			continue
+	if len(m.Metadata) > 0 {
+		metaKeys := make([]string, 0, len(m.Metadata))
+		for k := range m.Metadata {
+			if logMetadataSkipKeys[k] {
+				continue
+			}
+			metaKeys = append(metaKeys, k)
 		}
-		attrs = append(attrs, "meta_"+k, v)
+		slices.Sort(metaKeys)
+		metaBytes := 0
+		omitted := 0
+		for i, k := range metaKeys {
+			mk := "meta_" + truncateLogAttrKey(k, MaxLogAttrKeyBytes)
+			mv := truncateLogContent(m.Metadata[k], MaxLogAttrValueBytes)
+			entryBytes := len(mk) + len(mv)
+			if metaBytes+entryBytes > MaxLogMetaTotalBytes {
+				omitted = len(metaKeys) - i
+				break
+			}
+			metaBytes += entryBytes
+			attrs = append(attrs, mk, mv)
+		}
+		if omitted > 0 {
+			attrs = append(attrs,
+				"meta_truncated", true,
+				"meta_omitted_count", omitted,
+			)
+		}
 	}
 	return attrs
 }

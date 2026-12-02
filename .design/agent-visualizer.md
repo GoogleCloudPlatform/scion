@@ -82,7 +82,7 @@ The input is JSON log files exported from Google Cloud Logging (as in `.scratch/
 - `jsonPayload.sender` — e.g., `agent:green-agent`
 - `jsonPayload.recipient` — e.g., `agent:orchestrator`
 - `jsonPayload.msg_type` — `instruction`, `state-change`, `input-needed`
-- `jsonPayload.message_content` — message text
+- `jsonPayload.message_content` — message text (truncated at 1024 bytes with `...[truncated]` and `message_content_truncated=true`; other string and `meta_*` log attributes are similarly bounded by `StructuredMessage.LogAttrs()`)
 - `jsonPayload.broadcasted` — whether it was a broadcast
 
 ## Playback Event Format
