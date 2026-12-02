@@ -177,6 +177,10 @@ var recordedProvenanceRequiredIDs = []string{
 
 var recordedProvenanceRequired = toPermissionSet(recordedProvenanceRequiredIDs)
 
+// permissionAgentIdentityToken is the permission ScopeIdentityToken covers.
+// filterScopes issues the scope only under a chain ceiling that allows it.
+const permissionAgentIdentityToken = "agent.identity_token"
+
 // legacyChainExcludedPermissions are the permissions covered by
 // ceilingOptionalRoleScopes (every additive scope added to existing role
 // bundles, starting with the artifact permissions). A chain with no
@@ -894,7 +898,11 @@ func assignmentAllowsGCPScope(sc ScopeCeilings, scope AgentTokenScope) bool {
 // order, less every scope that fails either rule:
 //  1. the chain rule, ceilingAllowsScope(chain, scope);
 //  2. for a GCP token scope (prefix ScopeGCPTokenPrefix) only, the
-//     assignment rule, assignmentAllowsGCPScope(sc, scope).
+//     assignment rule, assignmentAllowsGCPScope(sc, scope);
+//  3. for ScopeIdentityToken only, the recorded-provenance rule: the chain
+//     ceiling must allow agent.identity_token (EffectCeilingAllows), so an
+//     unrecorded chain, which ceilingAllowsScope alone would admit, never
+//     gets it.
 //
 // chain is passed separately from sc so a caller can pass a projected chain
 // ceiling; filterScopes never reads sc.Chain.
@@ -907,6 +915,9 @@ func filterScopes(candidates []AgentTokenScope, chain store.EffectCeiling, sc Sc
 		if strings.HasPrefix(string(scope), ScopeGCPTokenPrefix) && !assignmentAllowsGCPScope(sc, scope) {
 			continue
 		}
+		if scope == ScopeIdentityToken && !EffectCeilingAllows(chain, permissionAgentIdentityToken, false) {
+			continue
+		}
 		out = append(out, scope)
 	}
 	return out
@@ -915,7 +926,10 @@ func filterScopes(candidates []AgentTokenScope, chain store.EffectCeiling, sc Sc
 // mintCandidateScopes returns the scopes a mint starts from: the role scopes
 // plus the config-derived scopes from agentRoleAndScopes, de-duplicated.
 // When mintDevAuthOverride is set, a role below full (including none) is
-// raised to full before its scopes are taken. As the final step, shell
+// raised to full before its scopes are taken. When mintIdentityTokenScope is
+// set (server.oidc.agent_identity_tokens), ScopeIdentityToken is added for
+// every role above none; filterScopes then issues it only under a chain
+// ceiling that allows agent.identity_token. As the final step, shell
 // execution containers are capped to scopes ∩ shellRuntimeScopes
 // (ptone/scion#9743).
 func (a *AuthzService) mintCandidateScopes(agent *store.Agent) []AgentTokenScope {
@@ -924,6 +938,9 @@ func (a *AuthzService) mintCandidateScopes(agent *store.Agent) []AgentTokenScope
 		role = AgentRoleFull
 	}
 	scopes := ScopesForRole(role)
+	if a != nil && a.mintIdentityTokenScope && len(scopes) > 0 {
+		additional = append(append([]AgentTokenScope{}, additional...), ScopeIdentityToken)
+	}
 	seen := make(map[AgentTokenScope]bool, len(scopes)+len(additional))
 	for _, s := range scopes {
 		seen[s] = true

@@ -1347,6 +1347,13 @@ type OIDCProviderConfig struct {
 	Enabled bool `json:"enabled" yaml:"enabled" koanf:"enabled"`
 	// TokenLifetime is the validity duration of issued identity tokens. Default: 15m.
 	TokenLifetime time.Duration `json:"token_lifetime,omitempty" yaml:"token_lifetime,omitempty" koanf:"token_lifetime"`
+	// AgentIdentityTokens adds the agent:identity:token scope to the
+	// candidate scopes of every agent token the Hub mints, so agents can call
+	// POST /api/v1/agent/identity-token. The agent's chain ceiling still
+	// decides whether the scope is issued: it needs recorded provenance that
+	// allows agent.identity_token. Has no effect unless Enabled is true.
+	// Default: false. Read at startup; a change needs a restart.
+	AgentIdentityTokens bool `json:"agent_identity_tokens,omitempty" yaml:"agent_identity_tokens,omitempty" koanf:"agent_identity_tokens"`
 	// UserTokenAudiences lists the peer hub issuer URLs for which this hub
 	// issues user access credentials to its own users (POST
 	// /api/v1/auth/federation-token). Empty, the default, means none are

@@ -4300,6 +4300,12 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// gates whether this server currently admits dev_local authority at
 	// all. See devLocalAuthorityEnabled's doc comment (authz_dev_local.go).
 	srv.devLocalAuthority.Store(cfg.DevAuthToken != "")
+	// Agent identity tokens (server.oidc.agent_identity_tokens): offer the
+	// agent:identity:token scope at mint only when the OIDC provider is
+	// actually serving, so a token never carries a scope for a 501 route.
+	if cfg.OIDCConfig.AgentIdentityTokens && srv.oidcKeyManager == nil {
+		slog.Warn("oidc.agent_identity_tokens is set but the OIDC identity provider is not running; agents get no identity token scope")
+	}
 	// With server.hub.perf_trace on, the authorization service gets a store
 	// decorator that counts and times its input reads (perftrace_store.go).
 	// With it off, wrapAuthzStoreForPerfTrace returns s itself.

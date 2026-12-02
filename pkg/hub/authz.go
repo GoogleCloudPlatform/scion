@@ -467,6 +467,14 @@ type AuthzService struct {
 	// by mintCandidateScopes.
 	mintDevAuthOverride bool
 
+	// mintIdentityTokenScope adds ScopeIdentityToken to the candidates of
+	// every agent-token mint whose role is above none (mintCandidateScopes).
+	// Set once at server construction when server.oidc.enabled and
+	// server.oidc.agent_identity_tokens are both set and the OIDC key
+	// manager started. Zero value false: no agent is offered the scope. The
+	// chain ceiling still decides whether a mint issues it (filterScopes).
+	mintIdentityTokenScope bool
+
 	// saIAMCheckMode returns the server's current gcpIamCheckMode for
 	// service-account assignment, read by the service-account parent
 	// ceiling's shared rules (saAssignPolicyPreconditions). Set once at
@@ -485,12 +493,13 @@ type AuthzService struct {
 // server callbacks passed to AuthzService at construction. Zero value produces
 // bare-service fail-closed behaviour. Maps 1:1 to authz.Wiring at A3-p4.
 type authzWiring struct {
-	DevLocalAuthority   func() bool
-	MintDevAuthOverride bool
-	SAIAMCheckMode      func() string
-	AgentDelegation     AgentDelegationHooks
-	TestAdminTier       TestAdminTierHooks
-	TestAdminDenied     func(ctx context.Context, userID, class, subject string)
+	DevLocalAuthority      func() bool
+	MintDevAuthOverride    bool
+	MintIdentityTokenScope bool
+	SAIAMCheckMode         func() string
+	AgentDelegation        AgentDelegationHooks
+	TestAdminTier          TestAdminTierHooks
+	TestAdminDenied        func(ctx context.Context, userID, class, subject string)
 }
 
 // newAuthzServiceWith creates an AuthzService wired with w. It is the sole
@@ -505,6 +514,7 @@ func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *Aut
 		legacyDeliveryLog:       newDeliveryLogDedup(legacyDeliveryLogDedupSize, legacyDeliveryLogDedupWindow),
 		devLocalAuthority:       w.DevLocalAuthority,
 		mintDevAuthOverride:     w.MintDevAuthOverride,
+		mintIdentityTokenScope:  w.MintIdentityTokenScope,
 		saIAMCheckMode:          w.SAIAMCheckMode,
 		agentDelegation:         w.AgentDelegation,
 	}

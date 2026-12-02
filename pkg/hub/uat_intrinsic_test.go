@@ -290,6 +290,7 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 		"EffectCeilingAllows": {
 			"uatIntrinsicDecides":                 true, // compares the stored and the hop ceiling
 			"deliverIDsAllowedByChain":            true, // a chain fold
+			"filterScopes":                        true, // a chain fold (sc.Chain.Ceiling, its projection, or foldWithChain), as in ceilingAllowsScope
 			"authorizeMessageFire":                true, // scheduler/deferred ceiling: not a token hop
 			"authorizeScheduledWake":              true, // scheduler ceiling: not a token hop
 			"authorizeExecFire":                   true, // scheduler/deferred ceiling: not a token hop

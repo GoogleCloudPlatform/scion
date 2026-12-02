@@ -59,8 +59,10 @@ func ValidAgentRole(r AgentRole) bool {
 // the source ceiling lacks their permission.
 //
 // Returns nil for AgentRoleNone (caller should set NoAuth=true instead).
-// GCP token scopes and identity token scopes are NOT included here —
-// they are appended dynamically at dispatch time based on agent config.
+// GCP token scopes and the identity token scope are NOT included here. The
+// GCP token scope is appended from agent config (AgentRoleAndScopes); the
+// identity token scope is appended at mint when the hub sets
+// server.oidc.agent_identity_tokens (AuthzService.mintCandidateScopes).
 func ScopesForRole(role AgentRole) []principal.AgentTokenScope {
 	return FilterWithheldRoleScopesForTest(testing.Testing(), scopesForRole(role))
 }
