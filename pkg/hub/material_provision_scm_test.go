@@ -382,9 +382,8 @@ func TestSCMSkillProvider_OldBrokerRefusalAllDispatchOps(t *testing.T) {
 
 func setP5SCMMultiProviderExperiment(t *testing.T, srv *Server, on bool) {
 	t.Helper()
-	defs := experiments.Default().Active()
-	active := make([]experiments.Definition, 0, len(defs))
-	for _, e := range defs {
+	var active []experiments.Experiment
+	for _, e := range experiments.Default().All() {
 		if e.Name == experiments.SCMMultiProvider {
 			e.Default = on
 		}
@@ -421,20 +420,20 @@ func TestInjectedSkills_MultiProviderGatedOnExperiment(t *testing.T) {
 
 	srv, s := testServer(t)
 	ctx := context.Background()
-	admin := NewAuthenticatedUser("scm-inj-admin", "admin@example.com", "Admin", "admin", "api")
-	require.NoError(t, s.CreateUser(ctx, &store.User{
-		ID:          admin.ID(),
-		Email:       admin.Email(),
-		DisplayName: admin.DisplayName(),
+	admin := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "admin@example.com",
+		DisplayName: "Admin",
 		Role:        store.UserRoleAdmin,
 		Status:      "active",
-	}))
+	}
+	require.NoError(t, s.CreateUser(ctx, admin))
 	project := &store.Project{
 		ID:        api.NewUUID(),
 		Slug:      "scm-inj-proj",
 		Name:      "SCM Inj Proj",
-		OwnerID:   admin.ID(),
-		CreatedBy: admin.ID(),
+		OwnerID:   admin.ID,
+		CreatedBy: admin.ID,
 	}
 	require.NoError(t, s.CreateProject(ctx, project))
 
