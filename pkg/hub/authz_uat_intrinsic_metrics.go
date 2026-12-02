@@ -79,6 +79,14 @@ func (m *OTelUATIntrinsicMetrics) RecordUATIntrinsic(ctx context.Context, permis
 	))
 }
 
+// SetUATIntrinsicMetrics installs the intrinsic-rule use counter.
+func (a *AuthzService) SetUATIntrinsicMetrics(m uatIntrinsicMetrics) {
+	if a == nil {
+		return
+	}
+	a.uatIntrinsicMetrics = m
+}
+
 // UATIntrinsicUses returns the number of intrinsic-rule uses since the
 // process started.
 func (a *AuthzService) UATIntrinsicUses() int64 {

@@ -62,9 +62,10 @@ type AuthzRequest struct {
 
 	// userSecretChain carries a user-scope secret chain verdict the caller
 	// already computed for the principal (the runtime read), so step 10
-	// does not compute it again. It is set only by in-package callers and
-	// grants nothing; step 10 ignores it unless it names the principal.
-	userSecretChain *precomputedUserSecretChain
+	// does not compute it again. It is set only through WithUserSecretChain
+	// (pinned by authz_internal_setters_guard_test.go) and grants nothing;
+	// step 10 ignores it unless it names the principal.
+	userSecretChain *PrecomputedUserSecretChain
 
 	// AlwaysAudit forces Decide's single audit exit to emit a decision audit
 	// record for this request regardless of the allow-sampling rate
@@ -81,6 +82,14 @@ type AuthzRequest struct {
 	// for agent.read (see listRowReadCeiling); every other stage of the
 	// decision runs unchanged.
 	ListRow bool
+}
+
+// WithUserSecretChain returns a copy of r carrying a precomputed user-scope
+// secret chain verdict. Non-test callers are pinned by
+// authz_internal_setters_guard_test.go.
+func (r AuthzRequest) WithUserSecretChain(chain *PrecomputedUserSecretChain) AuthzRequest {
+	r.userSecretChain = chain
+	return r
 }
 
 // listRowReadCeiling returns ceiling widened with agent.read when request
@@ -232,6 +241,16 @@ type Decision struct {
 	// For non-explain requests, this is populated with minimal data
 	// (matched grant and deny reason).
 	Provenance *DecisionProvenance `json:"provenance,omitempty"`
+}
+
+// ParentProof returns a copy of the parent authority proof attached by step 10,
+// or nil when the permission has no parent ceiling.
+func (d Decision) ParentProof() *ParentProof {
+	if d.parentProof == nil {
+		return nil
+	}
+	cp := *d.parentProof
+	return &cp
 }
 
 // adoptionDetailsCause returns the cause that selects the
@@ -433,20 +452,19 @@ type AuthzService struct {
 	// agent row and typed delegation edges.
 	sourceResolver ExecutionSourceResolver
 
-	// devLocalEnabled backs devLocalAuthorityEnabled (devauth.go,
-	// ptone/scion#2342 B.3 R6). Set once at server construction via
-	// setDevLocalAuthorityEnabled, from the same ServerConfig.DevAuthToken
-	// != "" condition that gates dev-token acceptance and DevUserID
-	// seeding. Zero value false: an AuthzService built without going
-	// through that wiring (e.g. a bare &AuthzService{} in a test) fails
-	// closed.
-	devLocalEnabled bool
+	// devLocalAuthority backs devLocalAuthorityEnabled (authz_dev_local.go,
+	// ptone/scion#2342 B.3 R6). Supplied at construction via authzWiring from
+	// Server.devLocalAuthority.Load (which tracks ServerConfig.DevAuthToken !=
+	// ""). Zero value nil: an AuthzService built without that wiring (e.g. a
+	// bare &AuthzService{} or NewAuthzService) fails closed.
+	devLocalAuthority func() bool
 
 	// mintDevAuthOverride mirrors the agent-token mint's dev-auth role
 	// override: when set, mintCandidateScopes raises a role below full to
 	// full before applying the ceiling filter. Set once at server
 	// construction from ServerConfig.DevAuthToken != "". It is separate
-	// from devLocalEnabled and is read only by mintCandidateScopes.
+	// from devLocalAuthority (Server.devLocalAuthority) and is read only
+	// by mintCandidateScopes.
 	mintDevAuthOverride bool
 
 	// saIAMCheckMode returns the server's current gcpIamCheckMode for
@@ -458,20 +476,37 @@ type AuthzService struct {
 
 	// agentDelegation holds the server facts decideAgentDelegation needs
 	// (experiment state, audience, reserved identities, agent standing).
-	// Set once at server construction by Server.wireAgentDelegation. The
-	// zero value denies every delegated request.
-	agentDelegation agentDelegationHooks
+	// Passed at construction via authzWiring. The zero value denies every
+	// delegated request.
+	agentDelegation AgentDelegationHooks
 }
 
-// NewAuthzService creates a new AuthzService.
-func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
+// authzWiring carries the security-relevant server configuration and lazy
+// server callbacks passed to AuthzService at construction. Zero value produces
+// bare-service fail-closed behaviour. Maps 1:1 to authz.Wiring at A3-p4.
+type authzWiring struct {
+	DevLocalAuthority   func() bool
+	MintDevAuthOverride bool
+	SAIAMCheckMode      func() string
+	AgentDelegation     AgentDelegationHooks
+	TestAdminTier       TestAdminTierHooks
+	TestAdminDenied     func(ctx context.Context, userID, class, subject string)
+}
+
+// newAuthzServiceWith creates an AuthzService wired with w. It is the sole
+// non-test constructor path for AuthzService (maps to authz.New at A3-p4).
+func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *AuthzService {
 	svc := &AuthzService{
 		// Every role-binding read of the authorization service goes
 		// through the test-identity grant clamp (authz_test_fixture_clamp.go).
-		store:                   wrapAuthzStoreWithTestFixtureClamp(s),
+		store:                   wrapAuthzStoreWithTestFixtureClampWired(s, w.TestAdminTier, w.TestAdminDenied),
 		logger:                  logger,
 		DecisionAuditSampleRate: 1.0,
 		legacyDeliveryLog:       newDeliveryLogDedup(legacyDeliveryLogDedupSize, legacyDeliveryLogDedupWindow),
+		devLocalAuthority:       w.DevLocalAuthority,
+		mintDevAuthOverride:     w.MintDevAuthOverride,
+		saIAMCheckMode:          w.SAIAMCheckMode,
+		agentDelegation:         w.AgentDelegation,
 	}
 	// ptone/scion#2128: personal (user-scoped) skills are a progeny sharing
 	// source keyed on the owning user's bucket (see authz_skill_progeny.go).
@@ -486,6 +521,11 @@ func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
 		}
 	}
 	return svc
+}
+
+// NewAuthzService creates a new AuthzService with zero (fail-closed) wiring.
+func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
+	return newAuthzServiceWith(s, logger, authzWiring{})
 }
 
 // SetDecisionAuditEmitter configures the decision audit emitter.

@@ -19,5 +19,5 @@ func (s *Server) SetLegacyAdoptedFallbackMetrics(m legacyAdoptedFallbackMetrics)
 	if s == nil || s.authzService == nil {
 		return
 	}
-	s.authzService.legacyFallbackMetrics = m
+	s.authzService.SetLegacyAdoptedFallbackMetrics(m)
 }

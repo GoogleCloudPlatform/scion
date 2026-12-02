@@ -160,17 +160,12 @@ func (c *testFixtureClampCache) adminTierOn() bool {
 	return tier != nil && (tier(store.UserKindTestHubAdmin) || tier(store.UserKindTestSuperAdmin))
 }
 
-// setAuthzTestAdminPolicyDenied wires the hook decide calls on a test-admin
-// policy refusal. Server.New calls it once; transaction-bound services
-// share the cache.
-func setAuthzTestAdminPolicyDenied(svc *AuthzService, fn func(ctx context.Context, userID, class, subject string)) {
-	c := svc.kindCache()
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	c.policyDenied = fn
-	c.mu.Unlock()
+// TestAdminTierHooks provides the server's admin test-identity tier switch and
+// clock to the test-identity grant clamp. Zero value fails closed (every admin
+// test-identity kind is treated as off).
+type TestAdminTierHooks struct {
+	Enabled func(kind string) bool
+	Now     func() time.Time
 }
 
 // testFixtureClampCacheMax bounds the kind cache; it is reset when full.
@@ -179,10 +174,24 @@ const testFixtureClampCacheMax = 10000
 // wrapAuthzStoreWithTestFixtureClamp wraps s with the clamp and a new cache.
 // A nil store is returned unchanged.
 func wrapAuthzStoreWithTestFixtureClamp(s store.Store) store.Store {
+	return wrapAuthzStoreWithTestFixtureClampWired(s, TestAdminTierHooks{}, nil)
+}
+
+// wrapAuthzStoreWithTestFixtureClampWired wraps s with the clamp and a new
+// cache configured at construction with tier and policyDenied. A nil store is
+// returned unchanged.
+func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHooks, policyDenied func(ctx context.Context, userID, class, subject string)) store.Store {
 	if s == nil {
 		return nil
 	}
-	return &testFixtureGrantClamp{Store: s, cache: &testFixtureClampCache{}}
+	return &testFixtureGrantClamp{
+		Store: s,
+		cache: &testFixtureClampCache{
+			adminTier:    tier.Enabled,
+			now:          tier.Now,
+			policyDenied: policyDenied,
+		},
+	}
 }
 
 // shareTestFixtureClampCache makes dst's clamp use src's cache. Both must
@@ -195,22 +204,6 @@ func shareTestFixtureClampCache(dst, src store.Store) {
 	if ok1 && ok2 && s.cache != nil {
 		d.cache = s.cache
 	}
-}
-
-// setAuthzTestAdminTier wires the admin test identity tier switch and clock
-// into svc's clamp cache. Server.New calls it once, after building the
-// authorization service; transaction-bound services share the cache.
-func setAuthzTestAdminTier(svc *AuthzService, enabled func(kind string) bool, now func() time.Time) {
-	// The cache is shared by pointer, so writing through kindCache()
-	// wires the service and every transaction-bound one.
-	c := svc.kindCache()
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	c.adminTier = enabled
-	c.now = now
-	c.mu.Unlock()
 }
 
 // principalKind is the stored kind of a user principal, as read by

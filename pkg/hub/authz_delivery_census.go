@@ -255,13 +255,13 @@ const ownerMaterialChainRemedy = "the owner reincarnates the agent from a CLI se
 
 // LaunchDeliveryCensus runs the launch delivery admission for every live agent
 // (deleted agents excluded) and classifies each refusal. devLocal must match
-// the hub's dev-auth setting (setDevLocalAuthorityEnabled), because the walk
+// the hub's dev-auth setting (ServerConfig.DevAuthToken != ""), because the walk
 // refuses local-development provenance without it. It writes nothing.
 func (a *AuthzService) LaunchDeliveryCensus(ctx context.Context, devLocal bool) (*LaunchDeliveryCensusReport, error) {
 	if a == nil || a.store == nil {
 		return nil, fmt.Errorf("census: no authorization service or store")
 	}
-	a.setDevLocalAuthorityEnabled(devLocal)
+	a.setDevLocalAuthorityForCensus(devLocal)
 	rep := &LaunchDeliveryCensusReport{ByCohort: map[string]int{}, ByCause: map[string]int{}, ByStrictCause: map[string]int{}}
 	rep.OwnerMaterialChain = OwnerMaterialChainCensus{ByReason: map[string]int{}, Remedy: ownerMaterialChainRemedy}
 	ownerRows := map[string]ownerUnsharedRowNames{}
@@ -604,7 +604,7 @@ func (a *AuthzService) launchDeliveryUATFacts(ctx context.Context, ag *store.Age
 			continue
 		}
 		facts.OwnerSharedAdmitted++
-		if d.uatIntrinsic {
+		if d.UATIntrinsic() {
 			facts.OwnerSharedIntrinsic++
 		}
 	}

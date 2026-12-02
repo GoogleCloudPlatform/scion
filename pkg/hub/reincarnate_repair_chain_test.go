@@ -278,7 +278,7 @@ func TestReincarnateByUserRepairsUnrecordedOwnEdgeUnderDevLocalHop(t *testing.T)
 	ctx := context.Background()
 	parent := f.devLocalRootedAgent(t, "repair-devlocal-parent", store.EffectCeilingPrincipal)
 	old := seedUnrecordedEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 	_, err := f.srv.authzService.chainEffectCeiling(ctx, mustGetAgent(t, f.s, f.target.ID))
 	require.ErrorIs(t, err, errSourceNotAllowed, "fixture: the chain fold refuses the dev_local hop")
 
@@ -329,7 +329,7 @@ func TestReincarnateByUserRepairsUnrecordedAncestorUnderDevLocalHop(t *testing.T
 	parent := f.otherAgent(t, "repair-devlocal-mid", DevUserID, grand.ID)
 	seedUnrecordedEdge(t, f.s, store.DelegationPrincipalAgent, grand.ID, parent)
 	old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 	_, err := f.srv.authzService.chainEffectCeiling(ctx, mustGetAgent(t, f.s, f.target.ID))
 	require.ErrorIs(t, err, errSourceNotAllowed, "fixture: the chain fold refuses the dev_local hop")
 	assertUnrecordedDeny(t, f.saAssignDecision())
@@ -353,7 +353,7 @@ func TestReincarnateByUserKeepsRecordedEdgeUnderDevLocalHop(t *testing.T) {
 	f := newRepairFixture(t)
 	parent := f.devLocalRootedAgent(t, "repair-devlocal-keep", store.EffectCeilingPrincipal)
 	old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 	d := f.saAssignDecision()
 	require.False(t, d.Allowed, "fixture: reason %q", d.Reason)
 	assert.Equal(t, DenyCauseCeilingSourceNotAllowed, d.DenyCause, "reason %q", d.Reason)
@@ -374,7 +374,7 @@ func (f *repairFixture) reclaimChain(t *testing.T) (*store.Agent, *store.Delegat
 	t.Helper()
 	parent := f.devLocalRootedAgent(t, "repair-devlocal-reclaim", store.EffectCeilingPrincipal)
 	old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 	return parent, old
 }
 
@@ -651,7 +651,7 @@ func TestChainEffectCeilingWalkUnrecordedBelow(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newRepairFixture(t)
 			tc.seed(t, f)
-			f.srv.authzService.setDevLocalAuthorityEnabled(false)
+			f.srv.setDevLocalAuthorityEnabled(false)
 			ctx := context.Background()
 			target := mustGetAgent(t, f.s, f.target.ID)
 
@@ -686,7 +686,7 @@ func TestChainEffectCeilingWalkUnknownKindDevLocalFault(t *testing.T) {
 	}, 99)(t, f)
 	rewrite := f.srv.authzService.store
 	f.srv.authzService.store = &devUserReadErrStore{Store: rewrite}
-	f.srv.authzService.setDevLocalAuthorityEnabled(true)
+	f.srv.setDevLocalAuthorityEnabled(true)
 
 	_, _, err := f.srv.authzService.chainEffectCeilingWalk(context.Background(), mustGetAgent(t, f.s, f.target.ID))
 	require.ErrorIs(t, err, errInjectedLookup)

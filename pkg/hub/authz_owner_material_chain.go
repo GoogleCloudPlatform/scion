@@ -441,6 +441,14 @@ func (m *OTelOwnerMaterialChainMetrics) RecordOwnerMaterialChain(ctx context.Con
 	))
 }
 
+// SetOwnerMaterialChainMetrics installs the owner material chain counter.
+func (a *AuthzService) SetOwnerMaterialChainMetrics(m ownerMaterialChainMetrics) {
+	if a == nil {
+		return
+	}
+	a.ownerChainMetrics = m
+}
+
 // OwnerMaterialChainWithheld returns the number of row evaluations the
 // owner material chain rule withheld since the process started (counted
 // per site, as the metric is).

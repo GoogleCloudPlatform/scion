@@ -331,7 +331,7 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 	for name, mutate := range devLocalAllowed {
 		t.Run(name, func(t *testing.T) {
 			f := newGoldenFixture(t)
-			f.authz.setDevLocalAuthorityEnabled(true)
+			f.setDevLocal(true)
 			c := tid("hd-adm-" + name)
 			hdDevLocalAgent(t, f, c, mutate)
 			for _, perm := range []string{"secret.deliver", "env_var.deliver", "skill_injection.deliver"} {
@@ -493,7 +493,7 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 			// turns it off itself.
 			name: "dev_local_dev_auth_off",
 			setup: func(t *testing.T, f *goldenFixture) (*AuthzService, *hubDeliveryIdentity, Resource) {
-				f.authz.setDevLocalAuthorityEnabled(false)
+				f.setDevLocal(false)
 				return single("dev-off", DevUserID, func(e *store.DelegationEdge) {
 					e.SourceCredentialKind = store.SourceCredentialDevLocal
 				})(t, f)
@@ -505,7 +505,7 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 			// with a delegator other than the local development user.
 			name: "dev_local_wrong_delegator",
 			setup: func(t *testing.T, f *goldenFixture) (*AuthzService, *hubDeliveryIdentity, Resource) {
-				f.authz.setDevLocalAuthorityEnabled(true)
+				f.setDevLocal(true)
 				return single("dev-wrong", "", func(e *store.DelegationEdge) {
 					e.SourceCredentialKind = store.SourceCredentialDevLocal
 				})(t, f)
@@ -1176,7 +1176,7 @@ func TestHubDelivery_DecideRows(t *testing.T) {
 	}
 	devLocal := func(name string, enabled bool, mutate func(e *store.DelegationEdge)) func(t *testing.T, f *goldenFixture) string {
 		return func(t *testing.T, f *goldenFixture) string {
-			f.authz.setDevLocalAuthorityEnabled(enabled)
+			f.setDevLocal(enabled)
 			c := tid("hd-decide-" + name)
 			hdDevLocalAgent(t, f, c, mutate)
 			return c
@@ -1312,7 +1312,7 @@ func TestHubDelivery_DecideRows(t *testing.T) {
 			// Malformed state (deny-only).
 			name: "dev_local_wrong_delegator",
 			setup: func(t *testing.T, f *goldenFixture) string {
-				f.authz.setDevLocalAuthorityEnabled(true)
+				f.setDevLocal(true)
 				return withEdge("dev-wrong", func(e *store.DelegationEdge) { e.SourceCredentialKind = store.SourceCredentialDevLocal })(t, f)
 			},
 			wantStage: RelationshipRejectExecutionProject, wantDetail: noSource,

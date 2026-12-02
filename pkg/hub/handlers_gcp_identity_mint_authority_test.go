@@ -610,7 +610,7 @@ func TestGCPServiceAccountUse_DecisionCarriesParentProof(t *testing.T) {
 	require.True(t, d.Allowed, "cause=%q reason=%q", d.DenyCause, d.Reason)
 	assert.True(t, d.AlwaysAudit, "the use decision is never sampled away")
 	assert.Contains(t, d.Reason, "parent proof: gcp_service_account.assign")
-	require.NotNil(t, d.parentProof)
+	require.NotNil(t, d.ParentProof())
 	assert.Equal(t, ParentProof{
 		Kind:                 ParentProofKindParentPermission,
 		Permission:           "gcp_service_account.assign",
@@ -618,7 +618,7 @@ func TestGCPServiceAccountUse_DecisionCarriesParentProof(t *testing.T) {
 		SourceCredentialKind: store.SourceCredentialSession,
 		AssignmentID:         row.ID,
 		ServiceAccountID:     f.SA.ID,
-	}, *d.parentProof)
+	}, *d.ParentProof())
 
 	_, err := f.Store.DeactivateAgentServiceAccountAssignments(context.Background(), f.AgentID,
 		store.Deactivation{Cause: store.EdgeDeactivationSACleared, OpID: "op-clear"})
@@ -627,8 +627,8 @@ func TestGCPServiceAccountUse_DecisionCarriesParentProof(t *testing.T) {
 	require.False(t, d.Allowed)
 	assert.Equal(t, DeniedByDelegationCeiling, d.DeniedBy)
 	assert.Equal(t, DenyCauseCeilingProvenanceMissing, d.DenyCause)
-	require.NotNil(t, d.parentProof)
-	assert.Equal(t, ParentProofKindParentPermission, d.parentProof.Kind)
+	require.NotNil(t, d.ParentProof())
+	assert.Equal(t, ParentProofKindParentPermission, d.ParentProof().Kind)
 }
 
 // TestEvaluateResourceParentCeiling_UnmappedOrMismatchedDenies: a resource of
@@ -668,8 +668,8 @@ func TestApplyResourceParentCeiling_NonAgentIdentityDenies(t *testing.T) {
 			assert.False(t, d.Allowed)
 			assert.Equal(t, DeniedByDelegationCeiling, d.DeniedBy)
 			assert.Equal(t, DenyCauseCeilingError, d.DenyCause)
-			require.NotNil(t, d.parentProof)
-			assert.Equal(t, ParentProofKindParentPermission, d.parentProof.Kind)
+			require.NotNil(t, d.ParentProof())
+			assert.Equal(t, ParentProofKindParentPermission, d.ParentProof().Kind)
 		})
 	}
 }

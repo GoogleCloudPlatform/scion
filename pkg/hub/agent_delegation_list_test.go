@@ -761,7 +761,7 @@ func TestAgentDelegationPermissionChecks_ItemFilterOnlyOnItemPath(t *testing.T) 
 	id.ceiling.PermissionIDs = []string{"agent.list", "agent.read"}
 	st := &delegatedRequestState{identity: id, grant: &store.AgentDelegationGrant{CeilingPermissionIDs: []string{"agent.list", "agent.read"}}}
 	a := &AuthzService{}
-	a.agentDelegation.policy = func() (opsettings.AgentDelegationPolicySettings, error) {
+	a.agentDelegation.Policy = func() (opsettings.AgentDelegationPolicySettings, error) {
 		return opsettings.AgentDelegationPolicySettings{}, nil
 	}
 

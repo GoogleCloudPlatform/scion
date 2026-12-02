@@ -375,15 +375,15 @@ func TestAgentDelegationPermissions_NoTokenScopeAndNoRoleButSuperAdmin(t *testin
 func adtChainState(standing func(context.Context, string) error) (*AuthzService, *delegatedRequestState) {
 	now := time.Now()
 	id := adtTestIdentity("agent-x", "project-x")
-	a := &AuthzService{agentDelegation: agentDelegationHooks{
-		enabled:          func() bool { return true },
-		audience:         func() string { return "scion-hub:test" },
-		reservedIdentity: func(email string) bool { return email == "reserved@example.com" },
-		standing:         standing,
-		policy: func() (opsettings.AgentDelegationPolicySettings, error) {
+	a := &AuthzService{agentDelegation: AgentDelegationHooks{
+		Enabled:          func() bool { return true },
+		Audience:         func() string { return "scion-hub:test" },
+		ReservedIdentity: func(email string) bool { return email == "reserved@example.com" },
+		Standing:         standing,
+		Policy: func() (opsettings.AgentDelegationPolicySettings, error) {
 			return opsettings.AgentDelegationPolicySettings{}, nil
 		},
-		now: func() time.Time { return now },
+		Now: func() time.Time { return now },
 	}}
 	st := &delegatedRequestState{
 		identity: id,

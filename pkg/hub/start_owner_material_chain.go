@@ -264,7 +264,7 @@ func (s *Server) SetOwnerMaterialChainMetrics(m ownerMaterialChainMetrics) {
 	if s == nil || s.authzService == nil {
 		return
 	}
-	s.authzService.ownerChainMetrics = m
+	s.authzService.SetOwnerMaterialChainMetrics(m)
 }
 
 // testAdminScopes is one evaluation of testAdminRootScopes for an agent.

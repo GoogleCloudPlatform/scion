@@ -199,7 +199,7 @@ func TestScopeReissue_DevLocalRooted(t *testing.T) {
 	assert.True(t, resp.Noop)
 	assert.Equal(t, string(store.SourceCredentialDevLocal), resp.CeilingSource.SourceCredentialKind)
 
-	f.srv.authzService.devLocalEnabled = false
+	f.srv.setDevLocalAuthorityEnabled(false)
 	_, err := f.srv.runScopeReissue(context.Background(), f.reload(t, a), f.operator, true, "")
 	require.Error(t, err)
 	assertIssueDeniedAudit(t, f.store, a.ID, mintSiteReissue, string(DenyCauseCeilingSourceNotAllowed))

@@ -196,5 +196,5 @@ func (f *schedFire) seedDevLocalUser(t *testing.T, status string, enabled bool) 
 		u.Status = status
 		require.NoError(t, f.store.UpdateUser(ctx, u))
 	}
-	f.srv.authzService.setDevLocalAuthorityEnabled(enabled)
+	f.srv.setDevLocalAuthorityEnabled(enabled)
 }
