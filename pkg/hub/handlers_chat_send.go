@@ -936,19 +936,24 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 	mentionOpts := s.mentionOptions()
 	var planErr error
 	var humanMentionNames []string
-	members := s.projectMembersOnce(ctx, projectID)
+	var humans func() ([]chatMemberEntry, error)
+	if !isDM {
+		var convID string
+		if threadTopic != nil {
+			convID = threadTopic.ConversationID
+		}
+		humans = s.conversationHumanParticipantsOnce(ctx, convID, s.projectMembersOnce(ctx, projectID))
+	}
 	if projectID != "" {
 		routingCfg := routingResolveOptions{
 			MentionOptions: mentionOpts,
 		}
 		if !isDM {
-			var convID string
-			if threadTopic != nil {
-				convID = threadTopic.ConversationID
-			}
 			routingCfg.HumanMembers = func() []chatMemberEntry {
-				return s.conversationHumanParticipants(ctx, convID, members)
+				hs, _ := humans()
+				return hs
 			}
+			routingCfg.SenderUserID = user.ID()
 		}
 		plan, planErr = resolveRoutingAgentsWithConfig(ctx, s.store, projectID, content, defaultAgent, routingCfg)
 		if planErr != nil {
@@ -975,12 +980,16 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 		if msg := s.checkAttachmentDeliveryBudget(attachmentRefs); msg != "" {
 			return nil, chatSendValidationError(msg)
 		}
+		var resolvedHumans []chatMemberEntry
+		if !isDM && projectID != "" && (len(humanMentionNames) > 0 || strings.Contains(content, "@")) {
+			resolvedHumans, _ = humans()
+		}
 		// DM registration happens inside sendAgentRouted, before its
 		// watermark update — see the comment there.
 		return s.sendAgentRouted(ctx, key, projectID, user, content, senderLabel, plan.Agents, plan.MentionNames, plan.MentionResults, attachmentRefs, now, in.ReplyToID, in.Metadata,
 			chatSendOptions{Interrupt: in.Interrupt, Wake: in.Wake, DetachWake: in.DetachWake, OfferWake: in.OfferWake,
 				IdempotencyKey: in.IdempotencyKey, ClientTimezone: in.ClientTimezone, OnPersisted: in.OnPersisted, BeforeWake: in.BeforeWake,
-				HumanMentionNames: humanMentionNames, HumanMentionsResolved: true})
+				HumanMentionNames: humanMentionNames, HumanMentionsResolved: true, HumanMembers: resolvedHumans})
 	}
 
 	// --- Unresolvable topic default agent (nc-delivery-unreachable) ---
@@ -999,14 +1008,14 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 				AgentID:   unresolvedDefaultAgent.ID,
 				Reason:    agentDeletedReason,
 				Code:      dispatchFailureCodeAgentUnreachable,
-			})
+			}, humans)
 	}
 
 	// --- Human-to-human message ---
 	// No agent recipient was resolved. A thread message is no_recipient
 	// unless a lookup failed or it is addressed to a person.
 	noRecipient := !isDM && !routingLookupFailed &&
-		s.threadMessageUnaddressed(ctx, members, humanMentionNames, in.ReplyToID, user.ID())
+		s.threadMessageUnaddressed(ctx, humans, humanMentionNames, in.ReplyToID, user.ID())
 	mentionNames := humanMentionNames
 	if noRecipient {
 		// When an agent has posted in the thread, address the reply to the
@@ -1017,25 +1026,50 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 		if threadTopic != nil {
 			creatorID = threadTopic.CreatedBy
 		}
-		if noted, token, ok := s.unmentionedHumanNote(ctx, members, projectID, key, creatorID, user.ID(), content); ok {
+		if noted, token, ok := s.unmentionedHumanNote(ctx, humans, projectID, key, creatorID, user.ID(), content); ok {
 			content = noted
 			mentionNames = append(slices.Clone(mentionNames), token)
 			noRecipient = false
 		}
 	}
-	return s.sendHumanToHuman(ctx, key, projectID, user, content, senderLabel, isDM, noRecipient, mentionNames, attachmentRefs, now, in.ReplyToID, nil)
+	return s.sendHumanToHuman(ctx, key, projectID, user, content, senderLabel, isDM, noRecipient, mentionNames, attachmentRefs, now, in.ReplyToID, nil, humans)
+}
+
+// conversationHumanParticipantsOnce returns a memoized loader for the human
+// users resolvable in a group conversation's scope, so routing, addressing,
+// unmentioned-note selection, and mention recording share a single lookup and
+// see the same set of humans.
+func (s *Server) conversationHumanParticipantsOnce(ctx context.Context, conversationID string, projectMembers func() ([]chatMemberEntry, error)) func() ([]chatMemberEntry, error) {
+	var (
+		done   bool
+		merged []chatMemberEntry
+		err    error
+	)
+	return func() ([]chatMemberEntry, error) {
+		if !done {
+			done = true
+			merged, err = s.conversationHumanParticipants(ctx, conversationID, projectMembers)
+		}
+		return merged, err
+	}
 }
 
 // conversationHumanParticipants returns the human users resolvable in a group
 // conversation's scope: the project's human members (via the caller's cached
 // projectMembersOnce loader) plus any additional human conversation
-// participants from ListParticipants. Best-effort: if one source fails, any
-// entries from the other are still returned.
-func (s *Server) conversationHumanParticipants(ctx context.Context, conversationID string, projectMembers func() ([]chatMemberEntry, error)) []chatMemberEntry {
+// participants from ListParticipants. Any entries retrieved before an error
+// are still returned alongside the first error so best-effort callers can use
+// them while strict callers (threadMessageUnaddressed, unmentionedHumanNote)
+// fail closed when a lookup fails.
+func (s *Server) conversationHumanParticipants(ctx context.Context, conversationID string, projectMembers func() ([]chatMemberEntry, error)) ([]chatMemberEntry, error) {
 	var out []chatMemberEntry
+	var firstErr error
 	seen := make(map[string]bool)
 	if projectMembers != nil {
-		if pm, err := projectMembers(); err == nil {
+		pm, err := projectMembers()
+		if err != nil {
+			firstErr = err
+		} else {
 			for _, m := range pm {
 				if m.ID == "" || seen[m.ID] {
 					continue
@@ -1046,7 +1080,12 @@ func (s *Server) conversationHumanParticipants(ctx context.Context, conversation
 		}
 	}
 	if conversationID != "" {
-		if parts, err := s.store.ListParticipants(ctx, conversationID); err == nil {
+		parts, err := s.store.ListParticipants(ctx, conversationID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
 			var missingIDs []string
 			for _, p := range parts {
 				if p.PrincipalKind != "user" || p.PrincipalID == "" || seen[p.PrincipalID] {
@@ -1056,7 +1095,12 @@ func (s *Server) conversationHumanParticipants(ctx context.Context, conversation
 				missingIDs = append(missingIDs, p.PrincipalID)
 			}
 			if len(missingIDs) > 0 {
-				if users, uerr := s.store.GetUsersByIDs(ctx, missingIDs); uerr == nil {
+				users, uerr := s.store.GetUsersByIDs(ctx, missingIDs)
+				if uerr != nil {
+					if firstErr == nil {
+						firstErr = uerr
+					}
+				} else {
 					for _, id := range missingIDs {
 						u := users[id]
 						if u == nil {
@@ -1073,5 +1117,5 @@ func (s *Server) conversationHumanParticipants(ctx context.Context, conversation
 			}
 		}
 	}
-	return out
+	return out, firstErr
 }

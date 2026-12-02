@@ -55,6 +55,11 @@ type routingResolveOptions struct {
 	// message opens with a leading @-mention that did not match any project
 	// agent.
 	HumanMembers func() []chatMemberEntry
+	// SenderUserID, when non-empty, excludes the sender from matching as a
+	// leading human mention (consistent with mentionsProjectHuman and
+	// mentionedHumanIDs, which do not treat self-mentions as addressing
+	// another person).
+	SenderUserID string
 }
 
 // agentLister is the interface needed to list agents for routing resolution.
@@ -235,6 +240,9 @@ func resolveRoutingAgentsWithConfig(
 		if _, isAgent := agentBySlug[strings.ToLower(first)]; !isAgent &&
 			messages.IsLeadingMentionWithOptions(content, first, opts) {
 			for _, m := range cfg.HumanMembers() {
+				if cfg.SenderUserID != "" && m.ID == cfg.SenderUserID {
+					continue
+				}
 				if mentionMatchesMember(first, m) {
 					leadingHuman = true
 					break

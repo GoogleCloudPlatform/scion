@@ -532,7 +532,7 @@ func TestLeadingMention_HumanParticipantRouting(t *testing.T) {
 	}
 
 	// Alice is a project human member.
-	_ = addHumanMember(t, s, proj.ID, "alice@example.com", "Alice Smith")
+	alice := addHumanMember(t, s, proj.ID, "alice@example.com", "Alice Smith")
 
 	// Carol is a human conversation participant (not a project member).
 	carol := &store.User{
@@ -603,9 +603,116 @@ func TestLeadingMention_HumanParticipantRouting(t *testing.T) {
 	})
 
 	t.Run("leading human conversation participant mention skips default agent", func(t *testing.T) {
-		got, _ := sendAndGetDispatchedSlugs(t, topicID, "@carol can you take a look")
+		// Seed a prior human message (Alice) followed by an agent reply
+		// (defaultAgent) so that if Carol were not recognized downstream as
+		// addressed, unmentionedHumanNote would rewrite the body with a
+		// "[note to @Alice-Smith: ...]" suffix.
+		baseTime := time.Now().UTC().Add(-2 * time.Minute)
+		for i, seed := range []struct {
+			sender, senderID string
+			at               time.Time
+		}{
+			{"user:" + alice.Email, alice.ID, baseTime},
+			{"agent:" + defaultAgent.Slug, defaultAgent.ID, baseTime.Add(time.Minute)},
+		} {
+			if err := s.CreateMessage(ctx, &store.Message{
+				ID:             tid("lead-human-seed-" + string(rune('a'+i))),
+				ProjectID:      proj.ID,
+				Sender:         seed.sender,
+				SenderID:       seed.senderID,
+				Recipient:      "thread:" + topicID,
+				Msg:            "earlier",
+				Type:           "chat",
+				ThreadID:       topicID,
+				ConversationID: topic.ConversationID,
+				CreatedAt:      seed.at,
+			}); err != nil {
+				t.Fatalf("CreateMessage(seed %d): %v", i, err)
+			}
+		}
+
+		const msgBody = "@carol can you take a look"
+		got, resp := sendAndGetDispatchedSlugs(t, topicID, msgBody)
 		if len(got) != 0 {
 			t.Fatalf("expected 0 dispatches (default skipped for conversation participant), got %v", got)
+		}
+		if resp.DispatchState == store.MessageDispatchNoRecipient {
+			t.Errorf("expected addressed human message for participant, got dispatch_state=%q", resp.DispatchState)
+		}
+		if resp.Content != msgBody {
+			t.Errorf("response content = %q, want %q (must not append unmentioned note)", resp.Content, msgBody)
+		}
+		stored, err := s.GetMessagesByIDs(ctx, []string{resp.ID})
+		if err != nil || stored[resp.ID] == nil {
+			t.Fatalf("GetMessagesByIDs(%s): stored=%v err=%v", resp.ID, stored, err)
+		}
+		if stored[resp.ID].Msg != msgBody {
+			t.Errorf("stored message body = %q, want %q", stored[resp.ID].Msg, msgBody)
+		}
+		if stored[resp.ID].DispatchState == store.MessageDispatchNoRecipient {
+			t.Errorf("stored dispatch_state = %q, want addressed", stored[resp.ID].DispatchState)
+		}
+		var mentionCount int
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM webchat_mention WHERE user_id = ? AND conversation_key = ? AND message_id = ?`,
+			carol.ID, topicID, resp.ID).Scan(&mentionCount); err != nil {
+			t.Fatalf("query webchat_mention(carol): %v", err)
+		}
+		if mentionCount != 1 {
+			t.Errorf("webchat_mention rows for Carol on msg %s = %d, want 1", resp.ID, mentionCount)
+		}
+	})
+
+	t.Run("leading human conversation participant with later agent mention skips default and records mention", func(t *testing.T) {
+		got, resp := sendAndGetDispatchedSlugs(t, topicID, "@carol please check with @lead-human-other")
+		if len(got) != 1 || got[0] != otherAgent.Slug {
+			t.Fatalf("expected dispatch only to [%s], got %v", otherAgent.Slug, got)
+		}
+		var mentionCount int
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM webchat_mention WHERE user_id = ? AND conversation_key = ? AND message_id = ?`,
+			carol.ID, topicID, resp.ID).Scan(&mentionCount); err != nil {
+			t.Fatalf("query webchat_mention(carol): %v", err)
+		}
+		if mentionCount != 1 {
+			t.Errorf("webchat_mention rows for Carol on agent-routed msg %s = %d, want 1", resp.ID, mentionCount)
+		}
+	})
+
+	t.Run("leading self-mention still routes to default agent", func(t *testing.T) {
+		senderUser, err := s.GetUser(ctx, DevUserID)
+		if err != nil || senderUser == nil {
+			senderUser = &store.User{
+				ID:          DevUserID,
+				Email:       "devself@example.com",
+				DisplayName: "Dev Self",
+				Role:        store.UserRoleAdmin,
+				Status:      "active",
+			}
+			if cerr := s.CreateUser(ctx, senderUser); cerr != nil {
+				t.Fatalf("CreateUser(dev): %v", cerr)
+			}
+		}
+		if err := s.EnsureParticipant(ctx, &store.ConversationParticipant{
+			ConversationID: topic.ConversationID,
+			PrincipalKind:  "user",
+			PrincipalID:    senderUser.ID,
+			Role:           "member",
+		}); err != nil {
+			t.Fatalf("EnsureParticipant(dev): %v", err)
+		}
+		selfHandle := senderUser.Email
+		if at := len(selfHandle); at > 0 {
+			for i := 0; i < len(selfHandle); i++ {
+				if selfHandle[i] == '@' {
+					selfHandle = selfHandle[:i]
+					break
+				}
+			}
+		}
+		got, _ := sendAndGetDispatchedSlugs(t, topicID, "@"+selfHandle+" note to self")
+		if len(got) != 1 || got[0] != defaultAgent.Slug {
+			t.Fatalf("expected leading self-mention @%s to route to default [%s], got %v", selfHandle, defaultAgent.Slug, got)
 		}
 	})
 

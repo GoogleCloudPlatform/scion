@@ -397,6 +397,8 @@ func TestResolveRoutingAgents_LeadingHumanMention(t *testing.T) {
 
 	humans := []chatMemberEntry{
 		{ID: "u-alice", Kind: "user", DisplayName: "Alice Smith", Email: "alice@example.com"},
+		{ID: "u-alice-2", Kind: "user", DisplayName: "Alice Smith", Email: "alice2@example.com"},
+		{ID: "u-bob", Kind: "user", DisplayName: "Bob Jones", Email: "bob@example.com"},
 		{ID: "u-foo", Kind: "user", DisplayName: "foo", Email: "foo-human@example.com"},
 	}
 
@@ -405,6 +407,7 @@ func TestResolveRoutingAgents_LeadingHumanMention(t *testing.T) {
 		content           string
 		defaultAgent      *store.Agent
 		mentionOpts       messages.MentionOptions
+		senderUserID      string
 		wantSlugs         []string
 		wantEmpty         bool
 		wantLeadingHuman  bool
@@ -507,6 +510,24 @@ func TestResolveRoutingAgents_LeadingHumanMention(t *testing.T) {
 			wantLeadingHuman:  false,
 			wantHumanLoaderOn: false,
 		},
+		{
+			name:              "leading self-mention does not skip default",
+			content:           "@bob note to self",
+			defaultAgent:      agentPtr(alpha),
+			senderUserID:      "u-bob",
+			wantSlugs:         []string{"alpha"},
+			wantLeadingHuman:  false,
+			wantHumanLoaderOn: true,
+		},
+		{
+			name:              "leading mention matching both sender and another human still skips default",
+			content:           "@alice-smith can you check this",
+			defaultAgent:      agentPtr(alpha),
+			senderUserID:      "u-alice",
+			wantEmpty:         true,
+			wantLeadingHuman:  true,
+			wantHumanLoaderOn: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -514,6 +535,7 @@ func TestResolveRoutingAgents_LeadingHumanMention(t *testing.T) {
 			called := false
 			plan, err := resolveRoutingAgentsWithConfig(context.Background(), lister, "proj-1", tt.content, tt.defaultAgent, routingResolveOptions{
 				MentionOptions: tt.mentionOpts,
+				SenderUserID:   tt.senderUserID,
 				HumanMembers: func() []chatMemberEntry {
 					called = true
 					return humans
