@@ -591,6 +591,13 @@ func buildSchema() Registry {
 		// message.system.* (present for type == system with system_category)
 		{Path: "message.system", Type: TypeObject("SystemInfo"), Grade: GradeAssertedUnlessSystemOrigin, IdentityRef: IdentityRefNone, Producer: "hub:derived", Visible: ScopesAll, Since: 1},
 		{Path: "message.system.category", Type: TypeString(), Grade: GradeAssertedUnlessSystemOrigin, IdentityRef: IdentityRefNone, Producer: "hub:derived", Visible: ScopesAll, Since: 1},
+
+		// message.reaction.* (present iff kind == "reaction"; Amendment A4 §1.3)
+		{Path: "message.reaction", Type: TypeObject("Reaction"), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:reaction", Visible: ScopesAll, Since: 1},
+		{Path: "message.reaction.type", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:reaction", Visible: ScopesAll, Since: 1},
+		{Path: "message.reaction.emoji", Type: TypeString(), Grade: GradeAsserted, IdentityRef: IdentityRefNone, Producer: "hub:reaction", Visible: ScopesAll, Since: 1},
+		{Path: "message.reaction.emoji_name", Type: TypeString(), Grade: GradeAsserted, IdentityRef: IdentityRefNone, Producer: "hub:reaction", Visible: ScopesAll, Since: 1},
+		{Path: "message.reaction.target_message_id", Type: TypeString(), Grade: GradeAuthority, IdentityRef: IdentityRefNone, Producer: "hub:reaction", Visible: ScopesAll, Since: 1},
 	}
 
 	// sender.* and recipient.*

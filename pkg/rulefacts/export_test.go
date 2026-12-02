@@ -33,7 +33,9 @@ func sortedKeys[K ~string](m map[K]bool) []string {
 	return out
 }
 
+func ExportValidMessageKinds() []string           { return sortedKeys(validMessageKinds) }
 func ExportValidMessageTypes() []string           { return sortedKeys(validMessageTypes) }
+func ExportValidReactionTypes() []string          { return sortedKeys(validReactionTypes) }
 func ExportValidConversationKinds() []string      { return sortedKeys(validConversationKinds) }
 func ExportValidConversationSurfaces() []string   { return sortedKeys(validConversationSurfaces) }
 func ExportValidDeliverySurfaces() []string       { return sortedKeys(validDeliverySurfaces) }

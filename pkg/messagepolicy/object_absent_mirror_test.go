@@ -209,3 +209,67 @@ func TestObject_HasFalseWhenAbsent(t *testing.T) {
 		assert.False(t, b, "expected has()==false for %s", expr)
 	}
 }
+
+// TestObject_ReactionKindMirror verifies Amendment A4 §2 at the messagepolicy
+// consumer boundary: a reaction message projects as kind == "reaction" with
+// message.reaction populated and message.body / body_source / intent / event /
+// interaction absent in every policy scope.
+func TestObject_ReactionKindMirror(t *testing.T) {
+	boolKind := celengine.Kind{Name: "violation", Result: celengine.Bool()}
+	reactor := rulefacts.EndFromUser(rulefacts.UserInput{
+		ID:          "user-uuid-reactor",
+		Slug:        "alice",
+		DisplayName: "Alice",
+		ProjectID:   "proj-1",
+	})
+	recipient := rulefacts.EndFromAgentWithLookup(
+		rulefacts.AgentInput{ID: "agent-1", Slug: "dev-worker", ProjectID: "proj-1"},
+		nil,
+		func() (string, rulefacts.TemplateLookupStatus) { return "developer", rulefacts.TemplateLookupOK },
+	)
+
+	facts, err := rulefacts.FromMessage(
+		rulefacts.MessageInput{
+			Type:         "reaction",
+			Sender:       "user:alice",
+			SenderID:     reactor.ID,
+			Recipient:    "agent:dev-worker",
+			Body:         "Alice reacted 👍 (+1)",
+			SenderEnd:    &reactor,
+			RecipientEnd: &recipient,
+			Reaction: &rulefacts.ReactionInput{
+				Type:            rulefacts.ReactionTypeAdded,
+				Emoji:           "👍",
+				EmojiName:       "+1",
+				TargetMessageID: "msg-target-1",
+			},
+		},
+		&rulefacts.ConversationInfo{Kind: "group", ID: "conv-1", Surface: "native", ProjectID: "proj-1"},
+		rulefacts.DeliveryInfo{Surface: "web_chat", Via: "direct"},
+	)
+	require.NoError(t, err)
+
+	for _, sc := range []rulefacts.Scope{rulefacts.ScopePolicyOut, rulefacts.ScopePolicyIn, rulefacts.ScopePolicyA2A} {
+		t.Run(string(sc), func(t *testing.T) {
+			eng := newPolicyTypedMirrorEngine(t, sc)
+			act := rulefacts.ProjectObjects(facts, sc)
+			for _, expr := range []string{
+				`message.kind == "reaction"`,
+				`has(message.reaction) && message.reaction.type == "reaction.added"`,
+				`!has(message.body)`,
+				`!has(message.body_source)`,
+				`!has(message.intent)`,
+				`!has(message.event)`,
+				`!has(message.interaction)`,
+			} {
+				prog, err := eng.Compile(expr, boolKind)
+				require.NoError(t, err, expr)
+				res, _, err := prog.Eval(context.Background(), act)
+				require.NoError(t, err, expr)
+				b, err := res.Bool()
+				require.NoError(t, err)
+				assert.True(t, b, "scope %s: expected true for %s", sc, expr)
+			}
+		})
+	}
+}
