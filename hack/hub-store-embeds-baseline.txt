@@ -66,13 +66,13 @@ pkg/hub/authz_ceiling_store_error_test.go | 1
 pkg/hub/authz_delegator_execution_admission_test.go | 1
 pkg/hub/authz_delivery_held_test.go | 1
 pkg/hub/authz_execution_project_test.go | 1
+pkg/hub/authz_fixtures_pure_test.go | 1
 pkg/hub/authz_provenance_root_test.go | 1
 pkg/hub/authz_relationship_project_access_test.go | 1
 pkg/hub/authz_relationship_rules_test.go | 2
 pkg/hub/authz_request_done_test.go | 1
 pkg/hub/authz_request_inputs_parity_test.go | 1
 pkg/hub/authz_request_test.go | 1
-pkg/hub/authz_sqlite_helpers_test.go | 1
 pkg/hub/authz_test.go | 1
 pkg/hub/auto_update_test.go | 1
 pkg/hub/auto_wake_test.go | 1
