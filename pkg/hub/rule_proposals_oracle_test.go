@@ -49,15 +49,15 @@ type ruleProposalTestFixture struct {
 	admin          *store.User
 	adminBindingID string
 	viewer         *store.User
-	ownerAuth    UserIdentity
-	adminAuth    UserIdentity
-	viewerAuth   UserIdentity
-	agentA       *store.Agent
-	agentB       *store.Agent
-	agentNone    *store.Agent
-	agentAAuth   AgentIdentity
-	agentBAuth   AgentIdentity
-	agentNoneJWT AgentIdentity
+	ownerAuth      UserIdentity
+	adminAuth      UserIdentity
+	viewerAuth     UserIdentity
+	agentA         *store.Agent
+	agentB         *store.Agent
+	agentNone      *store.Agent
+	agentAAuth     AgentIdentity
+	agentBAuth     AgentIdentity
+	agentNoneJWT   AgentIdentity
 }
 
 func setupRuleProposalTestFixture(t *testing.T) *ruleProposalTestFixture {
@@ -167,22 +167,22 @@ func setupRuleProposalTestFixture(t *testing.T) *ruleProposalTestFixture {
 	agentNone, agentNoneJWT := mkAgent("agent-ro", AgentRoleReadOnly, ScopesForRole(AgentRoleReadOnly)...)
 
 	return &ruleProposalTestFixture{
-		srv:          srv,
-		store:        s,
-		projectID:    proj.ID,
+		srv:            srv,
+		store:          s,
+		projectID:      proj.ID,
 		owner:          owner,
 		admin:          admin,
 		adminBindingID: adminBindingID,
 		viewer:         viewer,
-		ownerAuth:    ownerAuth,
-		adminAuth:    adminAuth,
-		viewerAuth:   viewerAuth,
-		agentA:       agentA,
-		agentB:       agentB,
-		agentNone:    agentNone,
-		agentAAuth:   agentAAuth,
-		agentBAuth:   agentBAuth,
-		agentNoneJWT: agentNoneJWT,
+		ownerAuth:      ownerAuth,
+		adminAuth:      adminAuth,
+		viewerAuth:     viewerAuth,
+		agentA:         agentA,
+		agentB:         agentB,
+		agentNone:      agentNone,
+		agentAAuth:     agentAAuth,
+		agentBAuth:     agentBAuth,
+		agentNoneJWT:   agentNoneJWT,
 	}
 }
 
@@ -258,7 +258,7 @@ func oracleCreateWebhookEndpoint(t *testing.T, f *ruleProposalTestFixture, owner
 }
 
 type oracleProposalSubmitResp struct {
-	Proposed    bool `json:"proposed"`
+	Proposed    bool   `json:"proposed"`
 	DecisionRef string `json:"decisionRef"`
 	Proposal    struct {
 		ID            string `json:"id"`

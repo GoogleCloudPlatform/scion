@@ -238,7 +238,8 @@ func TestRuleProposals_ReadAndLifecycle(t *testing.T) {
 // TestRuleProposals_StoredBytesVerbatimAndApproverRevocation verifies:
 // (a) stored bytes are preserved verbatim and hashed over exact submitted bytes;
 // (b) revoking the approver's permission between pre-check and commit refuses
-//     the approval with 403 and applies nothing (Q3 mutant killer).
+//
+//	the approval with 403 and applies nothing (Q3 mutant killer).
 func TestRuleProposals_StoredBytesVerbatimAndApproverRevocation(t *testing.T) {
 	f := setupRuleProposalTestFixture(t)
 	enableExperimentForRuleProposalTest(t, f.srv, experiments.RuleProposals, true)

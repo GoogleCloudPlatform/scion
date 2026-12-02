@@ -31,10 +31,10 @@ import (
 )
 
 var (
-	errProposalStale              = errors.New("rule proposal is stale")
-	errProposalExpired            = errors.New("rule proposal is expired")
-	errProposalNotPending         = errors.New("rule proposal is no longer pending")
-	errApproverPermissionRevoked  = errors.New("approver permission revoked before commit")
+	errProposalStale             = errors.New("rule proposal is stale")
+	errProposalExpired           = errors.New("rule proposal is expired")
+	errProposalNotPending        = errors.New("rule proposal is no longer pending")
+	errApproverPermissionRevoked = errors.New("approver permission revoked before commit")
 )
 
 // ListRuleProposalsResponse is the response body for
@@ -431,13 +431,22 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 		updateOldSourceID = tr.SourceID
 		updateOldKind = tr.SourceKind
 		updatePrevRev = tr.AuthorizationRevision
-		fields, newAttr, changesDisp, ok := s.validateAndApplyTriggerPatchAsCaller(w, r, projectID, tr, &ureq)
+		fields, ceiling, changesDisp, ok := s.validateAndApplyTriggerPatchAsCaller(w, r, projectID, tr, &ureq)
+		if !ok {
+			return
+		}
+		resultingRules, rErr := triggerMatchRules(*tr)
+		if rErr != nil {
+			writeCorruptTriggerMatchRulesError(w)
+			return
+		}
+		attr, ok := s.reattributeTriggerRevision(w, ctx, projectID, tr, resultingRules, ceiling)
 		if !ok {
 			return
 		}
 		updatedTr = tr
 		updateFields = fields
-		updateNewAttr = newAttr
+		updateNewAttr = &attr
 		updateChangesDisp = changesDisp
 
 	case store.RuleProposalVerbEnable:
@@ -468,13 +477,22 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 		updatePrevRev = tr.AuthorizationRevision
 		if enableTargetVal {
 			// Resuming a paused trigger requires full re-admission & re-attribution as approver.
-			fields, newAttr, ok := s.validateAndPrepareTriggerResumeAsCaller(w, r, projectID, tr)
+			fields, ceiling, ok := s.validateAndPrepareTriggerResumeAsCaller(w, r, projectID, tr)
+			if !ok {
+				return
+			}
+			existingRules, rErr := triggerMatchRules(*tr)
+			if rErr != nil {
+				writeCorruptTriggerMatchRulesError(w)
+				return
+			}
+			attr, ok := s.reattributeTriggerRevision(w, ctx, projectID, tr, existingRules, ceiling)
 			if !ok {
 				return
 			}
 			updatedTr = tr
 			updateFields = fields
-			updateNewAttr = newAttr
+			updateNewAttr = &attr
 			updateChangesDisp = true
 		} else {
 			if tr.Status != store.TriggerStatusActive {
@@ -1112,7 +1130,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 	projectID string,
 	tr *store.Trigger,
 	req *UpdateTriggerRequest,
-) (store.TriggerFieldMask, *store.InitiatorAttribution, bool, bool) {
+) (store.TriggerFieldMask, store.EffectCeiling, bool, bool) {
 	ctx := r.Context()
 	oldSourceKind := tr.SourceKind
 	oldActions, oldActionsErr := triggerActions(*tr)
@@ -1125,7 +1143,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 		name, err := validateTriggerName(*req.Name)
 		if err != nil {
 			ValidationError(w, err.Error(), nil)
-			return fields, nil, false, false
+			return fields, store.EffectCeiling{}, false, false
 		}
 		tr.Name = name
 		fields.Name = true
@@ -1133,7 +1151,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 	if req.Description != nil {
 		if err := validateTriggerResourceDescription(*req.Description, maxTriggerDescriptionLen); err != nil {
 			ValidationError(w, err.Error(), nil)
-			return fields, nil, false, false
+			return fields, store.EffectCeiling{}, false, false
 		}
 		tr.Description = *req.Description
 		fields.Description = true
@@ -1143,7 +1161,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 		if sourceKind == store.TriggerSourceKindWebhook {
 			ep, ok := s.resolveTriggerWebhookSource(w, r, projectID, req.Source.ID)
 			if !ok {
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			resolvedEP = ep
 			tr.SourceKind = store.TriggerSourceKindWebhook
@@ -1152,22 +1170,22 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 			sourcePolicy, ok := trigger.LookupSourceKind(sourceKind)
 			if !ok || !sourcePolicy.AuthoringSupported {
 				unsupportedTriggerSourceKindError(w, sourceKind)
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			if !s.sourceKindPolicyEnabled(ctx, sourcePolicy) {
 				writeError(w, http.StatusBadRequest, ErrCodeExperimentDisabled,
 					sourcePolicy.ExperimentDisabledMessage(sourceKind), nil)
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			matchTypesProvided := req.Match != nil && req.Match.Types != nil && len(*req.Match.Types) > 0
 			reg, hasReg := LookupTriggerSourceHub(sourceKind)
 			if !hasReg || reg.Authoring == nil || reg.Authoring.ValidateAndAuthorizeUpdate == nil {
 				InternalError(w)
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			resolvedSourceID, ok := reg.Authoring.ValidateAndAuthorizeUpdate(w, r, s, projectID, oldSourceKind, req.Source.ID, matchTypesProvided)
 			if !ok {
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			tr.SourceKind = sourceKind
 			tr.SourceID = resolvedSourceID
@@ -1186,14 +1204,14 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 		}
 		if req.Match.Rules != nil && hasAmbiguousScalarWithRules(patchDialect, patchExpr) {
 			writeAmbiguousTriggerMatchError(w)
-			return fields, nil, false, false
+			return fields, store.EffectCeiling{}, false, false
 		}
 		existingRules, existingRulesErr := triggerMatchRules(*tr)
 		merged := TriggerMatchSpec{Types: tr.MatchTypes}
 		if req.Match.Types != nil {
 			if len(*req.Match.Types) == 0 {
 				ValidationError(w, "match.types must contain at least 1 entry", nil)
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			merged.Types = *req.Match.Types
 			fields.MatchTypes = true
@@ -1209,7 +1227,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 			if existingRulesErr != nil {
 				if req.Match.Expr == nil {
 					writeCorruptTriggerMatchRulesError(w)
-					return fields, nil, false, false
+					return fields, store.EffectCeiling{}, false, false
 				}
 			} else if len(existingRules) == 1 {
 				merged.Dialect = existingRules[0].Dialect
@@ -1225,7 +1243,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 		default:
 			if existingRulesErr != nil {
 				writeCorruptTriggerMatchRulesError(w)
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			merged.Rules = triggerRulesToSpecs(existingRules)
 		}
@@ -1235,7 +1253,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 			storedRules:              existingRules,
 		})
 		if !ok {
-			return fields, nil, false, false
+			return fields, store.EffectCeiling{}, false, false
 		}
 		tr.MatchTypes = matchTypes
 		if updatingRules {
@@ -1251,7 +1269,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 			validatedForm, fErr := validateTriggerMatchForm(req.Match.Form.Raw)
 			if fErr != nil {
 				ValidationError(w, fErr.Error(), nil)
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			tr.MatchForm = validatedForm
 			fields.MatchForm = true
@@ -1289,7 +1307,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 		explicitSubjectDialect := req.Subject.Dialect != nil && strings.TrimSpace(*req.Subject.Dialect) != ""
 		subjectDialect, subjectRule, subjectMode, coalesceSeconds, ok := s.writeAndValidateTriggerSubject(w, ctx, &merged, explicitSubjectDialect)
 		if !ok {
-			return fields, nil, false, false
+			return fields, store.EffectCeiling{}, false, false
 		}
 		tr.SubjectDialect = subjectDialect
 		tr.SubjectRule = subjectRule
@@ -1301,7 +1319,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 	}
 	reqActionSpecs, updatingActions, ok := resolveRequestTriggerActions(w, req.Action, req.Actions, false)
 	if !ok {
-		return fields, nil, false, false
+		return fields, store.EffectCeiling{}, false, false
 	}
 	if updatingActions {
 		fields.Actions = true
@@ -1326,7 +1344,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 		}
 		if err := validateTriggerLimits(hasDispatch, tr.MaxFiresPerMinute, tr.MaxConcurrentDispatches); err != nil {
 			ValidationError(w, err.Error(), nil)
-			return fields, nil, false, false
+			return fields, store.EffectCeiling{}, false, false
 		}
 	}
 	var mergedNotifySpec *TriggerNotifySpec
@@ -1367,24 +1385,24 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 	// Approver always becomes the recorded principal on approved updates.
 	ceiling, prov, ok := s.triggerRevisionAuthorityCeiling(w, r, projectID, ActionUpdate)
 	if !ok {
-		return fields, nil, false, false
+		return fields, store.EffectCeiling{}, false, false
 	}
 	if changesFutureDispatch {
 		if req.Source == nil {
 			if tr.SourceKind == store.TriggerSourceKindWebhook {
 				ep, ok := s.resolveTriggerWebhookSource(w, r, projectID, tr.SourceID)
 				if !ok {
-					return fields, nil, false, false
+					return fields, store.EffectCeiling{}, false, false
 				}
 				resolvedEP = ep
 			} else {
 				reg, hasReg := LookupTriggerSourceHub(tr.SourceKind)
 				if !hasReg || reg.Authoring == nil || reg.Authoring.ReauthorizeStored == nil {
 					InternalError(w)
-					return fields, nil, false, false
+					return fields, store.EffectCeiling{}, false, false
 				}
 				if !reg.Authoring.ReauthorizeStored(w, r, s, projectID, tr) {
-					return fields, nil, false, false
+					return fields, store.EffectCeiling{}, false, false
 				}
 			}
 		}
@@ -1392,7 +1410,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 			existingRules, rErr := triggerMatchRules(*tr)
 			if rErr != nil {
 				writeCorruptTriggerMatchRulesError(w)
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 				Types: tr.MatchTypes,
@@ -1401,7 +1419,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 				allowStoredAdmissionSkip: true,
 				storedRules:              existingRules,
 			}); !ok {
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 		}
 		if req.Subject == nil {
@@ -1411,7 +1429,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 				Mode:           tr.SubjectMode,
 				CoalesceWindow: formatTriggerCoalesceWindow(tr.CoalesceWindowSeconds),
 			}, false); !ok {
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 		}
 		hasDispatchAgent := actionsHasType(oldActions, store.TriggerActionDispatchAgent)
@@ -1419,7 +1437,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 			hasDispatchAgent = actionSpecsHasType(reqActionSpecs, store.TriggerActionDispatchAgent)
 		}
 		if !authorizeTriggerReuseSubject(w, tr.SubjectMode, hasDispatchAgent, ceiling, prov) {
-			return fields, nil, false, false
+			return fields, store.EffectCeiling{}, false, false
 		}
 		if updatingActions {
 			var prevActions []store.TriggerAction
@@ -1428,7 +1446,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 			}
 			newActions, _, ok := s.authorizeTriggerActionSpecs(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, reqActionSpecs, ceiling, prov, prevActions...)
 			if !ok {
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			tr.Actions = newActions
 			tr.ActionsCorrupt = false
@@ -1437,7 +1455,7 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 		} else if oldActionsErr == nil {
 			normalizedActions, _, ok := s.authorizeStoredTriggerActions(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, oldActions, ceiling, prov)
 			if !ok {
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			tr.Actions = normalizedActions
 			tr.ActionsCorrupt = false
@@ -1450,65 +1468,56 @@ func (s *Server) validateAndApplyTriggerPatchAsCaller(
 		if mergedNotifySpec != nil {
 			normalizedNotify, ok := s.authorizeTriggerNotifyAuthoring(w, r, projectID, tr.SourceKind, mergedNotifySpec)
 			if !ok {
-				return fields, nil, false, false
+				return fields, store.EffectCeiling{}, false, false
 			}
 			tr.Notify = normalizedNotify
 		}
 	}
 
-	resultingRules, rErr := triggerMatchRules(*tr)
-	if rErr != nil {
-		writeCorruptTriggerMatchRulesError(w)
-		return fields, nil, false, false
-	}
-	attr, ok := s.reattributeTriggerRevision(w, ctx, projectID, tr, resultingRules, ceiling)
-	if !ok {
-		return fields, nil, false, false
-	}
-	return fields, &attr, changesFutureDispatch, true
+	return fields, ceiling, changesFutureDispatch, true
 }
 
-// validateAndPrepareTriggerResumeAsCaller runs full resume re-admission and
-// re-attribution under the approver in r.Context().
+// validateAndPrepareTriggerResumeAsCaller runs full resume re-admission under
+// the approver in r.Context(); caller re-attributes via reattributeTriggerRevision.
 func (s *Server) validateAndPrepareTriggerResumeAsCaller(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
 	tr *store.Trigger,
-) (store.TriggerFieldMask, *store.InitiatorAttribution, bool) {
+) (store.TriggerFieldMask, store.EffectCeiling, bool) {
 	ctx := r.Context()
 	var fields store.TriggerFieldMask
 	if tr.Status != store.TriggerStatusPaused {
 		ValidationError(w, "only paused triggers can be resumed", nil)
-		return fields, nil, false
+		return fields, store.EffectCeiling{}, false
 	}
 	var ep *store.WebhookEndpoint
 	if tr.SourceKind == store.TriggerSourceKindWebhook {
 		var ok bool
 		ep, ok = s.resolveTriggerWebhookSource(w, r, projectID, tr.SourceID)
 		if !ok {
-			return fields, nil, false
+			return fields, store.EffectCeiling{}, false
 		}
 	} else {
 		reg, hasReg := LookupTriggerSourceHub(tr.SourceKind)
 		if !hasReg || reg.Authoring == nil || reg.Authoring.AuthorizeResume == nil {
 			InternalError(w)
-			return fields, nil, false
+			return fields, store.EffectCeiling{}, false
 		}
 		if !reg.Authoring.AuthorizeResume(w, r, s, projectID, tr) {
-			return fields, nil, false
+			return fields, store.EffectCeiling{}, false
 		}
 	}
 	existingRules, rErr := triggerMatchRules(*tr)
 	if rErr != nil {
 		writeCorruptTriggerMatchRulesError(w)
-		return fields, nil, false
+		return fields, store.EffectCeiling{}, false
 	}
 	if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 		Types: tr.MatchTypes,
 		Rules: triggerRulesToSpecs(existingRules),
 	}, triggerMatchValidationOpts{}); !ok {
-		return fields, nil, false
+		return fields, store.EffectCeiling{}, false
 	}
 	if _, _, _, _, ok := s.writeAndValidateTriggerSubject(w, ctx, &TriggerSubjectSpec{
 		Dialect:        tr.SubjectDialect,
@@ -1516,23 +1525,23 @@ func (s *Server) validateAndPrepareTriggerResumeAsCaller(
 		Mode:           tr.SubjectMode,
 		CoalesceWindow: formatTriggerCoalesceWindow(tr.CoalesceWindowSeconds),
 	}, false); !ok {
-		return fields, nil, false
+		return fields, store.EffectCeiling{}, false
 	}
 	ceiling, prov, ok := s.triggerRevisionAuthorityCeiling(w, r, projectID, ActionUpdate)
 	if !ok {
-		return fields, nil, false
+		return fields, store.EffectCeiling{}, false
 	}
 	storedActions, actErr := triggerActions(*tr)
 	if actErr != nil {
 		writeCorruptTriggerActionsError(w)
-		return fields, nil, false
+		return fields, store.EffectCeiling{}, false
 	}
 	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, actionsHasType(storedActions, store.TriggerActionDispatchAgent), ceiling, prov) {
-		return fields, nil, false
+		return fields, store.EffectCeiling{}, false
 	}
 	normalizedActions, _, ok := s.authorizeStoredTriggerActions(w, r, projectID, tr.SourceKind, tr.SourceKind, ep, tr.MatchTypes, tr.SubjectMode, storedActions, ceiling, prov)
 	if !ok {
-		return fields, nil, false
+		return fields, store.EffectCeiling{}, false
 	}
 	fields = store.TriggerFieldMask{Status: true, Actions: true, ActionType: true, ActionPayload: true}
 	if tr.Notify != nil && (tr.Notify.AgentID != "" || tr.Notify.AgentName != "") {
@@ -1544,7 +1553,7 @@ func (s *Server) validateAndPrepareTriggerResumeAsCaller(
 		}
 		normalizedNotify, ok := s.authorizeTriggerNotifyAuthoring(w, r, projectID, tr.SourceKind, storedSpec)
 		if !ok {
-			return fields, nil, false
+			return fields, store.EffectCeiling{}, false
 		}
 		tr.Notify = normalizedNotify
 		fields.Notify = true
@@ -1555,9 +1564,5 @@ func (s *Server) validateAndPrepareTriggerResumeAsCaller(
 	tr.ActionsCorrupt = false
 	tr.ActionType = ""
 	tr.ActionPayload = ""
-	attr, ok := s.reattributeTriggerRevision(w, ctx, projectID, tr, existingRules, ceiling)
-	if !ok {
-		return fields, nil, false
-	}
-	return fields, &attr, true
+	return fields, ceiling, true
 }

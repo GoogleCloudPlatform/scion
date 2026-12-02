@@ -111,23 +111,23 @@ type triggerCanonicalAction struct {
 }
 
 type triggerCanonicalProjection struct {
-	Name                    string                    `json:"name"`
-	Description             string                    `json:"description"`
-	Status                  string                    `json:"status"`
-	SourceKind              string                    `json:"source_kind"`
-	SourceID                string                    `json:"source_id"`
-	MatchTypes              []string                  `json:"match_types"`
-	MatchRules              []triggerrule.Rule        `json:"match_rules"`
-	MatchForm               string                    `json:"match_form"`
-	SubjectDialect          string                    `json:"subject_dialect"`
-	SubjectRule             string                    `json:"subject_rule"`
-	SubjectMode             string                    `json:"subject_mode"`
-	CoalesceWindowSeconds   int                       `json:"coalesce_window_seconds"`
-	Actions                 []triggerCanonicalAction  `json:"actions"`
+	Name                    string                     `json:"name"`
+	Description             string                     `json:"description"`
+	Status                  string                     `json:"status"`
+	SourceKind              string                     `json:"source_kind"`
+	SourceID                string                     `json:"source_id"`
+	MatchTypes              []string                   `json:"match_types"`
+	MatchRules              []triggerrule.Rule         `json:"match_rules"`
+	MatchForm               string                     `json:"match_form"`
+	SubjectDialect          string                     `json:"subject_dialect"`
+	SubjectRule             string                     `json:"subject_rule"`
+	SubjectMode             string                     `json:"subject_mode"`
+	CoalesceWindowSeconds   int                        `json:"coalesce_window_seconds"`
+	Actions                 []triggerCanonicalAction   `json:"actions"`
 	Notify                  *store.TriggerNotifyPolicy `json:"notify,omitempty"`
-	MaxFiresPerMinute       int                       `json:"max_fires_per_minute"`
-	MaxConcurrentDispatches int                       `json:"max_concurrent_dispatches"`
-	AuthorizationRevision   int                       `json:"authorization_revision"`
+	MaxFiresPerMinute       int                        `json:"max_fires_per_minute"`
+	MaxConcurrentDispatches int                        `json:"max_concurrent_dispatches"`
+	AuthorizationRevision   int                        `json:"authorization_revision"`
 }
 
 // computeTriggerTargetDigest computes the canonical SHA-256 projection digest
