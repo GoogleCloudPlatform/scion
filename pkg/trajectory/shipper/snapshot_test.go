@@ -1472,3 +1472,94 @@ func TestSnapshotGap_ReleasesInProgressTempFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, entries, "gapped entry's temp file must be removed from tmp/")
 }
+
+func TestSnapshotResume_HashCacheHitMissAndEviction(t *testing.T) {
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/cache.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	var rows []string
+	for i := 0; i < 60; i++ {
+		rows = append(rows, strings.Repeat("hash-cache-payload-", 20))
+	}
+	createTestSQLiteDB(t, dbPath, rows, false)
+
+	var hashCalls atomic.Int32
+	origHash := hashFileSHA256Fn
+	hashFileSHA256Fn = func(f *os.File) (string, int64, error) {
+		hashCalls.Add(1)
+		return origHash(f)
+	}
+	t.Cleanup(func() { hashFileSHA256Fn = origHash })
+
+	up := newRecordingUploader(nil)
+	cfg := Config{
+		HomeDir:          home,
+		RunID:            "run-hash-cache",
+		Harness:          "antigravity",
+		BackfillExisting: true,
+		MaxSegmentBytes:  4096,
+		MaxRoundBytes:    4096, // 1 chunk per round so multiple resume rounds occur
+		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
+	}
+	s, err := New(cfg)
+	require.NoError(t, err)
+
+	// Round 1: produces snapshot (hashes once) and ships chunk 0.
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r1.SegmentsShipped)
+	assert.Equal(t, int32(1), hashCalls.Load(), "initial snapshot production must hash once")
+
+	st1, _, err := LoadState(home)
+	require.NoError(t, err)
+	require.NotNil(t, st1.Artifacts[rel].SnapshotInProgress)
+	tmpName := st1.Artifacts[rel].SnapshotInProgress.TempName
+
+	// Round 2 (same Shipper): resumes via cache without re-hashing.
+	r2, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r2.SegmentsShipped)
+	assert.Equal(t, int32(1), hashCalls.Load(), "same-process resume must hit hash cache")
+
+	// Round 3 (fresh Shipper simulating process restart): cache miss -> hashes once.
+	sRestart, err := New(cfg)
+	require.NoError(t, err)
+	r3, err := sRestart.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r3.SegmentsShipped)
+	assert.Equal(t, int32(2), hashCalls.Load(), "first resume after restart must verify hash once")
+
+	// Round 4 (same restarted Shipper): cache hit -> no re-hash.
+	r4, err := sRestart.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	require.Equal(t, 1, r4.SegmentsShipped)
+	assert.Equal(t, int32(2), hashCalls.Load(), "subsequent resume after restart must hit hash cache")
+
+	// Corrupt temp file in-place with same size and bumped mtime: cache must
+	// miss, re-hash, detect mismatch, and abandon the generation.
+	tmpPath := filepath.Join(TmpDir(home), tmpName)
+	data, err := os.ReadFile(tmpPath)
+	require.NoError(t, err)
+	data[0] ^= 0xff
+	require.NoError(t, os.WriteFile(tmpPath, data, 0o600))
+	bumpedTime := time.Now().Add(2 * time.Second)
+	require.NoError(t, os.Chtimes(tmpPath, bumpedTime, bumpedTime))
+
+	// Allow remaining chunks to finish in one round after fresh snapshot.
+	sRestart.cfg.MaxRoundBytes = 1024 * 1024
+	r5, err := sRestart.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Equal(t, 1, r5.GenerationBumps, "corrupted temp file must miss cache and abandon generation")
+	assert.GreaterOrEqual(t, hashCalls.Load(), int32(4), "must re-hash corrupted temp file and hash fresh snapshot")
+
+	stFinal, _, err := LoadState(home)
+	require.NoError(t, err)
+	assert.Nil(t, stFinal.Artifacts[rel].SnapshotInProgress)
+
+	sRestart.mu.RLock()
+	cacheLen := len(sRestart.snapshotHashCache)
+	sRestart.mu.RUnlock()
+	assert.Equal(t, 0, cacheLen, "completed snapshot must evict its hash cache entry")
+}
