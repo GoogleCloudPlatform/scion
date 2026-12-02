@@ -298,7 +298,7 @@ func TestListHeldDeletionAgents_IncludesCrashExpiredDeletingCapturePending(t *te
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 
-	listed, err := cs.ListHeldDeletionAgents(ctx, time.Now().UTC(), 10)
+	listed, err := cs.ListHeldDeletionAgents(ctx, time.Now().UTC(), nil, 10)
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	assert.Equal(t, agID, listed[0].ID)
@@ -360,7 +360,22 @@ func TestListHeldDeletionAgents_IncludesSoftDeletedPurgeHeldAndRespectsNextRetry
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 
-	listed, err := cs.ListHeldDeletionAgents(ctx, now, 10)
+	// With softDeleteCutoff == nil (purging disabled), soft-deleted rows are excluded.
+	listedDisabled, err := cs.ListHeldDeletionAgents(ctx, now, nil, 10)
+	require.NoError(t, err)
+	assert.Empty(t, listedDisabled, "soft-deleted rows must be excluded when softDeleteCutoff is nil")
+
+	// With softDeleteCutoff earlier than deletedAt (within raised retention window),
+	// soft-deleted rows are excluded.
+	earlierCutoff := deletedAt.Add(-time.Hour)
+	listedWithinWindow, err := cs.ListHeldDeletionAgents(ctx, now, &earlierCutoff, 10)
+	require.NoError(t, err)
+	assert.Empty(t, listedWithinWindow, "soft-deleted rows within the retention window must be excluded")
+
+	// With softDeleteCutoff past deletedAt, due and crash-expired soft-deleted
+	// held rows are returned while future-backoff rows remain excluded.
+	cutoff := now.Add(-time.Hour)
+	listed, err := cs.ListHeldDeletionAgents(ctx, now, &cutoff, 10)
 	require.NoError(t, err)
 	gotIDs := make([]string, 0, len(listed))
 	for _, a := range listed {
@@ -369,7 +384,7 @@ func TestListHeldDeletionAgents_IncludesSoftDeletedPurgeHeldAndRespectsNextRetry
 	assert.ElementsMatch(t, []string{dueID, expiredID}, gotIDs, "due and crash-expired soft-deleted held rows must be returned, future-backoff row excluded")
 
 	// Once readyBefore passes futureAt, futureID is included too.
-	listedLater, err := cs.ListHeldDeletionAgents(ctx, futureAt.Add(time.Second), 10)
+	listedLater, err := cs.ListHeldDeletionAgents(ctx, futureAt.Add(time.Second), &cutoff, 10)
 	require.NoError(t, err)
 	laterIDs := make([]string, 0, len(listedLater))
 	for _, a := range listedLater {

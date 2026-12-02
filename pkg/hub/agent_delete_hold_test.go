@@ -2409,3 +2409,176 @@ func TestAgentDeleteHold_10611_SweeperUnreachableDoesNotDowngradeLivePurgeClaim(
 	require.NotNil(t, after.DeletionLeaseAt, "live purge claim lease must remain set")
 	assert.Equal(t, liveLease, after.DeletionLeaseAt.UTC())
 }
+
+// TestAgentDeleteHold_10611_PurgeHeldRetentionZeroDoesNotStarveLiveHeld verifies
+// that when SoftDeleteRetention <= 0, a full batch of due purge-held soft-deleted
+// rows sorted ahead of a live held row does not starve the live row: after a
+// single runDeletionHoldRetryTick, the live held row's delete is dispatched and
+// completed while the purge-held rows remain untouched.
+func TestAgentDeleteHold_10611_PurgeHeldRetentionZeroDoesNotStarveLiveHeld(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	srv.config.SoftDeleteRetention = 0
+	ctx := context.Background()
+
+	origBatchLimit := deletionHoldRetryBatchLimit
+	deletionHoldRetryBatchLimit = 5
+	t.Cleanup(func() { deletionHoldRetryBatchLimit = origBatchLimit })
+
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	origClock := deleteClock
+	deleteClock = func() time.Time { return t0 }
+	t.Cleanup(func() { deleteClock = origClock })
+
+	proj, liveAg := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
+
+	// Seed deletionHoldRetryBatchLimit purge-held soft-deleted rows due at t0-1h
+	// (earlier than the live row's t0-1m so they would fill the entire batch if
+	// included by ListHeldDeletionAgents).
+	purgeDeletedAt := t0.Add(-2 * time.Hour)
+	purgeDue := t0.Add(-time.Hour)
+	purgeIDs := make([]string, 0, deletionHoldRetryBatchLimit)
+	for i := 0; i < deletionHoldRetryBatchLimit; i++ {
+		id := api.NewUUID()
+		purgeIDs = append(purgeIDs, id)
+		require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+			ID:              id,
+			Slug:            "purge-held-" + id[:8],
+			Name:            "purge-held",
+			ProjectID:       proj.ID,
+			RuntimeBrokerID: liveAg.RuntimeBrokerID,
+			RunID:           "run-" + id[:8],
+			Phase:           string(state.PhaseStopped),
+			OwnerID:         DevUserID,
+			CreatedBy:       DevUserID,
+			Template:        "developer",
+		}))
+		_, err := st.SetAgentRunID(ctx, id, "run-"+id[:8], nil)
+		require.NoError(t, err)
+		n, err := st.UpdateAgentDeletion(ctx, id, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+			DeletedAt:   &purgeDeletedAt,
+			State:       &held,
+			Code:        &code,
+			NextRetryAt: &purgeDue,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+	}
+
+	// Put the live agent into held state due at t0-1m.
+	liveDue := t0.Add(-time.Minute)
+	n, err := st.UpdateAgentDeletion(ctx, liveAg.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		State:       &held,
+		Code:        &code,
+		NextRetryAt: &liveDue,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	disp.deleteErr = nil
+	srv.runDeletionHoldRetryTick(ctx)
+
+	assert.Equal(t, 1, disp.deleteCalls, "exactly the live held row must be dispatched on a single tick")
+	_, err = st.GetAgent(ctx, liveAg.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "live held row must be deleted after one retry tick")
+
+	for _, id := range purgeIDs {
+		row, err := st.GetAgent(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeletionStateHeld, row.DeletionState)
+		assert.False(t, row.DeletedAt.IsZero())
+	}
+}
+
+// TestAgentDeleteHold_10611_PurgeHeldWithinRaisedRetentionDoesNotStarveLiveHeld
+// verifies that when SoftDeleteRetention is raised so existing purge-held
+// soft-deleted rows fall back inside the retention window, a full batch of those
+// rows does not starve live held deletes on runDeletionHoldRetryTick, and once
+// the raised retention window elapses, the purge-held rows are retried and purged.
+func TestAgentDeleteHold_10611_PurgeHeldWithinRaisedRetentionDoesNotStarveLiveHeld(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	srv.config.SoftDeleteRetention = 4 * time.Hour
+	ctx := context.Background()
+
+	origBatchLimit := deletionHoldRetryBatchLimit
+	deletionHoldRetryBatchLimit = 5
+	t.Cleanup(func() { deletionHoldRetryBatchLimit = origBatchLimit })
+
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	curNow := t0
+	origClock := deleteClock
+	deleteClock = func() time.Time { return curNow }
+	t.Cleanup(func() { deleteClock = origClock })
+
+	proj, liveAg := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
+
+	// Seed deletionHoldRetryBatchLimit purge-held soft-deleted rows whose
+	// deleted_at (t0-2h) is within the raised 4h retention window and whose
+	// next_retry_at (t0-1h) sorts ahead of the live row's t0-1m.
+	purgeDeletedAt := t0.Add(-2 * time.Hour)
+	purgeDue := t0.Add(-time.Hour)
+	purgeIDs := make([]string, 0, deletionHoldRetryBatchLimit)
+	for i := 0; i < deletionHoldRetryBatchLimit; i++ {
+		id := api.NewUUID()
+		purgeIDs = append(purgeIDs, id)
+		require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+			ID:              id,
+			Slug:            "purge-window-" + id[:8],
+			Name:            "purge-window",
+			ProjectID:       proj.ID,
+			RuntimeBrokerID: liveAg.RuntimeBrokerID,
+			RunID:           "run-" + id[:8],
+			Phase:           string(state.PhaseStopped),
+			OwnerID:         DevUserID,
+			CreatedBy:       DevUserID,
+			Template:        "developer",
+		}))
+		_, err := st.SetAgentRunID(ctx, id, "run-"+id[:8], nil)
+		require.NoError(t, err)
+		n, err := st.UpdateAgentDeletion(ctx, id, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+			DeletedAt:   &purgeDeletedAt,
+			State:       &held,
+			Code:        &code,
+			NextRetryAt: &purgeDue,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+	}
+
+	// Put the live agent into held state due at t0-1m.
+	liveDue := t0.Add(-time.Minute)
+	n, err := st.UpdateAgentDeletion(ctx, liveAg.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		State:       &held,
+		Code:        &code,
+		NextRetryAt: &liveDue,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	disp.deleteErr = nil
+	srv.runDeletionHoldRetryTick(ctx)
+
+	assert.Equal(t, 1, disp.deleteCalls, "only the live held row must be dispatched while purge-held rows are inside raised retention")
+	_, err = st.GetAgent(ctx, liveAg.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "live held row must be deleted after one retry tick")
+
+	for _, id := range purgeIDs {
+		row, err := st.GetAgent(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeletionStateHeld, row.DeletionState)
+		assert.False(t, row.DeletedAt.IsZero())
+	}
+
+	// Once the raised 4h retention window elapses (t0 + 3h -> deleted 5h ago),
+	// the purge-held rows become eligible again and are purged on the next tick.
+	curNow = t0.Add(3 * time.Hour)
+	srv.runDeletionHoldRetryTick(ctx)
+	assert.Equal(t, 1+deletionHoldRetryBatchLimit, disp.deleteCalls, "purge-held rows must dispatch once past the raised retention window")
+	for _, id := range purgeIDs {
+		_, err := st.GetAgent(ctx, id)
+		assert.ErrorIs(t, err, store.ErrNotFound, "purge-held row %s must be purged after retention window elapses", id)
+	}
+}

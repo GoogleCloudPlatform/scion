@@ -37,18 +37,18 @@ import (
 
 const (
 	deletionHoldRetryJobName          = "deletion-hold-retry"
-	deletionHoldRetryBatchLimit       = 50
 	mutationTypeTrajForceDelete       = "agent_trajectory_force_delete"
 	defaultForceDeleteHoldReason      = "force_delete_custody_hold"
 	captureHoldUnsupportedByBrokerMsg = "Runtime broker does not support trajectory capture custody hold (captureHold); upgrade the broker or force-delete with project.trajectory.force_delete permission"
 )
 
-// Backoff bounds and worker concurrency for held-delete retries (1m exponential
-// up to 1h). Variables so tests can inspect or adjust them.
+// Backoff bounds, batch limit, and worker concurrency for held-delete retries
+// (1m exponential up to 1h). Variables so tests can inspect or adjust them.
 var (
-	deletionHoldBackoffBase  = 1 * time.Minute
-	deletionHoldBackoffMax   = 1 * time.Hour
-	deletionHoldRetryWorkers = 5
+	deletionHoldBackoffBase     = 1 * time.Minute
+	deletionHoldBackoffMax      = 1 * time.Hour
+	deletionHoldRetryBatchLimit = 50
+	deletionHoldRetryWorkers    = 5
 )
 
 // captureHoldKey marks a delete dispatch context as requesting a P6.2 custody
@@ -515,7 +515,12 @@ func (s *Server) deletionHoldRetryHandler() func(context.Context) {
 // times out.
 func (s *Server) runDeletionHoldRetryTick(ctx context.Context) {
 	now := deleteClock()
-	agents, err := s.store.ListHeldDeletionAgents(ctx, now, deletionHoldRetryBatchLimit)
+	var softDeleteCutoff *time.Time
+	if retention, _ := s.softDeleteSettings(); retention > 0 {
+		cutoff := now.Add(-retention)
+		softDeleteCutoff = &cutoff
+	}
+	agents, err := s.store.ListHeldDeletionAgents(ctx, now, softDeleteCutoff, deletionHoldRetryBatchLimit)
 	if err != nil {
 		s.agentLifecycleLog.Warn("deletion-hold-retry: failed to list held agents", "error", err)
 		return
