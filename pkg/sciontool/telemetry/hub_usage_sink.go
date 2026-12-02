@@ -318,8 +318,18 @@ func (s *HubUsageSink) sendGroup(
 		}
 	}
 	seq := maxSeq
-	if epoch != "" && epoch == ledgerEpoch && ledgerSeq > seq {
-		seq = ledgerSeq
+	var groupRelocUndelivered, groupRelocHubCount int64
+	if epoch != "" && epoch == ledgerEpoch {
+		if ledgerSeq > seq {
+			seq = ledgerSeq
+		}
+		// Only report the agent's current relocated gauge on current-epoch
+		// groups (and heartbeats). Old-epoch batches (such as relink drains
+		// from parked units) touch historical meter_health rows that would
+		// otherwise retain stale non-zero gauges after the parked backlog
+		// drains.
+		groupRelocUndelivered = relocUndelivered
+		groupRelocHubCount = relocHubCount
 	}
 
 	// Derive DirectOTelSuppressed strictly from the per-event stamp recorded at
@@ -337,8 +347,8 @@ func (s *HubUsageSink) sendGroup(
 		SupportedSignals:     s.supportedSignals(),
 		DirectOTelSuppressed: directSuppressed,
 		SchemaDriftDetected:  s.schemaDriftDetected(),
-		RelocatedUndelivered: relocUndelivered,
-		RelocatedHubCount:    relocHubCount,
+		RelocatedUndelivered: groupRelocUndelivered,
+		RelocatedHubCount:    groupRelocHubCount,
 	}
 
 	// Proactive re-encoded size check (O2): encoding/json HTML-escaping or

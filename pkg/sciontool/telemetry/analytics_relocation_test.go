@@ -991,3 +991,86 @@ func TestRelocationPartialRenameFailureDoesNotLoseParkedEvents(t *testing.T) {
 		t.Fatalf("delivered IDs = %v, want %s and %s", gotIDs, ev1.EventID, ev2.EventID)
 	}
 }
+
+// TestHubUsageSink_RelocatedGaugeOnlyOnCurrentEpoch verifies that
+// relocated_undelivered and relocated_hub_count are sent only on current-epoch
+// groups and heartbeats, never on old-epoch batches (such as relink drains),
+// so old-epoch meter_health rows are not left with stale gauges.
+func TestHubUsageSink_RelocatedGaugeOnlyOnCurrentEpoch(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	evOld := mustAppend(t, o, draftFor("agent-A", "rid1:old", outboxTestTS), AppendWritten)
+	epochOld := evOld.ProducerEpoch
+
+	// Relocate to hub-B so hub-A's event is parked (RelocatedUndelivered=1, RelocatedHubCount=1)
+	// and the active outbox rotates to a new epoch.
+	if _, err := o.relocateToHub("hub-B"); err != nil {
+		t.Fatalf("relocateToHub: %v", err)
+	}
+	if err := o.EnsureRunEpoch("run-cur"); err != nil {
+		t.Fatalf("EnsureRunEpoch: %v", err)
+	}
+	l := ledger(t, o)
+	if l.Epoch == epochOld || l.RelocatedUndelivered != 1 || l.RelocatedHubCount != 1 {
+		t.Fatalf("unexpected ledger after relocation: %+v", l)
+	}
+
+	evCurDraft := draftFor("agent-B", "rid1:cur", outboxTestTS.Add(time.Second))
+	evCurDraft.RunID = "run-cur"
+	evCur := mustAppend(t, o, evCurDraft, AppendWritten)
+	if evCur.ProducerEpoch != l.Epoch {
+		t.Fatalf("current event epoch = %q, want %q", evCur.ProducerEpoch, l.Epoch)
+	}
+
+	var reqs []telemetrycontract.UsageIngestRequest
+	sink := NewHubUsageSink(o, HubUsageSinkConfig{
+		RunID: "run-cur",
+		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			reqs = append(reqs, req)
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		},
+	})
+
+	oldLine, err := telemetrycontract.Marshal(evOld)
+	if err != nil {
+		t.Fatalf("marshal old event: %v", err)
+	}
+	curLine, err := telemetrycontract.Marshal(evCur)
+	if err != nil {
+		t.Fatalf("marshal cur event: %v", err)
+	}
+
+	if _, err := sink.SendBatch(context.Background(), [][]byte{oldLine, curLine}); err != nil {
+		t.Fatalf("SendBatch: %v", err)
+	}
+	if err := sink.SendHeartbeat(context.Background(), ""); err != nil {
+		t.Fatalf("SendHeartbeat: %v", err)
+	}
+
+	if len(reqs) != 3 {
+		t.Fatalf("got %d requests, want 3 (old-epoch batch, current-epoch batch, heartbeat)", len(reqs))
+	}
+	if reqs[0].ProducerEpoch != epochOld {
+		t.Fatalf("req[0].ProducerEpoch = %q, want %q", reqs[0].ProducerEpoch, epochOld)
+	}
+	if reqs[0].RelocatedUndelivered != 0 || reqs[0].RelocatedHubCount != 0 {
+		t.Errorf("old-epoch batch carried relocated gauge (%d, %d); want (0, 0)",
+			reqs[0].RelocatedUndelivered, reqs[0].RelocatedHubCount)
+	}
+	if reqs[1].ProducerEpoch != l.Epoch {
+		t.Fatalf("req[1].ProducerEpoch = %q, want %q", reqs[1].ProducerEpoch, l.Epoch)
+	}
+	if reqs[1].RelocatedUndelivered != 1 || reqs[1].RelocatedHubCount != 1 {
+		t.Errorf("current-epoch batch relocated gauge = (%d, %d); want (1, 1)",
+			reqs[1].RelocatedUndelivered, reqs[1].RelocatedHubCount)
+	}
+	if reqs[2].ProducerEpoch != l.Epoch || len(reqs[2].Events) != 0 {
+		t.Fatalf("req[2] not current-epoch heartbeat: epoch=%q events=%d", reqs[2].ProducerEpoch, len(reqs[2].Events))
+	}
+	if reqs[2].RelocatedUndelivered != 1 || reqs[2].RelocatedHubCount != 1 {
+		t.Errorf("heartbeat relocated gauge = (%d, %d); want (1, 1)",
+			reqs[2].RelocatedUndelivered, reqs[2].RelocatedHubCount)
+	}
+}
