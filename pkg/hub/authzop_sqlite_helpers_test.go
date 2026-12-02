@@ -105,6 +105,8 @@ type idFixtures struct {
 	brokerEnvKey            string
 	brokerSecretKey         string
 	githubInstallationID    string
+	jiraASA                 string
+	jiraASADel              string
 	roleDefinition          string
 	roleDefinitionDel       string
 	roleDefinitionDup       string
@@ -931,6 +933,27 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	require.True(t, srv.experimentEnabled(experiments.Triggers))
 	require.True(t, srv.experimentEnabled(experiments.TokenomicsUsageLedger))
 	require.True(t, srv.experimentEnabled(experiments.TokenomicsTokenBudgets))
+
+	// Seed Jira Atlassian service accounts for PUT/verify and DELETE probes.
+	jiraASARow := &store.JiraServiceAccount{
+		Name:        "live-inventory-jira-asa",
+		ClientID:    "live-inventory-cid",
+		AccountID:   "712020:live-inventory-asa-1",
+		DisplayName: "Live Inventory ASA",
+		Status:      store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, jiraASARow))
+	f.jiraASA = jiraASARow.ID
+
+	jiraASADelRow := &store.JiraServiceAccount{
+		Name:        "live-inventory-jira-asa-del",
+		ClientID:    "live-inventory-cid-del",
+		AccountID:   "712020:live-inventory-asa-del",
+		DisplayName: "Live Inventory ASA Delete",
+		Status:      store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, jiraASADelRow))
+	f.jiraASADel = jiraASADelRow.ID
 	srv.reconcileTokenBudgets(ctx)
 	projDef, err := s.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerProjectDay)
 	require.NoError(t, err)
@@ -1261,6 +1284,9 @@ func opPatternOverrides(f idFixtures) map[overrideKey]map[string]string {
 		// Webhook endpoint and trigger deletes use disposable twins.
 		{"webhookendpoint.delete", "/api/v1/projects/{projectId}/webhook-endpoints/{id}"}: {"projectId": f.project, "id": f.webhookEndpointDel},
 		{"trigger.delete", "/api/v1/projects/{projectId}/triggers/{id}"}:                  {"projectId": f.project, "id": f.triggerDel},
+
+		// Jira ASA delete uses its disposable twin so PUT/verify keep their fixture row.
+		{"hub.jira.asa.delete", "/api/v1/jira/service-accounts/{id}"}: {"id": f.jiraASADel},
 	}
 }
 
@@ -1298,6 +1324,10 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/test-identities/{id}/token":          {"id": f.testIdentity},
 		"/api/v1/test-identities/{id}/web-login-code": {"id": f.testIdentity},
 		"/api/v1/test-identity-delegations/{id}":      {"id": f.testIdentityDelegation},
+
+		// --- Jira ASA pool family ---
+		"/api/v1/jira/service-accounts/{id}":        {"id": f.jiraASA},
+		"/api/v1/jira/service-accounts/{id}/verify": {"id": f.jiraASA},
 
 		// --- agent family ---
 		"/api/v1/agents/{id}":                                                  {"id": f.agent},

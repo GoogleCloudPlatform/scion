@@ -392,6 +392,11 @@
 - [hub.jira.read](#hubjiraread) — Read Jira Cloud site configuration and readiness (404 when hub.jira_integration is off)
 - [hub.jira.update](#hubjiraupdate) — Update Jira Cloud site configuration (interactive session only; 404 when hub.jira_integration is off)
 - [hub.jira.webhook.rotate](#hubjirawebhookrotate) — Rotate the Jira Cloud webhook signing secret (returns the new secret once; interactive session only; 404 when hub.jira_integration is off)
+- [hub.jira.asa.list](#hubjiraasalist) — List Hub-pool Jira Atlassian service accounts without returning secrets (404 when hub.jira_integration is off)
+- [hub.jira.asa.create](#hubjiraasacreate) — Register a Hub-pool Jira Atlassian service account after verifying OAuth credentials (interactive session only; 404 when hub.jira_integration is off)
+- [hub.jira.asa.update](#hubjiraasaupdate) — Update a Hub-pool Jira Atlassian service account name or rotate credentials (interactive session only; 404 when hub.jira_integration is off)
+- [hub.jira.asa.delete](#hubjiraasadelete) — Delete a Hub-pool Jira Atlassian service account and its hub-scoped secrets (interactive session only; 404 when hub.jira_integration is off)
+- [hub.jira.asa.verify](#hubjiraasaverify) — Re-verify a Hub-pool Jira Atlassian service account against Atlassian OAuth, Jira myself, and Rovo MCP (interactive session only; 404 when hub.jira_integration is off)
 - [quota.read](#quotaread) — Read limit definitions, entitlements, and usage. The route guard checks quota.read on the hub-scoped quota target
 - [quota.create](#quotacreate) — Create limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:create
 - [quota.update](#quotaupdate) — Update limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:update
@@ -14946,6 +14951,179 @@
 
 - `pkg/hub:TestJiraAPI_MutatingRoutesSessionOnly`
 - `pkg/hub:TestJiraAPI_RotateWebhookSecret`
+
+---
+
+## hub.jira.asa.list
+
+**Domain:** hub
+
+**Description:** List Hub-pool Jira Atlassian service accounts without returning secrets (404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/jira/service-accounts` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `hub.jira.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestJiraASAAPI_CRUDAndVerify`
+
+---
+
+## hub.jira.asa.create
+
+**Domain:** hub
+
+**Description:** Register a Hub-pool Jira Atlassian service account after verifying OAuth credentials (interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/jira/service-accounts` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.jira.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `create-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestJiraASAAPI_MutatingRoutesSessionOnly`
+- `pkg/hub:TestJiraASAAPI_CRUDAndVerify`
+
+---
+
+## hub.jira.asa.update
+
+**Domain:** hub
+
+**Description:** Update a Hub-pool Jira Atlassian service account name or rotate credentials (interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/jira/service-accounts/{id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.jira.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestJiraASAAPI_MutatingRoutesSessionOnly`
+- `pkg/hub:TestJiraASAAPI_CRUDAndVerify`
+
+---
+
+## hub.jira.asa.delete
+
+**Domain:** hub
+
+**Description:** Delete a Hub-pool Jira Atlassian service account and its hub-scoped secrets (interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/jira/service-accounts/{id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.jira.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `delete-resource`
+
+### Audit
+
+- **Event Type:** `jira.service_account.delete`
+- **Context Fields:** actor_id
+- **Before Fields:** asa_id, asa_name
+- **Atomic:** No
+- **Non-Atomic Justification:** ASA row deletion in the store and hub-scoped internal secret removal in the secret backend span two stores; structured audit log is emitted on completion
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestJiraASAAPI_MutatingRoutesSessionOnly`
+- `pkg/hub:TestJiraASAAPI_CRUDAndVerify`
+
+---
+
+## hub.jira.asa.verify
+
+**Domain:** hub
+
+**Description:** Re-verify a Hub-pool Jira Atlassian service account against Atlassian OAuth, Jira myself, and Rovo MCP (interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/jira/service-accounts/{id}/verify` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.jira.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestJiraASAAPI_MutatingRoutesSessionOnly`
+- `pkg/hub:TestJiraASAAPI_CRUDAndVerify`
 
 ---
 

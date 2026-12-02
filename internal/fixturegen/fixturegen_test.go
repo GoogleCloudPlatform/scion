@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 132
+const expectedTableCount = 133
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -254,6 +254,11 @@ func TestFixtureLoadable(t *testing.T) {
 	ep, err := composite.GetWebhookEndpoint(ctx, webhookEndpointID)
 	require.NoError(t, err, "webhook_endpoints fixture row must be readable via TriggerStore")
 	assert.Equal(t, "fixture-webhook", ep.Name)
+
+	jiraSA, err := composite.GetJiraServiceAccount(ctx, "9d000000-0000-0000-0000-000000000001")
+	require.NoError(t, err, "jira_service_accounts fixture row must be readable via JiraServiceAccountStore")
+	assert.Equal(t, "eng-agents", jiraSA.Name)
+	assert.Equal(t, store.JiraASAStateOK, jiraSA.Status.State)
 
 	tr, err := composite.GetTrigger(ctx, triggerID)
 	require.NoError(t, err, "triggers fixture row must be readable via TriggerStore")

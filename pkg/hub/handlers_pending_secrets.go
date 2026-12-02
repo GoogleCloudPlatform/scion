@@ -202,6 +202,9 @@ func (s *Server) agentWritePendingUserSecret(w http.ResponseWriter, r *http.Requ
 	if rejectWebhookEndpointReservedSecretWrite(w, key) {
 		return
 	}
+	if rejectJiraReservedSecretWrite(w, key) {
+		return
+	}
 
 	refused := &store.PendingSecret{
 		Key:          key,
@@ -573,6 +576,9 @@ func (s *Server) approvePendingSecret(w http.ResponseWriter, r *http.Request, ow
 		return
 	}
 	if rejectWebhookEndpointReservedSecretWrite(w, p.Key) {
+		return
+	}
+	if rejectJiraReservedSecretWrite(w, p.Key) {
 		return
 	}
 

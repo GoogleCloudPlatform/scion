@@ -49,6 +49,7 @@ type HookStore struct {
 	OnCreateAgentDelegatedCredential             func(ctx context.Context, cred *store.AgentDelegatedCredential) error
 	OnCreateAgentDelegationGrant                 func(ctx context.Context, grant *store.AgentDelegationGrant) error
 	OnCreateFederatedUser                        func(ctx context.Context, user *store.User) error
+	OnCreateJiraServiceAccount                   func(ctx context.Context, sa *store.JiraServiceAccount) error
 	OnCreateMessage                              func(ctx context.Context, msg *store.Message) error
 	OnCreateMutationAudit                        func(ctx context.Context, r *store.MutationAuditRecord) error
 	OnCreateNotification                         func(ctx context.Context, notif *store.Notification) error
@@ -61,7 +62,9 @@ type HookStore struct {
 	OnDeactivateAgentServiceAccountAssigns       func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
 	OnDeactivateDelegationEdgesForDelegate       func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
 	OnDeleteAgent                                func(ctx context.Context, id string) error
+	OnDeleteJiraServiceAccount                   func(ctx context.Context, id string) error
 	OnDeleteUser                                 func(ctx context.Context, id string) error
+	OnUpdateJiraServiceAccount                   func(ctx context.Context, sa *store.JiraServiceAccount, expectedUpdated time.Time) error
 	OnEnsureParticipant                          func(ctx context.Context, p *store.ConversationParticipant) error
 	OnFinalizeAgentDeletion                      func(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error)
 	OnGetActiveAgentServiceAccountAssignments    func(ctx context.Context, agentID string) ([]store.AgentServiceAccountAssignment, error)
@@ -927,4 +930,25 @@ func (h *HookStore) UpsertHubSetting(ctx context.Context, section string, value 
 		return h.OnUpsertHubSetting(ctx, section, value, updatedBy, expectedRevision, origin)
 	}
 	return h.Store.UpsertHubSetting(ctx, section, value, updatedBy, expectedRevision, origin)
+}
+
+func (h *HookStore) CreateJiraServiceAccount(ctx context.Context, sa *store.JiraServiceAccount) error {
+	if h.OnCreateJiraServiceAccount != nil && h.Fault.Active() {
+		return h.OnCreateJiraServiceAccount(ctx, sa)
+	}
+	return h.Store.CreateJiraServiceAccount(ctx, sa)
+}
+
+func (h *HookStore) UpdateJiraServiceAccount(ctx context.Context, sa *store.JiraServiceAccount, expectedUpdated time.Time) error {
+	if h.OnUpdateJiraServiceAccount != nil && h.Fault.Active() {
+		return h.OnUpdateJiraServiceAccount(ctx, sa, expectedUpdated)
+	}
+	return h.Store.UpdateJiraServiceAccount(ctx, sa, expectedUpdated)
+}
+
+func (h *HookStore) DeleteJiraServiceAccount(ctx context.Context, id string) error {
+	if h.OnDeleteJiraServiceAccount != nil && h.Fault.Active() {
+		return h.OnDeleteJiraServiceAccount(ctx, id)
+	}
+	return h.Store.DeleteJiraServiceAccount(ctx, id)
 }

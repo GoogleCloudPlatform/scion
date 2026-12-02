@@ -48,3 +48,57 @@ export interface JiraWebhookSecretRotateResponse {
   secret: string;
   previous_secret_expires_at?: string;
 }
+
+export type JiraServiceAccountState = 'ok' | 'auth_failed' | 'unverified';
+
+export interface JiraServiceAccountStatus {
+  state: JiraServiceAccountState;
+  checked_at?: string;
+  last_error_code?: string;
+  mcp_ok?: boolean | null;
+  mcp_read_ok?: boolean | null;
+  mcp_error_code?: string;
+}
+
+export interface JiraServiceAccount {
+  id: string;
+  name: string;
+  client_id: string;
+  account_id: string;
+  display_name: string;
+  granted_scopes: string[];
+  mcp_key_present: boolean;
+  mcp_read_key_present: boolean;
+  mcp_key_set_at?: string | null;
+  mcp_read_key_set_at?: string | null;
+  status: JiraServiceAccountStatus;
+  assigned_project_count: number;
+  assigned_projects: string[];
+  created_by?: string;
+  created: string;
+  updated: string;
+}
+
+export interface JiraServiceAccountListResponse {
+  service_accounts: JiraServiceAccount[];
+  total: number;
+}
+
+export interface JiraServiceAccountCreateRequest {
+  name: string;
+  client_id: string;
+  client_secret: string;
+  mcp_api_key?: string;
+  mcp_read_api_key?: string;
+}
+
+export interface JiraServiceAccountUpdateRequest {
+  name?: string;
+  client_id?: string;
+  client_secret?: string;
+  mcp_api_key?: string;
+  mcp_read_api_key?: string;
+  clear_mcp_api_key?: boolean;
+  clear_mcp_read_api_key?: boolean;
+  updated?: string;
+}

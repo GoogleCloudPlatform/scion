@@ -734,6 +734,7 @@ var MutationClassifications = []MutationClassification{
 	// pkg/hub/hub_secrets.go — shared Hub-scoped secret persistence
 	// -----------------------------------------------------------------------
 	{File: "pkg/hub/hub_secrets.go", Function: "setHubSecret", Symbol: "UpsertSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Shared Hub-scoped secret persistence, called only from route-guarded chat integration and GitHub App admin paths", Scope: "pkg/hub/hub_secrets.go"}},
+	{File: "pkg/hub/jira_secrets.go", Function: "deleteJiraHubSecret", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub-scoped Jira ASA internal secret cleanup (fallback when no secretBackend is wired), called only from route-guarded hub.jira.update admin paths", Scope: "pkg/hub/jira_secrets.go"}},
 
 	// -----------------------------------------------------------------------
 	// pkg/hub/invite_service.go — invite code creation

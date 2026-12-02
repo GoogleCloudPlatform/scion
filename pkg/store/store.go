@@ -524,6 +524,9 @@ type Store interface {
 	// GitHub App Installation operations
 	GitHubInstallationStore
 
+	// Jira Atlassian Service Account pool operations (ptone/scion#10054)
+	JiraServiceAccountStore
+
 	// Message operations (Bidirectional Human-Agent Messaging)
 	MessageStore
 

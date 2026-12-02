@@ -141,6 +141,7 @@ type CompositeStore struct {
 	*TrajectoryHarvestStore
 	*UploadSessionStore
 	*ProjectGitSSHKeyStore
+	*JiraServiceAccountStore
 
 	client *ent.Client
 	inTx   bool // true when this CompositeStore wraps a transaction
@@ -329,6 +330,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.TrajectoryHarvestStore.inTx = true
 	txStore.UploadSessionStore.inTx = true
 	txStore.HubSettingStore.inTx = true
+	txStore.JiraServiceAccountStore.inTx = true
 	return txStore
 }
 
@@ -396,6 +398,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		TrajectoryHarvestStore:      NewTrajectoryHarvestStore(client),
 		UploadSessionStore:          NewUploadSessionStore(client),
 		ProjectGitSSHKeyStore:       NewProjectGitSSHKeyStore(client),
+		JiraServiceAccountStore:     NewJiraServiceAccountStore(client),
 		client:                      client,
 	}
 }

@@ -703,6 +703,24 @@ func Spec() []TableFixture {
 				"created_at":      baseTime, "updated_at": baseTime,
 			},
 		}},
+		{Table: "jira_service_accounts", Rows: []row{
+			{
+				"id":                   "9d000000-0000-0000-0000-000000000001",
+				"name":                 "eng-agents",
+				"client_id":            "fixture-oauth-client-id",
+				"account_id":           "712020:fixture-asa-account",
+				"display_name":         "Eng Agents Bot",
+				"granted_scopes":       `["read:jira-work","write:jira-work","read:jira-user"]`,
+				"mcp_key_present":      true,
+				"mcp_read_key_present": true,
+				"mcp_key_set_at":       baseTime,
+				"mcp_read_key_set_at":  baseTime,
+				"status":               `{"state":"ok","checked_at":"2026-01-15T10:00:00Z","mcp_ok":true,"mcp_read_ok":true}`,
+				"created_by":           userID,
+				"created":              baseTime,
+				"updated":              baseTime,
+			},
+		}},
 
 		// ---- Maintenance ----
 		{Table: "maintenance_operations", Rows: []row{

@@ -17,6 +17,8 @@ package hubclient
 import (
 	"context"
 	"errors"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
@@ -25,10 +27,11 @@ import (
 const (
 	jiraConfigPath              = "/api/v1/jira"
 	jiraWebhookSecretRotatePath = "/api/v1/jira/webhook-secret/rotate"
+	jiraServiceAccountsPath     = "/api/v1/jira/service-accounts"
 )
 
 // JiraService provides administrative operations on the Hub's Jira Cloud
-// site integration (ptone/scion#10054, Phase A1).
+// site integration and Atlassian service account pool (ptone/scion#10054).
 type JiraService interface {
 	// GetConfig retrieves the Hub's Jira Cloud site configuration and readiness
 	// (GET /api/v1/jira). Never returns secret values.
@@ -42,6 +45,26 @@ type JiraService interface {
 	// the previous secret valid for 24h, and returns the new secret once
 	// (POST /api/v1/jira/webhook-secret/rotate).
 	RotateWebhookSecret(ctx context.Context) (*JiraWebhookSecretRotateResponse, error)
+
+	// ListServiceAccounts lists all Hub-pool Atlassian service accounts
+	// (GET /api/v1/jira/service-accounts). Never returns secret values.
+	ListServiceAccounts(ctx context.Context) (*ListJiraServiceAccountsResponse, error)
+
+	// CreateServiceAccount registers a new Atlassian service account in the Hub
+	// pool after verifying its OAuth credentials (POST /api/v1/jira/service-accounts).
+	CreateServiceAccount(ctx context.Context, req *CreateJiraServiceAccountRequest) (*JiraServiceAccount, error)
+
+	// UpdateServiceAccount renames or rotates credentials for a Hub-pool
+	// Atlassian service account (PUT /api/v1/jira/service-accounts/{id}).
+	UpdateServiceAccount(ctx context.Context, id string, req *UpdateJiraServiceAccountRequest) (*JiraServiceAccount, error)
+
+	// DeleteServiceAccount removes a Hub-pool Atlassian service account and all
+	// of its hub-scoped internal secrets (DELETE /api/v1/jira/service-accounts/{id}).
+	DeleteServiceAccount(ctx context.Context, id string, opts *DeleteJiraServiceAccountOptions) error
+
+	// VerifyServiceAccount re-runs OAuth, Jira myself, and Rovo MCP probes for
+	// an Atlassian service account (POST /api/v1/jira/service-accounts/{id}/verify).
+	VerifyServiceAccount(ctx context.Context, id string) (*JiraServiceAccount, error)
 }
 
 type jiraService struct {
@@ -125,4 +148,136 @@ func (s *jiraService) RotateWebhookSecret(ctx context.Context) (*JiraWebhookSecr
 		return nil, err
 	}
 	return apiclient.DecodeRequired[JiraWebhookSecretRotateResponse](resp)
+}
+
+// JiraServiceAccountStatus reports the latest verification/health state of a
+// Hub-pool Atlassian service account.
+type JiraServiceAccountStatus struct {
+	State         string     `json:"state"`
+	CheckedAt     *time.Time `json:"checked_at,omitempty"`
+	LastErrorCode string     `json:"last_error_code,omitempty"`
+	MCPOK         *bool      `json:"mcp_ok,omitempty"`
+	MCPReadOK     *bool      `json:"mcp_read_ok,omitempty"`
+	MCPErrorCode  string     `json:"mcp_error_code,omitempty"`
+}
+
+// JiraServiceAccount is the response payload for an Atlassian service account
+// in the Hub pool. Secret values are never returned.
+type JiraServiceAccount struct {
+	ID                   string                   `json:"id"`
+	Name                 string                   `json:"name"`
+	ClientID             string                   `json:"client_id"`
+	AccountID            string                   `json:"account_id"`
+	DisplayName          string                   `json:"display_name"`
+	GrantedScopes        []string                 `json:"granted_scopes"`
+	MCPKeyPresent        bool                     `json:"mcp_key_present"`
+	MCPReadKeyPresent    bool                     `json:"mcp_read_key_present"`
+	MCPKeySetAt          *time.Time               `json:"mcp_key_set_at,omitempty"`
+	MCPReadKeySetAt      *time.Time               `json:"mcp_read_key_set_at,omitempty"`
+	Status               JiraServiceAccountStatus `json:"status"`
+	AssignedProjectCount int                      `json:"assigned_project_count"`
+	AssignedProjects     []string                 `json:"assigned_projects"`
+	CreatedBy            string                   `json:"created_by,omitempty"`
+	Created              time.Time                `json:"created"`
+	Updated              time.Time                `json:"updated"`
+}
+
+// ListJiraServiceAccountsResponse is the response payload for
+// GET /api/v1/jira/service-accounts.
+type ListJiraServiceAccountsResponse struct {
+	ServiceAccounts []JiraServiceAccount `json:"service_accounts"`
+	Total           int                  `json:"total"`
+}
+
+// CreateJiraServiceAccountRequest is the request body for
+// POST /api/v1/jira/service-accounts.
+type CreateJiraServiceAccountRequest struct {
+	Name          string `json:"name"`
+	ClientID      string `json:"client_id"`
+	ClientSecret  string `json:"client_secret"`
+	MCPAPIKey     string `json:"mcp_api_key,omitempty"`
+	MCPReadAPIKey string `json:"mcp_read_api_key,omitempty"`
+}
+
+// UpdateJiraServiceAccountRequest is the request body for
+// PUT /api/v1/jira/service-accounts/{id}. Only non-nil fields are serialized.
+type UpdateJiraServiceAccountRequest struct {
+	Name               *string    `json:"name,omitempty"`
+	ClientID           *string    `json:"client_id,omitempty"`
+	ClientSecret       *string    `json:"client_secret,omitempty"`
+	MCPAPIKey          *string    `json:"mcp_api_key,omitempty"`
+	MCPReadAPIKey      *string    `json:"mcp_read_api_key,omitempty"`
+	ClearMCPAPIKey     bool       `json:"clear_mcp_api_key,omitempty"`
+	ClearMCPReadAPIKey bool       `json:"clear_mcp_read_api_key,omitempty"`
+	Updated            *time.Time `json:"updated,omitempty"`
+}
+
+// DeleteJiraServiceAccountOptions controls optional query parameters on
+// DELETE /api/v1/jira/service-accounts/{id}.
+type DeleteJiraServiceAccountOptions struct {
+	Force bool
+}
+
+func (s *jiraService) ListServiceAccounts(ctx context.Context) (*ListJiraServiceAccountsResponse, error) {
+	resp, err := s.c.get(ctx, jiraServiceAccountsPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ListJiraServiceAccountsResponse](resp)
+}
+
+func (s *jiraService) CreateServiceAccount(ctx context.Context, req *CreateJiraServiceAccountRequest) (*JiraServiceAccount, error) {
+	if req == nil {
+		return nil, errors.New("create Jira Atlassian service account request is required")
+	}
+	resp, err := s.c.post(ctx, jiraServiceAccountsPath, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[JiraServiceAccount](resp)
+}
+
+func (s *jiraService) UpdateServiceAccount(ctx context.Context, id string, req *UpdateJiraServiceAccountRequest) (*JiraServiceAccount, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, errors.New("jira Atlassian service account id is required")
+	}
+	if req == nil {
+		return nil, errors.New("update Jira Atlassian service account request is required")
+	}
+	path := jiraServiceAccountsPath + "/" + url.PathEscape(id)
+	resp, err := s.c.put(ctx, path, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[JiraServiceAccount](resp)
+}
+
+func (s *jiraService) DeleteServiceAccount(ctx context.Context, id string, opts *DeleteJiraServiceAccountOptions) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("jira Atlassian service account id is required")
+	}
+	path := jiraServiceAccountsPath + "/" + url.PathEscape(id)
+	if opts != nil && opts.Force {
+		path += "?force=true"
+	}
+	resp, err := s.c.delete(ctx, path, nil)
+	if err != nil {
+		return err
+	}
+	return apiclient.CheckResponse(resp)
+}
+
+func (s *jiraService) VerifyServiceAccount(ctx context.Context, id string) (*JiraServiceAccount, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, errors.New("jira Atlassian service account id is required")
+	}
+	path := jiraServiceAccountsPath + "/" + url.PathEscape(id) + "/verify"
+	resp, err := s.c.post(ctx, path, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[JiraServiceAccount](resp)
 }

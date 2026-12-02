@@ -65,6 +65,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehookagentphase"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
@@ -2396,6 +2397,46 @@ func init() {
 	invitecodeDescID := invitecodeFields[0].Descriptor()
 	// invitecode.DefaultID holds the default value on creation for the id field.
 	invitecode.DefaultID = invitecodeDescID.Default.(func() uuid.UUID)
+	jiraserviceaccountFields := schema.JiraServiceAccount{}.Fields()
+	_ = jiraserviceaccountFields
+	// jiraserviceaccountDescName is the schema descriptor for name field.
+	jiraserviceaccountDescName := jiraserviceaccountFields[1].Descriptor()
+	// jiraserviceaccount.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	jiraserviceaccount.NameValidator = jiraserviceaccountDescName.Validators[0].(func(string) error)
+	// jiraserviceaccountDescClientID is the schema descriptor for client_id field.
+	jiraserviceaccountDescClientID := jiraserviceaccountFields[2].Descriptor()
+	// jiraserviceaccount.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	jiraserviceaccount.ClientIDValidator = jiraserviceaccountDescClientID.Validators[0].(func(string) error)
+	// jiraserviceaccountDescAccountID is the schema descriptor for account_id field.
+	jiraserviceaccountDescAccountID := jiraserviceaccountFields[3].Descriptor()
+	// jiraserviceaccount.AccountIDValidator is a validator for the "account_id" field. It is called by the builders before save.
+	jiraserviceaccount.AccountIDValidator = jiraserviceaccountDescAccountID.Validators[0].(func(string) error)
+	// jiraserviceaccountDescDisplayName is the schema descriptor for display_name field.
+	jiraserviceaccountDescDisplayName := jiraserviceaccountFields[4].Descriptor()
+	// jiraserviceaccount.DefaultDisplayName holds the default value on creation for the display_name field.
+	jiraserviceaccount.DefaultDisplayName = jiraserviceaccountDescDisplayName.Default.(string)
+	// jiraserviceaccountDescMcpKeyPresent is the schema descriptor for mcp_key_present field.
+	jiraserviceaccountDescMcpKeyPresent := jiraserviceaccountFields[6].Descriptor()
+	// jiraserviceaccount.DefaultMcpKeyPresent holds the default value on creation for the mcp_key_present field.
+	jiraserviceaccount.DefaultMcpKeyPresent = jiraserviceaccountDescMcpKeyPresent.Default.(bool)
+	// jiraserviceaccountDescMcpReadKeyPresent is the schema descriptor for mcp_read_key_present field.
+	jiraserviceaccountDescMcpReadKeyPresent := jiraserviceaccountFields[7].Descriptor()
+	// jiraserviceaccount.DefaultMcpReadKeyPresent holds the default value on creation for the mcp_read_key_present field.
+	jiraserviceaccount.DefaultMcpReadKeyPresent = jiraserviceaccountDescMcpReadKeyPresent.Default.(bool)
+	// jiraserviceaccountDescCreated is the schema descriptor for created field.
+	jiraserviceaccountDescCreated := jiraserviceaccountFields[12].Descriptor()
+	// jiraserviceaccount.DefaultCreated holds the default value on creation for the created field.
+	jiraserviceaccount.DefaultCreated = jiraserviceaccountDescCreated.Default.(func() time.Time)
+	// jiraserviceaccountDescUpdated is the schema descriptor for updated field.
+	jiraserviceaccountDescUpdated := jiraserviceaccountFields[13].Descriptor()
+	// jiraserviceaccount.DefaultUpdated holds the default value on creation for the updated field.
+	jiraserviceaccount.DefaultUpdated = jiraserviceaccountDescUpdated.Default.(func() time.Time)
+	// jiraserviceaccount.UpdateDefaultUpdated holds the default value on update for the updated field.
+	jiraserviceaccount.UpdateDefaultUpdated = jiraserviceaccountDescUpdated.UpdateDefault.(func() time.Time)
+	// jiraserviceaccountDescID is the schema descriptor for id field.
+	jiraserviceaccountDescID := jiraserviceaccountFields[0].Descriptor()
+	// jiraserviceaccount.DefaultID holds the default value on creation for the id field.
+	jiraserviceaccount.DefaultID = jiraserviceaccountDescID.Default.(func() uuid.UUID)
 	lifecyclehookFields := schema.LifecycleHook{}.Fields()
 	_ = lifecyclehookFields
 	// lifecyclehookDescName is the schema descriptor for name field.

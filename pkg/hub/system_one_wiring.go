@@ -514,7 +514,7 @@ func isHubInfrastructureSecretKey(key string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if isWebhookEndpointReservedSecretKey(trimmed) {
+	if isWebhookEndpointReservedSecretKey(trimmed) || isJiraReservedSecretKey(trimmed) {
 		return true
 	}
 	switch strings.ToLower(trimmed) {

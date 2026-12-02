@@ -71,6 +71,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehookagentphase"
@@ -218,6 +219,7 @@ const (
 	TypeIntegrationConfig             = "IntegrationConfig"
 	TypeIntegrationUpdate             = "IntegrationUpdate"
 	TypeInviteCode                    = "InviteCode"
+	TypeJiraServiceAccount            = "JiraServiceAccount"
 	TypeLaunchReaperState             = "LaunchReaperState"
 	TypeLifecycleHook                 = "LifecycleHook"
 	TypeLifecycleHookAgentPhase       = "LifecycleHookAgentPhase"
@@ -71200,6 +71202,1101 @@ func (m *InviteCodeMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *InviteCodeMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown InviteCode edge %s", name)
+}
+
+// JiraServiceAccountMutation represents an operation that mutates the JiraServiceAccount nodes in the graph.
+type JiraServiceAccountMutation struct {
+	config
+	op                   Op
+	typ                  string
+	id                   *uuid.UUID
+	name                 *string
+	client_id            *string
+	account_id           *string
+	display_name         *string
+	granted_scopes       *[]string
+	appendgranted_scopes []string
+	mcp_key_present      *bool
+	mcp_read_key_present *bool
+	mcp_key_set_at       *time.Time
+	mcp_read_key_set_at  *time.Time
+	status               *store.JiraServiceAccountStatus
+	created_by           *string
+	created              *time.Time
+	updated              *time.Time
+	clearedFields        map[string]struct{}
+	done                 bool
+	oldValue             func(context.Context) (*JiraServiceAccount, error)
+	predicates           []predicate.JiraServiceAccount
+}
+
+var _ ent.Mutation = (*JiraServiceAccountMutation)(nil)
+
+// jiraserviceaccountOption allows management of the mutation configuration using functional options.
+type jiraserviceaccountOption func(*JiraServiceAccountMutation)
+
+// newJiraServiceAccountMutation creates new mutation for the JiraServiceAccount entity.
+func newJiraServiceAccountMutation(c config, op Op, opts ...jiraserviceaccountOption) *JiraServiceAccountMutation {
+	m := &JiraServiceAccountMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeJiraServiceAccount,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withJiraServiceAccountID sets the ID field of the mutation.
+func withJiraServiceAccountID(id uuid.UUID) jiraserviceaccountOption {
+	return func(m *JiraServiceAccountMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *JiraServiceAccount
+		)
+		m.oldValue = func(ctx context.Context) (*JiraServiceAccount, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().JiraServiceAccount.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withJiraServiceAccount sets the old JiraServiceAccount of the mutation.
+func withJiraServiceAccount(node *JiraServiceAccount) jiraserviceaccountOption {
+	return func(m *JiraServiceAccountMutation) {
+		m.oldValue = func(context.Context) (*JiraServiceAccount, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m JiraServiceAccountMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m JiraServiceAccountMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of JiraServiceAccount entities.
+func (m *JiraServiceAccountMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *JiraServiceAccountMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *JiraServiceAccountMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().JiraServiceAccount.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetName sets the "name" field.
+func (m *JiraServiceAccountMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *JiraServiceAccountMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *JiraServiceAccountMutation) ResetName() {
+	m.name = nil
+}
+
+// SetClientID sets the "client_id" field.
+func (m *JiraServiceAccountMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *JiraServiceAccountMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *JiraServiceAccountMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetAccountID sets the "account_id" field.
+func (m *JiraServiceAccountMutation) SetAccountID(s string) {
+	m.account_id = &s
+}
+
+// AccountID returns the value of the "account_id" field in the mutation.
+func (m *JiraServiceAccountMutation) AccountID() (r string, exists bool) {
+	v := m.account_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAccountID returns the old "account_id" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldAccountID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAccountID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAccountID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAccountID: %w", err)
+	}
+	return oldValue.AccountID, nil
+}
+
+// ResetAccountID resets all changes to the "account_id" field.
+func (m *JiraServiceAccountMutation) ResetAccountID() {
+	m.account_id = nil
+}
+
+// SetDisplayName sets the "display_name" field.
+func (m *JiraServiceAccountMutation) SetDisplayName(s string) {
+	m.display_name = &s
+}
+
+// DisplayName returns the value of the "display_name" field in the mutation.
+func (m *JiraServiceAccountMutation) DisplayName() (r string, exists bool) {
+	v := m.display_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDisplayName returns the old "display_name" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldDisplayName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDisplayName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDisplayName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDisplayName: %w", err)
+	}
+	return oldValue.DisplayName, nil
+}
+
+// ResetDisplayName resets all changes to the "display_name" field.
+func (m *JiraServiceAccountMutation) ResetDisplayName() {
+	m.display_name = nil
+}
+
+// SetGrantedScopes sets the "granted_scopes" field.
+func (m *JiraServiceAccountMutation) SetGrantedScopes(s []string) {
+	m.granted_scopes = &s
+	m.appendgranted_scopes = nil
+}
+
+// GrantedScopes returns the value of the "granted_scopes" field in the mutation.
+func (m *JiraServiceAccountMutation) GrantedScopes() (r []string, exists bool) {
+	v := m.granted_scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrantedScopes returns the old "granted_scopes" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldGrantedScopes(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrantedScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrantedScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrantedScopes: %w", err)
+	}
+	return oldValue.GrantedScopes, nil
+}
+
+// AppendGrantedScopes adds s to the "granted_scopes" field.
+func (m *JiraServiceAccountMutation) AppendGrantedScopes(s []string) {
+	m.appendgranted_scopes = append(m.appendgranted_scopes, s...)
+}
+
+// AppendedGrantedScopes returns the list of values that were appended to the "granted_scopes" field in this mutation.
+func (m *JiraServiceAccountMutation) AppendedGrantedScopes() ([]string, bool) {
+	if len(m.appendgranted_scopes) == 0 {
+		return nil, false
+	}
+	return m.appendgranted_scopes, true
+}
+
+// ClearGrantedScopes clears the value of the "granted_scopes" field.
+func (m *JiraServiceAccountMutation) ClearGrantedScopes() {
+	m.granted_scopes = nil
+	m.appendgranted_scopes = nil
+	m.clearedFields[jiraserviceaccount.FieldGrantedScopes] = struct{}{}
+}
+
+// GrantedScopesCleared returns if the "granted_scopes" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) GrantedScopesCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldGrantedScopes]
+	return ok
+}
+
+// ResetGrantedScopes resets all changes to the "granted_scopes" field.
+func (m *JiraServiceAccountMutation) ResetGrantedScopes() {
+	m.granted_scopes = nil
+	m.appendgranted_scopes = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldGrantedScopes)
+}
+
+// SetMcpKeyPresent sets the "mcp_key_present" field.
+func (m *JiraServiceAccountMutation) SetMcpKeyPresent(b bool) {
+	m.mcp_key_present = &b
+}
+
+// McpKeyPresent returns the value of the "mcp_key_present" field in the mutation.
+func (m *JiraServiceAccountMutation) McpKeyPresent() (r bool, exists bool) {
+	v := m.mcp_key_present
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMcpKeyPresent returns the old "mcp_key_present" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldMcpKeyPresent(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMcpKeyPresent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMcpKeyPresent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMcpKeyPresent: %w", err)
+	}
+	return oldValue.McpKeyPresent, nil
+}
+
+// ResetMcpKeyPresent resets all changes to the "mcp_key_present" field.
+func (m *JiraServiceAccountMutation) ResetMcpKeyPresent() {
+	m.mcp_key_present = nil
+}
+
+// SetMcpReadKeyPresent sets the "mcp_read_key_present" field.
+func (m *JiraServiceAccountMutation) SetMcpReadKeyPresent(b bool) {
+	m.mcp_read_key_present = &b
+}
+
+// McpReadKeyPresent returns the value of the "mcp_read_key_present" field in the mutation.
+func (m *JiraServiceAccountMutation) McpReadKeyPresent() (r bool, exists bool) {
+	v := m.mcp_read_key_present
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMcpReadKeyPresent returns the old "mcp_read_key_present" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldMcpReadKeyPresent(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMcpReadKeyPresent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMcpReadKeyPresent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMcpReadKeyPresent: %w", err)
+	}
+	return oldValue.McpReadKeyPresent, nil
+}
+
+// ResetMcpReadKeyPresent resets all changes to the "mcp_read_key_present" field.
+func (m *JiraServiceAccountMutation) ResetMcpReadKeyPresent() {
+	m.mcp_read_key_present = nil
+}
+
+// SetMcpKeySetAt sets the "mcp_key_set_at" field.
+func (m *JiraServiceAccountMutation) SetMcpKeySetAt(t time.Time) {
+	m.mcp_key_set_at = &t
+}
+
+// McpKeySetAt returns the value of the "mcp_key_set_at" field in the mutation.
+func (m *JiraServiceAccountMutation) McpKeySetAt() (r time.Time, exists bool) {
+	v := m.mcp_key_set_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMcpKeySetAt returns the old "mcp_key_set_at" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldMcpKeySetAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMcpKeySetAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMcpKeySetAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMcpKeySetAt: %w", err)
+	}
+	return oldValue.McpKeySetAt, nil
+}
+
+// ClearMcpKeySetAt clears the value of the "mcp_key_set_at" field.
+func (m *JiraServiceAccountMutation) ClearMcpKeySetAt() {
+	m.mcp_key_set_at = nil
+	m.clearedFields[jiraserviceaccount.FieldMcpKeySetAt] = struct{}{}
+}
+
+// McpKeySetAtCleared returns if the "mcp_key_set_at" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) McpKeySetAtCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldMcpKeySetAt]
+	return ok
+}
+
+// ResetMcpKeySetAt resets all changes to the "mcp_key_set_at" field.
+func (m *JiraServiceAccountMutation) ResetMcpKeySetAt() {
+	m.mcp_key_set_at = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldMcpKeySetAt)
+}
+
+// SetMcpReadKeySetAt sets the "mcp_read_key_set_at" field.
+func (m *JiraServiceAccountMutation) SetMcpReadKeySetAt(t time.Time) {
+	m.mcp_read_key_set_at = &t
+}
+
+// McpReadKeySetAt returns the value of the "mcp_read_key_set_at" field in the mutation.
+func (m *JiraServiceAccountMutation) McpReadKeySetAt() (r time.Time, exists bool) {
+	v := m.mcp_read_key_set_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMcpReadKeySetAt returns the old "mcp_read_key_set_at" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldMcpReadKeySetAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMcpReadKeySetAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMcpReadKeySetAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMcpReadKeySetAt: %w", err)
+	}
+	return oldValue.McpReadKeySetAt, nil
+}
+
+// ClearMcpReadKeySetAt clears the value of the "mcp_read_key_set_at" field.
+func (m *JiraServiceAccountMutation) ClearMcpReadKeySetAt() {
+	m.mcp_read_key_set_at = nil
+	m.clearedFields[jiraserviceaccount.FieldMcpReadKeySetAt] = struct{}{}
+}
+
+// McpReadKeySetAtCleared returns if the "mcp_read_key_set_at" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) McpReadKeySetAtCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldMcpReadKeySetAt]
+	return ok
+}
+
+// ResetMcpReadKeySetAt resets all changes to the "mcp_read_key_set_at" field.
+func (m *JiraServiceAccountMutation) ResetMcpReadKeySetAt() {
+	m.mcp_read_key_set_at = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldMcpReadKeySetAt)
+}
+
+// SetStatus sets the "status" field.
+func (m *JiraServiceAccountMutation) SetStatus(ssas store.JiraServiceAccountStatus) {
+	m.status = &ssas
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *JiraServiceAccountMutation) Status() (r store.JiraServiceAccountStatus, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldStatus(ctx context.Context) (v store.JiraServiceAccountStatus, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ClearStatus clears the value of the "status" field.
+func (m *JiraServiceAccountMutation) ClearStatus() {
+	m.status = nil
+	m.clearedFields[jiraserviceaccount.FieldStatus] = struct{}{}
+}
+
+// StatusCleared returns if the "status" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) StatusCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldStatus]
+	return ok
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *JiraServiceAccountMutation) ResetStatus() {
+	m.status = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldStatus)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *JiraServiceAccountMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *JiraServiceAccountMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ClearCreatedBy clears the value of the "created_by" field.
+func (m *JiraServiceAccountMutation) ClearCreatedBy() {
+	m.created_by = nil
+	m.clearedFields[jiraserviceaccount.FieldCreatedBy] = struct{}{}
+}
+
+// CreatedByCleared returns if the "created_by" field was cleared in this mutation.
+func (m *JiraServiceAccountMutation) CreatedByCleared() bool {
+	_, ok := m.clearedFields[jiraserviceaccount.FieldCreatedBy]
+	return ok
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *JiraServiceAccountMutation) ResetCreatedBy() {
+	m.created_by = nil
+	delete(m.clearedFields, jiraserviceaccount.FieldCreatedBy)
+}
+
+// SetCreated sets the "created" field.
+func (m *JiraServiceAccountMutation) SetCreated(t time.Time) {
+	m.created = &t
+}
+
+// Created returns the value of the "created" field in the mutation.
+func (m *JiraServiceAccountMutation) Created() (r time.Time, exists bool) {
+	v := m.created
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreated returns the old "created" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldCreated(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreated: %w", err)
+	}
+	return oldValue.Created, nil
+}
+
+// ResetCreated resets all changes to the "created" field.
+func (m *JiraServiceAccountMutation) ResetCreated() {
+	m.created = nil
+}
+
+// SetUpdated sets the "updated" field.
+func (m *JiraServiceAccountMutation) SetUpdated(t time.Time) {
+	m.updated = &t
+}
+
+// Updated returns the value of the "updated" field in the mutation.
+func (m *JiraServiceAccountMutation) Updated() (r time.Time, exists bool) {
+	v := m.updated
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdated returns the old "updated" field's value of the JiraServiceAccount entity.
+// If the JiraServiceAccount object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraServiceAccountMutation) OldUpdated(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdated: %w", err)
+	}
+	return oldValue.Updated, nil
+}
+
+// ResetUpdated resets all changes to the "updated" field.
+func (m *JiraServiceAccountMutation) ResetUpdated() {
+	m.updated = nil
+}
+
+// Where appends a list predicates to the JiraServiceAccountMutation builder.
+func (m *JiraServiceAccountMutation) Where(ps ...predicate.JiraServiceAccount) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the JiraServiceAccountMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *JiraServiceAccountMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.JiraServiceAccount, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *JiraServiceAccountMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *JiraServiceAccountMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (JiraServiceAccount).
+func (m *JiraServiceAccountMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *JiraServiceAccountMutation) Fields() []string {
+	fields := make([]string, 0, 13)
+	if m.name != nil {
+		fields = append(fields, jiraserviceaccount.FieldName)
+	}
+	if m.client_id != nil {
+		fields = append(fields, jiraserviceaccount.FieldClientID)
+	}
+	if m.account_id != nil {
+		fields = append(fields, jiraserviceaccount.FieldAccountID)
+	}
+	if m.display_name != nil {
+		fields = append(fields, jiraserviceaccount.FieldDisplayName)
+	}
+	if m.granted_scopes != nil {
+		fields = append(fields, jiraserviceaccount.FieldGrantedScopes)
+	}
+	if m.mcp_key_present != nil {
+		fields = append(fields, jiraserviceaccount.FieldMcpKeyPresent)
+	}
+	if m.mcp_read_key_present != nil {
+		fields = append(fields, jiraserviceaccount.FieldMcpReadKeyPresent)
+	}
+	if m.mcp_key_set_at != nil {
+		fields = append(fields, jiraserviceaccount.FieldMcpKeySetAt)
+	}
+	if m.mcp_read_key_set_at != nil {
+		fields = append(fields, jiraserviceaccount.FieldMcpReadKeySetAt)
+	}
+	if m.status != nil {
+		fields = append(fields, jiraserviceaccount.FieldStatus)
+	}
+	if m.created_by != nil {
+		fields = append(fields, jiraserviceaccount.FieldCreatedBy)
+	}
+	if m.created != nil {
+		fields = append(fields, jiraserviceaccount.FieldCreated)
+	}
+	if m.updated != nil {
+		fields = append(fields, jiraserviceaccount.FieldUpdated)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *JiraServiceAccountMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case jiraserviceaccount.FieldName:
+		return m.Name()
+	case jiraserviceaccount.FieldClientID:
+		return m.ClientID()
+	case jiraserviceaccount.FieldAccountID:
+		return m.AccountID()
+	case jiraserviceaccount.FieldDisplayName:
+		return m.DisplayName()
+	case jiraserviceaccount.FieldGrantedScopes:
+		return m.GrantedScopes()
+	case jiraserviceaccount.FieldMcpKeyPresent:
+		return m.McpKeyPresent()
+	case jiraserviceaccount.FieldMcpReadKeyPresent:
+		return m.McpReadKeyPresent()
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		return m.McpKeySetAt()
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		return m.McpReadKeySetAt()
+	case jiraserviceaccount.FieldStatus:
+		return m.Status()
+	case jiraserviceaccount.FieldCreatedBy:
+		return m.CreatedBy()
+	case jiraserviceaccount.FieldCreated:
+		return m.Created()
+	case jiraserviceaccount.FieldUpdated:
+		return m.Updated()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *JiraServiceAccountMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case jiraserviceaccount.FieldName:
+		return m.OldName(ctx)
+	case jiraserviceaccount.FieldClientID:
+		return m.OldClientID(ctx)
+	case jiraserviceaccount.FieldAccountID:
+		return m.OldAccountID(ctx)
+	case jiraserviceaccount.FieldDisplayName:
+		return m.OldDisplayName(ctx)
+	case jiraserviceaccount.FieldGrantedScopes:
+		return m.OldGrantedScopes(ctx)
+	case jiraserviceaccount.FieldMcpKeyPresent:
+		return m.OldMcpKeyPresent(ctx)
+	case jiraserviceaccount.FieldMcpReadKeyPresent:
+		return m.OldMcpReadKeyPresent(ctx)
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		return m.OldMcpKeySetAt(ctx)
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		return m.OldMcpReadKeySetAt(ctx)
+	case jiraserviceaccount.FieldStatus:
+		return m.OldStatus(ctx)
+	case jiraserviceaccount.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case jiraserviceaccount.FieldCreated:
+		return m.OldCreated(ctx)
+	case jiraserviceaccount.FieldUpdated:
+		return m.OldUpdated(ctx)
+	}
+	return nil, fmt.Errorf("unknown JiraServiceAccount field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *JiraServiceAccountMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case jiraserviceaccount.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case jiraserviceaccount.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case jiraserviceaccount.FieldAccountID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAccountID(v)
+		return nil
+	case jiraserviceaccount.FieldDisplayName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDisplayName(v)
+		return nil
+	case jiraserviceaccount.FieldGrantedScopes:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrantedScopes(v)
+		return nil
+	case jiraserviceaccount.FieldMcpKeyPresent:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMcpKeyPresent(v)
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeyPresent:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMcpReadKeyPresent(v)
+		return nil
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMcpKeySetAt(v)
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMcpReadKeySetAt(v)
+		return nil
+	case jiraserviceaccount.FieldStatus:
+		v, ok := value.(store.JiraServiceAccountStatus)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case jiraserviceaccount.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case jiraserviceaccount.FieldCreated:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreated(v)
+		return nil
+	case jiraserviceaccount.FieldUpdated:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdated(v)
+		return nil
+	}
+	return fmt.Errorf("unknown JiraServiceAccount field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *JiraServiceAccountMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *JiraServiceAccountMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *JiraServiceAccountMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown JiraServiceAccount numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *JiraServiceAccountMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(jiraserviceaccount.FieldGrantedScopes) {
+		fields = append(fields, jiraserviceaccount.FieldGrantedScopes)
+	}
+	if m.FieldCleared(jiraserviceaccount.FieldMcpKeySetAt) {
+		fields = append(fields, jiraserviceaccount.FieldMcpKeySetAt)
+	}
+	if m.FieldCleared(jiraserviceaccount.FieldMcpReadKeySetAt) {
+		fields = append(fields, jiraserviceaccount.FieldMcpReadKeySetAt)
+	}
+	if m.FieldCleared(jiraserviceaccount.FieldStatus) {
+		fields = append(fields, jiraserviceaccount.FieldStatus)
+	}
+	if m.FieldCleared(jiraserviceaccount.FieldCreatedBy) {
+		fields = append(fields, jiraserviceaccount.FieldCreatedBy)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *JiraServiceAccountMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *JiraServiceAccountMutation) ClearField(name string) error {
+	switch name {
+	case jiraserviceaccount.FieldGrantedScopes:
+		m.ClearGrantedScopes()
+		return nil
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		m.ClearMcpKeySetAt()
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		m.ClearMcpReadKeySetAt()
+		return nil
+	case jiraserviceaccount.FieldStatus:
+		m.ClearStatus()
+		return nil
+	case jiraserviceaccount.FieldCreatedBy:
+		m.ClearCreatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraServiceAccount nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *JiraServiceAccountMutation) ResetField(name string) error {
+	switch name {
+	case jiraserviceaccount.FieldName:
+		m.ResetName()
+		return nil
+	case jiraserviceaccount.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case jiraserviceaccount.FieldAccountID:
+		m.ResetAccountID()
+		return nil
+	case jiraserviceaccount.FieldDisplayName:
+		m.ResetDisplayName()
+		return nil
+	case jiraserviceaccount.FieldGrantedScopes:
+		m.ResetGrantedScopes()
+		return nil
+	case jiraserviceaccount.FieldMcpKeyPresent:
+		m.ResetMcpKeyPresent()
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeyPresent:
+		m.ResetMcpReadKeyPresent()
+		return nil
+	case jiraserviceaccount.FieldMcpKeySetAt:
+		m.ResetMcpKeySetAt()
+		return nil
+	case jiraserviceaccount.FieldMcpReadKeySetAt:
+		m.ResetMcpReadKeySetAt()
+		return nil
+	case jiraserviceaccount.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case jiraserviceaccount.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case jiraserviceaccount.FieldCreated:
+		m.ResetCreated()
+		return nil
+	case jiraserviceaccount.FieldUpdated:
+		m.ResetUpdated()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraServiceAccount field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *JiraServiceAccountMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *JiraServiceAccountMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *JiraServiceAccountMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *JiraServiceAccountMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *JiraServiceAccountMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *JiraServiceAccountMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *JiraServiceAccountMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown JiraServiceAccount unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *JiraServiceAccountMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown JiraServiceAccount edge %s", name)
 }
 
 // LaunchReaperStateMutation represents an operation that mutates the LaunchReaperState nodes in the graph.

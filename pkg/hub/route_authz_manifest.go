@@ -368,9 +368,14 @@ var routeAuthzManifest = map[string]string{
 	"POST /api/v1/trigger-presets/compile":                  "authenticated", // Compile trigger rule preset form (stateless; 404 when hub.github_triggers is off)
 
 	// ── Jira Cloud integration (method-scoped, gated by hub.jira_integration) ──
-	"GET /api/v1/jira":                        "authenticated", // Get Jira Cloud site config and readiness
-	"PUT /api/v1/jira":                        "authenticated", // Update Jira Cloud site config
-	"POST /api/v1/jira/webhook-secret/rotate": "authenticated", // Rotate Jira Cloud webhook signing secret
+	"GET /api/v1/jira":                               "authenticated", // Get Jira Cloud site config and readiness
+	"PUT /api/v1/jira":                               "authenticated", // Update Jira Cloud site config
+	"POST /api/v1/jira/webhook-secret/rotate":        "authenticated", // Rotate Jira Cloud webhook signing secret
+	"GET /api/v1/jira/service-accounts":              "authenticated", // List Hub-pool Jira Atlassian service accounts
+	"POST /api/v1/jira/service-accounts":             "authenticated", // Register a Hub-pool Jira Atlassian service account
+	"PUT /api/v1/jira/service-accounts/{id}":         "authenticated", // Update a Hub-pool Jira Atlassian service account
+	"DELETE /api/v1/jira/service-accounts/{id}":      "authenticated", // Delete a Hub-pool Jira Atlassian service account
+	"POST /api/v1/jira/service-accounts/{id}/verify": "authenticated", // Verify a Hub-pool Jira Atlassian service account
 
 	// ── Hub test identities (test_identity.issue; 404 unless enabled) ──
 	"POST /api/v1/test-identities":                     "authenticated", // Issue a test identity
