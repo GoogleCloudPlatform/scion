@@ -816,7 +816,7 @@ func TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix(t *testing.T) {
 		cells := []cell{
 			{
 				class:        "own_convention_key",
-				refs:         []string{sp.bareRef + "?token=" + sp.ownConvKey},
+				refs:         []string{sp.tokenRefBase + "?token=" + sp.ownConvKey},
 				creds:        map[string]string{sp.ownConvKey: "own-conv-token"},
 				wantTargetOK: true,
 			},
@@ -1010,6 +1010,84 @@ func TestBrokerSkillResolvers_ExhaustiveCrossProviderMatrix(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// TestGitHubSkillResolver_LegacyClassicPATUnderGHPrefix verifies that a gh://
+// ref naming another owner's GH_* convention key via ?token= (e.g.
+// gh://other/repo/s?token=GH_ACME alongside a bare gh://acme/tools/a ref)
+// continues to accept a legacy unprefixed 40-hex classic GitHub PAT, matching
+// main and the GL_/ADO_/BB_ prefix rule.
+func TestGitHubSkillResolver_LegacyClassicPATUnderGHPrefix(t *testing.T) {
+	const (
+		sha       = "7777777777777777777777777777777777777777"
+		legacyPAT = "0123456789abcdef0123456789abcdef01234567"
+	)
+	body := []byte("# Legacy GH\n")
+	blobHdr := fmt.Sprintf("blob %d\x00", len(body))
+	blobSum := sha1.Sum(append([]byte(blobHdr), body...))
+	blobSHA := hex.EncodeToString(blobSum[:])
+
+	var mu sync.Mutex
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		switch {
+		case strings.Contains(r.URL.Path, "/commits/"):
+			_, _ = w.Write([]byte(sha))
+		case strings.Contains(r.URL.Path, "/git/trees/"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha": sha,
+				"tree": []map[string]any{
+					{"path": "SKILL.md", "mode": "100644", "type": "blob", "size": len(body), "sha": blobSHA},
+				},
+			})
+		case strings.HasPrefix(r.URL.Path, "/raw/"):
+			_, _ = w.Write(body)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	r := &GitHubSkillResolver{
+		httpClient: srv.Client(),
+		apiBase:    srv.URL,
+		rawBase:    srv.URL + "/raw",
+		provisionCredentials: map[string]string{
+			"GH_ACME": legacyPAT,
+		},
+	}
+
+	const (
+		bareURI  = "gh://acme/tools/a@main"
+		otherURI = "gh://other/repo/s@main?token=GH_ACME"
+	)
+	res, err := r.Resolve(context.Background(), []api.SkillReference{
+		{URI: bareURI},
+		{URI: otherURI},
+	}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("Resolve error: %v", err)
+	}
+	if len(res.Errors) != 0 || len(res.Resolved) != 2 {
+		t.Fatalf("got resolved=%d errors=%+v, want 2 resolved and 0 errors", len(res.Resolved), res.Errors)
+	}
+	if got := r.CredentialForURI(otherURI); got != legacyPAT {
+		t.Errorf("CredentialForURI(%q) = %q, want legacy PAT", otherURI, got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(auths) == 0 {
+		t.Fatal("expected authenticated requests to fake GitHub server, got 0")
+	}
+	for _, a := range auths {
+		if a != "Bearer "+legacyPAT {
+			t.Errorf("Authorization = %q, want %q", a, "Bearer "+legacyPAT)
 		}
 	}
 }
