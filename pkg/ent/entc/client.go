@@ -762,16 +762,7 @@ func AutoMigrate(ctx context.Context, client *ent.Client, opts ...AutoMigrateOpt
 	}
 	defer func() { <-autoMigrateSem }()
 
-	migrateOpts := []entschema.MigrateOption{
-		migrate.WithDropColumn(false),
-		migrate.WithDropIndex(false),
-	}
-	if client.Driver().Dialect() == dialect.Postgres {
-		migrateOpts = append(migrateOpts,
-			entschema.WithApplyHook(normalizeBrokerLabels),
-			entschema.WithApplyHook(skipExistingRelations),
-		)
-	}
+	migrateOpts := autoMigrateOptions(client.Driver().Dialect())
 	// On SQLite, apply the declared ON DELETE action to rows orphaned while
 	// foreign keys were not enforced; see reconcileSQLiteForeignKeys.
 	var fkResult fkReconcileResult
@@ -815,6 +806,24 @@ func AutoMigrate(ctx context.Context, client *ent.Client, opts ...AutoMigrateOpt
 		return err
 	}
 	return MigrateMessageModeRename(ctx, client)
+}
+
+// autoMigrateOptions returns the Ent schema MigrateOptions used by AutoMigrate
+// for the given SQL dialect. Factored out so integration tests can inspect the
+// exact migration plan AutoMigrate produces without duplicating options.
+func autoMigrateOptions(dialectName string) []entschema.MigrateOption {
+	opts := []entschema.MigrateOption{
+		migrate.WithDropColumn(false),
+		migrate.WithDropIndex(false),
+	}
+	if dialectName == dialect.Postgres {
+		opts = append(opts,
+			entschema.WithDiffHook(normalizePostgresIndexPredicates),
+			entschema.WithApplyHook(normalizeBrokerLabels),
+			entschema.WithApplyHook(skipExistingRelations),
+		)
+	}
+	return opts
 }
 
 // AutoMigrateOption configures AutoMigrate.
