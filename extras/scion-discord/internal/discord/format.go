@@ -424,7 +424,7 @@ func appendNumberedChoiceList(base string, choices []string, maxRunes int) strin
 		return base + sep + strings.Join(kept, "\n") + suffix
 	}
 
-	fallback := fmt.Sprintf("… and %d more", len(lines))
+	fallback := fmt.Sprintf("… (%d choices)", len(lines))
 	if utf8.RuneCountInString(fallback) <= budget {
 		return base + sep + fallback
 	}

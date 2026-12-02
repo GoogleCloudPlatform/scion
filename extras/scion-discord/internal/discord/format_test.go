@@ -443,6 +443,56 @@ func TestRenderInputNeeded_ChoiceListOverflowKeepsQuestionIntact(t *testing.T) {
 		assert.True(t, strings.HasPrefix(embed.Description, question+"\n\n1. Short\n2. é"))
 		assert.True(t, strings.HasSuffix(embed.Description, "…"))
 	})
+
+	t.Run("tiny remaining budgets exercise zero-kept fallbacks", func(t *testing.T) {
+		choices := []string{
+			strings.Repeat("a", maxButtonLabelRunes+10),
+			strings.Repeat("b", maxButtonLabelRunes+10),
+			strings.Repeat("c", maxButtonLabelRunes+10),
+		}
+		choicesJSON, err := json.Marshal(choices)
+		require.NoError(t, err)
+
+		tests := []struct {
+			name       string
+			budget     int // runes available after "\n\n"
+			wantSuffix string
+		}{
+			{
+				name:       "truncates first choice with remaining count",
+				budget:     25,
+				wantSuffix: "\n\n1. aaaaaaaa…\n… and 2 more",
+			},
+			{
+				name:       "zero-kept choices count fallback",
+				budget:     14,
+				wantSuffix: "\n\n… (3 choices)",
+			},
+			{
+				name:       "bare ellipsis fallback",
+				budget:     5,
+				wantSuffix: "\n\n…",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				// sep is "\n\n" (2 runes)
+				question := strings.Repeat("q", maxEmbedDescriptionLength-2-tt.budget)
+				msg := &messages.StructuredMessage{
+					Msg: question,
+					Metadata: map[string]string{
+						"choices": string(choicesJSON),
+					},
+				}
+
+				embed, _ := RenderInputNeeded(msg, "agent", "req-tiny")
+				require.NotNil(t, embed)
+				assert.LessOrEqual(t, utf8.RuneCountInString(embed.Description), maxEmbedDescriptionLength)
+				assert.Equal(t, question+tt.wantSuffix, embed.Description)
+			})
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
