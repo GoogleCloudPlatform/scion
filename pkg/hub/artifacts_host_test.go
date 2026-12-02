@@ -465,7 +465,16 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		CreatedAt: now,
 	}))
 
-	// 1. Topic message (ThreadID -> topic in webChatStore).
+	// 1. Topic message (thread:-ref group conversation).
+	convThreadRef := &store.Conversation{
+		ID:          convThreadRefID,
+		ProjectID:   &projID,
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + projID + ":" + topicID,
+		CreatedAt:   now,
+	}
+	require.NoError(t, s.CreateConversation(ctx, convThreadRef))
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:             msgTopicID,
 		ProjectID:      projID,
@@ -473,7 +482,7 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		Recipient:      "project:" + projID,
 		Msg:            "hello topic",
 		Type:           "instruction",
-		ConversationID: testEnsureConvForKey(t, s, projID, topicID),
+		ConversationID: convThreadRef.ID,
 		CreatedAt:      now,
 	}))
 
@@ -510,15 +519,6 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 	}))
 
 	// 4. thread:-ref group conversation without ThreadID.
-	convThreadRef := &store.Conversation{
-		ID:          convThreadRefID,
-		ProjectID:   &projID,
-		Kind:        "group",
-		Surface:     "native",
-		ExternalRef: "thread:" + projID + ":" + topicID,
-		CreatedAt:   now,
-	}
-	require.NoError(t, s.CreateConversation(ctx, convThreadRef))
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:             msgConvThreadRefID,
 		ProjectID:      projID,
