@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -993,8 +992,7 @@ func (e *Engine) evaluateBatchCoreSafe(
 			}
 			slog.Error("ruleengine: batch dialect panic recovered",
 				"dialect", bd.Name(),
-				"panic", fmt.Sprint(rec),
-				"stack", string(debug.Stack()),
+				"panic_type", fmt.Sprintf("%T", rec),
 			)
 			res = BatchResult{}
 			err = &FailedError{

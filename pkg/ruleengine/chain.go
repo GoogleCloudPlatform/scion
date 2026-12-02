@@ -26,7 +26,6 @@ import (
 	"maps"
 	"math"
 	"reflect"
-	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -840,7 +839,7 @@ func (e *Engine) evaluateInlineElement(
 // compile-on-reach + evaluate, or Compiled-form evaluate) in panic recovery
 // (A-1, A-2) so a dialect panic never escapes Next or leaves ChainRun stuck in
 // Evaluating. Elapsed time before the panic is charged to dom.Budget.Tracker
-// and the panic stack is logged server-side at error level (never serialized
+// and the panic type is logged server-side at error level (never serialized
 // into ChainTrace or StepOutcome.Reason).
 func (e *Engine) evaluateInlineSafe(
 	dom Domain,
@@ -858,8 +857,7 @@ func (e *Engine) evaluateInlineSafe(
 			}
 			slog.Error("ruleengine: inline dialect panic recovered",
 				"dialect", spec.dialect,
-				"panic", fmt.Sprint(rec),
-				"stack", string(debug.Stack()),
+				"panic_type", fmt.Sprintf("%T", rec),
 			)
 			dec = Decision{}
 			err = &FailedError{
@@ -920,8 +918,7 @@ func (e *Engine) compileAndEvaluateSource(
 					}
 					slog.Error("ruleengine: inline dialect compile panic recovered",
 						"dialect", spec.dialect,
-						"panic", fmt.Sprint(rec),
-						"stack", string(debug.Stack()),
+						"panic_type", fmt.Sprintf("%T", rec),
 					)
 				}
 			}()
@@ -1075,7 +1072,7 @@ func (e *sourceCompileError) Unwrap() error { return e.cause }
 // evaluateCoreSafe wraps evaluateCore with panic recovery (O-1, A-2) for
 // EvaluatePending and EvaluateGroup so a panicking dialect never leaves a
 // ChainRun stuck in Dispatched. Elapsed time before the panic is charged to
-// budget.Tracker and the stack is logged server-side at error level (never
+// budget.Tracker and the panic type is logged server-side at error level (never
 // serialized into ChainTrace or StepOutcome.Reason).
 func (e *Engine) evaluateCoreSafe(ctx context.Context, c Compiled, input Input, budget Budget) (dec Decision, elapsed time.Duration, err error) {
 	nowFn := budget.nowFn()
@@ -1088,8 +1085,7 @@ func (e *Engine) evaluateCoreSafe(ctx context.Context, c Compiled, input Input, 
 			}
 			slog.Error("ruleengine: dialect panic recovered",
 				"dialect", c.Dialect(),
-				"panic", fmt.Sprint(rec),
-				"stack", string(debug.Stack()),
+				"panic_type", fmt.Sprintf("%T", rec),
 			)
 			dec = Decision{}
 			err = &FailedError{
