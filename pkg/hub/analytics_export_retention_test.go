@@ -112,7 +112,7 @@ func seedExpiredUsageEventsForExportRetentionTest(t *testing.T, st store.Store, 
 		Events: events,
 	})
 	require.NoError(t, err)
-	require.Equal(t, count, res.InsertedCount)
+	require.Equal(t, count, res.Accepted)
 }
 
 func TestAnalyticsExport_RetentionGuard_ExperimentOffVsOnAndFailure(t *testing.T) {

@@ -41,7 +41,7 @@ func TestNewULID_ValidAndSortable(t *testing.T) {
 	if !IsValidULID(u1) || !IsValidULID(u2) {
 		t.Fatalf("invalid ULIDs: u1=%q u2=%q", u1, u2)
 	}
-	if !(u1 < u2) {
+	if u1 >= u2 {
 		t.Fatalf("expected u1 < u2 for later timestamp: u1=%q u2=%q", u1, u2)
 	}
 	if IsValidULID("too-short") || IsValidULID("80000000000000000000000000") || IsValidULID("01ARZ3NDEKTSV4RRFFQ69G5FAI") {

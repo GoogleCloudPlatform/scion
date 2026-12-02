@@ -102,12 +102,12 @@ type UsageRetentionRunReport struct {
 // backlog from starving later tables via per-target time slices and round-robin
 // resumption across ticks.
 type UsageRetentionSweeper struct {
-	mu                   sync.RWMutex
-	store                store.UsageRetentionStore
-	targets              []UsageRetentionTarget
-	batchYield           time.Duration
-	tickBudget           time.Duration
-	nowFn                func(ctx context.Context) (time.Time, error)
+	mu                    sync.RWMutex
+	store                 store.UsageRetentionStore
+	targets               []UsageRetentionTarget
+	batchYield            time.Duration
+	tickBudget            time.Duration
+	nowFn                 func(ctx context.Context) (time.Time, error)
 	isEnabledFn           func() bool
 	exportCursorProvider  UsageExportCursorProvider
 	exportCursorEnabledFn func() bool
