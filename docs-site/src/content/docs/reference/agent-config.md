@@ -134,6 +134,8 @@ resources:
 
 Inside the container, `nproc` and `free` report host totals rather than these limits. Docker, Podman and Kubernetes agents get `GOMAXPROCS` and `GOMEMLIMIT` derived from `limits` (unless the agent's `env` sets them), and `sciontool` prints the effective CPU and memory limits in a one-line banner at the top of the tmux `agent` window. See [Effective limits visibility](/scion/reference/orchestrator-settings/#resource-specification-resources).
 
+Docker agent containers are also capped at 4,096 processes and threads (`--pids-limit 4096`), whatever `resources` sets; see the [resource defaults](/scion/reference/orchestrator-settings/#resource-specification-resources).
+
 ### Sidecar Services (`services`)
 
 Define auxiliary containers to run alongside the agent (e.g., a headless browser).
