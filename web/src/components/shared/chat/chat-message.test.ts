@@ -2730,7 +2730,9 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     };
     await el.updateComplete;
 
-    const chip = el.shadowRoot!.querySelector<HTMLButtonElement>('.reaction-chip[data-emoji="👍"]')!;
+    const chip = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '.reaction-chip[data-emoji="👍"]'
+    )!;
     expect(chip.getAttribute('title')).toBe(
       'Member1, Member2, Member3, Member4, Member5, Member6, Member7, Member8, Member9, Member10, and 4 others'
     );

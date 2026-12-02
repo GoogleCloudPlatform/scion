@@ -6477,9 +6477,7 @@ export class ScionChatThread extends LitElement {
   /** Build the 12 curated quick-react entries for the mobile action sheet. */
   private quickReactionsForMessage(msg: Message): ActionSheetReaction[] {
     const mineSet = new Set(
-      (this.reactionsStore.get(msg.id)?.items ?? [])
-        .filter((it) => it.mine)
-        .map((it) => it.emoji)
+      (this.reactionsStore.get(msg.id)?.items ?? []).filter((it) => it.mine).map((it) => it.emoji)
     );
     return REACTION_EMOJIS.map((entry) => ({
       emoji: entry.glyph,

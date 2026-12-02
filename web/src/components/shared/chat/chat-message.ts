@@ -4801,27 +4801,28 @@ export class ScionChatMessage extends LitElement {
         @focusout=${this.handleReactionPickerFocusOut}
       >
         ${rows.map(
-          (row, rowIdx) => html`<div class="reaction-picker-row" role="row">
-            ${row.map((entry, colIdx) => {
-              const idx = rowIdx * cols + colIdx;
-              const mine = mineSet.has(entry.glyph);
-              return html`<div class="reaction-picker-cell" role="gridcell">
-                <button
-                  type="button"
-                  class="reaction-picker-btn${mine ? ' mine' : ''}"
-                  data-emoji=${entry.glyph}
-                  data-picker-index=${idx}
-                  tabindex=${idx === this.reactionPickerActiveIdx ? '0' : '-1'}
-                  aria-label="${entry.glyph} ${entry.name}"
-                  aria-pressed=${mine ? 'true' : 'false'}
-                  title=":${entry.name}:"
-                  @click=${(e: MouseEvent) => this.handlePickerEmojiClick(e, entry.glyph)}
-                >
-                  ${entry.glyph}
-                </button>
-              </div>`;
-            })}
-          </div>`
+          (row, rowIdx) =>
+            html`<div class="reaction-picker-row" role="row">
+              ${row.map((entry, colIdx) => {
+                const idx = rowIdx * cols + colIdx;
+                const mine = mineSet.has(entry.glyph);
+                return html`<div class="reaction-picker-cell" role="gridcell">
+                  <button
+                    type="button"
+                    class="reaction-picker-btn${mine ? ' mine' : ''}"
+                    data-emoji=${entry.glyph}
+                    data-picker-index=${idx}
+                    tabindex=${idx === this.reactionPickerActiveIdx ? '0' : '-1'}
+                    aria-label="${entry.glyph} ${entry.name}"
+                    aria-pressed=${mine ? 'true' : 'false'}
+                    title=":${entry.name}:"
+                    @click=${(e: MouseEvent) => this.handlePickerEmojiClick(e, entry.glyph)}
+                  >
+                    ${entry.glyph}
+                  </button>
+                </div>`;
+              })}
+            </div>`
         )}
       </div>
     </sl-popup>`;
@@ -4898,7 +4899,7 @@ export class ScionChatMessage extends LitElement {
     if (buttons.length === 0) return;
     const activeEl = (this.renderRoot as ShadowRoot | null)?.activeElement as HTMLElement | null;
     const currentIdx = Math.max(0, buttons.indexOf(activeEl as HTMLButtonElement));
-    let nextIdx: number | null = null;
+    let nextIdx: number;
     if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % buttons.length;
     else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + buttons.length) % buttons.length;
     else if (e.key === 'ArrowDown') nextIdx = (currentIdx + cols) % buttons.length;
