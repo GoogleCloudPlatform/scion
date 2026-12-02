@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -420,4 +421,314 @@ func TestCreateAgent_AliasThinkingLevelPrecedenceP2(t *testing.T) {
 		require.True(t, mockClient.createCalled)
 		assert.Equal(t, "50", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
 	})
+}
+
+// TestPatchAgent_ModelAliasThinkingLevel verifies PATCH semantics per §3.4:
+// (1) PATCH model alias -> concrete clears ModelThinkingLevel (falls back to default ladder).
+// (2) PATCH model concrete -> alias sets ModelThinkingLevel (beats default ladder).
+// (3) PATCH thinking_level: null clears explicitness so effectiveThinkingLevel returns to alias level.
+func TestPatchAgent_ModelAliasThinkingLevel(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("patch_alias_to_concrete_drops_alias_level", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-patch-concrete",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		ag, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		require.NotNil(t, ag.AppliedConfig.ModelThinkingLevel)
+		assert.Equal(t, 75, *ag.AppliedConfig.ModelThinkingLevel)
+		ag.Phase = string(state.PhaseStopped)
+		require.NoError(t, s.UpdateAgent(ctx, ag))
+
+		patchRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
+			"config": map[string]interface{}{
+				"model": "gemini-4-neon",
+			},
+		})
+		require.Equal(t, http.StatusOK, patchRec.Code, "body: %s", patchRec.Body.String())
+
+		updated, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "gemini-4-neon", updated.AppliedConfig.Model)
+		assert.Empty(t, updated.AppliedConfig.ModelSize)
+		assert.Nil(t, updated.AppliedConfig.ModelThinkingLevel, "concrete model PATCH must clear ModelThinkingLevel")
+
+		require.NoError(t, srv.dispatcher.DispatchAgentStart(ctx, updated, "", false))
+		assert.Equal(t, "50", mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"], "dispatch falls back to project default 50")
+	})
+
+	t.Run("patch_concrete_to_alias_sets_alias_level", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-patch-alias",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "gemini-4-neon"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		ag, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		assert.Nil(t, ag.AppliedConfig.ModelThinkingLevel)
+		ag.Phase = string(state.PhaseStopped)
+		require.NoError(t, s.UpdateAgent(ctx, ag))
+
+		patchRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
+			"config": map[string]interface{}{
+				"model": "small",
+			},
+		})
+		require.Equal(t, http.StatusOK, patchRec.Code, "body: %s", patchRec.Body.String())
+
+		updated, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "gemini-4-hydrogen", updated.AppliedConfig.Model)
+		assert.Equal(t, "small", updated.AppliedConfig.ModelSize)
+		require.NotNil(t, updated.AppliedConfig.ModelThinkingLevel)
+		assert.Equal(t, 25, *updated.AppliedConfig.ModelThinkingLevel)
+
+		require.NoError(t, srv.dispatcher.DispatchAgentStart(ctx, updated, "", false))
+		assert.Equal(t, "25", mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("patch_thinking_level_null_returns_to_alias_level", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		explicit := 25
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-patch-null-tl",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl", ThinkingLevel: &explicit},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "25", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+
+		ag, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		ag.Phase = string(state.PhaseStopped)
+		require.NoError(t, s.UpdateAgent(ctx, ag))
+
+		patchRec := doRequestRaw(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID,
+			[]byte(`{"config":{"thinking_level":null}}`), "application/json")
+		require.Equal(t, http.StatusOK, patchRec.Code, "body: %s", patchRec.Body.String())
+
+		updated, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Nil(t, updated.AppliedConfig.ThinkingLevel)
+		assert.Nil(t, updated.AppliedConfig.CreateInputs.ThinkingLevel)
+		require.NotNil(t, updated.AppliedConfig.ModelThinkingLevel)
+		assert.Equal(t, 75, *updated.AppliedConfig.ModelThinkingLevel)
+
+		require.NoError(t, srv.dispatcher.DispatchAgentStart(ctx, updated, "", false))
+		assert.Equal(t, "75", mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"], "clearing explicit thinking_level must return to alias level 75")
+	})
+}
+
+// TestPendingFold_ModelAliasThinkingLevel verifies that folding a held model
+// edit writes ModelThinkingLevel by the same rule as live PATCH.
+func TestPendingFold_ModelAliasThinkingLevel(t *testing.T) {
+	srv, s, project, _ := setupThinkingLevelDispatch(t)
+	ctx := context.Background()
+	defLevel := 50
+
+	agent := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "agy-pending-fold",
+		Name:      "agy-pending-fold",
+		ProjectID: project.ID,
+		Phase:     string(state.PhaseStopped),
+		AppliedConfig: &store.AgentAppliedConfig{
+			Harness:       "antigravity",
+			HarnessConfig: "antigravity",
+			Model:         "gemini-4-neon",
+			ThinkingLevel: &defLevel,
+			CreateInputs:  &store.AgentCreateInputs{},
+		},
+		PendingConfig: &store.AgentPendingConfig{
+			Config: map[string]json.RawMessage{
+				"model": json.RawMessage(`"small"`),
+			},
+		},
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+
+	plan := pendingFoldPlan{
+		keep: func(agentEditField) bool { return true },
+	}
+	folded, unappliable := srv.foldPendingConfig(ctx, agent, plan)
+	assert.Empty(t, unappliable)
+	assert.Contains(t, folded, "config.model")
+	assert.Equal(t, "gemini-4-hydrogen", agent.AppliedConfig.Model)
+	assert.Equal(t, "small", agent.AppliedConfig.ModelSize)
+	require.NotNil(t, agent.AppliedConfig.ModelThinkingLevel)
+	assert.Equal(t, 25, *agent.AppliedConfig.ModelThinkingLevel)
+	eff := effectiveThinkingLevel(agent.AppliedConfig)
+	require.NotNil(t, eff)
+	assert.Equal(t, 25, *eff)
+}
+
+// TestCreateAgent_EmptyModelHarnessDefaultThinkingLevelD2 verifies decision D2:
+// when no rung sets a model, the harness config's default `model:` alias
+// contributes its thinking level while AppliedConfig.Model stays empty.
+func TestCreateAgent_EmptyModelHarnessDefaultThinkingLevelD2(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("antigravity_empty_model_no_defaults_gets_medium_level_50", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-d2-empty",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		stored, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		assert.Empty(t, stored.AppliedConfig.Model, "AppliedConfig.Model must stay empty under D2")
+		require.NotNil(t, stored.AppliedConfig.ModelThinkingLevel)
+		assert.Equal(t, 50, *stored.AppliedConfig.ModelThinkingLevel, "antigravity default model: medium -> 50")
+		assert.Equal(t, "50", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("antigravity_empty_model_alias_default_beats_hub_default", func(t *testing.T) {
+		srv, _, project, mockClient := setupThinkingLevelDispatch(t)
+		hubDefault := 25
+		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultThinkingLevel: &hubDefault})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-d2-beats-hub",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		assert.Equal(t, "50", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("antigravity_empty_model_explicit_request_beats_alias_default", func(t *testing.T) {
+		srv, _, project, mockClient := setupThinkingLevelDispatch(t)
+		explicit := 25
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-d2-explicit-wins",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{ThinkingLevel: &explicit},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		assert.Equal(t, "25", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("claude_empty_model_unchanged", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "claude-d2-empty",
+			ProjectID:     project.ID,
+			HarnessConfig: "claude",
+			Task:          "do something",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		stored, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		assert.Nil(t, stored.AppliedConfig.ModelThinkingLevel)
+		assert.NotContains(t, mockClient.lastCreateReq.ResolvedEnv, "SCION_THINKING_LEVEL")
+	})
+}
+
+// TestReincarnateAgent_RecomputesModelThinkingLevel verifies that reincarnating
+// an agent recomputes ModelThinkingLevel via deriveAgentConfig / populateAgentConfig.
+func TestReincarnateAgent_RecomputesModelThinkingLevel(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	cases := []struct {
+		name           string
+		inline         *api.ScionConfig
+		projectDefault string
+		wantLevel      *int
+	}{
+		{
+			name:      "create-time alias replayed",
+			inline:    &api.ScionConfig{Harness: "antigravity", Model: "xl"},
+			wantLevel: intPtr(75),
+		},
+		{
+			name:           "alias from project default",
+			inline:         &api.ScionConfig{Harness: "antigravity"},
+			projectDefault: "small",
+			wantLevel:      intPtr(25),
+		},
+		{
+			name:           "concrete ID clears alias level",
+			inline:         &api.ScionConfig{Harness: "antigravity"},
+			projectDefault: "gemini-4-neon",
+			wantLevel:      nil,
+		},
+		{
+			name:      "empty model falls back to D2 harness default",
+			inline:    &api.ScionConfig{Harness: "antigravity"},
+			wantLevel: intPtr(50),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			disp := newReincarnateTestDispatcher()
+			srv, s, project, broker := setupReincarnateTestServer(t, disp)
+			ctx := context.Background()
+			if tc.projectDefault != "" {
+				project.Annotations = map[string]string{projectSettingDefaultModel: tc.projectDefault}
+				require.NoError(t, s.UpdateProject(ctx, project))
+			}
+			stale := 99
+			agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+				a.AppliedConfig.HarnessConfig = "antigravity"
+				a.AppliedConfig.CreateInputs.HarnessConfig = "antigravity"
+				a.AppliedConfig.ModelThinkingLevel = &stale
+				live, explicit := *tc.inline, *tc.inline
+				a.AppliedConfig.InlineConfig = &live
+				a.AppliedConfig.CreateInputs.InlineConfig = &explicit
+			})
+
+			fresh, _, err := srv.buildFreshAppliedConfig(ctx, agent, project, "")
+			require.NoError(t, err)
+			if tc.wantLevel == nil {
+				assert.Nil(t, fresh.ModelThinkingLevel)
+			} else {
+				require.NotNil(t, fresh.ModelThinkingLevel)
+				assert.Equal(t, *tc.wantLevel, *fresh.ModelThinkingLevel)
+			}
+		})
+	}
 }

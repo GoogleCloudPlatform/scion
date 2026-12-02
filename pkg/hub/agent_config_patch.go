@@ -575,6 +575,7 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	cfg := p.cfg
 	ep := envPatchFrom(p.raw, cfg)
 	var modelSize string
+	var modelThinkingLevel *int
 	if cfg.Model != "" {
 		// Resolved here, ahead of both recordExplicitEdits and the live
 		// write below, so both compare/store the same resolved value
@@ -589,7 +590,9 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 		// badge is display-only, and keeping the alias would change
 		// the reincarnate explicit-input contract.
 		modelSize = config.ModelSizeAlias(cfg.Model)
-		cfg.Model = s.resolveModelAliasForAgent(ctx, agent, cfg.Model)
+		resolved := s.resolveModelAliasWithLevelForAgent(ctx, agent, cfg.Model)
+		cfg.Model = resolved.Model
+		modelThinkingLevel = resolved.ThinkingLevel
 	}
 
 	// old is a snapshot of the live config exactly as it stood before
@@ -621,6 +624,7 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	if cfg.Model != "" {
 		agent.AppliedConfig.Model = cfg.Model
 		agent.AppliedConfig.ModelSize = modelSize
+		agent.AppliedConfig.ModelThinkingLevel = modelThinkingLevel
 	}
 	// Thinking level is applied only when the request names it; an
 	// explicit null unsets it, an absent key leaves it alone.

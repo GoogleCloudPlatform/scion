@@ -968,6 +968,9 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 	// AppliedConfig.Model and InlineConfig.Model carry the concrete model
 	// name, and record any alias-declared thinking level on
 	// AppliedConfig.ModelThinkingLevel for P2 precedence at dispatch.
+	// When no rung set a model (decision D2), check the harness config's
+	// default `model:` alias for its thinking level while leaving
+	// AppliedConfig.Model empty so the broker resolves the model as today.
 	if agent.AppliedConfig.Model != "" {
 		resolved := s.resolveModelAliasWithLevelForAgent(ctx, agent, agent.AppliedConfig.Model)
 		agent.AppliedConfig.ModelThinkingLevel = resolved.ThinkingLevel
@@ -977,6 +980,11 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 				agent.AppliedConfig.InlineConfig.Model = resolved.Model
 			}
 		}
+	} else if defaultModel := s.defaultHarnessModelForAgent(ctx, agent, resolvedHC); config.ModelSizeAlias(defaultModel) != "" {
+		resolved := s.resolveModelAliasWithLevelForAgent(ctx, agent, defaultModel)
+		agent.AppliedConfig.ModelThinkingLevel = resolved.ThinkingLevel
+	} else {
+		agent.AppliedConfig.ModelThinkingLevel = nil
 	}
 
 	// Telemetry is not written here (ptone/scion#4222). The hub telemetry

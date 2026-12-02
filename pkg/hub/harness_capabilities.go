@@ -425,6 +425,32 @@ func (s *Server) modelAliasTableForHarnessConfig(ctx context.Context, hc *store.
 	return entry.ModelAliases, entry.ModelAliasThinkingLevels
 }
 
+// defaultHarnessModelForAgent returns the harness config's default `model:`
+// (stored HarnessConfigData.Model, else built-in harness.DefaultModel) so that
+// an agent created without an explicit model can still inherit the alias's
+// declared thinking level (decision D2, ptone/scion#10674).
+func (s *Server) defaultHarnessModelForAgent(ctx context.Context, agent *store.Agent, resolvedHC *store.HarnessConfig) string {
+	if resolvedHC != nil && resolvedHC.Config != nil && resolvedHC.Config.Model != "" {
+		return resolvedHC.Config.Model
+	}
+	if agent != nil && agent.AppliedConfig != nil {
+		if hcID := agent.AppliedConfig.HarnessConfigID; hcID != "" && (resolvedHC == nil || resolvedHC.ID != hcID) {
+			if hc, err := s.store.GetHarnessConfig(ctx, hcID); err == nil && hc != nil && hc.Config != nil && hc.Config.Model != "" {
+				return hc.Config.Model
+			}
+		}
+		if hcSlug := agent.AppliedConfig.HarnessConfig; hcSlug != "" && resolvedHC == nil {
+			if hc, _ := s.resolveHarnessConfigBySlug(ctx, agent.ProjectID, hcSlug); hc != nil && hc.Config != nil && hc.Config.Model != "" {
+				return hc.Config.Model
+			}
+		}
+	}
+	if harnessType := s.resolveAgentHarnessType(ctx, agent); harnessType != "" {
+		return harness.DefaultModel(harnessType)
+	}
+	return ""
+}
+
 func supportReason(field api.CapabilityField) string {
 	if field.Reason != "" {
 		return field.Reason
