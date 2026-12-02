@@ -722,19 +722,8 @@ func TestControlChannelManager_PingFailureClosesConnection(t *testing.T) {
 	})
 
 	brokerID := tid("broker-ping-fail")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = mgr.HandleUpgrade(w, r, brokerID)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	require.NoError(t, err)
-	defer clientConn.Close()
-
-	// Read the Hub's connected message.
-	_, _, err = clientConn.ReadMessage()
-	require.NoError(t, err)
+	wsURL, results := upgradeServer(t, mgr, brokerID)
+	_, _ = connectBroker(t, wsURL, results)
 
 	hc := mgr.GetConnection(brokerID)
 	require.NotNil(t, hc, "expected broker connection to be registered")
@@ -785,16 +774,8 @@ func TestControlChannelManager_ShutdownWaitsForOnDisconnect(t *testing.T) {
 	})
 
 	brokerID := tid("broker-shutdown-wait")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = mgr.HandleUpgrade(w, r, brokerID)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	require.NoError(t, err)
-	_, _, err = clientConn.ReadMessage()
-	require.NoError(t, err)
+	wsURL, results := upgradeServer(t, mgr, brokerID)
+	clientConn, _ := connectBroker(t, wsURL, results)
 
 	// Drop the broker connection so handleConnection -> removeConnection launches onDisconnect.
 	_ = clientConn.Close()
@@ -845,16 +826,8 @@ func TestControlChannelManager_ShutdownOnDisconnectWaitIsBounded(t *testing.T) {
 	})
 
 	brokerID := tid("broker-shutdown-bounded")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = mgr.HandleUpgrade(w, r, brokerID)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	require.NoError(t, err)
-	_, _, err = clientConn.ReadMessage()
-	require.NoError(t, err)
+	wsURL, results := upgradeServer(t, mgr, brokerID)
+	clientConn, _ := connectBroker(t, wsURL, results)
 
 	_ = clientConn.Close()
 	select {
