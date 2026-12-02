@@ -260,8 +260,8 @@ export class ScionPageProfileTokens extends LitElement {
               Git provider tokens
             </h2>
             <p class="provider-tokens-desc">
-              User-scoped secret keys used as default HTTPS credentials across your projects.
-              Project-scoped secrets override these keys.
+              Your default provider secret keys, used for user-scope imports and injected into
+              agents you start. Project-scoped secrets take precedence where applicable.
             </p>
           </div>
           <sl-button

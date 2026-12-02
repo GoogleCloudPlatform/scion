@@ -98,10 +98,6 @@ function extractRepoAndSubPath(
   switch (provider) {
     case 'github': {
       if (parts.length < 2) return null;
-      const owner = parts[0];
-      const repoName = parts[1].replace(/\.git$/, '');
-      if (!owner || !repoName) return null;
-
       let subPath = '';
       const rest = parts.slice(2);
       if (rest.length > 0) {
@@ -114,15 +110,9 @@ function extractRepoAndSubPath(
           subPath = rest.join('/');
         }
       }
-      return {
-        repo: {
-          provider: 'github',
-          host: 'github.com',
-          path: [owner, repoName],
-          canonical: `github.com/${owner.toLowerCase()}/${repoName.toLowerCase()}`,
-        },
-        subPath,
-      };
+      const parsed = parseScmRemote(`${u.origin}/${parts[0]}/${parts[1]}`);
+      if (!parsed.ok || parsed.repo.provider !== 'github') return null;
+      return { repo: parsed.repo, subPath };
     }
 
     case 'gitlab': {
@@ -142,18 +132,9 @@ function extractRepoAndSubPath(
         repoParts = parts;
       }
       if (repoParts.length < 2) return null;
-      const cleaned = [...repoParts];
-      cleaned[cleaned.length - 1] = cleaned[cleaned.length - 1].replace(/\.git$/, '');
-      if (cleaned.some((seg) => !seg)) return null;
-      return {
-        repo: {
-          provider: 'gitlab',
-          host: 'gitlab.com',
-          path: cleaned,
-          canonical: `gitlab.com/${cleaned.join('/').toLowerCase()}`,
-        },
-        subPath,
-      };
+      const parsed = parseScmRemote(`${u.origin}/${repoParts.join('/')}`);
+      if (!parsed.ok || parsed.repo.provider !== 'gitlab') return null;
+      return { repo: parsed.repo, subPath };
     }
 
     case 'azuredevops': {
@@ -166,10 +147,6 @@ function extractRepoAndSubPath(
 
     case 'bitbucket': {
       if (parts.length < 2) return null;
-      const ws = parts[0];
-      const repoName = parts[1].replace(/\.git$/, '');
-      if (!ws || !repoName) return null;
-
       let subPath = '';
       const rest = parts.slice(2);
       if (rest.length > 0) {
@@ -182,15 +159,9 @@ function extractRepoAndSubPath(
           subPath = rest.join('/');
         }
       }
-      return {
-        repo: {
-          provider: 'bitbucket',
-          host: 'bitbucket.org',
-          path: [ws, repoName],
-          canonical: `bitbucket.org/${ws.toLowerCase()}/${repoName.toLowerCase()}`,
-        },
-        subPath,
-      };
+      const parsed = parseScmRemote(`${u.origin}/${parts[0]}/${parts[1]}`);
+      if (!parsed.ok || parsed.repo.provider !== 'bitbucket') return null;
+      return { repo: parsed.repo, subPath };
     }
   }
 }

@@ -110,6 +110,13 @@ describe('scion-page-profile-tokens', () => {
     const sr = node.shadowRoot!;
     expect(sr.querySelector('[data-testid="profile-provider-tokens"]')).not.toBeNull();
     expect(sr.textContent).not.toContain('DO_NOT_LEAK_FAKE_TOKEN');
+    const desc = sr
+      .querySelector('.provider-tokens-desc')
+      ?.textContent?.replace(/\s+/g, ' ')
+      .trim();
+    expect(desc).toContain('user-scope imports');
+    expect(desc).toContain('Project-scoped secrets take precedence');
+    expect(desc).not.toContain('across your projects');
 
     // All four provider default keys are labelled per provider.
     expect(

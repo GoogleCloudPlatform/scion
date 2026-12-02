@@ -37,12 +37,21 @@ import {
   isWorktreeWorkspace,
 } from '../../shared/types.js';
 import {
+  getScmProviderEntry,
   parseScmRemote,
   scmRepoDisplayPath,
   scmRepoWebUrl,
   type ScmProvider,
 } from '../../shared/scm.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, scmMultiProviderEnabled } from '../../utils/feature-flags.js';
+
+const GITHUB_WEB_HOST = getScmProviderEntry('github').webHost;
+const GITHUB_HOST_PATTERN = GITHUB_WEB_HOST.replace(/\./g, '\\.');
+const LEGACY_GITHUB_SSH_RE = new RegExp(`^git@${GITHUB_HOST_PATTERN}:(.+?)(?:\\.git)?$`);
+const LEGACY_GITHUB_HTTPS_RE = new RegExp(
+  `^https?:\\/\\/(${GITHUB_HOST_PATTERN}\\/.+?)(?:\\.git)?$`
+);
+const LEGACY_GITHUB_BARE_RE = new RegExp(`^(${GITHUB_HOST_PATTERN}\\/.+?)(?:\\.git)?$`);
 
 @customElement('scion-git-remote-display')
 export class ScionGitRemoteDisplay extends LitElement {
@@ -102,9 +111,29 @@ export class ScionGitRemoteDisplay extends LitElement {
     }
   }
 
+  private static legacyGitHubLink(remote: string): { url: string; display: string } | null {
+    const sshMatch = remote.match(LEGACY_GITHUB_SSH_RE);
+    if (sshMatch) {
+      return {
+        url: `https://${GITHUB_WEB_HOST}/${sshMatch[1]}`,
+        display: `${GITHUB_WEB_HOST}/${sshMatch[1]}`,
+      };
+    }
+    const httpsMatch = remote.match(LEGACY_GITHUB_HTTPS_RE);
+    if (httpsMatch) return { url: `https://${httpsMatch[1]}`, display: httpsMatch[1] };
+    const bareMatch = remote.match(LEGACY_GITHUB_BARE_RE);
+    if (bareMatch) return { url: `https://${bareMatch[1]}`, display: bareMatch[1] };
+    return null;
+  }
+
   static remoteLink(
     remote: string
   ): { url: string; display: string; provider: ScmProvider } | null {
+    if (!scmMultiProviderEnabled()) {
+      const gh = ScionGitRemoteDisplay.legacyGitHubLink(remote);
+      return gh ? { ...gh, provider: 'github' } : null;
+    }
+
     const trimmed = remote.trim();
     if (!trimmed) return null;
 
@@ -119,9 +148,6 @@ export class ScionGitRemoteDisplay extends LitElement {
       parsed = parseScmRemote(`https://${trimmed}`);
     }
     if (!parsed.ok || !parsed.repo.provider) return null;
-    if (!scmMultiProviderEnabled() && parsed.repo.provider !== 'github') {
-      return null;
-    }
 
     const url = scmRepoWebUrl(parsed.repo);
     if (!url) return null;
@@ -133,6 +159,9 @@ export class ScionGitRemoteDisplay extends LitElement {
   }
 
   static gitHubLink(remote: string): { url: string; display: string } | null {
+    if (!scmMultiProviderEnabled()) {
+      return ScionGitRemoteDisplay.legacyGitHubLink(remote);
+    }
     const link = ScionGitRemoteDisplay.remoteLink(remote);
     if (!link || link.provider !== 'github') return null;
     return { url: link.url, display: link.display };

@@ -168,6 +168,9 @@ describe('commitTreeUrl', () => {
       `https://bitbucket.org/ws/repo/src/${sha}/templates/a`,
     ],
     ['https://bitbucket.org/ws/repo.git', sha, `https://bitbucket.org/ws/repo/src/${sha}`],
+    ['https://bitbucket.org/ws/repo.GIT', sha, `https://bitbucket.org/ws/repo/src/${sha}`],
+    ['https://gitlab.com/grp/repo.GIT', sha, `https://gitlab.com/grp/repo/-/tree/${sha}`],
+    ['https://github.com/acme/repo.GIT', sha, `https://github.com/acme/repo/tree/${sha}`],
     ['https://bitbucket.org/ws/repo/downloads/file.tgz', sha, null],
   ])('flag on: %s @ %s -> %s', (url, commit, want) => {
     setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);

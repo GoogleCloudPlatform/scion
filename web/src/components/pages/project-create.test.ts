@@ -1504,4 +1504,50 @@ describe('SSH remote hint (git.project_ssh_key)', () => {
       'https://github.com/org/repo.git'
     );
   });
+
+  it('omits hidden githubToken on submit when remote is switched to a non-GitHub provider', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const { el, requests } = await createForm({});
+    element = el;
+
+    await setValue(el, '#mode', 'git', 'sl-change');
+    await setValue(el, '#name', 'gitlab-project', 'sl-input');
+    // Type a token while the GitHub Token field is visible.
+    await setValue(el, '#githubToken', 'ghp_example_fake_token_123456', 'sl-input');
+
+    // Switch remote to GitLab — the token input hides.
+    await setValue(el, '#gitRemote', 'https://gitlab.com/grp/sub/repo.git', 'sl-input');
+    expect(q(el, '#githubToken')).toBeNull();
+
+    // Submit and verify githubToken is NOT sent in the POST body.
+    await submit(el);
+    const created = posts(requests).find((r) => r.path === '/api/v1/projects');
+    expect(created).toBeDefined();
+    expect((created!.body as Record<string, unknown>).githubToken).toBeUndefined();
+
+    // Switching back to GitHub restores the field with the typed value.
+    await setValue(el, '#gitRemote', 'https://github.com/acme/repo.git', 'sl-input');
+    const restoredInput = q(el, '#githubToken') as (HTMLElement & { value: string }) | null;
+    expect(restoredInput).not.toBeNull();
+    expect(restoredInput!.value).toBe('ghp_example_fake_token_123456');
+  });
+
+  it('shows only the SSH-key hint without conflicting HTTPS token guidance for SSH non-GitHub remotes', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, true);
+    const { el } = await createForm({});
+    element = el;
+
+    await setValue(el, '#mode', 'git', 'sl-change');
+    await setValue(el, '#gitRemote', 'git@gitlab.com:grp/repo.git', 'sl-input');
+
+    expect(q(el, '[data-testid="ssh-remote-hint"]')).not.toBeNull();
+    expect(q(el, '[data-testid="scm-provider-token-hint"]')).toBeNull();
+    expect(q(el, '#githubToken')).toBeNull();
+
+    // Switching to an HTTPS GitLab remote shows the token guidance instead of the SSH hint.
+    await setValue(el, '#gitRemote', 'https://gitlab.com/grp/repo.git', 'sl-input');
+    expect(q(el, '[data-testid="ssh-remote-hint"]')).toBeNull();
+    expect(q(el, '[data-testid="scm-provider-token-hint"]')).not.toBeNull();
+  });
 });

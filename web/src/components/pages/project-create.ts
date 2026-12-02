@@ -1221,7 +1221,10 @@ export class ScionPageProjectCreate extends LitElement {
           body.workspaceMode = 'worktree-per-agent';
         }
         body.labels = labels;
-        if (this.githubToken.trim()) {
+        const detectedProvider = scmMultiProviderEnabled() ? detectScmProvider(trimmedUrl) : null;
+        const isNonGitHubProvider =
+          detectedProvider !== null && detectedProvider.provider !== 'github';
+        if (this.githubToken.trim() && !isNonGitHubProvider) {
           body.githubToken = this.githubToken.trim();
         }
       } else if (this.mode === 'empty-per-agent') {
@@ -1747,17 +1750,19 @@ export class ScionPageProjectCreate extends LitElement {
                   `
                 : nothing}
               ${isNonGitHubProvider
-                ? html`
-                    <div class="ssh-remote-hint" data-testid="scm-provider-token-hint">
-                      <sl-icon name="key"></sl-icon>
-                      <span>
-                        Private ${detectedProvider.displayName} repositories use a
-                        <code>${detectedProvider.defaultTokenEnv}</code> secret. After creating the
-                        project, open <strong>Project Settings → Git access</strong> to configure
-                        authentication.
-                      </span>
-                    </div>
-                  `
+                ? isSSHGitRemote(this.gitRemote)
+                  ? nothing
+                  : html`
+                      <div class="ssh-remote-hint" data-testid="scm-provider-token-hint">
+                        <sl-icon name="key"></sl-icon>
+                        <span>
+                          Private ${detectedProvider.displayName} repositories use a
+                          <code>${detectedProvider.defaultTokenEnv}</code> secret. After creating
+                          the project, open <strong>Project Settings → Git access</strong> to
+                          configure authentication.
+                        </span>
+                      </div>
+                    `
                 : html`
                     <div class="form-field">
                       <label for="githubToken">GitHub Token</label>
