@@ -879,12 +879,14 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 
 	t.Run("message status", func(t *testing.T) {
 		cases := []struct {
-			name        string
-			cliArgs     []string
-			wantErr     string
-			wantUsage   bool
-			wantEnabled bool
-			wantDur     time.Duration
+			name               string
+			cliArgs            []string
+			wantErr            string
+			wantErrContains    []string
+			wantErrNotContains []string
+			wantUsage          bool
+			wantEnabled        bool
+			wantDur            time.Duration
 		}{
 			{
 				name:        "bare --wait after id",
@@ -917,22 +919,28 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 				wantDur:     0,
 			},
 			{
-				name:      "space-separated --wait 2m after id rejected",
-				cliArgs:   []string{"msg-123", "--wait", "2m"},
-				wantErr:   "--wait=2m",
-				wantUsage: true,
+				name:               "space-separated --wait 2m after id rejected",
+				cliArgs:            []string{"msg-123", "--wait", "2m"},
+				wantErr:            "--wait=2m",
+				wantErrContains:    []string{"bare --wait"},
+				wantErrNotContains: []string{"-- 2m", "quote", "message,"},
+				wantUsage:          true,
 			},
 			{
-				name:      "space-separated --wait 2m before id rejected",
-				cliArgs:   []string{"--wait", "2m", "msg-123"},
-				wantErr:   "--wait=2m",
-				wantUsage: true,
+				name:               "space-separated --wait 2m before id rejected",
+				cliArgs:            []string{"--wait", "2m", "msg-123"},
+				wantErr:            "--wait=2m",
+				wantErrContains:    []string{"bare --wait"},
+				wantErrNotContains: []string{"-- 2m", "quote", "message,"},
+				wantUsage:          true,
 			},
 			{
-				name:      "space-separated --wait 500ms rejected",
-				cliArgs:   []string{"msg-123", "--wait", "500ms"},
-				wantErr:   "--wait=500ms",
-				wantUsage: true,
+				name:               "space-separated --wait 500ms rejected",
+				cliArgs:            []string{"msg-123", "--wait", "500ms"},
+				wantErr:            "--wait=500ms",
+				wantErrContains:    []string{"bare --wait"},
+				wantErrNotContains: []string{"-- 500ms", "quote", "message,"},
+				wantUsage:          true,
 			},
 			{
 				name:      "space-separated non-duration extra arg with bare --wait gives hint",
@@ -951,6 +959,12 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 				if tc.wantErr != "" {
 					require.Error(t, err)
 					assert.Contains(t, err.Error(), tc.wantErr)
+					for _, sub := range tc.wantErrContains {
+						assert.Contains(t, err.Error(), sub)
+					}
+					for _, sub := range tc.wantErrNotContains {
+						assert.NotContains(t, err.Error(), sub)
+					}
 					if tc.wantUsage {
 						var ue *usageError
 						assert.True(t, errors.As(err, &ue), "expected usageError, got %T: %v", err, err)

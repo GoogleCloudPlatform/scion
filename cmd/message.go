@@ -282,7 +282,7 @@ Examples:
 		if err := checkRemovedMessageFlags(cmd); err != nil {
 			return err
 		}
-		if err := checkSpaceSeparatedWaitArg(cmd, args); err != nil {
+		if err := checkSpaceSeparatedWaitArg(cmd, args, true); err != nil {
 			return err
 		}
 		// --body-file provides the message, so we only need recipient.

@@ -111,7 +111,7 @@ Exit codes (with --wait):
   3  Unconfirmed (partial)
   4  Timed out while still accepted`,
 	Args: func(cmd *cobra.Command, args []string) error {
-		if err := checkSpaceSeparatedWaitArg(cmd, args); err != nil {
+		if err := checkSpaceSeparatedWaitArg(cmd, args, false); err != nil {
 			return err
 		}
 		if len(args) != 1 {
@@ -153,7 +153,9 @@ func isWaitDurationToken(arg string) bool {
 // works, pflag does not consume a space-separated duration and leaves it in
 // positional args. Only args before `--` (ArgsLenAtDash) are inspected, so
 // `--wait -- 2m` and `--wait=120s 2m` remain unambiguous escape hatches.
-func checkSpaceSeparatedWaitArg(cmd *cobra.Command, args []string) error {
+// Callers that accept a message body pass includeMessageHint=true so the error
+// also explains `--` and quoting; callers like `scion message status` pass false.
+func checkSpaceSeparatedWaitArg(cmd *cobra.Command, args []string, includeMessageHint bool) error {
 	if cmd == nil || !cmd.Flags().Changed("wait") {
 		return nil
 	}
@@ -167,9 +169,15 @@ func checkSpaceSeparatedWaitArg(cmd *cobra.Command, args []string) error {
 	}
 	for _, arg := range args[:limit] {
 		if isWaitDurationToken(arg) {
+			if includeMessageHint {
+				return newUsageError(
+					"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s). If %q is the message, pass -- before positional arguments (e.g., -- %s). If it is part of a multi-word message, quote the entire message.",
+					arg, arg, messageWaitDefaultFlagValue, arg, arg,
+				)
+			}
 			return newUsageError(
-				"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s). If %q is the message, pass -- before positional arguments (e.g., -- %s). If it is part of a multi-word message, quote the entire message.",
-				arg, arg, messageWaitDefaultFlagValue, arg, arg,
+				"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s)",
+				arg, arg, messageWaitDefaultFlagValue,
 			)
 		}
 	}
