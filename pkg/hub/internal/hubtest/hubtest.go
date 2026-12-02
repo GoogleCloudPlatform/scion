@@ -211,6 +211,26 @@ func (f *FakeCallers) User(ctx context.Context) principal.UserIdentity {
 	return u
 }
 
+// Broker returns the BrokerIdentity attached under hubtest's private caller
+// key, or an untyped nil interface if absent, typed-nil, or not a BrokerIdentity.
+func (f *FakeCallers) Broker(ctx context.Context) principal.BrokerIdentity {
+	id := f.Identity(ctx)
+	if id == nil {
+		return nil
+	}
+	b, ok := id.(principal.BrokerIdentity)
+	if !ok {
+		return nil
+	}
+	return b
+}
+
+// ViewAsMember reports no view-as-member clamping by default.
+func (*FakeCallers) ViewAsMember(context.Context) (string, bool) { return "", false }
+
+// Route returns an empty route name by default.
+func (*FakeCallers) Route(context.Context) string { return "" }
+
 // FakeAttestor implements hubdeps.Attestor. By default it attests nothing
 // (fail closed); pass WithAttested to New to opt specific identity IDs in.
 // Because it matches by Identity.ID() only, it does not model the real

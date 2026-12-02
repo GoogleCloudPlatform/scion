@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -492,6 +493,16 @@ type AuthzService struct {
 	// withStore(tx) can construct a tx-bound AuthzService through the sole
 	// constructor path without hand-copying wiring fields.
 	wiring authzWiring
+}
+
+// authzSeams carries the hub-provided capability seams injected into
+// AuthzService at construction. Zero value fails closed on every seam read.
+// Maps 1:1 to authz.Seams at A3-p4.
+type authzSeams struct {
+	Classifier hubdeps.IdentityClassifier
+	Attestor   hubdeps.Attestor
+	Callers    hubdeps.Callers
+	Identities hubdeps.AgentIdentities
 }
 
 // authzWiring carries the security-relevant server configuration and lazy

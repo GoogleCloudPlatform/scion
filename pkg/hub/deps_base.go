@@ -17,8 +17,11 @@ package hub
 import (
 	"context"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/go-jose/go-jose/v4/jwt"
 )
 
 // baseDeps is the live view of *Server that implements every hubdeps
@@ -30,12 +33,122 @@ type baseDeps struct {
 }
 
 var (
-	_ hubdeps.Attestor = baseDeps{}
-	_ hubdeps.Callers  = baseDeps{}
+	_ hubdeps.Attestor           = baseDeps{}
+	_ hubdeps.Callers            = baseDeps{}
+	_ hubdeps.IdentityClassifier = baseDeps{}
+	_ hubdeps.AgentIdentities    = baseDeps{}
 )
+
+// hubSeams returns the production hub-backed authzSeams bundle. Every field is
+// populated with the stateless value-receiver baseDeps{} adapter and is never
+// nil.
+func hubSeams() authzSeams {
+	return authzSeams{
+		Classifier: baseDeps{},
+		Attestor:   baseDeps{},
+		Callers:    baseDeps{},
+		Identities: baseDeps{},
+	}
+}
 
 func (baseDeps) AncestryIsHubAttested(id principal.Identity) bool { return AncestryIsHubAttested(id) }
 func (baseDeps) Identity(ctx context.Context) principal.Identity  { return GetIdentityFromContext(ctx) }
 func (baseDeps) User(ctx context.Context) principal.UserIdentity {
 	return GetUserIdentityFromContext(ctx)
+}
+func (baseDeps) Broker(ctx context.Context) principal.BrokerIdentity {
+	return GetBrokerIdentityFromContext(ctx)
+}
+func (baseDeps) ViewAsMember(ctx context.Context) (string, bool) {
+	return viewAsMemberUserFromContext(ctx)
+}
+func (baseDeps) Route(ctx context.Context) string { return routeFromContext(ctx) }
+
+// Contexts classifies hub-owned concrete identity types (and hub-local
+// explicitIdentityClassification test fakes). Principal-owned types
+// (*AuthenticatedUser, *ScopedUserIdentity), authz-owned types
+// (*hubDeliveryIdentity, *DelegatedAgentIdentity), nil, typed-nil, and
+// unrecognized types return ok=false.
+func (baseDeps) Contexts(id principal.Identity) (authzkernel.PrincipalContext, principal.CredentialContext, bool) {
+	if isNilIdentity(id) {
+		return authzkernel.PrincipalContext{}, principal.CredentialContext{}, false
+	}
+	pc := authzkernel.PrincipalContext{ID: id.ID(), Identity: id}
+	switch v := id.(type) {
+	case *DevUser:
+		pc.Kind = authzkernel.PrincipalKindDev
+		return pc, principal.CredentialContext{Kind: principal.CredentialKindDev}, true
+	case *agentIdentityWrapper:
+		pc.Kind = authzkernel.PrincipalKindAgent
+		cc := principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}
+		if v.AgentTokenClaims != nil {
+			cc.ID = v.Claims.ID
+		}
+		return pc, cc, true
+	case *storedAgentIdentity, *peerAgentIdentity, *explainAgentIdentity:
+		pc.Kind = authzkernel.PrincipalKindAgent
+		return pc, principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}, true
+	case *FederatedUserIdentity:
+		pc.Kind = authzkernel.PrincipalKindFederatedUser
+		return pc, principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
+	case *FederatedAgentIdentity:
+		pc.Kind = authzkernel.PrincipalKindFederatedAgent
+		return pc, principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
+	case *FederatedServiceIdentity:
+		pc.Kind = authzkernel.PrincipalKindFederatedService
+		return pc, principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
+	case *VisitorIdentity:
+		pc.Kind = authzkernel.PrincipalKindVisitor
+		return pc, principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
+	case *brokerIdentityImpl:
+		pc.Kind = authzkernel.PrincipalKindBroker
+		return pc, principal.CredentialContext{Kind: principal.CredentialKindBroker}, true
+	default:
+		if c, ok := id.(explicitIdentityClassification); ok {
+			pk, ck := c.authzClassification()
+			pc.Kind = pk
+			return pc, principal.CredentialContext{Kind: ck, Type: id.Type()}, true
+		}
+		return authzkernel.PrincipalContext{}, principal.CredentialContext{}, false
+	}
+}
+
+func (baseDeps) LegacyPreSplitAgentJWT(id principal.AgentIdentity) bool {
+	return isLegacyPreSplitAgentJWT(id)
+}
+
+func (baseDeps) EffectSource(id principal.Identity) (hubdeps.EffectSourceKind, string) {
+	if isNilIdentity(id) {
+		return hubdeps.EffectSourceNone, ""
+	}
+	switch v := id.(type) {
+	case *DevUser:
+		if !isTrustedLocalDevUser(v) {
+			return hubdeps.EffectSourceNone, ""
+		}
+		return hubdeps.EffectSourceTrustedLocalDev, ""
+	case *agentIdentityWrapper:
+		if v.AgentTokenClaims == nil || v.ID() == "" {
+			return hubdeps.EffectSourceNone, ""
+		}
+		return hubdeps.EffectSourceHubAgentJWT, v.ID()
+	default:
+		return hubdeps.EffectSourceNone, ""
+	}
+}
+
+func (baseDeps) StoredAgent(a *store.Agent) principal.AgentIdentity {
+	if a == nil {
+		return nil
+	}
+	return &storedAgentIdentity{agent: a}
+}
+
+func (baseDeps) AgentToken(subject, projectID string, ancestry []string, scopes []principal.AgentTokenScope) principal.AgentIdentity {
+	return &agentIdentityWrapper{AgentTokenClaims: &AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: subject},
+		ProjectID: projectID,
+		Ancestry:  ancestry,
+		Scopes:    scopes,
+	}}
 }
