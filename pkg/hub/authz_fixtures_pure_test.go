@@ -360,8 +360,9 @@ func gcpUseResource(id string) Resource {
 //   - Agents in both projects, with ancestry chains for progeny tests
 //   - Progeny policies for secrets, env vars, and skill injections
 type goldenFixture struct {
-	authz *AuthzService
-	store store.Store
+	authz       *AuthzService
+	store       store.Store
+	setDevLocal func(bool)
 
 	projectAlpha *store.Project
 	projectBeta  *store.Project
@@ -393,12 +394,13 @@ type goldenFixture struct {
 
 func newGoldenFixture(t *testing.T) *goldenFixture {
 	t.Helper()
-	authz, s := authzTestSetup(t)
+	authz, s, setDevLocal := authzTestSetupWithDevLocal(t)
 	ctx := context.Background()
 
 	f := &goldenFixture{
 		authz:            authz,
 		store:            s,
+		setDevLocal:      setDevLocal,
 		superAdminID:     tid("golden-superadmin"),
 		hubAdminID:       tid("golden-hubadmin"),
 		memberAlphaID:    tid("golden-member-alpha"),
@@ -1398,10 +1400,10 @@ var notAdmittedReasons = []string{
 
 // authz returns an AuthzService on store s with explicit flags.
 func (f ceilingFixture) authz(s store.Store, devLocal, mintOverride bool) *AuthzService {
-	a := NewAuthzService(s, slog.Default())
-	a.setDevLocalAuthorityEnabled(devLocal)
-	a.mintDevAuthOverride = mintOverride
-	return a
+	return newTestAuthzServiceWith(s, slog.Default(), authzWiring{
+		DevLocalAuthority:   func() bool { return devLocal },
+		MintDevAuthOverride: mintOverride,
+	})
 }
 
 func (f ceilingFixture) agent(t *testing.T, name string, role AgentRole) *store.Agent {

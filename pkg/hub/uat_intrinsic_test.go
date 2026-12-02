@@ -448,8 +448,8 @@ func TestUATIntrinsic_DeliversOwnerSharedSecrets(t *testing.T) {
 
 	d := f.ceiling(t, id, sdAlwaysKey)
 	require.True(t, d.Allowed, "S3c passes at the token hop; reason %q", d.Reason)
-	assert.True(t, d.uatIntrinsic)
-	assert.Nil(t, d.legacyFallback, "no fallback cohort: the rule is not an exception")
+	assert.True(t, d.UATIntrinsic())
+	assert.Nil(t, d.LegacyFallback(), "no fallback cohort: the rule is not an exception")
 
 	ctx := context.Background()
 	agent, err := f.Store.GetAgent(ctx, id)
@@ -563,7 +563,7 @@ func TestUATIntrinsic_OtherClausesStillApply(t *testing.T) {
 			if tc.want.cause != "" {
 				assert.Equal(t, tc.want.cause, d.DenyCause, "reason %q", d.Reason)
 			}
-			assert.False(t, d.uatIntrinsic, "the intrinsic rule decided nothing here")
+			assert.False(t, d.UATIntrinsic(), "the intrinsic rule decided nothing here")
 			got := sdStartDelivery(t, f.disp, f.Store, id)
 			assert.Equal(t, tc.want.allowed, got.always, "start agrees with the ceiling")
 		})
@@ -983,7 +983,7 @@ func TestUATIntrinsic_LegacyData(t *testing.T) {
 		edge := activeEdgesFor(t, f.Store, id)[0]
 		assert.False(t, uatRecordedHop(edge.DelegatorType, edge.DelegatorID, edge.AuthorityProvenance, edge.EffectCeiling))
 		d := f.ceiling(t, id, sdAlwaysKey)
-		assert.False(t, d.uatIntrinsic, "its own cohort decides; reason %q", d.Reason)
+		assert.False(t, d.UATIntrinsic(), "its own cohort decides; reason %q", d.Reason)
 	})
 }
 

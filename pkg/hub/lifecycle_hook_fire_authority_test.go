@@ -414,7 +414,7 @@ func TestHookFire_DevWriter_DevAuthorityOff_Refused(t *testing.T) {
 	dev, err := f.store.GetUser(context.Background(), DevUserID)
 	require.NoError(t, err, "test server seeds the development user")
 	h := f.hook(t, dev.Email)
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 	f.assertRefused(t, f.fire(t, h), HookFireWriterInactive)
 }
 

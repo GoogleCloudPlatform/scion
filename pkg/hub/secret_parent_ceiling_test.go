@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,6 +211,7 @@ type uspFixture struct {
 	base      store.Store
 	st        *uspStore
 	a         *AuthzService
+	devLocal  atomic.Bool
 	projectID string
 	userID    string
 	agentID   string
@@ -237,7 +239,9 @@ func newUSPFixture(t *testing.T, name string) *uspFixture {
 	f.edge = f.recordEdge(t, store.DelegationPrincipalUser, f.userID, f.agentID, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
 	f.secretID = f.userSecret(t, f.userID, uspSecretKey, f.userID, true, store.SecretTypeEnvironment)
 	f.st = newUSPStore(s)
-	f.a = NewAuthzService(f.st.asStore(), slog.Default())
+	f.a = newTestAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
+		DevLocalAuthority: f.devLocal.Load,
+	})
 	return f
 }
 
@@ -420,12 +424,12 @@ func TestUserSecretParentCeiling_DevLocalWithDevAuthAllows(t *testing.T) {
 		e.SourceCredentialKind = store.SourceCredentialDevLocal
 	})
 	devSecret := f.userSecret(t, DevUserID, "USP_DEV_KEY", DevUserID, true, store.SecretTypeEnvironment)
-	f.a.setDevLocalAuthorityEnabled(true)
+	f.devLocal.Store(true)
 	d, steps := f.evalFor(t, f.identity(devAgent, []string{DevUserID}), userSecretResource(devSecret, DevUserID))
 	require.True(t, d.Allowed, "reason %q steps %+v", d.Reason, steps)
 
 	// T15: with dev auth off the same hop denies at S3b.
-	f.a.setDevLocalAuthorityEnabled(false)
+	f.devLocal.Store(false)
 	d, steps = f.evalFor(t, f.identity(devAgent, []string{DevUserID}), userSecretResource(devSecret, DevUserID))
 	assertUSPDeny(t, d, steps, DenyCauseCeilingSourceNotAllowed, "dev_local")
 }
@@ -604,7 +608,9 @@ func TestUserSecretParentCeiling_SingleFaultDenies(t *testing.T) {
 			// the row accepts either step (cagedSteps below).
 			// A fresh service, so no kind read from the base check is cached.
 			f.st.userKind = map[string]string{f.userID: store.UserKindTestHubAdmin}
-			f.a = NewAuthzService(f.st.asStore(), slog.Default())
+			f.a = newTestAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
+		DevLocalAuthority: f.devLocal.Load,
+	})
 			setAuthzTestAdminTier(f.a, func(string) bool { return true }, time.Now)
 			return base(f)
 		}, DenyCauseCeilingDelegatorLacksPermission, ""},
@@ -1204,7 +1210,7 @@ func TestUserSecretParentCeiling_DecideDenyPoints(t *testing.T) {
 		}, true, DenyCauseCeilingSourceNotAllowed},
 		{"D7 dev_local with dev auth off", func(t *testing.T, f *uspFixture) (AgentIdentity, Resource) {
 			createDCUser(t, f.base, DevUserID, "dev@localhost", f.projectID, store.ProjectRoleOwner)
-			f.srv.authzService.setDevLocalAuthorityEnabled(false)
+			f.srv.setDevLocalAuthorityEnabled(false)
 			dev := f.agentChild(t, "d-dev", []string{DevUserID}, AgentRoleFull)
 			f.recordEdge(t, store.DelegationPrincipalUser, DevUserID, dev, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, func(e *store.DelegationEdge) {
 				e.SourceCredentialKind = store.SourceCredentialDevLocal

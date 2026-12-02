@@ -501,6 +501,12 @@ func authzTestSetup(t *testing.T) (*AuthzService, store.Store) {
 	return srv.authzService, s
 }
 
+func authzTestSetupWithDevLocal(t *testing.T) (*AuthzService, store.Store, func(bool)) {
+	t.Helper()
+	srv, s := testServer(t)
+	return srv.authzService, s, srv.setDevLocalAuthorityEnabled
+}
+
 // agentBaselineFixture is the shared world for the baseline tests: two
 // projects, an agent in the first, and the implicit project_agents group for
 // the first project (so that role bindings to that group resolve).

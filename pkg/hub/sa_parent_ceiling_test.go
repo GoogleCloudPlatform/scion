@@ -87,7 +87,7 @@ func spcEnsureDevUser(t *testing.T, f *spcFixture) {
 		}))
 	}
 	grantProjectRole(t, f.s, DevUserID, f.projectID, store.ProjectRoleMember)
-	f.srv.authzService.setDevLocalAuthorityEnabled(true)
+	f.srv.setDevLocalAuthorityEnabled(true)
 }
 
 func devLocalRow(a *store.AgentServiceAccountAssignment) {
@@ -107,7 +107,7 @@ func TestSAParentCeiling_DevLocalSourceDeniedWhenDevAuthDisabled(t *testing.T) {
 	f := newSPCFixture(t)
 	spcEnsureDevUser(t, f)
 	f.record(t, devLocalRow)
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 	assertParentCeilingDenied(t, f.eval(t), DenyCauseCeilingSourceNotAllowed)
 }
 

@@ -477,7 +477,7 @@ func TestDevAuthChildMintAndRefresh(t *testing.T) {
 func TestDevLocalEdgeDeniedWhenDevAuthDisabled(t *testing.T) {
 	f := newMintFixture(t, "dev-off")
 	child := devCreatedChild(t, f, "dev-off-child")
-	f.srv.authzService.setDevLocalAuthorityEnabled(false)
+	f.srv.setDevLocalAuthorityEnabled(false)
 
 	// Start mint: 403 ceiling_source_not_allowed, no broker request.
 	err := f.disp.DispatchAgentStart(context.Background(), child, "", false)
