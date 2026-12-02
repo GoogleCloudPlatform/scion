@@ -178,5 +178,5 @@ FROM combined AS c
 INNER JOIN run_meta AS rm
   ON rm.hub_id = c.hub_id
   AND rm.run_id = c.run_id
-LEFT JOIN `${project_id}.${dataset_id}.usage_source_precedence` AS p
-  ON p.harness = rm.harness
+LEFT JOIN `${project_id}.${dataset_id}.usage_source_precedence_effective` AS p
+  ON p.harness = LOWER(TRIM(rm.harness))

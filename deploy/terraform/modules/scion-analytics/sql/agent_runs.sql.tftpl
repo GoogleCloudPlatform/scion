@@ -5,26 +5,88 @@
 -- identifier in agent.lifecycle events) is non-null and non-empty. Events
 -- without a verified launch_id are excluded rather than inferred by adjacency.
 --
--- Closure semantics (R4): stopped_at is the FIRST closure of the run —
--- MIN(event_ts) over `stopped` / `halted` transitions, falling back to
--- MIN(event_ts) over `deleted` only when it closes an open run segment
--- (segment_metadata_revision IS NOT NULL per pkg/lifecycleevents attribution).
--- A later post-stop `deleted` event naming the run via AttrLaunch never
--- stretches stopped_at or duration_sec.
+-- Run adoption mapping (O2): when a run R0 is adopted into R1 (carrying
+-- `adopted_from_launch_id = R0` on R1's events), events stamped with R0 are
+-- mapped to canonical `run_id = R1` so `started_at` from R0 pairs cleanly with
+-- R1's closure.
+--
+-- Closure semantics (derived from pkg/lifecycleevents.RunClosureRules and
+-- enforced by bqschemacheck): stopped_at is the FIRST closure of the run —
+-- MIN(event_ts) over unconditional closing transitions ('stopped', 'halted',
+-- 'launch_failed'), falling back to MIN(event_ts) over 'deleted' only when it
+-- closes an open segment (`segment_metadata_revision IS NOT NULL`). A later
+-- post-stop `deleted` event naming the run via AttrLaunch never stretches
+-- stopped_at or duration_sec.
 --
 -- task_completed_at (contract C4 / Q6): first `activity_changed` event with
 -- `activity = 'completed'` within the run, or NULL if never observed.
 
-WITH per_run AS (
+WITH attributed AS (
   SELECT
     hub_id,
     agent_id,
-    launch_id AS run_id,
+    project_id,
+    broker_id,
+    launch_id,
+    adopted_from_launch_id,
+    transition,
+    transition_revision,
+    event_id,
+    event_ts,
+    activity,
+    stop_kind,
+    end_reason,
+    segment_metadata_revision
+  FROM `${project_id}.${dataset_id}.curated_lifecycle_events`
+  WHERE launch_id IS NOT NULL
+    AND launch_id != ''
+),
+adoption_links AS (
+  SELECT
+    hub_id,
+    agent_id,
+    adopted_from_launch_id AS from_run_id,
+    launch_id AS to_run_id
+  FROM attributed
+  WHERE adopted_from_launch_id IS NOT NULL
+    AND adopted_from_launch_id != ''
+    AND adopted_from_launch_id != launch_id
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY hub_id, agent_id, adopted_from_launch_id
+    ORDER BY transition_revision DESC, event_ts DESC, event_id DESC
+  ) = 1
+),
+resolved AS (
+  SELECT
+    a.hub_id,
+    a.agent_id,
+    COALESCE(al.to_run_id, a.launch_id) AS run_id,
+    a.project_id,
+    a.broker_id,
+    a.transition,
+    a.transition_revision,
+    a.event_id,
+    a.event_ts,
+    a.activity,
+    a.stop_kind,
+    a.end_reason,
+    a.segment_metadata_revision
+  FROM attributed AS a
+  LEFT JOIN adoption_links AS al
+    ON al.hub_id = a.hub_id
+    AND al.agent_id = a.agent_id
+    AND al.from_run_id = a.launch_id
+),
+per_run AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
     ARRAY_AGG(project_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
     ARRAY_AGG(broker_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS broker_id,
     MIN(IF(transition = 'started', event_ts, NULL)) AS started_at,
     COALESCE(
-      MIN(IF(transition IN ('stopped', 'halted'), event_ts, NULL)),
+      MIN(IF(transition IN ('stopped', 'halted', 'launch_failed'), event_ts, NULL)),
       MIN(IF(transition = 'deleted' AND segment_metadata_revision IS NOT NULL, event_ts, NULL))
     ) AS stopped_at,
     MIN(
@@ -32,7 +94,7 @@ WITH per_run AS (
     ) AS task_completed_at,
     ARRAY_AGG(
       IF(
-        transition IN ('stopped', 'halted')
+        transition IN ('stopped', 'halted', 'launch_failed')
           OR (transition = 'deleted' AND segment_metadata_revision IS NOT NULL),
         stop_kind,
         NULL
@@ -43,7 +105,7 @@ WITH per_run AS (
     )[SAFE_OFFSET(0)] AS stop_kind,
     ARRAY_AGG(
       IF(
-        transition IN ('stopped', 'halted')
+        transition IN ('stopped', 'halted', 'launch_failed')
           OR (transition = 'deleted' AND segment_metadata_revision IS NOT NULL),
         end_reason,
         NULL
@@ -54,10 +116,8 @@ WITH per_run AS (
     )[SAFE_OFFSET(0)] AS end_reason,
     MIN(event_ts) AS first_event_ts,
     MAX(event_ts) AS last_event_ts
-  FROM `${project_id}.${dataset_id}.curated_lifecycle_events`
-  WHERE launch_id IS NOT NULL
-    AND launch_id != ''
-  GROUP BY hub_id, agent_id, launch_id
+  FROM resolved
+  GROUP BY hub_id, agent_id, run_id
 )
 SELECT
   hub_id,

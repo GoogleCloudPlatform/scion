@@ -1,18 +1,18 @@
--- Authoritative per-run usage view applying usage_source_precedence with
--- single-track fallback (contract C6, C7, P8.2c).
+-- Authoritative per-run usage view applying usage_source_precedence_effective
+-- with single-track fallback (contract C6, C7, P8.2c).
 --
 -- For each (hub_id, run_id), selects strictly ONE track:
---   1. Preferred track from usage_source_precedence (defaulting to 't1' when
---      the run's harness has no row in usage_source_precedence).
+--   1. Preferred track from usage_source_precedence_effective (defaulting to
+--      't1' when the normalized run harness has no valid row).
 --   2. If the preferred track has zero rows for (hub_id, run_id), falls back
 --      to the other track with source_fallback = TRUE.
 -- NEVER sums Track 1 and Track 2 for the same run.
 --
--- Cost note: scans usage_rows (curated_usage_events + curated_usage_records)
--- and the tiny usage_source_precedence table. Callers filtering on event_ts
--- should note that per-run track selection inspects all rows of a run within
--- the queried window; supply an event_ts predicate wide enough to cover the
--- target runs so BigQuery can prune partitions on both curated tables.
+-- Cost note: `run_tracks` aggregates `usage_rows` by (hub_id, run_id), so a
+-- caller's `event_ts` filter prunes ONLY the outer `usage_rows` join branch;
+-- every query scans full history of `(hub_id, run_id, harness, track,
+-- event_ts, row_key)` across both curated usage tables. See README.md for
+-- per-1M-row estimates and pilot sizing guidance.
 
 WITH run_tracks AS (
   SELECT
@@ -46,8 +46,8 @@ run_precedence AS (
       ELSE TRUE
     END AS source_fallback
   FROM run_tracks AS rt
-  LEFT JOIN `${project_id}.${dataset_id}.usage_source_precedence` AS p
-    ON p.harness = rt.run_harness
+  LEFT JOIN `${project_id}.${dataset_id}.usage_source_precedence_effective` AS p
+    ON p.harness = LOWER(TRIM(rt.run_harness))
 )
 SELECT
   u.hub_id,

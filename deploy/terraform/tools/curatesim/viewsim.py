@@ -24,7 +24,7 @@ Dev-time verification tool (not a CI dependency). Uses the same pinned
     /tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/viewsim.py
 
 What this harness parses vs. analyzes vs. executes:
-  1. PARSED (real ZetaSQL Parser, maximum_features): all 7 rendered view SQL
+  1. PARSED (real ZetaSQL Parser, maximum_features): all 9 rendered view SQL
      files and the rendered `seed_usage_source_precedence.sql.tftpl` MERGE
      statement.
   2. ANALYZED (real ZetaSQL Analyzer, maximum_features): every view SELECT in
@@ -33,14 +33,11 @@ What this harness parses vs. analyzes vs. executes:
      Asserts exact C7 column names and types on `usage_rows`, and runs a
      mutation probe confirming a non-existent column fails analysis.
   3. EXECUTED (real ZetaSQL PreparedQuery reference evaluator): the precedence
-     seed source SELECT and all 7 view SELECTs verbatim over scenario tables
-     covering: both tracks present (precedence, no summing), preferred track
-     missing (fallback flag), unknown harness default, multi-label run
-     (anti-fan-out + EXISTS filtering + NULL vs [] labels), concurrent
-     multi-agent task (wall clock vs summed runtime), run without
-     activity_changed (NULL task_completed_at) vs first completed, and SCD2
-     mid-run label change (current vs history attribution). Also runs mutation
-     probes for no-summing, fallback, and anti-fan-out.
+     seed source SELECT and all 9 view SELECTs verbatim over scenario tables
+     (including real `pkg/lifecycleevents`-derived fixtures from
+     `testdata/lifecycle_run_scenarios.json`), plus mutation probes for
+     no-summing, fallback, anti-fan-out, R1 subsets, R2 namespace, R4 deleted,
+     R1 precedence dedupe, R2 `launch_failed` closure, and O2 run adoption.
 """
 
 from __future__ import annotations
@@ -85,6 +82,7 @@ QUALIFIED_PREFIX = f"`{PROJECT_ID}.{DATASET_ID}."
 
 # Views in strict topological dependency order.
 VIEW_DAG = [
+    "usage_source_precedence_effective",
     "agent_dim_history",
     "agent_runs",
     "usage_rows",
@@ -94,6 +92,8 @@ VIEW_DAG = [
     "usage_by_run",
     "usage_by_task",
 ]
+
+LIFECYCLE_FIXTURE_PATH = pathlib.Path(__file__).resolve().parent / "testdata/lifecycle_run_scenarios.json"
 
 # Contract C6 exact precedence seed expectations.
 EXPECTED_C6_PRECEDENCE = {
@@ -959,7 +959,75 @@ def run_all() -> None:
     assert o3_best["preferred_track"] == "t2" and o3_recon["preferred_track"] == "t2" and o3_recon["harness"] == "codex"
     print("[PASS] Scenario 12 (O1/O2/O3): NULL run_id coverage, run_total reconciles model-name drift, harness/preferred_track parity")
 
-    # --- Mutation Probes (no-summing, fallback, fan-out, R1 subsets, R2 namespace, R4 deleted) ---
+    # Scenario 13 (r2 R1): Duplicate, case/whitespace-variant, and invalid precedence rows never sum tracks.
+    prec_dup = [
+        {"harness": "codex", "preferred_track": "t2", "notes": "seed", "updated_at": "2026-01-01T00:00:00Z"},
+        {"harness": "codex", "preferred_track": "t1", "notes": "operator insert", "updated_at": "2026-02-01T00:00:00Z"},
+        {"harness": "  Codex  ", "preferred_track": "  T2  ", "notes": "latest variant", "updated_at": "2026-03-01T00:00:00Z"},
+        {"harness": "codex", "preferred_track": "INVALID", "notes": "typo", "updated_at": "2026-04-01T00:00:00Z"},
+        {"harness": "gemini-cli", "preferred_track": "bogus", "notes": "invalid only", "updated_at": "2026-04-01T00:00:00Z"},
+    ]
+    s13_t1 = [
+        make_t1("e-r1-1", "run-r1-dup", "ag-r1", "  CODEX ", "gpt-5-codex", "2026-12-02T10:01:00Z", 100, 10),
+        make_t1("e-r1-2", "run-r1-inv", "ag-r1b", "gemini-cli", "gemini-2.5-pro", "2026-12-02T10:01:00Z", 80, 20),
+    ]
+    s13_t2 = [
+        make_t2("dk-r1-1", "run-r1-dup", "ag-r1", "codex", "gpt-5-codex", "2026-12-02T10:01:00Z", 90, 9),
+        make_t2("dk-r1-2", "run-r1-inv", "ag-r1b", "gemini-cli", "gemini-2.5-pro", "2026-12-02T10:01:00Z", 70, 10),
+    ]
+    res13, _ = sim.eval_pipeline(s13_t1, s13_t2, [], prec_dup)
+    by_run13 = {r["run_id"]: r for r in res13["usage_by_run"]}
+    # Latest valid codex row is 2026-03-01 ('T2' -> 't2'); invalid 2026-04-01 row is excluded.
+    assert by_run13["run-r1-dup"]["selected_track"] == "t2"
+    assert by_run13["run-r1-dup"]["total_tokens"] == 99, f"Duplicate precedence summed tracks: {by_run13['run-r1-dup']['total_tokens']}"
+    # gemini-cli has only an invalid row -> excluded -> defaults to 't1', source_fallback=False.
+    assert by_run13["run-r1-inv"]["selected_track"] == "t1" and by_run13["run-r1-inv"]["source_fallback"] is False
+    assert by_run13["run-r1-inv"]["total_tokens"] == 100
+    # Reconciliation must not duplicate rows on duplicate precedence entries.
+    recon13_dup = [r for r in res13["usage_reconciliation"] if r["run_id"] == "run-r1-dup" and r["row_grain"] == "run_total"]
+    assert len(recon13_dup) == 1 and recon13_dup[0]["preferred_track"] == "t2"
+    print("[PASS] Scenario 13 (r2 R1): duplicate/variant/invalid precedence rows deduplicated; single track selected, no summing")
+
+    # Scenario 14 (r2 R2 + O2): Real pkg/lifecycleevents-derived fixtures executed verbatim in ZetaSQL.
+    derived_scenarios = json.loads(LIFECYCLE_FIXTURE_PATH.read_text())
+    assert len(derived_scenarios) == 7, f"Expected 7 Go-derived lifecycle scenarios, got {len(derived_scenarios)}"
+    for sc in derived_scenarios:
+        res_sc, _ = sim.eval_pipeline([], [], sc["events"], seed_rows)
+        got_runs = {r["run_id"]: r for r in res_sc["agent_runs"]}
+        assert len(got_runs) == len(sc["expected"]), (
+            f"Scenario {sc['name']}: got runs {sorted(got_runs.keys())}, want {[e['run_id'] for e in sc['expected']]}"
+        )
+        for exp in sc["expected"]:
+            row = got_runs[exp["run_id"]]
+            want_start = parse_dt(exp["started_at"]) if exp["started_at"] is not None else None
+            want_stop = parse_dt(exp["stopped_at"]) if exp["stopped_at"] is not None else None
+            assert row["started_at"] == want_start, f"{sc['name']}: started_at={row['started_at']}, want {want_start}"
+            assert row["stopped_at"] == want_stop, f"{sc['name']}: stopped_at={row['stopped_at']}, want {want_stop}"
+            assert row["duration_sec"] == exp["duration_sec"], f"{sc['name']}: duration_sec={row['duration_sec']}, want {exp['duration_sec']}"
+            assert row["end_reason"] == exp["end_reason"], f"{sc['name']}: end_reason={row['end_reason']}, want {exp['end_reason']}"
+    print(f"[PASS] Scenario 14 (r2 R2+O2): all {len(derived_scenarios)} real pkg/lifecycleevents-derived scenarios match agent_runs verbatim")
+
+    # Scenario 15 (r2 O3): open_run_count distinguishes complete vs partial tasks.
+    s15_lc = [
+        make_lifecycle("lc-o3-1", "ag-o3a", "created", 1, 1, "2026-12-02T10:00:00Z", include_metadata=True, labels=[{"key": "task", "value": "partial"}]),
+        make_lifecycle("lc-o3-2", "ag-o3a", "started", 2, 1, "2026-12-02T10:00:00Z", launch_id="run-o3a"),
+        make_lifecycle("lc-o3-3", "ag-o3a", "stopped", 3, 1, "2026-12-02T10:10:00Z", launch_id="run-o3a"),
+        make_lifecycle("lc-o3-4", "ag-o3b", "created", 1, 1, "2026-12-02T10:05:00Z", include_metadata=True, labels=[{"key": "task", "value": "partial"}]),
+        make_lifecycle("lc-o3-5", "ag-o3b", "started", 2, 1, "2026-12-02T10:05:00Z", launch_id="run-o3b"),
+        # ag-o3b has no stop yet (still running -> duration_sec IS NULL).
+    ]
+    s15_t1 = [
+        make_t1("e-o3-a", "run-o3a", "ag-o3a", "claude", "claude-sonnet-4", "2026-12-02T10:02:00Z", 100, 50),
+        make_t1("e-o3-b", "run-o3b", "ag-o3b", "claude", "claude-sonnet-4", "2026-12-02T10:07:00Z", 200, 50),
+    ]
+    res15, _ = sim.eval_pipeline(s15_t1, [], s15_lc, seed_rows)
+    assert len(res15["usage_by_task"]) == 1
+    assert res15["usage_by_task"][0]["run_count"] == 2
+    assert res15["usage_by_task"][0]["open_run_count"] == 1
+    assert res5["usage_by_task"][0]["open_run_count"] == 0
+    print("[PASS] Scenario 15 (r2 O3): open_run_count=1 for partial task (0 for complete task)")
+
+    # --- Mutation Probes ---
     # Probe A: No-summing guard in usage_best.
     mut_nosum_sql = sim.view_sql["usage_best"].replace("AND rp.selected_track = u.track", "")
     assert mut_nosum_sql != sim.view_sql["usage_best"]
@@ -985,7 +1053,7 @@ def run_all() -> None:
         f"Anti-fan-out mutation probe expected 4x inflation (6000), got {mut_by_task4['issue:ptone/scion#9263']['total_tokens']}"
     )
 
-    # Probe D (R1): Re-adding reasoning + cache_write_1h inflates P1 from 190 to 220.
+    # Probe D (r1 R1): Re-adding reasoning + cache_write_1h inflates P1 from 190 to 220.
     mut_r1_sql = sim.view_sql["usage_by_run"].replace(
         "COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)",
         "COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) + COALESCE(cache_write_1h, 0) + COALESCE(reasoning, 0)",
@@ -994,7 +1062,7 @@ def run_all() -> None:
     mut_res8, _ = sim.eval_pipeline(s8_t1, [], [], seed_rows, sql_overrides={"usage_by_run": mut_r1_sql})
     assert mut_res8["usage_by_run"][0]["total_tokens"] == 220, f"R1 mutation expected 220, got {mut_res8['usage_by_run'][0]['total_tokens']}"
 
-    # Probe E (R2): Removing task_key namespace collapses task=42 and pr=42 into 1 row.
+    # Probe E (r1 R2): Removing task_key namespace collapses task=42 and pr=42 into 1 row.
     mut_r2_sql = sim.view_sql["usage_by_run"].replace(
         "WHEN task_label IS NOT NULL THEN CONCAT('task:', task_label)\n"
         "    WHEN issue_label IS NOT NULL THEN CONCAT('issue:', issue_label)\n"
@@ -1007,22 +1075,55 @@ def run_all() -> None:
     mut_res9, _ = sim.eval_pipeline(s9_t1, [], s9_lc, seed_rows, sql_overrides={"usage_by_run": mut_r2_sql})
     assert len(mut_res9["usage_by_task"]) == 1, f"R2 mutation expected collapse to 1 row, got {len(mut_res9['usage_by_task'])}"
 
-    # Probe F (R4): Using MAX over ('stopped','halted','deleted') inflates P6 duration from 600 to 259200.
+    # Probe F (r1 R4): Using MAX over ('stopped','halted','launch_failed','deleted') inflates P6 duration from 600 to 259200.
     mut_r4_sql = sim.view_sql["agent_runs"].replace(
         "COALESCE(\n"
-        "      MIN(IF(transition IN ('stopped', 'halted'), event_ts, NULL)),\n"
+        "      MIN(IF(transition IN ('stopped', 'halted', 'launch_failed'), event_ts, NULL)),\n"
         "      MIN(IF(transition = 'deleted' AND segment_metadata_revision IS NOT NULL, event_ts, NULL))\n"
         "    ) AS stopped_at",
-        "MAX(IF(transition IN ('stopped', 'halted', 'deleted'), event_ts, NULL)) AS stopped_at",
+        "MAX(IF(transition IN ('stopped', 'halted', 'launch_failed', 'deleted'), event_ts, NULL)) AS stopped_at",
     )
     assert mut_r4_sql != sim.view_sql["agent_runs"]
     mut_res11, _ = sim.eval_pipeline([], [], s11_lc, seed_rows, sql_overrides={"agent_runs": mut_r4_sql})
     mut_runs11 = {r["run_id"]: r for r in mut_res11["agent_runs"]}
     assert mut_runs11["run-p6a"]["duration_sec"] == 259200, f"R4 mutation expected 259200, got {mut_runs11['run-p6a']['duration_sec']}"
 
+    # Probe G (r2 R1): Removing QUALIFY dedupe in usage_source_precedence_effective causes duplicate codex rows to sum tracks.
+    mut_prec_sql = sim.view_sql["usage_source_precedence_effective"].replace(
+        "QUALIFY ROW_NUMBER() OVER (\n"
+        "  PARTITION BY LOWER(TRIM(harness))\n"
+        "  ORDER BY updated_at DESC, LOWER(TRIM(preferred_track)) ASC\n"
+        ") = 1",
+        "",
+    )
+    assert mut_prec_sql != sim.view_sql["usage_source_precedence_effective"]
+    mut_res13, _ = sim.eval_pipeline(
+        s13_t1, s13_t2, [], prec_dup, sql_overrides={"usage_source_precedence_effective": mut_prec_sql}
+    )
+    mut_by_run13 = {r["run_id"]: r for r in mut_res13["usage_by_run"]}
+    assert mut_by_run13["run-r1-dup"]["total_tokens"] > 99, (
+        f"r2 R1 dedupe mutation expected summed tracks (>99), got {mut_by_run13['run-r1-dup']['total_tokens']}"
+    )
+
+    # Probe H (r2 R2): Dropping launch_failed from agent_runs leaves started_launch_failed with NULL stopped_at/duration_sec.
+    mut_lf_sql = sim.view_sql["agent_runs"].replace("'stopped', 'halted', 'launch_failed'", "'stopped', 'halted'")
+    assert mut_lf_sql != sim.view_sql["agent_runs"]
+    sc_lf = next(s for s in derived_scenarios if s["name"] == "started_launch_failed")
+    mut_res_lf, _ = sim.eval_pipeline([], [], sc_lf["events"], seed_rows, sql_overrides={"agent_runs": mut_lf_sql})
+    assert mut_res_lf["agent_runs"][0]["stopped_at"] is None and mut_res_lf["agent_runs"][0]["duration_sec"] is None
+
+    # Probe I (r2 O2): Dropping adoption mapping splits run_adoption into 2 runs with NULL duration_sec.
+    mut_adopt_sql = sim.view_sql["agent_runs"].replace("COALESCE(al.to_run_id, a.launch_id) AS run_id", "a.launch_id AS run_id")
+    assert mut_adopt_sql != sim.view_sql["agent_runs"]
+    sc_ad = next(s for s in derived_scenarios if s["name"] == "run_adoption")
+    mut_res_ad, _ = sim.eval_pipeline([], [], sc_ad["events"], seed_rows, sql_overrides={"agent_runs": mut_adopt_sql})
+    assert len(mut_res_ad["agent_runs"]) == 2 and all(r["duration_sec"] is None for r in mut_res_ad["agent_runs"])
+
     print(
-        "[PASS] Mutation probes caught: no-summing (1200 -> 2200), fallback (True -> False), "
-        "fan-out (1500 -> 6000), R1 subsets (190 -> 220), R2 namespace (2 -> 1 rows), R4 deleted (600 -> 259200)"
+        "[PASS] Mutation probes caught (9): analysis non-existent col, no-summing (1200 -> 2200), fallback (True -> False), "
+        "fan-out (1500 -> 6000), r1 R1 subsets (190 -> 220), r1 R2 namespace (2 -> 1 rows), r1 R4 deleted (600 -> 259200), "
+        f"r2 R1 precedence dedupe (99 -> {mut_by_run13['run-r1-dup']['total_tokens']}), r2 R2 launch_failed (240 -> None), "
+        "r2 O2 adoption (1 -> 2 runs)"
     )
     print("[PASS] All P8.2c view parse, analysis, execution, and mutation checks passed.")
 

@@ -10,11 +10,11 @@
 #     a BigQuery job (MERGE ... WHEN NOT MATCHED BY TARGET) so operators can
 #     update per-harness track precedence directly in BigQuery without code or
 #     Terraform changes.
-#   - All 8 analytical relations (`agent_dim_history`, `agent_dim_current`,
-#     `agent_runs`, `usage_rows`, `usage_best`, `usage_reconciliation`,
-#     `usage_by_run`, `usage_by_task`) are plain BigQuery views
-#     (`deletion_protection = false` because views store no data and are purely
-#     derived SQL definitions).
+#   - All 9 analytical relations (`usage_source_precedence_effective`,
+#     `agent_dim_history`, `agent_dim_current`, `agent_runs`, `usage_rows`,
+#     `usage_best`, `usage_reconciliation`, `usage_by_run`, `usage_by_task`)
+#     are plain BigQuery views (`deletion_protection = false` because views
+#     store no data and are purely derived SQL definitions).
 
 locals {
   warehouse_view_template_vars = var.enable_warehouse ? {
@@ -28,14 +28,15 @@ locals {
   ) : null
 
   warehouse_view_sql = var.enable_warehouse ? {
-    agent_dim_history    = templatefile("${path.module}/sql/agent_dim_history.sql.tftpl", local.warehouse_view_template_vars)
-    agent_dim_current    = templatefile("${path.module}/sql/agent_dim_current.sql.tftpl", local.warehouse_view_template_vars)
-    agent_runs           = templatefile("${path.module}/sql/agent_runs.sql.tftpl", local.warehouse_view_template_vars)
-    usage_rows           = templatefile("${path.module}/sql/usage_rows.sql.tftpl", local.warehouse_view_template_vars)
-    usage_best           = templatefile("${path.module}/sql/usage_best.sql.tftpl", local.warehouse_view_template_vars)
-    usage_reconciliation = templatefile("${path.module}/sql/usage_reconciliation.sql.tftpl", local.warehouse_view_template_vars)
-    usage_by_run         = templatefile("${path.module}/sql/usage_by_run.sql.tftpl", local.warehouse_view_template_vars)
-    usage_by_task        = templatefile("${path.module}/sql/usage_by_task.sql.tftpl", local.warehouse_view_template_vars)
+    usage_source_precedence_effective = templatefile("${path.module}/sql/usage_source_precedence_effective.sql.tftpl", local.warehouse_view_template_vars)
+    agent_dim_history                 = templatefile("${path.module}/sql/agent_dim_history.sql.tftpl", local.warehouse_view_template_vars)
+    agent_dim_current                 = templatefile("${path.module}/sql/agent_dim_current.sql.tftpl", local.warehouse_view_template_vars)
+    agent_runs                        = templatefile("${path.module}/sql/agent_runs.sql.tftpl", local.warehouse_view_template_vars)
+    usage_rows                        = templatefile("${path.module}/sql/usage_rows.sql.tftpl", local.warehouse_view_template_vars)
+    usage_best                        = templatefile("${path.module}/sql/usage_best.sql.tftpl", local.warehouse_view_template_vars)
+    usage_reconciliation              = templatefile("${path.module}/sql/usage_reconciliation.sql.tftpl", local.warehouse_view_template_vars)
+    usage_by_run                      = templatefile("${path.module}/sql/usage_by_run.sql.tftpl", local.warehouse_view_template_vars)
+    usage_by_task                     = templatefile("${path.module}/sql/usage_by_task.sql.tftpl", local.warehouse_view_template_vars)
   } : {}
 }
 
@@ -58,8 +59,11 @@ resource "google_bigquery_job" "warehouse_precedence_seed" {
 
   project  = var.project_id
   location = local.warehouse_location
-  job_id   = "scion_seed_prec_${local.hub_hash_suffix}_${substr(sha256(local.warehouse_precedence_seed_sql), 0, 12)}"
-  labels   = var.labels
+  # Key job_id on both the seed SQL hash and the table's creation_time so
+  # replacing usage_source_precedence (or destroy + re-apply) always gets a
+  # fresh job_id and re-seeds the table.
+  job_id = "scion_seed_prec_${local.hub_hash_suffix}_${substr(sha256("${local.warehouse_precedence_seed_sql}:${google_bigquery_table.usage_source_precedence[0].creation_time}"), 0, 12)}"
+  labels = var.labels
 
   query {
     query              = local.warehouse_precedence_seed_sql
@@ -69,12 +73,38 @@ resource "google_bigquery_job" "warehouse_precedence_seed" {
     write_disposition  = ""
   }
 
+  lifecycle {
+    replace_triggered_by = [
+      google_bigquery_table.usage_source_precedence[0],
+    ]
+  }
+
   depends_on = [
     google_bigquery_table.usage_source_precedence,
   ]
 }
 
-# --- Layer 1 views (directly over curated tables) ---
+# --- Layer 1 views (directly over curated tables / precedence table) ---
+
+resource "google_bigquery_table" "view_usage_source_precedence_effective" {
+  count = var.enable_warehouse ? 1 : 0
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+  table_id            = "usage_source_precedence_effective"
+  description         = "Normalized, deduplicated (latest updated_at wins) single-choke-point track precedence view over usage_source_precedence."
+  deletion_protection = false
+  labels              = var.labels
+
+  view {
+    query          = local.warehouse_view_sql["usage_source_precedence_effective"]
+    use_legacy_sql = false
+  }
+
+  depends_on = [
+    google_bigquery_table.usage_source_precedence,
+  ]
+}
 
 resource "google_bigquery_table" "view_agent_dim_history" {
   count = var.enable_warehouse ? 1 : 0
@@ -175,7 +205,7 @@ resource "google_bigquery_table" "view_usage_best" {
 
   depends_on = [
     google_bigquery_table.view_usage_rows,
-    google_bigquery_table.usage_source_precedence,
+    google_bigquery_table.view_usage_source_precedence_effective,
   ]
 }
 
@@ -196,7 +226,7 @@ resource "google_bigquery_table" "view_usage_reconciliation" {
 
   depends_on = [
     google_bigquery_table.view_usage_rows,
-    google_bigquery_table.usage_source_precedence,
+    google_bigquery_table.view_usage_source_precedence_effective,
   ]
 }
 

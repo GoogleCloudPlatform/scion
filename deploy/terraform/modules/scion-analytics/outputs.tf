@@ -99,13 +99,14 @@ output "warehouse_precedence_seed_job_id" {
 output "warehouse_view_ids" {
   description = "Map of analytical view names to BigQuery view table IDs (empty map when enable_warehouse = false)."
   value = var.enable_warehouse ? {
-    agent_dim_history    = google_bigquery_table.view_agent_dim_history[0].table_id
-    agent_dim_current    = google_bigquery_table.view_agent_dim_current[0].table_id
-    agent_runs           = google_bigquery_table.view_agent_runs[0].table_id
-    usage_rows           = google_bigquery_table.view_usage_rows[0].table_id
-    usage_best           = google_bigquery_table.view_usage_best[0].table_id
-    usage_reconciliation = google_bigquery_table.view_usage_reconciliation[0].table_id
-    usage_by_run         = google_bigquery_table.view_usage_by_run[0].table_id
-    usage_by_task        = google_bigquery_table.view_usage_by_task[0].table_id
+    usage_source_precedence_effective = google_bigquery_table.view_usage_source_precedence_effective[0].table_id
+    agent_dim_history                 = google_bigquery_table.view_agent_dim_history[0].table_id
+    agent_dim_current                 = google_bigquery_table.view_agent_dim_current[0].table_id
+    agent_runs                        = google_bigquery_table.view_agent_runs[0].table_id
+    usage_rows                        = google_bigquery_table.view_usage_rows[0].table_id
+    usage_best                        = google_bigquery_table.view_usage_best[0].table_id
+    usage_reconciliation              = google_bigquery_table.view_usage_reconciliation[0].table_id
+    usage_by_run                      = google_bigquery_table.view_usage_by_run[0].table_id
+    usage_by_task                     = google_bigquery_table.view_usage_by_task[0].table_id
   } : {}
 }
