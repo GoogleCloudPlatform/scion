@@ -158,6 +158,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		Harness:       HarnessName,
 		ParserVersion: ParserVersionName,
 		AgentName:     HarnessName,
+		WorkDir:       in.WorkDir,
 	}, emit)
 	if err != nil {
 		return err

@@ -69,7 +69,7 @@ Build your converter on `pkg/trajectory/convert/kit` so all Track 2 output
 invariants hold by construction:
 
 - **Sort inputs deterministically**: `files := kit.SortFiles(in.Files)`.
-- **Single emit choke point**: create `em, err := kit.NewEmitter(kit.Config{Harness, ParserVersion, AgentName, Sessions, ShapeGateRequestID}, emit)` and emit every record via `em.EmitStep`, `em.EmitUsage`, and `em.EmitAllSessionMeta`. `Emitter` enforces on the encoded wire form:
+- **Single emit choke point**: create `em, err := kit.NewEmitter(kit.Config{Harness, ParserVersion, AgentName, WorkDir: in.WorkDir, Sessions, ShapeGateRequestID}, emit)` and emit every record via `em.EmitStep`, `em.EmitUsage`, and `em.EmitAllSessionMeta`. `Emitter` enforces on the encoded wire form:
   - every encoded JSONL envelope `<= telemetrycontract.MaxNormalizerLineBytes` (1 MiB) in O(fields);
   - Per-byte UTF-8 sanitization (replacing each invalid byte individually with `U+FFFD`, matching Go `encoding/json` marshal/unmarshal wire semantics) on `session_id`, `dedupe_key`, degraded `session_meta.native_relative_path`, and `ShapeGateRequestID` output so invalid UTF-8 bytes cannot create wire duplicates, over-merge keys differing only in invalid-byte run length, or fail path validation (`CapIdentifier` does not rewrite UTF-8 on non-key fields). **Note on Go `json.Marshal` and invalid UTF-8:** Go's `encoding/json` escapes each invalid UTF-8 byte as the 6-byte sequence `\ufffd` (which decodes to 3-byte `U+FFFD`), differently from a literal `U+FFFD` rune; raw `len(s)` checks therefore understate wire length by up to 6× (3× after decoding). All length and validity checks must run on the sanitized or encoded wire form, never on raw input bytes;
   - every emitted line (normal, degraded, and minimal fallback) passes `ValidateUsageRecordLine`, `ValidateSessionMetaLine`, or `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` before writing;
@@ -102,14 +102,21 @@ Every converter PR must include:
    `kittest.CheckConformance(t, New(), makeInput, nil)` on realistic and
    hostile inputs (asserts no error/panic, `<= 1 MiB` lines, L1 + ATIF schema
    validity, unique `dedupe_key`, one `session_meta` per session, `session_id <= 256`
-   bytes, and byte-identical output over `>= 20` repeated conversions in one
-   process).
+   bytes, production `convert.SeekableLineTracker` wrapping, non-seekable
+   `io.Reader` handling — converters with any in-memory non-seekable buffer
+   must supply `ConformanceOptions.MakeLargeInput` to exercise streams larger
+   than that buffer — `WorkDir`-independent output, and
+   byte-identical output over `>= 20` repeated conversions in one process).
 3. **Fuzz target (`Fuzz<Harness>Converter`)**: call
    `kittest.CheckFuzzInvariants(t, New(), makeInput)` over raw bytes and
    structured adversarial inputs (escapable/control bytes, invalid UTF-8, huge
-   fields, tool bursts, session switches, replays). Run for **>= 30 minutes**
-   before review, report execution count, and check in any crashers as seed
-   corpus.
+   fields, tool bursts, session switches, replays). Keep seed inputs compact
+   (small representative fixtures rather than megabyte blobs) and run with
+   `-run='^$' -fuzzminimizetime=1s` (for example,
+   `go test -buildvcs=false -run='^$' -fuzz=Fuzz<Harness>Converter -fuzztime=30m -fuzzminimizetime=1s ./pkg/trajectory/convert/<h>`)
+   so converter fuzz runs are not dominated by Go's default 1-minute corpus
+   minimization. Run for **>= 30 minutes** before review, report execution
+   count, and check in any crashers as seed corpus.
 4. **Memory slope test**: call `kittest.CheckMemorySlope(t, New(), makeInput, ...)`
    on a small-line synthetic stream at two sizes (e.g. 25 MiB and 100 MiB) to
    verify per-request heap growth and 2 GiB projection stay within bounds.
@@ -146,6 +153,6 @@ v1 §2/§3 and contract-v3 §E/§F maps to an explicit check in
 | 8 | v3 §F | Non-empty `session_id <= MaxSessionIDBytes` (default `256`; `528` for `claude-1` legacy) on all record types | Non-empty + length check on `usage_record`, `atif_step`, `session_meta` |
 | 9 | v3 §F | Exactly one `session_meta` per `session_id` per run covering every session that emitted `atif_step` or `usage_record` (no duplicates, no orphans) | `stream.VerifyConverterStream` (`MissingMetaSessions == nil`) + `metaSessions` uniqueness + `stepSessions`/`usageSessions` coverage |
 | 10 | v3 §F | Sessions-per-run cap (`MaxSessionsPerRun`, default `10,000`; `kit.UnlimitedSessions` for `claude-1` legacy): at most cap sessions emit `atif_step`; extra sessions carry `stats.index_only=true` and non-empty `index_only_reason` | `stream.VerifyConverterStream` + session cap check in `ValidateOutputLines` |
-| 11 | v3 §F | Determinism: byte-identical output over `>= 20` repeated in-process conversions (including reversed `in.Files` order) | `CheckConformance` loop (`MinDeterminismRuns = 20`) |
+| 11 | v3 §F | Determinism: byte-identical output over `>= 20` repeated in-process conversions (including reversed `in.Files` order, production `SeekableLineTracker` wrapping, and varied `WorkDir`) plus non-seekable `io.Reader` conformance | `CheckConformance` loop (`MinDeterminismRuns = 20`), `WorkDir` variation, `SeekableLineTracker` & non-seekable passes |
 | 12 | v3 §F | Non-empty output unless explicitly opted in via `ConformanceOptions.AllowEmpty` | `len(first.Lines) == 0` guard in `CheckConformance` |
 | 13 | v3 §E, §F | Bounded streaming memory: live heap growth per request `<= MaxBytesPerRequest` and projected 2 GiB heap `<= MaxProjected2GiBMiB`, sampled across all record types during `Convert` | `CheckMemorySlope` |
