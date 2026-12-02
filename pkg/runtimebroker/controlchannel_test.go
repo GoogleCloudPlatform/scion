@@ -908,21 +908,22 @@ func TestControlChannelConnect_RefusesPlaintextNonLoopbackWithoutDialing(t *test
 
 // --- Stream input backpressure (ptone/scion#3309) ---
 
-// inputTestStreamType is a stream type with no broker handler, so a test
-// can open a stream and act as its consumer through handler.dataCh.
-const inputTestStreamType = "input-test"
-
-// openInputTestStream opens streamID through handleStreamOpen, so it gets
-// the production input queue, and returns its handler.
+// openInputTestStream opens streamID through handleStreamOpen as a PTY stream
+// with a no-op PTY handler, so it gets the production input queue while the
+// test acts as its consumer through handler.dataCh.
 func openInputTestStream(t *testing.T, client *ControlChannelClient, streamID string) *StreamHandler {
 	t.Helper()
-	feed(t, client, wsprotocol.NewStreamOpenMessage(streamID, inputTestStreamType, "agent", "project", 80, 24))
+	if client.startPTYStream == nil {
+		client.startPTYStream = func(*StreamHandler, int, int) {}
+	}
+	feed(t, client, wsprotocol.NewStreamOpenMessage(streamID, wsprotocol.StreamTypePTY, "agent", "project", 80, 24))
 	client.streamMu.RLock()
 	handler := client.streams[streamID]
 	client.streamMu.RUnlock()
 	if handler == nil || handler.input == nil {
 		t.Fatalf("stream %s was not opened with an input queue", streamID)
 	}
+	t.Cleanup(func() { handler.claimClose() })
 	return handler
 }
 
