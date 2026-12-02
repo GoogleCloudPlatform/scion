@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1587,5 +1588,74 @@ func TestRuleProposals_ApproveRejectRefusalMatrix(t *testing.T) {
 	} {
 		rr := doBearer(posProjUAT, c.method, c.path, c.body)
 		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code, "flag-on 405 %s %s: %s", c.method, c.path, rr.Body.String())
+	}
+}
+
+// TestAuthzService_WithStorePreservesWiringAndFields ensures that
+// (*AuthzService).withStore constructs the tx-scoped service through
+// newAuthzServiceWith (preserving all authzWiring fields and the wired
+// test-fixture clamp) and accounts for every field of AuthzService so future
+// field additions cannot silently drift.
+func TestAuthzService_WithStorePreservesWiringAndFields(t *testing.T) {
+	f := setupRuleProposalTestFixture(t)
+	var deniedCalled bool
+	w := authzWiring{
+		DevLocalAuthority:      func() bool { return true },
+		MintDevAuthOverride:    true,
+		MintIdentityTokenScope: true,
+		SAIAMCheckMode:         func() string { return "enforce" },
+		TestAdminDenied: func(ctx context.Context, userID, class, subject string) {
+			deniedCalled = true
+		},
+	}
+	base := newAuthzServiceWith(f.store, f.srv.authzService.logger, w)
+	base.DecisionAuditSampleRate = 0.42
+	cloned := base.withStore(f.store)
+	require.NotNil(t, cloned)
+
+	assert.True(t, cloned.devLocalAuthority != nil && cloned.devLocalAuthority())
+	assert.True(t, cloned.mintDevAuthOverride)
+	assert.True(t, cloned.mintIdentityTokenScope)
+	assert.True(t, cloned.saIAMCheckMode != nil && cloned.saIAMCheckMode() == "enforce")
+	assert.Equal(t, 0.42, cloned.DecisionAuditSampleRate)
+	require.NotNil(t, cloned.wiring.TestAdminDenied)
+	cloned.wiring.TestAdminDenied(context.Background(), "u", "c", "s")
+	assert.True(t, deniedCalled, "withStore must preserve wired TestAdminDenied hook")
+
+	// Exhaustive struct-field guard: every field on AuthzService must be either
+	// constructed/copied by withStore or explicitly categorized as per-instance
+	// sync/counter/registry state.
+	accounted := map[string]string{
+		// Reconstructed via newAuthzServiceWith(tx, a.logger, a.wiring) + clamp share:
+		"store":                  "wrapped tx with wired clamp + shared cache",
+		"logger":                 "passed to newAuthzServiceWith",
+		"wiring":                 "passed to newAuthzServiceWith",
+		"devLocalAuthority":      "from wiring",
+		"mintDevAuthOverride":    "from wiring",
+		"mintIdentityTokenScope": "from wiring",
+		"saIAMCheckMode":         "from wiring",
+		"agentDelegation":        "from wiring",
+		"progenyAdapters":        "registered by newAuthzServiceWith",
+		// Copied post-construction:
+		"decisionAuditEmitter":    "copied by withStore",
+		"DecisionAuditSampleRate": "copied by withStore",
+		"legacyDeliveryLog":       "copied by withStore",
+		"sourceResolver":          "copied by withStore",
+		// Per-instance synchronization / telemetry counters (intentionally not copied):
+		"backfillDone":           "atomic latch",
+		"legacyFallbackUses":     "atomic counter",
+		"legacyFallbackMetrics":  "metrics recorder",
+		"legacyFallbackWarn":     "rate limiter",
+		"legacyFallbackWarnOnce": "sync.Once",
+		"uatIntrinsicUses":       "atomic counter",
+		"uatIntrinsicMetrics":    "metrics recorder",
+		"ownerChainWithheld":     "atomic counter",
+		"ownerChainMetrics":      "metrics recorder",
+	}
+	typ := reflect.TypeOf(AuthzService{})
+	for i := 0; i < typ.NumField(); i++ {
+		name := typ.Field(i).Name
+		assert.Contains(t, accounted, name,
+			"AuthzService.%s is not accounted for in withStore; wire it via authzWiring or copy/classify it", name)
 	}
 }
