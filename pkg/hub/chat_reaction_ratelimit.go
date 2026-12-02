@@ -32,7 +32,7 @@ const (
 // newReactionWriteLimiter creates the default per-actor reaction write limiter
 // using the production wall clock.
 func newReactionWriteLimiter() *keysRateLimiter {
-	return newKeysRateLimiter(reactionWriteRatePerSecond, reactionWriteBurst)
+	return newReactionWriteLimiterWithClock(time.Now)
 }
 
 // newReactionWriteLimiterWithClock creates a per-actor reaction write limiter
