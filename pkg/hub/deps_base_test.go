@@ -240,7 +240,7 @@ func TestBaseDeps_CallersExtendedParity(t *testing.T) {
 	assert.Empty(t, emptyUID)
 	assert.False(t, emptyOK)
 
-	routeCtx := contextWithRoute(context.Background(), "GET /api/v1/agents")
+	routeCtx := ContextWithRoute(context.Background(), "GET /api/v1/agents")
 	assert.Equal(t, routeFromContext(routeCtx), callers.Route(routeCtx))
 	assert.Equal(t, "GET /api/v1/agents", callers.Route(routeCtx))
 	assert.Empty(t, callers.Route(context.Background()))
@@ -414,7 +414,7 @@ func TestBaseDeps_ExtendedZeroAllocs(t *testing.T) {
 	broker := NewBrokerIdentity(tid("deps-alloc-broker"))
 	brokerCtx := contextWithBrokerIdentity(context.Background(), broker)
 	vamCtx := context.WithValue(context.Background(), viewAsMemberKey{}, tid("deps-alloc-vam"))
-	routeCtx := contextWithRoute(context.Background(), "GET /api/v1/agents")
+	routeCtx := ContextWithRoute(context.Background(), "GET /api/v1/agents")
 	devUser := NewDevUser(DevUserConfig{Username: "dev", DisplayName: "Dev", Email: "dev@localhost"})
 	agentJWT := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: tid("deps-alloc-agent"), ID: "jti-alloc"}}}
 

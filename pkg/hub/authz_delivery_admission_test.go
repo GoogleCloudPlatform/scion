@@ -944,9 +944,11 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 	// literal returns a hub_delivery literal for agent id with the given
 	// stored ancestry.
 	literal := func(id string, ancestry []string) *hubDeliveryIdentity {
+		ag := &store.Agent{ID: id, ProjectID: f.projectAlpha.ID, Ancestry: ancestry}
 		return &hubDeliveryIdentity{
 			agentID: id, deliveryProjectID: f.projectAlpha.ID, deliveryAncestry: ancestry, deliveryOriginUserID: ancestry[0], deliveryBoundAgentID: id,
-			evidence: &storedAgentIdentity{agent: &store.Agent{ID: id, ProjectID: f.projectAlpha.ID, Ancestry: ancestry}},
+			evidence:      &storedAgentIdentity{agent: ag},
+			evidenceAgent: ag,
 		}
 	}
 	src := func(owner string) *SharingSource {
@@ -971,7 +973,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 	t.Run("user_source/owner_differs_from_agent_owner", func(t *testing.T) {
 		a := tid("hd-s4-parent")
 		hd := literal(tid("hd-s4-child"), []string{f.projectOwnerID, a})
-		hd.evidence.agent.OwnerID = a
+		hd.evidenceAgent.OwnerID = a
 		holds, detail := f.authz.hubDeliverySourceHolds(ctx, hd, src(f.projectOwnerID), secret, ActionDeliver, "secret.deliver")
 		assert.True(t, holds, detail)
 	})
