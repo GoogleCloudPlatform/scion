@@ -40,7 +40,8 @@ describe('scion-page-profile-tokens', () => {
     localStorage.clear();
     resetServerFlagStateForTests();
     fetchMock = vi.fn().mockImplementation((input: string | URL | Request) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
       if (url.startsWith('/api/v1/github-app')) {
         return Promise.resolve(jsonResponse({ configured: false }));
       }
@@ -100,7 +101,9 @@ describe('scion-page-profile-tokens', () => {
     await vi.waitFor(async () => {
       await node.updateComplete;
       expect(
-        node.shadowRoot?.querySelector('[data-testid="profile-provider-badge-github"]')?.textContent?.trim()
+        node.shadowRoot
+          ?.querySelector('[data-testid="profile-provider-badge-github"]')
+          ?.textContent?.trim()
       ).toBe('Configured');
     });
 
@@ -109,12 +112,12 @@ describe('scion-page-profile-tokens', () => {
     expect(sr.textContent).not.toContain('DO_NOT_LEAK_FAKE_TOKEN');
 
     // All four provider default keys are labelled per provider.
-    expect(sr.querySelector('[data-testid="profile-provider-token-github"]')?.textContent).toContain(
-      'GITHUB_TOKEN'
-    );
-    expect(sr.querySelector('[data-testid="profile-provider-token-gitlab"]')?.textContent).toContain(
-      'GITLAB_TOKEN'
-    );
+    expect(
+      sr.querySelector('[data-testid="profile-provider-token-github"]')?.textContent
+    ).toContain('GITHUB_TOKEN');
+    expect(
+      sr.querySelector('[data-testid="profile-provider-token-gitlab"]')?.textContent
+    ).toContain('GITLAB_TOKEN');
     expect(
       sr.querySelector('[data-testid="profile-provider-token-azuredevops"]')?.textContent
     ).toContain('AZURE_DEVOPS_EXT_PAT');
@@ -122,9 +125,9 @@ describe('scion-page-profile-tokens', () => {
       sr.querySelector('[data-testid="profile-provider-token-bitbucket"]')?.textContent
     ).toContain('BITBUCKET_TOKEN');
 
-    expect(sr.querySelector('[data-testid="profile-provider-badge-gitlab"]')?.textContent?.trim()).toBe(
-      '1 GL_*'
-    );
+    expect(
+      sr.querySelector('[data-testid="profile-provider-badge-gitlab"]')?.textContent?.trim()
+    ).toBe('1 GL_*');
     expect(
       sr.querySelector('[data-testid="profile-provider-badge-azuredevops"]')?.textContent?.trim()
     ).toBe('Not set');

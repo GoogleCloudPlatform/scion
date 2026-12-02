@@ -52,11 +52,11 @@ async function flush(): Promise<void> {
 }
 
 describe('scion-project-git-access-card', () => {
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
   let el: ScionProjectGitAccessCard | null = null;
 
   beforeEach(() => {
-    fetchMock = vi.fn();
+    fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
   });
 
@@ -632,7 +632,9 @@ describe('scion-project-git-access-card', () => {
       await vi.waitFor(async () => {
         await node.updateComplete;
         expect(node.shadowRoot?.querySelector('[data-testid="git-access-loading"]')).toBeNull();
-        expect(node.shadowRoot?.querySelector('[data-testid="provider-tokens-loading"]')).toBeNull();
+        expect(
+          node.shadowRoot?.querySelector('[data-testid="provider-tokens-loading"]')
+        ).toBeNull();
       });
       return node;
     }
@@ -651,7 +653,7 @@ describe('scion-project-git-access-card', () => {
       expect(sr.querySelector('[data-testid="git-access-ssh-configured"]')).not.toBeNull();
       expect(sr.querySelector('[data-testid="git-access-provider-tokens"]')).toBeNull();
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/git/ssh-key');
+      expect(fetchMock.mock.calls[0]?.[0] as string).toContain('/git/ssh-key');
     });
 
     it('renders only provider tokens subsection when scm.multi_provider is on and git.project_ssh_key is off (admin)', async () => {
@@ -676,7 +678,7 @@ describe('scion-project-git-access-card', () => {
 
       // Only /secrets was fetched; /git/ssh-key was not.
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(String(fetchMock.mock.calls[0]?.[0])).toBe('/api/v1/projects/proj-1/secrets');
+      expect(fetchMock.mock.calls[0]?.[0] as string).toBe('/api/v1/projects/proj-1/secrets');
 
       // SSH subsection is absent; provider tokens subsection is present.
       expect(sr.querySelector('[data-testid="git-access-ssh-configured"]')).toBeNull();
@@ -686,12 +688,12 @@ describe('scion-project-git-access-card', () => {
       // Metadata-only: never renders any secret value.
       expect(sr.textContent).not.toContain('NEVER_DISPLAY_THIS_FAKE_VAL');
 
-      expect(sr.querySelector('[data-testid="provider-token-badge-github"]')?.textContent?.trim()).toBe(
-        'GITHUB_TOKEN'
-      );
-      expect(sr.querySelector('[data-testid="provider-token-badge-gitlab"]')?.textContent?.trim()).toBe(
-        'GL_GRP__REPO'
-      );
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-github"]')?.textContent?.trim()
+      ).toBe('GITHUB_TOKEN');
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-gitlab"]')?.textContent?.trim()
+      ).toBe('GL_GRP__REPO');
       expect(
         sr.querySelector('[data-testid="provider-token-badge-azuredevops"]')?.textContent?.trim()
       ).toBe('AZURE_DEVOPS_EXT_PAT + ADO_ORG__PROJ');
@@ -700,7 +702,9 @@ describe('scion-project-git-access-card', () => {
       ).toBe('Not set');
 
       // Admin sees Manage secrets button and clicking it dispatches manage-secrets.
-      const manageBtn = sr.querySelector<HTMLElement>('[data-testid="manage-provider-secrets-btn"]');
+      const manageBtn = sr.querySelector<HTMLElement>(
+        '[data-testid="manage-provider-secrets-btn"]'
+      );
       expect(manageBtn).not.toBeNull();
       const onManage = vi.fn();
       node.addEventListener('manage-secrets', onManage);
@@ -742,17 +746,18 @@ describe('scion-project-git-access-card', () => {
       const sr = node.shadowRoot!;
 
       expect(sr.querySelector('[data-testid="provider-tokens-error"]')).toBeNull();
-      expect(sr.querySelector('[data-testid="provider-tokens-readonly-note"]')?.textContent).toContain(
-        'does not include viewing project secret metadata'
-      );
-      expect(sr.querySelector('[data-testid="provider-token-badge-github"]')?.textContent?.trim()).toBe(
-        'Unavailable'
-      );
+      expect(
+        sr.querySelector('[data-testid="provider-tokens-readonly-note"]')?.textContent
+      ).toContain('does not include viewing project secret metadata');
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-github"]')?.textContent?.trim()
+      ).toBe('Unavailable');
     });
 
     it('renders both subsections when both experiments are on, and keeps provider tokens visible if SSH returns 404 route not found', async () => {
       fetchMock.mockImplementation((input: string | URL | Request) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
         if (url.endsWith('/git/ssh-key')) {
           return Promise.resolve(jsonResponse(makeKey()));
         }
@@ -770,16 +775,17 @@ describe('scion-project-git-access-card', () => {
       const sr = node.shadowRoot!;
       expect(sr.querySelector('[data-testid="git-access-ssh-configured"]')).not.toBeNull();
       expect(sr.querySelector('[data-testid="git-access-provider-tokens"]')).not.toBeNull();
-      expect(sr.querySelector('[data-testid="provider-token-badge-gitlab"]')?.textContent?.trim()).toBe(
-        'GITLAB_TOKEN'
-      );
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-gitlab"]')?.textContent?.trim()
+      ).toBe('GITLAB_TOKEN');
 
       // Now simulate server-side SSH experiment off (404 route not found):
       // SSH hides, provider tokens stay visible.
       el?.remove();
       el = null;
       fetchMock.mockImplementation((input: string | URL | Request) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
         if (url.endsWith('/git/ssh-key')) {
           return Promise.resolve(
             jsonResponse({ error: { code: 'not_found', message: 'route not found' } }, 404)

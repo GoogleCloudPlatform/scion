@@ -151,7 +151,9 @@ describe('scion-admin-integrations-scm-providers', () => {
 
     await vi.waitFor(async () => {
       await node.updateComplete;
-      expect(node.shadowRoot?.querySelector('[data-testid="scm-providers-disabled"]')).not.toBeNull();
+      expect(
+        node.shadowRoot?.querySelector('[data-testid="scm-providers-disabled"]')
+      ).not.toBeNull();
     });
   });
 

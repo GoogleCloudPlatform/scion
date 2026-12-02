@@ -1150,7 +1150,7 @@ export class ScionProjectGitAccessCard extends LitElement {
                   if (status.conventionKeys.length > 0) {
                     summaryParts.push(
                       status.conventionKeys.length === 1
-                        ? status.conventionKeys[0]!
+                        ? status.conventionKeys[0]
                         : `${status.conventionKeys.length} ${entry.tokenKeyPrefix}* keys`
                     );
                   }
@@ -1895,8 +1895,7 @@ ${this.key.known_hosts}</pre
               </div>
             `
           : nothing}
-        ${sshVisible ? this.renderSSHKeySection() : nothing}
-        ${this.renderProviderTokensSection()}
+        ${sshVisible ? this.renderSSHKeySection() : nothing} ${this.renderProviderTokensSection()}
       </div>
 
       ${sshVisible

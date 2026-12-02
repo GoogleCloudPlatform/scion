@@ -318,8 +318,7 @@ export class ScionAdminIntegrationsSCMProviders extends LitElement {
                                   ${aliases.length > 0
                                     ? html`
                                         <span class="alias-label">
-                                          Aliases:
-                                          ${aliases.map((a) => html`<code>${a}</code> `)}
+                                          Aliases: ${aliases.map((a) => html`<code>${a}</code> `)}
                                         </span>
                                       `
                                     : nothing}
