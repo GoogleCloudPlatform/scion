@@ -955,7 +955,7 @@ func TestProjectBundle_FullRoundTrip_ACF1(t *testing.T) {
 	}
 	src.Labels = map[string]string{
 		"team":                   "web",
-		store.LabelWorkspaceMode: "git",
+		store.LabelWorkspaceMode: store.WorkspaceModeWorktreePerAgent,
 		store.LabelDefaultBranch: "main",
 		store.LabelProjectOrigin: store.ProjectOriginHub,
 		store.LabelTemplate:      "true",
@@ -1094,23 +1094,50 @@ func TestProjectBundle_FullRoundTrip_ACF1(t *testing.T) {
 	// Verify custom labels preserved, system labels re-derived, shared dirs & sanitized git remote.
 	assert.Equal(t, "web", dst.Labels["team"])
 	assert.Equal(t, store.ProjectOriginHub, dst.Labels[store.LabelProjectOrigin])
-	assert.Equal(t, "git", dst.Labels[store.LabelWorkspaceMode])
+	assert.Equal(t, store.WorkspaceModeWorktreePerAgent, dst.Labels[store.LabelWorkspaceMode])
+	assert.Equal(t, src.SharingMode(), dst.SharingMode(), "workspace SharingMode must round-trip identically")
 	assert.Empty(t, dst.Labels[store.LabelTemplate])
 	assert.Equal(t, "github.com/example/webapp", dst.GitRemote)
 	assert.NotContains(t, dst.Labels[store.LabelCloneURL], "secretpass")
 	require.Len(t, dst.SharedDirs, 1)
 	assert.Equal(t, "assets", dst.SharedDirs[0].Name)
 
-	// Verify templates, harness configs, and skills (with exact file content).
+	// Verify templates, harness configs, and skills (with exact content hashes and file bytes).
+	srcTmpls, err := s1.ListTemplates(ctx, store.TemplateFilter{Scope: store.TemplateScopeProject, ScopeID: src.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
 	tmpls, err := s2.ListTemplates(ctx, store.TemplateFilter{Scope: store.TemplateScopeProject, ScopeID: dst.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, tmpls.Items, 1)
 	assert.Equal(t, "coder", tmpls.Items[0].Slug)
+	assert.Equal(t, srcTmpls.Items[0].ContentHash, tmpls.Items[0].ContentHash, "template ContentHash must match source")
+	require.Len(t, tmpls.Items[0].Files, 2)
+	for _, tf := range tmpls.Items[0].Files {
+		rc, _, dlErr := srv2.GetStorage().Download(ctx, templateObjectPath(&tmpls.Items[0], tf))
+		require.NoError(t, dlErr)
+		gotBytes, readErr := io.ReadAll(rc)
+		_ = rc.Close()
+		require.NoError(t, readErr)
+		gotSum := sha256.Sum256(gotBytes)
+		assert.Equal(t, "sha256:"+hex.EncodeToString(gotSum[:]), tf.Hash, "template file %s hash mismatch", tf.Path)
+	}
 
+	srcHCs, err := s1.ListHarnessConfigs(ctx, store.HarnessConfigFilter{Scope: store.HarnessConfigScopeProject, ScopeID: src.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
 	hcs, err := s2.ListHarnessConfigs(ctx, store.HarnessConfigFilter{Scope: store.HarnessConfigScopeProject, ScopeID: dst.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, hcs.Items, 1)
 	assert.Equal(t, "custom-claude", hcs.Items[0].Slug)
+	assert.Equal(t, srcHCs.Items[0].ContentHash, hcs.Items[0].ContentHash, "harness config ContentHash must match source")
+	require.Len(t, hcs.Items[0].Files, 1)
+	for _, hf := range hcs.Items[0].Files {
+		rc, _, dlErr := srv2.GetStorage().Download(ctx, srv2.harnessConfigObjectPath(&hcs.Items[0], hf))
+		require.NoError(t, dlErr)
+		gotBytes, readErr := io.ReadAll(rc)
+		_ = rc.Close()
+		require.NoError(t, readErr)
+		gotSum := sha256.Sum256(gotBytes)
+		assert.Equal(t, "sha256:"+hex.EncodeToString(gotSum[:]), hf.Hash, "harness config file %s hash mismatch", hf.Path)
+	}
 
 	skills, err := s2.ListSkills(ctx, store.SkillFilter{Scope: store.SkillScopeProject, ScopeID: dst.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
@@ -1184,6 +1211,8 @@ func TestProjectBundle_ExportLeakPrevention_ACS1(t *testing.T) {
 		"CANARY_GIT_IDENTITY_NAME",
 		"CANARY_GIT_IDENTITY_EMAIL@corp.internal",
 		"CANARY_GIT_REMOTE_PASSWORD",
+		"CANARY_SKILL_URI_PASSWORD",
+		"CANARY_GH_SKILL_TOKEN",
 		"987654321098", // GitHub installation ID canary
 	}
 
@@ -1253,6 +1282,11 @@ func TestProjectBundle_ExportLeakPrevention_ACS1(t *testing.T) {
 		Issuer: "https://accounts.google.com", Domain: "canary-visitor-domain.internal",
 		CreatedBy: DevUserID,
 	}))
+	// Skill injections with embedded credentials / token query params.
+	require.NoError(t, s.SetSkillInjections(ctx, store.SkillInjectionScopeProject, proj.ID, []store.SkillInjection{
+		{SkillURI: "skill://user:CANARY_SKILL_URI_PASSWORD@registry.example.com/global/tool@1.0.0", SortOrder: 0},
+		{SkillURI: "gh://o/r/s@v1?token=CANARY_GH_SKILL_TOKEN", SortOrder: 1},
+	}, DevUserID))
 
 	expRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/export", nil)
 	require.Equal(t, http.StatusOK, expRec.Code, expRec.Body.String())
@@ -1572,4 +1606,257 @@ func TestProjectBundle_FailureInjectionRollback_ACF10(t *testing.T) {
 			assert.Empty(t, objs.Objects, "storage objects leaked on %s failure", step.name)
 		})
 	}
+}
+
+// TestProjectBundle_WorkspaceModeRoundTrip_R1 verifies R1: every valid stored
+// workspace-mode label × git/non-git round-trips to the identical SharingMode(),
+// and invalid/git-incompatible manifest modes are refused in dry run with zero
+// writes on real import.
+func TestProjectBundle_WorkspaceModeRoundTrip_R1(t *testing.T) {
+	srv1, s1 := setupBundleTestServer(t, true)
+	srv2, s2 := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	roundTrips := []struct {
+		name      string
+		label     string
+		gitRemote string
+		wantMode  string
+		wantShare store.WorkspaceSharingMode
+		dryOnly   bool // shared + git triggers host git clone in executor
+	}{
+		{
+			name:      "git_default_empty_label",
+			label:     "",
+			gitRemote: "https://github.com/example/repo.git",
+			wantMode:  "git",
+			wantShare: store.SharingModeClonePerAgent,
+		},
+		{
+			name:      "git_per_agent",
+			label:     store.WorkspaceModePerAgent,
+			gitRemote: "https://github.com/example/repo.git",
+			wantMode:  "git",
+			wantShare: store.SharingModeClonePerAgent,
+		},
+		{
+			name:      "git_worktree_per_agent",
+			label:     store.WorkspaceModeWorktreePerAgent,
+			gitRemote: "https://github.com/example/repo.git",
+			wantMode:  "worktree-per-agent",
+			wantShare: store.SharingModeWorktreePerAgent,
+		},
+		{
+			name:      "git_shared",
+			label:     store.WorkspaceModeShared,
+			gitRemote: "https://github.com/example/repo.git",
+			wantMode:  "shared",
+			wantShare: store.SharingModeSharedPlain,
+			dryOnly:   true,
+		},
+		{
+			name:      "nongit_default_empty_label",
+			label:     "",
+			gitRemote: "",
+			wantMode:  "",
+			wantShare: store.SharingModeSharedPlain,
+		},
+		{
+			name:      "nongit_shared",
+			label:     store.WorkspaceModeShared,
+			gitRemote: "",
+			wantMode:  "shared",
+			wantShare: store.SharingModeSharedPlain,
+		},
+		{
+			name:      "nongit_per_agent_empty_per_agent",
+			label:     store.WorkspaceModePerAgent,
+			gitRemote: "",
+			wantMode:  "empty-per-agent",
+			wantShare: store.SharingModeEmptyPerAgent,
+		},
+	}
+
+	for _, tc := range roundTrips {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &store.Project{
+				ID:        api.NewUUID(),
+				Name:      "WS " + tc.name,
+				Slug:      "ws-" + strings.ReplaceAll(tc.name, "_", "-"),
+				GitRemote: tc.gitRemote,
+				OwnerID:   DevUserID,
+				CreatedBy: DevUserID,
+			}
+			if tc.label != "" {
+				src.Labels = map[string]string{store.LabelWorkspaceMode: tc.label}
+			}
+			require.NoError(t, s1.CreateProject(ctx, src))
+			require.Equal(t, tc.wantShare, src.SharingMode())
+
+			expRec := doRequest(t, srv1, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
+			require.Equal(t, http.StatusOK, expRec.Code, expRec.Body.String())
+			digest := expRec.Header().Get("X-Scion-Bundle-Digest")
+			tgz := expRec.Body.Bytes()
+
+			b, err := projectbundle.Read(bytes.NewReader(tgz), projectbundle.HostedLimits())
+			require.NoError(t, err)
+			if tc.wantMode == "" {
+				assert.True(t, b.Manifest.Project == nil || b.Manifest.Project.Workspace == nil || b.Manifest.Project.Workspace.Mode == "")
+			} else {
+				require.NotNil(t, b.Manifest.Project)
+				require.NotNil(t, b.Manifest.Project.Workspace)
+				assert.Equal(t, tc.wantMode, b.Manifest.Project.Workspace.Mode)
+			}
+			_ = b.Close()
+
+			if tc.dryOnly {
+				dryRec := doMultipartImport(t, srv2, projecttransfer.ImportRequest{DryRun: true}, tgz, "")
+				require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+				var plan projecttransfer.ImportPlan
+				require.NoError(t, json.NewDecoder(dryRec.Body).Decode(&plan))
+				assert.Empty(t, plan.Violations)
+				return
+			}
+
+			impRec := doMultipartImport(t, srv2, projecttransfer.ImportRequest{
+				Name:           "Imported " + tc.name,
+				Slug:           "imp-" + strings.ReplaceAll(tc.name, "_", "-"),
+				ExpectedDigest: digest,
+			}, tgz, "")
+			require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+			var resp ProjectImportResponse
+			require.NoError(t, json.NewDecoder(impRec.Body).Decode(&resp))
+			require.NotNil(t, resp.Project)
+			assert.Equal(t, tc.wantShare, resp.Project.SharingMode(), "imported project SharingMode must match source")
+			assert.NoError(t, store.ValidateWorkspaceMode(resp.Project.Labels[store.LabelWorkspaceMode], resp.Project.GitRemote != ""))
+		})
+	}
+
+	// Refusals: git or worktree-per-agent without remote, or empty-per-agent with remote.
+	incompatCases := []struct {
+		name      string
+		mode      string
+		gitRemote string
+	}{
+		{"git_without_remote", "git", ""},
+		{"worktree_without_remote", "worktree-per-agent", ""},
+		{"empty_per_agent_with_remote", "empty-per-agent", "https://github.com/example/repo.git"},
+	}
+	for _, tc := range incompatCases {
+		t.Run("refuse_"+tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			var buf bytes.Buffer
+			digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+				Metadata: projectbundle.Metadata{Name: "bad-ws", ExportedAt: &now},
+				Project: &projectbundle.ProjectSpec{
+					Workspace: &projectbundle.WorkspaceSpec{Mode: tc.mode, GitRemote: tc.gitRemote},
+				},
+			}, nil, projectbundle.HostedLimits())
+			require.NoError(t, err)
+
+			dryRec := doMultipartImport(t, srv2, projecttransfer.ImportRequest{DryRun: true}, buf.Bytes(), "")
+			require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+			var plan projecttransfer.ImportPlan
+			require.NoError(t, json.NewDecoder(dryRec.Body).Decode(&plan))
+			require.NotEmpty(t, plan.Violations, "expected dry-run violation for %s", tc.name)
+
+			slug := "refused-" + strings.ReplaceAll(tc.name, "_", "-")
+			realRec := doMultipartImport(t, srv2, projecttransfer.ImportRequest{
+				Name: "Refused", Slug: slug, ExpectedDigest: digest,
+			}, buf.Bytes(), "")
+			assert.Equal(t, http.StatusUnprocessableEntity, realRec.Code, realRec.Body.String())
+			_, err = s2.GetProjectBySlug(ctx, slug)
+			assert.ErrorIs(t, err, store.ErrNotFound)
+		})
+	}
+}
+
+// TestProjectBundle_SkillValidation_R2 verifies R2: mismatched/invalid skill
+// name, non-semver version, and >50 files are refused in dry run and write
+// nothing on real import.
+func TestProjectBundle_SkillValidation_R2(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// 1. Direct validatePlannedSkills check (guards against bypassing manifest decode).
+	plan := &projecttransfer.ImportPlan{
+		Skills: []projecttransfer.PlannedSkill{
+			{
+				Entry: projectbundle.SkillEntry{Slug: "good-slug", Name: "Not A Valid Name"},
+				Versions: []projecttransfer.PlannedSkillVersion{
+					{
+						Entry: projectbundle.SkillVersionEntry{Version: "notsemver", Path: "skills/good-slug/notsemver"},
+						Files: make([]projectbundle.FileEntry, projectbundle.MaxSkillFilesPerVersion+1),
+					},
+				},
+			},
+			{
+				Entry: projectbundle.SkillEntry{Slug: "slug-a", Name: "slug-b"},
+			},
+		},
+	}
+	srv.validatePlannedSkills(plan)
+	var msgs []string
+	for _, v := range plan.Violations {
+		msgs = append(msgs, v.Message)
+	}
+	joined := strings.Join(msgs, "\n")
+	assert.Contains(t, joined, "invalid")
+	assert.Contains(t, joined, "must match slug")
+	assert.Contains(t, joined, "not valid semver")
+	assert.Contains(t, joined, "exceeding limit of 50")
+
+	// 2. End-to-end HTTP refusal for >50 files in a skill version (dryRun + real).
+	var overFiles []projectbundle.FileEntry
+	var entries []struct {
+		name string
+		body []byte
+	}
+	for i := 0; i <= projectbundle.MaxSkillFilesPerVersion; i++ {
+		fname := fmt.Sprintf("f%02d.txt", i)
+		if i == 0 {
+			fname = "SKILL.md"
+		}
+		rel := "skills/big-skill/1.0.0/" + fname
+		body := []byte("content\n")
+		sum := sha256.Sum256(body)
+		overFiles = append(overFiles, projectbundle.FileEntry{
+			Path:   rel,
+			SHA256: hex.EncodeToString(sum[:]),
+			Size:   int64(len(body)),
+			Mode:   "0644",
+		})
+		entries = append(entries, struct {
+			name string
+			body []byte
+		}{name: "big-skill/" + rel, body: body})
+	}
+	// Build manifest YAML with 51 files.
+	var yamlBuf strings.Builder
+	yamlBuf.WriteString("apiVersion: scion.dev/v1alpha1\nkind: ProjectTemplateBundle\nmetadata:\n  name: big-skill\nskills:\n  - slug: big-skill\n    name: big-skill\n    versions:\n      - version: 1.0.0\n        path: skills/big-skill/1.0.0\nfiles:\n")
+	for _, fe := range overFiles {
+		fmt.Fprintf(&yamlBuf, "  - path: %s\n    sha256: %s\n    size: %d\n    mode: %q\n", fe.Path, fe.SHA256, fe.Size, fe.Mode)
+	}
+	var tgzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&tgzBuf)
+	tw := tar.NewWriter(gzw)
+	writeEntry := func(name string, data []byte) {
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg}))
+		_, err := tw.Write(data)
+		require.NoError(t, err)
+	}
+	writeEntry("big-skill/scion-project.yaml", []byte(yamlBuf.String()))
+	for _, e := range entries {
+		writeEntry(e.name, e.body)
+	}
+	require.NoError(t, tw.Close())
+	require.NoError(t, gzw.Close())
+
+	dryRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, tgzBuf.Bytes(), "")
+	assert.Equal(t, http.StatusRequestEntityTooLarge, dryRec.Code, dryRec.Body.String())
+
+	realRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{Name: "Big Skill", Slug: "big-skill-proj"}, tgzBuf.Bytes(), "")
+	assert.Equal(t, http.StatusRequestEntityTooLarge, realRec.Code, realRec.Body.String())
+	_, err := s.GetProjectBySlug(ctx, "big-skill-proj")
+	assert.ErrorIs(t, err, store.ErrNotFound)
 }

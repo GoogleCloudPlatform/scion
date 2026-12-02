@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -391,5 +392,40 @@ func TestCollector_FullV1Matrix(t *testing.T) {
 	}
 	if len(plan.Checklist) != 4 {
 		t.Fatalf("expected 4 checklist items (1 sensitive env + 3 required secrets), got %+v", plan.Checklist)
+	}
+}
+
+func TestCollector_SkillInjectionSanitizationAndGitHubWarning(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	src := &fakeExportSource{
+		project: &store.Project{ID: "proj-1", Name: "Skill URIs", Slug: "skill-uris"},
+		injections: []store.SkillInjection{
+			{SkillURI: "gh://o/r/s@v1?token=GH_TOK", SortOrder: 0},
+			{SkillURI: "skill://alice:SUPER_SECRET_PASS@registry.example.com/global/helper@1.0.0", SortOrder: 1},
+		},
+	}
+
+	c := &Collector{ScionVersion: "v0.42.0", Now: func() time.Time { return now }}
+	res, err := c.Collect(context.Background(), src, "proj-1", nil)
+	if err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+
+	// gh:// injection must be omitted with an accurate warning that does NOT echo GH_TOK.
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "GitHub skill source") {
+		t.Fatalf("expected accurate GitHub skill source warning, got %v", res.Warnings)
+	}
+	if strings.Contains(res.Warnings[0], "GH_TOK") {
+		t.Fatalf("warning must not echo token query parameter: %q", res.Warnings[0])
+	}
+
+	// External skill:// URI must have authority userinfo stripped.
+	if len(res.Manifest.SkillInjections) != 1 {
+		t.Fatalf("expected 1 skill injection, got %+v", res.Manifest.SkillInjections)
+	}
+	gotURI := res.Manifest.SkillInjections[0].URI
+	wantURI := "skill://registry.example.com/global/helper@1.0.0"
+	if gotURI != wantURI {
+		t.Fatalf("expected userinfo-stripped URI %q, got %q", wantURI, gotURI)
 	}
 }

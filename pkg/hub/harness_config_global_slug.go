@@ -127,11 +127,6 @@ func (s *Server) checkTemplateNotGlobal(ctx context.Context, scope, name, slug s
 	return nil
 }
 
-// checkHarnessConfigNotGlobal returns a *globalNameReservedError when, on a
-// hosted hub, a harness config in scope with this name or slug would take the
-// slug or name of a global harness config: a hub global harness config
-// (matched by name or slug), a built-in harness config name (reserved even
-// after its global row was deleted, since brokers still resolve it), or an
 // harnessConfigShadowsGlobal checks whether a harness config with the given
 // name or slug shadows a hub global harness config (matched by name or slug),
 // a built-in harness-config name, or a global settings harness_configs entry.

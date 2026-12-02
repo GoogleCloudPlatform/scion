@@ -377,6 +377,89 @@ skills:
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
+			name: "skill with invalid name",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skills:
+  - slug: lint
+    name: "Not A Valid Name"
+    versions:
+      - version: 1.0.0
+        path: skills/lint/1.0.0
+files:
+  - path: skills/lint/1.0.0/SKILL.md
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex([]byte("# Lint\n")), 7))},
+				{name: "bundle/skills/lint/1.0.0/SKILL.md", body: []byte("# Lint\n")},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "skill with mismatched name and slug",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skills:
+  - slug: lint
+    name: other-name
+    versions:
+      - version: 1.0.0
+        path: skills/lint/1.0.0
+files:
+  - path: skills/lint/1.0.0/SKILL.md
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex([]byte("# Lint\n")), 7))},
+				{name: "bundle/skills/lint/1.0.0/SKILL.md", body: []byte("# Lint\n")},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "skill with non-semver version",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skills:
+  - slug: lint
+    name: lint
+    versions:
+      - version: notsemver
+        path: skills/lint/notsemver
+files:
+  - path: skills/lint/notsemver/SKILL.md
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex([]byte("# Lint\n")), 7))},
+				{name: "bundle/skills/lint/notsemver/SKILL.md", body: []byte("# Lint\n")},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "duplicate skillInjection URI",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: skill://scion/global/scion@^1.0
+  - uri: skill://scion/global/scion@^1.0
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
 			name: "invalid skillInjection URI",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1

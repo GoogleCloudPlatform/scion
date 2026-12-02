@@ -25,8 +25,13 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/Masterminds/semver/v3"
 	"gopkg.in/yaml.v3"
 )
+
+// MaxSkillFilesPerVersion matches the per-version file limit enforced by skill
+// publish endpoints in pkg/hub.
+const MaxSkillFilesPerVersion = 50
 
 var envKeyRegexp = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -290,6 +295,16 @@ func validateManifest(m *Manifest, l Limits) error {
 			return newError(ErrCodeInvalidBundle, ManifestFilename,
 				fmt.Sprintf("skill slug %q is invalid: %v", sk.Slug, err), nil)
 		}
+		if sk.Name != "" {
+			if err := api.ValidateSkillName(sk.Name); err != nil {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("skill %q name %q is invalid: %v", sk.Slug, sk.Name, err), nil)
+			}
+			if sk.Name != sk.Slug {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("skill %q name %q must match slug", sk.Slug, sk.Name), nil)
+			}
+		}
 		if seenSkills[sk.Slug] {
 			return newError(ErrCodeInvalidBundle, ManifestFilename,
 				fmt.Sprintf("duplicate skill slug %q", sk.Slug), nil)
@@ -305,6 +320,10 @@ func validateManifest(m *Manifest, l Limits) error {
 				return newError(ErrCodeInvalidBundle, ManifestFilename,
 					fmt.Sprintf("skill %q version %q is invalid", sk.Slug, v.Version), nil)
 			}
+			if _, err := semver.NewVersion(v.Version); err != nil {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("skill %q version %q must be valid semver: %v", sk.Slug, v.Version, err), nil)
+			}
 			if seenVersions[v.Version] {
 				return newError(ErrCodeInvalidBundle, ManifestFilename,
 					fmt.Sprintf("skill %q has duplicate version %q", sk.Slug, v.Version), nil)
@@ -318,11 +337,17 @@ func validateManifest(m *Manifest, l Limits) error {
 		}
 	}
 
+	seenInjectionURIs := make(map[string]bool, len(m.SkillInjections))
 	for i, si := range m.SkillInjections {
 		if strings.TrimSpace(si.URI) == "" {
 			return newError(ErrCodeInvalidBundle, ManifestFilename,
 				fmt.Sprintf("skillInjections[%d] is missing required field uri", i), nil)
 		}
+		if seenInjectionURIs[si.URI] {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("duplicate skillInjection uri %q", si.URI), nil)
+		}
+		seenInjectionURIs[si.URI] = true
 		if !strings.HasPrefix(si.URI, api.PlatformSkillScheme+"://") {
 			if _, err := api.ParseSkillURI(si.URI); err != nil {
 				return newError(ErrCodeInvalidBundle, ManifestFilename,
@@ -409,7 +434,7 @@ func validateManifest(m *Manifest, l Limits) error {
 	if m.Project != nil {
 		if m.Project.Workspace != nil {
 			switch m.Project.Workspace.Mode {
-			case "", "git", "shared", "empty-per-agent", "unspecified":
+			case "", "git", "worktree-per-agent", "shared", "empty-per-agent", "unspecified":
 			default:
 				return newError(ErrCodeInvalidBundle, ManifestFilename,
 					fmt.Sprintf("project.workspace.mode %q is invalid", m.Project.Workspace.Mode), nil)
@@ -560,19 +585,23 @@ func validateResourceFilesPresent(m *Manifest) error {
 	for _, sk := range m.Skills {
 		for _, v := range sk.Versions {
 			prefix := v.Path + "/"
-			hasFile := false
+			fileCount := 0
 			hasSkillMD := false
 			for _, fe := range m.Files {
 				if strings.HasPrefix(fe.Path, prefix) {
-					hasFile = true
+					fileCount++
 					if fe.Path == prefix+"SKILL.md" {
 						hasSkillMD = true
 					}
 				}
 			}
-			if !hasFile {
+			if fileCount == 0 {
 				return newError(ErrCodeInvalidBundle, v.Path,
 					fmt.Sprintf("skill %q version %q has no files under %s", sk.Slug, v.Version, prefix), nil)
+			}
+			if fileCount > MaxSkillFilesPerVersion {
+				return newError(ErrCodeBundleTooLarge, v.Path,
+					fmt.Sprintf("skill %q version %q has %d files, exceeding limit of %d", sk.Slug, v.Version, fileCount, MaxSkillFilesPerVersion), nil)
 			}
 			if !hasSkillMD {
 				return newError(ErrCodeInvalidBundle, v.Path,

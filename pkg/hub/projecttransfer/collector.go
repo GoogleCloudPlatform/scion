@@ -557,19 +557,32 @@ func collectProjectSpec(project *store.Project, filterLabels func(map[string]str
 	hasAny := false
 
 	// Workspace mode, sanitized git remote, and default branch.
-	wsMode := ""
+	rawLabel := ""
 	if project.Labels != nil {
-		wsMode = project.Labels[store.LabelWorkspaceMode]
+		rawLabel = project.Labels[store.LabelWorkspaceMode]
 	}
-	switch wsMode {
-	case "linked":
+	gitRemote := sanitizeExportGitRemote(project.GitRemote)
+	isGit := gitRemote != ""
+
+	wsMode := ""
+	switch {
+	case rawLabel == "linked":
 		wsMode = "unspecified"
-	case "", "git", "shared", "empty-per-agent", "unspecified":
-	default:
-		wsMode = "unspecified"
+	case rawLabel != "" || isGit:
+		switch store.ResolveProjectSharingMode(rawLabel, isGit) {
+		case store.SharingModeWorktreePerAgent:
+			wsMode = "worktree-per-agent"
+		case store.SharingModeClonePerAgent:
+			wsMode = "git"
+		case store.SharingModeEmptyPerAgent:
+			wsMode = "empty-per-agent"
+		case store.SharingModeSharedPlain:
+			wsMode = "shared"
+		default:
+			wsMode = "unspecified"
+		}
 	}
 
-	gitRemote := sanitizeExportGitRemote(project.GitRemote)
 	defaultBranch := ""
 	if project.Labels != nil {
 		defaultBranch = strings.TrimSpace(project.Labels[store.LabelDefaultBranch])
@@ -679,17 +692,28 @@ func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewr
 	if strings.HasPrefix(trimmed, api.PlatformSkillScheme+"://") {
 		return trimmed, true, ""
 	}
-	u, err := api.ParseSkillURI(trimmed)
+	// GitHub skill sources (gh:// and https://github.com/...) are not portable
+	// in v1; omit with an accurate warning and never echo query tokens.
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "gh://") ||
+		strings.HasPrefix(lower, "https://github.com/") ||
+		strings.HasPrefix(lower, "http://github.com/") {
+		return "", false, "GitHub skill source injection is not portable in v1 and was omitted"
+	}
+	// Strip any authority userinfo (skill://user:pass@host/...) before parsing
+	// or exporting so embedded credentials can never leak into a bundle (S12).
+	sanitized := stripSkillURIUserinfo(trimmed)
+	u, err := api.ParseSkillURI(sanitized)
 	if err != nil {
-		return "", false, fmt.Sprintf("unparseable skill injection URI %q was omitted: %v", trimmed, err)
+		return "", false, fmt.Sprintf("unparseable skill injection URI was omitted: %v", err)
 	}
 	switch u.Scope {
 	case "user":
-		return "", false, fmt.Sprintf("user-scoped skill injection %q is not portable and was omitted", trimmed)
+		return "", false, fmt.Sprintf("user-scoped skill injection %q is not portable and was omitted", sanitized)
 	case "project":
 		ownProject := u.ScopeID == "" || u.ScopeID == project.ID || (project.Slug != "" && u.ScopeID == project.Slug)
 		if !ownProject {
-			return "", false, fmt.Sprintf("skill injection %q references another project and was omitted", trimmed)
+			return "", false, fmt.Sprintf("skill injection %q references another project and was omitted", sanitized)
 		}
 		out := "skill://project/" + u.Name
 		if u.Version != "" && u.Version != "latest" {
@@ -697,9 +721,31 @@ func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewr
 		}
 		return out, false, ""
 	default:
-		// Global, registry, or search-order URIs are external and kept verbatim.
-		return trimmed, true, ""
+		// Global, registry, or search-order URIs are external and kept verbatim
+		// (with any authority userinfo already stripped).
+		return sanitized, true, ""
 	}
+}
+
+// stripSkillURIUserinfo removes userinfo (user:pass@) from the authority
+// segment of a skill:// URI so credentials are never exported into a bundle.
+func stripSkillURIUserinfo(raw string) string {
+	const scheme = "skill://"
+	if !strings.HasPrefix(raw, scheme) {
+		return raw
+	}
+	rest := raw[len(scheme):]
+	slashIdx := strings.IndexByte(rest, '/')
+	authority := rest
+	suffix := ""
+	if slashIdx >= 0 {
+		authority = rest[:slashIdx]
+		suffix = rest[slashIdx:]
+	}
+	if atIdx := strings.LastIndexByte(authority, '@'); atIdx >= 0 {
+		return scheme + authority[atIdx+1:] + suffix
+	}
+	return raw
 }
 
 func parsePortableSettingAnnotation(sp SettingPortability, raw string) (any, bool) {

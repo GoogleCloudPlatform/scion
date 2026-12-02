@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/Masterminds/semver/v3"
 )
 
 // Server-managed import provenance and checklist annotations written once by
@@ -349,9 +350,16 @@ func (s *Server) validateImportPlan(
 	s.validatePlannedTemplates(ctx, b, plan)
 	s.validatePlannedHarnessConfigs(ctx, b, plan)
 	s.validatePlannedSkills(plan)
+	s.validatePlannedSkillInjections(plan)
 	s.validatePlannedEnvAndSecrets(plan)
 	s.validatePlannedPreStartHook(plan)
 	s.validatePlannedWorkspace(plan)
+	if _, err := encodeBundleRequirementsAnnotation(plan); err != nil {
+		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+			Code:    projectbundle.ErrCodeBundleTooLarge,
+			Message: err.Error(),
+		})
+	}
 	return s.validateAndPrepareImportedSettings(plan)
 }
 
@@ -522,7 +530,36 @@ func (s *Server) validatePlannedSkills(plan *projecttransfer.ImportPlan) {
 				Message: err.Error(),
 			})
 		}
+		if ps.Entry.Name != "" {
+			if err := api.ValidateSkillName(ps.Entry.Name); err != nil {
+				plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+					ItemID:  itemID,
+					Code:    ErrCodeValidationError,
+					Message: fmt.Sprintf("skill %q name %q is invalid: %v", ps.Entry.Slug, ps.Entry.Name, err),
+				})
+			} else if ps.Entry.Name != ps.Entry.Slug {
+				plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+					ItemID:  itemID,
+					Code:    ErrCodeValidationError,
+					Message: fmt.Sprintf("skill %q name %q must match slug", ps.Entry.Slug, ps.Entry.Name),
+				})
+			}
+		}
 		for _, pv := range ps.Versions {
+			if _, err := semver.NewVersion(pv.Entry.Version); err != nil {
+				plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+					ItemID:  itemID,
+					Code:    ErrCodeValidationError,
+					Message: fmt.Sprintf("skill %q version %q is not valid semver: %v", ps.Entry.Slug, pv.Entry.Version, err),
+				})
+			}
+			if len(pv.Files) > projectbundle.MaxSkillFilesPerVersion {
+				plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+					ItemID:  itemID,
+					Code:    projectbundle.ErrCodeBundleTooLarge,
+					Message: fmt.Sprintf("skill %q version %q has %d files, exceeding limit of %d", ps.Entry.Slug, pv.Entry.Version, len(pv.Files), projectbundle.MaxSkillFilesPerVersion),
+				})
+			}
 			prefix := pv.Entry.Path + "/"
 			hasSkillMD := false
 			for _, fe := range pv.Files {
@@ -556,6 +593,21 @@ func (s *Server) validatePlannedSkills(plan *projecttransfer.ImportPlan) {
 	}
 }
 
+func (s *Server) validatePlannedSkillInjections(plan *projecttransfer.ImportPlan) {
+	seen := make(map[string]bool, len(plan.SkillInjections))
+	for _, si := range plan.SkillInjections {
+		if seen[si.URI] {
+			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+				ItemID:  "skill-injection/" + si.URI,
+				Code:    ErrCodeValidationError,
+				Message: fmt.Sprintf("duplicate skill injection URI %q", si.URI),
+			})
+			continue
+		}
+		seen[si.URI] = true
+	}
+}
+
 func (s *Server) validatePlannedEnvAndSecrets(plan *projecttransfer.ImportPlan) {
 	for _, ev := range plan.EnvVars {
 		itemID := "env/" + ev.Key
@@ -571,6 +623,13 @@ func (s *Server) validatePlannedEnvAndSecrets(plan *projecttransfer.ImportPlan) 
 				ItemID:  itemID,
 				Code:    ErrCodeValidationError,
 				Message: fmt.Sprintf("sensitive env var %q must not carry a value", ev.Key),
+			})
+		}
+		if !ev.Sensitive && ev.Value == "" {
+			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+				ItemID:  itemID,
+				Code:    ErrCodeValidationError,
+				Message: fmt.Sprintf("env var %q must have a non-empty value", ev.Key),
 			})
 		}
 	}
@@ -629,15 +688,32 @@ func (s *Server) validatePlannedWorkspace(plan *projecttransfer.ImportPlan) {
 	if plan.Project == nil || plan.Project.Workspace == nil {
 		return
 	}
-	rawRemote := trimRemote(plan.Project.Workspace.GitRemote)
-	if rawRemote == "" {
-		return
+	ws := plan.Project.Workspace
+	rawRemote := trimRemote(ws.GitRemote)
+	isGit := rawRemote != ""
+	if isGit {
+		if msg := validateCloneGitRemote(rawRemote); msg != "" {
+			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+				ItemID:  "project/workspace",
+				Code:    ErrCodeValidationError,
+				Message: msg,
+			})
+		}
 	}
-	if msg := validateCloneGitRemote(rawRemote); msg != "" {
+	storeMode, err := projecttransfer.ManifestWorkspaceModeToStoreLabel(ws.Mode, isGit)
+	if err != nil {
 		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
 			ItemID:  "project/workspace",
 			Code:    ErrCodeValidationError,
-			Message: msg,
+			Message: err.Error(),
+		})
+		return
+	}
+	if _, err := resolveCreateWorkspaceModeLabels(storeMode, nil, isGit); err != nil {
+		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+			ItemID:  "project/workspace",
+			Code:    ErrCodeValidationError,
+			Message: err.Error(),
 		})
 	}
 }

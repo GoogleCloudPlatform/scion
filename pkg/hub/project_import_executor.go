@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/Masterminds/semver/v3"
 )
 
 // executeProjectImport creates the imported project and all bundled resources
@@ -116,14 +117,17 @@ func (s *Server) executeProjectImport(
 				}
 				labels[store.LabelDefaultBranch] = defaultBranch
 			}
-			switch ws.Mode {
-			case "git", "shared", "empty-per-agent":
-				labels[store.LabelWorkspaceMode] = ws.Mode
-			case "", "unspecified":
-				if mode := deriveCloneWorkspaceMode("", gitRemote != "", gitRemote != ""); mode != "" {
-					labels[store.LabelWorkspaceMode] = mode
-				}
+			storeMode, modeErr := projecttransfer.ManifestWorkspaceModeToStoreLabel(ws.Mode, gitRemote != "")
+			if modeErr != nil {
+				ValidationError(w, modeErr.Error(), map[string]interface{}{"field": "workspaceMode"})
+				return
 			}
+			resolvedLabels, labelErr := resolveCreateWorkspaceModeLabels(storeMode, labels, gitRemote != "")
+			if labelErr != nil {
+				ValidationError(w, labelErr.Error(), map[string]interface{}{"field": "workspaceMode"})
+				return
+			}
+			labels = resolvedLabels
 		}
 	}
 
@@ -429,10 +433,8 @@ func (s *Server) importProjectHarnessConfigs(
 		if name == "" {
 			name = phc.Entry.Slug
 		}
-		if !s.workstation {
-			if err := s.checkHarnessConfigNotGlobal(ctx, store.HarnessConfigScopeProject, name, phc.Entry.Slug); err != nil {
-				return err
-			}
+		if err := s.checkHarnessConfigNotGlobal(ctx, store.HarnessConfigScopeProject, name, phc.Entry.Slug); err != nil {
+			return err
 		}
 
 		newHC := &store.HarnessConfig{
@@ -636,6 +638,12 @@ func (s *Server) importProjectSkills(
 		if name == "" {
 			name = ps.Entry.Slug
 		}
+		if err := api.ValidateSkillName(name); err != nil {
+			return fmt.Errorf("skill %q has invalid name %q: %w", ps.Entry.Slug, name, err)
+		}
+		if name != ps.Entry.Slug {
+			return fmt.Errorf("skill %q name %q must match slug", ps.Entry.Slug, name)
+		}
 		storagePath := storage.SkillStoragePath(s.HubID(), store.SkillScopeProject, project.ID, ps.Entry.Slug)
 		newSkill := &store.Skill{
 			ID:            api.NewUUID(),
@@ -657,6 +665,12 @@ func (s *Server) importProjectSkills(
 		createdSkillIDs = append(createdSkillIDs, newSkill.ID)
 
 		for _, pv := range ps.Versions {
+			if _, err := semver.NewVersion(pv.Entry.Version); err != nil {
+				return fmt.Errorf("skill %q version %q is not valid semver: %w", ps.Entry.Slug, pv.Entry.Version, err)
+			}
+			if len(pv.Files) > projectbundle.MaxSkillFilesPerVersion {
+				return fmt.Errorf("skill %q version %q has %d files, exceeding limit of %d", ps.Entry.Slug, pv.Entry.Version, len(pv.Files), projectbundle.MaxSkillFilesPerVersion)
+			}
 			sv := &store.SkillVersion{
 				ID:          api.NewUUID(),
 				SkillID:     newSkill.ID,
@@ -788,6 +802,10 @@ func (s *Server) importProjectEnvVars(
 		if ev.Sensitive {
 			continue
 		}
+		injectionMode := ev.InjectionMode
+		if injectionMode == "" {
+			injectionMode = store.InjectionModeAsNeeded
+		}
 		newEV := &store.EnvVar{
 			ID:            api.NewUUID(),
 			Key:           ev.Key,
@@ -796,7 +814,7 @@ func (s *Server) importProjectEnvVars(
 			ScopeID:       projectID,
 			Description:   ev.Description,
 			Sensitive:     false,
-			InjectionMode: ev.InjectionMode,
+			InjectionMode: injectionMode,
 			CreatedBy:     callerID,
 		}
 		if err := s.store.CreateEnvVar(ctx, newEV); err != nil {

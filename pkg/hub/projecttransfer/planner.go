@@ -21,6 +21,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // TargetFacts captures the read-only Hub state needed to plan an import
@@ -531,7 +532,7 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 	// Apply request workspace overrides.
 	if req.WorkspaceMode != "" {
 		switch req.WorkspaceMode {
-		case "git", "shared", "empty-per-agent":
+		case "git", "worktree-per-agent", "shared", "empty-per-agent", "per-agent":
 			if plan.Project == nil {
 				plan.Project = &projectbundle.ProjectSpec{}
 			}
@@ -542,7 +543,7 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 		default:
 			plan.Violations = append(plan.Violations, PlanViolation{
 				Code:    "validation_error",
-				Message: fmt.Sprintf("invalid workspaceMode %q: must be git, shared, or empty-per-agent", req.WorkspaceMode),
+				Message: fmt.Sprintf("invalid workspaceMode %q: must be git, worktree-per-agent, shared, empty-per-agent, or per-agent", req.WorkspaceMode),
 			})
 		}
 	}
@@ -557,4 +558,36 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 	}
 
 	return plan, nil
+}
+
+// ManifestWorkspaceModeToStoreLabel maps a portable manifest (or import
+// request) workspace mode and git-ness to the canonical scion.dev/workspace-mode
+// store label value accepted by store.ValidateWorkspaceMode and
+// resolveCreateWorkspaceModeLabels.
+func ManifestWorkspaceModeToStoreLabel(mode string, isGit bool) (string, error) {
+	switch mode {
+	case "", "unspecified":
+		return "", nil
+	case "git":
+		if !isGit {
+			return "", fmt.Errorf("workspace mode %q requires a git remote", mode)
+		}
+		return store.WorkspaceModePerAgent, nil
+	case "worktree-per-agent":
+		if !isGit {
+			return "", fmt.Errorf("workspace mode %q requires a git remote", mode)
+		}
+		return store.WorkspaceModeWorktreePerAgent, nil
+	case "shared":
+		return store.WorkspaceModeShared, nil
+	case "empty-per-agent":
+		if isGit {
+			return "", fmt.Errorf("workspace mode %q is only valid for non-git projects", mode)
+		}
+		return store.WorkspaceModePerAgent, nil
+	case "per-agent":
+		return store.WorkspaceModePerAgent, nil
+	default:
+		return "", fmt.Errorf("invalid workspace mode %q", mode)
+	}
 }
