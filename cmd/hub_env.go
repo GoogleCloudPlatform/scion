@@ -28,9 +28,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// scopeInferSentinel is used as NoOptDefVal for --project and --broker flags,
-// allowing bare flag usage (e.g. --project) to infer scope from settings.
-const scopeInferSentinel = "\x00"
+// scopeInferSentinel is used as NoOptDefVal for optional-value flags such as
+// --project and --broker on hub env/secret and --descendants/--ancestors/--lineage
+// on list, allowing bare flag usage (e.g. --project) to infer the target.
+//
+// It must be printable (pflag uses NUL "\x00" as its internal usage column
+// marker, so control bytes corrupt --help output) and angle-bracketed so it
+// cannot collide with valid slugs, names, or UUIDs.
+const scopeInferSentinel = "<inferred>"
 
 var (
 	envProjectScope string
