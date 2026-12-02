@@ -93,10 +93,10 @@ var decorationGuardAllowed = map[string]bool{
 	// snapshot it, never to decide anything. See plan §2.1's rule: decoration
 	// carriage/rendering is allowed; branching on it in authorization code is
 	// not. None of these are methods, so they need no receiver qualification.
-	"auth_identity_context.go:requestAuthAttrs":        true,
-	"audit_actor.go:auditActorFromContext":             true,
-	"authz_decision_audit.go:BuildDecisionAuditRecord": true,
-	"audit.go:credentialLogAttr":                       true,
+	"auth_identity_context.go:requestAuthAttrs":            true,
+	"audit_actor.go:auditActorFromContext":                 true,
+	"authz_decision_audit.go:buildDecisionAuditRecordWith": true,
+	"audit.go:credentialLogAttr":                           true,
 	// Builds validated descriptive metadata for the typed audit envelope only;
 	// it neither receives nor returns an authorization decision.
 	"deps_accessconstraint.go:accessConstraintAuditCredential": true,

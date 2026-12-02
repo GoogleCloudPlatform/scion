@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -53,7 +54,8 @@ import (
 // a role-definition read, so request-level memo counts are unaffected.
 type testFixtureGrantClamp struct {
 	store.Store
-	cache *testFixtureClampCache
+	cache   *testFixtureClampCache
+	callers hubdeps.Callers
 }
 
 // Cross-request authz-result cache audit (ptone/scion#8648, design §4.2.3):
@@ -174,13 +176,13 @@ const testFixtureClampCacheMax = 10000
 // wrapAuthzStoreWithTestFixtureClamp wraps s with the clamp and a new cache.
 // A nil store is returned unchanged.
 func wrapAuthzStoreWithTestFixtureClamp(s store.Store) store.Store {
-	return wrapAuthzStoreWithTestFixtureClampWired(s, TestAdminTierHooks{}, nil)
+	return wrapAuthzStoreWithTestFixtureClampWired(s, TestAdminTierHooks{}, nil, nil)
 }
 
 // wrapAuthzStoreWithTestFixtureClampWired wraps s with the clamp and a new
-// cache configured at construction with tier and policyDenied. A nil store is
-// returned unchanged.
-func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHooks, policyDenied func(ctx context.Context, userID, class, subject string)) store.Store {
+// cache configured at construction with tier, policyDenied, and callers. A nil
+// store is returned unchanged.
+func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHooks, policyDenied func(ctx context.Context, userID, class, subject string), callers hubdeps.Callers) store.Store {
 	if s == nil {
 		return nil
 	}
@@ -191,6 +193,7 @@ func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHo
 			now:          tier.Now,
 			policyDenied: policyDenied,
 		},
+		callers: callers,
 	}
 }
 
@@ -600,7 +603,10 @@ func (c *testFixtureGrantClamp) hubMemberRoleDefID(ctx context.Context) string {
 // a strict subset of the dropped admin roles, this never exceeds real
 // authority.
 func (c *testFixtureGrantClamp) clampViewAsMember(ctx context.Context, principals []store.PrincipalRef, bindings []*store.RoleBinding) []*store.RoleBinding {
-	uid, ok := viewAsMemberUserFromContext(ctx)
+	if c.callers == nil {
+		return bindings
+	}
+	uid, ok := c.callers.ViewAsMember(ctx)
 	if !ok || !containsUserPrincipal(principals, uid) {
 		return bindings
 	}

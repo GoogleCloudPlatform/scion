@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -61,6 +62,84 @@ func principalContextForIdentity(identity Identity) PrincipalContext {
 // unchanged.
 func credentialContextForIdentity(identity Identity) CredentialContext {
 	return ClassifyCredential(identity, baseDeps{})
+}
+
+// newAuthzServiceWith creates an AuthzService wired with hubSeams() and w.
+// It is the SOLE non-test caller of newAuthzServiceWithSeams (authz.New at
+// A3-p4), enforced by the C1 guard (authz_seams_guard_test.go).
+func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *AuthzService {
+	return newAuthzServiceWithSeams(s, logger, hubSeams(), w)
+}
+
+// NewAuthzService creates a new AuthzService with production hub seams and
+// zero (fail-closed) security wiring.
+func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
+	return newAuthzServiceWith(s, logger, authzWiring{})
+}
+
+// AuthzRequestFromContext builds a request from authentication middleware
+// context using hub's Callers and IdentityClassifier seams.
+func AuthzRequestFromContext(ctx context.Context, resource Resource, action Action) AuthzRequest {
+	return authzRequestFromContextWith(ctx, baseDeps{}, baseDeps{}, resource, action)
+}
+
+// isLegacyPreSplitAgentJWT reports whether identity is a genuine pre-split
+// hub-signed agent JWT: one that ValidateAgentToken actually verified and
+// found carried no scope_schema claim on the wire (AgentTokenClaims.
+// legacyScopeSchema). Direct construction of an AgentTokenClaims literal never
+// sets legacyScopeSchema, and non-hub-JWT AgentIdentity implementations always
+// report false.
+func isLegacyPreSplitAgentJWT(identity AgentIdentity) bool {
+	wrapped, ok := identity.(*agentIdentityWrapper)
+	return ok && wrapped != nil && wrapped.AgentTokenClaims != nil && wrapped.legacyScopeSchema
+}
+
+// effectiveAgentScopes applies the ptone/scion#2339 pre-split compatibility
+// rule using the hub IdentityClassifier.
+func effectiveAgentScopes(agent AgentIdentity) []AgentTokenScope {
+	return effectiveAgentScopesWith(agent, baseDeps{})
+}
+
+func agentScopeRestriction(agent AgentIdentity, resource Resource) Restriction {
+	return agentScopeRestrictionWith(agent, resource, baseDeps{})
+}
+
+func suppliedCredentialCompatible(ctx context.Context, principal PrincipalContext, derived, supplied CredentialContext) bool {
+	return suppliedCredentialCompatibleWith(ctx, baseDeps{}, principal, derived, supplied)
+}
+
+func brokerOnBehalfOfAuthorizes(ctx context.Context, principal PrincipalContext, supplied CredentialContext) bool {
+	return brokerOnBehalfOfAuthorizesWith(ctx, baseDeps{}, principal, supplied)
+}
+
+// BuildDecisionAuditRecord builds a *store.DecisionAuditRecord from an
+// AuthzRequest/Decision pair using hub's Callers seam.
+func BuildDecisionAuditRecord(ctx context.Context, request AuthzRequest, decision Decision) *store.DecisionAuditRecord {
+	return buildDecisionAuditRecordWith(ctx, baseDeps{}, request, decision)
+}
+
+func relationshipStageAncestryAttested(principal PrincipalContext, permissionID string) bool {
+	return relationshipStageAncestryAttestedWith(baseDeps{}, principal, permissionID)
+}
+
+// EvaluateProgenyGrant checks progeny access using hub's Attestor seam.
+func EvaluateProgenyGrant(
+	agent AgentIdentity,
+	relType RelationshipType,
+	resourceID string,
+	resourceType string,
+	creatorID string,
+	allowProgeny bool,
+) RelationshipGrantResult {
+	return EvaluateProgenyGrantWith(baseDeps{}, agent, relType, resourceID, resourceType, creatorID, allowProgeny)
+}
+
+func logAuthzCheckFault(ctx context.Context, logger *slog.Logger, site, warnMsg string, err error, attrs ...any) {
+	logAuthzCheckFaultWith(ctx, baseDeps{}, logger, site, warnMsg, err, attrs...)
+}
+
+func noteAuthzStopped(ctx context.Context, logger *slog.Logger, site string, err error, attrs ...any) bool {
+	return noteAuthzStoppedWith(ctx, baseDeps{}, logger, site, err, attrs...)
 }
 
 // hubSeams returns the production hub-backed authzSeams bundle. Every field is

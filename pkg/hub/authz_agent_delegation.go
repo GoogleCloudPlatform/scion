@@ -330,8 +330,8 @@ func (a *AuthzService) agentDelegationDeny(request AuthzRequest, identity *Deleg
 		AlwaysAudit:     true,
 		AgentDelegation: buildAgentDelegationAttribution(identity, code),
 	}
-	return decorateDecision(d, request, principalContextForIdentity(request.Principal.Identity),
-		credentialContextForIdentity(request.Principal.Identity), auditPermissionID(request))
+	return decorateDecision(d, request, a.principalContext(request.Principal.Identity),
+		a.credentialContext(request.Principal.Identity), auditPermissionID(request))
 }
 
 // agentDelegationAllow is the decorated allow decision for request, with
@@ -350,8 +350,8 @@ func (a *AuthzService) agentDelegationAllow(request AuthzRequest, identity *Dele
 		AlwaysAudit:     true,
 		AgentDelegation: at,
 	}
-	return decorateDecision(d, request, principalContextForIdentity(request.Principal.Identity),
-		credentialContextForIdentity(request.Principal.Identity), auditPermissionID(request))
+	return decorateDecision(d, request, a.principalContext(request.Principal.Identity),
+		a.credentialContext(request.Principal.Identity), auditPermissionID(request))
 }
 
 // agentDelegationRouteChecks runs §11.2 steps 0-6 for identity: the

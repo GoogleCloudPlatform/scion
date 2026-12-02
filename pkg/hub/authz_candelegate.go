@@ -111,7 +111,7 @@ func (a *AuthzService) CanDelegate(ctx context.Context, actor Identity, grant Gr
 	}
 	// A visitor (a federated account) manages no resource, so it
 	// delegates nothing.
-	if isVisitorIdentity(actor) {
+	if a.principalContext(actor).Kind == PrincipalKindVisitor {
 		return Decision{Allowed: false, Reason: "visitor cannot delegate"}
 	}
 
@@ -539,7 +539,7 @@ func (a *AuthzService) enforceUATDelegation(ctx context.Context, scoped *ScopedU
 	if !ok {
 		return deny("scoped credential cannot delegate this grant type into a project")
 	}
-	admission, err := a.ProjectTargetAdmission(ctx, principalContextForIdentity(scoped), grant.ScopeID, permissionID, target, nil)
+	admission, err := a.ProjectTargetAdmission(ctx, a.principalContext(scoped), grant.ScopeID, permissionID, target, nil)
 	if err != nil || !admission.Admitted {
 		return deny("scoped credential requires current access to the grant's project")
 	}
@@ -912,7 +912,7 @@ func (a *AuthzService) canAgentDelegateToAgent(agentActor AgentIdentity, grant G
 	}
 	requestedScopes = append(requestedScopes, grant.AgentScopes...)
 
-	actorScopes := effectiveAgentScopes(agentActor)
+	actorScopes := a.effectiveAgentScopes(agentActor)
 	actorScopeSet := make(map[AgentTokenScope]bool, len(actorScopes))
 	for _, s := range actorScopes {
 		actorScopeSet[s] = true
@@ -1031,7 +1031,7 @@ func (a *AuthzService) intersectCredentialCaveats(actor Identity, perms []string
 		// resource-aware exception) can never engage here, so
 		// gcp_service_account.use is always filtered out of an agent's
 		// delegable set.
-		r := agentScopeRestriction(v, Resource{})
+		r := a.agentScopeRestriction(v, Resource{})
 		restriction = &r
 	}
 

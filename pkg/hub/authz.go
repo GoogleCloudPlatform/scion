@@ -133,17 +133,21 @@ type DecisionActor struct {
 	ID   string        `json:"id"`
 }
 
-// AuthzRequestFromContext builds a request from authentication middleware
-// context. Legacy callers that supplied only an identity receive a derived
-// credential context, keeping the compatibility adapter safe during migration.
-func AuthzRequestFromContext(ctx context.Context, resource Resource, action Action) AuthzRequest {
-	identity := GetIdentityFromContext(ctx)
+// authzRequestFromContextWith builds a request from authentication middleware
+// context using the provided callers and classifier seams. A nil callers seam
+// yields a nil identity; a nil classifier seam classifies only principal-owned
+// and authz-owned types (fail closed for hub-owned types).
+func authzRequestFromContextWith(ctx context.Context, callers hubdeps.Callers, cls hubdeps.IdentityClassifier, resource Resource, action Action) AuthzRequest {
+	var identity Identity
+	if callers != nil {
+		identity = callers.Identity(ctx)
+	}
 	credential := GetCredentialContextFromContext(ctx)
 	if credential.Kind == "" {
-		credential = credentialContextForIdentity(identity)
+		credential = ClassifyCredential(identity, cls)
 	}
 	return AuthzRequest{
-		Principal:  principalContextForIdentity(identity),
+		Principal:  ClassifyPrincipal(identity, cls),
 		Credential: credential,
 		Resource:   resource,
 		Action:     action,
@@ -493,6 +497,14 @@ type AuthzService struct {
 	// withStore(tx) can construct a tx-bound AuthzService through the sole
 	// constructor path without hand-copying wiring fields.
 	wiring authzWiring
+
+	// Hub-provided capability seams injected at construction via
+	// newAuthzServiceWithSeams (maps to authz.New at A3-p4). Zero values fail
+	// closed via the seam helper methods below — never default to hub.
+	cls     hubdeps.IdentityClassifier
+	att     hubdeps.Attestor
+	callers hubdeps.Callers
+	ids     hubdeps.AgentIdentities
 }
 
 // authzSeams carries the hub-provided capability seams injected into
@@ -518,13 +530,14 @@ type authzWiring struct {
 	TestAdminDenied        func(ctx context.Context, userID, class, subject string)
 }
 
-// newAuthzServiceWith creates an AuthzService wired with w. It is the sole
-// non-test constructor path for AuthzService (maps to authz.New at A3-p4).
-func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *AuthzService {
+// newAuthzServiceWithSeams creates an AuthzService wired with seams and w.
+// Maps 1:1 to authz.New at A3-p4. In non-test code, hub's newAuthzServiceWith
+// is its sole caller (enforced by the C1 guard in authz_seams_guard_test.go).
+func newAuthzServiceWithSeams(s store.Store, logger *slog.Logger, seams authzSeams, w authzWiring) *AuthzService {
 	svc := &AuthzService{
 		// Every role-binding read of the authorization service goes
 		// through the test-identity grant clamp (authz_test_fixture_clamp.go).
-		store:                   wrapAuthzStoreWithTestFixtureClampWired(s, w.TestAdminTier, w.TestAdminDenied),
+		store:                   wrapAuthzStoreWithTestFixtureClampWired(s, w.TestAdminTier, w.TestAdminDenied, seams.Callers),
 		logger:                  logger,
 		DecisionAuditSampleRate: 1.0,
 		legacyDeliveryLog:       newDeliveryLogDedup(legacyDeliveryLogDedupSize, legacyDeliveryLogDedupWindow),
@@ -534,6 +547,10 @@ func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *Aut
 		saIAMCheckMode:          w.SAIAMCheckMode,
 		agentDelegation:         w.AgentDelegation,
 		wiring:                  w,
+		cls:                     seams.Classifier,
+		att:                     seams.Attestor,
+		callers:                 seams.Callers,
+		ids:                     seams.Identities,
 	}
 	// ptone/scion#2128: personal (user-scoped) skills are a progeny sharing
 	// source keyed on the owning user's bucket (see authz_skill_progeny.go).
@@ -550,9 +567,91 @@ func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *Aut
 	return svc
 }
 
-// NewAuthzService creates a new AuthzService with zero (fail-closed) wiring.
-func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
-	return newAuthzServiceWith(s, logger, authzWiring{})
+// SeamsConfigured reports whether all four hub capability seams (Classifier,
+// Attestor, Callers, Identities) are non-nil on a. Read-only; used by the C3
+// wiring test.
+func (a *AuthzService) SeamsConfigured() bool {
+	return a != nil && a.cls != nil && a.att != nil && a.callers != nil && a.ids != nil
+}
+
+func (a *AuthzService) principalContext(id Identity) PrincipalContext {
+	if a == nil {
+		return ClassifyPrincipal(id, nil)
+	}
+	return ClassifyPrincipal(id, a.cls)
+}
+
+func (a *AuthzService) credentialContext(id Identity) CredentialContext {
+	if a == nil {
+		return ClassifyCredential(id, nil)
+	}
+	return ClassifyCredential(id, a.cls)
+}
+
+func (a *AuthzService) attested(id Identity) bool {
+	if a == nil || a.att == nil {
+		return false
+	}
+	return a.att.AncestryIsHubAttested(id)
+}
+
+func (a *AuthzService) callerIdentity(ctx context.Context) Identity {
+	if a == nil || a.callers == nil {
+		return nil
+	}
+	return a.callers.Identity(ctx)
+}
+
+func (a *AuthzService) effectSource(id Identity) (hubdeps.EffectSourceKind, string) {
+	if a == nil || a.cls == nil {
+		return hubdeps.EffectSourceNone, ""
+	}
+	return a.cls.EffectSource(id)
+}
+
+func (a *AuthzService) storedAgent(ag *store.Agent) AgentIdentity {
+	if a == nil || a.ids == nil {
+		return nil
+	}
+	return a.ids.StoredAgent(ag)
+}
+
+func (a *AuthzService) agentTokenIdentity(subject, projectID string, ancestry []string, scopes []AgentTokenScope) AgentIdentity {
+	if a == nil || a.ids == nil {
+		return nil
+	}
+	return a.ids.AgentToken(subject, projectID, ancestry, scopes)
+}
+
+func (a *AuthzService) requestFromContext(ctx context.Context, resource Resource, action Action) AuthzRequest {
+	if a == nil {
+		return authzRequestFromContextWith(ctx, nil, nil, resource, action)
+	}
+	return authzRequestFromContextWith(ctx, a.callers, a.cls, resource, action)
+}
+
+func (a *AuthzService) effectiveAgentScopes(agent AgentIdentity) []AgentTokenScope {
+	if a == nil {
+		return effectiveAgentScopesWith(agent, nil)
+	}
+	return effectiveAgentScopesWith(agent, a.cls)
+}
+
+func (a *AuthzService) agentScopeRestriction(agent AgentIdentity, resource Resource) Restriction {
+	if a == nil {
+		return agentScopeRestrictionWith(agent, resource, nil)
+	}
+	return agentScopeRestrictionWith(agent, resource, a.cls)
+}
+
+func (a *AuthzService) logCheckFault(ctx context.Context, site, warnMsg string, err error, attrs ...any) {
+	var callers hubdeps.Callers
+	var logger *slog.Logger
+	if a != nil {
+		callers = a.callers
+		logger = a.logger
+	}
+	logAuthzCheckFaultWith(ctx, callers, logger, site, warnMsg, err, attrs...)
 }
 
 // SetDecisionAuditEmitter configures the decision audit emitter.
@@ -583,8 +682,8 @@ func (a *AuthzService) withStore(tx store.Store) *AuthzService {
 // through the AK1 kernel — there are no privileged early-allow bypasses.
 func (a *AuthzService) CheckAccess(ctx context.Context, identity Identity, resource Resource, action Action) Decision {
 	return a.Decide(ctx, AuthzRequest{
-		Principal:  principalContextForIdentity(identity),
-		Credential: credentialContextForIdentity(identity),
+		Principal:  a.principalContext(identity),
+		Credential: a.credentialContext(identity),
 		Resource:   resource,
 		Action:     action,
 	})
@@ -598,8 +697,8 @@ func (a *AuthzService) CheckAccess(ctx context.Context, identity Identity, resou
 // session decision.
 func (a *AuthzService) CheckAccessWithEvidence(ctx context.Context, identity Identity, resource Resource, action Action, evidence TargetScopeEvidence) Decision {
 	return a.Decide(ctx, AuthzRequest{
-		Principal:      principalContextForIdentity(identity),
-		Credential:     credentialContextForIdentity(identity),
+		Principal:      a.principalContext(identity),
+		Credential:     a.credentialContext(identity),
 		Resource:       resource,
 		Action:         action,
 		TargetEvidence: evidence,
@@ -636,8 +735,8 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 	if admissionMemo == nil {
 		admissionMemo = &ProjectAdmissionCache{}
 	}
-	derivedPrincipal := principalContextForIdentity(request.Principal.Identity)
-	derivedCredential := credentialContextForIdentity(request.Principal.Identity)
+	derivedPrincipal := a.principalContext(request.Principal.Identity)
+	derivedCredential := a.credentialContext(request.Principal.Identity)
 
 	// ── One rejection block: fail closed on unrecognized or mismatched
 	// classification (ptone/scion#2123) ─────────────────────────────────
@@ -691,7 +790,7 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 		}
 	case request.Credential.Kind != "" && !isRecognizedCredentialKind(request.Credential.Kind):
 		denyReason = "unrecognized credential kind"
-	case request.Credential.Kind != "" && !suppliedCredentialCompatible(ctx, derivedPrincipal, derivedCredential, request.Credential):
+	case request.Credential.Kind != "" && !suppliedCredentialCompatibleWith(ctx, a.callers, derivedPrincipal, derivedCredential, request.Credential):
 		denyReason = "credential kind does not match identity"
 	}
 	if denyReason != "" {
@@ -914,7 +1013,7 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 	authzIn := a.inputsFor(ctx, principal.Identity)
 	principals, err := authzIn.Principals()
 	if err != nil {
-		logAuthzCheckFault(ctx, a.logger, "principals", "failed to resolve authorization principals", err,
+		a.logCheckFault(ctx, "principals", "failed to resolve authorization principals", err,
 			"principal_id", principal.ID)
 		errMsg := "principal resolution error: " + err.Error()
 		if request.Explain {
@@ -965,7 +1064,7 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 		bindings, err = authzIn.BindingsForProject(projectIDForResource(request.Resource))
 	}
 	if err != nil {
-		logAuthzCheckFault(ctx, a.logger, "role_bindings", "failed to load role bindings", err,
+		a.logCheckFault(ctx, "role_bindings", "failed to load role bindings", err,
 			"principal_id", principal.ID)
 		errMsg := "binding resolution error: " + err.Error()
 		if request.Explain {
@@ -989,7 +1088,7 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 	// ── Step 4: Load role definitions ─────────────────────────────────
 	roleDefs, err := authzIn.RoleDefs()
 	if err != nil {
-		logAuthzCheckFault(ctx, a.logger, "role_definitions", "failed to load role definitions", err,
+		a.logCheckFault(ctx, "role_definitions", "failed to load role definitions", err,
 			"principal_id", principal.ID)
 		errMsg := "role resolution error: " + err.Error()
 		if request.Explain {
@@ -1145,7 +1244,7 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 		if _, ok := principal.Identity.(*hubDeliveryIdentity); ok {
 			restrictions = append(restrictions, deliveryCredentialRestriction())
 		} else if agent, ok := principal.Identity.(AgentIdentity); ok {
-			restrictions = append(restrictions, agentScopeRestriction(agent, request.Resource))
+			restrictions = append(restrictions, a.agentScopeRestriction(agent, request.Resource))
 		}
 	}
 
@@ -1157,7 +1256,7 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 	var constraintLoadFailed bool
 	acRestrictions, acErr := a.accessConstraintRestrictions(ctx, closure, resourceCtx)
 	if acErr != nil {
-		logAuthzCheckFault(ctx, a.logger, "access_constraints",
+		a.logCheckFault(ctx, "access_constraints",
 			"failed to load access constraints (fail-closed)", acErr)
 		acRestrictions = []Restriction{{
 			Kind:        "access_constraint_error",
@@ -1369,7 +1468,7 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 // DecideFromContext evaluates a request using the authenticated principal and
 // credential metadata established by middleware.
 func (a *AuthzService) DecideFromContext(ctx context.Context, resource Resource, action Action) Decision {
-	return a.Decide(ctx, AuthzRequestFromContext(ctx, resource, action))
+	return a.Decide(ctx, a.requestFromContext(ctx, resource, action))
 }
 
 // AuthorizeReadBatch evaluates read enforcement decisions without converting
@@ -1393,7 +1492,7 @@ func (a *AuthzService) authorizeReadBatch(ctx context.Context, identity Identity
 	// The memo caches successful loads only, so a store failure still
 	// reaches the decision that observed it and fails closed.
 	ctx = withAuthzInputMemo(ctx)
-	if GetIdentityFromContext(ctx) != identity {
+	if a.callerIdentity(ctx) != identity {
 		ctx = contextWithIdentity(ctx, identity)
 	}
 	allowed := make([]bool, len(resources))
@@ -1401,7 +1500,7 @@ func (a *AuthzService) authorizeReadBatch(ctx context.Context, identity Identity
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		request := AuthzRequestFromContext(ctx, resources[i], ActionRead)
+		request := a.requestFromContext(ctx, resources[i], ActionRead)
 		request.ListRow = listRow
 		allowed[i] = a.Decide(ctx, request).Allowed
 	}
@@ -1757,7 +1856,7 @@ func formatBoundaryScope(scopeType, scopeID string) string {
 // authority into kernel-evaluable bindings so the agent's project-scoped
 // permissions flow through the standard evaluation pipeline.
 func (a *AuthzService) buildAgentSyntheticBindings(agent AgentIdentity) ([]CandidateBinding, map[string]*RolePermissions) {
-	scopes := effectiveAgentScopes(agent)
+	scopes := a.effectiveAgentScopes(agent)
 	if len(scopes) == 0 {
 		return nil, nil
 	}
@@ -1795,45 +1894,17 @@ func (a *AuthzService) buildAgentSyntheticBindings(agent AgentIdentity) ([]Candi
 	return candidates, roleDefs
 }
 
-// isLegacyPreSplitAgentJWT reports whether identity is a genuine pre-split
-// hub-signed agent JWT: one that ValidateAgentToken actually verified and
-// found carried no scope_schema claim on the wire (AgentTokenClaims.
-// legacyScopeSchema; see CurrentAgentScopeSchema's doc comment for why that
-// flag, not a zero ScopeSchema value, is the signal). Direct construction of
-// an AgentTokenClaims literal never sets legacyScopeSchema, so every
-// in-process identity built that way — a stored-record wrapper, a
-// scheduled-dispatch creator identity, a synthetic secret-resolution
-// identity, and so on — reports false here regardless of which scopes it
-// carries. A non-hub-JWT AgentIdentity (federated, or any future kind) also
-// reports false: this compatibility exists only to grandfather a token this
-// hub's own signer actually minted before the split, and an identity that
-// never went through that signer was never granted anything under the
-// pre-split combined scope to begin with.
-func isLegacyPreSplitAgentJWT(identity AgentIdentity) bool {
-	wrapped, ok := identity.(*agentIdentityWrapper)
-	return ok && wrapped.AgentTokenClaims != nil && wrapped.legacyScopeSchema
-}
-
-// effectiveAgentScopes is the single place the ptone/scion#2339
+// effectiveAgentScopesWith is the single place the ptone/scion#2339
 // compatibility rule applies, so every scope-level consumer agrees on what a
 // legacy token means. For a genuine pre-split hub JWT
-// (isLegacyPreSplitAgentJWT) that holds ScopeAgentCreate but not
+// (cls.LegacyPreSplitAgentJWT) that holds ScopeAgentCreate but not
 // ScopeAgentSAAssign, it appends ScopeAgentSAAssign — the same single
 // combined scope granted both permissions when the token was minted, so the
 // token keeps authorizing what it authorized then. Every other identity's
-// scopes pass through unchanged, including a current-schema token that
-// deliberately holds ScopeAgentCreate without ScopeAgentSAAssign (a future
-// per-scope-ceiling-filtered mint must not be widened back here).
-//
-// Every scope-level consumer — the synthetic project-scoped grant
-// (buildAgentSyntheticBindings), the credential-scope restriction
-// (agentScopeRestriction), and agent-to-agent delegation admission
-// (canAgentDelegateToAgent) — must call this instead of agent.Scopes()
-// directly, so a permission one of them grants can never be taken back by
-// another reading a different, stale scope list.
-func effectiveAgentScopes(agent AgentIdentity) []AgentTokenScope {
+// scopes pass through unchanged (including when cls is nil, fail closed).
+func effectiveAgentScopesWith(agent AgentIdentity, cls hubdeps.IdentityClassifier) []AgentTokenScope {
 	scopes := agent.Scopes()
-	if !isLegacyPreSplitAgentJWT(agent) {
+	if cls == nil || !cls.LegacyPreSplitAgentJWT(agent) {
 		return scopes
 	}
 	hasCreate, hasAssign := false, false
@@ -1905,8 +1976,8 @@ func ceilingRestriction(ceiling permissions.FrozenPermissionCeiling) Restriction
 // map below -- see gcpServiceAccountUseBinding's doc comment for why a static
 // list cannot express a per-instance token scope. Every other permission is
 // decided by that map alone.
-func agentScopeRestriction(agent AgentIdentity, resource Resource) Restriction {
-	scopes := effectiveAgentScopes(agent)
+func agentScopeRestrictionWith(agent AgentIdentity, resource Resource, cls hubdeps.IdentityClassifier) Restriction {
+	scopes := effectiveAgentScopesWith(agent, cls)
 	if len(scopes) == 0 {
 		// No scopes: deny everything (fail closed).
 		return Restriction{
@@ -2023,7 +2094,7 @@ func (a *AuthzService) loadAccessConstraintRestrictions(
 		// R-1 fix: deny (fail closed) when constraint loading errors.
 		// The design is explicit: "Store or group resolution errors fail
 		// closed." Returning a deny-all restriction ensures no over-grant.
-		logAuthzCheckFault(ctx, a.logger, "access_constraints",
+		a.logCheckFault(ctx, "access_constraints",
 			"failed to load access constraints (fail-closed)", err)
 		return []Restriction{{
 			Kind:        "access_constraint_error",
@@ -2307,7 +2378,7 @@ func isRecognizedCredentialKind(kind CredentialKind) bool {
 // this predicate — it denies earlier, on the unrecognized-kind check. This
 // consumes ctx provenance for case 3, not just the two kinds, so a caller
 // cannot admit the broker exception by supplying CredentialKindBroker alone.
-func suppliedCredentialCompatible(ctx context.Context, principal PrincipalContext, derived, supplied CredentialContext) bool {
+func suppliedCredentialCompatibleWith(ctx context.Context, callers hubdeps.Callers, principal PrincipalContext, derived, supplied CredentialContext) bool {
 	if supplied.Kind == derived.Kind {
 		return true
 	}
@@ -2318,7 +2389,7 @@ func suppliedCredentialCompatible(ctx context.Context, principal PrincipalContex
 	case CredentialKindUAT:
 		return true
 	case CredentialKindBroker:
-		return brokerOnBehalfOfAuthorizes(ctx, principal, supplied)
+		return brokerOnBehalfOfAuthorizesWith(ctx, callers, principal, supplied)
 	default:
 		return false
 	}
@@ -2343,8 +2414,11 @@ func suppliedCredentialCompatible(ctx context.Context, principal PrincipalContex
 // A header alone, a fabricated CredentialKindBroker with no marker, or a
 // context authenticated for a different principal never qualifies: this reads
 // ctx provenance the middleware sets, not the supplied kind by itself.
-func brokerOnBehalfOfAuthorizes(ctx context.Context, principal PrincipalContext, supplied CredentialContext) bool {
-	broker := GetBrokerIdentityFromContext(ctx)
+func brokerOnBehalfOfAuthorizesWith(ctx context.Context, callers hubdeps.Callers, principal PrincipalContext, supplied CredentialContext) bool {
+	if callers == nil {
+		return false
+	}
+	broker := callers.Broker(ctx)
 	// isNilIdentity, not broker == nil: BrokerIdentity embeds Identity, so a
 	// typed-nil concrete broker identity (see isNilIdentity) is a non-nil
 	// interface value and would otherwise reach broker.Type() below.
@@ -2361,7 +2435,7 @@ func brokerOnBehalfOfAuthorizes(ctx context.Context, principal PrincipalContext,
 	if obo.BrokerID != broker.ID() || isNilIdentity(obo.Broker) || obo.Broker.ID() != broker.ID() {
 		return false
 	}
-	effective := GetIdentityFromContext(ctx)
+	effective := callers.Identity(ctx)
 	if effective == nil || principal.ID == "" || effective.ID() != principal.ID {
 		return false
 	}
@@ -2844,7 +2918,7 @@ func (a *AuthzService) getEffectivePermissions(ctx context.Context, principalTyp
 		// Fail closed: group resolution failure means we cannot evaluate
 		// group_closure constraints correctly. Return empty permissions
 		// rather than silently skipping group constraints.
-		logAuthzCheckFault(ctx, a.logger, "effective_permissions_groups",
+		a.logCheckFault(ctx, "effective_permissions_groups",
 			"failed to get effective groups for permission expansion (fail-closed)", err,
 			"principalType", principalType, "principalID", principalID)
 		return nil, fmt.Errorf("group resolution failed (fail-closed): %w", err)
@@ -2884,7 +2958,7 @@ func (a *AuthzService) getEffectivePermissions(ctx context.Context, principalTyp
 
 		rd, err := a.store.GetRoleDefinition(ctx, b.RoleDefinitionID)
 		if err != nil {
-			logAuthzCheckFault(ctx, a.logger, "effective_permissions_role_def",
+			a.logCheckFault(ctx, "effective_permissions_role_def",
 				"failed to resolve role definition for binding", err,
 				"binding_id", b.ID, "role_definition_id", b.RoleDefinitionID)
 			continue

@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -1074,16 +1075,6 @@ func (a *AuthzService) sourceEffectCeiling(ctx context.Context, identity Identit
 			return store.EffectCeiling{}, store.AuthorityProvenance{}, errSourceNotAllowed
 		}
 		return a.uatSourceEffectCeiling(ctx, id)
-	case *DevUser:
-		if !isTrustedLocalDevUser(id) {
-			return store.EffectCeiling{}, store.AuthorityProvenance{}, errSourceNotAllowed
-		}
-		return store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, store.AuthorityProvenance{
-			ProvenanceVersion:    store.ProvenanceVersionV1,
-			SourcePrincipalKind:  store.DelegationPrincipalUser,
-			SourcePrincipalID:    DevUserID,
-			SourceCredentialKind: store.SourceCredentialDevLocal,
-		}, nil
 	case *AuthenticatedUser:
 		if id == nil || id.ID() == "" {
 			return store.EffectCeiling{}, store.AuthorityProvenance{}, errSourceNotAllowed
@@ -1094,13 +1085,28 @@ func (a *AuthzService) sourceEffectCeiling(ctx context.Context, identity Identit
 			SourcePrincipalID:    id.ID(),
 			SourceCredentialKind: store.SourceCredentialSession,
 		}, nil
-	case *agentIdentityWrapper:
-		if id == nil || id.AgentTokenClaims == nil || id.ID() == "" {
+	default:
+		kind, agentID := a.effectSource(identity)
+		switch kind {
+		case hubdeps.EffectSourceTrustedLocalDev:
+			return store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, store.AuthorityProvenance{
+				ProvenanceVersion:    store.ProvenanceVersionV1,
+				SourcePrincipalKind:  store.DelegationPrincipalUser,
+				SourcePrincipalID:    DevUserID,
+				SourceCredentialKind: store.SourceCredentialDevLocal,
+			}, nil
+		case hubdeps.EffectSourceHubAgentJWT:
+			if agentID == "" {
+				return store.EffectCeiling{}, store.AuthorityProvenance{}, errSourceNotAllowed
+			}
+			tokenID := ""
+			if ag, ok := identity.(AgentIdentity); ok && !isNilIdentity(ag) {
+				tokenID = ag.TokenID()
+			}
+			return a.agentSourceEffectCeiling(ctx, agentID, tokenID)
+		default:
 			return store.EffectCeiling{}, store.AuthorityProvenance{}, errSourceNotAllowed
 		}
-		return a.agentSourceEffectCeiling(ctx, id)
-	default:
-		return store.EffectCeiling{}, store.AuthorityProvenance{}, errSourceNotAllowed
 	}
 }
 
@@ -1140,11 +1146,11 @@ func (a *AuthzService) uatSourceEffectCeiling(ctx context.Context, id *ScopedUse
 }
 
 // agentSourceEffectCeiling is sourceEffectCeiling's agent row.
-func (a *AuthzService) agentSourceEffectCeiling(ctx context.Context, id *agentIdentityWrapper) (store.EffectCeiling, store.AuthorityProvenance, error) {
-	parent, err := a.store.GetAgent(ctx, id.ID())
+func (a *AuthzService) agentSourceEffectCeiling(ctx context.Context, agentID, tokenID string) (store.EffectCeiling, store.AuthorityProvenance, error) {
+	parent, err := a.store.GetAgent(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return store.EffectCeiling{}, store.AuthorityProvenance{}, fmt.Errorf("%w: source agent %s not found", ErrProvenanceChain, id.ID())
+			return store.EffectCeiling{}, store.AuthorityProvenance{}, fmt.Errorf("%w: source agent %s not found", ErrProvenanceChain, agentID)
 		}
 		return store.EffectCeiling{}, store.AuthorityProvenance{}, fmt.Errorf("source agent lookup: %w", err)
 	}
@@ -1157,7 +1163,7 @@ func (a *AuthzService) agentSourceEffectCeiling(ctx context.Context, id *agentId
 		SourcePrincipalKind:  store.DelegationPrincipalAgent,
 		SourcePrincipalID:    parent.ID,
 		SourceCredentialKind: store.SourceCredentialAgent,
-		SourceCredentialID:   id.TokenID(),
+		SourceCredentialID:   tokenID,
 	}, nil
 }
 

@@ -19,6 +19,7 @@ import (
 	"math/rand"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -61,7 +62,7 @@ func (a *AuthzService) emitDecisionAudit(ctx context.Context, request AuthzReque
 		}
 	}
 
-	record := BuildDecisionAuditRecord(ctx, request, decision)
+	record := buildDecisionAuditRecordWith(ctx, a.callers, request, decision)
 	record.Sampled = a.DecisionAuditSampleRate < 1.0
 
 	a.decisionAuditEmitter.EmitDecisionAudit(ctx, record)
@@ -76,15 +77,11 @@ func (a *AuthzService) emitAgentDelegationDecision(ctx context.Context, request 
 	}
 }
 
-// BuildDecisionAuditRecord builds a *store.DecisionAuditRecord from an
-// AuthzRequest/Decision pair, without emitting it or applying sampling. It is
-// exported so non-Decide decision-audit paths (e.g. G's aggregated
-// list-filter record) can produce schema-consistent records through the same
-// field mapping Decide uses, instead of hand-assembling
-// store.DecisionAuditRecord themselves. Sampled defaults to false; callers
-// that go through Decide's sampling policy should set it explicitly, as
-// emitDecisionAudit does.
-func BuildDecisionAuditRecord(ctx context.Context, request AuthzRequest, decision Decision) *store.DecisionAuditRecord {
+// buildDecisionAuditRecordWith builds a *store.DecisionAuditRecord from an
+// AuthzRequest/Decision pair using callers for route and view-as-member
+// metadata, without emitting it or applying sampling. A nil callers seam leaves
+// Route and SessionMode empty (fail closed).
+func buildDecisionAuditRecordWith(ctx context.Context, callers hubdeps.Callers, request AuthzRequest, decision Decision) *store.DecisionAuditRecord {
 	result := "deny"
 	if decision.Allowed {
 		result = "allow"
@@ -125,8 +122,10 @@ func BuildDecisionAuditRecord(ctx context.Context, request AuthzRequest, decisio
 		ResourceScopeUserIDSet: request.Resource.ScopeUserID != "",
 	}
 
-	if route := routeFromContext(ctx); route != "" {
-		record.Route = route
+	if callers != nil {
+		if route := callers.Route(ctx); route != "" {
+			record.Route = route
+		}
 	}
 
 	if decoration, ok := CredentialDecorationFromContext(ctx); ok {
@@ -141,7 +140,11 @@ func BuildDecisionAuditRecord(ctx context.Context, request AuthzRequest, decisio
 		record.ExecutorID = ec.ID
 	}
 
-	record.SessionMode = viewAsMemberSessionModeFor(ctx, principalID)
+	if callers != nil {
+		if uid, ok := callers.ViewAsMember(ctx); ok && (principalID == "" || principalID == uid) {
+			record.SessionMode = "view_as_member"
+		}
+	}
 
 	return record
 }

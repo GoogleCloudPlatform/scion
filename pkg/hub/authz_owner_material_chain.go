@@ -357,7 +357,7 @@ func (c *ownerChainCheck) sharedChainWithheld(ctx context.Context) bool {
 		return false
 	}
 	if !c.sharedDone {
-		ceilingErr, unrecorded := sharedChainWithholds(c.a.userSecretChainVerdictFor(ctx, &storedAgentIdentity{agent: c.agent}))
+		ceilingErr, unrecorded := sharedChainWithholds(c.a.userSecretChainVerdictFor(ctx, c.a.storedAgent(c.agent)))
 		c.sharedWithheld = ceilingErr || unrecorded
 		c.sharedDone = true
 	}

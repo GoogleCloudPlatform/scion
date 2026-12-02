@@ -430,7 +430,7 @@ func mergeCapabilities(order []Action, readCap, restCap *Capabilities) *Capabili
 // request path so credential caveats (notably UAT project and scope limits)
 // cannot be bypassed by capability projections.
 func (a *AuthzService) computeCapabilitiesWithContext(ctx context.Context, identity Identity, resource Resource, actions []Action) *Capabilities {
-	if GetIdentityFromContext(ctx) != identity {
+	if a.callerIdentity(ctx) != identity {
 		ctx = contextWithIdentity(ctx, identity)
 	}
 	allowed := make([]string, 0, len(actions))
