@@ -103,11 +103,13 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
   > **Warning (`deletion_protection = false` default):** with the default
   > `deletion_protection = false`, flipping `enable_warehouse` from `true` to
   > `false` or running `terraform destroy` drops the dataset, all raw tables,
-  > and all loaded raw data. Because incremental DTS `APPEND` transfers track
-  > previously transferred object modification times and will not re-load
-  > objects already transferred by an existing config, recovering dropped raw
-  > data requires a fresh backfill from GCS. Set `deletion_protection = true`
-  > for production warehouses.
+  > all loaded raw data, and the DTS transfer configs. Re-enabling
+  > `enable_warehouse = true` creates brand-new transfer configs that rescan
+  > every existing object under each prefix — which duplicates against any
+  > retained raw rows if the tables were not dropped and is subject to the
+  > 10,000-files-per-run first-enable limit (see **First-enable backlog** in
+  > the live prerequisites below). Set `deletion_protection = true` for
+  > production warehouses.
 - **Raw tables** (`google_bigquery_table.raw`), each ingestion-time `DAY`
   partitioned (`_PARTITIONTIME`) with `deletion_protection = var.deletion_protection`
   and an explicit checked-in JSON schema under `schemas/` (verified against the
@@ -126,7 +128,7 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
   All configured with `file_format = "JSON"`, `write_disposition = "APPEND"`,
   `ignore_unknown_values = "true"`, `max_bad_records = "0"`, and default schedule
   `"every 1 hours"` (minimum recurring interval for Cloud Storage transfers is
-  15 minutes per https://docs.cloud.google.com/bigquery/docs/cloud-storage-transfer-overview).
+  15 minutes per https://docs.cloud.google.com/bigquery/docs/cloud-storage-transfer).
 - **Transfer IAM:** a dedicated service account receives
   `roles/storage.objectViewer` conditioned strictly to `<hub_id>/analytics/v1/`
   (object get + bucket `objectListPrefix`), `roles/bigquery.dataEditor` on the
