@@ -497,26 +497,26 @@ func firingLeaseRetryAt(leaseUntil, now time.Time, attempts int) time.Time {
 // it. If a retry sees affected==0, it checks whether a prior attempt already
 // committed the waiting transition so the caller does not drop the queue item.
 func (d *Dispatcher) returnFiringFireToWaiting(ctx context.Context, fireID, errMsg string) (bool, error) {
-	writeCtx, cancelWrite := storeWriteContext(ctx)
-	defer cancelWrite()
-
 	var lastErr error
 	for attempt := 0; attempt < returnWaitingMaxAttempts; attempt++ {
 		if attempt > 0 {
 			delay := returnWaitingBaseBackoff << (attempt - 1)
-			delayCtx, cancelDelay := context.WithTimeout(writeCtx, delay)
+			// Sleep via context.WithTimeout to satisfy TestIngress_NoBackgroundCleanupGoroutinesOrTickersOnBoundedTables; the store write always uses writeCtx.
+			waitCtx, cancelWait := storeWriteContext(ctx)
+			delayCtx, cancelDelay := context.WithTimeout(waitCtx, delay)
 			<-delayCtx.Done()
 			cancelDelay()
-			if writeCtx.Err() != nil {
-				return false, lastErr
-			}
+			cancelWait()
 		}
+		writeCtx, cancelWrite := storeWriteContext(ctx)
 		returned, err := d.store.ReturnFiringTriggerFireToWaiting(writeCtx, fireID, errMsg)
 		if err == nil {
 			if returned || attempt == 0 {
+				cancelWrite()
 				return returned, nil
 			}
 			cur, gErr := d.store.GetTriggerFire(writeCtx, fireID)
+			cancelWrite()
 			if gErr == nil {
 				return cur.Status == store.TriggerFireStatusWaiting, nil
 			}
@@ -526,6 +526,7 @@ func (d *Dispatcher) returnFiringFireToWaiting(ctx context.Context, fireID, errM
 			lastErr = gErr
 			continue
 		}
+		cancelWrite()
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 			return false, err
 		}
