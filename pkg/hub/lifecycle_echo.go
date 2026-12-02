@@ -127,6 +127,11 @@ func recordEffectiveEcho(ctx context.Context, w effectiveConfigWriter, filler ru
 // version (not the container harness build) and is never written to
 // harness_build. A fill failure or conflict is logged and counted without
 // failing the echo or dispatch.
+//
+// Ordering note: trajectory segment manifests stamp run_attribution digests as
+// they stand at segments:commit time. Segments committed before a late or
+// replayed broker echo lands may therefore carry null digests until L1
+// aggregation supports nil->set late fills.
 func fillRunAttributionDigestsFromEcho(ctx context.Context, filler runAttributionDigestFiller, counters telemetryemit.LifecycleCounters, log *slog.Logger,
 	path, agentID, runID string, eff store.AgentEffectiveConfig) {
 	if filler == nil || runID == "" {
@@ -158,16 +163,6 @@ func fillRunAttributionDigestsFromEcho(ctx context.Context, filler runAttributio
 		if log != nil {
 			log.Warn("lifecycle: broker effective configuration digest conflict on run_attribution",
 				"agent_id", agentID, "run_id", runID, "path", path, "fields", conflictErr.Fields)
-		}
-		return
-	}
-	if errors.Is(err, store.ErrRunAttributionDigestConflict) {
-		if counters != nil {
-			counters.DigestConflict(path, "unknown")
-		}
-		if log != nil {
-			log.Warn("lifecycle: broker effective configuration digest conflict on run_attribution",
-				"agent_id", agentID, "run_id", runID, "path", path, "error", err)
 		}
 		return
 	}

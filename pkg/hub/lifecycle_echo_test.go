@@ -980,7 +980,6 @@ func TestLifecycleEvents_EchoDigestConflictPerFieldAndMetrics(t *testing.T) {
 		enableRunAttributionOnStore(t, srv.store, srv.usageLedgerHubID())
 		ctx := context.Background()
 		id := lifecycleCreateAgent(t, srv, projectID, "lc-echo-conflict-sync")
-		row := mustGetAgent(t, srv.store, id)
 
 		// Mint a fresh run with template_digest pre-populated and harness_config_digest nil.
 		nextRun := "run-sync-conflict"
@@ -1027,7 +1026,6 @@ func TestLifecycleEvents_EchoDigestConflictPerFieldAndMetrics(t *testing.T) {
 			telemetryemit.DigestConflictKey(telemetryemit.StaleEchoPathSync, "harness_config_digest")))
 		assert.Contains(t, logs.String(), "digest conflict on run_attribution")
 		assert.Contains(t, logs.String(), "template_digest")
-		_ = row
 	})
 
 	t.Run("launch_report", func(t *testing.T) {
@@ -1077,15 +1075,32 @@ func TestLifecycleEvents_EchoFencingBlocksRunAttributionDigestFill(t *testing.T)
 		require.NoError(t, err)
 		agent := mustGetAgent(t, srv.store, id)
 
-		// 1. Stale run_id (echo names an older run) must not fill freshRun.
+		// Create a run_attribution row for run-older so removing the res.Written
+		// gate would fill it and fail this assertion.
+		olderRun := "run-older"
+		_, err = srv.store.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:     olderRun,
+			HubID:     srv.usageLedgerHubID(),
+			ProjectID: agent.ProjectID,
+			AgentID:   agent.ID,
+			Harness:   "claude",
+		})
+		require.NoError(t, err)
+
+		// 1. Stale run_id (echo names an older run) must not fill olderRun or freshRun.
 		staleRunAgent := *agent
-		staleRunAgent.RunID = "run-older"
+		staleRunAgent.RunID = olderRun
 		syncDispatchEcho(ctx, srv.store, counters, srv.agentLifecycleLog, &staleRunAgent, &RemoteAgentResponse{
 			Agent: &RemoteAgentInfo{
-				ID: id, RunID: "run-older", TemplateHash: "sha256:stale", Harness: "claude",
+				ID: id, RunID: olderRun, TemplateHash: "sha256:stale", Harness: "claude",
 				Model: "m1", HarnessConfigRevision: "rev-stale", BrokerBuild: "v1",
 			},
 		})
+		olderAttr, err := srv.store.GetRunAttribution(ctx, olderRun)
+		require.NoError(t, err)
+		assert.Nil(t, olderAttr.TemplateDigest, "fenced stale sync echo must not fill older run's template_digest")
+		assert.Nil(t, olderAttr.HarnessConfigDigest, "fenced stale sync echo must not fill older run's harness_config_digest")
+
 		// 2. Stale broker_id (dispatch target differs from agent's current broker) must not fill freshRun.
 		staleBrokerAgent := *agent
 		staleBrokerAgent.RuntimeBrokerID = "other-broker"
