@@ -51,4 +51,19 @@ describe('app-shell page title with a query string', () => {
     expect(titleFor('/no-such-page')).toBe('Page Not Found');
     expect(titleFor('/no-such-page?x=1')).toBe('Page Not Found');
   });
+
+  it('returns real titles for Hub Resources and admin routes', () => {
+    expect(titleFor('/settings')).toBe('Hub Resources');
+    expect(titleFor('/health')).toBe('Health');
+    expect(titleFor('/admin/health')).toBe('Health');
+    expect(titleFor('/admin/metrics')).toBe('Metrics');
+    expect(titleFor('/admin/diagnostics')).toBe('Diagnostics');
+    expect(titleFor('/admin/maintenance')).toBe('Maintenance');
+    expect(titleFor('/admin/access-boundaries')).toBe('Access Constraints');
+    expect(titleFor('/admin/access-boundaries/new')).toBe('New Access Constraint');
+    expect(titleFor('/admin/access-boundaries/b-1')).toBe('Access Constraint');
+    expect(titleFor('/admin/access-boundaries/b-1/edit')).toBe('Edit Access Constraint');
+    expect(titleFor('/admin/roles/r-1')).toBe('Role');
+    expect(titleFor('/admin/integrations/jira')).toBe('Integrations');
+  });
 });

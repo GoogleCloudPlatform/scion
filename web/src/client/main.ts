@@ -629,7 +629,7 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-maintenance.js'),
   },
   {
-    pattern: /^\/admin\/integrations(?:\/(?:chat(?:\/[^/]+)?|github))?$/,
+    pattern: /^\/admin\/integrations(?:\/(?:chat(?:\/[^/]+)?|github|jira))?$/,
     tag: 'scion-page-admin-integrations',
     load: () => import('../components/pages/admin-integrations.js'),
   },

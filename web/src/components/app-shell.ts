@@ -81,7 +81,9 @@ const PAGE_TITLES: Record<string, string> = {
   '/agents': 'Agents',
   '/terminals': 'Terminals',
   '/brokers': 'Brokers',
-  '/settings': 'Settings',
+  '/settings': 'Hub Resources',
+  '/health': 'Health',
+  '/admin/health': 'Health',
   '/admin/scheduler': 'Scheduler',
   '/admin/users': 'Users',
   '/admin/groups': 'Groups',
@@ -91,11 +93,16 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/integrations': 'Integrations',
   '/admin/integrations/chat': 'Integrations',
   '/admin/integrations/github': 'Integrations',
+  '/admin/integrations/jira': 'Integrations',
   '/admin/system-one': 'System One Providers',
   '/admin/roles': 'Roles',
   '/admin/role-bindings': 'Role Bindings',
+  '/admin/access-boundaries': 'Access Constraints',
   '/admin/quotas': 'Quotas',
   '/metrics': 'Metrics',
+  '/admin/metrics': 'Metrics',
+  '/admin/diagnostics': 'Diagnostics',
+  '/admin/maintenance': 'Maintenance',
   '/admin/skill-registries': 'Skill Registries',
   '/skills': 'Skills',
   '/github-app/installed': 'GitHub App Setup',
@@ -492,8 +499,17 @@ export class ScionApp extends LitElement {
     if (path.match(/^\/admin\/groups\/[^/]+$/)) {
       return 'Group';
     }
-    if (path === '/admin/maintenance') {
-      return 'Maintenance';
+    if (path.match(/^\/admin\/roles\/[^/]+$/)) {
+      return 'Role';
+    }
+    if (path === '/admin/access-boundaries/new') {
+      return 'New Access Constraint';
+    }
+    if (path.match(/^\/admin\/access-boundaries\/[^/]+\/edit$/)) {
+      return 'Edit Access Constraint';
+    }
+    if (path.match(/^\/admin\/access-boundaries\/[^/]+$/)) {
+      return 'Access Constraint';
     }
     if (path.match(/^\/admin\/integrations\/chat\/[^/]+$/)) {
       return 'Integration';
