@@ -2249,7 +2249,8 @@ func (s *Server) createAgentInProject(
 			"parent_agent_id", agentIdent.ID(),
 			"parent_role", parentRole,
 			"requested_role", requestedRole,
-			"project_max", effectiveMax,
+			"project_max", projectMax,
+			"effective_max", effectiveMax,
 		)
 
 		if requestedRole == "" {

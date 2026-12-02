@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
@@ -5619,13 +5620,85 @@ func TestInstallationAgentDefaultRole_InteractiveSubAgentParity(t *testing.T) {
 		assert.Equal(t, string(AgentRoleFull), child.AppliedConfig.AgentRole)
 		assert.Empty(t, child.AppliedConfig.GitHubTokenPreference)
 	})
+
+	t.Run("installation_parent_with_secrets_preserves_secret_keys_and_role_ladder", func(t *testing.T) {
+		prevReg := f.srv.experimentRegistry()
+		var active []experiments.Experiment
+		for _, e := range prevReg.All() {
+			if e.Name == experiments.AgentSecrets {
+				e.Default = true
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, prevReg.Retired())
+		require.NoError(t, err)
+		prevSecBackend := f.srv.secretBackend
+		f.srv.mu.Lock()
+		f.srv.experiments = reg
+		f.srv.secretBackend = secret.NewLocalBackend(f.store, "test-hub-id", "test-secret")
+		f.srv.mu.Unlock()
+		defer func() {
+			f.srv.mu.Lock()
+			f.srv.experiments = prevReg
+			f.srv.secretBackend = prevSecBackend
+			f.srv.mu.Unlock()
+		}()
+
+		rec := postCreate(t, instFullTok, CreateAgentRequest{
+			Name:     "l2-child-with-secrets",
+			Template: "developer",
+			Task:     "run",
+			Secrets: []AgentSecretInput{
+				{Key: "API_TOKEN", Value: "test-secret-value"},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		child, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "l2-child-with-secrets")
+		require.NoError(t, err)
+		assert.Equal(t, string(AgentRoleBaseline), child.AppliedConfig.AgentRole)
+
+		sum := readAudit(t, child.ID)
+		assert.Equal(t, []any{"API_TOKEN"}, sum["secret_keys"],
+			"audit summary must preserve secret_keys alongside installation provenance")
+		assert.Equal(t, "installation", sum["role_ladder"])
+		assert.Equal(t, "parent_preference", sum["token_source"])
+		assert.Equal(t, AgentRoleSourceInstallationDefault, sum["agent_role_source"])
+		assert.Equal(t, DispatchAgentGitHubTokenInstallation, sum["github_token_preference"])
+	})
+
+	t.Run("hub_default_max_agent_role_caps_defaulted_and_refuses_explicit", func(t *testing.T) {
+		f.setHubRoleDefaults("", string(AgentRoleBaseline))
+		defer f.setHubRoleDefaults("", "")
+
+		// Project max is unset; hub DefaultMaxAgentRole=baseline caps defaulted
+		// child to baseline and refuses explicit full with 403.
+		recDef := postCreate(t, instFullTok, CreateAgentRequest{
+			Name:     "l2-child-hubmax-def",
+			Template: "developer",
+			Task:     "run",
+		})
+		require.Equal(t, http.StatusCreated, recDef.Code, recDef.Body.String())
+		childDef, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "l2-child-hubmax-def")
+		require.NoError(t, err)
+		assert.Equal(t, string(AgentRoleBaseline), childDef.AppliedConfig.AgentRole)
+
+		recExp := postCreate(t, instFullTok, CreateAgentRequest{
+			Name:      "l2-child-hubmax-exp",
+			Template:  "developer",
+			Task:      "run",
+			AgentRole: string(AgentRoleFull),
+		})
+		assert.Equal(t, http.StatusForbidden, recExp.Code,
+			"explicit full above hub DefaultMaxAgentRole=baseline must be refused with 403")
+	})
 }
 
 // TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate verifies
 // ptone/scion#10515 L-1: dispatchAgentAction.Authorize carries the parent
 // injection decision into fireTriggerDispatchAgent and createAgentHeadless so
-// create does not re-read the store, and fails closed with a content-free error
-// when create's own observation disagrees with Authorize's carried decision.
+// create uses the carried decision rather than re-reading the store, and fails
+// closed with a content-free error when the carried decision is inconsistent
+// with create's inputs or attached parent record.
 func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.T) {
 	f := newInstDefaultRoleFixture(t, "carry-injection-decision")
 	ctx := context.Background()
@@ -5808,7 +5881,7 @@ func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.
 		assert.Equal(t, DispatchAgentGitHubTokenInstallation, child.AppliedConfig.GitHubTokenPreference)
 	})
 
-	t.Run("disagreement_fails_closed_content_free", func(t *testing.T) {
+	t.Run("inconsistent_carried_decision_fails_closed_content_free", func(t *testing.T) {
 		parentInst, parentInstIdent := createParent(t, "l1-parent-disagree-inst", DispatchAgentGitHubTokenInstallation)
 		parentGen, parentGenIdent := createParent(t, "l1-parent-disagree-gen", DispatchAgentGitHubTokenUserPreferred)
 
@@ -5866,7 +5939,23 @@ func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.
 				attachAgent: false,
 			},
 			{
-				name:        "attached_parent_installation_disagrees_with_carried_false",
+				name:        "installation_ladder_without_installation_token",
+				parent:      parentGen,
+				ident:       parentGenIdent,
+				hcToken:     DispatchAgentGitHubTokenUserPreferred,
+				rr:          headlessResolvedRole{preCapRole: AgentRoleBaseline, roleLadder: roleLadderInstallation, tokenSource: tokenSourcePayload, parentUsesInst: false, parentInstDecided: true},
+				attachAgent: false,
+			},
+			{
+				name:        "parent_injection_without_parent_uses_inst",
+				parent:      parentGen,
+				ident:       parentGenIdent,
+				hcToken:     DispatchAgentGitHubTokenInstallation,
+				rr:          headlessResolvedRole{preCapRole: AgentRoleBaseline, roleLadder: roleLadderInstallation, tokenSource: tokenSourceParentInjection, parentUsesInst: false, parentInstDecided: true},
+				attachAgent: false,
+			},
+			{
+				name:        "attached_parent_installation_inconsistent_with_carried_false",
 				parent:      parentInst,
 				ident:       parentInstIdent,
 				hcToken:     DispatchAgentGitHubTokenUserPreferred,
@@ -5882,7 +5971,7 @@ func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.
 				attachAgent: false,
 			},
 			{
-				name:        "attached_parent_general_disagrees_with_carried_true",
+				name:        "attached_parent_general_inconsistent_with_carried_true",
 				parent:      parentGen,
 				ident:       parentGenIdent,
 				hcToken:     DispatchAgentGitHubTokenUserPreferred,

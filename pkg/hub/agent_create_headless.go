@@ -159,9 +159,9 @@ type HeadlessCreate struct {
 	NotifyBlocked func(ctx context.Context, existing *store.Agent, placementRefused bool)
 }
 
-// errHeadlessTokenDecisionMismatch is returned by createAgentHeadless when its
-// own GitHub token observation disagrees with Authorize's carried role-ladder
-// or parent-injection decision (ptone/scion#10515 L-1).
+// errHeadlessTokenDecisionMismatch is returned by createAgentHeadless when the
+// carried Authorize token/role-ladder decision is inconsistent with the create
+// inputs or attached parent record (ptone/scion#10515 L-1).
 var errHeadlessTokenDecisionMismatch = errors.New("headless agent create refused: token authorization decision mismatch")
 
 // headlessResolvedRole carries the pre-cap role tuple resolved during
@@ -631,6 +631,11 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		NoAuth: effectiveNoAuth,
 	}, creatorName, childRole)
 	pinResolvedCreateProfile(agent, project, scheduledBroker, false)
+	// ptone/scion#10515 L-1: use the parent-injection decision carried from
+	// Authorize rather than re-reading the store. When an attached parent
+	// record is present, verify it is still consistent with the carried
+	// decision; if any carried role-ladder/token-source field disagrees with
+	// effectiveGitHubToken, fail closed with a content-free error.
 	effectiveGitHubToken := hc.GitHubToken
 	var parentUsesInst bool
 	if hc.resolvedRole.parentInstDecided {
