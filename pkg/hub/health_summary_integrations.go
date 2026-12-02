@@ -450,10 +450,14 @@ func integrationVersionStatus(hubVersion, minScionVersion string) string {
 	}
 	if _, _, okHub := update.ParseNightly(hubVersion); okHub {
 		if _, _, okMin := update.ParseNightly(minScionVersion); okMin {
-			if update.Compare(hubVersion, minScionVersion) == update.ClassUpgrade {
+			switch update.Compare(hubVersion, minScionVersion) {
+			case update.ClassUpgrade:
 				return IntegrationVersionIncompatible
+			case update.ClassUnknown:
+				return IntegrationVersionUnknown
+			default:
+				return IntegrationVersionCompatible
 			}
-			return IntegrationVersionCompatible
 		}
 	}
 	return IntegrationVersionUnknown

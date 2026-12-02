@@ -97,7 +97,7 @@ func TestHandleHealthSummary_IntegrationHealthy(t *testing.T) {
 	got.ReportedAt = nil
 	assert.Equal(t, HealthSummaryIntegration{
 		Name: "telegram", Platform: "telegram", Health: "healthy", Connected: true, Version: "v1.2.3",
-		VersionStatus: string(version.BuildMatchUnknown),
+		VersionStatus: IntegrationVersionUnknown,
 		ManagedBy:     []string{srv.InstanceID()},
 	}, got)
 	for _, b := range resp.Brokers.Items {
