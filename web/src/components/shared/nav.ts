@@ -140,6 +140,7 @@ const ADMIN_SCOPEABLE_ITEMS: NavItem[] = [
     flag: ACCESS_CONSTRAINTS_FLAG,
   },
   { path: '/admin/quotas', label: 'Quotas', icon: 'speedometer2' },
+  { path: '/admin/operations-settings', label: 'Operations Settings', icon: 'toggles' },
   { path: '/health', label: 'Health', icon: 'heart-pulse' },
   { path: '/metrics', label: 'Metrics', icon: 'graph-up' },
   { path: '/admin/skill-registries', label: 'Skill Registries', icon: 'cloud-arrow-down' },

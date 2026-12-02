@@ -339,30 +339,31 @@ async function renderEnvBadgeCalls(config: Record<string, unknown>): Promise<str
 }
 
 /**
- * Renders the page with config and returns every key passed to the
- * env-key probes. All tab panels render at once, so one render covers
- * every tab.
+ * Renders the page(s) with config and returns every key passed to the
+ * env-key probes across both Server Config and Operations Settings.
  */
 async function renderEnvKeys(config: Record<string, unknown>): Promise<Set<string>> {
-  vi.stubGlobal('fetch', vi.fn(fetchHandler(config)));
-  element = document.createElement('scion-page-admin-server-config');
-  document.body.appendChild(element);
-  const el = element as PageElement;
-  await waitForLoad(el);
-
-  const proto = Object.getPrototypeOf(el);
-  const spies = ENV_KEY_PROBES.map((name) => vi.spyOn(proto, name));
-  el.requestUpdate();
-  await el.updateComplete;
   const keys = new Set<string>();
-  for (const spy of spies) {
-    for (const call of spy.mock.calls) {
-      for (const arg of call) if (typeof arg === 'string') keys.add(arg);
+  const baseProto = customElements.get('scion-page-admin-server-config')!.prototype;
+  for (const tag of ['scion-page-admin-server-config', 'scion-page-admin-operations-settings']) {
+    vi.stubGlobal('fetch', vi.fn(fetchHandler(config)));
+    element = document.createElement(tag);
+    document.body.appendChild(element);
+    const el = element as PageElement;
+    await waitForLoad(el);
+
+    const spies = ENV_KEY_PROBES.map((name) => vi.spyOn(baseProto, name));
+    el.requestUpdate();
+    await el.updateComplete;
+    for (const spy of spies) {
+      for (const call of spy.mock.calls) {
+        for (const arg of call) if (typeof arg === 'string') keys.add(arg);
+      }
+      spy.mockRestore();
     }
-    spy.mockRestore();
+    element.remove();
+    element = null;
   }
-  element.remove();
-  element = null;
   return keys;
 }
 
@@ -370,6 +371,7 @@ describe('admin server config env badge keys (ptone/scion#3910)', () => {
   beforeAll(async () => {
     vi.stubGlobal('fetch', vi.fn(fetchHandler(makeFullConfig({}))));
     await import('./admin-server-config.js');
+    await import('./admin-operations-settings.js');
   });
 
   afterEach(() => {

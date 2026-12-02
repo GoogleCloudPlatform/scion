@@ -118,6 +118,8 @@ describe('sidebar Admin section permission gating', () => {
     const el = await mount({ id: 'u-admin', role: 'admin' });
     const links = adminLinks(el);
     expect(links).toContain('/settings');
+    expect(links).toContain('/admin/operations-settings');
+    expect(links.indexOf('/admin/operations-settings')).toBeLessThan(links.indexOf('/health'));
     expect(links).toContain('/admin/quotas');
     expect(links).toContain('/admin/diagnostics');
     expect(links).toContain('/admin/maintenance');

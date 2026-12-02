@@ -110,6 +110,7 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   '/admin/role-bindings': ['role_binding.read'],
   '/admin/access-boundaries': ['access_constraint.read', 'access_constraint.admin'],
   '/admin/quotas': ['quota.read'],
+  '/admin/operations-settings': ['hub.config.read'],
   '/health': ['hub.health.read'],
   '/metrics': ['hub.metrics.read'],
   '/admin/skill-registries': ['skill.register'],
@@ -127,6 +128,7 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
 export const ROUTE_PERMISSION_MAP: Record<string, string[]> = {
   'scion-page-settings': SETTINGS_PERMISSIONS,
   'scion-page-admin-server-config': ['hub.config.read'],
+  'scion-page-admin-operations-settings': ['hub.config.read'],
   'scion-page-admin-branding': ['hub.config.read'],
   'scion-page-admin-federation': ['hub.config.read'],
   'scion-page-admin-integrations': ['hub.integrations.read', 'hub.github_app.read'],

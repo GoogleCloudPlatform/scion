@@ -1,0 +1,656 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
+import type { ScionPageAdminOperationsSettings } from './admin-operations-settings.js';
+import type { ScionPageAdminServerConfig } from './admin-server-config.js';
+import {
+  SERVER_CONFIG_LAYOUT,
+  filterPayloadToScope,
+  type ServerConfigScope,
+} from './admin-server-config.js';
+import { clearAdminStatus } from '../../client/admin-status.js';
+import { stateManager } from '../../client/state.js';
+import { sectionPathsFromSchema } from '../../shared/settings-save-errors.js';
+import { NAV_PERMISSION_MAP, ROUTE_PERMISSION_MAP } from '../../lib/admin-permissions.js';
+
+const SCHEMA_RESPONSE = {
+  sections: {
+    lifecycle: {
+      koanf_paths: [
+        'server.hub.auto_suspend_stalled',
+        'server.hub.stalled_threshold',
+        'server.hub.auto_suspend_idle',
+        'server.hub.idle_suspend_after',
+        'server.hub.soft_delete_retention',
+        'server.hub.soft_delete_retain_files',
+        'server.hub.start_claim_lease_ttl',
+        'server.hub.start_max_duration',
+        'server.hub.start_unconfirmed_hold',
+        'server.hub.start_create_unconfirmed_hold',
+      ],
+    },
+    endpoints: {
+      koanf_paths: [
+        'server.hub.public_url',
+        'server.hub.admin_emails',
+        'image_registry',
+        'server.hub.monitoring_dashboard_url',
+      ],
+    },
+    hub_observability: {
+      koanf_paths: [
+        'server.hub.observability.metrics_enabled',
+        'server.hub.observability.tracing_enabled',
+      ],
+    },
+    telemetry: {
+      koanf_paths: [
+        'telemetry.enabled',
+        'telemetry.enforced',
+        'telemetry.trajectory.allow_project_opt_out',
+        'telemetry.cloud.enabled',
+        'telemetry.cloud.endpoint',
+        'telemetry.cloud.protocol',
+        'telemetry.cloud.provider',
+        'telemetry.cloud.gcp_project_id',
+        'telemetry.hub.enabled',
+        'telemetry.hub.report_interval',
+      ],
+    },
+    runtimes: { koanf_paths: ['runtimes'] },
+    profiles: { koanf_paths: ['profiles'] },
+    harness_configs: { koanf_paths: ['harness_configs'] },
+  },
+  layer1_keys: [
+    'server.hub.auto_suspend_stalled',
+    'server.hub.stalled_threshold',
+    'server.hub.auto_suspend_idle',
+    'server.hub.idle_suspend_after',
+    'server.hub.soft_delete_retention',
+    'server.hub.soft_delete_retain_files',
+    'server.hub.start_claim_lease_ttl',
+    'server.hub.start_max_duration',
+    'server.hub.start_unconfirmed_hold',
+    'server.hub.start_create_unconfirmed_hold',
+    'server.hub.public_url',
+    'server.hub.admin_emails',
+    'image_registry',
+    'server.hub.observability.metrics_enabled',
+    'server.hub.observability.tracing_enabled',
+    'telemetry.enabled',
+    'telemetry.cloud.enabled',
+    'telemetry.cloud.endpoint',
+    'telemetry.cloud.protocol',
+    'telemetry.cloud.provider',
+    'telemetry.cloud.gcp_project_id',
+    'telemetry.hub.enabled',
+    'telemetry.hub.report_interval',
+    'runtimes',
+    'profiles',
+    'harness_configs',
+  ],
+};
+
+function makeConfig(overrides: Record<string, unknown> = {}) {
+  return {
+    schema_version: '1',
+    active_profile: 'local',
+    image_registry: 'ghcr.io/example',
+    scion_version: '0.4.0-test',
+    scion_commit: 'abc1234',
+    settings_tier: 'db',
+    layer0_editable: false,
+    section_metadata: {
+      lifecycle: { source: 'db', revision: 2 },
+      endpoints: { source: 'db', revision: 5 },
+      telemetry: { source: 'db', revision: 3 },
+      hub_observability: { source: 'db', revision: 1 },
+    },
+    server: {
+      mode: 'production',
+      log_level: 'info',
+      hub: {
+        port: 9810,
+        host: '0.0.0.0',
+        public_url: 'https://hub.example.com',
+        soft_delete_retention: '72h',
+        soft_delete_retain_files: false,
+        auto_suspend_stalled: false,
+        stalled_threshold: '5m',
+        auto_suspend_idle: false,
+        idle_suspend_after: '15m',
+      },
+      auth: {
+        user_access_mode: 'open',
+        default_user_role: 'member',
+      },
+    },
+    telemetry: {
+      enabled: true,
+      cloud: { enabled: true, endpoint: 'otel.internal:4317', protocol: 'grpc', provider: 'gcp' },
+      hub: { enabled: true, report_interval: '30s' },
+    },
+    runtimes: {},
+    profiles: {},
+    harness_configs: {},
+    ...overrides,
+  };
+}
+
+interface FetchOpts {
+  adminStatus?: { isAdmin: boolean; isSuperAdmin: boolean; permissions: string[] };
+  onPut?: (body: Record<string, unknown>) => { status: number; body: Record<string, unknown> };
+  onDeleteSection?: (section: string) => { status: number; body: Record<string, unknown> };
+}
+
+function makeFetchHandler(config: Record<string, unknown>, opts: FetchOpts = {}) {
+  const adminStatus = opts.adminStatus ?? {
+    isAdmin: true,
+    isSuperAdmin: true,
+    permissions: ['hub.config.read', 'hub.config.update', 'hub.experiments.update'],
+  };
+
+  return (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+
+    if (path.includes('/api/v1/auth/admin-status')) {
+      return Promise.resolve(
+        new Response(JSON.stringify(adminStatus), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    }
+
+    if (path.includes('/api/v1/admin/server-config/sections/') && init?.method === 'DELETE') {
+      const section = path.split('/sections/')[1]?.split('?')[0] ?? '';
+      const res = opts.onDeleteSection
+        ? opts.onDeleteSection(section)
+        : { status: 200, body: { reset: true } };
+      return Promise.resolve(
+        new Response(JSON.stringify(res.body), {
+          status: res.status,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    }
+
+    if (
+      init?.method === 'PUT' &&
+      path.includes('/api/v1/admin/server-config') &&
+      !path.includes('/schema')
+    ) {
+      const reqBody = JSON.parse(init.body as string) as Record<string, unknown>;
+      const res = opts.onPut
+        ? opts.onPut(reqBody)
+        : { status: 200, body: { config, reload: { applied: true, applied_keys: [] } } };
+      return Promise.resolve(
+        new Response(JSON.stringify(res.body), {
+          status: res.status,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    }
+
+    if (path.includes('/api/v1/admin/server-config/schema')) {
+      return Promise.resolve(
+        new Response(JSON.stringify(SCHEMA_RESPONSE), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    }
+
+    if (path.includes('/api/v1/admin/server-config')) {
+      return Promise.resolve(
+        new Response(JSON.stringify(config), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    }
+
+    if (path.includes('/api/v1/admin/maintenance/update-status')) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            current: { version: 'v0.4.0-test', commit: 'abc1234', buildTime: '' },
+            channel: { effective: 'nightly', configured: 'nightly', source: 'default' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    }
+
+    if (path.includes('/api/v1/admin/experiments')) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ experiments: [], revision: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    }
+
+    return Promise.resolve(
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+  };
+}
+
+async function flush(el: HTMLElement): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    await (el as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+  }
+}
+
+describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
+  it('assigns every section id exactly once across all scopes', () => {
+    const seen = new Map<string, ServerConfigScope>();
+    for (const [scope, tabs] of Object.entries(SERVER_CONFIG_LAYOUT) as Array<
+      [ServerConfigScope, (typeof SERVER_CONFIG_LAYOUT)[ServerConfigScope]]
+    >) {
+      for (const tab of tabs) {
+        for (const section of tab.sections) {
+          expect(seen.has(section.id), `duplicate section id: ${section.id}`).toBe(false);
+          seen.set(section.id, scope);
+        }
+      }
+    }
+
+    const expectedOperationsSections = [
+      'hub.lifecycle',
+      'hub.chat_retention',
+      'hub.decision_retention',
+      'telemetry.cloud',
+      'telemetry.hub',
+      'hub.observability',
+      'experiments',
+    ];
+    for (const id of expectedOperationsSections) {
+      expect(seen.get(id), `section ${id} must belong to operations`).toBe('operations');
+    }
+    const operationsIds = [...seen.entries()]
+      .filter(([, s]) => s === 'operations')
+      .map(([id]) => id);
+    expect(operationsIds).toEqual(expectedOperationsSections);
+  });
+
+  it('registers Operations Settings permissions in NAV_PERMISSION_MAP and ROUTE_PERMISSION_MAP', () => {
+    expect(NAV_PERMISSION_MAP['/admin/operations-settings']).toEqual(['hub.config.read']);
+    expect(ROUTE_PERMISSION_MAP['scion-page-admin-operations-settings']).toEqual([
+      'hub.config.read',
+    ]);
+  });
+
+  it('filters payload keys and expected_revisions to the allowed scope keys', () => {
+    const full = {
+      active_profile: 'local',
+      server: {
+        mode: 'production',
+        hub: {
+          port: 9810,
+          soft_delete_retention: '48h',
+          observability: { metrics_enabled: true },
+        },
+      },
+      telemetry: {
+        enabled: true,
+        cloud: { endpoint: 'otel.internal:4317' },
+        hub: { report_interval: '1m' },
+      },
+      runtimes: {},
+      expected_revisions: {
+        lifecycle: 2,
+        endpoints: 5,
+        telemetry: 3,
+        hub_observability: 1,
+        runtimes: 4,
+      },
+    };
+
+    const opsKeys = SERVER_CONFIG_LAYOUT.operations.flatMap((t) =>
+      t.sections.flatMap((s) => s.payloadKeys)
+    );
+    const filtered = filterPayloadToScope(full, opsKeys, sectionPathsFromSchema(SCHEMA_RESPONSE));
+
+    expect(filtered).toEqual({
+      server: {
+        hub: {
+          soft_delete_retention: '48h',
+          observability: { metrics_enabled: true },
+        },
+      },
+      telemetry: {
+        cloud: { endpoint: 'otel.internal:4317' },
+        hub: { report_interval: '1m' },
+      },
+      expected_revisions: {
+        lifecycle: 2,
+        telemetry: 3,
+        hub_observability: 1,
+      },
+    });
+  });
+});
+
+describe('scion-page-admin-operations-settings', () => {
+  let opsEl: ScionPageAdminOperationsSettings | null = null;
+  let configEl: ScionPageAdminServerConfig | null = null;
+
+  beforeAll(async () => {
+    await import('./admin-operations-settings.js');
+  });
+
+  afterEach(() => {
+    opsEl?.remove();
+    opsEl = null;
+    configEl?.remove();
+    configEl = null;
+    clearAdminStatus();
+    vi.restoreAllMocks();
+  });
+
+  async function mountOps(
+    config: Record<string, unknown> = makeConfig(),
+    opts: FetchOpts = {}
+  ): Promise<ScionPageAdminOperationsSettings> {
+    clearAdminStatus();
+    vi.spyOn(stateManager, 'getCurrentUserId').mockReturnValue('u-test');
+    vi.stubGlobal('fetch', vi.fn(makeFetchHandler(config, opts)));
+    const el = document.createElement(
+      'scion-page-admin-operations-settings'
+    ) as ScionPageAdminOperationsSettings;
+    document.body.appendChild(el);
+    await flush(el);
+    opsEl = el;
+    return el;
+  }
+
+  async function mountServerConfig(
+    config: Record<string, unknown> = makeConfig(),
+    opts: FetchOpts = {}
+  ): Promise<ScionPageAdminServerConfig> {
+    clearAdminStatus();
+    vi.stubGlobal('fetch', vi.fn(makeFetchHandler(config, opts)));
+    const el = document.createElement(
+      'scion-page-admin-server-config'
+    ) as ScionPageAdminServerConfig;
+    document.body.appendChild(el);
+    await flush(el);
+    configEl = el;
+    return el;
+  }
+
+  it('renders Operations Settings tabs, version header, and no moved-settings notice', async () => {
+    const el = await mountOps();
+    const root = el.shadowRoot!;
+
+    expect(root.querySelector('h1')?.textContent?.trim()).toBe('Operations Settings');
+    expect(root.querySelector('.version-line')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Scion version: v0.4.0-test (nightly)'
+    );
+    expect(root.querySelector('a.manage-updates-link')?.getAttribute('href')).toBe(
+      '/admin/maintenance'
+    );
+    expect(root.querySelector('[data-moved-settings-notice]')).toBeNull();
+
+    const tabs = Array.from(root.querySelectorAll('sl-tab[slot="nav"]')).map((t) =>
+      t.getAttribute('panel')
+    );
+    expect(tabs).toEqual(['lifecycle', 'observability', 'experiments']);
+    expect(root.querySelector('scion-admin-chat-retention')).not.toBeNull();
+    expect(root.querySelector('scion-admin-decision-retention')).not.toBeNull();
+    expect(root.querySelector('scion-admin-experiments')).not.toBeNull();
+  });
+
+  it('hides Experiments tab and Manage updates link when user lacks hub.experiments.update and is not super-admin', async () => {
+    const el = await mountOps(makeConfig(), {
+      adminStatus: {
+        isAdmin: true,
+        isSuperAdmin: false,
+        permissions: ['hub.config.read', 'hub.config.update'],
+      },
+    });
+    const root = el.shadowRoot!;
+
+    const tabs = Array.from(root.querySelectorAll('sl-tab[slot="nav"]')).map((t) =>
+      t.getAttribute('panel')
+    );
+    expect(tabs).toEqual(['lifecycle', 'observability']);
+    expect(root.querySelector('sl-tab[panel="experiments"]')).toBeNull();
+    expect(root.querySelector('a.manage-updates-link')).toBeNull();
+  });
+
+  it('shows Experiments tab when non-super-admin holds hub.experiments.update', async () => {
+    const el = await mountOps(makeConfig(), {
+      adminStatus: {
+        isAdmin: true,
+        isSuperAdmin: false,
+        permissions: ['hub.config.read', 'hub.config.update', 'hub.experiments.update'],
+      },
+    });
+    const root = el.shadowRoot!;
+
+    const tabs = Array.from(root.querySelectorAll('sl-tab[slot="nav"]')).map((t) =>
+      t.getAttribute('panel')
+    );
+    expect(tabs).toEqual(['lifecycle', 'observability', 'experiments']);
+    expect(root.querySelector('a.manage-updates-link')).toBeNull();
+  });
+
+  it('only fetches loaders needed by Operations Settings (no harness-configs, brokers, gcp-sa, messaging, project-defaults)', async () => {
+    await mountOps();
+    const urls = vi
+      .mocked(fetch)
+      .mock.calls.map(([u]) => (typeof u === 'string' ? u : u instanceof URL ? u.href : u.url));
+
+    expect(urls.some((u) => u.includes('/api/v1/admin/server-config'))).toBe(true);
+    expect(urls.some((u) => u.includes('/api/v1/admin/maintenance/update-status'))).toBe(true);
+    expect(urls.some((u) => u.includes('/api/v1/admin/project-defaults'))).toBe(false);
+    expect(urls.some((u) => u.includes('/api/v1/admin/messaging'))).toBe(false);
+    expect(urls.some((u) => u.includes('/api/v1/harness-configs'))).toBe(false);
+    expect(urls.some((u) => u.includes('/api/v1/runtime-brokers'))).toBe(false);
+    expect(urls.some((u) => u.includes('/api/v1/gcp-service-accounts'))).toBe(false);
+  });
+
+  it('sends only Operations Settings keys and expected_revisions on DB-mode save', async () => {
+    let sentBody: Record<string, unknown> | null = null;
+    const el = await mountOps(makeConfig(), {
+      onPut: (body) => {
+        sentBody = body;
+        return { status: 200, body: { config: makeConfig(), reload: { applied: true } } };
+      },
+    });
+
+    (el as unknown as { hubSoftDeleteRetention: string }).hubSoftDeleteRetention = '48h';
+    await (el as unknown as { handleSave(): Promise<void> }).handleSave();
+
+    expect(sentBody).not.toBeNull();
+    expect(Object.keys(sentBody!).sort()).toEqual(['expected_revisions', 'server']);
+    expect(sentBody!.expected_revisions).toEqual({ lifecycle: 2 });
+    const hub = (sentBody!.server as Record<string, unknown>).hub as Record<string, unknown>;
+    expect(hub.soft_delete_retention).toBe('48h');
+    expect(hub).not.toHaveProperty('public_url');
+    expect(hub).not.toHaveProperty('admin_emails');
+    expect(sentBody).not.toHaveProperty('runtimes');
+    expect(sentBody).not.toHaveProperty('telemetry');
+  });
+
+  it('does not rewrite other pages keys on file-mode save from Operations Settings', async () => {
+    let sentBody: Record<string, unknown> | null = null;
+    const fileConfig = makeConfig({ settings_tier: 'file' });
+    const el = await mountOps(fileConfig, {
+      onPut: (body) => {
+        sentBody = body;
+        return { status: 200, body: { config: fileConfig, reload: { applied: true } } };
+      },
+    });
+
+    (el as unknown as { telemetryCloudEndpoint: string }).telemetryCloudEndpoint =
+      'new-otel.internal:4317';
+    await (el as unknown as { handleSave(): Promise<void> }).handleSave();
+
+    expect(sentBody).not.toBeNull();
+    expect(sentBody).not.toHaveProperty('active_profile');
+    expect(sentBody).not.toHaveProperty('image_registry');
+    expect(sentBody).not.toHaveProperty('runtimes');
+    expect(sentBody).not.toHaveProperty('profiles');
+    expect(sentBody).not.toHaveProperty('harness_configs');
+
+    const server = (sentBody!.server ?? {}) as Record<string, unknown>;
+    expect(server).not.toHaveProperty('mode');
+    expect(server).not.toHaveProperty('log_level');
+    expect(server).not.toHaveProperty('broker');
+    expect(server).not.toHaveProperty('database');
+    expect(server).not.toHaveProperty('auth');
+    expect(server).not.toHaveProperty('storage');
+    expect(server).not.toHaveProperty('secrets');
+
+    const hub = (server.hub ?? {}) as Record<string, unknown>;
+    expect(hub).not.toHaveProperty('port');
+    expect(hub).not.toHaveProperty('host');
+    expect(hub).not.toHaveProperty('public_url');
+    expect(hub).not.toHaveProperty('admin_emails');
+
+    const telemetry = (sentBody!.telemetry ?? {}) as Record<string, unknown>;
+    expect(telemetry).not.toHaveProperty('enabled');
+    expect((telemetry.cloud as Record<string, unknown>).endpoint).toBe('new-otel.internal:4317');
+  });
+
+  it('does not block Operations Settings save when a harness-config entry has invalid JSON', async () => {
+    let saved = false;
+    const el = await mountOps(makeConfig(), {
+      onPut: () => {
+        saved = true;
+        return { status: 200, body: { config: makeConfig(), reload: { applied: true } } };
+      },
+    });
+
+    // Simulate invalid JSON in harness config state (owned by Server Config, not Operations Settings).
+    (el as unknown as { harnessConfigErrors: Record<string, string> }).harnessConfigErrors = {
+      broken: 'Unexpected token',
+    };
+    el.requestUpdate();
+    await flush(el);
+
+    const saveBtn = el.shadowRoot!.querySelector('.actions sl-button[variant="primary"]');
+    expect(saveBtn?.hasAttribute('disabled')).toBe(false);
+    expect(el.shadowRoot!.textContent).not.toContain('Cannot save');
+
+    (el as unknown as { hubSoftDeleteRetention: string }).hubSoftDeleteRetention = '24h';
+    await (el as unknown as { handleSave(): Promise<void> }).handleSave();
+    expect(saved).toBe(true);
+  });
+
+  it('allows concurrent saves on Server Config and Operations Settings without collision, and returns 409 on same-section conflict', async () => {
+    const revisions: Record<string, number> = { endpoints: 5, lifecycle: 2 };
+    const sharedPutHandler = (body: Record<string, unknown>) => {
+      const expected = (body.expected_revisions ?? {}) as Record<string, number>;
+      for (const [sec, rev] of Object.entries(expected)) {
+        if (revisions[sec] !== rev) {
+          return {
+            status: 409,
+            body: {
+              error: {
+                code: 'revision_conflict',
+                message: `Section ${sec} was modified`,
+                details: {
+                  conflicted: { section: sec, expected: rev, current: revisions[sec] },
+                  applied: {},
+                  unchanged_revisions: {},
+                },
+              },
+            },
+          };
+        }
+      }
+      for (const sec of Object.keys(expected)) {
+        revisions[sec] = (revisions[sec] ?? 0) + 1;
+      }
+      return { status: 200, body: { config: makeConfig(), reload: { applied: true } } };
+    };
+
+    const cfg = await mountServerConfig(makeConfig(), { onPut: sharedPutHandler });
+    const ops = document.createElement(
+      'scion-page-admin-operations-settings'
+    ) as ScionPageAdminOperationsSettings;
+    document.body.appendChild(ops);
+    await flush(ops);
+    opsEl = ops;
+
+    // Browser A saves endpoints on Server Config
+    (cfg as unknown as { hubPublicUrl: string }).hubPublicUrl = 'https://new.example.com';
+    await (cfg as unknown as { handleSave(): Promise<void> }).handleSave();
+    expect(revisions.endpoints).toBe(6);
+
+    // Browser B saves lifecycle on Operations Settings without reloading — succeeds!
+    (ops as unknown as { hubSoftDeleteRetention: string }).hubSoftDeleteRetention = '96h';
+    await (ops as unknown as { handleSave(): Promise<void> }).handleSave();
+    expect(revisions.lifecycle).toBe(3);
+
+    // Another browser saving lifecycle with stale revision 2 gets 409 conflict banner.
+    const ops2 = document.createElement(
+      'scion-page-admin-operations-settings'
+    ) as ScionPageAdminOperationsSettings;
+    document.body.appendChild(ops2);
+    await flush(ops2);
+    try {
+      (ops2 as unknown as { hubSoftDeleteRetention: string }).hubSoftDeleteRetention = '12h';
+      await (ops2 as unknown as { handleSave(): Promise<void> }).handleSave();
+      await flush(ops2);
+      expect(ops2.shadowRoot!.querySelector('.conflict-banner')).not.toBeNull();
+    } finally {
+      ops2.remove();
+    }
+  });
+
+  it('resets Agent Lifecycle section to bootstrap via DELETE /sections/lifecycle', async () => {
+    let resetSection: string | null = null;
+    const el = await mountOps(makeConfig(), {
+      onDeleteSection: (sec) => {
+        resetSection = sec;
+        return { status: 200, body: { reset: true } };
+      },
+    });
+
+    await (el as unknown as { handleResetSection(name: string): Promise<void> }).handleResetSection(
+      'lifecycle'
+    );
+    expect(resetSection).toBe('lifecycle');
+  });
+
+  it('shows the moved-settings notice on Server Config linking to Operations Settings and Integrations', async () => {
+    const el = await mountServerConfig();
+    const notice = el.shadowRoot!.querySelector('[data-moved-settings-notice]');
+    expect(notice).not.toBeNull();
+    expect(notice!.querySelector('a[href="/admin/operations-settings"]')).not.toBeNull();
+    expect(notice!.querySelector('a[href="/admin/integrations/github"]')).not.toBeNull();
+
+    const tabs = Array.from(el.shadowRoot!.querySelectorAll('sl-tab[slot="nav"]')).map((t) =>
+      t.getAttribute('panel')
+    );
+    expect(tabs).not.toContain('telemetry');
+    expect(tabs).not.toContain('experiments');
+    expect(el.shadowRoot!.querySelector('scion-admin-chat-retention')).toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-admin-decision-retention')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.version-line')).toBeNull();
+  });
+});
