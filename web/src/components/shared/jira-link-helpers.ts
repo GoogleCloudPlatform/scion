@@ -16,6 +16,7 @@
 
 import type {
   JiraAccessLevel,
+  JiraBindingState,
   JiraLinkState,
   JiraLinkStatus,
   JiraProjectBinding,
@@ -24,6 +25,12 @@ import type {
 } from '../admin/admin-jira-types.js';
 
 export const WRITE_JIRA_WORK_SCOPE = 'write:jira-work';
+
+export const PREVIOUS_SITE_BINDING_GUIDANCE =
+  'This binding was verified on a previous Jira site. Re-add the key to re-verify it on the current site, or remove it.';
+
+export const REPROOF_REQUIRED_BINDING_GUIDANCE =
+  'Not yet verified with the currently assigned Atlassian service account — click Verify (or re-add the key).';
 
 export function hasWriteJiraWorkScope(account?: JiraServiceAccount | null): boolean {
   if (!account || !Array.isArray(account.granted_scopes)) return false;
@@ -38,14 +45,56 @@ export function formatJiraAccessLevel(level?: JiraAccessLevel | null): string {
 
 export interface JiraLinkPillInfo {
   stateKey: JiraLinkState | 'auth_failed';
-  variant: 'success' | 'warning' | 'danger';
+  variant: 'success' | 'warning' | 'danger' | 'neutral';
   label: string;
   message: string;
 }
 
+export function getBindingLastErrorCode(
+  binding: JiraProjectBinding,
+  status?: JiraLinkStatus | null
+): string | null {
+  if (binding.last_error_code) return binding.last_error_code;
+  if (binding.error_code) return binding.error_code;
+  const fromMap = status?.bindings?.[binding.jira_project_id];
+  return fromMap || null;
+}
+
+export function getEffectiveBindingState(
+  binding: JiraProjectBinding,
+  status?: JiraLinkStatus | null
+): JiraBindingState {
+  if (
+    binding.state === 'site_mismatch' ||
+    binding.state === 'reproof_required' ||
+    binding.state === 'proof_failed' ||
+    binding.state === 'ok'
+  ) {
+    return binding.state;
+  }
+  if (binding.site_mismatch) return 'site_mismatch';
+  if (getBindingLastErrorCode(binding, status)) return 'proof_failed';
+  return 'ok';
+}
+
+export function getBindingErrorCode(
+  binding: JiraProjectBinding,
+  status?: JiraLinkStatus | null
+): string | null {
+  const state = getEffectiveBindingState(binding, status);
+  if (state === 'site_mismatch') return 'site_mismatch';
+  const err = getBindingLastErrorCode(binding, status);
+  if (err) return err;
+  if (state === 'reproof_required') return 'reproof_required';
+  if (state === 'proof_failed') return 'proof_failed';
+  return null;
+}
+
 export function getEffectiveJiraLinkPill(
   linkState?: JiraLinkState | null,
-  asaState?: JiraServiceAccountState | null
+  asaState?: JiraServiceAccountState | null,
+  bindings?: JiraProjectBinding[] | null,
+  status?: JiraLinkStatus | null
 ): JiraLinkPillInfo {
   if (asaState === 'auth_failed') {
     return {
@@ -57,13 +106,49 @@ export function getEffectiveJiraLinkPill(
     };
   }
   switch (linkState) {
-    case 'ok':
+    case 'no_bindings':
+      return {
+        stateKey: 'no_bindings',
+        variant: 'neutral',
+        label: 'No bindings',
+        message:
+          'Linked to an Atlassian service account, but no Jira projects are bound yet. Add a Jira project key to bind one.',
+      };
+    case 'ok': {
+      const list = Array.isArray(bindings) ? bindings : [];
+      if (list.length > 0) {
+        const okCount = list.filter((b) => getEffectiveBindingState(b, status) === 'ok').length;
+        if (okCount < list.length) {
+          return {
+            stateKey: 'ok',
+            variant: 'success',
+            label: 'OK',
+            message: `${okCount} of ${list.length} bindings verified on the current site.`,
+          };
+        }
+      }
       return {
         stateKey: 'ok',
         variant: 'success',
         label: 'OK',
+        message: 'Linked and bound Jira projects are verified on the current site.',
+      };
+    }
+    case 'reproof_required':
+      return {
+        stateKey: 'reproof_required',
+        variant: 'warning',
+        label: 'Re-proof required',
         message:
-          'Linked and all bound Jira projects are reachable by the Atlassian service account.',
+          'Bindings have not yet been verified with the currently assigned Atlassian service account. Click Verify (or re-add the Jira project keys).',
+      };
+    case 'proof_failed':
+      return {
+        stateKey: 'proof_failed',
+        variant: 'danger',
+        label: 'Proof failed',
+        message:
+          'One or more bound Jira projects are not visible to the assigned Atlassian service account. Grant the Atlassian service account a role in Jira or remove the affected bindings, then run Verify.',
       };
     case 'binding_lost':
       return {
@@ -93,25 +178,14 @@ export function getEffectiveJiraLinkPill(
   }
 }
 
-export const PREVIOUS_SITE_BINDING_GUIDANCE =
-  'This binding was verified on a previous Jira site. Re-add the key to re-verify it on the current site, or remove it.';
-
-export function getBindingErrorCode(
-  binding: JiraProjectBinding,
-  status?: JiraLinkStatus | null
-): string | null {
-  if (binding.site_mismatch) return 'site_mismatch';
-  if (binding.error_code) return binding.error_code;
-  const fromMap = status?.bindings?.[binding.jira_project_id];
-  return fromMap || null;
-}
-
 export function formatJiraBindingError(code: string): string {
   switch (code) {
     case 'jira_project_not_visible':
       return 'Not visible to the assigned Atlassian service account';
     case 'site_mismatch':
       return PREVIOUS_SITE_BINDING_GUIDANCE;
+    case 'reproof_required':
+      return REPROOF_REQUIRED_BINDING_GUIDANCE;
     case 'asa_auth_failed':
       return 'Atlassian service account authentication failed';
     default:

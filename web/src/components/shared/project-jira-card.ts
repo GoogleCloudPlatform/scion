@@ -34,10 +34,12 @@ import {
   formatJiraBindingError,
   formatJiraLinkApiError,
   formatSharedWithSummary,
-  getBindingErrorCode,
+  getBindingLastErrorCode,
+  getEffectiveBindingState,
   getEffectiveJiraLinkPill,
   hasWriteJiraWorkScope,
   PREVIOUS_SITE_BINDING_GUIDANCE,
+  REPROOF_REQUIRED_BINDING_GUIDANCE,
 } from './jira-link-helpers.js';
 
 interface JiraApiErrorBody {
@@ -360,16 +362,16 @@ export class ScionProjectJiraCard extends LitElement {
     }
   `;
 
-  override connectedCallback(): void {
-    super.connectedCallback();
-    if (this.projectId) {
-      void this.loadProjectJira();
-    }
+  private loadedProjectId: string | null = null;
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.loadedProjectId = null;
   }
 
   override updated(changed: Map<string, unknown>): void {
     super.updated(changed);
-    if (changed.has('projectId') && this.projectId) {
+    if (changed.has('projectId') && this.projectId && this.projectId !== this.loadedProjectId) {
       void this.loadProjectJira();
     }
   }
@@ -393,6 +395,7 @@ export class ScionProjectJiraCard extends LitElement {
   async loadProjectJira(): Promise<void> {
     const pid = this.projectId;
     if (!pid) return;
+    this.loadedProjectId = pid;
     this.loading = true;
     this.cardHidden = false;
     try {
@@ -555,12 +558,18 @@ export class ScionProjectJiraCard extends LitElement {
       this.data = updated;
       const pill = getEffectiveJiraLinkPill(
         updated.status?.state,
-        updated.service_account?.status?.state
+        updated.service_account?.status?.state,
+        updated.bindings,
+        updated.status
       );
       this.notice = {
         variant:
-          pill.variant === 'success' ? 'success' : pill.variant === 'warning' ? 'warning' : 'error',
-        message: pill.stateKey === 'ok' ? 'Jira project bindings verified.' : pill.message,
+          pill.variant === 'success'
+            ? 'success'
+            : pill.variant === 'warning' || pill.variant === 'neutral'
+              ? 'warning'
+              : 'error',
+        message: pill.stateKey === 'ok' ? pill.message : pill.message,
       };
     } catch {
       this.notice = { variant: 'error', message: 'Failed to verify Jira bindings' };
@@ -770,13 +779,21 @@ export class ScionProjectJiraCard extends LitElement {
 
   private renderAssignedContent(model: ProjectJiraReadModel) {
     const asa = model.service_account!;
-    const pill = getEffectiveJiraLinkPill(model.status?.state, asa.status?.state);
+    const bindings = Array.isArray(model.bindings) ? model.bindings : [];
+    const pill = getEffectiveJiraLinkPill(
+      model.status?.state,
+      asa.status?.state,
+      bindings,
+      model.status
+    );
+    const hasMixedBindings =
+      pill.stateKey === 'ok' &&
+      bindings.some((b) => getEffectiveBindingState(b, model.status) !== 'ok');
     const sharedSummary = formatSharedWithSummary(
       model.shared_with,
       model.shared_with_hidden_count
     );
     const checkedAt = model.status?.checked_at;
-    const bindings = Array.isArray(model.bindings) ? model.bindings : [];
 
     return html`
       <div class="meta-grid">
@@ -820,7 +837,7 @@ export class ScionProjectJiraCard extends LitElement {
         </div>
       </div>
 
-      ${pill.stateKey !== 'ok'
+      ${(pill.stateKey !== 'ok' && pill.stateKey !== 'no_bindings') || hasMixedBindings
         ? html`
             <div
               class="status-explanation ${pill.variant === 'danger' ? 'danger' : 'warning'}"
@@ -855,16 +872,22 @@ export class ScionProjectJiraCard extends LitElement {
           : html`
               <div class="binding-items" data-project-jira-bindings-list>
                 ${bindings.map((binding) => {
-                  const errCode = getBindingErrorCode(binding, model.status);
-                  const isPreviousSite = errCode === 'site_mismatch';
+                  const bState = getEffectiveBindingState(binding, model.status);
+                  const lastErr = getBindingLastErrorCode(binding, model.status);
+                  const isPreviousSite = bState === 'site_mismatch';
+                  const isReproofRequired = bState === 'reproof_required';
+                  const isProofFailed = bState === 'proof_failed';
+                  const rowClass =
+                    isPreviousSite || isReproofRequired
+                      ? 'previous-site'
+                      : isProofFailed
+                        ? 'has-error'
+                        : '';
                   return html`
                     <div
-                      class="binding-row ${isPreviousSite
-                        ? 'previous-site'
-                        : errCode
-                          ? 'has-error'
-                          : ''}"
+                      class="binding-row ${rowClass}"
                       data-binding-row=${binding.jira_project_id}
+                      data-binding-state=${bState}
                     >
                       <div class="binding-main">
                         <div class="binding-info">
@@ -879,23 +902,46 @@ export class ScionProjectJiraCard extends LitElement {
                                   Previous site
                                 </sl-badge>
                               `
-                            : errCode
+                            : isReproofRequired
                               ? html`
-                                  <sl-badge variant="danger" data-binding-error-badge=${errCode}>
-                                    ${formatJiraBindingError(errCode)}
+                                  <sl-badge
+                                    variant="warning"
+                                    data-binding-error-badge=${lastErr || 'reproof_required'}
+                                    data-binding-reproof-required
+                                  >
+                                    Re-proof required
                                   </sl-badge>
+                                  ${lastErr
+                                    ? html`
+                                        <sl-badge
+                                          variant="danger"
+                                          data-binding-last-error=${lastErr}
+                                        >
+                                          ${formatJiraBindingError(lastErr)}
+                                        </sl-badge>
+                                      `
+                                    : nothing}
                                 `
-                              : binding.verified_at
+                              : isProofFailed
                                 ? html`
-                                    <span
-                                      class="hint"
-                                      title=${formatInstantWithZone(binding.verified_at)}
+                                    <sl-badge
+                                      variant="danger"
+                                      data-binding-error-badge=${lastErr || 'proof_failed'}
                                     >
-                                      Verified
-                                      ${formatRelative(binding.verified_at, { style: 'short' })}
-                                    </span>
+                                      ${formatJiraBindingError(lastErr || 'proof_failed')}
+                                    </sl-badge>
                                   `
-                                : nothing}
+                                : binding.verified_at
+                                  ? html`
+                                      <span
+                                        class="hint"
+                                        title=${formatInstantWithZone(binding.verified_at)}
+                                      >
+                                        Verified
+                                        ${formatRelative(binding.verified_at, { style: 'short' })}
+                                      </span>
+                                    `
+                                  : nothing}
                         </div>
                         ${isPreviousSite
                           ? html`
@@ -903,7 +949,16 @@ export class ScionProjectJiraCard extends LitElement {
                                 ${PREVIOUS_SITE_BINDING_GUIDANCE}
                               </span>
                             `
-                          : nothing}
+                          : isReproofRequired
+                            ? html`
+                                <span
+                                  class="binding-guidance"
+                                  data-binding-reproof-required-guidance
+                                >
+                                  ${REPROOF_REQUIRED_BINDING_GUIDANCE}
+                                </span>
+                              `
+                            : nothing}
                       </div>
                       ${model.can_bind
                         ? html`

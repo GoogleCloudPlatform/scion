@@ -453,4 +453,129 @@ describe('scion-admin-jira-links', () => {
       expect(err!.textContent).toContain('Atlassian service account no longer exists');
     });
   });
+
+  it('renders per-binding reproof_required, no_bindings link state, and accurate mixed-binding OK pill text', async () => {
+    const mixedLink: JiraAdminLinkItem = {
+      ...SAMPLE_LINK_OK,
+      status: { state: 'ok', checked_at: '2026-12-02T10:00:00Z', bindings: {} },
+      effective_ready: true,
+      bindings: [
+        {
+          id: 'bind-ok',
+          cloud_id: 'cloud-1',
+          jira_project_id: '10001',
+          jira_project_key: 'ENG',
+          state: 'ok',
+          verified_at: '2026-12-02T10:00:00Z',
+        },
+        {
+          id: 'bind-reproof',
+          cloud_id: 'cloud-1',
+          jira_project_id: '10002',
+          jira_project_key: 'OPS',
+          state: 'reproof_required',
+        },
+      ],
+    };
+    const noBindingsLink: JiraAdminLinkItem = {
+      ...SAMPLE_LINK_LOST,
+      project_id: 'proj-empty',
+      project_name: 'Empty Project',
+      status: { state: 'no_bindings', checked_at: '2026-12-02T10:00:00Z', bindings: {} },
+      effective_ready: true,
+      bindings: [],
+    };
+    element = await mountSection(() =>
+      jsonResponse({ links: [mixedLink, noBindingsLink], total: 2 })
+    );
+
+    const row1 = query(element, 'tr[data-link-row="proj-alpha"]')!;
+    expect(row1.querySelector('[data-binding-reproof-required]')?.textContent?.trim()).toBe(
+      'Re-proof required'
+    );
+    expect(row1.querySelector('[data-link-reproof-required-guidance]')?.textContent).toContain(
+      'Not yet verified with the currently assigned Atlassian service account — click Verify (or re-add the key).'
+    );
+    expect(row1.querySelector('[data-link-status]')?.textContent).toContain(
+      '1 of 2 bindings verified on the current site.'
+    );
+    expect(row1.querySelector('[data-link-status]')?.textContent).not.toContain(
+      'all bound Jira projects are reachable'
+    );
+
+    const row2 = query(element, 'tr[data-link-row="proj-empty"]')!;
+    expect(row2.querySelector('[data-link-status-pill="no_bindings"]')?.textContent?.trim()).toBe(
+      'No bindings'
+    );
+  });
+
+  it('does not label site_mismatch or unverified reproof_required bindings as role failures after admin edit (rev4-O4)', async () => {
+    element = await mountSection((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.endsWith('/api/v1/jira/links')) {
+        return jsonResponse({ links: [SAMPLE_LINK_OK], total: 1 });
+      }
+      if (path.endsWith('/api/v1/jira/service-accounts')) {
+        return jsonResponse({
+          service_accounts: [SAMPLE_ASA_RW, SAMPLE_ASA_RO_NO_MCP],
+          total: 2,
+        });
+      }
+      if (path.endsWith('/api/v1/projects/proj-alpha/jira') && init?.method === 'PUT') {
+        return jsonResponse({
+          site_configured: true,
+          cloud_id_resolved: true,
+          linked: true,
+          access_level: 'read',
+          mcp_available: false,
+          triggers_enabled: false,
+          status: { state: 'site_mismatch', checked_at: '2026-12-02T10:00:00Z' },
+          effective_ready: false,
+          bindings: [
+            {
+              id: 'bind-old',
+              cloud_id: 'cloud-old',
+              jira_project_id: '10001',
+              jira_project_key: 'OLD',
+              state: 'site_mismatch',
+              site_mismatch: true,
+            },
+            {
+              id: 'bind-pend',
+              cloud_id: 'cloud-1',
+              jira_project_id: '10002',
+              jira_project_key: 'PEND',
+              state: 'reproof_required',
+            },
+          ],
+          shared_with: [],
+          shared_with_hidden_count: 0,
+          can_bind: true,
+          can_assign: true,
+        });
+      }
+      return jsonResponse({});
+    });
+
+    (query(element, 'sl-button[data-action="edit-jira-link"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(query(element!, 'sl-option[value="asa-ro"]')).not.toBeNull();
+    });
+    setSelectValue(element, 'sl-select[data-field="service_account_id"]', 'asa-ro');
+    await element.updateComplete;
+
+    (query(element, 'sl-button[data-action="submit-jira-link-form"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const notice = query(element!, '[data-jira-links-notice]');
+      expect(notice).not.toBeNull();
+      expect(notice!.textContent).toContain('OLD');
+      expect(notice!.textContent).toContain('re-add the keys on the current site');
+      expect(notice!.textContent).toContain('PEND');
+      expect(notice!.textContent).toContain('click Verify or re-add the keys');
+      expect(notice!.textContent).not.toContain('re-proving failed');
+      expect(notice!.textContent).not.toContain(
+        'grant the assigned Atlassian service account a role'
+      );
+    });
+  });
 });

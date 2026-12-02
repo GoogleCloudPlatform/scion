@@ -1179,6 +1179,9 @@ export class ScionPageProjectSettings extends LitElement {
     // the resource detail pages' "back" links.
     if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      if (jiraIntegrationEnabled()) {
+        this.ensureJiraCardLoaded();
+      }
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('tab');
       if (tab) {
@@ -3334,9 +3337,7 @@ export class ScionPageProjectSettings extends LitElement {
   }
 
   private renderJiraSection() {
-    if (!jiraIntegrationEnabled() || !this.project) return nothing;
-    this.ensureJiraCardLoaded();
-    if (!this.jiraCardLoaded) return nothing;
+    if (!jiraIntegrationEnabled() || !this.project || !this.jiraCardLoaded) return nothing;
     return html`<scion-project-jira-card .projectId=${this.project.id}></scion-project-jira-card>`;
   }
 

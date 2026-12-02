@@ -236,8 +236,15 @@ describe('scion-project-jira-card', () => {
     });
   });
 
-  it('renders assigned ASA details, shared-with trust boundary, bindings, and never renders credential fields', async () => {
-    element = await mountCard(() => jsonResponse(SAMPLE_LINKED));
+  it('renders assigned ASA details, shared-with trust boundary, bindings, and never renders credential fields or client_id (rev4-O5)', async () => {
+    const seededWithClientId = {
+      ...SAMPLE_LINKED,
+      service_account: {
+        ...SAMPLE_LINKED.service_account!,
+        client_id: 'cid-xyz-never-render',
+      },
+    };
+    element = await mountCard(() => jsonResponse(seededWithClientId));
 
     expect(query(element, '[data-project-jira-asa-name]')?.textContent?.trim()).toBe('eng-rw');
     expect(query(element, '[data-project-jira-asa-account]')?.textContent).toContain(
@@ -258,9 +265,9 @@ describe('scion-project-jira-card', () => {
     expect(sharedBox!.textContent).toContain('project-x, project-y (+2 more)');
     expect(sharedBox!.textContent).toContain('share its Jira access reach');
 
-    // No credential fields or password inputs rendered.
+    // No credential fields, password inputs, or seeded client_id rendered.
     expect(query(element, 'sl-input[type="password"]')).toBeNull();
-    expect(shadowText(element)).not.toContain('client_secret');
+    expect(shadowText(element)).not.toContain('cid-xyz-never-render');
   });
 
   it.each([
@@ -525,5 +532,126 @@ describe('scion-project-jira-card', () => {
       expect(err).not.toBeNull();
       expect(err!.textContent).toContain('Atlassian service account no longer exists');
     });
+  });
+
+  it('renders per-binding reproof_required, proof_failed with last_error_code, no_bindings, and mixed-binding OK message', async () => {
+    element = await mountCard(() =>
+      jsonResponse({
+        ...SAMPLE_LINKED,
+        status: { state: 'ok', checked_at: '2026-12-02T10:00:00Z' },
+        bindings: [
+          {
+            id: 'bind-ok',
+            cloud_id: 'cloud-1',
+            jira_project_id: '10001',
+            jira_project_key: 'ENG',
+            state: 'ok',
+            verified_at: '2026-12-02T10:00:00Z',
+          },
+          {
+            id: 'bind-reproof',
+            cloud_id: 'cloud-1',
+            jira_project_id: '10002',
+            jira_project_key: 'OPS',
+            state: 'reproof_required',
+          },
+          {
+            id: 'bind-fail',
+            cloud_id: 'cloud-1',
+            jira_project_id: '10003',
+            jira_project_key: 'SEC',
+            state: 'proof_failed',
+            last_error_code: 'jira_project_not_visible',
+          },
+        ],
+      })
+    );
+
+    expect(query(element, '[data-project-jira-status-pill="ok"]')).not.toBeNull();
+    expect(query(element, '[data-project-jira-status-message]')?.textContent).toContain(
+      '1 of 3 bindings verified on the current site.'
+    );
+    expect(query(element, '[data-binding-reproof-required]')?.textContent?.trim()).toBe(
+      'Re-proof required'
+    );
+    expect(query(element, '[data-binding-reproof-required-guidance]')?.textContent).toContain(
+      'Not yet verified with the currently assigned Atlassian service account — click Verify (or re-add the key).'
+    );
+    expect(query(element, '[data-binding-error-badge="jira_project_not_visible"]')).not.toBeNull();
+  });
+
+  it('renders no_bindings link pill when linked with zero bindings', async () => {
+    element = await mountCard(() =>
+      jsonResponse({
+        ...SAMPLE_LINKED,
+        status: { state: 'no_bindings', checked_at: '2026-12-02T10:00:00Z' },
+        bindings: [],
+      })
+    );
+    expect(
+      query(element, '[data-project-jira-status-pill="no_bindings"]')?.textContent?.trim()
+    ).toBe('No bindings');
+  });
+
+  it('loads GET .../jira exactly once on mount (rev4-N2)', async () => {
+    const getPaths: string[] = [];
+    element = await mountCard((url) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      getPaths.push(path);
+      return jsonResponse(SAMPLE_LINKED);
+    });
+    expect(getPaths).toEqual(['/api/v1/projects/proj-1/jira']);
+  });
+
+  it('URL-escapes projectId containing / and % in GET, verify, bind, and unbind requests (rev4-O5)', async () => {
+    const requested: Array<{ method: string; path: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method ?? 'GET';
+        requested.push({ method, path });
+        if (method === 'POST' && path.endsWith('/bindings')) {
+          return jsonResponse(
+            { binding: { jira_project_key: 'OPS' }, created: true, updated: false },
+            201
+          );
+        }
+        if (method === 'DELETE') {
+          return emptyResponse(204);
+        }
+        return jsonResponse(SAMPLE_LINKED);
+      })
+    );
+
+    const el = document.createElement('scion-project-jira-card') as ScionProjectJiraCard;
+    el.projectId = 'org/proj%20name';
+    document.body.appendChild(el);
+    element = el;
+    await vi.waitFor(() => {
+      expect(query(el, '[data-testid="project-settings-jira-card"]')).not.toBeNull();
+    });
+
+    const encoded = 'org%2Fproj%2520name';
+    (query(el, 'sl-button[data-action="verify-project-jira"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(requested.some((r) => r.method === 'POST' && r.path.endsWith('/verify'))).toBe(true);
+    });
+
+    setInputValue(el, 'sl-input[data-field="jira_project_key"]', 'OPS');
+    await el.updateComplete;
+    (query(el, '[data-project-jira-add-binding-form]') as HTMLFormElement).dispatchEvent(
+      new Event('submit', { cancelable: true })
+    );
+    await vi.waitFor(() => {
+      expect(requested.some((r) => r.method === 'POST' && r.path.endsWith('/bindings'))).toBe(true);
+    });
+
+    (query(el, 'sl-button[data-action="remove-jira-binding"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(requested.some((r) => r.method === 'DELETE')).toBe(true);
+    });
+
+    expect(requested.every((r) => r.path.includes(`/api/v1/projects/${encoded}/jira`))).toBe(true);
   });
 });

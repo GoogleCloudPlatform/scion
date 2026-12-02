@@ -26,10 +26,12 @@ import {
   formatJiraAccessLevel,
   formatJiraBindingError,
   formatJiraLinkApiError,
-  getBindingErrorCode,
+  getBindingLastErrorCode,
+  getEffectiveBindingState,
   getEffectiveJiraLinkPill,
   hasWriteJiraWorkScope,
   PREVIOUS_SITE_BINDING_GUIDANCE,
+  REPROOF_REQUIRED_BINDING_GUIDANCE,
 } from '../shared/jira-link-helpers.js';
 import type {
   JiraAccessLevel,
@@ -624,16 +626,51 @@ export class ScionAdminJiraLinks extends LitElement {
       const wasEdit = this.formMode === 'edit';
       this.closeFormDialog();
 
-      const lostBindings = (result.bindings ?? []).filter(
-        (b) => getBindingErrorCode(b, result.status) !== null
-      );
-      if (result.status?.state === 'binding_lost' || lostBindings.length > 0) {
-        const lostKeys = lostBindings.map((b) => b.jira_project_key).join(', ');
+      const bindings = Array.isArray(result.bindings) ? result.bindings : [];
+      const siteMismatchKeys: string[] = [];
+      const proofFailedKeys: string[] = [];
+      const reproofRequiredKeys: string[] = [];
+      for (const b of bindings) {
+        const bState = getEffectiveBindingState(b, result.status);
+        const lastErr = getBindingLastErrorCode(b, result.status);
+        if (bState === 'site_mismatch') {
+          siteMismatchKeys.push(b.jira_project_key);
+        } else if (bState === 'proof_failed' || (bState === 'reproof_required' && lastErr)) {
+          proofFailedKeys.push(b.jira_project_key);
+        } else if (bState === 'reproof_required') {
+          reproofRequiredKeys.push(b.jira_project_key);
+        }
+      }
+
+      const noticeParts: string[] = [];
+      if (proofFailedKeys.length > 0) {
+        noticeParts.push(
+          `re-proving failed for: ${proofFailedKeys.join(', ')} (grant the assigned Atlassian service account a role in those Jira projects or remove the affected bindings)`
+        );
+      }
+      if (reproofRequiredKeys.length > 0) {
+        noticeParts.push(
+          `not yet verified with the assigned Atlassian service account: ${reproofRequiredKeys.join(', ')} (click Verify or re-add the keys)`
+        );
+      }
+      if (siteMismatchKeys.length > 0) {
+        noticeParts.push(
+          `verified on a previous Jira site: ${siteMismatchKeys.join(', ')} (re-add the keys on the current site or remove them)`
+        );
+      }
+
+      if (noticeParts.length > 0) {
         this.notice = {
           variant: 'warning',
-          message: lostKeys
-            ? `Updated Jira link for "${projectName}", but re-proving bindings failed for: ${lostKeys}. Grant the assigned Atlassian service account a role in those Jira projects or remove the affected bindings.`
-            : `Updated Jira link for "${projectName}", but one or more existing Jira project bindings could not be verified with the assigned Atlassian service account.`,
+          message: `Updated Jira link for "${projectName}": ${noticeParts.join('; ')}.`,
+        };
+      } else if (
+        result.status?.state === 'binding_lost' ||
+        result.status?.state === 'proof_failed'
+      ) {
+        this.notice = {
+          variant: 'warning',
+          message: `Updated Jira link for "${projectName}", but one or more existing Jira project bindings could not be verified with the assigned Atlassian service account.`,
         };
       } else {
         this.notice = {
@@ -698,23 +735,41 @@ export class ScionAdminJiraLinks extends LitElement {
       return html`<span class="hint" data-link-bindings>—</span>`;
     }
     const hasPreviousSite = bindings.some(
-      (b) => getBindingErrorCode(b, link.status) === 'site_mismatch'
+      (b) => getEffectiveBindingState(b, link.status) === 'site_mismatch'
+    );
+    const hasReproofRequired = bindings.some(
+      (b) => getEffectiveBindingState(b, link.status) === 'reproof_required'
     );
     return html`
       <div class="binding-cell" data-link-bindings>
         <div class="binding-list">
           ${bindings.map((b) => {
-            const errCode = getBindingErrorCode(b, link.status);
-            const isPreviousSite = errCode === 'site_mismatch';
+            const bState = getEffectiveBindingState(b, link.status);
+            const lastErr = getBindingLastErrorCode(b, link.status);
+            const isPreviousSite = bState === 'site_mismatch';
+            const isReproofRequired = bState === 'reproof_required';
+            const isProofFailed = bState === 'proof_failed';
+            const chipClass =
+              isPreviousSite || isReproofRequired
+                ? 'previous-site'
+                : isProofFailed
+                  ? 'has-error'
+                  : '';
+            const titleText = isPreviousSite
+              ? PREVIOUS_SITE_BINDING_GUIDANCE
+              : isReproofRequired
+                ? lastErr
+                  ? `${REPROOF_REQUIRED_BINDING_GUIDANCE} (${formatJiraBindingError(lastErr)})`
+                  : REPROOF_REQUIRED_BINDING_GUIDANCE
+                : isProofFailed
+                  ? formatJiraBindingError(lastErr || 'proof_failed')
+                  : b.jira_project_key;
             return html`
               <span
-                class="binding-chip ${isPreviousSite
-                  ? 'previous-site'
-                  : errCode
-                    ? 'has-error'
-                    : ''}"
-                title=${errCode ? formatJiraBindingError(errCode) : b.jira_project_key}
+                class="binding-chip ${chipClass}"
+                title=${titleText}
                 data-binding-key=${b.jira_project_key}
+                data-binding-state=${bState}
               >
                 ${b.jira_project_key}
                 ${isPreviousSite
@@ -724,11 +779,20 @@ export class ScionAdminJiraLinks extends LitElement {
                       data-binding-previous-site
                       >Previous site</sl-badge
                     >`
-                  : errCode
-                    ? html`<sl-badge variant="danger" data-binding-error=${errCode}
-                        >Error</sl-badge
+                  : isReproofRequired
+                    ? html`<sl-badge
+                        variant="warning"
+                        data-binding-error=${lastErr || 'reproof_required'}
+                        data-binding-reproof-required
+                        >Re-proof required</sl-badge
                       >`
-                    : nothing}
+                    : isProofFailed
+                      ? html`<sl-badge
+                          variant="danger"
+                          data-binding-error=${lastErr || 'proof_failed'}
+                          >Error</sl-badge
+                        >`
+                      : nothing}
               </span>
             `;
           })}
@@ -738,12 +802,26 @@ export class ScionAdminJiraLinks extends LitElement {
               >${PREVIOUS_SITE_BINDING_GUIDANCE}</span
             >`
           : nothing}
+        ${hasReproofRequired
+          ? html`<span class="status-hint" data-link-reproof-required-guidance
+              >${REPROOF_REQUIRED_BINDING_GUIDANCE}</span
+            >`
+          : nothing}
       </div>
     `;
   }
 
   private renderStatusCell(link: JiraAdminLinkItem) {
-    const pill = getEffectiveJiraLinkPill(link.status?.state, link.service_account_state);
+    const pill = getEffectiveJiraLinkPill(
+      link.status?.state,
+      link.service_account_state,
+      link.bindings,
+      link.status
+    );
+    const hasMixedBindings =
+      pill.stateKey === 'ok' &&
+      Array.isArray(link.bindings) &&
+      link.bindings.some((b) => getEffectiveBindingState(b, link.status) !== 'ok');
     return html`
       <div class="status-cell" data-link-status=${link.project_id}>
         <div>
@@ -751,7 +829,7 @@ export class ScionAdminJiraLinks extends LitElement {
             >${pill.label}</sl-badge
           >
         </div>
-        ${pill.stateKey !== 'ok'
+        ${pill.stateKey !== 'ok' || hasMixedBindings
           ? html`<span class="status-hint ${pill.variant === 'danger' ? 'error' : ''}"
               >${pill.message}</span
             >`

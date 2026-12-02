@@ -105,7 +105,16 @@ export interface JiraServiceAccountUpdateRequest {
 
 export type JiraAccessLevel = 'read' | 'read_write';
 
-export type JiraLinkState = 'ok' | 'binding_lost' | 'site_mismatch' | 'unverified';
+export type JiraBindingState = 'ok' | 'proof_failed' | 'reproof_required' | 'site_mismatch';
+
+export type JiraLinkState =
+  | 'no_bindings'
+  | 'ok'
+  | 'proof_failed'
+  | 'reproof_required'
+  | 'binding_lost'
+  | 'site_mismatch'
+  | 'unverified';
 
 export interface JiraLinkStatus {
   state: JiraLinkState;
@@ -119,6 +128,10 @@ export interface JiraProjectBinding {
   jira_project_id: string;
   jira_project_key: string;
   verified_at?: string;
+  verified_service_account_id?: string;
+  checked_at?: string;
+  state?: JiraBindingState;
+  last_error_code?: string;
   error_code?: string;
   site_mismatch?: boolean;
 }
