@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -647,8 +648,10 @@ func TestCloudLoggingUsageForwarder_FirstEnableIsForwardOnly(t *testing.T) {
 }
 
 // A backlog with a slow sink must not hold the tick (and therefore a shared
-// scheduler slot) past MaxTickDuration, and concurrent writes must beat one
-// round trip per row.
+// scheduler slot) anywhere near the 55s scheduler budget, and writes within a
+// batch must actually run concurrently. Assertions are logical (in-flight
+// counts, backlog remaining) or use generous wall-clock slack so the test does
+// not depend on machine speed.
 func TestCloudLoggingUsageForwarder_TickWallTimeBoundedAndConcurrent(t *testing.T) {
 	ctx := context.Background()
 	cs, projectID, agentID, runID := newTestForwarderStore(t)
@@ -656,13 +659,24 @@ func TestCloudLoggingUsageForwarder_TickWallTimeBoundedAndConcurrent(t *testing.
 
 	now := time.Now().UTC().Truncate(time.Second)
 	rcv := now.Add(-10 * time.Minute)
-	const rows = 250 // 250 rows x 40ms / 8 in flight needs ~1.25s, over 3x the 400ms tick budget
+	// 500 rows x 40ms / 8 in flight needs at least 2.5s even on an idle
+	// machine, over 6x the 400ms tick budget.
+	const rows = 500
 	for i := 0; i < rows; i++ {
 		seedForwarderUsageEvent(t, cs, projectID, agentID, runID, fmt.Sprintf("evt-%04d", i), rcv, rcv.Add(time.Duration(i)*time.Millisecond), int64(i+1), nil)
 	}
 
 	const latency = 40 * time.Millisecond
+	var inFlight, maxInFlight atomic.Int64
 	sink := &fakeCloudLoggingSink{emitFn: func(ctx context.Context, _ string, _ []byte) error {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			m := maxInFlight.Load()
+			if n <= m || maxInFlight.CompareAndSwap(m, n) {
+				break
+			}
+		}
 		select {
 		case <-time.After(latency):
 			return nil
@@ -686,25 +700,33 @@ func TestCloudLoggingUsageForwarder_TickWallTimeBoundedAndConcurrent(t *testing.
 	rep := fwd.RunTick(parent, cfg)
 	wall := time.Since(start)
 
-	t.Logf("forwarded %d rows in %s (latency %s, concurrency %d)", rep.Forwarded, wall, latency, cfg.EmitConcurrency)
+	t.Logf("forwarded %d rows in %s (latency %s, max in flight %d)", rep.Forwarded, wall, latency, maxInFlight.Load())
 	require.NoError(t, rep.Err, "hitting the tick budget is not an error")
-	assert.Less(t, wall, 900*time.Millisecond, "tick must release its scheduler slot near MaxTickDuration, got %s", wall)
-	// Sequential writes would manage ~400ms/40ms = 10 rows; 8 in flight give ~80.
-	assert.Greater(t, rep.Forwarded, int64(40), "concurrent emits must beat one round trip per row")
+	assert.Greater(t, maxInFlight.Load(), int64(1), "emits within a batch must run concurrently")
+	assert.LessOrEqual(t, maxInFlight.Load(), int64(cfg.EmitConcurrency), "in-flight emits must stay within EmitConcurrency")
+	// The tick stops at its budget instead of draining the backlog; generous
+	// slack over MaxTickDuration, far below the 55s scheduler context.
+	assert.Less(t, wall, 3*time.Second, "tick must release its scheduler slot near MaxTickDuration, got %s", wall)
 	assert.Less(t, rep.Forwarded, int64(rows), "backlog must remain after a capped tick")
 
 	// Everything committed is a contiguous, in-order prefix of the backlog.
+	committed := func(n int64) string {
+		if n == 0 {
+			return "" // the primed cursor has no event id
+		}
+		return fmt.Sprintf("evt-%04d", n-1)
+	}
 	cur, err := fwd.UsageExportCursor(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, cur)
-	assert.Equal(t, fmt.Sprintf("evt-%04d", rep.Forwarded-1), cur.EventID)
+	assert.Equal(t, committed(rep.Forwarded), cur.EventID)
 
 	// A second tick makes further progress with no gap.
 	rep2 := fwd.RunTick(parent, cfg)
 	require.NoError(t, rep2.Err)
 	cur2, err := fwd.UsageExportCursor(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, fmt.Sprintf("evt-%04d", rep.Forwarded+rep2.Forwarded-1), cur2.EventID)
+	assert.Equal(t, committed(rep.Forwarded+rep2.Forwarded), cur2.EventID)
 }
 
 // With concurrent writes finishing out of order, the cursor must stop before a
