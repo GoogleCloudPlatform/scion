@@ -2068,6 +2068,8 @@ export class ScionInjectedSkillsPanel extends LitElement {
                     @sl-input=${(e: Event) => {
                       const val = (e.target as HTMLInputElement).value;
                       this.dialogUri = val;
+                      this.dialogError = null;
+                      this.discoveryError = null;
                       // Live transform preview: attempt normalization on each keystroke.
                       try {
                         const result = normalizeSkillURIClient(val);

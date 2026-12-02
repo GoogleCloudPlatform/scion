@@ -1538,5 +1538,14 @@ describe('injected-skills-panel — multi-provider UI & discovery (experiment on
 
     expect(el.dialogError).toContain("nested GitLab groups need '//' before the skill name");
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+
+    // Editing the URI clears stale dialogError / discoveryError immediately
+    el.discoveryError = 'stale discovery error';
+    const input = el.shadowRoot?.querySelector('sl-input[label="Skill URI"]') as any;
+    input.value = 'gl://a/b/c//d';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(el.dialogError).toBeNull();
+    expect(el.discoveryError).toBeNull();
   });
 });
