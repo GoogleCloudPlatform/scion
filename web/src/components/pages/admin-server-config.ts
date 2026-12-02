@@ -1592,6 +1592,12 @@ export interface ServerConfigPageMeta {
   description: string;
   showVersionHeader: boolean;
   showMovedNotice: boolean;
+  /**
+   * When true, page-top env-override / superseded / deprecated-env banners
+   * also include keys not claimed by any scope in SERVER_CONFIG_LAYOUT so no
+   * override or deprecation warning disappears.
+   */
+  claimUnownedBannerKeys?: boolean;
 }
 
 export const SERVER_CONFIG_PAGE_META: Record<ServerConfigScope, ServerConfigPageMeta> = {
@@ -1603,6 +1609,7 @@ export const SERVER_CONFIG_PAGE_META: Record<ServerConfigScope, ServerConfigPage
       'Edit the global server settings (settings.yaml). Some changes take effect immediately; others require a server restart.',
     showVersionHeader: false,
     showMovedNotice: true,
+    claimUnownedBannerKeys: true,
   },
   operations: {
     icon: 'toggles',
@@ -1999,6 +2006,22 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
     },
   ],
 };
+
+/** Union of all payloadKeys and bannerKeys across every scope in SERVER_CONFIG_LAYOUT. */
+function allLayoutBannerKeys(): string[] {
+  const keys: string[] = [];
+  for (const tabs of Object.values(SERVER_CONFIG_LAYOUT)) {
+    for (const tab of tabs) {
+      for (const sec of tab.sections) {
+        for (const k of sec.payloadKeys) keys.push(k);
+        if (sec.bannerKeys) {
+          for (const k of sec.bannerKeys) keys.push(k);
+        }
+      }
+    }
+  }
+  return keys;
+}
 
 @customElement('scion-page-admin-server-config')
 export class ScionPageAdminServerConfig extends LitElement {
@@ -3158,7 +3181,11 @@ export class ScionPageAdminServerConfig extends LitElement {
   }
 
   private isKeyInScope(koanfKey: string): boolean {
-    return this.inScopeBannerKeys.some((k) => koanfKey === k || koanfKey.startsWith(`${k}.`));
+    const matches = (keys: readonly string[]) =>
+      keys.some((k) => koanfKey === k || koanfKey.startsWith(`${k}.`));
+    if (matches(this.inScopeBannerKeys)) return true;
+    if (this.pageMeta.claimUnownedBannerKeys && !matches(allLayoutBannerKeys())) return true;
+    return false;
   }
 
   private get needsAdminStatus(): boolean {
@@ -3263,7 +3290,7 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   override updated(changedProperties: PropertyValues): void {
     super.updated(changedProperties);
-    if (changedProperties.has('pageData') && this.scope === 'operations') {
+    if (changedProperties.has('pageData') && this.needsAdminStatus) {
       void this.loadPermissions();
     }
   }
@@ -4475,20 +4502,11 @@ export class ScionPageAdminServerConfig extends LitElement {
    */
   private buildSavePayload(): Record<string, unknown> {
     if (this.settingsTier !== 'db') {
-      const filePayload = filterPayloadToScope(
+      return filterPayloadToScope(
         this.buildFilePayload(),
         this.inScopePayloadKeys,
         this.sectionKoanfPaths
       );
-      if (
-        this.storedTelemetryLocal &&
-        filePayload.telemetry &&
-        typeof filePayload.telemetry === 'object' &&
-        !Array.isArray(filePayload.telemetry)
-      ) {
-        (filePayload.telemetry as Record<string, unknown>).local = this.storedTelemetryLocal;
-      }
-      return filePayload;
     }
     let payload = this.buildLayer1Payload();
     // Only the sections changed since load, each whole, with the revision
@@ -4915,8 +4933,9 @@ export class ScionPageAdminServerConfig extends LitElement {
       if (hasDefinedValue(hub)) telemetry.hub = hub;
     }
     if (Object.keys(telemetry).length > 0) {
-      // A file-mode save replaces the whole telemetry object, so echo the
-      // stored telemetry.local back to keep it (ptone/scion#4103).
+      // Echo stored telemetry.local unchanged in buildFilePayload() for
+      // backward compatibility with hubs that replaced the whole telemetry
+      // object (ptone/scion#4103); current hubs deep-merge telemetry.
       if (this.storedTelemetryLocal) telemetry.local = this.storedTelemetryLocal;
       payload.telemetry = telemetry;
     }

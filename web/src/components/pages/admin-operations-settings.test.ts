@@ -24,6 +24,7 @@ import {
 } from './admin-server-config.js';
 import { clearAdminStatus } from '../../client/admin-status.js';
 import { stateManager } from '../../client/state.js';
+import { payloadLeaves } from '../../shared/settings-dirty.js';
 import { sectionPathsFromSchema } from '../../shared/settings-save-errors.js';
 import { NAV_PERMISSION_MAP, ROUTE_PERMISSION_MAP } from '../../lib/admin-permissions.js';
 
@@ -871,5 +872,214 @@ describe('scion-page-admin-operations-settings', () => {
     const scDeprecatedText = sc.shadowRoot!.querySelector('.deprecated-notice')?.textContent ?? '';
     expect(scDeprecatedText).toContain('SCION_SERVER_HUB_PUBLICURL');
     expect(scDeprecatedText).not.toContain('SCION_SERVER_HUB_SOFTDELETERETENTION');
+  });
+
+  it('O2: claims unowned banner keys (e.g. telemetry.filter.enabled) on Server Config so they appear in exactly one page banner', async () => {
+    const cfg = makeConfig({
+      env_overrides: ['telemetry.filter.enabled'],
+      superseded_keys: {
+        telemetry: [{ key: 'telemetry.filter.enabled', source: 'yaml' }],
+      },
+      deprecated_env_keys: [
+        {
+          env_var: 'SCION_TELEMETRY_FILTER_ENABLED',
+          koanf_key: 'telemetry.filter.enabled',
+          seed_equivalent: 'SCION_SEED_TELEMETRY_FILTER_ENABLED',
+        },
+      ],
+    });
+
+    const ops = await mountOps(cfg);
+    const sc = await mountServerConfig(cfg);
+
+    const opsHasEnv =
+      ops
+        .shadowRoot!.querySelector('.env-override-banner')
+        ?.textContent?.includes('telemetry.filter.enabled') ?? false;
+    const scHasEnv =
+      sc
+        .shadowRoot!.querySelector('.env-override-banner')
+        ?.textContent?.includes('telemetry.filter.enabled') ?? false;
+    expect(opsHasEnv).toBe(false);
+    expect(scHasEnv).toBe(true);
+
+    const opsHasSuperseded =
+      ops
+        .shadowRoot!.querySelector('.superseded-panel')
+        ?.textContent?.includes('telemetry.filter.enabled') ?? false;
+    const scHasSuperseded =
+      sc
+        .shadowRoot!.querySelector('.superseded-panel')
+        ?.textContent?.includes('telemetry.filter.enabled') ?? false;
+    expect(opsHasSuperseded).toBe(false);
+    expect(scHasSuperseded).toBe(true);
+
+    const opsHasDeprecated =
+      ops
+        .shadowRoot!.querySelector('.deprecated-notice')
+        ?.textContent?.includes('SCION_TELEMETRY_FILTER_ENABLED') ?? false;
+    const scHasDeprecated =
+      sc
+        .shadowRoot!.querySelector('.deprecated-notice')
+        ?.textContent?.includes('SCION_TELEMETRY_FILTER_ENABLED') ?? false;
+    expect(opsHasDeprecated).toBe(false);
+    expect(scHasDeprecated).toBe(true);
+  });
+
+  it('O3: every leaf emitted by buildFilePayload, buildLayer1Payload, and buildLayer0Candidate matches some scope payloadKeys', async () => {
+    const allScopeKeys = Object.values(SERVER_CONFIG_LAYOUT).flatMap((tabs) =>
+      tabs.flatMap((tab) => tab.sections.flatMap((sec) => sec.payloadKeys))
+    );
+    const matchesAnyScope = (leafPath: string): boolean =>
+      leafPath === 'telemetry.local' ||
+      leafPath.startsWith('telemetry.local.') ||
+      allScopeKeys.some((k) => leafPath === k || leafPath.startsWith(`${k}.`));
+
+    const fullConfig = makeConfig({
+      settings_tier: 'file',
+      default_template: 'default',
+      default_harness_config: 'claude',
+      default_model: 'sonnet',
+      default_thinking_level: 'medium',
+      default_runtime_broker: 'broker-1',
+      default_timezone: 'UTC',
+      default_gcp_identity_mode: 'block',
+      workspace_path: '/tmp/ws',
+      default_max_turns: 50,
+      default_max_model_calls: 100,
+      default_max_duration: '1h',
+      default_resources: {
+        requests: { cpu: '500m', memory: '1Gi' },
+        limits: { cpu: '2', memory: '4Gi' },
+        disk: '10Gi',
+      },
+      auto_expose_ports: { enabled: true },
+      quotas: { enforce_broker_quotas: true },
+      agent_secrets: { user_scope_only: true },
+      broker_policy: { admin_managed_only: true },
+      server: {
+        mode: 'workstation',
+        log_level: 'debug',
+        hub: {
+          port: 9810,
+          host: '0.0.0.0',
+          public_url: 'https://hub.example.com',
+          monitoring_dashboard_url: 'https://dash.example.com',
+          read_timeout: '30s',
+          write_timeout: '60s',
+          admin_emails: ['admin@example.com'],
+          soft_delete_retention: '72h',
+          soft_delete_retain_files: true,
+          auto_suspend_stalled: true,
+          stalled_threshold: '10m',
+          auto_suspend_idle: true,
+          idle_suspend_after: '30m',
+          start_max_duration: '15m',
+          gcp_iam_check_mode: 'enforce',
+          gcp_iam_deny_unknown_policy: 'fail-closed',
+          observability: { metrics_enabled: true, tracing_enabled: false },
+          uploads: { max_attachment_size: 1024 },
+        },
+        broker: {
+          enabled: true,
+          port: 9800,
+          host: '127.0.0.1',
+          hub_endpoint: 'http://localhost:9810',
+          container_hub_endpoint: 'http://host.docker.internal:9810',
+          broker_name: 'local',
+          broker_nickname: 'Local',
+          auto_provide: true,
+        },
+        database: { driver: 'sqlite', url: '/tmp/db.sqlite' },
+        auth: {
+          dev_mode: true,
+          dev_token: 'tok-123',
+          authorized_domains: ['example.com'],
+          user_access_mode: 'open',
+          default_user_role: 'member',
+        },
+        storage: { provider: 'local', bucket: 'bkt', local_path: '/tmp/store' },
+        secrets: {
+          backend: 'gcpsm',
+          gcp_project_id: 'proj-1',
+          gcp_replication_locations: ['us-east1'],
+        },
+        message_broker: { enabled: true, type: 'inprocess' },
+        native_chat: { enabled: true },
+        notification_channels: [{ type: 'webhook', url: 'https://hooks.example.com' }],
+        oauth: { web: { google: { client_id: 'cid' } } },
+      },
+      telemetry: {
+        enabled: true,
+        cloud: {
+          enabled: true,
+          endpoint: 'otel.internal:4317',
+          protocol: 'grpc',
+          provider: 'gcp',
+          gcp_project_id: 'proj-1',
+          cloud_logging: true,
+        },
+        hub: { enabled: true, report_interval: '30s' },
+        local: { enabled: true },
+      },
+      runtimes: { docker: { type: 'docker' } },
+      profiles: { local: { runtime: 'docker' } },
+      harness_configs: { claude: { harness: 'claude' } },
+    });
+
+    const el = await mountServerConfig(fullConfig);
+    const host = el as unknown as {
+      readOnlyReason: (k: string) => unknown;
+      monitoringDashboardUrlTouched: boolean;
+      hubMonitoringDashboardUrl: string;
+      hubMetricsEnabled: boolean | null;
+      hubTracingEnabled: boolean | null;
+      hubUploads: Record<string, string>;
+      hubStartTimings: Record<string, string>;
+      hubGcpIamCheckMode: string;
+      hubGcpIamDenyUnknownPolicy: string;
+      autoExposePortsEnabled: boolean | null;
+      enforceBrokerQuotas: boolean | null;
+      agentSecretsUserScopeOnly: boolean | null;
+      brokerPolicyAdminManagedOnly: boolean | null;
+      telemetryEnabled: boolean | null;
+      telemetryCloudEnabled: boolean | null;
+      telemetryHubEnabled: boolean | null;
+      defaultRuntimeBroker: string;
+      buildFilePayload(): Record<string, unknown>;
+      buildLayer1Payload(): Record<string, unknown>;
+      buildLayer0Candidate(): Record<string, unknown>;
+    };
+
+    // Allow every key to emit and mark change-gated fields dirty so all builders emit their leaves.
+    vi.spyOn(host, 'readOnlyReason').mockReturnValue(null);
+    host.monitoringDashboardUrlTouched = true;
+    host.hubMonitoringDashboardUrl = 'https://dash2.example.com';
+    host.hubMetricsEnabled = false;
+    host.hubTracingEnabled = true;
+    host.hubUploads = { ...host.hubUploads, max_attachment_size: '2048' };
+    host.hubStartTimings = { ...host.hubStartTimings, start_max_duration: '20m' };
+    host.hubGcpIamCheckMode = 'off';
+    host.hubGcpIamDenyUnknownPolicy = 'fail-open';
+    host.autoExposePortsEnabled = false;
+    host.enforceBrokerQuotas = false;
+    host.agentSecretsUserScopeOnly = false;
+    host.brokerPolicyAdminManagedOnly = false;
+    host.telemetryEnabled = false;
+    host.telemetryCloudEnabled = false;
+    host.telemetryHubEnabled = false;
+    host.defaultRuntimeBroker = 'broker-2';
+
+    const koanf = new Set(allScopeKeys);
+    for (const [name, payload] of [
+      ['buildFilePayload', host.buildFilePayload()],
+      ['buildLayer1Payload', host.buildLayer1Payload()],
+      ['buildLayer0Candidate', host.buildLayer0Candidate()],
+    ] as const) {
+      const leaves = [...payloadLeaves(payload, koanf).keys()];
+      expect(leaves.length, `${name} emitted no leaves`).toBeGreaterThan(0);
+      const unowned = leaves.filter((leaf) => !matchesAnyScope(leaf));
+      expect(unowned, `${name} emitted leaves not covered by any scope payloadKeys`).toEqual([]);
+    }
   });
 });
