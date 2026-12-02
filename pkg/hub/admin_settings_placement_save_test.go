@@ -451,3 +451,89 @@ func TestResetPlacementSectionGuardReadBeforeSnapshot(t *testing.T) {
 	assert.Equal(t, true, resp.Conflicted[1]["read"])
 	requirePlacementRow(t, fake, "runtimes", 1, `{"pool-rt":{"type":"kubernetes","namespace":"agents"}}`)
 }
+
+// When a save sends profiles, the "before" profiles for placement save
+// checks come from the stored profiles row (the same read that supplies the
+// CAS base), not the in-memory snapshot (ptone/scion#6822): a stale snapshot
+// neither refuses an already-stored conflict nor lets a reintroduced conflict
+// pass as a warning.
+func TestPutSettingsPlacementProfilesBeforeUsesStoredRow(t *testing.T) {
+	tempSettingsHome(t)
+	const storedConflict = `{"batch":{"runtime":"k8s","node_selector":{"scion.dev/pool":"batch"}}}`
+	const saveWithConflict = `{"profiles":{"batch":{"runtime":"k8s","node_selector":{"scion.dev/pool":"batch"}},"fast":{"runtime":"k8s","runtime_class_name":"gvisor"}}}`
+
+	t.Run("stale clean snapshot with stored conflict warns", func(t *testing.T) {
+		srv, fake, ops := newTestDBServer(t)
+		seedPlacement(t, fake, ops, map[string]string{"runtimes": placementRuntimesDoc})
+		// Write a newer profiles row directly to the store without refreshing
+		// ops so the in-memory snapshot stays stale (empty profiles).
+		fake.seedWithOrigin("profiles", json.RawMessage(storedConflict), "managed")
+
+		rr := putServerConfigDB(t, srv, ops, saveWithConflict)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "profiles.batch.node_selector")
+		requirePlacementRow(t, fake, "profiles", 2,
+			`{"batch":{"runtime":"k8s","node_selector":{"scion.dev/pool":"batch"}},"fast":{"runtime":"k8s","runtime_class_name":"gvisor"}}`)
+	})
+
+	t.Run("stale conflicting snapshot with clean stored row refuses", func(t *testing.T) {
+		srv, fake, ops := newTestDBServer(t)
+		seedPlacement(t, fake, ops, map[string]string{
+			"runtimes": placementRuntimesDoc,
+			"profiles": storedConflict,
+		})
+		// Another writer cleans the stored profiles row without refreshing ops,
+		// leaving the conflicting profile in the stale snapshot.
+		const cleanProfiles = `{"plain":{"runtime":"k8s"}}`
+		_, err := fake.UpsertHubSetting(context.Background(), "profiles", json.RawMessage(cleanProfiles), "other@example.com", -1, "managed")
+		require.NoError(t, err)
+
+		rr := putServerConfigDB(t, srv, ops, saveWithConflict)
+		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "profiles.batch.node_selector")
+		requirePlacementRow(t, fake, "profiles", 2, cleanProfiles)
+	})
+}
+
+// When a save sends profiles and there is no stored profiles row (or the
+// stored row is empty), placement save checks fall back to the snapshot's
+// profiles so an existing bootstrap conflict is still treated as already
+// present rather than introduced by this save (ptone/scion#6822).
+func TestPutSettingsPlacementProfilesBeforeEmptyStoredRowFallsBackToSnapshot(t *testing.T) {
+	tempSettingsHome(t)
+	const storedConflict = `{"batch":{"runtime":"k8s","node_selector":{"scion.dev/pool":"batch"}}}`
+	const saveWithConflict = `{"profiles":{"batch":{"runtime":"k8s","node_selector":{"scion.dev/pool":"batch"}},"fast":{"runtime":"k8s","runtime_class_name":"gvisor"}}}`
+	const wantProfiles = `{"batch":{"runtime":"k8s","node_selector":{"scion.dev/pool":"batch"}},"fast":{"runtime":"k8s","runtime_class_name":"gvisor"}}`
+
+	t.Run("no stored profiles row", func(t *testing.T) {
+		srv, fake, ops := newTestDBServer(t)
+		seedPlacement(t, fake, ops, map[string]string{
+			"runtimes": placementRuntimesDoc,
+			"profiles": storedConflict,
+		})
+		fake.mu.Lock()
+		delete(fake.settings, "profiles")
+		fake.mu.Unlock()
+
+		rr := putServerConfigDB(t, srv, ops, saveWithConflict)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "profiles.batch.node_selector")
+		requirePlacementRow(t, fake, "profiles", 1, wantProfiles)
+	})
+
+	t.Run("empty stored profiles row", func(t *testing.T) {
+		srv, fake, ops := newTestDBServer(t)
+		seedPlacement(t, fake, ops, map[string]string{
+			"runtimes": placementRuntimesDoc,
+			"profiles": storedConflict,
+		})
+		fake.mu.Lock()
+		fake.settings["profiles"].Value = json.RawMessage("   ")
+		fake.mu.Unlock()
+
+		rr := putServerConfigDB(t, srv, ops, saveWithConflict)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "profiles.batch.node_selector")
+		requirePlacementRow(t, fake, "profiles", 2, wantProfiles)
+	})
+}

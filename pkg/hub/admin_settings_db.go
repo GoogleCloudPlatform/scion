@@ -1593,6 +1593,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// copies. A save equal to the filtered base from one row read (that
 	// row's revision is the CAS base) writes nothing (ptone/scion#3916,
 	// ptone/scion#6625).
+	var profilesBefore map[string]config.V1ProfileConfig
 	if doc, ok := sectionDocs["profiles"]; ok {
 		var row *store.HubSetting
 		rev := int64(0)
@@ -1611,6 +1612,13 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			slog.Error("PUT server-config: failed to decode profiles section", "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
 			return
+		}
+		// The stored profiles for the placement save checks: the row, or
+		// the effective profiles when there is no row or it is empty (a
+		// bootstrap-origin hub), so a stored value never counts as one
+		// this save sets (ptone/scion#6822).
+		if row == nil || len(bytes.TrimSpace(row.Value)) == 0 || json.Unmarshal(row.Value, &profilesBefore) != nil {
+			profilesBefore = ops.Snapshot().Profiles
 		}
 		// image_tag is refused while its experiment is off: a save that
 		// sets or changes a profile's image_tag gets 412
@@ -1977,7 +1985,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			// Kubernetes placement and identity fields (ptone/scion#6580):
 			// a problem this save causes is refused; one already stored
 			// that the save does not touch is a warning.
-			profilesBefore := snap.Profiles
+			if !hasProfiles {
+				profilesBefore = snap.Profiles
+			}
 			if !hasRuntimes {
 				runtimesBefore = snap.Runtimes
 			}
