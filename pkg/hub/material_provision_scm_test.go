@@ -29,7 +29,10 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch/gitlabfake"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -529,8 +532,9 @@ func TestInjectedSkills_MultiProviderGatedOnExperiment(t *testing.T) {
 	}
 }
 
-// TestProvisionCredentials_ExhaustiveProviderMatrix tests the full 4x8 (32-cell)
-// matrix of (ref provider: gh, gl, ado, bb) x (?token= name/value class) at the
+// TestProvisionCredentials_ExhaustiveProviderMatrix tests the full 4x9 (36-cell)
+// matrix of (ref provider: gh, gl, ado, bb) x (?token= name/value class,
+// including shared non-prefixed secret names across two providers) at the
 // Hub layer (scmCredentialKeysForSkills + resolveProvisionCredentials).
 func TestProvisionCredentials_ExhaustiveProviderMatrix(t *testing.T) {
 	ghShaped := "ghp_" + strings.Repeat("aB3_", 9)
@@ -540,81 +544,96 @@ func TestProvisionCredentials_ExhaustiveProviderMatrix(t *testing.T) {
 	openAIVal := "sk-proj-MATRIX99mustNotLeak"
 
 	type providerSpec struct {
-		name             string
-		provider         scm.Provider
-		bareRef          string
-		tokenRefBase     string // append "?token=NAME"
-		ownConvKey       string
-		ownDefKey        string
-		ownValidName     string // secret name for own_token_shaped_value
-		ownValidVal      string
-		foreignBareRef   string
-		foreignConvKey   string
-		foreignPrefixKey string
-		foreignDefKey    string
-		foreignShapedVal string
+		name                  string
+		provider              scm.Provider
+		bareRef               string
+		tokenRefBase          string // append "?token=NAME"
+		ownConvKey            string
+		ownDefKey             string
+		ownValidName          string // secret name for own_token_shaped_value
+		ownValidVal           string
+		foreignBareRef        string
+		foreignConvKey        string
+		foreignPrefixKey      string
+		foreignDefKey         string
+		foreignShapedVal      string
+		sharedForeignProvider scm.Provider
+		sharedForeignRef      string
+		sharedForeignVal      string
 	}
 
 	specs := []providerSpec{
 		{
-			name:             "gh",
-			provider:         scm.GitHub,
-			bareRef:          "gh://acme/tools/a",
-			tokenRefBase:     "gh://other/repo/s",
-			ownConvKey:       "GH_ACME",
-			ownDefKey:        "GITHUB_TOKEN",
-			ownValidName:     "CUSTOM_GH_TOK",
-			ownValidVal:      ghShaped,
-			foreignBareRef:   "gl://grp/p/a",
-			foreignConvKey:   "GL_GRP",
-			foreignPrefixKey: "GL_FOREIGN",
-			foreignDefKey:    "GITLAB_TOKEN",
-			foreignShapedVal: glShaped,
+			name:                  "gh",
+			provider:              scm.GitHub,
+			bareRef:               "gh://acme/tools/a",
+			tokenRefBase:          "gh://other/repo/s",
+			ownConvKey:            "GH_ACME",
+			ownDefKey:             "GITHUB_TOKEN",
+			ownValidName:          "CUSTOM_GH_TOK",
+			ownValidVal:           ghShaped,
+			foreignBareRef:        "gl://grp/p/a",
+			foreignConvKey:        "GL_GRP",
+			foreignPrefixKey:      "GL_FOREIGN",
+			foreignDefKey:         "GITLAB_TOKEN",
+			foreignShapedVal:      glShaped,
+			sharedForeignProvider: scm.GitLab,
+			sharedForeignRef:      "gl://other/repo/s",
+			sharedForeignVal:      glShaped,
 		},
 		{
-			name:             "gl",
-			provider:         scm.GitLab,
-			bareRef:          "gl://grp/p/a",
-			tokenRefBase:     "gl://other/repo/s",
-			ownConvKey:       "GL_GRP",
-			ownDefKey:        "GITLAB_TOKEN",
-			ownValidName:     "CUSTOM_GL_TOK",
-			ownValidVal:      glShaped,
-			foreignBareRef:   "gh://acme/tools/a",
-			foreignConvKey:   "GH_ACME",
-			foreignPrefixKey: "GH_FOREIGN",
-			foreignDefKey:    "GITHUB_TOKEN",
-			foreignShapedVal: ghShaped,
+			name:                  "gl",
+			provider:              scm.GitLab,
+			bareRef:               "gl://grp/p/a",
+			tokenRefBase:          "gl://other/repo/s",
+			ownConvKey:            "GL_GRP",
+			ownDefKey:             "GITLAB_TOKEN",
+			ownValidName:          "CUSTOM_GL_TOK",
+			ownValidVal:           glShaped,
+			foreignBareRef:        "gh://acme/tools/a",
+			foreignConvKey:        "GH_ACME",
+			foreignPrefixKey:      "GH_FOREIGN",
+			foreignDefKey:         "GITHUB_TOKEN",
+			foreignShapedVal:      ghShaped,
+			sharedForeignProvider: scm.GitHub,
+			sharedForeignRef:      "gh://other/repo/s",
+			sharedForeignVal:      ghShaped,
 		},
 		{
-			name:             "ado",
-			provider:         scm.AzureDevOps,
-			bareRef:          "ado://org/proj/repo/a",
-			tokenRefBase:     "ado://other/proj/repo/s",
-			ownConvKey:       "ADO_ORG",
-			ownDefKey:        "AZURE_DEVOPS_EXT_PAT",
-			ownValidName:     "ADO_CUSTOM_PAT",
-			ownValidVal:      adoOpaque,
-			foreignBareRef:   "bb://ws/repo/a",
-			foreignConvKey:   "BB_WS",
-			foreignPrefixKey: "BB_FOREIGN",
-			foreignDefKey:    "BITBUCKET_TOKEN",
-			foreignShapedVal: bbShaped,
+			name:                  "ado",
+			provider:              scm.AzureDevOps,
+			bareRef:               "ado://org/proj/repo/a",
+			tokenRefBase:          "ado://other/proj/repo/s",
+			ownConvKey:            "ADO_ORG",
+			ownDefKey:             "AZURE_DEVOPS_EXT_PAT",
+			ownValidName:          "ADO_CUSTOM_PAT",
+			ownValidVal:           adoOpaque,
+			foreignBareRef:        "bb://ws/repo/a",
+			foreignConvKey:        "BB_WS",
+			foreignPrefixKey:      "BB_FOREIGN",
+			foreignDefKey:         "BITBUCKET_TOKEN",
+			foreignShapedVal:      bbShaped,
+			sharedForeignProvider: scm.Bitbucket,
+			sharedForeignRef:      "bb://other/repo/s",
+			sharedForeignVal:      bbShaped,
 		},
 		{
-			name:             "bb",
-			provider:         scm.Bitbucket,
-			bareRef:          "bb://ws/repo/a",
-			tokenRefBase:     "bb://other/repo/s",
-			ownConvKey:       "BB_WS",
-			ownDefKey:        "BITBUCKET_TOKEN",
-			ownValidName:     "CUSTOM_BB_TOK",
-			ownValidVal:      bbShaped,
-			foreignBareRef:   "ado://org/proj/repo/a",
-			foreignConvKey:   "ADO_ORG",
-			foreignPrefixKey: "ADO_FOREIGN",
-			foreignDefKey:    "AZURE_DEVOPS_EXT_PAT",
-			foreignShapedVal: glShaped,
+			name:                  "bb",
+			provider:              scm.Bitbucket,
+			bareRef:               "bb://ws/repo/a",
+			tokenRefBase:          "bb://other/repo/s",
+			ownConvKey:            "BB_WS",
+			ownDefKey:             "BITBUCKET_TOKEN",
+			ownValidName:          "CUSTOM_BB_TOK",
+			ownValidVal:           bbShaped,
+			foreignBareRef:        "ado://org/proj/repo/a",
+			foreignConvKey:        "ADO_ORG",
+			foreignPrefixKey:      "ADO_FOREIGN",
+			foreignDefKey:         "AZURE_DEVOPS_EXT_PAT",
+			foreignShapedVal:      glShaped,
+			sharedForeignProvider: scm.GitLab,
+			sharedForeignRef:      "gl://other/repo/s",
+			sharedForeignVal:      glShaped,
 		},
 	}
 
@@ -622,13 +641,13 @@ func TestProvisionCredentials_ExhaustiveProviderMatrix(t *testing.T) {
 
 	for _, sp := range specs {
 		type cell struct {
-			class           string
-			refs            []string
-			secretName      string
-			secretVal       string
-			wantDelivered   bool
-			wantInTokenOnly bool
-			wantForeignWarn bool
+			class             string
+			refs              []string
+			secretName        string
+			secretVal         string
+			wantDelivered     bool
+			wantTokenOnlyProv []scm.Provider
+			wantForeignWarn   bool
 		}
 		cells := []cell{
 			{
@@ -646,54 +665,62 @@ func TestProvisionCredentials_ExhaustiveProviderMatrix(t *testing.T) {
 				wantDelivered: true,
 			},
 			{
-				class:           "foreign_convention_key_with_foreign_bare_ref",
-				refs:            []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignConvKey},
-				secretName:      sp.foreignConvKey,
-				secretVal:       "opaque-foreign-conv",
-				wantDelivered:   true, // delivered ONLY for foreignBareRef; tokenOnly records refusal for sp.provider
-				wantInTokenOnly: true,
-				wantForeignWarn: true,
+				class:             "foreign_convention_key_with_foreign_bare_ref",
+				refs:              []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignConvKey},
+				secretName:        sp.foreignConvKey,
+				secretVal:         "opaque-foreign-conv",
+				wantDelivered:     true, // delivered ONLY for foreignBareRef; tokenOnly records refusal for sp.provider
+				wantTokenOnlyProv: []scm.Provider{sp.provider},
+				wantForeignWarn:   true,
 			},
 			{
-				class:           "foreign_prefix_name",
-				refs:            []string{sp.tokenRefBase + "?token=" + sp.foreignPrefixKey},
-				secretName:      sp.foreignPrefixKey,
-				secretVal:       sp.ownValidVal, // refused even when value matches sp.provider's own shape
-				wantDelivered:   false,
-				wantInTokenOnly: true,
+				class:             "foreign_prefix_name",
+				refs:              []string{sp.tokenRefBase + "?token=" + sp.foreignPrefixKey},
+				secretName:        sp.foreignPrefixKey,
+				secretVal:         sp.ownValidVal, // refused even when value matches sp.provider's own shape
+				wantDelivered:     false,
+				wantTokenOnlyProv: []scm.Provider{sp.provider},
 			},
 			{
-				class:           "foreign_default_key",
-				refs:            []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignDefKey},
-				secretName:      sp.foreignDefKey,
-				secretVal:       "opaque-foreign-def",
-				wantDelivered:   true, // delivered ONLY for foreignBareRef; tokenOnly records refusal for sp.provider
-				wantInTokenOnly: true,
-				wantForeignWarn: true,
+				class:             "foreign_default_key",
+				refs:              []string{sp.foreignBareRef, sp.tokenRefBase + "?token=" + sp.foreignDefKey},
+				secretName:        sp.foreignDefKey,
+				secretVal:         "opaque-foreign-def",
+				wantDelivered:     true, // delivered ONLY for foreignBareRef; tokenOnly records refusal for sp.provider
+				wantTokenOnlyProv: []scm.Provider{sp.provider},
+				wantForeignWarn:   true,
 			},
 			{
-				class:           "arbitrary_name_openai",
-				refs:            []string{sp.tokenRefBase + "?token=OPENAI_API_KEY"},
-				secretName:      "OPENAI_API_KEY",
-				secretVal:       openAIVal,
-				wantDelivered:   false,
-				wantInTokenOnly: true,
+				class:             "arbitrary_name_openai",
+				refs:              []string{sp.tokenRefBase + "?token=OPENAI_API_KEY"},
+				secretName:        "OPENAI_API_KEY",
+				secretVal:         openAIVal,
+				wantDelivered:     false,
+				wantTokenOnlyProv: []scm.Provider{sp.provider},
 			},
 			{
-				class:           "own_token_shaped_value",
-				refs:            []string{sp.tokenRefBase + "?token=" + sp.ownValidName},
-				secretName:      sp.ownValidName,
-				secretVal:       sp.ownValidVal,
-				wantDelivered:   true,
-				wantInTokenOnly: true,
+				class:             "own_token_shaped_value",
+				refs:              []string{sp.tokenRefBase + "?token=" + sp.ownValidName},
+				secretName:        sp.ownValidName,
+				secretVal:         sp.ownValidVal,
+				wantDelivered:     true,
+				wantTokenOnlyProv: []scm.Provider{sp.provider},
 			},
 			{
-				class:           "foreign_token_shaped_value",
-				refs:            []string{sp.tokenRefBase + "?token=CUSTOM_FOREIGN_VAL"},
-				secretName:      "CUSTOM_FOREIGN_VAL",
-				secretVal:       sp.foreignShapedVal,
-				wantDelivered:   false,
-				wantInTokenOnly: true,
+				class:             "foreign_token_shaped_value",
+				refs:              []string{sp.tokenRefBase + "?token=CUSTOM_FOREIGN_VAL"},
+				secretName:        "CUSTOM_FOREIGN_VAL",
+				secretVal:         sp.foreignShapedVal,
+				wantDelivered:     false,
+				wantTokenOnlyProv: []scm.Provider{sp.provider},
+			},
+			{
+				class:             "shared_non_prefixed_name",
+				refs:              []string{sp.sharedForeignRef + "?token=TEAM_TOKEN", sp.tokenRefBase + "?token=TEAM_TOKEN"},
+				secretName:        "TEAM_TOKEN",
+				secretVal:         sp.sharedForeignVal,
+				wantDelivered:     true, // delivered for sharedForeignRef; broker resolvers enforce per-provider shape
+				wantTokenOnlyProv: []scm.Provider{sp.sharedForeignProvider, sp.provider},
 			},
 		}
 
@@ -704,8 +731,8 @@ func TestProvisionCredentials_ExhaustiveProviderMatrix(t *testing.T) {
 					apiRefs = append(apiRefs, api.SkillReference{URI: u})
 				}
 				_, tokenOnly, _ := scmCredentialKeysForSkills(apiRefs, true)
-				if c.wantInTokenOnly {
-					assert.Equal(t, []scm.Provider{sp.provider}, tokenOnly[c.secretName], "tokenOnly[%s]", c.secretName)
+				if len(c.wantTokenOnlyProv) > 0 {
+					assert.ElementsMatch(t, c.wantTokenOnlyProv, tokenOnly[c.secretName], "tokenOnly[%s]", c.secretName)
 				} else {
 					assert.NotContains(t, tokenOnly, c.secretName)
 				}
@@ -718,6 +745,7 @@ func TestProvisionCredentials_ExhaustiveProviderMatrix(t *testing.T) {
 				got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
 				if c.wantDelivered {
 					assert.Equal(t, map[string]string{c.secretName: c.secretVal}, got)
+					assert.NotContains(t, buf.String(), c.secretVal, "secret value must never be logged")
 				} else {
 					assert.Nil(t, got)
 					assert.NotContains(t, buf.String(), c.secretVal, "rejected secret value must never be logged")
@@ -731,4 +759,60 @@ func TestProvisionCredentials_ExhaustiveProviderMatrix(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestHandleSkillsDiscoverDirectory_GitLabHostilePercentEncodedDirRejected
+// verifies that skill discovery on a GitLab directory rejects child directories
+// whose names contain percent-encoded query or fragment delimiters (%3F / %23)
+// rather than normalizing them into injected ?token= or # URIs.
+func TestHandleSkillsDiscoverDirectory_GitLabHostilePercentEncodedDirRejected(t *testing.T) {
+	const sha = "5555555555555555555555555555555555555555"
+
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setP5SCMMultiProviderExperiment(t, srv, true)
+
+	createTestUserWithRole(t, s, tid("scm-disc-admin"), "scm-disc-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin, err := s.GetUser(ctx, tid("scm-disc-admin"))
+	require.NoError(t, err)
+
+	fake := gitlabfake.New()
+	defer fake.Close()
+	repo := gitlabfake.NewRepo("g/p")
+	repo.Branches["main"] = sha
+	repo.AddCommit(sha, map[string][]byte{
+		"catalog/good-skill/SKILL.md":            []byte("# Good\n"),
+		"catalog/b%3Ftoken=GL_DEPLOY/SKILL.md":   []byte("# Hostile raw =\n"),
+		"catalog/b%3Ftoken%3DGL_DEPLOY/SKILL.md": []byte("# Hostile encoded =\n"),
+		"catalog/b%23frag/SKILL.md":              []byte("# Hostile hash\n"),
+	})
+	fake.AddRepo(repo)
+
+	glCD := scmfetch.NewCooldown(nil)
+	srv.glCooldown = glCD
+	srv.templateGitLabClient = gitlabfetch.New(gitlabfetch.Options{
+		Endpoint: gitlabfetch.DefaultEndpoint(),
+		Doer:     fake.Doer(),
+		Cooldown: glCD,
+	})
+
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
+		SourceURL: "https://gitlab.com/g/p/-/tree/main/catalog",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp DiscoverSkillsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, 1, resp.Count, "only good-skill should survive discovery; got %+v", resp)
+	require.Len(t, resp.Skills, 1)
+	assert.Equal(t, "good-skill", resp.Skills[0].Name)
+	assert.Equal(t, "https://gitlab.com/g/p/-/tree/main/catalog/good-skill", resp.Skills[0].URI)
+	for _, sk := range resp.Skills {
+		assert.NotContains(t, sk.URI, "?token=")
+		assert.NotContains(t, sk.URI, "#")
+		assert.NotContains(t, sk.URI, "GL_DEPLOY")
+	}
+	assert.Contains(t, resp.Skipped, "b%3Ftoken=GL_DEPLOY")
+	assert.Contains(t, resp.Skipped, "b%3Ftoken%3DGL_DEPLOY")
+	assert.Contains(t, resp.Skipped, "b%23frag")
 }
