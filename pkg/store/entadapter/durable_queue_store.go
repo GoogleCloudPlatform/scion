@@ -42,6 +42,8 @@ var _ store.DurableQueuePendingCounter = (*CompositeStore)(nil)
 var _ store.DurableQueuePendingCounter = (*DurableQueueStore)(nil)
 var _ store.DurableQueueFairClaimer = (*CompositeStore)(nil)
 var _ store.DurableQueueFairClaimer = (*DurableQueueStore)(nil)
+var _ store.DurableQueueBatchCompleter = (*CompositeStore)(nil)
+var _ store.DurableQueueBatchCompleter = (*DurableQueueStore)(nil)
 
 // durableQueueDeleteBatch bounds the IN lists of durable queue queries and
 // mutations (such as trim deletes and nudge updates).
@@ -684,6 +686,80 @@ func (s *DurableQueueStore) FailDurableItem(ctx context.Context, seq int64, owne
 		return false, markTransient(mapError(err))
 	}
 	return n > 0, nil
+}
+
+// CompleteDurableItemsBatch implements store.DurableQueueBatchCompleter.
+func (s *DurableQueueStore) CompleteDurableItemsBatch(ctx context.Context, seqs []int64, owner string) (int, error) {
+	if owner == "" {
+		return 0, fmt.Errorf("%w: durable queue lease owner is required", store.ErrInvalidInput)
+	}
+	if len(seqs) == 0 {
+		return 0, nil
+	}
+	total := 0
+	err := runInEntTx(ctx, s.client, s.inTx, func(client *ent.Client) error {
+		for start := 0; start < len(seqs); start += durableQueueDeleteBatch {
+			chunk := seqs[start:min(len(seqs), start+durableQueueDeleteBatch)]
+			n, err := client.DurableQueueItem.Delete().
+				Where(
+					durablequeueitem.IDIn(chunk...),
+					durablequeueitem.LeaseOwnerEQ(owner),
+				).
+				Exec(ctx)
+			if err != nil {
+				return err
+			}
+			total += n
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, markTransient(mapError(err))
+	}
+	return total, nil
+}
+
+// FailDurableItemsBatch implements store.DurableQueueBatchCompleter.
+func (s *DurableQueueStore) FailDurableItemsBatch(ctx context.Context, seqs []int64, owner string, f store.DurableQueueFailure) (int, error) {
+	if owner == "" {
+		return 0, fmt.Errorf("%w: durable queue lease owner is required", store.ErrInvalidInput)
+	}
+	if len(seqs) == 0 {
+		return 0, nil
+	}
+	nextAttempt := f.NextAttemptAt.UTC()
+	lastErr := truncateUTF8Bytes(f.LastError, store.MaxDurableQueueLastErrorBytes)
+	total := 0
+	err := runInEntTx(ctx, s.client, s.inTx, func(client *ent.Client) error {
+		for start := 0; start < len(seqs); start += durableQueueDeleteBatch {
+			chunk := seqs[start:min(len(seqs), start+durableQueueDeleteBatch)]
+			upd := client.DurableQueueItem.Update().
+				Where(
+					durablequeueitem.IDIn(chunk...),
+					durablequeueitem.LeaseOwnerEQ(owner),
+				).
+				SetNextAttemptAt(nextAttempt).
+				SetLastError(lastErr).
+				SetLeaseOwner("").
+				ClearLeaseUntil()
+			if f.CountAttempt {
+				upd = upd.AddAttempts(1)
+			}
+			if f.Permanent {
+				upd = upd.AddPermanentFailures(1)
+			}
+			n, err := upd.Save(ctx)
+			if err != nil {
+				return err
+			}
+			total += n
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, markTransient(mapError(err))
+	}
+	return total, nil
 }
 
 func entDurableQueueTrimItemToStore(r *ent.DurableQueueItem) store.DurableQueueRow {

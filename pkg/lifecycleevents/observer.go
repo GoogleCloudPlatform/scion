@@ -44,6 +44,17 @@ type ObserverConfig struct {
 	// OnEnqueued, when set, runs after a commit that inserted outbox rows
 	// (the drainer's wake-up signal). It must not block.
 	OnEnqueued func()
+	// DisableOutbox, when true, skips inserting into agent_lifecycle_outbox
+	// while still deriving events and enqueuing them into the analytics export
+	// durable queue when AnalyticsExportEnabled reports true. Used when
+	// tokenomics.analytics_export is enabled without a Cloud Logging sink so
+	// undrained outbox rows are never written.
+	DisableOutbox bool
+	// AnalyticsExportEnabled, when non-nil and returning true, causes every
+	// built LifecycleEvent to also be enqueued into durable_queue_items
+	// (kind analytics.lifecycle_export, dedup_key = event_id) in the same
+	// transaction as the outbox write.
+	AnalyticsExportEnabled func() bool
 }
 
 // Observer implements store.AgentWriteObserver: inside the writer's
@@ -204,6 +215,7 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 	}
 	observed := o.cfg.Now()
 	rows := make([]store.LifecycleOutboxRow, 0, len(plan.Events))
+	rowProjectIDs := make([]string, 0, len(plan.Events))
 	transitions := make([]string, 0, len(plan.Events))
 	var resyncCauses []string
 	for _, p := range plan.Events {
@@ -252,6 +264,7 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 			CreatedAt:          observed,
 			NextAttemptAt:      observed,
 		})
+		rowProjectIDs = append(rowProjectIDs, rs.row.ProjectID)
 		transitions = append(transitions, p.Transition)
 		if p.Transition == telemetrycontract.TransitionResynced {
 			resyncCauses = append(resyncCauses, p.Cause)
@@ -314,8 +327,26 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 	}
 
 	if len(rows) > 0 {
-		if err := tx.InsertLifecycleOutbox(ctx, rows); err != nil {
-			return fmt.Errorf("insert lifecycle outbox: %w", err)
+		if !o.cfg.DisableOutbox {
+			if err := tx.InsertLifecycleOutbox(ctx, rows); err != nil {
+				return fmt.Errorf("insert lifecycle outbox: %w", err)
+			}
+		}
+		if o.cfg.AnalyticsExportEnabled != nil && o.cfg.AnalyticsExportEnabled() {
+			for i, r := range rows {
+				_, err := tx.EnqueueDurableItem(ctx, store.DurableQueueRow{
+					Kind:          store.DurableQueueKindAnalyticsLifecycleExport,
+					DedupKey:      r.EventID,
+					ProjectID:     rowProjectIDs[i],
+					Payload:       r.Payload,
+					CreatedAt:     r.CreatedAt,
+					NotBefore:     r.CreatedAt,
+					NextAttemptAt: r.CreatedAt,
+				})
+				if err != nil && !errors.Is(err, store.ErrDuplicate) {
+					return fmt.Errorf("enqueue lifecycle analytics export: %w", err)
+				}
+			}
 		}
 	}
 	if reason := att.StaleReason; reason != "" {
@@ -356,7 +387,7 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 			for _, c := range resyncCauses {
 				counters.Resync(c)
 			}
-			if wake != nil && len(rows) > 0 {
+			if wake != nil && len(rows) > 0 && !o.cfg.DisableOutbox {
 				wake()
 			}
 		})

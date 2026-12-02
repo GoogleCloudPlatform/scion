@@ -103,6 +103,10 @@ func (m *minimalWriteTx) InsertLifecycleOutbox(_ context.Context, rows []store.L
 	return nil
 }
 
+func (m *minimalWriteTx) EnqueueDurableItem(_ context.Context, _ store.DurableQueueRow) (int64, error) {
+	return 0, nil
+}
+
 func (m *minimalWriteTx) AfterCommit(f func()) { f() }
 
 type derivedRunExpectation struct {

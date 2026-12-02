@@ -71,6 +71,9 @@ type lifecycleEventsRuntime struct {
 	backlogOnly bool
 	// started: startLifecycleEvents ran and stopLifecycleEvents has not.
 	started bool
+	// exportOnly: observer is installed without a Cloud Logging sink because
+	// tokenomics.analytics_export is enabled (outbox writes are skipped).
+	exportOnly bool
 	// testInstalled: the observer was installed by the test hook, so the
 	// experiment reconcile leaves it alone.
 	testInstalled bool
@@ -123,35 +126,43 @@ func (s *Server) lifecycleObserverState(enabled bool) string {
 // reads as zero activity). rt.mu is held. It returns the resulting state.
 func (s *Server) installObserverLocked(ls lifecycleEventStore) (string, error) {
 	rt := &s.lifecycleEvents
+	wantExport := s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
 	state := s.lifecycleObserverState(true)
-	if state == telemetryemit.ObserverStateEnabled && rt.sink == nil {
-		// Without a sink no drainer runs, so nothing would deliver or trim
-		// the outbox (max_rows/max_age): refuse rather than grow it.
+	if state == telemetryemit.ObserverStateEnabled && rt.sink == nil && !wantExport {
+		// Without a sink (and without analytics export enabled) no drainer
+		// runs, so nothing would deliver or trim the outbox (max_rows/max_age):
+		// refuse rather than grow it.
 		state = telemetryemit.ObserverStateDisabledNoSink
 	}
+	exportOnly := rt.sink == nil && wantExport
 	switch state {
 	case telemetryemit.ObserverStateEnabled:
 		obs, err := lifecycleevents.NewObserver(lifecycleevents.ObserverConfig{
-			HubID:         s.HubID(),
-			ProducerBuild: version.Short(),
-			Counters:      rt.countersOrNop(),
-			Logger:        logging.Subsystem("hub.lifecycle-events"),
-			OnEnqueued:    s.wakeLifecycleDrainer,
+			HubID:                  s.HubID(),
+			ProducerBuild:          version.Short(),
+			Counters:               rt.countersOrNop(),
+			Logger:                 logging.Subsystem("hub.lifecycle-events"),
+			OnEnqueued:             s.wakeLifecycleDrainer,
+			DisableOutbox:          exportOnly,
+			AnalyticsExportEnabled: func() bool { return s.experimentEnabled(experiments.TokenomicsAnalyticsExport) },
 		})
 		if err != nil {
 			return "", err
 		}
+		rt.exportOnly = exportOnly
 		ls.SetAgentWriteObserver(obs)
 	case telemetryemit.ObserverStateDisabledNoSink:
 		if state != rt.state { // change-only: every settings apply re-runs this
 			slog.Warn("hub.lifecycle_events has no sink configured; lifecycle observer not installed")
 		}
+		rt.exportOnly = false
 		ls.SetAgentWriteObserver(nil)
 	default:
 		if state != rt.state {
 			slog.Warn("hub.lifecycle_events requires a pinned hub ID; lifecycle observer not installed",
 				"hub_id", s.HubID(), "hub_id_source", s.config.HubIDSource, "state", state)
 		}
+		rt.exportOnly = false
 		ls.SetAgentWriteObserver(nil)
 	}
 	s.setLifecycleStateLocked(state)
@@ -234,18 +245,22 @@ func (s *Server) reconcileLocked(ctx context.Context, ls lifecycleEventStore) {
 	rt := &s.lifecycleEvents
 	ctx = s.lifecycleContext(ctx)
 	want := s.experimentEnabled(experiments.LifecycleEvents)
+	wantExport := s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
+	wantExportOnly := rt.sink == nil && wantExport
 	installed := ls.AgentWriteObserverInstalled()
 	switch {
 	case rt.testInstalled && installed:
 		// The test hook owns the observer.
-	case want && !installed:
+	case want && (!installed || rt.exportOnly != wantExportOnly || (rt.sink == nil && !wantExport)):
 		if _, err := s.installObserverLocked(ls); err != nil {
 			slog.Warn("hub.lifecycle_events: observer not installed", "error", err)
 		}
 	case !want && installed:
+		rt.exportOnly = false
 		ls.SetAgentWriteObserver(nil)
 		s.setLifecycleStateLocked(telemetryemit.ObserverStateDisabledExperimentOff)
 	case !want:
+		rt.exportOnly = false
 		s.setLifecycleStateLocked(s.lifecycleObserverState(false))
 	case want && rt.state != telemetryemit.ObserverStateEnabled:
 		// Installed but refused earlier (cannot happen today); re-check.
@@ -286,7 +301,11 @@ func (s *Server) ensureDrainerLocked(ctx context.Context, ls lifecycleEventStore
 		}
 	}
 	if rt.sink == nil {
-		slog.Warn("lifecycle events: no sink configured; outbox rows are kept and not delivered")
+		if !rt.exportOnly {
+			slog.Warn("lifecycle events: no sink configured; outbox rows are kept and not delivered")
+		} else if has, err := ls.LifecycleOutboxHasRows(ctx); err == nil && has {
+			slog.Warn("lifecycle events: no sink configured; backlog outbox rows are kept and not delivered")
+		}
 		rt.countersOrNop().DrainerState(telemetryemit.DrainerStateIdleDisabled)
 		return
 	}

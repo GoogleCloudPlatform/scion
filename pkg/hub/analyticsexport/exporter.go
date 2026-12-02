@@ -138,6 +138,15 @@ type LastExportTimeProvider interface {
 	LastExportAt(ctx context.Context) (*time.Time, error)
 }
 
+// Maintainer is an optional interface a Stream may implement for periodic
+// housekeeping (such as trimming bounded durable queues). RunTick invokes
+// Maintain once per tick regardless of whether the stream exported, skipped,
+// or failed, so queue bounds are enforced even while object storage writes
+// are failing.
+type Maintainer interface {
+	Maintain(ctx context.Context, now time.Time) error
+}
+
 // StreamRunReport summarizes one stream's outcome during a RunTick call.
 type StreamRunReport struct {
 	Stream          string
@@ -289,6 +298,7 @@ func (e *Exporter) RunTick(ctx context.Context, cfg Config) RunReport {
 func (e *Exporter) runStream(ctx context.Context, stream Stream, now time.Time, cfg Config) StreamRunReport {
 	name := stream.Name()
 	sr := StreamRunReport{Stream: name}
+	defer e.runMaintain(ctx, stream, now)
 
 	// At steady state, honor TickInterval (minus a small tolerance so a
 	// whole-minute scheduler landing a few ms early keeps ~12 objects/hour).
@@ -471,6 +481,23 @@ func (e *Exporter) observeLag(ctx context.Context, stream Stream, now time.Time,
 	}
 	sr.Lag = lag
 	e.metrics.recordLag(ctx, stream.Name(), lag)
+}
+
+func (e *Exporter) runMaintain(ctx context.Context, stream Stream, now time.Time) {
+	m, ok := stream.(Maintainer)
+	if !ok {
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < finalizeTimeout {
+		return
+	}
+	if err := m.Maintain(ctx, now); err != nil {
+		e.metrics.recordFailure(ctx, stream.Name(), StageTrim)
+		e.logger.Warn("analytics export: stream maintenance failed", "stream", stream.Name(), "error", err)
+	}
 }
 
 func (e *Exporter) isCatchingUp(name string) bool {

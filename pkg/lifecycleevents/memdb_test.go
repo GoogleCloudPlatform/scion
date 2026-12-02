@@ -30,29 +30,41 @@ import (
 // commit, and holds the database lock from begin to commit (like the row
 // locks the real writers take), so concurrent writers serialize.
 type memDB struct {
-	mu      sync.Mutex // held by an open memTx
-	stateMu sync.Mutex // guards the fields below for outbox-store calls
-	cursors map[string]store.LifecycleCursor
-	outbox  map[int64]store.LifecycleOutboxRow
-	nextSeq int64
+	mu           sync.Mutex // held by an open memTx
+	stateMu      sync.Mutex // guards the fields below for outbox-store calls
+	cursors      map[string]store.LifecycleCursor
+	outbox       map[int64]store.LifecycleOutboxRow
+	nextSeq      int64
+	queue        map[int64]store.DurableQueueRow
+	queueDedup   map[string]bool
+	nextQueueSeq int64
 	// agents is the set of live agent rows, for the orphan sweep.
 	agents map[string]bool
 
 	// Fault injection.
 	failInsert   error
+	failQueue    error
 	failComplete error
 }
 
 func newMemDB() *memDB {
-	return &memDB{cursors: map[string]store.LifecycleCursor{}, outbox: map[int64]store.LifecycleOutboxRow{}, agents: map[string]bool{}}
+	return &memDB{
+		cursors:    map[string]store.LifecycleCursor{},
+		outbox:     map[int64]store.LifecycleOutboxRow{},
+		queue:      map[int64]store.DurableQueueRow{},
+		queueDedup: map[string]bool{},
+		agents:     map[string]bool{},
+	}
 }
 
 type memTx struct {
-	db       *memDB
-	cursors  map[string]store.LifecycleCursor
-	inserted []store.LifecycleOutboxRow
-	hooks    []func()
-	done     bool
+	db            *memDB
+	cursors       map[string]store.LifecycleCursor
+	inserted      []store.LifecycleOutboxRow
+	queued        []store.DurableQueueRow
+	queuedDedupTx map[string]bool
+	hooks         []func()
+	done          bool
 }
 
 func (db *memDB) begin() *memTx {
@@ -63,7 +75,7 @@ func (db *memDB) begin() *memTx {
 		cp[k] = v
 	}
 	db.stateMu.Unlock()
-	return &memTx{db: db, cursors: cp}
+	return &memTx{db: db, cursors: cp, queuedDedupTx: map[string]bool{}}
 }
 
 func (t *memTx) commit() {
@@ -77,6 +89,12 @@ func (t *memTx) commit() {
 		t.db.nextSeq++
 		r.Seq = t.db.nextSeq
 		t.db.outbox[r.Seq] = r
+	}
+	for _, q := range t.queued {
+		t.db.nextQueueSeq++
+		q.Seq = t.db.nextQueueSeq
+		t.db.queue[q.Seq] = q
+		t.db.queueDedup[q.Kind+"\x00"+q.DedupKey] = true
 	}
 	t.db.stateMu.Unlock()
 	t.db.mu.Unlock()
@@ -162,6 +180,23 @@ func (t *memTx) InsertLifecycleOutbox(ctx context.Context, rows []store.Lifecycl
 		t.inserted = append(t.inserted, r)
 	}
 	return nil
+}
+
+func (t *memTx) EnqueueDurableItem(ctx context.Context, row store.DurableQueueRow) (int64, error) {
+	if t.db.failQueue != nil {
+		return 0, t.db.failQueue
+	}
+	key := row.Kind + "\x00" + row.DedupKey
+	t.db.stateMu.Lock()
+	exists := t.db.queueDedup[key]
+	t.db.stateMu.Unlock()
+	if exists || t.queuedDedupTx[key] {
+		return 0, store.ErrDuplicate
+	}
+	t.queuedDedupTx[key] = true
+	row.Payload = append([]byte(nil), row.Payload...)
+	t.queued = append(t.queued, row)
+	return int64(len(t.queued)), nil
 }
 
 func (t *memTx) AfterCommit(f func()) { t.hooks = append(t.hooks, f) }

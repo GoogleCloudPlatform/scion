@@ -26,6 +26,11 @@ const (
 	MaxDurableQueueDedupKeyLen    = 256
 	MaxDurableQueueLastErrorBytes = 256
 	MaxDurableQueueNudgeKeys      = 1000
+
+	// DurableQueueKindAnalyticsLifecycleExport is the durable_queue_items kind
+	// carrying serialized telemetrycontract.LifecycleEvent payloads for the Hub
+	// analytics export lifecycle_events stream (Tokenomics P8.1).
+	DurableQueueKindAnalyticsLifecycleExport = "analytics.lifecycle_export"
 )
 
 // ErrDuplicate is returned by EnqueueDurableItem (and durablequeue.Queue.Enqueue)
@@ -220,4 +225,13 @@ type DurableQueueFairClaimResult struct {
 // Implemented by entadapter.CompositeStore and entadapter.DurableQueueStore.
 type DurableQueueFairClaimer interface {
 	ClaimDurableItemsFair(ctx context.Context, kind, owner, afterProjectID string, now, leaseUntil time.Time, limit, maxPermanent int) (DurableQueueFairClaimResult, error)
+}
+
+// DurableQueueBatchCompleter completes or fails multiple leased items in
+// bounded batched statements so large export batches finalize well within
+// detached ack/release timeouts. Implemented by entadapter.CompositeStore and
+// entadapter.DurableQueueStore.
+type DurableQueueBatchCompleter interface {
+	CompleteDurableItemsBatch(ctx context.Context, seqs []int64, owner string) (int, error)
+	FailDurableItemsBatch(ctx context.Context, seqs []int64, owner string, f DurableQueueFailure) (int, error)
 }

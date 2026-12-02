@@ -380,6 +380,14 @@ func (l *lifecycleTx) InsertLifecycleOutbox(ctx context.Context, rows []store.Li
 	return mapError(err)
 }
 
+// EnqueueDurableItem implements store.LifecycleTx, inserting row into
+// durable_queue_items within the same transaction as the agent write and
+// lifecycle outbox insert.
+func (l *lifecycleTx) EnqueueDurableItem(ctx context.Context, row store.DurableQueueRow) (int64, error) {
+	dq := &DurableQueueStore{client: l.client, inTx: true}
+	return dq.EnqueueDurableItem(ctx, dq, row)
+}
+
 // AfterCommit implements store.LifecycleTx: f runs after the writer's
 // transaction commits, and never if it rolls back. Every observed writer
 // passes its transaction; with none (a store copy built without one) f
