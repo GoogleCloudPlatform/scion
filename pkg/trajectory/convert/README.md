@@ -69,7 +69,7 @@ Build your converter on `pkg/trajectory/convert/kit` so all Track 2 output
 invariants hold by construction:
 
 - **Sort inputs deterministically**: `files := kit.SortFiles(in.Files)`.
-- **Single emit choke point**: create `em, err := kit.NewEmitter(kit.Config{Harness, ParserVersion, AgentName, Sessions, ShapeGateRequestID}, emit)` and emit every record via `em.EmitStep`, `em.EmitUsage`, and `em.EmitAllSessionMeta`. `Emitter` enforces on the encoded wire form:
+- **Single emit choke point**: create `em, err := kit.NewEmitter(kit.Config{Harness, ParserVersion, AgentName, WorkDir: in.WorkDir, Sessions, ShapeGateRequestID}, emit)` and emit every record via `em.EmitStep`, `em.EmitUsage`, and `em.EmitAllSessionMeta`. `Emitter` enforces on the encoded wire form:
   - every encoded JSONL envelope `<= telemetrycontract.MaxNormalizerLineBytes` (1 MiB) in O(fields);
   - Per-byte UTF-8 sanitization (replacing each invalid byte individually with `U+FFFD`, matching Go `encoding/json` marshal/unmarshal wire semantics) on `session_id`, `dedupe_key`, degraded `session_meta.native_relative_path`, and `ShapeGateRequestID` output so invalid UTF-8 bytes cannot create wire duplicates, over-merge keys differing only in invalid-byte run length, or fail path validation (`CapIdentifier` does not rewrite UTF-8 on non-key fields). **Note on Go `json.Marshal` and invalid UTF-8:** Go's `encoding/json` escapes each invalid UTF-8 byte as the 6-byte sequence `\ufffd` (which decodes to 3-byte `U+FFFD`), differently from a literal `U+FFFD` rune; raw `len(s)` checks therefore understate wire length by up to 6× (3× after decoding). All length and validity checks must run on the sanitized or encoded wire form, never on raw input bytes;
   - every emitted line (normal, degraded, and minimal fallback) passes `ValidateUsageRecordLine`, `ValidateSessionMetaLine`, or `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` before writing;
@@ -103,8 +103,9 @@ Every converter PR must include:
    hostile inputs (asserts no error/panic, `<= 1 MiB` lines, L1 + ATIF schema
    validity, unique `dedupe_key`, one `session_meta` per session, `session_id <= 256`
    bytes, production `convert.SeekableLineTracker` wrapping, non-seekable
-   `io.Reader` handling — plus `ConformanceOptions.MakeLargeInput` for streams
-   larger than in-memory buffers — `WorkDir`-independent output, and
+   `io.Reader` handling — converters with any in-memory non-seekable buffer
+   must supply `ConformanceOptions.MakeLargeInput` to exercise streams larger
+   than that buffer — `WorkDir`-independent output, and
    byte-identical output over `>= 20` repeated conversions in one process).
 3. **Fuzz target (`Fuzz<Harness>Converter`)**: call
    `kittest.CheckFuzzInvariants(t, New(), makeInput)` over raw bytes and

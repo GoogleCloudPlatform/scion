@@ -1346,21 +1346,51 @@ func stripWorkDirPaths(msg, workDir string) string {
 		return candidates[i] < candidates[j]
 	})
 
-	out := msg
-	for _, c := range candidates {
-		for {
-			idx := strings.Index(out, c)
-			if idx < 0 {
+	var b strings.Builder
+	b.Grow(len(msg))
+	i := 0
+	for i < len(msg) {
+		// Preserve existing placeholders verbatim so repeated calls are
+		// idempotent even when workDir is a substring of "<workdir>".
+		if strings.HasPrefix(msg[i:], "<workdir>") {
+			b.WriteString("<workdir>")
+			i += len("<workdir>")
+			continue
+		}
+		if strings.HasPrefix(msg[i:], "<path>") {
+			b.WriteString("<path>")
+			i += len("<path>")
+			continue
+		}
+		if i == 0 || isPathBoundary(msg[i-1]) {
+			matched := false
+			for _, c := range candidates {
+				if !strings.HasPrefix(msg[i:], c) {
+					continue
+				}
+				after := i + len(c)
+				last := c[len(c)-1]
+				endsWithSep := last == '/' || last == '\\'
+				if !endsWithSep && after < len(msg) && msg[after] != '/' && msg[after] != '\\' && isPathTokenChar(msg[after]) {
+					continue
+				}
+				end := after
+				for end < len(msg) && isPathTokenChar(msg[end]) {
+					end++
+				}
+				b.WriteString("<workdir>")
+				i = end
+				matched = true
 				break
 			}
-			end := idx + len(c)
-			for end < len(out) && isPathTokenChar(out[end]) {
-				end++
+			if matched {
+				continue
 			}
-			out = out[:idx] + "<workdir>" + out[end:]
 		}
+		b.WriteByte(msg[i])
+		i++
 	}
-	return out
+	return b.String()
 }
 
 func stripAbsolutePaths(s string) string {

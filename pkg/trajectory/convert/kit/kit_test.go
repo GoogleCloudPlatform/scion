@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -1169,12 +1170,64 @@ func TestSanitizeParseError(t *testing.T) {
 			workDir: "/tmp/wd",
 			want:    "line 5: invalid character '/' looking for beginning of value",
 		},
+		{
+			name:    "relative_workdir_substring_of_placeholder_leaves_word_intact",
+			msg:     "read x: is a directory",
+			workDir: "dir",
+			want:    "read x: is a directory",
+		},
+		{
+			name:    "relative_workdir_substring_of_placeholder_replaces_path_without_looping",
+			msg:     "open work/a: denied",
+			workDir: "work",
+			want:    "open <workdir>: denied",
+		},
+		{
+			name:    "relative_workdir_unanchored_substring_preserved",
+			msg:     "network unreachable",
+			workDir: "work",
+			want:    "network unreachable",
+		},
+		{
+			name:    "relative_workdir_exact_placeholder_name_replaces_and_is_idempotent",
+			msg:     "open workdir/a: denied",
+			workDir: "workdir",
+			want:    "open <workdir>: denied",
+		},
+		{
+			name:    "relative_workdir_multiple_occurrences",
+			msg:     "copy work/a to work/b: failed",
+			workDir: "work",
+			want:    "copy <workdir> to <workdir>: failed",
+		},
+		{
+			name:    "workdir_prefix_does_not_match_sibling_dir_name",
+			msg:     "open /tmp/wd-other/a.db: denied",
+			workDir: "/tmp/wd",
+			want:    "open <path>: denied",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := kit.SanitizeParseError(tc.msg, tc.workDir)
-			if got != tc.want {
-				t.Fatalf("SanitizeParseError(%q, %q) = %q, want %q", tc.msg, tc.workDir, got, tc.want)
+			done := make(chan string, 1)
+			go func() {
+				first := kit.SanitizeParseError(tc.msg, tc.workDir)
+				// Also assert idempotency: a second pass (e.g. EmitAllSessionMeta
+				// followed by EmitRecord) must never nest placeholders or loop.
+				second := kit.SanitizeParseError(first, tc.workDir)
+				if second != first {
+					done <- fmt.Sprintf("NOT_IDEMPOTENT: first=%q second=%q", first, second)
+					return
+				}
+				done <- first
+			}()
+			select {
+			case got := <-done:
+				if got != tc.want {
+					t.Fatalf("SanitizeParseError(%q, %q) = %q, want %q", tc.msg, tc.workDir, got, tc.want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("SanitizeParseError(%q, %q) timed out (possible infinite loop)", tc.msg, tc.workDir)
 			}
 		})
 	}

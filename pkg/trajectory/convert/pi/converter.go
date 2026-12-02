@@ -265,8 +265,10 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 // seekable readers; bounded by maxNonSeekableBufferBytes for non-seekable
 // readers, which are usage-only beyond that size) to extract its session
 // header id, falling back to deriveSessionIDFromPath. Seekable readers are
-// rewound to their original offset; non-seekable readers have only the peeked
-// bytes prepended via io.MultiReader so no full-file buffer is retained.
+// rewound to their original offset; non-seekable readers retain up to
+// maxNonSeekableBufferBytes+1 (4 MiB) of peeked prefix per file via
+// io.MultiReader until that path group is processed (production inputs are
+// seekable via OpenSpooledFile).
 func peekFileSessionID(ctx context.Context, f *convert.File) (string, error) {
 	fallback := deriveSessionIDFromPath(f.NativeRelativePath)
 

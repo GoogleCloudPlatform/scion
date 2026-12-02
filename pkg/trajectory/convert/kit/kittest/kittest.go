@@ -42,8 +42,8 @@ import (
 const MinDeterminismRuns = 20
 
 // DefaultLargeNonSeekableMinBytes is the default minimum byte size (5 MiB) for
-// ConformanceOptions.MakeLargeInput, exceeding in-memory non-seekable buffers
-// such as pi's 4 MiB cap.
+// ConformanceOptions.MakeLargeInput, exceeding typical in-memory non-seekable
+// buffers (e.g. 4 MiB).
 const DefaultLargeNonSeekableMinBytes int64 = 5 << 20
 
 // ConformanceOptions configures CheckConformance,
