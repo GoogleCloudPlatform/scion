@@ -36,6 +36,7 @@ import {
 } from '../../utils/membership-events.js';
 import {
   PROJECT_SSH_KEY_FLAG,
+  SCM_MULTI_PROVIDER_FLAG,
   resetServerFlagStateForTests,
   setFeatureFlag,
 } from '../../utils/feature-flags.js';
@@ -1464,5 +1465,43 @@ describe('SSH remote hint (git.project_ssh_key)', () => {
     await setValue(el, '#mode', 'git', 'sl-change');
     await setValue(el, '#gitRemote', 'git@github.com:org/repo.git', 'sl-input');
     expect(q(el, '[data-testid="ssh-remote-hint"]')).toBeNull();
+  });
+
+  it('shows provider-neutral remote hints and provider-aware token guidance when scm.multi_provider is enabled', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const { el } = await createForm({});
+    element = el;
+
+    await setValue(el, '#mode', 'git', 'sl-change');
+
+    const remoteInput = q(el, '#gitRemote');
+    expect(remoteInput?.getAttribute('placeholder')).toBe('https://host/org/repo.git');
+    expect(remoteInput?.querySelector('sl-icon[slot="prefix"]')?.getAttribute('name')).toBe('git');
+
+    // Entering a GitLab remote updates the icon and replaces the GitHub Token field with provider guidance.
+    await setValue(el, '#gitRemote', 'https://gitlab.com/grp/sub/repo.git', 'sl-input');
+    expect(remoteInput?.querySelector('sl-icon[slot="prefix"]')?.getAttribute('name')).toBe(
+      'gitlab'
+    );
+    expect(q(el, '#githubToken')).toBeNull();
+    const providerHint = text(q(el, '[data-testid="scm-provider-token-hint"]'));
+    expect(providerHint).toContain('GitLab');
+    expect(providerHint).toContain('GITLAB_TOKEN');
+    expect(providerHint).toContain('Project Settings → Git access');
+
+    // Switching back to GitHub restores the GitHub icon and GitHub Token input.
+    await setValue(el, '#gitRemote', 'https://github.com/acme/repo.git', 'sl-input');
+    expect(remoteInput?.querySelector('sl-icon[slot="prefix"]')?.getAttribute('name')).toBe(
+      'github'
+    );
+    expect(q(el, '#githubToken')).not.toBeNull();
+    expect(q(el, '[data-testid="scm-provider-token-hint"]')).toBeNull();
+
+    // Turning the flag off restores GitHub-only placeholder.
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+    await el.updateComplete;
+    expect(q(el, '#gitRemote')?.getAttribute('placeholder')).toBe(
+      'https://github.com/org/repo.git'
+    );
   });
 });

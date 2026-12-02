@@ -36,6 +36,13 @@ import {
   isEmptyPerAgentWorkspace,
   isWorktreeWorkspace,
 } from '../../shared/types.js';
+import {
+  parseScmRemote,
+  scmRepoDisplayPath,
+  scmRepoWebUrl,
+  type ScmProvider,
+} from '../../shared/scm.js';
+import { FEATURE_FLAGS_CHANGED_EVENT, scmMultiProviderEnabled } from '../../utils/feature-flags.js';
 
 @customElement('scion-git-remote-display')
 export class ScionGitRemoteDisplay extends LitElement {
@@ -77,15 +84,58 @@ export class ScionGitRemoteDisplay extends LitElement {
     }
   `;
 
+  private boundOnFeatureFlagsChanged = (): void => {
+    this.requestUpdate();
+  };
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    }
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    }
+  }
+
+  static remoteLink(
+    remote: string
+  ): { url: string; display: string; provider: ScmProvider } | null {
+    const trimmed = remote.trim();
+    if (!trimmed) return null;
+
+    let parsed = parseScmRemote(trimmed);
+    // Support bare host/path strings (e.g. "github.com/org/repo" or "gitlab.com/grp/repo")
+    if (
+      !parsed.ok &&
+      parsed.error === 'invalid_remote' &&
+      !trimmed.includes('://') &&
+      !trimmed.includes(':')
+    ) {
+      parsed = parseScmRemote(`https://${trimmed}`);
+    }
+    if (!parsed.ok || !parsed.repo.provider) return null;
+    if (!scmMultiProviderEnabled() && parsed.repo.provider !== 'github') {
+      return null;
+    }
+
+    const url = scmRepoWebUrl(parsed.repo);
+    if (!url) return null;
+    return {
+      url,
+      display: scmRepoDisplayPath(parsed.repo),
+      provider: parsed.repo.provider,
+    };
+  }
+
   static gitHubLink(remote: string): { url: string; display: string } | null {
-    const sshMatch = remote.match(/^git@github\.com:(.+?)(?:\.git)?$/);
-    if (sshMatch)
-      return { url: `https://github.com/${sshMatch[1]}`, display: `github.com/${sshMatch[1]}` };
-    const httpsMatch = remote.match(/^https?:\/\/(github\.com\/.+?)(?:\.git)?$/);
-    if (httpsMatch) return { url: `https://${httpsMatch[1]}`, display: httpsMatch[1] };
-    const bareMatch = remote.match(/^(github\.com\/.+?)(?:\.git)?$/);
-    if (bareMatch) return { url: `https://${bareMatch[1]}`, display: bareMatch[1] };
-    return null;
+    const link = ScionGitRemoteDisplay.remoteLink(remote);
+    if (!link || link.provider !== 'github') return null;
+    return { url: link.url, display: link.display };
   }
 
   private handleLinkClick(e: Event) {
@@ -104,14 +154,14 @@ export class ScionGitRemoteDisplay extends LitElement {
         : 'Hub-managed workspace'}`;
     }
 
-    const ghLink = ScionGitRemoteDisplay.gitHubLink(project.gitRemote);
-    const urlContent = ghLink
+    const remoteLink = ScionGitRemoteDisplay.remoteLink(project.gitRemote);
+    const urlContent = remoteLink
       ? html`<a
-          href="${ghLink.url}"
+          href="${remoteLink.url}"
           target="_blank"
           rel="noopener noreferrer"
           @click=${this.handleLinkClick}
-          >${ghLink.display}</a
+          >${remoteLink.display}</a
         >`
       : project.gitRemote;
 
@@ -129,8 +179,9 @@ export class ScionGitRemoteDisplay extends LitElement {
             ><sl-icon name="folder-fill" class="decorator-icon"></sl-icon
           ></sl-tooltip>`;
 
+    const isGitHubRemote = !remoteLink || remoteLink.provider === 'github';
     const githubIcon =
-      project.githubInstallationId != null
+      project.githubInstallationId != null && isGitHubRemote
         ? html`<sl-tooltip content="GitHub App installed"
             ><sl-icon name="github" class="decorator-icon"></sl-icon
           ></sl-tooltip>`

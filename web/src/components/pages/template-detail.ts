@@ -27,8 +27,8 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type { PageData, Template } from '../../shared/types.js';
 import { can } from '../../shared/types.js';
 import {
+  commitTreeUrl,
   describeSourceUrl,
-  githubCommitTreeUrl,
   isTemplateSourceRefreshable,
 } from '../../shared/source-url.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -490,7 +490,7 @@ export class ScionPageTemplateDetail extends LitElement {
     sourceCommit: string | undefined
   ): unknown {
     if (sourceCommit) {
-      const href = githubCommitTreeUrl(sourceUrl, sourceCommit) ?? '';
+      const href = commitTreeUrl(sourceUrl, sourceCommit) ?? '';
       return html`<span class="hash-meta source-commit-meta"
         >Source commit:
         <scion-hash-display

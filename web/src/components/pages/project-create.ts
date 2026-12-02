@@ -39,7 +39,12 @@ import {
   trimRemote,
   validateGitRemote,
 } from '../../client/git-remote.js';
-import { FEATURE_FLAGS_CHANGED_EVENT, projectSshKeyEnabled } from '../../utils/feature-flags.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  projectSshKeyEnabled,
+  scmMultiProviderEnabled,
+} from '../../utils/feature-flags.js';
+import { detectScmProvider, scmProviderIcon } from '../../shared/scm.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
 import { current, projectsRoot } from '../../client/crumbs.js';
 import type { Capabilities, PageData } from '../../shared/types.js';
@@ -1588,11 +1593,11 @@ export class ScionPageProjectCreate extends LitElement {
         ${active
           ? html`<div class="warn-note">
               <sl-icon name="exclamation-triangle"></sl-icon>
-              <span
-                >Private repository? The template's GitHub token is a secret and is not copied —
-                make sure the GitHub App can reach this repo, or add a token in project settings
-                after creation.</span
-              >
+              <span>
+                ${scmMultiProviderEnabled()
+                  ? "Private repository? The template's git token is a secret and is not copied — add a token or configure git access in project settings after creation."
+                  : "Private repository? The template's GitHub token is a secret and is not copied — make sure the GitHub App can reach this repo, or add a token in project settings after creation."}
+              </span>
             </div>`
           : nothing}
         ${this.renderSSHRemoteHint(this.templateGitRemote, templateGitWorkspaceMode(t), true)}
@@ -1692,56 +1697,91 @@ export class ScionPageProjectCreate extends LitElement {
       </div>
 
       ${this.mode === 'git'
-        ? html`
-            <div class="form-field">
-              <label for="gitRemote">Git Remote URL</label>
-              <sl-input
-                id="gitRemote"
-                placeholder="https://github.com/org/repo.git"
-                .value=${this.gitRemote}
-                @sl-input=${(e: Event) => this.onGitRemoteInput(e)}
-                required
-              ></sl-input>
-              <div class="hint">HTTPS or SSH URL of the git repository.</div>
-            </div>
-
-            ${this.renderSSHRemoteHint(this.gitRemote, this.gitWorkspaceMode, false)}
-            ${this.githubAppUrl
-              ? html`
-                  <div class="github-app-hint">
-                    <sl-icon name="github"></sl-icon>
-                    <span
-                      >Ensure this repository is accessible via the
-                      <a href=${this.githubAppUrl} target="_blank" rel="noopener"
-                        >GitHub App
-                        <sl-icon
-                          name="box-arrow-up-right"
-                          style="font-size: 0.7em; vertical-align: middle;"
-                        ></sl-icon
-                      ></a>
-                    </span>
-                  </div>
-                `
-              : nothing}
-
-            <div class="form-field">
-              <label for="githubToken">GitHub Token</label>
-              <sl-input
-                id="githubToken"
-                type="password"
-                placeholder="Paste token here"
-                .value=${this.githubToken}
-                @sl-input=${(e: Event) => {
-                  this.githubToken = (e.target as HTMLElement & { value: string }).value;
-                }}
-                password-toggle
-              ></sl-input>
-              <div class="hint">
-                Optional. A personal access token for cloning private repositories. Saved as a
-                project secret.
+        ? (() => {
+            const multiProvider = scmMultiProviderEnabled();
+            const detectedProvider = multiProvider ? detectScmProvider(this.gitRemote) : null;
+            const isNonGitHubProvider =
+              detectedProvider !== null && detectedProvider.provider !== 'github';
+            return html`
+              <div class="form-field">
+                <label for="gitRemote">Git Remote URL</label>
+                <sl-input
+                  id="gitRemote"
+                  placeholder=${multiProvider
+                    ? 'https://host/org/repo.git'
+                    : 'https://github.com/org/repo.git'}
+                  .value=${this.gitRemote}
+                  @sl-input=${(e: Event) => this.onGitRemoteInput(e)}
+                  required
+                >
+                  ${multiProvider
+                    ? html`<sl-icon
+                        slot="prefix"
+                        name=${scmProviderIcon(detectedProvider?.provider)}
+                      ></sl-icon>`
+                    : nothing}
+                </sl-input>
+                <div class="hint">
+                  ${multiProvider
+                    ? 'HTTPS or SSH URL of the git repository (GitHub, GitLab, Azure DevOps, Bitbucket, or any git host).'
+                    : 'HTTPS or SSH URL of the git repository.'}
+                </div>
               </div>
-            </div>
 
+              ${this.renderSSHRemoteHint(this.gitRemote, this.gitWorkspaceMode, false)}
+              ${this.githubAppUrl && !isNonGitHubProvider
+                ? html`
+                    <div class="github-app-hint">
+                      <sl-icon name="github"></sl-icon>
+                      <span
+                        >Ensure this repository is accessible via the
+                        <a href=${this.githubAppUrl} target="_blank" rel="noopener"
+                          >GitHub App
+                          <sl-icon
+                            name="box-arrow-up-right"
+                            style="font-size: 0.7em; vertical-align: middle;"
+                          ></sl-icon
+                        ></a>
+                      </span>
+                    </div>
+                  `
+                : nothing}
+              ${isNonGitHubProvider
+                ? html`
+                    <div class="ssh-remote-hint" data-testid="scm-provider-token-hint">
+                      <sl-icon name="key"></sl-icon>
+                      <span>
+                        Private ${detectedProvider.displayName} repositories use a
+                        <code>${detectedProvider.defaultTokenEnv}</code> secret. After creating the
+                        project, open <strong>Project Settings → Git access</strong> to configure
+                        authentication.
+                      </span>
+                    </div>
+                  `
+                : html`
+                    <div class="form-field">
+                      <label for="githubToken">GitHub Token</label>
+                      <sl-input
+                        id="githubToken"
+                        type="password"
+                        placeholder="Paste token here"
+                        .value=${this.githubToken}
+                        @sl-input=${(e: Event) => {
+                          this.githubToken = (e.target as HTMLElement & { value: string }).value;
+                        }}
+                        password-toggle
+                      ></sl-input>
+                      <div class="hint">
+                        Optional. A personal access token for cloning private repositories. Saved as
+                        a project secret.
+                      </div>
+                    </div>
+                  `}
+            `;
+          })()
+        : nothing}
+      ${this.mode === 'git'
+        ? html`
             ${this.existingProjectsForRemote.length > 0
               ? html`
                   <div class="info-banner">
