@@ -125,8 +125,9 @@ func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
 	// Writer #2: MarkMessageDeletedAndClearDependents clears reactions and bumps rev atomically,
 	// while preserving webchat_reaction_event rows. ListMessageReactions still returns {rev, items: []}
 	// for msg1 (which has a rev row) while omitting never-reacted msg2.
-	_, err = env.stars.MarkMessageDeletedAndClearDependents(ctx, msg1, base.Add(time.Minute))
+	_, clearedRev, err := env.stars.MarkMessageDeletedAndClearDependents(ctx, msg1, base.Add(time.Minute))
 	require.NoError(t, err)
+	assert.Equal(t, int64(14), clearedRev, "MarkMessageDeletedAndClearDependents must return the bumped reaction rev")
 	afterDel, err := rs.ListMessageReactions(ctx, []string{msg1, msg2}, "user", "user-11")
 	require.NoError(t, err)
 	assert.NotContains(t, afterDel, msg2, "never-reacted message must remain omitted")
@@ -197,8 +198,9 @@ func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
 	env.insertDMMsg(t, dmMsgDel, dmKey, dmConvID, "deleted dm message", base.Add(time.Second))
 	env.insertRx(t, dmMsgLive, "👍", "user", dmUserID, "user:dm@test.com", dmKey, dmConvID, "", base)
 	env.insertRx(t, dmMsgDel, "🚀", "user", dmUserID, "user:dm@test.com", dmKey, dmConvID, "", base)
-	_, err = env.stars.MarkMessageDeletedAndClearDependents(ctx, dmMsgDel, base.Add(2*time.Second))
+	_, dmClearedRev, err := env.stars.MarkMessageDeletedAndClearDependents(ctx, dmMsgDel, base.Add(2*time.Second))
 	require.NoError(t, err)
+	assert.Equal(t, int64(1), dmClearedRev)
 
 	promotedTopicID := "promoted-rx-" + uuid.NewString()[:8]
 	promoted, err := env.wcs.PromoteDM(ctx, WebChatTopic{

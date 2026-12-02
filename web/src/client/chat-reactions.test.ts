@@ -406,4 +406,194 @@ describe('ChatReactionsStore', () => {
     expect(store.get('msg-1')).toBe(initial);
     expect(showToastMock).toHaveBeenCalledTimes(2);
   });
+
+  it('rejects equal-rev replays in reconcile() to preserve object identity', () => {
+    const store = new ChatReactionsStore();
+    const rev4: MessageReactions = {
+      rev: 4,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 1,
+          mine: true,
+          actors: [{ kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:00:00Z' }],
+        },
+      ],
+    };
+    expect(store.reconcile('msg-1', rev4)).toBe(true);
+    const ref = store.get('msg-1');
+
+    // Equal rev must be rejected and preserve object identity.
+    expect(store.reconcile('msg-1', { rev: 4, items: [] })).toBe(false);
+    expect(store.get('msg-1')).toBe(ref);
+
+    // Lower rev must also be rejected.
+    expect(store.reconcile('msg-1', { rev: 3, items: [] })).toBe(false);
+    expect(store.get('msg-1')).toBe(ref);
+
+    // Strictly higher rev replaces.
+    expect(store.reconcile('msg-1', { rev: 5, items: [] })).toBe(true);
+    expect(store.get('msg-1')).toEqual({ rev: 5, items: [] });
+  });
+
+  it('applyLiveEvent enforces strict rev > localRev and resolves mine per actor.id', () => {
+    const store = new ChatReactionsStore();
+    store.seedFromMessages([
+      {
+        id: 'msg-1',
+        reactions: {
+          rev: 2,
+          items: [
+            {
+              emoji: '👍',
+              name: '+1',
+              count: 1,
+              mine: true,
+              actors: [{ kind: 'user', id: 'me', name: 'Me', reactedAt: '2026-12-01T00:00:00Z' }],
+            },
+          ],
+        },
+      },
+    ]);
+    const refAt2 = store.get('msg-1');
+
+    // Out-of-order lower rev and same-rev replay are ignored; object identity preserved.
+    expect(
+      store.applyLiveEvent(
+        {
+          conversationKey: 'topic-1',
+          messageId: 'msg-1',
+          rev: 1,
+          op: 'add',
+          emoji: '❤️',
+          actor: { kind: 'user', id: 'other', name: 'Bob' },
+          reactions: { rev: 1, items: [] },
+        },
+        'me'
+      )
+    ).toBe(false);
+    expect(
+      store.applyLiveEvent(
+        {
+          conversationKey: 'topic-1',
+          messageId: 'msg-1',
+          rev: 2,
+          op: 'add',
+          emoji: '👍',
+          actor: { kind: 'user', id: 'me', name: 'Me' },
+          reactions: { rev: 2, items: [] },
+        },
+        'me'
+      )
+    ).toBe(false);
+    expect(store.get('msg-1')).toBe(refAt2);
+
+    // Another user adds ❤️ at rev 3: payload has no `mine`; local `mine: true` on 👍 is preserved,
+    // and ❤️ gets `mine: false`.
+    expect(
+      store.applyLiveEvent(
+        {
+          conversationKey: 'topic-1',
+          messageId: 'msg-1',
+          rev: 3,
+          op: 'add',
+          emoji: '❤️',
+          actor: { kind: 'user', id: 'other', name: 'Bob' },
+          reactions: {
+            rev: 3,
+            items: [
+              {
+                emoji: '👍',
+                name: '+1',
+                count: 1,
+                actors: [{ kind: 'user', id: 'me', name: 'Me', reactedAt: '2026-12-01T00:00:00Z' }],
+              },
+              {
+                emoji: '❤️',
+                name: 'heart',
+                count: 1,
+                actors: [
+                  { kind: 'user', id: 'other', name: 'Bob', reactedAt: '2026-12-01T00:00:01Z' },
+                ],
+              },
+            ],
+          },
+        },
+        'me'
+      )
+    ).toBe(true);
+    expect(store.get('msg-1')?.items.map((i) => ({ e: i.emoji, mine: i.mine }))).toEqual([
+      { e: '👍', mine: true },
+      { e: '❤️', mine: false },
+    ]);
+
+    // Self adds ❤️ from another tab at rev 4: actor.id === 'me' sets mine=true on ❤️,
+    // keeping mine=true on 👍.
+    expect(
+      store.applyLiveEvent(
+        {
+          conversationKey: 'topic-1',
+          messageId: 'msg-1',
+          rev: 4,
+          op: 'add',
+          emoji: '❤️',
+          actor: { kind: 'user', id: 'me', name: 'Me' },
+          reactions: {
+            rev: 4,
+            items: [
+              { emoji: '👍', name: '+1', count: 1, actors: [] },
+              { emoji: '❤️', name: 'heart', count: 2, actors: [] },
+            ],
+          },
+        },
+        'me'
+      )
+    ).toBe(true);
+    expect(store.get('msg-1')?.items.map((i) => ({ e: i.emoji, mine: i.mine }))).toEqual([
+      { e: '👍', mine: true },
+      { e: '❤️', mine: true },
+    ]);
+
+    // Self removes ❤️ from another tab at rev 5: actor.id === 'me' sets mine=false on ❤️.
+    expect(
+      store.applyLiveEvent(
+        {
+          conversationKey: 'topic-1',
+          messageId: 'msg-1',
+          rev: 5,
+          op: 'remove',
+          emoji: '❤️',
+          actor: { kind: 'user', id: 'me', name: 'Me' },
+          reactions: {
+            rev: 5,
+            items: [
+              { emoji: '👍', name: '+1', count: 1, actors: [] },
+              { emoji: '❤️', name: 'heart', count: 1, actors: [] },
+            ],
+          },
+        },
+        'me'
+      )
+    ).toBe(true);
+    expect(store.get('msg-1')?.items.map((i) => ({ e: i.emoji, mine: i.mine }))).toEqual([
+      { e: '👍', mine: true },
+      { e: '❤️', mine: false },
+    ]);
+
+    // Soft-delete op='clear' at rev 6 clears all chips.
+    expect(
+      store.applyLiveEvent(
+        {
+          conversationKey: 'topic-1',
+          messageId: 'msg-1',
+          rev: 6,
+          op: 'clear',
+          reactions: { rev: 6, items: [] },
+        },
+        'me'
+      )
+    ).toBe(true);
+    expect(store.get('msg-1')).toEqual({ rev: 6, items: [] });
+  });
 });

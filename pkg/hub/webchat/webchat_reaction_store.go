@@ -18,7 +18,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -40,7 +39,7 @@ const (
 	// ReactionSummaryActorCap is the maximum number of actors included per
 	// emoji in summary views (ListMessageReactions); GetMessageReactionDetail
 	// returns all actors.
-	ReactionSummaryActorCap = 10
+	ReactionSummaryActorCap = store.ReactionSummaryActorCap
 
 	// reactionQueryChunkSize keeps IN-list parameter counts well below SQLite's
 	// default bind limit.
@@ -104,112 +103,8 @@ func MessageReactionStoreFrom(wcs WebChatStore) MessageReactionStore {
 }
 
 // ---------------------------------------------------------------------------
-// Shared summary assembly
+// SQLite timestamp helper
 // ---------------------------------------------------------------------------
-
-type rawReactionRow struct {
-	MessageID string
-	Emoji     string
-	ActorKind string
-	ActorID   string
-	ActorRef  string
-	ReactedAt time.Time
-}
-
-// buildReactionSummaries groups raw reaction rows by message and emoji,
-// ordering emoji groups by their earliest reacted_at (tie-broken by glyph)
-// and actors within each group by reacted_at ascending. If actorCap > 0, each
-// group's Actors slice is capped at actorCap while Count remains the total.
-func buildReactionSummaries(rows []rawReactionRow, revs map[string]int64, actorCap int, viewerKind, viewerID string) map[string]store.MessageReactions {
-	type emojiBucket struct {
-		emoji   string
-		firstAt time.Time
-		mine    bool
-		actors  []store.ReactionActorView
-	}
-	byMsg := make(map[string]map[string]*emojiBucket)
-	for _, r := range rows {
-		m := byMsg[r.MessageID]
-		if m == nil {
-			m = make(map[string]*emojiBucket)
-			byMsg[r.MessageID] = m
-		}
-		b := m[r.Emoji]
-		if b == nil {
-			b = &emojiBucket{
-				emoji:   r.Emoji,
-				firstAt: r.ReactedAt,
-			}
-			m[r.Emoji] = b
-		} else if r.ReactedAt.Before(b.firstAt) {
-			b.firstAt = r.ReactedAt
-		}
-		if viewerKind != "" && viewerID != "" && r.ActorKind == viewerKind && r.ActorID == viewerID {
-			b.mine = true
-		}
-		b.actors = append(b.actors, store.ReactionActorView{
-			Kind:      r.ActorKind,
-			ID:        r.ActorID,
-			Name:      r.ActorRef,
-			ReactedAt: r.ReactedAt,
-		})
-	}
-
-	out := make(map[string]store.MessageReactions, len(byMsg))
-	for msgID, buckets := range byMsg {
-		ordered := make([]*emojiBucket, 0, len(buckets))
-		for _, b := range buckets {
-			sort.Slice(b.actors, func(i, j int) bool {
-				if !b.actors[i].ReactedAt.Equal(b.actors[j].ReactedAt) {
-					return b.actors[i].ReactedAt.Before(b.actors[j].ReactedAt)
-				}
-				if b.actors[i].Kind != b.actors[j].Kind {
-					return b.actors[i].Kind < b.actors[j].Kind
-				}
-				return b.actors[i].ID < b.actors[j].ID
-			})
-			ordered = append(ordered, b)
-		}
-		sort.Slice(ordered, func(i, j int) bool {
-			if !ordered[i].firstAt.Equal(ordered[j].firstAt) {
-				return ordered[i].firstAt.Before(ordered[j].firstAt)
-			}
-			return ordered[i].emoji < ordered[j].emoji
-		})
-
-		items := make([]store.ReactionSummary, 0, len(ordered))
-		for _, b := range ordered {
-			total := len(b.actors)
-			actors := b.actors
-			if actorCap > 0 && len(actors) > actorCap {
-				actors = actors[:actorCap]
-			}
-			items = append(items, store.ReactionSummary{
-				Emoji:  b.emoji,
-				Name:   ReactionEmojiName(b.emoji),
-				Count:  total,
-				Mine:   b.mine,
-				Actors: actors,
-			})
-		}
-		out[msgID] = store.MessageReactions{
-			Rev:   revs[msgID],
-			Items: items,
-		}
-	}
-	// Include any requested message that has a reaction rev row even when all
-	// reactions have since been removed, so clients holding a stale lower rev
-	// can converge to an empty list without dropping never-reacted omitempty.
-	for msgID, rev := range revs {
-		if _, exists := out[msgID]; !exists {
-			out[msgID] = store.MessageReactions{
-				Rev:   rev,
-				Items: []store.ReactionSummary{},
-			}
-		}
-	}
-	return out
-}
 
 func parseSQLiteReactionTime(s string) (time.Time, error) {
 	if t, err := time.Parse(sqliteStarTimeLayout, s); err == nil {
@@ -295,7 +190,7 @@ func (s *SqliteWebChatStore) ListMessageReactions(ctx context.Context, messageID
 	if len(ids) == 0 {
 		return map[string]store.MessageReactions{}, nil
 	}
-	var allRows []rawReactionRow
+	var allRows []store.ReactionRow
 	revs := make(map[string]int64, len(ids))
 
 	for start := 0; start < len(ids); start += reactionQueryChunkSize {
@@ -349,7 +244,7 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 			return nil, fmt.Errorf("webchat store: list message reactions: %w", err)
 		}
 		for rows.Next() {
-			var r rawReactionRow
+			var r store.ReactionRow
 			var rawTime string
 			if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &rawTime); err != nil {
 				_ = rows.Close()
@@ -370,7 +265,7 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 		_ = rows.Close()
 	}
 
-	return buildReactionSummaries(allRows, revs, ReactionSummaryActorCap, viewerKind, viewerID), nil
+	return store.BuildReactionSummaries(allRows, revs, store.ReactionSummaryActorCap, viewerKind, viewerID, ReactionEmojiName), nil
 }
 
 func (s *SqliteWebChatStore) GetMessageReactionDetail(ctx context.Context, messageID, viewerKind, viewerID string) (store.MessageReactions, error) {
@@ -396,9 +291,9 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 	}
 	defer func() { _ = rows.Close() }()
 
-	var raw []rawReactionRow
+	var raw []store.ReactionRow
 	for rows.Next() {
-		var r rawReactionRow
+		var r store.ReactionRow
 		var rawTime string
 		if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &rawTime); err != nil {
 			return store.MessageReactions{}, fmt.Errorf("webchat store: scan message reaction detail: %w", err)
@@ -414,11 +309,7 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 		return store.MessageReactions{}, fmt.Errorf("webchat store: get message reaction detail rows: %w", err)
 	}
 
-	summaries := buildReactionSummaries(raw, map[string]int64{messageID: rev}, 0, viewerKind, viewerID)
-	if res, ok := summaries[messageID]; ok {
-		return res, nil
-	}
-	return store.MessageReactions{Rev: rev, Items: []store.ReactionSummary{}}, nil
+	return store.BuildReactionSummary(messageID, raw, rev, 0, viewerKind, viewerID, ReactionEmojiName), nil
 }
 
 func (s *SqliteWebChatStore) ListReactionEvents(ctx context.Context, rowIDs []string) (map[string]ReactionEventRecord, error) {

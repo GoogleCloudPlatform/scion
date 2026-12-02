@@ -741,3 +741,245 @@ func TestChatReactions_ExclusionPinning(t *testing.T) {
 	assert.True(t, agentLast, "newer reaction row from another human must not defeat agentLast")
 	assert.NotContains(t, humans, f.viewer.ID, "reaction row author must not be counted as a human thread poster")
 }
+
+func TestReactionsSSE_RoutingChangedSoftDeleteAndNoReactionRowEvents(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+
+	reactPath := func(convID, msgID, emoji string) string {
+		return fmt.Sprintf("/api/v1/conversations/%s/messages/%s/reactions/%s", convID, msgID, url.PathEscape(emoji))
+	}
+
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	f.srv.SetEventPublisher(pub)
+
+	allCh, unsubAll := pub.Subscribe(">")
+	defer unsubAll()
+
+	drainEvents := func() []Event {
+		var out []Event
+		timeout := time.After(80 * time.Millisecond)
+		for {
+			select {
+			case ev := <-allCh:
+				out = append(out, ev)
+			case <-timeout:
+				return out
+			}
+		}
+	}
+
+	assertNoForbiddenSubjects := func(t *testing.T, evs []Event) {
+		t.Helper()
+		for _, ev := range evs {
+			assert.NotContains(t, ev.Subject, ".inbox", "reaction must never publish to user inbox: %s", ev.Subject)
+			assert.False(t, strings.HasSuffix(ev.Subject, ".chat.message"),
+				"reaction history row must not publish chat.message: %s", ev.Subject)
+			assert.False(t, strings.HasSuffix(ev.Subject, ".chat.dm"),
+				"reaction history row must not publish chat.dm: %s", ev.Subject)
+			assert.False(t, strings.HasSuffix(ev.Subject, ".user.message"),
+				"reaction history row must not publish user.message: %s", ev.Subject)
+			if strings.HasPrefix(ev.Subject, "user.") {
+				assert.False(t, strings.HasSuffix(ev.Subject, ".message"),
+					"reaction history row must not publish user.<id>.message: %s", ev.Subject)
+			}
+		}
+	}
+
+	// 1. Thread PUT add publishes project.<projectID>.chat.message.reactions after commit,
+	//    with summary matching PUT response (without mine) and no chat.message.* row events.
+	rec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath(f.conv.ID, f.targetID, "+1"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var putResp reactionChangeResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &putResp))
+	require.True(t, putResp.Changed)
+
+	evs := drainEvents()
+	assertNoForbiddenSubjects(t, evs)
+	var reactionEvts []Event
+	for _, ev := range evs {
+		if strings.HasSuffix(ev.Subject, ".chat.message.reactions") {
+			reactionEvts = append(reactionEvts, ev)
+		}
+	}
+	require.Len(t, reactionEvts, 1)
+	assert.Equal(t, "project."+f.project.ID+".chat.message.reactions", reactionEvts[0].Subject)
+
+	var ssePayload ChatMessageReactionsEvent
+	require.NoError(t, json.Unmarshal(reactionEvts[0].Data, &ssePayload))
+	assert.Equal(t, f.topicID, ssePayload.ConversationKey)
+	assert.Equal(t, f.conv.ID, ssePayload.ConversationID)
+	assert.Equal(t, f.targetID, ssePayload.MessageID)
+	assert.Equal(t, putResp.Reactions.Rev, ssePayload.Rev)
+	assert.Equal(t, "add", ssePayload.Op)
+	assert.Equal(t, "👍", ssePayload.Emoji)
+	require.NotNil(t, ssePayload.Actor)
+	assert.Equal(t, "user", ssePayload.Actor.Kind)
+	assert.Equal(t, f.alice.ID, ssePayload.Actor.ID)
+	// SSE summary must agree with PUT response (with Mine stripped).
+	assert.Equal(t, putResp.Reactions.WithoutMine(), ssePayload.Reactions)
+	require.Len(t, ssePayload.Reactions.Items, 1)
+	assert.False(t, ssePayload.Reactions.Items[0].Mine, "SSE payload must omit per-viewer mine")
+
+	// History summary must also agree with PUT response & SSE payload for the same rev.
+	histRec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages?limit=20", nil)
+	require.Equal(t, http.StatusOK, histRec.Code, histRec.Body.String())
+	var histResp struct {
+		Messages []store.Message `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(histRec.Body.Bytes(), &histResp))
+	require.Len(t, histResp.Messages, 1)
+	require.NotNil(t, histResp.Messages[0].Reactions)
+	assert.Equal(t, putResp.Reactions, *histResp.Messages[0].Reactions)
+	assert.Equal(t, histResp.Messages[0].Reactions.WithoutMine(), ssePayload.Reactions)
+
+	// 2. Idempotent PUT add (changed=false) publishes NO chat.message.reactions event.
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath(f.conv.ID, f.targetID, "+1"), nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	evs = drainEvents()
+	assert.Empty(t, evs, "no-op PUT must publish no SSE events")
+
+	// 3. Thread DELETE remove publishes op=remove with bumped rev and empty items;
+	//    idempotent second DELETE publishes nothing.
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodDelete, reactPath(f.conv.ID, f.targetID, "+1"), nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	evs = drainEvents()
+	assertNoForbiddenSubjects(t, evs)
+	reactionEvts = nil
+	for _, ev := range evs {
+		if strings.HasSuffix(ev.Subject, ".chat.message.reactions") {
+			reactionEvts = append(reactionEvts, ev)
+		}
+	}
+	require.Len(t, reactionEvts, 1)
+	require.NoError(t, json.Unmarshal(reactionEvts[0].Data, &ssePayload))
+	assert.Equal(t, "remove", ssePayload.Op)
+	assert.Equal(t, int64(2), ssePayload.Rev)
+	assert.Empty(t, ssePayload.Reactions.Items)
+
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodDelete, reactPath(f.conv.ID, f.targetID, "+1"), nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, drainEvents(), "no-op DELETE must publish no SSE events")
+
+	// 4. Re-add a reaction on the thread message, then soft-delete it -> publishes op=clear with bumped rev.
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath(f.conv.ID, f.targetID, "rocket"), nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	_ = drainEvents()
+
+	delRec := doRequestAsUser(t, f.srv, f.alice, http.MethodDelete,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+f.targetID, nil)
+	require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
+	evs = drainEvents()
+	var gotDeleted, gotClear bool
+	for _, ev := range evs {
+		if ev.Subject == "project."+f.project.ID+".chat.message.deleted" {
+			gotDeleted = true
+		}
+		if ev.Subject == "project."+f.project.ID+".chat.message.reactions" {
+			gotClear = true
+			var clearEvt ChatMessageReactionsEvent
+			require.NoError(t, json.Unmarshal(ev.Data, &clearEvt))
+			assert.Equal(t, "clear", clearEvt.Op)
+			assert.Equal(t, int64(4), clearEvt.Rev)
+			assert.Equal(t, f.targetID, clearEvt.MessageID)
+			assert.Equal(t, f.conv.ID, clearEvt.ConversationID)
+			assert.Empty(t, clearEvt.Reactions.Items)
+		}
+	}
+	assert.True(t, gotDeleted, "soft delete must still publish chat.message.deleted")
+	assert.True(t, gotClear, "soft delete of reacted message must publish op=clear")
+
+	// Soft-deleting a message with NO reactions publishes chat.message.deleted and NO chat.message.reactions.
+	noReactMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "thread:" + f.topicID,
+		Msg:            "unreacted msg",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, noReactMsg))
+	_ = drainEvents()
+	delRec = doRequestAsUser(t, f.srv, f.alice, http.MethodDelete,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+noReactMsg.ID, nil)
+	require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
+	for _, ev := range drainEvents() {
+		assert.NotContains(t, ev.Subject, "chat.message.reactions",
+			"soft delete of unreacted message must not publish op=clear")
+	}
+
+	// 5. DM routing: publishes user.<participantID>.chat.message.reactions to both user participants
+	//    (and never to non-participant viewer or project subjects), including op=clear on soft-delete.
+	dmKey, err := messages.DMConversationKey("user", f.alice.ID, "user", f.bob.ID)
+	require.NoError(t, err)
+	dmConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: dmKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConv))
+	require.NoError(t, f.wcs.UpsertDM(ctx, WebChatDM{
+		ConversationKey: dmKey,
+		PeerKind:        "user",
+		PeerID:          f.bob.ID,
+	}))
+	dmMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      "00000000-0000-0000-0000-000000000000",
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      dmKey,
+		Msg:            "hi bob in dm",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: dmConv.ID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, dmMsg))
+	_ = drainEvents()
+
+	rec = doRequestAsUser(t, f.srv, f.bob, http.MethodPut, reactPath(dmConv.ID, dmMsg.ID, "heart"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	evs = drainEvents()
+	assertNoForbiddenSubjects(t, evs)
+	var dmSubjects []string
+	for _, ev := range evs {
+		if strings.HasSuffix(ev.Subject, ".chat.message.reactions") {
+			dmSubjects = append(dmSubjects, ev.Subject)
+		}
+	}
+	assert.ElementsMatch(t, []string{
+		"user." + f.alice.ID + ".chat.message.reactions",
+		"user." + f.bob.ID + ".chat.message.reactions",
+	}, dmSubjects, "DM reaction must fan out to every user participant only")
+
+	// Soft-delete the DM message -> op=clear fans out to both DM participants.
+	delRec = doRequestAsUser(t, f.srv, f.alice, http.MethodDelete,
+		"/api/v1/chat/conversations/"+url.PathEscape(dmKey)+"/messages/"+dmMsg.ID, nil)
+	require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
+	var dmClearSubjects []string
+	for _, ev := range drainEvents() {
+		if strings.HasSuffix(ev.Subject, ".chat.message.reactions") {
+			dmClearSubjects = append(dmClearSubjects, ev.Subject)
+			var clearEvt ChatMessageReactionsEvent
+			require.NoError(t, json.Unmarshal(ev.Data, &clearEvt))
+			assert.Equal(t, "clear", clearEvt.Op)
+			assert.Equal(t, int64(2), clearEvt.Rev)
+			assert.Empty(t, clearEvt.Reactions.Items)
+		}
+	}
+	assert.ElementsMatch(t, []string{
+		"user." + f.alice.ID + ".chat.message.reactions",
+		"user." + f.bob.ID + ".chat.message.reactions",
+	}, dmClearSubjects, "DM soft-delete op=clear must fan out to both DM participants")
+}

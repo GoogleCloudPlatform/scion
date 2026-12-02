@@ -88,7 +88,10 @@ import {
   VisibleReconciler,
   type StarItem,
 } from '../../../client/chat-stars.js';
-import { ChatReactionsStore } from '../../../client/chat-reactions.js';
+import {
+  ChatReactionsStore,
+  type ChatMessageReactionsEvent,
+} from '../../../client/chat-reactions.js';
 import type { ChatMessageFilter } from '../../../client/chat-routes.js';
 import {
   CHAT_RETENTION_FLAG,
@@ -1176,6 +1179,9 @@ export class ScionChatThread extends LitElement {
   /** Bound listener for v2 SSE message-deleted events. */
   private _v2DeleteHandler = this.handleV2MessageDeleted.bind(this);
 
+  /** Bound listener for v2 SSE message-reactions events. */
+  private _v2ReactionsHandler = this.handleV2MessageReactions.bind(this);
+
   /** Unsubscribe callback for `chat.decision.updated` (via `subscribeMessageActionUpdated`). */
   private _unsubscribeDecisionUpdated: (() => void) | null = null;
 
@@ -2159,6 +2165,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-read-state-updated', this._v2ReadStateHandler);
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
+    stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
     this.unsubscribeDecisionUpdated();
 
     // Clear read-receipt state — it belongs to the conversation we just left.
@@ -2265,6 +2272,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-read-state-updated', this._v2ReadStateHandler);
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
+    stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
     this.unsubscribeDecisionUpdated();
     this.clearSeenState();
     // Clean up typing timers
@@ -2458,6 +2466,7 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-read-state-updated', this._v2ReadStateHandler);
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
+    stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
     this.unsubscribeDecisionUpdated();
   }
 
@@ -2926,6 +2935,7 @@ export class ScionChatThread extends LitElement {
     stateManager.addEventListener('chat-read-state-updated', this._v2ReadStateHandler);
     stateManager.addEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.addEventListener('chat-message-deleted', this._v2DeleteHandler);
+    stateManager.addEventListener('chat-message-reactions', this._v2ReactionsHandler);
     this.unsubscribeDecisionUpdated();
     this._unsubscribeDecisionUpdated = subscribeMessageActionUpdated<Partial<DecisionUpdatedEvent>>(
       'decision',
@@ -4704,6 +4714,36 @@ export class ScionChatThread extends LitElement {
     }
     // Force re-render.
     this.messages = [...this.messages];
+  }
+
+  /** SSE handler for live message-reactions events (design §3.5). */
+  private handleV2MessageReactions(e: Event): void {
+    if (!chatReactionsEnabled()) return;
+    const detail = (e as CustomEvent).detail as
+      | ({ data?: Partial<ChatMessageReactionsEvent> } & Partial<ChatMessageReactionsEvent>)
+      | undefined;
+    // stateManager wraps SSE payloads as { state, data }; unwrap like handleV2ChatMessage.
+    const eventData = detail?.data ?? detail;
+    if (!eventData || !eventData.messageId) return;
+
+    const keyMatch =
+      Boolean(eventData.conversationKey) && eventData.conversationKey === this.conversationKey;
+    const idMatch =
+      !eventData.conversationKey &&
+      Boolean(eventData.conversationId) &&
+      Boolean(this.canonicalConversationId) &&
+      eventData.conversationId === this.canonicalConversationId;
+    if (!keyMatch && !idMatch) return;
+    if (typeof eventData.rev !== 'number' || !eventData.reactions) return;
+    if (!this.messageMap.has(eventData.messageId)) return;
+
+    const changed = this.reactionsStore.applyLiveEvent(
+      eventData as ChatMessageReactionsEvent,
+      this.selfUserId()
+    );
+    if (changed) {
+      this.requestUpdate();
+    }
   }
 
   /** Check if any agent has sent a message after the given message. */

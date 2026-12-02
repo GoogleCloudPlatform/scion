@@ -18,7 +18,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -36,9 +35,6 @@ const (
 	// sqliteReactionTimeLayout matches webchat.sqliteStarTimeLayout: fixed-width
 	// UTC timestamp so SQLite lexical ordering equals chronological order.
 	sqliteReactionTimeLayout = "2006-01-02T15:04:05.000000000Z"
-
-	// reactionSummaryActorCap matches webchat.ReactionSummaryActorCap.
-	reactionSummaryActorCap = 10
 )
 
 // ApplyReaction atomically adds or removes a reaction on a live message in a
@@ -381,13 +377,7 @@ SELECT emoji, actor_kind, actor_id, actor_ref, reacted_at
 	}
 	defer func() { _ = rows.Close() }()
 
-	type emojiBucket struct {
-		emoji   string
-		firstAt time.Time
-		mine    bool
-		actors  []store.ReactionActorView
-	}
-	buckets := make(map[string]*emojiBucket)
+	var raw []store.ReactionRow
 	for rows.Next() {
 		var (
 			emoji, kind, actorID, actorRef string
@@ -412,20 +402,12 @@ SELECT emoji, actor_kind, actor_id, actor_ref, reacted_at
 			}
 			reactedAt = t.UTC().Truncate(time.Microsecond)
 		}
-		b := buckets[emoji]
-		if b == nil {
-			b = &emojiBucket{emoji: emoji, firstAt: reactedAt}
-			buckets[emoji] = b
-		} else if reactedAt.Before(b.firstAt) {
-			b.firstAt = reactedAt
-		}
-		if viewerKind != "" && viewerID != "" && kind == viewerKind && actorID == viewerID {
-			b.mine = true
-		}
-		b.actors = append(b.actors, store.ReactionActorView{
-			Kind:      kind,
-			ID:        actorID,
-			Name:      actorRef,
+		raw = append(raw, store.ReactionRow{
+			MessageID: messageID,
+			Emoji:     emoji,
+			ActorKind: kind,
+			ActorID:   actorID,
+			ActorRef:  actorRef,
 			ReactedAt: reactedAt,
 		})
 	}
@@ -433,42 +415,5 @@ SELECT emoji, actor_kind, actor_id, actor_ref, reacted_at
 		return store.MessageReactions{}, fmt.Errorf("apply reaction: summary rows: %w", err)
 	}
 
-	ordered := make([]*emojiBucket, 0, len(buckets))
-	for _, b := range buckets {
-		sort.Slice(b.actors, func(i, j int) bool {
-			if !b.actors[i].ReactedAt.Equal(b.actors[j].ReactedAt) {
-				return b.actors[i].ReactedAt.Before(b.actors[j].ReactedAt)
-			}
-			if b.actors[i].Kind != b.actors[j].Kind {
-				return b.actors[i].Kind < b.actors[j].Kind
-			}
-			return b.actors[i].ID < b.actors[j].ID
-		})
-		ordered = append(ordered, b)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if !ordered[i].firstAt.Equal(ordered[j].firstAt) {
-			return ordered[i].firstAt.Before(ordered[j].firstAt)
-		}
-		return ordered[i].emoji < ordered[j].emoji
-	})
-
-	items := make([]store.ReactionSummary, 0, len(ordered))
-	for _, b := range ordered {
-		total := len(b.actors)
-		actors := b.actors
-		if len(actors) > reactionSummaryActorCap {
-			actors = actors[:reactionSummaryActorCap]
-		}
-		items = append(items, store.ReactionSummary{
-			Emoji:  b.emoji,
-			Count:  total,
-			Mine:   b.mine,
-			Actors: actors,
-		})
-	}
-	return store.MessageReactions{
-		Rev:   rev,
-		Items: items,
-	}, nil
+	return store.BuildReactionSummary(messageID, raw, rev, store.ReactionSummaryActorCap, viewerKind, viewerID, nil), nil
 }

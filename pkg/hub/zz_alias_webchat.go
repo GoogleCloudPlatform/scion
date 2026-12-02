@@ -31,6 +31,8 @@ type (
 	ChatDMLifecycleEvent         = webchat.ChatDMLifecycleEvent
 	ChatMessageDeletedEvent      = webchat.ChatMessageDeletedEvent
 	ChatMessageEditedEvent       = webchat.ChatMessageEditedEvent
+	ChatMessageReactionsEvent    = webchat.ChatMessageReactionsEvent
+	ChatReactionEventActor       = webchat.ChatReactionEventActor
 	ChatReadStateEvent           = webchat.ChatReadStateEvent
 	ChatSearchFilter             = webchat.ChatSearchFilter
 	ChatSearchResult             = webchat.ChatSearchResult

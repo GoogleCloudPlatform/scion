@@ -277,6 +277,25 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 
 	s.enrichReactionSummaries(ctx, []*store.MessageReactions{&change.Summary})
 
+	// Publish live SSE update after commit, only when the reaction state changed
+	// (design §3.5). Reactions omits per-viewer Mine; clients resolve Mine locally.
+	if change.Changed {
+		s.events.PublishChatMessageReactions(ctx, projectID, conversationKey, ChatMessageReactionsEvent{
+			ConversationKey: conversationKey,
+			ConversationID:  conv.ID,
+			MessageID:       messageID,
+			Rev:             change.Rev,
+			Op:              string(op),
+			Emoji:           glyph,
+			Actor: &ChatReactionEventActor{
+				Kind: "user",
+				ID:   user.ID(),
+				Name: displayActor,
+			},
+			Reactions: change.Summary.WithoutMine(),
+		})
+	}
+
 	resp := reactionChangeResponse{
 		Changed:          change.Changed,
 		Reactions:        change.Summary,

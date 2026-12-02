@@ -1012,13 +1012,13 @@ func (s *Server) validateMessageStarStore() {
 
 // markChatMessageDeleted soft-deletes a chat message. With a star-capable
 // store, the message's stars and current reactions go in the same transaction
-// and star owners are returned; otherwise it is SetMessageDeleted and there are
-// none.
-func markChatMessageDeleted(ctx context.Context, wcs WebChatStore, messageID string, at time.Time) ([]string, error) {
+// and star owners plus any bumped reaction rev are returned; otherwise it is
+// SetMessageDeleted and neither is returned.
+func markChatMessageDeleted(ctx context.Context, wcs WebChatStore, messageID string, at time.Time) ([]string, int64, error) {
 	if stars := messageStarStoreFrom(wcs); stars != nil {
 		return stars.MarkMessageDeletedAndClearDependents(ctx, messageID, at)
 	}
-	return nil, wcs.SetMessageDeleted(ctx, messageID, at)
+	return nil, 0, wcs.SetMessageDeleted(ctx, messageID, at)
 }
 
 // publishStarsChangedTo sends the content-free stars invalidation to each

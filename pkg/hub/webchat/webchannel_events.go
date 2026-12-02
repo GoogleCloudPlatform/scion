@@ -14,6 +14,8 @@
 
 package webchat
 
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+
 // TopicEvent is published on project.<id>.chat.topic when a topic is
 // created, updated, or deleted. It carries the action and the full
 // topic snapshot so subscribers can update their local state without
@@ -82,4 +84,28 @@ type ChatDMLifecycleEvent struct {
 	ConversationKey string `json:"conversationKey"`
 	ConversationID  string `json:"conversationId"`
 	Action          string `json:"action"`
+}
+
+// ChatReactionEventActor identifies the principal who triggered a live
+// reaction change event (ptone/scion#1039, design §3.5).
+type ChatReactionEventActor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ChatMessageReactionsEvent is published on project.<projectID>.chat.message.reactions
+// for project threads and user.<participantID>.chat.message.reactions for each
+// user participant of a DM when a message's reactions change (add, remove, or
+// clear on soft-delete; ptone/scion#1039, design §3.5).
+// Reactions omits per-viewer Mine; clients resolve Mine locally from Actor.ID.
+type ChatMessageReactionsEvent struct {
+	ConversationKey string                  `json:"conversationKey"`
+	ConversationID  string                  `json:"conversationId"`
+	MessageID       string                  `json:"messageId"`
+	Rev             int64                   `json:"rev"`
+	Op              string                  `json:"op"` // "add" | "remove" | "clear"
+	Emoji           string                  `json:"emoji,omitempty"`
+	Actor           *ChatReactionEventActor `json:"actor,omitempty"`
+	Reactions       store.MessageReactions  `json:"reactions"`
 }
