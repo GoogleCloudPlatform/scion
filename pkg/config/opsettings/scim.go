@@ -21,26 +21,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
-// NormalizeSCIMDefaultRole validates and normalizes a SCIM default_role value.
-// Only "member" and "viewer" are permitted — "admin" is explicitly disallowed
-// so IdP provisioning can never escalate a newly provisioned user to admin.
-// An empty string represents an unset field (resolving to SCIMDefaultRole).
-func NormalizeSCIMDefaultRole(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	lower := strings.ToLower(trimmed)
-	switch lower {
-	case "member", "viewer":
-		return lower, nil
-	case "admin":
-		return "", fmt.Errorf("default_role must not be \"admin\"; allowed values are \"member\" or \"viewer\"")
-	default:
-		return "", fmt.Errorf("default_role must be \"member\" or \"viewer\"")
-	}
-}
-
 // NormalizeSCIMDeleteMode validates and normalizes a SCIM delete_mode value.
 // Only "safe_delete" and "deactivate" are permitted. An empty string represents
 // an unset field (resolving to SCIMDefaultDeleteMode).
@@ -64,14 +44,6 @@ func NormalizeSCIMDeleteMode(raw string) (string, error) {
 // normalized form so generic settings writers cannot store unnormalized values.
 func (s SCIMSettings) Validate() []config.ValidationError {
 	var errs []config.ValidationError
-	if norm, err := NormalizeSCIMDefaultRole(s.DefaultRole); err != nil {
-		errs = append(errs, config.ValidationError{Path: "default_role", Message: err.Error()})
-	} else if s.DefaultRole != "" && norm != s.DefaultRole {
-		errs = append(errs, config.ValidationError{
-			Path:    "default_role",
-			Message: fmt.Sprintf("default_role must be canonical (want %q)", norm),
-		})
-	}
 	if s.MaxTokens != nil {
 		if *s.MaxTokens < SCIMMinMaxTokens || *s.MaxTokens > SCIMMaxMaxTokens {
 			errs = append(errs, config.ValidationError{

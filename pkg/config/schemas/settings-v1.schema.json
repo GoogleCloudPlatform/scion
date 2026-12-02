@@ -3642,11 +3642,10 @@
       "x-since": "1",
       "properties": {
         "enabled": { "type": "boolean", "description": "Enable SCIM 2.0 provisioning endpoints (default false)." },
-        "default_role": { "type": "string", "enum": ["member", "viewer"], "description": "Default role assigned to SCIM-provisioned users (member or viewer; default member)." },
         "max_tokens": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum number of active SCIM bearer tokens (1-50, default 10)." },
         "token_max_expiry_days": { "type": "integer", "minimum": 1, "maximum": 365, "description": "Maximum lifetime in days for newly issued SCIM bearer tokens (1-365, default 365)." },
         "rate_limit_per_minute": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Maximum SCIM requests per minute per hub (1-10000, default 120)." },
-        "delete_mode": { "type": "string", "enum": ["safe_delete", "deactivate"], "description": "Behavior when an IdP deletes a SCIM user: safe_delete (default) or deactivate." }
+        "delete_mode": { "type": "string", "enum": ["safe_delete", "deactivate"], "description": "Behavior when an IdP deletes a SCIM user: deactivate (default) or safe_delete." }
       },
       "additionalProperties": false
     },

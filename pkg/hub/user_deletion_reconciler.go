@@ -545,6 +545,7 @@ func completionBindingsCheck(d *store.UserDeletion) userBindingsCheck {
 func (s *Server) completeUserDeletion(ctx context.Context, d *store.UserDeletion) (bool, error) {
 	ts := time.Now()
 	completed := false
+	var userEmail string
 	err := s.store.WithTx(ctx, func(tx store.Store) error {
 		userGone := false
 		if err := tx.LockUserRow(ctx, d.UserID, true); err != nil {
@@ -583,6 +584,7 @@ func (s *Server) completeUserDeletion(ctx context.Context, d *store.UserDeletion
 			if err != nil {
 				return err
 			}
+			userEmail = u.Email
 			cur, err := collectUserDeleteBlockers(ctx, tx, d.UserID)
 			if err != nil {
 				return err
@@ -694,6 +696,9 @@ func (s *Server) completeUserDeletion(ctx context.Context, d *store.UserDeletion
 	}
 	s.userDeletionLocks.Delete(d.ID)
 	s.afterUserDeleted(ctx, d.UserID)
+	if userEmail != "" {
+		s.InvalidateProxyUserCache(userEmail)
+	}
 	return true, nil
 }
 

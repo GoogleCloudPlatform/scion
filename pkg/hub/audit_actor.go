@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"sort"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -74,12 +75,18 @@ func auditActorFromContext(ctx context.Context) AuditActor {
 	if identity := GetIdentityFromContext(ctx); identity != nil {
 		actor.PrincipalKind = identity.Type()
 		actor.PrincipalID = identity.ID()
+	} else if scimTok, ok := authctx.SCIMToken(ctx); ok {
+		actor.PrincipalKind = "system"
+		actor.PrincipalID = "scim:" + scimTok.ID
 	}
 
 	cred := GetCredentialContextFromContext(ctx)
 	if cred.Kind != "" {
 		actor.CredentialKind = string(cred.Kind)
 		actor.CredentialID = cred.ID
+	} else if scimTok, ok := authctx.SCIMToken(ctx); ok {
+		actor.CredentialKind = string(CredentialKindSCIM)
+		actor.CredentialID = scimTok.ID
 	}
 	if cred.Decoration != nil {
 		actor.CredentialName = sanitizeForLog(cred.Decoration.TokenName, uatMaxNameBytes)

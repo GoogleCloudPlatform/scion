@@ -79,6 +79,9 @@ const (
 	// HubEndpointForWebhooks is the public hub URL prefixed onto webhook
 	// endpoint ingress paths (/api/v1/hooks/{id}).
 	HubEndpointForWebhooks HubEndpointUse = "webhooks"
+	// HubEndpointForSCIM is the public hub URL prefixed onto SCIM 2.0
+	// resource meta.location URLs (/scim/v2/...).
+	HubEndpointForSCIM HubEndpointUse = "scim"
 )
 
 // hubEndpointKind selects one of the two resolved endpoints.
@@ -109,6 +112,7 @@ var hubEndpointUses = map[HubEndpointUse]hubEndpointKind{
 	HubEndpointForConduitCheck:      hubEndpointPublic,
 	HubEndpointForAgentLinks:        hubEndpointPublic,
 	HubEndpointForWebhooks:          hubEndpointPublic,
+	HubEndpointForSCIM:              hubEndpointPublic,
 }
 
 // Public endpoint sources reported by HubEndpoints.PublicSource besides the

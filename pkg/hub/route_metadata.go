@@ -17,7 +17,9 @@ package hub
 import (
 	"net/http"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scim"
 )
 
 // RouteClassification categorizes routes by their authentication/authorization model.
@@ -32,6 +34,7 @@ const (
 	RouteBrokerHMAC    RouteClassification = "broker-hmac"   // Broker HMAC authentication
 	RouteAgentToken    RouteClassification = "agent-token"   // Agent JWT required
 	RouteWebhook       RouteClassification = "webhook"       // Webhook signature verification
+	RouteSCIM          RouteClassification = "scim"          // SCIM 2.0 bearer token required
 )
 
 // AgentStandingPolicy declares how delegation standing (agent_standing.go) is
@@ -1613,6 +1616,79 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 
 	// -------------------------------------------------------------------------
+	// SCIM 2.0 provisioning protocol surface (/scim/v2/*; GoogleCloudPlatform/scion#6159)
+	// Authenticated exclusively by UnifiedAuthMiddleware Step 0.5 (scion_scim_*).
+	// -------------------------------------------------------------------------
+	"GET /scim/v2/ServiceProviderConfig": {
+		Pattern: "GET /scim/v2/ServiceProviderConfig", RouteID: "scim.serviceProviderConfig.read",
+		Classification: RouteSCIM,
+	},
+	"GET /scim/v2/ResourceTypes": {
+		Pattern: "GET /scim/v2/ResourceTypes", RouteID: "scim.resourceTypes.list",
+		Classification: RouteSCIM,
+	},
+	"GET /scim/v2/ResourceTypes/{id}": {
+		Pattern: "GET /scim/v2/ResourceTypes/{id}", RouteID: "scim.resourceTypes.read",
+		Classification: RouteSCIM,
+	},
+	"GET /scim/v2/Schemas": {
+		Pattern: "GET /scim/v2/Schemas", RouteID: "scim.schemas.list",
+		Classification: RouteSCIM,
+	},
+	"GET /scim/v2/Schemas/{id}": {
+		Pattern: "GET /scim/v2/Schemas/{id}", RouteID: "scim.schemas.read",
+		Classification: RouteSCIM,
+	},
+	"GET /scim/v2/Users": {
+		Pattern: "GET /scim/v2/Users", RouteID: "scim.users.list",
+		Classification: RouteSCIM,
+	},
+	"POST /scim/v2/Users": {
+		Pattern: "POST /scim/v2/Users", RouteID: "scim.users.create",
+		Classification: RouteSCIM,
+	},
+	"GET /scim/v2/Users/{id}": {
+		Pattern: "GET /scim/v2/Users/{id}", RouteID: "scim.users.read",
+		Classification: RouteSCIM,
+	},
+	"PUT /scim/v2/Users/{id}": {
+		Pattern: "PUT /scim/v2/Users/{id}", RouteID: "scim.users.replace",
+		Classification: RouteSCIM,
+	},
+	"PATCH /scim/v2/Users/{id}": {
+		Pattern: "PATCH /scim/v2/Users/{id}", RouteID: "scim.users.patch",
+		Classification: RouteSCIM,
+	},
+	"DELETE /scim/v2/Users/{id}": {
+		Pattern: "DELETE /scim/v2/Users/{id}", RouteID: "scim.users.delete",
+		Classification: RouteSCIM,
+	},
+	"GET /scim/v2/Groups": {
+		Pattern: "GET /scim/v2/Groups", RouteID: "scim.groups.list",
+		Classification: RouteSCIM,
+	},
+	"POST /scim/v2/Groups": {
+		Pattern: "POST /scim/v2/Groups", RouteID: "scim.groups.create",
+		Classification: RouteSCIM,
+	},
+	"GET /scim/v2/Groups/{id}": {
+		Pattern: "GET /scim/v2/Groups/{id}", RouteID: "scim.groups.read",
+		Classification: RouteSCIM,
+	},
+	"PUT /scim/v2/Groups/{id}": {
+		Pattern: "PUT /scim/v2/Groups/{id}", RouteID: "scim.groups.replace",
+		Classification: RouteSCIM,
+	},
+	"PATCH /scim/v2/Groups/{id}": {
+		Pattern: "PATCH /scim/v2/Groups/{id}", RouteID: "scim.groups.patch",
+		Classification: RouteSCIM,
+	},
+	"DELETE /scim/v2/Groups/{id}": {
+		Pattern: "DELETE /scim/v2/Groups/{id}", RouteID: "scim.groups.delete",
+		Classification: RouteSCIM,
+	},
+
+	// -------------------------------------------------------------------------
 	// Hub test identities (ptone/scion#4240): test_identity.issue at hub
 	// scope, admitting a hub-boundary token carrying test_identity:issue.
 	// The handlers return 404 unless the hub runs with
@@ -2216,6 +2292,19 @@ func (s *Server) routeGuard(meta RouteMetadata, next http.HandlerFunc) http.Hand
 			next(w, r)
 		case RouteWebhook:
 			// Webhook routes verify signatures in the handler — pass through
+			next(w, r)
+		case RouteSCIM:
+			// SCIM 2.0 routes are authenticated exclusively by UnifiedAuthMiddleware
+			// Step 0.5 with a verified scion_scim_* bearer token. Fail closed with
+			// RFC 7644 401 if a request ever reaches routeGuard without it.
+			if _, ok := authctx.SCIMToken(r.Context()); !ok || GetCredentialContextFromContext(r.Context()).Kind != CredentialKindSCIM {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="scim"`)
+				scim.WriteError(w, &scim.ProtocolError{
+					Status: http.StatusUnauthorized,
+					Detail: "SCIM bearer token authentication required",
+				})
+				return
+			}
 			next(w, r)
 		default:
 			// Fail closed for unknown classification

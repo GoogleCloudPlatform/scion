@@ -110,7 +110,6 @@ const (
 
 var scimAllowedChangedFields = []string{
 	"enabled",
-	"default_role",
 	"max_tokens",
 	"token_max_expiry_days",
 	"rate_limit_per_minute",
