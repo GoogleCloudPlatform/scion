@@ -1074,3 +1074,114 @@ func TestHubUsageSink_RelocatedGaugeOnlyOnCurrentEpoch(t *testing.T) {
 			reqs[2].RelocatedUndelivered, reqs[2].RelocatedHubCount)
 	}
 }
+
+// TestRelocationParkedUnitWithKeptFileDoesNotRefinalize verifies that a parked
+// unit left holding a non-allow-listed file does not keep hasParkedForHub true
+// or re-run finalize/drain on subsequent ticks, while a genuine finalize
+// failure still leaves hasParkedForHub true and retries on the next tick.
+func TestRelocationParkedUnitWithKeptFileDoesNotRefinalize(t *testing.T) {
+	o := testOutbox(t)
+	if _, err := o.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev1 := mustAppend(t, o, draftFor("agent-A", "rid1:kept-1", outboxTestTS), AppendWritten)
+	if _, err := o.relocateToHub("hub-B"); err != nil {
+		t.Fatalf("relocateToHub hub-B: %v", err)
+	}
+
+	// Place a non-allow-listed file in the parked unit (period-1 or parkRoot)
+	// so cleanupParkedUnit cannot rmdir it after draining.
+	parkRoot := filepath.Join(o.dir, relocatedDirName, "hub-A")
+	period1 := filepath.Join(parkRoot, "period-1")
+	if _, err := os.Stat(period1); err == nil {
+		if err := os.WriteFile(filepath.Join(period1, "custom-kept.txt"), []byte("keep me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.WriteFile(filepath.Join(parkRoot, "custom-kept.txt"), []byte("keep me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Also add a period-2 with an unfinalized staging.jsonl to verify retry
+	// when finalize fails, then succeeds.
+	period2 := filepath.Join(parkRoot, "period-2")
+	po2, err := OpenAnalyticsOutbox(period2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := po2.PinHubID("hub-A"); err != nil {
+		t.Fatal(err)
+	}
+	ev2 := mustAppend(t, po2, draftFor("agent-A", "rid1:kept-2", outboxTestTS.Add(time.Second)), AppendWritten)
+
+	// Make period-2 fail finalize before creating ready-*.jsonl via link hook.
+	origLink := o.link
+	failPeriod2 := true
+	o.link = func(oldname, newname string) error {
+		if failPeriod2 && filepath.Dir(newname) == period2 {
+			return errors.New("injected finalize failure on period-2")
+		}
+		return origLink(oldname, newname)
+	}
+
+	if !o.hasParkedForHub("hub-A") {
+		t.Fatal("hasParkedForHub(hub-A) = false before drain, want true")
+	}
+
+	c := &capture{}
+	var drainedUnits []string
+	drainFn := func(po *AnalyticsOutbox) (int, error) {
+		drainedUnits = append(drainedUnits, po.dir)
+		return po.Drain(context.Background(), c.send)
+	}
+	sent, drainErr := o.drainParkedUnits(context.Background(), "hub-A", drainFn)
+	if drainErr == nil {
+		t.Fatal("expected error from injected period-2 finalize failure")
+	}
+	if sent != 1 || len(c.lines) != 1 || decodeUsage(t, c.lines[0]).EventID != ev1.EventID {
+		t.Fatalf("first drain sent=%d lines=%d, want 1 (%s)", sent, len(c.lines), ev1.EventID)
+	}
+	// period-2 still has pending files, so hasParkedForHub must remain true.
+	if !o.hasParkedForHub("hub-A") {
+		t.Fatal("hasParkedForHub(hub-A) = false after finalize failure, want true for retry")
+	}
+
+	// Clear the injected failure and track whether the already-drained unit
+	// (holding only custom-kept.txt) is finalized/drained again.
+	failPeriod2 = false
+	keptUnit := parkRoot
+	if _, err := os.Stat(period1); err == nil {
+		keptUnit = period1
+	}
+	drainedUnits = nil
+
+	sent, drainErr = o.drainParkedUnits(context.Background(), "hub-A", drainFn)
+	if drainErr != nil {
+		t.Fatalf("second drain failed: %v", drainErr)
+	}
+	if sent != 1 || len(c.lines) != 2 || decodeUsage(t, c.lines[1]).EventID != ev2.EventID {
+		t.Fatalf("second drain sent=%d total=%d, want 1 more (%s)", sent, len(c.lines), ev2.EventID)
+	}
+	for _, u := range drainedUnits {
+		if u == keptUnit {
+			t.Errorf("already-drained parked unit %s was re-drained on retry tick (units=%v)", keptUnit, drainedUnits)
+		}
+	}
+
+	// Now only custom-kept.txt remains: hasParkedForHub must be false and the
+	// kept file must survive untouched.
+	if o.hasParkedForHub("hub-A") {
+		t.Errorf("hasParkedForHub(hub-A) = true when only non-allow-listed file remains; want false")
+	}
+	if _, err := os.Stat(filepath.Join(keptUnit, "custom-kept.txt")); err != nil {
+		t.Errorf("custom-kept.txt missing: %v", err)
+	}
+
+	// Calling drainParkedUnits again must be a no-op.
+	drainedUnits = nil
+	sent, drainErr = o.drainParkedUnits(context.Background(), "hub-A", drainFn)
+	if drainErr != nil || sent != 0 || len(drainedUnits) != 0 {
+		t.Errorf("third drain: sent=%d err=%v drainedUnits=%v; want 0, nil, []", sent, drainErr, drainedUnits)
+	}
+}
