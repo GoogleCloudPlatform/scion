@@ -16,16 +16,12 @@ package hub
 
 import (
 	"crypto/subtle"
-	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
-	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
-	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // A PERSONAL git token is a GITHUB_TOKEN that belongs to a user rather than
@@ -44,94 +40,17 @@ import (
 // a GitHub App installation token minted for the agent's own project in this
 // dispatch, and the project's own project-scope GITHUB_TOKEN secret.
 
-// parseProjectSCMRemote resolves a project's recorded git remote (full URL,
-// scp-style SSH, or util.NormalizeGitRemote's bare "host/path" form) into a
-// known scm.Repo. When gitHubHost is configured to a non-github.com host
-// (GHES / GHE.com), remotes matching that host resolve as scm.GitHub.
-// Unknown hosts or invalid remotes return (scm.Repo{}, false).
-func parseProjectSCMRemote(gitRemote, gitHubHost string) (scm.Repo, bool) {
-	s := strings.TrimSpace(gitRemote)
-	if s == "" {
-		return scm.Repo{}, false
-	}
-	if gitHubHost != "" && !strings.EqualFold(gitHubHost, "github.com") {
-		if owner, repoName, ok := githubapp.RemoteOwnerRepo(s, gitHubHost); ok {
-			return scm.Repo{
-				Provider: scm.GitHub,
-				Host:     githubapp.CanonicalHost(gitHubHost),
-				Path:     scm.RepoPath{owner, repoName},
-			}, true
-		}
-	}
-	if repo, err := scm.ParseRemote(s, nil); err == nil && repo.Provider.Valid() {
-		return repo, true
-	}
-	// util.NormalizeGitRemote produces bare "host/path" without a scheme.
-	// Retry as https:// when there is no scheme and no colon before the first
-	// slash (not scp-style and not host:port).
-	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, ".") {
-		if slash := strings.Index(s, "/"); slash > 0 && !strings.Contains(s[:slash], ":") {
-			if repo, err := scm.ParseRemote("https://"+s, nil); err == nil && repo.Provider.Valid() {
-				return repo, true
-			}
-		}
-	}
-	return scm.Repo{}, false
-}
-
-// personalTokenHostAllowed reports whether a personal GitHub token may be
-// offered to gitRemote: true only when gitRemote names an owner/repo on
-// gitHubHost, compared with githubapp.RemoteOwnerRepo (canonical host; an
-// ssh:// port is ignored, an https port is part of the host, so only the
-// default port matches). An empty gitRemote or gitHubHost is never allowed.
+// personalTokenHostAllowed reports whether a personal token may be offered to
+// gitRemote: true only when gitRemote names an owner/repo on gitHubHost,
+// compared with githubapp.RemoteOwnerRepo (canonical host; an ssh:// port is
+// ignored, an https port is part of the host, so only the default port
+// matches). An empty gitRemote or gitHubHost is never allowed.
 func personalTokenHostAllowed(gitRemote, gitHubHost string) bool {
-	return personalTokenHostAllowedForProvider(gitRemote, scm.GitHub, gitHubHost)
-}
-
-// personalTokenHostAllowedForProvider reports whether a personal (user-scope)
-// default token for provider may be offered to gitRemote.
-//
-// For scm.GitHub, gitRemote must match gitHubHost via githubapp.RemoteOwnerRepo
-// (supporting github.com as well as configured GHES / GHE.com hosts).
-// For other built-in SaaS providers (GitLab, Azure DevOps, Bitbucket),
-// gitRemote must parse to that exact provider on its built-in host with no
-// non-default HTTPS/HTTP port. Unknown providers and empty remotes are never
-// allowed.
-func personalTokenHostAllowedForProvider(gitRemote string, provider scm.Provider, gitHubHost string) bool {
-	if gitRemote == "" || !provider.Valid() {
+	if gitRemote == "" || gitHubHost == "" {
 		return false
 	}
-	if provider == scm.GitHub {
-		if gitHubHost == "" {
-			return false
-		}
-		_, _, ok := githubapp.RemoteOwnerRepo(gitRemote, gitHubHost)
-		return ok
-	}
-
-	raw := strings.TrimSpace(gitRemote)
-	lower := strings.ToLower(raw)
-	isSSH := strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "git+ssh://") || strings.HasPrefix(lower, "ssh+git://")
-	if !isSSH {
-		if strings.Contains(raw, "://") {
-			u, err := url.Parse(raw)
-			if err != nil || u.Port() != "" {
-				return false
-			}
-		} else {
-			normalized := util.NormalizeGitRemote(raw)
-			if normalized == "" || strings.Contains(normalized, "@") {
-				return false
-			}
-			host, _, ok := strings.Cut(normalized, "/")
-			if !ok || strings.Contains(host, ":") {
-				return false
-			}
-		}
-	}
-
-	repo, ok := parseProjectSCMRemote(raw, gitHubHost)
-	return ok && repo.Provider == provider
+	_, _, ok := githubapp.RemoteOwnerRepo(gitRemote, gitHubHost)
+	return ok
 }
 
 // personalTokenGitHubHost returns the GitHub host personal tokens may go to:
