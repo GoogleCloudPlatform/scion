@@ -222,22 +222,22 @@ func normalizedAudits(records []*store.DecisionAuditRecord) []store.DecisionAudi
 }
 
 // isRelationshipCandidateCall reports whether stack is inside the
-// relationship candidates decide evaluates for the requester (as opposed
+// relationship candidates decideRequest evaluates for the requester (as opposed
 // to a nested evaluation for a delegator inside the delegation ceiling).
 func isRelationshipCandidateCall(stack []string) bool {
 	for i := 0; i+1 < len(stack); i++ {
-		if frameMatches(stack[i], "evaluateRelationshipCandidates") && frameMatches(stack[i+1], "decide") {
+		if frameMatches(stack[i], "evaluateRelationshipCandidates") && frameMatches(stack[i+1], "decideRequest") {
 			return true
 		}
 	}
 	return false
 }
 
-// isDecideConstraintLoad reports whether stack is decide's own access
+// isDecideConstraintLoad reports whether stack is decideRequest's own access
 // constraint load for the requester.
 func isDecideConstraintLoad(stack []string) bool {
 	for i := 0; i+1 < len(stack); i++ {
-		if frameMatches(stack[i], "accessConstraintRestrictions") && frameMatches(stack[i+1], "decide") {
+		if frameMatches(stack[i], "accessConstraintRestrictions") && frameMatches(stack[i+1], "decideRequest") {
 			return true
 		}
 	}
