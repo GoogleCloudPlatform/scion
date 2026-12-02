@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+	"unicode/utf8"
 )
 
 // Schema version for the structured message format.
@@ -453,6 +454,23 @@ var logMetadataSkipKeys = map[string]bool{
 	"command_run_output_status": true, // private to approver and asking agent (design §4.9, §15)
 }
 
+// MaxLogContentBytes bounds the message_content attribute emitted by LogAttrs
+// so large message bodies never emit oversized log lines that stall log
+// pipelines or exceed Cloud Logging entry limits (ptone/scion#10624).
+const MaxLogContentBytes = 1024
+
+const logContentTruncatedSuffix = "...[truncated]"
+
+// truncateLogContent returns a UTF-8 rune-aligned prefix of s of at most
+// maxBytes bytes followed by logContentTruncatedSuffix.
+func truncateLogContent(s string, maxBytes int) string {
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + logContentTruncatedSuffix
+}
+
 // LogAttrs returns slog attributes for structured logging of this message.
 func (m *StructuredMessage) LogAttrs() []any {
 	attrs := []any{
@@ -466,6 +484,12 @@ func (m *StructuredMessage) LogAttrs() []any {
 		// output tail; never emit either to slog (ptone/scion#9278 G7/S9/S12).
 		attrs = append(attrs,
 			"message_content_omitted", true,
+			"message_content_len", len(m.Msg),
+		)
+	} else if len(m.Msg) > MaxLogContentBytes {
+		attrs = append(attrs,
+			"message_content", truncateLogContent(m.Msg, MaxLogContentBytes),
+			"message_content_truncated", true,
 			"message_content_len", len(m.Msg),
 		)
 	} else {
