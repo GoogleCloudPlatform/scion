@@ -141,6 +141,9 @@ type SQLiteSnapshotter struct {
 	// platform default always fails), so no snapshot can be taken.
 	freeSpaceOK bool
 	now         func() time.Time
+	// beforeVacuum, when set in tests, runs inside writeAtomically after the
+	// ".partial" file is created and right before VACUUM INTO executes.
+	beforeVacuum func(tmp string)
 }
 
 // NewSQLiteSnapshotter returns a SQLiteSnapshotter configured from opts.
@@ -260,6 +263,9 @@ func (s *SQLiteSnapshotter) Snapshot(ctx context.Context, fromVersion string, lo
 	if s.file == "" || s.dir == "" {
 		return "", errors.New("database snapshot is not configured")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return "", fmt.Errorf("create snapshot directory %s: %w", s.dir, err)
 	}
@@ -331,6 +337,9 @@ func (s *SQLiteSnapshotter) writeDBSnapshot(ctx context.Context, dbPath string, 
 			free, s.dir, need, size, s.dir)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("database snapshot %s: %w", dbPath, err)
+	}
 	log := logging.Subsystem("hub.maintenance.db-snapshot")
 	_, _ = fmt.Fprintf(logger, "Writing a database snapshot of %d bytes; the hub keeps serving requests meanwhile.\n", size)
 	log.Info("Database snapshot started", "bytes", size, "path", dbPath)
@@ -340,11 +349,17 @@ func (s *SQLiteSnapshotter) writeDBSnapshot(ctx context.Context, dbPath string, 
 	// previously exist, or else it must be an empty file"
 	// (https://www.sqlite.org/lang_vacuum.html).
 	err = writeAtomically(dbPath, func(tmp string) error {
+		if s.beforeVacuum != nil {
+			s.beforeVacuum(tmp)
+		}
 		_, err := db.ExecContext(ctx, "VACUUM INTO ?", tmp)
 		return err
 	})
 	elapsed := time.Since(start).Round(time.Millisecond)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			err = fmt.Errorf("%w (%w)", ctxErr, err)
+		}
 		log.Warn("Database snapshot failed", "outcome", "failed", "bytes", size, "duration", elapsed,
 			"path", dbPath, "error", err)
 		return fmt.Errorf("database snapshot %s: %w", dbPath, err)

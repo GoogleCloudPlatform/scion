@@ -21,9 +21,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -835,4 +837,272 @@ wait
 	if strings.Contains(err.Error(), "stdout-line-") {
 		t.Fatalf("runRebuildSteps error leaked stdout: %v", err)
 	}
+}
+
+func TestRebuildServer_SnapshotConcurrency(t *testing.T) {
+	t.Run("concurrent build and snapshot, stage waits for snapshot", func(t *testing.T) {
+		f := newRebuildFixture(t, "")
+		snapMarker := filepath.Join(t.TempDir(), "snap-started")
+		buildDoneMarker := filepath.Join(t.TempDir(), "build-done")
+		allowSnapFinish := make(chan struct{})
+		stageCalled := make(chan struct{})
+
+		// Override make stub to wait for the snapshot to start concurrently
+		// (fails on sequential code) and then signal build progress.
+		makeStub := filepath.Join(filepath.SplitList(os.Getenv("PATH"))[0], "make")
+		makeScript := fmt.Sprintf(`#!/bin/sh
+i=0
+while [ ! -f '%s' ]; do
+  i=$((i + 1))
+  if [ "$i" -gt 200 ]; then
+    echo "timed out waiting for snapshot to start concurrently" >&2
+    exit 1
+  fi
+  sleep 0.01
+done
+: > '%s'
+`, snapMarker, buildDoneMarker)
+		if err := os.WriteFile(makeStub, []byte(makeScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		inst := &fakeInstaller{}
+		wantSnap := fakeSnapshotDir + "/hub-git-89abcdef0123-20261029T070000Z.db"
+		e := NewRebuildServerExecutor(RebuildServerOptions{
+			RepoPath:          f.repo,
+			Installer:         &observingInstaller{Installer: inst, onStage: func() { close(stageCalled) }},
+			CurrentRelease:    "git-89abcdef0123",
+			ColocatedBrokerID: testReadyColocatedBroker,
+			Snapshotter: &hookSnapshotter{
+				fn: func(ctx context.Context, _ string, _ io.Writer) (string, error) {
+					if err := os.WriteFile(snapMarker, []byte("started"), 0o600); err != nil {
+						return "", err
+					}
+					select {
+					case <-allowSnapFinish:
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+					return wantSnap, nil
+				},
+			},
+		})
+
+		type result struct {
+			got PendingRestart
+			log string
+			err error
+		}
+		done := make(chan result, 1)
+		go func() {
+			var got PendingRestart
+			var log bytes.Buffer
+			err := e.RunWithBeforeRestart(context.Background(), &log, nil, func(_ context.Context, p PendingRestart) error {
+				got = p
+				return nil
+			})
+			done <- result{got: got, log: log.String(), err: err}
+		}()
+
+		// Wait for the make step to observe the concurrent snapshot and finish.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(buildDoneMarker); err == nil {
+				break
+			}
+			select {
+			case res := <-done:
+				t.Fatalf("Run returned before build completed: err=%v\n%s", res.err, res.log)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for build step to observe concurrent snapshot")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// Stage must NOT proceed while the snapshot is still blocked.
+		select {
+		case <-stageCalled:
+			t.Fatal("Stage was called before the snapshot finished")
+		case <-time.After(150 * time.Millisecond):
+		}
+
+		close(allowSnapFinish)
+
+		var res result
+		select {
+		case res = <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for rebuild Run to finish")
+		}
+		if res.err != nil {
+			t.Fatalf("Run: %v\n%s", res.err, res.log)
+		}
+		if res.got.Snapshot != wantSnap {
+			t.Fatalf("pending snapshot = %q, want %q", res.got.Snapshot, wantSnap)
+		}
+		wantCalls := []string{"preflight", "stage:" + testGitRelease, "activate:staged-" + testGitRelease, "restart"}
+		if !slices.Equal(inst.calls, wantCalls) {
+			t.Fatalf("calls = %v, want %v", inst.calls, wantCalls)
+		}
+	})
+
+	t.Run("build failure cancels and cleans in-flight snapshot", func(t *testing.T) {
+		f := newRebuildFixture(t, "")
+		snapDir := t.TempDir()
+		snapMarker := filepath.Join(t.TempDir(), "snap-started")
+		snapExited := make(chan struct{})
+		var snapSawCancel bool
+
+		makeStub := filepath.Join(filepath.SplitList(os.Getenv("PATH"))[0], "make")
+		makeScript := fmt.Sprintf(`#!/bin/sh
+i=0
+while [ ! -f '%s' ]; do
+  i=$((i + 1))
+  if [ "$i" -gt 200 ]; then
+    break
+  fi
+  sleep 0.01
+done
+echo "web build failed" >&2
+exit 1
+`, snapMarker)
+		if err := os.WriteFile(makeStub, []byte(makeScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		inst := &fakeInstaller{}
+		e := NewRebuildServerExecutor(RebuildServerOptions{
+			RepoPath:          f.repo,
+			Installer:         inst,
+			CurrentRelease:    "git-89abcdef0123",
+			ColocatedBrokerID: testReadyColocatedBroker,
+			Snapshotter: &hookSnapshotter{
+				fn: func(ctx context.Context, _ string, _ io.Writer) (string, error) {
+					defer close(snapExited)
+					target := filepath.Join(snapDir, "hub-git-89abcdef0123-20261029T070000Z.db")
+					err := writeAtomically(target, func(_ string) error {
+						if werr := os.WriteFile(snapMarker, []byte("started"), 0o600); werr != nil {
+							return werr
+						}
+						<-ctx.Done()
+						snapSawCancel = true
+						return ctx.Err()
+					})
+					return "", err
+				},
+			},
+		})
+
+		var log bytes.Buffer
+		err := e.RunWithBeforeRestart(context.Background(), &log, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "Building web assets failed") {
+			t.Fatalf("err = %v, want build failure", err)
+		}
+		if errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, should not report spurious context.Canceled", err)
+		}
+		select {
+		case <-snapExited:
+		default:
+			t.Fatal("snapshot goroutine still running after Run returned")
+		}
+		if !snapSawCancel {
+			t.Fatal("snapshot context was not canceled on build failure")
+		}
+		entries, rerr := os.ReadDir(snapDir)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("leftover files in snapshot dir after cancel: %v", entries)
+		}
+		if !slices.Equal(inst.calls, []string{"preflight"}) {
+			t.Fatalf("calls = %v, want preflight only", inst.calls)
+		}
+	})
+
+	t.Run("snapshot failure during preflight cancels without spurious BLOCK", func(t *testing.T) {
+		f := newRebuildFixture(t, "")
+		preflightStarted := make(chan struct{})
+		preflightCanceled := make(chan struct{})
+
+		// Make the built binary's `server preflight --help` probe block until
+		// buildCtx is canceled by the failing snapshot, exercising the
+		// runPreflightStage subprocess cancellation path.
+		goStub := filepath.Join(filepath.SplitList(os.Getenv("PATH"))[0], "go")
+		probeMarker := filepath.Join(t.TempDir(), "probe-started")
+		goScript := fmt.Sprintf(`#!/bin/sh
+out=""; ld=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -ldflags) ld="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+commit=$(printf '%%s\n' "$ld" | sed -n 's/.*pkg\/version\.Commit=\([0-9a-f]*\).*/\1/p')
+{
+  echo '#!/bin/sh'
+  echo 'if [ "$1" = "server" ] && [ "$2" = "preflight" ]; then'
+  echo "  : > '%s'"
+  echo '  exec sleep 30'
+  echo 'fi'
+  echo "echo '{\"version\":\"\",\"commit\":\"$commit\"}'"
+} > "$out"
+chmod 755 "$out"
+`, probeMarker)
+		if err := os.WriteFile(goStub, []byte(goScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		inst := &fakeInstaller{}
+		e := NewRebuildServerExecutor(RebuildServerOptions{
+			RepoPath:       f.repo,
+			Installer:      inst,
+			CurrentRelease: "git-89abcdef0123",
+			ColocatedBrokerID: func(ctx context.Context) (string, bool, error) {
+				close(preflightStarted)
+				return "broker-test", true, nil
+			},
+			Snapshotter: &hookSnapshotter{
+				fn: func(ctx context.Context, _ string, _ io.Writer) (string, error) {
+					select {
+					case <-preflightStarted:
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+					deadline := time.Now().Add(5 * time.Second)
+					for {
+						if _, err := os.Stat(probeMarker); err == nil {
+							break
+						}
+						if time.Now().After(deadline) {
+							return "", errors.New("timed out waiting for preflight probe")
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					close(preflightCanceled)
+					return "", errors.New("disk full")
+				},
+			},
+		})
+
+		var log bytes.Buffer
+		err := e.RunWithBeforeRestart(context.Background(), &log, nil, nil)
+		<-preflightCanceled
+		if err == nil || !strings.Contains(err.Error(), "database snapshot failed, nothing was installed: disk full") {
+			t.Fatalf("err = %v, want snapshot failure only", err)
+		}
+		if strings.Contains(log.String(), "[BLOCK]") {
+			t.Fatalf("log must not contain spurious [BLOCK] on canceled preflight:\n%s", log.String())
+		}
+		if e.state.CouldNotRun != nil {
+			t.Fatalf("e.state.CouldNotRun = %+v, want nil on canceled preflight", e.state.CouldNotRun)
+		}
+		if !slices.Equal(inst.calls, []string{"preflight"}) {
+			t.Fatalf("calls = %v, want preflight only", inst.calls)
+		}
+	})
 }

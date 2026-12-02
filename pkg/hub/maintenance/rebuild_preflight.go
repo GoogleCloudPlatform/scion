@@ -96,6 +96,9 @@ func (e *RebuildServerExecutor) runPreflightStage(ctx context.Context, logger io
 	if e.colocatedBroker != nil {
 		brokerID, ready, regErr = e.colocatedBroker(ctx)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if regErr != nil {
 		_, _ = fmt.Fprintf(logger, "Note: co-located broker registration failed (%v); running preflight without a co-located broker.\n", regErr)
 		log.Warn("Co-located broker registration failed; running preflight with empty broker ID", "error", regErr)
@@ -117,6 +120,12 @@ func (e *RebuildServerExecutor) runPreflightStage(ctx context.Context, logger io
 			}
 			runRes = e.runPreflightBinary(ctx, logger, bin, brokerID, dsn)
 		}
+	}
+	// Treat context cancellation (for example, a concurrent database snapshot
+	// failure canceling buildCtx) as cancellation rather than a preflight
+	// CouldNotRun [BLOCK] finding.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// 3. Classify outcome (1.4, 1.5).
