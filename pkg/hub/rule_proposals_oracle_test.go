@@ -283,8 +283,8 @@ func TestRuleProposalOracle_ClassifierKeepDirectProperty(t *testing.T) {
 	// Create a webhook endpoint owned by agentA so agentA can author triggers on it.
 	epID := oracleCreateWebhookEndpoint(t, f, f.agentAAuth, "oracle-ep")
 
-	// Valid minimal System One JSON spec for match rule testing.
-	s1Spec := `{"prompt":"check event","instance":"test-inst","threshold":0.5}`
+	// Valid minimal System One JSON envelope for match rule testing.
+	s1Spec := `{"inputs":["event.subject"],"spec":{"version":1,"binding":{"instance":"test-inst"},"questions":[{"id":"q1","type":"binary","instructions":"Is this urgent?"}],"output":{"question":"q1"}}}`
 
 	type actionKind int
 	const (

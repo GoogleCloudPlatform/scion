@@ -524,7 +524,7 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 			}
 		case systemone.DialectName:
 			// Syntax/spec-shape validation only: no D1 allowlist, no D2 check, no provider I/O.
-			if _, err := systemonespec.ParseSpec([]byte(elem.Expr)); err != nil {
+			if _, err := systemonespec.ParseEnvelope([]byte(elem.Expr)); err != nil {
 				var soCE *systemonespec.CompileError
 				if errors.As(err, &soCE) {
 					entry := map[string]any{
