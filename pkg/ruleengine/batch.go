@@ -231,6 +231,7 @@ func (e *Engine) planBatches(pending []*PendingStep) []plannedUnit {
 	// Phase 2: Partition batch-eligible clusters into compatibility buckets
 	// while preserving scheduler order (slice of buckets, never map iteration).
 	type bucket struct {
+		consumer    string
 		dialectName string
 		dialect     BatchDialect
 		caps        Capabilities
@@ -324,9 +325,11 @@ func (e *Engine) planBatches(pending []*PendingStep) []plannedUnit {
 			questions: qCount,
 		}
 
+		consumer := p.compiled.Consumer()
 		matched := -1
 		for bi, b := range buckets {
-			if b.dialectName == p.dialect &&
+			if b.consumer == consumer &&
+				b.dialectName == p.dialect &&
 				b.admittedKey == p.admittedInputHash &&
 				b.compatKey == compatKey &&
 				b.effectiveN == effectiveN &&
@@ -340,6 +343,7 @@ func (e *Engine) planBatches(pending []*PendingStep) []plannedUnit {
 		} else {
 			bi := len(buckets)
 			buckets = append(buckets, &bucket{
+				consumer:    consumer,
 				dialectName: p.dialect,
 				dialect:     bd,
 				caps:        caps,
@@ -632,6 +636,32 @@ func (e *Engine) executeBatchUnit(u plannedUnit) ([]BatchSummary, error) {
 					Reason:  reason,
 					Domain:  DomainIO,
 					Err:     admErr,
+				}, nil, nil)
+				ce.withdraws[j](context.Canceled)
+			}
+			continue
+		}
+
+		// L-2: prune items whose steps are all already canceled before dispatch
+		// via the per-item removal path (canceled, Elapsed 0, interest withdrawn,
+		// NO provenance.batch) so canceled items never consume wire questions.
+		itemAllCanceled := true
+		for _, m := range itemSteps {
+			if ic := inlineByStep[m]; ic == nil || ic.Err() == nil {
+				itemAllCanceled = false
+				break
+			}
+		}
+		if itemAllCanceled {
+			for j, m := range itemSteps {
+				m.run.completePending(m, StepOutcome{
+					Index:   m.index,
+					Dialect: m.dialect,
+					Kind:    m.kind,
+					Class:   StepClassCanceled,
+					Reason:  celengine.ReasonCanceled,
+					Domain:  DomainIO,
+					Err:     &FailedError{Reason: celengine.ReasonCanceled, Cause: inlineByStep[m].Err()},
 				}, nil, nil)
 				ce.withdraws[j](context.Canceled)
 			}
@@ -1101,13 +1131,43 @@ func (e *Engine) evaluateBatchCore(
 }
 
 // validateBatchResult enforces the engine structural & key-set guard (A2 §5 D1,
-// A2.1 §9 item 7a refined): item count and order must match req.Items, each item's
-// AnsweredIDs must be set-equal to req.Items[i].QuestionIDs (with no duplicates,
-// missing IDs, or foreign IDs), and the union must match totalQuestions.
+// A2.1 §9 item 7a refined & addendum 4d):
+//   - len(res.Items) == len(req.Items) is always enforced.
+//   - All-items-failed pass-through (§9 addendum 4d, Part I (B)(ii)): when every
+//     item has Err != nil and len(AnsweredIDs) == 0, per-item attributed request
+//     failures pass through without re-labelling as malformed_response (any
+//     populated QuestionIDs are still checked).
+//   - Otherwise (any Err == nil or any non-empty AnsweredIDs), every item's
+//     AnsweredIDs must be set-equal to req.Items[i].QuestionIDs and the union
+//     must equal totalQuestions.
 func validateBatchResult(req BatchRequest, res BatchResult, totalQuestions int) error {
 	if len(res.Items) != len(req.Items) {
 		return fmt.Errorf("batch result item count %d != request item count %d", len(res.Items), len(req.Items))
 	}
+
+	allFailedEmpty := len(res.Items) > 0
+	for _, item := range res.Items {
+		if item.Err == nil || len(item.AnsweredIDs) > 0 {
+			allFailedEmpty = false
+			break
+		}
+	}
+	if allFailedEmpty {
+		for i, reqItem := range req.Items {
+			resItem := res.Items[i]
+			if len(resItem.QuestionIDs) > 0 {
+				expected := make(map[string]struct{}, len(reqItem.QuestionIDs))
+				for _, qid := range reqItem.QuestionIDs {
+					expected[qid] = struct{}{}
+				}
+				if err := checkExactIDSet(resItem.QuestionIDs, expected, i, "QuestionIDs"); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
 	seenUnion := make(map[string]struct{}, totalQuestions)
 	for i, reqItem := range req.Items {
 		resItem := res.Items[i]
@@ -1125,7 +1185,7 @@ func validateBatchResult(req BatchRequest, res BatchResult, totalQuestions int) 
 		}
 		for _, aid := range resItem.AnsweredIDs {
 			if _, dup := seenUnion[aid]; dup {
-				return fmt.Errorf("batch item %d reuses answered question id %q across items", i, aid)
+				return fmt.Errorf("batch item %d reuses answered question id %q across items", i, truncateGuardID(aid))
 			}
 			seenUnion[aid] = struct{}{}
 		}
@@ -1143,14 +1203,38 @@ func checkExactIDSet(got []string, expected map[string]struct{}, itemIdx int, la
 	seen := make(map[string]struct{}, len(got))
 	for _, id := range got {
 		if _, ok := expected[id]; !ok {
-			return fmt.Errorf("batch item %d %s contains unexpected id %q", itemIdx, label, id)
+			return fmt.Errorf("batch item %d %s contains unexpected id %q", itemIdx, label, truncateGuardID(id))
 		}
 		if _, dup := seen[id]; dup {
-			return fmt.Errorf("batch item %d %s contains duplicate id %q", itemIdx, label, id)
+			return fmt.Errorf("batch item %d %s contains duplicate id %q", itemIdx, label, truncateGuardID(id))
 		}
 		seen[id] = struct{}{}
 	}
 	return nil
+}
+
+// truncateGuardID sanitizes and bounds provider-supplied IDs embedded in guard
+// error text to at most 64 printable ASCII bytes plus "..." (audit I-2).
+func truncateGuardID(id string) string {
+	const maxBytes = 64
+	truncated := len(id) > maxBytes
+	limit := len(id)
+	if truncated {
+		limit = maxBytes
+	}
+	buf := make([]byte, limit, limit+3)
+	for i := 0; i < limit; i++ {
+		b := id[i]
+		if b < 0x20 || b > 0x7e {
+			buf[i] = '?'
+		} else {
+			buf[i] = b
+		}
+	}
+	if truncated {
+		buf = append(buf, '.', '.', '.')
+	}
+	return string(buf)
 }
 
 func flattenPlannedItems(items []plannedItem) []*PendingStep {
