@@ -40,7 +40,11 @@ type deliverExecMockRuntime struct {
 }
 
 func (r *deliverExecMockRuntime) List(_ context.Context, _ map[string]string) ([]api.AgentInfo, error) {
-	return r.agents, nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]api.AgentInfo, len(r.agents))
+	copy(out, r.agents)
+	return out, nil
 }
 
 func (r *deliverExecMockRuntime) Exec(_ context.Context, _ string, cmd []string) (string, error) {
@@ -1349,51 +1353,60 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 
 	t.Run("container not running or restarting returns not_ready", func(t *testing.T) {
 		cases := []struct {
-			name   string
-			out    string
-			retErr error
+			name        string
+			out         string
+			retErr      error
+			afterStatus string
 		}{
 			{
-				name:   "docker container not running",
-				out:    "Error response from daemon: container ctr-1 is not running\n",
-				retErr: errors.New("docker failed: exit status 1: Error response from daemon: container ctr-1 is not running"),
+				name:        "docker container not running",
+				out:         "Error response from daemon: container ctr-1 is not running\n",
+				retErr:      errors.New("docker failed: exit status 1: Error response from daemon: container ctr-1 is not running"),
+				afterStatus: "Exited (1) 1 second ago",
 			},
 			{
-				name:   "docker container restarting",
-				out:    "Error response from daemon: Container ctr-1 is restarting, wait until the container is running\n",
-				retErr: errors.New("docker failed: exit status 1: Error response from daemon: Container ctr-1 is restarting, wait until the container is running"),
+				name:        "docker container restarting",
+				out:         "Error response from daemon: Container ctr-1 is restarting, wait until the container is running\n",
+				retErr:      errors.New("docker failed: exit status 1: Error response from daemon: Container ctr-1 is restarting, wait until the container is running"),
+				afterStatus: "Restarting (1) 1 second ago",
 			},
 			{
-				name:   "podman container state improper",
-				out:    "Error: can only create exec sessions on running containers: container state improper\n",
-				retErr: errors.New("podman failed: exit status 125: Error: can only create exec sessions on running containers: container state improper"),
+				name:        "podman container state improper",
+				out:         "Error: can only create exec sessions on running containers: container state improper\n",
+				retErr:      errors.New("podman failed: exit status 125: Error: can only create exec sessions on running containers: container state improper"),
+				afterStatus: "Exited (0) 1 second ago",
 			},
 			{
-				name:   "cloudrun sandbox not running",
-				out:    "Error: sandbox sb-1 is not running\n",
-				retErr: errors.New("exit status 1"),
+				name:        "cloudrun sandbox not running",
+				out:         "Error: sandbox sb-1 is not running\n",
+				retErr:      errors.New("sandbox failed: exit status 1"),
+				afterStatus: "stopped",
 			},
 			{
-				name:   "k8s container waiting to start",
-				out:    "",
-				retErr: errors.New(`exec failed: container "agent" in pod "p1" is waiting to start: PodInitializing`),
+				name:        "k8s container waiting to start",
+				out:         "",
+				retErr:      errors.New(`exec failed: container "agent" in pod "p1" is waiting to start: PodInitializing (stderr: )`),
+				afterStatus: "Pending",
 			},
 			{
-				name:   "k8s completed pod",
-				out:    "",
-				retErr: errors.New("exec failed: cannot exec into a container in a completed pod; current phase is Succeeded"),
+				name:        "k8s completed pod",
+				out:         "",
+				retErr:      errors.New("exec failed: cannot exec into a container in a completed pod; current phase is Succeeded (stderr: )"),
+				afterStatus: "Succeeded",
 			},
 			{
-				name:   "runtime ErrContainerNotFound",
-				out:    "",
-				retErr: runtime.ErrContainerNotFound,
+				name:        "runtime ErrContainerNotFound",
+				out:         "",
+				retErr:      runtime.ErrContainerNotFound,
+				afterStatus: "running", // typed sentinel needs no list confirmation
 			},
 		}
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				var legacyPasteCalls int
-				rt := &deliverExecMockRuntime{
+				var rt *deliverExecMockRuntime
+				rt = &deliverExecMockRuntime{
 					agents: []api.AgentInfo{{ID: "hook-pre", Name: "hook-pre", ContainerID: "ctr-pre-" + tc.name, ContainerStatus: "running"}},
 					execHandler: func(cmd []string, _ string) (string, error) {
 						joined := strings.Join(cmd, " ")
@@ -1401,6 +1414,9 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 							return hookCapsJSON, nil
 						}
 						if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+							rt.mu.Lock()
+							rt.agents[0].ContainerStatus = tc.afterStatus
+							rt.mu.Unlock()
 							return tc.out, tc.retErr
 						}
 						if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
@@ -1433,7 +1449,8 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 
 	t.Run("buffered flush container not running reports not_ready failure", func(t *testing.T) {
 		var legacyPasteCalls int
-		rt := &deliverExecMockRuntime{
+		var rt *deliverExecMockRuntime
+		rt = &deliverExecMockRuntime{
 			agents: []api.AgentInfo{{ID: "hook-buf-pre", Name: "hook-buf-pre", ContainerID: "ctr-hook-buf-pre", ContainerStatus: "running"}},
 			execHandler: func(cmd []string, _ string) (string, error) {
 				joined := strings.Join(cmd, " ")
@@ -1441,6 +1458,9 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 					return hookCapsJSON, nil
 				}
 				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					rt.mu.Lock()
+					rt.agents[0].ContainerStatus = "Exited (1)"
+					rt.mu.Unlock()
 					return "Error response from daemon: container ctr-hook-buf-pre is not running\n",
 						errors.New("docker failed: exit status 1: Error response from daemon: container ctr-hook-buf-pre is not running")
 				}
@@ -1492,22 +1512,46 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 
 	t.Run("ambiguous post-start errors stay unconfirmed", func(t *testing.T) {
 		cases := []struct {
-			name   string
-			out    string
-			retErr error
+			name        string
+			out         string
+			retErr      error
+			afterStatus string
 		}{
 			{name: "generic exec exit 1", out: "", retErr: errors.New("exit status 1: container exec failed")},
 			{name: "stream closed", out: "", retErr: errors.New("exit status 137: stream closed")},
+			{name: "stream closed and container exited mid-exec", out: "", retErr: errors.New("exit status 137: stream closed"), afterStatus: "Exited (137)"},
 			{name: "tmux no server running", out: "no server running on /tmp/tmux-1000/default\n", retErr: errors.New("exit status 1")},
 			{name: "ctx deadline during exec", out: "", retErr: context.DeadlineExceeded},
 			{name: "ctx canceled during exec", out: "", retErr: context.Canceled},
 			{name: "unparseable stdout", out: "not-json\n", retErr: nil},
+			{
+				name:   "in-container free-text output says container is not running",
+				out:    "debug log: container foo is not running in test fixture\n",
+				retErr: errors.New("docker failed: exit status 1: debug log: container foo is not running in test fixture"),
+			},
+			{
+				name:   "in-container k8s stderr says completed pod",
+				out:    "cannot exec into a container in a completed pod\n",
+				retErr: errors.New("exec failed: command terminated with exit code 1 (stderr: cannot exec into a container in a completed pod)"),
+			},
+			{
+				name:   "multi-line command output embeds daemon error line",
+				out:    "sciontool: started\nError response from daemon: container ctr-1 is not running\n",
+				retErr: errors.New("sandbox failed: exit status 1"),
+			},
+			{
+				name:        "daemon-like error line while container is still running",
+				out:         "Error response from daemon: container ctr-1 is not running\n",
+				retErr:      errors.New("docker failed: exit status 1: Error response from daemon: container ctr-1 is not running"),
+				afterStatus: "running",
+			},
 		}
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				var legacyPasteCalls int
-				rt := &deliverExecMockRuntime{
+				var rt *deliverExecMockRuntime
+				rt = &deliverExecMockRuntime{
 					agents: []api.AgentInfo{{ID: "hook-post", Name: "hook-post", ContainerID: "ctr-post-" + tc.name, ContainerStatus: "running"}},
 					execHandler: func(cmd []string, _ string) (string, error) {
 						joined := strings.Join(cmd, " ")
@@ -1515,6 +1559,11 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 							return hookCapsJSON, nil
 						}
 						if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+							if tc.afterStatus != "" {
+								rt.mu.Lock()
+								rt.agents[0].ContainerStatus = tc.afterStatus
+								rt.mu.Unlock()
+							}
 							return tc.out, tc.retErr
 						}
 						if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
@@ -1582,7 +1631,8 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 	t.Run("verify=none container hitting deliverExecPreStart falls through to legacy path", func(t *testing.T) {
 		const noneCapsJSON = `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"none"}` + "\n"
 		var legacyPasteCalls int
-		rt := &deliverExecMockRuntime{
+		var rt *deliverExecMockRuntime
+		rt = &deliverExecMockRuntime{
 			agents: []api.AgentInfo{{ID: "none-pre", Name: "none-pre", ContainerID: "ctr-none-pre", ContainerStatus: "running"}},
 			execHandler: func(cmd []string, _ string) (string, error) {
 				joined := strings.Join(cmd, " ")
@@ -1590,6 +1640,9 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 					return noneCapsJSON, nil
 				}
 				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					rt.mu.Lock()
+					rt.agents[0].ContainerStatus = "Exited (1)"
+					rt.mu.Unlock()
 					return "Error response from daemon: container ctr-none-pre is not running\n",
 						errors.New("docker failed: exit status 1: Error response from daemon: container ctr-none-pre is not running")
 				}
