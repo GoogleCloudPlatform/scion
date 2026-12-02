@@ -19,7 +19,8 @@
  *
  * Exercises real `<sl-select>` dropdowns inside `<sl-dialog>` modals whose
  * lifecycle handlers listen to `sl-hide` (`/admin/quotas`) and `sl-after-hide`
- * (`/admin/skill-registries`). Without an `e.target === e.currentTarget` guard,
+ * (`/admin/integrations/skill-registries`, reached below via the legacy
+ * `/admin/skill-registries` redirect). Without an `e.target === e.currentTarget` guard,
  * closing the nested `<sl-select>` popup bubbles `sl-hide` / `sl-after-hide` to
  * the enclosing `<sl-dialog>` and closes it prematurely.
  */
@@ -159,6 +160,7 @@ test('admin skill registries Create Skill Registry dialog stays open when pickin
 }) => {
   await installMockAdminHub(page);
 
+  // Exercises the legacy /admin/skill-registries -> /admin/integrations/skill-registries redirect.
   await page.goto('/admin/skill-registries', { waitUntil: 'domcontentloaded' });
   await page.locator('sl-button:has-text("Create Registry")').first().click();
 

@@ -101,7 +101,7 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   '/admin/server-config': ['hub.config.read'],
   '/admin/branding': ['hub.config.read'],
   '/admin/federation': ['hub.config.read'],
-  '/admin/integrations': ['hub.integrations.read', 'hub.github_app.read'],
+  '/admin/integrations': ['hub.integrations.read', 'hub.github_app.read', 'skill.register'],
   '/admin/system-one': ['system_one_instance.read'],
   '/admin/scheduler': ['hub.scheduler.read'],
   '/admin/users': ['user.read'],
@@ -112,7 +112,6 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   '/admin/quotas': ['quota.read'],
   '/health': ['hub.health.read'],
   '/metrics': ['hub.metrics.read'],
-  '/admin/skill-registries': ['skill.register'],
 };
 
 // ---------------------------------------------------------------------------
@@ -129,7 +128,11 @@ export const ROUTE_PERMISSION_MAP: Record<string, string[]> = {
   'scion-page-admin-server-config': ['hub.config.read'],
   'scion-page-admin-branding': ['hub.config.read'],
   'scion-page-admin-federation': ['hub.config.read'],
-  'scion-page-admin-integrations': ['hub.integrations.read', 'hub.github_app.read'],
+  'scion-page-admin-integrations': [
+    'hub.integrations.read',
+    'hub.github_app.read',
+    'skill.register',
+  ],
   'scion-page-admin-system-one': ['system_one_instance.read'],
   'scion-page-admin-scheduler': ['hub.scheduler.read'],
   'scion-page-admin-users': ['user.read'],
@@ -144,8 +147,6 @@ export const ROUTE_PERMISSION_MAP: Record<string, string[]> = {
   'scion-page-admin-quotas': ['quota.read'],
   'scion-page-health-dashboard': ['hub.health.read'],
   'scion-page-metrics': ['hub.metrics.read'],
-  'scion-page-admin-skill-registries': ['skill.register'],
-  'scion-page-admin-skill-registry-detail': ['skill.register'],
 };
 
 // ---------------------------------------------------------------------------

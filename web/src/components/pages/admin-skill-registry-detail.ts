@@ -21,7 +21,7 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 
 import type { SkillRegistry } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -41,10 +41,12 @@ interface PinnedHash {
 
 @customElement('scion-page-admin-skill-registry-detail')
 export class ScionPageAdminSkillRegistryDetail extends LitElement {
+  @property({ type: String }) registryId = '';
+
   @state() private loading = true;
   @state() private registry: SkillRegistry | null = null;
   @state() private error: string | null = null;
-  @state() private registryId = '';
+  private loadedRegistryId: string | null = null;
 
   // Edit mode
   @state() private editing = false;
@@ -258,18 +260,41 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    if (typeof window !== 'undefined') {
-      const match = window.location.pathname.match(/\/admin\/skill-registries\/([^/]+)/);
-      if (match) this.registryId = match[1];
+    if (!this.registryId && typeof window !== 'undefined') {
+      const match = window.location.pathname.match(
+        /\/admin\/(?:integrations\/)?skill-registries\/([^/]+)/
+      );
+      if (match) {
+        try {
+          this.registryId = decodeURIComponent(match[1]);
+        } catch {
+          this.registryId = match[1];
+        }
+      }
     }
     void this.loadRegistry();
   }
 
+  override updated(changedProperties: Map<string, unknown>): void {
+    super.updated(changedProperties);
+    if (
+      changedProperties.has('registryId') &&
+      this.registryId &&
+      this.registryId !== this.loadedRegistryId
+    ) {
+      this.editing = false;
+      this.editForm = {};
+      this.pinnedHashes = [];
+      void this.loadRegistry();
+    }
+  }
+
   private async loadRegistry(): Promise<void> {
+    this.loadedRegistryId = this.registryId;
     this.loading = true;
     this.error = null;
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}`);
+      const res = await apiFetch(`/api/v1/skill-registries/${encodeURIComponent(this.registryId)}`);
       if (!res.ok) {
         throw new Error(await extractApiError(res, `HTTP ${res.status}`));
       }
@@ -289,7 +314,9 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   private async loadPinnedHashes(): Promise<void> {
     this.pinnedLoading = true;
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}/pins`);
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}/pins`
+      );
       if (res.ok) {
         const data = (await res.json()) as
           | { pins?: PinnedHash[]; items?: PinnedHash[] }
@@ -348,11 +375,14 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
       if (this.editForm.resolvePath !== undefined) body.resolvePath = this.editForm.resolvePath;
       if (this.editForm.authToken) body.authToken = this.editForm.authToken;
 
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to update registry'));
       }
@@ -376,11 +406,14 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
     const newStatus = this.registry.status === 'active' ? 'disabled' : 'active';
     this.actionLoading = { ...this.actionLoading, toggle: true };
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: newStatus }),
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to update status'));
       }
@@ -398,13 +431,16 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
     if (!(await showConfirm('Are you sure you want to delete this registry?'))) return;
     this.actionLoading = { ...this.actionLoading, delete: true };
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}`, {
-        method: 'DELETE',
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}`,
+        {
+          method: 'DELETE',
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to delete registry'));
       }
-      navigateTo('/admin/skill-registries');
+      navigateTo('/admin/integrations/skill-registries');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to delete');
     } finally {
@@ -418,11 +454,14 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
     if (!this.pinUri.trim() || !this.pinHash.trim()) return;
     this.pinning = true;
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}/pin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uri: this.pinUri.trim(), hash: this.pinHash.trim() }),
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}/pin`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uri: this.pinUri.trim(), hash: this.pinHash.trim() }),
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to pin hash'));
       }
@@ -440,11 +479,14 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   private async handleUnpin(uri: string): Promise<void> {
     if (!(await showConfirm(`Unpin "${uri}"?`))) return;
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}/unpin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uri }),
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}/unpin`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uri }),
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to unpin'));
       }
@@ -474,7 +516,7 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
         <scion-breadcrumb
           slot="back"
           .crumbs=${[
-            { label: 'Skill Registries', href: '/admin/skill-registries' },
+            { label: 'Skill Registries', href: '/admin/integrations/skill-registries' },
             current(r.name || this.registryId),
           ]}
         ></scion-breadcrumb>
@@ -811,7 +853,7 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   private renderLoading() {
     return html`
       <scion-breadcrumb
-        .crumbs=${[{ label: 'Skill Registries', href: '/admin/skill-registries' }]}
+        .crumbs=${[{ label: 'Skill Registries', href: '/admin/integrations/skill-registries' }]}
       ></scion-breadcrumb>
       <div class="loading-state">
         <sl-spinner></sl-spinner>
@@ -823,7 +865,7 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   private renderError() {
     return html`
       <scion-breadcrumb
-        .crumbs=${[{ label: 'Skill Registries', href: '/admin/skill-registries' }]}
+        .crumbs=${[{ label: 'Skill Registries', href: '/admin/integrations/skill-registries' }]}
       ></scion-breadcrumb>
       <div class="error-state">
         <sl-icon name="exclamation-triangle"></sl-icon>

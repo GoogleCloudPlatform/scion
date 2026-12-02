@@ -529,16 +529,6 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/skill-detail.js'),
   },
   {
-    pattern: /^\/admin\/skill-registries$/,
-    tag: 'scion-page-admin-skill-registries',
-    load: () => import('../components/pages/admin-skill-registries.js'),
-  },
-  {
-    pattern: /^\/admin\/skill-registries\/[^/]+$/,
-    tag: 'scion-page-admin-skill-registry-detail',
-    load: () => import('../components/pages/admin-skill-registry-detail.js'),
-  },
-  {
     pattern: /^\/admin\/scheduler$/,
     tag: 'scion-page-admin-scheduler',
     load: () => import('../components/pages/admin-scheduler.js'),
@@ -629,7 +619,8 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-maintenance.js'),
   },
   {
-    pattern: /^\/admin\/integrations(?:\/(?:chat(?:\/[^/]+)?|github|jira))?$/,
+    pattern:
+      /^\/admin\/integrations(?:\/(?:chat(?:\/[^/]+)?|github|jira|skill-registries(?:\/[^/]+)?))?$/,
     tag: 'scion-page-admin-integrations',
     load: () => import('../components/pages/admin-integrations.js'),
   },
@@ -985,8 +976,6 @@ const ADMIN_ROUTES = new Set([
   'scion-page-admin-federation',
   'scion-page-admin-integrations',
   'scion-page-admin-system-one',
-  'scion-page-admin-skill-registries',
-  'scion-page-admin-skill-registry-detail',
   'scion-page-diagnostics',
   'scion-page-health-dashboard',
   'scion-page-metrics',
