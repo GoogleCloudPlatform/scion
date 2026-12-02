@@ -21,7 +21,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StateManager } from './state.js';
-import { isProvisionedOnly } from '../shared/agent-state-display.js';
+import { agentStatusTooltip, isProvisionedOnly } from '../shared/agent-state-display.js';
 
 function emit(sm: StateManager, subject: string, data: unknown): void {
   (sm as unknown as { handleUpdate(u: { subject: string; data: unknown }): void }).handleUpdate({
@@ -79,5 +79,29 @@ describe('provisionedOnly SSE merge', () => {
     emit(sm, 'agent.a1.status', { phase: 'created', provisionedOnly: true });
     vi.advanceTimersByTime(100);
     expect(shown(sm)).toBe(true);
+  });
+
+  it('carries projectSlug from agent.created onto a live-arriving agent for the start hint (ptone/scion#3083)', () => {
+    const sm = new StateManager();
+    sm.setScope({ type: 'dashboard' });
+    emit(sm, 'agent.live-po.created', {
+      phase: 'created',
+      name: 'po-agent',
+      provisionedOnly: true,
+      projectSlug: 'p',
+    });
+    vi.advanceTimersByTime(100);
+
+    const agent = sm.getAgent('live-po');
+    expect(agent).toBeDefined();
+    expect(agent?.projectSlug).toBe('p');
+    expect(agentStatusTooltip(agent!)).toContain('scion start po-agent --project p');
+
+    // A follow-up status delta omitting projectSlug preserves it.
+    emit(sm, 'agent.live-po.status', { phase: 'created', provisionedOnly: true });
+    vi.advanceTimersByTime(100);
+    const afterStatus = sm.getAgent('live-po');
+    expect(afterStatus?.projectSlug).toBe('p');
+    expect(agentStatusTooltip(afterStatus!)).toContain('scion start po-agent --project p');
   });
 });

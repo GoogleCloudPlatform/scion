@@ -581,6 +581,13 @@ type GCPIdentityAssignment struct {
 type CreateAgentResponse struct {
 	Agent    *store.Agent `json:"agent"`
 	Warnings []string     `json:"warnings,omitempty"`
+	// Provisioned reports whether the runtime broker provisioned the agent on
+	// a provision-only create (ptone/scion#2876). True when provisioning
+	// succeeded, false when the agent record was kept after a broker
+	// provisioning failure (which also adds an api.ProvisionFailedWarningPrefix
+	// warning), and nil when not applicable (full create/start, workspace
+	// bootstrap, or older hubs).
+	Provisioned *bool `json:"provisioned,omitempty"`
 	// AlreadyRunning is true when an explicit resume request targeted an agent
 	// that was already running (for example, auto-woken before the user ran
 	// `scion resume`); no broker dispatch or state mutation occurred.
@@ -3633,6 +3640,7 @@ func (s *Server) createAgentInProject(
 	// asynchronous launch; the launch then reports back to the hub, which
 	// handles a delete that won the race (see compensateLandedRun).
 	acceptedLaunch := false
+	var provisioned *bool
 	if dispatcher := s.GetDispatcher(); dispatcher != nil {
 		// A create is a start, unless it only provisions. A create-and-start
 		// runs under a start claim (createUnderClaim), which records run
@@ -3903,7 +3911,11 @@ func (s *Server) createAgentInProject(
 				// hub's coded message, not the raw broker body
 				// (ptone/scion#4024).
 				warnings = append(warnings, api.ProvisionFailedWarningPrefix+dispatchFailureTextWithDefaultTier(err, defaultIdentityTier, defaultIdentityMode))
+				v := false
+				provisioned = &v
 			} else {
+				v := true
+				provisioned = &v
 				agent.Phase = string(state.PhaseCreated)
 				if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
 					warnings = append(warnings, "Failed to update agent phase: "+err.Error())
@@ -3950,6 +3962,7 @@ func (s *Server) createAgentInProject(
 	writeJSON(w, http.StatusCreated, CreateAgentResponse{
 		Agent:             redactedAgentCopy(ctx, s, agent),
 		Warnings:          append(warnings, dispatchWarns.Warnings()...),
+		Provisioned:       provisioned,
 		TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
 	})
 }
@@ -4814,6 +4827,22 @@ func (s *Server) enrichAgentRuntime(ctx context.Context, agent *store.Agent) {
 	if rt := resolveAgentRuntime(agent, b); rt != "" {
 		agent.Runtime = rt
 	}
+}
+
+// enrichAgentProjectSlug fills agent.ProjectSlug from the project record when
+// none is set. Like enrichAgentRuntime, it is for raw (otherwise unenriched)
+// reads published as SSE events (ptone/scion#3083), since ProjectSlug is not
+// persisted on the agent row.
+func (s *Server) enrichAgentProjectSlug(ctx context.Context, agent *store.Agent) {
+	if agent == nil || agent.ProjectSlug != "" || agent.ProjectID == "" {
+		return
+	}
+	p, err := s.store.GetProject(ctx, agent.ProjectID)
+	if err != nil {
+		s.agentLifecycleLog.Debug("failed to get project for slug enrichment", "agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
+		return
+	}
+	agent.ProjectSlug = p.Slug
 }
 
 // enrichAgent populates Project, ProjectSlug and RuntimeBrokerName fields for a single agent.

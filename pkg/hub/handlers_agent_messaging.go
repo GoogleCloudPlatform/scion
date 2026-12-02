@@ -2398,6 +2398,7 @@ func (s *Server) restoreAgent(w http.ResponseWriter, r *http.Request, id string)
 	// bring it back (ptone/scion#2951). restoreAgentTx stamps the restored
 	// row's Updated with the restore time, so that is the marker.
 	s.enrichAgentRuntime(ctx, agent)
+	s.enrichAgentProjectSlug(ctx, agent)
 	s.events.PublishAgentRestored(ctx, agent, agent.Updated)
 
 	// Answer with the same enriched shape as GET /agents/{id}, so the

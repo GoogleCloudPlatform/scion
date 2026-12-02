@@ -1057,9 +1057,9 @@ func provisionedOnlyListHint(agents []api.AgentInfo, all bool) string {
 		a := pending[0]
 		if all && a.Project != "" {
 			return fmt.Sprintf("Agent '%s' is provisioned but not started. Run '%s' in project %s to start it.",
-				label(a), createStartCommand(a.Name), a.Project)
+				label(a), createStartCommand(a.Name, ""), a.Project)
 		}
-		return createNotStartedHint(a.Name)
+		return createNotStartedHint(a.Name, "")
 	default:
 		var names []string
 		for _, a := range pending {
@@ -1073,7 +1073,7 @@ func provisionedOnlyListHint(agents []api.AgentInfo, all bool) string {
 			more = fmt.Sprintf(" and %d more", extra)
 		}
 		return fmt.Sprintf("%d agents are provisioned but not started (%s%s). Run '%s' to start one.",
-			len(pending), strings.Join(names, ", "), more, createStartCommand("NAME"))
+			len(pending), strings.Join(names, ", "), more, createStartCommand("NAME", ""))
 	}
 }
 

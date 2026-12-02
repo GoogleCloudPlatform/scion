@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -128,6 +129,9 @@ func TestCreateAgent_ProvisionOnlyOtherFailureStaysWarning(t *testing.T) {
 			var resp CreateAgentResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 			require.NotNil(t, resp.Agent)
+			require.NotNil(t, resp.Provisioned, "provision-only failure must set provisioned=false")
+			assert.False(t, *resp.Provisioned)
+			assert.Equal(t, project.Slug, resp.Agent.ProjectSlug)
 			require.NotEmpty(t, resp.Warnings)
 			assert.Contains(t, resp.Warnings[0], "Failed to provision on runtime broker")
 			_, err := s.GetAgent(context.Background(), resp.Agent.ID)
@@ -135,6 +139,117 @@ func TestCreateAgent_ProvisionOnlyOtherFailureStaysWarning(t *testing.T) {
 			assert.False(t, disp.deleteCalled)
 		})
 	}
+}
+
+// TestCreateAgent_ProvisionedFlagAndProjectSlug verifies that CreateAgentResponse
+// sets the structured provisioned flag on provision-only creates (true on
+// success, false on non-fatal broker failure), omits it on full creates, and
+// enriches Agent.ProjectSlug (ptone/scion#2876, ptone/scion#3083).
+func TestCreateAgent_ProvisionedFlagAndProjectSlug(t *testing.T) {
+	t.Run("provision-only success sets provisioned true and projectSlug", func(t *testing.T) {
+		disp := &skillFailDispatcher{}
+		srv, _, project := setupCreateAgentServer(t, disp)
+
+		pub := NewChannelEventPublisher()
+		srv.SetEventPublisher(pub)
+		t.Cleanup(pub.Close)
+
+		agentCh, unsubAgent := pub.Subscribe("agent.*.created")
+		defer unsubAgent()
+		projectCh, unsubProject := pub.Subscribe("project." + project.ID + ".agent.created")
+		defer unsubProject()
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "po-ok-agent",
+			ProjectID:     project.ID,
+			ProvisionOnly: true,
+		})
+
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var raw map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		assert.Equal(t, "true", string(raw["provisioned"]))
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Provisioned)
+		assert.True(t, *resp.Provisioned)
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, project.Slug, resp.Agent.ProjectSlug)
+
+		// Verify SSE agent.created and project.<id>.agent.created events carry projectSlug (ptone/scion#3083).
+		for _, tc := range []struct {
+			name    string
+			ch      <-chan Event
+			subject string
+		}{
+			{"agent.created", agentCh, "agent." + resp.Agent.ID + ".created"},
+			{"project.agent.created", projectCh, "project." + project.ID + ".agent.created"},
+		} {
+			select {
+			case evt := <-tc.ch:
+				assert.Equal(t, tc.subject, evt.Subject)
+				var rawEvt map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(evt.Data, &rawEvt))
+				assert.Equal(t, `"`+project.Slug+`"`, string(rawEvt["projectSlug"]), "%s raw JSON must carry projectSlug", tc.name)
+
+				var data AgentCreatedEvent
+				require.NoError(t, json.Unmarshal(evt.Data, &data))
+				assert.Equal(t, project.Slug, data.ProjectSlug, tc.name)
+				assert.True(t, data.ProvisionedOnly, tc.name)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timeout waiting for %s event", tc.name)
+			}
+		}
+	})
+
+	t.Run("provision-only failure sets provisioned false and keeps warning", func(t *testing.T) {
+		disp := &skillFailDispatcher{provisionErr: errors.New("connection refused")}
+		srv, _, project := setupCreateAgentServer(t, disp)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "po-fail-agent",
+			ProjectID:     project.ID,
+			ProvisionOnly: true,
+		})
+
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var raw map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		assert.Equal(t, "false", string(raw["provisioned"]))
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Provisioned)
+		assert.False(t, *resp.Provisioned)
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, project.Slug, resp.Agent.ProjectSlug)
+		require.NotEmpty(t, resp.Warnings)
+		assert.Contains(t, resp.Warnings[0], "Failed to provision on runtime broker:")
+	})
+
+	t.Run("full create omits provisioned and populates projectSlug", func(t *testing.T) {
+		disp := &skillFailDispatcher{}
+		srv, _, project := setupCreateAgentServer(t, disp)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "full-create-agent",
+			ProjectID:     project.ID,
+			ProvisionOnly: false,
+		})
+
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var raw map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		_, hasProvisioned := raw["provisioned"]
+		assert.False(t, hasProvisioned, "full create must omit provisioned")
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Nil(t, resp.Provisioned)
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, project.Slug, resp.Agent.ProjectSlug)
+	})
 }
 
 func TestAgentLifecycle_StartRelaysSkillResolutionError(t *testing.T) {

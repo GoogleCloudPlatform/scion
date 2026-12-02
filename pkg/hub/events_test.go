@@ -221,6 +221,7 @@ func TestChannelEventPublisher_PublishAgentCreated(t *testing.T) {
 	agent := &store.Agent{
 		ID:              "a1",
 		ProjectID:       "g1",
+		ProjectSlug:     "my-project",
 		Name:            "test-agent",
 		Slug:            "test-agent",
 		Template:        "claude",
@@ -241,7 +242,7 @@ func TestChannelEventPublisher_PublishAgentCreated(t *testing.T) {
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if data.AgentID != "a1" || data.Name != "test-agent" || data.Template != "claude" {
+		if data.AgentID != "a1" || data.ProjectSlug != "my-project" || data.Name != "test-agent" || data.Template != "claude" {
 			t.Errorf("unexpected identity data: %+v", data)
 		}
 		if data.Phase != "created" || data.Activity != "working" || data.ContainerStatus != "running" {
@@ -258,6 +259,13 @@ func TestChannelEventPublisher_PublishAgentCreated(t *testing.T) {
 	case evt := <-projectCh:
 		if evt.Subject != "project.g1.agent.created" {
 			t.Errorf("got subject %q, want %q", evt.Subject, "project.g1.agent.created")
+		}
+		var data AgentCreatedEvent
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			t.Fatalf("unmarshal project event: %v", err)
+		}
+		if data.ProjectSlug != "my-project" {
+			t.Errorf("got projectSlug %q, want %q", data.ProjectSlug, "my-project")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for project agent created event")

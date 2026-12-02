@@ -263,6 +263,7 @@ type AgentStatusEvent struct {
 type AgentCreatedEvent struct {
 	AgentID         string   `json:"agentId"`
 	ProjectID       string   `json:"projectId"`
+	ProjectSlug     string   `json:"projectSlug,omitempty"`
 	Name            string   `json:"name"`
 	Slug            string   `json:"slug"`
 	Template        string   `json:"template,omitempty"`
@@ -885,6 +886,7 @@ func newAgentCreatedEvent(agent *store.Agent) AgentCreatedEvent {
 	evt := AgentCreatedEvent{
 		AgentID:         agent.ID,
 		ProjectID:       agent.ProjectID,
+		ProjectSlug:     agent.ProjectSlug,
 		Name:            agent.Name,
 		Slug:            agent.Slug,
 		Template:        agent.Template,
