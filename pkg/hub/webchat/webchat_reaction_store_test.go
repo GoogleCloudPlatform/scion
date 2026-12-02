@@ -19,6 +19,8 @@ package webchat
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -395,6 +397,7 @@ func testMessageReactionCleanupContract(t *testing.T, env reactionStoreEnv) {
 	uEvOther := uuid.NewString()
 	env.insertMsg(t, uMsg, projA, convTopicB, "chat", "u-msg", base)
 	env.insertRx(t, uMsg, "👍", "user", sharedActorID, "user:del@test.com", topicB, convTopicB, projA, base)
+	env.insertRx(t, uMsg, "❤️", "user", sharedActorID, "user:del@test.com", topicB, convTopicB, projA, base.Add(500*time.Millisecond))
 	env.insertRx(t, uMsg, "👍", "agent", sharedActorID, "agent:same-id", topicB, convTopicB, projA, base.Add(time.Second))
 	env.insertRx(t, uMsg, "🚀", "user", otherUserID, "user:other@test.com", topicB, convTopicB, projA, base.Add(2*time.Second))
 	env.setRev(t, uMsg, 3)
@@ -405,7 +408,7 @@ func testMessageReactionCleanupContract(t *testing.T, env reactionStoreEnv) {
 
 	n, err = rs.DeleteMessageReactionsOfUser(ctx, sharedActorID)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), n, "only current user reaction row should be removed")
+	assert.Equal(t, int64(2), n, "both current user reaction rows should be removed")
 	// Agent reaction with same ID and other user's reaction remain.
 	assert.Equal(t, 2, env.countRx(t, uMsg))
 	// Reaction event rows follow the lifetime of their history messages and
@@ -419,7 +422,7 @@ func testMessageReactionCleanupContract(t *testing.T, env reactionStoreEnv) {
 	assert.Equal(t, "add", evsAfter[uEvDel].Op)
 	assert.Equal(t, 1, env.countEv(t, uEvAgent), "agent event with same actor_id must survive")
 	assert.Equal(t, 1, env.countEv(t, uEvOther), "other user event must survive")
-	assert.Equal(t, int64(4), env.getRev(t, uMsg), "rev must be preserved and bumped when user reactions are removed")
+	assert.Equal(t, int64(4), env.getRev(t, uMsg), "rev must be preserved and bumped once per affected message")
 	assert.Equal(t, 1, env.countRecip(t, uMsg), "message recipients must not be removed on user delete")
 
 	// --- #5: DeleteMessageReactionsOfProject ---
@@ -571,6 +574,65 @@ func TestMessageReactionStore_SQLite(t *testing.T) {
 		},
 	}
 	testMessageReactionStoreContract(t, env)
+}
+
+// TestMessageReactionStore_SQLite_DeleteUserWriteFirstUnderWAL verifies that
+// DeleteMessageReactionsOfUser acquires the SQLite write lock on its first
+// statement (DELETE ... RETURNING) rather than doing a deferred read-before-
+// write upgrade. A second connection holds BEGIN IMMEDIATE and commits after
+// 50ms while DeleteMessageReactionsOfUser runs: a read-before-write deferred
+// tx would read during the hold and fail immediately on upgrade with
+// SQLITE_BUSY_SNAPSHOT (517), whereas a write-first tx waits on busy_timeout
+// and succeeds cleanly once the other writer commits.
+func TestMessageReactionStore_SQLite_DeleteUserWriteFirstUnderWAL(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "reactions-wal.db")
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	db.SetMaxOpenConns(4)
+	t.Cleanup(func() { _ = db.Close() })
+
+	wcs := NewWebChatStore(db, "sqlite")
+	require.NoError(t, wcs.Init())
+	rs := MessageReactionStoreFrom(wcs)
+	require.NotNil(t, rs)
+
+	ctx := context.Background()
+	now := time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)
+	msgID := uuid.NewString()
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO webchat_message_reaction (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at) VALUES (?, '👍', 'user', 'wal-user', 'user:w', 'topic-wal', 'conv-wal', 'proj-wal', ?)`,
+		msgID, SqliteStarTime(now))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, 1)`, msgID)
+	require.NoError(t, err)
+
+	// Hold an IMMEDIATE write transaction on a separate connection so a
+	// concurrent read-before-write tx would snapshot before our commit and
+	// fail on write upgrade with SQLITE_BUSY_SNAPSHOT (517).
+	writerTx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	require.NoError(t, err)
+	_, err = writerTx.ExecContext(ctx, `INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, 1)`, uuid.NewString())
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		time.Sleep(50 * time.Millisecond)
+		_ = writerTx.Commit()
+	}()
+
+	n, err := rs.DeleteMessageReactionsOfUser(ctx, "wal-user")
+	wg.Wait()
+	require.NoError(t, err, "write-first DELETE ... RETURNING must wait on busy_timeout and not fail with SQLITE_BUSY_SNAPSHOT")
+	assert.Equal(t, int64(1), n)
+
+	var remaining int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = ?`, msgID).Scan(&remaining))
+	assert.Equal(t, 0, remaining)
+	var rev int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT rev FROM webchat_message_reaction_rev WHERE message_id = ?`, msgID).Scan(&rev))
+	assert.Equal(t, int64(2), rev)
 }
 
 func TestMessageReactionStore_Postgres(t *testing.T) {

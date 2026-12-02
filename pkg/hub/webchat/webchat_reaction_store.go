@@ -544,31 +544,38 @@ func (s *SqliteWebChatStore) DeleteMessageReactionsOfUser(ctx context.Context, u
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	// Write-first: DELETE ... RETURNING acquires SQLite's write lock as the
+	// first statement of the transaction, avoiding a deferred read-to-write
+	// upgrade that would fail immediately with SQLITE_BUSY_SNAPSHOT under WAL
+	// when another connection commits in between.
 	rows, err := tx.QueryContext(ctx,
-		`SELECT DISTINCT message_id FROM webchat_message_reaction WHERE actor_kind = 'user' AND actor_id = ?`, userID)
+		`DELETE FROM webchat_message_reaction WHERE actor_kind = 'user' AND actor_id = ? RETURNING message_id`, userID)
 	if err != nil {
-		return 0, fmt.Errorf("webchat store: list affected messages for user reactions: %w", err)
+		return 0, fmt.Errorf("webchat store: delete user reactions: %w", err)
 	}
+	var total int64
+	seen := make(map[string]struct{})
 	var affected []string
 	for rows.Next() {
 		var mid string
 		if err := rows.Scan(&mid); err != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("webchat store: scan affected message for user reactions: %w", err)
+			return 0, fmt.Errorf("webchat store: scan deleted user reaction message_id: %w", err)
 		}
-		affected = append(affected, mid)
+		total++
+		if _, ok := seen[mid]; !ok {
+			seen[mid] = struct{}{}
+			affected = append(affected, mid)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, fmt.Errorf("webchat store: list affected messages for user reactions rows: %w", err)
+		return 0, fmt.Errorf("webchat store: delete user reactions rows: %w", err)
 	}
-	_ = rows.Close()
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("webchat store: close deleted user reactions rows: %w", err)
+	}
 
-	var total int64
-	if err := execReactionDeleteCount(ctx, tx, &total, "user reactions",
-		`DELETE FROM webchat_message_reaction WHERE actor_kind = 'user' AND actor_id = ?`, userID); err != nil {
-		return 0, err
-	}
 	for _, mid := range affected {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, 1)

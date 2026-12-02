@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -650,4 +652,96 @@ func TestChatReactionsP2_CapabilitiesOmitReactWhenExperimentOff(t *testing.T) {
 	require.NotNil(t, histViewer.Capabilities)
 	assert.False(t, histViewer.Capabilities.Can(ChatActionReact))
 	assert.Equal(t, ChatReasonReadOnly, histViewer.Capabilities.Reason)
+}
+
+// TestChatReactionsP2_StarGuardFailsClosedOnLookupError verifies that a
+// transient GetMessage failure during PUT /api/v1/chat/stars/{id} fails closed
+// with 500 instead of skipping the reaction-row guard and starring the row.
+func TestChatReactionsP2_StarGuardFailsClosedOnLookupError(t *testing.T) {
+	ctx := context.Background()
+	errInjected := errors.New("injected GetMessage lookup failure")
+	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetMessage: func(_ context.Context, _ string) (*store.Message, error) {
+				return nil, errInjected
+			},
+		}
+	})
+
+	type dbProvider interface {
+		DB() *sql.DB
+	}
+	p, ok := rawStore.(dbProvider)
+	require.True(t, ok)
+	db := p.DB()
+	wcs := NewWebChatStore(db, "sqlite")
+	require.NoError(t, wcs.Init())
+	srv.SetWebChatStore(wcs)
+
+	alice := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "star-fault-alice@test.com",
+		DisplayName: "Star Fault Alice",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+		Created:     time.Now().UTC(),
+	}
+	require.NoError(t, rawStore.CreateUser(ctx, alice))
+
+	proj := &store.Project{
+		ID:        api.NewUUID(),
+		Name:      "Star Fault Project",
+		Slug:      "star-fault-project",
+		CreatedBy: alice.ID,
+		Created:   time.Now().UTC(),
+		Updated:   time.Now().UTC(),
+	}
+	require.NoError(t, rawStore.CreateProject(ctx, proj))
+	ownerRole, err := rawStore.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = rawStore.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      alice.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+
+	topicID := api.NewUUID()
+	convID := api.NewUUID()
+	base := time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)
+	extRef, err := messaging.ThreadConversationExternalRef(proj.ID, topicID)
+	require.NoError(t, err)
+	require.NoError(t, rawStore.CreateConversation(ctx, &store.Conversation{
+		ID: convID, ProjectID: &proj.ID, Kind: "group", Surface: "native",
+		ExternalRef: extRef, DisplayName: "Star Fault Thread", DriftState: "active",
+		LastActivityAt: base, CreatedAt: base,
+	}))
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID: topicID, ProjectID: proj.ID, Name: "Star Fault Thread",
+		ConversationID: convID, CreatedBy: alice.ID, CreatedAt: base,
+	}))
+
+	rxRow := &store.Message{
+		ID: api.NewUUID(), ProjectID: proj.ID, Sender: "user:" + alice.Email, SenderID: alice.ID,
+		Recipient: "conversation:" + convID, Msg: "Alice reacted 👍 (+1)", Type: messages.TypeReaction,
+		Channel: "web", ThreadID: topicID, ConversationID: convID, DispatchState: store.MessageDispatchNoRecipient,
+		SkipConversationActivity: true, CreatedAt: base.Add(time.Second),
+	}
+	require.NoError(t, rawStore.CreateMessage(ctx, rxRow))
+
+	fault.Arm()
+	rec := doRequestAsUser(t, srv, alice, http.MethodPut, "/api/v1/chat/stars/"+rxRow.ID, map[string]string{
+		"conversationKey": topicID,
+	})
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	assert.Equal(t, ErrCodeInternalError, p2DecodeErrorCode(t, rec.Body.Bytes()))
+
+	var starCount int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_message_star WHERE message_id = ?`, rxRow.ID).Scan(&starCount))
+	assert.Equal(t, 0, starCount, "reaction row must not be starred when GetMessage fails")
 }

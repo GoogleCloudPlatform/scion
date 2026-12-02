@@ -442,7 +442,13 @@ func (s *Server) handleStarPut(w http.ResponseWriter, r *http.Request, call star
 		return
 	}
 	sel := target.starSelector()
-	if msg, err := s.store.GetMessage(ctx, messageID); err == nil && msg != nil && isReactionRowType(msg.Type) {
+	msg, msgErr := s.store.GetMessage(ctx, messageID)
+	if msgErr != nil && !errors.Is(msgErr, store.ErrNotFound) && !errors.Is(msgErr, store.ErrInvalidInput) {
+		slog.Error("chat stars: target message lookup failed", "error", msgErr)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to star message", nil)
+		return
+	}
+	if msgErr == nil && msg != nil && isReactionRowType(msg.Type) {
 		inTarget := (sel.ConversationID != "" && msg.ConversationID == sel.ConversationID) ||
 			(sel.ConversationKey != "" && msg.ThreadID == sel.ConversationKey)
 		if inTarget {
