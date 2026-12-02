@@ -125,7 +125,12 @@ func setupHubBatch10061Server(t *testing.T, batchingDefault bool) (*Server, *hub
 	}
 	setExperiments(batchingDefault)
 
-	localBackend := secret.NewLocalBackend(s, "test-hub-id", "test-secret-signing-key")
+	hubID := srv.hubID
+	if hubID == "" {
+		hubID = "test-hub-id"
+		srv.hubID = hubID
+	}
+	localBackend := secret.NewLocalBackend(s, hubID, "test-secret-signing-key")
 	srv.SetSecretBackend(localBackend)
 
 	adapter := &hubBatch10061Adapter{
@@ -141,26 +146,32 @@ func setupHubBatch10061Server(t *testing.T, batchingDefault bool) (*Server, *hub
 	proj := &store.Project{ID: "proj-batch-10061", Name: "Batch 10061", Slug: "batch-10061"}
 	require.NoError(t, s.CreateProject(ctx, proj))
 
+	instID := "inst-b10061"
+	secretName := systemOneInstanceSecretName(instID)
 	inst := &store.SystemOneInstance{
-		ID:            "inst-b10061",
-		Name:          "hub-batch-inst",
-		Adapter:       adapter.name,
-		Model:         "fake-model-1",
-		Endpoint:      "https://fake-hub-batch.example.test",
-		AuthKind:      "api_key",
-		SecretRefName: "systemone.instance.inst-b10061",
-		Enabled:       true,
-		Revision:      1,
+		ID:       instID,
+		Name:     "hub-batch-inst",
+		Adapter:  adapter.name,
+		Model:    "fake-model-1",
+		Endpoint: "https://fake-hub-batch.example.test",
+		Auth: store.SystemOneInstanceAuth{
+			Kind:       store.SystemOneAuthKindAPIKey,
+			SecretName: secretName,
+		},
+		Enabled:  true,
+		Revision: 1,
 	}
 	require.NoError(t, s.CreateSystemOneInstance(ctx, inst))
 	_, _, err := localBackend.Set(ctx, &secret.SetSecretInput{
-		Name:    inst.SecretRefName,
-		Value:   "sk-hub-batch-test",
-		Scope:   secret.ScopeHub,
-		ScopeID: "test-hub-id",
+		Name:       secretName,
+		Value:      "sk-hub-batch-test",
+		SecretType: store.SecretTypeInternal,
+		Scope:      store.ScopeHub,
+		ScopeID:    hubID,
 	})
 	require.NoError(t, err)
-	require.NoError(t, s.SetProjectSystemOneAllowlist(ctx, proj.ID, []string{inst.Name}))
+	_, _, err = s.SetProjectSystemOneInstances(ctx, proj.ID, []string{inst.Name})
+	require.NoError(t, err)
 
 	srv.mu.Lock()
 	srv.systemOneRegistry = provReg
