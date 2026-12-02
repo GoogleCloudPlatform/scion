@@ -602,3 +602,142 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "Message not found")
 }
+
+// TestChatReactions_ExclusionPinning pins that hub-minted reaction rows newer
+// than the last real message never become a DM's latest message, never flip a
+// DM to unread, are never targeted by DM or thread mark-unread, and never
+// distort recentThreadPosters.
+func TestChatReactions_ExclusionPinning(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	// Use timestamps strictly newer than f.targetID (created at time.Now().UTC()).
+	base := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
+
+	// --- DM setup: dmV1 -> dmV2 -> dmRx (newest) ---
+	dmKey, err := messages.DMConversationKey("user", f.alice.ID, "user", f.bob.ID)
+	require.NoError(t, err)
+	dmConv := &store.Conversation{
+		ID:             api.NewUUID(),
+		Kind:           "direct",
+		Surface:        "native",
+		ExternalRef:    dmKey,
+		DriftState:     "active",
+		LastActivityAt: base,
+		CreatedAt:      base,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConv))
+	require.NoError(t, f.wcs.UpsertDM(ctx, WebChatDM{
+		ConversationKey: dmKey,
+		ParticipantID:   f.alice.ID,
+		PeerID:          f.bob.ID,
+		PeerKind:        "user",
+	}))
+
+	dmV1 := &store.Message{
+		ID: api.NewUUID(), ProjectID: "00000000-0000-0000-0000-000000000000",
+		Sender: "user:" + f.alice.Email, SenderID: f.alice.ID,
+		Recipient: "user:" + f.bob.Email, RecipientID: f.bob.ID,
+		Msg: "dm first", Type: messages.TypeChat, Channel: "web",
+		ThreadID: dmKey, ConversationID: dmConv.ID,
+		DispatchState: store.MessageDispatchDispatched, CreatedAt: base,
+	}
+	dmV2 := &store.Message{
+		ID: api.NewUUID(), ProjectID: "00000000-0000-0000-0000-000000000000",
+		Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
+		Recipient: "user:" + f.alice.Email, RecipientID: f.alice.ID,
+		Msg: "dm second", Type: messages.TypeChat, Channel: "web",
+		ThreadID: dmKey, ConversationID: dmConv.ID,
+		DispatchState: store.MessageDispatchDispatched, CreatedAt: base.Add(time.Second),
+	}
+	dmRx := &store.Message{
+		ID: api.NewUUID(), ProjectID: "00000000-0000-0000-0000-000000000000",
+		Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
+		Recipient: "conversation:" + dmConv.ID,
+		Msg:       "Bob reacted 👍 (+1)", Type: messages.TypeReaction, Channel: "web",
+		ThreadID: dmKey, ConversationID: dmConv.ID,
+		DispatchState: store.MessageDispatchNoRecipient, SkipConversationActivity: true,
+		CreatedAt: base.Add(2 * time.Second),
+	}
+	for _, m := range []*store.Message{dmV1, dmV2, dmRx} {
+		require.NoError(t, f.s.CreateMessage(ctx, m))
+	}
+
+	// Start read at dmV2 (the newest real message).
+	require.NoError(t, f.wcs.SetReadState(ctx, f.alice.ID, dmKey, dmV2.ID))
+
+	// DM list must report LastMessageID == dmV2 (not dmRx) and HasUnread == false.
+	dmsRec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet, "/api/v1/chat/dms", nil)
+	require.Equal(t, http.StatusOK, dmsRec.Code, dmsRec.Body.String())
+	var dmsBefore chatDMListResponse
+	require.NoError(t, json.Unmarshal(dmsRec.Body.Bytes(), &dmsBefore))
+	var dmEntry *chatDMEntry
+	for i := range dmsBefore.DMs {
+		if dmsBefore.DMs[i].ConversationKey == dmKey {
+			dmEntry = &dmsBefore.DMs[i]
+			break
+		}
+	}
+	require.NotNil(t, dmEntry, "DM must appear in DM list")
+	assert.Equal(t, dmV2.ID, dmEntry.LastMessageID, "DM list must exclude reaction row newer than dmV2")
+	assert.False(t, dmEntry.HasUnread, "reaction row newer than dmV2 must not make DM unread")
+
+	// Mark-unread on DM must set watermark to dmV1 (predecessor of dmV2, not dmV2).
+	unreadDMRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPost, "/api/v1/chat/conversations/"+url.PathEscape(dmKey)+"/unread", nil)
+	require.Equal(t, http.StatusOK, unreadDMRec.Code, unreadDMRec.Body.String())
+	dmRS, err := f.wcs.GetReadState(ctx, f.alice.ID, dmKey)
+	require.NoError(t, err)
+	require.NotNil(t, dmRS)
+	assert.Equal(t, dmV1.ID, dmRS.LastReadMessageID, "DM mark-unread must exclude newer reaction row")
+
+	// DM list now reports HasUnread == true.
+	dmsAfterRec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet, "/api/v1/chat/dms", nil)
+	require.Equal(t, http.StatusOK, dmsAfterRec.Code)
+	var dmsAfter chatDMListResponse
+	require.NoError(t, json.Unmarshal(dmsAfterRec.Body.Bytes(), &dmsAfter))
+	for i := range dmsAfter.DMs {
+		if dmsAfter.DMs[i].ConversationKey == dmKey {
+			assert.True(t, dmsAfter.DMs[i].HasUnread)
+		}
+	}
+
+	// --- Thread setup: f.targetID (alice) -> threadAgentMsg (agent) -> threadRx (newest, human reaction) ---
+	threadAgentMsg := &store.Message{
+		ID: api.NewUUID(), ProjectID: f.project.ID,
+		Sender: "agent:planner", SenderID: api.NewUUID(),
+		Recipient: "thread:" + f.topicID, Msg: "Here is the plan",
+		Type: messages.TypeChat, Channel: "web",
+		ThreadID: f.topicID, ConversationID: f.conv.ID,
+		DispatchState: store.MessageDispatchNoRecipient,
+		CreatedAt:     base.Add(10 * time.Second),
+	}
+	threadRx := &store.Message{
+		ID: api.NewUUID(), ProjectID: f.project.ID,
+		Sender: "user:" + f.viewer.Email, SenderID: f.viewer.ID,
+		Recipient: "conversation:" + f.conv.ID, Msg: "Viewer reacted 👍 (+1)",
+		Type: messages.TypeReaction, Channel: "web",
+		ThreadID: f.topicID, ConversationID: f.conv.ID,
+		DispatchState: store.MessageDispatchNoRecipient, SkipConversationActivity: true,
+		CreatedAt: base.Add(11 * time.Second),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, threadAgentMsg))
+	require.NoError(t, f.s.CreateMessage(ctx, threadRx))
+
+	// Thread mark-unread must set watermark to f.targetID (predecessor of threadAgentMsg, ignoring threadRx).
+	require.NoError(t, f.wcs.SetReadState(ctx, f.alice.ID, f.topicID, threadAgentMsg.ID))
+	unreadThreadRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPost, "/api/v1/chat/conversations/"+f.topicID+"/unread", nil)
+	require.Equal(t, http.StatusOK, unreadThreadRec.Code, unreadThreadRec.Body.String())
+	threadRS, err := f.wcs.GetReadState(ctx, f.alice.ID, f.topicID)
+	require.NoError(t, err)
+	require.NotNil(t, threadRS)
+	assert.Equal(t, f.targetID, threadRS.LastReadMessageID, "thread mark-unread must exclude newer reaction row")
+
+	// Unmentioned-note scan (recentThreadPosters): threadRx is a human-authored
+	// reaction row newer than threadAgentMsg, so without exclusion agentLast
+	// would flip to false and viewer would appear in humans. With exclusion,
+	// agentLast stays true and agentSlug is "planner".
+	agentSlug, humans, agentLast, err := f.srv.recentThreadPosters(ctx, f.topicID, f.alice.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "planner", agentSlug)
+	assert.True(t, agentLast, "newer reaction row from another human must not defeat agentLast")
+	assert.NotContains(t, humans, f.viewer.ID, "reaction row author must not be counted as a human thread poster")
+}
