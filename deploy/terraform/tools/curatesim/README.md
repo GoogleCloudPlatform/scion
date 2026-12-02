@@ -34,7 +34,7 @@ analytical views (`usage_source_precedence_effective`, `run_aliases`,
 `seed_usage_source_precedence.sql.tftpl`.
 
 `pricingsim.py` uses the same virtualenv plus the Go oracle helper
-(`deploy/terraform/tools/pricingoracle`) to parse, analyze, execute, and
+(`hack/pricingoracle`) to parse, analyze, execute, and
 mutation-probe the P8.3b per-snapshot literal & `UNION ALL` catalog views
 (`pricing_snapshots`, `model_prices`, `model_aliases`, `pricing_normalization`,
 `unpriceable_models`), override validation views

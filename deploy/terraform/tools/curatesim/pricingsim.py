@@ -942,7 +942,7 @@ def invoke_go_oracle(
         "validate_only_err": validate_only_err,
     }
     proc = subprocess.run(
-        ["go", "run", "-buildvcs=false", "./deploy/terraform/tools/pricingoracle"],
+        ["go", "run", "-buildvcs=false", "./hack/pricingoracle"],
         cwd=REPO_ROOT,
         input=json.dumps(payload),
         text=True,
