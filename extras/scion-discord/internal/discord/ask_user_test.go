@@ -315,6 +315,26 @@ func (rt *askUserTransport) channelPosts(channelID string) int {
 	return n
 }
 
+// postedContents returns the content strings of messages posted to the given channel.
+func (rt *askUserTransport) postedContents(t *testing.T, channelID string) []string {
+	t.Helper()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	var contents []string
+	for _, p := range rt.posts {
+		if p.method != http.MethodPost || p.path != "/api/v9/channels/"+channelID+"/messages" {
+			continue
+		}
+		var sent struct {
+			Content string `json:"content"`
+		}
+		require.NoError(t, json.Unmarshal(p.body, &sent))
+		contents = append(contents, sent.Content)
+	}
+	return contents
+}
+
 // interactionCalls returns the interaction responses sent for the test
 // interaction token, split into edits of the original message and
 // follow-up messages.
@@ -688,4 +708,87 @@ func TestAskUser_ExpiredCleanupRunsOnceForConcurrentSends(t *testing.T) {
 		require.NoError(t, err, "send %d", i)
 	}
 	assert.Equal(t, 2, store.count(), "the concurrent sends clean up exactly once between them")
+}
+
+// TestAskUser_ChoiceListInMessageContent verifies the live sendInputNeeded path
+// appends a numbered list of full choices to the posted message content only when
+// labels are truncated or choices fall back to Reply/Dismiss, while staying within
+// Discord's 2000-rune message limit and keeping the question intact.
+func TestAskUser_ChoiceListInMessageContent(t *testing.T) {
+	t.Run("unchanged when all choice labels fit", func(t *testing.T) {
+		ctx := context.Background()
+		const channelID = "930000000000000001"
+		b, rt, _, _ := newAskUserFixture(t, channelID)
+
+		require.NoError(t, b.Publish(ctx, projectkeys.UserTopic("proj-1", "alice"),
+			askUserQuestion("Deploy now?", `["yes","no"]`)))
+
+		contents := rt.postedContents(t, channelID)
+		require.Len(t, contents, 1)
+		assert.Equal(t, "**coder**\nDeploy now?", contents[0])
+	})
+
+	t.Run("appends full choices when a button label is truncated", func(t *testing.T) {
+		ctx := context.Background()
+		const channelID = "930000000000000001"
+		b, rt, _, _ := newAskUserFixture(t, channelID)
+
+		long := strings.Repeat("é", 100)
+		choicesJSON, err := json.Marshal([]string{"short", long})
+		require.NoError(t, err)
+
+		require.NoError(t, b.Publish(ctx, projectkeys.UserTopic("proj-1", "alice"),
+			askUserQuestion("Pick one", string(choicesJSON))))
+
+		contents := rt.postedContents(t, channelID)
+		require.Len(t, contents, 1)
+		assert.Equal(t, "**coder**\nPick one\n\n1. short\n2. "+long, contents[0])
+		assert.LessOrEqual(t, utf8.RuneCountInString(contents[0]), maxDiscordMessageLength)
+	})
+
+	t.Run("appends full choices when choice list falls back to Reply/Dismiss", func(t *testing.T) {
+		ctx := context.Background()
+		const channelID = "930000000000000001"
+		b, rt, _, _ := newAskUserFixture(t, channelID)
+
+		many := make([]string, maxChoiceButtons+1)
+		for i := range many {
+			many[i] = fmt.Sprintf("option-%d", i+1)
+		}
+		choicesJSON, err := json.Marshal(many)
+		require.NoError(t, err)
+
+		require.NoError(t, b.Publish(ctx, projectkeys.UserTopic("proj-1", "alice"),
+			askUserQuestion("Pick a target", string(choicesJSON))))
+
+		contents := rt.postedContents(t, channelID)
+		require.Len(t, contents, 1)
+		assert.True(t, strings.HasPrefix(contents[0], "**coder**\nPick a target\n\n1. option-1\n"))
+		assert.Contains(t, contents[0], "\n26. option-26")
+		assert.LessOrEqual(t, utf8.RuneCountInString(contents[0]), maxDiscordMessageLength)
+	})
+
+	t.Run("overflow truncates list while keeping question intact", func(t *testing.T) {
+		ctx := context.Background()
+		const channelID = "930000000000000001"
+		b, rt, _, _ := newAskUserFixture(t, channelID)
+
+		question := "Which release plan should we execute? " + strings.Repeat("detail ", 80)
+		choices := make([]string, 30)
+		for i := range choices {
+			choices[i] = fmt.Sprintf("Plan %02d: %s", i+1, strings.Repeat("p", 120))
+		}
+		choicesJSON, err := json.Marshal(choices)
+		require.NoError(t, err)
+
+		require.NoError(t, b.Publish(ctx, projectkeys.UserTopic("proj-1", "alice"),
+			askUserQuestion(question, string(choicesJSON))))
+
+		contents := rt.postedContents(t, channelID)
+		require.Len(t, contents, 1)
+		assert.LessOrEqual(t, utf8.RuneCountInString(contents[0]), maxDiscordMessageLength)
+		assert.True(t, strings.HasPrefix(contents[0], "**coder**\n"+question+"\n\n1. Plan 01:"))
+		assert.Contains(t, contents[0], "… and ")
+		assert.True(t, strings.HasSuffix(contents[0], " more"))
+	})
 }
