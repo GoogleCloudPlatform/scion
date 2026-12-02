@@ -5942,7 +5942,13 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 	} else if req.StructuredMessage != nil && req.StructuredMessage.DeliveryText != "" {
 		deliveryText = req.StructuredMessage.DeliveryText
 	} else if req.StructuredMessage != nil {
-		deliveryText = messages.FormatForDelivery(req.StructuredMessage)
+		sm := req.StructuredMessage
+		if sm.StoredMessageID == "" && req.MessageID != "" {
+			cp := *sm
+			cp.StoredMessageID = req.MessageID
+			sm = &cp
+		}
+		deliveryText = messages.FormatForDelivery(sm)
 	} else {
 		deliveryText = req.Message
 	}

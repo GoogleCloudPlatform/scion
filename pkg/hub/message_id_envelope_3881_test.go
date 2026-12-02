@@ -342,3 +342,55 @@ func TestMessageID3881_BroadcastOmitsMessageIDWhenRowNotStored(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rows.Items, "the injected failure must leave no row for that recipient")
 }
+
+// TestMessageID3881_HeldRowRedriveCarriesMessageID verifies that redriving a
+// held row (hold_kind=ready) renders an envelope carrying message_id equal to
+// the persisted row ID.
+func TestMessageID3881_HeldRowRedriveCarriesMessageID(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	projectID := seed3881AgentProject(t, s, "msgid3881-redrive", "msgid3881-redrive-a")
+	agentID := tid("msgid3881-redrive-a")
+	_, err := s.SetAgentRunID(ctx, agentID, "run-msgid3881-redrive", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
+		Phase:    "running",
+		Activity: "idle",
+	}))
+	dispatcher := &recordingDispatcher{}
+	srv.SetDispatcher(dispatcher)
+	enableReadSwitch(t, srv)
+
+	now := time.Now().UTC()
+	row := &store.Message{
+		ID:            api.NewUUID(),
+		ProjectID:     projectID,
+		Sender:        "user:dev",
+		SenderID:      DevUserID,
+		Recipient:     "agent:msgid3881-redrive-a",
+		RecipientID:   agentID,
+		AgentID:       agentID,
+		Msg:           "held message for redrive",
+		Type:          messages.TypeInstruction,
+		DispatchState: store.MessageDispatchPending,
+		CreatedAt:     now,
+	}
+	require.NoError(t, s.CreateMessage(ctx, row))
+	held, err := s.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: row.ID,
+		AgentID:   agentID,
+		HoldKind:  store.MessageHoldKindReady,
+		HoldTTL:   5 * time.Minute,
+		MaxHeld:   100,
+	})
+	require.NoError(t, err)
+	require.True(t, held, "row must enter ready hold")
+
+	srv.redriveAgentHeldMessagesOnce(ctx, agentID)
+
+	calls := dispatcher.getCalls()
+	require.Len(t, calls, 1, "held row must be redriven once")
+	id, ok := envelopeMessageID3881(t, calls[0].StructuredMessage.DeliveryText)
+	require.True(t, ok, "redriven envelope must carry message_id")
+	assert.Equal(t, row.ID, id, "redriven envelope message_id must match persisted row ID")
+}
