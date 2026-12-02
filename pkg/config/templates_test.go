@@ -1938,6 +1938,123 @@ func TestResolveModelAlias(t *testing.T) {
 	}
 }
 
+func TestResolveModelAliasWithLevel(t *testing.T) {
+	aliases := map[string]string{
+		"small":       "gemini-4-hydrogen",
+		"medium":      "gemini-4-hydrogen",
+		"large":       "gemini-4-neon",
+		"extra-large": "gemini-4-neon",
+	}
+	levels := map[string]int{
+		"small":       25,
+		"medium":      50,
+		"large":       50,
+		"extra-large": 75,
+	}
+	intPtr := func(v int) *int { return &v }
+
+	tests := []struct {
+		name      string
+		model     string
+		aliases   map[string]string
+		levels    map[string]int
+		wantModel string
+		wantLevel *int
+	}{
+		{"alias with level", "extra-large", aliases, levels, "gemini-4-neon", intPtr(75)},
+		{"shorthand xl resolves both", "xl", aliases, levels, "gemini-4-neon", intPtr(75)},
+		{"uppercase S resolves both", "S", aliases, levels, "gemini-4-hydrogen", intPtr(25)},
+		{"alias without level entry", "large", aliases, map[string]int{"extra-large": 75}, "gemini-4-neon", nil},
+		{"alias with nil levels", "large", aliases, nil, "gemini-4-neon", nil},
+		{"concrete model ignores levels", "gemini-4-neon", aliases, levels, "gemini-4-neon", nil},
+		{"empty model returns empty and nil", "", aliases, levels, "", nil},
+		{"nil aliases with level still returns level", "xl", nil, levels, "xl", intPtr(75)},
+		{"unmapped alias with level passes through normalized", "xl", map[string]string{"small": "s"}, levels, "extra-large", intPtr(75)},
+		{"zero thinking level is preserved", "small", aliases, map[string]int{"small": 0}, "gemini-4-hydrogen", intPtr(0)},
+		{"nil maps", "large", nil, nil, "large", nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ResolveModelAliasWithLevel(tt.model, tt.aliases, tt.levels)
+			if got.Model != tt.wantModel {
+				t.Errorf("Model = %q, want %q", got.Model, tt.wantModel)
+			}
+			if tt.wantLevel == nil {
+				if got.ThinkingLevel != nil {
+					t.Errorf("ThinkingLevel = %d, want nil", *got.ThinkingLevel)
+				}
+			} else if got.ThinkingLevel == nil || *got.ThinkingLevel != *tt.wantLevel {
+				t.Errorf("ThinkingLevel = %v, want %d", got.ThinkingLevel, *tt.wantLevel)
+			}
+		})
+	}
+}
+
+func TestValidateModelAliasThinkingLevels(t *testing.T) {
+	aliases := map[string]string{
+		"small":       "m-s",
+		"medium":      "m-m",
+		"large":       "m-l",
+		"extra-large": "m-xl",
+	}
+
+	t.Run("valid all aliases", func(t *testing.T) {
+		warns, err := ValidateModelAliasThinkingLevels(map[string]int{"small": 0, "medium": 50, "extra-large": 100}, aliases)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(warns) != 0 {
+			t.Errorf("expected no warnings, got %v", warns)
+		}
+	})
+
+	t.Run("empty or nil is valid", func(t *testing.T) {
+		warns, err := ValidateModelAliasThinkingLevels(nil, aliases)
+		if err != nil || len(warns) != 0 {
+			t.Fatalf("got warns=%v err=%v, want nil", warns, err)
+		}
+	})
+
+	t.Run("unknown alias key rejected", func(t *testing.T) {
+		_, err := ValidateModelAliasThinkingLevels(map[string]int{"xxl": 80}, aliases)
+		if err == nil {
+			t.Fatal("expected error for unknown alias key")
+		}
+	})
+
+	t.Run("shorthand alias key rejected", func(t *testing.T) {
+		_, err := ValidateModelAliasThinkingLevels(map[string]int{"xl": 75}, aliases)
+		if err == nil {
+			t.Fatal("expected error for non-canonical shorthand key")
+		}
+	})
+
+	t.Run("negative level rejected", func(t *testing.T) {
+		_, err := ValidateModelAliasThinkingLevels(map[string]int{"small": -1}, aliases)
+		if err == nil {
+			t.Fatal("expected error for negative level")
+		}
+	})
+
+	t.Run("level above 100 rejected", func(t *testing.T) {
+		_, err := ValidateModelAliasThinkingLevels(map[string]int{"large": 101}, aliases)
+		if err == nil {
+			t.Fatal("expected error for level > 100")
+		}
+	})
+
+	t.Run("alias absent from model_aliases allowed with warning", func(t *testing.T) {
+		warns, err := ValidateModelAliasThinkingLevels(map[string]int{"extra-large": 75}, map[string]string{"small": "m-s"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(warns) != 1 {
+			t.Fatalf("expected 1 warning, got %v", warns)
+		}
+	})
+}
+
 func TestNormalizeModelAlias(t *testing.T) {
 	tests := []struct {
 		input    string

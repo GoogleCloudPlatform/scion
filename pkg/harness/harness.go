@@ -45,6 +45,7 @@ func newFromEmbedFS(name string) api.Harness {
 	}
 	config.ApplyAgentPluginsSidecarFS(&entry, harnessesEmbed.FS, name)
 	config.ApplyUsageSidecarFS(&entry, harnessesEmbed.FS, name)
+	config.ApplyModelAliasThinkingLevelsSidecarFS(&entry, harnessesEmbed.FS, name)
 	entry.Harness = name
 	return NewDeclarativeGenericHarness(entry)
 }
@@ -85,6 +86,31 @@ func DefaultModelAliases(harnessName string) map[string]string {
 	// zero-value entry whose ModelAliases map is nil, which callers already
 	// treat as "no aliases".
 	return entry.ModelAliases
+}
+
+// DefaultModelAliasThinkingLevels returns the built-in per-alias thinking
+// levels declared in the embedded
+// harnesses/<name>/model-alias-thinking-levels.yaml sidecar, or nil if the
+// harness is unknown or declares no alias levels.
+func DefaultModelAliasThinkingLevels(harnessName string) map[string]int {
+	var entry config.HarnessConfigEntry
+	config.ApplyModelAliasThinkingLevelsSidecarFS(&entry, harnessesEmbed.FS, harnessName)
+	return entry.ModelAliasThinkingLevels
+}
+
+// DefaultModel returns the built-in default model declared in the embedded
+// harnesses/<name>/config.yaml, or "" if the harness is unknown or declares no
+// default model.
+func DefaultModel(harnessName string) string {
+	data, err := fs.ReadFile(harnessesEmbed.FS, harnessName+"/config.yaml")
+	if err != nil {
+		return ""
+	}
+	entry, err := config.ParseHarnessConfigYAML(data)
+	if err != nil {
+		return ""
+	}
+	return entry.Model
 }
 
 // EmbedOnlyHarnesses returns harnesses that use compiled-in Go embeds for

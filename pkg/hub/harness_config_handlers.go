@@ -631,10 +631,12 @@ func (s *Server) populateHarnessConfigCapabilities(ctx context.Context, hc *stor
 	_, hasConfig := templateFileByPath(hc.Files, harnessConfigYAMLPath)
 	_, hasSidecar := templateFileByPath(hc.Files, config.AgentPluginsSidecarFile)
 	_, hasUsage := templateFileByPath(hc.Files, config.UsageSidecarFile)
+	_, hasAliasLevels := templateFileByPath(hc.Files, config.ModelAliasThinkingLevelsSidecarFile)
 
 	missBase := hc.ID + "@" + hc.ContentHash
 	capsMissKey := "caps:" + missBase
 	usageMissKey := "usage:" + missBase
+	aliasLevelsMissKey := "aliasLevels:" + missBase
 
 	needCaps := (hc.Config == nil || hc.Config.Capabilities == nil) && (hasConfig || hasSidecar)
 	if needCaps {
@@ -648,7 +650,13 @@ func (s *Server) populateHarnessConfigCapabilities(ctx context.Context, hc *stor
 			needUsage = false
 		}
 	}
-	if !needCaps && !needUsage {
+	needAliasLevels := hasAliasLevels && (hc.Config == nil || len(hc.Config.ModelAliasThinkingLevels) == 0)
+	if needAliasLevels {
+		if _, missed := s.harnessConfigCapsMisses.Load(aliasLevelsMissKey); missed {
+			needAliasLevels = false
+		}
+	}
+	if !needCaps && !needUsage && !needAliasLevels {
 		return
 	}
 	stor := s.GetStorage()
@@ -659,6 +667,7 @@ func (s *Server) populateHarnessConfigCapabilities(ctx context.Context, hc *stor
 	var entry config.HarnessConfigEntry
 	capsTransientErr := false
 	usageTransientErr := false
+	aliasLevelsTransientErr := false
 	if needCaps && hasConfig {
 		data, err := s.readHarnessConfigFile(ctx, stor, hc, harnessConfigYAMLPath, maxHarnessConfigFileSize)
 		switch {
@@ -697,6 +706,19 @@ func (s *Server) populateHarnessConfigCapabilities(ctx context.Context, hc *stor
 			usageTransientErr = true
 		}
 	}
+	if needAliasLevels {
+		where := hc.Name + "/" + config.ModelAliasThinkingLevelsSidecarFile
+		data, err := s.readHarnessConfigFile(ctx, stor, hc, config.ModelAliasThinkingLevelsSidecarFile, maxHarnessConfigFileSize)
+		switch {
+		case err == nil:
+			config.ApplyModelAliasThinkingLevelsSidecarBytes(&entry, data, where)
+		case errors.Is(err, errTemplateObjectTooLarge):
+			config.ApplyModelAliasThinkingLevelsSidecarError(&entry, errTemplateObjectTooLarge, where)
+		case errors.Is(err, storage.ErrNotFound):
+		default:
+			aliasLevelsTransientErr = true
+		}
+	}
 
 	var caps *api.HarnessAdvancedCapabilities
 	if needCaps {
@@ -715,7 +737,14 @@ func (s *Server) populateHarnessConfigCapabilities(ctx context.Context, hc *stor
 			s.harnessConfigCapsMisses.Store(usageMissKey, struct{}{})
 		}
 	}
-	if caps == nil && usage == nil {
+	var aliasLevels map[string]int
+	if needAliasLevels {
+		aliasLevels = entry.ModelAliasThinkingLevels
+		if len(aliasLevels) == 0 && !aliasLevelsTransientErr && ctx.Err() == nil {
+			s.harnessConfigCapsMisses.Store(aliasLevelsMissKey, struct{}{})
+		}
+	}
+	if caps == nil && usage == nil && len(aliasLevels) == 0 {
 		return
 	}
 	var cfgCopy store.HarnessConfigData
@@ -729,6 +758,9 @@ func (s *Server) populateHarnessConfigCapabilities(ctx context.Context, hc *stor
 	}
 	if usage != nil {
 		cfgCopy.Usage = usage
+	}
+	if len(aliasLevels) > 0 {
+		cfgCopy.ModelAliasThinkingLevels = aliasLevels
 	}
 	hc.Config = &cfgCopy
 }
@@ -751,6 +783,16 @@ func (s *Server) extractHarnessConfigEntryFromStorage(ctx context.Context, stor 
 	entry, err := config.ParseHarnessConfigYAML(data)
 	if err != nil {
 		return config.HarnessConfigEntry{}, false
+	}
+	if _, hasAliasLevels := templateFileByPath(hc.Files, config.ModelAliasThinkingLevelsSidecarFile); hasAliasLevels || len(hc.Files) == 0 {
+		where := hc.Name + "/" + config.ModelAliasThinkingLevelsSidecarFile
+		sidecarData, sidecarErr := s.readHarnessConfigFile(ctx, stor, hc, config.ModelAliasThinkingLevelsSidecarFile, maxHarnessConfigFileSize)
+		switch {
+		case sidecarErr == nil:
+			config.ApplyModelAliasThinkingLevelsSidecarBytes(&entry, sidecarData, where)
+		case errors.Is(sidecarErr, errTemplateObjectTooLarge):
+			config.ApplyModelAliasThinkingLevelsSidecarError(&entry, errTemplateObjectTooLarge, where)
+		}
 	}
 	return entry, true
 }

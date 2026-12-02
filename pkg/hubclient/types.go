@@ -797,15 +797,16 @@ type CloneProjectRequest struct {
 
 // HarnessConfigData holds harness-specific configuration.
 type HarnessConfigData struct {
-	Harness          string                           `json:"harness,omitempty"`
-	Image            string                           `json:"image,omitempty"`
-	User             string                           `json:"user,omitempty"`
-	Model            string                           `json:"model,omitempty"`
-	Args             []string                         `json:"args,omitempty"`
-	Env              map[string]string                `json:"env,omitempty"`
-	AuthSelectedType string                           `json:"authSelectedType,omitempty"`
-	ModelAliases     map[string]string                `json:"modelAliases,omitempty"`
-	NoAuthBehavior   string                           `json:"noAuthBehavior,omitempty"`
-	Capabilities     *api.HarnessAdvancedCapabilities `json:"capabilities,omitempty"`
-	Usage            *api.HarnessUsageCapabilities    `json:"usage,omitempty"`
+	Harness                  string                           `json:"harness,omitempty"`
+	Image                    string                           `json:"image,omitempty"`
+	User                     string                           `json:"user,omitempty"`
+	Model                    string                           `json:"model,omitempty"`
+	Args                     []string                         `json:"args,omitempty"`
+	Env                      map[string]string                `json:"env,omitempty"`
+	AuthSelectedType         string                           `json:"authSelectedType,omitempty"`
+	ModelAliases             map[string]string                `json:"modelAliases,omitempty"`
+	ModelAliasThinkingLevels map[string]int                   `json:"modelAliasThinkingLevels,omitempty"`
+	NoAuthBehavior           string                           `json:"noAuthBehavior,omitempty"`
+	Capabilities             *api.HarnessAdvancedCapabilities `json:"capabilities,omitempty"`
+	Usage                    *api.HarnessUsageCapabilities    `json:"usage,omitempty"`
 }

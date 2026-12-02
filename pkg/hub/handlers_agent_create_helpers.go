@@ -966,14 +966,15 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 
 	// Resolve model size aliases (e.g. "extra-large" → "fable") so that
 	// AppliedConfig.Model and InlineConfig.Model carry the concrete model
-	// name. This prevents raw aliases from leaking into SCION_MODEL env var
-	// (set by httpdispatcher) and --model CLI flag (set by run.go).
+	// name, and record any alias-declared thinking level on
+	// AppliedConfig.ModelThinkingLevel for P2 precedence at dispatch.
 	if agent.AppliedConfig.Model != "" {
-		resolved := s.resolveModelAliasForAgent(ctx, agent, agent.AppliedConfig.Model)
-		if resolved != agent.AppliedConfig.Model {
-			agent.AppliedConfig.Model = resolved
+		resolved := s.resolveModelAliasWithLevelForAgent(ctx, agent, agent.AppliedConfig.Model)
+		agent.AppliedConfig.ModelThinkingLevel = resolved.ThinkingLevel
+		if resolved.Model != agent.AppliedConfig.Model {
+			agent.AppliedConfig.Model = resolved.Model
 			if agent.AppliedConfig.InlineConfig != nil && agent.AppliedConfig.InlineConfig.Model != "" {
-				agent.AppliedConfig.InlineConfig.Model = resolved
+				agent.AppliedConfig.InlineConfig.Model = resolved.Model
 			}
 		}
 	}

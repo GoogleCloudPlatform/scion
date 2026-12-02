@@ -25,6 +25,8 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -251,5 +253,171 @@ func TestCreateAgent_ThinkingLevelIntegerValidationUnchanged(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, stored.AppliedConfig)
 		assert.Nil(t, stored.AppliedConfig.ThinkingLevel)
+	})
+}
+
+// TestCreateAgent_AliasThinkingLevelPrecedenceP2 pins P2 precedence on the
+// create path (ptone/scion#10674):
+//
+//	explicit request thinking level > alias thinking level > project/template/hub default
+//
+// Covers antigravity (declares alias levels in model-alias-thinking-levels.yaml),
+// concrete model IDs (no alias level), and claude (no alias levels; unchanged).
+func TestCreateAgent_AliasThinkingLevelPrecedenceP2(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("alias_beats_hub_default_thinking_level", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		hubDefault := 50
+		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultThinkingLevel: &hubDefault})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-xl-hub-default",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		stored, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		require.NotNil(t, stored.AppliedConfig)
+		assert.Equal(t, "gemini-4-neon", stored.AppliedConfig.Model)
+		require.NotNil(t, stored.AppliedConfig.ThinkingLevel)
+		assert.Equal(t, 50, *stored.AppliedConfig.ThinkingLevel, "ladder default stays on ThinkingLevel")
+		require.NotNil(t, stored.AppliedConfig.ModelThinkingLevel)
+		assert.Equal(t, 75, *stored.AppliedConfig.ModelThinkingLevel)
+
+		require.True(t, mockClient.createCalled)
+		assert.Equal(t, "gemini-4-neon", mockClient.lastCreateReq.ResolvedEnv["SCION_MODEL"])
+		assert.Equal(t, "75", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+
+		// Also verify the second dispatch site (DispatchAgentStart) injects 75.
+		require.NoError(t, srv.dispatcher.DispatchAgentStart(ctx, stored, "", false))
+		require.True(t, mockClient.startCalled)
+		assert.Equal(t, "75", mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("alias_beats_project_default_thinking_level", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-xl-project-default",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		require.True(t, mockClient.createCalled)
+		assert.Equal(t, "gemini-4-neon", mockClient.lastCreateReq.ResolvedEnv["SCION_MODEL"])
+		assert.Equal(t, "75", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("alias_beats_template_default_thinking_level", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		tplLevel := 50
+		tpl := &store.Template{
+			ID:                   api.NewUUID(),
+			Slug:                 "agy-tl-tpl",
+			Name:                 "agy-tl-tpl",
+			Scope:                store.TemplateScopeGlobal,
+			Status:               store.TemplateStatusActive,
+			Harness:              "antigravity",
+			DefaultHarnessConfig: "antigravity",
+			ContentHash:          "h1",
+			Files: []store.TemplateFile{
+				{Path: "scion-agent.yaml", Size: 10, Hash: "h1"},
+			},
+			AgentConfig: &api.ScionConfig{
+				ThinkingLevel: &tplLevel,
+			},
+		}
+		require.NoError(t, s.CreateTemplate(ctx, tpl))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "agy-xl-tpl-default",
+			ProjectID: project.ID,
+			Template:  tpl.Slug,
+			Task:      "do something",
+			Config:    &api.ScionConfig{Model: "xl"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		require.True(t, mockClient.createCalled)
+		assert.Equal(t, "gemini-4-neon", mockClient.lastCreateReq.ResolvedEnv["SCION_MODEL"])
+		assert.Equal(t, "75", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("explicit_request_thinking_level_beats_alias", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+		explicit := 25
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-xl-explicit-low",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl", ThinkingLevel: &explicit},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		require.True(t, mockClient.createCalled)
+		assert.Equal(t, "gemini-4-neon", mockClient.lastCreateReq.ResolvedEnv["SCION_MODEL"])
+		assert.Equal(t, "25", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("concrete_model_has_no_alias_level_and_uses_default", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-concrete-model",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "gemini-4-neon-high"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		stored, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		assert.Nil(t, stored.AppliedConfig.ModelThinkingLevel)
+		require.True(t, mockClient.createCalled)
+		assert.Equal(t, "gemini-4-neon-high", mockClient.lastCreateReq.ResolvedEnv["SCION_MODEL"])
+		assert.Equal(t, "50", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("claude_without_alias_levels_is_unchanged", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "claude-xl-unchanged",
+			ProjectID:     project.ID,
+			HarnessConfig: "claude",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		stored, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		assert.Nil(t, stored.AppliedConfig.ModelThinkingLevel)
+		require.True(t, mockClient.createCalled)
+		assert.Equal(t, "50", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
 	})
 }

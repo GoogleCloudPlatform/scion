@@ -3722,6 +3722,13 @@ type HarnessConfigEntry struct {
 	// usage.yaml (UsageSidecarFile), nil when the bundle has none or the file
 	// could not be parsed. It is not part of config.yaml.
 	UsageSidecar *api.HarnessUsageCapabilities `json:"-" yaml:"-" koanf:"-"`
+
+	// ModelAliasThinkingLevels maps canonical size aliases (small, medium,
+	// large, extra-large) to canonical 0-100 thinking levels, read from the
+	// bundle's model-alias-thinking-levels.yaml sidecar
+	// (ModelAliasThinkingLevelsSidecarFile). Nil when the bundle has none or
+	// the file could not be parsed. It is not part of config.yaml.
+	ModelAliasThinkingLevels map[string]int `json:"-" yaml:"-" koanf:"-"`
 }
 
 // HarnessThinkingConfig maps the canonical 0-100 thinking level

@@ -38,12 +38,13 @@ import (
 // copy during non-force seeding so that provisioner fixes reach existing
 // nodes. Other user files are preserved.
 var provisionerOwnedFiles = map[string]bool{
-	"provision.py":          true,
-	"scion_harness.py":      true,
-	"capture_auth.py":       true,
-	AgentPluginsSidecarFile: true,
-	NoAuthEnvSidecarFile:    true,
-	UsageSidecarFile:        true,
+	"provision.py":                      true,
+	"scion_harness.py":                  true,
+	"capture_auth.py":                   true,
+	AgentPluginsSidecarFile:             true,
+	NoAuthEnvSidecarFile:                true,
+	UsageSidecarFile:                    true,
+	ModelAliasThinkingLevelsSidecarFile: true,
 }
 
 // isProvisionerOwnedFile reports whether relPath, relative to the

@@ -1066,4 +1066,57 @@ func TestHarnessConfigCapabilities_APIResponseSidecarAndBackfill(t *testing.T) {
 		require.NotNil(t, gotAfterDel.Config)
 		assert.Nil(t, gotAfterDel.Config.Usage)
 	})
+
+	t.Run("GET, Delete, and backfill expose model-alias-thinking-levels.yaml sidecar", func(t *testing.T) {
+		srv, s, _ := newHCCommitTestServer(t)
+		ctx := context.Background()
+		hc := ensureDeriveHC(t, srv, s)
+
+		cfgYAML := "name: derive-hc\nharness: antigravity\nmodel_aliases:\n  small: gemini-4-hydrogen\n  extra-large: gemini-4-neon\n"
+		levelsYAML := "schema_version: 1\nlevels:\n  small: 25\n  extra-large: 75\n"
+
+		rec := finalizeHCManifest(t, srv, hc, map[string]string{
+			"config.yaml":                      cfgYAML,
+			"model-alias-thinking-levels.yaml": levelsYAML,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		wantLevels := map[string]int{"small": 25, "extra-large": 75}
+
+		getRec := doRequest(t, srv, http.MethodGet, "/api/v1/harness-configs/"+hc.ID, nil)
+		require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+		var gotGet HarnessConfigWithCapabilities
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &gotGet))
+		require.NotNil(t, gotGet.Config)
+		assert.Equal(t, wantLevels, gotGet.Config.ModelAliasThinkingLevels)
+
+		// Simulate a row that predates Config.ModelAliasThinkingLevels.
+		stored, err := s.GetHarnessConfig(ctx, hc.ID)
+		require.NoError(t, err)
+		stored.Config = &store.HarnessConfigData{
+			Harness: "antigravity",
+		}
+		require.NoError(t, setHarnessConfigContentForTest(ctx, s, stored))
+
+		backfillRec := doRequest(t, srv, http.MethodGet, "/api/v1/harness-configs/"+hc.ID, nil)
+		require.Equal(t, http.StatusOK, backfillRec.Code, backfillRec.Body.String())
+		var gotBackfill HarnessConfigWithCapabilities
+		require.NoError(t, json.Unmarshal(backfillRec.Body.Bytes(), &gotBackfill))
+		require.NotNil(t, gotBackfill.Config)
+		assert.Equal(t, wantLevels, gotBackfill.Config.ModelAliasThinkingLevels)
+
+		// Deleting model-alias-thinking-levels.yaml clears Config.ModelAliasThinkingLevels.
+		delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/harness-configs/"+hc.ID+"/files/model-alias-thinking-levels.yaml", nil)
+		delReq.Header.Set("Authorization", "Bearer "+testDevToken)
+		delRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(delRec, delReq)
+		require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
+
+		getAfterDel := doRequest(t, srv, http.MethodGet, "/api/v1/harness-configs/"+hc.ID, nil)
+		require.Equal(t, http.StatusOK, getAfterDel.Code, getAfterDel.Body.String())
+		var gotAfterDel HarnessConfigWithCapabilities
+		require.NoError(t, json.Unmarshal(getAfterDel.Body.Bytes(), &gotAfterDel))
+		require.NotNil(t, gotAfterDel.Config)
+		assert.Nil(t, gotAfterDel.Config.ModelAliasThinkingLevels)
+	})
 }
