@@ -221,8 +221,114 @@ func (s *LocalStorage) DeletePrefix(ctx context.Context, prefix string) error {
 	return nil
 }
 
+// listReadDir reads directory entries for LocalStorage.List; tests may wrap it
+// to observe directory scan counts.
+var listReadDir = os.ReadDir
+
+// listEntryInfo stats a directory entry for LocalStorage.List; tests may wrap
+// it to observe stat counts.
+var listEntryInfo = func(e os.DirEntry) (os.FileInfo, error) { return e.Info() }
+
+type listDirEntry struct {
+	entry   os.DirEntry
+	sortKey string // entry.Name() + "/" for directories, entry.Name() for files
+	isDir   bool
+}
+
+type listDirFrame struct {
+	fsPath  string
+	relPref string // slash-separated path relative to basePath, "" or ending with "/"
+	entries []listDirEntry
+	idx     int
+}
+
+// listSeekKey returns the first-segment lower bound within a directory at
+// relPref that entries must satisfy to match normPrefix or reach startOffset.
+func listSeekKey(relPref, normPrefix, startOffset string) string {
+	var seek string
+	for _, bound := range [2]string{normPrefix, startOffset} {
+		if bound == "" || !strings.HasPrefix(bound, relPref) {
+			continue
+		}
+		rem := bound[len(relPref):]
+		if rem == "" {
+			continue
+		}
+		if slash := strings.IndexByte(rem, '/'); slash >= 0 {
+			rem = rem[:slash+1]
+		}
+		if rem > seek {
+			seek = rem
+		}
+	}
+	return seek
+}
+
+// readListDirFrame reads fsPath, sorts its entries in strict UTF-8 full-path
+// order (appending "/" to directory names so e.g. "x-y/" and "x.jsonl/" sort
+// before "x/"), and positions idx at the first entry that can match normPrefix
+// and startOffset. Returns ok=false if the directory does not exist or has no
+// entries at or after the seek position.
+func readListDirFrame(fsPath, relPref, normPrefix, startOffset string) (listDirFrame, bool, error) {
+	raw, err := listReadDir(fsPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return listDirFrame{}, false, nil
+		}
+		return listDirFrame{}, false, err
+	}
+
+	entries := make([]listDirEntry, 0, len(raw))
+	for _, de := range raw {
+		isDir := de.IsDir()
+		name := de.Name()
+		// Skip temporary files of uploads in progress (or stranded by a crash).
+		if !isDir && strings.HasPrefix(name, UploadTempPrefix) {
+			continue
+		}
+		sk := name
+		if isDir {
+			sk = name + "/"
+		}
+		entries = append(entries, listDirEntry{
+			entry:   de,
+			sortKey: sk,
+			isDir:   isDir,
+		})
+	}
+	if len(entries) == 0 {
+		return listDirFrame{}, false, nil
+	}
+
+	// Sort by sortKey so directory subtrees are visited in strict UTF-8
+	// lexicographic full-path order (GCS order). Because no entry name contains
+	// "/", sortKey(a) < sortKey(b) guarantees every key under a sorts strictly
+	// before every key under b.
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].sortKey < entries[j].sortKey
+	})
+
+	idx := 0
+	if seek := listSeekKey(relPref, normPrefix, startOffset); seek != "" {
+		idx = sort.Search(len(entries), func(i int) bool {
+			return entries[i].sortKey >= seek
+		})
+	}
+	if idx >= len(entries) {
+		return listDirFrame{}, false, nil
+	}
+
+	return listDirFrame{
+		fsPath:  fsPath,
+		relPref: relPref,
+		entries: entries,
+		idx:     idx,
+	}, true, nil
+}
+
 // List lists objects matching the given options in true UTF-8 lexicographic
-// full-path order (matching GCS), before applying StartOffset and MaxResults.
+// full-path order (matching GCS), seeking directly to StartOffset and stopping
+// as soon as MaxResults+1 matching entries are found.
 func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult, error) {
 	normPrefix := strings.TrimPrefix(opts.Prefix, "/")
 	walkRoot := s.basePath
@@ -242,111 +348,115 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 		}
 	}
 
-	type listEntry struct {
-		key      string
-		isPrefix bool
-		obj      Object
+	rootRelPref := ""
+	if walkRoot != s.basePath {
+		if rel, err := filepath.Rel(s.basePath, walkRoot); err == nil && rel != "." {
+			rootRelPref = filepath.ToSlash(rel) + "/"
+		}
 	}
-	var entries []listEntry
-	seenPrefixes := make(map[string]struct{})
 
-	err := filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
+	rootFrame, ok, err := readListDirFrame(walkRoot, rootRelPref, normPrefix, opts.StartOffset)
+	if err != nil {
+		if walkRoot != s.basePath {
+			if info, statErr := os.Stat(walkRoot); statErr == nil && !info.IsDir() {
+				return &ListResult{}, nil
 			}
-			return err
 		}
-
-		// Skip the walk root directory itself.
-		if path == walkRoot && info.IsDir() {
-			return nil
-		}
-
-		// Convert to relative path
-		relPath, _ := filepath.Rel(s.basePath, path)
-		relPath = filepath.ToSlash(relPath)
-
-		if info.IsDir() {
-			dirPrefix := relPath + "/"
-			if normPrefix != "" && !strings.HasPrefix(dirPrefix, normPrefix) && !strings.HasPrefix(normPrefix, dirPrefix) {
-				return filepath.SkipDir
-			}
-			// Any directory whose full prefix sorts strictly before StartOffset
-			// and is not a prefix of StartOffset has all descendants strictly
-			// before StartOffset in UTF-8 lexical order, so it can be pruned
-			// without changing results.
-			if opts.StartOffset != "" && dirPrefix < opts.StartOffset && !strings.HasPrefix(opts.StartOffset, dirPrefix) {
-				return filepath.SkipDir
-			}
-			// Handle delimiter (directory listing)
-			if opts.Delimiter != "" {
-				if normPrefix != "" && !strings.HasPrefix(dirPrefix, normPrefix) {
-					return nil
-				}
-				if _, dup := seenPrefixes[dirPrefix]; !dup {
-					seenPrefixes[dirPrefix] = struct{}{}
-					entries = append(entries, listEntry{
-						key:      dirPrefix,
-						isPrefix: true,
-					})
-				}
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		// Skip temporary files of uploads in progress (or stranded by a crash).
-		if strings.HasPrefix(info.Name(), UploadTempPrefix) {
-			return nil
-		}
-
-		if normPrefix != "" && !strings.HasPrefix(relPath, normPrefix) {
-			return nil
-		}
-		if opts.StartOffset != "" && relPath < opts.StartOffset {
-			return nil
-		}
-
-		entries = append(entries, listEntry{
-			key: relPath,
-			obj: Object{
-				Name:    relPath,
-				Size:    info.Size(),
-				Created: info.ModTime(),
-				Updated: info.ModTime(),
-			},
-		})
-		return nil
-	})
-
-	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to list objects: %w", err)
 	}
 
-	// Sort in strict UTF-8 lexicographic full-path order (GCS order) before
-	// applying StartOffset and MaxResults. filepath.Walk visits "x/" before
-	// "x-y/" or "x.jsonl/", which violates StartOffset pagination when a path
-	// segment is a prefix of a sibling followed by a byte < '/'.
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].key < entries[j].key
-	})
-
 	result := &ListResult{}
+	if !ok {
+		return result, nil
+	}
+
+	stack := []listDirFrame{rootFrame}
 	count := 0
-	for _, e := range entries {
-		if opts.StartOffset != "" && e.key < opts.StartOffset {
+
+	for len(stack) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		top := &stack[len(stack)-1]
+		if top.idx >= len(top.entries) {
+			stack = stack[:len(stack)-1]
 			continue
 		}
+
+		item := top.entries[top.idx]
+		top.idx++
+
+		fullKey := top.relPref + item.sortKey
+
+		if normPrefix != "" && !strings.HasPrefix(fullKey, normPrefix) && !strings.HasPrefix(normPrefix, fullKey) {
+			if fullKey > normPrefix {
+				// Remaining entries in this directory are strictly greater than
+				// normPrefix and cannot match it.
+				stack = stack[:len(stack)-1]
+			}
+			continue
+		}
+
+		if item.isDir {
+			if opts.StartOffset != "" && fullKey < opts.StartOffset && !strings.HasPrefix(opts.StartOffset, fullKey) {
+				continue
+			}
+
+			// Handle delimiter (directory listing).
+			if opts.Delimiter != "" {
+				if normPrefix == "" || strings.HasPrefix(fullKey, normPrefix) {
+					if opts.StartOffset != "" && fullKey < opts.StartOffset {
+						continue
+					}
+					if opts.MaxResults > 0 && count >= opts.MaxResults {
+						result.NextOffset = fullKey
+						return result, nil
+					}
+					result.Prefixes = append(result.Prefixes, fullKey)
+					count++
+					continue
+				}
+				// fullKey is a proper ancestor of normPrefix: descend.
+			}
+
+			childPath := filepath.Join(top.fsPath, item.entry.Name())
+			frame, childOK, err := readListDirFrame(childPath, fullKey, normPrefix, opts.StartOffset)
+			if err != nil {
+				return nil, fmt.Errorf("failed to list objects: %w", err)
+			}
+			if childOK {
+				stack = append(stack, frame)
+			}
+			continue
+		}
+
+		if normPrefix != "" && !strings.HasPrefix(fullKey, normPrefix) {
+			continue
+		}
+		if opts.StartOffset != "" && fullKey < opts.StartOffset {
+			continue
+		}
+
 		if opts.MaxResults > 0 && count >= opts.MaxResults {
-			result.NextOffset = e.key
-			break
+			result.NextOffset = fullKey
+			return result, nil
 		}
-		if e.isPrefix {
-			result.Prefixes = append(result.Prefixes, e.key)
-		} else {
-			result.Objects = append(result.Objects, e.obj)
+
+		info, err := listEntryInfo(item.entry)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("failed to list objects: %w", err)
 		}
+
+		result.Objects = append(result.Objects, Object{
+			Name:    fullKey,
+			Size:    info.Size(),
+			Created: info.ModTime(),
+			Updated: info.ModTime(),
+		})
 		count++
 	}
 

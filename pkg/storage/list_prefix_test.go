@@ -21,10 +21,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -246,6 +249,278 @@ func TestLocalStorage_ListLexicalFullPathOrderPagination(t *testing.T) {
 			if got[i] != wantPrefixes[i] {
 				t.Fatalf("delim pageSize=%d idx=%d: got %q, want %q", pageSize, i, got[i], wantPrefixes[i])
 			}
+		}
+	}
+}
+
+// TestLocalStorage_ListPagingLinearComplexity verifies that paging through a
+// multi-directory LocalStorage tree visits entries in strict UTF-8 full-path
+// order (including sibling prefixes like x-y/, x.jsonl/, x/) and performs
+// O(page) ReadDir and stat calls per page rather than rescanning the tail.
+func TestLocalStorage_ListPagingLinearComplexity(t *testing.T) {
+	loc, err := NewLocal(Config{
+		Provider:  ProviderLocal,
+		Bucket:    "test-bucket",
+		LocalPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+
+	ctx := context.Background()
+	const (
+		numDirs      = 120
+		filesPerDir  = 2
+		pageSize     = 10
+		listPrefix   = "archive/"
+		totalRegular = numDirs * filesPerDir
+	)
+
+	want := make([]string, 0, totalRegular+6)
+	for d := range numDirs {
+		for f := range filesPerDir {
+			p := fmt.Sprintf("%srun-%03d/seg-%02d.gz", listPrefix, d, f)
+			if _, err := loc.Upload(ctx, p, strings.NewReader("data"), UploadOptions{}); err != nil {
+				t.Fatalf("Upload(%q): %v", p, err)
+			}
+			want = append(want, p)
+		}
+	}
+
+	// Add sibling names with bytes before and after '/' (ASCII 47) to ensure
+	// strict UTF-8 full-path ordering is preserved alongside linear paging.
+	tricky := []string{
+		listPrefix + "x-y/a.gz",
+		listPrefix + "x.jsonl/a.gz",
+		listPrefix + "x.txt",
+		listPrefix + "x/a.gz",
+		listPrefix + "x0/a.gz",
+		listPrefix + "x_z/a.gz",
+	}
+	for _, p := range tricky {
+		if _, err := loc.Upload(ctx, p, strings.NewReader("data"), UploadOptions{}); err != nil {
+			t.Fatalf("Upload(%q): %v", p, err)
+		}
+		want = append(want, p)
+	}
+	sort.Strings(want)
+
+	// Add an empty directory and a temporary upload file to verify they are
+	// skipped cleanly without stalling or polluting results.
+	if err := os.MkdirAll(filepath.Join(loc.basePath, "archive", "run-050-empty"), 0o755); err != nil {
+		t.Fatalf("MkdirAll empty dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(loc.basePath, "archive", "run-010", UploadTempPrefix+"partial"), []byte("tmp"), 0o600); err != nil {
+		t.Fatalf("WriteFile temp: %v", err)
+	}
+
+	origReadDir := listReadDir
+	origEntryInfo := listEntryInfo
+	t.Cleanup(func() {
+		listReadDir = origReadDir
+		listEntryInfo = origEntryInfo
+	})
+
+	var (
+		pageReadDirs  int
+		pageStats     int
+		totalReadDirs int
+		totalStats    int
+	)
+	listReadDir = func(name string) ([]os.DirEntry, error) {
+		pageReadDirs++
+		totalReadDirs++
+		return origReadDir(name)
+	}
+	listEntryInfo = func(e os.DirEntry) (os.FileInfo, error) {
+		pageStats++
+		totalStats++
+		return origEntryInfo(e)
+	}
+
+	var got []string
+	startOffset := ""
+	pages := 0
+	for {
+		pageReadDirs = 0
+		pageStats = 0
+		res, err := loc.List(ctx, ListOptions{
+			Prefix:      listPrefix,
+			MaxResults:  pageSize,
+			StartOffset: startOffset,
+		})
+		if err != nil {
+			t.Fatalf("List page %d (startOffset=%q): %v", pages, startOffset, err)
+		}
+		pages++
+
+		// Each page should stat only the objects it actually returns.
+		if pageStats != len(res.Objects) {
+			t.Fatalf("page %d: stat count = %d, want %d (len(Objects))", pages, pageStats, len(res.Objects))
+		}
+		// Each page should read only O(page) directories (1 root + at most
+		// pageSize+2 child dirs including the peek entry and empty dir), never
+		// scanning the remaining ~120 directories.
+		if pageReadDirs > pageSize+4 {
+			t.Fatalf("page %d (startOffset=%q): ReadDir count = %d, want <= %d (quadratic tail rescan?)",
+				pages, startOffset, pageReadDirs, pageSize+4)
+		}
+
+		for _, obj := range res.Objects {
+			got = append(got, obj.Name)
+		}
+		if res.NextOffset == "" {
+			break
+		}
+		if res.NextOffset == startOffset {
+			t.Fatalf("List stalled at StartOffset=%q", startOffset)
+		}
+		startOffset = res.NextOffset
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("got %d objects, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("idx %d: got %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	// Total stats across all pages must equal len(want) (each object statted once).
+	if totalStats != len(want) {
+		t.Fatalf("total stat count = %d, want %d", totalStats, len(want))
+	}
+	// Total ReadDir calls must be linear: ~pages (for root) + numDirs + pages (for boundary dir overlap).
+	// A quadratic full-tail scan would exceed 1,500 ReadDir calls here.
+	maxLinearReadDirs := numDirs + 3*pages + 10
+	if totalReadDirs > maxLinearReadDirs {
+		t.Fatalf("total ReadDir count = %d, want <= %d", totalReadDirs, maxLinearReadDirs)
+	}
+}
+
+func TestLocalStorage_ListEdgeCases(t *testing.T) {
+	loc, err := NewLocal(Config{
+		Provider:  ProviderLocal,
+		Bucket:    "test-bucket",
+		LocalPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	ctx := context.Background()
+
+	// Mixed files and directories under Delimiter="/" must interleave in strict
+	// UTF-8 full-path order when paginated.
+	for _, p := range []string{
+		"mix/a-1",
+		"mix/a-2/child",
+		"mix/a.txt",
+		"mix/a/child",
+		"mix/b",
+	} {
+		if _, err := loc.Upload(ctx, p, strings.NewReader("v"), UploadOptions{}); err != nil {
+			t.Fatalf("Upload(%q): %v", p, err)
+		}
+	}
+
+	wantKeys := []string{"mix/a-1", "mix/a-2/", "mix/a.txt", "mix/a/", "mix/b"}
+	for pageSize := 1; pageSize <= len(wantKeys)+1; pageSize++ {
+		var got []string
+		offset := ""
+		for {
+			res, err := loc.List(ctx, ListOptions{
+				Prefix:      "mix/",
+				Delimiter:   "/",
+				MaxResults:  pageSize,
+				StartOffset: offset,
+			})
+			if err != nil {
+				t.Fatalf("mixed delim List(pageSize=%d, offset=%q): %v", pageSize, offset, err)
+			}
+			var pageKeys []string
+			for _, o := range res.Objects {
+				pageKeys = append(pageKeys, o.Name)
+			}
+			pageKeys = append(pageKeys, res.Prefixes...)
+			sort.Strings(pageKeys)
+			got = append(got, pageKeys...)
+			if res.NextOffset == "" {
+				break
+			}
+			offset = res.NextOffset
+		}
+		if strings.Join(got, ",") != strings.Join(wantKeys, ",") {
+			t.Fatalf("mixed delim pageSize=%d: got %v, want %v", pageSize, got, wantKeys)
+		}
+	}
+
+	// Prefix whose parent path is a regular file returns empty without error.
+	res, err := loc.List(ctx, ListOptions{Prefix: "mix/a-1/sub"})
+	if err != nil {
+		t.Fatalf("List under regular file prefix: %v", err)
+	}
+	if len(res.Objects) != 0 || len(res.Prefixes) != 0 || res.NextOffset != "" {
+		t.Fatalf("expected empty result under regular file prefix, got %+v", res)
+	}
+
+	// Non-existent prefix returns empty without error.
+	res, err = loc.List(ctx, ListOptions{Prefix: "nonexistent/dir/"})
+	if err != nil {
+		t.Fatalf("List nonexistent prefix: %v", err)
+	}
+	if len(res.Objects) != 0 || len(res.Prefixes) != 0 || res.NextOffset != "" {
+		t.Fatalf("expected empty result for nonexistent prefix, got %+v", res)
+	}
+
+	// Canceled context returns context.Canceled.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := loc.List(canceledCtx, ListOptions{Prefix: "mix/"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("List with canceled context err = %v, want context.Canceled", err)
+	}
+}
+
+func BenchmarkLocalStorage_ListPaginated(b *testing.B) {
+	loc, err := NewLocal(Config{
+		Provider:  ProviderLocal,
+		Bucket:    "bench-bucket",
+		LocalPath: b.TempDir(),
+	})
+	if err != nil {
+		b.Fatalf("NewLocal: %v", err)
+	}
+	ctx := context.Background()
+	for d := range 200 {
+		for f := range 5 {
+			p := fmt.Sprintf("bench/run-%03d/seg-%02d.gz", d, f)
+			if _, err := loc.Upload(ctx, p, strings.NewReader("payload"), UploadOptions{}); err != nil {
+				b.Fatalf("Upload(%q): %v", p, err)
+			}
+		}
+	}
+
+	b.ResetTimer()
+	for range b.N {
+		offset := ""
+		total := 0
+		for {
+			res, err := loc.List(ctx, ListOptions{
+				Prefix:      "bench/",
+				MaxResults:  25,
+				StartOffset: offset,
+			})
+			if err != nil {
+				b.Fatalf("List: %v", err)
+			}
+			total += len(res.Objects)
+			if res.NextOffset == "" {
+				break
+			}
+			offset = res.NextOffset
+		}
+		if total != 1000 {
+			b.Fatalf("total = %d, want 1000", total)
 		}
 	}
 }
