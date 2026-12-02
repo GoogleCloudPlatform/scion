@@ -262,6 +262,19 @@ func usageExportCursorBefore(a, b *store.UsageExportCursor) bool {
 	if !aTS.Equal(bTS) {
 		return aTS.Before(bTS)
 	}
+	// An empty EventID means "everything received at or before this
+	// timestamp" (the forwarder's first-enable cursor; list and sweep treat it
+	// as received_at <= T), so it sorts AFTER every row at the same timestamp.
+	// Ordering it first would let min-of-cursors pick it over a real cursor
+	// (T, "x") and delete rows after "x" that another exporter has not shipped.
+	switch {
+	case a.EventID == b.EventID:
+		return false
+	case a.EventID == "":
+		return false
+	case b.EventID == "":
+		return true
+	}
 	return a.EventID < b.EventID
 }
 

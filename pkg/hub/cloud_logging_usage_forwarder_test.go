@@ -597,3 +597,77 @@ func TestCloudLoggingUsageForwarder_RetentionGuardRequiresRunnableForwarder(t *t
 		assert.Equal(t, int64(0), u.Deleted)
 	})
 }
+
+type fixedExportCursor struct{ cur *store.UsageExportCursor }
+
+func (f fixedExportCursor) UsageExportCursor(context.Context) (*store.UsageExportCursor, error) {
+	return f.cur, nil
+}
+
+// The forwarder's first-enable cursor (T, "") means "everything received at or
+// before T". When another exporter's cursor is (T, "x") at exactly the same
+// received_at, the minimum must be (T, "x"): rows after "x" are not yet shipped
+// by that exporter and must survive retention.
+func TestUsageRetention_MinCursorEmptyEventIDOrdersAfterRowsAtSameTimestamp(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setCloudLoggingForwarderExperimentsForTest(t, srv, true, false, false)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	ts := now.Add(-10 * time.Minute)
+	oldEventTS := now.Add(-60 * 24 * time.Hour)
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "eq-" + uuid.NewString()[:8], Slug: "eq-" + uuid.NewString()[:8]}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	agentID, runID := uuid.NewString(), "run-"+uuid.NewString()
+	_, err := st.EnsureRunAttribution(ctx, &store.RunAttribution{RunID: runID, HubID: srv.HubID(), ProjectID: proj.ID, AgentID: agentID, Harness: "claude"})
+	require.NoError(t, err)
+	tok := int64(1)
+	var evs []*store.UsageEvent
+	for i, id := range []string{"a", "x", "z"} {
+		evs = append(evs, &store.UsageEvent{
+			HubID: srv.HubID(), EventID: id, RunID: runID, ProjectID: proj.ID, AgentID: agentID,
+			Harness: "claude", Model: "claude-sonnet-4-6", ModelSource: telemetrycontract.ModelSourceEvent,
+			UsageSource: store.UsageSourceNative, Status: telemetrycontract.StatusSuccess, Calls: 1, Input: &tok,
+			TokenStatus: telemetrycontract.TokenStatusReported, EventTS: oldEventTS, ReceivedAt: ts,
+			ProducerEpoch: "ep-1", ProducerSeq: int64(i + 1),
+		})
+	}
+	res, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{Events: evs})
+	require.NoError(t, err)
+	require.Equal(t, 3, res.Accepted)
+
+	// Provider order must not matter.
+	for _, forwarderFirst := range []bool{true, false} {
+		sw := NewUsageRetentionSweeper(st, st.DBNow)
+		sw.SetBatchYield(0)
+		sw.SetEnabledCheck(func() bool { return true })
+		gcs := fixedExportCursor{&store.UsageExportCursor{ReceivedAt: ts, EventID: "x"}}
+		fwd := fixedExportCursor{&store.UsageExportCursor{ReceivedAt: ts}}
+		if forwarderFirst {
+			sw.AddGatedExportCursorProvider(fwd, nil)
+			sw.AddGatedExportCursorProvider(gcs, nil)
+		} else {
+			sw.AddGatedExportCursorProvider(gcs, nil)
+			sw.AddGatedExportCursorProvider(fwd, nil)
+		}
+		cur, skip, err := sw.resolveExportCursor(ctx)
+		require.NoError(t, err)
+		require.False(t, skip)
+		require.NotNil(t, cur)
+		assert.Equal(t, "x", cur.EventID, "forwarderFirst=%v: min cursor must be the GCS (T, x), not the forwarder's (T, \"\")", forwarderFirst)
+	}
+
+	sw := NewUsageRetentionSweeper(st, st.DBNow)
+	sw.SetBatchYield(0)
+	sw.SetEnabledCheck(func() bool { return true })
+	sw.AddGatedExportCursorProvider(fixedExportCursor{&store.UsageExportCursor{ReceivedAt: ts}}, nil)
+	sw.AddGatedExportCursorProvider(fixedExportCursor{&store.UsageExportCursor{ReceivedAt: ts, EventID: "x"}}, nil)
+	rep := sw.Run(ctx, config.DefaultResolvedTelemetryRetention())
+	u := findUsageRetentionReport(t, rep)
+	assert.Equal(t, int64(2), u.Deleted, "rows a and x are at or before (T, x); z must survive")
+	rem, err := st.ListUsageEventsForExport(ctx, nil, now, 10)
+	require.NoError(t, err)
+	require.Len(t, rem, 1)
+	assert.Equal(t, "z", rem[0].EventID)
+}

@@ -776,3 +776,31 @@ func TestCloudLoggingUsageForwarder_ConcurrentOutOfOrderCompletionNeverOpensGap(
 	require.NoError(t, err)
 	assert.Equal(t, id(9), cur.EventID)
 }
+
+// blockingFetchStore makes the batch fetch run until the tick budget ends.
+type blockingFetchStore struct{ *entadapter.CompositeStore }
+
+func (b blockingFetchStore) ListUsageEventsForExport(ctx context.Context, _ *store.UsageExportCursor, _ time.Time, _ int) ([]*store.UsageEvent, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// Running out of tick budget during the batch fetch is a normal budget stop,
+// not a store failure.
+func TestCloudLoggingUsageForwarder_BudgetExpiryDuringFetchIsNotAStoreFailure(t *testing.T) {
+	cs, _, _, _ := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
+	reader := sdkmetric.NewManualReader()
+	metrics, err := NewCloudLoggingForwarderMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test"))
+	require.NoError(t, err)
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", blockingFetchStore{cs}, &fakeCloudLoggingSink{},
+		WithForwarderMetrics(metrics))
+	require.NoError(t, err)
+
+	rep := fwd.RunTick(context.Background(), CloudLoggingForwarderConfig{MaxTickDuration: 200 * time.Millisecond, LagWindow: time.Minute})
+	assert.NoError(t, rep.Err)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	assert.Zero(t, sumCounterValue(rm, MetricCloudLoggingFailuresTotal, map[string]string{"reason": CLFailureReasonFetch}))
+}

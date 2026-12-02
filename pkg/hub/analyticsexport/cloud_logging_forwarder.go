@@ -409,6 +409,11 @@ func (f *CloudLoggingUsageForwarder) RunTick(ctx context.Context, cfg CloudLoggi
 
 		events, listErr := f.store.ListUsageEventsForExport(ctx, cursor, receivedBefore, cfg.BatchSize)
 		if listErr != nil {
+			if ctx.Err() != nil {
+				// The tick budget ended during the fetch: a normal budget stop,
+				// not a store failure.
+				break
+			}
 			f.metrics.RecordFailure(ctx, CLFailureClassStore, CLFailureReasonFetch)
 			f.logger.Error("cloud logging usage forwarder: fetch batch failed", "error", listErr)
 			report.Err = listErr
