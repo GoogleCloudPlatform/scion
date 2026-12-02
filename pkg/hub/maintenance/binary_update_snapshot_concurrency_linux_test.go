@@ -337,8 +337,12 @@ func TestBinaryUpdate_IndependentErrorsBothReported(t *testing.T) {
 			}, nil
 		})
 		e.snapshots = &hookSnapshotter{
-			fn: func(_ context.Context, _ string, _ io.Writer) (string, error) {
-				<-downloadReached
+			fn: func(ctx context.Context, _ string, _ io.Writer) (string, error) {
+				select {
+				case <-downloadReached:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
 				return "", errors.New("disk I/O error")
 			},
 		}
