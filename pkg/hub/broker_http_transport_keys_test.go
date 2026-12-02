@@ -694,3 +694,31 @@ func TestHTTPRuntimeBrokerClient_ExecuteKeys_HTTP2DeadlineAfterConnectIsUnknown(
 		t.Fatalf("expected the request to arrive over HTTP/2, got %d HTTP/2 requests", got)
 	}
 }
+
+// TestBrokerHTTPTransport_KeysClientTransportConfiguration pins ptone/scion#3051:
+// keysClient uses its own otelhttp-wrapped transport (separate from client's
+// shared transport) so it can apply a short dial timeout without affecting
+// other broker HTTP calls, while still refusing redirects and keeping the
+// standard request timeout.
+func TestBrokerHTTPTransport_KeysClientTransportConfiguration(t *testing.T) {
+	tr := newBrokerHTTPTransport(false, nil)
+
+	if _, ok := tr.client.Transport.(*otelhttp.Transport); !ok {
+		t.Fatalf("client.Transport = %T, want *otelhttp.Transport", tr.client.Transport)
+	}
+	if _, ok := tr.keysClient.Transport.(*otelhttp.Transport); !ok {
+		t.Fatalf("keysClient.Transport = %T, want *otelhttp.Transport", tr.keysClient.Transport)
+	}
+	if tr.keysClient.Transport == tr.client.Transport {
+		t.Fatal("keysClient must use its own transport, not share client.Transport")
+	}
+	if tr.keysClient.Timeout != brokerRequestTimeout {
+		t.Fatalf("keysClient.Timeout = %v, want %v", tr.keysClient.Timeout, brokerRequestTimeout)
+	}
+	if tr.keysClient.CheckRedirect == nil {
+		t.Fatal("keysClient.CheckRedirect must be set to refuse redirects")
+	}
+	if err := tr.keysClient.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("keysClient.CheckRedirect = %v, want http.ErrUseLastResponse", err)
+	}
+}
