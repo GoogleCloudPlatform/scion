@@ -29,11 +29,11 @@ for (const vp of VIEWPORTS) {
   test.describe(`decision retention (${vp.name})`, () => {
     test.use({ viewport: { width: vp.width, height: vp.height } });
 
-    test('renders Admin > Server Config Decision retention panel with overrides and preview estimate', async ({
+    test('renders Admin > Operations Settings Decision retention panel with overrides and preview estimate', async ({
       page,
     }) => {
       await setupDecisionRetentionHub(page, { theme: vp.theme });
-      await page.goto('/admin/server-config', { waitUntil: 'domcontentloaded' });
+      await page.goto('/admin/operations-settings', { waitUntil: 'domcontentloaded' });
 
       const panel = page.locator('scion-admin-decision-retention');
       await expect(panel.locator('.section-title')).toHaveText('Decision retention');
@@ -103,8 +103,8 @@ for (const vp of VIEWPORTS) {
 
 test('hides admin panel and Made notices when hub.decision_retention is off', async ({ page }) => {
   await setupDecisionRetentionHub(page, { retentionFlag: false });
-  await page.goto('/admin/server-config', { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('scion-page-admin-server-config')).toHaveCount(1);
+  await page.goto('/admin/operations-settings', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('scion-page-admin-operations-settings')).toHaveCount(1);
   await expect(page.locator('scion-admin-decision-retention .decision-retention')).toHaveCount(0);
 
   await page.goto(`/projects/${PROJ_WEB}/decisions?tab=made`, { waitUntil: 'domcontentloaded' });

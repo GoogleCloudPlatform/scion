@@ -267,7 +267,7 @@ Common `bundleUnavailable` / precheck refusal reasons and how to resolve them:
 
 | Reason (`bundleUnavailable`) | Cause and next step |
 | :--- | :--- |
-| `bundle transfer requires the hub.agent_move_bundle experiment` | Enable `hub.agent_move_bundle` in **Admin → Server Config → Experiments** or via `scion hub experiments enable hub.agent_move_bundle`. |
+| `bundle transfer requires the hub.agent_move_bundle experiment` | Enable `hub.agent_move_bundle` in **Admin → Operations Settings → Experiments** or via `scion hub experiments enable hub.agent_move_bundle`. |
 | `bundle transfer supports clone-per-agent and empty-per-agent workspaces; this agent's workspace is <mode>` | Shared-plain or worktree-per-agent workspaces cannot use bundle transfer. Use a shared NFS export (`export` mode) for shared-plain workspaces. |
 | `hub object storage is not configured` | Configure GCS under [`server.storage`](/scion/reference/server-config/#storage-serverstorage) on the Hub. |
 | `hub object storage provider "<provider>" cannot issue signed URLs a remote broker can use` | Switch Hub object storage from `local` (or another non-HTTP-signable provider) to `gcs`. |

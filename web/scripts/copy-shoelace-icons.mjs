@@ -218,6 +218,7 @@ const USED_ICONS = [
   'terminal',
   'three-dots',
   'three-dots-vertical',
+  'toggles',
   'trash',
   'tree',
   'upload',

@@ -12,7 +12,9 @@ import {
   setServerFlags,
 } from '../../utils/feature-flags.js';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
+import { stateManager } from '../../client/state.js';
 import type { ScionPageAdminServerConfig } from './admin-server-config.js';
+import './admin-operations-settings.js';
 import {
   isLayer0Key,
   owningSection,
@@ -171,7 +173,16 @@ function createFetchHandler(
           })
         );
       }
-      return Promise.resolve(new Response('', { status: 404 }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            isAdmin: true,
+            isSuperAdmin: true,
+            permissions: ['hub.config.read', 'hub.config.update', 'hub.experiments.update'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
     }
 
     if (
@@ -323,6 +334,26 @@ async function createComponent(
   return el;
 }
 
+async function createOperationsComponent(
+  fetchHandler: (url: string | URL | Request, init?: RequestInit) => Promise<Response>,
+  pageData?: PageData
+) {
+  clearAdminStatus();
+  vi.spyOn(stateManager, 'getCurrentUserId').mockReturnValue('u-admin');
+  vi.stubGlobal('fetch', vi.fn(fetchHandler));
+  const el = document.createElement('scion-page-admin-operations-settings') as InstanceType<
+    typeof ScionPageAdminServerConfig
+  >;
+  if (pageData) {
+    el.pageData = pageData;
+  }
+  document.body.appendChild(el);
+  await el.updateComplete;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await el.updateComplete;
+  return el;
+}
+
 /**
  * Changes one agent default so a DB-tier save has a dirty section to send:
  * the page sends only the sections changed since load (ptone/scion#3922),
@@ -379,8 +410,7 @@ describe('scion-page-admin-server-config', () => {
   it('renders without errors', async () => {
     element = await createComponent(createFetchHandler(makeBaseConfig()));
     expect(element.shadowRoot).toBeTruthy();
-    // The version line shows update-status's version (default mock).
-    expect(shadowText(element)).toContain('nightly-20261101');
+    expect(shadowText(element)).toContain('Server Configuration');
   });
 
   it('calls the config API on connect', async () => {
@@ -449,7 +479,7 @@ describe('scion-page-admin-server-config', () => {
       setPreferredTimeZone('Asia/Tokyo');
       try {
         // Midnight in Tokyo (UTC+9); the browser zone is pinned to UTC.
-        element = await createComponent(
+        element = await createOperationsComponent(
           createFetchHandler(makeBaseConfig({ scion_build_time: '2026-07-01T15:00:00Z' }))
         );
         const value = buildTime(element);
@@ -458,7 +488,7 @@ describe('scion-page-admin-server-config', () => {
 
         element.remove();
         // A value that is not an instant is shown unchanged.
-        element = await createComponent(
+        element = await createOperationsComponent(
           createFetchHandler(makeBaseConfig({ scion_build_time: 'unknown' }))
         );
         expect(buildTime(element)?.textContent?.trim()).toBe('unknown');
@@ -474,7 +504,7 @@ describe('scion-page-admin-server-config', () => {
           lifecycle: { source: 'file' },
         },
       });
-      element = await createComponent(createFetchHandler(config));
+      element = await createOperationsComponent(createFetchHandler(config));
 
       const metaEl = query(element, '.section-meta');
       expect(metaEl).not.toBeNull();
@@ -867,11 +897,21 @@ describe('scion-page-admin-server-config', () => {
       const hub = (config.server as Record<string, Record<string, unknown>>).hub;
       hub.auto_suspend_idle = true;
       hub.idle_suspend_after = '20m';
-      const payload = await capturePut(config, (el) => {
-        expect(el.hubAutoSuspendIdle).toBe(true);
-        expect(el.hubIdleSuspendAfter).toBe('20m');
-        el.hubIdleSuspendAfter = '45m';
-      });
+      let captured: Record<string, unknown> | null = null;
+      element = await createOperationsComponent(
+        createFetchHandler(config, {
+          putHandler: (body) => {
+            captured = body;
+            return { status: 200, body: { reload: { applied: [] } } };
+          },
+        })
+      );
+      const el = element as any;
+      expect(el.hubAutoSuspendIdle).toBe(true);
+      expect(el.hubIdleSuspendAfter).toBe('20m');
+      el.hubIdleSuspendAfter = '45m';
+      await el.handleSave();
+      const payload = captured!;
       const savedHub = (payload.server as Record<string, Record<string, unknown>>).hub;
       expect(savedHub.auto_suspend_idle).toBe(true);
       expect(savedHub.idle_suspend_after).toBe('45m');
@@ -1261,18 +1301,12 @@ describe('scion-page-admin-server-config', () => {
       expect(server.hub).toMatchObject({
         public_url: '',
         admin_emails: [],
-        soft_delete_retention: '',
-        soft_delete_retain_files: false,
-        auto_suspend_stalled: false,
-        stalled_threshold: '',
       });
       expect(server.auth).toMatchObject({
         user_access_mode: '',
         default_user_role: '',
         authorized_domains: [],
       });
-      const telemetry = payload.telemetry as Record<string, Record<string, unknown>>;
-      expect(telemetry.cloud).toHaveProperty('gcp_project_id', null);
     });
   });
 
@@ -2353,7 +2387,7 @@ describe('scion-page-admin-server-config', () => {
       });
 
     it('renders no Local Debug Output controls', async () => {
-      element = await createComponent(createFetchHandler(withLocal('db')));
+      element = await createOperationsComponent(createFetchHandler(withLocal('db')));
       expect(shadowText(element)).toContain('Report Interval');
       expect(shadowText(element)).not.toContain('Local Debug Output');
       expect(shadowText(element)).not.toContain('Enable Local Output');
@@ -3343,7 +3377,7 @@ describe('scion-page-admin-server-config', () => {
     }
 
     it('hides the Experiments tab for hub admins without hub.experiments.update', async () => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { adminStatusResponse: HUB_ADMIN_STATUS }),
         TEST_PAGE_DATA
       );
@@ -3355,7 +3389,7 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('hides the Experiments tab when admin status is unavailable (fail closed)', async () => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { adminStatusResponse: null }),
         TEST_PAGE_DATA
       );
@@ -3364,7 +3398,7 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('shows the Experiments tab for a role holding hub.experiments.update', async () => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), {
           adminStatusResponse: {
             isAdmin: false,
@@ -3381,20 +3415,17 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('appears last in the tab nav for super-admins', async () => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
         TEST_PAGE_DATA
       );
-      // Scope to the outer tab group's direct children — the Runtimes &
-      // Profiles panel nests its own sl-tab-group for agent-defaults, whose
-      // tabs also carry slot="nav" but belong to a different tab group.
       const outerTabGroup = query(element, 'sl-tab-group');
       const tabs = Array.from(outerTabGroup?.querySelectorAll(':scope > sl-tab[slot="nav"]') ?? []);
       expect(tabs[tabs.length - 1].getAttribute('panel')).toBe('experiments');
     });
 
     it('renders <scion-admin-experiments> in its panel for super-admins', async () => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
         TEST_PAGE_DATA
       );
@@ -3403,38 +3434,27 @@ describe('scion-page-admin-server-config', () => {
       ).not.toBeNull();
     });
 
-    it('hides the actions bar and the harness-config error message while the Experiments tab is active', async () => {
-      element = await createComponent(
+    it('hides the actions bar while the Experiments tab is active', async () => {
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
         TEST_PAGE_DATA
       );
 
-      // Force the harness-config error message's condition on, as if the
-      // Runtimes & Profiles tab had an invalid JSON entry, so we can prove
-      // it is specifically hidden on the Experiments tab, not just absent.
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (element as any).harnessConfigErrors = { profileA: 'invalid json' };
-      element.requestUpdate();
-      await element.updateComplete;
-
       expect(topLevelActions(element)).not.toBeNull();
-      expect(shadowText(element)).toContain('Cannot save');
 
       showTab(element, 'experiments');
       await element.updateComplete;
 
       expect(topLevelActions(element)).toBeNull();
-      expect(shadowText(element)).not.toContain('Cannot save');
 
-      showTab(element, 'general');
+      showTab(element, 'lifecycle');
       await element.updateComplete;
 
       expect(topLevelActions(element)).not.toBeNull();
-      expect(shadowText(element)).toContain('Cannot save');
     });
 
     it('sets .active on <scion-admin-experiments> only while its tab is shown', async () => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
         TEST_PAGE_DATA
       );
@@ -3447,13 +3467,13 @@ describe('scion-page-admin-server-config', () => {
       await element.updateComplete;
       expect(experimentsEl.active).toBe(true);
 
-      showTab(element, 'general');
+      showTab(element, 'lifecycle');
       await element.updateComplete;
       expect(experimentsEl.active).toBe(false);
     });
 
-    it('resets activeTab to general and restores the actions bar if Experiments permission is lost', async () => {
-      element = await createComponent(
+    it('resets activeTab to lifecycle and restores the actions bar if Experiments permission is lost', async () => {
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
         TEST_PAGE_DATA
       );
@@ -3476,7 +3496,7 @@ describe('scion-page-admin-server-config', () => {
 
       await vi.waitFor(() => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        expect((element as any).activeTab).toBe('general');
+        expect((element as any).activeTab).toBe('lifecycle');
       });
       await element.updateComplete;
 
@@ -3584,7 +3604,7 @@ describe('scion-page-admin-server-config', () => {
 
   describe('Read-only version line and Manage updates link', () => {
     it('shows the update-status version and effective channel', async () => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), {
           updateStatusResponse: makeUpdateStatus('v0.3.0-preview.4', 'preview'),
         })
@@ -3601,7 +3621,7 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('links to the Maintenance page', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createOperationsComponent(createFetchHandler(makeBaseConfig()));
 
       const link = query(element, 'a.manage-updates-link');
       expect(link?.getAttribute('href')).toBe('/admin/maintenance');
@@ -3609,7 +3629,7 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('falls back to the server-config version without a channel when update-status fails', async () => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { updateStatusResponse: null })
       );
 
@@ -3628,7 +3648,7 @@ describe('scion-page-admin-server-config', () => {
       ],
       ['an empty effective channel', makeUpdateStatus('v0.3.0', ''), 'Scion version: v0.3.0'],
     ])('renders the line for a 200 with %s', async (_name, body, expected) => {
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), { updateStatusResponse: body })
       );
 
@@ -3639,7 +3659,7 @@ describe('scion-page-admin-server-config', () => {
 
     it('has no update controls and never checks for updates or runs an operation', async () => {
       let ran = false;
-      element = await createComponent(
+      element = await createOperationsComponent(
         createFetchHandler(makeBaseConfig(), {
           onOperationRun: () => {
             ran = true;
@@ -5830,26 +5850,12 @@ describe('scion-page-admin-server-config', () => {
           hub: {
             public_url: 'https://hub.example.com',
             admin_emails: ['admin@example.com'],
-            soft_delete_retention: '72h',
-            soft_delete_retain_files: true,
-            auto_suspend_stalled: false,
           },
           auth: {
             user_access_mode: 'open',
             default_user_role: 'member',
             authorized_domains: [],
           },
-        },
-        // The telemetry switches and agent_secrets are tri-state and were
-        // not changed, so they are left out (ptone/scion#3724).
-        telemetry: {
-          cloud: {
-            endpoint: '',
-            protocol: '',
-            provider: '',
-            gcp_project_id: null,
-          },
-          hub: { report_interval: '' },
         },
       };
       expect(payloads).toEqual([expected, expected]);
@@ -6646,7 +6652,7 @@ describe('hub observability export switches', () => {
     cfg: Record<string, unknown>,
     putHandler?: (body: Record<string, unknown>) => { status: number; body: unknown }
   ): Promise<HTMLElement> {
-    return createComponent(
+    return createOperationsComponent(
       createFetchHandler(cfg, {
         schemaResponse: registrySchemaResponse(),
         ...(putHandler ? { putHandler } : {}),
@@ -6917,6 +6923,20 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
     });
   }
 
+  async function renderOps(
+    cfg: Record<string, unknown>,
+    bodies: Array<Record<string, any>>
+  ): Promise<HTMLElement> {
+    const base = createFetchHandler(cfg, {
+      schemaResponse: triStateSchema(),
+      putHandler: (body) => {
+        bodies.push(body);
+        return { status: 200, body: { reload: { applied: [] } } };
+      },
+    });
+    return createOperationsComponent(base);
+  }
+
   async function save(el: HTMLElement): Promise<void> {
     withoutSectionFilter(el);
     const btn = queryAll(el, 'sl-button[variant="primary"]').find(
@@ -6960,7 +6980,7 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
 
   it('a file-mode save with nothing set sends no empty telemetry blocks', async () => {
     const bodies: Array<Record<string, any>> = [];
-    element = await render(unsetConfig('file'), bodies);
+    element = await renderOps(unsetConfig('file'), bodies);
     await save(element);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).not.toHaveProperty('telemetry');
@@ -6975,7 +6995,7 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
     // unsetConfig drops telemetry, so the stored block is set afterwards.
     const cfg = unsetConfig('file');
     cfg.telemetry = { cloud: { enabled: true } };
-    element = await render(cfg, bodies);
+    element = await renderOps(cfg, bodies);
     const el = element as any;
     expect(el.telemetryCloudEnabled).toBe(true);
     // Use default on the stored cloud switch, and set the unset hub switch off.
@@ -6996,7 +7016,7 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
       const bodies: Array<Record<string, any>> = [];
       const cfg = unsetConfig(tier, { layer0_editable: layer0Editable });
       cfg.telemetry = { cloud: { enabled: true, cloud_logging: true } };
-      element = await render(cfg, bodies);
+      element = await renderOps(cfg, bodies);
       const el = element as any;
       expect(el.telemetryCloudCloudLogging).toBe(true);
       expect(el.readOnlyReason('telemetry.cloud.cloud_logging')).toBe('startup');
@@ -7014,7 +7034,7 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
     const bodies: Array<Record<string, any>> = [];
     const cfg = unsetConfig('file');
     cfg.telemetry = { cloud: { enabled: true, cloud_logging: true } };
-    element = await render(cfg, bodies);
+    element = await renderOps(cfg, bodies);
     const el = element as any;
     expect(el.readOnlyReason('telemetry.cloud.cloud_logging')).toBeNull();
     el.telemetryCloudCloudLogging = false;
@@ -7049,10 +7069,15 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
     const bodies: Array<Record<string, any>> = [];
     element = await render(unsetConfig('db'), bodies);
     (element as any).autoExposePortsEnabled = false;
-    (element as any).telemetryCloudEnabled = true;
     await save(element);
     expect(bodies[0]!.auto_expose_ports).toEqual({ enabled: false });
-    expect(bodies[0]!.telemetry.cloud.enabled).toBe(true);
+
+    const opsBodies: Array<Record<string, any>> = [];
+    element.remove();
+    element = await renderOps(unsetConfig('db'), opsBodies);
+    (element as any).telemetryCloudEnabled = true;
+    await save(element);
+    expect(opsBodies[0]!.telemetry.cloud.enabled).toBe(true);
   });
 
   it.each(['db', 'file'] as const)(
@@ -7611,7 +7636,7 @@ describe('GitHub App moved out of Server Config (M2.1)', () => {
     const notice = query(element, '[data-github-app-moved-notice]');
     expect(notice).not.toBeNull();
     expect(notice!.textContent).toContain('Integrations → GitHub');
-    const link = notice!.querySelector('sl-button[href="/admin/integrations/github"]');
+    const link = notice!.querySelector('a[href="/admin/integrations/github"]');
     expect(link).not.toBeNull();
   });
 

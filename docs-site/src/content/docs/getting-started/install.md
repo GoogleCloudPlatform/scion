@@ -56,7 +56,7 @@ A release build of `scion` (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N` as Homeb
 - To turn the version default off for the whole Hub, disable the
   `hub.image_tag_version_default` [experiment](/scion/reference/experiments/):
   `scion hub experiments disable hub.image_tag_version_default`, or switch it off under
-  **Admin → Server Config → Experiments**.
+  **Admin → Operations Settings → Experiments**.
 
 See [Image tag](/scion/reference/settings-precedence/#image-tag-experimental) for the details.
 :::

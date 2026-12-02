@@ -47,7 +47,12 @@ import {
   readSettingsSaveError,
   sectionPathsFromSchema,
 } from '../../shared/settings-save-errors.js';
-import { dirtySectionsPayload, revisionsFromMetadata } from '../../shared/settings-dirty.js';
+import {
+  dirtySectionsPayload,
+  payloadLeaves,
+  revisionsFromMetadata,
+  sectionOfPath,
+} from '../../shared/settings-dirty.js';
 import { diffPayload } from '../../shared/settings-diff.js';
 import type {
   SettingsConflict,
@@ -1518,10 +1523,513 @@ function stripInstanceRemovedStorageOverrides(
   return instances;
 }
 
+// ── Scoped settings layout (admin-nav split) ──
+
+/**
+ * Page scope determining which tabs, sections, save payload keys, save
+ * blockers, and extra loaders are active on a settings page.
+ *
+ * Subclasses (such as Operations Settings, and later Access Settings) inherit
+ * the entire form engine and override `scope`.
+ */
+export type ServerConfigScope = 'configuration' | 'operations';
+
+export interface ServerConfigBlocker {
+  id: string;
+  className: string;
+  message: string;
+}
+
+export interface ServerConfigSectionDef {
+  /** Unique stable section identifier across all scopes. */
+  id: string;
+  /** Renders the section DOM inside its tab panel. */
+  render: (host: ScionPageAdminServerConfig) => TemplateResult | typeof nothing;
+  /**
+   * Dotted koanf keys or prefixes owned by this section for scoped save
+   * filtering (both DB mode and file mode). Empty for sections that persist
+   * through their own endpoint.
+   */
+  payloadKeys: readonly string[];
+  /**
+   * Optional additional koanf keys owned by this section for page-top banner
+   * scoping (e.g. read-only or separate-endpoint keys that are not in
+   * `payloadKeys`, such as `project_defaults.scratchpad`).
+   */
+  bannerKeys?: readonly string[];
+  /** Save blockers owned by this section. */
+  blockers?: ReadonlyArray<(host: ScionPageAdminServerConfig) => ServerConfigBlocker[]>;
+  /** Extra async loaders run once on connect when this section is in scope. */
+  loads?: ReadonlyArray<(host: ScionPageAdminServerConfig) => Promise<void>>;
+  /**
+   * Extra async loaders run on initial load and whenever the page reloads
+   * config (e.g. Reset), when this section is in scope.
+   */
+  reloadLoads?: ReadonlyArray<(host: ScionPageAdminServerConfig) => Promise<void>>;
+  /** Optional callback run when client feature flags change while this section is in scope. */
+  onFlagsChanged?: (host: ScionPageAdminServerConfig, customDefaultRoleTurnedOn: boolean) => void;
+  /** Optional visibility predicate for the section. Defaults to true. */
+  visible?: (host: ScionPageAdminServerConfig) => boolean;
+}
+
+export interface ServerConfigTabDef {
+  id: string;
+  label: string;
+  sections: readonly ServerConfigSectionDef[];
+  /** Optional visibility predicate for the whole tab (e.g. Experiments). */
+  visible?: (host: ScionPageAdminServerConfig) => boolean;
+  /**
+   * When true, every section on the tab persists through its own API so the
+   * page-level Save & Reload / Reset bar is hidden while this tab is active.
+   */
+  ownSave?: boolean;
+}
+
+export interface ServerConfigPageMeta {
+  icon: string;
+  title: string;
+  shortTitle: string;
+  description: string;
+  showVersionHeader: boolean;
+  showMovedNotice: boolean;
+  /**
+   * When true, page-top env-override / superseded / deprecated-env banners
+   * also include keys not claimed by any scope in SERVER_CONFIG_LAYOUT so no
+   * override or deprecation warning disappears.
+   */
+  claimUnownedBannerKeys?: boolean;
+}
+
+export const SERVER_CONFIG_PAGE_META: Record<ServerConfigScope, ServerConfigPageMeta> = {
+  configuration: {
+    icon: 'sliders',
+    title: 'Server Configuration',
+    shortTitle: 'Server Config',
+    description:
+      'Edit the global server settings (settings.yaml). Some changes take effect immediately; others require a server restart.',
+    showVersionHeader: false,
+    showMovedNotice: true,
+    claimUnownedBannerKeys: true,
+  },
+  operations: {
+    icon: 'toggles',
+    title: 'Operations Settings',
+    shortTitle: 'Operations Settings',
+    description:
+      'How the running hub behaves over time: agent lifecycle, retention, observability and experiment rollout. Saving here updates only the settings on this page.',
+    showVersionHeader: true,
+    showMovedNotice: false,
+  },
+};
+
+/**
+ * Filters a server-config PUT payload down to the dotted koanf keys/prefixes
+ * owned by the active page scope (`allowedKeys`).
+ *
+ * - Keeps any value whose dotted path matches an entry in `allowedKeys`
+ *   (exact match `path === key` or descendant `path.startsWith(key + '.')`).
+ * - Drops empty intermediate plain objects created by filtering out all of
+ *   their children, while preserving an explicit empty object at an allowed
+ *   key (e.g. `runtimes: {}`, `profiles: {}`, `harness_configs: {}`).
+ * - Filters `expected_revisions` so only sections that still have at least
+ *   one key in the filtered payload are included.
+ */
+export function filterPayloadToScope(
+  payload: Record<string, unknown>,
+  allowedKeys: readonly string[],
+  sectionKoanfPaths?: Record<string, readonly string[]> | null
+): Record<string, unknown> {
+  const exactOrPrefix = (path: string): boolean =>
+    allowedKeys.some((k) => path === k || path.startsWith(`${k}.`));
+  const hasDescendant = (path: string): boolean =>
+    allowedKeys.some((k) => k.startsWith(`${path}.`));
+
+  const filterObj = (
+    obj: Record<string, unknown>,
+    prefix: string
+  ): Record<string, unknown> | undefined => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (prefix === '' && k === 'expected_revisions') continue;
+      if (v === undefined) continue;
+      const path = prefix === '' ? k : `${prefix}.${k}`;
+      if (exactOrPrefix(path)) {
+        out[k] = v;
+        continue;
+      }
+      if (hasDescendant(path) && typeof v === 'object' && v !== null && !Array.isArray(v)) {
+        const sub = filterObj(v as Record<string, unknown>, path);
+        if (sub && Object.keys(sub).length > 0) {
+          out[k] = sub;
+        }
+      }
+    }
+    return out;
+  };
+
+  const filtered = filterObj(payload, '') ?? {};
+
+  const rawRevs = payload.expected_revisions;
+  if (rawRevs && typeof rawRevs === 'object' && !Array.isArray(rawRevs)) {
+    const keptSections = new Set<string>();
+    if (sectionKoanfPaths) {
+      const koanf = new Set(Object.values(sectionKoanfPaths).flat());
+      for (const leafPath of payloadLeaves(filtered, koanf).keys()) {
+        const sec = sectionOfPath(leafPath, sectionKoanfPaths);
+        if (sec) keptSections.add(sec);
+      }
+    }
+    // DB-only top-level sections have no KoanfPaths in the schema registry.
+    for (const topKey of Object.keys(filtered)) {
+      keptSections.add(topKey);
+    }
+    const filteredRevs: Record<string, number> = {};
+    for (const [sec, rev] of Object.entries(rawRevs as Record<string, number>)) {
+      if (
+        keptSections.has(sec) ||
+        (!sectionKoanfPaths && allowedKeys.some((k) => k === sec || k.startsWith(`${sec}.`)))
+      ) {
+        filteredRevs[sec] = rev;
+      }
+    }
+    if (Object.keys(filteredRevs).length > 0) {
+      filtered.expected_revisions = filteredRevs;
+    }
+  }
+
+  return filtered;
+}
+
+const LIFECYCLE_PAYLOAD_KEYS: readonly string[] = [
+  'server.hub.soft_delete_retention',
+  'server.hub.soft_delete_retain_files',
+  'server.hub.auto_suspend_stalled',
+  'server.hub.stalled_threshold',
+  'server.hub.auto_suspend_idle',
+  'server.hub.idle_suspend_after',
+  ...START_TIMINGS.map((t) => `server.hub.${t.key}`),
+];
+
+export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConfigTabDef[]> = {
+  configuration: [
+    {
+      id: 'general',
+      label: 'General',
+      sections: [
+        {
+          id: 'general.core',
+          render: (host) => host.renderGeneralCoreSection(),
+          payloadKeys: ['server.mode', 'server.log_level', 'image_registry', 'active_profile'],
+        },
+        {
+          id: 'general.agent_defaults',
+          render: (host) => host.renderAgentDefaultsSection(),
+          payloadKeys: [
+            'default_template',
+            'default_harness_config',
+            'default_model',
+            'default_thinking_level',
+            'default_runtime_broker',
+            'default_timezone',
+            'default_gcp_identity_mode',
+            'default_gcp_identity_service_account_id',
+            'workspace_path',
+            'telemetry.enabled',
+            'telemetry.enforced',
+            'telemetry.trajectory',
+            'auto_expose_ports',
+            'default_max_turns',
+            'default_max_model_calls',
+            'default_max_duration',
+            'default_resources',
+          ],
+          blockers: [(host) => host.getResourceQuantityBlockers()],
+          loads: [
+            (host) => host.loadHarnessConfigs(),
+            (host) => host.loadRuntimeBrokers(),
+            (host) => host.loadHubGCPServiceAccounts(),
+          ],
+        },
+        {
+          id: 'general.agent_limits',
+          render: (host) => host.renderAgentLimitsSection(),
+          payloadKeys: ['agent_limits'],
+        },
+        {
+          id: 'general.project_defaults',
+          render: (host) => host.renderProjectDefaultsSection(),
+          payloadKeys: [],
+          bannerKeys: [SCRATCHPAD_KEY],
+          reloadLoads: [(host) => host.loadProjectDefaults()],
+        },
+        {
+          id: 'general.quotas',
+          render: (host) => host.renderQuotasSection(),
+          payloadKeys: ['quotas'],
+        },
+        {
+          id: 'general.agent_secrets',
+          render: (host) => host.renderAgentSecretsSection(),
+          payloadKeys: ['agent_secrets'],
+        },
+        {
+          id: 'general.broker_policy',
+          render: (host) => host.renderBrokerPolicySection(),
+          payloadKeys: ['broker_policy'],
+        },
+      ],
+    },
+    {
+      id: 'hub-server',
+      label: 'Hub Server',
+      sections: [
+        {
+          id: 'hub.api_server',
+          render: (host) => host.renderHubApiServerSection(),
+          payloadKeys: [
+            'server.hub.port',
+            'server.hub.host',
+            'server.hub.public_url',
+            'server.hub.monitoring_dashboard_url',
+            'server.hub.read_timeout',
+            'server.hub.write_timeout',
+            'server.hub.admin_emails',
+            'server.notification_channels',
+          ],
+          bannerKeys: ['server.hub.content_url'],
+        },
+        {
+          id: 'hub.uploads',
+          render: (host) => host.renderHubUploadsSection(),
+          payloadKeys: ['server.hub.uploads'],
+        },
+        {
+          id: 'hub.artifacts',
+          render: (host) => host.renderArtifactsSection(),
+          payloadKeys: ['artifacts'],
+          blockers: [(host) => host.getArtifactsBlockers()],
+        },
+        {
+          id: 'hub.native_chat',
+          render: (host) => host.renderNativeChatSection(),
+          payloadKeys: ['server.native_chat'],
+        },
+        {
+          id: 'hub.message_broker',
+          render: (host) => host.renderMessageBrokerSection(),
+          payloadKeys: ['server.message_broker'],
+        },
+        {
+          id: 'hub.cross_project_messaging',
+          render: (host) => host.renderCrossProjectMessagingSection(),
+          payloadKeys: [],
+          loads: [(host) => host.loadMessagingSettings()],
+        },
+      ],
+    },
+    {
+      id: 'broker',
+      label: 'Runtime Broker',
+      sections: [
+        {
+          id: 'broker.config',
+          render: (host) => host.renderBrokerConfigSection(),
+          payloadKeys: [
+            'server.broker.enabled',
+            'server.broker.port',
+            'server.broker.host',
+            'server.broker.hub_endpoint',
+            'server.broker.container_hub_endpoint',
+            'server.broker.broker_name',
+            'server.broker.broker_nickname',
+            'server.broker.auto_provide',
+          ],
+        },
+        {
+          id: 'broker.instances',
+          render: (host) => host.renderBrokerInstancesSection(),
+          payloadKeys: ['server.broker.instances'],
+          blockers: [(host) => host.getBrokerInstanceBlockers()],
+        },
+      ],
+    },
+    {
+      id: 'data',
+      label: 'Data & Storage',
+      sections: [
+        {
+          id: 'data.database',
+          render: (host) => host.renderDatabaseSection(),
+          payloadKeys: ['server.database'],
+        },
+        {
+          id: 'data.storage',
+          render: (host) => host.renderStorageSection(),
+          payloadKeys: ['server.storage'],
+        },
+        {
+          id: 'data.secrets',
+          render: (host) => host.renderSecretsBackendSection(),
+          payloadKeys: ['server.secrets'],
+        },
+      ],
+    },
+    {
+      id: 'runtimes-profiles',
+      label: 'Runtimes & Profiles',
+      sections: [
+        {
+          id: 'runtimes_profiles.runtimes',
+          render: (host) => host.renderRuntimesSection(),
+          payloadKeys: ['runtimes'],
+          blockers: [
+            (host) => host.getPlacementBlockers(),
+            (host) => host.getResourceQuantityBlockers(),
+          ],
+        },
+        {
+          id: 'runtimes_profiles.profiles',
+          render: (host) => host.renderProfilesSection(),
+          payloadKeys: ['profiles'],
+          blockers: [(host) => host.getResourceQuantityBlockers()],
+        },
+        {
+          id: 'runtimes_profiles.harness_configs',
+          render: (host) => host.renderHarnessConfigsSection(),
+          payloadKeys: ['harness_configs'],
+          blockers: [(host) => host.getHarnessConfigBlockers()],
+        },
+      ],
+    },
+    {
+      id: 'auth',
+      label: 'Authentication',
+      sections: [
+        {
+          id: 'auth.access',
+          render: (host) => host.renderAuthAccessSection(),
+          payloadKeys: ['server.auth.user_access_mode', 'server.auth.default_user_role'],
+          onFlagsChanged: (host, customDefaultRoleTurnedOn) => {
+            if (customDefaultRoleTurnedOn) {
+              void host.refreshDefaultUserRoles();
+            }
+          },
+        },
+        {
+          id: 'auth.dev',
+          render: (host) => host.renderAuthDevSection(),
+          payloadKeys: [
+            'server.auth.dev_mode',
+            'server.auth.dev_token',
+            'server.auth.authorized_domains',
+          ],
+        },
+        {
+          id: 'auth.oauth',
+          render: (host) => host.renderAuthOAuthSection(),
+          payloadKeys: ['server.oauth'],
+        },
+      ],
+    },
+    {
+      id: 'gcp-identity',
+      label: 'GCP Identity',
+      sections: [
+        {
+          id: 'gcp.iam',
+          render: (host) => host.renderGcpIamSection(),
+          payloadKeys: ['server.hub.gcp_iam_check_mode', 'server.hub.gcp_iam_deny_unknown_policy'],
+        },
+        {
+          id: 'gcp.quota',
+          render: (host) => host.renderGcpQuotaSection(),
+          payloadKeys: [],
+        },
+      ],
+    },
+  ],
+  operations: [
+    {
+      id: 'lifecycle',
+      label: 'Lifecycle & Retention',
+      sections: [
+        {
+          id: 'hub.lifecycle',
+          render: (host) => host.renderAgentLifecycleSection(),
+          payloadKeys: LIFECYCLE_PAYLOAD_KEYS,
+        },
+        {
+          id: 'hub.chat_retention',
+          render: (host) => host.renderChatRetentionSection(),
+          payloadKeys: [],
+        },
+        {
+          id: 'hub.decision_retention',
+          render: (host) => host.renderDecisionRetentionSection(),
+          payloadKeys: [],
+        },
+      ],
+    },
+    {
+      id: 'observability',
+      label: 'Observability',
+      sections: [
+        {
+          id: 'telemetry.cloud',
+          render: (host) => host.renderTelemetryCloudSection(),
+          payloadKeys: ['telemetry.cloud'],
+        },
+        {
+          id: 'telemetry.hub',
+          render: (host) => host.renderTelemetryHubSection(),
+          payloadKeys: ['telemetry.hub'],
+        },
+        {
+          id: 'hub.observability',
+          render: (host) => host.renderHubObservabilitySection(),
+          payloadKeys: ['server.hub.observability'],
+        },
+      ],
+    },
+    {
+      id: 'experiments',
+      label: 'Experiments',
+      visible: (host) => host.canUpdateExperiments,
+      ownSave: true,
+      sections: [
+        {
+          id: 'experiments',
+          render: (host) => host.renderExperimentsSection(),
+          payloadKeys: [],
+        },
+      ],
+    },
+  ],
+};
+
+/** Union of all payloadKeys and bannerKeys across every scope in SERVER_CONFIG_LAYOUT. */
+function allLayoutBannerKeys(): string[] {
+  const keys: string[] = [];
+  for (const tabs of Object.values(SERVER_CONFIG_LAYOUT)) {
+    for (const tab of tabs) {
+      for (const sec of tab.sections) {
+        for (const k of sec.payloadKeys) keys.push(k);
+        if (sec.bannerKeys) {
+          for (const k of sec.bannerKeys) keys.push(k);
+        }
+      }
+    }
+  }
+  return keys;
+}
+
 @customElement('scion-page-admin-server-config')
 export class ScionPageAdminServerConfig extends LitElement {
   /** Page data from the router (provides current user id for admin-status lookup). */
   @property({ type: Object }) pageData?: PageData;
+
+  /** Page scope controlling which tabs, sections, saves, blockers and loads apply. */
+  protected readonly scope: ServerConfigScope = 'configuration';
 
   /** Re-renders absolute times when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
@@ -2578,7 +3086,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
     .moved-notice {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 0.75rem;
       padding: 0.75rem 1rem;
       margin-bottom: 1.25rem;
@@ -2592,40 +3100,198 @@ export class ScionPageAdminServerConfig extends LitElement {
     .moved-notice sl-icon {
       color: var(--scion-primary, #3b82f6);
       flex-shrink: 0;
+      margin-top: 0.15rem;
     }
 
-    .moved-notice span {
+    .moved-notice-body {
       flex: 1;
     }
+
+    .moved-notice-body ul {
+      margin: 0.35rem 0 0;
+      padding-left: 1.25rem;
+    }
+
+    .moved-notice-body li {
+      margin-top: 0.2rem;
+    }
+
+    .moved-notice-body a {
+      color: var(--scion-primary, #3b82f6);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    .moved-notice-body a:hover {
+      text-decoration: underline;
+    }
+
+    .actions-scope-hint {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, #64748b);
+      margin-left: 0.25rem;
+    }
   `;
+
+  private get pageMeta(): ServerConfigPageMeta {
+    return SERVER_CONFIG_PAGE_META[this.scope];
+  }
+
+  private get scopeTabs(): readonly ServerConfigTabDef[] {
+    return SERVER_CONFIG_LAYOUT[this.scope];
+  }
+
+  private get visibleTabs(): ServerConfigTabDef[] {
+    return this.scopeTabs.filter((tab) => !tab.visible || tab.visible(this));
+  }
+
+  private get inScopeSections(): ServerConfigSectionDef[] {
+    const out: ServerConfigSectionDef[] = [];
+    for (const tab of this.scopeTabs) {
+      for (const sec of tab.sections) {
+        out.push(sec);
+      }
+    }
+    return out;
+  }
+
+  private get inScopePayloadKeys(): string[] {
+    const keys: string[] = [];
+    for (const sec of this.inScopeSections) {
+      for (const k of sec.payloadKeys) {
+        keys.push(k);
+      }
+    }
+    return keys;
+  }
+
+  private get inScopeBannerKeys(): string[] {
+    const keys: string[] = [];
+    for (const sec of this.inScopeSections) {
+      for (const k of sec.payloadKeys) {
+        keys.push(k);
+      }
+      if (sec.bannerKeys) {
+        for (const k of sec.bannerKeys) {
+          keys.push(k);
+        }
+      }
+    }
+    return keys;
+  }
+
+  private isKeyInScope(koanfKey: string): boolean {
+    const matches = (keys: readonly string[]) =>
+      keys.some((k) => koanfKey === k || koanfKey.startsWith(`${k}.`));
+    if (matches(this.inScopeBannerKeys)) return true;
+    if (this.pageMeta.claimUnownedBannerKeys && !matches(allLayoutBannerKeys())) return true;
+    return false;
+  }
+
+  private get needsAdminStatus(): boolean {
+    return (
+      this.pageMeta.showVersionHeader ||
+      this.scopeTabs.some(
+        (tab) => Boolean(tab.visible) || tab.sections.some((sec) => Boolean(sec.visible))
+      )
+    );
+  }
+
+  private get inScopeBlockers(): ServerConfigBlocker[] {
+    const seen = new Set<string>();
+    const out: ServerConfigBlocker[] = [];
+    for (const sec of this.inScopeSections) {
+      if (sec.visible && !sec.visible(this)) continue;
+      if (!sec.blockers) continue;
+      for (const fn of sec.blockers) {
+        for (const blocker of fn(this)) {
+          if (seen.has(blocker.id)) continue;
+          seen.add(blocker.id);
+          out.push(blocker);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** @internal */
+  get canUpdateExperiments(): boolean {
+    return canManageExperiments(this.adminStatus);
+  }
+
+  /** @internal */
+  get isSuperAdmin(): boolean {
+    return this.adminStatus?.isSuperAdmin === true;
+  }
+
+  private ensureValidActiveTab(): void {
+    const tabs = this.visibleTabs;
+    if (tabs.length === 0) return;
+    if (!tabs.some((t) => t.id === this.activeTab)) {
+      this.activeTab = tabs[0].id;
+    }
+  }
 
   private readonly onFlagsChanged = (): void => {
     const nowEnabled = isFeatureEnabled(CUSTOM_DEFAULT_USER_ROLE_FLAG);
     const turnedOn = !this.customDefaultRoleFlagEnabled && nowEnabled;
     this.customDefaultRoleFlagEnabled = nowEnabled;
     this.requestUpdate();
-    if (turnedOn) {
-      void this.refreshDefaultUserRoles();
+    for (const sec of this.inScopeSections) {
+      sec.onFlagsChanged?.(this, turnedOn);
     }
   };
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.activeTab = this.visibleTabs[0]?.id ?? 'general';
     this.customDefaultRoleFlagEnabled = isFeatureEnabled(CUSTOM_DEFAULT_USER_ROLE_FLAG);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFlagsChanged);
-    void this.refreshAdminStatus();
     void this.loadConfig();
-    void this.loadHarnessConfigs();
-    void this.loadRuntimeBrokers();
-    void this.loadHubGCPServiceAccounts();
-    void this.loadMessagingSettings();
-    void this.loadUpdateStatus();
+    this.runScopedLoads();
+  }
+
+  private runScopedLoads(): void {
+    const ran = new Set<(host: ScionPageAdminServerConfig) => Promise<void>>();
+    for (const sec of this.inScopeSections) {
+      if (!sec.loads) continue;
+      for (const loader of sec.loads) {
+        if (ran.has(loader)) continue;
+        ran.add(loader);
+        void loader(this);
+      }
+    }
+    if (this.pageMeta.showVersionHeader) {
+      void this.loadUpdateStatus();
+    }
+    if (this.needsAdminStatus) {
+      void this.loadPermissions();
+    }
+  }
+
+  private async loadPermissions(): Promise<void> {
+    const userId = this.pageData?.user?.id ?? stateManager.getCurrentUserId();
+    if (!userId) {
+      this.adminStatus = null;
+      this.ensureValidActiveTab();
+      return;
+    }
+    try {
+      const status = await loadAdminStatus(userId);
+      if (!this.isConnected) return;
+      this.adminStatus = status;
+      this.ensureValidActiveTab();
+    } catch {
+      if (!this.isConnected) return;
+      this.adminStatus = null;
+      this.ensureValidActiveTab();
+    }
   }
 
   override updated(changedProperties: PropertyValues): void {
     super.updated(changedProperties);
-    if (changedProperties.has('pageData')) {
-      void this.refreshAdminStatus();
+    if (changedProperties.has('pageData') && this.needsAdminStatus) {
+      void this.loadPermissions();
     }
   }
 
@@ -2634,30 +3300,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     super.disconnectedCallback();
   }
 
-  protected get canViewExperimentsTab(): boolean {
-    return canManageExperiments(this.adminStatus);
-  }
-
-  private async refreshAdminStatus(): Promise<void> {
-    const userId = this.pageData?.user?.id ?? stateManager.getCurrentUserId();
-    if (!userId) {
-      this.adminStatus = null;
-      return;
-    }
-    try {
-      const status = await loadAdminStatus(userId);
-      if (!this.isConnected) return;
-      this.adminStatus = status;
-      if (!this.canViewExperimentsTab && this.activeTab === 'experiments') {
-        this.activeTab = 'general';
-      }
-    } catch {
-      if (!this.isConnected) return;
-      this.adminStatus = null;
-    }
-  }
-
-  private async refreshDefaultUserRoles(): Promise<void> {
+  /** @internal */
+  async refreshDefaultUserRoles(): Promise<void> {
     try {
       const res = await apiFetch('/api/v1/admin/server-config');
       if (!res.ok || !this.isConnected) return;
@@ -2681,11 +3325,20 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.ignoredKeysNotice = null;
     this.saveWarningsNotice = null;
     try {
-      const [res] = await Promise.all([
+      const promises: Promise<unknown>[] = [
         apiFetch('/api/v1/admin/server-config'),
         this.loadSchemaKeys(),
-        this.loadProjectDefaults(),
-      ]);
+      ];
+      const ranReloadLoads = new Set<(host: ScionPageAdminServerConfig) => Promise<void>>();
+      for (const sec of this.inScopeSections) {
+        if (!sec.reloadLoads) continue;
+        for (const loader of sec.reloadLoads) {
+          if (ranReloadLoads.has(loader)) continue;
+          ranReloadLoads.add(loader);
+          promises.push(loader(this));
+        }
+      }
+      const [res] = (await Promise.all(promises)) as [Response, ...unknown[]];
       if (!res.ok) {
         this.error = await extractApiError(res, 'Failed to load server configuration');
         return;
@@ -2710,7 +3363,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
   }
 
-  private async loadProjectDefaults(): Promise<void> {
+  /** @internal */
+  async loadProjectDefaults(): Promise<void> {
     try {
       const res = await apiFetch('/api/v1/admin/project-defaults');
       if (res.status === 501) {
@@ -3074,7 +3728,8 @@ export class ScionPageAdminServerConfig extends LitElement {
         : null;
   }
 
-  private async loadHarnessConfigs(): Promise<void> {
+  /** @internal */
+  async loadHarnessConfigs(): Promise<void> {
     try {
       const res = await apiFetch('/api/v1/harness-configs?status=active&scope=global&limit=100');
       if (res.ok) {
@@ -3087,7 +3742,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
   }
 
-  private async loadRuntimeBrokers(): Promise<void> {
+  /** @internal */
+  async loadRuntimeBrokers(): Promise<void> {
     try {
       const res = await apiFetch('/api/v1/runtime-brokers?limit=200');
       if (res.ok) {
@@ -3129,7 +3785,8 @@ export class ScionPageAdminServerConfig extends LitElement {
   // the hub-wide default GCP identity mode. Scoped to "hub" only — a
   // hub-wide default naming a project-scoped account would silently fail
   // reachability checks in every project but the one that owns it.
-  private async loadHubGCPServiceAccounts(): Promise<void> {
+  /** @internal */
+  async loadHubGCPServiceAccounts(): Promise<void> {
     try {
       const res = await apiFetch('/api/v1/gcp-service-accounts?scope=hub');
       if (res.ok) {
@@ -3844,7 +4501,13 @@ export class ScionPageAdminServerConfig extends LitElement {
    * keeps the legacy file payload.
    */
   private buildSavePayload(): Record<string, unknown> {
-    if (this.settingsTier !== 'db') return this.buildFilePayload();
+    if (this.settingsTier !== 'db') {
+      return filterPayloadToScope(
+        this.buildFilePayload(),
+        this.inScopePayloadKeys,
+        this.sectionKoanfPaths
+      );
+    }
     let payload = this.buildLayer1Payload();
     // Only the sections changed since load, each whole, with the revision
     // read at load (0 for a section with no stored row): a section another
@@ -3869,7 +4532,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.addAgentLimitsToPayload(payload);
     this.addArtifactsToPayload(payload);
     if (this.layer0Editable) mergePayload(payload, this.buildLayer0Payload());
-    return payload;
+    return filterPayloadToScope(payload, this.inScopePayloadKeys, this.sectionKoanfPaths);
   }
 
   private addArtifactsToPayload(payload: Record<string, unknown>): void {
@@ -4270,8 +4933,9 @@ export class ScionPageAdminServerConfig extends LitElement {
       if (hasDefinedValue(hub)) telemetry.hub = hub;
     }
     if (Object.keys(telemetry).length > 0) {
-      // A file-mode save replaces the whole telemetry object, so echo the
-      // stored telemetry.local back to keep it (ptone/scion#4103).
+      // Echo stored telemetry.local unchanged in buildFilePayload() for
+      // backward compatibility with hubs that replaced the whole telemetry
+      // object (ptone/scion#4103); current hubs deep-merge telemetry.
       if (this.storedTelemetryLocal) telemetry.local = this.storedTelemetryLocal;
       payload.telemetry = telemetry;
     }
@@ -4435,15 +5099,13 @@ export class ScionPageAdminServerConfig extends LitElement {
   }
 
   override render() {
+    const meta = this.pageMeta;
     return html`
       <div class="header">
-        <sl-icon name="sliders"></sl-icon>
-        <h1>Server Configuration</h1>
+        <sl-icon name=${meta.icon}></sl-icon>
+        <h1>${meta.title}</h1>
       </div>
-      <p class="header-description">
-        Edit the global server settings (settings.yaml). Some changes take effect immediately;
-        others require a server restart.
-      </p>
+      <p class="header-description">${meta.description}</p>
 
       ${this.loading ? nothing : this.renderEnvOverrideBanner()} ${this.renderDeprecatedEnvNotice()}
       ${this.renderSupersededPanel()} ${this.renderConflictBanner()}
@@ -4469,7 +5131,8 @@ export class ScionPageAdminServerConfig extends LitElement {
    * on Layer-1 settings keys. Lists affected fields in human-readable form.
    */
   private renderEnvOverrideBanner(): typeof nothing | ReturnType<typeof html> {
-    if (this.envOverrides.length === 0) return nothing;
+    const scopedOverrides = this.envOverrides.filter((key) => this.isKeyInScope(key));
+    if (scopedOverrides.length === 0) return nothing;
     return html`
       <details class="env-override-banner">
         <summary>
@@ -4478,7 +5141,7 @@ export class ScionPageAdminServerConfig extends LitElement {
           Some settings are overridden by environment variables on this node
         </summary>
         <div class="env-override-banner-keys">
-          ${this.envOverrides.map((key) => html`<code>${KOANF_KEY_LABELS[key] || key}</code>`)}
+          ${scopedOverrides.map((key) => html`<code>${KOANF_KEY_LABELS[key] || key}</code>`)}
         </div>
       </details>
     `;
@@ -4686,13 +5349,15 @@ export class ScionPageAdminServerConfig extends LitElement {
     </span>`;
   }
 
-  /** Renders the page-top panel listing all superseded keys across sections. */
+  /** Renders the page-top panel listing all superseded keys in the current page scope. */
   private renderSupersededPanel(): typeof nothing | ReturnType<typeof html> {
     if (!this.supersededKeys) return nothing;
     const allKeys: { section: string; key: string; source: string }[] = [];
     for (const [section, keys] of Object.entries(this.supersededKeys)) {
       for (const sk of keys) {
-        allKeys.push({ section, key: sk.key, source: sk.source });
+        if (this.isKeyInScope(sk.key)) {
+          allKeys.push({ section, key: sk.key, source: sk.source });
+        }
       }
     }
     if (allKeys.length === 0) return nothing;
@@ -4732,9 +5397,11 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  /** Renders the page-top deprecation notice for SCION_SERVER_* env vars on Layer-1 keys. */
+  /** Renders the page-top deprecation notice for SCION_SERVER_* env vars on Layer-1 keys in scope. */
   private renderDeprecatedEnvNotice(): typeof nothing | ReturnType<typeof html> {
     if (!this.deprecatedEnvKeys || this.deprecatedEnvKeys.length === 0) return nothing;
+    const scopedKeys = this.deprecatedEnvKeys.filter((dk) => this.isKeyInScope(dk.koanf_key));
+    if (scopedKeys.length === 0) return nothing;
     return html`
       <div class="deprecated-notice">
         <div class="deprecated-notice-title">
@@ -4743,7 +5410,7 @@ export class ScionPageAdminServerConfig extends LitElement {
           instead
         </div>
         <ul class="deprecated-notice-list">
-          ${this.deprecatedEnvKeys.map(
+          ${scopedKeys.map(
             (dk) => html` <li><code>${dk.env_var}</code> → <code>${dk.seed_equivalent}</code></li> `
           )}
         </ul>
@@ -5076,8 +5743,103 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderForm() {
+  /** @internal */
+  getHarnessConfigBlockers(): ServerConfigBlocker[] {
+    if (!this.hasHarnessConfigErrors) return [];
+    return [
+      {
+        id: 'harness-config',
+        className: 'error',
+        message:
+          'Cannot save: one or more harness config entries contain invalid JSON. Fix the errors on the Runtimes & Profiles tab before saving.',
+      },
+    ];
+  }
+
+  /** @internal */
+  getPlacementBlockers(): ServerConfigBlocker[] {
+    if (!this.hasPlacementErrors) return [];
+    return [
+      {
+        id: 'placement',
+        className: 'error placement-blocked',
+        message: `Cannot save: fix the Kubernetes placement values marked as invalid (${this.placementIssues.errors.map((e) => e.path).join(', ')}).`,
+      },
+    ];
+  }
+
+  /** @internal */
+  getBrokerInstanceBlockers(): ServerConfigBlocker[] {
+    if (!this.hasBrokerInstanceErrors) return [];
+    return [
+      {
+        id: 'broker-instances',
+        className: 'error broker-instances-blocked',
+        message: `Cannot save: fix the Runtime Broker instance values marked as invalid (${this.brokerInstanceIssues.errors.map((e) => e.path).join(', ')}).`,
+      },
+    ];
+  }
+
+  /** @internal */
+  getResourceQuantityBlockers(): ServerConfigBlocker[] {
+    if (!this.hasResourceQuantityErrors) return [];
+    return [
+      {
+        id: 'resource-quantity',
+        className: 'error resource-quantity-blocked',
+        message: `Cannot save: fix the resource values marked as invalid (${this.resourceQuantityIssues.errors.map((e) => e.path).join(', ')}).`,
+      },
+    ];
+  }
+
+  /** @internal */
+  getArtifactsBlockers(): ServerConfigBlocker[] {
+    if (!this.hasArtifactsErrors) return [];
+    return [
+      {
+        id: 'artifacts',
+        className: 'error artifacts-blocked',
+        message:
+          'Cannot save: fix the Artifacts settings errors on the Hub Server tab before saving.',
+      },
+    ];
+  }
+
+  private renderMovedNotice() {
     return html`
+      <div class="moved-notice" data-moved-settings-notice data-github-app-moved-notice>
+        <sl-icon name="info-circle"></sl-icon>
+        <div class="moved-notice-body">
+          <strong>Some settings have moved.</strong> Server Config now covers how the hub is built.
+          <ul>
+            <li>
+              Agent Lifecycle, Chat and Decision retention, Telemetry (Cloud Export &amp; Hub
+              Reporting), Hub Observability Export, and Experiments &rarr;
+              <a href="/admin/operations-settings">Operations Settings</a>
+            </li>
+            <li>
+              GitHub App &rarr;
+              <a href="/admin/integrations/github">Integrations &rarr; GitHub</a>
+            </li>
+          </ul>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderForm() {
+    const meta = this.pageMeta;
+    const tabs = this.visibleTabs;
+    const effectiveActiveTab = tabs.some((t) => t.id === this.activeTab)
+      ? this.activeTab
+      : (tabs[0]?.id ?? this.activeTab);
+    const activeTabDef = tabs.find((t) => t.id === effectiveActiveTab);
+    const blockers = this.inScopeBlockers;
+
+    return html`
+      ${meta.showVersionHeader ? this.renderVersionInfo() : nothing}
+      ${meta.showMovedNotice ? this.renderMovedNotice() : nothing}
+
       <sl-tab-group
         @sl-tab-show=${(e: CustomEvent) => {
           // The nested Agent Defaults tab group's sl-tab-show bubbles here;
@@ -5087,99 +5849,35 @@ export class ScionPageAdminServerConfig extends LitElement {
           this.activeTab = (e.detail as { name: string }).name;
         }}
       >
-        <sl-tab slot="nav" panel="general" ?active=${this.activeTab === 'general'}>General</sl-tab>
-        <sl-tab slot="nav" panel="hub-server" ?active=${this.activeTab === 'hub-server'}
-          >Hub Server</sl-tab
-        >
-        <sl-tab slot="nav" panel="broker" ?active=${this.activeTab === 'broker'}
-          >Runtime Broker</sl-tab
-        >
-        <sl-tab slot="nav" panel="data" ?active=${this.activeTab === 'data'}>Data & Storage</sl-tab>
-        <sl-tab
-          slot="nav"
-          panel="runtimes-profiles"
-          ?active=${this.activeTab === 'runtimes-profiles'}
-          >Runtimes & Profiles</sl-tab
-        >
-        <sl-tab slot="nav" panel="auth" ?active=${this.activeTab === 'auth'}>Authentication</sl-tab>
-        <sl-tab slot="nav" panel="telemetry" ?active=${this.activeTab === 'telemetry'}
-          >Telemetry</sl-tab
-        >
-        <sl-tab slot="nav" panel="gcp-identity" ?active=${this.activeTab === 'gcp-identity'}
-          >GCP Identity</sl-tab
-        >
-        ${this.canViewExperimentsTab
-          ? html`<sl-tab slot="nav" panel="experiments" ?active=${this.activeTab === 'experiments'}
-              >Experiments</sl-tab
-            >`
-          : nothing}
-
-        <sl-tab-panel name="general">${this.renderGeneralTab()}</sl-tab-panel>
-        <sl-tab-panel name="hub-server">${this.renderHubServerTab()}</sl-tab-panel>
-        <sl-tab-panel name="broker">${this.renderBrokerTab()}</sl-tab-panel>
-        <sl-tab-panel name="data">${this.renderDataTab()}</sl-tab-panel>
-        <sl-tab-panel name="runtimes-profiles">${this.renderRuntimesProfilesTab()}</sl-tab-panel>
-        <sl-tab-panel name="auth">${this.renderAuthTab()}</sl-tab-panel>
-        <sl-tab-panel name="telemetry">${this.renderTelemetryTab()}</sl-tab-panel>
-        <sl-tab-panel name="gcp-identity">${this.renderGCPIdentityTab()}</sl-tab-panel>
-        ${this.canViewExperimentsTab
-          ? html`<sl-tab-panel name="experiments">
-              <scion-admin-experiments
-                .active=${this.activeTab === 'experiments'}
-              ></scion-admin-experiments>
-            </sl-tab-panel>`
-          : nothing}
+        ${tabs.map(
+          (tab) => html`
+            <sl-tab slot="nav" panel=${tab.id} ?active=${effectiveActiveTab === tab.id}
+              >${tab.label}</sl-tab
+            >
+          `
+        )}
+        ${tabs.map(
+          (tab) => html`
+            <sl-tab-panel name=${tab.id}>
+              ${tab.sections
+                .filter((sec) => !sec.visible || sec.visible(this))
+                .map((sec) => sec.render(this))}
+            </sl-tab-panel>
+          `
+        )}
       </sl-tab-group>
 
-      <div class="moved-notice" data-github-app-moved-notice>
-        <sl-icon name="info-circle"></sl-icon>
-        <span>GitHub App settings moved to <strong>Integrations → GitHub</strong>.</span>
-        <sl-button size="small" variant="default" href="/admin/integrations/github">
-          Open
-        </sl-button>
-      </div>
-
-      ${this.activeTab !== 'experiments'
+      ${!activeTabDef?.ownSave
         ? html`
-            ${this.hasHarnessConfigErrors
-              ? html`<div class="error" style="margin-bottom:0.75rem;">
-                  Cannot save: one or more harness config entries contain invalid JSON. Fix the
-                  errors on the Runtimes &amp; Profiles tab before saving.
-                </div>`
-              : nothing}
-            ${this.hasPlacementErrors
-              ? html`<div class="error placement-blocked" style="margin-bottom:0.75rem;">
-                  Cannot save: fix the Kubernetes placement values marked as invalid
-                  (${this.placementIssues.errors.map((e) => e.path).join(', ')}).
-                </div>`
-              : nothing}
-            ${this.hasBrokerInstanceErrors
-              ? html`<div class="error broker-instances-blocked" style="margin-bottom:0.75rem;">
-                  Cannot save: fix the Runtime Broker instance values marked as invalid
-                  (${this.brokerInstanceIssues.errors.map((e) => e.path).join(', ')}).
-                </div>`
-              : nothing}
-            ${this.hasResourceQuantityErrors
-              ? html`<div class="error resource-quantity-blocked" style="margin-bottom:0.75rem;">
-                  Cannot save: fix the resource values marked as invalid
-                  (${this.resourceQuantityIssues.errors.map((e) => e.path).join(', ')}).
-                </div>`
-              : nothing}
-            ${this.hasArtifactsErrors
-              ? html`<div class="error artifacts-blocked" style="margin-bottom:0.75rem;">
-                  Cannot save: fix the Artifacts settings errors on the Hub Server tab before
-                  saving.
-                </div>`
-              : nothing}
+            ${blockers.map(
+              (b) =>
+                html`<div class=${b.className} style="margin-bottom:0.75rem;">${b.message}</div>`
+            )}
             <div class="actions">
               <sl-button
                 variant="primary"
                 ?loading=${this.saving}
-                ?disabled=${this.hasHarnessConfigErrors ||
-                this.hasResourceQuantityErrors ||
-                this.hasPlacementErrors ||
-                this.hasBrokerInstanceErrors ||
-                this.hasArtifactsErrors}
+                ?disabled=${blockers.length > 0}
                 @click=${() => {
                   void this.handleSave();
                 }}
@@ -5194,6 +5892,7 @@ export class ScionPageAdminServerConfig extends LitElement {
               >
                 Reset
               </sl-button>
+              <span class="actions-scope-hint">Saves only ${meta.shortTitle} sections</span>
             </div>
           `
         : nothing}
@@ -5219,7 +5918,11 @@ export class ScionPageAdminServerConfig extends LitElement {
                 : nothing}</span
             >`
           : nothing}
-        <a class="manage-updates-link" href="/admin/maintenance">Manage updates &rarr;</a>
+        ${this.isSuperAdmin
+          ? html`<a class="manage-updates-link" href="/admin/maintenance"
+              >Manage updates in Maintenance &rarr;</a
+            >`
+          : nothing}
       </div>
     `;
   }
@@ -5251,10 +5954,9 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderGeneralTab() {
+  /** @internal */
+  renderGeneralCoreSection() {
     return html`
-      ${this.renderVersionInfo()}
-
       <!-- Card 1: General -->
       <div class="section">
         <h3 class="section-title">General</h3>
@@ -5328,7 +6030,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderAgentDefaultsSection() {
+    return html`
       <!-- Card 2: Agent Defaults with sub-tabs -->
       <div class="section">
         ${this.renderSectionHeader('Agent Defaults', 'agent_defaults')}
@@ -5970,52 +6677,53 @@ export class ScionPageAdminServerConfig extends LitElement {
           </sl-tab-group>
         </div>
       </div>
+    `;
+  }
 
-      ${this.renderAgentLimitsSection()}
-
+  /** @internal */
+  renderProjectDefaultsSection() {
+    if (!this.scratchpadApiAvailable) return nothing;
+    return html`
       <!-- Card 3: Project Default Settings -->
-      ${this.scratchpadApiAvailable
-        ? html`
-            <div class="section" data-section="project_defaults">
-              <h3 class="section-title">Project Default Settings</h3>
-              ${this.renderScratchpadConflictBanner()}
-              ${this.scratchpadError
-                ? html`<div
-                    class="status-message error"
-                    role="alert"
-                    style="margin-bottom: 0.75rem"
-                  >
-                    ${this.scratchpadError}
-                  </div>`
-                : nothing}
-              <div class="form-grid">
-                <div class="form-field full-width">
-                  ${
-                    // The toggle's value comes from /admin/project-defaults,
-                    // not this page's server-config GET, so this badge does
-                    // not go through renderEnvBadge (whose keys the
-                    // env-keys test checks against the GET's values).
-                    renderKeysEnvBadge(this.envOverrides, this.envValues, [SCRATCHPAD_KEY])
-                  }
-                  <sl-switch
-                    ?checked=${this.scratchpadEnabled}
-                    ?disabled=${this.scratchpadLoading}
-                    @sl-change=${(e: Event) => {
-                      const checked = (e.target as HTMLInputElement).checked;
-                      void this.saveScratchpadDefault(checked);
-                    }}
-                    >Enable default scratchpad shared directory</sl-switch
-                  >
-                  <span class="hint"
-                    >When enabled, new projects automatically get a shared scratchpad directory for
-                    inter-agent communication.</span
-                  >
-                </div>
-              </div>
-            </div>
-          `
-        : nothing}
+      <div class="section" data-section="project_defaults">
+        <h3 class="section-title">Project Default Settings</h3>
+        ${this.renderScratchpadConflictBanner()}
+        ${this.scratchpadError
+          ? html`<div class="status-message error" role="alert" style="margin-bottom: 0.75rem">
+              ${this.scratchpadError}
+            </div>`
+          : nothing}
+        <div class="form-grid">
+          <div class="form-field full-width">
+            ${
+              // The toggle's value comes from /admin/project-defaults,
+              // not this page's server-config GET, so this badge does
+              // not go through renderEnvBadge (whose keys the
+              // env-keys test checks against the GET's values).
+              renderKeysEnvBadge(this.envOverrides, this.envValues, [SCRATCHPAD_KEY])
+            }
+            <sl-switch
+              ?checked=${this.scratchpadEnabled}
+              ?disabled=${this.scratchpadLoading}
+              @sl-change=${(e: Event) => {
+                const checked = (e.target as HTMLInputElement).checked;
+                void this.saveScratchpadDefault(checked);
+              }}
+              >Enable default scratchpad shared directory</sl-switch
+            >
+            <span class="hint"
+              >When enabled, new projects automatically get a shared scratchpad directory for
+              inter-agent communication.</span
+            >
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
+  /** @internal */
+  renderQuotasSection() {
+    return html`
       <!-- Card 4: Quotas -->
       <div class="section">
         <h3 class="section-title">Quotas</h3>
@@ -6038,7 +6746,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderAgentSecretsSection() {
+    return html`
       <!-- Card: Agent Secrets -->
       <div class="section">
         <h3 class="section-title">Agent Secrets</h3>
@@ -6061,12 +6774,11 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
-
-      ${this.renderBrokerPolicySection()}
     `;
   }
 
-  private renderAgentLimitsSection() {
+  /** @internal */
+  renderAgentLimitsSection() {
     if (this.settingsTier !== 'db') {
       return nothing;
     }
@@ -6150,7 +6862,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderBrokerPolicySection() {
+  /** @internal */
+  renderBrokerPolicySection() {
     const expEnabled = isFeatureEnabled(ADMIN_MANAGED_BROKERS_FLAG);
     if (!expEnabled) {
       if (this.brokerPolicyAdminManagedOnly !== true) {
@@ -6196,7 +6909,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderMessageBrokerSection() {
+  /** @internal */
+  renderMessageBrokerSection() {
     return html`
       <div class="section">
         <h3 class="section-title">Message Broker</h3>
@@ -6234,7 +6948,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderNativeChatSection() {
+  /** @internal */
+  renderNativeChatSection() {
     return html`
       <div class="section">
         <h3 class="section-title">Native Chat</h3>
@@ -6261,7 +6976,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderHubServerTab() {
+  /** @internal */
+  renderHubApiServerSection() {
     return html`
       <div class="section">
         ${this.renderSectionHeader('Hub API Server', 'endpoints')}
@@ -6385,7 +7101,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderAgentLifecycleSection() {
+    return html`
       <div class="section">
         ${this.renderSectionHeader('Agent Lifecycle', 'lifecycle')}
         ${this.renderSectionMeta('lifecycle')}
@@ -6497,12 +7218,25 @@ export class ScionPageAdminServerConfig extends LitElement {
         </div>
         ${this.renderStartTimings()}
       </div>
+    `;
+  }
 
-      ${this.renderHubUploadsSection()} ${this.renderArtifactsSection()}
-      ${this.renderHubObservabilitySection()} ${this.renderNativeChatSection()}
-      ${this.renderMessageBrokerSection()} ${this.renderCrossProjectMessagingSection()}
-      <scion-admin-chat-retention></scion-admin-chat-retention>
-      <scion-admin-decision-retention></scion-admin-decision-retention>
+  /** @internal */
+  renderChatRetentionSection() {
+    return html`<scion-admin-chat-retention></scion-admin-chat-retention>`;
+  }
+
+  /** @internal */
+  renderDecisionRetentionSection() {
+    return html`<scion-admin-decision-retention></scion-admin-decision-retention>`;
+  }
+
+  /** @internal */
+  renderExperimentsSection() {
+    return html`
+      <scion-admin-experiments
+        .active=${this.activeTab === 'experiments'}
+      ></scion-admin-experiments>
     `;
   }
 
@@ -6549,7 +7283,8 @@ export class ScionPageAdminServerConfig extends LitElement {
    * Hub upload limits, chunk sizing, and resumable session quotas
    * (`server.hub.uploads`, Layer-1 section `uploads`).
    */
-  private renderHubUploadsSection(): ReturnType<typeof html> {
+  /** @internal */
+  renderHubUploadsSection(): ReturnType<typeof html> {
     return html`
       <div class="section" data-section="uploads">
         ${this.renderSectionHeader('Uploads', 'uploads')} ${this.renderSectionMeta('uploads')}
@@ -6595,7 +7330,8 @@ export class ScionPageAdminServerConfig extends LitElement {
   /**
    * Hub artifact service settings (DB-only Layer-1 section `artifacts`).
    */
-  private renderArtifactsSection(): ReturnType<typeof html> | typeof nothing {
+  /** @internal */
+  renderArtifactsSection(): ReturnType<typeof html> | typeof nothing {
     if (this.settingsTier !== 'db') return nothing;
     const validationErrors = this.artifactsValidationErrors;
     return html`
@@ -6676,7 +7412,8 @@ export class ScionPageAdminServerConfig extends LitElement {
    * export project and its source (ptone/scion#4914). The export project is
    * not editable here.
    */
-  private renderHubObservabilitySection(): ReturnType<typeof html> {
+  /** @internal */
+  renderHubObservabilitySection(): ReturnType<typeof html> {
     return html`
       <div class="section hub-observability">
         ${this.renderSectionHeader('Hub Observability Export', 'hub_observability')}
@@ -6773,7 +7510,8 @@ export class ScionPageAdminServerConfig extends LitElement {
       >`;
   }
 
-  private renderCrossProjectMessagingSection() {
+  /** @internal */
+  renderCrossProjectMessagingSection() {
     return html`
       <div class="section">
         <h3 class="section-title">Cross-Project Agent Messaging</h3>
@@ -6815,16 +7553,10 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   // ── Runtimes & Profiles tab ──
 
-  private renderRuntimesProfilesTab() {
-    return html`
-      ${this.renderRuntimesSection()} ${this.renderProfilesSection()}
-      ${this.renderHarnessConfigsSection()}
-    `;
-  }
-
   // ── Runtimes section ──
 
-  private renderRuntimesSection() {
+  /** @internal */
+  renderRuntimesSection() {
     const runtimeNames = Object.keys(this.runtimes);
     const runtimeReadOnly = this.readOnlyReason('runtimes');
     return html`
@@ -7593,7 +8325,8 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   // ── Profiles section ──
 
-  private renderProfilesSection() {
+  /** @internal */
+  renderProfilesSection() {
     const profileNames = Object.keys(this.profiles);
     const profileReadOnly = this.readOnlyReason('profiles');
     const runtimeNames = Object.keys(this.runtimes);
@@ -7911,7 +8644,8 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   // ── Harness Configs section ──
 
-  private renderHarnessConfigsSection() {
+  /** @internal */
+  renderHarnessConfigsSection() {
     const configNames = Object.keys(this.harnessConfigsMap);
     const hcReadOnly = this.readOnlyReason('harness_configs');
     return html`
@@ -8049,7 +8783,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
   }
 
-  private renderBrokerTab() {
+  /** @internal */
+  renderBrokerConfigSection() {
     return html`
       <div class="section">
         <h3 class="section-title">Runtime Broker</h3>
@@ -8163,7 +8898,6 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
-      ${this.renderBrokerInstancesSection()}
     `;
   }
 
@@ -8529,7 +9263,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderBrokerInstancesSection() {
+  /** @internal */
+  renderBrokerInstancesSection() {
     if (
       !isFeatureEnabled(FLAT_BROKERS_FLAG) &&
       this.brokerInstances.length === 0 &&
@@ -8947,7 +9682,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     </details>`;
   }
 
-  private renderDataTab() {
+  /** @internal */
+  renderDatabaseSection() {
     return html`
       <div class="section">
         <h3 class="section-title">Database</h3>
@@ -8988,7 +9724,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderStorageSection() {
+    return html`
       <div class="section">
         <h3 class="section-title">Storage</h3>
         <div class="form-grid">
@@ -9036,7 +9777,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderSecretsBackendSection() {
+    return html`
       <div class="section">
         <h3 class="section-title">Secrets Backend</h3>
         <div class="form-grid">
@@ -9096,7 +9842,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderAuthTab() {
+  /** @internal */
+  renderAuthAccessSection() {
     return html`
       <div class="section">
         ${this.renderSectionHeader('User Access Mode', 'access')}
@@ -9177,7 +9924,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderAuthDevSection() {
+    return html`
       <div class="section">
         <h3 class="section-title">Development Auth</h3>
         <div class="form-grid">
@@ -9232,7 +9984,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderAuthOAuthSection() {
+    return html`
       <div class="section">
         <h3 class="section-title">OAuth Providers</h3>
         <p class="hint" style="margin: 0 0 1rem 0">
@@ -9279,10 +10036,15 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderTelemetryTab() {
+  /** @internal */
+  renderTelemetryCloudSection() {
     return html`
       <div class="section">
         <h3 class="section-title">Cloud Export (OTLP)</h3>
+        <p class="hint" data-telemetry-shared-note style="margin: 0 0 1rem 0">
+          Stored in the <code>telemetry</code> section, shared with
+          <a href="/admin/server-config">Server Config &rarr; Agent Defaults</a>.
+        </p>
         <div class="form-grid">
           <div class="form-field full-width">
             ${this.renderTriStateSwitch({
@@ -9367,7 +10129,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderTelemetryHubSection() {
+    return html`
       <div class="section">
         <h3 class="section-title">Hub Reporting</h3>
         <div class="form-grid">
@@ -9403,7 +10170,8 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   // ── GCP Identity Tab ──
 
-  private renderGCPIdentityTab() {
+  /** @internal */
+  renderGcpIamSection() {
     return html`
       <div class="section">
         <h3 class="section-title">IAM Permission Checking</h3>
@@ -9454,7 +10222,12 @@ export class ScionPageAdminServerConfig extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
 
+  /** @internal */
+  renderGcpQuotaSection() {
+    return html`
       <div class="section">
         <h3 class="section-title">GCP Service Account Minting</h3>
         ${this.gcpQuotaLoading
@@ -9565,7 +10338,8 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   // ── Cross-project messaging (admin/messaging API) ──
 
-  private async loadMessagingSettings(): Promise<void> {
+  /** @internal */
+  async loadMessagingSettings(): Promise<void> {
     try {
       const res = await apiFetch('/api/v1/admin/messaging');
       if (res.ok) {
