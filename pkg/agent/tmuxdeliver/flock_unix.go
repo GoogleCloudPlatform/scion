@@ -45,9 +45,9 @@ const lockPollInterval = 25 * time.Millisecond
 // is never replaced.
 //
 // This deliberately deviates from pkg/util/filelock: DeliverVerified only runs
-// inside Unix agent containers (never on Windows hosts, where flock_other.go
-// fails closed) and requires context-cancellable non-blocking polling plus
-// O_NOFOLLOW protection against symlink races in /tmp.
+// inside Unix agent containers (on non-Unix hosts, flock_other.go provides an
+// in-process per-path semaphore for unit tests) and requires context-cancellable
+// non-blocking polling plus O_NOFOLLOW protection against symlink races in /tmp.
 func acquireDeliverLock(ctx context.Context, path string, ownerUID, ownerGID int, deadline time.Time, now func() time.Time, sleep func(context.Context, time.Duration) bool) (func(), error) {
 	if path == "" {
 		return func() {}, nil

@@ -18,15 +18,53 @@ package tmuxdeliver
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 )
 
-func acquireDeliverLock(_ context.Context, _ string, _, _ int, _ time.Time, _ func() time.Time, _ func(context.Context, time.Duration) bool) (func(), error) {
-	return nil, fmt.Errorf("deliver lock: %w on this platform", errors.ErrUnsupported)
+const lockPollInterval = 25 * time.Millisecond
+
+var processDeliverLocks sync.Map // map[string]chan struct{}
+
+// acquireDeliverLock provides an in-process per-path semaphore on non-Unix
+// platforms (where sciontool does not run in production, but host-side unit
+// tests exercise control/deliver and tmuxdeliver). It respects ctx, deadline,
+// and the injectable now/sleep hooks without touching the filesystem.
+func acquireDeliverLock(ctx context.Context, path string, _, _ int, deadline time.Time, now func() time.Time, sleep func(context.Context, time.Duration) bool) (func(), error) {
+	if path == "" {
+		return func() {}, nil
+	}
+	if now == nil {
+		now = time.Now
+	}
+	if sleep == nil {
+		sleep = sleepCtx
+	}
+	actual, _ := processDeliverLocks.LoadOrStore(path, make(chan struct{}, 1))
+	sem := actual.(chan struct{})
+	for {
+		select {
+		case sem <- struct{}{}:
+			var once sync.Once
+			return func() {
+				once.Do(func() { <-sem })
+			}, nil
+		default:
+		}
+		wait := lockPollInterval
+		if !deadline.IsZero() {
+			rem := deadline.Sub(now())
+			if rem <= 0 {
+				return nil, context.DeadlineExceeded
+			}
+			wait = min(wait, rem)
+		}
+		if !sleep(ctx, wait) {
+			return nil, ctx.Err()
+		}
+	}
 }
 
 func writeFileNoFollow(path string, data []byte, perm os.FileMode, _, _ int) error {

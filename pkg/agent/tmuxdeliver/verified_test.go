@@ -17,6 +17,7 @@ package tmuxdeliver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -1685,4 +1686,51 @@ func TestDeliverVerified_PerAttemptConfirmDeadlineClamp(t *testing.T) {
 	if res.ConfirmMS != 7000 {
 		t.Fatalf("ConfirmMS = %d, want 7000 (clamped by ConfirmDeadline)", res.ConfirmMS)
 	}
+}
+
+func TestAcquireDeliverLock_AllPlatforms(t *testing.T) {
+	dir := t.TempDir()
+	lockA := filepath.Join(dir, "deliver-a.lock")
+	lockB := filepath.Join(dir, "deliver-b.lock")
+
+	// Empty path is a no-op.
+	unlockEmpty, err := acquireDeliverLock(context.Background(), "", 0, 0, time.Time{}, nil, nil)
+	if err != nil {
+		t.Fatalf("empty path lock: %v", err)
+	}
+	unlockEmpty()
+
+	// Acquire lockA; another path lockB must still acquire immediately.
+	unlockA, err := acquireDeliverLock(context.Background(), lockA, 0, 0, time.Time{}, nil, nil)
+	if err != nil {
+		t.Fatalf("acquire lockA: %v", err)
+	}
+	defer unlockA()
+
+	unlockB, err := acquireDeliverLock(context.Background(), lockB, 0, 0, time.Time{}, nil, nil)
+	if err != nil {
+		t.Fatalf("acquire lockB while lockA held: %v", err)
+	}
+	unlockB()
+
+	// Contending on lockA with a deadline must fail with context.DeadlineExceeded.
+	clk := newFakeClock(time.Unix(1700000000, 0))
+	if _, err := acquireDeliverLock(context.Background(), lockA, 0, 0, clk.Now().Add(60*time.Millisecond), clk.Now, clk.Sleep); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("contended lock with deadline: err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Contending on lockA with a cancelled context must fail with context.Canceled.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := acquireDeliverLock(cctx, lockA, 0, 0, time.Time{}, nil, sleepCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("contended lock with cancelled ctx: err = %v, want context.Canceled", err)
+	}
+
+	// Release lockA and verify re-acquisition succeeds.
+	unlockA()
+	unlockA2, err := acquireDeliverLock(context.Background(), lockA, 0, 0, time.Time{}, nil, nil)
+	if err != nil {
+		t.Fatalf("re-acquire lockA after unlock: %v", err)
+	}
+	unlockA2()
 }
