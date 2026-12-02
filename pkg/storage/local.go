@@ -36,9 +36,10 @@ import (
 // LocalStorage implements Storage using the local filesystem.
 // This is primarily used for development and testing.
 type LocalStorage struct {
-	config   Config
-	basePath string
-	dirCache listDirCache
+	config        Config
+	basePath      string
+	dirCache      listDirCache
+	listVisitHook func() // optional test hook called once per directory entry visited in List
 }
 
 // NewLocal creates a new local filesystem storage client.
@@ -246,6 +247,16 @@ const (
 	// holding the active directory stack across paginated List calls.
 	defaultListCacheMaxDirs    = 256
 	defaultListCacheMaxEntries = 100_000
+	// defaultListCacheRacyWindow implements git's "racily clean" rule: a
+	// directory listing is only cached/trusted when its ModTime is at least
+	// this much older than the wall-clock time recorded before the fill Stat.
+	// 3s covers 1s/2s filesystem mtime granularity (ext3, HFS+, FAT) and small
+	// NFS clock skew so same-tick external writes cannot stay hidden.
+	defaultListCacheRacyWindow = 3 * time.Second
+	// defaultListCacheMaxAge is a hard upper bound on how long any cached
+	// directory listing may be served without re-reading from disk, bounding
+	// staleness on filesystems with unreliable directory mtimes (e.g. gcsfuse).
+	defaultListCacheMaxAge = 30 * time.Second
 )
 
 type listDirEntry struct {
@@ -255,21 +266,26 @@ type listDirEntry struct {
 }
 
 type cachedListDir struct {
-	path    string
-	info    os.FileInfo
-	modTime time.Time
-	size    int64
-	entries []listDirEntry // immutable once stored
+	path     string
+	info     os.FileInfo
+	modTime  time.Time
+	filledAt time.Time
+	size     int64
+	entries  []listDirEntry // immutable once stored
 }
 
 // listDirCache is a thread-safe bounded LRU cache of sorted directory listings
-// revalidated against directory os.FileInfo (ModTime, Size, and SameFile).
+// revalidated against directory os.FileInfo (ModTime, Size, and SameFile),
+// guarded by a racily-clean safety window and a bounded max-age TTL.
 // A generation counter incremented on every invalidation prevents concurrent
 // ReadDir fills from re-inserting pre-mutation snapshots.
 type listDirCache struct {
 	mu           sync.Mutex
 	maxDirs      int
 	maxEntries   int
+	racyWindow   time.Duration
+	maxAge       time.Duration
+	now          func() time.Time
 	totalEntries int
 	gen          uint64
 	order        *list.List // front = MRU, back = LRU; Value is *cachedListDir
@@ -289,6 +305,30 @@ func (c *listDirCache) initLocked() {
 	}
 }
 
+func (c *listDirCache) racyWindowLocked() time.Duration {
+	if c.racyWindow > 0 {
+		return c.racyWindow
+	}
+	return defaultListCacheRacyWindow
+}
+
+func (c *listDirCache) maxAgeLocked() time.Duration {
+	if c.maxAge > 0 {
+		return c.maxAge
+	}
+	return defaultListCacheMaxAge
+}
+
+func (c *listDirCache) nowTime() time.Time {
+	c.mu.Lock()
+	fn := c.now
+	c.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
 func (c *listDirCache) removeElemLocked(elem *list.Element) {
 	item := elem.Value.(*cachedListDir)
 	delete(c.byPath, item.path)
@@ -302,26 +342,32 @@ func (c *listDirCache) generation() uint64 {
 	return c.gen
 }
 
-func (c *listDirCache) get(path string, info os.FileInfo) ([]listDirEntry, uint64, bool) {
+func (c *listDirCache) get(path string, info os.FileInfo, now time.Time) ([]listDirEntry, time.Time, uint64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.byPath == nil {
-		return nil, c.gen, false
+		return nil, time.Time{}, c.gen, false
 	}
 	elem, ok := c.byPath[path]
 	if !ok {
-		return nil, c.gen, false
+		return nil, time.Time{}, c.gen, false
 	}
 	cached := elem.Value.(*cachedListDir)
-	if !cached.modTime.Equal(info.ModTime()) || cached.size != info.Size() || !os.SameFile(cached.info, info) {
+	age := now.Sub(cached.filledAt)
+	if !cached.modTime.Equal(info.ModTime()) ||
+		cached.size != info.Size() ||
+		!os.SameFile(cached.info, info) ||
+		cached.filledAt.Sub(cached.modTime) < c.racyWindowLocked() ||
+		age < 0 || age >= c.maxAgeLocked() {
 		c.removeElemLocked(elem)
-		return nil, c.gen, false
+		return nil, time.Time{}, c.gen, false
 	}
 	c.order.MoveToFront(elem)
-	return cached.entries, c.gen, true
+	return cached.entries, cached.filledAt, c.gen, true
 }
 
-func (c *listDirCache) putIfCurrent(path string, info os.FileInfo, entries []listDirEntry, expectedGen uint64) {
+func (c *listDirCache) putIfCurrent(path string, info os.FileInfo, filledAt time.Time, entries []listDirEntry, expectedGen uint64) {
+	now := c.nowTime()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen != expectedGen {
@@ -329,7 +375,10 @@ func (c *listDirCache) putIfCurrent(path string, info os.FileInfo, entries []lis
 	}
 	c.initLocked()
 
-	if len(entries) > c.maxEntries {
+	age := now.Sub(filledAt)
+	if len(entries) > c.maxEntries ||
+		filledAt.Sub(info.ModTime()) < c.racyWindowLocked() ||
+		age < 0 || age >= c.maxAgeLocked() {
 		if elem, ok := c.byPath[path]; ok {
 			c.removeElemLocked(elem)
 		}
@@ -341,17 +390,19 @@ func (c *listDirCache) putIfCurrent(path string, info os.FileInfo, entries []lis
 		c.totalEntries -= len(old.entries)
 		old.info = info
 		old.modTime = info.ModTime()
+		old.filledAt = filledAt
 		old.size = info.Size()
 		old.entries = entries
 		c.totalEntries += len(entries)
 		c.order.MoveToFront(elem)
 	} else {
 		item := &cachedListDir{
-			path:    path,
-			info:    info,
-			modTime: info.ModTime(),
-			size:    info.Size(),
-			entries: entries,
+			path:     path,
+			info:     info,
+			modTime:  info.ModTime(),
+			filledAt: filledAt,
+			size:     info.Size(),
+			entries:  entries,
 		}
 		elem := c.order.PushFront(item)
 		c.byPath[path] = elem
@@ -433,6 +484,7 @@ type listDirFrame struct {
 	entries  []listDirEntry
 	idx      int
 	dirInfo  os.FileInfo
+	filledAt time.Time
 	cacheGen uint64
 }
 
@@ -466,6 +518,7 @@ func listSeekKey(relPref, normPrefix, startOffset string) string {
 // entries at or after the seek position.
 func (s *LocalStorage) readListDirFrame(fsPath, relPref, normPrefix, startOffset string) (listDirFrame, bool, error) {
 	cleanPath := filepath.Clean(fsPath)
+	statAt := s.dirCache.nowTime()
 	dirInfo, statErr := listDirStat(cleanPath)
 	if statErr != nil {
 		if os.IsNotExist(statErr) {
@@ -477,15 +530,17 @@ func (s *LocalStorage) readListDirFrame(fsPath, relPref, normPrefix, startOffset
 
 	var (
 		entries  []listDirEntry
+		filledAt time.Time
 		cacheGen uint64
 		hit      bool
 	)
 	if dirInfo.IsDir() {
-		entries, cacheGen, hit = s.dirCache.get(cleanPath, dirInfo)
+		entries, filledAt, cacheGen, hit = s.dirCache.get(cleanPath, dirInfo, statAt)
 	}
 
 	if !hit {
 		cacheGen = s.dirCache.generation()
+		filledAt = statAt
 		raw, err := listReadDir(cleanPath)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -526,7 +581,7 @@ func (s *LocalStorage) readListDirFrame(fsPath, relPref, normPrefix, startOffset
 		})
 
 		if dirInfo.IsDir() {
-			s.dirCache.putIfCurrent(cleanPath, dirInfo, entries, cacheGen)
+			s.dirCache.putIfCurrent(cleanPath, dirInfo, filledAt, entries, cacheGen)
 		}
 	}
 
@@ -546,6 +601,7 @@ func (s *LocalStorage) readListDirFrame(fsPath, relPref, normPrefix, startOffset
 		entries:  entries,
 		idx:      idx,
 		dirInfo:  dirInfo,
+		filledAt: filledAt,
 		cacheGen: cacheGen,
 	}, true, nil
 }
@@ -557,7 +613,7 @@ func (s *LocalStorage) pinListStack(stack []listDirFrame) {
 	for i := range stack {
 		f := &stack[i]
 		if f.dirInfo != nil && f.dirInfo.IsDir() && len(f.entries) > 0 {
-			s.dirCache.putIfCurrent(f.fsPath, f.dirInfo, f.entries, f.cacheGen)
+			s.dirCache.putIfCurrent(f.fsPath, f.dirInfo, f.filledAt, f.entries, f.cacheGen)
 		}
 	}
 }
@@ -566,14 +622,20 @@ func (s *LocalStorage) pinListStack(stack []listDirFrame) {
 // full-path order (matching GCS), seeking directly to StartOffset and stopping
 // as soon as MaxResults+1 matching entries are found.
 //
-// Sorted directory listings are cached in a bounded LRU on LocalStorage so
-// paginated walks over wide directories remain O(N log N) overall (O(log W + page)
-// per subsequent page) rather than re-reading and re-sorting each directory on
-// every page. Cached entries are invalidated immediately on LocalStorage writes
-// (Upload, Delete, DeletePrefix, Copy, Compose) and revalidated against
-// os.Stat (ModTime, Size, and SameFile) on every access. External filesystem
-// mutations that complete within the same coarse directory mtime tick without
-// changing directory size or inode may not be observed until mtime advances.
+// Sorted directory listings for quiescent directories (directory ModTime older
+// than the fill time by at least defaultListCacheRacyWindow, 3s) with at most
+// defaultListCacheMaxEntries (100,000) entries are cached in a bounded LRU on
+// LocalStorage so paginated walks over wide archive directories remain
+// O(N log N) overall (O(log W + page) per subsequent page) rather than
+// re-reading and re-sorting each directory on every page. Directories modified
+// within the racily-clean window or exceeding defaultListCacheMaxEntries are
+// not cached and fall back to reading and sorting on each page.
+//
+// Cached entries are invalidated immediately on LocalStorage writes (Upload,
+// Delete, DeletePrefix, Copy, Compose), revalidated against os.Stat (ModTime,
+// Size, and SameFile) on every access, and expire after defaultListCacheMaxAge
+// (30s) as a hard upper bound on staleness for filesystems with unreliable
+// directory mtimes.
 func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult, error) {
 	normPrefix := strings.TrimPrefix(opts.Prefix, "/")
 	walkRoot := s.basePath
@@ -631,6 +693,9 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 
 		item := top.entries[top.idx]
 		top.idx++
+		if s.listVisitHook != nil {
+			s.listVisitHook()
+		}
 
 		fullKey := top.relPref + item.sortKey
 

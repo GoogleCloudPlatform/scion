@@ -36,6 +36,31 @@ import (
 	"time"
 )
 
+// backdateDirTree sets the mtime/atime of root and all subdirectories under it
+// to time.Now().Add(-age) so they are outside defaultListCacheRacyWindow and
+// treated as quiescent archive directories by LocalStorage's listing cache.
+func backdateDirTree(tb testing.TB, root string, age time.Duration) {
+	tb.Helper()
+	past := time.Now().Add(-age)
+	var dirs []string
+	if err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return nil
+	}); err != nil {
+		tb.Fatalf("WalkDir(%q): %v", root, err)
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Chtimes(dirs[i], past, past); err != nil {
+			tb.Fatalf("Chtimes(%q): %v", dirs[i], err)
+		}
+	}
+}
+
 func TestLocalStorage_ListPrefixAndCreateIfAbsent(t *testing.T) {
 	loc, err := NewLocal(Config{
 		Provider:  ProviderLocal,
@@ -499,19 +524,29 @@ func TestLocalStorage_ListEdgeCases(t *testing.T) {
 	}
 
 	// Non-slash prefix among many sibling directories exercises the early stack
-	// pop (fullKey > normPrefix) without descending past matching siblings.
+	// pop (fullKey > normPrefix) without descending past or iterating through
+	// non-matching siblings.
 	for i := range 40 {
 		p := fmt.Sprintf("sibpfx/run-%03d/seg.gz", i)
 		if _, err := loc.Upload(ctx, p, strings.NewReader("v"), UploadOptions{}); err != nil {
 			t.Fatalf("Upload(%q): %v", p, err)
 		}
 	}
+	backdateDirTree(t, filepath.Join(loc.basePath, "sibpfx"), 10*time.Second)
+
 	origReadDir := listReadDir
-	t.Cleanup(func() { listReadDir = origReadDir })
+	t.Cleanup(func() {
+		listReadDir = origReadDir
+		loc.listVisitHook = nil
+	})
 	readDirCalls := 0
 	listReadDir = func(name string) ([]os.DirEntry, error) {
 		readDirCalls++
 		return origReadDir(name)
+	}
+	visits := 0
+	loc.listVisitHook = func() {
+		visits++
 	}
 	var sibGot []string
 	sibOffset := ""
@@ -544,6 +579,11 @@ func TestLocalStorage_ListEdgeCases(t *testing.T) {
 	// Parent dir (1) + 10 matching child dirs (10) = 11; never reads run-010..run-039.
 	if readDirCalls != 11 {
 		t.Fatalf("non-slash prefix ReadDir calls = %d, want 11", readDirCalls)
+	}
+	// Early stack pop stops at run-010/ instead of scanning run-011..run-039:
+	// 3 full pages * 8 visits + 1 final page * 3 visits = 27 (without pop: 56).
+	if visits > 30 {
+		t.Fatalf("non-slash prefix entry visits = %d, want <= 30 (early stack pop missing?)", visits)
 	}
 }
 
@@ -578,15 +618,17 @@ func TestLocalStorage_ListWideDirectoryLinearWork(t *testing.T) {
 			}
 			want[i] = "wide/" + name
 		}
+		backdateDirTree(t, wideDir, 10*time.Second)
 
 		origReadDir := listReadDir
 		origEntryInfo := listEntryInfo
 		t.Cleanup(func() {
 			listReadDir = origReadDir
 			listEntryInfo = origEntryInfo
+			loc.listVisitHook = nil
 		})
 
-		var totalReadDirs, totalEntriesRead, totalStats int
+		var totalReadDirs, totalEntriesRead, totalStats, totalVisits int
 		listReadDir = func(name string) ([]os.DirEntry, error) {
 			totalReadDirs++
 			entries, err := origReadDir(name)
@@ -596,6 +638,9 @@ func TestLocalStorage_ListWideDirectoryLinearWork(t *testing.T) {
 		listEntryInfo = func(e os.DirEntry) (os.FileInfo, error) {
 			totalStats++
 			return origEntryInfo(e)
+		}
+		loc.listVisitHook = func() {
+			totalVisits++
 		}
 
 		var got []string
@@ -643,6 +688,12 @@ func TestLocalStorage_ListWideDirectoryLinearWork(t *testing.T) {
 		if totalStats != numFiles {
 			t.Fatalf("totalStats = %d, want %d", totalStats, numFiles)
 		}
+		// Binary search seek should visit each entry once plus 1 peek per
+		// non-final page (2549 total), never linearly rescanning from index 0
+		// (~63,750 visits).
+		if wantVisits := numFiles + pages - 1; totalVisits != wantVisits {
+			t.Fatalf("totalVisits = %d, want %d (seek missing or linearly rescanning?)", totalVisits, wantVisits)
+		}
 	})
 
 	t.Run("nested_wide_parent_with_small_cache", func(t *testing.T) {
@@ -674,6 +725,7 @@ func TestLocalStorage_ListWideDirectoryLinearWork(t *testing.T) {
 			}
 			want[i] = fmt.Sprintf("nested/r-%06d/seg.gz", i)
 		}
+		backdateDirTree(t, filepath.Join(loc.basePath, "nested"), 10*time.Second)
 
 		origReadDir := listReadDir
 		t.Cleanup(func() { listReadDir = origReadDir })
@@ -744,8 +796,40 @@ func TestLocalStorage_ListCacheInvalidationAndConcurrency(t *testing.T) {
 				t.Fatalf("Upload(%q): %v", p, err)
 			}
 		}
+		mutDir := filepath.Join(loc.basePath, "mut")
+		backdateDirTree(t, mutDir, 10*time.Second)
+		origInfo, err := os.Stat(mutDir)
+		if err != nil {
+			t.Fatalf("Stat mutDir: %v", err)
+		}
+		origMtime := origInfo.ModTime()
 
-		// Page 1 populates cache for mut/.
+		listNames := func(prefix, startOffset string, maxResults int) []string {
+			t.Helper()
+			res, err := loc.List(ctx, ListOptions{
+				Prefix:      prefix,
+				MaxResults:  maxResults,
+				StartOffset: startOffset,
+			})
+			if err != nil {
+				t.Fatalf("List(%q): %v", prefix, err)
+			}
+			names := make([]string, len(res.Objects))
+			for i, o := range res.Objects {
+				names[i] = o.Name
+			}
+			return names
+		}
+
+		origReadDir := listReadDir
+		t.Cleanup(func() { listReadDir = origReadDir })
+		readDirs := 0
+		listReadDir = func(name string) ([]os.DirEntry, error) {
+			readDirs++
+			return origReadDir(name)
+		}
+
+		// Page 1 populates cache for quiescent mut/.
 		p1, err := loc.List(ctx, ListOptions{Prefix: "mut/", MaxResults: 3})
 		if err != nil {
 			t.Fatalf("page 1: %v", err)
@@ -754,45 +838,140 @@ func TestLocalStorage_ListCacheInvalidationAndConcurrency(t *testing.T) {
 			t.Fatalf("page 1 = %+v, want 3 objects and NextOffset=mut/f-03", p1)
 		}
 
-		// Mutate via LocalStorage methods (may land in same coarse mtime tick).
+		// Reset mutDir mtime back to origMtime after EACH LocalStorage write
+		// so mtime revalidation cannot mask missing explicit invalidations.
 		if _, err := loc.Upload(ctx, "mut/f-03a", strings.NewReader("new"), UploadOptions{}); err != nil {
 			t.Fatalf("Upload f-03a: %v", err)
 		}
+		if err := os.Chtimes(mutDir, origMtime, origMtime); err != nil {
+			t.Fatalf("Chtimes after Upload: %v", err)
+		}
+		if got := listNames("mut/", p1.NextOffset, 2); strings.Join(got, ",") != "mut/f-03,mut/f-03a" {
+			t.Fatalf("after Upload (same mtime) = %v, want [mut/f-03 mut/f-03a]", got)
+		}
+
+		readDirs = 0
 		if err := loc.Delete(ctx, "mut/f-04"); err != nil {
 			t.Fatalf("Delete f-04: %v", err)
 		}
+		if err := os.Chtimes(mutDir, origMtime, origMtime); err != nil {
+			t.Fatalf("Chtimes after Delete: %v", err)
+		}
+		if got := listNames("mut/", "mut/f-03a", 2); strings.Join(got, ",") != "mut/f-03a,mut/f-05" {
+			t.Fatalf("after Delete (same mtime) = %v, want [mut/f-03a mut/f-05]", got)
+		}
+		if readDirs != 1 {
+			t.Fatalf("ReadDir after Delete (same mtime) = %d, want 1 (Delete must invalidate cache)", readDirs)
+		}
+
 		if _, err := loc.Copy(ctx, "mut/f-00", "mut/f-04b"); err != nil {
 			t.Fatalf("Copy f-04b: %v", err)
 		}
+		if err := os.Chtimes(mutDir, origMtime, origMtime); err != nil {
+			t.Fatalf("Chtimes after Copy: %v", err)
+		}
+		if got := listNames("mut/", "mut/f-03a", 3); strings.Join(got, ",") != "mut/f-03a,mut/f-04b,mut/f-05" {
+			t.Fatalf("after Copy (same mtime) = %v, want [mut/f-03a mut/f-04b mut/f-05]", got)
+		}
+
 		if _, err := loc.Compose(ctx, "mut/f-04c", []string{"mut/f-00", "mut/f-01"}, UploadOptions{}); err != nil {
 			t.Fatalf("Compose f-04c: %v", err)
 		}
-
-		p2, err := loc.List(ctx, ListOptions{Prefix: "mut/", MaxResults: 5, StartOffset: p1.NextOffset})
-		if err != nil {
-			t.Fatalf("page 2: %v", err)
+		if err := os.Chtimes(mutDir, origMtime, origMtime); err != nil {
+			t.Fatalf("Chtimes after Compose: %v", err)
 		}
-		gotNames := make([]string, len(p2.Objects))
-		for i, o := range p2.Objects {
-			gotNames[i] = o.Name
-		}
-		wantNames := []string{"mut/f-03", "mut/f-03a", "mut/f-04b", "mut/f-04c", "mut/f-05"}
-		if strings.Join(gotNames, ",") != strings.Join(wantNames, ",") {
-			t.Fatalf("page 2 = %v, want %v", gotNames, wantNames)
+		if got := listNames("mut/", p1.NextOffset, 5); strings.Join(got, ",") != "mut/f-03,mut/f-03a,mut/f-04b,mut/f-04c,mut/f-05" {
+			t.Fatalf("after Compose (same mtime) = %v, want [mut/f-03 mut/f-03a mut/f-04b mut/f-04c mut/f-05]", got)
 		}
 
-		// DeletePrefix invalidates cached subtree and parent.
+		// DeletePrefix invalidates cached subtree and parent even if parent mtime is unchanged.
 		if _, err := loc.Upload(ctx, "deltree/sub/a", strings.NewReader("v"), UploadOptions{}); err != nil {
 			t.Fatalf("Upload deltree: %v", err)
 		}
+		deltreeDir := filepath.Join(loc.basePath, "deltree")
+		backdateDirTree(t, deltreeDir, 10*time.Second)
+		delInfo, err := os.Stat(deltreeDir)
+		if err != nil {
+			t.Fatalf("Stat deltreeDir: %v", err)
+		}
+		delMtime := delInfo.ModTime()
 		if res, err := loc.List(ctx, ListOptions{Prefix: "deltree/"}); err != nil || len(res.Objects) != 1 {
 			t.Fatalf("List deltree before delete: res=%+v err=%v", res, err)
 		}
+		readDirs = 0
 		if err := loc.DeletePrefix(ctx, "deltree/sub"); err != nil {
 			t.Fatalf("DeletePrefix: %v", err)
 		}
+		if err := os.Chtimes(deltreeDir, delMtime, delMtime); err != nil {
+			t.Fatalf("Chtimes after DeletePrefix: %v", err)
+		}
 		if res, err := loc.List(ctx, ListOptions{Prefix: "deltree/"}); err != nil || len(res.Objects) != 0 {
-			t.Fatalf("List deltree after DeletePrefix: res=%+v err=%v, want empty", res, err)
+			t.Fatalf("List deltree after DeletePrefix (same mtime): res=%+v err=%v, want empty", res, err)
+		}
+		if readDirs != 1 {
+			t.Fatalf("ReadDir after DeletePrefix (same mtime) = %d, want 1 (DeletePrefix must invalidate parent cache)", readDirs)
+		}
+	})
+
+	t.Run("generation_guard_drops_stale_fill", func(t *testing.T) {
+		loc, err := NewLocal(Config{
+			Provider:  ProviderLocal,
+			Bucket:    "test-bucket",
+			LocalPath: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewLocal: %v", err)
+		}
+		ctx := context.Background()
+
+		if _, err := loc.Upload(ctx, "gen/f-00", strings.NewReader("v"), UploadOptions{}); err != nil {
+			t.Fatalf("Upload gen/f-00: %v", err)
+		}
+		genDir := filepath.Join(loc.basePath, "gen")
+		backdateDirTree(t, genDir, 10*time.Second)
+		origInfo, err := os.Stat(genDir)
+		if err != nil {
+			t.Fatalf("Stat genDir: %v", err)
+		}
+		origMtime := origInfo.ModTime()
+
+		origReadDir := listReadDir
+		t.Cleanup(func() { listReadDir = origReadDir })
+		injected := false
+		listReadDir = func(name string) ([]os.DirEntry, error) {
+			entries, err := origReadDir(name)
+			if err == nil && !injected && filepath.Clean(name) == filepath.Clean(genDir) {
+				injected = true
+				// Simulate a concurrent Upload completing after ReadDir began
+				// but before putIfCurrent runs, with mtime restored to the
+				// pre-mutation tick so only the generation guard rejects the
+				// stale snapshot.
+				if _, upErr := loc.Upload(ctx, "gen/f-01", strings.NewReader("new"), UploadOptions{}); upErr != nil {
+					t.Errorf("concurrent Upload gen/f-01: %v", upErr)
+				}
+				if chErr := os.Chtimes(genDir, origMtime, origMtime); chErr != nil {
+					t.Errorf("Chtimes genDir: %v", chErr)
+				}
+			}
+			return entries, err
+		}
+
+		// First List sees the pre-upload ReadDir snapshot, which putIfCurrent
+		// must discard because gen advanced during Upload.
+		if _, err := loc.List(ctx, ListOptions{Prefix: "gen/"}); err != nil {
+			t.Fatalf("first List: %v", err)
+		}
+		if !injected {
+			t.Fatalf("expected listReadDir hook to fire for %q", genDir)
+		}
+
+		// Second List must miss the cache and observe gen/f-01.
+		res, err := loc.List(ctx, ListOptions{Prefix: "gen/"})
+		if err != nil {
+			t.Fatalf("second List: %v", err)
+		}
+		if len(res.Objects) != 2 || res.Objects[0].Name != "gen/f-00" || res.Objects[1].Name != "gen/f-01" {
+			t.Fatalf("second List = %+v, want [gen/f-00 gen/f-01] (stale fill cached?)", res.Objects)
 		}
 	})
 
@@ -813,6 +992,8 @@ func TestLocalStorage_ListCacheInvalidationAndConcurrency(t *testing.T) {
 				t.Fatalf("Upload(%q): %v", p, err)
 			}
 		}
+		extDir := filepath.Join(loc.basePath, "ext")
+		backdateDirTree(t, extDir, 10*time.Second)
 
 		p1, err := loc.List(ctx, ListOptions{Prefix: "ext/", MaxResults: 2})
 		if err != nil {
@@ -824,7 +1005,6 @@ func TestLocalStorage_ListCacheInvalidationAndConcurrency(t *testing.T) {
 
 		// Mutate directory directly on disk and bump directory mtime explicitly
 		// so the test does not depend on coarse-clock tick timing.
-		extDir := filepath.Join(loc.basePath, "ext")
 		if err := os.WriteFile(filepath.Join(extDir, "f-02a"), []byte("ext"), 0o600); err != nil {
 			t.Fatalf("WriteFile f-02a: %v", err)
 		}
@@ -850,6 +1030,131 @@ func TestLocalStorage_ListCacheInvalidationAndConcurrency(t *testing.T) {
 		}
 	})
 
+	t.Run("external_same_tick_write_not_hidden_racily_clean", func(t *testing.T) {
+		loc, err := NewLocal(Config{
+			Provider:  ProviderLocal,
+			Bucket:    "test-bucket",
+			LocalPath: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewLocal: %v", err)
+		}
+		ctx := context.Background()
+
+		// Upload creates racy/ with a fresh mtime (within defaultListCacheRacyWindow).
+		if _, err := loc.Upload(ctx, "racy/payload", strings.NewReader("v"), UploadOptions{}); err != nil {
+			t.Fatalf("Upload racy/payload: %v", err)
+		}
+		racyDir := filepath.Join(loc.basePath, "racy")
+		origInfo, err := os.Stat(racyDir)
+		if err != nil {
+			t.Fatalf("Stat racyDir: %v", err)
+		}
+		origMtime := origInfo.ModTime()
+
+		// First List sees racy/payload; because racy/ is racily clean, the
+		// snapshot must not be trusted across subsequent calls.
+		res1, err := loc.List(ctx, ListOptions{Prefix: "racy/"})
+		if err != nil {
+			t.Fatalf("List 1: %v", err)
+		}
+		if len(res1.Objects) != 1 || res1.Objects[0].Name != "racy/payload" {
+			t.Fatalf("List 1 = %+v, want [racy/payload]", res1.Objects)
+		}
+
+		// Simulate another process (e.g. trajectory-converter) writing a marker
+		// within the same coarse directory mtime tick.
+		if err := os.WriteFile(filepath.Join(racyDir, "sessions.p"), []byte("ok"), 0o600); err != nil {
+			t.Fatalf("WriteFile sessions.p: %v", err)
+		}
+		if err := os.Chtimes(racyDir, origMtime, origMtime); err != nil {
+			t.Fatalf("Chtimes racyDir: %v", err)
+		}
+
+		// Next List must immediately observe sessions.p rather than serving
+		// a stale cached snapshot indefinitely.
+		res2, err := loc.List(ctx, ListOptions{Prefix: "racy/"})
+		if err != nil {
+			t.Fatalf("List 2: %v", err)
+		}
+		if len(res2.Objects) != 2 || res2.Objects[0].Name != "racy/payload" || res2.Objects[1].Name != "racy/sessions.p" {
+			t.Fatalf("List 2 after same-tick external write = %+v, want [racy/payload racy/sessions.p]", res2.Objects)
+		}
+
+		// Once wall clock advances past the racily-clean window, the now-quiescent
+		// directory is cached and subsequent List calls avoid re-reading it.
+		now := origMtime.Add(defaultListCacheRacyWindow + time.Second)
+		loc.dirCache.now = func() time.Time { return now }
+		origReadDir := listReadDir
+		t.Cleanup(func() { listReadDir = origReadDir })
+		readDirs := 0
+		listReadDir = func(name string) ([]os.DirEntry, error) {
+			readDirs++
+			return origReadDir(name)
+		}
+		for range 3 {
+			res, err := loc.List(ctx, ListOptions{Prefix: "racy/"})
+			if err != nil {
+				t.Fatalf("quiescent List: %v", err)
+			}
+			if len(res.Objects) != 2 {
+				t.Fatalf("quiescent List count = %d, want 2", len(res.Objects))
+			}
+		}
+		if readDirs != 1 {
+			t.Fatalf("quiescent readDirs = %d, want 1", readDirs)
+		}
+	})
+
+	t.Run("max_age_ttl_bounds_unreliable_mtime_staleness", func(t *testing.T) {
+		loc, err := NewLocal(Config{
+			Provider:  ProviderLocal,
+			Bucket:    "test-bucket",
+			LocalPath: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewLocal: %v", err)
+		}
+		ctx := context.Background()
+
+		if _, err := loc.Upload(ctx, "ttl/a", strings.NewReader("v"), UploadOptions{}); err != nil {
+			t.Fatalf("Upload ttl/a: %v", err)
+		}
+		ttlDir := filepath.Join(loc.basePath, "ttl")
+		backdateDirTree(t, ttlDir, 10*time.Second)
+		origInfo, err := os.Stat(ttlDir)
+		if err != nil {
+			t.Fatalf("Stat ttlDir: %v", err)
+		}
+		origMtime := origInfo.ModTime()
+
+		now := time.Now()
+		loc.dirCache.now = func() time.Time { return now }
+
+		// Fill cache for quiescent ttl/.
+		if res, err := loc.List(ctx, ListOptions{Prefix: "ttl/"}); err != nil || len(res.Objects) != 1 {
+			t.Fatalf("initial List = %+v, err=%v", res, err)
+		}
+
+		// Simulate a filesystem where an external write does not advance dir mtime.
+		if err := os.WriteFile(filepath.Join(ttlDir, "b"), []byte("v"), 0o600); err != nil {
+			t.Fatalf("WriteFile ttl/b: %v", err)
+		}
+		if err := os.Chtimes(ttlDir, origMtime, origMtime); err != nil {
+			t.Fatalf("Chtimes ttlDir: %v", err)
+		}
+
+		// Advance clock past defaultListCacheMaxAge: cached entry must expire.
+		now = now.Add(defaultListCacheMaxAge + time.Second)
+		res, err := loc.List(ctx, ListOptions{Prefix: "ttl/"})
+		if err != nil {
+			t.Fatalf("post-TTL List: %v", err)
+		}
+		if len(res.Objects) != 2 || res.Objects[0].Name != "ttl/a" || res.Objects[1].Name != "ttl/b" {
+			t.Fatalf("post-TTL List = %+v, want [ttl/a ttl/b]", res.Objects)
+		}
+	})
+
 	t.Run("bounded_lru_eviction", func(t *testing.T) {
 		loc, err := NewLocal(Config{
 			Provider:  ProviderLocal,
@@ -871,6 +1176,7 @@ func TestLocalStorage_ListCacheInvalidationAndConcurrency(t *testing.T) {
 				}
 			}
 		}
+		backdateDirTree(t, filepath.Join(loc.basePath, "lru"), 10*time.Second)
 
 		for d := range 5 {
 			if _, err := loc.List(ctx, ListOptions{Prefix: fmt.Sprintf("lru/d-%d/", d)}); err != nil {
@@ -880,8 +1186,12 @@ func TestLocalStorage_ListCacheInvalidationAndConcurrency(t *testing.T) {
 			dirs := len(loc.dirCache.byPath)
 			entries := loc.dirCache.totalEntries
 			loc.dirCache.mu.Unlock()
-			if dirs > 2 {
-				t.Fatalf("cached dirs = %d, want <= 2", dirs)
+			wantDirs := d + 1
+			if wantDirs > 2 {
+				wantDirs = 2
+			}
+			if dirs != wantDirs {
+				t.Fatalf("after d-%d: cached dirs = %d, want %d", d, dirs, wantDirs)
 			}
 			if entries > 10 {
 				t.Fatalf("cached entries = %d, want <= 10", entries)
@@ -916,6 +1226,7 @@ func TestLocalStorage_ListCacheInvalidationAndConcurrency(t *testing.T) {
 				t.Fatalf("Upload(%q): %v", p, err)
 			}
 		}
+		backdateDirTree(t, filepath.Join(loc.basePath, "conc"), 10*time.Second)
 
 		var wg sync.WaitGroup
 		errCh := make(chan error, 16)
@@ -992,6 +1303,7 @@ func BenchmarkLocalStorage_ListPaginated(b *testing.B) {
 				}
 			}
 		}
+		backdateDirTree(b, filepath.Join(loc.basePath, "bench"), 10*time.Second)
 
 		b.ResetTimer()
 		for range b.N {
@@ -1038,6 +1350,7 @@ func BenchmarkLocalStorage_ListPaginated(b *testing.B) {
 					b.Fatalf("WriteFile: %v", err)
 				}
 			}
+			backdateDirTree(b, wideDir, 10*time.Second)
 			ctx := context.Background()
 
 			b.ResetTimer()
