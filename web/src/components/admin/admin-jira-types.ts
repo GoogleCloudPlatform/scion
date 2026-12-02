@@ -120,6 +120,7 @@ export interface JiraProjectBinding {
   jira_project_key: string;
   verified_at?: string;
   error_code?: string;
+  site_mismatch?: boolean;
 }
 
 export interface JiraAdminLinkItem {
@@ -186,5 +187,6 @@ export interface JiraProjectBindingCreateRequest {
 export interface JiraProjectBindingCreateResponse {
   binding: JiraProjectBinding;
   created: boolean;
+  updated?: boolean;
   status: JiraLinkStatus;
 }

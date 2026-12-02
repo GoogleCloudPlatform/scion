@@ -390,4 +390,140 @@ describe('scion-project-jira-card', () => {
     expect(query(element, 'sl-button[data-action="remove-jira-binding"]')).toBeNull();
     expect(query(element, '[data-project-jira-assign-form]')).toBeNull();
   });
+
+  it('renders per-binding previous-site badge and guidance when binding.site_mismatch is true', async () => {
+    element = await mountCard(() =>
+      jsonResponse({
+        ...SAMPLE_LINKED,
+        status: { state: 'site_mismatch', checked_at: '2026-12-01T15:00:00Z', bindings: {} },
+        effective_ready: false,
+        bindings: [
+          {
+            id: 'bind-old',
+            cloud_id: 'cloud-old',
+            jira_project_id: '10001',
+            jira_project_key: 'ENG',
+            verified_at: '2026-12-01T12:00:00Z',
+            site_mismatch: true,
+          },
+        ],
+      })
+    );
+
+    expect(query(element, '[data-binding-previous-site]')?.textContent?.trim()).toBe(
+      'Previous site'
+    );
+    expect(query(element, '[data-binding-error-badge="site_mismatch"]')).not.toBeNull();
+    expect(query(element, '[data-binding-previous-site-guidance]')?.textContent).toContain(
+      'This binding was verified on a previous Jira site. Re-add the key to re-verify it on the current site, or remove it.'
+    );
+    expect(query(element, '[data-project-jira-status-message]')?.textContent).toContain('Re-add');
+  });
+
+  it('distinguishes 201 created, 200 updated (re-verified), and 200 duplicate bind responses, and handles 409 site_changed', async () => {
+    let call = 0;
+    element = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (init?.method === 'POST' && path.endsWith('/api/v1/projects/proj-1/jira/bindings')) {
+        call += 1;
+        if (call === 1) {
+          return jsonResponse(
+            { binding: { jira_project_key: 'OPS' }, created: true, updated: false },
+            201
+          );
+        }
+        if (call === 2) {
+          return jsonResponse(
+            { binding: { jira_project_key: 'ENG' }, created: false, updated: true },
+            200
+          );
+        }
+        if (call === 3) {
+          return jsonResponse(
+            { binding: { jira_project_key: 'ENG' }, created: false, updated: false },
+            200
+          );
+        }
+        return jsonResponse(
+          { error: { code: 'site_changed', message: 'site changed mid-proof' } },
+          409
+        );
+      }
+      return jsonResponse(SAMPLE_LINKED);
+    });
+
+    const addForm = query(element, '[data-project-jira-add-binding-form]') as HTMLFormElement;
+
+    // 1. 201 Created
+    setInputValue(element, 'sl-input[data-field="jira_project_key"]', 'OPS');
+    await element.updateComplete;
+    addForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      expect(query(element!, '[data-project-jira-notice]')?.textContent?.trim()).toBe(
+        'Bound Jira project OPS.'
+      );
+    });
+
+    // 2. 200 Updated (old-site binding re-verified in place)
+    setInputValue(element, 'sl-input[data-field="jira_project_key"]', 'ENG');
+    await element.updateComplete;
+    addForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      expect(query(element!, '[data-project-jira-notice]')?.textContent?.trim()).toBe(
+        'Re-verified Jira project ENG on the current site.'
+      );
+    });
+
+    // 3. 200 Duplicate (already bound)
+    setInputValue(element, 'sl-input[data-field="jira_project_key"]', 'ENG');
+    await element.updateComplete;
+    addForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      expect(query(element!, '[data-project-jira-notice]')?.textContent?.trim()).toBe(
+        'Jira project ENG is already bound.'
+      );
+    });
+
+    // 4. 409 site_changed
+    setInputValue(element, 'sl-input[data-field="jira_project_key"]', 'ENG');
+    await element.updateComplete;
+    addForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      expect(query(element!, '[data-project-jira-binding-error]')?.textContent?.trim()).toBe(
+        'The Jira site changed while verifying; try again.'
+      );
+    });
+  });
+
+  it('maps 422 asa_not_found to an inline error in the inline assign form', async () => {
+    element = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.endsWith('/api/v1/jira/service-accounts')) {
+        return jsonResponse({ service_accounts: [SAMPLE_ASA_RO_NO_MCP], total: 1 });
+      }
+      if (init?.method === 'PUT' && path.endsWith('/api/v1/projects/proj-1/jira')) {
+        return jsonResponse(
+          { error: { code: 'asa_not_found', message: 'service account not found' } },
+          422
+        );
+      }
+      return jsonResponse({ ...SAMPLE_UNLINKED, can_assign: true });
+    });
+
+    await vi.waitFor(() => {
+      expect(query(element!, 'sl-option[value="asa-ro"]')).not.toBeNull();
+    });
+
+    setSelectValue(element, 'sl-select[data-field="assign_service_account_id"]', 'asa-ro');
+    await element.updateComplete;
+
+    const form = query(element, '[data-project-jira-assign-form]') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+    await vi.waitFor(() => {
+      const err = query(element!, '[data-project-jira-assign-error]');
+      expect(err).not.toBeNull();
+      expect(err!.textContent).toContain('Atlassian service account no longer exists');
+    });
+  });
 });

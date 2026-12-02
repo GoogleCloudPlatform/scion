@@ -79,7 +79,7 @@ export function getEffectiveJiraLinkPill(
         variant: 'danger',
         label: 'Site mismatch',
         message:
-          'The hub Jira Cloud site changed or was disconnected. A hub admin must re-link or update this project’s bindings for the current Jira Cloud site.',
+          'The hub Jira Cloud site changed or was disconnected. Re-add each Jira project key to re-verify it on the current site, or remove stale bindings.',
       };
     case 'unverified':
     default:
@@ -93,10 +93,14 @@ export function getEffectiveJiraLinkPill(
   }
 }
 
+export const PREVIOUS_SITE_BINDING_GUIDANCE =
+  'This binding was verified on a previous Jira site. Re-add the key to re-verify it on the current site, or remove it.';
+
 export function getBindingErrorCode(
   binding: JiraProjectBinding,
   status?: JiraLinkStatus | null
 ): string | null {
+  if (binding.site_mismatch) return 'site_mismatch';
   if (binding.error_code) return binding.error_code;
   const fromMap = status?.bindings?.[binding.jira_project_id];
   return fromMap || null;
@@ -107,7 +111,7 @@ export function formatJiraBindingError(code: string): string {
     case 'jira_project_not_visible':
       return 'Not visible to the assigned Atlassian service account';
     case 'site_mismatch':
-      return 'Bound to a different Jira Cloud site';
+      return PREVIOUS_SITE_BINDING_GUIDANCE;
     case 'asa_auth_failed':
       return 'Atlassian service account authentication failed';
     default:
@@ -124,6 +128,10 @@ export function formatJiraLinkApiError(code?: string, fallbackMessage?: string):
         fallbackMessage ||
         'Invalid Jira project key. Enter an uppercase Jira project key (for example, ENG).'
       );
+    case 'site_changed':
+      return 'The Jira site changed while verifying; try again.';
+    case 'asa_not_found':
+      return 'The selected Atlassian service account no longer exists. Refresh the list and select another Atlassian service account.';
     case 'access_level_not_allowed':
       return 'Read-write access requires the write:jira-work scope on the selected Atlassian service account.';
     case 'jira_site_not_configured':

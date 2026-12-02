@@ -29,6 +29,7 @@ import {
   getBindingErrorCode,
   getEffectiveJiraLinkPill,
   hasWriteJiraWorkScope,
+  PREVIOUS_SITE_BINDING_GUIDANCE,
 } from '../shared/jira-link-helpers.js';
 import type {
   JiraAccessLevel,
@@ -262,6 +263,18 @@ export class ScionAdminJiraLinks extends LitElement {
       background: var(--scion-error-bg, #fef2f2);
       border-color: var(--scion-error-border, #fca5a5);
       color: var(--scion-error-text, #991b1b);
+    }
+
+    .binding-chip.previous-site {
+      background: var(--scion-warning-bg, #fefce8);
+      border-color: var(--scion-warning-border, #fde047);
+      color: var(--scion-warning-text, #854d0e);
+    }
+
+    .binding-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
     }
 
     .status-cell {
@@ -684,23 +697,47 @@ export class ScionAdminJiraLinks extends LitElement {
     if (bindings.length === 0) {
       return html`<span class="hint" data-link-bindings>—</span>`;
     }
+    const hasPreviousSite = bindings.some(
+      (b) => getBindingErrorCode(b, link.status) === 'site_mismatch'
+    );
     return html`
-      <div class="binding-list" data-link-bindings>
-        ${bindings.map((b) => {
-          const errCode = getBindingErrorCode(b, link.status);
-          return html`
-            <span
-              class="binding-chip ${errCode ? 'has-error' : ''}"
-              title=${errCode ? formatJiraBindingError(errCode) : b.jira_project_key}
-              data-binding-key=${b.jira_project_key}
-            >
-              ${b.jira_project_key}
-              ${errCode
-                ? html`<sl-badge variant="danger" data-binding-error=${errCode}>Error</sl-badge>`
-                : nothing}
-            </span>
-          `;
-        })}
+      <div class="binding-cell" data-link-bindings>
+        <div class="binding-list">
+          ${bindings.map((b) => {
+            const errCode = getBindingErrorCode(b, link.status);
+            const isPreviousSite = errCode === 'site_mismatch';
+            return html`
+              <span
+                class="binding-chip ${isPreviousSite
+                  ? 'previous-site'
+                  : errCode
+                    ? 'has-error'
+                    : ''}"
+                title=${errCode ? formatJiraBindingError(errCode) : b.jira_project_key}
+                data-binding-key=${b.jira_project_key}
+              >
+                ${b.jira_project_key}
+                ${isPreviousSite
+                  ? html`<sl-badge
+                      variant="warning"
+                      data-binding-error="site_mismatch"
+                      data-binding-previous-site
+                      >Previous site</sl-badge
+                    >`
+                  : errCode
+                    ? html`<sl-badge variant="danger" data-binding-error=${errCode}
+                        >Error</sl-badge
+                      >`
+                    : nothing}
+              </span>
+            `;
+          })}
+        </div>
+        ${hasPreviousSite
+          ? html`<span class="status-hint" data-link-previous-site-guidance
+              >${PREVIOUS_SITE_BINDING_GUIDANCE}</span
+            >`
+          : nothing}
       </div>
     `;
   }

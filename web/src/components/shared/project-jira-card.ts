@@ -23,6 +23,7 @@ import type {
   JiraAccessLevel,
   JiraProjectBinding,
   JiraProjectBindingCreateRequest,
+  JiraProjectBindingCreateResponse,
   JiraProjectLinkAssignRequest,
   JiraServiceAccount,
   JiraServiceAccountListResponse,
@@ -36,6 +37,7 @@ import {
   getBindingErrorCode,
   getEffectiveJiraLinkPill,
   hasWriteJiraWorkScope,
+  PREVIOUS_SITE_BINDING_GUIDANCE,
 } from './jira-link-helpers.js';
 
 interface JiraApiErrorBody {
@@ -299,6 +301,25 @@ export class ScionProjectJiraCard extends LitElement {
     .binding-row.has-error {
       background: var(--scion-error-bg, #fef2f2);
       border-color: var(--scion-error-border, #fca5a5);
+    }
+
+    .binding-row.previous-site {
+      background: var(--scion-warning-bg, #fefce8);
+      border-color: var(--scion-warning-border, #fde047);
+    }
+
+    .binding-main {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .binding-guidance {
+      font-size: 0.75rem;
+      line-height: 1.4;
+      color: var(--scion-warning-text, #854d0e);
     }
 
     .binding-info {
@@ -579,10 +600,25 @@ export class ScionProjectJiraCard extends LitElement {
         this.bindingError = parsed.message;
         return;
       }
+      let body: Partial<JiraProjectBindingCreateResponse> | null = null;
+      try {
+        body = (await res.json()) as Partial<JiraProjectBindingCreateResponse>;
+      } catch {
+        body = null;
+      }
+      const boundKey = body?.binding?.jira_project_key || key.toUpperCase();
+      let message: string;
+      if (body?.updated) {
+        message = `Re-verified Jira project ${boundKey} on the current site.`;
+      } else if (res.status === 201 || body?.created) {
+        message = `Bound Jira project ${boundKey}.`;
+      } else {
+        message = `Jira project ${boundKey} is already bound.`;
+      }
       this.newBindingKey = '';
       this.notice = {
         variant: 'success',
-        message: `Bound Jira project ${key.toUpperCase()}.`,
+        message,
       };
       await this.loadProjectJira();
     } catch {
@@ -820,30 +856,54 @@ export class ScionProjectJiraCard extends LitElement {
               <div class="binding-items" data-project-jira-bindings-list>
                 ${bindings.map((binding) => {
                   const errCode = getBindingErrorCode(binding, model.status);
+                  const isPreviousSite = errCode === 'site_mismatch';
                   return html`
                     <div
-                      class="binding-row ${errCode ? 'has-error' : ''}"
+                      class="binding-row ${isPreviousSite
+                        ? 'previous-site'
+                        : errCode
+                          ? 'has-error'
+                          : ''}"
                       data-binding-row=${binding.jira_project_id}
                     >
-                      <div class="binding-info">
-                        <span class="binding-key">${binding.jira_project_key}</span>
-                        ${errCode
-                          ? html`
-                              <sl-badge variant="danger" data-binding-error-badge=${errCode}>
-                                ${formatJiraBindingError(errCode)}
-                              </sl-badge>
-                            `
-                          : binding.verified_at
+                      <div class="binding-main">
+                        <div class="binding-info">
+                          <span class="binding-key">${binding.jira_project_key}</span>
+                          ${isPreviousSite
                             ? html`
-                                <span
-                                  class="hint"
-                                  title=${formatInstantWithZone(binding.verified_at)}
+                                <sl-badge
+                                  variant="warning"
+                                  data-binding-error-badge="site_mismatch"
+                                  data-binding-previous-site
                                 >
-                                  Verified
-                                  ${formatRelative(binding.verified_at, { style: 'short' })}
-                                </span>
+                                  Previous site
+                                </sl-badge>
                               `
-                            : nothing}
+                            : errCode
+                              ? html`
+                                  <sl-badge variant="danger" data-binding-error-badge=${errCode}>
+                                    ${formatJiraBindingError(errCode)}
+                                  </sl-badge>
+                                `
+                              : binding.verified_at
+                                ? html`
+                                    <span
+                                      class="hint"
+                                      title=${formatInstantWithZone(binding.verified_at)}
+                                    >
+                                      Verified
+                                      ${formatRelative(binding.verified_at, { style: 'short' })}
+                                    </span>
+                                  `
+                                : nothing}
+                        </div>
+                        ${isPreviousSite
+                          ? html`
+                              <span class="binding-guidance" data-binding-previous-site-guidance>
+                                ${PREVIOUS_SITE_BINDING_GUIDANCE}
+                              </span>
+                            `
+                          : nothing}
                       </div>
                       ${model.can_bind
                         ? html`

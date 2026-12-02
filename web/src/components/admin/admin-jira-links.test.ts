@@ -384,4 +384,73 @@ describe('scion-admin-jira-links', () => {
       expect(query(element!, '[data-jira-links-empty]')).not.toBeNull();
     });
   });
+
+  it('renders per-binding previous-site badge and guidance when binding.site_mismatch is true', async () => {
+    const linkWithPrevSite: JiraAdminLinkItem = {
+      ...SAMPLE_LINK_OK,
+      status: { state: 'site_mismatch', checked_at: '2026-12-01T15:00:00Z', bindings: {} },
+      effective_ready: false,
+      bindings: [
+        {
+          id: 'bind-old',
+          cloud_id: 'cloud-old',
+          jira_project_id: '10001',
+          jira_project_key: 'ENG',
+          verified_at: '2026-12-01T12:00:00Z',
+          site_mismatch: true,
+        },
+      ],
+    };
+    element = await mountSection(() => jsonResponse({ links: [linkWithPrevSite], total: 1 }));
+
+    const row = query(element, 'tr[data-link-row="proj-alpha"]')!;
+    expect(row.querySelector('[data-binding-previous-site]')?.textContent?.trim()).toBe(
+      'Previous site'
+    );
+    expect(row.querySelector('[data-binding-error="site_mismatch"]')).not.toBeNull();
+    expect(row.querySelector('[data-link-previous-site-guidance]')?.textContent).toContain(
+      'This binding was verified on a previous Jira site. Re-add the key to re-verify it on the current site, or remove it.'
+    );
+    expect(row.querySelector('[data-link-status-pill="site_mismatch"]')).not.toBeNull();
+    expect(row.querySelector('[data-link-status]')?.textContent).toContain('Re-add');
+  });
+
+  it('maps 422 asa_not_found to an inline error in the assign dialog', async () => {
+    element = await mountSection((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.endsWith('/api/v1/jira/links')) {
+        return jsonResponse({ links: [], total: 0 });
+      }
+      if (path.endsWith('/api/v1/jira/service-accounts')) {
+        return jsonResponse({ service_accounts: [SAMPLE_ASA_RW], total: 1 });
+      }
+      if (path.endsWith('/api/v1/projects')) {
+        return jsonResponse({ projects: [{ id: 'proj-gamma', name: 'Gamma Project' }] });
+      }
+      if (path.endsWith('/api/v1/projects/proj-gamma/jira') && init?.method === 'PUT') {
+        return jsonResponse(
+          { error: { code: 'asa_not_found', message: 'service account not found' } },
+          422
+        );
+      }
+      return jsonResponse({});
+    });
+
+    (query(element, 'sl-button[data-action="open-add-jira-link"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(query(element!, 'sl-option[value="proj-gamma"]')).not.toBeNull();
+      expect(query(element!, 'sl-option[value="asa-rw"]')).not.toBeNull();
+    });
+
+    setSelectValue(element, 'sl-select[data-field="project_id"]', 'proj-gamma');
+    setSelectValue(element, 'sl-select[data-field="service_account_id"]', 'asa-rw');
+    await element.updateComplete;
+
+    (query(element, 'sl-button[data-action="submit-jira-link-form"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const err = query(element!, '[data-jira-link-form-error]');
+      expect(err).not.toBeNull();
+      expect(err!.textContent).toContain('Atlassian service account no longer exists');
+    });
+  });
 });
