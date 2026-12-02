@@ -23,11 +23,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -407,7 +410,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 
 	// Step 1: Experiment gate (404 when either hub.system_one or hub.system_one_evaluate is off).
 	if !s.experimentEnabled(experiments.SystemOne) || !s.experimentEnabled(experiments.SystemOneEvaluate) {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeExperimentDisabled)
+		s.recordSystemOneEvaluateRefusal(ctx, sanitizeUnresolvedSystemOneProjectID(projectID), ErrCodeExperimentDisabled)
 		NotFound(w, "Endpoint")
 		return
 	}
@@ -419,7 +422,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// Step 2: Authentication, project resolution, cross-project agent isolation, and authz.
 	identity := GetIdentityFromContext(ctx)
 	if isNilIdentity(identity) {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeUnauthorized)
+		s.recordSystemOneEvaluateRefusal(ctx, sanitizeUnresolvedSystemOneProjectID(projectID), ErrCodeUnauthorized)
 		Unauthorized(w)
 		return
 	}
@@ -427,7 +430,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		if err == store.ErrNotFound {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeNotFound)
+			s.recordSystemOneEvaluateRefusal(ctx, sanitizeUnresolvedSystemOneProjectID(projectID), ErrCodeNotFound)
 			NotFound(w, "Project")
 			return
 		}
@@ -439,14 +442,14 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// caller gets 404 and is not told the project exists (design §4.6).
 	if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
 		if project.ID != agentIdent.ProjectID() {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeNotFound)
+			s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeNotFound)
 			NotFound(w, "Project")
 			return
 		}
 	}
 
 	if !s.authorize(w, r, projectResource(project), ActionEvaluate) {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeForbidden)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeForbidden)
 		return
 	}
 
@@ -458,7 +461,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	}
 	callerKind := systemOneEvaluateCallerKind(ctx, identity)
 	if !systemOneEvaluateModeAllowsCaller(cfg.Mode, callerKind) {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeEvaluationNotEnabled)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeEvaluationNotEnabled)
 		writeError(w, http.StatusForbidden, ErrCodeEvaluationNotEnabled,
 			"standalone System One evaluation is not enabled for this caller in this project", nil)
 		return
@@ -467,12 +470,12 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// Step 4: Decode, size bounds, instance resolution, and spec compile against evaluate@v1.
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxSystemOneEvaluateBodyBytes+1))
 	if err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeValidationError)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeValidationError)
 		writeError(w, http.StatusBadRequest, ErrCodeValidationError, "failed to read request body", nil)
 		return
 	}
 	if len(body) > MaxSystemOneEvaluateBodyBytes {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInputTooLarge)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInputTooLarge)
 		writeError(w, http.StatusBadRequest, ErrCodeInputTooLarge,
 			fmt.Sprintf("request body exceeds maximum size of %d bytes", MaxSystemOneEvaluateBodyBytes), nil)
 		return
@@ -480,33 +483,33 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 
 	var req SystemOneEvaluateRequest
 	if err := decodeStrictJSON(body, &req); err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeValidationError)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeValidationError)
 		writeError(w, http.StatusBadRequest, ErrCodeValidationError,
 			fmt.Sprintf("invalid request payload: %v", err), nil)
 		return
 	}
 
 	if req.V != SystemOneEvaluateVersion {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeUnsupportedVersion)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeUnsupportedVersion)
 		writeError(w, http.StatusBadRequest, ErrCodeUnsupportedVersion,
 			fmt.Sprintf("unsupported evaluation API version %d; expected %d", req.V, SystemOneEvaluateVersion), nil)
 		return
 	}
 
 	if req.TimeoutMS < 0 {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeValidationError)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeValidationError)
 		writeError(w, http.StatusBadRequest, ErrCodeValidationError, "timeout_ms must be non-negative", nil)
 		return
 	}
 
 	rawRule := bytes.TrimSpace(req.Rule)
 	if len(rawRule) == 0 || bytes.Equal(rawRule, []byte("null")) {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, "rule is required", nil)
 		return
 	}
 	if len(rawRule) > MaxSystemOneEvaluateRuleBytes {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule,
 			fmt.Sprintf("rule length %d exceeds maximum %d bytes", len(rawRule), MaxSystemOneEvaluateRuleBytes), nil)
 		return
@@ -519,13 +522,13 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// Reject non-canonical-case or duplicate keys at envelope/spec/binding
 	// levels before struct decoding and instance resolution (Delta 3 M1).
 	if envMap, err := decodeCanonicalJSONObject(rawRule, "rule"); err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
 		return
 	} else if rawSpec, ok := envMap["spec"]; ok {
 		specMap, err := decodeCanonicalJSONObject(rawSpec, "rule.spec")
 		if err != nil {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+			s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
 			return
 		}
@@ -533,7 +536,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 			trimmed := bytes.TrimSpace(rawBinding)
 			if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
 				if _, err := decodeCanonicalJSONObject(rawBinding, "rule.spec.binding"); err != nil {
-					s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+					s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 					writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
 					return
 				}
@@ -543,19 +546,19 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 
 	var env spec.Envelope
 	if err := decodeStrictJSON(rawRule, &env); err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule,
 			fmt.Sprintf("invalid rule envelope: %v", err), nil)
 		return
 	}
 	if env.Dialect != "" && env.Dialect != systemone.DialectName {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeUnsupportedDialect)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeUnsupportedDialect)
 		writeError(w, http.StatusBadRequest, ErrCodeUnsupportedDialect,
 			fmt.Sprintf("unsupported rule dialect %q; expected %q", env.Dialect, systemone.DialectName), nil)
 		return
 	}
 	if strings.TrimSpace(env.Spec.Binding.Pool) != "" {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule,
 			"pool binding is not supported for standalone evaluation", nil)
 		return
@@ -563,7 +566,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 
 	resolvedKind, err := resolveEvaluateKind(req.Kind, &env.Spec)
 	if err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeValidationError)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeValidationError)
 		writeError(w, http.StatusBadRequest, ErrCodeValidationError, err.Error(), nil)
 		return
 	}
@@ -577,7 +580,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 		if req.Input.Text != nil {
 			textLen := len(*req.Input.Text)
 			if env.OnOversize != spec.OversizeTruncate && textLen > spec.EvaluateFieldMaxBytes {
-				s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInputTooLarge)
+				s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInputTooLarge)
 				writeError(w, http.StatusBadRequest, ErrCodeInputTooLarge,
 					fmt.Sprintf("input.text length %d exceeds maximum %d bytes", textLen, spec.EvaluateFieldMaxBytes), nil)
 				return
@@ -594,7 +597,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 		if len(trimmedJSON) > 0 && !bytes.Equal(trimmedJSON, []byte("null")) {
 			jsonLen := len(trimmedJSON)
 			if jsonLen > spec.EvaluateFieldMaxBytes {
-				s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInputTooLarge)
+				s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInputTooLarge)
 				writeError(w, http.StatusBadRequest, ErrCodeInputTooLarge,
 					fmt.Sprintf("input.json length %d exceeds maximum %d bytes", jsonLen, spec.EvaluateFieldMaxBytes), nil)
 				return
@@ -608,7 +611,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 			})
 		}
 		if env.OnOversize != spec.OversizeTruncate && totalBytes > spec.EvaluateMaxTotalBytes {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInputTooLarge)
+			s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInputTooLarge)
 			writeError(w, http.StatusBadRequest, ErrCodeInputTooLarge,
 				fmt.Sprintf("total input size %d exceeds maximum %d bytes", totalBytes, spec.EvaluateMaxTotalBytes), nil)
 			return
@@ -628,19 +631,19 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 		// (§4.6) from no resolvable instance at all (§4.3).
 		if project.Annotations != nil &&
 			strings.TrimSpace(project.Annotations[projectSettingSystemOneEvaluationDefaultInstance]) != "" {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInstanceNotEnabledForEvaluation)
+			s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInstanceNotEnabledForEvaluation)
 			writeError(w, http.StatusBadRequest, ErrCodeInstanceNotEnabledForEvaluation,
 				"project default System One evaluation instance is no longer enabled for standalone evaluation", nil)
 			return
 		}
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInstanceRequired)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInstanceRequired)
 		writeError(w, http.StatusBadRequest, ErrCodeInstanceRequired,
 			"no System One instance specified and no project evaluation default is configured", nil)
 		return
 	}
 
 	if !slices.Contains(cfg.Instances, resolvedInstance) {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInstanceNotEnabledForEvaluation)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInstanceNotEnabledForEvaluation)
 		writeError(w, http.StatusBadRequest, ErrCodeInstanceNotEnabledForEvaluation,
 			fmt.Sprintf("System One instance %q is not enabled for standalone evaluation in this project", resolvedInstance), nil)
 		return
@@ -651,7 +654,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	instRecord, err := s.store.GetSystemOneInstanceByName(ctx, resolvedInstance)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInstanceNotEnabledForEvaluation)
+			s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInstanceNotEnabledForEvaluation)
 			writeError(w, http.StatusBadRequest, ErrCodeInstanceNotEnabledForEvaluation,
 				fmt.Sprintf("System One instance %q is not enabled for standalone evaluation", resolvedInstance), nil)
 			return
@@ -660,7 +663,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 		return
 	}
 	if !instRecord.Enabled || !systemoneprovider.IsHubScopedCredentialOptions(instRecord.Options) {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInstanceNotEnabledForEvaluation)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInstanceNotEnabledForEvaluation)
 		writeError(w, http.StatusBadRequest, ErrCodeInstanceNotEnabledForEvaluation,
 			fmt.Sprintf("System One instance %q is not eligible for standalone evaluation", resolvedInstance), nil)
 		return
@@ -671,7 +674,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// into spec.Compile while the runtime evaluates resolvedInstance (design §4.3).
 	compiledRuleJSON, err := patchSystemOneRuleBindingInstance(rawRule, resolvedInstance)
 	if err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, "failed to encode compiled rule", nil)
 		return
 	}
@@ -691,13 +694,13 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	if err != nil {
 		var unsup *ruleengine.UnsupportedDialectError
 		if errors.As(err, &unsup) {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeUnsupportedDialect)
+			s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeUnsupportedDialect)
 			writeError(w, http.StatusBadRequest, ErrCodeUnsupportedDialect, unsup.Error(), nil)
 			return
 		}
 		var ce *spec.CompileError
 		if errors.As(err, &ce) {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+			s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 			details := map[string]interface{}{
 				"category": string(ce.Category),
 			}
@@ -707,13 +710,13 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, ce.Error(), details)
 			return
 		}
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
 		return
 	}
 
 	if err := verifyCompiledSystemOneBinding(compiled, resolvedInstance); err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, "rule binding does not match the resolved instance", nil)
 		return
 	}
@@ -938,4 +941,131 @@ func projectSystemOneEvaluateResponse(
 	}
 
 	return resp
+}
+
+// SystemOneEvaluationRefusalEvent is the typed, content-free structured log
+// record emitted when an authenticated caller's standalone System One
+// evaluation request is refused (ptone/scion#10287, design §§4.8, 4.10).
+//
+// Security invariants:
+//   - Never carries rule text, instructions, input text/JSON, secret names,
+//     credential fields, or provider endpoints.
+//   - RefusalCode is normalized to a closed refusal code.
+//   - Emission is bounded per caller by Server.systemOneEvalRefusalLogLimiter.
+type SystemOneEvaluationRefusalEvent struct {
+	ProjectID   string    `json:"project_id"`
+	CallerKind  string    `json:"caller_kind"`
+	CallerID    string    `json:"caller_id"`
+	RefusalCode string    `json:"refusal"`
+	RequestID   string    `json:"request_id,omitempty"`
+	Timestamp   time.Time `json:"timestamp"`
+}
+
+// systemOneEvaluationRefusalAuditor is implemented by audit loggers that record
+// standalone System One evaluation refusals (LogAuditLogger does). It is
+// separate from AuditLogger so unrelated mock loggers need no change.
+type systemOneEvaluationRefusalAuditor interface {
+	LogSystemOneEvaluationRefusalEvent(ctx context.Context, event *SystemOneEvaluationRefusalEvent) error
+}
+
+// LogSystemOneEvaluationRefusalEvent logs one content-free structured line for
+// an authenticated standalone System One evaluation refusal.
+func (l *LogAuditLogger) LogSystemOneEvaluationRefusalEvent(ctx context.Context, event *SystemOneEvaluationRefusalEvent) error {
+	if l == nil || event == nil {
+		return nil
+	}
+	ts := event.Timestamp
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+
+	attrs := []slog.Attr{
+		slog.String("event_type", "system_one_evaluation_refusal"),
+		slog.String("audit_action", "system_one.evaluate"),
+		slog.String("refusal", closedSystemOneEvaluateRefusalCode(event.RefusalCode)),
+		slog.String("caller_kind", event.CallerKind),
+		slog.String("caller_id", event.CallerID),
+		slog.String("project_id", event.ProjectID),
+		slog.String("timestamp", ts.UTC().Format(time.RFC3339)),
+	}
+	if event.RequestID != "" {
+		attrs = append(attrs, slog.String("request_id", event.RequestID))
+	}
+
+	l.logger().LogAttrs(ctx, slog.LevelInfo, "system_one evaluation refused", attrs...)
+	return nil
+}
+
+// LogSystemOneEvaluationRefusalEvent emits event through logger when logger
+// supports standalone System One evaluation refusal attribution.
+func LogSystemOneEvaluationRefusalEvent(ctx context.Context, logger AuditLogger, event *SystemOneEvaluationRefusalEvent) {
+	if logger == nil || event == nil {
+		return
+	}
+	if a, ok := logger.(systemOneEvaluationRefusalAuditor); ok {
+		_ = a.LogSystemOneEvaluationRefusalEvent(ctx, event)
+	}
+}
+
+// sanitizeUnresolvedSystemOneProjectID bounds a caller-supplied URL project
+// segment on pre-resolution refusals (experiment_disabled, project not_found)
+// so arbitrary or oversized caller text never enters the structured audit log:
+// canonical UUID-shaped segments are preserved; any other value is replaced
+// with its byte length ("unresolved:len=<n>").
+func sanitizeUnresolvedSystemOneProjectID(raw string) string {
+	if len(raw) == 36 {
+		if u, err := uuid.Parse(raw); err == nil {
+			return u.String()
+		}
+	}
+	return "unresolved:len=" + strconv.Itoa(len(raw))
+}
+
+func closedSystemOneEvaluateRefusalCode(code string) string {
+	switch code {
+	case ErrCodeExperimentDisabled,
+		ErrCodeNotFound,
+		ErrCodeForbidden,
+		ErrCodeEvaluationNotEnabled,
+		ErrCodeValidationError,
+		ErrCodeInputTooLarge,
+		ErrCodeUnsupportedVersion,
+		ErrCodeInvalidRule,
+		ErrCodeUnsupportedDialect,
+		ErrCodeInstanceRequired,
+		ErrCodeInstanceNotEnabledForEvaluation,
+		ErrCodeRateLimited,
+		"canceled":
+		return code
+	default:
+		return "unknown"
+	}
+}
+
+func (s *Server) logSystemOneEvaluateRefusal(ctx context.Context, projectID, refusalCode string) {
+	// Unauthenticated 401 refusals stay as they are (ptone/scion#10287).
+	if refusalCode == ErrCodeUnauthorized {
+		return
+	}
+	identity := GetIdentityFromContext(ctx)
+	if isNilIdentity(identity) {
+		return
+	}
+
+	callerKind := systemOneEvaluateCallerKind(ctx, identity)
+	callerID := identity.ID()
+	if s.systemOneEvalRefusalLogLimiter != nil {
+		if allowed, _ := s.systemOneEvalRefusalLogLimiter.Allow(callerKind + ":" + callerID); !allowed {
+			return
+		}
+	}
+
+	LogSystemOneEvaluationRefusalEvent(ctx, s.GetAuditLogger(), &SystemOneEvaluationRefusalEvent{
+		ProjectID:   projectID,
+		CallerKind:  callerKind,
+		CallerID:    callerID,
+		RefusalCode: closedSystemOneEvaluateRefusalCode(refusalCode),
+		RequestID:   logging.RequestIDFromContext(ctx),
+		Timestamp:   time.Now().UTC(),
+	})
 }
