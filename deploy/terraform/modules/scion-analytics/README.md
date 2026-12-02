@@ -9,6 +9,15 @@ Service) can be added alongside without restructuring existing state:
 - `converter_job.tf` — Cloud Run v2 Job running `sciontool trajectory convert`.
 - `converter_scheduler.tf` — Optional Cloud Scheduler trigger and dedicated
   `roles/run.invoker` service account.
+- `warehouse_dataset.tf` — Opt-in (`enable_warehouse = true`) per-hub BigQuery
+  dataset and ingestion-time DAY partitioned raw tables backed by checked-in
+  JSON schemas under `schemas/`.
+- `warehouse_iam.tf` — Dedicated BigQuery Data Transfer Service (DTS) service
+  account, DTS service agent token-creator binding, prefix-conditioned GCS
+  `roles/storage.objectViewer` (`<hub_id>/analytics/v1/` only), dataset-scoped
+  `roles/bigquery.dataEditor`, and project `roles/bigquery.jobUser`.
+- `warehouse_transfers.tf` — Hourly `google_bigquery_data_transfer_config`
+  Cloud Storage transfers for each Tier A prefix.
 
 Because trajectory conversion is decoupled from the Hub (the job reads L0 raw
 objects and Hub-authored manifests directly from GCS and never contacts the
@@ -79,6 +88,135 @@ memory limit. This module mounts a `medium = "MEMORY"` volume at `var.work_dir`
    - `run.googleapis.com`
    - `cloudscheduler.googleapis.com` (when `scheduler_enabled = true`)
    - `iam.googleapis.com`
+   - `bigquery.googleapis.com` and `bigquerydatatransfer.googleapis.com` (when
+     `enable_warehouse = true`)
+
+## BigQuery Raw Warehouse (`enable_warehouse = true`)
+
+The BigQuery warehouse layer is opt-in (`enable_warehouse = false` by default)
+so existing converter-only deployments see no diff. When enabled, this module
+provisions **only the raw landing layer** for one hub (`var.hub_id`):
+
+- **Dataset:** `google_bigquery_dataset.warehouse[0]` (default ID
+  `scion_analytics_<slug>_<hash6>`, location `coalesce(var.warehouse_location, var.region)`).
+  Respects `var.deletion_protection` via `delete_contents_on_destroy = !var.deletion_protection`.
+  > **Warning (`deletion_protection = false` default):** with the default
+  > `deletion_protection = false`, flipping `enable_warehouse` from `true` to
+  > `false` or running `terraform destroy` drops the dataset, all raw tables,
+  > all loaded raw data, and the DTS transfer configs. Re-enabling
+  > `enable_warehouse = true` creates brand-new transfer configs that rescan
+  > every existing object under each prefix — which duplicates against any
+  > retained raw rows if the tables were not dropped and is subject to the
+  > 10,000-files-per-run first-enable limit (see **First-enable backlog** in
+  > the live prerequisites below). Set `deletion_protection = true` for
+  > production warehouses.
+- **Raw tables** (`google_bigquery_table.raw`), each ingestion-time `DAY`
+  partitioned (`_PARTITIONTIME`) with `deletion_protection = var.deletion_protection`
+  and an explicit checked-in JSON schema under `schemas/` (verified against the
+  Go wire structs by `go test ./deploy/terraform/tools/bqschemacheck/...`):
+  - `raw_usage_records` (`schemas/raw_usage_records.json`)
+  - `raw_run_inventories` (`schemas/raw_run_inventories.json`)
+  - `raw_usage_events` (`schemas/raw_usage_events.json`)
+  - `raw_lifecycle_events` (`schemas/raw_lifecycle_events.json`)
+- **Hourly DTS transfers** (`google_bigquery_data_transfer_config.raw_gcs`), one
+  per prefix under `gs://<bucket>/<hub_id>/analytics/v1/` (with one `*` wildcard
+  per path level because DTS wildcards do not expand directories):
+  - `usage_records/dt=*/project=*/*.jsonl.gz` -> `raw_usage_records`
+  - `run_inventories/dt=*/project=*/*.inventory.json` -> `raw_run_inventories`
+  - `usage_events/dt=*/*.jsonl.gz` -> `raw_usage_events`
+  - `lifecycle_events/dt=*/*.jsonl.gz` -> `raw_lifecycle_events`
+  All configured with `file_format = "JSON"`, `write_disposition = "APPEND"`,
+  `ignore_unknown_values = "true"`, `max_bad_records = "0"`, and default schedule
+  `"every 1 hours"` (minimum recurring interval for Cloud Storage transfers is
+  15 minutes per https://docs.cloud.google.com/bigquery/docs/cloud-storage-transfer).
+- **Transfer IAM:** a dedicated service account receives
+  `roles/storage.objectViewer` conditioned strictly to `<hub_id>/analytics/v1/`
+  (object get + bucket `objectListPrefix`), `roles/bigquery.dataEditor` on the
+  hub dataset only, and `roles/bigquery.jobUser` on the project. The project's
+  DTS service agent (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
+  receives `roles/iam.serviceAccountTokenCreator` on the transfer SA. The
+  transfer SA has **no** access to `trajectories/v1/` and **no** unconditioned
+  bucket role. No Scion binary or Hub service account receives any BigQuery role.
+
+Curated tables, release-swap scheduled queries, views, track precedence, and
+pricing tables are delivered in later phases and read exclusively from `raw_*`.
+
+### BigQuery DTS Constraints
+
+- **10,000 files per transfer run:** Cloud Storage DTS is optimized for up to
+  10,000 files per run by default (exceeding this requires high-volume transfer
+  enrollment or batching). Hub-exported `usage_events` and `lifecycle_events`
+  are batched to stay well below this limit; high-volume hubs running the
+  trajectory converter should monitor hourly file counts under `usage_records/`
+  and `run_inventories/`.
+- **Per-level `*` wildcards:** Cloud Storage DTS `*` wildcards do **not**
+  expand directories (`gs://bucket/dir/*` matches files directly in `dir/`
+  only), whereas multiple wildcards are supported across levels. Each
+  `data_path_template` therefore specifies one `*` per directory level matching
+  its producer layout (`dt=*/project=*/*` for converter streams, `dt=*/*` for
+  Hub-exported streams). The static prefix before the first `*`
+  (`<hub_id>/analytics/v1/<stream>/dt=`) remains strictly under
+  `<hub_id>/analytics/v1/`, matching the `objectListPrefix` IAM Condition.
+- **No minimum file age (immutable Tier A objects):** Cloud Storage DTS does
+  not expose a minimum-file-age parameter. In `APPEND` mode, DTS tracks
+  GCS last-modified timestamps and loads each newly created object once. All
+  Tier A objects are written atomically with `ifGenerationMatch=0` (immutable),
+  so partial writes are never observed and unmodified objects are not re-loaded.
+- **Bad-file stall runbook (`max_bad_records = "0"`):** Because incremental
+  `APPEND` retries from the last successful transfer run, a single
+  malformed object will fail and stall that stream until resolved. Inspect the
+  DTS transfer run log in Cloud Console / `bq show --transfer_run` to identify
+  the failing GCS object, then quarantine or replace/fix it before triggering
+  a retry.
+- **`labels: null` vs `[]` in `raw_usage_records`:** Per BigQuery's JSON
+  loading specification (https://docs.cloud.google.com/bigquery/docs/loading-data-cloud-storage-json),
+  an array (`REPEATED`) field accepts either a JSON array or `null` (which
+  loads as SQL `NULL` / empty array), so v1 manifests carrying `"labels": null`
+  load cleanly under `max_bad_records = "0"`. However, BigQuery `REPEATED RECORD`
+  columns cannot distinguish JSON `null` from `[]` once stored, so "labels
+  unknown" (`null`) and "known empty" (`[]`) collapse to an empty array in raw
+  unless a future producer/curated field stamps `labels_present`.
+
+### Live Prerequisites to Verify on First Apply
+
+Because `terraform test` uses a mock provider, verify the following on the
+first real GCP apply:
+
+1. **DTS API and service agent:** confirm `bigquerydatatransfer.googleapis.com`
+   is enabled and the project's DTS service agent
+   (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
+   has been provisioned (`gcloud beta services identity create --service=bigquerydatatransfer.googleapis.com`)
+   before applying `google_service_account_iam_member.warehouse_dts_token_creator`.
+2. **Caller `actAs` permission on the transfer SA:** the identity running
+   `terraform apply` needs `iam.serviceAccounts.actAs` on the dedicated transfer
+   SA (for example via `roles/iam.serviceAccountUser`) to create
+   `google_bigquery_data_transfer_config` resources configured with
+   `service_account_name`.
+3. **Dataset / bucket location compatibility:** confirm `warehouse_location`
+   (defaulting to `var.region`) is compatible with `var.bucket_name`'s location
+   for BigQuery Cloud Storage transfers.
+4. **First-enable backlog (>10,000 files/run):** the first incremental
+   `APPEND` transfer run scans all existing objects under each prefix. On
+   a hub that has been converting trajectories for some time, `usage_records/`
+   or `run_inventories/` can exceed DTS's default 10,000-files-per-run ceiling
+   on that initial run. Before enabling steady-state hourly transfers on a
+   populated bucket, either run manual initial loads scoped per `dt=YYYY-MM-DD/`
+   prefix (or `bq load`) or enroll the project in high-volume Cloud Storage
+   transfers.
+5. **IAM Condition listing and non-zero nested row load:** trigger a manual
+   transfer run against populated nested paths (`dt=YYYY-MM-DD/project=.../`)
+   and confirm both that (a) DTS's listing request passes a GCS `prefix`
+   starting with `<hub_id>/analytics/v1/` so the `objectListPrefix` CEL
+   condition permits listing without broadening bucket access, and (b) a
+   non-zero row count actually loads into each `raw_*` table (not merely an
+   empty successful run).
+6. **Dataset IAM (`google_bigquery_dataset_iam_member` vs `access {}`):** this
+   module grants dataset access exclusively via additive
+   `google_bigquery_dataset_iam_member` resources and intentionally omits
+   `access {}` blocks on `google_bigquery_dataset.warehouse`. Do not mix
+   authoritative `access {}` blocks (or `google_bigquery_dataset_access`
+   conflicts) with `google_bigquery_dataset_iam_member` on the same dataset;
+   manage additional dataset grants with `google_bigquery_dataset_iam_member`.
 
 ## Usage
 
@@ -93,8 +231,11 @@ module "scion_analytics" {
   converter_image = "us-central1-docker.pkg.dev/my-project/public-docker/scion-trajectory-converter:v0.4.0"
 
   # Optional overrides:
-  # settle            = "2h"
-  # schedule          = "0 * * * *"
-  # scheduler_enabled = true
+  # settle              = "2h"
+  # schedule            = "0 * * * *"
+  # scheduler_enabled   = true
+  # enable_warehouse    = true
+  # warehouse_location  = "US"
+  # deletion_protection = true
 }
 ```

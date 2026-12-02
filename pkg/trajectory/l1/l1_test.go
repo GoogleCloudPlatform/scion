@@ -17,6 +17,8 @@ package l1
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -493,5 +495,91 @@ func TestSegmentManifest_ParsesProducerSnapshotFields(t *testing.T) {
 				t.Fatalf("ArtifactSHA256 = %q, want %q", got.ArtifactSHA256, producer.ArtifactSHA256)
 			}
 		})
+	}
+}
+
+func TestStampedUsageRecordFieldsMatchesStamper(t *testing.T) {
+	rt := reflect.TypeOf(StampedUsageRecordFields{})
+	structKeys := make(map[string]struct{}, rt.NumField())
+	for i := 0; i < rt.NumField(); i++ {
+		tag := rt.Field(i).Tag.Get("json")
+		name := strings.Split(tag, ",")[0]
+		if name == "" || name == "-" {
+			t.Fatalf("StampedUsageRecordFields.%s has missing json tag", rt.Field(i).Name)
+		}
+		structKeys[name] = struct{}{}
+	}
+
+	if len(structKeys) != len(reservedUsageRecordKeys) {
+		t.Fatalf("StampedUsageRecordFields has %d keys, reservedUsageRecordKeys has %d", len(structKeys), len(reservedUsageRecordKeys))
+	}
+	for k := range reservedUsageRecordKeys {
+		if _, ok := structKeys[k]; !ok {
+			t.Errorf("reservedUsageRecordKeys contains %q missing from StampedUsageRecordFields", k)
+		}
+	}
+	for k := range structKeys {
+		if _, ok := reservedUsageRecordKeys[k]; !ok {
+			t.Errorf("StampedUsageRecordFields contains %q missing from reservedUsageRecordKeys", k)
+		}
+	}
+
+	billingUser := "user-1"
+	agentSlug := "agent-slug-1"
+	parentAgent := "parent-1"
+	launchID := "launch-1"
+	hcDigest := "sha256:hc"
+	tplDigest := "sha256:tpl"
+
+	stamped := map[string]any{}
+	StampUsageRecordMap(stamped, RunAttribution{
+		HubID:               "hub-1",
+		OriginHubID:         "hub-origin-1",
+		ProjectID:           "proj-1",
+		BillingUserID:       &billingUser,
+		AgentID:             "agent-1",
+		AgentSlug:           &agentSlug,
+		ParentAgentID:       &parentAgent,
+		RunID:               "run-1",
+		LaunchID:            &launchID,
+		HarnessConfig:       "claude",
+		HarnessConfigDigest: &hcDigest,
+		Template:            "default",
+		TemplateDigest:      &tplDigest,
+		LabelsPresent:       true,
+		Labels:              []LabelKV{{Key: "env", Value: "test"}},
+	}, 7, "0123456789abcdef0123456789", 42, "gs://b/h/trajectories/v1/atif/x.json")
+
+	if len(stamped) != len(structKeys) {
+		t.Fatalf("StampUsageRecordMap wrote %d keys, StampedUsageRecordFields has %d", len(stamped), len(structKeys))
+	}
+	for k := range stamped {
+		if _, ok := structKeys[k]; !ok {
+			t.Errorf("StampUsageRecordMap wrote key %q missing from StampedUsageRecordFields", k)
+		}
+	}
+	for k := range structKeys {
+		if _, ok := stamped[k]; !ok {
+			t.Errorf("StampedUsageRecordFields key %q not written by StampUsageRecordMap", k)
+		}
+	}
+
+	// Pin value types as well as key names: marshal the stamped map and strictly
+	// unmarshal into StampedUsageRecordFields with DisallowUnknownFields.
+	raw, err := json.Marshal(stamped)
+	if err != nil {
+		t.Fatalf("marshal stamped map: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var decoded StampedUsageRecordFields
+	if err := dec.Decode(&decoded); err != nil {
+		t.Fatalf("strict unmarshal stamped map into StampedUsageRecordFields: %v", err)
+	}
+	if decoded.HubID != "hub-1" || decoded.ReleaseSeq != 7 || decoded.RowOrdinal != 42 ||
+		decoded.BillingUserID == nil || *decoded.BillingUserID != billingUser ||
+		decoded.TrajectoryGCSURI == nil || *decoded.TrajectoryGCSURI != "gs://b/h/trajectories/v1/atif/x.json" ||
+		len(decoded.Labels) != 1 || decoded.Labels[0].Key != "env" || decoded.Labels[0].Value != "test" {
+		t.Fatalf("decoded StampedUsageRecordFields mismatch: %+v", decoded)
 	}
 }

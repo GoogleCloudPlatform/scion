@@ -244,7 +244,7 @@ variable "gomemlimit" {
 }
 
 variable "deletion_protection" {
-  description = "Whether to enable Cloud Run Job deletion protection."
+  description = "Whether to enable deletion protection on the Cloud Run Job and (when enable_warehouse = true) the BigQuery dataset (delete_contents_on_destroy = !var.deletion_protection) and raw tables. Recommend true for production warehouses."
   type        = bool
   default     = false
 }
@@ -280,7 +280,92 @@ variable "schedule_time_zone" {
 }
 
 variable "labels" {
-  description = "Optional labels applied to the Cloud Run Job."
+  description = "Optional labels applied to the Cloud Run Job and (when enable_warehouse = true) BigQuery dataset and raw tables."
   type        = map(string)
   default     = {}
+}
+
+# --- BigQuery warehouse & Data Transfer Service inputs ---
+
+variable "enable_warehouse" {
+  description = "Whether to provision the per-hub BigQuery dataset, raw ingestion tables, dedicated DTS service account, prefix-scoped GCS IAM, and hourly Cloud Storage transfers."
+  type        = bool
+  default     = false
+}
+
+variable "project_number" {
+  description = "Optional GCP project number used to construct the BigQuery Data Transfer Service agent identity (service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com). When null and enable_warehouse = true, looked up via data.google_project."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.project_number == null || can(regex("^[0-9]+$", var.project_number))
+    error_message = "project_number must be numeric when set."
+  }
+}
+
+variable "warehouse_dataset_id" {
+  description = "Optional override for the BigQuery dataset ID. Defaults to 'scion_analytics_<slug>_<hash6>'."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.warehouse_dataset_id == null ? true : (length(var.warehouse_dataset_id) >= 1 && length(var.warehouse_dataset_id) <= 1024 && can(regex("^[A-Za-z0-9_]+$", var.warehouse_dataset_id)))
+    error_message = "warehouse_dataset_id must be 1-1024 alphanumeric or underscore characters."
+  }
+}
+
+variable "warehouse_location" {
+  description = "BigQuery dataset and Data Transfer Service location (e.g. 'US', 'EU', or a GCP region compatible with var.bucket_name). Defaults to var.region."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.warehouse_location == null ? true : length(trimspace(var.warehouse_location)) > 0
+    error_message = "warehouse_location must be non-empty when set."
+  }
+}
+
+variable "warehouse_transfer_service_account_id" {
+  description = "Optional override for the dedicated BigQuery DTS transfer service account ID (6-30 chars). Defaults to a hub-scoped name."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.warehouse_transfer_service_account_id == null || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.warehouse_transfer_service_account_id))
+    error_message = "warehouse_transfer_service_account_id must be 6-30 lowercase letters, digits, or hyphens starting with a letter."
+  }
+}
+
+variable "warehouse_transfer_schedule" {
+  description = "BigQuery Data Transfer Service schedule expression for recurring GCS loads (defaults to 'every 1 hours'; GCP Cloud Storage transfer minimum interval is 15 minutes per https://docs.cloud.google.com/bigquery/docs/cloud-storage-transfer-overview)."
+  type        = string
+  default     = "every 1 hours"
+
+  validation {
+    condition     = length(trimspace(var.warehouse_transfer_schedule)) > 0
+    error_message = "warehouse_transfer_schedule must be non-empty."
+  }
+}
+
+variable "warehouse_default_table_expiration_ms" {
+  description = "Optional default table expiration in milliseconds for the BigQuery dataset (null = never expire)."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.warehouse_default_table_expiration_ms == null ? true : (var.warehouse_default_table_expiration_ms >= 3600000 && floor(var.warehouse_default_table_expiration_ms) == var.warehouse_default_table_expiration_ms)
+    error_message = "warehouse_default_table_expiration_ms must be null or an integer >= 3600000 (1 hour)."
+  }
+}
+
+variable "warehouse_raw_partition_expiration_ms" {
+  description = "Optional partition expiration in milliseconds for raw ingestion-time partitioned tables (null = never expire)."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.warehouse_raw_partition_expiration_ms == null ? true : (var.warehouse_raw_partition_expiration_ms >= 86400000 && floor(var.warehouse_raw_partition_expiration_ms) == var.warehouse_raw_partition_expiration_ms)
+    error_message = "warehouse_raw_partition_expiration_ms must be null or an integer >= 86400000 (1 day)."
+  }
 }

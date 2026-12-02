@@ -1,0 +1,218 @@
+[
+  {
+    "name": "schema_version",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "UsageExportRecordV1 schema version."
+  },
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "event_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Unique usage event identifier within the hub."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion run identifier."
+  },
+  {
+    "name": "project_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion project identifier."
+  },
+  {
+    "name": "agent_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion agent identifier."
+  },
+  {
+    "name": "billing_user_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Billing user identifier."
+  },
+  {
+    "name": "broker_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Runtime broker identifier."
+  },
+  {
+    "name": "harness",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Harness identifier."
+  },
+  {
+    "name": "model",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Model identifier."
+  },
+  {
+    "name": "model_source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Provenance of the model field."
+  },
+  {
+    "name": "usage_source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Usage collector source identifier."
+  },
+  {
+    "name": "source_kind",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Kind of usage source."
+  },
+  {
+    "name": "source_identity",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Identity of the usage source."
+  },
+  {
+    "name": "native_request_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hashed harness-native request identifier."
+  },
+  {
+    "name": "session_id_hash",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hashed harness-native session identifier."
+  },
+  {
+    "name": "status",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Call outcome status."
+  },
+  {
+    "name": "calls",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Number of API calls represented by this event."
+  },
+  {
+    "name": "input",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Non-cached input token count."
+  },
+  {
+    "name": "output",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Output token count."
+  },
+  {
+    "name": "cache_read",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Cache-read input token count."
+  },
+  {
+    "name": "cache_write",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Default/5m cache-write input token count."
+  },
+  {
+    "name": "cache_write_1h",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "1-hour TTL cache-write input token count."
+  },
+  {
+    "name": "reasoning",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Reasoning/thinking token count."
+  },
+  {
+    "name": "token_status",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Token accounting completeness status."
+  },
+  {
+    "name": "malformed_fields",
+    "type": "STRING",
+    "mode": "REPEATED",
+    "description": "Names of malformed fields observed on ingest."
+  },
+  {
+    "name": "reported_cost_micros",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Provider-reported cost in micro-units of reported_cost_currency."
+  },
+  {
+    "name": "reported_cost_currency",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "ISO currency code for reported_cost_micros."
+  },
+  {
+    "name": "reported_cost_source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Provenance of the provider-reported cost."
+  },
+  {
+    "name": "event_ts",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "RFC3339Nano UTC timestamp when the usage event occurred (stored as STRING in raw; parsed in curated)."
+  },
+  {
+    "name": "received_at",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "RFC3339Nano UTC timestamp when the Hub received the usage event (stored as STRING in raw; parsed in curated)."
+  },
+  {
+    "name": "producer_epoch",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Producer epoch identifier."
+  },
+  {
+    "name": "producer_seq",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Monotonic sequence number within producer_epoch."
+  },
+  {
+    "name": "anomalous",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether the usage event was flagged anomalous."
+  },
+  {
+    "name": "charged_group_ids",
+    "type": "STRING",
+    "mode": "REPEATED",
+    "description": "Group IDs charged for this usage event."
+  },
+  {
+    "name": "relocated_from_hub_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Original hub ID if the project was relocated."
+  }
+]
