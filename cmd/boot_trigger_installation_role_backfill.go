@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
@@ -37,7 +38,7 @@ func runTriggerInstallationRoleBackfill(ctx context.Context, s store.Store, srv 
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("Trigger installation agentRole backfill: recovered from panic; will retry next boot",
-					"panic", r)
+					"panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 

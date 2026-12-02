@@ -733,7 +733,7 @@ func (d *Drainer) handleRow(ctx context.Context, row store.DurableQueueRow, clai
 func (d *Drainer) invokeHandler(ctx context.Context, item Item, lease Lease) (res Result) {
 	defer func() {
 		if r := recover(); r != nil {
-			d.cfg.Logger.Error("durable queue handler panicked", "kind", d.cfg.Kind, "seq", item.Seq, "panic", r)
+			d.cfg.Logger.Error("durable queue handler panicked", "kind", d.cfg.Kind, "seq", item.Seq, "panic_type", fmt.Sprintf("%T", r))
 			res = Result{
 				Permanent: true,
 				Err:       errors.New("durablequeue: handler panic"),
@@ -852,7 +852,7 @@ func (d *Drainer) invokeOnDrop(ctx context.Context, dropped []Item, reason strin
 	defer func() {
 		if r := recover(); r != nil {
 			d.cfg.Logger.Error("durable queue OnDrop callback panicked",
-				"kind", d.cfg.Kind, "reason", reason, "count", len(dropped), "panic", r)
+				"kind", d.cfg.Kind, "reason", reason, "count", len(dropped), "panic_type", fmt.Sprintf("%T", r))
 		}
 	}()
 	d.cfg.OnDrop(ctx, dropped, reason)

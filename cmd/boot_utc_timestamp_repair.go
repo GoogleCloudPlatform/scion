@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -107,7 +108,7 @@ func repairUnreadableTimestamps(ctx context.Context, s timestampRepairDB) (res u
 	const label = "UTC timestamp repair"
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error(label+": recovered from panic; repair did not complete, will retry next boot", "panic", r)
+			slog.Error(label+": recovered from panic; repair did not complete, will retry next boot", "panic_type", fmt.Sprintf("%T", r))
 			// Keep the snapshot taken before the panic, and mark the state
 			// as unknown so start-up leaves the timestamp-repair snapshots
 			// in place on this boot.

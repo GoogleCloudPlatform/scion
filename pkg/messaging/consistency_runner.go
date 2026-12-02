@@ -16,6 +16,7 @@ package messaging
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -132,7 +133,7 @@ func (r *ConsistencyRunner) Go(in ConsistencyInput, fn func(ctx context.Context,
 		defer func() {
 			if p := recover(); p != nil {
 				in.Log.Error("conversation consistency check panicked; skipped",
-					"message_id", in.MessageID, "panic", p)
+					"message_id", in.MessageID, "panic_type", fmt.Sprintf("%T", p))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
