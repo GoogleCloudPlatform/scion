@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"container/list"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,6 +28,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -36,6 +38,7 @@ import (
 type LocalStorage struct {
 	config   Config
 	basePath string
+	dirCache listDirCache
 }
 
 // NewLocal creates a new local filesystem storage client.
@@ -119,9 +122,11 @@ func (s *LocalStorage) Upload(ctx context.Context, objectPath string, reader io.
 	fullPath := s.fullPath(objectPath)
 
 	// Ensure parent directory exists
-	if err := mkdirAllSynced(filepath.Dir(fullPath)); err != nil {
+	parentDir := filepath.Dir(fullPath)
+	if err := mkdirAllSynced(parentDir); err != nil {
 		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
+	defer s.dirCache.invalidateAncestors(parentDir, s.basePath)
 
 	// Write to a temporary file beside the target and move it into place once
 	// complete, so a reader never sees a partial file and a failed or
@@ -201,6 +206,7 @@ func (s *LocalStorage) Delete(ctx context.Context, objectPath string) error {
 		}
 		return fmt.Errorf("failed to delete file: %w", err)
 	}
+	s.dirCache.invalidate(filepath.Dir(fullPath))
 
 	return nil
 }
@@ -217,9 +223,14 @@ func (s *LocalStorage) DeletePrefix(ctx context.Context, prefix string) error {
 	if err := os.RemoveAll(prefixPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to delete prefix: %w", err)
 	}
+	s.dirCache.invalidateTree(prefixPath)
 
 	return nil
 }
+
+// listDirStat stats a directory for LocalStorage.List cache revalidation;
+// tests may wrap it to observe stat calls.
+var listDirStat = os.Stat
 
 // listReadDir reads directory entries for LocalStorage.List; tests may wrap it
 // to observe directory scan counts.
@@ -229,17 +240,200 @@ var listReadDir = os.ReadDir
 // it to observe stat counts.
 var listEntryInfo = func(e os.DirEntry) (os.FileInfo, error) { return e.Info() }
 
+const (
+	// Default bounds for LocalStorage's sorted directory listing cache.
+	// A bounded LRU keeps memory fixed in long-lived Hub processes while
+	// holding the active directory stack across paginated List calls.
+	defaultListCacheMaxDirs    = 256
+	defaultListCacheMaxEntries = 100_000
+)
+
 type listDirEntry struct {
 	entry   os.DirEntry
 	sortKey string // entry.Name() + "/" for directories, entry.Name() for files
 	isDir   bool
 }
 
+type cachedListDir struct {
+	path    string
+	info    os.FileInfo
+	modTime time.Time
+	size    int64
+	entries []listDirEntry // immutable once stored
+}
+
+// listDirCache is a thread-safe bounded LRU cache of sorted directory listings
+// revalidated against directory os.FileInfo (ModTime, Size, and SameFile).
+// A generation counter incremented on every invalidation prevents concurrent
+// ReadDir fills from re-inserting pre-mutation snapshots.
+type listDirCache struct {
+	mu           sync.Mutex
+	maxDirs      int
+	maxEntries   int
+	totalEntries int
+	gen          uint64
+	order        *list.List // front = MRU, back = LRU; Value is *cachedListDir
+	byPath       map[string]*list.Element
+}
+
+func (c *listDirCache) initLocked() {
+	if c.byPath == nil {
+		c.byPath = make(map[string]*list.Element)
+		c.order = list.New()
+		if c.maxDirs <= 0 {
+			c.maxDirs = defaultListCacheMaxDirs
+		}
+		if c.maxEntries <= 0 {
+			c.maxEntries = defaultListCacheMaxEntries
+		}
+	}
+}
+
+func (c *listDirCache) removeElemLocked(elem *list.Element) {
+	item := elem.Value.(*cachedListDir)
+	delete(c.byPath, item.path)
+	c.order.Remove(elem)
+	c.totalEntries -= len(item.entries)
+}
+
+func (c *listDirCache) generation() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
+func (c *listDirCache) get(path string, info os.FileInfo) ([]listDirEntry, uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byPath == nil {
+		return nil, c.gen, false
+	}
+	elem, ok := c.byPath[path]
+	if !ok {
+		return nil, c.gen, false
+	}
+	cached := elem.Value.(*cachedListDir)
+	if !cached.modTime.Equal(info.ModTime()) || cached.size != info.Size() || !os.SameFile(cached.info, info) {
+		c.removeElemLocked(elem)
+		return nil, c.gen, false
+	}
+	c.order.MoveToFront(elem)
+	return cached.entries, c.gen, true
+}
+
+func (c *listDirCache) putIfCurrent(path string, info os.FileInfo, entries []listDirEntry, expectedGen uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != expectedGen {
+		return
+	}
+	c.initLocked()
+
+	if len(entries) > c.maxEntries {
+		if elem, ok := c.byPath[path]; ok {
+			c.removeElemLocked(elem)
+		}
+		return
+	}
+
+	if elem, ok := c.byPath[path]; ok {
+		old := elem.Value.(*cachedListDir)
+		c.totalEntries -= len(old.entries)
+		old.info = info
+		old.modTime = info.ModTime()
+		old.size = info.Size()
+		old.entries = entries
+		c.totalEntries += len(entries)
+		c.order.MoveToFront(elem)
+	} else {
+		item := &cachedListDir{
+			path:    path,
+			info:    info,
+			modTime: info.ModTime(),
+			size:    info.Size(),
+			entries: entries,
+		}
+		elem := c.order.PushFront(item)
+		c.byPath[path] = elem
+		c.totalEntries += len(entries)
+	}
+
+	for (len(c.byPath) > c.maxDirs || c.totalEntries > c.maxEntries) && c.order.Len() > 1 {
+		c.removeElemLocked(c.order.Back())
+	}
+}
+
+func (c *listDirCache) invalidate(path string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	if c.byPath == nil {
+		return
+	}
+	if elem, ok := c.byPath[filepath.Clean(path)]; ok {
+		c.removeElemLocked(elem)
+	}
+}
+
+func (c *listDirCache) invalidateAncestors(dir, stopAt string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	if c.byPath == nil {
+		return
+	}
+	cur := filepath.Clean(dir)
+	stop := filepath.Clean(stopAt)
+	for {
+		if elem, ok := c.byPath[cur]; ok {
+			c.removeElemLocked(elem)
+		}
+		if cur == stop {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+}
+
+func (c *listDirCache) invalidateTree(prefixPath string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	if c.byPath == nil {
+		return
+	}
+	clean := filepath.Clean(prefixPath)
+	if elem, ok := c.byPath[filepath.Dir(clean)]; ok {
+		c.removeElemLocked(elem)
+	}
+	prefixWithSep := clean + string(filepath.Separator)
+	for p, elem := range c.byPath {
+		if p == clean || strings.HasPrefix(p, prefixWithSep) {
+			c.removeElemLocked(elem)
+		}
+	}
+}
+
+func (c *listDirCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	c.byPath = nil
+	c.order = nil
+	c.totalEntries = 0
+}
+
 type listDirFrame struct {
-	fsPath  string
-	relPref string // slash-separated path relative to basePath, "" or ending with "/"
-	entries []listDirEntry
-	idx     int
+	fsPath   string
+	relPref  string // slash-separated path relative to basePath, "" or ending with "/"
+	entries  []listDirEntry
+	idx      int
+	dirInfo  os.FileInfo
+	cacheGen uint64
 }
 
 // listSeekKey returns the first-segment lower bound within a directory at
@@ -264,49 +458,77 @@ func listSeekKey(relPref, normPrefix, startOffset string) string {
 	return seek
 }
 
-// readListDirFrame reads fsPath, sorts its entries in strict UTF-8 full-path
+// readListDirFrame returns a sorted frame for fsPath in strict UTF-8 full-path
 // order (appending "/" to directory names so e.g. "x-y/" and "x.jsonl/" sort
-// before "x/"), and positions idx at the first entry that can match normPrefix
-// and startOffset. Returns ok=false if the directory does not exist or has no
+// before "x/"), positioned at the first entry that can match normPrefix and
+// startOffset. Revalidates cached sorted listings via os.Stat before reading
+// the directory. Returns ok=false if the directory does not exist or has no
 // entries at or after the seek position.
-func readListDirFrame(fsPath, relPref, normPrefix, startOffset string) (listDirFrame, bool, error) {
-	raw, err := listReadDir(fsPath)
-	if err != nil {
-		if os.IsNotExist(err) {
+func (s *LocalStorage) readListDirFrame(fsPath, relPref, normPrefix, startOffset string) (listDirFrame, bool, error) {
+	cleanPath := filepath.Clean(fsPath)
+	dirInfo, statErr := listDirStat(cleanPath)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			s.dirCache.invalidate(cleanPath)
 			return listDirFrame{}, false, nil
 		}
-		return listDirFrame{}, false, err
+		return listDirFrame{}, false, statErr
 	}
 
-	entries := make([]listDirEntry, 0, len(raw))
-	for _, de := range raw {
-		isDir := de.IsDir()
-		name := de.Name()
-		// Skip temporary files of uploads in progress (or stranded by a crash).
-		if !isDir && strings.HasPrefix(name, UploadTempPrefix) {
-			continue
+	var (
+		entries  []listDirEntry
+		cacheGen uint64
+		hit      bool
+	)
+	if dirInfo.IsDir() {
+		entries, cacheGen, hit = s.dirCache.get(cleanPath, dirInfo)
+	}
+
+	if !hit {
+		cacheGen = s.dirCache.generation()
+		raw, err := listReadDir(cleanPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				s.dirCache.invalidate(cleanPath)
+				return listDirFrame{}, false, nil
+			}
+			return listDirFrame{}, false, err
 		}
-		sk := name
-		if isDir {
-			sk = name + "/"
+
+		entries = make([]listDirEntry, 0, len(raw))
+		for _, de := range raw {
+			isDir := de.IsDir()
+			name := de.Name()
+			// Skip temporary files of uploads in progress (or stranded by a crash).
+			if !isDir && strings.HasPrefix(name, UploadTempPrefix) {
+				continue
+			}
+			sk := name
+			if isDir {
+				sk = name + "/"
+			}
+			entries = append(entries, listDirEntry{
+				entry:   de,
+				sortKey: sk,
+				isDir:   isDir,
+			})
 		}
-		entries = append(entries, listDirEntry{
-			entry:   de,
-			sortKey: sk,
-			isDir:   isDir,
+		if len(entries) == 0 {
+			return listDirFrame{}, false, nil
+		}
+
+		// Sort by sortKey so directory subtrees are visited in strict UTF-8
+		// lexicographic full-path order (GCS order). Because no entry name contains
+		// "/", sortKey(a) < sortKey(b) guarantees every key under a sorts strictly
+		// before every key under b.
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].sortKey < entries[j].sortKey
 		})
-	}
-	if len(entries) == 0 {
-		return listDirFrame{}, false, nil
-	}
 
-	// Sort by sortKey so directory subtrees are visited in strict UTF-8
-	// lexicographic full-path order (GCS order). Because no entry name contains
-	// "/", sortKey(a) < sortKey(b) guarantees every key under a sorts strictly
-	// before every key under b.
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].sortKey < entries[j].sortKey
-	})
+		if dirInfo.IsDir() {
+			s.dirCache.putIfCurrent(cleanPath, dirInfo, entries, cacheGen)
+		}
+	}
 
 	idx := 0
 	if seek := listSeekKey(relPref, normPrefix, startOffset); seek != "" {
@@ -319,16 +541,39 @@ func readListDirFrame(fsPath, relPref, normPrefix, startOffset string) (listDirF
 	}
 
 	return listDirFrame{
-		fsPath:  fsPath,
-		relPref: relPref,
-		entries: entries,
-		idx:     idx,
+		fsPath:   cleanPath,
+		relPref:  relPref,
+		entries:  entries,
+		idx:      idx,
+		dirInfo:  dirInfo,
+		cacheGen: cacheGen,
 	}, true, nil
+}
+
+// pinListStack ensures all directories remaining on the active walk stack stay
+// at the MRU end of dirCache when returning a partial page, even if the page
+// traversed more exhausted child directories than maxDirs.
+func (s *LocalStorage) pinListStack(stack []listDirFrame) {
+	for i := range stack {
+		f := &stack[i]
+		if f.dirInfo != nil && f.dirInfo.IsDir() && len(f.entries) > 0 {
+			s.dirCache.putIfCurrent(f.fsPath, f.dirInfo, f.entries, f.cacheGen)
+		}
+	}
 }
 
 // List lists objects matching the given options in true UTF-8 lexicographic
 // full-path order (matching GCS), seeking directly to StartOffset and stopping
 // as soon as MaxResults+1 matching entries are found.
+//
+// Sorted directory listings are cached in a bounded LRU on LocalStorage so
+// paginated walks over wide directories remain O(N log N) overall (O(log W + page)
+// per subsequent page) rather than re-reading and re-sorting each directory on
+// every page. Cached entries are invalidated immediately on LocalStorage writes
+// (Upload, Delete, DeletePrefix, Copy, Compose) and revalidated against
+// os.Stat (ModTime, Size, and SameFile) on every access. External filesystem
+// mutations that complete within the same coarse directory mtime tick without
+// changing directory size or inode may not be observed until mtime advances.
 func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult, error) {
 	normPrefix := strings.TrimPrefix(opts.Prefix, "/")
 	walkRoot := s.basePath
@@ -355,7 +600,7 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 		}
 	}
 
-	rootFrame, ok, err := readListDirFrame(walkRoot, rootRelPref, normPrefix, opts.StartOffset)
+	rootFrame, ok, err := s.readListDirFrame(walkRoot, rootRelPref, normPrefix, opts.StartOffset)
 	if err != nil {
 		if walkRoot != s.basePath {
 			if info, statErr := os.Stat(walkRoot); statErr == nil && !info.IsDir() {
@@ -411,6 +656,7 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 					}
 					if opts.MaxResults > 0 && count >= opts.MaxResults {
 						result.NextOffset = fullKey
+						s.pinListStack(stack)
 						return result, nil
 					}
 					result.Prefixes = append(result.Prefixes, fullKey)
@@ -421,7 +667,7 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 			}
 
 			childPath := filepath.Join(top.fsPath, item.entry.Name())
-			frame, childOK, err := readListDirFrame(childPath, fullKey, normPrefix, opts.StartOffset)
+			frame, childOK, err := s.readListDirFrame(childPath, fullKey, normPrefix, opts.StartOffset)
 			if err != nil {
 				return nil, fmt.Errorf("failed to list objects: %w", err)
 			}
@@ -440,6 +686,7 @@ func (s *LocalStorage) List(ctx context.Context, opts ListOptions) (*ListResult,
 
 		if opts.MaxResults > 0 && count >= opts.MaxResults {
 			result.NextOffset = fullKey
+			s.pinListStack(stack)
 			return result, nil
 		}
 
@@ -526,9 +773,11 @@ func (s *LocalStorage) Copy(ctx context.Context, srcPath, dstPath string) (*Obje
 	defer func() { _ = src.Close() }()
 
 	// Ensure destination directory exists
-	if err := mkdirAllSynced(filepath.Dir(dstFullPath)); err != nil {
+	dstDir := filepath.Dir(dstFullPath)
+	if err := mkdirAllSynced(dstDir); err != nil {
 		return nil, fmt.Errorf("failed to create destination directory: %w", err)
 	}
+	defer s.dirCache.invalidateAncestors(dstDir, s.basePath)
 
 	// Copy through a temporary file and rename it over the destination.
 	size, info, err := writeFileAtomic(dstFullPath, src)
@@ -568,6 +817,7 @@ func (s *LocalStorage) Compose(ctx context.Context, dst string, srcs []string, o
 	if err := mkdirAllSynced(dir); err != nil {
 		return nil, fmt.Errorf("failed to create destination directory: %w", err)
 	}
+	defer s.dirCache.invalidateAncestors(dir, s.basePath)
 
 	tmp, tmpName, err := createTemp(dir, UploadTempPrefix+filepath.Base(dstFullPath)+"-")
 	if err != nil {
@@ -665,7 +915,7 @@ func copyFileToWriter(ctx context.Context, path string, w io.Writer, buf []byte)
 
 // Close releases any resources held by the storage client.
 func (s *LocalStorage) Close() error {
-	// Nothing to close for local storage
+	s.dirCache.clear()
 	return nil
 }
 
