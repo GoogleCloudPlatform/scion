@@ -2623,6 +2623,7 @@ export class ScionPageAdminServerConfig extends LitElement {
   }
 
   override updated(changedProperties: PropertyValues): void {
+    super.updated(changedProperties);
     if (changedProperties.has('pageData')) {
       void this.refreshAdminStatus();
     }

@@ -3451,6 +3451,38 @@ describe('scion-page-admin-server-config', () => {
       await element.updateComplete;
       expect(experimentsEl.active).toBe(false);
     });
+
+    it('resets activeTab to general and restores the actions bar if Experiments permission is lost', async () => {
+      element = await createComponent(
+        createFetchHandler(makeBaseConfig(), { adminStatusResponse: SUPER_ADMIN_STATUS }),
+        TEST_PAGE_DATA
+      );
+
+      showTab(element, 'experiments');
+      await element.updateComplete;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((element as any).activeTab).toBe('experiments');
+      expect(topLevelActions(element)).toBeNull();
+
+      clearAdminStatus();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(createFetchHandler(makeBaseConfig(), { adminStatusResponse: HUB_ADMIN_STATUS }))
+      );
+      (element as InstanceType<typeof ScionPageAdminServerConfig>).pageData = {
+        ...TEST_PAGE_DATA,
+        user: { id: 'u-hub-admin', email: 'hub@example.com', name: 'Hub Admin', role: 'member' },
+      };
+
+      await vi.waitFor(() => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        expect((element as any).activeTab).toBe('general');
+      });
+      await element.updateComplete;
+
+      expect(query(element, 'sl-tab[panel="experiments"]')).toBeNull();
+      expect(topLevelActions(element)).not.toBeNull();
+    });
   });
 
   describe('safe_to_evict on runtimes and profiles', () => {
