@@ -1,6 +1,8 @@
 package pricing
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"reflect"
 	"regexp"
@@ -80,8 +82,12 @@ func TestDefaultSnapshots_Invariants(t *testing.T) {
 		if !strings.Contains(snap.Source.Attribution, wantCopyright) || !strings.Contains(snap.Source.Attribution, "MIT") {
 			t.Errorf("snapshot %s source.attribution %q must contain %q and MIT", entry.Filename, snap.Source.Attribution, wantCopyright)
 		}
-		if !reflect.DeepEqual(snap.Normalization, defNorm) {
-			t.Errorf("snapshot %s normalization %+v != DefaultNormalizationRules() %+v", entry.Filename, snap.Normalization, defNorm)
+		// Per-snapshot normalization is validated standalone by snap.Validate();
+		// equality to the current DefaultNormalizationRules() is enforced only
+		// on the latest snapshot so future default additions never require
+		// editing older immutable snapshots.
+		if idx == len(entries)-1 && !reflect.DeepEqual(snap.Normalization, defNorm) {
+			t.Errorf("latest snapshot %s normalization %+v != DefaultNormalizationRules() %+v", entry.Filename, snap.Normalization, defNorm)
 		}
 
 		models := make(map[string]bool, len(snap.Prices))
@@ -277,5 +283,64 @@ func TestNewResolver_RejectsOverlappingOverrides(t *testing.T) {
 	}
 	if _, err := NewResolver(testSnapshots(), WithOverrides(overrides)); err == nil {
 		t.Fatal("expected NewResolver to reject overlapping override effective ranges")
+	}
+}
+
+func TestSnapshots_SHA256SUMSManifest(t *testing.T) {
+	entries, err := DefaultSnapshotEntries()
+	if err != nil {
+		t.Fatalf("DefaultSnapshotEntries: %v", err)
+	}
+	raw, err := os.ReadFile("snapshots/SHA256SUMS")
+	if err != nil {
+		t.Fatalf("read snapshots/SHA256SUMS: %v", err)
+	}
+
+	var manifestLines []struct {
+		sum  string
+		name string
+	}
+	for i, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "  ", 2)
+		if len(parts) != 2 {
+			t.Fatalf("SHA256SUMS line %d invalid format: %q", i+1, line)
+		}
+		manifestLines = append(manifestLines, struct {
+			sum  string
+			name string
+		}{sum: parts[0], name: parts[1]})
+	}
+
+	if len(manifestLines) != len(entries) {
+		t.Fatalf("SHA256SUMS has %d entries, want %d matching embedded snapshots", len(manifestLines), len(entries))
+	}
+	for i, entry := range entries {
+		m := manifestLines[i]
+		if m.name != entry.Filename {
+			t.Errorf("SHA256SUMS[%d] filename = %q, want %q", i, m.name, entry.Filename)
+		}
+		actual := sha256.Sum256(entry.RawJSON)
+		actualHex := hex.EncodeToString(actual[:])
+		if m.sum != actualHex {
+			t.Errorf("SHA256SUMS[%d] (%s) = %s, want %s (snapshot modified without updating manifest)",
+				i, entry.Filename, m.sum, actualHex)
+		}
+	}
+}
+
+func TestNewResolver_RejectsUnsortedOrEqualDateSnapshots(t *testing.T) {
+	snaps := testSnapshots() // [2026-01-01, 2026-06-01]
+
+	// Out-of-order (descending) slice must be rejected.
+	if _, err := NewResolver([]*Snapshot{snaps[1], snaps[0]}); err == nil || !strings.Contains(err.Error(), "strictly increasing") {
+		t.Fatalf("expected strictly increasing error for unsorted snapshots, got %v", err)
+	}
+
+	// Equal-date duplicate slice must be rejected.
+	if _, err := NewResolver([]*Snapshot{snaps[0], snaps[0]}); err == nil || !strings.Contains(err.Error(), "strictly increasing") {
+		t.Fatalf("expected strictly increasing error for equal-date snapshots, got %v", err)
 	}
 }

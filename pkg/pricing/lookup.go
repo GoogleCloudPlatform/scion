@@ -58,10 +58,10 @@ type resolverConfig struct {
 	aliases   map[string]string
 }
 
-// WithOverrides adds operator override rows (typically Priority >= PriorityOverride)
-// on top of the immutable snapshot sequence. Unlike snapshot rows, operator
-// overrides carry their own explicit RFC3339 EffectiveFrom (and optional
-// EffectiveTo) bounds.
+// WithOverrides adds operator override rows on top of the immutable snapshot
+// sequence. Every override row must have Priority >= PriorityOverride (100),
+// a canonical lowercase ServiceTier (e.g. "default", "priority", "flex", not
+// "standard"), and explicit RFC3339 EffectiveFrom (and optional EffectiveTo).
 func WithOverrides(rows []PriceRow) ResolverOption {
 	return func(cfg *resolverConfig) {
 		cfg.overrides = append(cfg.overrides, rows...)

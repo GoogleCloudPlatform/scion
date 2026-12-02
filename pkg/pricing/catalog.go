@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 )
@@ -258,6 +257,13 @@ func validateOverrideRow(row PriceRow) (time.Time, *time.Time, error) {
 	if err := validatePriceRowFields(row); err != nil {
 		return time.Time{}, nil, err
 	}
+	if row.Priority < PriorityOverride {
+		return time.Time{}, nil, fmt.Errorf("override priority %d must be >= %d", row.Priority, PriorityOverride)
+	}
+	normTier := strings.ToLower(strings.TrimSpace(row.ServiceTier))
+	if row.ServiceTier != normTier || normTier == "standard" {
+		return time.Time{}, nil, fmt.Errorf("override service_tier %q must be canonical lowercase (use %q instead of %q)", row.ServiceTier, ServiceTierDefault, "standard")
+	}
 	from, err := time.Parse(time.RFC3339, row.EffectiveFrom)
 	if err != nil {
 		return time.Time{}, nil, fmt.Errorf("invalid effective_from %q: %w", row.EffectiveFrom, err)
@@ -406,15 +412,4 @@ func validateSnapshotSequence(snapshots []*Snapshot) error {
 		prevDateStr = s.EffectiveDate
 	}
 	return nil
-}
-
-// SortSnapshotsByDate returns a shallow-copied slice of snapshots sorted by
-// EffectiveDate ascending.
-func SortSnapshotsByDate(snapshots []*Snapshot) []*Snapshot {
-	out := make([]*Snapshot, len(snapshots))
-	copy(out, snapshots)
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].EffectiveDate < out[j].EffectiveDate
-	})
-	return out
 }

@@ -214,13 +214,34 @@ func TestWriteSnapshot_RefusesOverwriteAndOutOfOrderDates(t *testing.T) {
 		t.Fatalf("expected out-of-order date refusal, got %v", err)
 	}
 
-	// Strictly later date -> succeeds.
+	// Strictly later date -> succeeds and appends to SHA256SUMS.
 	sLater, err := Generate(raw, Options{CommitSHA: "3333333333333333333333333333333333333333", RetrievedAt: "2026-12-03"})
 	if err != nil {
 		t.Fatalf("Generate sLater: %v", err)
 	}
 	if _, err := WriteSnapshot(dir, sLater); err != nil {
 		t.Fatalf("WriteSnapshot sLater: %v", err)
+	}
+
+	manifestBytes, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err != nil {
+		t.Fatalf("read SHA256SUMS: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(manifestBytes)), "\n")
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], "  2026-12-02.json") || !strings.HasSuffix(lines[1], "  2026-12-03.json") {
+		t.Fatalf("unexpected SHA256SUMS contents:\n%s", string(manifestBytes))
+	}
+
+	// Tampering with an existing snapshot file causes the next WriteSnapshot to fail.
+	if err := os.WriteFile(filepath.Join(dir, "2026-12-02.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatalf("tamper 2026-12-02.json: %v", err)
+	}
+	sNext, err := Generate(raw, Options{CommitSHA: "4444444444444444444444444444444444444444", RetrievedAt: "2026-12-04"})
+	if err != nil {
+		t.Fatalf("Generate sNext: %v", err)
+	}
+	if _, err := WriteSnapshot(dir, sNext); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error after tampering, got %v", err)
 	}
 }
 

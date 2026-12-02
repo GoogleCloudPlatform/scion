@@ -711,6 +711,118 @@ func TestNewResolver_RejectsUnpriceableOverride(t *testing.T) {
 	}
 }
 
+func TestNewResolver_RejectsInvalidOverrides(t *testing.T) {
+	cases := []struct {
+		name string
+		row  PriceRow
+	}{
+		{
+			name: "priority below PriorityOverride",
+			row: PriceRow{
+				ModelKey:      "model-a",
+				Provider:      "anthropic",
+				ServiceTier:   ServiceTierDefault,
+				EffectiveFrom: "2026-01-01T00:00:00Z",
+				InputPer1M:    "1",
+				OutputPer1M:   "2",
+				PricingSource: PricingSourceOverride,
+				Priority:      50,
+			},
+		},
+		{
+			name: "non-lowercase service_tier",
+			row: PriceRow{
+				ModelKey:      "model-a",
+				Provider:      "anthropic",
+				ServiceTier:   "Priority",
+				EffectiveFrom: "2026-01-01T00:00:00Z",
+				InputPer1M:    "1",
+				OutputPer1M:   "2",
+				PricingSource: PricingSourceOverride,
+				Priority:      PriorityOverride,
+			},
+		},
+		{
+			name: "synonym service_tier standard",
+			row: PriceRow{
+				ModelKey:      "model-a",
+				Provider:      "anthropic",
+				ServiceTier:   "standard",
+				EffectiveFrom: "2026-01-01T00:00:00Z",
+				InputPer1M:    "1",
+				OutputPer1M:   "2",
+				PricingSource: PricingSourceOverride,
+				Priority:      PriorityOverride,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewResolver(testSnapshots(), WithOverrides([]PriceRow{tc.row})); err == nil {
+				t.Fatalf("expected NewResolver to reject invalid override (%s)", tc.name)
+			}
+		})
+	}
+}
+
+func TestResolver_OverrideCrossTierContextGuard(t *testing.T) {
+	// Overrides define default@0, default@200000, and priority@0 (no priority@200000).
+	overrides := []PriceRow{
+		{
+			ModelKey:                   "ov-tiered",
+			Provider:                   "openai",
+			ServiceTier:                ServiceTierDefault,
+			ContextTierThresholdTokens: 0,
+			EffectiveFrom:              "2026-01-01T00:00:00Z",
+			InputPer1M:                 "2",
+			OutputPer1M:                "10",
+			PricingSource:              PricingSourceOverride,
+			Priority:                   PriorityOverride,
+		},
+		{
+			ModelKey:                   "ov-tiered",
+			Provider:                   "openai",
+			ServiceTier:                ServiceTierDefault,
+			ContextTierThresholdTokens: 200000,
+			EffectiveFrom:              "2026-01-01T00:00:00Z",
+			InputPer1M:                 "4",
+			OutputPer1M:                "20",
+			PricingSource:              PricingSourceOverride,
+			Priority:                   PriorityOverride,
+		},
+		{
+			ModelKey:                   "ov-tiered",
+			Provider:                   "openai",
+			ServiceTier:                ServiceTierPriority,
+			ContextTierThresholdTokens: 0,
+			EffectiveFrom:              "2026-01-01T00:00:00Z",
+			InputPer1M:                 "5",
+			OutputPer1M:                "25",
+			PricingSource:              PricingSourceOverride,
+			Priority:                   PriorityOverride,
+		},
+	}
+
+	res, err := NewResolver(testSnapshots(), WithOverrides(overrides))
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	at := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+
+	// Priority at 300k context MUST NOT fall back to priority@0 -> not_found / unpriced.
+	ctx300k := int64(300_000)
+	if got := res.Lookup(LookupRequest{Model: "ov-tiered", ServiceTier: ServiceTierPriority, ContextInputTotal: &ctx300k, At: at}); got.Status != LookupStatusNotFound {
+		t.Fatalf("override priority@300k = %+v, want not_found", got)
+	}
+
+	// Priority at 100k context matches priority@0 cleanly.
+	ctx100k := int64(100_000)
+	if got := res.Lookup(LookupRequest{Model: "ov-tiered", ServiceTier: ServiceTierPriority, ContextInputTotal: &ctx100k, At: at}); got.Status != LookupStatusMatched || got.Row.InputPer1M != "5" {
+		t.Fatalf("override priority@100k = %+v, want matched input=5", got)
+	}
+}
+
 func TestResolver_MutantKillers_CacheRead1hExclusiveEndAndNegativeTokens(t *testing.T) {
 	closedEnd := "2026-06-01T00:00:00Z"
 	snap := &Snapshot{

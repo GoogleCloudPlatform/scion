@@ -2,6 +2,8 @@ package gen
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -468,7 +470,59 @@ func WriteSnapshot(dir string, snap *pricing.Snapshot) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("pricinggen: close %s: %w", outPath, err)
 	}
+
+	if err := appendSHA256Sums(dir, snap.EffectiveDate+".json", outBytes); err != nil {
+		return "", err
+	}
 	return outPath, nil
+}
+
+// appendSHA256Sums verifies any existing entries in <dir>/SHA256SUMS against
+// files on disk (enforcing append-only immutability) and appends the new
+// snapshot's SHA-256 line.
+func appendSHA256Sums(dir, filename string, content []byte) error {
+	manifestPath := filepath.Join(dir, "SHA256SUMS")
+	var existing []byte
+	if raw, err := os.ReadFile(manifestPath); err == nil {
+		existing = raw
+		for lineNum, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			parts := strings.SplitN(line, "  ", 2)
+			if len(parts) != 2 {
+				return fmt.Errorf("pricinggen: invalid SHA256SUMS line %d: %q", lineNum+1, line)
+			}
+			wantSum, name := parts[0], parts[1]
+			if name == filename {
+				return fmt.Errorf("pricinggen: SHA256SUMS already contains %q", filename)
+			}
+			fileBytes, readErr := os.ReadFile(filepath.Join(dir, name))
+			if readErr != nil {
+				return fmt.Errorf("pricinggen: SHA256SUMS references missing file %q: %w", name, readErr)
+			}
+			actualSum := sha256.Sum256(fileBytes)
+			if hex.EncodeToString(actualSum[:]) != wantSum {
+				return fmt.Errorf("pricinggen: existing snapshot %q checksum mismatch against SHA256SUMS", name)
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("pricinggen: read %s: %w", manifestPath, err)
+	}
+
+	sum := sha256.Sum256(content)
+	newLine := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), filename)
+
+	var buf bytes.Buffer
+	buf.Write(existing)
+	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+	buf.WriteString(newLine)
+	if err := os.WriteFile(manifestPath, buf.Bytes(), 0o644); err != nil {
+		return fmt.Errorf("pricinggen: write %s: %w", manifestPath, err)
+	}
+	return nil
 }
 
 func canonicalizeKey(rawKey, stripPrefix string) (canon string, hadPrefix, had1M bool) {
