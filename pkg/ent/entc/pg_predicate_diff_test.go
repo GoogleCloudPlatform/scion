@@ -35,30 +35,24 @@ func TestNormalizePostgresIndexPredicates(t *testing.T) {
 		return changes
 	}
 
-	makeSchema := func(table, index, pred string, unique bool, extraCols []string, extraAttrs ...atlasschema.Attr) *atlasschema.Schema {
+	makeSchema := func(table, index, pred string, unique bool, extraAttrs ...atlasschema.Attr) *atlasschema.Schema {
 		col := atlasschema.NewStringColumn("c1", "character varying")
-		cols := []*atlasschema.Column{col}
 		idx := atlasschema.NewIndex(index).SetUnique(unique).AddParts(atlasschema.NewColumnPart(col))
-		for _, name := range extraCols {
-			ec := atlasschema.NewStringColumn(name, "character varying")
-			cols = append(cols, ec)
-			idx.AddParts(atlasschema.NewColumnPart(ec))
-		}
 		if pred != "" {
 			idx.AddAttrs(&postgres.IndexPredicate{P: pred})
 		}
 		if len(extraAttrs) > 0 {
 			idx.AddAttrs(extraAttrs...)
 		}
-		tbl := atlasschema.NewTable(table).AddColumns(cols...).AddIndexes(idx)
+		tbl := atlasschema.NewTable(table).AddColumns(col).AddIndexes(idx)
 		return atlasschema.New("public").AddTables(tbl)
 	}
 
 	t.Run("exact_match_dropped_for_all_allowlisted_indexes", func(t *testing.T) {
 		for key, pair := range postgresNormalizedIndexPredicates {
 			t.Run(key.table+"/"+key.index, func(t *testing.T) {
-				current := makeSchema(key.table, key.index, pair.current, false, nil)
-				desired := makeSchema(key.table, key.index, pair.desired, false, nil)
+				current := makeSchema(key.table, key.index, pair.current, false)
+				desired := makeSchema(key.table, key.index, pair.desired, false)
 
 				changes := runDiff(t, current, desired)
 				assert.Empty(t, changes, "exact allowlist match must produce no schema changes")
@@ -97,8 +91,8 @@ func TestNormalizePostgresIndexPredicates(t *testing.T) {
 		}
 		for _, tc := range variants {
 			t.Run(tc.name, func(t *testing.T) {
-				current := makeSchema(convTable, convIndex, tc.cur, true, nil)
-				desired := makeSchema(convTable, convIndex, convDes, true, nil)
+				current := makeSchema(convTable, convIndex, tc.cur, true)
+				desired := makeSchema(convTable, convIndex, convDes, true)
 				changes := runDiff(t, current, desired)
 				assert.NotEmpty(t, changes, "current predicate differing by any byte must still plan")
 			})
@@ -118,8 +112,8 @@ func TestNormalizePostgresIndexPredicates(t *testing.T) {
 		}
 		for _, tc := range variants {
 			t.Run(tc.name, func(t *testing.T) {
-				current := makeSchema(convTable, convIndex, convCur, true, nil)
-				desired := makeSchema(convTable, convIndex, tc.des, true, nil)
+				current := makeSchema(convTable, convIndex, convCur, true)
+				desired := makeSchema(convTable, convIndex, tc.des, true)
 				changes := runDiff(t, current, desired)
 				assert.NotEmpty(t, changes, "desired predicate differing by any byte must still plan")
 			})
@@ -128,38 +122,63 @@ func TestNormalizePostgresIndexPredicates(t *testing.T) {
 
 	t.Run("unknown_index_is_planned", func(t *testing.T) {
 		// Same predicate strings as an allowlisted entry, but on an unknown index name.
-		current := makeSchema(convTable, "conversation_other_index", convCur, true, nil)
-		desired := makeSchema(convTable, "conversation_other_index", convDes, true, nil)
+		current := makeSchema(convTable, "conversation_other_index", convCur, true)
+		desired := makeSchema(convTable, "conversation_other_index", convDes, true)
 		changes := runDiff(t, current, desired)
 		assert.NotEmpty(t, changes, "unknown index name must not be suppressed")
 
 		// Same index name and predicates, but on a different table.
-		currentOtherTbl := makeSchema("other_table", convIndex, convCur, true, nil)
-		desiredOtherTbl := makeSchema("other_table", convIndex, convDes, true, nil)
+		currentOtherTbl := makeSchema("other_table", convIndex, convCur, true)
+		desiredOtherTbl := makeSchema("other_table", convIndex, convDes, true)
 		changesOtherTbl := runDiff(t, currentOtherTbl, desiredOtherTbl)
 		assert.NotEmpty(t, changesOtherTbl, "unknown table name must not be suppressed")
 	})
 
 	t.Run("non_predicate_change_on_allowlisted_index_is_planned", func(t *testing.T) {
 		t.Run("unique_changed", func(t *testing.T) {
-			current := makeSchema(convTable, convIndex, convCur, false, nil)
-			desired := makeSchema(convTable, convIndex, convDes, true, nil)
+			current := makeSchema(convTable, convIndex, convCur, false)
+			desired := makeSchema(convTable, convIndex, convDes, true)
 			changes := runDiff(t, current, desired)
 			assert.NotEmpty(t, changes, "Unique change on allowlisted index must still plan")
 		})
 
 		t.Run("index_type_changed", func(t *testing.T) {
-			current := makeSchema(convTable, convIndex, convCur, true, nil, &postgres.IndexType{T: "hash"})
-			desired := makeSchema(convTable, convIndex, convDes, true, nil, &postgres.IndexType{T: "btree"})
+			current := makeSchema(convTable, convIndex, convCur, true, &postgres.IndexType{T: "hash"})
+			desired := makeSchema(convTable, convIndex, convDes, true, &postgres.IndexType{T: "btree"})
 			changes := runDiff(t, current, desired)
 			assert.NotEmpty(t, changes, "IndexType change on allowlisted index must still plan")
 		})
 
 		t.Run("index_columns_changed", func(t *testing.T) {
-			current := makeSchema(convTable, convIndex, convCur, true, nil)
-			desired := makeSchema(convTable, convIndex, convDes, true, []string{"c2"})
+			// Both tables already have c1 and c2 (no AddColumn change), so the
+			// only schema difference is the index's column parts (c1 vs c1, c2).
+			c1Cur := atlasschema.NewStringColumn("c1", "character varying")
+			c2Cur := atlasschema.NewStringColumn("c2", "character varying")
+			curIdx := atlasschema.NewIndex(convIndex).SetUnique(true).
+				AddParts(atlasschema.NewColumnPart(c1Cur)).
+				AddAttrs(&postgres.IndexPredicate{P: convCur})
+			current := atlasschema.New("public").AddTables(
+				atlasschema.NewTable(convTable).AddColumns(c1Cur, c2Cur).AddIndexes(curIdx),
+			)
+
+			c1Des := atlasschema.NewStringColumn("c1", "character varying")
+			c2Des := atlasschema.NewStringColumn("c2", "character varying")
+			desIdx := atlasschema.NewIndex(convIndex).SetUnique(true).
+				AddParts(atlasschema.NewColumnPart(c1Des), atlasschema.NewColumnPart(c2Des)).
+				AddAttrs(&postgres.IndexPredicate{P: convDes})
+			desired := atlasschema.New("public").AddTables(
+				atlasschema.NewTable(convTable).AddColumns(c1Des, c2Des).AddIndexes(desIdx),
+			)
+
 			changes := runDiff(t, current, desired)
-			assert.NotEmpty(t, changes, "column parts change on allowlisted index must still plan")
+			require.Len(t, changes, 1)
+			mt, ok := changes[0].(*atlasschema.ModifyTable)
+			require.True(t, ok, "expected ModifyTable change, got %T", changes[0])
+			require.Len(t, mt.Changes, 1)
+			mi, ok := mt.Changes[0].(*atlasschema.ModifyIndex)
+			require.True(t, ok, "expected ModifyIndex change, got %T", mt.Changes[0])
+			assert.Equal(t, convIndex, mi.To.Name)
+			assert.True(t, mi.Change.Is(atlasschema.ChangeParts), "expected ChangeParts on ModifyIndex")
 		})
 	})
 }
