@@ -169,7 +169,8 @@ func TestAnalyticsExport_RetentionGuard_ExperimentOffVsOnAndFailure(t *testing.T
 		require.NotNil(t, exp)
 		oneBatchCfg := analyticsexport.Config{BatchSize: 2, LagWindow: 2 * time.Minute, TickInterval: 0, MaxBatchesPerTick: 1}
 		expRepFail := exp.RunTick(ctx, oneBatchCfg)
-		require.Len(t, expRepFail.Streams, 1)
+		require.GreaterOrEqual(t, len(expRepFail.Streams), 1)
+		require.Equal(t, analyticsexport.StreamUsageEvents, expRepFail.Streams[0].Stream)
 		require.Error(t, expRepFail.Streams[0].Err)
 
 		sw := srv.UsageRetentionSweeper()
@@ -315,8 +316,14 @@ func TestAnalyticsExport_StorageUnavailableRecordsFailureAndLag(t *testing.T) {
 				}
 			case analyticsexport.MetricLagSeconds:
 				g, ok := metricItem.Data.(metricdata.Gauge[float64])
-				if ok && len(g.DataPoints) > 0 && g.DataPoints[0].Value >= 290 {
-					sawLag = true
+				if !ok {
+					continue
+				}
+				for _, dp := range g.DataPoints {
+					streamAttr, hasStream := dp.Attributes.Value("stream")
+					if hasStream && streamAttr.AsString() == analyticsexport.StreamUsageEvents && dp.Value >= 290 {
+						sawLag = true
+					}
 				}
 			}
 		}
