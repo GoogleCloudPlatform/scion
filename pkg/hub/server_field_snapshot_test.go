@@ -68,16 +68,17 @@ func TestStartBackgroundServices_ConcurrentWithCleanupResources(t *testing.T) {
 		t.Fatal("StartBackgroundServices and CleanupResources did not both return (lock ordering)")
 	}
 
-	// If CleanupResources ran first, the scheduler started afterwards is
-	// still running; stop it so the test leaves nothing behind.
+	// If CleanupResources ran first, cleanupStarted prevented
+	// StartBackgroundServices from installing a scheduler (ptone/scion#3996),
+	// so sched is nil. If StartBackgroundServices installed one before the
+	// snapshot, CleanupResources already stopped it; Stop is idempotent.
 	cancel()
 	srv.mu.RLock()
 	sched := srv.scheduler
 	srv.mu.RUnlock()
-	if sched == nil {
-		t.Fatal("StartBackgroundServices did not set the scheduler")
+	if sched != nil {
+		sched.Stop()
 	}
-	sched.Stop()
 }
 
 // TestSetLocalImageChecker_ConcurrentWithGetImageManager covers the runtime
