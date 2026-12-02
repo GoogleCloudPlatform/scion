@@ -1020,3 +1020,110 @@ func TestPlan_AllowlistConfigFieldsAck(t *testing.T) {
 		t.Fatalf("expected zero acknowledgements for known-inert configs, got %+v", pInert.Acknowledgements)
 	}
 }
+
+func TestPlan_ImportSkillClosureOnDeselect(t *testing.T) {
+	var buf bytes.Buffer
+	_, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "skill-closure", Version: "1.0.0"},
+		Skills: []projectbundle.SkillEntry{
+			{
+				Slug:     "my-skill",
+				Name:     "my-skill",
+				Versions: []projectbundle.SkillVersionEntry{{Version: "1.0.0", Path: "skills/my-skill/1.0.0"}},
+			},
+		},
+		SkillInjections: []projectbundle.SkillInjectionEntry{
+			{URI: "skill://project/my-skill@1.0.0"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "skills/my-skill/1.0.0/SKILL.md", Data: []byte("# My Skill\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	plan, err := Plan(b, ImportRequest{
+		Selection: &Selection{Exclude: []string{"skill/my-skill"}},
+	}, TargetFacts{Hosted: true})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Skills) != 0 {
+		t.Fatalf("expected skill/my-skill to be omitted, got %+v", plan.Skills)
+	}
+	if len(plan.SkillInjections) != 0 {
+		t.Fatalf("expected skill://project/my-skill@1.0.0 injection to be dropped by closure, got %+v", plan.SkillInjections)
+	}
+	var sawWarning bool
+	for _, w := range plan.Warnings {
+		if strings.Contains(w, "skill/my-skill") && strings.Contains(w, "skill://project/my-skill@1.0.0") {
+			sawWarning = true
+		}
+	}
+	if !sawWarning {
+		t.Fatalf("expected closure warning mentioning skill/my-skill and injection URI, got %+v", plan.Warnings)
+	}
+}
+
+func TestPlan_WorkstationShadowWarningNonBlocking(t *testing.T) {
+	var buf bytes.Buffer
+	_, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "ws-shadow", Version: "1.0.0"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "default", Name: "default", Path: "templates/default"},
+		},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{
+			{Slug: "claude", Name: "claude", Path: "harness-configs/claude"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/default/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "harness-configs/claude/config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+	}, projectbundle.WorkstationLimits())
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.WorkstationLimits())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	plan, err := Plan(b, ImportRequest{}, TargetFacts{
+		Hosted:                   false,
+		GlobalTemplateSlugs:      map[string]bool{"default": true},
+		GlobalHarnessConfigSlugs: map[string]bool{"claude": true},
+	})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Conflicts) != 0 {
+		t.Fatalf("expected zero conflicts on workstation Hub for global shadow, got %+v", plan.Conflicts)
+	}
+	if len(plan.Violations) != 0 {
+		t.Fatalf("expected zero violations on workstation Hub for global shadow, got %+v", plan.Violations)
+	}
+	if len(plan.Templates) != 1 || len(plan.HarnessConfigs) != 1 {
+		t.Fatalf("expected both template and harness config to remain planned on workstation Hub, got tmpl=%d hc=%d", len(plan.Templates), len(plan.HarnessConfigs))
+	}
+	var sawTmplWarn, sawHCWarn bool
+	for _, w := range plan.Warnings {
+		if strings.Contains(w, "default") && strings.Contains(w, "shadow") {
+			sawTmplWarn = true
+		}
+		if strings.Contains(w, "claude") && strings.Contains(w, "shadow") {
+			sawHCWarn = true
+		}
+	}
+	if !sawTmplWarn || !sawHCWarn {
+		t.Fatalf("expected shadow warnings for both template and harness config, got %+v", plan.Warnings)
+	}
+}
