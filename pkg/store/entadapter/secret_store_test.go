@@ -552,6 +552,79 @@ func TestListProgenyEnvVarsEmptyAncestors(t *testing.T) {
 	assert.Nil(t, got)
 }
 
+// TestListProgenyEnvVarsNearestAncestorWins verifies that when multiple
+// ancestors define the same key, ListProgenyEnvVars orders rows by Key
+// ascending and then nearest ancestor first (highest index in the root-first
+// ancestorIDs slice), deterministically regardless of DB insertion order.
+func TestListProgenyEnvVarsNearestAncestorWins(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		insertNearestFirst bool
+	}{
+		{name: "root_inserted_first", insertNearestFirst: false},
+		{name: "nearest_inserted_first", insertNearestFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ss := newTestSecretStore(t)
+			ctx := context.Background()
+
+			rootAncestor := uuid.New().String()
+			nearAncestor := uuid.New().String()
+
+			rootVar := &store.EnvVar{
+				ID: uuid.New().String(), Key: "TZ", Value: "America/Los_Angeles",
+				Scope: store.ScopeUser, ScopeID: rootAncestor,
+				InjectionMode: store.InjectionModeAlways, AllowProgeny: true, CreatedBy: rootAncestor,
+			}
+			nearVar := &store.EnvVar{
+				ID: uuid.New().String(), Key: "TZ", Value: "Asia/Tokyo",
+				Scope: store.ScopeUser, ScopeID: nearAncestor,
+				InjectionMode: store.InjectionModeAlways, AllowProgeny: true, CreatedBy: nearAncestor,
+			}
+			otherKeyVar := &store.EnvVar{
+				ID: uuid.New().String(), Key: "AAA_FIRST", Value: "from-root",
+				Scope: store.ScopeUser, ScopeID: rootAncestor,
+				InjectionMode: store.InjectionModeAlways, AllowProgeny: true, CreatedBy: rootAncestor,
+			}
+
+			if tc.insertNearestFirst {
+				require.NoError(t, ss.CreateEnvVar(ctx, nearVar))
+				require.NoError(t, ss.CreateEnvVar(ctx, rootVar))
+			} else {
+				require.NoError(t, ss.CreateEnvVar(ctx, rootVar))
+				require.NoError(t, ss.CreateEnvVar(ctx, nearVar))
+			}
+			require.NoError(t, ss.CreateEnvVar(ctx, otherKeyVar))
+
+			// Ancestry is root-first: [rootAncestor, nearAncestor].
+			got, err := ss.ListProgenyEnvVars(ctx, []string{rootAncestor, nearAncestor})
+			require.NoError(t, err)
+			require.Len(t, got, 3)
+
+			// Primary sort: Key ascending.
+			assert.Equal(t, "AAA_FIRST", got[0].Key)
+			assert.Equal(t, "TZ", got[1].Key)
+			assert.Equal(t, "TZ", got[2].Key)
+
+			// Secondary sort for the same key: nearest ancestor first.
+			assert.Equal(t, nearAncestor, got[1].CreatedBy)
+			assert.Equal(t, "Asia/Tokyo", got[1].Value)
+			assert.Equal(t, rootAncestor, got[2].CreatedBy)
+			assert.Equal(t, "America/Los_Angeles", got[2].Value)
+
+			// Reversing the ancestry slice flips which ancestor is nearest.
+			rev, err := ss.ListProgenyEnvVars(ctx, []string{nearAncestor, rootAncestor})
+			require.NoError(t, err)
+			require.Len(t, rev, 3)
+			assert.Equal(t, "AAA_FIRST", rev[0].Key)
+			assert.Equal(t, rootAncestor, rev[1].CreatedBy)
+			assert.Equal(t, "America/Los_Angeles", rev[1].Value)
+			assert.Equal(t, nearAncestor, rev[2].CreatedBy)
+			assert.Equal(t, "Asia/Tokyo", rev[2].Value)
+		})
+	}
+}
+
 // =============================================================================
 // EnvVar tests
 // =============================================================================

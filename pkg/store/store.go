@@ -3153,7 +3153,11 @@ type EnvVarStore interface {
 	ListEnvVars(ctx context.Context, filter EnvVarFilter) ([]EnvVar, error)
 
 	// ListProgenyEnvVars returns user-scoped env vars with allowProgeny=true and
-	// injectionMode="always" whose createdBy is in the given set of ancestor IDs.
+	// injectionMode="always" whose createdBy is in the given ancestorIDs chain.
+	// ancestorIDs is expected in Agent.Ancestry order (root-first: [root, ..., parent]).
+	// Returned env vars are ordered by Key ascending and, for duplicate keys,
+	// nearest ancestor first (highest index in ancestorIDs) so first-match
+	// callers resolve the nearest ancestor deterministically.
 	ListProgenyEnvVars(ctx context.Context, ancestorIDs []string) ([]EnvVar, error)
 }
 
