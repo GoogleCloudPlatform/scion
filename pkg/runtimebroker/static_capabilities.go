@@ -98,6 +98,10 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 		// This broker resolves non-GitHub SCM skill refs directly via
 		// SCMSkillResolver for the listed providers (ptone/scion#1421).
 		SCMSkillProviders: SCMSkillProviders(),
+		// This broker honours captureHold on delete by running pre-delete
+		// trajectory harvest and returning 409 capture_pending while retaining
+		// files when unshipped capture remains (ptone/scion#10610).
+		CaptureHold: true,
 	}
 }
 
@@ -196,6 +200,7 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 	for _, p := range c.SCMSkillProviders {
 		names = append(names, SCMSkillProviderCapabilityPrefix+p)
 	}
+	add(c.CaptureHold, "captureHold")
 	return names
 }
 

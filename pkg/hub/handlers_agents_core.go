@@ -6724,6 +6724,18 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 		if !isManagedAgentRuntime(agent.Runtime) && !deleteSkipsBrokerCheck(agent) && !finalizing && !params.force && !s.checkBrokerAvailability(w, r, agent) {
 			return
 		}
+		// Tokenomics P6.2 rollout-skew guard (ptone/scion#10610): before
+		// claiming a non-forced delete that would send captureHold=true to a
+		// runtime broker, verify the broker advertises Capabilities.CaptureHold.
+		// An older broker ignores captureHold and deletes files without holding.
+		if !isManagedAgentRuntime(agent.Runtime) && !deleteSkipsBrokerCheck(agent) && !finalizing && !params.force && preRemovesFiles && s.shouldCaptureHold(ctx, agent, false) {
+			if err := s.checkBrokerCaptureHoldCapability(ctx, agent); err != nil {
+				if !writeRuntimeTargetRefusal(w, err) {
+					writeErrorFromErr(w, err, "")
+				}
+				return
+			}
+		}
 
 		plan, err := s.claimAgentDeletion(ctx, agent.ID, params)
 		if err != nil {

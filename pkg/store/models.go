@@ -1704,6 +1704,12 @@ type BrokerCapabilities struct {
 	// fallback (design §3.9.3, ptone/scion#1421). The Hub refuses to dispatch
 	// an SSH-remote project whose key would be sent to a broker lacking it.
 	GitSSHKey bool `json:"gitSshKey,omitempty"`
+	// CaptureHold indicates the broker honours the captureHold delete query
+	// parameter (api.CaptureHoldQueryParam) by running pre-delete trajectory
+	// harvest and returning 409 capture_pending while retaining agent files
+	// when unshipped capture remains (ptone/scion#10610). The Hub refuses
+	// non-forced captureHold deletes to a broker lacking it.
+	CaptureHold bool `json:"captureHold,omitempty"`
 	// NodeImageRegistry is the broker's SCION_IMAGE_REGISTRY: the node env
 	// layer the hub resolves this broker's dispatches with
 	// (ptone/scion#3916). It is a node configuration value, not a feature

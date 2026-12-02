@@ -45,6 +45,7 @@ const UNDECLARED_ALLOWED: readonly string[] = [
   'asyncLaunch',
   'asyncStart',
   'attachmentDelivery',
+  'captureHold',
   'changedFields',
   'clearedFields',
   'clearedResourceSubfields',

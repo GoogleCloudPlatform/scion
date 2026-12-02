@@ -225,6 +225,7 @@ func TestCustodyHold_EndToEnd(t *testing.T) {
 		Endpoint:      brokerHTTP.URL,
 		Status:        store.BrokerStatusOnline,
 		LastHeartbeat: time.Now().UTC(),
+		Capabilities:  &store.BrokerCapabilities{CaptureHold: true},
 	}))
 	require.NoError(t, st.CreateBrokerSecret(ctx, &store.BrokerSecret{
 		BrokerID:  brokerID,

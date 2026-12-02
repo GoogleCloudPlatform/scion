@@ -486,6 +486,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			GitSSHKey: true,
 			// Broker-direct multi-provider SCM skill resolution (ptone/scion#1421).
 			SCMSkillProviders: SCMSkillProviders(),
+			// Custody hold on captureHold deletes (ptone/scion#10610).
+			CaptureHold: true,
 		},
 		Profiles:         s.buildInfoProfiles(runtimeType),
 		WorkspaceStorage: s.workspaceStorageDescriptor(),

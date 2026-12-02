@@ -192,6 +192,7 @@ func storeBrokerCapabilities(c *hubclient.BrokerCapabilities) *store.BrokerCapab
 		HubGHCredentialRef:           c.HubGHCredentialRef,
 		GitSSHKey:                    c.GitSSHKey,
 		SCMSkillProviders:            append([]string(nil), c.SCMSkillProviders...),
+		CaptureHold:                  c.CaptureHold,
 		WITargetsV1:                  c.WITargetsV1,
 		NodeImageRegistry:            c.NodeImageRegistry,
 	}

@@ -624,6 +624,9 @@ func (s *Server) execDispatchDelete(ctx context.Context, d store.BrokerDispatch)
 			ctx = api.ContextWithForceDelete(ctx)
 		}
 		if args.CaptureHold {
+			if err := s.checkBrokerCaptureHoldCapability(ctx, agent); err != nil {
+				return "", err
+			}
 			ctx = withCaptureHold(ctx)
 		}
 	}
