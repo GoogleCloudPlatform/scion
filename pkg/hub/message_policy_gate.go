@@ -405,6 +405,7 @@ func (s *Server) initMessagePolicyGate() error {
 	if err != nil {
 		return err
 	}
+	ev.SetBatchReportObserver(s.recordRuleBatchReport)
 	s.messagePolicyGate.evaluator = ev
 	return nil
 }

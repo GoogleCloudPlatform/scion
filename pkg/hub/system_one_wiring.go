@@ -265,19 +265,24 @@ func (s *Server) rebuildSystemOneRuntimeLocked() {
 		s.systemOneExtraSecretNames = snapshotSystemOneExtraSecretNames(s.config, reg, logger)
 		s.systemOneExtraSecretNamesSnapshotted = true
 	}
+	if s.systemOneBatchReverts == nil {
+		s.systemOneBatchReverts = systemoneruntime.NewBatchRevertStore()
+	}
 	credSrc := &hubSystemOneCredentialSource{srv: s}
 	rt := systemoneruntime.New(
 		systemoneruntime.Config{
-			Registry:              reg,
-			Instances:             &hubSystemOneInstanceSource{srv: s},
-			ProjectAllowlist:      &hubSystemOneAllowlistSource{srv: s},
-			Credentials:           credSrc.APIKeyToken,
-			TokenSource:           credSrc.GoogleAccessToken,
-			AllowedSecretNames:    s.allowedSecretNamesFor,
-			MaxEvalTime:           resolveSystemOneMaxEvalTime(s.config),
-			MaxInFlightPerProject: resolveSystemOneMaxInFlightPerProject(s.config),
-			AdmissionWait:         resolveSystemOneAdmissionWait(s.config),
-			Logger:                logger,
+			Registry:                 reg,
+			Instances:                &hubSystemOneInstanceSource{srv: s},
+			ProjectAllowlist:         &hubSystemOneAllowlistSource{srv: s},
+			Credentials:              credSrc.APIKeyToken,
+			TokenSource:              credSrc.GoogleAccessToken,
+			AllowedSecretNames:       s.allowedSecretNamesFor,
+			MaxEvalTime:              resolveSystemOneMaxEvalTime(s.config),
+			MaxInFlightPerProject:    resolveSystemOneMaxInFlightPerProject(s.config),
+			AdmissionWait:            resolveSystemOneAdmissionWait(s.config),
+			Logger:                   logger,
+			BatchReverts:             s.systemOneBatchReverts,
+			OnBatchAttestationRevert: s.recordSystemOneBatchRevert,
 		},
 		s.systemOneRuntimeOpts...,
 	)

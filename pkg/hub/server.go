@@ -2890,6 +2890,8 @@ type Server struct {
 	systemOneEvalConcurrency       *systemOneEvalConcurrencyLimiter
 	systemOneEvalRefusalLogLimiter *keysRateLimiter
 	systemOneEvalMetrics           atomic.Pointer[OTelSystemOneEvaluateMetrics]
+	systemOneBatchReverts          *systemoneruntime.BatchRevertStore
+	systemOneBatchMetrics          atomic.Pointer[OTelSystemOneBatchMetrics]
 
 	// In-memory idempotency cache for chat message sends (#1055).
 	// Keyed by senderID:idempotencyKey with a 5-minute TTL.
