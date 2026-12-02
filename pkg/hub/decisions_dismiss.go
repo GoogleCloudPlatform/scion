@@ -210,6 +210,13 @@ func (s *Server) handleDecisionPromptDismiss(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	// R-B (ptone/scion#10465): rule-proposal cards cannot be dismissed independently
+	// of the proposal (which would orphan the pending proposal).
+	if _, isRP := isRuleProposalChatKey(chatKey); isRP {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"rule-proposal decision cards cannot be dismissed; reject or withdraw the proposal instead", nil)
+		return
+	}
 	// Enforce UAT project boundary on DM prompts (topics are checked inside
 	// authorizeChatSend via loadAuthorizedDecisionPrompt).
 	if token != nil && strings.HasPrefix(chatKey, "dm:") {

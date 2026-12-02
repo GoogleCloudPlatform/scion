@@ -478,6 +478,20 @@ func TestRuleProposalOracle_ClassifierKeepDirectProperty(t *testing.T) {
 			}
 		})
 	}
+
+	// O-4: non-CEL subject.dialect must NOT satisfy keep_direct (even when
+	// match rules are CEL and all actions are message-to-self).
+	t.Run("subject_dialect_non_cel_not_keep_direct", func(t *testing.T) {
+		selfAction := []TriggerActionSpec{{Type: store.TriggerActionMessage, AgentID: f.agentA.ID, Message: "self"}}
+		assert.True(t, f.srv.classifyTriggerKeepDirect(ctx, f.projectID, f.agentAAuth, nil, "", selfAction, nil),
+			"empty subject dialect defaults to cel and stays keep_direct")
+		assert.True(t, f.srv.classifyTriggerKeepDirect(ctx, f.projectID, f.agentAAuth, nil, "cel", selfAction, nil),
+			"explicit cel subject dialect stays keep_direct")
+		assert.False(t, f.srv.classifyTriggerKeepDirect(ctx, f.projectID, f.agentAAuth, nil, "system_one", selfAction, nil),
+			"non-cel subject dialect must NOT satisfy keep_direct")
+		assert.False(t, f.srv.classifyTriggerKeepDirect(ctx, f.projectID, f.agentAAuth, nil, "future_io_dialect", selfAction, nil),
+			"unknown subject dialect must fail closed")
+	})
 }
 
 // TestRuleProposalOracle_ConcurrentApprovalsSingleWinner is oracle (ii):

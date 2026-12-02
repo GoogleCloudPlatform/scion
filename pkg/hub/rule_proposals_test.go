@@ -94,6 +94,41 @@ func TestRuleProposals_ExperimentOffMatchesToday(t *testing.T) {
 		"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID,
 		UpdateTriggerRequest{Description: &newDesc})
 	assert.Equal(t, http.StatusForbidden, patchRec.Code, "agent PATCH must remain 403 when experiment is off")
+
+	// R-A: with experiment OFF, PATCH /webhook-endpoints/{id} carrying
+	// defaultTrigger/trigger silently ignores it (200, applies other fields,
+	// creates 0 triggers) for BOTH users and agents — identical to base.
+	userEpID := oracleCreateWebhookEndpoint(t, f, f.ownerAuth, "exp-off-user-ep")
+	patchUserEp := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPatch,
+		"/api/v1/projects/"+f.projectID+"/webhook-endpoints/"+userEpID,
+		map[string]any{"description": "user-updated-flag-off", "defaultTrigger": map[string]any{"message": "ignored"}})
+	require.Equal(t, http.StatusOK, patchUserEp.Code, "flag-off user webhook PATCH with defaultTrigger must stay 200: %s", patchUserEp.Body.String())
+	epU, err := f.store.GetWebhookEndpoint(context.Background(), userEpID)
+	require.NoError(t, err)
+	assert.Equal(t, "user-updated-flag-off", epU.Description)
+
+	patchAgentEp := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPatch,
+		"/api/v1/projects/"+f.projectID+"/webhook-endpoints/"+epID,
+		map[string]any{"description": "agent-updated-flag-off", "defaultTrigger": map[string]any{"message": "ignored"}})
+	require.Equal(t, http.StatusOK, patchAgentEp.Code, "flag-off agent webhook PATCH with defaultTrigger must stay 200: %s", patchAgentEp.Body.String())
+	epA, err := f.store.GetWebhookEndpoint(context.Background(), epID)
+	require.NoError(t, err)
+	assert.Equal(t, "agent-updated-flag-off", epA.Description)
+
+	// Confirm no extra trigger was created by the ignored defaultTrigger.
+	allTrs, err := f.store.ListTriggers(context.Background(), store.TriggerFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Len(t, allTrs.Items, 1, "only exp-off-direct may exist; ignored defaultTrigger must create 0 triggers")
+
+	// Also verify user PATCH with defaultTrigger stays 200 even when experiment is ON (R-A).
+	enableExperimentForRuleProposalTest(t, f.srv, experiments.RuleProposals, true)
+	patchUserEpOn := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPatch,
+		"/api/v1/projects/"+f.projectID+"/webhook-endpoints/"+userEpID,
+		map[string]any{"description": "user-updated-flag-on", "defaultTrigger": map[string]any{"message": "ignored"}})
+	require.Equal(t, http.StatusOK, patchUserEpOn.Code, "flag-on user webhook PATCH with defaultTrigger must stay 200: %s", patchUserEpOn.Body.String())
+	epU2, err := f.store.GetWebhookEndpoint(context.Background(), userEpID)
+	require.NoError(t, err)
+	assert.Equal(t, "user-updated-flag-on", epU2.Description)
 }
 
 // TestRuleProposals_ReadAndLifecycle tests read authz, readonly agent proposal
@@ -440,7 +475,7 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 			},
 		},
 		{
-			name:       "baseline_agent_boundAgentId_other_target_omitted",
+			name:       "baseline_agent_boundAgentId_other_refused_by_bind_self_only",
 			caller:     f.agentAAuth,
 			wantStatus: http.StatusForbidden,
 			req: CreateWebhookEndpointRequest{
@@ -452,7 +487,7 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 			},
 		},
 		{
-			name:       "delegated_agent_defaultTrigger_toSelf_refused",
+			name:       "delegated_agent_defaultTrigger_toSelf_refused_by_delegated_cred_gate",
 			caller:     delegatedAuth,
 			wantStatus: http.StatusForbidden,
 			req: CreateWebhookEndpointRequest{
@@ -462,7 +497,7 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 			},
 		},
 		{
-			name:       "delegated_agent_defaultTrigger_agentId_other",
+			name:       "delegated_agent_defaultTrigger_agentId_other_refused_by_delegated_cred_gate",
 			caller:     delegatedAuth,
 			wantStatus: http.StatusForbidden,
 			req: CreateWebhookEndpointRequest{
@@ -472,7 +507,7 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 			},
 		},
 		{
-			name:       "delegated_agent_boundAgentId_other",
+			name:       "delegated_agent_boundAgentId_other_refused_by_delegated_cred_gate",
 			caller:     delegatedAuth,
 			wantStatus: http.StatusForbidden,
 			req: CreateWebhookEndpointRequest{
@@ -484,7 +519,7 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 			},
 		},
 		{
-			name:       "readonly_agent_defaultTrigger_agentId_other",
+			name:       "readonly_agent_defaultTrigger_agentId_other_refused_by_authoring_floor",
 			caller:     f.agentNoneJWT,
 			wantStatus: http.StatusForbidden,
 			req: CreateWebhookEndpointRequest{
@@ -494,7 +529,7 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 			},
 		},
 		{
-			name:       "readonly_agent_defaultTrigger_agentName_other",
+			name:       "readonly_agent_defaultTrigger_agentName_other_refused_by_authoring_floor",
 			caller:     f.agentNoneJWT,
 			wantStatus: http.StatusForbidden,
 			req: CreateWebhookEndpointRequest{
@@ -504,7 +539,7 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 			},
 		},
 		{
-			name:       "readonly_agent_boundAgentId_other",
+			name:       "readonly_agent_boundAgentId_other_refused_by_authoring_floor",
 			caller:     f.agentNoneJWT,
 			wantStatus: http.StatusForbidden,
 			req: CreateWebhookEndpointRequest{
@@ -539,7 +574,8 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 	var epOnlyResp WebhookEndpointCreatedResponse
 	require.NoError(t, json.Unmarshal(epOnlyRec.Body.Bytes(), &epOnlyResp))
 
-	// 3. PATCH /webhook-endpoints/{id} with defaultTrigger is refused (unknown field, 0 triggers).
+	// 3. PATCH /webhook-endpoints/{id} with defaultTrigger by an agent when
+	// experiment is ON is refused with 400 validation_error (0 triggers).
 	patchEpRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPatch,
 		"/api/v1/projects/"+f.projectID+"/webhook-endpoints/"+epOnlyResp.ID,
 		map[string]any{"defaultTrigger": map[string]any{"agentId": f.agentB.ID, "message": "sneak"}})
@@ -998,4 +1034,175 @@ func TestRuleProposals_ReaderDeniedAndCardCapAndCASZeroRows(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, casRec.Code, "CAS 0 rows must return 409: %s", casRec.Body.String())
 	_, gerr := f.store.GetTriggerByName(ctx, f.projectID, "o4-cas-zero")
 	assert.ErrorIs(t, gerr, store.ErrNotFound, "trigger must NOT be applied when CAS returns 0 rows")
+}
+
+// TestRuleProposals_DecisionCardSidePathsRefused covers R-B and O-5:
+//   - R-B: POST /api/v1/decision-prompts/{msg}/answers and /dismiss on a
+//     rule-proposal card are refused with 409 (card stays pending, proposal
+//     stays pending, no trigger created).
+//   - O-5: POST /api/v1/agent/decisions/withdraw and /interpreted on a
+//     rule-proposal card are refused with 409 (card & proposal stay pending).
+//   - Control: POST /api/v1/decisions/{rowID}/answer applies atomically via
+//     approveRuleProposalCore.
+func TestRuleProposals_DecisionCardSidePathsRefused(t *testing.T) {
+	f := setupRuleProposalTestFixture(t)
+	enableExperimentForRuleProposalTest(t, f.srv, experiments.RuleProposals, true)
+	enableExperimentForRuleProposalTest(t, f.srv, experiments.Decisions, true)
+	ctx := context.Background()
+
+	epID := oracleCreateWebhookEndpoint(t, f, f.ownerAuth, "rb-o5-ep")
+	subRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers",
+		CreateTriggerRequest{
+			Name:   "rb-o5-trigger",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: epID},
+			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentB.ID, Message: "hi"},
+		})
+	require.Equal(t, http.StatusAccepted, subRec.Code, subRec.Body.String())
+	var subResp RuleProposalSubmitResponse
+	require.NoError(t, json.Unmarshal(subRec.Body.Bytes(), &subResp))
+	require.NotEmpty(t, subResp.DecisionRef, "expected linked decision card")
+
+	dec, err := f.store.GetDecision(ctx, subResp.DecisionRef)
+	require.NoError(t, err)
+	require.NotEmpty(t, dec.MessageID)
+
+	doUserDecisionPrompt := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rBody *bytes.Reader
+		if body != nil {
+			b, merr := json.Marshal(body)
+			require.NoError(t, merr)
+			rBody = bytes.NewReader(b)
+		} else {
+			rBody = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rBody)
+		req.Header.Set("Content-Type", "application/json")
+		reqCtx := contextWithIdentity(req.Context(), f.ownerAuth)
+		reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(f.ownerAuth))
+		rec := httptest.NewRecorder()
+		f.srv.handleDecisionPromptRoutes(rec, req.WithContext(reqCtx))
+		return rec
+	}
+
+	doAgentDecision := func(method, path string, body any) *httptest.ResponseRecorder {
+		b, merr := json.Marshal(body)
+		require.NoError(t, merr)
+		req := httptest.NewRequest(method, path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		reqCtx := contextWithIdentity(req.Context(), f.agentAAuth)
+		reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(f.agentAAuth))
+		rec := httptest.NewRecorder()
+		f.srv.handleAgentDecisionRoutes(rec, req.WithContext(reqCtx))
+		return rec
+	}
+
+	assertStillOpen := func(stage string) {
+		t.Helper()
+		dNow, derr := f.store.GetDecision(ctx, dec.ID)
+		require.NoError(t, derr)
+		assert.Equal(t, store.DecisionStatusPending, dNow.Status, "%s: card must stay pending", stage)
+		pNow, perr := f.store.GetRuleProposal(ctx, subResp.Proposal.ID)
+		require.NoError(t, perr)
+		assert.Equal(t, store.RuleProposalStatusPending, pNow.Status, "%s: proposal must stay pending", stage)
+		_, terr := f.store.GetTriggerByName(ctx, f.projectID, "rb-o5-trigger")
+		assert.ErrorIs(t, terr, store.ErrNotFound, "%s: trigger must not exist yet", stage)
+	}
+
+	// 1. R-B: POST /api/v1/decision-prompts/{msgID}/answers -> 409 Conflict.
+	setAnsRec := doUserDecisionPrompt(http.MethodPost,
+		"/api/v1/decision-prompts/"+dec.MessageID+"/answers",
+		map[string]any{
+			"answers": []map[string]any{
+				{"decision_row_id": dec.ID, "choice_id": ruleProposalChoiceApprove},
+			},
+		})
+	assert.Equal(t, http.StatusConflict, setAnsRec.Code, "set-answer on rule-proposal card must be refused: %s", setAnsRec.Body.String())
+	assertStillOpen("after decision-prompts/answers")
+
+	// 2. R-B: POST /api/v1/decision-prompts/{msgID}/dismiss -> 409 Conflict.
+	dismissRec := doUserDecisionPrompt(http.MethodPost,
+		"/api/v1/decision-prompts/"+dec.MessageID+"/dismiss",
+		map[string]any{"reason": "trying to dismiss"})
+	assert.Equal(t, http.StatusConflict, dismissRec.Code, "dismiss on rule-proposal card must be refused: %s", dismissRec.Body.String())
+	assertStillOpen("after decision-prompts/dismiss")
+
+	// 3. O-5: POST /api/v1/agent/decisions/withdraw -> 409 Conflict.
+	wdRec := doAgentDecision(http.MethodPost, "/api/v1/agent/decisions/withdraw",
+		WithdrawDecisionsRequest{Keys: []string{dec.Key}, Reason: "agent orphan attempt"})
+	assert.Equal(t, http.StatusConflict, wdRec.Code, "agent withdraw on rule-proposal card must be refused: %s", wdRec.Body.String())
+	assertStillOpen("after agent/decisions/withdraw")
+
+	// 4. O-5: POST /api/v1/agent/decisions/interpreted -> 409 Conflict.
+	interpRec := doAgentDecision(http.MethodPost, "/api/v1/agent/decisions/interpreted",
+		RecordInterpretedRequest{
+			SourceMessageID: "some-user-msg",
+			Answers:         []InterpretedAnswerInput{{Key: dec.Key, ChoiceID: ruleProposalChoiceApprove}},
+		})
+	assert.Equal(t, http.StatusConflict, interpRec.Code, "agent interpreted on rule-proposal card must be refused: %s", interpRec.Body.String())
+	assertStillOpen("after agent/decisions/interpreted")
+
+	// 5. Control: single-row POST /api/v1/decisions/{rowID}/answer -> 200 and applies atomically.
+	ansBody, _ := json.Marshal(map[string]any{"choice_id": ruleProposalChoiceApprove})
+	ansReq := httptest.NewRequest(http.MethodPost, "/api/v1/decisions/"+dec.ID+"/answer", bytes.NewReader(ansBody))
+	ansReq.Header.Set("Content-Type", "application/json")
+	ansCtx := contextWithIdentity(ansReq.Context(), f.ownerAuth)
+	ansCtx = contextWithCredentialContext(ansCtx, credentialContextForIdentity(f.ownerAuth))
+	ansRec := httptest.NewRecorder()
+	f.srv.handleDecisionRoutes(ansRec, ansReq.WithContext(ansCtx))
+	require.Equal(t, http.StatusOK, ansRec.Code, "single-row decision answer must apply proposal: %s", ansRec.Body.String())
+
+	pAfter, err := f.store.GetRuleProposal(ctx, subResp.Proposal.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.RuleProposalStatusApproved, pAfter.Status)
+	trAfter, err := f.store.GetTriggerByName(ctx, f.projectID, "rb-o5-trigger")
+	require.NoError(t, err)
+	assert.Equal(t, f.owner.ID, trAfter.InitiatorPrincipalID)
+}
+
+// TestRuleProposals_ConsumerFiltering covers O-6: list, get, reject, and
+// withdraw enforce prop.Consumer == "trigger" consistently with approve.
+func TestRuleProposals_ConsumerFiltering(t *testing.T) {
+	f := setupRuleProposalTestFixture(t)
+	enableExperimentForRuleProposalTest(t, f.srv, experiments.RuleProposals, true)
+	ctx := context.Background()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	otherContent := `{"policy":"example"}`
+	otherProp := &store.RuleProposal{
+		ID:                    tid("o6-policy-prop"),
+		ProjectID:             f.projectID,
+		Consumer:              store.RuleProposalConsumerMessagePolicy,
+		Verb:                  store.RuleProposalVerbCreate,
+		Content:               otherContent,
+		ContentDigest:         store.ComputeRuleProposalDigest([]byte(otherContent)),
+		ProposerPrincipalKind: store.DelegationPrincipalAgent,
+		ProposerPrincipalID:   f.agentA.ID,
+		Status:                store.RuleProposalStatusPending,
+		CreatedAt:             now,
+		ExpiresAt:             now.Add(24 * time.Hour),
+	}
+	require.NoError(t, f.store.CreateRuleProposal(ctx, otherProp))
+
+	// List omits non-trigger consumer proposals.
+	listRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodGet,
+		"/api/v1/projects/"+f.projectID+"/rule-proposals", nil)
+	require.Equal(t, http.StatusOK, listRec.Code)
+	var listResp ListRuleProposalsResponse
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listResp))
+	assert.Empty(t, listResp.Proposals, "list must only return trigger proposals")
+
+	// Get, reject, and withdraw return 404 for non-trigger consumer proposals.
+	getRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodGet,
+		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+otherProp.ID, nil)
+	assert.Equal(t, http.StatusNotFound, getRec.Code)
+
+	rejRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+otherProp.ID+"/reject", nil)
+	assert.Equal(t, http.StatusNotFound, rejRec.Code)
+
+	wdRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+otherProp.ID+"/withdraw", nil)
+	assert.Equal(t, http.StatusNotFound, wdRec.Code)
 }

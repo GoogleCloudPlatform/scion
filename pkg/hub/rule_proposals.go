@@ -246,7 +246,7 @@ func (s *Server) resolveAgentIDInProject(ctx context.Context, projectID, agentID
 //
 // Returns true ONLY iff:
 //  1. identity is a non-delegated AgentIdentity with a non-empty ID;
-//  2. every match rule is CEL (no system_one or other non-CEL dialect);
+//  2. every match rule AND subject dialect is CEL (no system_one or other non-CEL dialect);
 //  3. there is at least one action and EVERY action is "message" resolving to
 //     the authoring agent itself within projectID (any unresolvable target,
 //     non-message action, or other agent returns false);
@@ -256,6 +256,7 @@ func (s *Server) classifyTriggerKeepDirect(
 	projectID string,
 	identity Identity,
 	matchRules []store.TriggerMatchRule,
+	subjectDialect string,
 	actionSpecs []TriggerActionSpec,
 	notifySpec *TriggerNotifySpec,
 ) bool {
@@ -267,6 +268,11 @@ func (s *Server) classifyTriggerKeepDirect(
 		return false
 	}
 	selfID := agentIdent.ID()
+
+	// O-4: subject.dialect must also be CEL (empty defaults to cel).
+	if normalizedTriggerRuleDialect(subjectDialect) != ruleengine.DialectCEL {
+		return false
+	}
 
 	for _, r := range matchRules {
 		if normalizedTriggerRuleDialect(r.Dialect) != ruleengine.DialectCEL {
@@ -329,7 +335,7 @@ func (s *Server) classifyStoredTriggerKeepDirect(ctx context.Context, projectID 
 			AgentName:  tr.Notify.AgentName,
 		}
 	}
-	return s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, specs, notifySpec)
+	return s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, tr.SubjectDialect, specs, notifySpec)
 }
 
 // extractMatchRulesForClassify extracts raw TriggerMatchRule entries from a
@@ -991,6 +997,7 @@ func (s *Server) agentAuthoringFlip(
 	case store.RuleProposalVerbCreate:
 		actionSpecs := req.ActionSpecs
 		matchRules := req.MatchRules
+		subjectDialect := ""
 		notify := req.Notify
 		if req.CreateReq != nil {
 			var scalarAction *TriggerActionSpec
@@ -1003,9 +1010,12 @@ func (s *Server) agentAuthoringFlip(
 				return agentAuthoringFlipHandled
 			}
 			matchRules = extractMatchRulesForClassify(req.CreateReq.Match)
+			if req.CreateReq.Subject != nil {
+				subjectDialect = req.CreateReq.Subject.Dialect
+			}
 			notify = req.CreateReq.Notify
 		}
-		if s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, actionSpecs, notify) {
+		if s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, subjectDialect, actionSpecs, notify) {
 			if req.DeferredDirectAuth {
 				if !checkAgentAuthoringFloor(w, r) {
 					return agentAuthoringFlipHandled

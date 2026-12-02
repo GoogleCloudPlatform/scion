@@ -216,6 +216,15 @@ func (s *Server) handleDecisionSetAnswer(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
+	// R-B (ptone/scion#10465): rule-proposal cards must go through the single-row
+	// answer handler (which delegates atomically to approveRuleProposalCore /
+	// rejectRuleProposalCore) so a card can never be marked decided without
+	// applying or rejecting the proposal.
+	if _, isRP := isRuleProposalChatKey(chatKey); isRP {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"rule-proposal decision cards must be answered via POST /api/v1/decisions/{id}/answer or the rule-proposals API", nil)
+		return
+	}
 	var req DecisionSetAnswerRequest
 	if err := readJSON(r, &req); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())

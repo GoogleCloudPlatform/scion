@@ -14,9 +14,13 @@
 
 // Command checktriggerflip enforces the structural authoring-flip invariant
 // over pkg/hub/... (cli-shared-authoring-design.md §7.5, ptone/scion#10465):
-// every CreateTrigger, UpdateTrigger, UpdateTriggerStatus, and DeleteTrigger
-// call site in pkg/hub/... outside explicitly allow-listed internal
-// maintenance/cascade/purge paths must pass through (*Server).agentAuthoringFlip.
+// every CreateTrigger, UpdateTrigger, UpdateTriggerStatus, DeleteTrigger,
+// DeleteTriggersByProject, DeleteWebhookEndpoint, and
+// DeleteWebhookEndpointForBoundAgent call site in pkg/hub/... outside
+// explicitly allow-listed system cascade / purge / backfill paths must be
+// dominated by an `if s.agentAuthoringFlip(...) == agentAuthoringFlipHandled { return ... }`
+// guard. Furthermore, every allow-listed function must take NO principal-bearing
+// or HTTP request parameter (system-actor invariant).
 //
 // Exit codes: 0 no finding, 1 findings, 2 could not analyse.
 package main
@@ -24,6 +28,7 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"io"
 	"os"
@@ -46,15 +51,41 @@ var guardedTriggerMutatorNames = []string{
 	"UpdateTrigger",
 	"UpdateTriggerStatus",
 	"DeleteTrigger",
+	"DeleteTriggersByProject",
+	"DeleteWebhookEndpoint",
+	"DeleteWebhookEndpointForBoundAgent",
 }
 
-// nonAuthoringTriggerWriteAllowed lists the ONLY non-agent-reachable internal
-// maintenance, cascade, and fixture-purge functions permitted to write trigger
-// rows without passing through (*Server).agentAuthoringFlip.
+// nonAuthoringTriggerWriteAllowed lists the ONLY system cascade, purge, and
+// backfill functions permitted to call trigger-mutating store methods without
+// passing through (*Server).agentAuthoringFlip. Every allow-listed function
+// must take NO principal-bearing or HTTP request parameter.
 var nonAuthoringTriggerWriteAllowed = map[string]map[string]bool{
-	"fixture_purge.go":                      {"(*Server).purgeFixtureTrigger": true},
-	"schedule_creator_pause.go":             {"(*Server).pauseTriggerWithReason": true},
-	"trigger_installation_role_backfill.go": {"(*Server).BackfillInstallationTriggerAgentRoles": true},
+	// Fixture purge (fixture principals only; never authored content).
+	"fixture_purge.go": {
+		"(*Server).purgeFixtureTrigger":         true,
+		"(*Server).purgeFixtureWebhookEndpoint": true,
+	},
+	// System cascade on source/target/principal deletion; fixed pause with system reason.
+	"schedule_creator_pause.go": {
+		"(*Server).pauseTriggerWithReason": true,
+	},
+	// Boot/startup installation-role backfill command only.
+	"trigger_installation_role_backfill.go": {
+		"(*Server).BackfillInstallationTriggerAgentRoles": true,
+	},
+	// System cascade on authorized project deletion; removes all project triggers.
+	"project_deletion_service.go": {
+		"(*ProjectDeletionService).cascadeSecurityState": true,
+	},
+	// System cascade on bound agent deletion; fixed delete/pause with system reason.
+	"webhook_endpoint_cascade.go": {
+		"(*Server).deleteAgentLifetimeWebhookEndpoint": true,
+	},
+	// System cascade on authorized webhook endpoint deletion; fixed pause with source_deleted.
+	"handlers_webhook_endpoints.go": {
+		"(*Server).deleteWebhookEndpointCascadeInTx": true,
+	},
 }
 
 func verifyExcludedTestSupportInAreaDAG(dagPath string) error {
@@ -75,8 +106,9 @@ func verifyExcludedTestSupportInAreaDAG(dagPath string) error {
 }
 
 type triggerFlipTargets struct {
-	mutatorSigs map[string]*types.Signature
-	gateFunc    *types.Func
+	mutatorSigs  map[string]*types.Signature
+	gateFunc     *types.Func
+	handledConst *types.Const
 }
 
 func stripSignatureRecv(sig *types.Signature) *types.Signature {
@@ -121,6 +153,7 @@ func resolveTriggerFlipTargets(storePkg, hubPkg *types.Package) (triggerFlipTarg
 	}
 
 	var gateFunc *types.Func
+	var handledConst *types.Const
 	if hubPkg != nil {
 		if srvObj := hubPkg.Scope().Lookup("Server"); srvObj != nil {
 			mset := types.NewMethodSet(types.NewPointer(srvObj.Type()))
@@ -130,13 +163,22 @@ func resolveTriggerFlipTargets(storePkg, hubPkg *types.Package) (triggerFlipTarg
 				}
 			}
 		}
+		if hcObj := hubPkg.Scope().Lookup("agentAuthoringFlipHandled"); hcObj != nil {
+			if c, ok := hcObj.(*types.Const); ok {
+				handledConst = c
+			}
+		}
 	}
 	if gateFunc == nil {
 		return triggerFlipTargets{}, fmt.Errorf("(*Server).agentAuthoringFlip not found in %s", hubPkgPath)
 	}
+	if handledConst == nil {
+		return triggerFlipTargets{}, fmt.Errorf("agentAuthoringFlipHandled not found in %s", hubPkgPath)
+	}
 	return triggerFlipTargets{
-		mutatorSigs: sigs,
-		gateFunc:    gateFunc,
+		mutatorSigs:  sigs,
+		gateFunc:     gateFunc,
+		handledConst: handledConst,
 	}, nil
 }
 
@@ -171,32 +213,123 @@ func isAllowedNonAuthoring(allow map[string]map[string]bool, relPath, declKey st
 	return false
 }
 
-func funcCallsGate(fn *ast.FuncDecl, info *types.Info, gateFunc *types.Func) bool {
-	if fn == nil || fn.Body == nil || gateFunc == nil {
+func exprCallsGate(e ast.Expr, info *types.Info, gateFunc *types.Func) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
 		return false
 	}
-	found := false
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	return info.Uses[sel.Sel] == gateFunc
+}
+
+func exprIsHandledConst(e ast.Expr, info *types.Info, handledConst *types.Const) bool {
+	ident, ok := e.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	return info.Uses[ident] == handledConst
+}
+
+func blockUnconditionallyReturns(block *ast.BlockStmt) bool {
+	if block == nil || len(block.List) == 0 {
+		return false
+	}
+	_, ok := block.List[len(block.List)-1].(*ast.ReturnStmt)
+	return ok
+}
+
+// funcGateDominatesCall verifies O-1: strictly before mutPos in fn.Body, there
+// is an `if` statement whose condition compares (*Server).agentAuthoringFlip(...)
+// against agentAuthoringFlipHandled with `==` and whose body returns.
+// Bare calls like `_ = s.agentAuthoringFlip(...)` do NOT satisfy this check.
+func funcGateDominatesCall(fn *ast.FuncDecl, info *types.Info, targets triggerFlipTargets, mutPos token.Pos) bool {
+	if fn == nil || fn.Body == nil || targets.gateFunc == nil || targets.handledConst == nil {
+		return false
+	}
+	dominated := false
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if found {
+		if dominated {
 			return false
 		}
-		call, ok := n.(*ast.CallExpr)
+		ifStmt, ok := n.(*ast.IfStmt)
 		if !ok {
 			return true
 		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-			if obj := info.Uses[sel.Sel]; obj == gateFunc {
-				found = true
-				return false
-			}
+		if ifStmt.End() >= mutPos {
+			return true
+		}
+		bin, ok := ifStmt.Cond.(*ast.BinaryExpr)
+		if !ok || bin.Op != token.EQL {
+			return true
+		}
+		matchesCond := (exprCallsGate(bin.X, info, targets.gateFunc) && exprIsHandledConst(bin.Y, info, targets.handledConst)) ||
+			(exprCallsGate(bin.Y, info, targets.gateFunc) && exprIsHandledConst(bin.X, info, targets.handledConst))
+		if matchesCond && blockUnconditionallyReturns(ifStmt.Body) {
+			dominated = true
+			return false
 		}
 		return true
 	})
-	return found
+	return dominated
+}
+
+// isPrincipalBearingParamType returns true if t is an HTTP request/response
+// type or a principal/identity-bearing type (e.g. *http.Request,
+// http.ResponseWriter, Identity, UserIdentity, AgentIdentity,
+// *DelegatedAgentIdentity, *ScopedUserIdentity). Used to enforce the
+// architect's pre-freeze system-actor invariant on every allow-listed function.
+func isPrincipalBearingParamType(t types.Type) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	s := t.String()
+	// Strip pointer if present for named type checks.
+	base := t
+	if ptr, ok := t.(*types.Pointer); ok {
+		base = ptr.Elem()
+	}
+	if named, ok := base.(*types.Named); ok {
+		obj := named.Obj()
+		if obj != nil {
+			pkgPath := ""
+			if obj.Pkg() != nil {
+				pkgPath = obj.Pkg().Path()
+			}
+			name := obj.Name()
+			if pkgPath == "net/http" && (name == "Request" || name == "ResponseWriter") {
+				return s, true
+			}
+			switch name {
+			case "Identity", "UserIdentity", "AgentIdentity",
+				"DelegatedAgentIdentity", "ScopedUserIdentity",
+				"AuthenticatedUser", "AuthenticatedAgent":
+				return s, true
+			}
+		}
+	}
+	return "", false
+}
+
+// checkAllowListedFuncSystemActor verifies that an allow-listed function takes
+// no principal-bearing or HTTP-request parameter.
+func checkAllowListedFuncSystemActor(fn *ast.FuncDecl, info *types.Info) []string {
+	if fn == nil || fn.Type == nil || fn.Type.Params == nil {
+		return nil
+	}
+	var bad []string
+	for _, field := range fn.Type.Params.List {
+		t := info.TypeOf(field.Type)
+		if desc, isBad := isPrincipalBearingParamType(t); isBad {
+			bad = append(bad, desc)
+		}
+	}
+	return bad
 }
 
 func matchMutatorCall(call *ast.CallExpr, info *types.Info, targets triggerFlipTargets) (string, bool) {
-	// Check selector method name + signature against store.TriggerStore mutators.
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 		name := sel.Sel.Name
 		if wantSig, ok := targets.mutatorSigs[name]; ok {
@@ -234,7 +367,14 @@ func analyzePackages(pkgs []*packages.Package, repoRoot string, targets triggerF
 					continue
 				}
 				dkey := declKeyForFunc(fn)
-				hasGate := funcCallsGate(fn, p.TypesInfo, targets.gateFunc)
+				allowed := isAllowedNonAuthoring(allow, relPath, dkey)
+				if allowed {
+					if badParams := checkAllowListedFuncSystemActor(fn, p.TypesInfo); len(badParams) > 0 {
+						fpos := p.Fset.Position(fn.Pos())
+						findings = append(findings, fmt.Sprintf("%s:%d: allow-listed %s takes principal-bearing/request parameter(s) %v (allow-listed functions must be system-actor paths)",
+							relPath, fpos.Line, dkey, badParams))
+					}
+				}
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					call, ok := n.(*ast.CallExpr)
 					if !ok {
@@ -244,16 +384,16 @@ func analyzePackages(pkgs []*packages.Package, repoRoot string, targets triggerF
 					if !matched {
 						return true
 					}
-					if isAllowedNonAuthoring(allow, relPath, dkey) {
+					if allowed {
 						if seenAllow[relPath] == nil {
 							seenAllow[relPath] = make(map[string]bool)
 						}
 						seenAllow[relPath][dkey] = true
 						return true
 					}
-					if !hasGate {
+					if !funcGateDominatesCall(fn, p.TypesInfo, targets, call.Pos()) {
 						cpos := p.Fset.Position(call.Pos())
-						findings = append(findings, fmt.Sprintf("%s:%d: %s calls %s without passing through (*Server).agentAuthoringFlip",
+						findings = append(findings, fmt.Sprintf("%s:%d: %s calls %s without a dominating `if s.agentAuthoringFlip(...) == agentAuthoringFlipHandled { return ... }` guard",
 							relPath, cpos.Line, dkey, mutName))
 					}
 					return true
@@ -328,11 +468,6 @@ func loadAndCheck(dir string, pattern string, allow map[string]map[string]bool, 
 }
 
 func runSelfTest(repoRoot string, out io.Writer) int {
-	// Self-test loads a synthetic overlay package inside a temporary directory
-	// referencing the real pkg/store and a minimal Server.agentAuthoringFlip
-	// stub to prove negative controls (CreateTrigger, UpdateTrigger,
-	// UpdateTriggerStatus, DeleteTrigger without gate) are caught and a gated
-	// caller passes.
 	tmpDir, err := os.MkdirTemp("", "checktriggerflip-selftest-*")
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "self-test tempdir: %v\n", err)
@@ -349,14 +484,24 @@ func runSelfTest(repoRoot string, out io.Writer) int {
 
 import (
 	"context"
+	"net/http"
+
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+type agentAuthoringFlipOutcome int
+const (
+	agentAuthoringFlipDirect agentAuthoringFlipOutcome = iota
+	agentAuthoringFlipHandled
+)
+
 type Server struct{}
-func (s *Server) agentAuthoringFlip() {}
+func (s *Server) agentAuthoringFlip() agentAuthoringFlipOutcome { return agentAuthoringFlipDirect }
 
 func (s *Server) goodCreate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
-	s.agentAuthoringFlip()
+	if s.agentAuthoringFlip() == agentAuthoringFlipHandled {
+		return nil
+	}
 	return tx.CreateTrigger(ctx, tr)
 }
 
@@ -374,6 +519,17 @@ func (s *Server) badStatus(ctx context.Context, tx store.Store) error {
 
 func (s *Server) badDelete(ctx context.Context, tx store.Store) error {
 	return tx.DeleteTrigger(ctx, "t1")
+}
+
+// O-1 negative control: calling agentAuthoringFlip without checking and returning does NOT dominate.
+func (s *Server) badIgnoredFlip(ctx context.Context, tx store.Store) error {
+	_ = s.agentAuthoringFlip()
+	return tx.DeleteTrigger(ctx, "t1")
+}
+
+// Architect condition negative control: allow-listed function taking *http.Request must FAIL.
+func (s *Server) badAllowListedWithRequest(r *http.Request, tx store.Store) error {
+	return tx.DeleteTrigger(r.Context(), "t1")
 }
 `
 	if err := os.WriteFile(filepath.Join(tmpDir, "selftest.go"), []byte(src), 0o600); err != nil {
@@ -405,10 +561,10 @@ func (s *Server) badDelete(ctx context.Context, tx store.Store) error {
 			return true
 		}, nil)
 	}
-	// Resolve gateFunc from the selftest Server type.
 	srvObj := pkgs[0].Types.Scope().Lookup("Server")
 	mset := types.NewMethodSet(types.NewPointer(srvObj.Type()))
 	gateFunc := mset.Lookup(pkgs[0].Types, "agentAuthoringFlip").Obj().(*types.Func)
+	handledConst := pkgs[0].Types.Scope().Lookup("agentAuthoringFlipHandled").(*types.Const)
 
 	tsObj := storePkg.Scope().Lookup("TriggerStore")
 	iface := tsObj.Type().Underlying().(*types.Interface)
@@ -421,14 +577,25 @@ func (s *Server) badDelete(ctx context.Context, tx store.Store) error {
 			}
 		}
 	}
-	targets := triggerFlipTargets{mutatorSigs: sigs, gateFunc: gateFunc}
-	findings := analyzePackages(pkgs, "", targets, nil, false)
+	targets := triggerFlipTargets{
+		mutatorSigs:  sigs,
+		gateFunc:     gateFunc,
+		handledConst: handledConst,
+	}
+	selfAllow := map[string]map[string]bool{
+		filepath.ToSlash(filepath.Join(tmpDir, "selftest.go")): {
+			"(*Server).badAllowListedWithRequest": true,
+		},
+	}
+	findings := analyzePackages(pkgs, "", targets, selfAllow, false)
 
 	expectedSubstrs := []string{
 		"(*Server).badCreate calls CreateTrigger",
 		"(*Server).badUpdate calls UpdateTrigger",
 		"(*Server).badStatus calls UpdateTriggerStatus",
 		"(*Server).badDelete calls DeleteTrigger",
+		"(*Server).badIgnoredFlip calls DeleteTrigger",
+		"allow-listed (*Server).badAllowListedWithRequest takes principal-bearing/request parameter(s)",
 	}
 	if len(findings) != len(expectedSubstrs) {
 		_, _ = fmt.Fprintf(out, "self-test FAIL: expected %d findings, got %d:\n%s\n", len(expectedSubstrs), len(findings), strings.Join(findings, "\n"))
@@ -445,7 +612,7 @@ func (s *Server) badDelete(ctx context.Context, tx store.Store) error {
 		_, _ = fmt.Fprintf(out, "self-test FAIL: unexpected finding for goodCreate:\n%s\n", joined)
 		return 1
 	}
-	_, _ = fmt.Fprintln(out, "check-trigger-flip self-test: PASS (4/4 negative controls caught, positive control clean)")
+	_, _ = fmt.Fprintln(out, "check-trigger-flip self-test: PASS (6/6 negative controls caught incl. O-1 dominance & system-actor allow-list, positive control clean)")
 	return 0
 }
 
@@ -478,5 +645,5 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	fmt.Println("check-trigger-flip: PASS (all pkg/hub trigger write sites pass through (*Server).agentAuthoringFlip or are allow-listed non-authoring paths)")
+	fmt.Println("check-trigger-flip: PASS (all pkg/hub trigger write sites are dominated by (*Server).agentAuthoringFlip or are verified system-actor cascade/purge/backfill paths)")
 }

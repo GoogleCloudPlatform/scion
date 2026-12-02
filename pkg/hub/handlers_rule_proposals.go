@@ -164,9 +164,24 @@ func (s *Server) listRuleProposals(w http.ResponseWriter, r *http.Request, proje
 	}
 
 	q := r.URL.Query()
+	reqConsumer := strings.TrimSpace(q.Get("consumer"))
+	if reqConsumer != "" && reqConsumer != store.RuleProposalConsumerTrigger {
+		// O-6: only trigger proposals are served on this consumer surface.
+		writeJSON(w, http.StatusOK, ListRuleProposalsResponse{
+			Scope: func() string {
+				if isAgent {
+					return "caller"
+				}
+				return ""
+			}(),
+			Proposals:  []RuleProposalView{},
+			ServerTime: time.Now().UTC(),
+		})
+		return
+	}
 	filter := store.RuleProposalFilter{
 		ProjectID: projectID,
-		Consumer:  strings.TrimSpace(q.Get("consumer")),
+		Consumer:  store.RuleProposalConsumerTrigger,
 		Status:    strings.TrimSpace(q.Get("status")),
 		TargetID:  strings.TrimSpace(q.Get("targetId")),
 	}
@@ -215,7 +230,7 @@ func (s *Server) getRuleProposal(w http.ResponseWriter, r *http.Request, project
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if prop.ProjectID != projectID {
+	if prop.ProjectID != projectID || prop.Consumer != store.RuleProposalConsumerTrigger {
 		NotFound(w, "Rule proposal")
 		return
 	}
@@ -622,7 +637,7 @@ func (s *Server) rejectRuleProposalCore(w http.ResponseWriter, r *http.Request, 
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if prop.ProjectID != projectID {
+	if prop.ProjectID != projectID || prop.Consumer != store.RuleProposalConsumerTrigger {
 		NotFound(w, "Rule proposal")
 		return
 	}
@@ -702,7 +717,7 @@ func (s *Server) handleWithdrawRuleProposal(w http.ResponseWriter, r *http.Reque
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if prop.ProjectID != projectID || prop.ProposerPrincipalID != identity.ID() {
+	if prop.ProjectID != projectID || prop.Consumer != store.RuleProposalConsumerTrigger || prop.ProposerPrincipalID != identity.ID() {
 		NotFound(w, "Rule proposal")
 		return
 	}

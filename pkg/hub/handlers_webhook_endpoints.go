@@ -879,6 +879,8 @@ func isWebhookEndpointDisableOnlyPatch(req *UpdateWebhookEndpointRequest) bool {
 	}
 	stripped := *req
 	stripped.Status = nil
+	stripped.DefaultTrigger = nil
+	stripped.Trigger = nil
 	return reflect.ValueOf(stripped).IsZero()
 }
 
@@ -914,7 +916,7 @@ func (s *Server) updateWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 	}
-	if req.DefaultTrigger != nil || req.Trigger != nil {
+	if s.ruleProposalsEnabled() && isRuleProposalAgentCaller(ctx) && (req.DefaultTrigger != nil || req.Trigger != nil) {
 		ValidationError(w, "submit the trigger as a proposal via POST /triggers", map[string]any{"field": "defaultTrigger"})
 		return
 	}
@@ -1353,7 +1355,7 @@ func (s *Server) deleteWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
 			return lErr
 		}
-		pausedTriggerIDs, _, dErr := tx.DeleteWebhookEndpoint(ctx, projectID, ep.ID)
+		pausedTriggerIDs, _, dErr := s.deleteWebhookEndpointCascadeInTx(ctx, tx, projectID, ep.ID)
 		if dErr != nil {
 			return dErr
 		}
@@ -1374,4 +1376,12 @@ func (s *Server) deleteWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 
 	s.invalidateWebhookEndpointCache(ep.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteWebhookEndpointCascadeInTx deletes a webhook endpoint and performs its
+// fixed system cascade (pausing dependent triggers with status_reason =
+// source_deleted and deleting hub-scoped internal secrets). Takes no principal
+// or request parameter; caller authorization runs in deleteWebhookEndpoint.
+func (s *Server) deleteWebhookEndpointCascadeInTx(ctx context.Context, tx store.Store, projectID, endpointID string) ([]string, []string, error) {
+	return tx.DeleteWebhookEndpoint(ctx, projectID, endpointID)
 }
