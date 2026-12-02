@@ -5897,7 +5897,7 @@ type DecisionAuditRecord struct {
 	// E.2a additive fields (ptone/scion#2127, plan §3.2). All optional,
 	// default "".
 
-	// PermissionID is the exact canonical permission ID AuthzService.decide
+	// PermissionID is the exact canonical permission ID AuthzService.decideRequest
 	// was given and evaluated (AuthzRequest.Permission after the request's
 	// own permission resolution) — never independently re-derived from
 	// ResourceType/Permission here (ruling Q7). Left empty for decisions that

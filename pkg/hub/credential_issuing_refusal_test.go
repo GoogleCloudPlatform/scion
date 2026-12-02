@@ -151,8 +151,8 @@ func TestCredentialIssuingEndpoint_NonSessionCallersGetOneRefusal(t *testing.T) 
 	scopedUser := NewScopedUserIdentityWithBoundary(user, TokenBoundary{Kind: BoundaryKindHub}, []string{"agent:read"}, tid("tcr-wd"), ceiling)
 	federatedUser := NewFederatedUserIdentity("https://peer.test", tid("tcr-fed-user"), "fu@peer.test", "Fed User", "member", nil)
 	federatedService := NewFederatedServiceIdentity("https://peer.test", tid("tcr-fed-svc"), "sa@peer.test", nil)
-	hubDelivery := &hubDeliveryIdentity{agentID: tid("tcr-hd-agent"), projectID: projectID,
-		ancestry: []string{ownerID}, originUserID: ownerID, boundAgentID: tid("tcr-hd-agent")}
+	hubDelivery := &hubDeliveryIdentity{agentID: tid("tcr-hd-agent"), deliveryProjectID: projectID,
+		deliveryAncestry: []string{ownerID}, deliveryOriginUserID: ownerID, deliveryBoundAgentID: tid("tcr-hd-agent")}
 	workloadDelegation := CredentialContext{Kind: CredentialKindWorkloadDelegation, Type: string(CredentialKindWorkloadDelegation)}
 	callers := []struct {
 		name     string

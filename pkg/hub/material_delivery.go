@@ -106,7 +106,7 @@ func (s *deliverySelector) mint(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("material delivery: %w", err)
 	}
-	if h.projectID != s.agent.ProjectID {
+	if h.deliveryProjectID != s.agent.ProjectID {
 		return fmt.Errorf("material delivery: agent %s project changed", s.agent.ID)
 	}
 	s.ident = h

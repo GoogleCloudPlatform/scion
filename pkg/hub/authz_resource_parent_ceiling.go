@@ -326,7 +326,7 @@ func (a *AuthzService) EvaluateServiceAccountParentCeiling(ctx context.Context, 
 	// full; only the decision audit wrapper is skipped, since the caller
 	// records the one decision for gcp_service_account.use.
 	evalCtx := maskAuthzInputs(ctx)
-	decision := a.decide(evalCtx, AuthzRequest{
+	decision := a.decideRequest(evalCtx, AuthzRequest{
 		Principal:  principalContextForIdentity(source),
 		Credential: credentialContextForIdentity(source),
 		Resource:   gcpServiceAccountResource(sa),
@@ -879,13 +879,13 @@ func secretParentStep(explain *[]DecisionStep, step, detail string) {
 // error, writes nothing and emits no audit record. The stored agent row is
 // the only source of the agent's project and ancestry.
 func (a *AuthzService) EvaluateUserSecretParentCeiling(ctx context.Context, principal AgentIdentity, resource Resource) ParentCeilingDecision {
-	d, _ := a.evaluateUserSecretParentCeiling(ctx, principal, resource, nil)
+	d, _ := a.evaluateUserSecretParentCeilingDetail(ctx, principal, resource, nil)
 	return d
 }
 
-// evaluateUserSecretParentCeiling is EvaluateUserSecretParentCeiling with
+// evaluateUserSecretParentCeilingDetail is EvaluateUserSecretParentCeiling with
 // explain steps and the unrecorded-hop note.
-func (a *AuthzService) evaluateUserSecretParentCeiling(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep) (ParentCeilingDecision, unrecordedHopNote) {
+func (a *AuthzService) evaluateUserSecretParentCeilingDetail(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep) (ParentCeilingDecision, unrecordedHopNote) {
 	return a.evaluateUserSecretParentCeilingWithChain(ctx, principal, resource, explain, nil)
 }
 
@@ -923,7 +923,7 @@ func (p *precomputedUserSecretChain) verdictFor(principal AgentIdentity, explain
 	return p.chain, true
 }
 
-// evaluateUserSecretParentCeilingWithChain is evaluateUserSecretParentCeiling
+// evaluateUserSecretParentCeilingWithChain is evaluateUserSecretParentCeilingDetail
 // that uses pre, when it holds principal's verdict, instead of computing the
 // chain verdict again.
 func (a *AuthzService) evaluateUserSecretParentCeilingWithChain(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep, pre *precomputedUserSecretChain) (ParentCeilingDecision, unrecordedHopNote) {

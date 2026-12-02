@@ -419,11 +419,11 @@ func TestDeliveryGate_Part2WrongBoundAgentDenied(t *testing.T) {
 
 	agentB := tid("dg-wrong-bound-agent-b")
 	h := &hubDeliveryIdentity{
-		agentID:      agentB,
-		projectID:    f.projectAlpha.ID,
-		ancestry:     []string{f.projectOwnerID},
-		originUserID: f.projectOwnerID,
-		boundAgentID: tid("dg-wrong-bound-agent-a"), // bound to a different agent
+		agentID:              agentB,
+		deliveryProjectID:    f.projectAlpha.ID,
+		deliveryAncestry:     []string{f.projectOwnerID},
+		deliveryOriginUserID: f.projectOwnerID,
+		deliveryBoundAgentID: tid("dg-wrong-bound-agent-a"), // bound to a different agent
 		evidence: &storedAgentIdentity{agent: &store.Agent{
 			ID: agentB, ProjectID: f.projectAlpha.ID, Ancestry: []string{f.projectOwnerID},
 		}},

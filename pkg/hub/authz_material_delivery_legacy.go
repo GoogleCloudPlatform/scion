@@ -277,7 +277,7 @@ func (a *AuthzService) hubDeliveryLegacyFallback(
 		note hubDeliveryLegacyNote
 		obs  hubDeliveryWalkObservation
 	)
-	ok, _, _ := a.hubDeliveryWalkObserved(ctx, agentID, h.projectID, permissionID, nil, &note, &obs)
+	ok, _, _ := a.hubDeliveryWalkObserved(ctx, agentID, h.deliveryProjectID, permissionID, nil, &note, &obs)
 	if !ok || note.cohort == "" {
 		return strict
 	}

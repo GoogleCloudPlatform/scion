@@ -56,17 +56,17 @@ var hubDeliveryPermissionIDs = map[string]struct{}{
 // three deliver permissions, by relationshipStageAncestryAttested and the
 // progeny candidate builder (authz_relationship_rules.go).
 type hubDeliveryIdentity struct {
-	agentID      string
-	projectID    string
-	ancestry     []string
-	originUserID string
-	// boundAgentID names the agent this credential may act for. It equals
+	agentID              string
+	deliveryProjectID    string
+	deliveryAncestry     []string
+	deliveryOriginUserID string
+	// deliveryBoundAgentID names the agent this credential may act for. It equals
 	// agentID by construction; the two are compared separately wherever the
 	// bound check runs (Step 0b, authz.go; the step-10 gate arm,
 	// authz_delegation_ceiling.go) so that a test-only literal built with a
-	// mismatched boundAgentID exercises the same deny path a corrupted
+	// mismatched deliveryBoundAgentID exercises the same deny path a corrupted
 	// credential would.
-	boundAgentID string
+	deliveryBoundAgentID string
 	// evidence is the stored-agent-backed AgentIdentity used as the fact
 	// source for stage-2 ancestry attestation and the progeny candidate,
 	// instead of this type's own (always non-attested) identity.
@@ -134,17 +134,19 @@ var _ AgentIdentity = (*hubDeliveryIdentity)(nil)
 
 func (h *hubDeliveryIdentity) ID() string        { return h.agentID }
 func (h *hubDeliveryIdentity) Type() string      { return "agent" }
-func (h *hubDeliveryIdentity) ProjectID() string { return h.projectID }
+func (h *hubDeliveryIdentity) ProjectID() string { return h.deliveryProjectID }
 
 // Scopes is always nil rather than the stored role: the 7b
 // delivery_credential restriction replaces agentScopeRestriction for this
 // type, so the credential's authority is fixed to hubDeliveryPermissionIDs.
 func (h *hubDeliveryIdentity) Scopes() []AgentTokenScope     { return nil }
 func (h *hubDeliveryIdentity) HasScope(AgentTokenScope) bool { return false }
-func (h *hubDeliveryIdentity) Ancestry() []string            { return append([]string(nil), h.ancestry...) }
-func (h *hubDeliveryIdentity) OriginUserID() string          { return h.originUserID }
-func (h *hubDeliveryIdentity) TokenID() string               { return "" }
-func (h *hubDeliveryIdentity) BoundAgentID() string          { return h.boundAgentID }
+func (h *hubDeliveryIdentity) Ancestry() []string {
+	return append([]string(nil), h.deliveryAncestry...)
+}
+func (h *hubDeliveryIdentity) OriginUserID() string { return h.deliveryOriginUserID }
+func (h *hubDeliveryIdentity) TokenID() string      { return "" }
+func (h *hubDeliveryIdentity) BoundAgentID() string { return h.deliveryBoundAgentID }
 
 // newHubDeliveryIdentity is the only producer of hubDeliveryIdentity. It
 // loads the agent from the store and fails for a missing, deleted or
@@ -175,12 +177,12 @@ func (a *AuthzService) newHubDeliveryIdentity(ctx context.Context, agentID strin
 		originUserID = agent.Ancestry[0]
 	}
 	return &hubDeliveryIdentity{
-		agentID:      agent.ID,
-		projectID:    agent.ProjectID,
-		ancestry:     append([]string(nil), agent.Ancestry...),
-		originUserID: originUserID,
-		boundAgentID: agent.ID,
-		evidence:     &storedAgentIdentity{agent: agent},
+		agentID:              agent.ID,
+		deliveryProjectID:    agent.ProjectID,
+		deliveryAncestry:     append([]string(nil), agent.Ancestry...),
+		deliveryOriginUserID: originUserID,
+		deliveryBoundAgentID: agent.ID,
+		evidence:             &storedAgentIdentity{agent: agent},
 	}, nil
 }
 
@@ -271,7 +273,7 @@ func (a *AuthzService) checkHubDeliveryCeiling(
 	// the identity's own ID" — but a direct call with a different agentID,
 	// or a test-only literal whose boundAgentID disagrees with its own
 	// agentID, denies here independently of Step 0b.
-	if h.boundAgentID == "" || h.boundAgentID != agentID || h.agentID != agentID {
+	if h.deliveryBoundAgentID == "" || h.deliveryBoundAgentID != agentID || h.agentID != agentID {
 		return deny("delivery credential is bound to a different agent")
 	}
 
@@ -294,7 +296,7 @@ func (a *AuthzService) checkHubDeliveryCeiling(
 	// only through a test-only literal; without it, an empty scope would
 	// fail closed in the admission walk (no edge matches it), but the gate
 	// names the reason itself.
-	if h.projectID == "" {
+	if h.deliveryProjectID == "" {
 		return deny("delivery credential has no project")
 	}
 
@@ -344,7 +346,7 @@ func (a *AuthzService) hubDeliveryAdmission(
 		return false, reason, nil
 	}
 
-	if rp := resourceProjectScope(req.Resource); rp != "" && rp != h.projectID {
+	if rp := resourceProjectScope(req.Resource); rp != "" && rp != h.deliveryProjectID {
 		return deny("delivery resource is in a different project", DenyCauseCeilingProvenanceMissing)
 	}
 
@@ -414,7 +416,7 @@ func (a *AuthzService) hubDeliveryChainAdmission(
 	}
 
 	var obs hubDeliveryWalkObservation
-	if ok, reason, c := a.hubDeliveryWalkObserved(ctx, agentID, h.projectID, permissionID, explain, nil, &obs); !ok {
+	if ok, reason, c := a.hubDeliveryWalkObserved(ctx, agentID, h.deliveryProjectID, permissionID, explain, nil, &obs); !ok {
 		return hubDeliveryAdmissionOutcome{reason: reason, cause: c}
 	}
 
@@ -751,7 +753,7 @@ func (a *AuthzService) hubDeliverySourceHolds(ctx context.Context, h *hubDeliver
 	if h.evidence == nil {
 		return false, "delivery credential has no stored-agent evidence"
 	}
-	if h.boundAgentID == "" || h.boundAgentID != h.agentID {
+	if h.deliveryBoundAgentID == "" || h.deliveryBoundAgentID != h.agentID {
 		return false, "delivery credential is bound to a different agent"
 	}
 	if _, ok := hubDeliveryPermissionIDs[permissionID]; !ok || action != ActionDeliver {

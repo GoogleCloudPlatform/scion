@@ -852,7 +852,7 @@ func TestStartDelivery_UATHopBoundedByCeiling(t *testing.T) {
 		meta, err := backend.GetMeta(ctx, sdAlwaysKey, store.ScopeUser, base.UserID)
 		require.NoError(t, err)
 		var steps []DecisionStep
-		d, _ := f.Server.authzService.evaluateUserSecretParentCeiling(ctx,
+		d, _ := f.Server.authzService.evaluateUserSecretParentCeilingDetail(ctx,
 			newFullAgentIdentity(id, f.ProjectID, agent.Ancestry, []AgentTokenScope{ScopeProjectSecretRead}),
 			userSecretResource(meta.ID, meta.ScopeID), &steps)
 		require.False(t, d.Allowed)

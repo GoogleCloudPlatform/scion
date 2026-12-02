@@ -1562,7 +1562,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	})
 	t.Run("bound_agent_differs", func(t *testing.T) {
 		bad := *h
-		bad.boundAgentID = tid("md-fact-df-other")
+		bad.deliveryBoundAgentID = tid("md-fact-df-other")
 		holds, detail := m.authz.materialAssociationFact(ctx, &bad, rule, res)
 		assert.False(t, holds)
 		assert.Equal(t, "delivery credential is bound to a different agent", detail)
