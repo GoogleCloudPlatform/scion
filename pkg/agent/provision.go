@@ -2876,12 +2876,14 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 
 	// Step 3a2: Inject platform skills from embedded resources
 	hubEnabled := platformSkillsHubEnabled(ctx, settings)
+	installedPlatformSkills := make(map[string]bool)
 	injCtx := workspaceSkillsInjectionContext{
 		IsGit:              isGitWorkspace,
 		HubEnabled:         hubEnabled,
 		ForceOverwrite:     api.IsReprovisionFromContext(ctx),
 		TemplateSkillNames: templateSkillNames,
 		ExperimentOn:       experimentOn(ctx, settings),
+		Installed:          installedPlatformSkills,
 	}
 	if skillsDir != "" {
 		if err := injectPlatformSkills(resources.PlatformSkillsFS(), agentHome, skillsDir, injCtx); err != nil {
@@ -2889,9 +2891,12 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 		}
 	}
 
+	hcRevision := config.ComputeHarnessConfigRevision(hcDir.Path)
+	skillCtx := contextWithLocalSkillProvenance(ctx, collectLocalSkillProvenance(hcDir, hcRevision, chain, skillsDir, installedPlatformSkills))
+
 	// Step 3b: Resolve and install referenced skills from skill bank, and
 	// write the resolution record (S4).
-	resolvedSkillsRecord, err := resolveAndInstallSkills(ctx, agentName, projectDir, h, agentHome, finalScionCfg.Skills)
+	resolvedSkillsRecord, err := resolveAndInstallSkills(skillCtx, agentName, projectDir, h, agentHome, finalScionCfg.Skills)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -3067,7 +3072,7 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 		Template:              displayTemplateName,
 		TemplateHash:          templateHash,
 		HarnessConfig:         harnessConfigName,
-		HarnessConfigRevision: config.ComputeHarnessConfigRevision(hcDir.Path),
+		HarnessConfigRevision: hcRevision,
 		HarnessConfigSource:   string(hcDir.Source),
 		Profile:               profileName,
 	}
@@ -3381,6 +3386,9 @@ type workspaceSkillsInjectionContext struct {
 	// (experimentOn). It drives the experiment gates of platform skills
 	// (skill_gate.go); nil means every gate is off.
 	ExperimentOn func(id string) bool
+	// Installed, when non-nil, records each platform skill name that
+	// injectPlatformSkills actually installed into the agent home.
+	Installed map[string]bool
 }
 
 // platformSkillsHubEnabled reports whether hub_enabled platform skills are
@@ -3558,6 +3566,9 @@ func injectPlatformSkills(
 		// already exempted anything template-owned.
 		if err := home.InstallTreeFS(view, skillName, rel, skillTreeLimits); err != nil {
 			return fmt.Errorf("failed to copy platform skill %s: %w", skillName, homeSkillError(skillName, err))
+		}
+		if injCtx.Installed != nil {
+			injCtx.Installed[skillName] = true
 		}
 		util.Debugf("provision: injected platform skill %q into %s", skillName, rel)
 	}
@@ -5653,7 +5664,7 @@ func installSkillsIntoHome(ctx context.Context, agentName, projectDir string, h 
 	if err != nil || record == nil {
 		return nil, err
 	}
-	if err := installStagedSkills(agentHome, scratch, skillsDir, record); err != nil {
+	if err := installStagedSkills(agentHome, scratch, skillsDir, record, localSkillProvenanceFromContext(ctx)); err != nil {
 		return nil, err
 	}
 	return record, nil
@@ -5662,7 +5673,7 @@ func installSkillsIntoHome(ctx context.Context, agentName, projectDir string, h 
 // installStagedSkills installs each skill of record from scratch into the
 // agent home and prepends the skills already in the home to record as
 // local.
-func installStagedSkills(agentHome, scratch, skillsDir string, record *SkillResolutionRecord) error {
+func installStagedSkills(agentHome, scratch, skillsDir string, record *SkillResolutionRecord, provenance map[string]localSkillProvenance) error {
 	home, err := agenthome.Open(agentHome)
 	if err != nil {
 		return err
@@ -5685,7 +5696,7 @@ func installStagedSkills(agentHome, scratch, skillsDir string, record *SkillReso
 			return fmt.Errorf("install skill %s: %w", name, homeSkillError(name, err))
 		}
 	}
-	local, err := homeLocalSkills(home, skillsDir, resolved)
+	local, err := homeLocalSkills(home, skillsDir, resolved, provenance)
 	if err != nil {
 		return err
 	}
