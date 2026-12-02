@@ -326,9 +326,7 @@ export class ChatReactionsStore {
     if (prevRev !== undefined && incoming.rev <= prevRev) {
       return false;
     }
-    const normalized = Array.isArray(incoming.items)
-      ? incoming
-      : { rev: incoming.rev, items: [] };
+    const normalized = Array.isArray(incoming.items) ? incoming : { rev: incoming.rev, items: [] };
     this.serverRev.set(messageId, incoming.rev);
     this.serverSnapshot.set(messageId, normalized);
     this.byMessage.set(messageId, normalized);
@@ -366,9 +364,7 @@ export class ChatReactionsStore {
     }
 
     const isSelfActor =
-      Boolean(selfUserId) &&
-      evt.actor?.id === selfUserId &&
-      evt.actor?.kind !== 'agent';
+      Boolean(selfUserId) && evt.actor?.id === selfUserId && evt.actor?.kind !== 'agent';
 
     const rawItems = Array.isArray(evt.reactions?.items) ? evt.reactions.items : [];
     const nextItems: ReactionSummary[] = rawItems.map((item) => {

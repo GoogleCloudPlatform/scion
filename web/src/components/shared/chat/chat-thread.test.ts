@@ -10697,9 +10697,8 @@ describe('scion-chat-thread live reactions & reconnect', () => {
     const el = await mount();
     el.currentUserId = 'user-alice';
     await el.updateComplete;
-    const reactionsStore = (
-      el as unknown as { reactionsStore: { get(id: string): unknown } }
-    ).reactionsStore;
+    const reactionsStore = (el as unknown as { reactionsStore: { get(id: string): unknown } })
+      .reactionsStore;
 
     // Live add from Bob at rev 1.
     fakeStateManager.dispatchEvent(
@@ -10721,7 +10720,12 @@ describe('scion-chat-thread live reactions & reconnect', () => {
                   name: '+1',
                   count: 1,
                   actors: [
-                    { kind: 'user', id: 'user-bob', name: 'Bob', reactedAt: '2026-12-01T10:00:01Z' },
+                    {
+                      kind: 'user',
+                      id: 'user-bob',
+                      name: 'Bob',
+                      reactedAt: '2026-12-01T10:00:01Z',
+                    },
                   ],
                 },
               ],
@@ -10774,7 +10778,12 @@ describe('scion-chat-thread live reactions & reconnect', () => {
                   name: '+1',
                   count: 2,
                   actors: [
-                    { kind: 'user', id: 'user-bob', name: 'Bob', reactedAt: '2026-12-01T10:00:01Z' },
+                    {
+                      kind: 'user',
+                      id: 'user-bob',
+                      name: 'Bob',
+                      reactedAt: '2026-12-01T10:00:01Z',
+                    },
                     {
                       kind: 'user',
                       id: 'user-alice',
@@ -10856,9 +10865,8 @@ describe('scion-chat-thread live reactions & reconnect', () => {
     const el = await mount();
     el.currentUserId = 'user-alice';
     await el.updateComplete;
-    const reactionsStore = (
-      el as unknown as { reactionsStore: { get(id: string): unknown } }
-    ).reactionsStore;
+    const reactionsStore = (el as unknown as { reactionsStore: { get(id: string): unknown } })
+      .reactionsStore;
     expect(reactionsStore.get('msg-reconn-1')).toMatchObject({
       rev: 1,
       items: [{ emoji: '👍', count: 1 }],

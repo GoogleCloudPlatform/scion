@@ -747,6 +747,10 @@ func TestReactionsSSE_RoutingChangedSoftDeleteAndNoReactionRowEvents(t *testing.
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
 
+	reactPath := func(convID, msgID, emoji string) string {
+		return fmt.Sprintf("/api/v1/conversations/%s/messages/%s/reactions/%s", convID, msgID, url.PathEscape(emoji))
+	}
+
 	pub := NewChannelEventPublisher()
 	t.Cleanup(pub.Close)
 	f.srv.SetEventPublisher(pub)
@@ -925,7 +929,6 @@ func TestReactionsSSE_RoutingChangedSoftDeleteAndNoReactionRowEvents(t *testing.
 	require.NoError(t, f.s.CreateConversation(ctx, dmConv))
 	require.NoError(t, f.wcs.UpsertDM(ctx, WebChatDM{
 		ConversationKey: dmKey,
-		ConversationID:  dmConv.ID,
 		PeerKind:        "user",
 		PeerID:          f.bob.ID,
 	}))

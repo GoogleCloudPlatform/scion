@@ -474,9 +474,10 @@ describe('StateManager resync on a stale SSE reconnect', () => {
 
 describe('StateManager chat.message.reactions routing & reaction-row defense in depth', () => {
   const dispatchUpdate = (sm: StateManager, subject: string, data: unknown): void => {
-    (
-      sm as unknown as { handleUpdate(u: { subject: string; data: unknown }): void }
-    ).handleUpdate({ subject, data });
+    (sm as unknown as { handleUpdate(u: { subject: string; data: unknown }): void }).handleUpdate({
+      subject,
+      data,
+    });
   };
 
   it('routes user.<id>.chat.message.reactions to chat-message-reactions and never chat-message-received', () => {
@@ -484,10 +485,10 @@ describe('StateManager chat.message.reactions routing & reaction-row defense in 
     const reactionsEvents: unknown[] = [];
     const messageEvents: unknown[] = [];
     sm.addEventListener('chat-message-reactions', (e) => {
-      reactionsEvents.push((e as CustomEvent).detail.data);
+      reactionsEvents.push((e as CustomEvent<{ data: unknown }>).detail.data);
     });
     sm.addEventListener('chat-message-received', (e) => {
-      messageEvents.push((e as CustomEvent).detail.data);
+      messageEvents.push((e as CustomEvent<{ data: unknown }>).detail.data);
     });
 
     const payload = {
@@ -511,10 +512,10 @@ describe('StateManager chat.message.reactions routing & reaction-row defense in 
     const reactionsEvents: unknown[] = [];
     const messageEvents: unknown[] = [];
     sm.addEventListener('chat-message-reactions', (e) => {
-      reactionsEvents.push((e as CustomEvent).detail.data);
+      reactionsEvents.push((e as CustomEvent<{ data: unknown }>).detail.data);
     });
     sm.addEventListener('chat-message-received', (e) => {
-      messageEvents.push((e as CustomEvent).detail.data);
+      messageEvents.push((e as CustomEvent<{ data: unknown }>).detail.data);
     });
 
     const payload = {
@@ -535,7 +536,7 @@ describe('StateManager chat.message.reactions routing & reaction-row defense in 
     const sm = new StateManager();
     const messageEvents: unknown[] = [];
     sm.addEventListener('chat-message-received', (e) => {
-      messageEvents.push((e as CustomEvent).detail.data);
+      messageEvents.push((e as CustomEvent<{ data: unknown }>).detail.data);
     });
 
     dispatchUpdate(sm, 'user.u1.chat.dm', { id: 'r1', type: 'reaction', msg: 'Alice reacted 👍' });

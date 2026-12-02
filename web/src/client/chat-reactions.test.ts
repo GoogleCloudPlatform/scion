@@ -450,9 +450,7 @@ describe('ChatReactionsStore', () => {
               name: '+1',
               count: 1,
               mine: true,
-              actors: [
-                { kind: 'user', id: 'me', name: 'Me', reactedAt: '2026-12-01T00:00:00Z' },
-              ],
+              actors: [{ kind: 'user', id: 'me', name: 'Me', reactedAt: '2026-12-01T00:00:00Z' }],
             },
           ],
         },
@@ -509,9 +507,7 @@ describe('ChatReactionsStore', () => {
                 emoji: '👍',
                 name: '+1',
                 count: 1,
-                actors: [
-                  { kind: 'user', id: 'me', name: 'Me', reactedAt: '2026-12-01T00:00:00Z' },
-                ],
+                actors: [{ kind: 'user', id: 'me', name: 'Me', reactedAt: '2026-12-01T00:00:00Z' }],
               },
               {
                 emoji: '❤️',
