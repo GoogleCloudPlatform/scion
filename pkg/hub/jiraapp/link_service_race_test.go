@@ -889,31 +889,44 @@ func TestLinkServiceRace_Rev5_PreviousSiteBindingConflict(t *testing.T) {
 	assert.Equal(t, "ABC", res.Binding.JiraProjectKey)
 }
 
-// Reproduces rev5-O4:
+// Reproduces rev5-O4 (and rev5-fv F1):
 // AssignLink(read_write) checks write:jira-work on the unlocked ASA read, then
-// a concurrent ASA update drops write:jira-work before MutateJiraProjectLink
-// acquires FOR UPDATE on the ASA row. Assign must re-check granted_scopes under
-// the lock and return ErrCodeAccessLevelNotAllowed (HTTP 422), leaving the link
-// unchanged.
+// a concurrent ASA status update drops write:jira-work before
+// MutateJiraProjectLink acquires FOR UPDATE on the ASA row. Assign must
+// re-check granted_scopes under the lock and return
+// ErrCodeAccessLevelNotAllowed (HTTP 422), leaving the link unchanged.
 func TestLinkServiceRace_Rev5_AssignRechecksWriteScopeUnderLock(t *testing.T) {
 	ctx := context.Background()
 	e := newRaceTestEnv(t)
 	raceSetSite(t, e, "https://a.atlassian.net", "cloud-1")
 
-	// Give ASA b write:jira-work initially so AssignLink passes the unlocked pre-check.
-	e.b.GrantedScopes = []string{"read:jira-work", jiraapp.WriteScopeRequired}
-	require.NoError(t, e.s.UpdateJiraServiceAccount(ctx, e.b, e.b.Updated))
-	reloadedB, err := e.s.GetJiraServiceAccount(ctx, e.b.ID)
+	// Persist write:jira-work via UpdateJiraServiceAccountStatus (which actually
+	// writes granted_scopes) so AssignLink passes its unlocked pre-check.
+	withWrite := []string{"read:jira-work", jiraapp.WriteScopeRequired}
+	updated, err := e.s.UpdateJiraServiceAccountStatus(ctx, e.b.ID, store.JiraServiceAccountStatusUpdate{
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		CheckedAt:     time.Now().Add(time.Second),
+		GrantedScopes: &withWrite,
+	})
 	require.NoError(t, err)
-	e.b = reloadedB
+	require.True(t, updated)
+	got, err := e.s.GetJiraServiceAccount(ctx, e.b.ID)
+	require.NoError(t, err)
+	require.Contains(t, got.GrantedScopes, jiraapp.WriteScopeRequired, "precondition: write scope persisted")
 
 	// Right before MutateJiraProjectLink(Assign) executes, drop write:jira-work from ASA b.
+	mutateReached := false
 	e.s.onMutate = func(op store.JiraProjectLinkMutation) {
 		if op.Kind == store.JiraLinkMutationAssign {
-			cur, gErr := e.s.GetJiraServiceAccount(ctx, e.b.ID)
-			require.NoError(t, gErr)
-			cur.GrantedScopes = []string{"read:jira-work"}
-			require.NoError(t, e.s.UpdateJiraServiceAccount(ctx, cur, cur.Updated))
+			mutateReached = true
+			readOnly := []string{"read:jira-work"}
+			ok, uErr := e.s.UpdateJiraServiceAccountStatus(ctx, e.b.ID, store.JiraServiceAccountStatusUpdate{
+				Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+				CheckedAt:     time.Now().Add(2 * time.Second),
+				GrantedScopes: &readOnly,
+			})
+			require.NoError(t, uErr)
+			require.True(t, ok)
 		}
 	}
 
@@ -922,6 +935,7 @@ func TestLinkServiceRace_Rev5_AssignRechecksWriteScopeUnderLock(t *testing.T) {
 		ServiceAccountID: e.b.ID,
 		AccessLevel:      store.JiraAccessLevelReadWrite,
 	})
+	require.True(t, mutateReached, "AssignLink must pass unlocked pre-check and reach MutateJiraProjectLink(Assign)")
 	var je *jiraapp.Error
 	require.ErrorAs(t, err, &je)
 	assert.Equal(t, jiraapp.ErrCodeAccessLevelNotAllowed, je.Code)
