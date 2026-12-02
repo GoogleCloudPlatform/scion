@@ -936,8 +936,21 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 	mentionOpts := s.mentionOptions()
 	var planErr error
 	var humanMentionNames []string
+	members := s.projectMembersOnce(ctx, projectID)
 	if projectID != "" {
-		plan, planErr = resolveRoutingAgentsWithOptions(ctx, s.store, projectID, content, defaultAgent, mentionOpts)
+		routingCfg := routingResolveOptions{
+			MentionOptions: mentionOpts,
+		}
+		if !isDM {
+			var convID string
+			if threadTopic != nil {
+				convID = threadTopic.ConversationID
+			}
+			routingCfg.HumanMembers = func() []chatMemberEntry {
+				return s.conversationHumanParticipants(ctx, convID, members)
+			}
+		}
+		plan, planErr = resolveRoutingAgentsWithConfig(ctx, s.store, projectID, content, defaultAgent, routingCfg)
 		if planErr != nil {
 			routingLookupFailed = true
 			slog.Error("agent routing resolution failed", "error", planErr)
@@ -979,7 +992,7 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 	// succeeded (review round 2, Consider 2): if planErr != nil, the empty
 	// plan reflects a routing-plan failure, not the deleted default, so keep
 	// the pre-existing human-to-human error handling below instead.
-	if unresolvedDefaultAgent != nil && planErr == nil {
+	if unresolvedDefaultAgent != nil && planErr == nil && !plan.LeadingHumanMention {
 		return s.sendHumanToHuman(ctx, key, projectID, user, content, senderLabel, isDM, false, humanMentionNames, attachmentRefs, now, in.ReplyToID,
 			&unreachableAgentOverride{
 				AgentSlug: unresolvedDefaultAgent.Slug,
@@ -992,7 +1005,6 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 	// --- Human-to-human message ---
 	// No agent recipient was resolved. A thread message is no_recipient
 	// unless a lookup failed or it is addressed to a person.
-	members := s.projectMembersOnce(ctx, projectID)
 	noRecipient := !isDM && !routingLookupFailed &&
 		s.threadMessageUnaddressed(ctx, members, humanMentionNames, in.ReplyToID, user.ID())
 	mentionNames := humanMentionNames
@@ -1012,4 +1024,54 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 		}
 	}
 	return s.sendHumanToHuman(ctx, key, projectID, user, content, senderLabel, isDM, noRecipient, mentionNames, attachmentRefs, now, in.ReplyToID, nil)
+}
+
+// conversationHumanParticipants returns the human users resolvable in a group
+// conversation's scope: the project's human members (via the caller's cached
+// projectMembersOnce loader) plus any additional human conversation
+// participants from ListParticipants. Best-effort: if one source fails, any
+// entries from the other are still returned.
+func (s *Server) conversationHumanParticipants(ctx context.Context, conversationID string, projectMembers func() ([]chatMemberEntry, error)) []chatMemberEntry {
+	var out []chatMemberEntry
+	seen := make(map[string]bool)
+	if projectMembers != nil {
+		if pm, err := projectMembers(); err == nil {
+			for _, m := range pm {
+				if m.ID == "" || seen[m.ID] {
+					continue
+				}
+				seen[m.ID] = true
+				out = append(out, m)
+			}
+		}
+	}
+	if conversationID != "" {
+		if parts, err := s.store.ListParticipants(ctx, conversationID); err == nil {
+			var missingIDs []string
+			for _, p := range parts {
+				if p.PrincipalKind != "user" || p.PrincipalID == "" || seen[p.PrincipalID] {
+					continue
+				}
+				seen[p.PrincipalID] = true
+				missingIDs = append(missingIDs, p.PrincipalID)
+			}
+			if len(missingIDs) > 0 {
+				if users, uerr := s.store.GetUsersByIDs(ctx, missingIDs); uerr == nil {
+					for _, id := range missingIDs {
+						u := users[id]
+						if u == nil {
+							continue
+						}
+						out = append(out, chatMemberEntry{
+							ID:          u.ID,
+							Kind:        "user",
+							DisplayName: u.DisplayName,
+							Email:       u.Email,
+						})
+					}
+				}
+			}
+		}
+	}
+	return out
 }

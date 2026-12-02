@@ -489,3 +489,174 @@ func TestLeadingMention_UnresolvedFallsBackToAdditive(t *testing.T) {
 	t.Logf("Test 5 (unresolved fallback) — lead-unres-a envelope: %+v", envA)
 	t.Logf("Test 5 (unresolved fallback) — lead-unres-b envelope: %+v", envB)
 }
+
+// Test 6: Group conversation leading human mention routing (ptone/scion#10541).
+// Verifies:
+//  1. Leading human participant mention skips the topic's default agent
+//     (and keeps any later agent mentions as explicit recipients).
+//  2. Leading agent mention continues to override the default agent.
+//  3. Mid-message human mention still routes to the default agent.
+//  4. Leading unresolvable mention still routes to the default agent.
+//  5. Leading human mention on a topic with a deleted default agent does not
+//     report "agent_unreachable".
+func TestLeadingMention_HumanParticipantRouting(t *testing.T) {
+	srv, s, wcs, proj, db := setupSendTest(t)
+	enableEnvelopeSwitch(t, srv, s)
+	ctx := t.Context()
+
+	dispatcher := &brokerMockDispatcher{}
+	srv.SetDispatcher(dispatcher)
+
+	defaultAgent := &store.Agent{
+		ID:        tid("lead-human-def"),
+		ProjectID: proj.ID,
+		Name:      "Default Agent",
+		Slug:      "lead-human-def",
+		Phase:     "idle",
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
+	}
+	otherAgent := &store.Agent{
+		ID:        tid("lead-human-other"),
+		ProjectID: proj.ID,
+		Name:      "Other Agent",
+		Slug:      "lead-human-other",
+		Phase:     "idle",
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
+	}
+	for _, a := range []*store.Agent{defaultAgent, otherAgent} {
+		if err := s.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("CreateAgent(%s): %v", a.Slug, err)
+		}
+	}
+
+	// Alice is a project human member.
+	_ = addHumanMember(t, s, proj.ID, "alice@example.com", "Alice Smith")
+
+	// Carol is a human conversation participant (not a project member).
+	carol := &store.User{
+		ID:          tid("user-carol"),
+		Email:       "carol@example.com",
+		DisplayName: "Carol Danvers",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	if err := s.CreateUser(ctx, carol); err != nil {
+		t.Fatalf("CreateUser(carol): %v", err)
+	}
+
+	topicID := tid("lead-topic-human")
+	if err := wcs.CreateTopic(ctx, WebChatTopic{
+		ID:           topicID,
+		ProjectID:    proj.ID,
+		Name:         "leading-human-routing",
+		CreatedBy:    "dev",
+		CreatedAt:    time.Now().UTC(),
+		DefaultAgent: defaultAgent.Slug,
+	}); err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	setTopicConversationID(t, db, s, topicID, proj.ID)
+	topic, err := wcs.GetTopic(ctx, topicID)
+	if err != nil || topic == nil || topic.ConversationID == "" {
+		t.Fatalf("GetTopic(%s): topic=%+v err=%v", topicID, topic, err)
+	}
+	if err := s.EnsureParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: topic.ConversationID,
+		PrincipalKind:  "user",
+		PrincipalID:    carol.ID,
+		Role:           "member",
+	}); err != nil {
+		t.Fatalf("EnsureParticipant(carol): %v", err)
+	}
+
+	sendAndGetDispatchedSlugs := func(t *testing.T, targetTopicID, content string) ([]string, chatMessageResponse) {
+		t.Helper()
+		before := len(dispatcher.getMessages())
+		rec := doRequest(t, srv, http.MethodPost,
+			"/api/v1/chat/conversations/"+targetTopicID+"/messages",
+			map[string]string{"content": content})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST %q: expected 201, got %d: %s", content, rec.Code, rec.Body.String())
+		}
+		var resp chatMessageResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		all := dispatcher.getMessages()
+		var got []string
+		for _, d := range all[before:] {
+			got = append(got, d.agentSlug)
+		}
+		return got, resp
+	}
+
+	t.Run("leading human project member mention skips default agent", func(t *testing.T) {
+		got, resp := sendAndGetDispatchedSlugs(t, topicID, "@alice can you check this")
+		if len(got) != 0 {
+			t.Fatalf("expected 0 dispatches (default skipped), got %v", got)
+		}
+		if resp.DispatchState == store.MessageDispatchNoRecipient {
+			t.Errorf("expected addressed human message, got dispatch_state=%q", resp.DispatchState)
+		}
+	})
+
+	t.Run("leading human conversation participant mention skips default agent", func(t *testing.T) {
+		got, _ := sendAndGetDispatchedSlugs(t, topicID, "@carol can you take a look")
+		if len(got) != 0 {
+			t.Fatalf("expected 0 dispatches (default skipped for conversation participant), got %v", got)
+		}
+	})
+
+	t.Run("leading human mention with later agent mention skips default and keeps later agent", func(t *testing.T) {
+		got, _ := sendAndGetDispatchedSlugs(t, topicID, "@alice can you check this with @lead-human-other")
+		if len(got) != 1 || got[0] != otherAgent.Slug {
+			t.Fatalf("expected dispatch only to [%s], got %v", otherAgent.Slug, got)
+		}
+	})
+
+	t.Run("leading agent mention overrides default", func(t *testing.T) {
+		got, _ := sendAndGetDispatchedSlugs(t, topicID, "@lead-human-other please review")
+		if len(got) != 1 || got[0] != otherAgent.Slug {
+			t.Fatalf("expected dispatch only to [%s], got %v", otherAgent.Slug, got)
+		}
+	})
+
+	t.Run("mid-message human mention still routes to default agent", func(t *testing.T) {
+		got, _ := sendAndGetDispatchedSlugs(t, topicID, "can @alice check this")
+		if len(got) != 1 || got[0] != defaultAgent.Slug {
+			t.Fatalf("expected dispatch to default [%s], got %v", defaultAgent.Slug, got)
+		}
+	})
+
+	t.Run("leading unresolvable mention still routes to default agent", func(t *testing.T) {
+		got, _ := sendAndGetDispatchedSlugs(t, topicID, "@ghost can you check this")
+		if len(got) != 1 || got[0] != defaultAgent.Slug {
+			t.Fatalf("expected dispatch to default [%s], got %v", defaultAgent.Slug, got)
+		}
+	})
+
+	t.Run("leading human mention on topic with deleted default agent does not report unreachable", func(t *testing.T) {
+		deletedTopicID := tid("lead-topic-deleted-def")
+		if err := wcs.CreateTopic(ctx, WebChatTopic{
+			ID:           deletedTopicID,
+			ProjectID:    proj.ID,
+			Name:         "leading-human-deleted-default",
+			CreatedBy:    "dev",
+			CreatedAt:    time.Now().UTC(),
+			DefaultAgent: "nonexistent-deleted-agent",
+		}); err != nil {
+			t.Fatalf("CreateTopic(deleted default): %v", err)
+		}
+		setTopicConversationID(t, db, s, deletedTopicID, proj.ID)
+
+		got, resp := sendAndGetDispatchedSlugs(t, deletedTopicID, "@alice please check this")
+		if len(got) != 0 {
+			t.Fatalf("expected 0 dispatches, got %v", got)
+		}
+		if resp.DispatchState == store.MessageDispatchFailed {
+			t.Errorf("expected normal human-to-human message, got dispatch_state=%q (code=%q)", resp.DispatchState, resp.DispatchFailureCode)
+		}
+	})
+}
