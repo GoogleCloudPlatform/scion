@@ -26,6 +26,8 @@ export default defineConfig({
   testDir: '.',
   testMatch: '**/*.pw.ts',
   timeout: 90_000,
+  // A blocked or missing locator fails at its own line, not as a test timeout.
+  expect: { timeout: 10_000 },
   workers: 1,
   retries: CI ? 1 : 0,
   globalTimeout: CI ? 15 * 60_000 : 0,
@@ -42,6 +44,8 @@ export default defineConfig({
   globalTeardown: './global-teardown.ts',
   use: {
     trace: CI ? 'on-first-retry' : 'off',
+    navigationTimeout: 30_000,
+    actionTimeout: 15_000,
     viewport: { width: 1280, height: 800 },
     launchOptions: chromiumLaunchOptions(),
   },

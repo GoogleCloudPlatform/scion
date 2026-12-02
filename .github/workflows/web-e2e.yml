@@ -14,25 +14,28 @@
 
 # Web Playwright e2e suites (ptone/scion#2580). Advisory: not a required
 # check. PRs and main pushes run only when web/ (or this file) changes,
-# or one of the few Go paths the page-policy, chat-decisions, inbox,
-# port-proxy and artifacts suites exercise (listed under on:, below); the
+# or one of the few Go paths the page-policy, chat-decisions, chat-reactions,
+# inbox, port-proxy and artifacts suites exercise (listed under on:, below); the
 # nightly run covers everything else, such as browser drift.
 #
 # One matrix job per suite config under web/e2e/*/playwright.config.ts,
 # all in full Chromium (except artifacts-review, which runs Chromium, Firefox
 # and WebKit). Every suite except test-identity-session, page-policy,
-# chat-decisions, inbox, port-proxy, artifacts-review, artifacts-access and
-# artifacts-agent-owned (below) serves the web sources itself (Vite dev server
+# chat-decisions, chat-reactions, inbox, port-proxy, artifacts-review,
+# artifacts-access and artifacts-agent-owned (below) serves the web sources itself (Vite dev server
 # or an esbuild bundle) with a mocked hub. Only terminal-workspace also needs a
 # production build: some of its tests check the Shoelace icon files in web/dist,
 # so that job runs npm run build first.
 #
-# test-identity-session, page-policy, chat-decisions, inbox, artifacts-review,
-# artifacts-access and artifacts-agent-owned run against the real Go hub binary
+# test-identity-session, page-policy, chat-decisions, chat-reactions, inbox,
+# artifacts-review, artifacts-access and artifacts-agent-owned run against the real Go hub binary
 # (a throwaway hub started by their global setup; test-identity-session's is a
 # member-level test hub, ptone/scion#4240; page-policy checks the page script
 # policy the hub sends, ptone/scion#5912; chat-decisions checks interactive chat
-# decisions end to end with a containerless test agent, ptone/scion#7776; inbox
+# decisions end to end with a containerless test agent, ptone/scion#7776;
+# chat-reactions checks native chat emoji reactions end to end (two users,
+# live SSE sync, a read-only member, the mobile action sheet and agent push
+# with containerless test agents), ptone/scion#10501; inbox
 # checks live Inbox Dashboard updates over SSE across tabs, ptone/scion#8962;
 # artifacts-review checks the graphical review editor across Chromium, Firefox
 # and WebKit, ptone/scion#5913/#6142; artifacts-access runs the R1-A user-owned
@@ -70,12 +73,12 @@
 # webServer start timeout, globalTimeout) live in each suite config, gated
 # on CI, so local runs are unchanged.
 #
-# Runtime and cost: 29 jobs in total (20 mocked-hub jobs, 8 real-hub jobs, and
+# Runtime and cost: 30 jobs in total (20 mocked-hub jobs, 9 real-hub jobs, and
 # iap-driver). The mocked-hub jobs take roughly 2-3 minutes of setup each plus
 # test time (terminal-workspace also runs a Vite production build, ~4 minutes
-# total). The eight real-hub jobs (test-identity-session, page-policy,
-# chat-decisions, inbox, port-proxy, artifacts-review, artifacts-access and
-# artifacts-agent-owned) each add setup-go, a Go build (make build; a few
+# total). The nine real-hub jobs (test-identity-session, page-policy,
+# chat-decisions, chat-reactions, inbox, port-proxy, artifacts-review,
+# artifacts-access and artifacts-agent-owned) each add setup-go, a Go build (make build; a few
 # minutes on a cold Go cache, less with the setup-go cache) and a Vite
 # production build before running their suite(s):
 # - port-proxy also builds the fake agent helper and runs a second suite (the
@@ -120,10 +123,12 @@ on:
       - 'pkg/hub/agenttoken.go'
       - 'pkg/hub/agent_token_verify.go'
       # chat-reactions suite (ptone/scion#10501): see the header.
-      - 'pkg/hub/handlers_reactions.go'
+      - 'pkg/hub/handlers_reactions*.go'
+      - 'pkg/hub/chat_reaction_*.go'
       - 'pkg/hub/webchat/webchat_reaction_*.go'
       - 'pkg/hub/webchat/reaction_emoji.go'
-      - 'pkg/store/entadapter/reaction_store.go'
+      - 'pkg/store/reactions*.go'
+      - 'pkg/store/entadapter/reaction_store*.go'
       # inbox suite (ptone/scion#8962): see the header.
       - 'pkg/hub/inbox_*.go'
       - 'pkg/hub/handlers_pending_secrets.go'
@@ -162,10 +167,12 @@ on:
       - 'pkg/hub/agenttoken.go'
       - 'pkg/hub/agent_token_verify.go'
       # chat-reactions suite (ptone/scion#10501): see the header.
-      - 'pkg/hub/handlers_reactions.go'
+      - 'pkg/hub/handlers_reactions*.go'
+      - 'pkg/hub/chat_reaction_*.go'
       - 'pkg/hub/webchat/webchat_reaction_*.go'
       - 'pkg/hub/webchat/reaction_emoji.go'
-      - 'pkg/store/entadapter/reaction_store.go'
+      - 'pkg/store/reactions*.go'
+      - 'pkg/store/entadapter/reaction_store*.go'
       # inbox suite (ptone/scion#8962): see the header.
       - 'pkg/hub/inbox_*.go'
       - 'pkg/hub/handlers_pending_secrets.go'
@@ -250,7 +257,7 @@ jobs:
         working-directory: ./web
         run: npm ci
 
-      # test-identity-session, page-policy, chat-decisions, inbox, port-proxy
+      # test-identity-session, page-policy, chat-decisions, chat-reactions, inbox, port-proxy
       # and the artifacts suites start the real hub binary.
       - name: Setup Go (real hub suites)
         if: matrix.suite == 'test-identity-session' || matrix.suite == 'page-policy' || matrix.suite == 'chat-decisions' || matrix.suite == 'chat-reactions' || matrix.suite == 'inbox' || matrix.suite == 'port-proxy' || matrix.suite == 'artifacts-review' || matrix.suite == 'artifacts-access' || matrix.suite == 'artifacts-agent-owned'
@@ -351,7 +358,7 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
           # Read only by real-hub suites (test-identity-session, page-policy,
-          # chat-decisions, inbox, port-proxy, artifacts-review,
+          # chat-decisions, chat-reactions, inbox, port-proxy, artifacts-review,
           # artifacts-access and artifacts-agent-owned): the binaries and web
           # assets were built in the steps above.
           E2E_PREBUILT: '1'

@@ -94,14 +94,9 @@ interface StoredReactionNoticeRow {
 interface TopicSummary {
   id: string;
   name: string;
-  unreadCount?: number;
-  unread_count?: number;
-  hasUnread?: boolean;
-  has_unread?: boolean;
-  lastActivityAt?: string;
-  last_activity_at?: string;
+  hasUnread: boolean;
+  lastActivityAt: string;
   lastMessageId?: string;
-  last_message_id?: string;
 }
 
 interface CanonicalMessageItem {
@@ -737,13 +732,17 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       await expect(msgRO.locator('.reaction-add-chip')).toHaveCount(0);
 
       // Direct API PUT as the read-only member returns 403 read_only.
-      const putRes = await hubApi<{ error?: { code?: string; message?: string; reason?: string } }>(
+      const putRes = await hubApi<{
+        error?: { code?: string; details?: { reason?: string } };
+      }>(
         hub,
         userReadOnly.accessToken,
         'PUT',
         `/api/v1/conversations/${encodeURIComponent(msg.conversationId)}/messages/${encodeURIComponent(msg.id)}/reactions/%2B1`
       );
       expect(putRes.status, JSON.stringify(putRes.body)).toBe(403);
+      expect(putRes.body.error?.code, JSON.stringify(putRes.body)).toBe('chat_post_denied');
+      expect(putRes.body.error?.details?.reason, JSON.stringify(putRes.body)).toBe('read_only');
     } finally {
       await ctxRO.context.close();
     }
@@ -954,14 +953,14 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       });
 
       const getTopic1Summary = async (): Promise<TopicSummary> => {
-        const res = await hubApi<{ threads?: TopicSummary[]; topics?: TopicSummary[] }>(
+        const res = await hubApi<{ threads: TopicSummary[] }>(
           hub,
           userB.accessToken,
           'GET',
           `/api/v1/chat/spaces/${encodeURIComponent(projectId)}/threads`
         );
         expect(res.status, JSON.stringify(res.body)).toBe(200);
-        const list = res.body.threads ?? res.body.topics ?? [];
+        const list = res.body.threads;
         const found = list.find((t) => t.id === topic1Id);
         expect(found, `topic ${topic1Id} must be in threads list`).toBeTruthy();
         return found!;
@@ -971,7 +970,7 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
         .poll(
           async () => {
             const s = await getTopic1Summary();
-            return s.hasUnread ?? s.has_unread ?? false;
+            return s.hasUnread;
           },
           { timeout: 15_000, message: 'Expected topic1 to be marked read for user B' }
         )
@@ -984,10 +983,9 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       );
 
       const before = await getTopic1Summary();
-      expect(before.unreadCount ?? before.unread_count ?? 0).toBe(0);
-      expect(before.hasUnread ?? before.has_unread ?? false).toBe(false);
-      const beforeLastActivity = before.lastActivityAt ?? before.last_activity_at ?? '';
-      const beforeLastMsgId = before.lastMessageId ?? before.last_message_id ?? '';
+      expect(before.hasUnread).toBe(false);
+      expect(before.lastActivityAt).toBeTruthy();
+      expect(before.lastMessageId).toBe(msg.id);
 
       // A adds and removes multiple reactions on topic1's message.
       for (const emoji of ['+1', 'tada', 'rocket']) {
@@ -1007,12 +1005,11 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       );
       expect(delRes.status, JSON.stringify(delRes.body)).toBe(200);
 
-      // Unread count, lastActivityAt, and lastMessageId for topic1 are unchanged for B.
+      // hasUnread, lastActivityAt, and lastMessageId for topic1 are unchanged for B.
       const after = await getTopic1Summary();
-      expect(after.unreadCount ?? after.unread_count ?? 0).toBe(0);
-      expect(after.hasUnread ?? after.has_unread ?? false).toBe(false);
-      expect(after.lastActivityAt ?? after.last_activity_at ?? '').toBe(beforeLastActivity);
-      expect(after.lastMessageId ?? after.last_message_id ?? '').toBe(beforeLastMsgId);
+      expect(after.hasUnread).toBe(false);
+      expect(after.lastActivityAt).toBe(before.lastActivityAt);
+      expect(after.lastMessageId).toBe(before.lastMessageId);
 
       // Navigating back to topic1 renders only the 1 real chat message bubble (never reaction rows).
       await openChatAndAwaitSSE(
