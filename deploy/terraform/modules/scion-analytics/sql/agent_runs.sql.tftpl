@@ -1,0 +1,52 @@
+-- Per-run lifecycle timing summary derived from curated_lifecycle_events
+-- (contract C4, C7, P8.2c).
+--
+-- Grain: one row per (hub_id, agent_id, run_id) where launch_id (the run
+-- identifier in agent.lifecycle events) is non-null and non-empty. Events
+-- without a verified launch_id are excluded rather than inferred by adjacency.
+--
+-- task_completed_at (contract C4 / Q6): first `activity_changed` event with
+-- `activity = 'completed'` within the run, or NULL if never observed.
+
+SELECT
+  hub_id,
+  agent_id,
+  launch_id AS run_id,
+  ARRAY_AGG(project_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
+  ARRAY_AGG(broker_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS broker_id,
+  MIN(IF(transition = 'started', event_ts, NULL)) AS started_at,
+  MAX(IF(transition IN ('stopped', 'halted', 'deleted'), event_ts, NULL)) AS stopped_at,
+  CASE
+    WHEN MIN(IF(transition = 'started', event_ts, NULL)) IS NOT NULL
+      AND MAX(IF(transition IN ('stopped', 'halted', 'deleted'), event_ts, NULL)) IS NOT NULL
+    THEN GREATEST(
+      0,
+      TIMESTAMP_DIFF(
+        MAX(IF(transition IN ('stopped', 'halted', 'deleted'), event_ts, NULL)),
+        MIN(IF(transition = 'started', event_ts, NULL)),
+        SECOND
+      )
+    )
+    ELSE NULL
+  END AS duration_sec,
+  MIN(
+    IF(transition = 'activity_changed' AND activity = 'completed', event_ts, NULL)
+  ) AS task_completed_at,
+  ARRAY_AGG(
+    IF(transition IN ('stopped', 'halted', 'deleted'), stop_kind, NULL)
+    IGNORE NULLS
+    ORDER BY transition_revision DESC, event_ts DESC, event_id DESC
+    LIMIT 1
+  )[SAFE_OFFSET(0)] AS stop_kind,
+  ARRAY_AGG(
+    IF(transition IN ('stopped', 'halted', 'deleted'), end_reason, NULL)
+    IGNORE NULLS
+    ORDER BY transition_revision DESC, event_ts DESC, event_id DESC
+    LIMIT 1
+  )[SAFE_OFFSET(0)] AS end_reason,
+  MIN(event_ts) AS first_event_ts,
+  MAX(event_ts) AS last_event_ts
+FROM `${project_id}.${dataset_id}.curated_lifecycle_events`
+WHERE launch_id IS NOT NULL
+  AND launch_id != ''
+GROUP BY hub_id, agent_id, launch_id

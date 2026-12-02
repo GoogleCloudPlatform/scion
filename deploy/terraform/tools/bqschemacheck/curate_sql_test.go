@@ -33,6 +33,12 @@ var curatedSchemaFiles = map[string]bool{
 	"curation_event_quarantine.json": true,
 }
 
+// referenceSchemaFiles are non-raw, non-curation-script data tables (such as
+// operator-editable reference/seed tables owned by P8.2c views).
+var referenceSchemaFiles = map[string]bool{
+	"usage_source_precedence.json": true,
+}
+
 func sqlTemplatePath(t *testing.T) string {
 	t.Helper()
 	_, thisFile, _, ok := runtime.Caller(0)
@@ -144,8 +150,8 @@ func TestCuratedSchemasStructureAndAlignment(t *testing.T) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), "raw_") {
 			continue
 		}
-		if !curatedSchemaFiles[e.Name()] {
-			t.Errorf("non-raw schema file %s is not registered in curatedSchemaFiles", e.Name())
+		if !curatedSchemaFiles[e.Name()] && !referenceSchemaFiles[e.Name()] {
+			t.Errorf("non-raw schema file %s is not registered in curatedSchemaFiles or referenceSchemaFiles", e.Name())
 		}
 	}
 
@@ -288,6 +294,9 @@ func TestCurateSQLTemplateRenderingAndSchemaAlignment(t *testing.T) {
 
 	// Confirm every raw and curated table is referenced by the script.
 	for tbl := range schemas {
+		if referenceSchemaFiles[tbl+".json"] {
+			continue
+		}
 		if !referencedTables[tbl] {
 			t.Errorf("checked-in schema table %q is never referenced in curate.sql.tftpl", tbl)
 		}

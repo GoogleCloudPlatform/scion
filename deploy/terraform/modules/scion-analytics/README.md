@@ -30,6 +30,11 @@ Service) can be added alongside without restructuring existing state:
   editor role).
 - `warehouse_curated_schedule.tf` — Scheduled multi-statement GoogleSQL curation
   query rendering `sql/curate.sql.tftpl` via `templatefile()`.
+- `warehouse_views.tf` — Operator-editable `usage_source_precedence` data table
+  + idempotent seed job (`sql/seed_usage_source_precedence.sql.tftpl`) and the 7
+  analytical views over the curated layer (`agent_dim_history`,
+  `agent_dim_current`, `agent_runs`, `usage_rows`, `usage_best`,
+  `usage_reconciliation`, `usage_by_task`) rendered via `templatefile()`.
 
 Because trajectory conversion is decoupled from the Hub (the job reads L0 raw
 objects and Hub-authored manifests directly from GCS and never contacts the
@@ -318,6 +323,116 @@ running under a dedicated curation service account:
   | Unparseable timestamp (A1) | Row in `v2` has `event_ts = 'not-a-ts'` | `SAFE.TIMESTAMP` returns `NULL`; `v2` quarantined with `reason = 'invalid_timestamp'`; script succeeds and preserves `v1`. |
   | Idempotent re-run | Script runs again with no new raw rows | `eligible_inventories` is empty; `changed_run_ids` is empty; zero mutations to curated/active/quarantine tables (note: event streams re-scan their 24h raw overlap window and `T.event_ts >= min_*_event_ts` target partitions, inserting 0 duplicate rows). |
 
+## BigQuery Analytical Views & Precedence (`enable_warehouse = true`)
+
+When `enable_warehouse = true`, the module also provisions the operator-editable
+`usage_source_precedence` data table (seeded idempotently via
+`google_bigquery_job.warehouse_precedence_seed`) and 7 plain BigQuery views over
+the curated tables. All 7 analytical relations are plain views by default (no
+scheduled materialization cost; pricing views are added in P8.3b).
+
+### View Catalog
+
+| Relation | Kind | Grain | What It Answers |
+|---|---|---|---|
+| `usage_source_precedence` | Data table | `harness` | Per-harness preferred track (`'t1'` or `'t2'`), editable directly in BigQuery without code or Terraform changes. |
+| `agent_dim_history` | View | `(hub_id, agent_id, metadata_revision)` | SCD2 history of agent attributes and labels (`[valid_from, valid_to)`, `is_current`) derived from `curated_lifecycle_events` snapshot transitions (`metadata IS NOT NULL`). |
+| `agent_dim_current` | View | `(hub_id, agent_id)` | Latest agent attribute and label snapshot (`WHERE is_current` over `agent_dim_history`). |
+| `agent_runs` | View | `(hub_id, agent_id, run_id)` | Per-run lifecycle timings: `started_at`, `stopped_at`, `duration_sec`, and `task_completed_at` (first `activity_changed` with `activity = 'completed'`, or `NULL` if never observed). Events without a verified `launch_id` are excluded. |
+| `usage_rows` | View | `(hub_id, track, row_key)` | `UNION ALL` of Track 1 (`curated_usage_events`, `row_key = event_id`) and Track 2 (`curated_usage_records`, `row_key = dedupe_key`) with the exact 22-column contract C7 schema (`harness_config`, `service_tier`, and `context_input_total` are typed `NULL` on Track 1). |
+| `usage_best` | View | `(hub_id, run_id, row_key)` | Authoritative per-run usage picking strictly ONE track per `(hub_id, run_id)` via `usage_source_precedence` with single-track fallback (`source_fallback = TRUE`). **Never sums Track 1 and Track 2.** |
+| `usage_reconciliation` | View | `(hub_id, run_id, model)` | Per-run, per-model Track 1 vs. Track 2 summable token totals and signed `%` delta for continuous drift detection. |
+| `usage_by_task` | View | `(hub_id, project_id, task_key)` | Anti-fan-out task rollup pre-aggregating `usage_best` to `(hub_id, agent_id, run_id)` before joining `agent_dim_current` (final labels) and `agent_runs`, distinguishing `task_wall_clock_sec` from `summed_agent_runtime_sec`. |
+
+### Track Precedence, Fallback, and Editing `usage_source_precedence`
+
+- **Initial seed (contract C6):** `warehouse_precedence_seed` runs an idempotent
+  `MERGE ... WHEN NOT MATCHED BY TARGET` inserting:
+  - `t1`: `claude`, `copilot`, `gemini-cli`
+  - `t2`: `codex`, `pi`, `muse-code`, `grok-build`, `antigravity`, `opencode`
+- **Unknown harness default:** any harness with no row in
+  `usage_source_precedence` defaults to `preferred_track = 't1'`
+  (`COALESCE(p.preferred_track, 't1')`). If an unknown harness has only Track 2
+  rows for a run, `usage_best` automatically falls back to `'t2'` with
+  `source_fallback = TRUE`.
+- **`source_fallback` flag:** `FALSE` when the run's preferred track has at
+  least one row in `usage_rows`; `TRUE` when the preferred track has zero rows
+  for `(hub_id, run_id)` and `usage_best` served the other track instead.
+- **Editing without code changes:** because `usage_source_precedence` is a
+  native data table seeded with `WHEN NOT MATCHED BY TARGET`, operators can
+  update or insert rows directly in BigQuery and subsequent Terraform runs will
+  preserve those edits:
+  ```sql
+  UPDATE `<project>.<dataset>.usage_source_precedence`
+  SET preferred_track = 't2', notes = 'Promoted after parser verification', updated_at = CURRENT_TIMESTAMP()
+  WHERE harness = 'gemini-cli';
+  ```
+
+### Reconciliation Reading Guide & Claude Helper-Call Exclusion
+
+- `usage_reconciliation` computes signed deltas as **Track 2 minus Track 1**:
+  - `delta_total_tokens = t2_total_tokens - t1_total_tokens`
+  - `delta_total_tokens_pct = SAFE_DIVIDE((t2_total_tokens - t1_total_tokens) * 100.0, t1_total_tokens)` (`NULL` when `t1_total_tokens = 0`)
+- **Expected Claude drift (contract C6):** Claude's Track 2 trajectory
+  normalizer excludes helper side-calls (for example title/summary/haiku helper
+  invocations that do not appear in the primary conversation transcript). As a
+  result, Claude runs routinely show **negative** `delta_total_tokens` and
+  `delta_total_tokens_pct` (frequently `-100.0%` with `both_tracks_present = FALSE`
+  on helper-only model rows where Track 1 recorded tokens and Track 2 recorded
+  zero). This expected Track 2 under-count is why `usage_source_precedence`
+  seeds `claude = 't1'`.
+- For non-Claude harnesses where `both_tracks_present = TRUE`, sustained large
+  `|delta_total_tokens_pct|` indicates a collector or normalizer discrepancy to
+  investigate.
+
+### Label Semantics & Anti-Fan-Out Rules
+
+- **Final labels by default (`synth-bq-label-default = final-labels`):**
+  `usage_by_task` joins `agent_dim_current` so labels added after work starts or
+  finishes (such as `pr=` labels) attribute the whole run cleanly. For call-time
+  point-in-time attribution, join `usage_best` to `agent_dim_history` on
+  `u.event_ts >= h.valid_from AND (h.valid_to IS NULL OR u.event_ts < h.valid_to)`.
+- **`NULL` vs. `[]` label semantics:**
+  - In `agent_dim_history` and `agent_dim_current`, every row comes from a
+    lifecycle snapshot (`metadata IS NOT NULL`) and `labels` is normalized to a
+    non-NULL `ARRAY<STRUCT<key STRING, value STRING>>` where `[]` means "known
+    empty labels".
+  - In `usage_by_task` (which `LEFT JOIN`s `agent_dim_current`), `labels` is
+    `NULL` when no agent in the task has a lifecycle snapshot in
+    `agent_dim_current` yet, and `[]` when at least one agent has a snapshot
+    with zero labels.
+- **Anti-fan-out filtering:** `usage_by_task` pre-aggregates `usage_best` to
+  `(hub_id, agent_id, run_id)` before joining `agent_dim_current` and
+  `agent_runs`, and never `CROSS JOIN UNNEST(labels)`. Filter multi-label tasks
+  with `EXISTS` so spend is never multiplied:
+  ```sql
+  SELECT task_key, run_count, agent_count, total_tokens,
+         task_wall_clock_sec, summed_agent_runtime_sec
+  FROM `<project>.<dataset>.usage_by_task`
+  WHERE EXISTS (
+    SELECT 1 FROM UNNEST(labels) AS l
+    WHERE l.key = 'area' AND l.value = 'tokenomics'
+  );
+  ```
+- **Concurrent multi-agent timing:** `task_wall_clock_sec` is
+  `TIMESTAMP_DIFF(MAX(stopped_at), MIN(started_at), SECOND)` across all runs in
+  the task, whereas `summed_agent_runtime_sec` is `SUM(duration_sec)`.
+
+### View Cost & Bytes-Scanned Profile
+
+All 7 views are plain (unmaterialized) views over `DAY`-partitioned curated
+tables. Callers should supply partition/clustering filters to bound bytes
+scanned:
+
+| View | Underlying Tables Scanned | Recommended Caller Filter | Notes |
+|---|---|---|---|
+| `usage_rows` | `curated_usage_events`, `curated_usage_records` | `WHERE event_ts >= ...` (plus `project_id` / `model`) | `event_ts` pushes down into both `UNION ALL` branches for `DAY` partition pruning. |
+| `usage_best` | `curated_usage_events`, `curated_usage_records`, `usage_source_precedence` | `WHERE event_ts >= ...` (window wide enough to cover target runs) | Per-run track selection aggregates `usage_rows` by `(hub_id, run_id)`. Without a partition filter, scans all partitions of both curated usage tables; consider materializing a daily rollup if ad-hoc full-history queries become frequent. |
+| `usage_reconciliation` | `curated_usage_events`, `curated_usage_records`, `usage_source_precedence` | `WHERE first_event_ts >= ...` or query `usage_rows` with `event_ts` filter | Aggregates across `(hub_id, run_id, model)`. |
+| `agent_dim_history` / `agent_dim_current` | `curated_lifecycle_events` | `WHERE project_id = ...` / `agent_id = ...` | Window functions (`ROW_NUMBER`, `LEAD`) partition by `(hub_id, agent_id)` so clustering on `(project_id, agent_id, transition)` helps; do not prune `event_ts` narrowly if agents outlive the window. |
+| `agent_runs` | `curated_lifecycle_events` | `WHERE project_id = ...` / `agent_id = ...` | Groups by `(hub_id, agent_id, launch_id)`. |
+| `usage_by_task` | `usage_best`, `agent_dim_current`, `agent_runs` | `WHERE project_id = ...` (plus `first_event_ts >= ...`) | Scans curated usage + lifecycle tables. Remains a plain view by default because lifecycle and label updates mutate task attribution; materialize only if dashboard query volume justifies scheduled refresh cost. |
+
 ### BigQuery DTS Constraints
 
 - **10,000 files per transfer run:** Cloud Storage DTS is optimized for up to
@@ -406,6 +521,18 @@ first real GCP apply:
    TRANSACTION` completes without error, (b) `curation_watermarks` populates for
    all four raw streams, (c) a complete release activates in `run_release_active`
    and `curated_usage_records`, and (d) an immediate second manual run is a no-op.
+8. **Analytical views & precedence seed verification:** after `terraform apply`
+   with `enable_warehouse = true`, verify:
+   - `usage_source_precedence` contains all 9 C6 seed rows (specifically
+     `claude = 't1'`).
+   - Run a BigQuery dry-run (`bq query --dry_run --use_legacy_sql=false`) on
+     each of the 7 views (`agent_dim_history`, `agent_dim_current`,
+     `agent_runs`, `usage_rows`, `usage_best`, `usage_reconciliation`,
+     `usage_by_task`), with and without partition/project filters, and record
+     estimated bytes scanned.
+   - Verify `SELECT COUNT(*) FROM usage_best` matches single-track totals (never
+     summing Track 1 + Track 2) and inspect `usage_reconciliation` on a Claude
+     run to confirm expected helper-call drift behavior.
 
 ## Usage
 

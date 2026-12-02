@@ -1,0 +1,62 @@
+-- Unified Track 1 (curated_usage_events) and Track 2 (curated_usage_records)
+-- usage rows (contract C7, P8.2c).
+--
+-- Exact C7 column list and types (22 columns). Track-specific columns absent
+-- on Track 1 (harness_config, service_tier, context_input_total) are typed
+-- NULLs. row_key is event_id for Track 1 and dedupe_key for Track 2.
+--
+-- Cost note: both underlying tables are DAY-partitioned on event_ts. Callers
+-- should supply an event_ts predicate (e.g. WHERE event_ts >= ...) so BigQuery
+-- prunes partitions on both branches of the UNION ALL.
+
+SELECT
+  hub_id,
+  't1' AS track,
+  event_id AS row_key,
+  run_id,
+  project_id,
+  agent_id,
+  billing_user_id,
+  harness,
+  CAST(NULL AS STRING) AS harness_config,
+  model,
+  CAST(NULL AS STRING) AS service_tier,
+  event_ts,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  CAST(NULL AS INT64) AS context_input_total,
+  reported_cost_micros,
+  reported_cost_currency
+FROM `${project_id}.${dataset_id}.curated_usage_events`
+
+UNION ALL
+
+SELECT
+  hub_id,
+  't2' AS track,
+  dedupe_key AS row_key,
+  run_id,
+  project_id,
+  agent_id,
+  billing_user_id,
+  harness,
+  harness_config,
+  model,
+  service_tier,
+  event_ts,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  context_input_total,
+  reported_cost_micros,
+  reported_cost_currency
+FROM `${project_id}.${dataset_id}.curated_usage_records`

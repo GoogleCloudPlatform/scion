@@ -1,0 +1,81 @@
+-- Authoritative per-run usage view applying usage_source_precedence with
+-- single-track fallback (contract C6, C7, P8.2c).
+--
+-- For each (hub_id, run_id), selects strictly ONE track:
+--   1. Preferred track from usage_source_precedence (defaulting to 't1' when
+--      the run's harness has no row in usage_source_precedence).
+--   2. If the preferred track has zero rows for (hub_id, run_id), falls back
+--      to the other track with source_fallback = TRUE.
+-- NEVER sums Track 1 and Track 2 for the same run.
+--
+-- Cost note: scans usage_rows (curated_usage_events + curated_usage_records)
+-- and the tiny usage_source_precedence table. Callers filtering on event_ts
+-- should note that per-run track selection inspects all rows of a run within
+-- the queried window; supply an event_ts predicate wide enough to cover the
+-- target runs so BigQuery can prune partitions on both curated tables.
+
+WITH run_tracks AS (
+  SELECT
+    hub_id,
+    run_id,
+    ARRAY_AGG(
+      harness IGNORE NULLS
+      ORDER BY CASE WHEN track = 't2' THEN 0 ELSE 1 END, event_ts ASC, row_key ASC
+      LIMIT 1
+    )[SAFE_OFFSET(0)] AS run_harness,
+    LOGICAL_OR(track = 't1') AS has_t1,
+    LOGICAL_OR(track = 't2') AS has_t2
+  FROM `${project_id}.${dataset_id}.usage_rows`
+  WHERE run_id IS NOT NULL
+  GROUP BY hub_id, run_id
+),
+run_precedence AS (
+  SELECT
+    rt.hub_id,
+    rt.run_id,
+    COALESCE(p.preferred_track, 't1') AS preferred_track,
+    CASE
+      WHEN COALESCE(p.preferred_track, 't1') = 't1' AND rt.has_t1 THEN 't1'
+      WHEN COALESCE(p.preferred_track, 't1') = 't2' AND rt.has_t2 THEN 't2'
+      WHEN rt.has_t1 THEN 't1'
+      ELSE 't2'
+    END AS selected_track,
+    CASE
+      WHEN COALESCE(p.preferred_track, 't1') = 't1' AND rt.has_t1 THEN FALSE
+      WHEN COALESCE(p.preferred_track, 't1') = 't2' AND rt.has_t2 THEN FALSE
+      ELSE TRUE
+    END AS source_fallback
+  FROM run_tracks AS rt
+  LEFT JOIN `${project_id}.${dataset_id}.usage_source_precedence` AS p
+    ON p.harness = rt.run_harness
+)
+SELECT
+  u.hub_id,
+  u.track,
+  u.row_key,
+  u.run_id,
+  u.project_id,
+  u.agent_id,
+  u.billing_user_id,
+  u.harness,
+  u.harness_config,
+  u.model,
+  u.service_tier,
+  u.event_ts,
+  u.calls,
+  u.input,
+  u.output,
+  u.cache_read,
+  u.cache_write,
+  u.cache_write_1h,
+  u.reasoning,
+  u.context_input_total,
+  u.reported_cost_micros,
+  u.reported_cost_currency,
+  rp.preferred_track,
+  rp.source_fallback
+FROM `${project_id}.${dataset_id}.usage_rows` AS u
+INNER JOIN run_precedence AS rp
+  ON rp.hub_id = u.hub_id
+  AND rp.run_id = u.run_id
+  AND rp.selected_track = u.track

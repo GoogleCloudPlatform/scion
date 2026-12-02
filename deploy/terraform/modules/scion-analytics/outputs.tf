@@ -85,3 +85,26 @@ output "warehouse_curation_service_account_email" {
   description = "Email of the dedicated BigQuery curation scheduled query service account, or null when enable_warehouse = false."
   value       = var.enable_warehouse ? google_service_account.warehouse_curation[0].email : null
 }
+
+output "warehouse_precedence_table_id" {
+  description = "BigQuery table ID for the operator-editable usage_source_precedence table, or null when enable_warehouse = false."
+  value       = var.enable_warehouse ? google_bigquery_table.usage_source_precedence[0].table_id : null
+}
+
+output "warehouse_precedence_seed_job_id" {
+  description = "BigQuery job ID for the idempotent usage_source_precedence seed MERGE job, or null when enable_warehouse = false."
+  value       = var.enable_warehouse ? google_bigquery_job.warehouse_precedence_seed[0].job_id : null
+}
+
+output "warehouse_view_ids" {
+  description = "Map of analytical view names to BigQuery view table IDs (empty map when enable_warehouse = false)."
+  value = var.enable_warehouse ? {
+    agent_dim_history    = google_bigquery_table.view_agent_dim_history[0].table_id
+    agent_dim_current    = google_bigquery_table.view_agent_dim_current[0].table_id
+    agent_runs           = google_bigquery_table.view_agent_runs[0].table_id
+    usage_rows           = google_bigquery_table.view_usage_rows[0].table_id
+    usage_best           = google_bigquery_table.view_usage_best[0].table_id
+    usage_reconciliation = google_bigquery_table.view_usage_reconciliation[0].table_id
+    usage_by_task        = google_bigquery_table.view_usage_by_task[0].table_id
+  } : {}
+}

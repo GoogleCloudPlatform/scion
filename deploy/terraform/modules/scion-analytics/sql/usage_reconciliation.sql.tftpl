@@ -1,0 +1,100 @@
+-- Per-run, per-model Track 1 vs Track 2 reconciliation view (contract C6, C7,
+-- P8.2c; design §5.6 item 3).
+--
+-- Compares summable token totals across Track 1 (curated_usage_events) and
+-- Track 2 (curated_usage_records) at (hub_id, run_id, model) grain.
+--
+-- Signed deltas are defined as (Track 2 - Track 1):
+--   delta_total_tokens     = t2_total_tokens - t1_total_tokens
+--   delta_total_tokens_pct = SAFE_DIVIDE((t2_total_tokens - t1_total_tokens) * 100.0, t1_total_tokens)
+--
+-- Expected Claude drift (contract C6): Track 2 excludes Claude helper calls
+-- (such as title/summary/haiku side calls), so Claude runs commonly show
+-- negative delta_total_tokens / delta_total_tokens_pct (often -100.0% on
+-- helper-only model rows where t1 > 0 and t2 = 0). This is why
+-- usage_source_precedence seeds claude = 't1'.
+
+WITH per_run_model AS (
+  SELECT
+    hub_id,
+    run_id,
+    model,
+    ARRAY_AGG(project_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
+    ARRAY_AGG(agent_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS agent_id,
+    ARRAY_AGG(harness IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS harness,
+    MIN(event_ts) AS first_event_ts,
+    MAX(event_ts) AS last_event_ts,
+    COUNTIF(track = 't1') AS t1_rows,
+    SUM(IF(track = 't1', COALESCE(calls, 0), 0)) AS t1_calls,
+    SUM(IF(track = 't1', COALESCE(input, 0), 0)) AS t1_input,
+    SUM(IF(track = 't1', COALESCE(output, 0), 0)) AS t1_output,
+    SUM(IF(track = 't1', COALESCE(cache_read, 0), 0)) AS t1_cache_read,
+    SUM(IF(track = 't1', COALESCE(cache_write, 0), 0)) AS t1_cache_write,
+    SUM(IF(track = 't1', COALESCE(cache_write_1h, 0), 0)) AS t1_cache_write_1h,
+    SUM(IF(track = 't1', COALESCE(reasoning, 0), 0)) AS t1_reasoning,
+    SUM(
+      IF(
+        track = 't1',
+        COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0)
+          + COALESCE(cache_write, 0) + COALESCE(cache_write_1h, 0) + COALESCE(reasoning, 0),
+        0
+      )
+    ) AS t1_total_tokens,
+    COUNTIF(track = 't2') AS t2_rows,
+    SUM(IF(track = 't2', COALESCE(calls, 0), 0)) AS t2_calls,
+    SUM(IF(track = 't2', COALESCE(input, 0), 0)) AS t2_input,
+    SUM(IF(track = 't2', COALESCE(output, 0), 0)) AS t2_output,
+    SUM(IF(track = 't2', COALESCE(cache_read, 0), 0)) AS t2_cache_read,
+    SUM(IF(track = 't2', COALESCE(cache_write, 0), 0)) AS t2_cache_write,
+    SUM(IF(track = 't2', COALESCE(cache_write_1h, 0), 0)) AS t2_cache_write_1h,
+    SUM(IF(track = 't2', COALESCE(reasoning, 0), 0)) AS t2_reasoning,
+    SUM(
+      IF(
+        track = 't2',
+        COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0)
+          + COALESCE(cache_write, 0) + COALESCE(cache_write_1h, 0) + COALESCE(reasoning, 0),
+        0
+      )
+    ) AS t2_total_tokens
+  FROM `${project_id}.${dataset_id}.usage_rows`
+  WHERE run_id IS NOT NULL
+  GROUP BY hub_id, run_id, model
+)
+SELECT
+  m.hub_id,
+  m.run_id,
+  m.project_id,
+  m.agent_id,
+  m.harness,
+  m.model,
+  COALESCE(p.preferred_track, 't1') AS preferred_track,
+  m.first_event_ts,
+  m.last_event_ts,
+  m.t1_rows,
+  m.t1_calls,
+  m.t1_input,
+  m.t1_output,
+  m.t1_cache_read,
+  m.t1_cache_write,
+  m.t1_cache_write_1h,
+  m.t1_reasoning,
+  m.t1_total_tokens,
+  m.t2_rows,
+  m.t2_calls,
+  m.t2_input,
+  m.t2_output,
+  m.t2_cache_read,
+  m.t2_cache_write,
+  m.t2_cache_write_1h,
+  m.t2_reasoning,
+  m.t2_total_tokens,
+  m.t2_calls - m.t1_calls AS delta_calls,
+  m.t2_total_tokens - m.t1_total_tokens AS delta_total_tokens,
+  SAFE_DIVIDE(
+    CAST(m.t2_total_tokens - m.t1_total_tokens AS FLOAT64) * 100.0,
+    CAST(m.t1_total_tokens AS FLOAT64)
+  ) AS delta_total_tokens_pct,
+  (m.t1_rows > 0 AND m.t2_rows > 0) AS both_tracks_present
+FROM per_run_model AS m
+LEFT JOIN `${project_id}.${dataset_id}.usage_source_precedence` AS p
+  ON p.harness = m.harness

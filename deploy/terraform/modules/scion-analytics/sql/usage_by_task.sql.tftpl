@@ -1,0 +1,183 @@
+-- Anti-fan-out task-level usage rollup (contract C7, P8.2c; design §5.6
+-- item 3; locked decision synth-bq-label-default = final-labels).
+--
+-- Anti-fan-out guarantees:
+--   1. Pre-aggregates usage_best to (hub_id, agent_id, run_id) BEFORE joining
+--      agent_dim_current and agent_runs so per-call rows never multiply run
+--      durations or agent attributes.
+--   2. Extracts scalar task/issue/pr labels via scalar subqueries (never
+--      CROSS JOIN UNNEST(labels)) so multi-label runs never multiply spend.
+--   3. Preserves the deduplicated `labels` array on each task row so callers
+--      can filter by any label via:
+--        WHERE EXISTS (SELECT 1 FROM UNNEST(labels) AS l WHERE l.key = ... AND l.value = ...)
+--      without fan-out.
+--
+-- Timing semantics for concurrent multi-agent tasks:
+--   - task_wall_clock_sec      = TIMESTAMP_DIFF(MAX(stopped_at), MIN(started_at), SECOND)
+--   - summed_agent_runtime_sec = SUM(duration_sec)
+--
+-- Label semantics: joins agent_dim_current (final labels) by default so
+-- post-work `pr=` / `issue=` labels attribute cleanly. For call-time
+-- point-in-time attribution, join usage_best to agent_dim_history on
+-- event_ts >= valid_from AND (valid_to IS NULL OR event_ts < valid_to).
+
+WITH run_usage AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
+    ARRAY_AGG(project_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
+    ARRAY_AGG(billing_user_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS billing_user_id,
+    ARRAY_AGG(harness IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS harness,
+    ARRAY_AGG(harness_config IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS harness_config,
+    ARRAY_AGG(track IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS selected_track,
+    LOGICAL_OR(source_fallback) AS source_fallback,
+    SUM(COALESCE(calls, 0)) AS calls,
+    SUM(COALESCE(input, 0)) AS input,
+    SUM(COALESCE(output, 0)) AS output,
+    SUM(COALESCE(cache_read, 0)) AS cache_read,
+    SUM(COALESCE(cache_write, 0)) AS cache_write,
+    SUM(COALESCE(cache_write_1h, 0)) AS cache_write_1h,
+    SUM(COALESCE(reasoning, 0)) AS reasoning,
+    SUM(
+      COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0)
+        + COALESCE(cache_write, 0) + COALESCE(cache_write_1h, 0) + COALESCE(reasoning, 0)
+    ) AS total_tokens,
+    MIN(event_ts) AS first_event_ts,
+    MAX(event_ts) AS last_event_ts
+  FROM `${project_id}.${dataset_id}.usage_best`
+  GROUP BY hub_id, agent_id, run_id
+),
+run_enriched AS (
+  SELECT
+    u.hub_id,
+    COALESCE(u.project_id, dim.project_id) AS project_id,
+    u.agent_id,
+    u.run_id,
+    u.billing_user_id,
+    u.harness,
+    COALESCE(u.harness_config, dim.harness_config) AS harness_config,
+    COALESCE(dim.effective_template, dim.requested_template) AS template,
+    u.selected_track,
+    u.source_fallback,
+    u.calls,
+    u.input,
+    u.output,
+    u.cache_read,
+    u.cache_write,
+    u.cache_write_1h,
+    u.reasoning,
+    u.total_tokens,
+    u.first_event_ts,
+    u.last_event_ts,
+    r.started_at,
+    r.stopped_at,
+    r.duration_sec,
+    r.task_completed_at,
+    dim.agent_id IS NOT NULL AS has_agent_dim,
+    dim.labels AS agent_labels,
+    (
+      SELECT l.value
+      FROM UNNEST(dim.labels) AS l
+      WHERE l.key = 'task'
+      ORDER BY l.value ASC
+      LIMIT 1
+    ) AS task_label,
+    (
+      SELECT l.value
+      FROM UNNEST(dim.labels) AS l
+      WHERE l.key = 'issue'
+      ORDER BY l.value ASC
+      LIMIT 1
+    ) AS issue_label,
+    (
+      SELECT l.value
+      FROM UNNEST(dim.labels) AS l
+      WHERE l.key = 'pr'
+      ORDER BY l.value ASC
+      LIMIT 1
+    ) AS pr_label
+  FROM run_usage AS u
+  LEFT JOIN `${project_id}.${dataset_id}.agent_dim_current` AS dim
+    ON dim.hub_id = u.hub_id
+    AND dim.agent_id = u.agent_id
+  LEFT JOIN `${project_id}.${dataset_id}.agent_runs` AS r
+    ON r.hub_id = u.hub_id
+    AND r.agent_id = u.agent_id
+    AND r.run_id = u.run_id
+),
+task_agg AS (
+  SELECT
+    hub_id,
+    project_id,
+    COALESCE(task_label, issue_label, pr_label, CONCAT('run:', run_id)) AS task_key,
+    ARRAY_AGG(task_label IGNORE NULLS ORDER BY task_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS task_label,
+    ARRAY_AGG(issue_label IGNORE NULLS ORDER BY issue_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS issue_label,
+    ARRAY_AGG(pr_label IGNORE NULLS ORDER BY pr_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS pr_label,
+    COUNT(DISTINCT run_id) AS run_count,
+    COUNT(DISTINCT agent_id) AS agent_count,
+    SUM(calls) AS calls,
+    SUM(input) AS input,
+    SUM(output) AS output,
+    SUM(cache_read) AS cache_read,
+    SUM(cache_write) AS cache_write,
+    SUM(cache_write_1h) AS cache_write_1h,
+    SUM(reasoning) AS reasoning,
+    SUM(total_tokens) AS total_tokens,
+    MIN(started_at) AS started_at,
+    MAX(stopped_at) AS stopped_at,
+    CASE
+      WHEN MIN(started_at) IS NOT NULL AND MAX(stopped_at) IS NOT NULL
+      THEN GREATEST(0, TIMESTAMP_DIFF(MAX(stopped_at), MIN(started_at), SECOND))
+      ELSE NULL
+    END AS task_wall_clock_sec,
+    SUM(duration_sec) AS summed_agent_runtime_sec,
+    MIN(task_completed_at) AS first_task_completed_at,
+    MAX(task_completed_at) AS last_task_completed_at,
+    MIN(first_event_ts) AS first_event_ts,
+    MAX(last_event_ts) AS last_event_ts,
+    LOGICAL_OR(source_fallback) AS any_source_fallback,
+    LOGICAL_OR(has_agent_dim) AS has_agent_dim,
+    ARRAY_CONCAT_AGG(
+      COALESCE(agent_labels, ARRAY<STRUCT<key STRING, value STRING>>[])
+    ) AS raw_labels
+  FROM run_enriched
+  GROUP BY hub_id, project_id, task_key
+)
+SELECT
+  hub_id,
+  project_id,
+  task_key,
+  task_label,
+  issue_label,
+  pr_label,
+  run_count,
+  agent_count,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  total_tokens,
+  started_at,
+  stopped_at,
+  task_wall_clock_sec,
+  summed_agent_runtime_sec,
+  first_task_completed_at,
+  last_task_completed_at,
+  first_event_ts,
+  last_event_ts,
+  any_source_fallback,
+  IF(
+    has_agent_dim,
+    ARRAY(
+      SELECT AS STRUCT l.key, l.value
+      FROM UNNEST(raw_labels) AS l
+      GROUP BY l.key, l.value
+      ORDER BY l.key ASC, l.value ASC
+    ),
+    NULL
+  ) AS labels
+FROM task_agg
