@@ -261,6 +261,25 @@ func (a *AuthzService) sneaky() { _ = a.ids.AgentToken("x", "y", nil, nil) }
 				wantErr: true,
 			},
 			{
+				name: "valid_unrelated_AgentToken_struct_field_passes",
+				files: withOverlay(map[string]string{
+					"pkg/runtimebroker/types.go": `package runtimebroker
+type StartReq struct { AgentToken string }
+func use(r StartReq) string { return r.AgentToken }
+`,
+				}),
+				wantErr: false,
+			},
+			{
+				name: "c_method_expression_leak_of_AgentToken",
+				files: withOverlay(map[string]string{
+					"pkg/hub/authz_other.go": `package hub
+var leaked = hubdeps.AgentIdentities.AgentToken
+`,
+				}),
+				wantErr: true,
+			},
+			{
 				name: "c_method_value_leak_of_stored_agent",
 				files: withOverlay(map[string]string{
 					"pkg/hub/authz_delivery_credential.go": validBase["pkg/hub/authz_delivery_credential.go"] + "\nvar leaked = (*AuthzService).storedAgent\n",
@@ -476,6 +495,20 @@ func scanTreeForAuthzSeamsC1(root string) ([]string, map[string]int, int, error)
 			}
 
 			seenSelIdents := make(map[*ast.Ident]bool)
+			calledIdents := make(map[*ast.Ident]bool)
+			ast.Inspect(decl, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					switch fun := call.Fun.(type) {
+					case *ast.SelectorExpr:
+						if fun.Sel != nil {
+							calledIdents[fun.Sel] = true
+						}
+					case *ast.Ident:
+						calledIdents[fun] = true
+					}
+				}
+				return true
+			})
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch node := n.(type) {
 				case *ast.SelectorExpr:
@@ -483,12 +516,12 @@ func scanTreeForAuthzSeamsC1(root string) ([]string, map[string]int, int, error)
 						return true
 					}
 					seenSelIdents[node.Sel] = true
-					checkC1Ref(fset, displayPath, enclosing, node.Sel, &violations, observed)
+					checkC1Ref(fset, displayPath, enclosing, node.Sel, node, calledIdents[node.Sel], &violations, observed)
 				case *ast.Ident:
 					if declIdents[node] || seenSelIdents[node] {
 						return true
 					}
-					checkC1Ref(fset, displayPath, enclosing, node, &violations, observed)
+					checkC1Ref(fset, displayPath, enclosing, node, nil, calledIdents[node], &violations, observed)
 				}
 				return true
 			})
@@ -569,6 +602,8 @@ func checkC1Ref(
 	fset *token.FileSet,
 	displayPath, enclosing string,
 	ident *ast.Ident,
+	sel *ast.SelectorExpr,
+	isCall bool,
 	violations *[]string,
 	observed map[string]int,
 ) {
@@ -602,6 +637,16 @@ func checkC1Ref(
 	if displayPath == "pkg/hub/internal/hubdeps/hubdeps.go" || displayPath == "pkg/hub/deps_base.go" {
 		return
 	}
+	// For the exported hubdeps.AgentIdentities method names (StoredAgent,
+	// AgentToken), unrelated structs in other packages (e.g., runtimebroker)
+	// declare plain string fields named AgentToken. Only flag calls
+	// (*.AgentToken(...)) and seam method expressions/values
+	// (AgentIdentities.AgentToken, baseDeps.AgentToken, *.ids.AgentToken).
+	if ident.Name == "StoredAgent" || ident.Name == "AgentToken" {
+		if !isCall && !isAgentIdentitiesSeamSelector(sel) {
+			return
+		}
+	}
 	for _, site := range sites {
 		if displayPath == site.file && enclosing == site.fn {
 			observed[ident.Name+"@"+site.file+":"+site.fn]++
@@ -617,6 +662,23 @@ func checkC1Ref(
 		"%s:%d: C1(c) %s referenced in %s (not in authzAgentIdentitiesCallSites allow-list)",
 		displayPath, pos.Line, ident.Name, where,
 	))
+}
+
+func isAgentIdentitiesSeamSelector(sel *ast.SelectorExpr) bool {
+	if sel == nil {
+		return false
+	}
+	switch x := sel.X.(type) {
+	case *ast.Ident:
+		return x.Name == "AgentIdentities" || x.Name == "baseDeps" || x.Name == "ids"
+	case *ast.SelectorExpr:
+		if x.Sel == nil {
+			return false
+		}
+		return x.Sel.Name == "AgentIdentities" || x.Sel.Name == "Identities" || x.Sel.Name == "ids"
+	default:
+		return false
+	}
 }
 
 func c1ExprTypeName(expr ast.Expr) string {

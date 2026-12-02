@@ -156,41 +156,41 @@ func (baseDeps) Contexts(id principal.Identity) (authzkernel.PrincipalContext, p
 	if isNilIdentity(id) {
 		return authzkernel.PrincipalContext{}, principal.CredentialContext{}, false
 	}
-	pc := authzkernel.PrincipalContext{ID: id.ID(), Identity: id}
 	switch v := id.(type) {
 	case *DevUser:
-		pc.Kind = authzkernel.PrincipalKindDev
-		return pc, principal.CredentialContext{Kind: principal.CredentialKindDev}, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindDev, ID: id.ID(), Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindDev}, true
 	case *agentIdentityWrapper:
-		pc.Kind = authzkernel.PrincipalKindAgent
+		var idStr string
 		cc := principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}
 		if v.AgentTokenClaims != nil {
+			idStr = v.ID()
 			cc.ID = v.Claims.ID
 		}
-		return pc, cc, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: idStr, Identity: id}, cc, true
 	case *storedAgentIdentity, *peerAgentIdentity, *explainAgentIdentity:
-		pc.Kind = authzkernel.PrincipalKindAgent
-		return pc, principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: id.ID(), Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}, true
 	case *FederatedUserIdentity:
-		pc.Kind = authzkernel.PrincipalKindFederatedUser
-		return pc, principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindFederatedUser, ID: id.ID(), Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
 	case *FederatedAgentIdentity:
-		pc.Kind = authzkernel.PrincipalKindFederatedAgent
-		return pc, principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindFederatedAgent, ID: id.ID(), Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
 	case *FederatedServiceIdentity:
-		pc.Kind = authzkernel.PrincipalKindFederatedService
-		return pc, principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindFederatedService, ID: id.ID(), Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
 	case *VisitorIdentity:
-		pc.Kind = authzkernel.PrincipalKindVisitor
-		return pc, principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindVisitor, ID: id.ID(), Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindFederation, Type: id.Type()}, true
 	case *brokerIdentityImpl:
-		pc.Kind = authzkernel.PrincipalKindBroker
-		return pc, principal.CredentialContext{Kind: principal.CredentialKindBroker}, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindBroker, ID: id.ID(), Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindBroker}, true
 	default:
 		if c, ok := id.(explicitIdentityClassification); ok {
 			pk, ck := c.authzClassification()
-			pc.Kind = pk
-			return pc, principal.CredentialContext{Kind: ck, Type: id.Type()}, true
+			return authzkernel.PrincipalContext{Kind: pk, ID: id.ID(), Identity: id},
+				principal.CredentialContext{Kind: ck, Type: id.Type()}, true
 		}
 		return authzkernel.PrincipalContext{}, principal.CredentialContext{}, false
 	}

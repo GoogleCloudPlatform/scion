@@ -2459,26 +2459,22 @@ func ClassifyPrincipal(identity Identity, cls hubdeps.IdentityClassifier) Princi
 	if isNilIdentity(identity) {
 		return PrincipalContext{}
 	}
-	principal := PrincipalContext{ID: identity.ID(), Identity: identity}
 	switch identity.(type) {
 	case *AuthenticatedUser, *ScopedUserIdentity:
-		principal.Kind = PrincipalKindUser
-		return principal
+		return PrincipalContext{Kind: PrincipalKindUser, ID: identity.ID(), Identity: identity}
 	case *hubDeliveryIdentity:
-		principal.Kind = PrincipalKindAgent
-		return principal
+		return PrincipalContext{Kind: PrincipalKindAgent, ID: identity.ID(), Identity: identity}
 	case *DelegatedAgentIdentity:
 		// By concrete type only: a Type() of "agent_delegated" on any other
 		// type classifies to nothing.
-		principal.Kind = PrincipalKindAgentDelegated
-		return principal
+		return PrincipalContext{Kind: PrincipalKindAgentDelegated, ID: identity.ID(), Identity: identity}
 	default:
 		if cls != nil {
 			if pc, _, ok := cls.Contexts(identity); ok {
 				return pc
 			}
 		}
-		return principal
+		return PrincipalContext{ID: identity.ID(), Identity: identity}
 	}
 }
 
