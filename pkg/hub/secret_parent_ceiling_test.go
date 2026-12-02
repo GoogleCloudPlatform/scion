@@ -609,8 +609,8 @@ func TestUserSecretParentCeiling_SingleFaultDenies(t *testing.T) {
 			// A fresh service, so no kind read from the base check is cached.
 			f.st.userKind = map[string]string{f.userID: store.UserKindTestHubAdmin}
 			f.a = newTestAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
-		DevLocalAuthority: f.devLocal.Load,
-	})
+				DevLocalAuthority: f.devLocal.Load,
+			})
 			setAuthzTestAdminTier(f.a, func(string) bool { return true }, time.Now)
 			return base(f)
 		}, DenyCauseCeilingDelegatorLacksPermission, ""},
