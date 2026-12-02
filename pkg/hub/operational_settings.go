@@ -369,6 +369,9 @@ type OperationalSettings struct {
 	stopPropagation context.CancelFunc
 	propagationWg   sync.WaitGroup
 
+	// profileRefWorkerFn overrides server.runProfileReferenceWorker in tests.
+	profileRefWorkerFn func(context.Context)
+
 	// revision is the highest operational-settings revision
 	// (store.HubSettingsRevisionSection) seen by Refresh, Update or
 	// DeleteSection; 0 until the store reports one. It only grows, except
@@ -1258,7 +1261,7 @@ func (o *OperationalSettings) StartPropagation(ctx context.Context, server *Serv
 		defer unsub()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("Settings propagation subscription loop panicked — propagation stopped on this replica", "panic", r)
+				slog.Error("Settings propagation subscription loop panicked — propagation stopped on this replica", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		o.runSubscriptionLoop(propCtx, ch, server)
@@ -1270,22 +1273,26 @@ func (o *OperationalSettings) StartPropagation(ctx context.Context, server *Serv
 		defer o.propagationWg.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("Settings propagation poll backstop panicked — propagation stopped on this replica", "panic", r)
+				slog.Error("Settings propagation poll backstop panicked — propagation stopped on this replica", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		o.runPollBackstop(propCtx, server)
 	}()
 
 	// --- Built-in profile reference counts (ptone/scion#5113) ---
+	profileRefWorker := server.runProfileReferenceWorker
+	if o.profileRefWorkerFn != nil {
+		profileRefWorker = o.profileRefWorkerFn
+	}
 	o.propagationWg.Add(1)
 	go func() {
 		defer o.propagationWg.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("Built-in profile reference worker panicked — reference counts stopped on this replica", "panic", r)
+				slog.Error("Built-in profile reference worker panicked — reference counts stopped on this replica", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
-		server.runProfileReferenceWorker(propCtx)
+		profileRefWorker(propCtx)
 	}()
 
 	// --- Reconnect refresh callback (§3.6 reconnect) ---
