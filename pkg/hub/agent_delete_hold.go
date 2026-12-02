@@ -599,12 +599,15 @@ func (s *Server) retryHeldLiveAgent(ctx context.Context, ag *store.Agent, now ti
 
 // retryHeldPurgeAgent retries a soft-deleted agent whose retained-files purge
 // is under custody hold, using the same exponential backoff cadence as live
-// held deletes.
+// held deletes. When SoftDeleteRetention <= 0, purging is disabled (matching
+// purgeHandler), so held soft-deleted rows remain untouched until retention is
+// re-enabled.
 func (s *Server) retryHeldPurgeAgent(ctx context.Context, ag *store.Agent, now time.Time) {
-	cutoff := now.Add(time.Second)
-	if retention, _ := s.softDeleteSettings(); retention > 0 {
-		cutoff = now.Add(-retention)
+	retention, _ := s.softDeleteSettings()
+	if retention <= 0 {
+		return
 	}
+	cutoff := now.Add(-retention)
 	if s.settleRetainedFiles(ctx, ag, cutoff) != retainedPurgeRemove {
 		return
 	}
@@ -624,17 +627,26 @@ func (s *Server) retryHeldPurgeAgent(ctx context.Context, ag *store.Agent, now t
 // bumpHeldDeletionBackoff advances a held agent's retry count and next retry
 // time without releasing the hold (used when the broker is offline/gone).
 // Works for both live and soft-deleted held rows, and also recovers a
-// crash-expired (deleting, capture_pending) row back to held.
+// crash-expired (deleting, capture_pending) row back to held without
+// downgrading a live in-flight deleting claim.
 func (s *Server) bumpHeldDeletionBackoff(ctx context.Context, ag *store.Agent, now time.Time) {
 	claim := ag.DeletionClaim
 	held := store.DeletionStateHeld
 	code := store.DeletionCodeCapturePending
 	pred := store.DeletionPredicate{
 		Claim:            &claim,
-		States:           []string{store.DeletionStateHeld, store.DeletionStateDeleting},
 		Codes:            []string{store.DeletionCodeCapturePending},
 		DeletedAtNull:    ag.DeletedAt.IsZero(),
 		DeletedAtNotNull: !ag.DeletedAt.IsZero(),
+	}
+	switch ag.DeletionState {
+	case store.DeletionStateHeld:
+		pred.States = []string{store.DeletionStateHeld}
+	case store.DeletionStateDeleting:
+		pred.States = []string{store.DeletionStateDeleting}
+		pred.LeaseExpiredBefore = &now
+	default:
+		return
 	}
 	set := store.DeletionFields{
 		State:        &held,

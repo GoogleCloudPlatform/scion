@@ -128,6 +128,138 @@ describe('agent.deletion SSE merge', () => {
     vi.advanceTimersByTime(100);
     expect(sm.getAgent('a1')?.deletion).toMatchObject({ state: 'failed', error: 'broker refused' });
   });
+
+  it('preserves deletion.canForceDelete across SSE held republishes and held -> deleting -> held retry ticks', () => {
+    const sm = freshManager();
+    const heldRest: DeletionInfo = {
+      state: 'held',
+      soft: false,
+      claim: 1,
+      startedAt: iso(T0),
+      code: 'capture_pending',
+      error: 'transcript capture still running',
+      canForceDelete: true,
+    };
+    sm.seedAgents([{ id: 'a1', name: 'A1', phase: 'running', deletion: heldRest } as Agent], {
+      partial: true,
+    });
+    expect(sm.getAgent('a1')?.deletion?.canForceDelete).toBe(true);
+
+    // SSE held republish omits canForceDelete.
+    emit(sm, 'agent.a1.status', {
+      deletion: {
+        state: 'held',
+        soft: false,
+        claim: 1,
+        startedAt: iso(T0),
+        code: 'capture_pending',
+        error: 'still capturing',
+      },
+    });
+    vi.advanceTimersByTime(100);
+    expect(sm.getAgent('a1')?.deletion).toMatchObject({
+      state: 'held',
+      error: 'still capturing',
+      canForceDelete: true,
+    });
+
+    // Retry tick claims the held row (deleting) then returns it to held, both without canForceDelete.
+    emit(sm, 'agent.a1.status', { deletion: deleting(2) });
+    vi.advanceTimersByTime(100);
+    expect(sm.getAgent('a1')?.deletion).toMatchObject({
+      state: 'deleting',
+      claim: 2,
+      canForceDelete: true,
+    });
+
+    emit(sm, 'agent.a1.status', {
+      deletion: {
+        state: 'held',
+        soft: false,
+        claim: 2,
+        startedAt: iso(T0),
+        code: 'capture_pending',
+        error: 'retry 2 still capturing',
+      },
+    });
+    vi.advanceTimersByTime(100);
+    expect(sm.getAgent('a1')?.deletion).toMatchObject({
+      state: 'held',
+      claim: 2,
+      error: 'retry 2 still capturing',
+      canForceDelete: true,
+    });
+
+    // Explicit deletion: null clears canForceDelete so a future held delta does not inherit it.
+    emit(sm, 'agent.a1.status', { deletion: null });
+    vi.advanceTimersByTime(100);
+    expect(sm.getAgent('a1')?.deletion).toBeNull();
+
+    emit(sm, 'agent.a1.status', {
+      deletion: {
+        state: 'held',
+        soft: false,
+        claim: 3,
+        startedAt: iso(T0),
+        code: 'capture_pending',
+      },
+    });
+    vi.advanceTimersByTime(100);
+    expect(sm.getAgent('a1')?.deletion?.canForceDelete).toBeUndefined();
+  });
+
+  it('seed epoch compaction preserves deletion.canForceDelete across held -> deleting -> held and respects deletion:null', () => {
+    const sm = freshManager();
+    const heldRest: DeletionInfo = {
+      state: 'held',
+      soft: false,
+      claim: 1,
+      startedAt: iso(T0),
+      code: 'capture_pending',
+      canForceDelete: true,
+    };
+
+    const token1 = sm.beginSeedEpoch();
+    emit(sm, 'agent.a1.status', { deletion: deleting(2) });
+    emit(sm, 'agent.a1.status', {
+      deletion: {
+        state: 'held',
+        soft: false,
+        claim: 2,
+        startedAt: iso(T0),
+        code: 'capture_pending',
+      },
+    });
+    sm.seedAgents([{ id: 'a1', name: 'A1', phase: 'running', deletion: heldRest } as Agent], {
+      token: token1,
+      partial: true,
+    });
+    expect(sm.getAgent('a1')?.deletion).toMatchObject({
+      state: 'held',
+      claim: 2,
+      canForceDelete: true,
+    });
+
+    // When a compacted epoch contains deletion: null followed by held without canForceDelete,
+    // it must not inherit canForceDelete from the seeded row.
+    const token2 = sm.beginSeedEpoch();
+    emit(sm, 'agent.a1.status', { deletion: null });
+    emit(sm, 'agent.a1.status', {
+      deletion: {
+        state: 'held',
+        soft: false,
+        claim: 3,
+        startedAt: iso(T0),
+        code: 'capture_pending',
+      },
+    });
+    sm.seedAgents([{ id: 'a1', name: 'A1', phase: 'running', deletion: heldRest } as Agent], {
+      token: token2,
+      partial: true,
+    });
+    expect(sm.getAgent('a1')?.deletion).toMatchObject({ state: 'held', claim: 3 });
+    expect(sm.getAgent('a1')?.deletion?.canForceDelete).toBeUndefined();
+  });
 });
 
 describe('applyDeleteAccepted (DELETE 202)', () => {

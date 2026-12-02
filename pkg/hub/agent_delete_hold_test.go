@@ -2244,8 +2244,29 @@ func TestAgentDeleteHold_10611_CanForceDeleteViewGating(t *testing.T) {
 	assert.Equal(t, store.DeletionStateHeld, gotAdmin.Deletion.State)
 	assert.True(t, gotAdmin.Deletion.CanForceDelete, "admin must see canForceDelete=true on held agent")
 
+	reqAdminList := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+	reqAdminList.Header.Set("Authorization", "Bearer "+testDevToken)
+	recAdminList := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recAdminList, reqAdminList)
+	require.Equal(t, http.StatusOK, recAdminList.Code, recAdminList.Body.String())
+	var adminListResp struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	require.NoError(t, json.Unmarshal(recAdminList.Body.Bytes(), &adminListResp))
+	var foundAdmin *store.Agent
+	for i := range adminListResp.Agents {
+		if adminListResp.Agents[i].ID == ag.ID {
+			foundAdmin = &adminListResp.Agents[i]
+			break
+		}
+	}
+	require.NotNil(t, foundAdmin, "held agent must appear in GET /api/v1/agents")
+	require.NotNil(t, foundAdmin.Deletion)
+	assert.Equal(t, store.DeletionStateHeld, foundAdmin.Deletion.State)
+	assert.True(t, foundAdmin.Deletion.CanForceDelete, "admin must see canForceDelete=true on GET /api/v1/agents")
+
 	// Plain project member (lacks project.trajectory.force_delete) sees
-	// CanForceDelete=false (omitted).
+	// CanForceDelete=false (omitted) on both single-agent and list GET.
 	memberID := api.NewUUID()
 	require.NoError(t, st.CreateUser(ctx, &store.User{
 		ID: memberID, Email: "member-10611@example.com", DisplayName: "Member", Role: store.UserRoleMember, Status: store.UserStatusActive,
@@ -2275,4 +2296,116 @@ func TestAgentDeleteHold_10611_CanForceDeleteViewGating(t *testing.T) {
 	assert.Equal(t, store.DeletionStateHeld, gotMember.Deletion.State)
 	assert.False(t, gotMember.Deletion.CanForceDelete, "member without force_delete must see canForceDelete=false")
 	assert.NotContains(t, recMember.Body.String(), `"canForceDelete"`)
+
+	reqMemberList := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+	reqMemberList.Header.Set("Authorization", "Bearer "+memberToken)
+	recMemberList := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recMemberList, reqMemberList)
+	require.Equal(t, http.StatusOK, recMemberList.Code, recMemberList.Body.String())
+	var memberListResp struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	require.NoError(t, json.Unmarshal(recMemberList.Body.Bytes(), &memberListResp))
+	var foundMember *store.Agent
+	for i := range memberListResp.Agents {
+		if memberListResp.Agents[i].ID == ag.ID {
+			foundMember = &memberListResp.Agents[i]
+			break
+		}
+	}
+	require.NotNil(t, foundMember, "held agent must appear in member GET /api/v1/agents")
+	require.NotNil(t, foundMember.Deletion)
+	assert.Equal(t, store.DeletionStateHeld, foundMember.Deletion.State)
+	assert.False(t, foundMember.Deletion.CanForceDelete, "member without force_delete must see canForceDelete=false on GET /api/v1/agents")
+	assert.NotContains(t, recMemberList.Body.String(), `"canForceDelete"`)
+}
+
+// TestAgentDeleteHold_10611_PurgeHeldRetentionZeroSkipsRetry verifies that
+// when SoftDeleteRetention <= 0, runDeletionHoldRetryTick leaves purge-held
+// soft-deleted rows untouched (matching purgeHandler's documented contract).
+func TestAgentDeleteHold_10611_PurgeHeldRetentionZeroSkipsRetry(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	srv.config.SoftDeleteRetention = 0
+	ctx := context.Background()
+	_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	origClock := deleteClock
+	deleteClock = func() time.Time { return t0 }
+	t.Cleanup(func() { deleteClock = origClock })
+
+	oldDeletedAt := t0.Add(-2 * time.Hour)
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
+	due := t0.Add(-time.Minute)
+	n, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		DeletedAt:   &oldDeletedAt,
+		State:       &held,
+		Code:        &code,
+		NextRetryAt: &due,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	// Broker would succeed if called, but retention=0 must skip purging.
+	disp.deleteErr = nil
+	srv.runDeletionHoldRetryTick(ctx)
+	assert.Equal(t, 0, disp.deleteCalls, "retention=0 must not dispatch purge-held retries")
+
+	row, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateHeld, row.DeletionState)
+	assert.False(t, row.DeletedAt.IsZero())
+}
+
+// TestAgentDeleteHold_10611_SweeperUnreachableDoesNotDowngradeLivePurgeClaim
+// verifies that when a stale sweeper snapshot sees an in-flight (deleting,
+// capture_pending) purge claim whose lease is still live and the broker is
+// unreachable, settleRetainedFiles does not downgrade the live claim back to
+// held or clear its lease.
+func TestAgentDeleteHold_10611_SweeperUnreachableDoesNotDowngradeLivePurgeClaim(t *testing.T) {
+	srv, st, _ := newCaptureHoldTestServer(t, true)
+	srv.config.SoftDeleteRetention = time.Hour
+	ctx := context.Background()
+	_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	origClock := deleteClock
+	deleteClock = func() time.Time { return t0 }
+	t.Cleanup(func() { deleteClock = origClock })
+
+	// Put the soft-deleted row into a live (deleting, capture_pending) claim.
+	oldDeletedAt := t0.Add(-2 * time.Hour)
+	deleting := store.DeletionStateDeleting
+	code := store.DeletionCodeCapturePending
+	liveLease := t0.Add(retainedPurgeLease)
+	var claim int64 = 2
+	n, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		DeletedAt: &oldDeletedAt,
+		State:     &deleting,
+		Code:      &code,
+		Claim:     &claim,
+		LeaseAt:   &liveLease,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	snapshot, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+
+	// Mark the broker offline so settleRetainedFiles takes the unreachable path.
+	broker, err := st.GetRuntimeBroker(ctx, ag.RuntimeBrokerID)
+	require.NoError(t, err)
+	broker.Status = store.BrokerStatusOffline
+	require.NoError(t, st.UpdateRuntimeBroker(ctx, broker))
+
+	outcome := srv.settleRetainedFiles(ctx, snapshot, t0.Add(-time.Hour))
+	assert.Equal(t, retainedPurgeKeep, outcome)
+
+	after, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateDeleting, after.DeletionState, "live purge claim must stay deleting")
+	assert.Equal(t, claim, after.DeletionClaim)
+	require.NotNil(t, after.DeletionLeaseAt, "live purge claim lease must remain set")
+	assert.Equal(t, liveLease, after.DeletionLeaseAt.UTC())
 }
