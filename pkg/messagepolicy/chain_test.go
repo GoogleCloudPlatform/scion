@@ -141,22 +141,6 @@ func TestChainAuthoring_Validation(t *testing.T) {
 		wantFld  string
 	}{
 		{
-			name: "mix steps and violation_rule",
-			mutate: func(s *messagepolicy.AuthoringSpec) {
-				s.ViolationRule = "true"
-			},
-			wantCode: messagepolicy.ErrCodeValidation,
-			wantFld:  "steps",
-		},
-		{
-			name: "mix steps and system_one_rule",
-			mutate: func(s *messagepolicy.AuthoringSpec) {
-				s.SystemOneRule = `{"version":1}`
-			},
-			wantCode: messagepolicy.ErrCodeValidation,
-			wantFld:  "steps",
-		},
-		{
 			name: "empty steps",
 			mutate: func(s *messagepolicy.AuthoringSpec) {
 				s.Steps = nil

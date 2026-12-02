@@ -281,32 +281,6 @@ func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
 			wantCode: ErrCodeUnsupportedDialect,
 		},
 		{
-			name: "steps combined with violation_rule rejected",
-			spec: AuthoringSpec{
-				Name:          "p3-mixed-v",
-				Mode:          ModeEnforce,
-				Scope:         Scope{Surfaces: []string{SurfaceAgentToUser}},
-				HasSteps:      true,
-				Steps:         validSteps,
-				ViolationRule: `true`,
-				OnFailed:      OutcomeReject,
-			},
-			wantCode: ErrCodeValidation,
-		},
-		{
-			name: "steps combined with system_one_rule rejected",
-			spec: AuthoringSpec{
-				Name:          "p3-mixed-s1",
-				Mode:          ModeEnforce,
-				Scope:         Scope{Surfaces: []string{SurfaceAgentToUser}},
-				HasSteps:      true,
-				Steps:         validSteps,
-				SystemOneRule: `{"version":1}`,
-				OnFailed:      OutcomeReject,
-			},
-			wantCode: ErrCodeValidation,
-		},
-		{
 			name: "reserved legacy name rejected",
 			spec: AuthoringSpec{
 				Name:     "p3-reserved",

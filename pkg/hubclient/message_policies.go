@@ -48,17 +48,17 @@ type MessagePolicyService interface {
 
 	// Test evaluates an inline message policy spec against a synthetic sample
 	// without persisting any policy, message, or decision row (POST .../message-policies/test).
-	// When the policy includes a system_one_rule and synthetic judgments are not
-	// supplied, selected sample fields are sent to the configured provider, which
-	// may incur provider cost, with no automatic replay or retry.
+	// When the policy includes a judgment (system_one) step without synthetic
+	// step_judgments, selected sample fields are sent to the configured provider,
+	// which may incur provider cost, with no automatic replay or retry.
 	Test(ctx context.Context, req *TestMessagePolicyRequest) (*TestMessagePolicyResponse, error)
 
 	// TestPolicy evaluates a stored message policy (optionally overlaid with
 	// request fields) against a synthetic sample without persisting any message
 	// or decision row (POST .../message-policies/{policyRef}/test). When the
-	// policy includes a system_one_rule and synthetic judgments are not supplied,
-	// selected sample fields are sent to the configured provider, which may incur
-	// provider cost, with no automatic replay or retry.
+	// policy includes a judgment (system_one) step without synthetic
+	// step_judgments, selected sample fields are sent to the configured provider,
+	// which may incur provider cost, with no automatic replay or retry.
 	TestPolicy(ctx context.Context, policyRef string, req *TestMessagePolicyRequest) (*TestMessagePolicyResponse, error)
 
 	// ListDecisions lists content-free evaluation decisions across policies in
@@ -85,9 +85,11 @@ func (c *client) ProjectMessagePolicies(projectID string) MessagePolicyService {
 // chain-authoring capability signal.
 type MessagePolicyResponse struct {
 	store.MessagePolicy
-	Steps          []store.MessagePolicyStep              `json:"steps,omitempty"`
-	Coverage       messagepolicy.CoverageInfo             `json:"coverage"`
-	ChainAuthoring *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
+	Steps             []store.MessagePolicyStep              `json:"steps,omitempty"`
+	RejectReason      string                                 `json:"reject_reason,omitempty"`
+	RejectRemediation string                                 `json:"reject_remediation,omitempty"`
+	Coverage          messagepolicy.CoverageInfo             `json:"coverage"`
+	ChainAuthoring    *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
 }
 
 // ListMessagePoliciesOptions configures filtering and pagination on

@@ -66,17 +66,7 @@ const (
 	StepDialectSystemOne = "system_one"
 
 	ChainSourceAuthored = "authored"
-
-	// ChainLegacySentinelViolationRule is stored in the legacy violation_rule
-	// column of chain-native policies so older binaries fail closed (SP1 §1.7, D6).
-	ChainLegacySentinelViolationRule = "true"
 )
-
-// ChainLegacySentinelRejectReason returns the fail-closed reject_reason stored
-// in the legacy column of a chain-native policy for older binaries (SP1 §1.7, D6).
-func ChainLegacySentinelRejectReason(policyName string) string {
-	return "Policy " + policyName + " requires a newer Hub (rule chain); send blocked."
-}
 
 // Size and budget bounds (consumer design §§5.3, 5.4, 5.5; brief §1).
 const (

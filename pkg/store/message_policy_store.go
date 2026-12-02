@@ -105,6 +105,11 @@ const (
 	// hub.message_policy_chains is folded into hub.message_policies.
 	MutationTypeMessagePolicyFlagFoldActivated = "message_policy.flag_fold_activated"
 
+	// MutationTypeMessagePolicyRetiredReasonStripped is the MutationAudit
+	// mutation_type recorded for each surviving policy whose stored
+	// on_failed_reasons map had the retired "chain_disabled" key stripped.
+	MutationTypeMessagePolicyRetiredReasonStripped = "message_policy.retired_reason_stripped"
+
 	// HubSettingsMessagePolicyFlagFoldSection is the non-operational
 	// hub_settings section recording that AuditFlagFoldedMessagePolicies has
 	// completed. Older binaries ignore unregistered non-operational sections.
@@ -333,10 +338,7 @@ func (s MessagePolicyStep) Clone() MessagePolicyStep {
 }
 
 // MessagePolicyChain holds the versioned ordered rule chain document stored in
-// the nullable JSON `chain` column on message_policies (SP1 §1.2).
-// When non-nil on a MessagePolicy, legacy columns (violation_rule,
-// system_one_rule, reject_reason, reject_remediation) carry a fail-closed
-// downgrade sentinel and are ignored by this binary.
+// the required JSON `chain` column on message_policies (SP1 §1.2).
 type MessagePolicyChain struct {
 	Version           int                 `json:"v"`
 	Steps             []MessagePolicyStep `json:"steps"`
@@ -364,31 +366,26 @@ func (c *MessagePolicyChain) Clone() *MessagePolicyChain {
 // MessagePolicy is a project-scoped message admission policy record
 // (consumer design §5.3).
 type MessagePolicy struct {
-	ID                string              `json:"id"`
-	ProjectID         string              `json:"project_id"`
-	Name              string              `json:"name"`
-	Description       string              `json:"description,omitempty"`
-	Enabled           bool                `json:"enabled"`
-	Mode              string              `json:"mode"`
-	Scope             MessagePolicyScope  `json:"scope"`
-	ViolationRule     string              `json:"violation_rule,omitempty"`
-	SystemOneRule     string              `json:"system_one_rule,omitempty"`
-	SystemOneRefs     []string            `json:"system_one_refs,omitempty"`
-	Chain             *MessagePolicyChain `json:"chain,omitempty"`
-	OnUncertain       string              `json:"on_uncertain,omitempty"`
-	OnFailed          string              `json:"on_failed"`
-	OnFailedReasons   map[string]string   `json:"on_failed_reasons,omitempty"`
-	RejectReason      string              `json:"reject_reason,omitempty"`
-	RejectRemediation string              `json:"reject_remediation,omitempty"`
-	Revision          int64               `json:"revision"`
-	CreatedBy         string              `json:"created_by,omitempty"`
-	UpdatedBy         string              `json:"updated_by,omitempty"`
-	CreatedAt         time.Time           `json:"created_at"`
-	UpdatedAt         time.Time           `json:"updated_at"`
+	ID              string              `json:"id"`
+	ProjectID       string              `json:"project_id"`
+	Name            string              `json:"name"`
+	Description     string              `json:"description,omitempty"`
+	Enabled         bool                `json:"enabled"`
+	Mode            string              `json:"mode"`
+	Scope           MessagePolicyScope  `json:"scope"`
+	SystemOneRefs   []string            `json:"system_one_refs,omitempty"`
+	Chain           *MessagePolicyChain `json:"chain,omitempty"`
+	OnUncertain     string              `json:"on_uncertain,omitempty"`
+	OnFailed        string              `json:"on_failed"`
+	OnFailedReasons map[string]string   `json:"on_failed_reasons,omitempty"`
+	Revision        int64               `json:"revision"`
+	CreatedBy       string              `json:"created_by,omitempty"`
+	UpdatedBy       string              `json:"updated_by,omitempty"`
+	CreatedAt       time.Time           `json:"created_at"`
+	UpdatedAt       time.Time           `json:"updated_at"`
 }
 
-// HasChain reports whether p is a chain-native policy (nullable chain column
-// is non-nil).
+// HasChain reports whether p carries a non-nil Chain document.
 func (p *MessagePolicy) HasChain() bool {
 	return p != nil && p.Chain != nil
 }
@@ -486,17 +483,6 @@ func (t MessagePolicyDecisionTrim) TotalDeleted() int {
 	return t.AgedDeleted + t.OverflowDeleted
 }
 
-// LegacyPolicyDeletion summarizes one old-format (chain IS NULL) message policy
-// row deleted by DeleteLegacyMessagePolicies. Carries identity and metadata
-// only — never rule text or message content.
-type LegacyPolicyDeletion struct {
-	PolicyID  string `json:"policy_id"`
-	ProjectID string `json:"project_id"`
-	Name      string `json:"name"`
-	Mode      string `json:"mode"`
-	Enabled   bool   `json:"enabled"`
-}
-
 // MessagePolicyStore defines persistence operations for project-scoped message
 // policies and their content-free decision records (ptone/scion#8047).
 type MessagePolicyStore interface {
@@ -543,13 +529,6 @@ type MessagePolicyStore interface {
 	// above maxRowsPerProject (when maxRowsPerProject > 0), in bounded batches
 	// safe on both SQLite and PostgreSQL.
 	TrimMessagePolicyDecisions(ctx context.Context, now time.Time, maxAge time.Duration, maxRowsPerProject int) (MessagePolicyDecisionTrim, error)
-
-	// DeleteLegacyMessagePolicies deletes all old-format message_policies rows
-	// (WHERE chain IS NULL) and writes one content-free MutationAudit record per
-	// deleted row in a single database transaction. Runs on every startup with
-	// no completion marker; returns an empty slice and nil error when no legacy
-	// rows exist.
-	DeleteLegacyMessagePolicies(ctx context.Context) ([]LegacyPolicyDeletion, error)
 
 	// AuditFlagFoldedMessagePolicies writes one content-free MutationAudit record
 	// per previously-gated chain policy (when persisted hub.message_policy_chains

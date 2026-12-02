@@ -53,15 +53,25 @@ func sampleMessagePolicy(projectID, name string) *store.MessagePolicy {
 				Kinds: []string{"user", "conversation"},
 			},
 		},
-		ViolationRule: `!message.has_choices && message.body.matches("(?i)\\bchoose\\b")`,
-		OnFailed:      store.MessagePolicyOutcomeAdmit,
+		Chain: &store.MessagePolicyChain{
+			Version: store.MessagePolicyChainVersion,
+			Steps: []store.MessagePolicyStep{
+				{
+					ID:      "no_prose_choices",
+					Role:    store.MessagePolicyStepRoleViolation,
+					Dialect: store.MessagePolicyStepDialectCEL,
+					Expr:    `!message.has_choices && message.body.matches("(?i)\\bchoose\\b")`,
+				},
+			},
+			RejectReason:      "Policy {policy} blocked prose choice to {recipient}",
+			RejectRemediation: "Resend using scion message --choices.",
+		},
+		OnFailed: store.MessagePolicyOutcomeAdmit,
 		OnFailedReasons: map[string]string{
 			"cost_limit": store.MessagePolicyOutcomeReject,
 		},
-		RejectReason:      "Policy {policy} blocked prose choice to {recipient}",
-		RejectRemediation: "Resend using scion message --choices.",
-		CreatedBy:         "user-author-1",
-		UpdatedBy:         "user-author-1",
+		CreatedBy: "user-author-1",
+		UpdatedBy: "user-author-1",
 	}
 }
 
@@ -130,13 +140,7 @@ func TestMessagePolicyStore_ValidationAndUniqueness(t *testing.T) {
 		{"invalid_slug", func(p *store.MessagePolicy) { p.Name = "Not_Slug" }},
 		{"invalid_mode", func(p *store.MessagePolicy) { p.Mode = "audit" }},
 		{"empty_surfaces", func(p *store.MessagePolicy) { p.Scope.Surfaces = nil }},
-		{"empty_violation_rule", func(p *store.MessagePolicy) { p.ViolationRule = "" }},
-		{"oversized_violation_rule", func(p *store.MessagePolicy) {
-			p.ViolationRule = strings.Repeat("a", store.MaxMessagePolicyViolationRuleBytes+1)
-		}},
-		{"oversized_system_one_rule", func(p *store.MessagePolicy) {
-			p.SystemOneRule = strings.Repeat("a", store.MaxMessagePolicySystemOneRuleBytes+1)
-		}},
+		{"nil_chain", func(p *store.MessagePolicy) { p.Chain = nil }},
 		{"missing_on_failed", func(p *store.MessagePolicy) { p.OnFailed = "" }},
 		{"invalid_on_failed", func(p *store.MessagePolicy) { p.OnFailed = "retry" }},
 		{"invalid_on_uncertain", func(p *store.MessagePolicy) { p.OnUncertain = "maybe" }},
@@ -144,10 +148,10 @@ func TestMessagePolicyStore_ValidationAndUniqueness(t *testing.T) {
 			p.OnFailedReasons = map[string]string{"timeout": "ignore"}
 		}},
 		{"oversized_reject_reason", func(p *store.MessagePolicy) {
-			p.RejectReason = strings.Repeat("x", store.MaxMessagePolicyTemplateBytes+1)
+			p.Chain.RejectReason = strings.Repeat("x", store.MaxMessagePolicyTemplateBytes+1)
 		}},
 		{"oversized_reject_remediation", func(p *store.MessagePolicy) {
-			p.RejectRemediation = strings.Repeat("x", store.MaxMessagePolicyTemplateBytes+1)
+			p.Chain.RejectRemediation = strings.Repeat("x", store.MaxMessagePolicyTemplateBytes+1)
 		}},
 	}
 	for _, tc := range cases {

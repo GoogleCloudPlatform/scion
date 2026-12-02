@@ -406,34 +406,17 @@ func TestAuthoringValidationAndCoverage(t *testing.T) {
 	assert.NotContains(t, cov.UncoveredAgentPaths, messagepolicy.SurfaceAgentDM)
 	assert.NotContains(t, cov.UncoveredAgentPaths, messagepolicy.SurfaceMentionDelivery)
 
-	// Legacy fields (violation_rule / system_one_rule) are refused in R-C.
-	s1 := validAuthoringSpec()
-	s1.SystemOneRule = `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","instructions":"Does the message ask the recipient to choose?"}]}}`
-	_, err = ev.ValidateAuthoring(ctx, s1)
-	var vErr *messagepolicy.ValidationError
-	require.ErrorAs(t, err, &vErr)
-	assert.Equal(t, messagepolicy.ErrCodeValidation, vErr.Code)
-	assert.Equal(t, "steps", vErr.Field)
-
-	// chain_disabled is refused on new writes, and tolerated only when explicitly
-	// marked as an already-stored retired key (PATCH of other fields).
+	// chain_disabled is retired and unconditionally refused on all writes (R-D).
 	assert.False(t, messagepolicy.IsValidFailureReason(messagepolicy.ReasonChainDisabled))
-	assert.True(t, messagepolicy.IsRetiredFailureReason(messagepolicy.ReasonChainDisabled))
 	retiredWrite := validAuthoringSpec()
 	retiredWrite.OnFailedReasons = map[string]string{
 		messagepolicy.ReasonChainDisabled: messagepolicy.OutcomeReject,
 	}
 	_, err = ev.ValidateAuthoring(ctx, retiredWrite)
-	vErr = nil
+	var vErr *messagepolicy.ValidationError
 	require.ErrorAs(t, err, &vErr)
 	assert.Equal(t, messagepolicy.ErrCodeValidation, vErr.Code)
 	assert.Equal(t, "on_failed_reasons", vErr.Field)
-
-	retiredWrite.ToleratedRetiredOnFailedReasons = map[string]bool{
-		messagepolicy.ReasonChainDisabled: true,
-	}
-	_, err = ev.ValidateAuthoring(ctx, retiredWrite)
-	require.NoError(t, err)
 
 	// Uncovered surfaces refused with surface_not_covered.
 	for _, uncovered := range []string{

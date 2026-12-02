@@ -56,7 +56,6 @@ const (
 	// pg_advisory_xact_lock(bigint) keyspace (distinct from durable_queue's
 	// 0x5C10_2001 and zero-prefixed store.AdvisoryLockKey values).
 	messagePolicyDecisionTrimLockKey  int64 = (int64(0x5C10_2002) << 32) | 1
-	messagePolicyLegacyCleanupLockKey int64 = (int64(0x5C10_2002) << 32) | 2
 	messagePolicyFlagFoldLockKey      int64 = (int64(0x5C10_2002) << 32) | 3
 	messagePolicyProjectCreateLockPfx int64 = 0x5C10_2003
 )
@@ -130,17 +129,7 @@ type MessagePolicyStore struct {
 	decisionTrimPassLimit int // test override; <= 0 uses messagePolicyDecisionTrimPassLimit
 
 	hookMu                          sync.RWMutex
-	beforeLegacyCleanupCommitHook   func(ctx context.Context) error // test-only pre-commit fault injection; nil in production
 	beforeActivationAuditCommitHook func(ctx context.Context) error // test-only pre-commit fault injection; nil in production
-}
-
-// SetBeforeLegacyCleanupCommitHookForTest installs a test-only pre-commit hook
-// invoked inside DeleteLegacyMessagePolicies right before transaction commit.
-// Returning a non-nil error rolls back both row deletes and audit inserts.
-func (s *MessagePolicyStore) SetBeforeLegacyCleanupCommitHookForTest(fn func(ctx context.Context) error) {
-	s.hookMu.Lock()
-	defer s.hookMu.Unlock()
-	s.beforeLegacyCleanupCommitHook = fn
 }
 
 // SetBeforeActivationAuditCommitHookForTest installs a test-only pre-commit
@@ -151,16 +140,6 @@ func (s *MessagePolicyStore) SetBeforeActivationAuditCommitHookForTest(fn func(c
 	s.hookMu.Lock()
 	defer s.hookMu.Unlock()
 	s.beforeActivationAuditCommitHook = fn
-}
-
-func (s *MessagePolicyStore) runBeforeLegacyCleanupCommitHook(ctx context.Context) error {
-	s.hookMu.RLock()
-	fn := s.beforeLegacyCleanupCommitHook
-	s.hookMu.RUnlock()
-	if fn != nil {
-		return fn(ctx)
-	}
-	return nil
 }
 
 func (s *MessagePolicyStore) runBeforeActivationAuditCommitHook(ctx context.Context) error {
@@ -193,24 +172,20 @@ func (s *MessagePolicyStore) effectiveTrimPassLimit() int {
 
 func entMessagePolicyToStore(row *ent.MessagePolicy) *store.MessagePolicy {
 	out := &store.MessagePolicy{
-		ID:                row.ID.String(),
-		ProjectID:         row.ProjectID.String(),
-		Name:              row.Name,
-		Description:       row.Description,
-		Enabled:           row.Enabled,
-		Mode:              string(row.Mode),
-		Scope:             row.Scope.Clone(),
-		ViolationRule:     row.ViolationRule,
-		SystemOneRule:     row.SystemOneRule,
-		OnUncertain:       row.OnUncertain,
-		OnFailed:          string(row.OnFailed),
-		RejectReason:      row.RejectReason,
-		RejectRemediation: row.RejectRemediation,
-		Revision:          row.Revision,
-		CreatedBy:         row.CreatedBy,
-		UpdatedBy:         row.UpdatedBy,
-		CreatedAt:         row.CreatedAt.UTC(),
-		UpdatedAt:         row.UpdatedAt.UTC(),
+		ID:          row.ID.String(),
+		ProjectID:   row.ProjectID.String(),
+		Name:        row.Name,
+		Description: row.Description,
+		Enabled:     row.Enabled,
+		Mode:        string(row.Mode),
+		Scope:       row.Scope.Clone(),
+		OnUncertain: row.OnUncertain,
+		OnFailed:    string(row.OnFailed),
+		Revision:    row.Revision,
+		CreatedBy:   row.CreatedBy,
+		UpdatedBy:   row.UpdatedBy,
+		CreatedAt:   row.CreatedAt.UTC(),
+		UpdatedAt:   row.UpdatedAt.UTC(),
 	}
 	if len(row.SystemOneRefs) > 0 {
 		out.SystemOneRefs = slices.Clone(row.SystemOneRefs)
@@ -283,15 +258,6 @@ func validateMessagePolicyFields(policy *store.MessagePolicy) (string, error) {
 			return "", fmt.Errorf("%w: scope.surfaces must not contain empty values", store.ErrInvalidInput)
 		}
 	}
-	if policy.ViolationRule == "" {
-		return "", fmt.Errorf("%w: violation_rule is required", store.ErrInvalidInput)
-	}
-	if len(policy.ViolationRule) > store.MaxMessagePolicyViolationRuleBytes {
-		return "", fmt.Errorf("%w: violation_rule exceeds %d bytes", store.ErrInvalidInput, store.MaxMessagePolicyViolationRuleBytes)
-	}
-	if len(policy.SystemOneRule) > store.MaxMessagePolicySystemOneRuleBytes {
-		return "", fmt.Errorf("%w: system_one_rule exceeds %d bytes", store.ErrInvalidInput, store.MaxMessagePolicySystemOneRuleBytes)
-	}
 	if policy.OnUncertain != "" && !store.IsValidMessagePolicyOutcome(policy.OnUncertain) {
 		return "", fmt.Errorf("%w: invalid on_uncertain outcome %q", store.ErrInvalidInput, policy.OnUncertain)
 	}
@@ -303,26 +269,27 @@ func validateMessagePolicyFields(policy *store.MessagePolicy) (string, error) {
 			return "", fmt.Errorf("%w: invalid on_failed_reasons entry %q -> %q", store.ErrInvalidInput, reason, outcome)
 		}
 	}
-	if len(policy.RejectReason) > store.MaxMessagePolicyTemplateBytes {
+	if policy.Chain == nil {
+		return "", fmt.Errorf("%w: chain is required", store.ErrInvalidInput)
+	}
+	if policy.Chain.Version != store.MessagePolicyChainVersion {
+		return "", fmt.Errorf("%w: unsupported chain version %d", store.ErrInvalidInput, policy.Chain.Version)
+	}
+	if len(policy.Chain.Steps) == 0 || len(policy.Chain.Steps) > store.MaxMessagePolicyChainSteps {
+		return "", fmt.Errorf("%w: chain steps count %d must be between 1 and %d", store.ErrInvalidInput, len(policy.Chain.Steps), store.MaxMessagePolicyChainSteps)
+	}
+	if len(policy.Chain.RejectReason) > store.MaxMessagePolicyTemplateBytes {
 		return "", fmt.Errorf("%w: reject_reason exceeds %d bytes", store.ErrInvalidInput, store.MaxMessagePolicyTemplateBytes)
 	}
-	if len(policy.RejectRemediation) > store.MaxMessagePolicyTemplateBytes {
+	if len(policy.Chain.RejectRemediation) > store.MaxMessagePolicyTemplateBytes {
 		return "", fmt.Errorf("%w: reject_remediation exceeds %d bytes", store.ErrInvalidInput, store.MaxMessagePolicyTemplateBytes)
 	}
-	if policy.Chain != nil {
-		if policy.Chain.Version != store.MessagePolicyChainVersion {
-			return "", fmt.Errorf("%w: unsupported chain version %d", store.ErrInvalidInput, policy.Chain.Version)
-		}
-		if len(policy.Chain.Steps) == 0 || len(policy.Chain.Steps) > store.MaxMessagePolicyChainSteps {
-			return "", fmt.Errorf("%w: chain steps count %d must be between 1 and %d", store.ErrInvalidInput, len(policy.Chain.Steps), store.MaxMessagePolicyChainSteps)
-		}
-		encoded, err := json.Marshal(policy.Chain)
-		if err != nil {
-			return "", fmt.Errorf("%w: invalid chain JSON: %w", store.ErrInvalidInput, err)
-		}
-		if len(encoded) > store.MaxMessagePolicyChainBytes {
-			return "", fmt.Errorf("%w: chain exceeds %d bytes", store.ErrInvalidInput, store.MaxMessagePolicyChainBytes)
-		}
+	encoded, err := json.Marshal(policy.Chain)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid chain JSON: %w", store.ErrInvalidInput, err)
+	}
+	if len(encoded) > store.MaxMessagePolicyChainBytes {
+		return "", fmt.Errorf("%w: chain exceeds %d bytes", store.ErrInvalidInput, store.MaxMessagePolicyChainBytes)
 	}
 	return mode, nil
 }
@@ -378,12 +345,9 @@ func (s *MessagePolicyStore) CreateMessagePolicy(ctx context.Context, policy *st
 			SetEnabled(policy.Enabled).
 			SetMode(messagepolicy.Mode(mode)).
 			SetScope(policy.Scope.Clone()).
-			SetViolationRule(policy.ViolationRule).
-			SetSystemOneRule(policy.SystemOneRule).
+			SetChain(policy.Chain.Clone()).
 			SetOnUncertain(policy.OnUncertain).
 			SetOnFailed(messagepolicy.OnFailed(policy.OnFailed)).
-			SetRejectReason(policy.RejectReason).
-			SetRejectRemediation(policy.RejectRemediation).
 			SetRevision(1).
 			SetCreatedBy(policy.CreatedBy).
 			SetUpdatedBy(policy.UpdatedBy).
@@ -392,9 +356,6 @@ func (s *MessagePolicyStore) CreateMessagePolicy(ctx context.Context, policy *st
 
 		if len(policy.SystemOneRefs) > 0 {
 			create.SetSystemOneRefs(slices.Clone(policy.SystemOneRefs))
-		}
-		if policy.Chain != nil {
-			create.SetChain(policy.Chain.Clone())
 		}
 		if len(policy.OnFailedReasons) > 0 {
 			create.SetOnFailedReasons(cloneStringMap(policy.OnFailedReasons))
@@ -631,12 +592,9 @@ func (s *MessagePolicyStore) UpdateMessagePolicy(ctx context.Context, policy *st
 			SetEnabled(candidate.Enabled).
 			SetMode(messagepolicy.Mode(mode)).
 			SetScope(candidate.Scope.Clone()).
-			SetViolationRule(candidate.ViolationRule).
-			SetSystemOneRule(candidate.SystemOneRule).
+			SetChain(candidate.Chain.Clone()).
 			SetOnUncertain(candidate.OnUncertain).
 			SetOnFailed(messagepolicy.OnFailed(candidate.OnFailed)).
-			SetRejectReason(candidate.RejectReason).
-			SetRejectRemediation(candidate.RejectRemediation).
 			SetRevision(nextRevision).
 			SetUpdatedBy(candidate.UpdatedBy).
 			SetUpdatedAt(now)
@@ -645,11 +603,6 @@ func (s *MessagePolicyStore) UpdateMessagePolicy(ctx context.Context, policy *st
 			upd.SetSystemOneRefs(slices.Clone(candidate.SystemOneRefs))
 		} else {
 			upd.ClearSystemOneRefs()
-		}
-		if candidate.Chain != nil {
-			upd.SetChain(candidate.Chain.Clone())
-		} else {
-			upd.ClearChain()
 		}
 		if len(candidate.OnFailedReasons) > 0 {
 			upd.SetOnFailedReasons(cloneStringMap(candidate.OnFailedReasons))
@@ -1043,99 +996,6 @@ const (
 	messagePolicyMigrationActorID   = "hub:startup_migration"
 )
 
-// DeleteLegacyMessagePolicies deletes all old-format message_policies rows
-// matching WHERE chain IS NULL and inserts one content-free MutationAudit
-// record per deleted row in a single database transaction.
-//
-// There is intentionally NO completion marker: this method runs on every Hub
-// startup so that any chain IS NULL rows written during a temporary downgrade
-// or rolling upgrade are always cleaned up. When zero legacy rows exist, it
-// performs a single read query and writes nothing.
-func (s *MessagePolicyStore) DeleteLegacyMessagePolicies(ctx context.Context) ([]store.LegacyPolicyDeletion, error) {
-	var deletions []store.LegacyPolicyDeletion
-	err := s.runStartupOpTx(ctx, func(client *ent.Client) error {
-		if err := lockMessagePolicyStartupOp(ctx, client, messagePolicyLegacyCleanupLockKey, "legacy cleanup"); err != nil {
-			return err
-		}
-
-		q := client.MessagePolicy.Query().
-			Where(messagepolicy.ChainIsNil()).
-			Order(
-				messagepolicy.ByName(entsql.OrderAsc()),
-				messagepolicy.ByID(entsql.OrderAsc()),
-			)
-		if s.usesRowLocks() {
-			q = q.ForUpdate()
-		}
-		rows, err := q.All(ctx)
-		if err != nil {
-			return fmt.Errorf("query legacy message policies: %w", err)
-		}
-		if len(rows) == 0 {
-			return nil
-		}
-
-		ids := make([]uuid.UUID, len(rows))
-		batch := make([]store.LegacyPolicyDeletion, len(rows))
-		for i, row := range rows {
-			ids[i] = row.ID
-			batch[i] = store.LegacyPolicyDeletion{
-				PolicyID:  row.ID.String(),
-				ProjectID: row.ProjectID.String(),
-				Name:      row.Name,
-				Mode:      string(row.Mode),
-				Enabled:   row.Enabled,
-			}
-		}
-
-		deletedCount := 0
-		for start := 0; start < len(ids); start += messagePolicyDecisionDeleteBatch {
-			chunk := ids[start:min(len(ids), start+messagePolicyDecisionDeleteBatch)]
-			n, err := client.MessagePolicy.Delete().
-				Where(
-					messagepolicy.IDIn(chunk...),
-					messagepolicy.ChainIsNil(),
-				).
-				Exec(ctx)
-			if err != nil {
-				return fmt.Errorf("delete legacy message policies: %w", err)
-			}
-			deletedCount += n
-		}
-		if deletedCount != len(ids) {
-			return fmt.Errorf("delete legacy message policies: expected %d rows deleted, got %d", len(ids), deletedCount)
-		}
-
-		for _, del := range batch {
-			summary, err := json.Marshal(del)
-			if err != nil {
-				return fmt.Errorf("marshal legacy deletion audit summary: %w", err)
-			}
-			if _, err := client.MutationAudit.Create().
-				SetMutationType(store.MutationTypeMessagePolicyLegacyDeleted).
-				SetActorPrincipalKind(messagePolicyMigrationActorKind).
-				SetActorPrincipalID(messagePolicyMigrationActorID).
-				SetTargetType("project").
-				SetTargetID(del.ProjectID).
-				SetBeforeSummary(string(summary)).
-				Save(ctx); err != nil {
-				return fmt.Errorf("record legacy policy deletion audit: %w", err)
-			}
-		}
-
-		if err := s.runBeforeLegacyCleanupCommitHook(ctx); err != nil {
-			return err
-		}
-
-		deletions = batch
-		return nil
-	})
-	if err != nil {
-		return nil, mapError(err)
-	}
-	return deletions, nil
-}
-
 type flagFoldActivationSummary struct {
 	PolicyID  string `json:"policy_id"`
 	ProjectID string `json:"project_id"`
@@ -1146,13 +1006,18 @@ type flagFoldActivationSummary struct {
 }
 
 // AuditFlagFoldedMessagePolicies writes one content-free MutationAudit record
-// per chain policy that becomes active because hub.message_policy_chains was
-// folded into hub.message_policies (when the persisted experiments setting did
-// not explicitly enable hub.message_policy_chains), together with a durable
-// non-operational marker in hub_settings in the same transaction.
+// per stored message policy that is no longer gated by the retired
+// hub.message_policy_chains experiment override (when the persisted
+// experiments hub_settings row did not explicitly set
+// hub.message_policy_chains=true), together with a durable non-operational
+// marker in hub_settings in the same transaction.
 //
-// Retained message_policies rows and the persisted experiments hub_settings row
-// are read-only and never modified or deleted.
+// Semantics (O5): this one-time audit records stored policies that are no
+// longer gated by hub.message_policy_chains, independent of whether
+// hub.message_policies is currently enabled or static config defaults (so
+// hubs that enable hub.message_policies later also have an audit trail).
+// Retained message_policies rows and the persisted experiments hub_settings
+// row are read-only and never modified or deleted.
 func (s *MessagePolicyStore) AuditFlagFoldedMessagePolicies(ctx context.Context) (int, error) {
 	var activated int
 	err := s.runStartupOpTx(ctx, func(client *ent.Client) error {
@@ -1191,7 +1056,6 @@ func (s *MessagePolicyStore) AuditFlagFoldedMessagePolicies(ctx context.Context)
 		count := 0
 		if !chainsWasEnabled {
 			rows, err := client.MessagePolicy.Query().
-				Where(messagepolicy.ChainNotNil()).
 				Order(
 					messagepolicy.ByName(entsql.OrderAsc()),
 					messagepolicy.ByID(entsql.OrderAsc()),

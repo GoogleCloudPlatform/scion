@@ -58,21 +58,21 @@ func TestMessagePolicies_CreateListGetUpdateDelete(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(MessagePolicyResponse{
 				MessagePolicy: store.MessagePolicy{
-					ID:                "pol-1",
-					ProjectID:         "proj-1",
-					Name:              req.Name,
-					Enabled:           true,
-					Mode:              req.Mode,
-					Scope:             req.Scope,
-					OnFailed:          req.OnFailed,
-					RejectReason:      req.RejectReason,
-					RejectRemediation: req.RejectRemediation,
-					Revision:          1,
-					CreatedAt:         now,
-					UpdatedAt:         now,
+					ID:        "pol-1",
+					ProjectID: "proj-1",
+					Name:      req.Name,
+					Enabled:   true,
+					Mode:      req.Mode,
+					Scope:     req.Scope,
+					OnFailed:  req.OnFailed,
+					Revision:  1,
+					CreatedAt: now,
+					UpdatedAt: now,
 				},
-				Steps:    req.Steps,
-				Coverage: cov,
+				Steps:             req.Steps,
+				RejectReason:      req.RejectReason,
+				RejectRemediation: req.RejectRemediation,
+				Coverage:          cov,
 			})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/message-policies":

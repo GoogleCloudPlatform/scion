@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -34,14 +33,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 )
 
-// PostgreSQL variants of the R-C/R-F startup cleanup and flag-fold activation
-// tests, exercising pg_advisory_xact_lock and SELECT ... FOR UPDATE under real
-// Postgres concurrency. Always compiled; skipped unless built with
-// `-tags integration` and SCION_TEST_POSTGRES_URL is set, as in CI's Postgres
-// entadapter job:
+// PostgreSQL variants of the flag-fold activation tests, exercising
+// pg_advisory_xact_lock and SELECT ... FOR UPDATE under real Postgres
+// concurrency. Always compiled; skipped unless built with `-tags integration`
+// and SCION_TEST_POSTGRES_URL is set, as in CI's Postgres entadapter job:
 //
 //	SCION_TEST_POSTGRES_URL='postgres://user:pass@host:5432/postgres?sslmode=disable' \
-//	  go test -tags integration -run '(DeleteLegacyMessagePolicies|AuditFlagFoldedMessagePolicies).*_Postgres' ./pkg/store/entadapter/
+//	  go test -tags integration -run 'AuditFlagFoldedMessagePolicies.*_Postgres' ./pkg/store/entadapter/
 
 func newPostgresLegacyCleanupStores(t *testing.T) (*CompositeStore, *CompositeStore) {
 	t.Helper()
@@ -54,132 +52,6 @@ func newPostgresLegacyCleanupStores(t *testing.T) (*CompositeStore, *CompositeSt
 	// Confirm we are actually running on the Postgres dialect with row locks enabled.
 	require.True(t, cs1.MessagePolicyStore.usesRowLocks(), "expected Postgres dialect with usesRowLocks() == true")
 	return cs1, cs2
-}
-
-func TestDeleteLegacyMessagePolicies_ConcurrentPartitioning_Postgres(t *testing.T) {
-	cs1, cs2 := newPostgresLegacyCleanupStores(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	projectID := uuid.New().String()
-	const legacyCount = 6
-	wantIDs := make([]string, 0, legacyCount)
-	for i := 0; i < legacyCount; i++ {
-		p := sampleMessagePolicy(projectID, fmt.Sprintf("pg-legacy-%02d", i))
-		require.NoError(t, cs1.CreateMessagePolicy(ctx, p))
-		wantIDs = append(wantIDs, p.ID)
-	}
-	sort.Strings(wantIDs)
-
-	chainSurvivor := sampleChainPolicy(projectID, "pg-chain-survivor", true)
-	require.NoError(t, cs1.CreateMessagePolicy(ctx, chainSurvivor))
-	beforeSurvivor, err := cs1.GetMessagePolicy(ctx, chainSurvivor.ID)
-	require.NoError(t, err)
-	beforeJSON, err := json.Marshal(beforeSurvivor)
-	require.NoError(t, err)
-
-	var (
-		wg            sync.WaitGroup
-		res1, res2    []store.LegacyPolicyDeletion
-		err1, err2    error
-		startTogether = make(chan struct{})
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		<-startTogether
-		res1, err1 = cs1.DeleteLegacyMessagePolicies(ctx)
-	}()
-	go func() {
-		defer wg.Done()
-		<-startTogether
-		res2, err2 = cs2.DeleteLegacyMessagePolicies(ctx)
-	}()
-	close(startTogether)
-	wg.Wait()
-
-	require.NoError(t, err1)
-	require.NoError(t, err2)
-
-	// Disjoint partitioning: every legacy row is claimed and deleted exactly once.
-	seen := make(map[string]int, legacyCount)
-	gotIDs := make([]string, 0, len(res1)+len(res2))
-	for _, d := range append(res1, res2...) {
-		seen[d.PolicyID]++
-		gotIDs = append(gotIDs, d.PolicyID)
-	}
-	sort.Strings(gotIDs)
-	assert.Equal(t, wantIDs, gotIDs)
-	for id, cnt := range seen {
-		assert.Equal(t, 1, cnt, "legacy row %s deleted %d times", id, cnt)
-	}
-
-	// Exactly one content-free audit per deleted legacy row.
-	audits, total, err := cs1.ListMutationAudits(ctx, store.MutationAuditFilter{
-		MutationType: store.MutationTypeMessagePolicyLegacyDeleted,
-		TargetID:     projectID,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, legacyCount, total)
-	require.Len(t, audits, legacyCount)
-	for _, a := range audits {
-		assert.NotContains(t, a.BeforeSummary, "violation_rule")
-		assert.NotContains(t, a.BeforeSummary, "system_one_rule")
-	}
-
-	// Retained chain survivor is untouched.
-	afterSurvivor, err := cs1.GetMessagePolicy(ctx, chainSurvivor.ID)
-	require.NoError(t, err)
-	afterJSON, err := json.Marshal(afterSurvivor)
-	require.NoError(t, err)
-	assert.Equal(t, string(beforeJSON), string(afterJSON))
-}
-
-func TestDeleteLegacyMessagePolicies_PreCommitFaultRollbackAndRetry_Postgres(t *testing.T) {
-	cs, _ := newPostgresLegacyCleanupStores(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	projectID := uuid.New().String()
-	leg1 := sampleMessagePolicy(projectID, "pg-fault-leg-1")
-	leg2 := sampleMessagePolicy(projectID, "pg-fault-leg-2")
-	chainRow := sampleChainPolicy(projectID, "pg-fault-chain", true)
-	require.NoError(t, cs.CreateMessagePolicy(ctx, leg1))
-	require.NoError(t, cs.CreateMessagePolicy(ctx, leg2))
-	require.NoError(t, cs.CreateMessagePolicy(ctx, chainRow))
-
-	injected := errors.New("injected postgres pre-commit legacy cleanup fault")
-	cs.SetBeforeLegacyCleanupCommitHookForTest(func(context.Context) error { return injected })
-	_, err := cs.DeleteLegacyMessagePolicies(ctx)
-	require.Error(t, err)
-	assert.ErrorContains(t, err, injected.Error())
-
-	// Both legacy rows remain and zero audits were committed.
-	_, err = cs.GetMessagePolicy(ctx, leg1.ID)
-	require.NoError(t, err)
-	_, err = cs.GetMessagePolicy(ctx, leg2.ID)
-	require.NoError(t, err)
-	_, total, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
-		MutationType: store.MutationTypeMessagePolicyLegacyDeleted,
-		TargetID:     projectID,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 0, total)
-
-	// Clear fault -> retry succeeds atomically.
-	cs.SetBeforeLegacyCleanupCommitHookForTest(nil)
-	deleted, err := cs.DeleteLegacyMessagePolicies(ctx)
-	require.NoError(t, err)
-	assert.Len(t, deleted, 2)
-
-	_, total, err = cs.ListMutationAudits(ctx, store.MutationAuditFilter{
-		MutationType: store.MutationTypeMessagePolicyLegacyDeleted,
-		TargetID:     projectID,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 2, total)
-	_, err = cs.GetMessagePolicy(ctx, chainRow.ID)
-	require.NoError(t, err)
 }
 
 func TestAuditFlagFoldedMessagePolicies_PreCommitFaultRollbackAndRetry_Postgres(t *testing.T) {

@@ -612,19 +612,19 @@ func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(hubclient.MessagePolicyResponse{
 				MessagePolicy: store.MessagePolicy{
-					ID:                "pol-chain-1",
-					ProjectID:         "proj-1",
-					Name:              createdReq.Name,
-					Enabled:           true,
-					Mode:              "shadow",
-					Scope:             createdReq.Scope,
-					OnFailed:          createdReq.OnFailed,
-					RejectReason:      createdReq.RejectReason,
-					RejectRemediation: createdReq.RejectRemediation,
-					Revision:          1,
+					ID:        "pol-chain-1",
+					ProjectID: "proj-1",
+					Name:      createdReq.Name,
+					Enabled:   true,
+					Mode:      "shadow",
+					Scope:     createdReq.Scope,
+					OnFailed:  createdReq.OnFailed,
+					Revision:  1,
 				},
-				Steps:    createdReq.Steps,
-				Coverage: cov,
+				Steps:             createdReq.Steps,
+				RejectReason:      createdReq.RejectReason,
+				RejectRemediation: createdReq.RejectRemediation,
+				Coverage:          cov,
 			})
 		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/message-policies/chain-pol"):
 			patchedReq = hubclient.PatchMessagePolicyRequest{}
@@ -665,15 +665,17 @@ func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message-policies/old-legacy"):
 			_ = json.NewEncoder(w).Encode(hubclient.MessagePolicyResponse{
 				MessagePolicy: store.MessagePolicy{
-					ID:            "pol-legacy-1",
-					ProjectID:     "proj-1",
-					Name:          "old-legacy",
-					Enabled:       true,
-					Mode:          "shadow",
-					Scope:         store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
-					ViolationRule: "message.body.contains('old')",
-					OnFailed:      "admit",
-					Revision:      1,
+					ID:        "pol-legacy-1",
+					ProjectID: "proj-1",
+					Name:      "old-legacy",
+					Enabled:   true,
+					Mode:      "shadow",
+					Scope:     store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
+					OnFailed:  "admit",
+					Revision:  1,
+				},
+				Steps: []store.MessagePolicyStep{
+					{ID: "s1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: "message.body.contains('old')"},
 				},
 				Coverage: cov,
 			})
