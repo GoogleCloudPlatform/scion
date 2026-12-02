@@ -202,11 +202,14 @@ func (githubCredentialInjector) Inject(
 //     agentHasInstallationGitHubTokenPreference (tri-state; fails closed with
 //     HTTP 503 on store lookup error, inherits "installation" otherwise).
 //   - Descendants (headless / trigger-dispatched create):
-//     Server.createAgentHeadless (agent_create_headless.go) and
-//     fireTriggerDispatchAgent (action_dispatch_agent.go) ->
-//     parentAgentUsesInstallationGitHubToken (tri-state; fails closed with
-//     errAgentCreatorUnreadable on store lookup error, forces "installation"
-//     otherwise).
+//     dispatchAgentAction.Authorize (action_dispatch_agent.go) calls
+//     parentAgentUsesInstallationGitHubToken once (tri-state; fails closed with
+//     errAgentCreatorUnreadable on store lookup error) and carries the decision
+//     on headlessResolvedRole.parentUsesInst into fireTriggerDispatchAgent and
+//     Server.createAgentHeadless (agent_create_headless.go), which uses the
+//     carried decision without re-reading the store (falling back to
+//     parentAgentUsesInstallationGitHubToken only when parentInstDecided is
+//     false) and fails closed on inconsistency.
 //   - Reincarnation:
 //     Server.reincarnateConfig (reincarnate_config.go) -> sticky: preserves
 //     "installation" if either AppliedConfig or CreateInputs carries it.

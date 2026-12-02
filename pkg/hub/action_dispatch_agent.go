@@ -1582,6 +1582,8 @@ func (a *dispatchAgentAction) Authorize(
 	}
 	resolvedRole.roleLadder = roleLadder
 	resolvedRole.tokenSource = tokenSource
+	resolvedRole.parentUsesInst = parentUsesInst
+	resolvedRole.parentInstDecided = true
 	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger &&
 		payload.AgentRole == "" &&
 		!payload.NoAuth &&
@@ -2053,9 +2055,13 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 	}
 
 	effectiveGitHubToken := resolveEffectiveDispatchGitHubToken(da.payload.GithubToken, ev.SourceKind)
-	parentUsesInst, err := a.srv.parentAgentUsesInstallationGitHubToken(ctx, da.auth)
-	if err != nil {
-		return hubfire.FireOutcome{}, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, da.auth.PrincipalID, err)
+	parentUsesInst := da.resolvedRole.parentUsesInst
+	if !da.resolvedRole.parentInstDecided {
+		var err error
+		parentUsesInst, err = a.srv.parentAgentUsesInstallationGitHubToken(ctx, da.auth)
+		if err != nil {
+			return hubfire.FireOutcome{}, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, da.auth.PrincipalID, err)
+		}
 	}
 	if parentUsesInst {
 		effectiveGitHubToken = DispatchAgentGitHubTokenInstallation

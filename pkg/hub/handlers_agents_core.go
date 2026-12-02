@@ -2269,6 +2269,9 @@ func (s *Server) createAgentInProject(
 	var parentRole AgentRole     // empty for user-created agents; set in agent-caller branch
 	var parentMessageMode string // parent's message_mode for inheritance (D10)
 	var parentGitHubTokenPref string
+	var agentRoleSource string
+	var roleLadder string
+	var tokenSource string
 	requestedRole := AgentRole(req.AgentRole)
 
 	// Read project max agent role from annotations (default: full)
@@ -2308,6 +2311,12 @@ func (s *Server) createAgentInProject(
 		}
 		if parentUsesInst {
 			parentGitHubTokenPref = DispatchAgentGitHubTokenInstallation
+			roleLadder = roleLadderInstallation
+			tokenSource = tokenSourceParentPreference
+		}
+		effectiveMax := projectMax
+		if parentUsesInst {
+			effectiveMax = s.effectiveMaxAgentRole(project)
 		}
 
 		// Log the parent role for audit trail
@@ -2316,10 +2325,21 @@ func (s *Server) createAgentInProject(
 			"parent_role", parentRole,
 			"requested_role", requestedRole,
 			"project_max", projectMax,
+			"effective_max", effectiveMax,
 		)
 
 		if requestedRole == "" {
-			requestedRole = parentRole // default: inherit parent's role
+			if parentUsesInst {
+				// ptone/scion#10515 L-2: interactive sub-agent creation by an
+				// installation-preference parent uses the installation ladder
+				// for defaulted roles without ever raising above parentRole.
+				requestedRole = minRole(parentRole, s.projectDefaultInstallationAgentRole(project))
+				agentRoleSource = AgentRoleSourceInstallationDefault
+			} else {
+				requestedRole = parentRole // default: inherit parent's role
+			}
+		} else if parentUsesInst {
+			agentRoleSource = AgentRoleSourceExplicit
 		}
 
 		// Enforce no-escalation: sub-agent role cannot exceed parent's role.
@@ -2331,8 +2351,14 @@ func (s *Server) createAgentInProject(
 					req.AgentRole, parentRole), nil)
 			return
 		}
+		if parentUsesInst && req.AgentRole != "" && CompareRoles(AgentRole(req.AgentRole), effectiveMax) > 0 {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				fmt.Sprintf("Cannot grant agent role %q: maximum agent role is %q",
+					req.AgentRole, effectiveMax), nil)
+			return
+		}
 
-		effectiveRole = minRole(requestedRole, parentRole, projectMax)
+		effectiveRole = minRole(requestedRole, parentRole, effectiveMax)
 	} else if userIdent := GetUserIdentityFromContext(ctx); userIdent != nil {
 		// User caller: project max is the creation-time limiter.
 		// The live delegation ceiling (Phase 1G) handles user authority bounding
@@ -3315,10 +3341,28 @@ func (s *Server) createAgentInProject(
 		CanDelegateReason: delegateDecision.Reason,
 		AfterSummary:      createAuditAfterSummaryWithSecrets(validatedSecrets),
 	}
-	if agent.AppliedConfig != nil && agent.AppliedConfig.GitHubTokenPreference != "" {
-		if summaryBytes, mErr := json.Marshal(map[string]string{
-			"github_token_preference": agent.AppliedConfig.GitHubTokenPreference,
-		}); mErr == nil {
+	if (agent.AppliedConfig != nil && agent.AppliedConfig.GitHubTokenPreference != "") ||
+		agentRoleSource != "" || roleLadder != "" || tokenSource != "" {
+		summary := map[string]any{}
+		if createAudit.AfterSummary != "" {
+			_ = json.Unmarshal([]byte(createAudit.AfterSummary), &summary)
+		}
+		if agent.AppliedConfig != nil && agent.AppliedConfig.GitHubTokenPreference != "" {
+			summary["github_token_preference"] = agent.AppliedConfig.GitHubTokenPreference
+		}
+		if effectiveRole != "" {
+			summary["agent_role"] = string(effectiveRole)
+		}
+		if agentRoleSource != "" {
+			summary["agent_role_source"] = agentRoleSource
+		}
+		if roleLadder != "" {
+			summary["role_ladder"] = roleLadder
+		}
+		if tokenSource != "" {
+			summary["token_source"] = tokenSource
+		}
+		if summaryBytes, mErr := json.Marshal(summary); mErr == nil {
 			createAudit.AfterSummary = string(summaryBytes)
 		}
 	}

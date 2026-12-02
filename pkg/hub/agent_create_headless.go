@@ -159,6 +159,11 @@ type HeadlessCreate struct {
 	NotifyBlocked func(ctx context.Context, existing *store.Agent, placementRefused bool)
 }
 
+// errHeadlessTokenDecisionMismatch is returned by createAgentHeadless when the
+// carried Authorize token/role-ladder decision is inconsistent with the create
+// inputs or attached parent record (ptone/scion#10515 L-1).
+var errHeadlessTokenDecisionMismatch = errors.New("headless agent create refused: token authorization decision mismatch")
+
 // headlessResolvedRole carries the pre-cap role tuple resolved during
 // dispatchAgentAction.Authorize so createAgentHeadless writes the exact role
 // approved by CanDelegate without a second store lookup of role defaults.
@@ -169,13 +174,16 @@ type headlessResolvedRole struct {
 	capSource         string
 	roleLadder        string
 	tokenSource       string
+	parentUsesInst    bool
+	parentInstDecided bool
 }
 
 const (
-	roleLadderInstallation     = "installation"
-	roleLadderGeneral          = "general"
-	tokenSourcePayload         = "payload"
-	tokenSourceParentInjection = "parent_injection"
+	roleLadderInstallation      = "installation"
+	roleLadderGeneral           = "general"
+	tokenSourcePayload          = "payload"
+	tokenSourceParentInjection  = "parent_injection"
+	tokenSourceParentPreference = "parent_preference"
 )
 
 func headlessDispatchKindLabel(kind string) string {
@@ -623,13 +631,40 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		NoAuth: effectiveNoAuth,
 	}, creatorName, childRole)
 	pinResolvedCreateProfile(agent, project, scheduledBroker, false)
+	// ptone/scion#10515 L-1: use the parent-injection decision carried from
+	// Authorize rather than re-reading the store. When an attached parent
+	// record is present, verify it is still consistent with the carried
+	// decision; if any carried role-ladder/token-source field disagrees with
+	// effectiveGitHubToken, fail closed with a content-free error.
 	effectiveGitHubToken := hc.GitHubToken
-	parentUsesInst, err := s.parentAgentUsesInstallationGitHubToken(ctx, hc.Authority)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, hc.Authority.PrincipalID, err)
+	var parentUsesInst bool
+	if hc.resolvedRole.parentInstDecided {
+		parentUsesInst = hc.resolvedRole.parentUsesInst
+		if hc.Authority.PrincipalKind == store.DelegationPrincipalAgent && hc.Authority.agent != nil {
+			if usesInstallationGitHubToken(hc.Authority.agent) != parentUsesInst {
+				return nil, errHeadlessTokenDecisionMismatch
+			}
+		}
+	} else {
+		var err error
+		parentUsesInst, err = s.parentAgentUsesInstallationGitHubToken(ctx, hc.Authority)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, hc.Authority.PrincipalID, err)
+		}
 	}
 	if parentUsesInst {
 		effectiveGitHubToken = DispatchAgentGitHubTokenInstallation
+	}
+	if hc.resolvedRole.roleLadder != "" {
+		if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation && hc.resolvedRole.roleLadder != roleLadderInstallation {
+			return nil, errHeadlessTokenDecisionMismatch
+		}
+		if hc.resolvedRole.roleLadder == roleLadderInstallation && effectiveGitHubToken != DispatchAgentGitHubTokenInstallation {
+			return nil, errHeadlessTokenDecisionMismatch
+		}
+	}
+	if hc.resolvedRole.tokenSource == tokenSourceParentInjection && (!parentUsesInst || effectiveGitHubToken != DispatchAgentGitHubTokenInstallation) {
+		return nil, errHeadlessTokenDecisionMismatch
 	}
 	if effectiveGitHubToken != "" {
 		agent.AppliedConfig.GitHubTokenPreference = effectiveGitHubToken
