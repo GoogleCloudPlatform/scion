@@ -415,6 +415,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			})
 		}
 		for _, noticeRow := range change.NoticeRows {
+			s.logMessageEnteredPending(pendingPathReactionNotice, noticeRow)
 			ag := recipientAgents[noticeRow.RecipientID]
 			ev := &webchat.ReactionEventRecord{
 				MessageID:       noticeRow.ID,
@@ -535,6 +536,10 @@ func (s *Server) handleGetConversationMessageReactions(w http.ResponseWriter, r 
 
 	_, msg, ok := s.authorizeConversationMessageRead(w, r, conversationID, messageID)
 	if !ok {
+		return
+	}
+	if msg.Type == messages.TypeReactionNotice {
+		NotFound(w, "Message")
 		return
 	}
 
@@ -976,10 +981,11 @@ func (s *Server) deliverReactionNotice(
 		metaCopy[k] = v
 	}
 	held, derr := s.dispatchActionResponse(ctx, actionResponse{
-		Asker:      target,
-		Message:    noticeRow,
-		Text:       sm.Msg,
-		Structured: sm,
+		Asker:                   target,
+		Message:                 noticeRow,
+		Text:                    sm.Msg,
+		Structured:              sm,
+		MarkDispatchedOnSuccess: true,
 		PopulateMeta: func(md map[string]string) {
 			for k, v := range metaCopy {
 				md[k] = v
@@ -990,12 +996,6 @@ func (s *Server) deliverReactionNotice(
 	})
 	if derr != nil {
 		return store.MessageDispatchFailed
-	}
-	if !held && s.GetDispatcher() != nil {
-		if _, casErr := s.markDispatched(ctx, noticeRow.ID); casErr != nil {
-			slog.WarnContext(ctx, "deliverReactionNotice: markDispatched CAS failed",
-				"message_id", noticeRow.ID, "error", casErr)
-		}
 	}
 	if cur, gerr := s.store.GetMessage(ctx, noticeRow.ID); gerr == nil && cur != nil && cur.DispatchState != "" {
 		return cur.DispatchState

@@ -339,7 +339,7 @@ SELECT COUNT(*)
 			throttleQuery = `
 SELECT COUNT(*)
   FROM webchat_reaction_event e
-  JOIN messages m ON m.id::text = e.message_id
+  JOIN messages m ON m.id = e.message_id::uuid
  WHERE e.actor_kind = $1
    AND e.actor_id = $2
    AND e.target_message_id = $3

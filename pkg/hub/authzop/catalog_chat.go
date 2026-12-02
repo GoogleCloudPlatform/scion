@@ -1023,7 +1023,7 @@ var chatOperations = []OperationSpec{
 	{
 		ID:          "chat.reaction.add",
 		Domain:      "chat",
-		Description: "Add a curated emoji reaction to a live message in a native conversation (behind web.chat_reactions). Users need read access (project:read on a thread's project, canonical DM key participation on a DM) and ChatActionReact (project.chat_post on a thread), plus inbox:write for a scoped UAT; agents are authorized by agentThreadPostPolicy on threads and canonical DM participation on DMs",
+		Description: "Add a curated emoji reaction to a live message in a native conversation (behind web.chat_reactions). Users need read access (project:read on a thread's project, canonical DM key participation plus DM peer standing check on a DM) and ChatActionReact (project.chat_post on a thread), plus inbox:write for a scoped UAT; agents are authorized by agentThreadPostPolicy on threads and canonical DM participation plus DM peer standing check and cross-project read gate on DMs",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}", Method: "PUT"},
 		},
@@ -1045,7 +1045,7 @@ var chatOperations = []OperationSpec{
 	{
 		ID:          "chat.reaction.remove",
 		Domain:      "chat",
-		Description: "Remove the caller's own emoji reaction from a live message in a native conversation (behind web.chat_reactions). Users need read access (project:read on a thread's project, canonical DM key participation on a DM) and ChatActionReact (project.chat_post on a thread), plus inbox:write for a scoped UAT; agents are authorized by agentThreadPostPolicy on threads and canonical DM participation on DMs",
+		Description: "Remove the caller's own emoji reaction from a live message in a native conversation (behind web.chat_reactions). Users need read access (project:read on a thread's project, canonical DM key participation plus DM peer standing check on a DM) and ChatActionReact (project.chat_post on a thread), plus inbox:write for a scoped UAT; agents are authorized by agentThreadPostPolicy on threads and canonical DM participation plus DM peer standing check and cross-project read gate on DMs",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}", Method: "DELETE"},
 		},

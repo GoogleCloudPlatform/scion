@@ -21,6 +21,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -1336,9 +1338,9 @@ func TestChatReactions_GetDetailRoute(t *testing.T) {
 		assert.NotEmpty(t, a.Name)
 	}
 
-	// Read-only viewer can read detail (mine=false).
+	// Read-only member (project-viewer role, no project.chat_post) gets 200 OK on detail route (mine=false).
 	rec = doRequestAsUser(t, f.srv, f.viewer, http.MethodGet, detailPath, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code, "read-only member must be allowed to read reaction detail: %s", rec.Body.String())
 	var viewerDetail store.MessageReactions
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &viewerDetail))
 	require.Len(t, viewerDetail.Items, 1)
@@ -1841,13 +1843,12 @@ func TestChatReactions_PushAddRemoveNoopAndFlapThrottle(t *testing.T) {
 	assert.Equal(t, "throttled", c7.Pushed[0].State)
 }
 
-func TestChatReactions_PushSurvivesRestartRedriveAndDeletedExcerptOmission(t *testing.T) {
+func TestChatReactions_HeldNoticeRedriveAndDeletedExcerptOmission(t *testing.T) {
 	ctx := context.Background()
 	f := setupReactionTest(t)
 	setChatReactionsExperiment(t, f.srv, true)
-	// Leave dispatcher nil during reaction so the notice row stays pending
-	// (simulating hub crash/restart before delivery).
-	f.srv.SetDispatcher(nil)
+	spy := &reactionNoticeSpyDispatcher{}
+	f.srv.SetDispatcher(spy)
 
 	ag := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "redrive-bot", store.MessageModeProject)
 	_, err := f.db.Exec(`UPDATE agents SET run_id = ? WHERE id = ?`, ag.RunID, ag.ID)
@@ -1858,64 +1859,118 @@ func TestChatReactions_PushSurvivesRestartRedriveAndDeletedExcerptOmission(t *te
 		{MessageID: f.targetID, AgentID: ag.ID, Via: "primary"},
 	}))
 
-	// Mint two notices (add +1, add rocket) while dispatcher is nil -> both persisted pending.
+	// Put the agent behind a real delivery hold (hold_kind=ready) so
+	// holdOrDispatch queues incoming reaction notices into awaiting_session.
+	seedHoldMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "agent:" + ag.Slug,
+		RecipientID:    ag.ID,
+		AgentID:        ag.ID,
+		Msg:            "initial message establishing delivery hold",
+		Type:           messages.TypeInstruction,
+		DispatchState:  store.MessageDispatchPending,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		CreatedAt:      time.Now().UTC().Add(-2 * time.Second),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, seedHoldMsg))
+	heldSeed, err := f.srv.holdMessageAwaitingReady(ctx, ag, seedHoldMsg.ID, seedHoldMsg)
+	require.NoError(t, err)
+	require.True(t, heldSeed, "seed message must establish active delivery hold")
+
+	// React (+1) while hold is active -> notice must be queued as awaiting_session, not dispatched yet.
 	rec1 := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
 		"/api/v1/conversations/"+f.conv.ID+"/messages/"+f.targetID+"/reactions/+1", nil)
 	require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
 	var ch1 reactionChangeResponse
 	require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &ch1))
+	require.Len(t, ch1.Pushed, 1)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, ch1.Pushed[0].State)
+	assert.Empty(t, spy.noticesForType(messages.TypeReactionNotice), "held notice must not dispatch before redrive")
 
-	rec2 := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
-		"/api/v1/conversations/"+f.conv.ID+"/messages/"+f.targetID+"/reactions/rocket", nil)
-	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
-
-	// Find the two persisted pending TypeReactionNotice rows.
+	// Verify the persisted notice row is awaiting_session and carries no target content in stored Msg.
 	allMsgs, err := f.s.ListMessages(ctx, store.MessageFilter{ConversationID: f.conv.ID}, store.ListOptions{Limit: 50})
 	require.NoError(t, err)
-	var noticeRows []*store.Message
+	var notice1 *store.Message
 	for i := range allMsgs.Items {
 		if allMsgs.Items[i].Type == messages.TypeReactionNotice {
 			cp := allMsgs.Items[i]
-			noticeRows = append(noticeRows, &cp)
+			notice1 = &cp
 		}
 	}
-	require.Len(t, noticeRows, 2)
-	for _, nr := range noticeRows {
-		assert.Equal(t, store.MessageDispatchPending, nr.DispatchState)
-		assert.Equal(t, ag.ID, nr.RecipientID)
-		assert.NotContains(t, nr.Msg, "migrate the reactions subsystem", "stored notice body must not persist target content")
-	}
+	require.NotNil(t, notice1)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, notice1.DispatchState)
+	assert.Equal(t, ag.ID, notice1.RecipientID)
+	assert.NotContains(t, notice1.Msg, "migrate the reactions subsystem", "stored notice body must not persist target content")
 
-	// Simulate hub restart: attach spy dispatcher and redrive the first notice while target is live.
-	// Hold/claim metadata matches what holdOrDispatch stamps before redrive claims the row.
-	spy := &reactionNoticeSpyDispatcher{}
-	f.srv.SetDispatcher(spy)
-	holdUntil := time.Now().UTC().Add(5 * time.Minute)
-	noticeRows[0].HoldLaunchID = ag.RunID
-	noticeRows[0].HoldUntil = &holdUntil
-	noticeRows[1].HoldLaunchID = ag.RunID
-	noticeRows[1].HoldUntil = &holdUntil
-	outcome1 := f.srv.processClaimedHeldRow(ctx, spy, ag.ID, noticeRows[0], newHeldWebMentionCache())
-	assert.Equal(t, claimedRowDispatched, outcome1)
+	// Agent becomes ready (running + idle) and the real redrive runner drains the held queue.
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: "idle",
+	}))
+	f.srv.redriveAgentHeldMessagesOnce(ctx, ag.ID)
 	dispatched1 := spy.noticesForType(messages.TypeReactionNotice)
 	require.Len(t, dispatched1, 1)
 	assert.Equal(t, "add", dispatched1[0].SM.Metadata[messages.MetadataReactionOp])
 	assert.Equal(t, f.targetID, dispatched1[0].SM.Metadata[messages.MetadataReactionTargetID])
-	assert.NotEmpty(t, dispatched1[0].SM.Metadata[messages.MetadataReactionEventID])
+	assert.Equal(t, ch1.HistoryMessageID, dispatched1[0].SM.Metadata[messages.MetadataReactionEventID])
 	assert.Contains(t, dispatched1[0].SM.Msg, "Plan: migrate the reactions subsystem", "live target excerpt must be computed on redrive")
 	assert.Contains(t, dispatched1[0].SM.DeliveryText, "reaction_target_id")
 
-	// Soft-delete the target message, then redrive the second notice -> excerpt must be OMITTED.
+	// Second agent behind a fresh delivery hold (Activity="" so not ready yet):
+	// react (rocket), then soft-delete the target BEFORE redrive -> excerpt must be omitted.
+	ag2 := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "redrive-bot-del", store.MessageModeProject)
+	_, err = f.db.Exec(`UPDATE agents SET run_id = ? WHERE id = ?`, ag2.RunID, ag2.ID)
+	require.NoError(t, err)
+	require.NoError(t, rs.RecordMessageRecipients(ctx, f.targetID, []webchat.MessageRecipient{
+		{MessageID: f.targetID, AgentID: ag2.ID, Via: "mention"},
+	}))
+	seedHoldMsg2 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "agent:" + ag2.Slug,
+		RecipientID:    ag2.ID,
+		AgentID:        ag2.ID,
+		Msg:            "second hold seed",
+		Type:           messages.TypeInstruction,
+		DispatchState:  store.MessageDispatchPending,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, seedHoldMsg2))
+	heldSeed2, err := f.srv.holdMessageAwaitingReady(ctx, ag2, seedHoldMsg2.ID, seedHoldMsg2)
+	require.NoError(t, err)
+	require.True(t, heldSeed2)
+
+	rec2 := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+f.targetID+"/reactions/rocket", nil)
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	// ag (no hold) gets live notice; ag2 (active hold) must NOT dispatch yet.
+	for _, n := range spy.noticesForType(messages.TypeReactionNotice) {
+		assert.NotEqual(t, ag2.ID, n.AgentID, "held ag2 notice must not dispatch before redrive")
+	}
+
 	starStore := webchat.MessageStarStoreFrom(f.wcs)
 	require.NotNil(t, starStore)
 	_, err = starStore.MarkMessageDeletedAndClearDependents(ctx, f.targetID, time.Now().UTC())
 	require.NoError(t, err)
 
-	outcome2 := f.srv.processClaimedHeldRow(ctx, spy, ag.ID, noticeRows[1], newHeldWebMentionCache())
-	assert.Equal(t, claimedRowDispatched, outcome2)
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, ag2.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: "idle",
+	}))
+	f.srv.redriveAgentHeldMessagesOnce(ctx, ag2.ID)
 	dispatched2 := spy.noticesForType(messages.TypeReactionNotice)
 	require.Len(t, dispatched2, 1)
+	assert.Equal(t, ag2.ID, dispatched2[0].AgentID)
 	assert.Equal(t, f.targetID, dispatched2[0].SM.Metadata[messages.MetadataReactionTargetID])
+	assert.Equal(t, "rocket", dispatched2[0].SM.Metadata[messages.MetadataReactionName])
 	assert.NotContains(t, dispatched2[0].SM.Msg, "Plan: migrate the reactions subsystem", "deleted target excerpt must be omitted on redrive")
 }
 
@@ -1965,10 +2020,13 @@ func TestChatReactions_NoticesExcludedFromCanonicalWatchAndWebHistory(t *testing
 	}
 	assert.True(t, hasHistory, "canonical list must include TypeReaction history row")
 
-	// 2. Canonical get on notice row -> 404.
+	// 2. Canonical get and reactions detail on notice row -> 404.
 	getRec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
 		"/api/v1/conversations/"+f.conv.ID+"/messages/"+noticeID, nil)
 	assert.Equal(t, http.StatusNotFound, getRec.Code, "canonical get must exclude notices")
+	detailRec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+noticeID+"/reactions", nil)
+	assert.Equal(t, http.StatusNotFound, detailRec.Code, "reactions detail route must return 404 on notice rows")
 
 	// 3. Watch feed: includes TypeReaction, excludes TypeReactionNotice.
 	watchRec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
@@ -2047,5 +2105,406 @@ func TestChatReactions_NoticesExcludedFromCanonicalWatchAndWebHistory(t *testing
 		if rsState.ConversationKey == dmKey {
 			assert.Equal(t, dmMsg.ID, rsState.LastReadMessageID)
 		}
+	}
+}
+
+type reactionWakeSpyDispatcher struct {
+	wakeTrackingDispatcher
+	store    store.Store
+	mu       sync.Mutex
+	messages []dispatchedReactionNotice
+}
+
+func (d *reactionWakeSpyDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, prompt string, cont bool) error {
+	if err := d.wakeTrackingDispatcher.DispatchAgentStart(ctx, agent, prompt, cont); err != nil {
+		return err
+	}
+	if d.store != nil && agent != nil {
+		_ = d.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: "idle",
+		})
+	}
+	return nil
+}
+
+func (d *reactionWakeSpyDispatcher) DispatchAgentMessage(ctx context.Context, agent *store.Agent, msg string, interrupt bool, sm *messages.StructuredMessage) error {
+	if err := d.wakeTrackingDispatcher.DispatchAgentMessage(ctx, agent, msg, interrupt, sm); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var cp *messages.StructuredMessage
+	if sm != nil {
+		c := *sm
+		if sm.Metadata != nil {
+			c.Metadata = make(map[string]string, len(sm.Metadata))
+			for k, v := range sm.Metadata {
+				c.Metadata[k] = v
+			}
+		}
+		cp = &c
+	}
+	d.messages = append(d.messages, dispatchedReactionNotice{
+		AgentID:   agent.ID,
+		AgentSlug: agent.Slug,
+		Msg:       msg,
+		SM:        cp,
+	})
+	return nil
+}
+
+func (d *reactionWakeSpyDispatcher) notices() []dispatchedReactionNotice {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []dispatchedReactionNotice
+	for _, m := range d.messages {
+		if m.SM != nil && m.SM.Type == messages.TypeReactionNotice {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestChatReactions_PushAutoWakeTransitionsPendingToDispatched(t *testing.T) {
+	for _, reason := range []state.SuspendReason{state.SuspendReasonIdle, state.SuspendReasonStalled} {
+		t.Run(string(reason), func(t *testing.T) {
+			ctx := context.Background()
+			f := setupReactionTest(t)
+			t.Cleanup(func() { f.srv.autoWakeWork.wg.Wait() })
+
+			fake := newFakeHubSettingStore()
+			fake.seed("experiments", json.RawMessage(fmt.Sprintf(`{"overrides":{%q:true,%q:true}}`,
+				experiments.ChatReactions, experiments.IdleSuspend)))
+			ops := NewOperationalSettings(fake, emptyKoanf(), emptyKoanf())
+			_, err := ops.Refresh(ctx)
+			require.NoError(t, err)
+			f.srv.SetOperationalSettings(ops)
+
+			disp := &reactionWakeSpyDispatcher{store: f.s}
+			f.srv.SetDispatcher(disp)
+
+			broker := &store.RuntimeBroker{
+				ID:     api.NewUUID(),
+				Name:   "Reaction Wake Broker",
+				Slug:   "rx-wake-broker-" + api.NewUUID()[:8],
+				Status: store.BrokerStatusOnline,
+			}
+			require.NoError(t, f.s.CreateRuntimeBroker(ctx, broker))
+			require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+				ProjectID:  f.project.ID,
+				BrokerID:   broker.ID,
+				BrokerName: broker.Name,
+				Status:     store.BrokerStatusOnline,
+			}))
+
+			ag := &store.Agent{
+				ID:              api.NewUUID(),
+				Slug:            "wake-bot-" + string(reason),
+				Name:            "Wake Bot",
+				ProjectID:       f.project.ID,
+				OwnerID:         f.alice.ID,
+				Phase:           string(state.PhaseRunning),
+				RuntimeBrokerID: broker.ID,
+				MessageMode:     store.MessageModeProject,
+			}
+			require.NoError(t, f.s.CreateAgent(ctx, ag))
+			require.NoError(t, f.s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+				Phase:         string(state.PhaseSuspended),
+				SuspendReason: string(reason),
+			}))
+
+			agentMsg := &store.Message{
+				ID:             api.NewUUID(),
+				ProjectID:      f.project.ID,
+				Sender:         "agent:" + ag.Slug,
+				SenderID:       ag.ID,
+				Recipient:      "thread:" + f.topicID,
+				Msg:            "Plan awaiting approval",
+				Type:           messages.TypeChat,
+				DispatchState:  store.MessageDispatchNoRecipient,
+				Channel:        "web",
+				ConversationID: f.conv.ID,
+			}
+			require.NoError(t, f.s.CreateMessage(ctx, agentMsg))
+
+			rec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+				"/api/v1/conversations/"+f.conv.ID+"/messages/"+agentMsg.ID+"/reactions/+1", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			// Drain the background auto-wake worker.
+			f.srv.autoWakeWork.wg.Wait()
+
+			assert.Equal(t, 1, len(disp.getStartCalls()), "suspended recipient must be auto-woken once")
+			notices := disp.notices()
+			require.Len(t, notices, 1, "exactly one reaction notice must be delivered after auto-wake")
+			assert.Equal(t, ag.ID, notices[0].AgentID)
+
+			// Verify the persisted notice row transitioned pending -> dispatched.
+			allMsgs, err := f.s.ListMessages(ctx, store.MessageFilter{ConversationID: f.conv.ID}, store.ListOptions{Limit: 50})
+			require.NoError(t, err)
+			var noticeRow *store.Message
+			for i := range allMsgs.Items {
+				if allMsgs.Items[i].Type == messages.TypeReactionNotice {
+					cp := allMsgs.Items[i]
+					noticeRow = &cp
+				}
+			}
+			require.NotNil(t, noticeRow)
+			assert.Equal(t, store.MessageDispatchDispatched, noticeRow.DispatchState,
+				"auto-woken reaction notice must transition pending -> dispatched after delivery")
+
+			// Stuck-pending sweep with a future cutoff must NOT expire this delivered notice.
+			expired, err := f.s.ExpireAndListStuckPendingMessages(ctx, time.Now().UTC().Add(time.Hour), store.MessageExpiredStuckPendingReason)
+			require.NoError(t, err)
+			assert.Empty(t, expired, "dispatched reaction notice must not be expired by stuck-pending sweep")
+		})
+	}
+}
+
+func TestChatReactions_PushRecipients_EndToEndSendPaths(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+	spy := &reactionNoticeSpyDispatcher{}
+	f.srv.SetDispatcher(spy)
+
+	senderAg := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "sender-bot", store.MessageModeProject)
+	workerAg := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "worker-bot", store.MessageModeProject)
+	defaultAg := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "default-bot", store.MessageModeProject)
+	uninvolvedAg := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "bystander-bot", store.MessageModeProject)
+	_ = uninvolvedAg
+
+	defSlug := defaultAg.Slug
+	defID := defaultAg.ID
+	require.NoError(t, f.wcs.UpdateTopic(ctx, f.topicID, webchat.TopicUpdate{
+		DefaultAgent:   &defSlug,
+		DefaultAgentID: &defID,
+	}))
+	rs := webchat.MessageReactionStoreFrom(f.wcs)
+	require.NotNil(t, rs)
+
+	senderTok, err := f.srv.GenerateAgentToken(senderAg.ID, senderAg.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+
+	postOutbound := func(body map[string]any) string {
+		t.Helper()
+		raw, mErr := json.Marshal(body)
+		require.NoError(t, mErr)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+senderAg.ID+"/outbound-message", strings.NewReader(string(raw)))
+		req.Header.Set("Authorization", "Bearer "+senderTok)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		id, _ := resp["message_id"].(string)
+		require.NotEmpty(t, id, "outbound-message must return message_id: %s", w.Body.String())
+		return id
+	}
+
+	// 1. Agent thread post WITH a lead-off @mention -> worker-bot recorded (via=mention), default-bot excluded.
+	msgLeadID := postOutbound(map[string]any{
+		"conversation_ref": "conv:" + f.conv.ID,
+		"msg":              "@worker-bot please review this patch",
+	})
+	spy.take()
+	recips1, err := rs.ListMessageRecipients(ctx, msgLeadID)
+	require.NoError(t, err)
+	require.Len(t, recips1, 1, "agent thread post with lead-off @mention must record only mentioned agent")
+	assert.Equal(t, workerAg.ID, recips1[0].AgentID)
+	assert.Equal(t, "mention", recips1[0].Via)
+
+	rec1 := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+msgLeadID+"/reactions/+1", nil)
+	require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+	notices := spy.noticesForType(messages.TypeReactionNotice)
+	require.Len(t, notices, 2, "sender-bot + worker-bot must receive notices; default-bot excluded")
+	assert.ElementsMatch(t, []string{senderAg.ID, workerAg.ID}, []string{notices[0].AgentID, notices[1].AgentID})
+
+	// 2. Agent thread post WITHOUT a lead-off mention -> default-bot woken and recorded (via=default-agent).
+	msgDefID := postOutbound(map[string]any{
+		"conversation_ref": "conv:" + f.conv.ID,
+		"msg":              "status update with no mentions",
+	})
+	spy.take()
+	recips2, err := rs.ListMessageRecipients(ctx, msgDefID)
+	require.NoError(t, err)
+	require.Len(t, recips2, 1, "agent thread post without mentions must record default-agent")
+	assert.Equal(t, defaultAg.ID, recips2[0].AgentID)
+	assert.Equal(t, "default-agent", recips2[0].Via)
+
+	rec2 := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+msgDefID+"/reactions/rocket", nil)
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	notices = spy.noticesForType(messages.TypeReactionNotice)
+	require.Len(t, notices, 2, "sender-bot + default-bot must receive notices")
+	assert.ElementsMatch(t, []string{senderAg.ID, defaultAg.ID}, []string{notices[0].AgentID, notices[1].AgentID})
+
+	// 3. Human chat-v2 send with NON-lead-off @mention and default agent set -> BOTH default-bot and worker-bot recorded and notified.
+	sendRec3 := doRequestAsUser(t, f.srv, f.alice, http.MethodPost,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages",
+		map[string]any{"content": "hey team, loop in @worker-bot on this"})
+	require.Equal(t, http.StatusCreated, sendRec3.Code, sendRec3.Body.String())
+	var sendResp3 chatMessageResponse
+	require.NoError(t, json.Unmarshal(sendRec3.Body.Bytes(), &sendResp3))
+	spy.take()
+
+	recips3, err := rs.ListMessageRecipients(ctx, sendResp3.ID)
+	require.NoError(t, err)
+	require.Len(t, recips3, 2, "non-lead-off human mention must record both default-agent and mention")
+	recipByAgent3 := map[string]string{}
+	for _, r := range recips3 {
+		recipByAgent3[r.AgentID] = r.Via
+	}
+	assert.Equal(t, "default-agent", recipByAgent3[defaultAg.ID])
+	assert.Equal(t, "mention", recipByAgent3[workerAg.ID])
+
+	rec3 := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+sendResp3.ID+"/reactions/tada", nil)
+	require.Equal(t, http.StatusOK, rec3.Code, rec3.Body.String())
+	notices = spy.noticesForType(messages.TypeReactionNotice)
+	require.Len(t, notices, 2)
+	assert.ElementsMatch(t, []string{defaultAg.ID, workerAg.ID}, []string{notices[0].AgentID, notices[1].AgentID})
+
+	// 4. Agent-to-agent DM via ExecuteAgentDM -> peer recorded (via=direct) and notified when sender reacts.
+	dmConvRes, err := messaging.ResolveOrCreateDMConversation(ctx, f.s, f.s, f.srv.messageLog, "agent", senderAg.ID, "agent", workerAg.ID)
+	require.NoError(t, err)
+	dmRes, dmErr := f.srv.ExecuteAgentDM(ctx, &AgentDMInput{
+		SenderAgent:    senderAg,
+		SenderIdentity: &storedAgentIdentity{agent: senderAg},
+		TargetAgent:    workerAg,
+		Msg:            "peer DM ping",
+		Type:           messages.TypeInstruction,
+		ConversationID: dmConvRes.ConversationID,
+		ConvResult:     dmConvRes,
+		ProjectID:      f.project.ID,
+	})
+	require.Nil(t, dmErr)
+	require.NotEmpty(t, dmRes.MessageID)
+	spy.take()
+
+	recips4, err := rs.ListMessageRecipients(ctx, dmRes.MessageID)
+	require.NoError(t, err)
+	require.Len(t, recips4, 1)
+	assert.Equal(t, workerAg.ID, recips4[0].AgentID)
+	assert.Equal(t, "direct", recips4[0].Via)
+
+	dmReactReq := httptest.NewRequest(http.MethodPut,
+		"/api/v1/conversations/"+dmConvRes.ConversationID+"/messages/"+dmRes.MessageID+"/reactions/+1", nil)
+	dmReactReq.Header.Set("Authorization", "Bearer "+senderTok)
+	dmReactRec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(dmReactRec, dmReactReq)
+	require.Equal(t, http.StatusOK, dmReactRec.Code, dmReactRec.Body.String())
+	notices = spy.noticesForType(messages.TypeReactionNotice)
+	require.Len(t, notices, 1)
+	assert.Equal(t, workerAg.ID, notices[0].AgentID)
+
+	// 5. Direct POST /api/v1/agents/{id}/message with mentions -> primary (via=direct) and mention (via=mention) recorded and notified.
+	directRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPost,
+		"/api/v1/agents/"+workerAg.ID+"/message",
+		map[string]any{
+			"message":  "direct ping @default-bot",
+			"mentions": []string{defaultAg.Slug},
+		})
+	require.Equal(t, http.StatusOK, directRec.Code, directRec.Body.String())
+	var directResp MessageDeliveryResponse
+	require.NoError(t, json.Unmarshal(directRec.Body.Bytes(), &directResp))
+	require.NotEmpty(t, directResp.MessageID)
+	spy.take()
+
+	recips5, err := rs.ListMessageRecipients(ctx, directResp.MessageID)
+	require.NoError(t, err)
+	require.Len(t, recips5, 2, "POST /agents/{id}/message with mentions must record both direct primary and mention")
+	recipByAgent5 := map[string]string{}
+	for _, r := range recips5 {
+		recipByAgent5[r.AgentID] = r.Via
+	}
+	assert.Equal(t, "direct", recipByAgent5[workerAg.ID])
+	assert.Equal(t, "mention", recipByAgent5[defaultAg.ID])
+
+	directStored, err := f.s.GetMessage(ctx, directResp.MessageID)
+	require.NoError(t, err)
+	rec5 := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+directStored.ConversationID+"/messages/"+directStored.ID+"/reactions/eyes", nil)
+	require.Equal(t, http.StatusOK, rec5.Code, rec5.Body.String())
+	notices = spy.noticesForType(messages.TypeReactionNotice)
+	require.Len(t, notices, 2)
+	assert.ElementsMatch(t, []string{workerAg.ID, defaultAg.ID}, []string{notices[0].AgentID, notices[1].AgentID})
+}
+
+func TestChatReactions_NoticeFailureSkipsSenderWarnings(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+
+	agSender := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "reactor-bot", store.MessageModeProject)
+	agTarget := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "target-bot", store.MessageModeProject)
+
+	// Wire a real in-process event bus + MessageBrokerProxy so any agent-sender
+	// DELIVERY_FAILED / DELIVERY_UNCONFIRMED warning would be published if not skipped.
+	bus := eventbus.NewInProcessEventBus(slog.Default())
+	t.Cleanup(func() { _ = bus.Close() })
+	var busMu sync.Mutex
+	var busMsgs []*messages.StructuredMessage
+	sub, err := bus.Subscribe("scion.>", func(_ context.Context, _ string, msg *messages.StructuredMessage) {
+		busMu.Lock()
+		busMsgs = append(busMsgs, msg)
+		busMu.Unlock()
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	f.srv.SetMessageBrokerProxy(NewMessageBrokerProxy(bus, f.s, f.srv.getEventPublisher(), func() AgentDispatcher { return noopDispatcher{} }, slog.Default()))
+
+	// Subscribe to human SSE events to verify human reactors receive no failure rebroadcast for notice rows.
+	ep := f.srv.getEventPublisher()
+	require.NotNil(t, ep)
+	evCh, unsub := ep.Subscribe("user." + f.alice.ID + ".>")
+	defer unsub()
+
+	agentNotice := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + agSender.Slug,
+		SenderID:       agSender.ID,
+		Recipient:      "agent:" + agTarget.Slug,
+		RecipientID:    agTarget.ID,
+		AgentID:        agTarget.ID,
+		Msg:            "reactor-bot reacted 👍 (+1)",
+		Type:           messages.TypeReactionNotice,
+		DispatchState:  store.MessageDispatchFailed,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+	}
+	humanNotice := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "agent:" + agTarget.Slug,
+		RecipientID:    agTarget.ID,
+		AgentID:        agTarget.ID,
+		Msg:            "Alice reacted 👍 (+1)",
+		Type:           messages.TypeReactionNotice,
+		DispatchState:  store.MessageDispatchFailed,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+	}
+
+	// Both helpers must be strict no-ops for TypeReactionNotice rows (no DELIVERY_FAILED / DELIVERY_UNCONFIRMED / SSE rebroadcast).
+	f.srv.notifyStoredMessageSenderFailed(ctx, agTarget, agentNotice, "broker timeout")
+	f.srv.notifyStoredMessageSenderUnconfirmed(ctx, agTarget, agentNotice)
+	f.srv.notifyStoredMessageSenderFailed(ctx, agTarget, humanNotice, "broker timeout")
+	f.srv.notifyStoredMessageSenderUnconfirmed(ctx, agTarget, humanNotice)
+
+	busMu.Lock()
+	gotBusMsgs := append([]*messages.StructuredMessage(nil), busMsgs...)
+	busMu.Unlock()
+	assert.Empty(t, gotBusMsgs, "failed/unconfirmed TypeReactionNotice must not emit DELIVERY_FAILED or DELIVERY_UNCONFIRMED to agent reactor")
+
+	select {
+	case ev := <-evCh:
+		t.Fatalf("unexpected user SSE event emitted for failed TypeReactionNotice: %+v", ev)
+	default:
 	}
 }

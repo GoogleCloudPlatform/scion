@@ -1598,6 +1598,7 @@ var agentProjectReadFixturePending = map[liveInventoryKey]string{
 	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies/{policyId}"}:  "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
 	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-key"}:                         "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
 	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-known-hosts"}:                 "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
+	{"chat.reaction.list", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:  "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
 }
 
 // agentProjectReadPositiveAdmitted reports whether rec represents a valid
