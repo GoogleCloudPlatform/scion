@@ -244,10 +244,10 @@ func (s *UsageLedgerStore) ingestUsageBatchTx(ctx context.Context, client *ent.C
 		// fails with a per-row data/constraint error do we roll back the chunk
 		// savepoint and fall back to per-row savepoints to isolate bad rows.
 		//
-		// Chunk size: Postgres handles 500 rows (18,000 params, well under its
+		// Chunk size: Postgres handles 500 rows (20,000 params, well under its
 		// 65,535 limit) in a single statement; SQLite's parser/VDBE codegen
 		// scales superlinearly with thousands of bind variables in one VALUES
-		// list, so cap SQLite chunks at 25 rows (900 params — 20 statements
+		// list, so cap SQLite chunks at 25 rows (1,000 params — 20 statements
 		// for 500 events instead of 1,500 per-row savepoint statements).
 		maxMultiRowInsertChunk := 500
 		if dialectName != dialect.Postgres {

@@ -159,6 +159,18 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
 Curated views, track precedence, and pricing tables are delivered in later
 phases and read exclusively from the curated tables below.
 
+### Rollout order for new `usage_events` columns
+
+When a Hub release adds columns to the exported `usage_events` record (for
+example `input_derivation`, `identity_ambiguous`, `source_occurrence` and
+`source_event_id`), **apply this module's Terraform schema first, then roll out
+the Hubs**. The DTS transfer config sets `ignore_unknown_values = "true"`, so a
+Hub that exports a field the raw table does not yet have is not rejected: the
+unknown field is silently dropped from the load. Rows exported during that
+window therefore land without the new fields (and are not backfilled when the
+schema is applied later); apply the schema before Hubs export them to avoid
+losing the values in BigQuery.
+
 ## BigQuery Curated Layer & Atomic Per-Run Release Swap (`enable_warehouse = true`)
 
 When `enable_warehouse = true`, the module also provisions the curated layer and

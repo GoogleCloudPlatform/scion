@@ -219,7 +219,7 @@
     "name": "input_derivation",
     "type": "STRING",
     "mode": "NULLABLE",
-    "description": "How the input token count was derived (empty when reported directly); NULL on rows ingested before provenance was persisted."
+    "description": "How the input token count was derived (\"reported\" or \"derived\"); empty string when input was not reported; NULL on rows ingested before provenance was persisted."
   },
   {
     "name": "identity_ambiguous",
