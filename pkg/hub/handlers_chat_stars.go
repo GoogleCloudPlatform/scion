@@ -448,13 +448,9 @@ func (s *Server) handleStarPut(w http.ResponseWriter, r *http.Request, call star
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to star message", nil)
 		return
 	}
-	if msgErr == nil && msg != nil && isReactionRowType(msg.Type) {
-		inTarget := (sel.ConversationID != "" && msg.ConversationID == sel.ConversationID) ||
-			(sel.ConversationKey != "" && msg.ThreadID == sel.ConversationKey)
-		if inTarget {
-			writeError(w, http.StatusBadRequest, "invalid_target", "cannot star a reaction message", nil)
-			return
-		}
+	if msgErr == nil && msg != nil && isReactionRowType(msg.Type) && target.containsMessage(msg) {
+		writeError(w, http.StatusBadRequest, "invalid_target", "cannot star a reaction message", nil)
+		return
 	}
 	rec, changed, err := call.stars.AddMessageStar(ctx, call.user.ID(), StarTarget{
 		MessageID: messageID,
