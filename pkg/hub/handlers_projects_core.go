@@ -4485,10 +4485,12 @@ func (s *Server) executePostDeletionEffects(ctx context.Context, projectID strin
 		}
 	}
 
-	// Effect 7b: Remove the starred messages stored under the project (its
-	// threads and the DMs with its agents). Best effort: the read checks
-	// already hide them, and upkeep purges any left behind.
+	// Effect 7b: Remove the starred messages and emoji reactions stored under
+	// the project (its threads and the DMs with its agents). Best effort: the
+	// read checks already hide them, star upkeep purges any stars left behind,
+	// and chat retention purges deleted-conversation rows when enabled.
 	s.deleteMessageStarsOfProject(ctx, projectID)
+	s.deleteMessageReactionsOfProject(ctx, projectID)
 
 	// Effect 8: Publish project-deleted event.
 	s.events.PublishProjectDeleted(ctx, projectID)

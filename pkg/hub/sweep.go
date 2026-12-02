@@ -238,7 +238,9 @@ func (s *Server) failedMessageRetentionHandler() func(ctx context.Context) {
 			}
 		}
 		attrs := []any{"count", total.Failed, "addressees", total.Addressees, "mentions", total.Mentions,
-			"stars", total.Stars, "ext", total.Ext, "attachments", total.Attachments,
+			"stars", total.Stars, "reactions", total.Reactions, "reaction_revs", total.ReactionRevs,
+			"reaction_events", total.ReactionEvents, "message_recipients", total.MessageRecipients,
+			"ext", total.Ext, "attachments", total.Attachments,
 			"attachment_rows", total.AttachmentRows, "attachment_byte_failures", res.AttachmentDeleteFailures,
 			"chunks", res.Chunks, "scans", res.Scans, "done", res.Done, "max_tx_ms", res.MaxTx.Milliseconds(),
 			"chat_retention_run", inRun, "retentionDays", retentionDays, "cutoff", cutoff}

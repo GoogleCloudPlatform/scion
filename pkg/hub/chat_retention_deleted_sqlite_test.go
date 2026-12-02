@@ -139,6 +139,10 @@ func TestChatRetention_DeletedConversationsSQLite(t *testing.T) {
 			assert.Equal(t, int64(len(purge)), got.DeletedConv)
 			assert.Zero(t, got.Main, "nothing is older than the window")
 			assert.Equal(t, int64(len(purge)), got.Mentions)
+			assert.Equal(t, int64(len(purge)), got.Reactions)
+			assert.Equal(t, int64(len(purge)), got.ReactionRevs)
+			assert.Equal(t, int64(len(purge)), got.ReactionEvents)
+			assert.Equal(t, int64(len(purge)), got.MessageRecipients)
 			assert.Equal(t, 30, run.Policy.DeletedConversationGraceDays)
 			assert.WithinDuration(t, now.Add(-30*day), run.Policy.GraceCutoff, time.Minute)
 			if !tt.window {

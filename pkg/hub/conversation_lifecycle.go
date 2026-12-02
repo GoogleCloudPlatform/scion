@@ -472,6 +472,7 @@ func (l *conversationLifecycle) deleteTopic(ctx context.Context, wcs WebChatStor
 	l.s.events.PublishChatTopicEvent(ctx, topic.ProjectID, "deleted", *topic)
 	l.s.deleteScheduledMessagesOfConversation(ctx, topic.ID)
 	l.s.deleteMessageStarsOfConversation(ctx, topic.ID)
+	l.s.deleteMessageReactionsOfConversation(ctx, topic.ID)
 	l.s.removeDeletedTopicFromThreadGroups(ctx, topic)
 	return nil
 }
@@ -542,6 +543,7 @@ func (l *conversationLifecycle) deleteNativeDM(ctx context.Context, dmKey, expec
 	// Best-effort post-commit side effects (logged on error).
 	l.s.deleteScheduledMessagesOfConversation(ctx, dmKey)
 	l.s.deleteMessageStarsOfConversation(ctx, dmKey)
+	l.s.deleteMessageReactionsOfConversation(ctx, dmKey)
 	l.s.events.PublishChatDMLifecycleEvent(ctx, dmKey, "deleted", deletedConvID)
 	return nil
 }
