@@ -364,12 +364,14 @@ func extractMatchRulesForClassify(spec *TriggerMatchSpec) []store.TriggerMatchRu
 	return nil
 }
 
+const maxProposalJSONNestingDepth = 128
+
 // rejectDuplicateJSONKeys walks the JSON token stream of raw and rejects any
-// duplicate object key at any nesting depth, as well as any trailing tokens
-// after the root JSON value (security review M-1).
+// duplicate object key at any nesting depth, excessive nesting depth, as well
+// as any trailing tokens after the root JSON value (security review M-1).
 func rejectDuplicateJSONKeys(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	if err := scanJSONValueNoDuplicateKeys(dec); err != nil {
+	if err := scanJSONValueNoDuplicateKeys(dec, 0); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -378,7 +380,10 @@ func rejectDuplicateJSONKeys(raw []byte) error {
 	return nil
 }
 
-func scanJSONValueNoDuplicateKeys(dec *json.Decoder) error {
+func scanJSONValueNoDuplicateKeys(dec *json.Decoder, depth int) error {
+	if depth > maxProposalJSONNestingDepth {
+		return errors.New("JSON nesting depth exceeds maximum")
+	}
 	tok, err := dec.Token()
 	if err != nil {
 		return err
@@ -403,7 +408,7 @@ func scanJSONValueNoDuplicateKeys(dec *json.Decoder) error {
 				return fmt.Errorf("duplicate JSON object key %q", key)
 			}
 			seen[key] = struct{}{}
-			if err := scanJSONValueNoDuplicateKeys(dec); err != nil {
+			if err := scanJSONValueNoDuplicateKeys(dec, depth+1); err != nil {
 				return err
 			}
 		}
@@ -416,7 +421,7 @@ func scanJSONValueNoDuplicateKeys(dec *json.Decoder) error {
 		}
 	case '[':
 		for dec.More() {
-			if err := scanJSONValueNoDuplicateKeys(dec); err != nil {
+			if err := scanJSONValueNoDuplicateKeys(dec, depth+1); err != nil {
 				return err
 			}
 		}

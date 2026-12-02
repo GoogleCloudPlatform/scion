@@ -1,0 +1,53 @@
+package selftest
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+type agentAuthoringFlipOutcome int
+
+const (
+	agentAuthoringFlipDirect agentAuthoringFlipOutcome = iota
+	agentAuthoringFlipHandled
+)
+
+type Server struct{}
+
+func (s *Server) agentAuthoringFlip() agentAuthoringFlipOutcome { return agentAuthoringFlipDirect }
+
+func (s *Server) goodCreate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	if s.agentAuthoringFlip() == agentAuthoringFlipHandled {
+		return nil
+	}
+	return tx.CreateTrigger(ctx, tr)
+}
+
+func (s *Server) badCreate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	return tx.CreateTrigger(ctx, tr)
+}
+
+func (s *Server) badUpdate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil)
+}
+
+func (s *Server) badStatus(ctx context.Context, tx store.Store) error {
+	return tx.UpdateTriggerStatus(ctx, "t1", store.TriggerStatusPaused, "")
+}
+
+func (s *Server) badDelete(ctx context.Context, tx store.Store) error {
+	return tx.DeleteTrigger(ctx, "t1")
+}
+
+// O-1 negative control: calling agentAuthoringFlip without checking and returning does NOT dominate.
+func (s *Server) badIgnoredFlip(ctx context.Context, tx store.Store) error {
+	_ = s.agentAuthoringFlip()
+	return tx.DeleteTrigger(ctx, "t1")
+}
+
+// Architect condition negative control: allow-listed function taking *http.Request must FAIL.
+func (s *Server) badAllowListedWithRequest(r *http.Request, tx store.Store) error {
+	return tx.DeleteTrigger(r.Context(), "t1")
+}

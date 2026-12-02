@@ -26,6 +26,7 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -467,6 +468,9 @@ func loadAndCheck(dir string, pattern string, allow map[string]map[string]bool, 
 	return analyzePackages(selected, dir, targets, allow, checkStale), nil
 }
 
+//go:embed testdata/selftest_fixture.go.txt
+var selfTestFixtureSrc []byte
+
 func runSelfTest(repoRoot string, out io.Writer) int {
 	tmpDir, err := os.MkdirTemp("", "checktriggerflip-selftest-*")
 	if err != nil {
@@ -480,59 +484,7 @@ func runSelfTest(repoRoot string, out io.Writer) int {
 		_, _ = fmt.Fprintf(out, "self-test write go.mod: %v\n", err)
 		return 2
 	}
-	src := `package selftest
-
-import (
-	"context"
-	"net/http"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
-)
-
-type agentAuthoringFlipOutcome int
-const (
-	agentAuthoringFlipDirect agentAuthoringFlipOutcome = iota
-	agentAuthoringFlipHandled
-)
-
-type Server struct{}
-func (s *Server) agentAuthoringFlip() agentAuthoringFlipOutcome { return agentAuthoringFlipDirect }
-
-func (s *Server) goodCreate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
-	if s.agentAuthoringFlip() == agentAuthoringFlipHandled {
-		return nil
-	}
-	return tx.CreateTrigger(ctx, tr)
-}
-
-func (s *Server) badCreate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
-	return tx.CreateTrigger(ctx, tr)
-}
-
-func (s *Server) badUpdate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
-	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil)
-}
-
-func (s *Server) badStatus(ctx context.Context, tx store.Store) error {
-	return tx.UpdateTriggerStatus(ctx, "t1", store.TriggerStatusPaused, "")
-}
-
-func (s *Server) badDelete(ctx context.Context, tx store.Store) error {
-	return tx.DeleteTrigger(ctx, "t1")
-}
-
-// O-1 negative control: calling agentAuthoringFlip without checking and returning does NOT dominate.
-func (s *Server) badIgnoredFlip(ctx context.Context, tx store.Store) error {
-	_ = s.agentAuthoringFlip()
-	return tx.DeleteTrigger(ctx, "t1")
-}
-
-// Architect condition negative control: allow-listed function taking *http.Request must FAIL.
-func (s *Server) badAllowListedWithRequest(r *http.Request, tx store.Store) error {
-	return tx.DeleteTrigger(r.Context(), "t1")
-}
-`
-	if err := os.WriteFile(filepath.Join(tmpDir, "selftest.go"), []byte(src), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, "selftest.go"), selfTestFixtureSrc, 0o600); err != nil {
 		_, _ = fmt.Fprintf(out, "self-test write selftest.go: %v\n", err)
 		return 2
 	}

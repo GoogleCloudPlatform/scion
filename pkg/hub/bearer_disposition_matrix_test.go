@@ -350,20 +350,20 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Pin:    "TestMessagePolicyAuthz_Target7_CredentialMatrix",
 	},
 	{OperationID: "trigger.proposals.read", Method: "GET", Pattern: "/api/v1/projects/{projectId}/rule-proposals"}: {
-		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives GET with project owner/admin, reader/viewer (403), and agent callers",
-		Pin:    "TestRuleProposals_ReadAndLifecycle",
+		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives GET through srv.Handler() with admitting project/hub UATs (200), project viewer (403), UAT without trigger:create (403), other-project UAT (403), full agent JWT (200), agent JWT without project:read (403), and other-project agent JWT (403)",
+		Pin:    "TestRuleProposals_ApproveRejectRefusalMatrix",
 	},
 	{OperationID: "trigger.proposals.read", Method: "GET", Pattern: "/api/v1/projects/{projectId}/rule-proposals/{id}"}: {
-		Reason: "same as GET /api/v1/projects/{projectId}/rule-proposals above: 404 while hub.rule_proposals is off in this fixture; the dedicated test enables the experiment and drives GET",
-		Pin:    "TestRuleProposals_ReadAndLifecycle",
+		Reason: "same as GET /api/v1/projects/{projectId}/rule-proposals above: 404 while hub.rule_proposals is off in this fixture; the dedicated test enables the experiment and drives GET through srv.Handler() across the same UAT, viewer, and agent-scope matrix",
+		Pin:    "TestRuleProposals_ApproveRejectRefusalMatrix",
 	},
 	{OperationID: "trigger.proposals.approve", Method: "POST", Pattern: "/api/v1/projects/{projectId}/rule-proposals/{id}/approve"}: {
-		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives POST approve with authorized users, unauthorized users, and agents",
-		Pin:    "TestRuleProposals_ReadAndLifecycle",
+		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives POST approve through srv.Handler() with admitting project UAT (reaches handler), proposer and other agent JWTs (403), project viewer (403), UAT without trigger:create (403), and other-project UAT (403)",
+		Pin:    "TestRuleProposals_ApproveRejectRefusalMatrix",
 	},
 	{OperationID: "trigger.proposals.reject", Method: "POST", Pattern: "/api/v1/projects/{projectId}/rule-proposals/{id}/reject"}: {
-		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives POST reject with authorized users, unauthorized users, and agents",
-		Pin:    "TestRuleProposals_ReadAndLifecycle",
+		Reason: "the route answers 404 while the hub.rule_proposals experiment is off, as in this fixture; the dedicated test enables the experiment and drives POST reject through srv.Handler() with admitting hub UAT (200), proposer and other agent JWTs (403), project viewer (403), UAT without trigger:create (403), and other-project UAT (403)",
+		Pin:    "TestRuleProposals_ApproveRejectRefusalMatrix",
 	},
 	{OperationID: "inbox.message.delivery.read", Method: "GET", Pattern: "/api/v1/messages/{id}/delivery"}: {
 		Reason: "the route answers 404 while the hub.message_delivery_status experiment is off, as in this fixture; the dedicated test enables the experiment and drives participant, conversation-reader, DM, scoped-UAT, and agent authz checks",

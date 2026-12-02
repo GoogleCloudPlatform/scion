@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1347,8 +1348,17 @@ func TestRuleProposals_CanonicalJSONEnforcement(t *testing.T) {
 	_, gerr := f.store.GetTriggerByName(ctx, f.projectID, "poisoned-db")
 	assert.ErrorIs(t, gerr, store.ErrNotFound, "non-canonical stored proposal must never be applied")
 
-	// Positive control: canonical create (with match.form and action labels) is
-	// accepted (202) and approved (200).
+	// O-2: deeply nested JSON is rejected before exhausting goroutine stack.
+	deepNest := `{"name":"m1-deep","source":{"kind":"webhook","id":"` + epID + `"},` +
+		`"match":{"types":["webhook.received"],"form":` + strings.Repeat("[", 200) + strings.Repeat("]", 200) + `},` +
+		`"actions":[{"type":"message","agentId":"` + f.agentB.ID + `","message":"hi"}]}`
+	deepRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers", json.RawMessage(deepNest))
+	assert.Equal(t, http.StatusBadRequest, deepRec.Code, "deeply nested JSON must be rejected with 400: %s", deepRec.Body.String())
+	assert.Contains(t, deepRec.Body.String(), ErrCodeValidationError)
+
+	// Positive control: canonical create (with match.form) is accepted (202)
+	// and approved (200).
 	canonRaw := fmt.Sprintf(`{"name":"m1-canon-ok","source":{"kind":"webhook","id":%q},`+
 		`"match":{"types":["webhook.received"],"form":{"preset":"custom","version":1}},`+
 		`"actions":[{"type":"message","agentId":%q,"message":"canonical to B"}]}`, epID, f.agentB.ID)
@@ -1365,4 +1375,200 @@ func TestRuleProposals_CanonicalJSONEnforcement(t *testing.T) {
 	created, err := f.store.GetTriggerByName(ctx, f.projectID, "m1-canon-ok")
 	require.NoError(t, err)
 	assert.Equal(t, f.owner.ID, created.InitiatorPrincipalID)
+}
+
+// TestRuleProposals_ApproveRejectRefusalMatrix covers the flag-on refusal
+// matrix, agent read-scope gate, and 405 method-not-allowed checks through
+// srv.Handler() with real minted UATs and Agent JWTs (pinned by
+// bearerMatrixExclusions and controlCheckExclusions):
+//   - UAT without trigger:create => 403 on list/get/approve/reject/withdraw;
+//   - other-project UAT with trigger:create => 403 on list/get/approve/reject/withdraw;
+//   - project viewer (even with trigger:create UAT) => 403 on list/get/approve/reject;
+//   - proposer agent and another agent JWT => 403 on approve/reject (proposal stays pending);
+//   - agent JWT without project:read scope => 403 on list/get/withdraw (kills checkAgentReadScope removal);
+//   - agent JWT addressing another project => 403;
+//   - undeclared HTTP methods on all /rule-proposals routes with flag on => 405;
+//   - positive controls for admitting project/hub UATs and scoped agent JWTs.
+func TestRuleProposals_ApproveRejectRefusalMatrix(t *testing.T) {
+	m := newBearerMatrixFixture(t)
+	enableExperimentForRuleProposalTest(t, m.srv, experiments.RuleProposals, true)
+	ctx := context.Background()
+
+	p := m.ids.project
+	base := "/api/v1/projects/" + p + "/rule-proposals"
+	createTestUserWithProjectRole(t, m.store, m.adminID, m.adminID+"@test.com", p, store.ProjectRoleOwner)
+
+	// Create a second agent in the same project to test another-agent approve/reject refusal.
+	otherAgentID := tid("rp-matrix-other-agent")
+	require.NoError(t, m.store.CreateAgent(ctx, &store.Agent{
+		ID:        otherAgentID,
+		Slug:      "rp-matrix-other-agent",
+		Name:      "RP Matrix Other Agent",
+		ProjectID: p,
+		Phase:     "running",
+	}))
+
+	// Create a project viewer user + real session JWT to prove project-role
+	// RBAC denies viewers on read/approve/reject through srv.Handler().
+	viewerID := tid("rp-matrix-viewer")
+	createTestUserWithProjectRole(t, m.store, viewerID, viewerID+"@test.com", p, store.ProjectRoleViewer)
+	viewerKey, _, _, err := m.srv.userTokenService.GenerateTokenPair(
+		viewerID, viewerID+"@test.com", "RP Matrix Viewer", store.UserRoleMember, ClientTypeWeb)
+	require.NoError(t, err)
+
+	doBearer := func(key, method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var rdr *bytes.Reader
+		if body != "" {
+			rdr = bytes.NewReader([]byte(body))
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		m.srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	seedProp := func(name string) string {
+		t.Helper()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		id := tid("rp-matrix-" + name)
+		content := `{"name":"` + name + `","source":{"kind":"webhook","id":"x"},"match":{"types":["webhook.received"]},"action":{"type":"message","agentId":"` + m.ids.agent + `","message":"hi"}}`
+		require.NoError(t, m.store.CreateRuleProposal(ctx, &store.RuleProposal{
+			ID:                    id,
+			ProjectID:             p,
+			Consumer:              store.RuleProposalConsumerTrigger,
+			Verb:                  store.RuleProposalVerbCreate,
+			Content:               content,
+			ContentDigest:         store.ComputeRuleProposalDigest([]byte(content)),
+			ProposerPrincipalKind: store.DelegationPrincipalAgent,
+			ProposerPrincipalID:   m.ids.agent,
+			Status:                store.RuleProposalStatusPending,
+			CreatedAt:             now,
+			UpdatedAt:             now,
+			ExpiresAt:             now.Add(time.Hour),
+		}))
+		return id
+	}
+
+	assertStillPending := func(id, label string) {
+		t.Helper()
+		prop, gerr := m.store.GetRuleProposal(ctx, id)
+		require.NoError(t, gerr, label)
+		assert.Equal(t, store.RuleProposalStatusPending, prop.Status, "%s: proposal must remain pending", label)
+	}
+
+	propA := seedProp("a")
+	propB := seedProp("b")
+	propC := seedProp("c")
+
+	type call struct{ method, path, body string }
+	allCalls := map[string]call{
+		"list":     {http.MethodGet, base, ""},
+		"get":      {http.MethodGet, base + "/" + propA, ""},
+		"approve":  {http.MethodPost, base + "/" + propA + "/approve", `{"contentDigest":"sha256:wrong"}`},
+		"reject":   {http.MethodPost, base + "/" + propA + "/reject", `{}`},
+		"withdraw": {http.MethodPost, base + "/" + propA + "/withdraw", `{}`},
+	}
+
+	// 1. UAT without trigger:create (ceiling) and other-project UAT (boundary) => 403 on all 5 routes.
+	unrelatedHub := m.mint(t, hubBoundary(), []string{"project:read"})
+	otherProjUAT := m.mint(t, projectBoundary(m.otherProject), []string{"trigger:create"})
+	posProjUAT := m.mint(t, projectBoundary(p), []string{"trigger:create"})
+	posHubUAT := m.mint(t, hubBoundary(), []string{"trigger:create"})
+
+	for _, op := range []string{"list", "get", "approve", "reject", "withdraw"} {
+		c := allCalls[op]
+		r1 := doBearer(unrelatedHub, c.method, c.path, c.body)
+		assert.Equal(t, http.StatusForbidden, r1.Code, "UAT without trigger:create %s: %s", op, r1.Body.String())
+		r2 := doBearer(otherProjUAT, c.method, c.path, c.body)
+		assert.Equal(t, http.StatusForbidden, r2.Code, "other-project UAT %s: %s", op, r2.Body.String())
+	}
+	assertStillPending(propA, "uat_ceiling_and_boundary")
+
+	// 2. Project viewer => 403 on list/get/approve/reject.
+	for _, op := range []string{"list", "get", "approve", "reject"} {
+		c := allCalls[op]
+		rv := doBearer(viewerKey, c.method, c.path, c.body)
+		assert.Equal(t, http.StatusForbidden, rv.Code, "viewer %s: %s", op, rv.Body.String())
+	}
+	assertStillPending(propA, "viewer")
+
+	// 3. Admitting UATs (project- and hub-boundary): list/get 200, withdraw 403 (non_user),
+	// approve reaches handler (not 401/403/404), reject 200.
+	for _, key := range []struct{ n, k string }{{"project", posProjUAT}, {"hub", posHubUAT}} {
+		assert.Equal(t, http.StatusOK, doBearer(key.k, http.MethodGet, base, "").Code, "UAT %s list", key.n)
+		assert.Equal(t, http.StatusOK, doBearer(key.k, http.MethodGet, base+"/"+propA, "").Code, "UAT %s get", key.n)
+		assert.Equal(t, http.StatusForbidden, doBearer(key.k, http.MethodPost, base+"/"+propA+"/withdraw", `{}`).Code, "UAT %s withdraw", key.n)
+	}
+	rApprove := doBearer(posProjUAT, http.MethodPost, base+"/"+propA+"/approve", `{"contentDigest":"sha256:wrong"}`)
+	assert.NotContains(t, []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}, rApprove.Code, "UAT project approve reaches handler: %s", rApprove.Body.String())
+	assert.Equal(t, http.StatusOK, doBearer(posHubUAT, http.MethodPost, base+"/"+propB+"/reject", `{}`).Code)
+
+	// 4. Agent JWTs:
+	//    - without project:read scope => 403 on list, get, and withdraw (exercises checkAgentReadScope);
+	//    - with full scopes: list/get 200, approve/reject 403 (both proposer and another agent),
+	//      other-project path 403, withdraw own 200.
+	full := ScopesForRole(AgentRoleFull)
+	var noRead []AgentTokenScope
+	for _, sc := range full {
+		if sc != ScopeProjectRead {
+			noRead = append(noRead, sc)
+		}
+	}
+	agentProposerFull := m.mintAgentTokenWithScopes(t, m.ids.agent, p, full)
+	agentOtherFull := m.mintAgentTokenWithScopes(t, otherAgentID, p, full)
+	agentNoRead := m.mintAgentTokenWithScopes(t, m.ids.agent, p, noRead)
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"list", base},
+		{"get", base + "/" + propC},
+	} {
+		rNoRead := doBearer(agentNoRead, http.MethodGet, tc.path, "")
+		assert.Equal(t, http.StatusForbidden, rNoRead.Code, "agent without project:read %s: %s", tc.name, rNoRead.Body.String())
+		rFull := doBearer(agentProposerFull, http.MethodGet, tc.path, "")
+		assert.Equal(t, http.StatusOK, rFull.Code, "agent full %s: %s", tc.name, rFull.Body.String())
+	}
+	assert.Equal(t, http.StatusForbidden, doBearer(agentNoRead, http.MethodPost, base+"/"+propC+"/withdraw", `{}`).Code, "agent without project:read withdraw")
+
+	for _, ag := range []struct{ name, tok string }{
+		{"proposer_agent", agentProposerFull},
+		{"other_agent", agentOtherFull},
+	} {
+		for _, op := range []string{"approve", "reject"} {
+			rr := doBearer(ag.tok, http.MethodPost, base+"/"+propC+"/"+op, `{}`)
+			assert.Equal(t, http.StatusForbidden, rr.Code, "%s %s: %s", ag.name, op, rr.Body.String())
+		}
+		assertStillPending(propC, ag.name)
+	}
+
+	// Agent addressing another project => 403.
+	assert.Equal(t, http.StatusForbidden, doBearer(agentProposerFull, http.MethodGet, "/api/v1/projects/"+m.otherProject+"/rule-proposals", "").Code)
+	assert.Equal(t, http.StatusForbidden, doBearer(agentProposerFull, http.MethodGet, "/api/v1/projects/"+m.otherProject+"/rule-proposals/"+propC, "").Code)
+	assert.Equal(t, http.StatusForbidden, doBearer(agentProposerFull, http.MethodPost, "/api/v1/projects/"+m.otherProject+"/rule-proposals/"+propC+"/withdraw", `{}`).Code)
+
+	// Proposer agent with full scopes can withdraw its own pending proposal => 200.
+	assert.Equal(t, http.StatusOK, doBearer(agentProposerFull, http.MethodPost, base+"/"+propC+"/withdraw", `{}`).Code)
+
+	// 5. Undeclared HTTP methods with flag on => 405 Method Not Allowed on every /rule-proposals route.
+	for _, c := range []call{
+		{http.MethodPut, base, ""},
+		{http.MethodDelete, base, ""},
+		{http.MethodPost, base + "/" + propA, `{}`},
+		{http.MethodGet, base + "/" + propA + "/approve", ""},
+		{http.MethodDelete, base + "/" + propA + "/approve", ""},
+		{http.MethodGet, base + "/" + propA + "/reject", ""},
+		{http.MethodGet, base + "/" + propA + "/withdraw", ""},
+	} {
+		rr := doBearer(posProjUAT, c.method, c.path, c.body)
+		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code, "flag-on 405 %s %s: %s", c.method, c.path, rr.Body.String())
+	}
 }
