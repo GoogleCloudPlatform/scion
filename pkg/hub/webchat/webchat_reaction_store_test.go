@@ -18,6 +18,7 @@ package webchat
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"sync"

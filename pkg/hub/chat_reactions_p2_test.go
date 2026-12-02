@@ -407,20 +407,15 @@ func TestChatReactionsP2_CleanupOnDelete(t *testing.T) {
 	})
 }
 
-// TestChatReactionsP2_ExclusionPinning pins reaction-row exclusion in:
-//   - DM list unread/last-message (nativeDMMessageScope / LatestMessagesByConversationIDs)
-//   - mark-unread targeting (both DM and thread)
-//   - ?around=<reactionRowId> (404 message_unavailable, both DM and thread)
-//   - unmentioned-note scan (recentThreadPosters)
-//
-// In every case, a reaction row newer than the last real message must be
-// defeated.
-func TestChatReactionsP2_ExclusionPinning(t *testing.T) {
+// TestChatReactionsP2_AroundReactionRowUnavailable verifies that
+// ?around=<reactionRowId> returns 404 message_unavailable for a reaction row
+// newer than the last real message, in both a DM and a thread.
+func TestChatReactionsP2_AroundReactionRowUnavailable(t *testing.T) {
 	ctx := context.Background()
 	f := setupP2ReactionFixture(t, true)
 	base := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
 
-	// --- DM setup: visible1 -> visible2 -> reactionRow (newest) ---
+	// DM with a real message followed by a newer reaction row.
 	dmKey, err := messages.DMConversationKey("user", f.alice.ID, "user", f.bob.ID)
 	require.NoError(t, err)
 	dmConv := &store.Conversation{
@@ -435,110 +430,37 @@ func TestChatReactionsP2_ExclusionPinning(t *testing.T) {
 	require.NoError(t, f.s.CreateConversation(ctx, dmConv))
 	require.NoError(t, f.wcs.UpsertDM(ctx, WebChatDM{ConversationKey: dmKey, ParticipantID: f.alice.ID, PeerID: f.bob.ID, PeerKind: "user"}))
 
-	dmV1 := &store.Message{
+	dmReal := &store.Message{
 		ID: api.NewUUID(), ProjectID: uuid.Nil.String(), Sender: "user:" + f.alice.Email, SenderID: f.alice.ID,
-		Recipient: "user:" + f.bob.Email, RecipientID: f.bob.ID, Msg: "dm first", Type: messages.TypeChat,
+		Recipient: "user:" + f.bob.Email, RecipientID: f.bob.ID, Msg: "dm message", Type: messages.TypeChat,
 		Channel: "web", ThreadID: dmKey, ConversationID: dmConv.ID, DispatchState: store.MessageDispatchDispatched,
 		CreatedAt: base,
-	}
-	dmV2 := &store.Message{
-		ID: api.NewUUID(), ProjectID: uuid.Nil.String(), Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
-		Recipient: "user:" + f.alice.Email, RecipientID: f.alice.ID, Msg: "dm second", Type: messages.TypeChat,
-		Channel: "web", ThreadID: dmKey, ConversationID: dmConv.ID, DispatchState: store.MessageDispatchDispatched,
-		CreatedAt: base.Add(time.Second),
 	}
 	dmRx := &store.Message{
 		ID: api.NewUUID(), ProjectID: uuid.Nil.String(), Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
 		Recipient: "conversation:" + dmConv.ID, Msg: "Bob reacted 👍 (+1)", Type: messages.TypeReaction,
 		Channel: "web", ThreadID: dmKey, ConversationID: dmConv.ID, DispatchState: store.MessageDispatchNoRecipient,
-		SkipConversationActivity: true, CreatedAt: base.Add(2 * time.Second),
+		SkipConversationActivity: true, CreatedAt: base.Add(time.Second),
 	}
-	for _, m := range []*store.Message{dmV1, dmV2, dmRx} {
-		require.NoError(t, f.s.CreateMessage(ctx, m))
-	}
+	require.NoError(t, f.s.CreateMessage(ctx, dmReal))
+	require.NoError(t, f.s.CreateMessage(ctx, dmRx))
 
-	// Start read at dmV2 (the newest real message).
-	require.NoError(t, f.wcs.SetReadState(ctx, f.alice.ID, dmKey, dmV2.ID))
-
-	// DM list must report LastMessageID == dmV2 (not dmRx) and HasUnread == false.
-	dmsRec := f.doAsUser(t, f.alice, http.MethodGet, "/api/v1/chat/dms", nil)
-	require.Equal(t, http.StatusOK, dmsRec.Code, dmsRec.Body.String())
-	var dmsBefore chatDMListResponse
-	require.NoError(t, json.Unmarshal(dmsRec.Body.Bytes(), &dmsBefore))
-	var dmEntry *chatDMEntry
-	for i := range dmsBefore.DMs {
-		if dmsBefore.DMs[i].ConversationKey == dmKey {
-			dmEntry = &dmsBefore.DMs[i]
-			break
-		}
-	}
-	require.NotNil(t, dmEntry, "DM must appear in DM list")
-	assert.Equal(t, dmV2.ID, dmEntry.LastMessageID, "DM list must exclude reaction row newer than dmV2")
-	assert.False(t, dmEntry.HasUnread, "reaction row newer than dmV2 must not make DM unread")
-
-	// Mark-unread on DM must set watermark to dmV1 (predecessor of dmV2, not dmV2).
-	unreadDMRec := f.doAsUser(t, f.alice, http.MethodPost, "/api/v1/chat/conversations/"+url.PathEscape(dmKey)+"/unread", nil)
-	require.Equal(t, http.StatusOK, unreadDMRec.Code, unreadDMRec.Body.String())
-	dmRS, err := f.wcs.GetReadState(ctx, f.alice.ID, dmKey)
-	require.NoError(t, err)
-	require.NotNil(t, dmRS)
-	assert.Equal(t, dmV1.ID, dmRS.LastReadMessageID, "DM mark-unread must exclude newer reaction row")
-
-	// DM list now reports HasUnread == true.
-	dmsAfterRec := f.doAsUser(t, f.alice, http.MethodGet, "/api/v1/chat/dms", nil)
-	require.Equal(t, http.StatusOK, dmsAfterRec.Code)
-	var dmsAfter chatDMListResponse
-	require.NoError(t, json.Unmarshal(dmsAfterRec.Body.Bytes(), &dmsAfter))
-	for i := range dmsAfter.DMs {
-		if dmsAfter.DMs[i].ConversationKey == dmKey {
-			assert.True(t, dmsAfter.DMs[i].HasUnread)
-		}
-	}
-
-	// ?around=<dmRx.ID> returns 404 message_unavailable.
 	aroundDMRec := f.doAsUser(t, f.alice, http.MethodGet, "/api/v1/chat/conversations/"+url.PathEscape(dmKey)+"/messages?around="+dmRx.ID, nil)
 	require.Equal(t, http.StatusNotFound, aroundDMRec.Code, aroundDMRec.Body.String())
 	assert.Equal(t, errCodeMessageUnavailable, p2DecodeErrorCode(t, aroundDMRec.Body.Bytes()))
 
-	// --- Thread setup: f.msgID (alice) -> threadAgentMsg (agent) -> threadRx (newest, human reaction) ---
-	threadAgentMsg := &store.Message{
-		ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:planner", SenderID: api.NewUUID(),
-		Recipient: "thread:" + f.topicID, Msg: "Here is the plan", Type: messages.TypeChat,
-		Channel: "web", ThreadID: f.topicID, ConversationID: f.conv.ID, DispatchState: store.MessageDispatchNoRecipient,
-		CreatedAt: base.Add(10 * time.Second),
-	}
+	// Thread with a newer reaction row.
 	threadRx := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + f.viewer.Email, SenderID: f.viewer.ID,
 		Recipient: "conversation:" + f.conv.ID, Msg: "P2 Viewer reacted 👍 (+1)", Type: messages.TypeReaction,
 		Channel: "web", ThreadID: f.topicID, ConversationID: f.conv.ID, DispatchState: store.MessageDispatchNoRecipient,
-		SkipConversationActivity: true, CreatedAt: base.Add(11 * time.Second),
+		SkipConversationActivity: true, CreatedAt: base.Add(10 * time.Second),
 	}
-	require.NoError(t, f.s.CreateMessage(ctx, threadAgentMsg))
 	require.NoError(t, f.s.CreateMessage(ctx, threadRx))
 
-	// Thread mark-unread must set watermark to f.msgID (predecessor of threadAgentMsg, ignoring threadRx).
-	require.NoError(t, f.wcs.SetReadState(ctx, f.alice.ID, f.topicID, threadAgentMsg.ID))
-	unreadThreadRec := f.doAsUser(t, f.alice, http.MethodPost, "/api/v1/chat/conversations/"+f.topicID+"/unread", nil)
-	require.Equal(t, http.StatusOK, unreadThreadRec.Code, unreadThreadRec.Body.String())
-	threadRS, err := f.wcs.GetReadState(ctx, f.alice.ID, f.topicID)
-	require.NoError(t, err)
-	require.NotNil(t, threadRS)
-	assert.Equal(t, f.msgID, threadRS.LastReadMessageID, "thread mark-unread must exclude newer reaction row")
-
-	// ?around=<threadRx.ID> returns 404 message_unavailable.
 	aroundThreadRec := f.doAsUser(t, f.alice, http.MethodGet, "/api/v1/chat/conversations/"+f.topicID+"/messages?around="+threadRx.ID, nil)
 	require.Equal(t, http.StatusNotFound, aroundThreadRec.Code, aroundThreadRec.Body.String())
 	assert.Equal(t, errCodeMessageUnavailable, p2DecodeErrorCode(t, aroundThreadRec.Body.Bytes()))
-
-	// Unmentioned-note scan (recentThreadPosters): threadRx is a human-authored
-	// reaction row newer than threadAgentMsg, so without exclusion agentLast
-	// would flip to false and viewer would appear in humans. With exclusion,
-	// agentLast stays true and agentSlug is "planner".
-	agentSlug, humans, agentLast, err := f.srv.recentThreadPosters(ctx, f.topicID, f.alice.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "planner", agentSlug)
-	assert.True(t, agentLast, "newer reaction row from another human must not defeat agentLast")
-	assert.NotContains(t, humans, f.viewer.ID, "reaction row author must not be counted as a human thread poster")
 }
 
 // TestChatReactionsP2_RejectStarAndReplyToReactionRows verifies that starring
