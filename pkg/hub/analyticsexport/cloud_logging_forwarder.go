@@ -267,6 +267,23 @@ func (f *CloudLoggingUsageForwarder) RunTick(ctx context.Context, cfg CloudLoggi
 
 	receivedBefore := now.Add(-cfg.LagWindow)
 
+	// First enable (no cursor): forward-only. Start at now - lag instead of
+	// replaying the whole retained ledger (which would flood Cloud Logging
+	// with up to the backlog bound of historical rows). The cursor is
+	// persisted immediately so the retention guard also sees it.
+	if cursor == nil {
+		cursor = &store.UsageExportCursor{ReceivedAt: receivedBefore}
+		if saveErr := f.saveCursor(ctx, cursor, state.LastForwardedAt); saveErr != nil {
+			f.metrics.RecordFailure(ctx, CLFailureClassStore, CLFailureReasonSaveState)
+			f.logger.Error("cloud logging usage forwarder: failed to persist initial cursor", "error", saveErr)
+			report.Err = saveErr
+			report.Duration = time.Since(started)
+			return report
+		}
+		f.logger.Info("cloud logging usage forwarder: first enable, forwarding only rows received after the cursor start",
+			"cursor_received_at", receivedBefore.Format(time.RFC3339Nano))
+	}
+
 	// 1. Bounded backlog trimming (age first, then row count). Trimming advances
 	// only the forwarder's cursor in hub_settings (never deletes usage_events
 	// rows directly) so extended Cloud Logging outages cannot wedge DB retention.
@@ -491,13 +508,29 @@ func (f *CloudLoggingUsageForwarder) observeLag(ctx context.Context, cursor *sto
 	f.metrics.RecordLag(ctx, lag)
 }
 
+// SourceSchemaVersionHubSynthesized is the source_schema_version of agent.usage
+// events whose provenance fields were synthesized by the Hub because the
+// usage_events row predates persisted provenance. Consumers that need exact
+// provenance should filter these out.
+const SourceSchemaVersionHubSynthesized = "hub-synthesized-1"
+
+// hasStoredProvenance reports whether ingest recorded provenance for ev. The
+// four columns are written together, so identity_ambiguous being non-NULL
+// marks a row with stored provenance.
+func hasStoredProvenance(ev *store.UsageEvent) bool {
+	return ev.IdentityAmbiguous != nil
+}
+
 // UsageEventToContract converts a committed store.UsageEvent row into a
 // validated telemetrycontract.UsageEvent (event_type = "agent.usage") for
 // Cloud Logging emission.
 //
-// Fields not stored on usage_events (source_schema_version, source_occurrence,
-// input_derivation, and non-request-id source_event_id) are populated with
-// canonical values that preserve contract invariants without inventing PII.
+// Provenance (input_derivation, identity_ambiguous, source_occurrence,
+// source_event_id) is forwarded from the values stored at ingest. Rows ingested
+// before those columns existed have NULL provenance; they are forwarded with
+// source_schema_version = SourceSchemaVersionHubSynthesized and conservative
+// values (identity_ambiguous = true unless the identity kind is request_id,
+// occurrence 1, input_derivation "reported" when input is present).
 // SessionID is intentionally omitted (usage_events stores only session_id_hash).
 func UsageEventToContract(ev *store.UsageEvent, defaultHubID, producerBuild string) (*telemetrycontract.UsageEvent, error) {
 	if ev == nil {
@@ -544,21 +577,6 @@ func UsageEventToContract(ev *store.UsageEvent, defaultHubID, producerBuild stri
 	if sourceIdentity == "" {
 		sourceIdentity = telemetrycontract.SourceIdentityNone
 	}
-	var sourceEventID string
-	var identityAmbiguous bool
-	switch sourceIdentity {
-	case telemetrycontract.SourceIdentityRequestID:
-		if ev.NativeRequestID != nil && *ev.NativeRequestID != "" {
-			sourceEventID = *ev.NativeRequestID
-		} else {
-			sourceEventID = ev.EventID
-		}
-	case telemetrycontract.SourceIdentityComposite, telemetrycontract.SourceIdentityMetricInterval:
-		sourceEventID = ev.EventID
-	case telemetrycontract.SourceIdentityNone:
-		identityAmbiguous = true
-	}
-
 	producerEpoch := ev.ProducerEpoch
 	if producerEpoch == "" {
 		producerEpoch = "hub-ledger"
@@ -568,9 +586,46 @@ func UsageEventToContract(ev *store.UsageEvent, defaultHubID, producerBuild stri
 		producerSeq = 1
 	}
 
-	var inputDerivation string
-	if ev.Input != nil {
-		inputDerivation = telemetrycontract.InputDerivationReported
+	var (
+		schemaVersion     = "1"
+		sourceEventID     string
+		identityAmbiguous bool
+		sourceOccurrence  int64 = 1
+		inputDerivation   string
+	)
+	if hasStoredProvenance(ev) {
+		// Forward exactly what ingest recorded.
+		if ev.SourceEventID != nil {
+			sourceEventID = *ev.SourceEventID
+		}
+		identityAmbiguous = *ev.IdentityAmbiguous
+		if ev.SourceOccurrence != nil {
+			sourceOccurrence = *ev.SourceOccurrence
+		}
+		if ev.InputDerivation != nil {
+			inputDerivation = *ev.InputDerivation
+		}
+	} else {
+		// Pre-migration row: provenance was never recorded. Synthesize
+		// conservative values and mark them with a distinct schema version so
+		// consumers can filter them out.
+		schemaVersion = SourceSchemaVersionHubSynthesized
+		switch sourceIdentity {
+		case telemetrycontract.SourceIdentityRequestID:
+			if ev.NativeRequestID != nil && *ev.NativeRequestID != "" {
+				sourceEventID = *ev.NativeRequestID
+			} else {
+				sourceEventID = ev.EventID
+			}
+		case telemetrycontract.SourceIdentityComposite, telemetrycontract.SourceIdentityMetricInterval:
+			sourceEventID = ev.EventID
+			identityAmbiguous = true
+		case telemetrycontract.SourceIdentityNone:
+			identityAmbiguous = true
+		}
+		if ev.Input != nil {
+			inputDerivation = telemetrycontract.InputDerivationReported
+		}
 	}
 
 	malformed := []string{}
@@ -582,10 +637,10 @@ func UsageEventToContract(ev *store.UsageEvent, defaultHubID, producerBuild stri
 		Envelope:            env,
 		UsageSource:         ev.UsageSource,
 		SourceKind:          sourceKind,
-		SourceSchemaVersion: "1",
+		SourceSchemaVersion: schemaVersion,
 		SourceEventID:       sourceEventID,
 		SourceIdentity:      sourceIdentity,
-		SourceOccurrence:    1,
+		SourceOccurrence:    sourceOccurrence,
 		IdentityAmbiguous:   identityAmbiguous,
 		ProducerEpoch:       producerEpoch,
 		ProducerSeq:         producerSeq,

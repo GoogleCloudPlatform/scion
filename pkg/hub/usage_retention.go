@@ -670,9 +670,7 @@ func (s *Server) UsageRetentionSweeper() *UsageRetentionSweeper {
 		sw.AddGatedExportCursorProvider(s.usageAnalyticsStreamLocked(), func() bool {
 			return s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
 		})
-		sw.AddGatedExportCursorProvider(s.usageCloudLoggingCursorProviderLocked(), func() bool {
-			return s.experimentEnabled(experiments.TokenomicsCloudLoggingUsageForwarder)
-		})
+		sw.AddGatedExportCursorProvider(s.usageCloudLoggingCursorProviderLocked(), s.usageCloudLoggingRetentionGuardActive)
 		s.usageRetention = sw
 	}
 	return s.usageRetention

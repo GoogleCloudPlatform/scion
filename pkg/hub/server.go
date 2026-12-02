@@ -3643,6 +3643,7 @@ type Server struct {
 	usageCloudLoggingForwarder        *analyticsexport.CloudLoggingUsageForwarder
 	usageCloudLoggingForwarderMetrics *analyticsexport.CloudLoggingForwarderMetrics
 	usageCloudLoggingSinkWarned       bool
+	usageCloudLoggingRetentionWarned  bool
 
 	// tokenBudgetEvaluator evaluates raw-token budget consumption after usage
 	// ingest commits (token_budget_evaluator.go).

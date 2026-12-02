@@ -226,6 +226,7 @@ func TestCloudLoggingUsageForwarder_IngestDoesNoCloudLoggingIO(t *testing.T) {
 		},
 	}
 	srv.SetUsageCloudLoggingSink(sink)
+	primeCloudLoggingForwarderCursor(t, st, time.Hour)
 
 	proj := &store.Project{ID: tid("clfwd-ing-proj"), Name: "clfwd-ing", Slug: "clfwd-ing"}
 	require.NoError(t, st.CreateProject(ctx, proj))
@@ -286,6 +287,16 @@ func TestCloudLoggingUsageForwarder_IngestDoesNoCloudLoggingIO(t *testing.T) {
 	assert.Equal(t, []string{"evt-ingest-async-1"}, sink.ids())
 }
 
+// primeCloudLoggingForwarderCursor persists a forwarder cursor in the past,
+// standing in for a forwarder that has been enabled for a while. A forwarder
+// with no cursor starts forward-only on its first tick.
+func primeCloudLoggingForwarderCursor(t *testing.T, st store.Store, ago time.Duration) {
+	t.Helper()
+	require.NoError(t, st.SaveUsageCloudLoggingForwarderState(context.Background(), &store.UsageCloudLoggingForwarderState{
+		Cursor: &store.UsageExportCursor{ReceivedAt: time.Now().UTC().Add(-ago)},
+	}))
+}
+
 func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 	ctx := context.Background()
 
@@ -313,6 +324,7 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 
 		now := time.Now().UTC().Truncate(time.Second)
 		seedExpiredUsageEventsForExportRetentionTest(t, st, srv.HubID(), 4, now.Add(-60*24*time.Hour), now.Add(-10*time.Minute))
+		primeCloudLoggingForwarderCursor(t, st, time.Hour)
 
 		fwd := srv.UsageCloudLoggingForwarder()
 		require.NotNil(t, fwd)
@@ -324,7 +336,8 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 			MaxBacklogRows:    100_000,
 		}
 
-		// 1. Forwarder failing -> cursor nil -> retention fails closed.
+		// 1. Forwarder failing -> cursor stays at its start (before every row)
+		// -> retention deletes nothing.
 		fwdRepFail := fwd.RunTick(ctx, cfg)
 		require.Error(t, fwdRepFail.Err)
 
@@ -332,9 +345,7 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 		sw.SetBatchYield(0)
 		ret1 := sw.Run(ctx, config.DefaultResolvedTelemetryRetention())
 		u1 := findUsageRetentionReport(t, ret1)
-		assert.True(t, u1.Skipped)
-		assert.Equal(t, "export_cursor_unavailable", u1.SkippedReason)
-		assert.Equal(t, int64(0), u1.Deleted)
+		assert.Equal(t, int64(0), u1.Deleted, "retention must not delete rows the failing forwarder has not forwarded")
 
 		// 2. Forwarder forwards first 2 rows, then fails -> retention deletes ONLY 2 rows.
 		sink.setFail(false)
@@ -416,7 +427,9 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 		now := time.Now().UTC().Truncate(time.Second)
 		seedExpiredUsageEventsForExportRetentionTest(t, st, srv.HubID(), 4, now.Add(-60*24*time.Hour), now.Add(-10*time.Minute))
 
-		// 1. GCS exports all 4 rows, but forwarder is failing (nil cursor) -> retention MUST fail closed.
+		primeCloudLoggingForwarderCursor(t, st, time.Hour)
+
+		// 1. GCS exports all 4 rows, but forwarder is failing (cursor before every row) -> retention MUST delete nothing.
 		exp := srv.AnalyticsExporter()
 		require.NotNil(t, exp)
 		expRep := exp.RunTick(ctx, analyticsexport.Config{BatchSize: 10, LagWindow: 2 * time.Minute, TickInterval: 0, MaxBatchesPerTick: 1})
@@ -427,9 +440,7 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 		sw.SetBatchYield(0)
 		ret1 := sw.Run(ctx, config.DefaultResolvedTelemetryRetention())
 		u1 := findUsageRetentionReport(t, ret1)
-		assert.True(t, u1.Skipped)
-		assert.Equal(t, "export_cursor_unavailable", u1.SkippedReason)
-		assert.Equal(t, int64(0), u1.Deleted, "retention must fail closed when GCS exported all rows but forwarder cursor is nil")
+		assert.Equal(t, int64(0), u1.Deleted, "retention must not delete when GCS exported all rows but the forwarder has forwarded none")
 
 		// 2. Forwarder forwards only 2 rows -> min(GCS=4, CL=2) = 2 -> retention deletes ONLY 2 rows.
 		sink.setFail(false)
@@ -490,6 +501,8 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 		now := time.Now().UTC().Truncate(time.Second)
 		seedExpiredUsageEventsForExportRetentionTest(t, st, srv.HubID(), 4, now.Add(-60*24*time.Hour), now.Add(-10*time.Minute))
 
+		primeCloudLoggingForwarderCursor(t, st, time.Hour)
+
 		// Forwarder forwards all 4 rows; GCS exports only 1 row -> min(GCS=1, CL=4) = 1.
 		fwd := srv.UsageCloudLoggingForwarder()
 		require.NotNil(t, fwd)
@@ -519,5 +532,63 @@ func TestCloudLoggingUsageForwarder_RetentionMinCursorMatrix(t *testing.T) {
 		rem, err := st.ListUsageEventsForExport(ctx, nil, now, 10)
 		require.NoError(t, err)
 		assert.Len(t, rem, 3)
+	})
+}
+
+// The forwarder's retention guard holds usage_events only while a forwarder can
+// actually run. Gate on with no sink, or with an invalid hub_id, must not hold
+// retention forever.
+func TestCloudLoggingUsageForwarder_RetentionGuardRequiresRunnableForwarder(t *testing.T) {
+	ctx := context.Background()
+	const rows = 4
+
+	run := func(t *testing.T, srv *Server, st store.Store) *UsageRetentionTableReport {
+		t.Helper()
+		sw := srv.UsageRetentionSweeper()
+		sw.SetBatchYield(0)
+		rep := sw.Run(ctx, config.DefaultResolvedTelemetryRetention())
+		return findUsageRetentionReport(t, rep)
+	}
+
+	t.Run("gate on and no sink: retention deletes old rows", func(t *testing.T) {
+		srv, st := testServer(t)
+		setCloudLoggingForwarderExperimentsForTest(t, srv, true, false, true)
+		srv.SetUsageCloudLoggingSink(nil)
+		now := time.Now().UTC().Truncate(time.Second)
+		seedExpiredUsageEventsForExportRetentionTest(t, st, srv.HubID(), rows, now.Add(-60*24*time.Hour), now.Add(-10*time.Minute))
+
+		u := run(t, srv, st)
+		assert.False(t, u.Skipped)
+		assert.Equal(t, int64(rows), u.Deleted)
+		srv.mu.RLock()
+		warned := srv.usageCloudLoggingRetentionWarned
+		srv.mu.RUnlock()
+		assert.True(t, warned, "release of the guard must be logged once")
+	})
+
+	t.Run("gate on and invalid hub_id: retention deletes old rows", func(t *testing.T) {
+		srv, st := testServer(t)
+		setCloudLoggingForwarderExperimentsForTest(t, srv, true, false, true)
+		srv.SetUsageCloudLoggingSink(&hubTestCLSink{})
+		now := time.Now().UTC().Truncate(time.Second)
+		seedExpiredUsageEventsForExportRetentionTest(t, st, srv.HubID(), rows, now.Add(-60*24*time.Hour), now.Add(-10*time.Minute))
+		srv.SetHubID("not a valid hub id")
+
+		u := run(t, srv, st)
+		assert.False(t, u.Skipped)
+		assert.Equal(t, int64(rows), u.Deleted)
+	})
+
+	t.Run("gate on and sink present: guard holds until the forwarder has a cursor", func(t *testing.T) {
+		srv, st := testServer(t)
+		setCloudLoggingForwarderExperimentsForTest(t, srv, true, false, true)
+		srv.SetUsageCloudLoggingSink(&hubTestCLSink{})
+		now := time.Now().UTC().Truncate(time.Second)
+		seedExpiredUsageEventsForExportRetentionTest(t, st, srv.HubID(), rows, now.Add(-60*24*time.Hour), now.Add(-10*time.Minute))
+
+		u := run(t, srv, st)
+		assert.True(t, u.Skipped)
+		assert.Equal(t, "export_cursor_unavailable", u.SkippedReason)
+		assert.Equal(t, int64(0), u.Deleted)
 	})
 }

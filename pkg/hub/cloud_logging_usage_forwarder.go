@@ -59,7 +59,40 @@ func (s *Server) SetUsageCloudLoggingSink(sink telemetryemit.Sink) {
 	s.usageCloudLoggingForwarder = nil
 	if sink != nil {
 		s.usageCloudLoggingSinkWarned = false
+		s.usageCloudLoggingRetentionWarned = false
 	}
+}
+
+// usageCloudLoggingRetentionGuardActive reports whether usage_events retention
+// must hold for the forwarder cursor: the experiment is on AND a forwarder can
+// actually be built (Cloud Logging sink present, hub_id valid). When the
+// experiment is on but no forwarder can run, nothing will ever advance the
+// cursor, so holding retention would stop usage_events cleanup forever; in that
+// case the guard is released, with one warning and one config-failure metric.
+func (s *Server) usageCloudLoggingRetentionGuardActive() bool {
+	if !s.experimentEnabled(experiments.TokenomicsCloudLoggingUsageForwarder) {
+		return false
+	}
+	if s.UsageCloudLoggingForwarder() != nil {
+		return true
+	}
+	s.mu.Lock()
+	warnNow := !s.usageCloudLoggingRetentionWarned
+	s.usageCloudLoggingRetentionWarned = true
+	hasSink := s.usageCloudLoggingSink != nil
+	m := s.usageCloudLoggingForwarderMetricsLocked()
+	s.mu.Unlock()
+	if warnNow {
+		slog.Warn("cloud logging usage forwarder: enabled but cannot run (missing Cloud Logging sink or invalid hub_id); not holding usage_events retention for its cursor", "sink_configured", hasSink)
+		if m != nil {
+			reason := analyticsexport.CLFailureReasonSinkUnavailable
+			if hasSink {
+				reason = analyticsexport.CLFailureReasonConfigInvalid
+			}
+			m.RecordFailure(context.Background(), analyticsexport.CLFailureClassConfig, reason)
+		}
+	}
+	return false
 }
 
 func (s *Server) usageCloudLoggingCursorProviderLocked() UsageExportCursorProvider {

@@ -170,9 +170,21 @@ func seedForwarderUsageEvent(
 	require.Equal(t, 1, res.Accepted)
 }
 
+// primeForwarderCursor persists a cursor an hour in the past, standing in for a
+// forwarder that has been enabled for a while. Without a cursor the first tick
+// starts forward-only (see TestCloudLoggingUsageForwarder_FirstEnableIsForwardOnly).
+func primeForwarderCursor(t *testing.T, cs *entadapter.CompositeStore, age time.Duration) {
+	t.Helper()
+	err := cs.SaveUsageCloudLoggingForwarderState(context.Background(), &store.UsageCloudLoggingForwarderState{
+		Cursor: &store.UsageExportCursor{ReceivedAt: time.Now().UTC().Add(-age)},
+	})
+	require.NoError(t, err)
+}
+
 func TestCloudLoggingUsageForwarder_OrderingLagPayloadAndRestartResume(t *testing.T) {
 	ctx := context.Background()
 	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
 
 	now := time.Now().UTC().Truncate(time.Second)
 	t1 := now.Add(-10 * time.Minute)
@@ -200,10 +212,10 @@ func TestCloudLoggingUsageForwarder_OrderingLagPayloadAndRestartResume(t *testin
 	)
 	require.NoError(t, err)
 
-	// Cursor is nil before any tick.
+	// Cursor is the primed one before any tick.
 	cur0, err := fwd1.UsageExportCursor(ctx)
 	require.NoError(t, err)
-	assert.Nil(t, cur0)
+	require.NotNil(t, cur0)
 
 	// First tick: batch size 2, max 1 batch -> forwards evt-1, evt-2a only.
 	cfg := CloudLoggingForwarderConfig{
@@ -267,6 +279,7 @@ func TestCloudLoggingUsageForwarder_OrderingLagPayloadAndRestartResume(t *testin
 func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(t *testing.T) {
 	ctx := context.Background()
 	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
 
 	now := time.Now().UTC().Truncate(time.Second)
 	for i, id := range []string{"evt-a", "evt-b", "evt-c", "evt-d"} {
@@ -311,14 +324,15 @@ func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(
 		MaxBacklogRows:    100_000,
 	}
 
-	// 1. Transient failure on very first event -> cursor MUST remain nil (no advance before emit!).
+	// 1. Transient failure on very first event -> cursor MUST remain at the primed start (no advance before emit!).
 	failMode = "transient_first"
 	rep0 := fwd.RunTick(ctx, cfg)
 	require.Error(t, rep0.Err)
 	assert.Equal(t, int64(0), rep0.Forwarded)
 	cur0, err := fwd.UsageExportCursor(ctx)
 	require.NoError(t, err)
-	assert.Nil(t, cur0, "cursor must not advance when first emit fails transiently")
+	require.NotNil(t, cur0)
+	assert.Equal(t, "", cur0.EventID, "cursor must not advance past the primed start when first emit fails transiently")
 
 	// 2. Succeed on evt-a and evt-b, fail transiently on evt-c -> cursor advances to evt-b ONLY.
 	failMode = "transient_c"
@@ -364,6 +378,7 @@ func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(
 func TestCloudLoggingUsageForwarder_PermanentFailureAndSizeCap(t *testing.T) {
 	ctx := context.Background()
 	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
 
 	now := time.Now().UTC().Truncate(time.Second)
 	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-ok-1", now.Add(-10*time.Minute), now.Add(-10*time.Minute), 1, nil)
@@ -420,6 +435,7 @@ func TestCloudLoggingUsageForwarder_PermanentFailureAndSizeCap(t *testing.T) {
 func TestCloudLoggingUsageForwarder_BacklogBoundAndTrimVisibility(t *testing.T) {
 	ctx := context.Background()
 	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, 4*time.Hour)
 
 	now := time.Now().UTC().Truncate(time.Second)
 	// 2 events older than 1h (age bound), 4 events within 1h (exceeding row bound of 2).
@@ -515,3 +531,113 @@ func sumCounterValue(rm metricdata.ResourceMetrics, name string, wantAttrs map[s
 }
 
 func attributeKey(k string) attribute.Key { return attribute.Key(k) }
+
+func TestCloudLoggingUsageForwarder_ForwardsStoredProvenanceAndMarksLegacyRows(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	rcv := now.Add(-10 * time.Minute)
+	str := func(s string) *string { return &s }
+	boolp := func(b bool) *bool { return &b }
+	i64 := func(v int64) *int64 { return &v }
+
+	// Codex-style: input derived from an inclusive count.
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-a-derived", rcv, rcv, 1, func(ev *store.UsageEvent) {
+		ev.InputDerivation = str(telemetrycontract.InputDerivationDerived)
+		ev.IdentityAmbiguous = boolp(false)
+		ev.SourceOccurrence = i64(1)
+		ev.SourceEventID = str("rid1:evt-a-derived")
+	})
+	// Composite identity, second occurrence, ambiguous.
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-b-composite", rcv, rcv, 2, func(ev *store.UsageEvent) {
+		ev.SourceIdentity = telemetrycontract.SourceIdentityComposite
+		ev.NativeRequestID = nil
+		ev.InputDerivation = str(telemetrycontract.InputDerivationReported)
+		ev.IdentityAmbiguous = boolp(true)
+		ev.SourceOccurrence = i64(2)
+		ev.SourceEventID = str("cmp1:abc")
+	})
+	// Pre-migration row: NULL provenance, composite identity.
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-c-legacy", rcv, rcv, 3, func(ev *store.UsageEvent) {
+		ev.SourceIdentity = telemetrycontract.SourceIdentityComposite
+		ev.NativeRequestID = nil
+	})
+	// Pre-migration row: NULL provenance, request_id identity.
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-d-legacy-req", rcv, rcv, 4, nil)
+
+	sink := &fakeCloudLoggingSink{}
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return now, nil }),
+	)
+	require.NoError(t, err)
+	rep := fwd.RunTick(ctx, CloudLoggingForwarderConfig{BatchSize: 10, MaxBatchesPerTick: 1, LagWindow: 2 * time.Minute, MaxBacklogAge: 72 * time.Hour, MaxBacklogRows: 100_000})
+	require.NoError(t, rep.Err)
+	require.Equal(t, int64(4), rep.Forwarded)
+
+	got := map[string]telemetrycontract.UsageEvent{}
+	for _, raw := range sink.snapshotPayloads() {
+		var ev telemetrycontract.UsageEvent
+		require.NoError(t, telemetrycontract.Unmarshal(raw, &ev))
+		got[ev.EventID] = ev
+	}
+
+	d := got["evt-a-derived"]
+	assert.Equal(t, telemetrycontract.InputDerivationDerived, d.InputDerivation)
+	assert.False(t, d.IdentityAmbiguous)
+	assert.Equal(t, int64(1), d.SourceOccurrence)
+	assert.Equal(t, "1", d.SourceSchemaVersion)
+
+	c := got["evt-b-composite"]
+	assert.True(t, c.IdentityAmbiguous)
+	assert.Equal(t, int64(2), c.SourceOccurrence)
+	assert.Equal(t, "cmp1:abc", c.SourceEventID)
+	assert.Equal(t, "1", c.SourceSchemaVersion)
+
+	l := got["evt-c-legacy"]
+	assert.Equal(t, SourceSchemaVersionHubSynthesized, l.SourceSchemaVersion)
+	assert.True(t, l.IdentityAmbiguous, "synthesized composite identity must be conservative")
+	assert.Equal(t, int64(1), l.SourceOccurrence)
+
+	lr := got["evt-d-legacy-req"]
+	assert.Equal(t, SourceSchemaVersionHubSynthesized, lr.SourceSchemaVersion)
+	assert.False(t, lr.IdentityAmbiguous, "request_id identity is unambiguous")
+}
+
+func TestCloudLoggingUsageForwarder_FirstEnableIsForwardOnly(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	// Historical ledger rows predating the enable must NOT be replayed.
+	old := now.Add(-30 * time.Hour)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-hist-1", old, old, 1, nil)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-hist-2", old.Add(time.Minute), old.Add(time.Minute), 2, nil)
+
+	sink := &fakeCloudLoggingSink{}
+	clock := now
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return clock, nil }),
+	)
+	require.NoError(t, err)
+	cfg := CloudLoggingForwarderConfig{BatchSize: 10, MaxBatchesPerTick: 1, LagWindow: 2 * time.Minute, MaxBacklogAge: 72 * time.Hour, MaxBacklogRows: 100_000}
+
+	rep := fwd.RunTick(ctx, cfg)
+	require.NoError(t, rep.Err)
+	assert.Equal(t, int64(0), rep.Forwarded)
+	assert.Equal(t, int64(0), rep.Trimmed)
+	assert.Empty(t, sink.snapshotIDs())
+	cur, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur, "initial cursor must be persisted on first enable")
+	assert.WithinDuration(t, now.Add(-cfg.LagWindow), cur.ReceivedAt, time.Second)
+
+	// A row received after enable is forwarded once it clears the lag window.
+	fresh := now.Add(30 * time.Second)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-fresh", fresh, fresh, 3, nil)
+	clock = now.Add(5 * time.Minute)
+	rep = fwd.RunTick(ctx, cfg)
+	require.NoError(t, rep.Err)
+	assert.Equal(t, []string{"evt-fresh"}, sink.snapshotIDs())
+}
