@@ -214,7 +214,7 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Pin:    "TestProjectCloneToken_RequiresSourceReadCloneAndCreate",
 	},
 	{OperationID: "project.export", Method: "GET", Pattern: "/api/v1/projects/{id}/export-inventory"}: {
-		Reason: "project export-inventory requires both project:update and project:export on a scoped token and is gated behind default-off project.template_bundles; TestProjectBundle_ScopedTokenAuthz pins the token ceiling and boundary checks directly",
+		Reason: "project export-inventory requires both project:update and project:export on a scoped token; the single-selector matrix cannot satisfy both at once, so TestProjectBundle_ScopedTokenAuthz pins the token ceiling and boundary checks directly",
 		Pin:    "TestProjectBundle_ScopedTokenAuthz",
 	},
 	{OperationID: "project.export", Method: "POST", Pattern: "/api/v1/projects/{id}/export"}: {
@@ -224,10 +224,6 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 	{OperationID: "project.import", Method: "POST", Pattern: "/api/v1/projects/import"}: {
 		Reason: "project import requires both project:create and project:import on a hub-boundary scoped token; the single-selector matrix cannot satisfy both at once, so TestProjectBundle_ScopedTokenAuthz pins the token ceiling and boundary checks directly",
 		Pin:    "TestProjectBundle_ScopedTokenAuthz",
-	},
-	{OperationID: "project.import.checklist", Method: "GET", Pattern: "/api/v1/projects/{id}/import-checklist"}: {
-		Reason: "project import-checklist is gated behind default-off project.template_bundles (404 while off in the matrix fixture); TestProjectBundle_ImportChecklist_ACF9 exercises the route with the experiment enabled",
-		Pin:    "TestProjectBundle_ImportChecklist_ACF9",
 	},
 	{OperationID: "project.lifecycle.delete", Method: "DELETE", Pattern: "/api/v1/projects/{id}"}: {
 		Reason: "project.delete has no token selector, so a token is refused by the deletion service's base permission check (403 project_delete_forbidden) before its session-only credential step is reached; the session-only step and its IRREVERSIBLE_CASCADE reason are pinned at the service",
