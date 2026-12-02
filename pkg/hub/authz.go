@@ -62,9 +62,10 @@ type AuthzRequest struct {
 
 	// userSecretChain carries a user-scope secret chain verdict the caller
 	// already computed for the principal (the runtime read), so step 10
-	// does not compute it again. It is set only by in-package callers and
-	// grants nothing; step 10 ignores it unless it names the principal.
-	userSecretChain *precomputedUserSecretChain
+	// does not compute it again. It is set only through WithUserSecretChain
+	// (pinned by authz_internal_setters_guard_test.go) and grants nothing;
+	// step 10 ignores it unless it names the principal.
+	userSecretChain *PrecomputedUserSecretChain
 
 	// AlwaysAudit forces Decide's single audit exit to emit a decision audit
 	// record for this request regardless of the allow-sampling rate
@@ -81,6 +82,14 @@ type AuthzRequest struct {
 	// for agent.read (see listRowReadCeiling); every other stage of the
 	// decision runs unchanged.
 	ListRow bool
+}
+
+// WithUserSecretChain returns a copy of r carrying a precomputed user-scope
+// secret chain verdict. Non-test callers are pinned by
+// authz_internal_setters_guard_test.go.
+func (r AuthzRequest) WithUserSecretChain(chain *PrecomputedUserSecretChain) AuthzRequest {
+	r.userSecretChain = chain
+	return r
 }
 
 // listRowReadCeiling returns ceiling widened with agent.read when request
@@ -232,6 +241,16 @@ type Decision struct {
 	// For non-explain requests, this is populated with minimal data
 	// (matched grant and deny reason).
 	Provenance *DecisionProvenance `json:"provenance,omitempty"`
+}
+
+// ParentProof returns a copy of the parent authority proof attached by step 10,
+// or nil when the permission has no parent ceiling.
+func (d Decision) ParentProof() *ParentProof {
+	if d.parentProof == nil {
+		return nil
+	}
+	cp := *d.parentProof
+	return &cp
 }
 
 // adoptionDetailsCause returns the cause that selects the

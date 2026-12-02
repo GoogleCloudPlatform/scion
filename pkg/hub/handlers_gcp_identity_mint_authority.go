@@ -140,14 +140,15 @@ func (s *Server) parentSourceActAsAllows(ctx context.Context, d Decision, agentI
 	if s.saAssignCheckModeValue() != SAAssignCheckEnforce {
 		return true
 	}
-	if d.parentProof == nil {
+	proof := d.ParentProof()
+	if proof == nil {
 		// Step 10 always attaches the proof for this permission; a missing
 		// one is a wiring fault.
 		slog.Error("service account use refused: no parent proof on the use decision",
 			"agent_id", agentID, "sa_id", sa.ID, "surface", surface)
 		return false
 	}
-	caller, err := s.parentSourceActAsPrincipal(ctx, d.parentProof.SourcePrincipal)
+	caller, err := s.parentSourceActAsPrincipal(ctx, proof.SourcePrincipal)
 	if err != nil {
 		slog.Warn("service account use refused: recorded source cannot be checked for actAs",
 			"agent_id", agentID, "sa_id", sa.ID, "surface", surface, "error", err)

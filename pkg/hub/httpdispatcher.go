@@ -6178,11 +6178,11 @@ func (d *HTTPAgentDispatcher) startSecretResolveOpts(ctx context.Context, agent 
 			}
 			// The row's ceiling reuses the dispatch's chain verdict rather
 			// than walking the chain again.
-			ceiling, _ := d.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, userSecretResource(s.ID, s.ScopeID), nil, newPrecomputedUserSecretChain(ident, chain))
-			if ceiling.Allowed && ceiling.legacyFallback != nil {
-				d.authzService.recordLegacyAdoptedFallback(ctx, legacyFallbackPathStart, ceiling.legacyFallback, agentID, s.ScopeID, s.ID, s.Name)
+			ceiling, _ := d.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, userSecretResource(s.ID, s.ScopeID), nil, NewPrecomputedUserSecretChain(ident, chain))
+			if ceiling.Allowed && ceiling.LegacyFallback() != nil {
+				d.authzService.recordLegacyAdoptedFallback(ctx, legacyFallbackPathStart, ceiling.LegacyFallback(), agentID, s.ScopeID, s.ID, s.Name)
 			}
-			if ceiling.Allowed && ceiling.uatIntrinsic {
+			if ceiling.Allowed && ceiling.UATIntrinsic() {
 				d.authzService.recordUATIntrinsic(ctx, secretUsePermission, uatIntrinsicPathOwnerSecret)
 			}
 			if !ceiling.Allowed {

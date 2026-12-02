@@ -604,7 +604,7 @@ func (a *AuthzService) launchDeliveryUATFacts(ctx context.Context, ag *store.Age
 			continue
 		}
 		facts.OwnerSharedAdmitted++
-		if d.uatIntrinsic {
+		if d.UATIntrinsic() {
 			facts.OwnerSharedIntrinsic++
 		}
 	}

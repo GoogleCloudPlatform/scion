@@ -820,8 +820,7 @@ func TestAgentSecretRead_ChainVerdictComputedOnce(t *testing.T) {
 			}
 			fresh := f.Server.authzService.Decide(ctx, req)
 			chain := f.Server.authzService.userSecretChainVerdict(ctx, ident, nil)
-			reused := req
-			reused.userSecretChain = newPrecomputedUserSecretChain(ident, chain)
+			reused := req.WithUserSecretChain(NewPrecomputedUserSecretChain(ident, chain))
 			before = count(f.AgentID)
 			got := f.Server.authzService.Decide(ctx, reused)
 			assert.Zero(t, count(f.AgentID)-before, "step 10 reuses the recorded verdict")
@@ -831,8 +830,7 @@ func TestAgentSecretRead_ChainVerdictComputedOnce(t *testing.T) {
 
 			// A verdict recorded for another agent is ignored.
 			other := newFullAgentIdentity(tid("usc-once-other-"+tc.name), f.ProjectID, []string{f.UserID}, []AgentTokenScope{ScopeProjectSecretRead})
-			mismatched := req
-			mismatched.userSecretChain = newPrecomputedUserSecretChain(other, chain)
+			mismatched := req.WithUserSecretChain(NewPrecomputedUserSecretChain(other, chain))
 			before = count(f.AgentID)
 			got = f.Server.authzService.Decide(ctx, mismatched)
 			assert.Equal(t, 1, count(f.AgentID)-before, "a verdict for another agent is recomputed")
@@ -840,23 +838,22 @@ func TestAgentSecretRead_ChainVerdictComputedOnce(t *testing.T) {
 
 			// The same agent ID in another project is not the principal.
 			otherProject := newFullAgentIdentity(f.AgentID, tid("usc-once-other-project-"+tc.name), []string{f.UserID}, []AgentTokenScope{ScopeProjectSecretRead})
-			projectMismatch := req
-			projectMismatch.userSecretChain = newPrecomputedUserSecretChain(otherProject, chain)
+			projectMismatch := req.WithUserSecretChain(NewPrecomputedUserSecretChain(otherProject, chain))
 			before = count(f.AgentID)
 			got = f.Server.authzService.Decide(ctx, projectMismatch)
 			assert.Equal(t, 1, count(f.AgentID)-before, "a verdict for another project is recomputed")
 			assert.Equal(t, fresh.Allowed, got.Allowed)
-			_, ok := newPrecomputedUserSecretChain(otherProject, chain).verdictFor(ident, nil)
+			_, ok := NewPrecomputedUserSecretChain(otherProject, chain).verdictFor(ident, nil)
 			assert.False(t, ok)
 
 			// An explain trace computes its own verdict, with its steps.
 			var explain []DecisionStep
 			before = count(f.AgentID)
-			d, _ := f.Server.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, req.Resource, &explain, newPrecomputedUserSecretChain(ident, chain))
+			d, _ := f.Server.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, req.Resource, &explain, NewPrecomputedUserSecretChain(ident, chain))
 			assert.Equal(t, 1, count(f.AgentID)-before, "an explain trace recomputes the verdict")
 			assert.Equal(t, tc.allowed, d.Allowed, "the explain path reaches the same outcome")
 			assert.NotEmpty(t, explain, "the trace carries the verdict's own steps")
-			_, ok = newPrecomputedUserSecretChain(ident, chain).verdictFor(ident, &explain)
+			_, ok = NewPrecomputedUserSecretChain(ident, chain).verdictFor(ident, &explain)
 			assert.False(t, ok)
 		})
 	}
@@ -904,13 +901,12 @@ func TestAgentSecretRead_ReusedVerdictRecordsUATIntrinsicOnce(t *testing.T) {
 	assert.Equal(t, uses0, a.UATIntrinsicUses(), "computing the verdict counts no use")
 
 	req := AuthzRequest{
-		Principal:       principalContextForIdentity(ident),
-		Credential:      credentialContextForIdentity(ident),
-		Resource:        userSecretResource(meta.ID, meta.ScopeID),
-		Action:          ActionUse,
-		Permission:      secretUsePermission,
-		userSecretChain: newPrecomputedUserSecretChain(ident, chain),
-	}
+		Principal:  principalContextForIdentity(ident),
+		Credential: credentialContextForIdentity(ident),
+		Resource:   userSecretResource(meta.ID, meta.ScopeID),
+		Action:     ActionUse,
+		Permission: secretUsePermission,
+	}.WithUserSecretChain(NewPrecomputedUserSecretChain(ident, chain))
 	uses1, verdicts1 := a.UATIntrinsicUses(), count(id)
 	ok, reason, err := a.checkUserSecretParentCeiling(ctx, req, id, nil, nil)
 	require.NoError(t, err)
@@ -919,8 +915,7 @@ func TestAgentSecretRead_ReusedVerdictRecordsUATIntrinsicOnce(t *testing.T) {
 	assert.Zero(t, count(id)-verdicts1, "step 10 reuses the verdict")
 
 	// Control: step 10 computing its own verdict also counts exactly once.
-	fresh := req
-	fresh.userSecretChain = nil
+	fresh := req.WithUserSecretChain(nil)
 	uses2, verdicts2 := a.UATIntrinsicUses(), count(id)
 	ok, reason, err = a.checkUserSecretParentCeiling(ctx, fresh, id, nil, nil)
 	require.NoError(t, err)

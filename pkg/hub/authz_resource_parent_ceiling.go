@@ -131,6 +131,18 @@ type ParentCeilingDecision struct {
 	uatIntrinsic bool
 }
 
+// LegacyFallback returns the legacy adopted-agent fallback note when S3c
+// allowed the user secret through the legacy adopted-agent fallback, or nil.
+func (d ParentCeilingDecision) LegacyFallback() *legacyAdoptedFallback {
+	return d.legacyFallback
+}
+
+// UATIntrinsic reports whether S3c allowed the user secret at a token-recorded
+// hop only through the intrinsic rule.
+func (d ParentCeilingDecision) UATIntrinsic() bool {
+	return d.uatIntrinsic
+}
+
 func parentCeilingDeny(cause DenyCause, reason string, proof ParentProof) ParentCeilingDecision {
 	return ParentCeilingDecision{
 		DeniedBy:  DeniedByDelegationCeiling,
@@ -889,31 +901,31 @@ func (a *AuthzService) evaluateUserSecretParentCeilingDetail(ctx context.Context
 	return a.evaluateUserSecretParentCeilingWithChain(ctx, principal, resource, explain, nil)
 }
 
-// precomputedUserSecretChain is a chain verdict (userSecretChainVerdict) a
+// PrecomputedUserSecretChain is a chain verdict (userSecretChainVerdict) a
 // caller computed for an agent before calling Decide: the runtime read
 // computes it to choose its rule, and passes it on the request
-// (AuthzRequest.userSecretChain) so step 10 does not compute it again. It
+// (AuthzRequest.WithUserSecretChain) so step 10 does not compute it again. It
 // grants nothing by itself: the verdict is the one step 10 would compute,
 // for the same agent, at the same point of the same request.
-type precomputedUserSecretChain struct {
+type PrecomputedUserSecretChain struct {
 	agentID   string
 	projectID string
 	chain     userSecretChain
 }
 
-// newPrecomputedUserSecretChain records chain as principal's verdict. It
+// NewPrecomputedUserSecretChain records chain as principal's verdict. It
 // returns nil for an invalid principal, so step 10 computes the verdict.
-func newPrecomputedUserSecretChain(principal AgentIdentity, chain userSecretChain) *precomputedUserSecretChain {
+func NewPrecomputedUserSecretChain(principal AgentIdentity, chain userSecretChain) *PrecomputedUserSecretChain {
 	if isNilIdentity(principal) || principal.ID() == "" {
 		return nil
 	}
-	return &precomputedUserSecretChain{agentID: principal.ID(), projectID: principal.ProjectID(), chain: chain}
+	return &PrecomputedUserSecretChain{agentID: principal.ID(), projectID: principal.ProjectID(), chain: chain}
 }
 
 // verdictFor returns the recorded verdict when it is principal's and no
 // explain trace is being collected (a trace needs the verdict's own steps).
 // Otherwise ok is false and the caller computes the verdict.
-func (p *precomputedUserSecretChain) verdictFor(principal AgentIdentity, explain *[]DecisionStep) (userSecretChain, bool) {
+func (p *PrecomputedUserSecretChain) verdictFor(principal AgentIdentity, explain *[]DecisionStep) (userSecretChain, bool) {
 	if p == nil || explain != nil || isNilIdentity(principal) {
 		return userSecretChain{}, false
 	}
@@ -926,7 +938,7 @@ func (p *precomputedUserSecretChain) verdictFor(principal AgentIdentity, explain
 // evaluateUserSecretParentCeilingWithChain is evaluateUserSecretParentCeilingDetail
 // that uses pre, when it holds principal's verdict, instead of computing the
 // chain verdict again.
-func (a *AuthzService) evaluateUserSecretParentCeilingWithChain(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep, pre *precomputedUserSecretChain) (ParentCeilingDecision, unrecordedHopNote) {
+func (a *AuthzService) evaluateUserSecretParentCeilingWithChain(ctx context.Context, principal AgentIdentity, resource Resource, explain *[]DecisionStep, pre *PrecomputedUserSecretChain) (ParentCeilingDecision, unrecordedHopNote) {
 	proof := ParentProof{Kind: ParentProofKindOwnershipFact, Permission: secretUsePermission, ResourceID: resource.ID}
 	if a == nil || a.store == nil || isNilIdentity(principal) || principal.ID() == "" {
 		secretParentStep(explain, "error", "invalid parent ceiling request")
