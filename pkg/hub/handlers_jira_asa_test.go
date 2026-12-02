@@ -2086,9 +2086,11 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 					AccessLevel:      store.JiraAccessLevelReadWrite,
 				}))
 				_, err := env.s.MutateJiraProjectLink(context.Background(), proj.ID, store.JiraProjectLinkMutation{
-					Kind: store.JiraLinkMutationBind,
+					Kind:                     store.JiraLinkMutationBind,
+					ExpectedServiceAccountID: env.asaID,
 					Binding: &store.JiraProjectBinding{
 						ProjectID: proj.ID, CloudID: "cloud-1", JiraProjectID: "10001", JiraProjectKey: "ENG",
+						VerifiedServiceAccountID: env.asaID,
 					},
 				})
 				require.NoError(t, err)
@@ -2133,9 +2135,11 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 					AccessLevel:      store.JiraAccessLevelRead,
 				}))
 				_, err := env.s.MutateJiraProjectLink(context.Background(), proj.ID, store.JiraProjectLinkMutation{
-					Kind: store.JiraLinkMutationBind,
+					Kind:                     store.JiraLinkMutationBind,
+					ExpectedServiceAccountID: env.asaID,
 					Binding: &store.JiraProjectBinding{
 						ProjectID: proj.ID, CloudID: "cloud-1", JiraProjectID: "10002", JiraProjectKey: "OPS",
+						VerifiedServiceAccountID: env.asaID,
 					},
 				})
 				require.NoError(t, err)
@@ -2561,12 +2565,14 @@ func TestJiraASAAPI_AssignedProjectsAndDeleteForce(t *testing.T) {
 			AccessLevel:      store.JiraAccessLevelReadWrite,
 		}))
 		_, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
-			Kind: store.JiraLinkMutationBind,
+			Kind:                     store.JiraLinkMutationBind,
+			ExpectedServiceAccountID: created.ID,
 			Binding: &store.JiraProjectBinding{
-				ProjectID:      p.ID,
-				CloudID:        "a1b2c3d4-0000-4000-8000-000000000001",
-				JiraProjectID:  "10001",
-				JiraProjectKey: "ENG",
+				ProjectID:                p.ID,
+				CloudID:                  "a1b2c3d4-0000-4000-8000-000000000001",
+				JiraProjectID:            "10001",
+				JiraProjectKey:           "ENG",
+				VerifiedServiceAccountID: created.ID,
 			},
 		})
 		require.NoError(t, err)
@@ -2650,12 +2656,14 @@ func TestJiraSiteAPI_SiteChangeAndDisconnect409Force(t *testing.T) {
 		Status:           store.JiraProjectLinkStatus{State: store.JiraLinkStateOK, CheckedAt: &now},
 	}))
 	_, err := s.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
-		Kind: store.JiraLinkMutationBind,
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
 		Binding: &store.JiraProjectBinding{
-			ProjectID:      proj.ID,
-			CloudID:        "11111111-2222-3333-4444-555555555555",
-			JiraProjectID:  "10001",
-			JiraProjectKey: "ENG",
+			ProjectID:                proj.ID,
+			CloudID:                  "11111111-2222-3333-4444-555555555555",
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedServiceAccountID: asa.ID,
 		},
 	})
 	require.NoError(t, err)
