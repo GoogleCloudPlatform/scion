@@ -410,6 +410,12 @@ describe('scion-page-admin-operations-settings', () => {
     expect(root.querySelector('a.manage-updates-link')?.getAttribute('href')).toBe(
       '/admin/maintenance'
     );
+    expect(root.querySelector('a.manage-updates-link')?.textContent?.trim()).toBe(
+      'Manage updates in Maintenance →'
+    );
+    expect(root.querySelector('[data-telemetry-shared-note]')?.textContent).toContain(
+      'Server Config → Agent Defaults'
+    );
     expect(root.querySelector('[data-moved-settings-notice]')).toBeNull();
 
     const tabs = Array.from(root.querySelectorAll('sl-tab[slot="nav"]')).map((t) =>
@@ -641,6 +647,7 @@ describe('scion-page-admin-operations-settings', () => {
     const el = await mountServerConfig();
     const notice = el.shadowRoot!.querySelector('[data-moved-settings-notice]');
     expect(notice).not.toBeNull();
+    expect(notice!.textContent).toContain('Server Config now covers how the hub is built.');
     expect(notice!.querySelector('a[href="/admin/operations-settings"]')).not.toBeNull();
     expect(notice!.querySelector('a[href="/admin/integrations/github"]')).not.toBeNull();
 
@@ -652,5 +659,217 @@ describe('scion-page-admin-operations-settings', () => {
     expect(el.shadowRoot!.querySelector('scion-admin-chat-retention')).toBeNull();
     expect(el.shadowRoot!.querySelector('scion-admin-decision-retention')).toBeNull();
     expect(el.shadowRoot!.querySelector('.version-line')).toBeNull();
+  });
+
+  it('O1: returns 409 without overwriting when Server Config saves telemetry.enabled and Operations Settings saves telemetry.cloud.endpoint at the old revision', async () => {
+    const revisions: Record<string, number> = { telemetry: 3 };
+    const storedTelemetry: Record<string, unknown> = {
+      enabled: true,
+      cloud: { enabled: true, endpoint: 'otel.internal:4317', protocol: 'grpc', provider: 'gcp' },
+      hub: { enabled: true, report_interval: '30s' },
+    };
+
+    const putHandler = (body: Record<string, unknown>) => {
+      const expected = (body.expected_revisions ?? {}) as Record<string, number>;
+      if (expected.telemetry !== undefined && expected.telemetry !== revisions.telemetry) {
+        return {
+          status: 409,
+          body: {
+            error: {
+              code: 'revision_conflict',
+              message: 'Section telemetry was modified',
+              details: {
+                conflicted: {
+                  section: 'telemetry',
+                  expected: expected.telemetry,
+                  current: revisions.telemetry,
+                },
+                applied: {},
+                unchanged_revisions: {},
+              },
+            },
+          },
+        };
+      }
+      if (body.telemetry && typeof body.telemetry === 'object') {
+        Object.assign(storedTelemetry, body.telemetry);
+        revisions.telemetry += 1;
+      }
+      return { status: 200, body: { config: makeConfig(), reload: { applied: true } } };
+    };
+
+    const cfg = await mountServerConfig(makeConfig(), { onPut: putHandler });
+    const ops = document.createElement(
+      'scion-page-admin-operations-settings'
+    ) as ScionPageAdminOperationsSettings;
+    document.body.appendChild(ops);
+    await flush(ops);
+    opsEl = ops;
+
+    // Browser A saves telemetry.enabled on Server Config (advances telemetry revision 3 -> 4).
+    (cfg as unknown as { telemetryEnabled: boolean | null }).telemetryEnabled = false;
+    await (cfg as unknown as { handleSave(): Promise<void> }).handleSave();
+    expect(revisions.telemetry).toBe(4);
+    expect(storedTelemetry.enabled).toBe(false);
+
+    // Browser B saves telemetry.cloud.endpoint on Operations Settings at stale revision 3 -> 409, no overwrite.
+    (ops as unknown as { telemetryCloudEndpoint: string }).telemetryCloudEndpoint =
+      'otel-new.internal:4317';
+    await (ops as unknown as { handleSave(): Promise<void> }).handleSave();
+    await flush(ops);
+
+    expect(ops.shadowRoot!.querySelector('.conflict-banner')).not.toBeNull();
+    expect(revisions.telemetry).toBe(4);
+    expect((storedTelemetry.cloud as Record<string, unknown>).endpoint).toBe('otel.internal:4317');
+  });
+
+  it('O2: strips Layer-0 keys on DB-mode save when layer0_editable is true', async () => {
+    let sentBody: Record<string, unknown> | null = null;
+    const workstationCfg = makeConfig({ settings_tier: 'db', layer0_editable: true });
+    const el = await mountOps(workstationCfg, {
+      onPut: (body) => {
+        sentBody = body;
+        return { status: 200, body: { config: workstationCfg, reload: { applied: true } } };
+      },
+    });
+
+    // Mutate both an in-scope Layer-1 field and out-of-scope Layer-0 fields so
+    // buildLayer0Payload() would emit Layer-0 keys without filterPayloadToScope.
+    const host = el as unknown as {
+      hubSoftDeleteRetention: string;
+      serverMode: string;
+      hubPort: number;
+      activeProfile: string;
+      dbDriver: string;
+      brokerEnabled: boolean;
+      handleSave(): Promise<void>;
+    };
+    host.hubSoftDeleteRetention = '48h';
+    host.serverMode = 'workstation';
+    host.hubPort = 9999;
+    host.activeProfile = 'other';
+    host.dbDriver = 'postgres';
+    host.brokerEnabled = true;
+
+    await host.handleSave();
+
+    expect(sentBody).not.toBeNull();
+    expect(sentBody).not.toHaveProperty('active_profile');
+    const server = (sentBody!.server ?? {}) as Record<string, unknown>;
+    expect(server).not.toHaveProperty('mode');
+    expect(server).not.toHaveProperty('broker');
+    expect(server).not.toHaveProperty('database');
+    const hub = (server.hub ?? {}) as Record<string, unknown>;
+    expect(hub.soft_delete_retention).toBe('48h');
+    expect(hub).not.toHaveProperty('port');
+  });
+
+  it('O3: sends explicit empty/false/null values when clearing Operations Settings fields in DB mode', async () => {
+    let sentBody: Record<string, unknown> | null = null;
+    const cfg = makeConfig({
+      settings_tier: 'db',
+      server: {
+        mode: 'production',
+        hub: {
+          soft_delete_retention: '72h',
+          soft_delete_retain_files: true,
+          auto_suspend_stalled: true,
+          stalled_threshold: '10m',
+        },
+      },
+      telemetry: {
+        enabled: true,
+        cloud: {
+          enabled: true,
+          endpoint: 'otel.internal:4317',
+          protocol: 'grpc',
+          provider: 'gcp',
+          gcp_project_id: 'my-gcp-project',
+        },
+        hub: { enabled: true, report_interval: '30s' },
+      },
+    });
+    const el = await mountOps(cfg, {
+      onPut: (body) => {
+        sentBody = body;
+        return { status: 200, body: { config: cfg, reload: { applied: true } } };
+      },
+    });
+
+    const host = el as unknown as {
+      hubSoftDeleteRetention: string;
+      hubSoftDeleteRetainFiles: boolean;
+      hubAutoSuspendStalled: boolean;
+      hubStalledThreshold: string;
+      telemetryCloudGcpProjectId: string;
+      handleSave(): Promise<void>;
+    };
+    host.hubSoftDeleteRetention = '';
+    host.hubSoftDeleteRetainFiles = false;
+    host.hubAutoSuspendStalled = false;
+    host.hubStalledThreshold = '';
+    host.telemetryCloudGcpProjectId = '';
+
+    await host.handleSave();
+
+    expect(sentBody).not.toBeNull();
+    const hub = (sentBody!.server as Record<string, Record<string, unknown>>).hub;
+    expect(hub).toMatchObject({
+      soft_delete_retention: '',
+      soft_delete_retain_files: false,
+      auto_suspend_stalled: false,
+      stalled_threshold: '',
+    });
+    const telemetry = sentBody!.telemetry as Record<string, Record<string, unknown>>;
+    expect(telemetry.cloud).toHaveProperty('gcp_project_id', null);
+  });
+
+  it('O5: scopes env-override, superseded, and deprecated-env banners to keys owned by the active page', async () => {
+    const cfg = makeConfig({
+      env_overrides: ['server.hub.public_url', 'server.hub.soft_delete_retention'],
+      superseded_keys: {
+        endpoints: [{ key: 'server.hub.public_url', source: 'yaml' }],
+        lifecycle: [{ key: 'server.hub.soft_delete_retention', source: 'seed_env' }],
+      },
+      deprecated_env_keys: [
+        {
+          env_var: 'SCION_SERVER_HUB_PUBLICURL',
+          koanf_key: 'server.hub.public_url',
+          seed_equivalent: 'SCION_SEED_SERVER_HUB_PUBLICURL',
+        },
+        {
+          env_var: 'SCION_SERVER_HUB_SOFTDELETERETENTION',
+          koanf_key: 'server.hub.soft_delete_retention',
+          seed_equivalent: 'SCION_SEED_SERVER_HUB_SOFTDELETERETENTION',
+        },
+      ],
+    });
+
+    const ops = await mountOps(cfg);
+    const opsBannerText = ops.shadowRoot!.querySelector('.env-override-banner')?.textContent ?? '';
+    expect(opsBannerText).toContain('Soft Delete Retention');
+    expect(opsBannerText).not.toContain('Public URL');
+
+    const opsSupersededText = ops.shadowRoot!.querySelector('.superseded-panel')?.textContent ?? '';
+    expect(opsSupersededText).toContain('Soft Delete Retention');
+    expect(opsSupersededText).not.toContain('Public URL');
+
+    const opsDeprecatedText =
+      ops.shadowRoot!.querySelector('.deprecated-notice')?.textContent ?? '';
+    expect(opsDeprecatedText).toContain('SCION_SERVER_HUB_SOFTDELETERETENTION');
+    expect(opsDeprecatedText).not.toContain('SCION_SERVER_HUB_PUBLICURL');
+
+    const sc = await mountServerConfig(cfg);
+    const scBannerText = sc.shadowRoot!.querySelector('.env-override-banner')?.textContent ?? '';
+    expect(scBannerText).toContain('Public URL');
+    expect(scBannerText).not.toContain('Soft Delete Retention');
+
+    const scSupersededText = sc.shadowRoot!.querySelector('.superseded-panel')?.textContent ?? '';
+    expect(scSupersededText).toContain('Public URL');
+    expect(scSupersededText).not.toContain('Soft Delete Retention');
+
+    const scDeprecatedText = sc.shadowRoot!.querySelector('.deprecated-notice')?.textContent ?? '';
+    expect(scDeprecatedText).toContain('SCION_SERVER_HUB_PUBLICURL');
+    expect(scDeprecatedText).not.toContain('SCION_SERVER_HUB_SOFTDELETERETENTION');
   });
 });

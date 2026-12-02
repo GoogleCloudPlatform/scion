@@ -1551,10 +1551,23 @@ export interface ServerConfigSectionDef {
    * through their own endpoint.
    */
   payloadKeys: readonly string[];
+  /**
+   * Optional additional koanf keys owned by this section for page-top banner
+   * scoping (e.g. read-only or separate-endpoint keys that are not in
+   * `payloadKeys`, such as `project_defaults.scratchpad`).
+   */
+  bannerKeys?: readonly string[];
   /** Save blockers owned by this section. */
   blockers?: ReadonlyArray<(host: ScionPageAdminServerConfig) => ServerConfigBlocker[]>;
-  /** Extra async loaders needed only when this section is in scope. */
+  /** Extra async loaders run once on connect when this section is in scope. */
   loads?: ReadonlyArray<(host: ScionPageAdminServerConfig) => Promise<void>>;
+  /**
+   * Extra async loaders run on initial load and whenever the page reloads
+   * config (e.g. Reset), when this section is in scope.
+   */
+  reloadLoads?: ReadonlyArray<(host: ScionPageAdminServerConfig) => Promise<void>>;
+  /** Optional callback run when client feature flags change while this section is in scope. */
+  onFlagsChanged?: (host: ScionPageAdminServerConfig, customDefaultRoleTurnedOn: boolean) => void;
   /** Optional visibility predicate for the section. Defaults to true. */
   visible?: (host: ScionPageAdminServerConfig) => boolean;
 }
@@ -1739,7 +1752,8 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           id: 'general.project_defaults',
           render: (host) => host.renderProjectDefaultsSection(),
           payloadKeys: [],
-          loads: [(host) => host.loadProjectDefaults()],
+          bannerKeys: [SCRATCHPAD_KEY],
+          reloadLoads: [(host) => host.loadProjectDefaults()],
         },
         {
           id: 'general.quotas',
@@ -1775,6 +1789,7 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
             'server.hub.admin_emails',
             'server.notification_channels',
           ],
+          bannerKeys: ['server.hub.content_url'],
         },
         {
           id: 'hub.uploads',
@@ -1886,16 +1901,21 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
         {
           id: 'auth.access',
           render: (host) => host.renderAuthAccessSection(),
-          payloadKeys: [
-            'server.auth.user_access_mode',
-            'server.auth.default_user_role',
-            'server.auth.authorized_domains',
-          ],
+          payloadKeys: ['server.auth.user_access_mode', 'server.auth.default_user_role'],
+          onFlagsChanged: (host, customDefaultRoleTurnedOn) => {
+            if (customDefaultRoleTurnedOn) {
+              void host.refreshDefaultUserRoles();
+            }
+          },
         },
         {
           id: 'auth.dev',
           render: (host) => host.renderAuthDevSection(),
-          payloadKeys: ['server.auth.dev_mode', 'server.auth.dev_token'],
+          payloadKeys: [
+            'server.auth.dev_mode',
+            'server.auth.dev_token',
+            'server.auth.authorized_domains',
+          ],
         },
         {
           id: 'auth.oauth',
@@ -3112,10 +3132,6 @@ export class ScionPageAdminServerConfig extends LitElement {
     return out;
   }
 
-  private hasSection(sectionId: string): boolean {
-    return this.inScopeSections.some((sec) => sec.id === sectionId);
-  }
-
   private get inScopePayloadKeys(): string[] {
     const keys: string[] = [];
     for (const sec of this.inScopeSections) {
@@ -3124,6 +3140,34 @@ export class ScionPageAdminServerConfig extends LitElement {
       }
     }
     return keys;
+  }
+
+  private get inScopeBannerKeys(): string[] {
+    const keys: string[] = [];
+    for (const sec of this.inScopeSections) {
+      for (const k of sec.payloadKeys) {
+        keys.push(k);
+      }
+      if (sec.bannerKeys) {
+        for (const k of sec.bannerKeys) {
+          keys.push(k);
+        }
+      }
+    }
+    return keys;
+  }
+
+  private isKeyInScope(koanfKey: string): boolean {
+    return this.inScopeBannerKeys.some((k) => koanfKey === k || koanfKey.startsWith(`${k}.`));
+  }
+
+  private get needsAdminStatus(): boolean {
+    return (
+      this.pageMeta.showVersionHeader ||
+      this.scopeTabs.some(
+        (tab) => Boolean(tab.visible) || tab.sections.some((sec) => Boolean(sec.visible))
+      )
+    );
   }
 
   private get inScopeBlockers(): ServerConfigBlocker[] {
@@ -3166,8 +3210,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     const turnedOn = !this.customDefaultRoleFlagEnabled && nowEnabled;
     this.customDefaultRoleFlagEnabled = nowEnabled;
     this.requestUpdate();
-    if (turnedOn && this.hasSection('auth.access')) {
-      void this.refreshDefaultUserRoles();
+    for (const sec of this.inScopeSections) {
+      sec.onFlagsChanged?.(this, turnedOn);
     }
   };
 
@@ -3185,8 +3229,6 @@ export class ScionPageAdminServerConfig extends LitElement {
     for (const sec of this.inScopeSections) {
       if (!sec.loads) continue;
       for (const loader of sec.loads) {
-        // general.project_defaults is loaded inside loadConfig() so Reset refreshes it too.
-        if (sec.id === 'general.project_defaults') continue;
         if (ran.has(loader)) continue;
         ran.add(loader);
         void loader(this);
@@ -3195,7 +3237,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     if (this.pageMeta.showVersionHeader) {
       void this.loadUpdateStatus();
     }
-    if (this.scope === 'operations') {
+    if (this.needsAdminStatus) {
       void this.loadPermissions();
     }
   }
@@ -3231,7 +3273,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     super.disconnectedCallback();
   }
 
-  private async refreshDefaultUserRoles(): Promise<void> {
+  /** @internal */
+  async refreshDefaultUserRoles(): Promise<void> {
     try {
       const res = await apiFetch('/api/v1/admin/server-config');
       if (!res.ok || !this.isConnected) return;
@@ -3259,8 +3302,14 @@ export class ScionPageAdminServerConfig extends LitElement {
         apiFetch('/api/v1/admin/server-config'),
         this.loadSchemaKeys(),
       ];
-      if (this.hasSection('general.project_defaults')) {
-        promises.push(this.loadProjectDefaults());
+      const ranReloadLoads = new Set<(host: ScionPageAdminServerConfig) => Promise<void>>();
+      for (const sec of this.inScopeSections) {
+        if (!sec.reloadLoads) continue;
+        for (const loader of sec.reloadLoads) {
+          if (ranReloadLoads.has(loader)) continue;
+          ranReloadLoads.add(loader);
+          promises.push(loader(this));
+        }
       }
       const [res] = (await Promise.all(promises)) as [Response, ...unknown[]];
       if (!res.ok) {
@@ -5063,7 +5112,8 @@ export class ScionPageAdminServerConfig extends LitElement {
    * on Layer-1 settings keys. Lists affected fields in human-readable form.
    */
   private renderEnvOverrideBanner(): typeof nothing | ReturnType<typeof html> {
-    if (this.envOverrides.length === 0) return nothing;
+    const scopedOverrides = this.envOverrides.filter((key) => this.isKeyInScope(key));
+    if (scopedOverrides.length === 0) return nothing;
     return html`
       <details class="env-override-banner">
         <summary>
@@ -5072,7 +5122,7 @@ export class ScionPageAdminServerConfig extends LitElement {
           Some settings are overridden by environment variables on this node
         </summary>
         <div class="env-override-banner-keys">
-          ${this.envOverrides.map((key) => html`<code>${KOANF_KEY_LABELS[key] || key}</code>`)}
+          ${scopedOverrides.map((key) => html`<code>${KOANF_KEY_LABELS[key] || key}</code>`)}
         </div>
       </details>
     `;
@@ -5280,13 +5330,15 @@ export class ScionPageAdminServerConfig extends LitElement {
     </span>`;
   }
 
-  /** Renders the page-top panel listing all superseded keys across sections. */
+  /** Renders the page-top panel listing all superseded keys in the current page scope. */
   private renderSupersededPanel(): typeof nothing | ReturnType<typeof html> {
     if (!this.supersededKeys) return nothing;
     const allKeys: { section: string; key: string; source: string }[] = [];
     for (const [section, keys] of Object.entries(this.supersededKeys)) {
       for (const sk of keys) {
-        allKeys.push({ section, key: sk.key, source: sk.source });
+        if (this.isKeyInScope(sk.key)) {
+          allKeys.push({ section, key: sk.key, source: sk.source });
+        }
       }
     }
     if (allKeys.length === 0) return nothing;
@@ -5326,9 +5378,11 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  /** Renders the page-top deprecation notice for SCION_SERVER_* env vars on Layer-1 keys. */
+  /** Renders the page-top deprecation notice for SCION_SERVER_* env vars on Layer-1 keys in scope. */
   private renderDeprecatedEnvNotice(): typeof nothing | ReturnType<typeof html> {
     if (!this.deprecatedEnvKeys || this.deprecatedEnvKeys.length === 0) return nothing;
+    const scopedKeys = this.deprecatedEnvKeys.filter((dk) => this.isKeyInScope(dk.koanf_key));
+    if (scopedKeys.length === 0) return nothing;
     return html`
       <div class="deprecated-notice">
         <div class="deprecated-notice-title">
@@ -5337,7 +5391,7 @@ export class ScionPageAdminServerConfig extends LitElement {
           instead
         </div>
         <ul class="deprecated-notice-list">
-          ${this.deprecatedEnvKeys.map(
+          ${scopedKeys.map(
             (dk) => html` <li><code>${dk.env_var}</code> → <code>${dk.seed_equivalent}</code></li> `
           )}
         </ul>
@@ -5737,7 +5791,7 @@ export class ScionPageAdminServerConfig extends LitElement {
       <div class="moved-notice" data-moved-settings-notice data-github-app-moved-notice>
         <sl-icon name="info-circle"></sl-icon>
         <div class="moved-notice-body">
-          <strong>Some settings have moved.</strong>
+          <strong>Some settings have moved.</strong> Server Config now covers how the hub is built.
           <ul>
             <li>
               Agent Lifecycle, Chat and Decision retention, Telemetry (Cloud Export &amp; Hub
@@ -5846,7 +5900,9 @@ export class ScionPageAdminServerConfig extends LitElement {
             >`
           : nothing}
         ${this.isSuperAdmin
-          ? html`<a class="manage-updates-link" href="/admin/maintenance">Manage updates &rarr;</a>`
+          ? html`<a class="manage-updates-link" href="/admin/maintenance"
+              >Manage updates in Maintenance &rarr;</a
+            >`
           : nothing}
       </div>
     `;
@@ -9966,6 +10022,10 @@ export class ScionPageAdminServerConfig extends LitElement {
     return html`
       <div class="section">
         <h3 class="section-title">Cloud Export (OTLP)</h3>
+        <p class="hint" data-telemetry-shared-note style="margin: 0 0 1rem 0">
+          Stored in the <code>telemetry</code> section, shared with
+          <a href="/admin/server-config">Server Config &rarr; Agent Defaults</a>.
+        </p>
         <div class="form-grid">
           <div class="form-field full-width">
             ${this.renderTriStateSwitch({

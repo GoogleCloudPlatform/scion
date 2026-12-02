@@ -241,7 +241,7 @@ Per-file limits for files users upload from the web UI: chat attachments (legacy
 
 #### Observability export (`server.hub.observability`)
 
-Switches for the Hub's own metrics export (Cloud Monitoring) and trace export (Cloud Trace). These switches are separate from the agent `telemetry.*` settings. Both are Layer-1 settings in the `hub_observability` section. You can set them on the **Server Config** page (Hub Server tab), through `PUT /api/v1/admin/server-config` as a Hub admin, in `settings.yaml`, or with the environment variables below. The Hub creates its exporters once at startup, so a change applies after a restart. A save lists both keys under `pending_restart` ("applies after restart").
+Switches for the Hub's own metrics export (Cloud Monitoring) and trace export (Cloud Trace). These switches are separate from the agent `telemetry.*` settings. Both are Layer-1 settings in the `hub_observability` section. You can set them on **Admin → Operations Settings → Observability**, through `PUT /api/v1/admin/server-config` as a Hub admin, in `settings.yaml`, or with the environment variables below. The Hub creates its exporters once at startup, so a change applies after a restart. A save lists both keys under `pending_restart` ("applies after restart").
 
 | Field | Type | Default | Environment variable | Layer | Restart | Description |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
