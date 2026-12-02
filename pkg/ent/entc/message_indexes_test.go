@@ -57,4 +57,30 @@ func TestNativeChatTailIndexes(t *testing.T) {
 			require.NotContains(t, plan, "TEMP B-TREE", "tail lookup must not sort the entire history")
 		})
 	}
+
+	t.Run("non_mention_conversation_tail_partial_index", func(t *testing.T) {
+		const index = "message_non_mention_conv_channel_created_id"
+		// Exercise an upgrade, not just initial creation.
+		_, err := db.ExecContext(ctx, "DROP INDEX "+index)
+		require.NoError(t, err)
+		require.NoError(t, AutoMigrate(ctx, client))
+		rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE conversation_id = ? "+
+			"AND channel = ? AND type <> 'mention' ORDER BY created DESC, id DESC LIMIT 1", "dm", "web")
+		require.NoError(t, err)
+		defer func() {
+			if err := rows.Close(); err != nil {
+				t.Logf("rows.Close: %v", err)
+			}
+		}()
+		var plan string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+			plan += detail + "\n"
+		}
+		require.NoError(t, rows.Err())
+		require.Contains(t, plan, "COVERING INDEX "+index)
+		require.NotContains(t, plan, "TEMP B-TREE", "partial tail lookup must not sort the entire history")
+	})
 }

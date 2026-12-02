@@ -2655,6 +2655,14 @@ var (
 				Columns: []*schema.Column{MessagesColumns[28], MessagesColumns[26], MessagesColumns[35], MessagesColumns[0]},
 			},
 			{
+				Name:    "message_non_mention_conv_channel_created_id",
+				Unique:  false,
+				Columns: []*schema.Column{MessagesColumns[28], MessagesColumns[26], MessagesColumns[35], MessagesColumns[0], MessagesColumns[7]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "type <> 'mention'",
+				},
+			},
+			{
 				Name:    "message_thread_id_channel_created_id",
 				Unique:  false,
 				Columns: []*schema.Column{MessagesColumns[27], MessagesColumns[26], MessagesColumns[35], MessagesColumns[0]},
