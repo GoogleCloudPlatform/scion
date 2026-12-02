@@ -1405,6 +1405,7 @@ export class ScionChatMessage extends LitElement {
 
   private _reactionPickerTrigger: 'toolbar' | 'chip' | null = null;
   private _reactionPickerAnchorEl: HTMLElement | null = null;
+  private _pendingReactionFocusFallback = false;
   private _boundReactionOutsideClick: ((e: PointerEvent) => void) | null = null;
 
   /**
@@ -3508,6 +3509,15 @@ export class ScionChatMessage extends LitElement {
   }
 
   override updated(changed: Map<string, unknown>): void {
+    if (this._pendingReactionFocusFallback && changed.has('reactions')) {
+      this._pendingReactionFocusFallback = false;
+      if (!this.reactions?.items?.length) {
+        const fallback =
+          this.renderRoot?.querySelector<HTMLElement>('.msg-react-btn') ??
+          this.renderRoot?.querySelector<HTMLElement>('.msg-actions');
+        fallback?.focus();
+      }
+    }
     const cardMode =
       this.showsDecisionCard || this.showsSecretRequestCard || this.showsCommandRequestCard;
     const codeSpans = codeSpanMentionsEnabled();
@@ -4831,6 +4841,14 @@ export class ScionChatMessage extends LitElement {
   private handleReactionChipClick(e: MouseEvent, emoji: string): void {
     e.stopPropagation();
     if (!this.reactionsFeatureEnabled || !this.canReact) return;
+    const isKeyboardOrFocused =
+      e.detail === 0 || (this.renderRoot as ShadowRoot | null)?.activeElement === e.currentTarget;
+    if (isKeyboardOrFocused && (this.reactions?.items?.length ?? 0) === 1) {
+      const only = this.reactions?.items[0];
+      if (only && only.emoji === emoji && only.mine && only.count <= 1) {
+        this._pendingReactionFocusFallback = true;
+      }
+    }
     this.dispatchReactionToggle(emoji);
   }
 
@@ -4854,8 +4872,12 @@ export class ScionChatMessage extends LitElement {
   }
 
   private selectPickerEmoji(emoji: string, restoreFocus: boolean): void {
+    const fromChip = this._reactionPickerTrigger === 'chip';
     this.closeReactionPicker(restoreFocus);
     if (!this.reactionsFeatureEnabled || !this.canReact) return;
+    if (restoreFocus && fromChip) {
+      this._pendingReactionFocusFallback = true;
+    }
     this.dispatchReactionToggle(emoji);
   }
 

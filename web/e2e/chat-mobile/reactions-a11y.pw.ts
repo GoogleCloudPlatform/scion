@@ -204,27 +204,55 @@ async function setupReactionThreadMocks(
   return { reactionCalls };
 }
 
-async function assertNoSeriousAxeViolations(
-  page: Page,
-  includePath: string[],
-  contextLabel: string
-): Promise<void> {
+/**
+ * Known pre-existing `color-contrast` nodes inside `scion-page-chat` that
+ * predate chat reactions (deleted-message placeholder text, composer "no agent"
+ * hint, and the active space-rail item). Baselined narrowly by rule id and
+ * shadow-DOM target so any contrast regression on reaction chips, picker,
+ * quick-react bar, or action sheet still fails the scan.
+ */
+function isPreexistingContrastNode(target: readonly unknown[]): boolean {
+  const selectors = target.flat(Infinity).map(String);
+  const has = (substr: string): boolean => selectors.some((s) => s.includes(substr));
+  if (has('scion-chat-thread') && has('.deleted-message')) return true;
+  if (has('scion-chat-composer') && has('.hint')) return true;
+  if (has('scion-chat-space-rail') && has('.active')) return true;
+  return false;
+}
+
+async function assertNoSeriousAxeViolations(page: Page, contextLabel: string): Promise<void> {
+  // Use a single light-DOM selector; axe-core pierces open shadow roots
+  // automatically (passing a multi-element string array to `include()` is
+  // interpreted as an iframe path and silently analyzes 0 nodes).
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .include(includePath)
+    .include('scion-page-chat')
     .analyze();
 
-  const serious = results.violations.filter(
-    (v) => v.impact === 'serious' || v.impact === 'critical'
-  );
-  if (serious.length > 0) {
-    const summary = serious
+  // Guard against a vacuous scan that analyzes zero nodes.
+  const passedNodes = results.passes.reduce((sum, p) => sum + p.nodes.length, 0);
+  expect(results.passes.length, `axe rule passes (${contextLabel})`).toBeGreaterThan(0);
+  expect(passedNodes, `axe analyzed nodes (${contextLabel})`).toBeGreaterThan(0);
+
+  const unexpected = results.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map((v) => ({
+      ...v,
+      nodes:
+        v.id === 'color-contrast'
+          ? v.nodes.filter((n) => !isPreexistingContrastNode(n.target))
+          : v.nodes,
+    }))
+    .filter((v) => v.nodes.length > 0);
+
+  if (unexpected.length > 0) {
+    const summary = unexpected
       .map(
         (v) =>
-          `[${v.impact}] ${v.id}: ${v.description} (${v.nodes.length} instance(s)) — ${v.nodes[0]?.failureSummary ?? ''}`
+          `[${v.impact}] ${v.id}: ${v.description} (${v.nodes.length} instance(s)) — ${JSON.stringify(v.nodes[0]?.target)} — ${v.nodes[0]?.failureSummary ?? ''}`
       )
       .join('\n');
-    expect(serious, `Axe violations (${contextLabel}):\n${summary}`).toHaveLength(0);
+    expect(unexpected, `Axe violations (${contextLabel}):\n${summary}`).toHaveLength(0);
   }
 }
 
@@ -269,19 +297,11 @@ test('desktop: keyboard picker navigation, chip toggle, and axe clean (light & d
   await expect(trigger).toHaveAttribute('aria-expanded', 'true');
 
   // Axe check with reaction chips and picker grid open (light theme).
-  await assertNoSeriousAxeViolations(
-    page,
-    ['scion-page-chat', 'scion-chat-thread'],
-    'desktop light with picker open'
-  );
+  await assertNoSeriousAxeViolations(page, 'desktop light with picker open');
 
   // Dark theme axe check with picker open.
   await enableDarkTheme(page);
-  await assertNoSeriousAxeViolations(
-    page,
-    ['scion-page-chat', 'scion-chat-thread'],
-    'desktop dark with picker open'
-  );
+  await assertNoSeriousAxeViolations(page, 'desktop dark with picker open');
 
   // Arrow navigation + Escape closes and returns focus to trigger.
   await page.keyboard.press('ArrowRight');
@@ -316,11 +336,7 @@ test('desktop: read-only member sees disabled chips and passes axe', async ({
   await expect(liveMsg.locator('.msg-react-btn')).toHaveCount(0);
   await expect(liveMsg.locator('.reaction-add-chip')).toHaveCount(0);
 
-  await assertNoSeriousAxeViolations(
-    page,
-    ['scion-page-chat', 'scion-chat-thread'],
-    'desktop read-only'
-  );
+  await assertNoSeriousAxeViolations(page, 'desktop read-only');
 });
 
 test('mobile: action sheet quick-react row, touch targets, deleted #6566 filter, and axe', async ({
@@ -350,17 +366,9 @@ test('mobile: action sheet quick-react row, touch targets, deleted #6566 filter,
   expect(lastBox!.x + lastBox!.width).toBeLessThanOrEqual(vw + 1);
 
   // Axe check on the open mobile action sheet (light + dark).
-  await assertNoSeriousAxeViolations(
-    page,
-    ['scion-page-chat', 'scion-chat-thread', 'scion-action-sheet'],
-    `mobile ${testInfo.project.name} light sheet`
-  );
+  await assertNoSeriousAxeViolations(page, `mobile ${testInfo.project.name} light sheet`);
   await enableDarkTheme(page);
-  await assertNoSeriousAxeViolations(
-    page,
-    ['scion-page-chat', 'scion-chat-thread', 'scion-action-sheet'],
-    `mobile ${testInfo.project.name} dark sheet`
-  );
+  await assertNoSeriousAxeViolations(page, `mobile ${testInfo.project.name} dark sheet`);
 
   // Tapping 🚀 fires PUT and closes the sheet.
   await quickBar.locator('.quick-react-btn[data-emoji="🚀"]').click();

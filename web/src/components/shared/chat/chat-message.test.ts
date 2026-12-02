@@ -2737,4 +2737,44 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
       'Member1, Member2, Member3, Member4, Member5, Member6, Member7, Member8, Member9, Member10, and 4 others'
     );
   });
+
+  it('moves focus to the toolbar react trigger when keyboard removal drops the last reaction row', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Last reaction');
+    el.messageId = 'msg-last';
+    el.canReact = true;
+    el.reactions = {
+      rev: 1,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 1,
+          mine: true,
+          actors: [{ kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T18:00:00Z' }],
+        },
+      ],
+    };
+    await el.updateComplete;
+
+    // Simulate the parent thread clearing reactions when reaction-toggle fires.
+    el.addEventListener('reaction-toggle', () => {
+      el.reactions = { rev: 2, items: [] };
+    });
+
+    // Open picker from the trailing add-reaction chip (which disappears with the row).
+    const addChip = el.shadowRoot!.querySelector<HTMLButtonElement>('.reaction-add-chip')!;
+    addChip.click();
+    await el.updateComplete;
+
+    const thumbBtn = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '.reaction-picker-btn[data-emoji="👍"]'
+    )!;
+    thumbBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.reactions')).toBeNull();
+    const toolbarBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!;
+    expect(el.shadowRoot!.activeElement).toBe(toolbarBtn);
+  });
 });
