@@ -95,6 +95,11 @@ type rerenderInputs struct {
 	// Chain is the agent's live template chain; nil when it does not
 	// resolve.
 	Chain []*config.Template
+	// HarnessConfigDir and HarnessConfigRevision identify the resolved
+	// harness-config directory for local skill provenance during skill
+	// re-renders; nil/empty when unavailable.
+	HarnessConfigDir      *config.HarnessConfigDir
+	HarnessConfigRevision string
 	// Config is the agent's resolved config for this start.
 	Config *api.ScionConfig
 	// Inline is the hub's inline config for this start: a prompt value it
@@ -437,6 +442,10 @@ func rerenderSkippedWarning(keys []string) string {
 // the control-plane inputs record Start restages from. Skills dropped from
 // the list stay installed, as after a reprovision.
 func rerenderSkills(ctx context.Context, in rerenderInputs) error {
+	if skillsDir, err := harnessSkillsDir(in.Harness); err == nil && skillsDir != "" {
+		prov := collectLocalSkillProvenance(in.HarnessConfigDir, in.HarnessConfigRevision, in.Chain, skillsDir, nil)
+		ctx = contextWithLocalSkillProvenance(ctx, prov)
+	}
 	record, err := installSkillsIntoHome(ctx, in.AgentName, in.ProjectDir, in.Harness, in.AgentHome, in.Config.Skills)
 	if err != nil {
 		return err

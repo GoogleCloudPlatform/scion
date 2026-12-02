@@ -634,7 +634,7 @@ func localSkillsForTest(t *testing.T, agentHome, skillsDir string) []SkillResolu
 		t.Fatal(err)
 	}
 	defer func() { _ = home.Close() }()
-	entries, err := homeLocalSkills(home, skillsDir, nil)
+	entries, err := homeLocalSkills(home, skillsDir, nil, nil)
 	if err != nil {
 		t.Fatalf("homeLocalSkills: %v", err)
 	}
