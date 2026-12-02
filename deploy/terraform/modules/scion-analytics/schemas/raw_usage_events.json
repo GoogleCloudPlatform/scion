@@ -175,15 +175,15 @@
   },
   {
     "name": "event_ts",
-    "type": "TIMESTAMP",
+    "type": "STRING",
     "mode": "NULLABLE",
-    "description": "RFC3339Nano UTC timestamp when the usage event occurred."
+    "description": "RFC3339Nano UTC timestamp when the usage event occurred (stored as STRING in raw; parsed in curated)."
   },
   {
     "name": "received_at",
-    "type": "TIMESTAMP",
+    "type": "STRING",
     "mode": "NULLABLE",
-    "description": "RFC3339Nano UTC timestamp when the Hub received the usage event."
+    "description": "RFC3339Nano UTC timestamp when the Hub received the usage event (stored as STRING in raw; parsed in curated)."
   },
   {
     "name": "producer_epoch",

@@ -25,15 +25,15 @@
   },
   {
     "name": "event_ts",
-    "type": "TIMESTAMP",
+    "type": "STRING",
     "mode": "NULLABLE",
-    "description": "RFC3339 UTC timestamp when the transition occurred."
+    "description": "RFC3339 UTC timestamp when the transition occurred (stored as STRING in raw; parsed in curated)."
   },
   {
     "name": "observed_ts",
-    "type": "TIMESTAMP",
+    "type": "STRING",
     "mode": "NULLABLE",
-    "description": "RFC3339 UTC timestamp when the producer observed the transition."
+    "description": "RFC3339 UTC timestamp when the producer observed the transition (stored as STRING in raw; parsed in curated)."
   },
   {
     "name": "hub_id",
@@ -151,9 +151,9 @@
   },
   {
     "name": "run_changed_at",
-    "type": "TIMESTAMP",
+    "type": "STRING",
     "mode": "NULLABLE",
-    "description": "Commit time of the run-ID write that superseded a run."
+    "description": "Commit time of the run-ID write that superseded a run (stored as STRING in raw; parsed in curated)."
   },
   {
     "name": "segment_metadata_revision",
@@ -169,9 +169,9 @@
   },
   {
     "name": "adopted_at",
-    "type": "TIMESTAMP",
+    "type": "STRING",
     "mode": "NULLABLE",
-    "description": "RFC3339 UTC timestamp when the run segment was adopted."
+    "description": "RFC3339 UTC timestamp when the run segment was adopted (stored as STRING in raw; parsed in curated)."
   },
   {
     "name": "adoption_source",

@@ -157,13 +157,35 @@ first real GCP apply:
    (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
    has been provisioned (`gcloud beta services identity create --service=bigquerydatatransfer.googleapis.com`)
    before applying `google_service_account_iam_member.warehouse_dts_token_creator`.
-2. **Dataset / bucket location compatibility:** confirm `warehouse_location`
+2. **Caller `actAs` permission on the transfer SA:** the identity running
+   `terraform apply` needs `iam.serviceAccounts.actAs` on the dedicated transfer
+   SA (for example via `roles/iam.serviceAccountUser`) to create
+   `google_bigquery_data_transfer_config` resources configured with
+   `service_account_name`.
+3. **Dataset / bucket location compatibility:** confirm `warehouse_location`
    (defaulting to `var.region`) is compatible with `var.bucket_name`'s location
    for BigQuery Cloud Storage transfers.
-3. **IAM Condition listing behavior:** trigger a manual transfer run and
-   confirm DTS's wildcard listing passes a GCS `prefix` query parameter starting
-   with `<hub_id>/analytics/v1/` so the `objectListPrefix` CEL condition permits
-   listing without broadening bucket access.
+4. **First-enable backlog (>10,000 files/run):** the first incremental
+   `WRITE_APPEND` transfer run scans all existing objects under each prefix. On
+   a hub that has been converting trajectories for some time, `usage_records/`
+   or `run_inventories/` can exceed DTS's default 10,000-files-per-run ceiling
+   on that initial run. Before enabling steady-state hourly transfers on a
+   populated bucket, either run manual initial loads scoped per `dt=YYYY-MM-DD/`
+   prefix (or `bq load`) or enroll the project in high-volume Cloud Storage
+   transfers.
+5. **IAM Condition listing and single-`*` nested-path matching:** trigger a
+   manual transfer run and confirm both that (a) DTS's wildcard listing passes a
+   GCS `prefix` query parameter starting with `<hub_id>/analytics/v1/` so the
+   `objectListPrefix` CEL condition permits listing without broadening bucket
+   access, and (b) the single `*` wildcard in `data_path_template` matches
+   nested `dt=YYYY-MM-DD/project=.../` object paths as expected.
+6. **Dataset IAM (`google_bigquery_dataset_iam_member` vs `access {}`):** this
+   module grants dataset access exclusively via additive
+   `google_bigquery_dataset_iam_member` resources and intentionally omits
+   `access {}` blocks on `google_bigquery_dataset.warehouse`. Do not mix
+   authoritative `access {}` blocks (or `google_bigquery_dataset_access`
+   conflicts) with `google_bigquery_dataset_iam_member` on the same dataset;
+   manage additional dataset grants with `google_bigquery_dataset_iam_member`.
 
 ## Usage
 

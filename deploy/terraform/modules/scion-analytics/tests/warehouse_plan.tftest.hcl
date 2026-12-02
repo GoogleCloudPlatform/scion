@@ -244,6 +244,106 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
   }
 }
 
+run "warehouse_enabled_iam_grantees_and_least_privilege" {
+  # Mock-provider apply resolves computed resource attributes (SA email/name)
+  # so every IAM binding's grantee (member) and target (service_account_id)
+  # can be asserted directly against the dedicated transfer SA without GCP APIs.
+  command = apply
+
+  override_resource {
+    target = google_service_account.warehouse_transfer
+    values = {
+      email = "sc-hub-prod-1-1f9f78-dts@example-project.iam.gserviceaccount.com"
+      name  = "projects/example-project/serviceAccounts/sc-hub-prod-1-1f9f78-dts@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  override_resource {
+    target = google_service_account.converter
+    values = {
+      email = "sc-hub-prod-1-1f9f78-conv@example-project.iam.gserviceaccount.com"
+      name  = "projects/example-project/serviceAccounts/sc-hub-prod-1-1f9f78-conv@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  override_resource {
+    target = google_service_account.scheduler
+    values = {
+      email = "sc-hub-prod-1-1f9f78-sch@example-project.iam.gserviceaccount.com"
+      name  = "projects/example-project/serviceAccounts/sc-hub-prod-1-1f9f78-sch@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  variables {
+    enable_warehouse    = true
+    project_number      = "123456789012"
+    warehouse_location  = "US"
+    deletion_protection = true
+  }
+
+  # --- DTS service agent token-creator bound ONLY to transfer SA ---
+  assert {
+    condition = (
+      google_service_account_iam_member.warehouse_dts_token_creator[0].service_account_id == google_service_account.warehouse_transfer[0].name &&
+      google_service_account_iam_member.warehouse_dts_token_creator[0].role == "roles/iam.serviceAccountTokenCreator" &&
+      google_service_account_iam_member.warehouse_dts_token_creator[0].member == "serviceAccount:service-123456789012@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com"
+    )
+    error_message = "DTS token-creator must target warehouse_transfer[0].name with roles/iam.serviceAccountTokenCreator for the project DTS service agent."
+  }
+
+  # --- Bucket objectViewer granted ONLY to transfer SA with condition ---
+  assert {
+    condition = (
+      google_storage_bucket_iam_member.warehouse_transfer_object_viewer[0].member == "serviceAccount:${google_service_account.warehouse_transfer[0].email}" &&
+      google_storage_bucket_iam_member.warehouse_transfer_object_viewer[0].role == "roles/storage.objectViewer" &&
+      length(google_storage_bucket_iam_member.warehouse_transfer_object_viewer[0].condition) == 1 &&
+      google_storage_bucket_iam_member.warehouse_transfer_object_viewer[0].member != "allAuthenticatedUsers" &&
+      google_storage_bucket_iam_member.warehouse_transfer_object_viewer[0].member != "allUsers"
+    )
+    error_message = "Warehouse bucket objectViewer must be granted solely to the dedicated transfer SA with an IAM condition."
+  }
+
+  # --- Dataset dataEditor granted ONLY to transfer SA ---
+  assert {
+    condition = (
+      google_bigquery_dataset_iam_member.warehouse_transfer_data_editor[0].member == "serviceAccount:${google_service_account.warehouse_transfer[0].email}" &&
+      google_bigquery_dataset_iam_member.warehouse_transfer_data_editor[0].role == "roles/bigquery.dataEditor" &&
+      google_bigquery_dataset_iam_member.warehouse_transfer_data_editor[0].dataset_id == google_bigquery_dataset.warehouse[0].dataset_id
+    )
+    error_message = "Dataset roles/bigquery.dataEditor must be granted solely to the dedicated transfer SA."
+  }
+
+  # --- Project jobUser granted ONLY to transfer SA ---
+  assert {
+    condition = (
+      google_project_iam_member.warehouse_transfer_job_user[0].member == "serviceAccount:${google_service_account.warehouse_transfer[0].email}" &&
+      google_project_iam_member.warehouse_transfer_job_user[0].role == "roles/bigquery.jobUser" &&
+      google_project_iam_member.warehouse_transfer_job_user[0].project == var.project_id
+    )
+    error_message = "Project roles/bigquery.jobUser must be granted solely to the dedicated transfer SA."
+  }
+
+  # --- No Scion converter or scheduler SA receives any BigQuery role ---
+  assert {
+    condition = (
+      google_bigquery_dataset_iam_member.warehouse_transfer_data_editor[0].member != "serviceAccount:${google_service_account.converter.email}" &&
+      google_bigquery_dataset_iam_member.warehouse_transfer_data_editor[0].member != "serviceAccount:${google_service_account.scheduler[0].email}" &&
+      google_project_iam_member.warehouse_transfer_job_user[0].member != "serviceAccount:${google_service_account.converter.email}" &&
+      google_project_iam_member.warehouse_transfer_job_user[0].member != "serviceAccount:${google_service_account.scheduler[0].email}"
+    )
+    error_message = "Neither the converter SA nor the scheduler SA may receive any BigQuery IAM role."
+  }
+
+  # --- All 4 DTS transfers run as the dedicated transfer SA ---
+  assert {
+    condition = alltrue([
+      for _, c in google_bigquery_data_transfer_config.raw_gcs :
+      c.service_account_name == google_service_account.warehouse_transfer[0].email
+    ])
+    error_message = "Every DTS transfer config must run as google_service_account.warehouse_transfer[0].email."
+  }
+}
+
 run "warehouse_defaults_location_to_region_and_respects_deletion_protection_false" {
   command = plan
 

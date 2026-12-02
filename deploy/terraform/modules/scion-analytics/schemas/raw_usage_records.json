@@ -37,15 +37,15 @@
   },
   {
     "name": "event_ts",
-    "type": "TIMESTAMP",
+    "type": "STRING",
     "mode": "NULLABLE",
-    "description": "RFC3339 timestamp when the model call occurred."
+    "description": "RFC3339/RFC3339Nano timestamp when the model call occurred (stored as STRING in raw; parsed in curated)."
   },
   {
     "name": "capture_ts",
-    "type": "TIMESTAMP",
+    "type": "STRING",
     "mode": "NULLABLE",
-    "description": "RFC3339Nano timestamp of the newest committed segment in the snapshot."
+    "description": "RFC3339Nano timestamp of the newest committed segment in the snapshot (stored as STRING in raw; parsed in curated)."
   },
   {
     "name": "model",

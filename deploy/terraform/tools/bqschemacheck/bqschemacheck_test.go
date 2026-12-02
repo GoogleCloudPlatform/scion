@@ -184,7 +184,18 @@ var validBQModes = map[string]bool{
 	"NULLABLE": true, "REQUIRED": true, "REPEATED": true,
 }
 
-func validateSchemaStructure(t *testing.T, prefix string, fields []bqSchemaField) {
+// allowedRawTimestampColumns is the explicit allowlist of raw table columns
+// permitted to use BigQuery TIMESTAMP instead of STRING (keyed by
+// "<schemaFile>:<columnPath>").
+//
+// Intentionally empty (contract Amendment A1): producers emit RFC3339 strings
+// with up to nanosecond precision, whereas BigQuery JSON loads accept at most
+// microseconds and max_bad_records=0 would wedge the transfer on a single row.
+// Raw tables therefore store all RFC3339 timestamp fields as STRING and let
+// curated SQL parse them safely.
+var allowedRawTimestampColumns = map[string]bool{}
+
+func validateSchemaStructure(t *testing.T, schemaFile, prefix string, fields []bqSchemaField) {
 	t.Helper()
 	seen := make(map[string]bool, len(fields))
 	for _, f := range fields {
@@ -205,14 +216,20 @@ func validateSchemaStructure(t *testing.T, prefix string, fields []bqSchemaField
 		if !validBQTypes[f.Type] {
 			t.Errorf("column %q has unsupported BigQuery type %q", path, f.Type)
 		}
+		if f.Type == "TIMESTAMP" && !allowedRawTimestampColumns[schemaFile+":"+path] {
+			t.Errorf("column %q in %s uses TIMESTAMP, which is disallowed in raw schemas (use STRING and parse in curated SQL, or explicitly allowlist)", path, schemaFile)
+		}
 		if !validBQModes[f.Mode] {
 			t.Errorf("column %q has unsupported BigQuery mode %q", path, f.Mode)
+		}
+		if f.Mode == "REQUIRED" {
+			t.Errorf("column %q in %s uses REQUIRED mode; raw ingestion tables must use NULLABLE (or REPEATED for arrays) to avoid load-time rejection", path, schemaFile)
 		}
 		if f.Type == "RECORD" || f.Type == "STRUCT" {
 			if len(f.Fields) == 0 {
 				t.Errorf("RECORD column %q must declare nested fields", path)
 			} else {
-				validateSchemaStructure(t, path, f.Fields)
+				validateSchemaStructure(t, schemaFile, path, f.Fields)
 			}
 		} else if len(f.Fields) > 0 {
 			t.Errorf("non-RECORD column %q must not declare nested fields", path)
@@ -220,7 +237,7 @@ func validateSchemaStructure(t *testing.T, prefix string, fields []bqSchemaField
 	}
 }
 
-func compareFields(t *testing.T, prefix string, want map[string]expectedField, got []bqSchemaField) {
+func compareFields(t *testing.T, schemaFile, prefix string, want map[string]expectedField, got []bqSchemaField) {
 	t.Helper()
 	gotMap := make(map[string]bqSchemaField, len(got))
 	for _, f := range got {
@@ -245,7 +262,7 @@ func compareFields(t *testing.T, prefix string, want map[string]expectedField, g
 			t.Errorf("Go field %q (%s) missing from BigQuery schema", path, ef.goType)
 			continue
 		}
-		checkFieldCompatibility(t, path, ef, col)
+		checkFieldCompatibility(t, schemaFile, path, ef, col)
 	}
 
 	// 2. Every BQ schema column must correspond to a Go field (no stale columns).
@@ -260,7 +277,7 @@ func compareFields(t *testing.T, prefix string, want map[string]expectedField, g
 	}
 }
 
-func checkFieldCompatibility(t *testing.T, path string, ef expectedField, col bqSchemaField) {
+func checkFieldCompatibility(t *testing.T, schemaFile, path string, ef expectedField, col bqSchemaField) {
 	t.Helper()
 	gt := ef.goType
 
@@ -274,7 +291,7 @@ func checkFieldCompatibility(t *testing.T, path string, ef expectedField, col bq
 		if elem.Kind() == reflect.Pointer {
 			elem = elem.Elem()
 		}
-		checkScalarOrRecordType(t, path, elem, col)
+		checkScalarOrRecordType(t, schemaFile, path, elem, col)
 		return
 	}
 
@@ -291,15 +308,18 @@ func checkFieldCompatibility(t *testing.T, path string, ef expectedField, col bq
 		t.Errorf("field %q is nullable/omitempty in Go (%s), want BQ mode NULLABLE, got %s", path, ef.goType, col.Mode)
 	}
 
-	checkScalarOrRecordType(t, path, gt, col)
+	checkScalarOrRecordType(t, schemaFile, path, gt, col)
 }
 
-func checkScalarOrRecordType(t *testing.T, path string, gt reflect.Type, col bqSchemaField) {
+func checkScalarOrRecordType(t *testing.T, schemaFile, path string, gt reflect.Type, col bqSchemaField) {
 	t.Helper()
 	switch gt.Kind() {
 	case reflect.String:
-		if col.Type != "STRING" && col.Type != "TIMESTAMP" {
-			t.Errorf("field %q is Go string, want BQ STRING or TIMESTAMP, got %s", path, col.Type)
+		if col.Type == "TIMESTAMP" && allowedRawTimestampColumns[schemaFile+":"+path] {
+			return
+		}
+		if col.Type != "STRING" {
+			t.Errorf("field %q is Go string, want BQ STRING (or allowlisted TIMESTAMP), got %s", path, col.Type)
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
@@ -321,7 +341,7 @@ func checkScalarOrRecordType(t *testing.T, path string, gt reflect.Type, col bqS
 		}
 		nestedWant := make(map[string]expectedField)
 		collectStructFields(t, gt, nestedWant)
-		compareFields(t, path, nestedWant, col.Fields)
+		compareFields(t, schemaFile, path, nestedWant, col.Fields)
 	default:
 		t.Errorf("field %q has unsupported Go kind %s (%s)", path, gt.Kind(), gt)
 	}
@@ -351,7 +371,7 @@ func TestRawSchemasMatchGoContracts(t *testing.T) {
 	for _, tc := range rawSchemaContracts {
 		t.Run(tc.schemaFile, func(t *testing.T) {
 			fields := loadSchema(t, filepath.Join(dir, tc.schemaFile))
-			validateSchemaStructure(t, "", fields)
+			validateSchemaStructure(t, tc.schemaFile, "", fields)
 
 			if len(tc.goTypes) == 0 {
 				t.Logf("%s: Go contract type not yet on main; structural validation passed (%d columns)", tc.schemaFile, len(fields))
@@ -362,7 +382,7 @@ func TestRawSchemasMatchGoContracts(t *testing.T) {
 			for _, rt := range tc.goTypes {
 				collectStructFields(t, rt, want)
 			}
-			compareFields(t, "", want, fields)
+			compareFields(t, tc.schemaFile, "", want, fields)
 		})
 	}
 }
