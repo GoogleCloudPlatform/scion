@@ -609,9 +609,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 // and waits for the root ticker goroutine, recurring handler goroutines
 // spawned by runRecurringHandlers and UpsertRecurringSingleton (pending jitter
 // and semaphore waits abort immediately without running the handler; handlers
-// already in flight finish), and the launch reaper's dedicated goroutine to
-// exit. Recurring wake fires (ptone/scion#7734) run off the evaluator on
-// detached contexts, and the hub's teardown joins them
+// already in flight finish), in-flight one-shot event fires, and the launch
+// reaper's dedicated goroutine to exit. Recurring wake fires (ptone/scion#7734)
+// run off the evaluator on detached contexts, and the hub's teardown joins them
 // (Server.scheduledDetachedFires). It is safe to call Stop multiple times.
 func (s *Scheduler) Stop() {
 	s.halt()
@@ -793,6 +793,13 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 
 	for _, evt := range events {
 		if evt.FireAt.Before(now) || evt.FireAt.Equal(now) {
+			s.mu.Lock()
+			if s.stopped || ctx.Err() != nil {
+				s.mu.Unlock()
+				break
+			}
+			s.wg.Add(1)
+			s.mu.Unlock()
 			// Expired while Hub was down — execute immediately
 			expiredCount++
 			staleness := now.Sub(evt.FireAt)
@@ -801,8 +808,14 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 				"type", evt.EventType,
 				"scheduledFor", evt.FireAt.UTC().Format(time.RFC3339),
 				"staleness", staleness.Truncate(time.Second).String())
-			go s.fireEvent(ctx, evt, true)
+			go func(e store.ScheduledEvent) {
+				defer s.wg.Done()
+				s.fireEvent(ctx, e, true)
+			}(evt)
 		} else {
+			if s.isStopped(ctx) {
+				break
+			}
 			// Schedule for the future
 			scheduledCount++
 			s.scheduleTimer(ctx, evt)
@@ -823,23 +836,45 @@ func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent)
 		delay = 0
 	}
 
-	timerCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	if s.stopped || ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
 
+	timerCtx, cancel := context.WithCancel(ctx)
+	var st *scheduledTimer
 	timer := time.AfterFunc(delay, func() {
 		defer cancel()
-		s.fireEvent(timerCtx, evt, false)
+
 		s.mu.Lock()
-		delete(s.timers, evt.ID)
+		if s.stopped || timerCtx.Err() != nil {
+			if s.timers[evt.ID] == st {
+				delete(s.timers, evt.ID)
+			}
+			s.mu.Unlock()
+			return
+		}
+		s.wg.Add(1)
+		s.mu.Unlock()
+
+		defer s.wg.Done()
+		s.fireEvent(timerCtx, evt, false)
+
+		s.mu.Lock()
+		if s.timers[evt.ID] == st {
+			delete(s.timers, evt.ID)
+		}
 		s.mu.Unlock()
 	})
 
-	s.mu.Lock()
-	s.timers[evt.ID] = &scheduledTimer{
+	st = &scheduledTimer{
 		ID:     evt.ID,
 		Timer:  timer,
 		FireAt: evt.FireAt,
 		Cancel: cancel,
 	}
+	s.timers[evt.ID] = st
 	s.mu.Unlock()
 }
 
@@ -1064,7 +1099,9 @@ func (s *Scheduler) ScheduleEvent(ctx context.Context, evt store.ScheduledEvent)
 
 	// Schedule in memory using the long-lived server context so the timer
 	// callback is not cancelled when the originating HTTP request completes.
+	s.mu.Lock()
 	timerCtx := s.ctx
+	s.mu.Unlock()
 	if timerCtx == nil {
 		timerCtx = context.Background()
 	}
@@ -1085,7 +1122,9 @@ func (s *Scheduler) ScheduleEventVia(ctx context.Context, evt store.ScheduledEve
 	if err := create(ctx, &evt); err != nil {
 		return err
 	}
+	s.mu.Lock()
 	timerCtx := s.ctx
+	s.mu.Unlock()
 	if timerCtx == nil {
 		timerCtx = context.Background()
 	}
@@ -1141,16 +1180,21 @@ func (s *Scheduler) Status() SchedulerStatus {
 	}
 }
 
-// CancelEvent cancels a pending scheduled event. The in-memory timer is
-// stopped and the database record is marked as cancelled.
+// CancelEvent cancels a pending scheduled event. The database record is marked
+// as cancelled first; the in-memory timer is stopped only if that cancel
+// succeeds, so a failed cancel (including an event already claimed and firing
+// in flight) leaves the timer and any running handler untouched.
 func (s *Scheduler) CancelEvent(ctx context.Context, id string) error {
-	s.StopEventTimer(id)
-
 	if s.store == nil {
 		return fmt.Errorf("scheduler has no store configured")
 	}
 
-	return s.store.CancelScheduledEvent(ctx, id)
+	if err := s.store.CancelScheduledEvent(ctx, id); err != nil {
+		return err
+	}
+
+	s.StopEventTimer(id)
+	return nil
 }
 
 // StopEventTimer stops and forgets the in-memory timer of a scheduled event,
