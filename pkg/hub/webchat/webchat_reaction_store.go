@@ -77,6 +77,20 @@ type MessageReactionStore interface {
 	// ListReactionEvents batch-loads webchat_reaction_event rows keyed by the
 	// reaction history/notice message_id.
 	ListReactionEvents(ctx context.Context, rowIDs []string) (map[string]ReactionEventRecord, error)
+
+	// DeleteMessageReactionsOfConversation deletes reaction state, rev,
+	// reaction-event, and message-recipient rows belonging to conversationKey
+	// (a topic ID or DM key).
+	DeleteMessageReactionsOfConversation(ctx context.Context, conversationKey string) (int64, error)
+
+	// DeleteMessageReactionsOfUser deletes current reaction rows and
+	// reaction-event rows authored by userID (actor_kind = 'user' only),
+	// bumping rev on affected messages.
+	DeleteMessageReactionsOfUser(ctx context.Context, userID string) (int64, error)
+
+	// DeleteMessageReactionsOfProject deletes reaction state, rev,
+	// reaction-event, and message-recipient rows stored under projectID.
+	DeleteMessageReactionsOfProject(ctx context.Context, projectID string) (int64, error)
 }
 
 // MessageReactionStoreFrom returns the reaction store behind a webchat store,
@@ -448,4 +462,188 @@ SELECT message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id
 		_ = rows.Close()
 	}
 	return out, nil
+}
+
+func (s *SqliteWebChatStore) DeleteMessageReactionsOfConversation(ctx context.Context, conversationKey string) (int64, error) {
+	if conversationKey == "" {
+		return 0, fmt.Errorf("webchat store: delete message reactions for conversation: %w", store.ErrInvalidInput)
+	}
+	// Probe optional Ent tables before starting the transaction (INVARIANT U-TX-1).
+	hasMessages := s.hasTable("messages")
+	hasConv := s.hasConversationsTable()
+
+	subquery := `SELECT message_id FROM webchat_message_reaction WHERE conversation_key = ?`
+	subArgs := []any{conversationKey}
+	if hasMessages {
+		subquery += `
+UNION
+SELECT id FROM messages
+ WHERE thread_id = ?
+    OR conversation_id IN (
+        SELECT conversation_id FROM webchat_topic
+         WHERE id = ? AND conversation_id IS NOT NULL AND conversation_id != ''
+    )
+    OR conversation_id IN (
+        SELECT DISTINCT conversation_id FROM webchat_message_reaction
+         WHERE conversation_key = ? AND conversation_id != ''
+    )`
+		subArgs = append(subArgs, conversationKey, conversationKey, conversationKey)
+		if hasConv {
+			subquery += `
+    OR conversation_id IN (
+        SELECT id FROM conversations WHERE external_ref = ?
+    )`
+			subArgs = append(subArgs, conversationKey)
+		}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("webchat store: delete message reactions for conversation begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	var total int64
+	if err := execReactionDeleteCount(ctx, tx, &total, "conversation rev",
+		`WITH target_ids(message_id) AS (`+subquery+`)
+DELETE FROM webchat_message_reaction_rev WHERE message_id IN (SELECT message_id FROM target_ids)`, subArgs...); err != nil {
+		return 0, err
+	}
+	if err := execReactionDeleteCount(ctx, tx, &total, "conversation events",
+		`WITH target_ids(message_id) AS (`+subquery+`)
+DELETE FROM webchat_reaction_event
+ WHERE message_id IN (SELECT message_id FROM target_ids)
+    OR target_message_id IN (SELECT message_id FROM target_ids)`, subArgs...); err != nil {
+		return 0, err
+	}
+	if err := execReactionDeleteCount(ctx, tx, &total, "conversation recipients",
+		`WITH target_ids(message_id) AS (`+subquery+`)
+DELETE FROM webchat_message_recipient WHERE message_id IN (SELECT message_id FROM target_ids)`, subArgs...); err != nil {
+		return 0, err
+	}
+	if err := execReactionDeleteCount(ctx, tx, &total, "conversation reactions",
+		`DELETE FROM webchat_message_reaction WHERE conversation_key = ?`, conversationKey); err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("webchat store: delete message reactions for conversation commit: %w", err)
+	}
+	return total, nil
+}
+
+func (s *SqliteWebChatStore) DeleteMessageReactionsOfUser(ctx context.Context, userID string) (int64, error) {
+	if userID == "" {
+		return 0, fmt.Errorf("webchat store: delete message reactions for user: %w", store.ErrInvalidInput)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("webchat store: delete message reactions for user begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT DISTINCT message_id FROM webchat_message_reaction WHERE actor_kind = 'user' AND actor_id = ?`, userID)
+	if err != nil {
+		return 0, fmt.Errorf("webchat store: list affected messages for user reactions: %w", err)
+	}
+	var affected []string
+	for rows.Next() {
+		var mid string
+		if err := rows.Scan(&mid); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("webchat store: scan affected message for user reactions: %w", err)
+		}
+		affected = append(affected, mid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("webchat store: list affected messages for user reactions rows: %w", err)
+	}
+	_ = rows.Close()
+
+	var total int64
+	if err := execReactionDeleteCount(ctx, tx, &total, "user reactions",
+		`DELETE FROM webchat_message_reaction WHERE actor_kind = 'user' AND actor_id = ?`, userID); err != nil {
+		return 0, err
+	}
+	for _, mid := range affected {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, 1)
+ON CONFLICT (message_id) DO UPDATE SET rev = webchat_message_reaction_rev.rev + 1`, mid); err != nil {
+			return 0, fmt.Errorf("webchat store: bump reaction rev on user delete: %w", err)
+		}
+	}
+	if err := execReactionDeleteCount(ctx, tx, &total, "user events",
+		`DELETE FROM webchat_reaction_event WHERE actor_kind = 'user' AND actor_id = ?`, userID); err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("webchat store: delete message reactions for user commit: %w", err)
+	}
+	return total, nil
+}
+
+func (s *SqliteWebChatStore) DeleteMessageReactionsOfProject(ctx context.Context, projectID string) (int64, error) {
+	if projectID == "" {
+		return 0, fmt.Errorf("webchat store: delete message reactions for project: %w", store.ErrInvalidInput)
+	}
+	// Probe optional Ent tables before starting the transaction (INVARIANT U-TX-1).
+	hasMessages := s.hasTable("messages")
+
+	subquery := `SELECT message_id FROM webchat_message_reaction WHERE project_id = ?`
+	subArgs := []any{projectID}
+	if hasMessages {
+		subquery += `
+UNION
+SELECT id FROM messages WHERE project_id = ?`
+		subArgs = append(subArgs, projectID)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("webchat store: delete message reactions for project begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	var total int64
+	if err := execReactionDeleteCount(ctx, tx, &total, "project rev",
+		`WITH target_ids(message_id) AS (`+subquery+`)
+DELETE FROM webchat_message_reaction_rev WHERE message_id IN (SELECT message_id FROM target_ids)`, subArgs...); err != nil {
+		return 0, err
+	}
+	if err := execReactionDeleteCount(ctx, tx, &total, "project events",
+		`WITH target_ids(message_id) AS (`+subquery+`)
+DELETE FROM webchat_reaction_event
+ WHERE message_id IN (SELECT message_id FROM target_ids)
+    OR target_message_id IN (SELECT message_id FROM target_ids)`, subArgs...); err != nil {
+		return 0, err
+	}
+	if err := execReactionDeleteCount(ctx, tx, &total, "project recipients",
+		`WITH target_ids(message_id) AS (`+subquery+`)
+DELETE FROM webchat_message_recipient WHERE message_id IN (SELECT message_id FROM target_ids)`, subArgs...); err != nil {
+		return 0, err
+	}
+	if err := execReactionDeleteCount(ctx, tx, &total, "project reactions",
+		`DELETE FROM webchat_message_reaction WHERE project_id = ?`, projectID); err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("webchat store: delete message reactions for project commit: %w", err)
+	}
+	return total, nil
+}
+
+func execReactionDeleteCount(ctx context.Context, tx *sql.Tx, total *int64, what, query string, args ...any) error {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("webchat store: delete %s: %w", what, err)
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		*total += n
+	}
+	return nil
 }

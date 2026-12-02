@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 type reactionStoreEnv struct {
@@ -40,7 +41,12 @@ type reactionStoreEnv struct {
 	insertRx       func(t *testing.T, msgID, emoji, kind, actorID, actorRef, convKey, convID, projID string, at time.Time)
 	setRev         func(t *testing.T, msgID string, rev int64)
 	getRev         func(t *testing.T, msgID string) int64
+	hasRev         func(t *testing.T, msgID string) bool
 	insertEv       func(t *testing.T, rowID, eventID, targetID, emoji, op, kind, actorID string)
+	insertRecip    func(t *testing.T, msgID, agentID, via string)
+	countRecip     func(t *testing.T, msgID string) int
+	countRx        func(t *testing.T, msgID string) int
+	countEv        func(t *testing.T, rowID string) int
 	insertMsg      func(t *testing.T, id, projID, convID, msgType, body string, created time.Time)
 	insertDMMsg    func(t *testing.T, id, dmKey, convID, body string, created time.Time)
 	seedDMConv     func(t *testing.T, convID, dmKey string)
@@ -277,6 +283,187 @@ func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), skewDetail.Rev, "GetMessageReactionDetail must read rev before rows so items are at least as new as rev")
 	assert.Len(t, skewDetail.Items, 3)
+
+	testMessageReactionCleanupContract(t, env)
+}
+
+func testMessageReactionCleanupContract(t *testing.T, env reactionStoreEnv) {
+	ctx := context.Background()
+	rs := env.reactions
+	base := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+
+	// Empty ID validation on all three cleanup methods.
+	for _, fn := range []func(context.Context, string) (int64, error){
+		rs.DeleteMessageReactionsOfConversation,
+		rs.DeleteMessageReactionsOfUser,
+		rs.DeleteMessageReactionsOfProject,
+	} {
+		_, err := fn(ctx, "")
+		require.ErrorIs(t, err, store.ErrInvalidInput)
+	}
+
+	// --- #3: DeleteMessageReactionsOfConversation (topic + DM) ---
+	projA := uuid.NewString()
+	convTopicA := uuid.NewString()
+	convTopicB := uuid.NewString()
+	topicA := "topic-cleanup-a"
+	topicB := "topic-cleanup-b"
+	require.NoError(t, env.wcs.CreateTopic(ctx, WebChatTopic{
+		ID: topicA, ProjectID: projA, Name: "Cleanup A", ConversationID: convTopicA, CreatedBy: "u1", CreatedAt: base,
+	}))
+	require.NoError(t, env.wcs.CreateTopic(ctx, WebChatTopic{
+		ID: topicB, ProjectID: projA, Name: "Cleanup B", ConversationID: convTopicB, CreatedBy: "u1", CreatedAt: base,
+	}))
+
+	// Topic A has:
+	//   - msgA1: active reaction + rev + event + recipient
+	//   - msgA2: no active reaction, only rev + event (reactions were removed earlier)
+	//   - msgA3: only webchat_message_recipient (never reacted to)
+	// Topic B has msgB1 with all 4 rows (must remain untouched).
+	msgA1, msgA2, msgA3 := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	evA1, evA2 := uuid.NewString(), uuid.NewString()
+	msgB1, evB1 := uuid.NewString(), uuid.NewString()
+	env.insertMsg(t, msgA1, projA, convTopicA, "chat", "a1", base)
+	env.insertMsg(t, msgA2, projA, convTopicA, "chat", "a2", base.Add(time.Second))
+	env.insertMsg(t, msgA3, projA, convTopicA, "chat", "a3", base.Add(2*time.Second))
+	env.insertMsg(t, evA1, projA, convTopicA, messages.TypeReaction, "reacted", base.Add(3*time.Second))
+	env.insertMsg(t, evA2, projA, convTopicA, messages.TypeReaction, "removed", base.Add(4*time.Second))
+	env.insertMsg(t, msgB1, projA, convTopicB, "chat", "b1", base)
+	env.insertMsg(t, evB1, projA, convTopicB, messages.TypeReaction, "reacted", base.Add(time.Second))
+
+	env.insertRx(t, msgA1, "👍", "user", "u1", "user:u1@test.com", topicA, convTopicA, projA, base)
+	env.setRev(t, msgA1, 1)
+	env.insertEv(t, evA1, evA1, msgA1, "👍", "add", "user", "u1")
+	env.insertRecip(t, msgA1, "agent-1", "primary")
+
+	env.setRev(t, msgA2, 2)
+	env.insertEv(t, evA2, evA2, msgA2, "🚀", "remove", "user", "u1")
+	env.insertRecip(t, msgA3, "agent-2", "mention")
+
+	env.insertRx(t, msgB1, "🎉", "user", "u1", "user:u1@test.com", topicB, convTopicB, projA, base)
+	env.setRev(t, msgB1, 1)
+	env.insertEv(t, evB1, evB1, msgB1, "🎉", "add", "user", "u1")
+	env.insertRecip(t, msgB1, "agent-1", "primary")
+
+	// Soft-delete topicA first (production order), then run cleanup.
+	require.NoError(t, env.wcs.DeleteTopic(ctx, topicA))
+	n, err := rs.DeleteMessageReactionsOfConversation(ctx, topicA)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, n, int64(7), "must delete rx, 2 revs, 2 events, and 2 recipients")
+
+	assert.Equal(t, 0, env.countRx(t, msgA1))
+	assert.False(t, env.hasRev(t, msgA1))
+	assert.False(t, env.hasRev(t, msgA2))
+	assert.Equal(t, 0, env.countEv(t, evA1))
+	assert.Equal(t, 0, env.countEv(t, evA2))
+	assert.Equal(t, 0, env.countRecip(t, msgA1))
+	assert.Equal(t, 0, env.countRecip(t, msgA3))
+
+	// Topic B must be untouched.
+	assert.Equal(t, 1, env.countRx(t, msgB1))
+	assert.True(t, env.hasRev(t, msgB1))
+	assert.Equal(t, 1, env.countEv(t, evB1))
+	assert.Equal(t, 1, env.countRecip(t, msgB1))
+
+	// DM conversation delete: after SoftDeleteDM, cleanup clears DM rows too.
+	dmKey := "dm:user:u1:user:u2"
+	dmConvID := uuid.NewString()
+	env.seedDMConv(t, dmConvID, dmKey)
+	dmMsg := uuid.NewString()
+	dmEv := uuid.NewString()
+	env.insertDMMsg(t, dmMsg, dmKey, dmConvID, "hi dm", base)
+	env.insertRx(t, dmMsg, "👀", "user", "u1", "user:u1@test.com", dmKey, dmConvID, "", base)
+	env.setRev(t, dmMsg, 1)
+	env.insertEv(t, dmEv, dmEv, dmMsg, "👀", "add", "user", "u1")
+	env.insertRecip(t, dmMsg, "agent-dm", "direct")
+	_, err = env.wcs.SoftDeleteDM(ctx, dmKey, dmConvID, nil)
+	require.NoError(t, err)
+	n, err = rs.DeleteMessageReactionsOfConversation(ctx, dmKey)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), n)
+	assert.Equal(t, 0, env.countRx(t, dmMsg))
+	assert.False(t, env.hasRev(t, dmMsg))
+	assert.Equal(t, 0, env.countEv(t, dmEv))
+	assert.Equal(t, 0, env.countRecip(t, dmMsg))
+
+	// --- #4: DeleteMessageReactionsOfUser (actor_kind='user' only) ---
+	sharedActorID := "actor-shared-id"
+	otherUserID := "user-other"
+	uMsg := uuid.NewString()
+	uEvDel := uuid.NewString()
+	uEvAgent := uuid.NewString()
+	uEvOther := uuid.NewString()
+	env.insertMsg(t, uMsg, projA, convTopicB, "chat", "u-msg", base)
+	env.insertRx(t, uMsg, "👍", "user", sharedActorID, "user:del@test.com", topicB, convTopicB, projA, base)
+	env.insertRx(t, uMsg, "👍", "agent", sharedActorID, "agent:same-id", topicB, convTopicB, projA, base.Add(time.Second))
+	env.insertRx(t, uMsg, "🚀", "user", otherUserID, "user:other@test.com", topicB, convTopicB, projA, base.Add(2*time.Second))
+	env.setRev(t, uMsg, 3)
+	env.insertEv(t, uEvDel, uEvDel, uMsg, "👍", "add", "user", sharedActorID)
+	env.insertEv(t, uEvAgent, uEvAgent, uMsg, "👍", "add", "agent", sharedActorID)
+	env.insertEv(t, uEvOther, uEvOther, uMsg, "🚀", "add", "user", otherUserID)
+	env.insertRecip(t, uMsg, "agent-keep", "primary")
+
+	n, err = rs.DeleteMessageReactionsOfUser(ctx, sharedActorID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), n, "only user reaction + user reaction event should be removed")
+	// Agent reaction with same ID and other user's reaction remain.
+	assert.Equal(t, 2, env.countRx(t, uMsg))
+	assert.Equal(t, 0, env.countEv(t, uEvDel))
+	assert.Equal(t, 1, env.countEv(t, uEvAgent), "agent event with same actor_id must survive")
+	assert.Equal(t, 1, env.countEv(t, uEvOther), "other user event must survive")
+	assert.Equal(t, int64(4), env.getRev(t, uMsg), "rev must be preserved and bumped when user reactions are removed")
+	assert.Equal(t, 1, env.countRecip(t, uMsg), "message recipients must not be removed on user delete")
+
+	// --- #5: DeleteMessageReactionsOfProject ---
+	projDel := uuid.NewString()
+	projKeep := uuid.NewString()
+	convDel := uuid.NewString()
+	convKeep := uuid.NewString()
+	pDelMsg1, pDelMsg2 := uuid.NewString(), uuid.NewString()
+	pDelEv1 := uuid.NewString()
+	pKeepMsg, pKeepEv := uuid.NewString(), uuid.NewString()
+	crossDMMsg, crossDMEv := uuid.NewString(), uuid.NewString()
+
+	env.insertMsg(t, pDelMsg1, projDel, convDel, "chat", "del1", base)
+	env.insertMsg(t, pDelMsg2, projDel, convDel, "chat", "del2", base)
+	env.insertRx(t, pDelMsg1, "👍", "user", "u1", "user:u1@test.com", "topic-del", convDel, projDel, base)
+	env.setRev(t, pDelMsg1, 1)
+	env.insertEv(t, pDelEv1, pDelEv1, pDelMsg1, "👍", "add", "user", "u1")
+	env.insertRecip(t, pDelMsg1, "agent-del", "primary")
+	env.insertRecip(t, pDelMsg2, "agent-del2", "mention") // no reaction row, only recipient + messages join
+
+	env.insertMsg(t, pKeepMsg, projKeep, convKeep, "chat", "keep", base)
+	env.insertRx(t, pKeepMsg, "❤️", "user", "u1", "user:u1@test.com", "topic-keep", convKeep, projKeep, base)
+	env.setRev(t, pKeepMsg, 1)
+	env.insertEv(t, pKeepEv, pKeepEv, pKeepMsg, "❤️", "add", "user", "u1")
+	env.insertRecip(t, pKeepMsg, "agent-keep", "primary")
+
+	// Cross-project DM (project_id IS NULL) must not be touched by project delete.
+	env.insertDMMsg(t, crossDMMsg, "dm:user:a:user:b", uuid.NewString(), "cross", base)
+	env.insertRx(t, crossDMMsg, "🎉", "user", "u1", "user:u1@test.com", "dm:user:a:user:b", uuid.NewString(), "", base)
+	env.setRev(t, crossDMMsg, 1)
+	env.insertEv(t, crossDMEv, crossDMEv, crossDMMsg, "🎉", "add", "user", "u1")
+	env.insertRecip(t, crossDMMsg, "agent-cross", "direct")
+
+	n, err = rs.DeleteMessageReactionsOfProject(ctx, projDel)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), n, "must delete rx, rev, event, and both recipients for projDel")
+	assert.Equal(t, 0, env.countRx(t, pDelMsg1))
+	assert.False(t, env.hasRev(t, pDelMsg1))
+	assert.Equal(t, 0, env.countEv(t, pDelEv1))
+	assert.Equal(t, 0, env.countRecip(t, pDelMsg1))
+	assert.Equal(t, 0, env.countRecip(t, pDelMsg2))
+
+	// projKeep and cross-project DM remain untouched.
+	assert.Equal(t, 1, env.countRx(t, pKeepMsg))
+	assert.True(t, env.hasRev(t, pKeepMsg))
+	assert.Equal(t, 1, env.countEv(t, pKeepEv))
+	assert.Equal(t, 1, env.countRecip(t, pKeepMsg))
+
+	assert.Equal(t, 1, env.countRx(t, crossDMMsg))
+	assert.True(t, env.hasRev(t, crossDMMsg))
+	assert.Equal(t, 1, env.countEv(t, crossDMEv))
+	assert.Equal(t, 1, env.countRecip(t, crossDMMsg))
 }
 
 func TestMessageReactionStore_SQLite(t *testing.T) {
@@ -309,10 +496,34 @@ func TestMessageReactionStore_SQLite(t *testing.T) {
 			require.NoError(t, db.QueryRow(`SELECT rev FROM webchat_message_reaction_rev WHERE message_id = ?`, msgID).Scan(&rev))
 			return rev
 		},
+		hasRev: func(t *testing.T, msgID string) bool {
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_message_reaction_rev WHERE message_id = ?`, msgID).Scan(&n))
+			return n > 0
+		},
 		insertEv: func(t *testing.T, rowID, eventID, targetID, emoji, op, kind, actorID string) {
 			_, err := db.Exec(`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 				rowID, eventID, targetID, emoji, op, kind, actorID)
 			require.NoError(t, err)
+		},
+		insertRecip: func(t *testing.T, msgID, agentID, via string) {
+			_, err := db.Exec(`INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES (?, ?, ?)`, msgID, agentID, via)
+			require.NoError(t, err)
+		},
+		countRecip: func(t *testing.T, msgID string) int {
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_message_recipient WHERE message_id = ?`, msgID).Scan(&n))
+			return n
+		},
+		countRx: func(t *testing.T, msgID string) int {
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = ?`, msgID).Scan(&n))
+			return n
+		},
+		countEv: func(t *testing.T, rowID string) int {
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_reaction_event WHERE message_id = ?`, rowID).Scan(&n))
+			return n
 		},
 		insertMsg: func(t *testing.T, id, projID, convID, msgType, body string, created time.Time) {
 			_, err := db.Exec(`INSERT INTO messages (id, project_id, created, channel, conversation_id, type, msg, sender, sender_id, recipient) VALUES (?, ?, ?, 'web', ?, ?, ?, 'user:alice@test.com', 'user-00', 'thread:t')`,
@@ -395,10 +606,34 @@ func TestMessageReactionStore_Postgres(t *testing.T) {
 			require.NoError(t, db.QueryRow(`SELECT rev FROM webchat_message_reaction_rev WHERE message_id = $1`, msgID).Scan(&rev))
 			return rev
 		},
+		hasRev: func(t *testing.T, msgID string) bool {
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_message_reaction_rev WHERE message_id = $1`, msgID).Scan(&n))
+			return n > 0
+		},
 		insertEv: func(t *testing.T, rowID, eventID, targetID, emoji, op, kind, actorID string) {
 			_, err := db.Exec(`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 				rowID, eventID, targetID, emoji, op, kind, actorID)
 			require.NoError(t, err)
+		},
+		insertRecip: func(t *testing.T, msgID, agentID, via string) {
+			_, err := db.Exec(`INSERT INTO webchat_message_recipient (message_id, agent_id, via) VALUES ($1, $2, $3)`, msgID, agentID, via)
+			require.NoError(t, err)
+		},
+		countRecip: func(t *testing.T, msgID string) int {
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_message_recipient WHERE message_id = $1`, msgID).Scan(&n))
+			return n
+		},
+		countRx: func(t *testing.T, msgID string) int {
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_message_reaction WHERE message_id = $1`, msgID).Scan(&n))
+			return n
+		},
+		countEv: func(t *testing.T, rowID string) int {
+			var n int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_reaction_event WHERE message_id = $1`, rowID).Scan(&n))
+			return n
 		},
 		insertMsg: func(t *testing.T, id, projID, convID, msgType, body string, created time.Time) {
 			_, err := db.Exec(`INSERT INTO messages (id, project_id, created, channel, conversation_id, type, msg, sender, sender_id, recipient) VALUES ($1, $2, $3, 'web', $4, $5, $6, 'user:alice@test.com', 'user-00', 'thread:t')`,
