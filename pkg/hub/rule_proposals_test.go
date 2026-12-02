@@ -1348,14 +1348,24 @@ func TestRuleProposals_CanonicalJSONEnforcement(t *testing.T) {
 	_, gerr := f.store.GetTriggerByName(ctx, f.projectID, "poisoned-db")
 	assert.ErrorIs(t, gerr, store.ErrNotFound, "non-canonical stored proposal must never be applied")
 
-	// O-2: deeply nested JSON is rejected before exhausting goroutine stack.
+	// O-2 / I-1: deeply nested JSON is rejected by the depth cap before exhausting
+	// goroutine stack. Pin both the exact boundary (128 accepted, 129 rejected)
+	// and the HTTP 400 error text mentioning "nesting depth".
+	depth128 := []byte(strings.Repeat("[", maxProposalJSONNestingDepth) + "0" + strings.Repeat("]", maxProposalJSONNestingDepth))
+	require.NoError(t, rejectDuplicateJSONKeys(depth128), "nesting depth %d must be accepted", maxProposalJSONNestingDepth)
+	depth129 := []byte(strings.Repeat("[", maxProposalJSONNestingDepth+1) + "0" + strings.Repeat("]", maxProposalJSONNestingDepth+1))
+	errDepth129 := rejectDuplicateJSONKeys(depth129)
+	require.Error(t, errDepth129, "nesting depth %d must be rejected", maxProposalJSONNestingDepth+1)
+	assert.Contains(t, errDepth129.Error(), "nesting depth")
+
 	deepNest := `{"name":"m1-deep","source":{"kind":"webhook","id":"` + epID + `"},` +
-		`"match":{"types":["webhook.received"],"form":` + strings.Repeat("[", 200) + strings.Repeat("]", 200) + `},` +
+		`"match":{"types":["webhook.received"],"form":` + strings.Repeat("[", 200) + `0` + strings.Repeat("]", 200) + `},` +
 		`"actions":[{"type":"message","agentId":"` + f.agentB.ID + `","message":"hi"}]}`
 	deepRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
 		"/api/v1/projects/"+f.projectID+"/triggers", json.RawMessage(deepNest))
 	assert.Equal(t, http.StatusBadRequest, deepRec.Code, "deeply nested JSON must be rejected with 400: %s", deepRec.Body.String())
 	assert.Contains(t, deepRec.Body.String(), ErrCodeValidationError)
+	assert.Contains(t, deepRec.Body.String(), "nesting depth")
 
 	// Positive control: canonical create (with match.form) is accepted (202)
 	// and approved (200).
@@ -1383,7 +1393,7 @@ func TestRuleProposals_CanonicalJSONEnforcement(t *testing.T) {
 // bearerMatrixExclusions and controlCheckExclusions):
 //   - UAT without trigger:create => 403 on list/get/approve/reject/withdraw;
 //   - other-project UAT with trigger:create => 403 on list/get/approve/reject/withdraw;
-//   - project viewer (even with trigger:create UAT) => 403 on list/get/approve/reject;
+//   - project viewer (real session JWT) => 403 on list/get/approve/reject;
 //   - proposer agent and another agent JWT => 403 on approve/reject (proposal stays pending);
 //   - agent JWT without project:read scope => 403 on list/get/withdraw (kills checkAgentReadScope removal);
 //   - agent JWT addressing another project => 403;
@@ -1543,9 +1553,16 @@ func TestRuleProposals_ApproveRejectRefusalMatrix(t *testing.T) {
 		{"proposer_agent", agentProposerFull},
 		{"other_agent", agentOtherFull},
 	} {
-		for _, op := range []string{"approve", "reject"} {
-			rr := doBearer(ag.tok, http.MethodPost, base+"/"+propC+"/"+op, `{}`)
-			assert.Equal(t, http.StatusForbidden, rr.Code, "%s %s: %s", ag.name, op, rr.Body.String())
+		for _, op := range []struct {
+			verb    string
+			wantMsg string
+		}{
+			{"approve", "Agents cannot approve rule proposals"},
+			{"reject", "Agents cannot reject rule proposals"},
+		} {
+			rr := doBearer(ag.tok, http.MethodPost, base+"/"+propC+"/"+op.verb, `{}`)
+			assert.Equal(t, http.StatusForbidden, rr.Code, "%s %s: %s", ag.name, op.verb, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), op.wantMsg, "%s %s must return specific agent refusal message", ag.name, op.verb)
 		}
 		assertStillPending(propC, ag.name)
 	}

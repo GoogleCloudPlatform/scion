@@ -193,14 +193,27 @@ func (s *Server) ruleProposalsEnabled() bool {
 
 func (s *Server) ruleProposalsConfig(ctx context.Context) opsettings.EffectiveRuleProposalsConfig {
 	def := opsettings.DefaultRuleProposalsConfig()
-	if s == nil || s.store == nil {
+	if s == nil {
 		return def
 	}
-	row, err := s.store.GetHubSetting(ctx, opsettings.RuleProposalsSectionName)
-	if err != nil || row == nil || len(bytes.TrimSpace(row.Value)) == 0 {
+	var raw []byte
+	if ops := s.GetOperationalSettings(); ops != nil {
+		ops.mu.RLock()
+		if st, ok := ops.cache[opsettings.RuleProposalsSectionName]; ok && !st.Malformed && len(bytes.TrimSpace(st.Value)) > 0 {
+			raw = append([]byte(nil), st.Value...)
+		}
+		ops.mu.RUnlock()
+	}
+	if len(raw) == 0 && s.store != nil {
+		row, err := s.store.GetHubSetting(ctx, opsettings.RuleProposalsSectionName)
+		if err == nil && row != nil && len(bytes.TrimSpace(row.Value)) > 0 {
+			raw = row.Value
+		}
+	}
+	if len(raw) == 0 {
 		return def
 	}
-	doc, err := opsettings.ParseRuleProposalsDoc(row.Value)
+	doc, err := opsettings.ParseRuleProposalsDoc(raw)
 	if err != nil {
 		slog.WarnContext(ctx, "rule_proposals: invalid operational settings document; falling back to defaults", "error", err)
 		return def
@@ -1641,15 +1654,16 @@ func (s *Server) submitTriggerRuleProposal(
 		// with 409 rather than storing a card-less proposal.
 		if _, parseErr := uuid.Parse(proposerID); parseErr == nil {
 			msg := &store.Message{
-				ID:        api.NewUUID(),
-				ProjectID: projectID,
-				ThreadID:  ruleProposalChatKey(projectID),
-				Sender:    "agent:" + proposerName,
-				SenderID:  proposerID,
-				Recipient: "project:" + projectID,
-				Msg:       intro,
-				Type:      messages.TypeDecisionPrompt,
-				CreatedAt: now,
+				ID:            api.NewUUID(),
+				ProjectID:     projectID,
+				ThreadID:      ruleProposalChatKey(projectID),
+				Sender:        "agent:" + proposerName,
+				SenderID:      proposerID,
+				Recipient:     "project:" + projectID,
+				Msg:           intro,
+				Type:          messages.TypeDecisionPrompt,
+				DispatchState: store.MessageDispatchDispatched,
+				CreatedAt:     now,
 			}
 			res, derr := tx.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 				Message:        msg,
