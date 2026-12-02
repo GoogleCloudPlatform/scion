@@ -4083,8 +4083,13 @@ type ScheduleStore interface {
 	UpdateScheduleStatus(ctx context.Context, id string, status string, reason string) error
 
 	// UpdateScheduleAfterRun updates a schedule after a run completes.
-	// Sets last_run_at, next_run_at, run counters, and error status.
-	UpdateScheduleAfterRun(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, errMsg string) error
+	// Sets last_run_at, next_run_at, run counters, and run status. status is
+	// one of ScheduleRunSuccess, ScheduleRunSkipped, or ScheduleRunError (an
+	// empty status falls back to ScheduleRunError when errMsg != "", else
+	// ScheduleRunSuccess). Only ScheduleRunError increments error_count;
+	// ScheduleRunSkipped records last_run_status="skipped" and last_run_error
+	// without incrementing error_count.
+	UpdateScheduleAfterRun(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error
 
 	// AdvanceScheduleNextRun sets only next_run_at, so a run that takes
 	// longer than an evaluator tick is not selected again as due while it
@@ -4095,12 +4100,15 @@ type ScheduleStore interface {
 
 	// RecordScheduleRun records the outcome of a run whose next_run_at was
 	// already advanced (AdvanceScheduleNextRun): it never changes
-	// next_run_at. The run and error counters always count the run; the
-	// last-run fields (last_run_at, status, error) are written only when
-	// ranAt is later than the stored last_run_at, so a run that finishes
-	// after a newer one does not overwrite the newer outcome.
+	// next_run_at. status is one of ScheduleRunSuccess, ScheduleRunSkipped,
+	// or ScheduleRunError (empty falls back to ScheduleRunError when
+	// errMsg != "", else ScheduleRunSuccess). run_count always counts the run;
+	// error_count increments only for ScheduleRunError. The last-run fields
+	// (last_run_at, status, error) are written only when ranAt is later than
+	// the stored last_run_at, so a run that finishes after a newer one does
+	// not overwrite the newer outcome.
 	// Returns ErrNotFound if the schedule doesn't exist.
-	RecordScheduleRun(ctx context.Context, id string, ranAt time.Time, errMsg string) error
+	RecordScheduleRun(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error
 
 	// DeleteSchedule removes a schedule by ID.
 	// Returns ErrNotFound if the schedule doesn't exist.
