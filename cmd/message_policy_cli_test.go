@@ -775,13 +775,13 @@ func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 		assert.Contains(t, err.Error(), "unknown flag")
 	}
 
-	// 7. Step-less response carrying legacy fields renders no old-format notice or legacy rule text (R-C).
+	// 7. Policy response renders Steps without any legacy rule labels (R-D).
 	legacyOut, err := runMessagePolicyCLI(t, "get", "old-legacy")
 	require.NoError(t, err)
 	assert.NotContains(t, legacyOut, "Old-format policy")
 	assert.NotContains(t, legacyOut, "Violation Rule:")
 	assert.NotContains(t, legacyOut, "System One Rule:")
-	assert.NotContains(t, legacyOut, "message.body.contains('old')")
+	assert.Contains(t, legacyOut, "Steps (1):")
 
 	// 8. Agent mode keeps message-policy.update hidden (only list and get allowed).
 	assert.False(t, agentAllowed["message-policy.update"])
