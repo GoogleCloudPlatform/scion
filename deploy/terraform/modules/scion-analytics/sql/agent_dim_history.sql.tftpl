@@ -1,0 +1,87 @@
+-- Slowly Changing Dimension Type 2 (SCD2) view of agent attributes derived
+-- from curated_lifecycle_events snapshot transitions (contract C7, P8.2c).
+--
+-- One row per (hub_id, agent_id, metadata_revision) with half-open validity
+-- interval [valid_from, valid_to). The current version has valid_to IS NULL
+-- and is_current = TRUE. Ordering follows transition_revision (metadata_revision),
+-- so backward wall-clock event_ts skew across revisions can yield
+-- valid_to < valid_from.
+--
+-- Labels semantics: every row in agent_dim_history comes from a lifecycle
+-- snapshot (metadata IS NOT NULL), where LifecycleMetadata.Labels always
+-- serializes [] for no labels. `labels` is normalized with COALESCE to a
+-- non-NULL ARRAY<STRUCT<key STRING, value STRING>> where [] means "known
+-- empty labels". (When downstream views LEFT JOIN agent_dim_current and no
+-- lifecycle snapshot exists for an agent, `labels` is NULL.)
+--
+-- Cost note: scans curated_lifecycle_events (DAY-partitioned on event_ts,
+-- clustered by project_id, agent_id, transition). Callers filtering by
+-- project_id or agent_id benefit from clustering; full-history SCD2 requires
+-- all snapshots for an agent so partition pruning on event_ts must only be
+-- applied when the caller bounds the full agent lifetime.
+
+WITH snapshot_events AS (
+  SELECT
+    hub_id,
+    agent_id,
+    project_id,
+    COALESCE(metadata_revision, transition_revision) AS metadata_revision,
+    transition_revision,
+    transition,
+    event_id,
+    event_ts,
+    broker_id,
+    incarnation_id,
+    metadata
+  FROM `${project_id}.${dataset_id}.curated_lifecycle_events`
+  WHERE metadata IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY hub_id, agent_id, COALESCE(metadata_revision, transition_revision)
+    ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+  ) = 1
+)
+SELECT
+  hub_id,
+  agent_id,
+  project_id,
+  metadata_revision,
+  transition_revision,
+  transition,
+  event_id,
+  event_ts AS valid_from,
+  LEAD(event_ts) OVER (
+    PARTITION BY hub_id, agent_id
+    ORDER BY metadata_revision ASC, transition_revision ASC, event_ts ASC, event_id ASC
+  ) AS valid_to,
+  LEAD(event_ts) OVER (
+    PARTITION BY hub_id, agent_id
+    ORDER BY metadata_revision ASC, transition_revision ASC, event_ts ASC, event_id ASC
+  ) IS NULL AS is_current,
+  broker_id,
+  incarnation_id,
+  metadata.name AS name,
+  metadata.slug AS slug,
+  metadata.requested_template AS requested_template,
+  metadata.requested_template_id AS requested_template_id,
+  metadata.requested_template_hash AS requested_template_hash,
+  metadata.requested_model AS requested_model,
+  metadata.requested_model_alias AS requested_model_alias,
+  metadata.harness AS harness,
+  metadata.harness_config AS harness_config,
+  metadata.harness_config_revision AS harness_config_revision,
+  metadata.harness_config_source AS harness_config_source,
+  metadata.profile AS profile,
+  metadata.runtime AS runtime,
+  metadata.creator_principal_type AS creator_principal_type,
+  metadata.creator_principal_id AS creator_principal_id,
+  metadata.parent_agent_id AS parent_agent_id,
+  metadata.effective_template AS effective_template,
+  metadata.effective_template_hash AS effective_template_hash,
+  metadata.effective_model AS effective_model,
+  metadata.effective_harness AS effective_harness,
+  metadata.effective_broker_build AS effective_broker_build,
+  COALESCE(
+    metadata.labels,
+    ARRAY<STRUCT<key STRING, value STRING>>[]
+  ) AS labels
+FROM snapshot_events

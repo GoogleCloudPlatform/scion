@@ -1,0 +1,44 @@
+-- Latest agent attribute snapshot per (hub_id, agent_id) from
+-- agent_dim_history (contract C7, P8.2c; locked decision
+-- synth-bq-label-default = final-labels).
+--
+-- Labels semantics: `labels` is always a non-NULL ARRAY<STRUCT<key STRING,
+-- value STRING>> ([] means the agent's latest snapshot had zero labels).
+-- Callers that LEFT JOIN agent_dim_current observe NULL when no lifecycle
+-- snapshot has been ingested for an agent yet.
+
+SELECT
+  hub_id,
+  agent_id,
+  project_id,
+  metadata_revision,
+  transition_revision,
+  transition,
+  event_id,
+  valid_from,
+  broker_id,
+  incarnation_id,
+  name,
+  slug,
+  requested_template,
+  requested_template_id,
+  requested_template_hash,
+  requested_model,
+  requested_model_alias,
+  harness,
+  harness_config,
+  harness_config_revision,
+  harness_config_source,
+  profile,
+  runtime,
+  creator_principal_type,
+  creator_principal_id,
+  parent_agent_id,
+  effective_template,
+  effective_template_hash,
+  effective_model,
+  effective_harness,
+  effective_broker_build,
+  labels
+FROM `${project_id}.${dataset_id}.agent_dim_history`
+WHERE is_current

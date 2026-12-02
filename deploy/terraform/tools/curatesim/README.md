@@ -21,7 +21,16 @@ requires installing `zetasql==0.1.5` in a temporary Python virtualenv.
 python3 -m venv /tmp/zetasql-venv
 /tmp/zetasql-venv/bin/pip install -q "zetasql==0.1.5"
 /tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/curatesim.py
+/tmp/zetasql-venv/bin/python deploy/terraform/tools/curatesim/viewsim.py
 ```
+
+`viewsim.py` uses the same pinned `zetasql==0.1.5` virtualenv to parse, analyze,
+execute, differentially test (500 seeded randomized `pkg/lifecycleevents.Observer`
+sequences against the Go reference oracle), and mutation-probe the P8.2c
+analytical views (`usage_source_precedence_effective`, `run_aliases`,
+`agent_dim_history`, `agent_dim_current`, `agent_runs`, `usage_rows`,
+`usage_best`, `usage_reconciliation`, `usage_by_run`, `usage_by_task`) and
+`seed_usage_source_precedence.sql.tftpl`.
 
 ## What Is Analyzed vs. Executed vs. Simulated
 

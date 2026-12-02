@@ -1,0 +1,198 @@
+-- Per-run lifecycle timing summary derived from curated_lifecycle_events and
+-- run_aliases (contract C4, C7, P8.2c; r3 R1 + R2).
+--
+-- Grain: one row per (hub_id, agent_id, run_id) where `run_id` is the
+-- transitively canonicalized launch_id via `run_aliases`. Events without a
+-- verified launch_id are excluded rather than inferred by adjacency.
+--
+-- Segment-pairing semantics (verified by Go reference oracle + >=500-sequence
+-- randomized differential test against pkg/lifecycleevents.Observer):
+--   1. Closure candidates come from pkg/lifecycleevents.RunClosureRules():
+--        transition IN ('stopped', 'halted', 'launch_failed')
+--        OR (transition = 'deleted' AND segment_metadata_revision IS NOT NULL)
+--   2. Within each canonical (hub_id, agent_id, run_id) ordered by
+--      (transition_revision ASC, event_ts ASC, event_id ASC), every `started`
+--      opens a segment when no segment is open, and the first subsequent
+--      closure candidate closes that open segment. Closure candidates emitted
+--      while no segment is open (e.g. a pre-start launch_failed timeout before
+--      a late start) NEVER close a segment (preventing pre-start closures from
+--      producing stopped_at < started_at; if wall-clock event_ts skews backward
+--      relative to transition_revision, duration_sec is clamped to >= 0 while
+--      started_at/stopped_at preserve raw event_ts).
+--   3. For runs with >= 1 `started` segment:
+--        - started_at       = MIN(seg_start) (first segment start)
+--        - has_open_segment = TRUE if the final segment has no closure yet
+--        - stopped_at       = NULL if has_open_segment else MAX(seg_stop)
+--        - duration_sec     = NULL if has_open_segment else SUM(seg_duration)
+--        - stop_kind / end_reason = from the final closed segment (NULL if open)
+--   4. For runs with zero `started` events (e.g. create_failed):
+--        - started_at = NULL, duration_sec = NULL, has_open_segment = FALSE
+--        - stopped_at / stop_kind / end_reason = earliest closure candidate in
+--          (transition_revision ASC, event_ts ASC, event_id ASC) order.
+--
+-- Known limits:
+--   - Cyclic adoption chains (e.g. A -> B -> A with both hops emitted) terminate
+--     safely in run_aliases via visited-set protection, but do not collapse to a
+--     single canonical run row (no spend is lost or doubled).
+--   - Attribution-untrusted closures that omit launch_id followed by a restart
+--     reusing the exact same run_id can pair the earlier start with the later
+--     closure across the unseen gap.
+--
+-- task_completed_at (contract C4 / Q6): first `activity_changed` event with
+-- `activity = 'completed'` within the canonical run, or NULL if never observed.
+
+WITH resolved AS (
+  SELECT
+    e.hub_id,
+    e.agent_id,
+    COALESCE(ra.canonical_run_id, e.launch_id) AS run_id,
+    e.project_id,
+    e.broker_id,
+    e.transition,
+    e.transition_revision,
+    e.event_id,
+    e.event_ts,
+    e.activity,
+    e.stop_kind,
+    e.end_reason,
+    (
+      e.transition IN ('stopped', 'halted', 'launch_failed')
+      OR (e.transition = 'deleted' AND e.segment_metadata_revision IS NOT NULL)
+    ) AS is_closure_candidate
+  FROM `${project_id}.${dataset_id}.curated_lifecycle_events` AS e
+  LEFT JOIN `${project_id}.${dataset_id}.run_aliases` AS ra
+    ON ra.hub_id = e.hub_id
+    AND ra.agent_id = e.agent_id
+    AND ra.raw_run_id = e.launch_id
+  WHERE e.launch_id IS NOT NULL
+    AND e.launch_id != ''
+),
+run_base AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
+    ARRAY_AGG(project_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
+    ARRAY_AGG(broker_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS broker_id,
+    MIN(IF(transition = 'activity_changed' AND activity = 'completed', event_ts, NULL)) AS task_completed_at,
+    ARRAY_AGG(
+      IF(is_closure_candidate, event_ts, NULL)
+      IGNORE NULLS
+      ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+      LIMIT 1
+    )[SAFE_OFFSET(0)] AS first_unopened_closure_at,
+    ARRAY_AGG(
+      IF(is_closure_candidate, stop_kind, NULL)
+      IGNORE NULLS
+      ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+      LIMIT 1
+    )[SAFE_OFFSET(0)] AS first_unopened_stop_kind,
+    ARRAY_AGG(
+      IF(is_closure_candidate, end_reason, NULL)
+      IGNORE NULLS
+      ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+      LIMIT 1
+    )[SAFE_OFFSET(0)] AS first_unopened_end_reason,
+    MIN(event_ts) AS first_event_ts,
+    MAX(event_ts) AS last_event_ts
+  FROM resolved
+  GROUP BY hub_id, agent_id, run_id
+),
+sc_stream AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
+    transition_revision,
+    event_ts,
+    event_id,
+    (transition = 'started') AS is_start,
+    stop_kind,
+    end_reason,
+    LAG(transition = 'started') OVER (
+      PARTITION BY hub_id, agent_id, run_id
+      ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+    ) AS prev_is_start
+  FROM resolved
+  WHERE transition = 'started'
+    OR is_closure_candidate
+),
+paired_edges AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
+    transition_revision,
+    event_ts,
+    event_id,
+    is_start,
+    stop_kind,
+    end_reason,
+    SUM(IF(is_start, 1, 0)) OVER (
+      PARTITION BY hub_id, agent_id, run_id
+      ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+      ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) AS seg_idx
+  FROM sc_stream
+  WHERE (is_start AND (prev_is_start IS NULL OR NOT prev_is_start))
+    OR ((NOT is_start) AND prev_is_start = TRUE)
+),
+segments AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
+    seg_idx,
+    MIN(IF(is_start, event_ts, NULL)) AS seg_start,
+    MAX(IF(NOT is_start, event_ts, NULL)) AS seg_stop,
+    ARRAY_AGG(IF(NOT is_start, stop_kind, NULL) IGNORE NULLS LIMIT 1)[SAFE_OFFSET(0)] AS seg_stop_kind,
+    ARRAY_AGG(IF(NOT is_start, end_reason, NULL) IGNORE NULLS LIMIT 1)[SAFE_OFFSET(0)] AS seg_end_reason
+  FROM paired_edges
+  GROUP BY hub_id, agent_id, run_id, seg_idx
+),
+seg_summary AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
+    MIN(seg_start) AS started_at,
+    LOGICAL_OR(seg_stop IS NULL) AS has_open_segment,
+    IF(LOGICAL_OR(seg_stop IS NULL), NULL, MAX(seg_stop)) AS stopped_at,
+    IF(
+      LOGICAL_OR(seg_stop IS NULL),
+      NULL,
+      SUM(GREATEST(0, TIMESTAMP_DIFF(seg_stop, seg_start, SECOND)))
+    ) AS duration_sec,
+    IF(
+      LOGICAL_OR(seg_stop IS NULL),
+      NULL,
+      ARRAY_AGG(seg_stop_kind ORDER BY seg_idx DESC LIMIT 1)[SAFE_OFFSET(0)]
+    ) AS stop_kind,
+    IF(
+      LOGICAL_OR(seg_stop IS NULL),
+      NULL,
+      ARRAY_AGG(seg_end_reason ORDER BY seg_idx DESC LIMIT 1)[SAFE_OFFSET(0)]
+    ) AS end_reason
+  FROM segments
+  GROUP BY hub_id, agent_id, run_id
+)
+SELECT
+  b.hub_id,
+  b.agent_id,
+  b.run_id,
+  b.project_id,
+  b.broker_id,
+  s.started_at,
+  IF(s.started_at IS NOT NULL, s.stopped_at, b.first_unopened_closure_at) AS stopped_at,
+  s.duration_sec,
+  COALESCE(s.has_open_segment, FALSE) AS has_open_segment,
+  b.task_completed_at,
+  IF(s.started_at IS NOT NULL, s.stop_kind, b.first_unopened_stop_kind) AS stop_kind,
+  IF(s.started_at IS NOT NULL, s.end_reason, b.first_unopened_end_reason) AS end_reason,
+  b.first_event_ts,
+  b.last_event_ts
+FROM run_base AS b
+LEFT JOIN seg_summary AS s
+  ON s.hub_id = b.hub_id
+  AND s.agent_id = b.agent_id
+  AND s.run_id = b.run_id
