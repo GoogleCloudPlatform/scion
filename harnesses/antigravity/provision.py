@@ -817,8 +817,15 @@ def _prestage_onboarding(
             elif workspace not in trusted_workspaces:
                 trusted_workspaces.append(workspace)
                 changed = True
-    if auth_method == "api-key" and settings.get("modelProvider") != "gemini":
-        settings["modelProvider"] = "gemini"
+    if auth_method == "api-key":
+        if settings.get("modelProvider") != "gemini":
+            settings["modelProvider"] = "gemini"
+            changed = True
+    elif settings.get("modelProvider") == "gemini":
+        # Idempotent reprovision: if the auth mode switched away from api-key
+        # (e.g. to vertex-ai / ADC), drop the stale api-key modelProvider so
+        # AGY does not keep routing to generativelanguage.googleapis.com.
+        del settings["modelProvider"]
         changed = True
     if changed:
         scion_harness.atomic_write_json(settings_path, settings)
