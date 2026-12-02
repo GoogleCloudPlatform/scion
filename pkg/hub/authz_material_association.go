@@ -134,7 +134,7 @@ func (a *AuthzService) materialAssociationFact(ctx context.Context, h *hubDelive
 		return false, "delivery credential is bound to a different agent"
 	}
 	agent := h.evidenceAgent
-	if agent.ID != h.agentID {
+	if agent.ID != h.agentID || h.evidence.ID() != h.agentID {
 		return false, "delivery credential is bound to a different agent"
 	}
 	item := resource.DeliveryItem()
