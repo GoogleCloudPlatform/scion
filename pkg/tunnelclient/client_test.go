@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -556,6 +557,37 @@ func TestDrainChangedIdentityExits3(t *testing.T) {
 	}
 	if dials, _ := h.counts(); dials != 1 {
 		t.Fatalf("dials %d: the changed identity must never dial", dials)
+	}
+}
+
+// When the hub reports a credential kind (e.g. "uat" for a local "token"),
+// reresolve compares the hub-reported kind so a fresh dial with the same
+// identity succeeds rather than falsely failing as a changed identity.
+func TestDrainSameHubReportedCredentialKindSucceeds(t *testing.T) {
+	h := newFakeHub(t)
+	h.set(func() {
+		h.users["pat1"] = "u1"
+		h.users["pat2"] = "u1"
+		var n atomic.Int32
+		h.handle = func(c rpcCall) *conduitv1.RpcResponse {
+			if n.Add(1) == 1 {
+				return bareDrain()
+			}
+			return openTunnelResp(c, echo)
+		}
+	})
+	rest := newFakeREST()
+	rest.users["pat1"] = User{ID: "u1", CredentialKind: "uat", CredentialScope: "project:proj-1"}
+	rest.users["pat2"] = User{ID: "u1", CredentialKind: "uat", CredentialScope: "project:proj-1"}
+	cred1 := Credential{Token: "pat1", Kind: CredentialToken}
+	cred2 := Credential{Token: "pat2", Kind: CredentialToken}
+
+	var out syncBuffer
+	if err := Run(runCtx(t), testConfig(h, rest, credSeq(cred1, cred2)), stdioReq(strings.NewReader("ok"), &out)); err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+	if out.String() != "ok" {
+		t.Fatalf("out = %q, want ok", out.String())
 	}
 }
 

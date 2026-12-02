@@ -209,6 +209,12 @@ func TestAuthMe(t *testing.T) {
 	if resp.PrincipalKind != "user" {
 		t.Errorf("expected principalKind %q, got %q", "user", resp.PrincipalKind)
 	}
+	if resp.CredentialKind != string(CredentialKindInteractive) {
+		t.Errorf("expected credentialKind %q, got %q", CredentialKindInteractive, resp.CredentialKind)
+	}
+	if resp.CredentialScope != string(BoundaryKindHub) {
+		t.Errorf("expected credentialScope %q, got %q", BoundaryKindHub, resp.CredentialScope)
+	}
 }
 
 func TestAuthMe_PrincipalKind_DevAndAgent(t *testing.T) {
@@ -230,6 +236,12 @@ func TestAuthMe_PrincipalKind_DevAndAgent(t *testing.T) {
 		}
 		if resp.PrincipalKind != "dev" {
 			t.Errorf("expected principalKind %q, got %q", "dev", resp.PrincipalKind)
+		}
+		if resp.CredentialKind != string(CredentialKindDev) {
+			t.Errorf("expected credentialKind %q, got %q", CredentialKindDev, resp.CredentialKind)
+		}
+		if resp.CredentialScope != string(BoundaryKindHub) {
+			t.Errorf("expected credentialScope %q, got %q", BoundaryKindHub, resp.CredentialScope)
 		}
 	})
 
@@ -283,6 +295,120 @@ func TestAuthMe_PrincipalKind_DevAndAgent(t *testing.T) {
 		}
 		if resp.PrincipalKind != "agent" {
 			t.Errorf("expected principalKind %q, got %q", "agent", resp.PrincipalKind)
+		}
+		if resp.CredentialKind != string(CredentialKindAgentJWT) {
+			t.Errorf("expected credentialKind %q, got %q", CredentialKindAgentJWT, resp.CredentialKind)
+		}
+		if wantScope := "project:" + proj.ID; resp.CredentialScope != wantScope {
+			t.Errorf("expected credentialScope %q, got %q", wantScope, resp.CredentialScope)
+		}
+	})
+}
+
+func TestAuthMe_CredentialKindAndScope_PersonalAccessTokens(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	user := &store.User{
+		ID:          tid("user_pat_authme"),
+		Email:       "pat-me@example.com",
+		DisplayName: "PAT Me",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Created:     time.Now(),
+	}
+	if err := s.CreateUser(ctx, user); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	proj := &store.Project{
+		ID:   tid("proj_pat_authme"),
+		Name: "PAT AuthMe Project",
+		Slug: "pat-authme-project",
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	createTestUserWithProjectRole(t, s, user.ID, user.Email, proj.ID, store.ProjectRoleOwner)
+
+	t.Run("project_scoped_pat", func(t *testing.T) {
+		rawToken, tokRow, err := srv.uatService.CreateTokenWithParams(rs4MintContext(user.ID), CreateTokenParams{
+			UserID:   user.ID,
+			Name:     "proj-pat",
+			Boundary: TokenBoundary{Kind: BoundaryKindProject, ProjectID: proj.ID},
+			Scopes:   []string{"agent:read"},
+		})
+		if err != nil {
+			t.Fatalf("CreateTokenWithParams: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		req.Header.Set("Authorization", "Bearer "+rawToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		for _, forbidden := range []string{rawToken, tokRow.KeyHash, tokRow.ID} {
+			if forbidden != "" && strings.Contains(body, forbidden) {
+				t.Errorf("response body leaked sensitive token material %q", forbidden)
+			}
+		}
+
+		var resp UserResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.ID != user.ID || resp.Email != user.Email || resp.PrincipalKind != "user" {
+			t.Errorf("unexpected user fields: %+v", resp)
+		}
+		if resp.CredentialKind != string(CredentialKindUAT) {
+			t.Errorf("expected credentialKind %q, got %q", CredentialKindUAT, resp.CredentialKind)
+		}
+		if wantScope := "project:" + proj.ID; resp.CredentialScope != wantScope {
+			t.Errorf("expected credentialScope %q, got %q", wantScope, resp.CredentialScope)
+		}
+	})
+
+	t.Run("hub_scoped_pat", func(t *testing.T) {
+		rawToken, tokRow, err := srv.uatService.CreateTokenWithParams(rs4MintContext(user.ID), CreateTokenParams{
+			UserID:   user.ID,
+			Name:     "hub-pat",
+			Boundary: hubBoundary(),
+			Scopes:   []string{"agent:read"},
+		})
+		if err != nil {
+			t.Fatalf("CreateTokenWithParams: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		req.Header.Set("Authorization", "Bearer "+rawToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		for _, forbidden := range []string{rawToken, tokRow.KeyHash, tokRow.ID} {
+			if forbidden != "" && strings.Contains(body, forbidden) {
+				t.Errorf("response body leaked sensitive token material %q", forbidden)
+			}
+		}
+
+		var resp UserResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.ID != user.ID || resp.Email != user.Email || resp.PrincipalKind != "user" {
+			t.Errorf("unexpected user fields: %+v", resp)
+		}
+		if resp.CredentialKind != string(CredentialKindUAT) {
+			t.Errorf("expected credentialKind %q, got %q", CredentialKindUAT, resp.CredentialKind)
+		}
+		if resp.CredentialScope != string(BoundaryKindHub) {
+			t.Errorf("expected credentialScope %q, got %q", BoundaryKindHub, resp.CredentialScope)
 		}
 	})
 }

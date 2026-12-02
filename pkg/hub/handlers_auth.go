@@ -61,6 +61,12 @@ type UserResponse struct {
 
 	// Preferences is populated only by handleAuthMe, from a live store read.
 	Preferences *store.UserPreferences `json:"preferences,omitempty"`
+
+	// CredentialKind and CredentialScope are populated only by handleAuthMe,
+	// describing the presenting credential as seen by the hub. They never
+	// carry secret material, token hashes, or token IDs.
+	CredentialKind  string `json:"credentialKind,omitempty"`
+	CredentialScope string `json:"credentialScope,omitempty"`
 }
 
 // AuthTokenRequest is the request body for /api/v1/auth/token.
@@ -817,18 +823,22 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		Unauthorized(w)
 		return
 	}
-	if _, ok := selfReadCredential(r.Context(), identity, "user.self.profile"); !ok {
+	token, ok := selfReadCredential(r.Context(), identity, "user.self.profile")
+	if !ok {
 		refuseSelfReadCredential(w, r, identity, "user")
 		return
 	}
+	credKind, credScope := authMeCredentialMeta(r.Context(), identity, token)
 	// Check for agent identity first — agent tokens don't implement UserIdentity
 	// but should still be recognized as authenticated callers.
 	if agentIdent := GetAgentIdentityFromContext(r.Context()); agentIdent != nil {
 		writeJSON(w, http.StatusOK, UserResponse{
-			ID:            agentIdent.ID(),
-			DisplayName:   "agent:" + agentIdent.ID(),
-			Role:          "agent",
-			PrincipalKind: identity.Type(),
+			ID:              agentIdent.ID(),
+			DisplayName:     "agent:" + agentIdent.ID(),
+			Role:            "agent",
+			PrincipalKind:   identity.Type(),
+			CredentialKind:  credKind,
+			CredentialScope: credScope,
 		})
 		return
 	}
@@ -840,14 +850,44 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, UserResponse{
-		ID:            user.ID(),
-		Email:         user.Email(),
-		DisplayName:   user.DisplayName(),
-		Role:          user.Role(),
-		ViewAsMember:  authUserViewAsMember(user),
-		PrincipalKind: identity.Type(),
-		Preferences:   loadUserPreferences(r.Context(), s.store, user.ID()),
+		ID:              user.ID(),
+		Email:           user.Email(),
+		DisplayName:     user.DisplayName(),
+		Role:            user.Role(),
+		ViewAsMember:    authUserViewAsMember(user),
+		PrincipalKind:   identity.Type(),
+		Preferences:     loadUserPreferences(r.Context(), s.store, user.ID()),
+		CredentialKind:  credKind,
+		CredentialScope: credScope,
 	})
+}
+
+// authMeCredentialMeta derives the non-secret credential kind and scope for
+// GET /api/v1/auth/me from the authenticated request context and identity.
+func authMeCredentialMeta(ctx context.Context, identity Identity, token *ScopedUserIdentity) (kind, scope string) {
+	credKind := requestCredentialKind(ctx, identity)
+	kind = string(credKind)
+	switch credKind {
+	case CredentialKindInteractive, CredentialKindDev:
+		scope = string(BoundaryKindHub)
+	case CredentialKindUAT:
+		if token != nil {
+			b := token.Boundary()
+			if b.Valid() {
+				switch b.Kind {
+				case BoundaryKindHub:
+					scope = string(BoundaryKindHub)
+				case BoundaryKindProject:
+					scope = string(BoundaryKindProject) + ":" + b.ProjectID
+				}
+			}
+		}
+	case CredentialKindAgentJWT:
+		if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil && agentIdent.ProjectID() != "" {
+			scope = string(BoundaryKindProject) + ":" + agentIdent.ProjectID()
+		}
+	}
+	return kind, scope
 }
 
 // AdminStatusResponse is the response for GET /api/v1/auth/admin-status.

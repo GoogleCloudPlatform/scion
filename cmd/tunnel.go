@@ -175,7 +175,12 @@ func (h *tunnelHub) Whoami(ctx context.Context, cred tunnelclient.Credential) (t
 	if err != nil {
 		return tunnelclient.User{}, tunnelHTTPError(err)
 	}
-	return tunnelclient.User{ID: u.ID, Email: u.Email}, nil
+	return tunnelclient.User{
+		ID:              u.ID,
+		Email:           u.Email,
+		CredentialKind:  u.CredentialKind,
+		CredentialScope: u.CredentialScope,
+	}, nil
 }
 
 // ResolveAgent implements tunnelclient.Hub: the project by slug (or id),

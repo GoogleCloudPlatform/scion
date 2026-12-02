@@ -353,6 +353,85 @@ func TestRunPublishesRecordWithoutSecret(t *testing.T) {
 	}
 }
 
+// A running tunnel prefers the hub's reported credential kind and scope
+// from Whoami when present, and falls back to the local credential kind
+// and ScopeReporter (never deriving scope from the secret) when absent.
+func TestRunPrefersHubCredentialKindAndScope(t *testing.T) {
+	cases := []struct {
+		name     string
+		cred     Credential
+		hubUser  User
+		wantID   Identity
+		secretIn string
+	}{
+		{
+			name:     "pat_hub_reports_project_scope",
+			cred:     Credential{Token: "scion_pat_secret_1234", Kind: CredentialToken},
+			hubUser:  User{ID: "u1", CredentialKind: "uat", CredentialScope: "project:proj-1"},
+			wantID:   Identity{Kind: "uat", Subject: "u1", Scope: "project:proj-1"},
+			secretIn: "scion_pat_secret_1234",
+		},
+		{
+			name:     "pat_hub_reports_hub_scope",
+			cred:     Credential{Token: "scion_pat_secret_5678", Kind: CredentialToken},
+			hubUser:  User{ID: "u1", CredentialKind: "uat", CredentialScope: "hub"},
+			wantID:   Identity{Kind: "uat", Subject: "u1", Scope: "hub"},
+			secretIn: "scion_pat_secret_5678",
+		},
+		{
+			name:     "pat_older_hub_omits_fields_falls_back_to_unknown",
+			cred:     Credential{Token: "scion_pat_secret_9012", Kind: CredentialToken},
+			hubUser:  User{ID: "u1"},
+			wantID:   Identity{Kind: CredentialToken, Subject: "u1", Scope: ScopeUnknown},
+			secretIn: "scion_pat_secret_9012",
+		},
+		{
+			name:     "interactive_hub_reports_kind_and_scope",
+			cred:     Credential{Token: "oauth-secret-1111", Kind: CredentialOAuth},
+			hubUser:  User{ID: "u2", CredentialKind: "interactive", CredentialScope: "hub"},
+			wantID:   Identity{Kind: "interactive", Subject: "u2", Scope: "hub"},
+			secretIn: "oauth-secret-1111",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHub(t)
+			h.set(func() { h.users[tc.cred.Token] = tc.hubUser.ID })
+			rest := newFakeREST()
+			rest.users[tc.cred.Token] = tc.hubUser
+			st := testStore(t)
+			cfg := testConfig(h, rest, credSeq(tc.cred))
+			cfg.State = st
+
+			addr, cancel, done := listen(t, cfg, Request{Agent: "a1", Project: "proj", Port: 8080})
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roundTrip(t, conn, "hi")
+
+			recs, err := st.List()
+			if err != nil || len(recs) != 1 {
+				t.Fatalf("List = %+v, %v", recs, err)
+			}
+			if recs[0].Credential != tc.wantID {
+				t.Fatalf("record credential = %+v, want %+v", recs[0].Credential, tc.wantID)
+			}
+			out, _ := json.Marshal(MergeStatus(recs, ""))
+			if strings.Contains(string(out), tc.secretIn) {
+				t.Fatal("status output holds the secret")
+			}
+
+			_ = conn.Close()
+			cancel()
+			if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run = %v", err)
+			}
+		})
+	}
+}
+
 // List never prunes the lock of a live process, even before its first
 // record is written, and ignores writers' dot-prefixed temporary files.
 func TestFileStoreListCannotPruneHeldLock(t *testing.T) {
