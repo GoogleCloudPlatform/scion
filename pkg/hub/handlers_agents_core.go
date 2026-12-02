@@ -28,6 +28,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -471,11 +472,78 @@ func readBoundedCreateAgentRequest(
 		return false
 	}
 
-	if err := json.NewDecoder(bytes.NewReader(buf.Bytes())).Decode(dst); err != nil {
+	bodyBytes, err := normalizeCreateAgentThinkingLevel(buf.Bytes())
+	if err != nil {
+		BadRequest(w, err.Error())
+		return false
+	}
+
+	if err := json.NewDecoder(bytes.NewReader(bodyBytes)).Decode(dst); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
 		return false
 	}
 	return true
+}
+
+// findJSONObjectKey locates target in m, preferring an exact match and falling
+// back to a case-insensitive match (matching encoding/json struct decoding).
+func findJSONObjectKey(m map[string]json.RawMessage, target string) (string, bool) {
+	if _, ok := m[target]; ok {
+		return target, true
+	}
+	for k := range m {
+		if strings.EqualFold(k, target) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+// normalizeCreateAgentThinkingLevel rewrites a string config.thinking_level
+// shorthand ("low", "medium", "high", "max", case-insensitive) into its
+// integer value before decoding CreateAgentRequest (ptone/scion#3461).
+// Non-string values (integers, null, etc.) are left untouched so existing
+// decoding and 0-100 range checks behave identically.
+func normalizeCreateAgentThinkingLevel(raw []byte) ([]byte, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return raw, nil
+	}
+	cfgKey, ok := findJSONObjectKey(top, "config")
+	if !ok {
+		return raw, nil
+	}
+	cfgTrimmed := bytes.TrimSpace(top[cfgKey])
+	if len(cfgTrimmed) == 0 || cfgTrimmed[0] != '{' {
+		return raw, nil
+	}
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal(cfgTrimmed, &cfg); err != nil || cfg == nil {
+		return raw, nil
+	}
+	tlKey, ok := findJSONObjectKey(cfg, "thinking_level")
+	if !ok {
+		return raw, nil
+	}
+	tlTrimmed := bytes.TrimSpace(cfg[tlKey])
+	if len(tlTrimmed) == 0 || tlTrimmed[0] != '"' {
+		return raw, nil
+	}
+	var rawName string
+	if err := json.Unmarshal(tlTrimmed, &rawName); err != nil {
+		return raw, nil
+	}
+	level, ok := api.ParseThinkingLevelName(rawName)
+	if !ok {
+		return nil, fmt.Errorf("invalid thinking_level %q: must be an integer from %d to %d or one of %s", rawName, api.ThinkingLevelMin, api.ThinkingLevelMax, api.ThinkingLevelAcceptedNames)
+	}
+	cfg[tlKey] = json.RawMessage(strconv.Itoa(level))
+	rewrittenCfg, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	top[cfgKey] = rewrittenCfg
+	return json.Marshal(top)
 }
 
 // readBoundedAgentJSON caps r.Body with http.MaxBytesReader and decodes JSON
