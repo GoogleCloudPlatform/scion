@@ -1705,8 +1705,8 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		// d.readyWanted is false (MessageBuffer.Close flushes, interrupts),
 		// so pass --no-ready-wait.
 		noReadyWait := !probe.isVerifyHook()
-		res, ok, definitiveUnavailable, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
-		if ok {
+		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
+		if execStatus == deliverExecOK {
 			switch res.Outcome {
 			case tmuxdeliver.OutcomeDelivered:
 				for _, fn := range d.onOutcome {
@@ -1749,7 +1749,7 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				}
 			}
 		}
-		if definitiveUnavailable {
+		if execStatus == deliverExecUnavailable {
 			// The cached capability no longer matches the running container
 			// (e.g. an older image restarted under a reused ContainerID).
 			// Evict the stale entry and re-probe once so delivery heals
@@ -1770,6 +1770,14 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 					return nil
 				}
 			}
+		} else if execStatus == deliverExecPreStart && probe.isVerifyHook() {
+			// Provably pre-start failure (ctx already done before exec or
+			// container not running / restarting): `sciontool deliver` never
+			// started, so no paste could have occurred. Hold as not_ready so
+			// redrive can deliver once the container/harness is ready.
+			slog.Warn("sciontool deliver failed before start on verify=hook; holding not_ready",
+				"container_id", agent.ContainerID, "error", toolErr)
+			return &finalDeliveryError{Err: fmt.Errorf("harness delivery exec did not start (%w): %w: %v", ErrHarnessNotReady, ErrAwaitingSession, toolErr)}
 		} else if probe.isVerifyHook() {
 			// Ambiguous failure after `sciontool deliver` started (ctx
 			// cancellation, exec stream failure, non-zero exit, or unparsable

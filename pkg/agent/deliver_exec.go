@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
 // ErrHarnessNotReady is wrapped alongside ErrAwaitingSession when in-container
@@ -270,12 +271,74 @@ func computeDeliverExecDeadline(ctx context.Context, isInterrupt bool) time.Dura
 	return 0
 }
 
+// deliverExecStatus classifies the outcome of a `sciontool deliver` exec call.
+type deliverExecStatus int
+
+const (
+	deliverExecOK deliverExecStatus = iota
+	deliverExecFailed
+	deliverExecUnavailable
+	deliverExecPreStart
+)
+
+func isRunningAgentInfo(a api.AgentInfo) bool {
+	if strings.EqualFold(a.Phase, string(state.PhaseRunning)) {
+		return true
+	}
+	status := strings.ToLower(strings.TrimSpace(a.ContainerStatus))
+	return status == "running" ||
+		strings.HasPrefix(status, "up ") ||
+		status == "up" ||
+		status == "condition_succeeded"
+}
+
+// checkContainerRunningBeforeExec verifies via a bounded Runtime.List call
+// BEFORE execRunner.Run is invoked that containerID is still running. If the
+// container is absent or not running (e.g. exited, stopped, restarting,
+// pending, succeeded), it returns a non-nil error so deliverViaSciontool skips
+// execRunner.Run and reports deliverExecPreStart (provably pre-start). If
+// Runtime.List fails with a non-not-found error while ctx is still live, it
+// returns nil so delivery proceeds fail-closed (any subsequent exec failure
+// stays unconfirmed rather than falsely holding not_ready).
+func (m *AgentManager) checkContainerRunningBeforeExec(ctx context.Context, containerID string) error {
+	if containerID == "" || m.Runtime == nil {
+		return nil
+	}
+	lctx, cancel := context.WithTimeout(ctx, deliverCapsProbeTimeout)
+	defer cancel()
+	agents, err := m.Runtime.List(lctx, nil)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if errors.Is(err, runtime.ErrContainerNotFound) {
+			return err
+		}
+		return nil
+	}
+	for _, a := range agents {
+		if a.ContainerID == containerID {
+			if isRunningAgentInfo(a) {
+				return nil
+			}
+			return fmt.Errorf("container %s is not running (status: %s)", containerID, a.ContainerStatus)
+		}
+	}
+	return fmt.Errorf("container %s %w", containerID, runtime.ErrContainerNotFound)
+}
+
 // deliverViaSciontool runs `sciontool deliver` inside containerID in a single
 // exec, passing req.Text on stdin and parsing the single JSON Result line on
-// stdout. When ok is false, definitiveUnavailable reports whether the error
-// definitively indicates `sciontool deliver` is absent (unknown command / 127)
-// so the caller can evict a stale capabilities entry and re-probe.
-func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, bool, bool, error) {
+// stdout. The returned deliverExecStatus distinguishes:
+//   - deliverExecOK: valid JSON Result parsed from stdout;
+//   - deliverExecUnavailable: definitive absence of `sciontool deliver`
+//     (unknown command / 127), so the caller can evict stale caps and re-probe;
+//   - deliverExecPreStart: failure provably occurred before `execRunner.Run`
+//     was invoked (ctx already done, or pre-run container-state check showed
+//     the container is absent / not running / restarting);
+//   - deliverExecFailed: any error once `execRunner.Run` has been called, or
+//     unparseable stdout (never text-classified as pre-start).
+func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, deliverExecStatus, error) {
 	argv := []string{"sciontool", "deliver"}
 	for _, id := range messageIDs {
 		if id != "" {
@@ -298,19 +361,36 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 		argv = append(argv, "--deadline", budget.String())
 	}
 
+	if err := ctx.Err(); err != nil {
+		slog.Warn("sciontool deliver skipped because context is already done",
+			"container_id", containerID, "error", err)
+		return tmuxdeliver.Result{}, deliverExecPreStart, err
+	}
+
+	if preErr := m.checkContainerRunningBeforeExec(ctx, containerID); preErr != nil {
+		slog.Warn("sciontool deliver skipped because container is not running",
+			"container_id", containerID, "error", preErr)
+		return tmuxdeliver.Result{}, deliverExecPreStart, preErr
+	}
+
 	out, err := m.execRunner(containerID).Run(ctx, argv, strings.NewReader(req.Text))
 	if err != nil {
+		if isDefinitiveDeliverUnavailable(out, err) {
+			slog.Warn("sciontool deliver exited non-zero",
+				"container_id", containerID, "error", err)
+			return tmuxdeliver.Result{}, deliverExecUnavailable, err
+		}
 		slog.Warn("sciontool deliver exited non-zero",
 			"container_id", containerID, "error", err)
-		return tmuxdeliver.Result{}, false, isDefinitiveDeliverUnavailable(out, err), err
+		return tmuxdeliver.Result{}, deliverExecFailed, err
 	}
 	res, ok := parseDeliverResult(out)
 	if !ok {
 		slog.Warn("sciontool deliver returned unparseable output",
 			"container_id", containerID, "output", strings.TrimSpace(out))
-		return tmuxdeliver.Result{}, false, false, fmt.Errorf("invalid sciontool deliver output")
+		return tmuxdeliver.Result{}, deliverExecFailed, fmt.Errorf("invalid sciontool deliver output")
 	}
-	return res, true, false, nil
+	return res, deliverExecOK, nil
 }
 
 func parseDeliverResult(out string) (tmuxdeliver.Result, bool) {
