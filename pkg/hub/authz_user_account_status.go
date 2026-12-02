@@ -41,7 +41,11 @@ import (
 //     resolveFireUser).
 //
 // For the checks listed above, checkUserAccount is the one implementation
-// of the rule: none of them reads the account status itself.
+// of the rule: none of them reads the account status itself. Callers that
+// already hold a *store.User row (for example inside a transaction or after
+// loading the row to inspect other fields) call userAccountActive instead of
+// comparing user.Status inline, which delegates to the same
+// activeUserPredicate.
 //
 // The rule: an existing users row with status active passes. A missing row
 // denies a local user (user, dev); a federated user with no row passes
@@ -158,4 +162,16 @@ func accountRefusalReason(r accountRefusal) string {
 // development user.
 func devUserPrincipal() PrincipalContext {
 	return PrincipalContext{Kind: PrincipalKindDev, ID: DevUserID}
+}
+
+// userAccountActive reports whether an already-loaded users row satisfies
+// activeUserPredicate (the shared account-status rule). A nil row returns
+// false. Use this when the caller already holds a *store.User row (for
+// example inside a transaction or after loading the row to inspect other
+// fields); use checkUserAccount when looking up the row by principal ID.
+func userAccountActive(user *store.User) bool {
+	if user == nil {
+		return false
+	}
+	return activeUserPredicate(PrincipalContext{Kind: PrincipalKindUser, ID: user.ID}, user, nil) == nil
 }

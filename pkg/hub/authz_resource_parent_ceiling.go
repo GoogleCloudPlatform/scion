@@ -381,7 +381,7 @@ func (a *AuthzService) parentCeilingSourceIdentity(ctx context.Context, row stor
 		if user == nil {
 			return nil, DenyCauseCeilingOrphaned, "recorded source does not exist"
 		}
-		if user.Status != store.UserStatusActive {
+		if !userAccountActive(user) {
 			return nil, DenyCauseCeilingOrphaned, reasonPrincipalInactive
 		}
 		return NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "sa_parent_ceiling"), "", ""
@@ -1166,7 +1166,7 @@ func (a *AuthzService) userSecretChainVerdict(ctx context.Context, principal Age
 		secretParentStep(explain, "source_not_live", "terminal user does not exist")
 		return chain.deny(DenyCauseCeilingOrphaned, "recorded source does not exist")
 	}
-	if user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		secretParentStep(explain, "source_not_live", "terminal user is not active")
 		return chain.deny(DenyCauseCeilingOrphaned, reasonPrincipalInactive)
 	}

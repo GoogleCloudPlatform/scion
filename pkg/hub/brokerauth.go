@@ -1673,11 +1673,9 @@ func (svc *BrokerAuthService) resolveOnBehalfOf(ctx context.Context, r *http.Req
 		return nil, http.StatusForbidden, fmt.Errorf("on-behalf-of principal not found")
 	}
 
-	// C2b containment: fail closed on any non-active status. The original
-	// check compared against the string literal "suspended"; this version
-	// uses the store constant and inverts the test so that any future
-	// non-active status (e.g. "invited", "deactivated") also fails closed.
-	if user.Status != store.UserStatusActive {
+	// C2b containment: fail closed on any non-active status via the shared
+	// account-status rule so any future non-active status also fails closed.
+	if !userAccountActive(user) {
 		return nil, http.StatusForbidden, fmt.Errorf("on-behalf-of principal is not active (status: %s)", user.Status)
 	}
 	if emailResolvedPrincipalRefused(identifier, user) {

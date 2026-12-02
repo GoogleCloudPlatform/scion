@@ -820,6 +820,8 @@ func (s *Server) loadSourceAuthorIdentity(w http.ResponseWriter, ctx context.Con
 		writeErrorFromErr(w, err, "")
 		return nil, false
 	}
+	// Kept inline rather than userAccountActive: empty status is intentionally
+	// treated as active here for legacy/partial user records.
 	if (u.Status != "" && u.Status != store.UserStatusActive) || (u.ExpiresAt != nil && !u.ExpiresAt.After(time.Now())) {
 		writeError(w, http.StatusForbidden, ErrCodeSourceAuthorNotAllowed,
 			"source message author is not allowed to answer in this conversation", nil)

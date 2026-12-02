@@ -252,7 +252,7 @@ func (r *agentAuthorityResolver) resolve(ctx context.Context, agent *store.Agent
 	root, err := r.a.walkProvenanceChain(ctx, agent, true, r, &trace)
 	switch {
 	case err == nil:
-		if root.RootUser.Status == store.UserStatusActive {
+		if userAccountActive(root.RootUser) {
 			if trace.unrecorded {
 				return api.AgentAuthority{State: api.AgentAuthorityUnrecorded}, nil
 			}

@@ -481,7 +481,7 @@ func (a *AuthzService) hubDeliveryDelegatorLiveness(ctx context.Context, delegat
 		if err != nil {
 			return hdDelegatorLive, "", err
 		}
-		if u.Status != store.UserStatusActive {
+		if !userAccountActive(u) {
 			return hdDelegatorInactive, u.Status, nil
 		}
 		return hdDelegatorLive, "", nil
@@ -809,7 +809,7 @@ func (a *AuthzService) hubDeliverySourceHolds(ctx context.Context, h *hubDeliver
 	if err != nil {
 		return false, "delivery source check failed (fail-closed): " + err.Error()
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		return false, fmt.Sprintf("delivery source user %s is %s", owner, u.Status)
 	}
 	return true, ""

@@ -605,7 +605,7 @@ func (a *AuthzService) relationshipSourceActive(ctx context.Context, ownerID str
 	}
 	user, err := a.store.GetUser(ctx, ownerID)
 	if err == nil && user != nil {
-		if user.Status != store.UserStatusActive {
+		if !userAccountActive(user) {
 			return false, "sharing source owner is not active", nil
 		}
 		return true, "", nil
@@ -631,7 +631,7 @@ func (a *AuthzService) relationshipSourceActive(ctx context.Context, ownerID str
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return false, "sharing source owner agent's root user is not active", err
 	}
-	if err != nil || root == nil || root.Status != store.UserStatusActive {
+	if err != nil || !userAccountActive(root) {
 		return false, "sharing source owner agent's root user is not active", nil
 	}
 	return true, "", nil

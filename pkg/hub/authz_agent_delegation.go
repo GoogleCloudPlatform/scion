@@ -187,7 +187,7 @@ func (a *AuthzService) delegatedChainCode(ctx context.Context, st *delegatedRequ
 	if st.issuer == nil || st.issuer.ID != g.IssuerUserID {
 		return agentDelegationCodeIssuerInvalid
 	}
-	if st.issuer.Status != store.UserStatusActive {
+	if !userAccountActive(st.issuer) {
 		return agentDelegationCodeIssuerSuspended
 	}
 	if h.ReservedIdentity(st.issuer.Email) {

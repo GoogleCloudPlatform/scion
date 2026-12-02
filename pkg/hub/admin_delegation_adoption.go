@@ -149,7 +149,7 @@ func (s *Server) recheckDelegationAdoptionAdmin(ctx context.Context, tx store.St
 	if err != nil {
 		return err
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		return errAdoptionPermissionLost
 	}
 	if s.testAdminPolicyRefusesUser(ctx, u.ID, "admin_delegation_adoption.go:recheckDelegationAdoptionAdmin") {

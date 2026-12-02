@@ -255,7 +255,7 @@ func (s *Server) handleCreateAgentDelegation(w http.ResponseWriter, r *http.Requ
 		InternalError(w)
 		return
 	}
-	if issuerRow.Status != store.UserStatusActive {
+	if !userAccountActive(issuerRow) {
 		refuse(http.StatusForbidden, errCodeCredentialNotAdmitted, "agent delegation requires an active user", nil)
 		return
 	}
@@ -653,7 +653,7 @@ func (s *Server) handleExchangeAgentDelegation(w http.ResponseWriter, r *http.Re
 		return
 	}
 	// 9. Issuer state. A reserved platform identity denies and revokes.
-	if issuerRow.Status != store.UserStatusActive {
+	if !userAccountActive(issuerRow) {
 		refuseWithReason(http.StatusForbidden, errCodeIssuerInvalid, agentDelegationCodeIssuerSuspended, "the grant issuer is not valid")
 		return
 	}
