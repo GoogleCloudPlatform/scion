@@ -227,8 +227,8 @@ type JiraProjectLinkMutation struct {
 	// RequiredScope, when non-empty on JiraLinkMutationAssign, is re-checked
 	// against the FOR UPDATE-locked target ASA row's granted_scopes inside the
 	// transaction (returning ErrJiraAccessLevelNotAllowed if missing, rev5-O4).
-	RequiredScope string
-	ExpectedUpdated  time.Time
+	RequiredScope   string
+	ExpectedUpdated time.Time
 
 	// Per-row proof fields (JiraLinkMutationVerify and optional on JiraLinkMutationAssign):
 	// ProofServiceAccountID is the ASA that executed BindingProofs; defaults to
