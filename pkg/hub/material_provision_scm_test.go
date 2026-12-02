@@ -380,7 +380,7 @@ func TestSCMSkillProvider_OldBrokerRefusalAllDispatchOps(t *testing.T) {
 	})
 }
 
-func setSCMMultiProviderExperiment(t *testing.T, srv *Server, on bool) {
+func setP5SCMMultiProviderExperiment(t *testing.T, srv *Server, on bool) {
 	t.Helper()
 	defs := experiments.Default().Active()
 	active := make([]experiments.Definition, 0, len(defs))
@@ -446,7 +446,7 @@ func TestInjectedSkills_MultiProviderGatedOnExperiment(t *testing.T) {
 	}
 
 	// Experiment OFF: all four endpoints must refuse all 7 URIs with 422 and exact base message.
-	setSCMMultiProviderExperiment(t, srv, false)
+	setP5SCMMultiProviderExperiment(t, srv, false)
 	for _, tc := range cases {
 		t.Run("off/project_post/"+tc.uri, func(t *testing.T) {
 			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/projects/"+project.ID+"/injected-skills", api.SkillInjectionEntry{
@@ -487,7 +487,7 @@ func TestInjectedSkills_MultiProviderGatedOnExperiment(t *testing.T) {
 	}
 
 	// Experiment ON: all four endpoints accept all 7 URIs and store normalized URIs.
-	setSCMMultiProviderExperiment(t, srv, true)
+	setP5SCMMultiProviderExperiment(t, srv, true)
 	for _, tc := range cases {
 		t.Run("on/project_post/"+tc.uri, func(t *testing.T) {
 			clr := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+project.ID+"/injected-skills", map[string]any{
