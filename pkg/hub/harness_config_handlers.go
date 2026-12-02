@@ -1199,8 +1199,9 @@ func (s *Server) handleHarnessConfigCheckImage(w http.ResponseWriter, r *http.Re
 // bare local name and longImage as a registry-qualified name; either may be
 // empty. It returns false when no source can be asked.
 func (s *Server) localImagePresent(ctx context.Context, shortImage, longImage string) bool {
+	brokerClient := s.getBrokerClient()
 	var nodeBound []*store.RuntimeBroker
-	if s.brokerClient != nil {
+	if brokerClient != nil {
 		brokerResult, err := s.store.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{}, store.ListOptions{Limit: 100})
 		if err != nil {
 			slog.Warn("image check: failed to list brokers", "error", err)
@@ -1244,7 +1245,7 @@ func (s *Server) localImagePresent(ctx context.Context, shortImage, longImage st
 			defer wg.Done()
 			brokerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
-			imgResp, err := s.brokerClient.ImageStatus(brokerCtx, broker.ID, broker.Endpoint, shortImage, longImage)
+			imgResp, err := brokerClient.ImageStatus(brokerCtx, broker.ID, broker.Endpoint, shortImage, longImage)
 			if err != nil || imgResp == nil {
 				return
 			}
@@ -1737,7 +1738,8 @@ func (s *Server) handleHarnessConfigImageStatus(w http.ResponseWriter, r *http.R
 
 	registryStatus := s.checkRegistryImage(ctx, longImage)
 
-	if s.brokerClient == nil {
+	brokerClient := s.getBrokerClient()
+	if brokerClient == nil {
 		if mgr := s.getImageManager(); mgr != nil {
 			entry := s.buildLocalImageEntry(ctx, mgr, shortImage, longImage, registryStatus)
 			writeJSON(w, http.StatusOK, AggregatedImageStatusResponse{
@@ -1802,7 +1804,7 @@ func (s *Server) handleHarnessConfigImageStatus(w http.ResponseWriter, r *http.R
 			brokerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 
-			imgResp, err := s.brokerClient.ImageStatus(brokerCtx, b.ID, b.Endpoint, shortImage, longImage)
+			imgResp, err := brokerClient.ImageStatus(brokerCtx, b.ID, b.Endpoint, shortImage, longImage)
 			if err != nil {
 				var unsupported *BrokerUnsupportedError
 				if errors.As(err, &unsupported) {
@@ -1917,7 +1919,8 @@ func (s *Server) handleHarnessConfigDeleteLocalImage(w http.ResponseWriter, r *h
 
 	brokerID := r.URL.Query().Get("broker_id")
 	if brokerID != "" {
-		if s.brokerClient == nil {
+		brokerClient := s.getBrokerClient()
+		if brokerClient == nil {
 			writeError(w, http.StatusServiceUnavailable, "no_broker_client", "Broker routing not available", nil)
 			return
 		}
@@ -1938,7 +1941,7 @@ func (s *Server) handleHarnessConfigDeleteLocalImage(w http.ResponseWriter, r *h
 			writeError(w, http.StatusBadRequest, "invalid_broker", "Image operations are only supported on node-bound brokers", nil)
 			return
 		}
-		if err := s.brokerClient.DeleteImage(ctx, broker.ID, broker.Endpoint, image); err != nil {
+		if err := brokerClient.DeleteImage(ctx, broker.ID, broker.Endpoint, image); err != nil {
 			writeError(w, http.StatusInternalServerError, "remove_failed", fmt.Sprintf("Failed to remove image on broker %s: %v", broker.Name, err), nil)
 			return
 		}
@@ -1991,7 +1994,8 @@ func (s *Server) handleHarnessConfigPullImage(w http.ResponseWriter, r *http.Req
 
 	brokerID := r.URL.Query().Get("broker_id")
 	if brokerID != "" {
-		if s.brokerClient == nil {
+		brokerClient := s.getBrokerClient()
+		if brokerClient == nil {
 			writeError(w, http.StatusServiceUnavailable, "no_broker_client", "Broker routing not available", nil)
 			return
 		}
@@ -2012,7 +2016,7 @@ func (s *Server) handleHarnessConfigPullImage(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusBadRequest, "invalid_broker", "Image operations are only supported on node-bound brokers", nil)
 			return
 		}
-		if err := s.brokerClient.PullImage(ctx, broker.ID, broker.Endpoint, pullImage); err != nil {
+		if err := brokerClient.PullImage(ctx, broker.ID, broker.Endpoint, pullImage); err != nil {
 			writeError(w, http.StatusInternalServerError, "pull_failed", fmt.Sprintf("Failed to pull image on broker %s: %v", broker.Name, err), nil)
 			return
 		}
