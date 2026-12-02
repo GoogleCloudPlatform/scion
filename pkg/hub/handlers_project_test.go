@@ -2245,6 +2245,51 @@ func TestCloneSharedWorkspaceProject_IgnoreRuleFailure_CleansUpWithoutPath(t *te
 	assert.True(t, os.IsNotExist(statErr), "workspace directory should be cleaned up when the ignore rule cannot be set up")
 }
 
+func TestCloneSharedWorkspaceProject_InitProjectFailure_CleansUpWithoutPath(t *testing.T) {
+	srv, _ := testServer(t)
+
+	// Make .scion/project-id a directory in the source repository so
+	// config.InitProject fails when reading the project-id file.
+	sourceDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(sourceDir, ".scion", "project-id"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(sourceDir, ".scion", "project-id", "keep"), []byte("block\n"), 0644))
+	for _, args := range [][]string{
+		{"init"},
+		{"config", "user.email", "test@test.com"},
+		{"config", "user.name", "Test"},
+		{"add", ".scion/project-id/keep"},
+		{"commit", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = sourceDir
+		require.NoError(t, cmd.Run(), "git %v", args)
+	}
+
+	allowLocalCloneFixture(t, sourceDir)
+
+	project := &store.Project{
+		ID:        "project-clone-init-fail",
+		Name:      "Clone Init Fail",
+		Slug:      "clone-init-fail-" + api.NewUUID()[:8],
+		GitRemote: "local/test/init-fail",
+		Labels: map[string]string{
+			store.LabelWorkspaceMode:   store.WorkspaceModeShared,
+			"scion.dev/clone-url":      sourceDir,
+			"scion.dev/default-branch": "master",
+		},
+	}
+	workspacePath, err := localProjectPath(project.Slug)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(workspacePath) })
+
+	err = srv.cloneSharedWorkspaceProject(context.Background(), project)
+	require.Error(t, err)
+	assert.Equal(t, "shared workspace clone failed: could not initialize .scion project", err.Error())
+	assert.NotContains(t, err.Error(), workspacePath, "the error reaches API responses and must not name the host path")
+	_, statErr := os.Stat(workspacePath)
+	assert.True(t, os.IsNotExist(statErr), "workspace directory should be cleaned up when .scion init fails")
+}
+
 func TestCloneSharedWorkspaceProject_Failure_CleansUp(t *testing.T) {
 	srv, _ := testServer(t)
 
@@ -2289,6 +2334,62 @@ func TestCreateProject_SharedWorkspace_CloneFailure_RollsBackProject(t *testing.
 	}, store.ListOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, result.Items, "project record should be rolled back on clone failure")
+}
+
+func TestCreateProject_SharedWorkspace_InitProjectFailure_RollsBackProject(t *testing.T) {
+	srv, st := testServer(t)
+
+	// Make .scion/project-id a directory in the source repository so
+	// config.InitProject fails during the shared-workspace clone.
+	sourceDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(sourceDir, ".scion", "project-id"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(sourceDir, ".scion", "project-id", "keep"), []byte("block\n"), 0644))
+	for _, args := range [][]string{
+		{"init"},
+		{"config", "user.email", "test@test.com"},
+		{"config", "user.name", "Test"},
+		{"add", ".scion/project-id/keep"},
+		{"commit", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = sourceDir
+		require.NoError(t, cmd.Run(), "git %v", args)
+	}
+
+	allowLocalCloneFixture(t, sourceDir)
+
+	slug := "init-fail-" + api.NewUUID()[:8]
+	workspacePath, err := localProjectPath(slug)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(workspacePath) })
+
+	body := CreateProjectRequest{
+		Name:          "Init Fail Project",
+		Slug:          slug,
+		GitRemote:     "github.com/test/init-fail",
+		WorkspaceMode: "shared",
+		Labels: map[string]string{
+			"scion.dev/clone-url":      sourceDir,
+			"scion.dev/default-branch": "master",
+		},
+	}
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects", body)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code,
+		"shared workspace project creation should fail when .scion init fails (got %d): %s", rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "shared workspace clone failed: could not initialize .scion project")
+	assert.NotContains(t, rec.Body.String(), workspacePath, "API error must not leak host workspace path")
+
+	// Verify no project record was left behind
+	result, err := st.ListProjects(context.Background(), store.ProjectFilter{
+		Name: "Init Fail Project",
+	}, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, result.Items, "project record should be rolled back when .scion init fails")
+
+	// Verify no workspace directory was left behind
+	_, statErr := os.Stat(workspacePath)
+	assert.True(t, os.IsNotExist(statErr), "workspace directory should be cleaned up when .scion init fails")
 }
 
 func TestResolveCloneToken_NoCredentials(t *testing.T) {
