@@ -2,8 +2,12 @@ package gen
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +154,9 @@ func TestGenerate_SyntheticFixture(t *testing.T) {
 	}
 	if _, ok := byKey[rowKey{"gpt-image-1", "default", 0}]; ok {
 		t.Error("image model gpt-image-1 should be excluded")
+	}
+	if _, ok := byKey[rowKey{"gpt-4o-realtime-preview", "default", 0}]; ok {
+		t.Error("realtime model gpt-4o-realtime-preview should be excluded")
 	}
 
 	// 5. xAI grok, Meta muse, and Antigravity effort aliases.
@@ -423,6 +430,375 @@ func TestGenerate_DroppedTierClosedWhileWholeModelStaysOpen(t *testing.T) {
 	if !bytes.Equal(bytesB1, bytesB2) {
 		t.Fatal("idempotent re-run after tier drop produced different bytes")
 	}
+}
+
+func TestGenerate_ReAddedTierAndNewTierStartAtTransition(t *testing.T) {
+	// (a) Drop -> re-add priority tier across 3 generations + (b) add 200k tier
+	// on an existing model in gen 2 (must NOT backdate to 1970).
+	gen1JSON := []byte(`{
+		"claude-opus-4-6": {
+			"litellm_provider": "anthropic",
+			"mode": "chat",
+			"input_cost_per_token": 3e-06,
+			"output_cost_per_token": 1.5e-05,
+			"input_cost_per_token_priority": 5e-06,
+			"output_cost_per_token_priority": 2.5e-05
+		}
+	}`)
+	gen2JSON := []byte(`{
+		"claude-opus-4-6": {
+			"litellm_provider": "anthropic",
+			"mode": "chat",
+			"input_cost_per_token": 3e-06,
+			"output_cost_per_token": 1.5e-05,
+			"input_cost_per_token_above_200k_tokens": 6e-06,
+			"output_cost_per_token_above_200k_tokens": 2.25e-05
+		}
+	}`)
+	gen3JSON := []byte(`{
+		"claude-opus-4-6": {
+			"litellm_provider": "anthropic",
+			"mode": "chat",
+			"input_cost_per_token": 3e-06,
+			"output_cost_per_token": 1.5e-05,
+			"input_cost_per_token_above_200k_tokens": 6e-06,
+			"output_cost_per_token_above_200k_tokens": 2.25e-05,
+			"input_cost_per_token_priority": 5.5e-06,
+			"output_cost_per_token_priority": 2.75e-05
+		}
+	}`)
+
+	c1, err := Generate(gen1JSON, Options{
+		CommitSHA:   "1111111111111111111111111111111111111111",
+		RetrievedAt: "2026-12-01",
+	})
+	if err != nil {
+		t.Fatalf("Generate gen1: %v", err)
+	}
+	c2, err := Generate(gen2JSON, Options{
+		CommitSHA:   "2222222222222222222222222222222222222222",
+		RetrievedAt: "2026-12-05",
+		Previous:    c1,
+	})
+	if err != nil {
+		t.Fatalf("Generate gen2: %v", err)
+	}
+	c3, err := Generate(gen3JSON, Options{
+		CommitSHA:   "3333333333333333333333333333333333333333",
+		RetrievedAt: "2026-12-10",
+		Previous:    c2,
+	})
+	if err != nil {
+		t.Fatalf("Generate gen3 (re-added priority tier): %v", err)
+	}
+
+	res, err := pricing.NewResolver(c3)
+	if err != nil {
+		t.Fatalf("NewResolver(c3): %v", err)
+	}
+
+	d1 := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	d2 := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	ctx300k := int64(300_000)
+
+	// (a) Inside the drop->re-add gap (2026-12-07): priority returns not_found.
+	inGap := res.Lookup(pricing.LookupRequest{
+		Model:       "claude-opus-4-6",
+		ServiceTier: pricing.ServiceTierPriority,
+		At:          time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
+	})
+	if inGap.Status != pricing.LookupStatusNotFound {
+		t.Fatalf("priority inside gap = %+v, want not_found", inGap)
+	}
+	// At D2: re-added priority row starts at D2 with new rate 5.5.
+	reAdded := res.Lookup(pricing.LookupRequest{
+		Model:       "claude-opus-4-6",
+		ServiceTier: pricing.ServiceTierPriority,
+		At:          d2,
+	})
+	if reAdded.Status != pricing.LookupStatusMatched || reAdded.Row.InputPer1M != "5.5" || reAdded.Row.EffectiveFrom != "2026-12-10T00:00:00Z" {
+		t.Fatalf("re-added priority at D2 = %+v, want input=5.5 effective_from=2026-12-10T00:00:00Z", reAdded)
+	}
+
+	// (b) New 200k tier added in gen2 starts at D1 (NOT 1970):
+	// Before D1, 300k context matches base row (3); at D1, matches 200k tier (6).
+	beforeD1 := res.Lookup(pricing.LookupRequest{
+		Model:             "claude-opus-4-6",
+		ContextInputTotal: &ctx300k,
+		At:                d1.Add(-time.Second),
+	})
+	if beforeD1.Status != pricing.LookupStatusMatched || beforeD1.Row.InputPer1M != "3" || beforeD1.Row.ContextTierThresholdTokens != 0 {
+		t.Fatalf("300k before D1 = %+v, want base tier input=3", beforeD1)
+	}
+	atD1 := res.Lookup(pricing.LookupRequest{
+		Model:             "claude-opus-4-6",
+		ContextInputTotal: &ctx300k,
+		At:                d1,
+	})
+	if atD1.Status != pricing.LookupStatusMatched || atD1.Row.InputPer1M != "6" || atD1.Row.ContextTierThresholdTokens != 200000 {
+		t.Fatalf("300k at D1 = %+v, want 200k tier input=6", atD1)
+	}
+}
+
+// TestGenerate_MergePiecewiseEqualityProperty enforces the piecewise-equality
+// invariant over randomized multi-snapshot sequences:
+//
+// Over every snapshot k's validity window [D_k, D_{k+1}), lookups against the
+// merged catalog equal lookups against the standalone catalog of snapshot k,
+// with the sole documented exception that a model absent entirely from snapshot
+// k stays open with its last known snapshot's prices until it reappears.
+func TestGenerate_MergePiecewiseEqualityProperty(t *testing.T) {
+	iters := 50
+	if raw := os.Getenv("PRICING_PROP_ITERS"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			iters = n
+		}
+	}
+
+	rng := rand.New(rand.NewSource(20261202))
+
+	type modelSpec struct {
+		canonical string
+		rawKey    string
+		provider  string
+	}
+	pool := []modelSpec{
+		{canonical: "claude-opus-4-6", rawKey: "claude-opus-4-6", provider: "anthropic"},
+		{canonical: "gpt-5.4", rawKey: "gpt-5.4", provider: "openai"},
+		{canonical: "gemini-2.5-pro", rawKey: "gemini/gemini-2.5-pro", provider: "gemini"},
+		{canonical: "grok-4.6", rawKey: "xai/grok-4.6", provider: "xai"},
+	}
+
+	rates := []float64{1e-06, 2e-06, 3e-06, 5e-06, 1e-05}
+	tiers := []string{pricing.ServiceTierDefault, pricing.ServiceTierPriority, pricing.ServiceTierFlex}
+	ctx50k := int64(50_000)
+	ctx250k := int64(250_000)
+	contexts := []*int64{nil, &ctx50k, &ctx250k}
+
+	for iter := 0; iter < iters; iter++ {
+		numSnaps := 3 + rng.Intn(4) // 3..6 snapshots
+		baseDate := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+		snapDates := make([]time.Time, numSnaps)
+		snapJSONs := make([][]byte, numSnaps)
+		snapModels := make([]map[string]bool, numSnaps)
+		standalones := make([]*pricing.Catalog, numSnaps)
+		standaloneResolvers := make([]*pricing.Resolver, numSnaps)
+
+		var merged *pricing.Catalog
+
+		for k := 0; k < numSnaps; k++ {
+			snapDates[k] = baseDate.AddDate(0, 0, k*10+1)
+			dateStr := snapDates[k].Format("2006-01-02")
+			sha := fmt.Sprintf("%040x", iter*100+k+1)
+
+			doc := make(map[string]map[string]any)
+			present := make(map[string]bool)
+
+			for _, m := range pool {
+				// 70% chance model is present in snapshot k (ensure at least one model in k==0).
+				if rng.Intn(10) >= 7 {
+					continue
+				}
+				present[m.canonical] = true
+				inRate := rates[rng.Intn(len(rates))]
+				outRate := inRate * 4
+				entry := map[string]any{
+					"litellm_provider":      m.provider,
+					"mode":                  "chat",
+					"input_cost_per_token":  inRate,
+					"output_cost_per_token": outRate,
+				}
+				// Optional cache rates (nil <-> non-nil flips across snapshots).
+				if rng.Intn(2) == 0 {
+					entry["cache_read_input_token_cost"] = inRate * 0.1
+				}
+				if rng.Intn(2) == 0 {
+					entry["cache_creation_input_token_cost"] = inRate * 1.25
+				}
+				if rng.Intn(2) == 0 {
+					entry["cache_creation_input_token_cost_above_1hr"] = inRate * 2
+				}
+				// Optional 200k context tier.
+				if rng.Intn(2) == 0 {
+					entry["input_cost_per_token_above_200k_tokens"] = inRate * 2
+					entry["output_cost_per_token_above_200k_tokens"] = outRate * 2
+					if rng.Intn(2) == 0 {
+						entry["cache_read_input_token_cost_above_200k_tokens"] = inRate * 0.2
+					}
+				}
+				// Optional priority tier (with optional 200k).
+				if rng.Intn(2) == 0 {
+					entry["input_cost_per_token_priority"] = inRate * 1.5
+					entry["output_cost_per_token_priority"] = outRate * 1.5
+					if rng.Intn(2) == 0 {
+						entry["input_cost_per_token_above_200k_tokens_priority"] = inRate * 3
+						entry["output_cost_per_token_above_200k_tokens_priority"] = outRate * 3
+					}
+				}
+				// Optional flex tier (with optional 200k).
+				if rng.Intn(2) == 0 {
+					entry["input_cost_per_token_flex"] = inRate * 0.5
+					entry["output_cost_per_token_flex"] = outRate * 0.5
+					if rng.Intn(2) == 0 {
+						entry["input_cost_per_token_above_200k_tokens_flex"] = inRate
+						entry["output_cost_per_token_above_200k_tokens_flex"] = outRate
+					}
+				}
+				doc[m.rawKey] = entry
+
+				// Optional [1m] alias key flapping across snapshots.
+				if rng.Intn(3) == 0 {
+					doc[m.rawKey+"[1m]"] = map[string]any{
+						"litellm_provider":      m.provider,
+						"mode":                  "chat",
+						"input_cost_per_token":  inRate * 9,
+						"output_cost_per_token": outRate * 9,
+					}
+				}
+			}
+
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatalf("iter %d snap %d marshal: %v", iter, k, err)
+			}
+			snapJSONs[k] = raw
+			snapModels[k] = present
+
+			sa, err := Generate(raw, Options{CommitSHA: sha, RetrievedAt: dateStr})
+			if err != nil {
+				t.Fatalf("iter %d snap %d standalone Generate: %v", iter, k, err)
+			}
+			standalones[k] = sa
+			saRes, err := pricing.NewResolver(sa)
+			if err != nil {
+				t.Fatalf("iter %d snap %d standalone NewResolver: %v", iter, k, err)
+			}
+			standaloneResolvers[k] = saRes
+
+			merged, err = Generate(raw, Options{
+				CommitSHA:   sha,
+				RetrievedAt: dateStr,
+				Previous:    merged,
+			})
+			if err != nil {
+				t.Fatalf("iter %d snap %d merged Generate: %v", iter, k, err)
+			}
+		}
+
+		if err := merged.Validate(); err != nil {
+			t.Fatalf("iter %d merged Validate failed: %v", iter, err)
+		}
+
+		// Idempotency: re-merging the last snapshot must be byte-identical.
+		lastIdx := numSnaps - 1
+		lastDateStr := snapDates[lastIdx].Format("2006-01-02")
+		lastSHA := fmt.Sprintf("%040x", iter*100+lastIdx+1)
+		b1, err := MarshalCatalog(merged)
+		if err != nil {
+			t.Fatalf("iter %d MarshalCatalog 1: %v", iter, err)
+		}
+		reMerged, err := Generate(snapJSONs[lastIdx], Options{
+			CommitSHA:   lastSHA,
+			RetrievedAt: lastDateStr,
+			Previous:    merged,
+		})
+		if err != nil {
+			t.Fatalf("iter %d idempotent re-merge: %v", iter, err)
+		}
+		b2, err := MarshalCatalog(reMerged)
+		if err != nil {
+			t.Fatalf("iter %d MarshalCatalog 2: %v", iter, err)
+		}
+		if !bytes.Equal(b1, b2) {
+			t.Fatalf("iter %d idempotent re-merge produced different bytes", iter)
+		}
+
+		mergedRes, err := pricing.NewResolver(merged)
+		if err != nil {
+			t.Fatalf("iter %d merged NewResolver: %v", iter, err)
+		}
+
+		// Verify piecewise-equality over every snapshot k's window [D_k, D_{k+1}).
+		for k := 0; k < numSnaps; k++ {
+			var sampleTimes []time.Time
+			if k == 0 {
+				// Initial snapshot starts at 1970-01-01.
+				sampleTimes = append(sampleTimes,
+					time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC),
+					snapDates[0],
+					snapDates[1].Add(-time.Second),
+				)
+			} else if k < numSnaps-1 {
+				mid := snapDates[k].Add(snapDates[k+1].Sub(snapDates[k]) / 2)
+				sampleTimes = append(sampleTimes,
+					snapDates[k],
+					mid,
+					snapDates[k+1].Add(-time.Second),
+				)
+			} else {
+				sampleTimes = append(sampleTimes,
+					snapDates[k],
+					snapDates[k].Add(24*time.Hour),
+				)
+			}
+
+			for _, ts := range sampleTimes {
+				for _, m := range pool {
+					// Determine which standalone snapshot governs model m at window k.
+					expectedSnap := -1
+					for j := k; j >= 0; j-- {
+						if snapModels[j][m.canonical] {
+							expectedSnap = j
+							break
+						}
+					}
+					for _, tier := range tiers {
+						for _, ctxTok := range contexts {
+							req := pricing.LookupRequest{
+								Model:             m.canonical,
+								ServiceTier:       tier,
+								ContextInputTotal: ctxTok,
+								At:                ts,
+							}
+							got := mergedRes.Lookup(req)
+							if expectedSnap == -1 {
+								if got.Status != pricing.LookupStatusNotFound {
+									t.Fatalf("iter %d k=%d ts=%s model=%s tier=%s ctx=%v: got %s, want not_found",
+										iter, k, ts.Format(time.RFC3339), m.canonical, tier, ctxTok, got.Status)
+								}
+								continue
+							}
+							want := standaloneResolvers[expectedSnap].Lookup(req)
+							if !lookupResultsRateEqual(got, want) {
+								t.Fatalf("iter %d k=%d (expectedSnap=%d) ts=%s model=%s tier=%s ctx=%v:\n  got:  status=%s row=%+v\n  want: status=%s row=%+v",
+									iter, k, expectedSnap, ts.Format(time.RFC3339), m.canonical, tier, ctxTok,
+									got.Status, got.Row, want.Status, want.Row)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func lookupResultsRateEqual(a, b pricing.LookupResult) bool {
+	if a.Status != b.Status {
+		return false
+	}
+	if a.Status != pricing.LookupStatusMatched {
+		return true
+	}
+	if a.Row == nil || b.Row == nil {
+		return a.Row == b.Row
+	}
+	return a.CanonicalModel == b.CanonicalModel &&
+		a.Row.ModelKey == b.Row.ModelKey &&
+		a.Row.Provider == b.Row.Provider &&
+		a.Row.ServiceTier == b.Row.ServiceTier &&
+		a.Row.ContextTierThresholdTokens == b.Row.ContextTierThresholdTokens &&
+		priceRowRatesEqual(*a.Row, *b.Row)
 }
 
 func findRows(cat *pricing.Catalog, model string) []pricing.PriceRow {

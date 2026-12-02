@@ -48,6 +48,9 @@ func TestPerTokenToPer1M_RejectsInvalid(t *testing.T) {
 		"Inf",
 		"-Inf",
 		"1/3",
+		"0x1p2",
+		"1_000",
+		"1e100000",
 		"abc",
 	}
 	for _, in := range bad {

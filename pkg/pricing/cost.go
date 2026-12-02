@@ -83,15 +83,16 @@ type GroupCost struct {
 }
 
 type tokenBreakdown struct {
-	input          int64
-	output         int64
-	cacheRead      int64
-	cacheWrite5m   int64
-	cacheWrite1h   int64
-	summable       int64
-	contextTotal   *int64
-	negativeTokens bool
-	overflow       bool
+	input                  int64
+	output                 int64
+	cacheRead              int64
+	cacheWrite5m           int64
+	cacheWrite1h           int64
+	summable               int64
+	contextTotal           *int64
+	negativeTokens         bool
+	overflow               bool
+	inconsistentCacheWrite bool
 }
 
 // Price computes the exact cost of a single usage observation implementing the
@@ -122,6 +123,14 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 			UnpricedReason: "token_count_overflow",
 		}
 	}
+	if tb.inconsistentCacheWrite {
+		return PricedUsage{
+			CostSource:     CostSourceUnpriced,
+			SummableTokens: tb.summable,
+			UnpricedTokens: tb.summable,
+			UnpricedReason: "inconsistent_cache_write",
+		}
+	}
 
 	aggregatedWithoutContext := u.Calls > 1 && u.ContextInputTotal == nil
 	lookupCtx := tb.contextTotal
@@ -137,24 +146,34 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 		At:                u.EventTS,
 	}
 
+	hasReportedUSD := u.ReportedCostMicros != nil && *u.ReportedCostMicros >= 0 && isUSDCurrency(u.ReportedCostCurrency)
+
 	// Tier 1: Operator Override (priority >= PriorityOverride).
 	ovRes, ovRow := r.lookupCompiled(req, PriorityOverride, -1)
 	if ovRes.Status == LookupStatusMatched && ovRow != nil {
 		if aggregatedWithoutContext && r.hasActiveContextTiers(ovRes.CanonicalModel, u.EventTS, PriorityOverride, -1) {
-			return PricedUsage{
-				CostSource:     CostSourceUnpriced,
-				CanonicalModel: ovRes.CanonicalModel,
-				SummableTokens: tb.summable,
-				UnpricedTokens: tb.summable,
-				UnpricedReason: "aggregated_calls_on_tiered_model",
+			if !hasReportedUSD {
+				return PricedUsage{
+					CostSource:     CostSourceUnpriced,
+					CanonicalModel: ovRes.CanonicalModel,
+					SummableTokens: tb.summable,
+					UnpricedTokens: tb.summable,
+					UnpricedReason: "aggregated_calls_on_tiered_model",
+				}
 			}
+		} else {
+			ovPriced := priceFromRow(ovRow, ovRes.CanonicalModel, tb, CostSourceOverride)
+			if ovPriced.CostSource == CostSourceOverride || !hasReportedUSD {
+				return ovPriced
+			}
+			// Partial override could not price the row (missing_*_rate): fall
+			// through to Tier 2 (provider-reported USD) when available.
 		}
-		return priceFromRow(ovRow, ovRes.CanonicalModel, tb, CostSourceOverride)
 	}
 
 	// Tier 2: Provider-Reported USD cost (proportionally scaling category costs
 	// when a catalog row produces a positive breakdown).
-	if u.ReportedCostMicros != nil && *u.ReportedCostMicros >= 0 && isUSDCurrency(u.ReportedCostCurrency) {
+	if hasReportedUSD {
 		reportedUSD := new(big.Rat).SetFrac64(*u.ReportedCostMicros, 1_000_000)
 		catRes, catRow := r.lookupCompiled(req, 0, PriorityOverride-1)
 
@@ -358,15 +377,9 @@ func extractTokens(u UsageInput) tokenBreakdown {
 	if u.CacheWrite1h != nil {
 		tb.cacheWrite1h = *u.CacheWrite1h
 	}
-	if cacheWriteTotal >= tb.cacheWrite1h {
-		tb.cacheWrite5m = cacheWriteTotal - tb.cacheWrite1h
-	} else {
-		// Defensive: if CacheWrite was omitted but CacheWrite1h was set, treat
-		// total cache writes as CacheWrite1h with 0 5m writes.
-		tb.cacheWrite5m = 0
-		cacheWriteTotal = tb.cacheWrite1h
-	}
 
+	// SummableTokens matches pkg/telemetrycontract: input + output + cache_read +
+	// cache_write (cache_write_1h is a subset of cache_write and never added).
 	sum, ok := addInt64Checked(tb.input, tb.output)
 	if ok {
 		sum, ok = addInt64Checked(sum, tb.cacheRead)
@@ -379,6 +392,16 @@ func extractTokens(u UsageInput) tokenBreakdown {
 		return tb
 	}
 	tb.summable = sum
+
+	if u.CacheWrite != nil && u.CacheWrite1h != nil && *u.CacheWrite1h > *u.CacheWrite {
+		tb.inconsistentCacheWrite = true
+		return tb
+	}
+	if cacheWriteTotal >= tb.cacheWrite1h {
+		tb.cacheWrite5m = cacheWriteTotal - tb.cacheWrite1h
+	} else {
+		tb.cacheWrite5m = 0
+	}
 
 	if u.ContextInputTotal != nil {
 		v := *u.ContextInputTotal

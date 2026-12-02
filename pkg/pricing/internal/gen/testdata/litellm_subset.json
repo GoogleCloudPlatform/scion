@@ -87,6 +87,12 @@
     "input_cost_per_token": 5e-06,
     "output_cost_per_token": 1e-05
   },
+  "gpt-4o-realtime-preview": {
+    "litellm_provider": "openai",
+    "mode": "chat",
+    "input_cost_per_token": 5e-06,
+    "output_cost_per_token": 2e-05
+  },
   "gemini/gemini-2.5-pro": {
     "litellm_provider": "gemini",
     "mode": "chat",

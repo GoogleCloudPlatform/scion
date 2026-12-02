@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 )
 
@@ -13,21 +14,23 @@ var (
 	bigTwo        = big.NewInt(2)
 	bigFive       = big.NewInt(5)
 	bigZero       = big.NewInt(0)
+
+	// strictDecimalPattern accepts only plain base-10 decimals with optional
+	// bounded scientific exponent (rejecting hex floats, underscores, slashes,
+	// and arbitrarily huge exponents before passing to big.Rat.SetString).
+	strictDecimalPattern = regexp.MustCompile(`^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,3})?$`)
 )
 
-// ParseDecimal parses a decimal string (including scientific notation such as
-// "3.75e-06") into an exact *big.Rat without passing through float64.
+// ParseDecimal parses a strict base-10 decimal string (including bounded
+// scientific notation such as "3.75e-06") into an exact *big.Rat without
+// passing through float64.
 func ParseDecimal(s string) (*big.Rat, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return nil, errors.New("pricing: empty decimal string")
 	}
-	lower := strings.ToLower(s)
-	if lower == "nan" || lower == "inf" || lower == "+inf" || lower == "-inf" || strings.Contains(lower, "infinity") {
-		return nil, fmt.Errorf("pricing: non-finite decimal %q", s)
-	}
-	if strings.Contains(s, "/") {
-		return nil, fmt.Errorf("pricing: slash notation not allowed in decimal %q", s)
+	if !strictDecimalPattern.MatchString(s) {
+		return nil, fmt.Errorf("pricing: invalid decimal %q", s)
 	}
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {

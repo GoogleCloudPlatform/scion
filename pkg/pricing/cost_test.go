@@ -650,6 +650,77 @@ func TestResolver_Price_TokenCountOverflow(t *testing.T) {
 	}
 }
 
+func TestResolver_Price_PartialOverrideFallsThroughToReported(t *testing.T) {
+	// Override lacks cache_read rate; request has cache_read > 0 + reported USD.
+	partialOverride := PriceRow{
+		ModelKey:       "model-a",
+		Provider:       "anthropic",
+		ServiceTier:    ServiceTierDefault,
+		EffectiveFrom:  "2026-06-01T00:00:00Z",
+		InputPer1M:     "1",
+		OutputPer1M:    "2",
+		CacheReadPer1M: nil,
+		PricingSource:  PricingSourceOverride,
+		Priority:       PriorityOverride,
+	}
+	res, err := NewResolver(testCatalog(), WithOverrides([]PriceRow{partialOverride}))
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	at := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+
+	// With reported USD cost -> falls through to Tier 2 (reported), not discarded.
+	withReported := res.Price(UsageInput{
+		Model:                "model-a",
+		EventTS:              at,
+		Input:                int64Ptr(100_000),
+		CacheRead:            int64Ptr(50_000),
+		ReportedCostMicros:   int64Ptr(2_500_000),
+		ReportedCostCurrency: "USD",
+	})
+	if withReported.CostSource != CostSourceReported || ratStr(withReported.TotalCostUSD) != "2.5" {
+		t.Fatalf("partial override + reported = (%s, %v, %q), want (reported, 2.5)",
+			withReported.CostSource, withReported.TotalCostUSD, withReported.UnpricedReason)
+	}
+
+	// Without reported USD cost -> remains unpriced (missing_cache_read_rate).
+	noReported := res.Price(UsageInput{
+		Model:     "model-a",
+		EventTS:   at,
+		Input:     int64Ptr(100_000),
+		CacheRead: int64Ptr(50_000),
+	})
+	if noReported.CostSource != CostSourceUnpriced || noReported.UnpricedReason != "missing_cache_read_rate" {
+		t.Fatalf("partial override without reported = (%s, %q), want (unpriced, missing_cache_read_rate)",
+			noReported.CostSource, noReported.UnpricedReason)
+	}
+}
+
+func TestResolver_Price_InconsistentCacheWrite1hExceedsTotal(t *testing.T) {
+	res, err := NewResolver(testCatalog())
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	at := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+
+	got := res.Price(UsageInput{
+		Model:        "model-a",
+		EventTS:      at,
+		Input:        int64Ptr(100),
+		CacheWrite:   int64Ptr(50),
+		CacheWrite1h: int64Ptr(200),
+	})
+	if got.CostSource != CostSourceUnpriced || got.UnpricedReason != "inconsistent_cache_write" || got.TotalCostUSD != nil {
+		t.Fatalf("inconsistent cache_write = (%s, %q, %v), want (unpriced, inconsistent_cache_write, nil)",
+			got.CostSource, got.UnpricedReason, got.TotalCostUSD)
+	}
+	// SummableTokens must match telemetrycontract: input(100) + cache_write(50) = 150 (1h is a subset).
+	if got.SummableTokens != 150 || got.UnpricedTokens != 150 {
+		t.Errorf("inconsistent cache_write tokens = (summable=%d, unpriced=%d), want (150, 150)",
+			got.SummableTokens, got.UnpricedTokens)
+	}
+}
+
 func TestNewResolver_RejectsUnpriceableOverride(t *testing.T) {
 	ov := PriceRow{
 		ModelKey:      "opus",

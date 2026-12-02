@@ -25,19 +25,25 @@ const (
 	LiteLLMFile = "model_prices_and_context_window.json"
 	// LiteLLMLicense is the upstream license identifier.
 	LiteLLMLicense = "MIT"
-	// LiteLLMAttribution is the license attribution recorded in catalog.json.
-	LiteLLMAttribution = "Derived from BerriAI/litellm model_prices_and_context_window.json (MIT License)"
+	// LiteLLMAttribution is the verbatim license attribution recorded in catalog.json.
+	LiteLLMAttribution = "Derived from BerriAI/litellm model_prices_and_context_window.json — Copyright (c) 2023 Berri AI (MIT License)"
 )
 
 // Options controls deterministic catalog generation from a LiteLLM JSON payload.
 type Options struct {
 	CommitSHA   string
 	RetrievedAt string
-	// Previous, when non-nil, preserves effective-dated price history: unchanged
-	// rows stay byte-identical; changed rows close the prior open row at
-	// TransitionAt (default RetrievedAt + "T00:00:00Z") and append a new open
-	// row; a tier/threshold dropped from a model that LiteLLM still lists is
-	// closed at TransitionAt; models absent entirely from LiteLLM stay open.
+	// Previous, when non-nil, merges the new snapshot onto an existing catalog
+	// to preserve effective-dated price history.
+	//
+	// Piecewise-equality invariant: over every snapshot k's validity window
+	// [D_k, D_{k+1}), lookups against the merged catalog equal lookups against
+	// the standalone catalog of snapshot k. The sole documented exception is a
+	// model absent entirely from a later snapshot (zero rows for model_key),
+	// whose last open series stay open with their last rates until the model
+	// reappears. Any series that is new or re-added when Previous != nil starts
+	// at D_k (TransitionAt, never 1970-01-01T00:00:00Z); 1970 applies only to
+	// the initial snapshot (Previous == nil).
 	Previous *pricing.Catalog
 	// TransitionAt is the optional RFC3339 UTC timestamp used when closing prior
 	// open rows and opening changed rows against Previous. Ignored when Previous
@@ -578,6 +584,25 @@ type seriesKey struct {
 	priority  int
 }
 
+type seriesTimeline struct {
+	closed          []pricing.PriceRow
+	open            *pricing.PriceRow
+	latestClosedEnd time.Time
+}
+
+// mergeWithPrevious reconciles each logical series (model_key, service_tier,
+// context_tier_threshold_tokens, priority) as an explicit timeline so the
+// merged catalog satisfies the piecewise-equality invariant:
+//   - Closed historical rows are always preserved verbatim.
+//   - An open row whose rates match nextRows stays open and byte-identical.
+//   - An open row whose rates changed closes at transitionAt and opens a new
+//     row at transitionAt.
+//   - An open row absent from nextRows is closed at transitionAt when its
+//     model_key is still present in nextRows, or stays open when the whole
+//     model is absent (the sole documented exception).
+//   - A series with no open row in prev (either brand-new or re-added after a
+//     closed gap) opens at transitionAt (never 1970) after verifying
+//     transitionAt >= latestClosedEnd.
 func mergeWithPrevious(
 	prev *pricing.Catalog,
 	nextRows []pricing.PriceRow,
@@ -585,6 +610,38 @@ func mergeWithPrevious(
 	transitionAt string,
 	transitionTime time.Time,
 ) ([]pricing.PriceRow, map[string]string, error) {
+	timelines := make(map[seriesKey]*seriesTimeline, len(prev.Prices))
+	allKeys := make(map[seriesKey]struct{}, len(prev.Prices)+len(nextRows))
+
+	for _, pr := range prev.Prices {
+		k := seriesKey{
+			modelKey:  pr.ModelKey,
+			tier:      pr.ServiceTier,
+			threshold: pr.ContextTierThresholdTokens,
+			priority:  pr.Priority,
+		}
+		tl := timelines[k]
+		if tl == nil {
+			tl = &seriesTimeline{}
+			timelines[k] = tl
+		}
+		allKeys[k] = struct{}{}
+
+		if pr.EffectiveTo != nil {
+			endTime, err := time.Parse(time.RFC3339, *pr.EffectiveTo)
+			if err != nil {
+				return nil, nil, fmt.Errorf("pricinggen: parse previous effective_to %q for %s: %w", *pr.EffectiveTo, pr.ModelKey, err)
+			}
+			if endTime.After(tl.latestClosedEnd) {
+				tl.latestClosedEnd = endTime
+			}
+			tl.closed = append(tl.closed, cloneRow(pr))
+			continue
+		}
+		rowCopy := cloneRow(pr)
+		tl.open = &rowCopy
+	}
+
 	nextBySeries := make(map[seriesKey]pricing.PriceRow, len(nextRows))
 	nextModels := make(map[string]bool, len(nextRows))
 	for _, r := range nextRows {
@@ -596,88 +653,99 @@ func mergeWithPrevious(
 		}
 		nextBySeries[k] = r
 		nextModels[r.ModelKey] = true
+		allKeys[k] = struct{}{}
 	}
 
+	sortedKeys := make([]seriesKey, 0, len(allKeys))
+	for k := range allKeys {
+		sortedKeys = append(sortedKeys, k)
+	}
+	sort.Slice(sortedKeys, func(i, j int) bool {
+		a, b := sortedKeys[i], sortedKeys[j]
+		if a.modelKey != b.modelKey {
+			return a.modelKey < b.modelKey
+		}
+		if a.priority != b.priority {
+			return a.priority < b.priority
+		}
+		if a.tier != b.tier {
+			return a.tier < b.tier
+		}
+		return a.threshold < b.threshold
+	})
+
 	merged := make([]pricing.PriceRow, 0, len(prev.Prices)+len(nextRows))
-	seenSeries := make(map[seriesKey]bool, len(prev.Prices))
 
-	for _, pr := range prev.Prices {
-		k := seriesKey{
-			modelKey:  pr.ModelKey,
-			tier:      pr.ServiceTier,
-			threshold: pr.ContextTierThresholdTokens,
-			priority:  pr.Priority,
-		}
-		// Keep already-closed historical rows verbatim.
-		if pr.EffectiveTo != nil {
-			merged = append(merged, cloneRow(pr))
-			continue
-		}
-		seenSeries[k] = true
-
+	for _, k := range sortedKeys {
+		tl := timelines[k]
 		nr, existsInNext := nextBySeries[k]
-		if !existsInNext {
-			if !nextModels[pr.ModelKey] {
-				// Whole model absent from LiteLLM: stay open to avoid unpricing history.
-				merged = append(merged, cloneRow(pr))
+
+		if tl != nil {
+			// Always preserve already-closed historical rows verbatim.
+			merged = append(merged, tl.closed...)
+		}
+
+		var openRow *pricing.PriceRow
+		var latestClosedEnd time.Time
+		if tl != nil {
+			openRow = tl.open
+			latestClosedEnd = tl.latestClosedEnd
+		}
+
+		switch {
+		case openRow != nil && existsInNext:
+			if priceRowRatesEqual(*openRow, nr) {
+				merged = append(merged, cloneRow(*openRow))
 				continue
 			}
-			// Model is still listed by LiteLLM, but this tier/threshold was dropped:
-			// close the prior open row at transitionAt so future calls do not keep
-			// matching a withdrawn surcharge or service tier.
-			prevFrom, err := time.Parse(time.RFC3339, pr.EffectiveFrom)
+			prevFrom, err := time.Parse(time.RFC3339, openRow.EffectiveFrom)
 			if err != nil {
-				return nil, nil, fmt.Errorf("pricinggen: parse previous effective_from %q for %s: %w", pr.EffectiveFrom, pr.ModelKey, err)
+				return nil, nil, fmt.Errorf("pricinggen: parse previous effective_from %q for %s: %w", openRow.EffectiveFrom, openRow.ModelKey, err)
 			}
 			if !transitionTime.After(prevFrom) {
 				return nil, nil, fmt.Errorf("pricinggen: transition_at %q must be after prior effective_from %q for (%s, tier=%s, threshold=%d)",
-					transitionAt, pr.EffectiveFrom, pr.ModelKey, pr.ServiceTier, pr.ContextTierThresholdTokens)
+					transitionAt, openRow.EffectiveFrom, openRow.ModelKey, openRow.ServiceTier, openRow.ContextTierThresholdTokens)
 			}
-			closed := cloneRow(pr)
+			closed := cloneRow(*openRow)
 			effTo := transitionAt
 			closed.EffectiveTo = &effTo
 			merged = append(merged, closed)
-			continue
-		}
 
-		if priceRowRatesEqual(pr, nr) {
-			// Unchanged row stays byte-identical (preserving original EffectiveFrom).
-			merged = append(merged, cloneRow(pr))
-			continue
-		}
+			opened := cloneRow(nr)
+			opened.EffectiveFrom = transitionAt
+			opened.EffectiveTo = nil
+			merged = append(merged, opened)
 
-		// Rates (or provider) changed: close prior open row at transitionAt and
-		// append a new open row starting at transitionAt.
-		prevFrom, err := time.Parse(time.RFC3339, pr.EffectiveFrom)
-		if err != nil {
-			return nil, nil, fmt.Errorf("pricinggen: parse previous effective_from %q for %s: %w", pr.EffectiveFrom, pr.ModelKey, err)
-		}
-		if !transitionTime.After(prevFrom) {
-			return nil, nil, fmt.Errorf("pricinggen: transition_at %q must be after prior effective_from %q for (%s, tier=%s, threshold=%d)",
-				transitionAt, pr.EffectiveFrom, pr.ModelKey, pr.ServiceTier, pr.ContextTierThresholdTokens)
-		}
+		case openRow != nil && !existsInNext:
+			if !nextModels[k.modelKey] {
+				// Sole documented exception: whole model absent from next snapshot stays open.
+				merged = append(merged, cloneRow(*openRow))
+				continue
+			}
+			prevFrom, err := time.Parse(time.RFC3339, openRow.EffectiveFrom)
+			if err != nil {
+				return nil, nil, fmt.Errorf("pricinggen: parse previous effective_from %q for %s: %w", openRow.EffectiveFrom, openRow.ModelKey, err)
+			}
+			if !transitionTime.After(prevFrom) {
+				return nil, nil, fmt.Errorf("pricinggen: transition_at %q must be after prior effective_from %q for (%s, tier=%s, threshold=%d)",
+					transitionAt, openRow.EffectiveFrom, openRow.ModelKey, openRow.ServiceTier, openRow.ContextTierThresholdTokens)
+			}
+			closed := cloneRow(*openRow)
+			effTo := transitionAt
+			closed.EffectiveTo = &effTo
+			merged = append(merged, closed)
 
-		closed := cloneRow(pr)
-		effTo := transitionAt
-		closed.EffectiveTo = &effTo
-		merged = append(merged, closed)
-
-		opened := cloneRow(nr)
-		opened.EffectiveFrom = transitionAt
-		opened.EffectiveTo = nil
-		merged = append(merged, opened)
-	}
-
-	// Append brand-new series not present in prev.
-	for _, nr := range nextRows {
-		k := seriesKey{
-			modelKey:  nr.ModelKey,
-			tier:      nr.ServiceTier,
-			threshold: nr.ContextTierThresholdTokens,
-			priority:  nr.Priority,
-		}
-		if !seenSeries[k] {
-			merged = append(merged, cloneRow(nr))
+		case openRow == nil && existsInNext:
+			// New series (brand-new model or newly added tier) or re-added series
+			// after a closed gap: always starts at transitionAt (never 1970).
+			if !latestClosedEnd.IsZero() && transitionTime.Before(latestClosedEnd) {
+				return nil, nil, fmt.Errorf("pricinggen: transition_at %q precedes prior closed effective_to %q for (%s, tier=%s, threshold=%d)",
+					transitionAt, latestClosedEnd.UTC().Format(time.RFC3339), k.modelKey, k.tier, k.threshold)
+			}
+			opened := cloneRow(nr)
+			opened.EffectiveFrom = transitionAt
+			opened.EffectiveTo = nil
+			merged = append(merged, opened)
 		}
 	}
 

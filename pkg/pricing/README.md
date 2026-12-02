@@ -64,7 +64,7 @@ Rather than ingesting all 7,000+ entries in LiteLLM, the generator applies an ex
 `Resolver.Lookup` and `Resolver.Price` implement the reference oracle for downstream SQL (`usage_priced`):
 
 1. **Data-driven normalization:** `Resolver` reads `strip_provider_prefixes`, `strip_suffixes`, and `service_tier_synonyms` from `catalog.json`'s `normalization` section. Downstream BigQuery SQL views MUST apply the same `normalization` rules from the catalog to maintain parity with the Go oracle.
-2. **4-tier precedence:** **Operator Override (`priority >= 100`)** > **Provider-Reported USD Cost** (`reported_cost_micros / 1e6`, proportionally scaling category costs when a catalog breakdown exists) > **Catalog Price** > **Unpriced (`NULL`)**.
+2. **4-tier precedence:** **Operator Override (`priority >= 100`)** > **Provider-Reported USD Cost** (`reported_cost_micros / 1e6`, proportionally scaling category costs when a catalog breakdown exists) > **Catalog Price** > **Unpriced (`NULL`)**. If an operator override matches but cannot price the row (e.g. `missing_*_rate`), pricing falls through to Provider-Reported USD when available.
 3. **Override priority beats catalog context tiers:** Priority is evaluated before context-tier threshold, so an operator override at `context_tier_threshold_tokens = 0` (`priority = 100`) takes precedence over a catalog long-context row (`priority = 10`) even for long-context requests.
 4. **No silent service-tier × context-tier fallback:** Within a model, effective date, and winning priority, if *any* service tier defines a context threshold `T > 0` triggered by `context_input_total > T`, and the requested service tier has no row with `threshold >= T`, lookup returns `not_found` (`unpriced` / `no_matching_tier`) rather than silently falling back to a lower-threshold row.
 5. **Per-call precondition (`Calls`):** Context-tier thresholds are defined per LLM API call. When `UsageInput.Calls > 1` (an aggregated multi-call record) and `ContextInputTotal` is `nil`, summed tokens cannot determine per-call context size, so pricing a context-tiered model returns `unpriced` (`aggregated_calls_on_tiered_model`) and reported-cost category scaling is omitted while keeping the reported total. Untiered models and records with an explicit per-call `ContextInputTotal` still price normally.
@@ -73,13 +73,17 @@ Rather than ingesting all 7,000+ entries in LiteLLM, the generator applies an ex
 
 ## Regenerating `catalog.json` (Effective-Dated History)
 
-Network access is used only at generation time, never in tests. By default, `pricinggen` reads the existing `-output` file as `-previous` to preserve effective-dated history:
+Network access is used only at generation time, never in tests. By default, `pricinggen` reads the existing `-output` file as `-previous` to preserve effective-dated history under the **piecewise-equality invariant**:
 
-- Unchanged rows stay byte-identical (preserving their original `effective_from`).
-- When a series' rates change, the prior open row is closed with `effective_to = <retrieved-at>T00:00:00Z` (or `-transition-at`) and a new open row is appended starting at that timestamp.
-- When LiteLLM drops a context tier or service tier from a model it still lists, that dropped tier's prior open row is closed at `effective_to = <retrieved-at>T00:00:00Z` (or `-transition-at`) so future calls do not continue matching a withdrawn surcharge or tier.
-- Models absent entirely from LiteLLM stay open so historical events remain priceable.
-- Re-running against the same LiteLLM input is idempotent (byte-for-byte identical output).
+- Over every snapshot $k$'s validity window $[D_k, D_{k+1})$, lookups against the merged catalog equal lookups against the standalone catalog of snapshot $k$.
+- **Sole documented exception:** a model absent entirely from a later snapshot (zero rows for `model_key`) stays open with its last rates until it reappears.
+- **Effective-date rules:**
+  - `1970-01-01T00:00:00Z` applies **only** to the initial snapshot (`-previous ""`).
+  - Whenever `-previous` is non-empty, any series that is new (brand-new model or newly added tier/threshold) or re-added after a closed gap starts at $D_k$ (`<retrieved-at>T00:00:00Z` or `-transition-at`) — never `1970`.
+  - Unchanged rows stay byte-identical (preserving their original `effective_from`).
+  - When a series' rates change, the prior open row is closed with `effective_to = D_k` and a new open row is appended starting at $D_k$.
+  - When LiteLLM drops a context tier or service tier from a model it still lists, that dropped tier's prior open row is closed at `effective_to = D_k` so future calls do not continue matching a withdrawn surcharge or tier.
+  - Re-running against the same LiteLLM input is idempotent (byte-for-byte identical output).
 
 ```bash
 LIT_SHA=$(git ls-remote https://github.com/BerriAI/litellm.git refs/heads/main | awk '{print $1}')

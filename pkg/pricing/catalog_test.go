@@ -1,6 +1,8 @@
 package pricing
 
 import (
+	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -30,8 +32,31 @@ func TestDefaultCatalog_Invariants(t *testing.T) {
 	if cat.Source.License != "MIT" {
 		t.Errorf("source.license = %q, want MIT", cat.Source.License)
 	}
-	if !strings.Contains(cat.Source.Attribution, "MIT") {
-		t.Errorf("source.attribution %q must mention MIT", cat.Source.Attribution)
+	const wantCopyright = "Copyright (c) 2023 Berri AI"
+	if !strings.Contains(cat.Source.Attribution, wantCopyright) || !strings.Contains(cat.Source.Attribution, "MIT") {
+		t.Errorf("source.attribution %q must contain %q and MIT", cat.Source.Attribution, wantCopyright)
+	}
+	noticeBytes, err := os.ReadFile("NOTICE")
+	if err != nil {
+		t.Fatalf("read NOTICE: %v", err)
+	}
+	noticeText := string(noticeBytes)
+	if !strings.Contains(noticeText, wantCopyright) || !strings.Contains(noticeText, "Permission is hereby granted, free of charge") {
+		t.Errorf("NOTICE must contain verbatim %q and full MIT license text", wantCopyright)
+	}
+
+	// DefaultNormalizationRules must match the embedded catalog and never include
+	// reseller prefixes.
+	defNorm := DefaultNormalizationRules()
+	if !reflect.DeepEqual(cat.Normalization, defNorm) {
+		t.Errorf("embedded catalog normalization %+v != DefaultNormalizationRules() %+v", cat.Normalization, defNorm)
+	}
+	for _, p := range defNorm.StripProviderPrefixes {
+		for _, forbidden := range []string{"bedrock/", "azure/", "openrouter/", "github_copilot/"} {
+			if p == forbidden {
+				t.Errorf("DefaultNormalizationRules.StripProviderPrefixes must not contain reseller prefix %q", p)
+			}
+		}
 	}
 
 	allowedProviders := map[string]bool{

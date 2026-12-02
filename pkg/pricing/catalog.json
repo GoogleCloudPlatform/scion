@@ -7,7 +7,7 @@
     "commit_sha": "fbb9feb8bde0c38fc91196f5f6d051bbea9d2190",
     "retrieved_at": "2026-12-02",
     "license": "MIT",
-    "attribution": "Derived from BerriAI/litellm model_prices_and_context_window.json (MIT License)"
+    "attribution": "Derived from BerriAI/litellm model_prices_and_context_window.json — Copyright (c) 2023 Berri AI (MIT License)"
   },
   "normalization": {
     "strip_provider_prefixes": [
