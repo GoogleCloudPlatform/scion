@@ -351,6 +351,9 @@ func TestChatReactionsP2_CleanupOnDelete(t *testing.T) {
 		putURL := fmt.Sprintf("/api/v1/conversations/%s/messages/%s/reactions/%s", f.conv.ID, f.msgID, url.PathEscape("👍"))
 		rec := f.doAsUser(t, f.alice, http.MethodPut, putURL, nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var putResp reactionChangeResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &putResp))
+		require.NotEmpty(t, putResp.HistoryMessageID)
 
 		// Also seed an agent reaction with the exact same actor_id as alice.
 		_, err := f.db.Exec(`INSERT INTO webchat_message_reaction (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at) VALUES (?, '👀', 'agent', ?, 'agent:same-id', ?, ?, ?, ?)`,
@@ -360,9 +363,29 @@ func TestChatReactionsP2_CleanupOnDelete(t *testing.T) {
 		f.srv.removeUserScopedData(ctx, f.alice.ID)
 
 		assert.Equal(t, 0, f.countSQL(t, `SELECT COUNT(*) FROM webchat_message_reaction WHERE actor_kind = 'user' AND actor_id = ?`, f.alice.ID))
-		assert.Equal(t, 0, f.countSQL(t, `SELECT COUNT(*) FROM webchat_reaction_event WHERE actor_kind = 'user' AND actor_id = ?`, f.alice.ID))
+		assert.Equal(t, 1, f.countSQL(t, `SELECT COUNT(*) FROM webchat_reaction_event WHERE message_id = ?`, putResp.HistoryMessageID),
+			"reaction event row must survive user delete while its history message survives")
 		assert.Equal(t, 1, f.countSQL(t, `SELECT COUNT(*) FROM webchat_message_reaction WHERE actor_kind = 'agent' AND actor_id = ?`, f.alice.ID))
 		assert.Equal(t, 1, f.countSQL(t, `SELECT COUNT(*) FROM webchat_message_reaction_rev WHERE message_id = ?`, f.msgID))
+
+		// Surviving TypeReaction history row must still carry reactionEvent enrichment.
+		histRec := f.doAsUser(t, f.viewer, http.MethodGet, "/api/v1/conversations/"+f.conv.ID+"/messages", nil)
+		require.Equal(t, http.StatusOK, histRec.Code, histRec.Body.String())
+		var histResp store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(histRec.Body.Bytes(), &histResp))
+		var found *store.Message
+		for i := range histResp.Items {
+			if histResp.Items[i].ID == putResp.HistoryMessageID {
+				found = &histResp.Items[i]
+				break
+			}
+		}
+		require.NotNil(t, found, "history row must survive user delete")
+		require.NotNil(t, found.ReactionEvent, "surviving history row must retain reactionEvent enrichment after user delete")
+		assert.Equal(t, "add", found.ReactionEvent.Op)
+		assert.Equal(t, "👍", found.ReactionEvent.Emoji)
+		assert.Equal(t, "+1", found.ReactionEvent.Name)
+		assert.Equal(t, f.msgID, found.ReactionEvent.TargetMessageID)
 	})
 
 	t.Run("project delete", func(t *testing.T) {

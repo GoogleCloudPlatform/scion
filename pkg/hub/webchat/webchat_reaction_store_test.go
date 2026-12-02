@@ -405,10 +405,18 @@ func testMessageReactionCleanupContract(t *testing.T, env reactionStoreEnv) {
 
 	n, err = rs.DeleteMessageReactionsOfUser(ctx, sharedActorID)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), n, "only user reaction + user reaction event should be removed")
+	assert.Equal(t, int64(1), n, "only current user reaction row should be removed")
 	// Agent reaction with same ID and other user's reaction remain.
 	assert.Equal(t, 2, env.countRx(t, uMsg))
-	assert.Equal(t, 0, env.countEv(t, uEvDel))
+	// Reaction event rows follow the lifetime of their history messages and
+	// must survive user delete so surviving history rows retain enrichment.
+	assert.Equal(t, 1, env.countEv(t, uEvDel), "user reaction event must survive when its history message survives")
+	evsAfter, err := rs.ListReactionEvents(ctx, []string{uEvDel})
+	require.NoError(t, err)
+	require.Contains(t, evsAfter, uEvDel)
+	assert.Equal(t, uMsg, evsAfter[uEvDel].TargetMessageID)
+	assert.Equal(t, "👍", evsAfter[uEvDel].Emoji)
+	assert.Equal(t, "add", evsAfter[uEvDel].Op)
 	assert.Equal(t, 1, env.countEv(t, uEvAgent), "agent event with same actor_id must survive")
 	assert.Equal(t, 1, env.countEv(t, uEvOther), "other user event must survive")
 	assert.Equal(t, int64(4), env.getRev(t, uMsg), "rev must be preserved and bumped when user reactions are removed")

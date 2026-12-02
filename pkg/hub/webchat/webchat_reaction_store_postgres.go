@@ -376,11 +376,6 @@ SELECT COUNT(*) FROM gone`, userID).Scan(&deletedRx); err != nil {
 	}
 	total += deletedRx
 
-	if err := execReactionDeleteCount(ctx, tx, &total, "user events",
-		`DELETE FROM webchat_reaction_event WHERE actor_kind = 'user' AND actor_id = $1`, userID); err != nil {
-		return 0, err
-	}
-
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("webchat store: delete message reactions for user commit: %w", err)
 	}

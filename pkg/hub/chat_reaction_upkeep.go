@@ -24,8 +24,11 @@ import (
 // Lifecycle cleanup of message reactions and message-recipient records when a
 // conversation, user, or project is deleted (ptone/scion#1039, design §3.3.1
 // rows #3–#5 & §3.9). Mirrors chat_star_upkeep.go: best-effort post-commit
-// cleanup on a bounded context so a cancelled request does not skip it; any
-// row left behind is purged by chat retention.
+// cleanup on a bounded context so a cancelled request does not skip it.
+// Remaining rows of deleted conversations are purged by chat retention Phase B
+// when enabled; if user-delete cleanup fails for reactions on live messages,
+// those rows remain until the target message is soft-deleted or purged by
+// Phase A retention (which is off by default).
 
 // messageReactionStore returns the reaction capability of the chat store, or nil.
 func (s *Server) messageReactionStore() webchat.MessageReactionStore {
@@ -44,8 +47,9 @@ func (s *Server) deleteMessageReactionsOfConversation(ctx context.Context, conve
 	s.deleteMessageReactionsOf(ctx, "conversation", conversationKey, webchat.MessageReactionStore.DeleteMessageReactionsOfConversation)
 }
 
-// deleteMessageReactionsOfUser deletes current reactions and reaction-event
-// rows authored by a deleted user (actor_kind='user' only). Best effort.
+// deleteMessageReactionsOfUser deletes current reactions authored by a deleted
+// user (actor_kind='user' only). Reaction event rows follow the lifetime of
+// their history messages and are kept. Best effort.
 func (s *Server) deleteMessageReactionsOfUser(ctx context.Context, userID string) {
 	s.deleteMessageReactionsOf(ctx, "user", userID, webchat.MessageReactionStore.DeleteMessageReactionsOfUser)
 }

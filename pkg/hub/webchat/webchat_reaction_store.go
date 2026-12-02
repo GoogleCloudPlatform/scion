@@ -83,9 +83,10 @@ type MessageReactionStore interface {
 	// (a topic ID or DM key).
 	DeleteMessageReactionsOfConversation(ctx context.Context, conversationKey string) (int64, error)
 
-	// DeleteMessageReactionsOfUser deletes current reaction rows and
-	// reaction-event rows authored by userID (actor_kind = 'user' only),
-	// bumping rev on affected messages.
+	// DeleteMessageReactionsOfUser deletes current reaction rows authored by
+	// userID (actor_kind = 'user' only) and bumps rev on affected messages.
+	// Reaction event rows follow the lifetime of their history messages and
+	// are preserved so surviving history rows retain their enrichment.
 	DeleteMessageReactionsOfUser(ctx context.Context, userID string) (int64, error)
 
 	// DeleteMessageReactionsOfProject deletes reaction state, rev,
@@ -574,10 +575,6 @@ INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES (?, 1)
 ON CONFLICT (message_id) DO UPDATE SET rev = webchat_message_reaction_rev.rev + 1`, mid); err != nil {
 			return 0, fmt.Errorf("webchat store: bump reaction rev on user delete: %w", err)
 		}
-	}
-	if err := execReactionDeleteCount(ctx, tx, &total, "user events",
-		`DELETE FROM webchat_reaction_event WHERE actor_kind = 'user' AND actor_id = ?`, userID); err != nil {
-		return 0, err
 	}
 
 	if err := tx.Commit(); err != nil {
