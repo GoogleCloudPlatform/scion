@@ -167,18 +167,35 @@ func (c *Collector) evaluateExport(
 	}
 
 	var (
-		files        []projectbundle.FileContent
-		warnings     []string
-		reqTemplates = make(map[string]bool)
-		reqHCs       = make(map[string]bool)
-		reqSkills    = make(map[string]bool)
-		reqProfiles  = make(map[string]bool)
-		reqIntegs    = make(map[string]bool)
-		secretMap    = make(map[string]api.RequiredSecret)
+		files                []projectbundle.FileContent
+		warnings             []string
+		reqTemplates         = make(map[string]bool)
+		reqHCs               = make(map[string]bool)
+		reqSkills            = make(map[string]bool)
+		reqProfiles          = make(map[string]bool)
+		reqIntegs            = make(map[string]bool)
+		secretMap            = make(map[string]api.RequiredSecret)
+		secretDirect         = make(map[string]bool)
+		secretParents        = make(map[string][]string)
+		secretSelectedParent = make(map[string]bool)
 	)
 
-	mergeSecret := func(rs api.RequiredSecret) {
+	mergeSecret := func(rs api.RequiredSecret, parentID string, parentSelected bool) {
+		key := strings.TrimSpace(rs.Key)
+		if key == "" {
+			return
+		}
 		mergeRequiredSecret(secretMap, rs)
+		if parentID == "" {
+			secretDirect[key] = true
+			return
+		}
+		if !containsString(secretParents[key], parentID) {
+			secretParents[key] = append(secretParents[key], parentID)
+		}
+		if parentSelected {
+			secretSelectedParent[key] = true
+		}
 	}
 
 	if meta != nil {
@@ -404,12 +421,15 @@ func (c *Collector) evaluateExport(
 					if r := strings.TrimSpace(cfg.DefaultHarnessConfig); r != "" && !containsString(hcRefs, r) {
 						hcRefs = append(hcRefs, r)
 					}
-					if selected {
-						for _, rs := range cfg.Secrets {
-							mergeSecret(rs)
-						}
+					for _, rs := range cfg.Secrets {
+						mergeSecret(rs, itemID, selected)
 					}
 				}
+			}
+		}
+		if tmpl.AgentConfig != nil {
+			for _, rs := range tmpl.AgentConfig.Secrets {
+				mergeSecret(rs, itemID, selected)
 			}
 		}
 		selectedTemplateWork = append(selectedTemplateWork, pendingTemplate{
@@ -432,11 +452,6 @@ func (c *Collector) evaluateExport(
 		bundledTemplates[tmpl.Slug] = true
 		if tmpl.Name != "" {
 			bundledTemplates[tmpl.Name] = true
-		}
-		if tmpl.AgentConfig != nil {
-			for _, rs := range tmpl.AgentConfig.Secrets {
-				mergeSecret(rs)
-			}
 		}
 	}
 
@@ -516,6 +531,11 @@ func (c *Collector) evaluateExport(
 			Selected:        selected,
 			FileCount:       fileCount,
 		})
+		if hc.Config != nil {
+			for _, rs := range hc.Config.Secrets {
+				mergeSecret(rs, itemID, selected)
+			}
+		}
 		if !selected {
 			continue
 		}
@@ -534,11 +554,6 @@ func (c *Collector) evaluateExport(
 		bundledHCs[hc.Slug] = true
 		if hc.Name != "" {
 			bundledHCs[hc.Name] = true
-		}
-		if hc.Config != nil {
-			for _, rs := range hc.Config.Secrets {
-				mergeSecret(rs)
-			}
 		}
 	}
 
@@ -862,7 +877,7 @@ func (c *Collector) evaluateExport(
 				Key:         ev.Key,
 				Type:        store.SecretTypeEnvironment,
 				Description: ev.Description,
-			})
+			}, "", true)
 			continue
 		}
 		if !projectbundle.IsValidEnvKey(ev.Key) {
@@ -943,7 +958,7 @@ func (c *Collector) evaluateExport(
 			Type:        secType,
 			Target:      sec.Target,
 			Description: sec.Description,
-		})
+		}, "", true)
 	}
 
 	if len(secretMap) > 0 {
@@ -969,7 +984,21 @@ func (c *Collector) evaluateExport(
 				warnings = append(warnings, fmt.Sprintf("required secret %q was omitted: %s", rs.Key, reason))
 				continue
 			}
+			var deps []string
+			if len(secretParents[k]) > 0 {
+				deps = append([]string(nil), secretParents[k]...)
+				sort.Strings(deps)
+			}
 			selected := matcher.isSelected(itemID, true)
+			var itemWarnings []string
+			if !secretDirect[k] && len(deps) > 0 && !secretSelectedParent[k] {
+				if selected {
+					selected = false
+					w := fmt.Sprintf("deselecting %s drops required secret %q", strings.Join(deps, ", "), rs.Key)
+					itemWarnings = append(itemWarnings, w)
+					warnings = append(warnings, w)
+				}
+			}
 			addItem(InventoryItem{
 				ID:              itemID,
 				Kind:            "secret",
@@ -980,6 +1009,8 @@ func (c *Collector) evaluateExport(
 				DefaultSelected: true,
 				Selected:        selected,
 				Reason:          "value not exported (declaration only)",
+				DependsOn:       deps,
+				Warnings:        itemWarnings,
 			})
 			if !selected {
 				continue
@@ -1164,7 +1195,7 @@ func (c *Collector) evaluateExport(
 					if cfg, parseErr := config.ParseScionAgentConfig(rel, f.Data); parseErr == nil && cfg != nil {
 						for _, rs := range cfg.Secrets {
 							if _, already := secretMap[strings.TrimSpace(rs.Key)]; !already {
-								mergeSecret(rs)
+								mergeSecret(rs, "template/"+tw.tmpl.Slug, true)
 								if reason := invalidRequiredSecretReason(rs); reason == "" && matcher.isSelected("secret/"+strings.TrimSpace(rs.Key), true) {
 									m.RequiredSecrets = append(m.RequiredSecrets, secretMap[strings.TrimSpace(rs.Key)])
 								}

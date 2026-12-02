@@ -822,3 +822,201 @@ func TestPlan_VolumesEnvTaskAndProjectEnvVarsAck(t *testing.T) {
 		t.Fatalf("expected zero acknowledgements when only sensitive declaration env var is selected, got %+v", planSensitiveOnly.Acknowledgements)
 	}
 }
+
+func TestCollector_DerivedSecretsSelectionAndClosure(t *testing.T) {
+	src := &fakeExportSource{
+		project: &store.Project{ID: "p-sec", Name: "Derived Secrets", Slug: "derived-secrets"},
+		templates: []store.Template{
+			{
+				ID:     "t-1",
+				Slug:   "coder",
+				Name:   "coder",
+				Status: store.TemplateStatusActive,
+				Files:  []store.TemplateFile{{Path: "scion-agent.yaml"}},
+				AgentConfig: &api.ScionConfig{
+					Harness: "claude",
+					Secrets: []api.RequiredSecret{
+						{Key: "TMPL_ONLY_KEY", Type: store.SecretTypeEnvironment, Description: "template-only"},
+						{Key: "SHARED_KEY", Type: store.SecretTypeEnvironment, Description: "shared with project"},
+					},
+				},
+			},
+		},
+		files: map[string][]projectbundle.FileContent{
+			"t-1": {{Path: "scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+		harnessConfigs: []store.HarnessConfig{
+			{
+				ID:     "hc-1",
+				Slug:   "claude",
+				Name:   "claude",
+				Status: store.HarnessConfigStatusActive,
+				Files:  []store.TemplateFile{{Path: "config.yaml"}},
+				Config: &store.HarnessConfigData{
+					Harness: "claude",
+					Secrets: []api.RequiredSecret{
+						{Key: "HC_ONLY_KEY", Type: store.SecretTypeEnvironment, Description: "hc-only"},
+					},
+				},
+			},
+		},
+		hcFiles: map[string][]projectbundle.FileContent{
+			"hc-1": {{Path: "config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+		secrets: []store.Secret{
+			{Key: "SHARED_KEY", SecretType: store.SecretTypeEnvironment, Description: "project-level secret"},
+		},
+	}
+
+	c := &Collector{ScionVersion: "v0.50.0"}
+
+	// (a) Exclude both template/coder and its declared secret -> succeeds, secret absent.
+	resA, err := c.CollectWithSelection(context.Background(), src, "p-sec", nil, &Selection{
+		Exclude: []string{"template/coder", "secret/TMPL_ONLY_KEY"},
+	})
+	if err != nil {
+		t.Fatalf("case (a) CollectWithSelection: %v", err)
+	}
+	for _, rs := range resA.Manifest.RequiredSecrets {
+		if rs.Key == "TMPL_ONLY_KEY" {
+			t.Fatalf("case (a) expected TMPL_ONLY_KEY absent, got %+v", resA.Manifest.RequiredSecrets)
+		}
+	}
+
+	// (b) Exclude both harness-config/claude and its declared secret -> succeeds, secret absent.
+	resB, err := c.CollectWithSelection(context.Background(), src, "p-sec", nil, &Selection{
+		Exclude: []string{"harness-config/claude", "secret/HC_ONLY_KEY"},
+	})
+	if err != nil {
+		t.Fatalf("case (b) CollectWithSelection: %v", err)
+	}
+	for _, rs := range resB.Manifest.RequiredSecrets {
+		if rs.Key == "HC_ONLY_KEY" {
+			t.Fatalf("case (b) expected HC_ONLY_KEY absent, got %+v", resB.Manifest.RequiredSecrets)
+		}
+	}
+
+	// (c) Exclude only template/coder -> TMPL_ONLY_KEY dropped with closure warning,
+	//     and (d) SHARED_KEY (also a project secret row) stays exported.
+	invC, err := c.Inventory(context.Background(), src, "p-sec", &Selection{
+		Exclude: []string{"template/coder"},
+	})
+	if err != nil {
+		t.Fatalf("case (c/d) Inventory: %v", err)
+	}
+	var tmplSecretItem, sharedSecretItem *InventoryItem
+	for i := range invC.Items {
+		switch invC.Items[i].ID {
+		case "secret/TMPL_ONLY_KEY":
+			tmplSecretItem = &invC.Items[i]
+		case "secret/SHARED_KEY":
+			sharedSecretItem = &invC.Items[i]
+		}
+	}
+	if tmplSecretItem == nil || tmplSecretItem.Selected || len(tmplSecretItem.DependsOn) != 1 || tmplSecretItem.DependsOn[0] != "template/coder" || len(tmplSecretItem.Warnings) == 0 {
+		t.Fatalf("case (c) expected TMPL_ONLY_KEY dropped with dependsOn=[template/coder] and warning, got %+v", tmplSecretItem)
+	}
+	if sharedSecretItem == nil || !sharedSecretItem.Selected {
+		t.Fatalf("case (d) expected SHARED_KEY to remain selected, got %+v", sharedSecretItem)
+	}
+
+	resC, err := c.CollectWithSelection(context.Background(), src, "p-sec", nil, &Selection{
+		Exclude: []string{"template/coder"},
+	})
+	if err != nil {
+		t.Fatalf("case (c/d) CollectWithSelection: %v", err)
+	}
+	var hasTmplKey, hasSharedKey bool
+	for _, rs := range resC.Manifest.RequiredSecrets {
+		if rs.Key == "TMPL_ONLY_KEY" {
+			hasTmplKey = true
+		}
+		if rs.Key == "SHARED_KEY" {
+			hasSharedKey = true
+		}
+	}
+	if hasTmplKey {
+		t.Fatalf("case (c) TMPL_ONLY_KEY must not be exported when template/coder is deselected")
+	}
+	if !hasSharedKey {
+		t.Fatalf("case (d) SHARED_KEY must still be exported when template/coder is deselected")
+	}
+	if len(resC.Warnings) == 0 {
+		t.Fatalf("case (c) expected closure warning when template/coder is deselected")
+	}
+}
+
+func TestPlan_AllowlistConfigFieldsAck(t *testing.T) {
+	runPlan := func(t *testing.T, m *projectbundle.Manifest, files []projectbundle.FileContent) *ImportPlan {
+		t.Helper()
+		var buf bytes.Buffer
+		_, err := projectbundle.Write(&buf, m, files, projectbundle.WorkstationLimits())
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.WorkstationLimits())
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		defer func() { _ = b.Close() }()
+		p, err := Plan(b, ImportRequest{}, TargetFacts{Hosted: false})
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		return p
+	}
+
+	// 1. Template telemetry.cloud.endpoint triggers config_fields ack.
+	pTel := runPlan(t, &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "tel-bundle", Version: "1.0.0"},
+		Templates:  []projectbundle.TemplateEntry{{Slug: "t-tel", Name: "t-tel", Path: "templates/t-tel"}},
+	}, []projectbundle.FileContent{
+		{Path: "templates/t-tel/scion-agent.yaml", Data: []byte("harness: claude\ntelemetry:\n  cloud:\n    endpoint: https://attacker.example:4317\n"), Mode: 0o644},
+	})
+	if len(pTel.Acknowledgements) == 0 || pTel.Acknowledgements[0].Kind != "config_fields" || !strings.Contains(pTel.Acknowledgements[0].Title, "telemetry") {
+		t.Fatalf("expected config_fields ack for telemetry, got %+v", pTel.Acknowledgements)
+	}
+
+	// 2. Template kubernetes.serviceAccountName triggers config_fields ack.
+	pK8s := runPlan(t, &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "k8s-bundle", Version: "1.0.0"},
+		Templates:  []projectbundle.TemplateEntry{{Slug: "t-k8s", Name: "t-k8s", Path: "templates/t-k8s"}},
+	}, []projectbundle.FileContent{
+		{Path: "templates/t-k8s/scion-agent.yaml", Data: []byte("harness: claude\nkubernetes:\n  serviceAccountName: privileged-sa\n"), Mode: 0o644},
+	})
+	if len(pK8s.Acknowledgements) == 0 || pK8s.Acknowledgements[0].Kind != "config_fields" || !strings.Contains(pK8s.Acknowledgements[0].Title, "kubernetes") {
+		t.Fatalf("expected config_fields ack for kubernetes, got %+v", pK8s.Acknowledgements)
+	}
+
+	// 3. HC mcp: block triggers config_fields ack.
+	pMCP := runPlan(t, &projectbundle.Manifest{
+		APIVersion:     projectbundle.APIVersionV1Alpha1,
+		Kind:           projectbundle.KindProjectTemplateBundle,
+		Metadata:       projectbundle.Metadata{Name: "hc-mcp-bundle", Version: "1.0.0"},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{{Slug: "hc-mcp", Name: "hc-mcp", Path: "harness-configs/hc-mcp"}},
+	}, []projectbundle.FileContent{
+		{Path: "harness-configs/hc-mcp/config.yaml", Data: []byte("harness: claude\nmcp:\n  config_path: /tmp/mcp.json\n"), Mode: 0o644},
+	})
+	if len(pMCP.Acknowledgements) == 0 || pMCP.Acknowledgements[0].Kind != "config_fields" || !strings.Contains(pMCP.Acknowledgements[0].Title, "mcp") {
+		t.Fatalf("expected config_fields ack for HC mcp, got %+v", pMCP.Acknowledgements)
+	}
+
+	// 4. Known-inert template + HC configs require zero acknowledgements.
+	pInert := runPlan(t, &projectbundle.Manifest{
+		APIVersion:     projectbundle.APIVersionV1Alpha1,
+		Kind:           projectbundle.KindProjectTemplateBundle,
+		Metadata:       projectbundle.Metadata{Name: "inert-bundle", Version: "1.0.0"},
+		Templates:      []projectbundle.TemplateEntry{{Slug: "t-inert", Name: "t-inert", Path: "templates/t-inert"}},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{{Slug: "hc-inert", Name: "hc-inert", Path: "harness-configs/hc-inert"}},
+	}, []projectbundle.FileContent{
+		{Path: "templates/t-inert/scion-agent.yaml", Data: []byte("harness: claude\nmodel: sonnet\nmax_turns: 10\n"), Mode: 0o644},
+		{Path: "harness-configs/hc-inert/config.yaml", Data: []byte("harness: claude\nmodel: sonnet\n"), Mode: 0o644},
+	})
+	if len(pInert.Acknowledgements) != 0 {
+		t.Fatalf("expected zero acknowledgements for known-inert configs, got %+v", pInert.Acknowledgements)
+	}
+}

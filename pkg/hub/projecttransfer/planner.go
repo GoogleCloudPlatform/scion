@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -1201,6 +1202,15 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 			if strings.TrimSpace(cfg.SystemPrompt) != "" || strings.TrimSpace(cfg.AgentInstructions) != "" || strings.TrimSpace(cfg.Task) != "" {
 				instructionFiles = append(instructionFiles, fe.Path)
 			}
+			if extraFields := nonExemptConfigFields(*cfg, scionConfigAckExemptFields); len(extraFields) > 0 {
+				acks = append(acks, PlanAcknowledgement{
+					ItemID:      itemID,
+					Kind:        "config_fields",
+					Title:       fmt.Sprintf("Template %q sets additional config field(s): %s", pt.Entry.Slug, strings.Join(extraFields, ", ")),
+					Description: "Non-default template configuration fields (such as telemetry, kubernetes, or runtime overrides) affect agent execution and require explicit acknowledgement.",
+					Files:       []string{fe.Path},
+				})
+			}
 		case strings.HasPrefix(rel, "harness-configs/"):
 			if path.Base(rel) == "config.yaml" {
 				data, err := b.ReadFile(fe.Path)
@@ -1561,7 +1571,122 @@ func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) 
 			Description: "Environment templates inject runtime variables into agent containers.",
 		})
 	}
+	if extraFields := nonExemptConfigFields(hc, harnessConfigAckExemptFields); len(extraFields) > 0 {
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "config_fields",
+			Title:       fmt.Sprintf("Harness config %q sets additional config field(s): %s", label, strings.Join(extraFields, ", ")),
+			Description: "Non-default harness configuration fields (such as mcp, auth, delivery, or dialect overrides) affect agent execution and require explicit acknowledgement.",
+			Files:       []string{filePath},
+		})
+	}
 	return acks
+}
+
+// scionConfigAckExemptFields lists api.ScionConfig YAML/JSON field names that
+// are either known-inert or already covered by a dedicated acknowledgement
+// check in inspectTemplateAcknowledgements. Any other non-zero field on
+// api.ScionConfig triggers a fail-closed config_fields acknowledgement.
+var scionConfigAckExemptFields = map[string]bool{
+	// Known-inert template fields.
+	"harness":                true,
+	"harness_config":         true,
+	"default_harness_config": true,
+	"model":                  true,
+	"thinking_level":         true,
+	"message_mode":           true,
+	"detached":               true,
+	"max_turns":              true,
+	"max_model_calls":        true,
+	"max_duration":           true,
+	"persistence":            true,
+	"clone_depth":            true,
+	"secrets":                true,
+	"branch":                 true,
+	"resources":              true,
+	// Fields handled by dedicated acknowledgement checks above.
+	"mcp_servers":        true,
+	"services":           true,
+	"image":              true,
+	"command_args":       true,
+	"agent_plugins":      true,
+	"skills":             true,
+	"hub":                true,
+	"volumes":            true,
+	"env":                true,
+	"system_prompt":      true,
+	"agent_instructions": true,
+	"task":               true,
+}
+
+// harnessConfigAckExemptFields lists config.HarnessConfigEntry YAML/JSON field
+// names that are either known-inert or already covered by a dedicated
+// acknowledgement check in inspectHarnessConfigYAMLBytes. Any other non-zero
+// field triggers a fail-closed config_fields acknowledgement.
+var harnessConfigAckExemptFields = map[string]bool{
+	// Known-inert harness-config fields.
+	"name":              true,
+	"harness":           true,
+	"image_pull_policy": true,
+	"model":             true,
+	"model_aliases":     true,
+	"thinking":          true,
+	"secrets":           true,
+	"capabilities":      true,
+	// Fields handled by dedicated acknowledgement checks above.
+	"provisioner":  true,
+	"command":      true,
+	"args":         true,
+	"image":        true,
+	"volumes":      true,
+	"env":          true,
+	"env_template": true,
+}
+
+func nonExemptConfigFields(val any, exempt map[string]bool) []string {
+	rv := reflect.ValueOf(val)
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct {
+		return nil
+	}
+	rt := rv.Type()
+	var fields []string
+	for i := 0; i < rt.NumField(); i++ {
+		sf := rt.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		name := configFieldTagName(sf)
+		if name == "-" || exempt[name] {
+			continue
+		}
+		fv := rv.Field(i)
+		if fv.IsZero() {
+			continue
+		}
+		fields = append(fields, name)
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+func configFieldTagName(sf reflect.StructField) string {
+	for _, tagKey := range []string{"yaml", "json"} {
+		tag := sf.Tag.Get(tagKey)
+		if tag == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name != "" {
+			return name
+		}
+	}
+	return sf.Name
 }
 
 func describeVolumes(volumes []api.VolumeMount) string {
