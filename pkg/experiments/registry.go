@@ -316,9 +316,15 @@ const ConversationLifecycle = "hub.conversation_lifecycle"
 
 // SCMMultiProvider gates multi-provider SCM support (GitLab, Azure DevOps,
 // Bitbucket) in the Hub (ptone/scion#1421): default-allowing their SaaS web
-// hosts in CheckHubImportSource and routing their import URLs through the
-// scmfetch.Registry with provider-scoped credentials. While off, only GitHub
-// is default-allowed and routed through the SCM fetcher.
+// hosts in CheckHubImportSource, routing their import URLs through the
+// scmfetch.Registry with provider-scoped credentials, and resolving
+// per-provider git HTTPS credentials (GITLAB_TOKEN, AZURE_DEVOPS_EXT_PAT,
+// BITBUCKET_TOKEN, or provider convention keys) for Hub-side shared-workspace
+// clone and pull. While on, a project GITHUB_TOKEN is not offered to non-GitHub
+// remotes, self-hosted/non-SaaS hosts outside the built-in table (other than a
+// configured GHES host) get no token, and in-container git still uses
+// GITHUB_TOKEN. While off, only GitHub is default-allowed and routed through
+// the SCM fetcher, and git credential resolution stays unchanged.
 const SCMMultiProvider = "scm.multi_provider"
 
 // PortView gates the page view mode of the agent port proxy
@@ -1702,7 +1708,7 @@ var compiled = []Experiment{
 	{
 		Name:        SCMMultiProvider,
 		Title:       "Multi-provider SCM",
-		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket) and provider-scoped credential resolution (ptone/scion#1421). While off, only GitHub is default-allowed and routed through the SCM fetcher.",
+		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket) and Hub-side per-provider git HTTPS clone/pull credentials (GITLAB_TOKEN, AZURE_DEVOPS_EXT_PAT, BITBUCKET_TOKEN, or convention keys; ptone/scion#1421). While on, GITHUB_TOKEN is no longer offered to non-GitHub or self-hosted/non-SaaS remotes on Hub-side git operations; in-container git still uses GITHUB_TOKEN until a follow-up. While off, only GitHub is default-allowed and git credential resolution is unchanged.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,

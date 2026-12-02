@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/fsutil"
@@ -271,6 +272,9 @@ type ProvisionInput struct {
 	// environment). Any other URL is cloned without a token. The hub sets it
 	// to the project's GitRemote for its clone at create.
 	CloneTokenRemote string
+	// CloneProvider selects the compile-time credential-helper username when a
+	// token is offered (oauth2 when empty, preserving legacy behavior).
+	CloneProvider scm.Provider
 
 	// CloneSSHIdentity, when non-nil, authenticates an SSH clone via
 	// util.HostGitRemoteEnvSSH (ephemeral private key + pinned known_hosts,
@@ -3021,8 +3025,9 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 	// CloneSSHIdentity, CloneSSHRemote must be non-empty and bound to gc.URL
 	// (fail closed otherwise); use HostGitRemoteEnvSSH with no HTTPS token
 	// (D11) and remove the ephemeral key directory when the clone finishes.
-	// Otherwise use HostGitRemoteEnv (anonymous when no token is offered;
-	// scoped helper when one is).
+	// Otherwise use HostGitRemoteEnvForProvider (anonymous when no token is
+	// offered; scoped per-provider helper when one is; non-http(s) URLs ignore
+	// the token).
 	if in.CloneSSHIdentity != nil {
 		if in.CloneSSHRemote == "" || !CloneSSHKeyBound(in.CloneSSHRemote, gc.URL) {
 			return errors.New("host-side ssh git: clone URL is not bound to the project's recorded remote")
@@ -3036,7 +3041,7 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 		}
 		withToken, token = false, ""
 	} else {
-		env = util.HostGitRemoteEnv(env, gc.URL, offered)
+		env = util.HostGitRemoteEnvForProvider(env, gc.URL, offered, in.CloneProvider)
 	}
 	cmd.Env = env
 	output, err := cmd.CombinedOutput()
@@ -3049,14 +3054,11 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 // redactedCredential replaces a credential value in clone error output.
 const redactedCredential = "[REDACTED]"
 
-// GitTokenEnv is the environment variable holding the project's git token,
-// the same variable the agent container's clone uses.
+// GitTokenEnv is the environment variable holding a project's git token.
 const GitTokenEnv = "GITHUB_TOKEN"
 
 // GitTokenCredentialHelper is the git credential helper that answers with
 // the token in GITHUB_TOKEN, read from the environment when git runs it.
-// sciontool init configures the same helper for the agent container, so
-// workspace provisioning and the agent authenticate the same way.
 const GitTokenCredentialHelper = `!f() { echo "password=${GITHUB_TOKEN}"; echo "username=oauth2"; }; f`
 
 // Host-side git clones (runGitClone, util.CloneSharedWorkspace) authenticate

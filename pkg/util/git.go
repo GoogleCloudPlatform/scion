@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/google/uuid"
 )
 
@@ -1801,6 +1802,10 @@ type HostGitHardening struct {
 	// removed when the command completes). No HTTPS token is offered when
 	// SSHIdentity is set (D11).
 	SSHIdentity *SSHIdentity
+	// Provider selects the compile-time credential-helper username when an
+	// HTTPS token is offered (oauth2 when empty, preserving legacy behavior).
+	// Ignored when SSHIdentity is set (D11).
+	Provider scm.Provider
 }
 
 // configArgs returns h.Config as -c arguments.
@@ -1839,7 +1844,7 @@ func cloneSharedWorkspace(workspacePath, cloneURL, branch, token string, h HostG
 		if h.NoCredentialHelpers {
 			offered = ""
 		}
-		env = HostGitRemoteEnv(baseEnv, cloneURL, offered)
+		env = HostGitRemoteEnvForProvider(baseEnv, cloneURL, offered, h.Provider)
 	}
 
 	runClone := func(args ...string) ([]byte, error) {
@@ -2037,7 +2042,7 @@ func pullSharedWorkspace(workspacePath, cloneURL, token string, h HostGitHardeni
 	if h.SSHIdentity != nil {
 		remote = NewHostGitRemoteSSH(cloneURL, h.SSHIdentity)
 	} else {
-		remote = NewHostGitRemote(cloneURL, offered)
+		remote = NewHostGitRemoteWithProvider(cloneURL, offered, h.Provider)
 	}
 	fetch, err := HostGitCommand(ctx, workspacePath, HostGitOptions{
 		Env: fetchEnv, Network: true, Remote: remote, Config: h.Config,
