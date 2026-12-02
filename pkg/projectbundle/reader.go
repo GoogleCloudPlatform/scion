@@ -23,7 +23,6 @@ import (
 	"io/fs"
 	"os"
 	"runtime"
-	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/rootopen"
@@ -354,20 +353,8 @@ func readFromRoot(root *os.Root, dir string, ownsDir bool, l Limits) (*Bundle, e
 		}
 	}
 
-	// Verify every template entry has at least one file under its path.
-	for _, tmpl := range manifest.Templates {
-		prefix := tmpl.Path + "/"
-		hasFile := false
-		for _, fe := range manifest.Files {
-			if strings.HasPrefix(fe.Path, prefix) {
-				hasFile = true
-				break
-			}
-		}
-		if !hasFile {
-			return nil, newError(ErrCodeInvalidBundle, tmpl.Path,
-				fmt.Sprintf("template %q has no files under %s", tmpl.Slug, prefix), nil)
-		}
+	if err := validateResourceFilesPresent(manifest); err != nil {
+		return nil, err
 	}
 
 	digest, err := ComputeDigest(manifest)

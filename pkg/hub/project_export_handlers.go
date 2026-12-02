@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -76,6 +77,9 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 
 	collector := &projecttransfer.Collector{
 		ScionVersion: version.Version,
+		FilterLabels: func(labels map[string]string) map[string]string {
+			return filterPortableProjectLabels(labels, true)
+		},
 	}
 	collected, err := collector.Collect(ctx, &hubExportSource{s: s}, src.ID, req.Metadata)
 	if err != nil {
@@ -95,6 +99,25 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to write project bundle: "+err.Error(), nil)
 		return
 	}
+
+	actorID := ""
+	if ident := GetIdentityFromContext(ctx); ident != nil {
+		actorID = ident.ID()
+	}
+	itemCount := len(collected.Manifest.Templates) + len(collected.Manifest.HarnessConfigs) +
+		len(collected.Manifest.Skills) + len(collected.Manifest.SkillInjections) +
+		len(collected.Manifest.EnvVars) + len(collected.Manifest.RequiredSecrets) +
+		len(collected.Manifest.Settings)
+	if collected.Manifest.PreStartHook != nil {
+		itemCount++
+	}
+	slog.InfoContext(ctx, "audit: project.export",
+		"event", "project.export",
+		"project_id", src.ID,
+		"actor_id", actorID,
+		"bundle_digest", digest,
+		"item_count", itemCount,
+	)
 
 	filename := bundleExportFilename(collected.Manifest.Metadata.Name, collected.Manifest.Metadata.Version)
 	w.Header().Set("Content-Type", "application/gzip")

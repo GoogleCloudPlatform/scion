@@ -127,30 +127,45 @@ func (s *Server) checkTemplateNotGlobal(ctx context.Context, scope, name, slug s
 	return nil
 }
 
-// checkHarnessConfigNotGlobal returns a *globalNameReservedError when, on a
-// hosted hub, a harness config in scope with this name or slug would take the
-// slug or name of a global harness config: a hub global harness config
-// (matched by name or slug), a built-in harness config name (reserved even
-// after its global row was deleted, since brokers still resolve it), or an
-// entry of the global settings harness_configs. It returns nil on a
+// harnessConfigShadowsGlobal checks whether a harness config with the given
+// name or slug shadows a hub global harness config (matched by name or slug),
+// a built-in harness-config name, or a global settings harness_configs entry.
+// It does not short-circuit on workstation mode so dry-run planning can emit
+// workstation shadow warnings using the exact same predicate as
+// checkHarnessConfigNotGlobal.
+func (s *Server) harnessConfigShadowsGlobal(ctx context.Context, name, slug string) (bool, *globalNameReservedError, error) {
+	for _, c := range shadowCandidates(name, slug) {
+		if isBuiltinName(storage.ResourceKindHarnessConfig, c.value) || s.settingsHarnessConfigSlugTaken(c.value) {
+			return true, &globalNameReservedError{Kind: "harness config", Field: c.field, Value: c.value}, nil
+		}
+		found, err := s.store.ListHarnessConfigs(ctx, store.HarnessConfigFilter{Name: c.value, Scope: store.HarnessConfigScopeGlobal},
+			store.ListOptions{Limit: 1, SkipTotalCount: true})
+		if err != nil {
+			return false, nil, err
+		}
+		if len(found.Items) > 0 {
+			return true, &globalNameReservedError{Kind: "harness config", Field: c.field, Value: c.value}, nil
+		}
+	}
+	return false, nil, nil
+}
+
+// checkHarnessConfigNotGlobal refuses a project-scope harness config whose
+// slug or name (as written or slugified) matches a global harness config, a
+// built-in harness-config name (even when its global row has been deleted), or
+// an entry of the global settings harness_configs. It returns nil on a
 // workstation hub and for every scope other than project. A store failure is
 // returned as is, so callers fail closed.
 func (s *Server) checkHarnessConfigNotGlobal(ctx context.Context, scope, name, slug string) error {
 	if s.workstation || scope != store.HarnessConfigScopeProject {
 		return nil
 	}
-	for _, c := range shadowCandidates(name, slug) {
-		if isBuiltinName(storage.ResourceKindHarnessConfig, c.value) || s.settingsHarnessConfigSlugTaken(c.value) {
-			return &globalNameReservedError{Kind: "harness config", Field: c.field, Value: c.value}
-		}
-		found, err := s.store.ListHarnessConfigs(ctx, store.HarnessConfigFilter{Name: c.value, Scope: store.HarnessConfigScopeGlobal},
-			store.ListOptions{Limit: 1, SkipTotalCount: true})
-		if err != nil {
-			return err
-		}
-		if len(found.Items) > 0 {
-			return &globalNameReservedError{Kind: "harness config", Field: c.field, Value: c.value}
-		}
+	shadows, rerr, err := s.harnessConfigShadowsGlobal(ctx, name, slug)
+	if err != nil {
+		return err
+	}
+	if shadows {
+		return rerr
 	}
 	return nil
 }

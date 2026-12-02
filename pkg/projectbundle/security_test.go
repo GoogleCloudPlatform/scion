@@ -307,7 +307,7 @@ files:
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
-			name: "unsupported section preStartHook",
+			name: "preStartHook missing file in bundle",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
 kind: ProjectTemplateBundle
@@ -321,34 +321,56 @@ preStartHook:
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
-			name: "unsupported section envVars",
+			name: "preStartHook empty script",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+preStartHook:
+  slug: setup
+  path: hooks/pre-start/setup.sh
+files:
+  - path: hooks/pre-start/setup.sh
+    sha256: %s
+    size: 0
+    mode: "0755"
+`, sha256Hex(nil)))},
+				{name: "bundle/hooks/pre-start/setup.sh", body: nil, mode: 0o755},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "envVar reserved SCION_ key",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
 kind: ProjectTemplateBundle
 metadata:
   name: test-bundle
 envVars:
-  - key: LOG_LEVEL
-    value: debug
+  - key: SCION_HUB_TOKEN
+    value: stolen
 `)},
 			},
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
-			name: "unsupported section settings",
+			name: "sensitive envVar with value",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
 kind: ProjectTemplateBundle
 metadata:
   name: test-bundle
-settings:
-  defaultModel: large
+envVars:
+  - key: API_SECRET
+    value: leaked
+    sensitive: true
 `)},
 			},
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
-			name: "unsupported section harnessConfigs",
+			name: "harnessConfig missing files",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
 kind: ProjectTemplateBundle
@@ -362,7 +384,7 @@ harnessConfigs:
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
-			name: "unsupported section skills",
+			name: "skill without versions",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
 kind: ProjectTemplateBundle
@@ -375,7 +397,76 @@ skills:
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
-			name: "unsupported section skillInjections",
+			name: "skill with invalid name",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skills:
+  - slug: lint
+    name: "Not A Valid Name"
+    versions:
+      - version: 1.0.0
+        path: skills/lint/1.0.0
+files:
+  - path: skills/lint/1.0.0/SKILL.md
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex([]byte("# Lint\n")), 7))},
+				{name: "bundle/skills/lint/1.0.0/SKILL.md", body: []byte("# Lint\n")},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "skill with mismatched name and slug",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skills:
+  - slug: lint
+    name: other-name
+    versions:
+      - version: 1.0.0
+        path: skills/lint/1.0.0
+files:
+  - path: skills/lint/1.0.0/SKILL.md
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex([]byte("# Lint\n")), 7))},
+				{name: "bundle/skills/lint/1.0.0/SKILL.md", body: []byte("# Lint\n")},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "skill with non-semver version",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skills:
+  - slug: lint
+    name: lint
+    versions:
+      - version: notsemver
+        path: skills/lint/notsemver
+files:
+  - path: skills/lint/notsemver/SKILL.md
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex([]byte("# Lint\n")), 7))},
+				{name: "bundle/skills/lint/notsemver/SKILL.md", body: []byte("# Lint\n")},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "duplicate skillInjection URI",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
 kind: ProjectTemplateBundle
@@ -383,20 +474,105 @@ metadata:
   name: test-bundle
 skillInjections:
   - uri: skill://scion/global/scion@^1.0
+  - uri: skill://scion/global/scion@^1.0
 `)},
 			},
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
-			name: "unsupported section requiredSecrets",
+			name: "invalid skillInjection URI",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: http://evil.example/skill
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "scion-platform skillInjection URI required",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: scion-platform://scion/builtin
+    optional: false
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "scion-platform skillInjection URI optional",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: scion-platform://scion/builtin
+    optional: true
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "malformed scion-platform skillInjection URI",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+skillInjections:
+  - uri: "scion-platform://../../ anything goes ?token=x#frag"
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "file requiredSecret with dotdot target",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
 kind: ProjectTemplateBundle
 metadata:
   name: test-bundle
 requiredSecrets:
-  - key: API_KEY
-    type: environment
+  - key: DEPLOY_KEY
+    type: file
+    target: ~/.ssh/../etc/passwd
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "file requiredSecret with relative target",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+requiredSecrets:
+  - key: DEPLOY_KEY
+    type: file
+    target: relative/path/key
+`)},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "project labels with scion.io prefix",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+project:
+  labels:
+    scion.io/template: "true"
 `)},
 			},
 			wantCode: ErrCodeInvalidBundle,

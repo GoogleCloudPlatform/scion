@@ -48,13 +48,18 @@ type HookStore struct {
 	OnCreateAgent                                func(ctx context.Context, agent *store.Agent) error
 	OnCreateAgentDelegatedCredential             func(ctx context.Context, cred *store.AgentDelegatedCredential) error
 	OnCreateAgentDelegationGrant                 func(ctx context.Context, grant *store.AgentDelegationGrant) error
+	OnCreateEnvVar                               func(ctx context.Context, envVar *store.EnvVar) error
 	OnCreateFederatedUser                        func(ctx context.Context, user *store.User) error
+	OnCreateHarnessConfig                        func(ctx context.Context, hc *store.HarnessConfig) error
 	OnCreateJiraServiceAccount                   func(ctx context.Context, sa *store.JiraServiceAccount) error
 	OnCreateMessage                              func(ctx context.Context, msg *store.Message) error
 	OnCreateMutationAudit                        func(ctx context.Context, r *store.MutationAuditRecord) error
 	OnCreateNotification                         func(ctx context.Context, notif *store.Notification) error
 	OnCreateNotificationSubscription             func(ctx context.Context, sub *store.NotificationSubscription) error
 	OnCreateProjectGitSSHKey                     func(ctx context.Context, key *store.ProjectGitSSHKey) (*store.ProjectGitSSHKey, error)
+	OnCreateProjectPreStartHook                  func(ctx context.Context, hook *store.ProjectPreStartHook) (*store.ProjectPreStartHook, error)
+	OnCreateSkill                                func(ctx context.Context, skill *store.Skill) error
+	OnCreateSkillVersion                         func(ctx context.Context, sv *store.SkillVersion) error
 	OnCreateTemplate                             func(ctx context.Context, tmpl *store.Template) error
 	OnCreateUser                                 func(ctx context.Context, user *store.User) error
 	OnCreateUserAccessToken                      func(ctx context.Context, token *store.UserAccessToken) error
@@ -139,6 +144,7 @@ type HookStore struct {
 	OnResolveSkillVersion                        func(ctx context.Context, skillID, constraint string) (*store.SkillVersion, error)
 	OnRevokeAgentCredentialsByAgent              func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
 	OnRevokeAgentDelegationGrant                 func(ctx context.Context, id, revokedBy, reason, auditID string, at time.Time) (bool, error)
+	OnSetSkillInjections                         func(ctx context.Context, scope, scopeID string, injections []store.SkillInjection, actorID string) error
 	OnSwapAutoSuspendRunIntent                   func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
 	OnSwapRunIntent                              func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnSwapSystemRunIntent                        func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
@@ -259,6 +265,48 @@ func (h *HookStore) CreateTemplate(ctx context.Context, tmpl *store.Template) er
 		return h.OnCreateTemplate(ctx, tmpl)
 	}
 	return h.Store.CreateTemplate(ctx, tmpl)
+}
+
+func (h *HookStore) CreateHarnessConfig(ctx context.Context, hc *store.HarnessConfig) error {
+	if h.OnCreateHarnessConfig != nil && h.Fault.Active() {
+		return h.OnCreateHarnessConfig(ctx, hc)
+	}
+	return h.Store.CreateHarnessConfig(ctx, hc)
+}
+
+func (h *HookStore) CreateSkill(ctx context.Context, skill *store.Skill) error {
+	if h.OnCreateSkill != nil && h.Fault.Active() {
+		return h.OnCreateSkill(ctx, skill)
+	}
+	return h.Store.CreateSkill(ctx, skill)
+}
+
+func (h *HookStore) CreateSkillVersion(ctx context.Context, sv *store.SkillVersion) error {
+	if h.OnCreateSkillVersion != nil && h.Fault.Active() {
+		return h.OnCreateSkillVersion(ctx, sv)
+	}
+	return h.Store.CreateSkillVersion(ctx, sv)
+}
+
+func (h *HookStore) SetSkillInjections(ctx context.Context, scope, scopeID string, injections []store.SkillInjection, actorID string) error {
+	if h.OnSetSkillInjections != nil && h.Fault.Active() {
+		return h.OnSetSkillInjections(ctx, scope, scopeID, injections, actorID)
+	}
+	return h.Store.SetSkillInjections(ctx, scope, scopeID, injections, actorID)
+}
+
+func (h *HookStore) CreateEnvVar(ctx context.Context, envVar *store.EnvVar) error {
+	if h.OnCreateEnvVar != nil && h.Fault.Active() {
+		return h.OnCreateEnvVar(ctx, envVar)
+	}
+	return h.Store.CreateEnvVar(ctx, envVar)
+}
+
+func (h *HookStore) CreateProjectPreStartHook(ctx context.Context, hook *store.ProjectPreStartHook) (*store.ProjectPreStartHook, error) {
+	if h.OnCreateProjectPreStartHook != nil && h.Fault.Active() {
+		return h.OnCreateProjectPreStartHook(ctx, hook)
+	}
+	return h.Store.CreateProjectPreStartHook(ctx, hook)
 }
 
 func (h *HookStore) CreateUser(ctx context.Context, user *store.User) error {

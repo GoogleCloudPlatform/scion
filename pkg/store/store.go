@@ -4455,6 +4455,10 @@ type SkillStore interface {
 	GetSkillBySlug(ctx context.Context, slug, scope, scopeID string) (*Skill, error)
 	UpdateSkill(ctx context.Context, skill *Skill) error
 	DeleteSkill(ctx context.Context, id string) error
+	// PurgeSkill hard-deletes a skill row and all of its versions regardless of
+	// version status. Used by import rollback so a failed import leaves no
+	// archived skill or published version residue.
+	PurgeSkill(ctx context.Context, id string) error
 	ListSkills(ctx context.Context, filter SkillFilter, opts ListOptions) (*ListResult[Skill], error)
 
 	CreateSkillVersion(ctx context.Context, version *SkillVersion) error
