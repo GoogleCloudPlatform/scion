@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -28,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -876,4 +878,225 @@ func TestVisitorAgents_RuleVisitorRevokedStaysRefused(t *testing.T) {
 	require.NotNil(t, f.visitorThrough(t, token), "the revoked account still resolves as a visitor")
 	assertVisitorRefusal(t, f.do(t, token, http.MethodGet, list, nil), "list after the rule is applied again")
 	assert.Empty(t, f.ruleBindings(t, f.projectID, rule.ID), "the rule does not bind the revoked visitor again")
+}
+
+// GET /api/v1/projects/{id}/agents?messageable=true for a visitor installs the
+// per-request authz input memo before the per-agent messageability loop, so
+// authz inputs (role bindings and caller user status) are loaded once across
+// all agents rather than once per agent (ptone/scion#5466).
+func TestVisitorAgents_MessageableFilterMemoizesAuthzInputs(t *testing.T) {
+	f := newVisitorMessagingFixture(t)
+	ctx := context.Background()
+
+	var (
+		counting                     atomic.Bool
+		listRoleBindingsForPrincipal atomic.Int32
+		getUser                      atomic.Int32
+	)
+	hook, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: fault,
+			OnListAgents: func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+				res, err := inner.ListAgents(ctx, filter, opts)
+				counting.Store(true)
+				return res, err
+			},
+			OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
+				if counting.Load() {
+					listRoleBindingsForPrincipal.Add(1)
+				}
+				return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+			},
+			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+				if counting.Load() {
+					getUser.Add(1)
+				}
+				return inner.GetUser(ctx, id)
+			},
+		}
+	})
+	origAuthzStore := f.srv.authzService.store
+	f.srv.authzService.store = hook
+	t.Cleanup(func() { f.srv.authzService.store = origAuthzStore })
+
+	_, alice := f.visitor(t, "sub-alice-memo", "alice-memo@corp.example")
+
+	wantSlugs := []string{f.agent.Slug}
+	for i := 0; i < 5; i++ {
+		slug := fmt.Sprintf("batch-agent-%d", i)
+		a := &store.Agent{
+			ID:              tid(fmt.Sprintf("%s-agent-%d", t.Name(), i)),
+			Name:            slug,
+			Slug:            slug,
+			ProjectID:       f.projectID,
+			RuntimeBrokerID: f.agent.RuntimeBrokerID,
+			Phase:           "running",
+			MessageMode:     store.MessageModeProject,
+		}
+		require.NoError(t, f.st.CreateAgent(ctx, a))
+		wantSlugs = append(wantSlugs, slug)
+	}
+
+	fault.Arm()
+	rec := f.do(t, alice, http.MethodGet, f.projectAgentsPath(f.projectID)+"?messageable=true", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp ListVisitorAgentsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	gotSlugs := make([]string, 0, len(resp.Agents))
+	for _, a := range resp.Agents {
+		gotSlugs = append(gotSlugs, a.Slug)
+	}
+	assert.ElementsMatch(t, wantSlugs, gotSlugs, "all messageable agents listed, sealed excluded")
+	assert.Equal(t, int32(1), listRoleBindingsForPrincipal.Load(), "role bindings must be loaded once across all agents via authz input memo")
+	// CheckAccess's principalStatusGate reads the caller user row once via the
+	// authz input memo (instead of once per agent); isProjectOwner still reads
+	// it once per agent through clampBindingsForUser, so 6 agents -> 7 (vs 12
+	// without the memo).
+	assert.Equal(t, int32(len(wantSlugs)+1), getUser.Load(), "CheckAccess caller user row must be memoized across all agents")
+}
+
+// GET /api/v1/users/me/visitor-dms batches agent lookups with GetAgentsByIDs
+// and reuses one per-request authz input memo across all conversations, while
+// preserving filtering (deleted / unmessageable agents excluded), ordering,
+// and error handling (ptone/scion#5466).
+func TestVisitorDMs_BatchesAgentReadsAndMemoizesAuthzInputs(t *testing.T) {
+	f := newVisitorMessagingFixture(t)
+	ctx := context.Background()
+
+	var (
+		getAgentCalls                atomic.Int32
+		getAgentsByIDsCalls          atomic.Int32
+		listRoleBindingsForPrincipal atomic.Int32
+		getUserCalls                 atomic.Int32
+		failGetAgentsByIDs           atomic.Bool
+	)
+	hook, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: fault,
+			OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+				getAgentCalls.Add(1)
+				return inner.GetAgent(ctx, id)
+			},
+			OnGetAgentsByIDs: func(ctx context.Context, ids []string) (map[string]*store.Agent, error) {
+				getAgentsByIDsCalls.Add(1)
+				if failGetAgentsByIDs.Load() {
+					return nil, errors.New("injected GetAgentsByIDs failure")
+				}
+				return inner.GetAgentsByIDs(ctx, ids)
+			},
+			OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
+				listRoleBindingsForPrincipal.Add(1)
+				return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+			},
+			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+				getUserCalls.Add(1)
+				return inner.GetUser(ctx, id)
+			},
+		}
+	})
+	origAuthzStore := f.srv.authzService.store
+	f.srv.authzService.store = hook
+	t.Cleanup(func() { f.srv.authzService.store = origAuthzStore })
+
+	_, alice := f.visitor(t, "sub-alice-dm-batch", "alice-dm-batch@corp.example")
+	_, emptyVisitor := f.visitor(t, "sub-empty-dm-batch", "empty-dm-batch@corp.example")
+
+	// Create 4 more messageable agents, 1 agent that will be soft-deleted, and
+	// 1 agent whose message mode will be switched to none after sending a DM.
+	activeAgents := []*store.Agent{f.agent}
+	for i := 0; i < 4; i++ {
+		slug := fmt.Sprintf("dm-active-%d", i)
+		a := &store.Agent{
+			ID:              tid(fmt.Sprintf("%s-active-%d", t.Name(), i)),
+			Name:            slug,
+			Slug:            slug,
+			ProjectID:       f.projectID,
+			RuntimeBrokerID: f.agent.RuntimeBrokerID,
+			Phase:           "running",
+			MessageMode:     store.MessageModeProject,
+		}
+		require.NoError(t, f.st.CreateAgent(ctx, a))
+		activeAgents = append(activeAgents, a)
+	}
+	deletedAgent := &store.Agent{
+		ID:              tid(t.Name() + "-deleted"),
+		Name:            "dm-deleted",
+		Slug:            "dm-deleted",
+		ProjectID:       f.projectID,
+		RuntimeBrokerID: f.agent.RuntimeBrokerID,
+		Phase:           "running",
+		MessageMode:     store.MessageModeProject,
+	}
+	require.NoError(t, f.st.CreateAgent(ctx, deletedAgent))
+	sealedLater := &store.Agent{
+		ID:              tid(t.Name() + "-sealed-later"),
+		Name:            "dm-sealed-later",
+		Slug:            "dm-sealed-later",
+		ProjectID:       f.projectID,
+		RuntimeBrokerID: f.agent.RuntimeBrokerID,
+		Phase:           "running",
+		MessageMode:     store.MessageModeProject,
+	}
+	require.NoError(t, f.st.CreateAgent(ctx, sealedLater))
+
+	for _, a := range append(append([]*store.Agent{}, activeAgents...), deletedAgent, sealedLater) {
+		rec := f.do(t, alice, http.MethodPost, f.projectMessagePath(a.Slug), visitorTextBody("hi "+a.Slug))
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", a.Slug, rec.Body.String())
+	}
+	markAgentSoftDeletedAt(t, ctx, f.st, deletedAgent.ID, time.Now())
+	sealedLater.MessageMode = store.MessageModeNone
+	require.NoError(t, f.st.UpdateAgent(ctx, sealedLater))
+
+	resetCounts := func() {
+		getAgentCalls.Store(0)
+		getAgentsByIDsCalls.Store(0)
+		listRoleBindingsForPrincipal.Store(0)
+		getUserCalls.Store(0)
+	}
+
+	fault.Arm()
+	resetCounts()
+
+	rec := f.do(t, alice, http.MethodGet, "/api/v1/users/me/visitor-dms", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp ListVisitorOwnDMsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+	wantSlugs := make([]string, 0, len(activeAgents))
+	for _, a := range activeAgents {
+		wantSlugs = append(wantSlugs, a.Slug)
+	}
+	gotSlugs := make([]string, 0, len(resp.DMs))
+	for _, dm := range resp.DMs {
+		gotSlugs = append(gotSlugs, dm.AgentSlug)
+	}
+	assert.ElementsMatch(t, wantSlugs, gotSlugs, "only active messageable agents' DMs are listed")
+	for i := 1; i < len(resp.DMs); i++ {
+		assert.False(t, resp.DMs[i].LastActivityAt.After(resp.DMs[i-1].LastActivityAt),
+			"DMs must remain ordered by LastActivityAt descending")
+	}
+	assert.Equal(t, int32(0), getAgentCalls.Load(), "visitor DM list must not call GetAgent per conversation")
+	assert.Equal(t, int32(1), getAgentsByIDsCalls.Load(), "visitor DM list must batch agent reads in one GetAgentsByIDs call")
+	assert.Equal(t, int32(1), listRoleBindingsForPrincipal.Load(), "role bindings must be loaded once across all DMs via authz input memo")
+	// CheckAccess's principalStatusGate reads the caller user row once via the
+	// authz input memo (instead of once per DM); isProjectOwner still reads it
+	// once per active agent through clampBindingsForUser, so 5 DMs -> 6 (vs 10
+	// without the memo).
+	assert.Equal(t, int32(len(activeAgents)+1), getUserCalls.Load(), "CheckAccess caller user row must be memoized across all DMs")
+
+	// Empty DM list makes no GetAgentsByIDs call.
+	resetCounts()
+	rec = f.do(t, emptyVisitor, http.MethodGet, "/api/v1/users/me/visitor-dms", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, int32(0), getAgentCalls.Load())
+	assert.Equal(t, int32(0), getAgentsByIDsCalls.Load())
+
+	// Store error from GetAgentsByIDs surfaces as 500.
+	failGetAgentsByIDs.Store(true)
+	t.Cleanup(func() { failGetAgentsByIDs.Store(false) })
+	rec = f.do(t, alice, http.MethodGet, "/api/v1/users/me/visitor-dms", nil)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 }
