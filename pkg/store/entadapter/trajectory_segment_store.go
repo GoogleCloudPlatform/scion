@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -102,7 +103,10 @@ func entTrajectorySegmentToStore(row *ent.TrajectorySegment) *store.TrajectorySe
 // PrepareTrajectorySegment implements store.TrajectorySegmentStore.
 // Uses INSERT ... ON CONFLICT (agent_id, run_id, harness, native_relative_path,
 // generation, byte_start) DO NOTHING so concurrent prepares are safe on both
-// SQLite and Postgres.
+// SQLite and Postgres. For snapshot/export artifact kinds, runs inside a
+// transaction (serialized per generation with pg_advisory_xact_lock on
+// Postgres) to atomically enforce per-generation artifact_size,
+// artifact_sha256, and snapshot_method consistency across concurrent prepares.
 func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, seg *store.TrajectorySegment) (*store.TrajectorySegment, error) {
 	if seg == nil || seg.AgentID == "" || seg.RunID == "" || seg.Harness == "" || seg.NativeRelativePath == "" || seg.ObjectPath == "" {
 		return nil, fmt.Errorf("%w: segment identity and object_path are required", store.ErrInvalidInput)
@@ -112,6 +116,74 @@ func (s *TrajectorySegmentStore) PrepareTrajectorySegment(ctx context.Context, s
 	}
 	if seg.CompressedSize <= 0 || seg.RawSHA256 == "" || seg.CompressedSHA256 == "" {
 		return nil, fmt.Errorf("%w: compressed_size and sha256 hashes are required", store.ErrInvalidInput)
+	}
+
+	needsGenCheck := seg.ArtifactKind == telemetrycontract.TrajectoryArtifactKindSnapshot ||
+		seg.ArtifactKind == telemetrycontract.TrajectoryArtifactKindExport
+	if !needsGenCheck || s.inTx {
+		return s.prepareTrajectorySegmentLocked(ctx, seg, needsGenCheck)
+	}
+
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	txStore := &TrajectorySegmentStore{client: tx.Client(), inTx: true}
+	out, err := txStore.prepareTrajectorySegmentLocked(ctx, seg, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, mapError(err)
+	}
+	committed = true
+	return out, nil
+}
+
+func (s *TrajectorySegmentStore) prepareTrajectorySegmentLocked(ctx context.Context, seg *store.TrajectorySegment, checkGeneration bool) (*store.TrajectorySegment, error) {
+	if checkGeneration {
+		if s.client.Driver().Dialect() == dialect.Postgres {
+			genKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d",
+				seg.AgentID, seg.RunID, seg.Harness, seg.NativeRelativePath, seg.Generation)
+			var lockRes sql.Result
+			if err := s.client.Driver().Exec(ctx, "SELECT pg_advisory_xact_lock($1, $2)",
+				[]any{int32(store.LockTrajectoryGeneration), store.StableProjectHash(genKey)}, &lockRes); err != nil {
+				return nil, fmt.Errorf("lock trajectory generation: %w", mapError(err))
+			}
+		}
+		sibling, err := s.client.TrajectorySegment.Query().
+			Where(
+				trajectorysegment.AgentIDEQ(seg.AgentID),
+				trajectorysegment.RunIDEQ(seg.RunID),
+				trajectorysegment.HarnessEQ(seg.Harness),
+				trajectorysegment.NativeRelativePathEQ(seg.NativeRelativePath),
+				trajectorysegment.GenerationEQ(seg.Generation),
+				trajectorysegment.ByteStartNEQ(seg.ByteStart),
+			).
+			Order(
+				ent.Asc(trajectorysegment.FieldStatus), // "committed" < "pending"
+				ent.Asc(trajectorysegment.FieldByteStart),
+				ent.Asc(trajectorysegment.FieldID),
+			).
+			First(ctx)
+		if err != nil && !ent.IsNotFound(err) {
+			return nil, mapError(err)
+		}
+		if sibling != nil {
+			sibStore := entTrajectorySegmentToStore(sibling)
+			if !equalOptionalInt64Ptr(sibStore.ArtifactSize, seg.ArtifactSize) ||
+				sibStore.ArtifactSHA256 != seg.ArtifactSHA256 ||
+				sibStore.SnapshotMethod != seg.SnapshotMethod {
+				return nil, store.ErrTrajectoryGenerationMismatch
+			}
+		}
 	}
 
 	id := seg.ID

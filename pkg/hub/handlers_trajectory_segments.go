@@ -710,6 +710,11 @@ func (s *Server) prepareTrajectorySegmentCore(w http.ResponseWriter, r *http.Req
 				"segment identity is already committed with different content", nil)
 			return
 		}
+		if errors.Is(err, store.ErrTrajectoryGenerationMismatch) {
+			writeError(w, http.StatusBadRequest, telemetrycontract.TrajectoryErrInvalidSegment,
+				"artifact_size, artifact_sha256, and snapshot_method must match existing segments of the same generation", nil)
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}

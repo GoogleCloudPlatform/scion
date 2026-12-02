@@ -456,6 +456,16 @@ const (
 	// StableProjectHash(asaID)) by PUT and DELETE handlers across Hub replicas
 	// so secret writes/deletes and row OCC checks/deletes cannot interleave.
 	LockJiraASAMutation AdvisoryLockKey = 0x5C10100D
+
+	// LockTrajectoryGeneration is the CLASS ID for per-generation snapshot/export
+	// metadata consistency serialization (ptone/scion#10613): a transaction-scoped
+	// pg_advisory_xact_lock(classid, objid) with objid derived from
+	// (agent_id, run_id, harness, native_relative_path, generation), taken by
+	// PrepareTrajectorySegment so concurrent prepares for the same generation
+	// cannot record inconsistent artifact_size, artifact_sha256, or
+	// snapshot_method under PostgreSQL READ COMMITTED. In the per-object range;
+	// not taken through AdvisoryLocker.
+	LockTrajectoryGeneration AdvisoryLockKey = 0x5C10100E
 )
 
 // AdvisoryLocker is implemented by backends that can take a cluster-wide

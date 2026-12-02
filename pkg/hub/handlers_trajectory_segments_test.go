@@ -1907,6 +1907,51 @@ func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
 	recGood := doTrajectoryAgentJSON(t, srv, http.MethodPost,
 		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, chunk1Base)
 	require.Equal(t, http.StatusOK, recGood.Code, recGood.Body.String())
+
+	// Concurrent prepares for a brand-new generation with conflicting metadata:
+	// transactional enforcement inside PrepareTrajectorySegment ensures exactly
+	// one returns 200 OK and the other returns 400 invalid_segment.
+	otherFullSize := fullSize + 10
+	reqA := chunk0Req
+	reqA.Generation = 1
+	reqB := chunk1Base
+	reqB.Generation = 1
+	reqB.ArtifactSize = &otherFullSize
+	reqB.ArtifactSHA256 = strings.Repeat("c", 64)
+
+	recs := make([]*httptest.ResponseRecorder, 2)
+	start := make(chan struct{})
+	done := make(chan int, 2)
+	go func() {
+		<-start
+		recs[0] = doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, reqA)
+		done <- 0
+	}()
+	go func() {
+		<-start
+		recs[1] = doTrajectoryAgentJSON(t, srv, http.MethodPost,
+			telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, reqB)
+		done <- 1
+	}()
+	close(start)
+	<-done
+	<-done
+
+	var okCount, badReqCount int
+	for _, rec := range recs {
+		switch rec.Code {
+		case http.StatusOK:
+			okCount++
+		case http.StatusBadRequest:
+			assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, rec))
+			badReqCount++
+		default:
+			t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	assert.Equal(t, 1, okCount, "exactly one conflicting concurrent prepare should succeed")
+	assert.Equal(t, 1, badReqCount, "the conflicting concurrent prepare should fail with 400 invalid_segment")
 }
 
 func TestTrajectorySegments_PrepareHarnessBinding(t *testing.T) {

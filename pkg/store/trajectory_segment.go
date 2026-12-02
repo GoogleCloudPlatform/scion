@@ -29,6 +29,12 @@ var ErrTrajectorySegmentConflict = errors.New("trajectory segment conflict")
 // verification and commit.
 var ErrTrajectorySegmentModified = errors.New("trajectory segment modified before commit")
 
+// ErrTrajectoryGenerationMismatch is returned by PrepareTrajectorySegment when
+// a snapshot/export segment's artifact_size, artifact_sha256, or
+// snapshot_method disagrees with another segment already recorded for the same
+// (agent_id, run_id, harness, native_relative_path, generation).
+var ErrTrajectoryGenerationMismatch = errors.New("trajectory generation metadata mismatch")
+
 // TrajectorySegmentCommitExpectation binds CommitTrajectorySegment to the
 // exact verified snapshot so a concurrent pending refresh cannot cause a row
 // to be committed with unverified hashes, byte range, or manifest metadata.
@@ -94,6 +100,12 @@ type TrajectorySegmentStore interface {
 	// PrepareTrajectorySegment atomically inserts a pending segment row using
 	// ON CONFLICT DO NOTHING on the segment identity, or handles an existing
 	// row for that identity:
+	//   - For snapshot/export artifact kinds, atomically checks (inside a
+	//     transaction, serialized per generation via pg_advisory_xact_lock on
+	//     Postgres) that artifact_size, artifact_sha256, and snapshot_method
+	//     match any other segment recorded for the same
+	//     (agent_id, run_id, harness, native_relative_path, generation),
+	//     returning ErrTrajectoryGenerationMismatch on disagreement.
 	//   - If already committed with matching raw_sha256 and byte_end, returns
 	//     the committed row (idempotent replay).
 	//   - If already committed with a different raw_sha256 or byte_end, returns
