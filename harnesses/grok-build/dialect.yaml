@@ -51,6 +51,7 @@ mappings:
   # ("invalid_request"); errorDetails has the status and provider message.
   StopFailure:
     event: agent-error
+    failed: true
     fields:
       error: errorDetails
   StopCancelled:
@@ -69,6 +70,7 @@ mappings:
       tool_output: toolResult
   PostToolUseFailure:
     event: tool-end
+    failed: true
     fields:
       tool_name: toolName
       error: error

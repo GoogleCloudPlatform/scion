@@ -36,6 +36,10 @@ type MappingEntrySpec struct {
 	// Uncounted marks the event as one that model-call accounting does
 	// not count (hooks.EventData.Uncounted).
 	Uncounted bool `yaml:"uncounted,omitempty"`
+	// Failed marks the event as an explicit failure (hooks.EventData.Failed),
+	// even when the payload has an empty error string and no success field
+	// (for example a PostToolUseFailure event).
+	Failed bool `yaml:"failed,omitempty"`
 	// InputTokensInclusive indicates that the harness's input_tokens field
 	// includes cache read and cache write tokens. When true, Parse converts
 	// EventData.InputTokens to canonical exclusive uncached input by
@@ -170,6 +174,10 @@ func (d *MappingDialect) Parse(data map[string]interface{}) (*hooks.Event, error
 		event.Data.Uncounted = entry.Uncounted
 		for field, path := range entry.Fields {
 			applyFieldPath(data, field, path, &event.Data)
+		}
+		if entry.Failed {
+			event.Data.Failed = true
+			event.Data.Success = false
 		}
 	}
 
