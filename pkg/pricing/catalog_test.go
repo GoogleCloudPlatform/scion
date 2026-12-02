@@ -1,0 +1,161 @@
+package pricing
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDefaultCatalog_Invariants(t *testing.T) {
+	cat, err := DefaultCatalog()
+	if err != nil {
+		t.Fatalf("DefaultCatalog failed: %v", err)
+	}
+	if err := cat.Validate(); err != nil {
+		t.Fatalf("DefaultCatalog.Validate failed: %v", err)
+	}
+
+	if len(cat.Prices) == 0 {
+		t.Fatal("catalog has zero price rows")
+	}
+
+	shaPattern := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	if !shaPattern.MatchString(cat.Source.CommitSHA) {
+		t.Errorf("source.commit_sha %q is not a 40-char lowercase hex SHA", cat.Source.CommitSHA)
+	}
+	if _, err := time.Parse("2006-01-02", cat.Source.RetrievedAt); err != nil {
+		t.Errorf("source.retrieved_at %q is not YYYY-MM-DD: %v", cat.Source.RetrievedAt, err)
+	}
+	if cat.Source.License != "MIT" {
+		t.Errorf("source.license = %q, want MIT", cat.Source.License)
+	}
+	if !strings.Contains(cat.Source.Attribution, "MIT") {
+		t.Errorf("source.attribution %q must mention MIT", cat.Source.Attribution)
+	}
+
+	allowedProviders := map[string]bool{
+		"anthropic": true,
+		"openai":    true,
+		"gemini":    true,
+		"vertex_ai": true,
+		"xai":       true,
+		"meta":      true,
+	}
+	allowedTiers := map[string]bool{
+		ServiceTierDefault:  true,
+		ServiceTierPriority: true,
+		ServiceTierFlex:     true,
+	}
+
+	models := make(map[string]bool, len(cat.Prices))
+	for i, row := range cat.Prices {
+		models[row.ModelKey] = true
+		if !allowedProviders[row.Provider] {
+			t.Errorf("prices[%d] (%s) has unexpected provider %q", i, row.ModelKey, row.Provider)
+		}
+		if !allowedTiers[row.ServiceTier] {
+			t.Errorf("prices[%d] (%s) has unexpected service_tier %q", i, row.ModelKey, row.ServiceTier)
+		}
+		if strings.Contains(row.ModelKey, "/") {
+			t.Errorf("prices[%d] model_key %q must not contain provider prefix", i, row.ModelKey)
+		}
+		if strings.HasSuffix(row.ModelKey, "[1m]") {
+			t.Errorf("prices[%d] model_key %q must strip [1m] suffix into alias", i, row.ModelKey)
+		}
+	}
+
+	// Every alias must resolve to an existing model_key in prices.
+	for alias, target := range cat.ModelAliases {
+		if !models[target] {
+			t.Errorf("alias %q targets missing model_key %q", alias, target)
+		}
+	}
+
+	// Representative models across all Scion harnesses must resolve.
+	res, err := NewDefaultResolver()
+	if err != nil {
+		t.Fatalf("NewDefaultResolver: %v", err)
+	}
+	at := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+
+	wantMatched := []struct {
+		query     string
+		canonical string
+	}{
+		{"claude-opus-4-6", "claude-opus-4-6"},
+		{"claude-opus-4-6[1m]", "claude-opus-4-6"},
+		{"anthropic/claude-opus-4-6", "claude-opus-4-6"},
+		{"claude-haiku-4.5", "claude-haiku-4-5"},
+		{"claude-sonnet-5-5", "claude-sonnet-5-5"},
+		{"claude-opus-5-5", "claude-opus-5-5"},
+		{"gpt-5.4", "gpt-5.4"},
+		{"gpt-6.2-sol", "gpt-6.2-sol"},
+		{"gemini-2.5-pro", "gemini-2.5-pro"},
+		{"gemini-3.5-flash-lite", "gemini-3.5-flash-lite"},
+		{"google/gemini-3.5-flash", "gemini-3.5-flash"},
+		{"gemini-4-neon-medium", "gemini-4-neon"},
+		{"grok-4.6", "grok-4.6"},
+		{"muse-spark-1.2", "muse-spark-1.2"},
+	}
+	for _, tc := range wantMatched {
+		got := res.Lookup(LookupRequest{Model: tc.query, At: at})
+		if got.Status != LookupStatusMatched || got.CanonicalModel != tc.canonical || got.Row == nil {
+			t.Errorf("Lookup(%q) = (%s, %q), want (matched, %q)", tc.query, got.Status, got.CanonicalModel, tc.canonical)
+		}
+	}
+
+	// Bare family names and harness size aliases must be unpriceable.
+	for _, m := range []string{"opus", "sonnet", "haiku", "anthropic/opus", "claude-sonnet", "small", "medium", "large", "auto"} {
+		got := res.Lookup(LookupRequest{Model: m, At: at})
+		if got.Status != LookupStatusUnpriceable {
+			t.Errorf("Lookup(%q) status = %s, want unpriceable", m, got.Status)
+		}
+	}
+
+	// Reseller-prefixed models must not match first-party catalog entries.
+	gotBedrock := res.Lookup(LookupRequest{Model: "bedrock/anthropic.claude-opus-4-6", At: at})
+	if gotBedrock.Status != LookupStatusNotFound {
+		t.Errorf("Lookup(bedrock/...) status = %s, want not_found", gotBedrock.Status)
+	}
+}
+
+func TestCatalogValidate_RejectsOverlappingEffectiveRanges(t *testing.T) {
+	t2 := "2026-06-01T00:00:00Z"
+	cat := &Catalog{
+		SchemaVersion: CatalogSchemaVersion,
+		Source: CatalogSource{
+			CommitSHA:   "0123456789abcdef0123456789abcdef01234567",
+			RetrievedAt: "2026-12-02",
+			License:     "MIT",
+		},
+		Prices: []PriceRow{
+			{
+				ModelKey:      "test-model",
+				Provider:      "anthropic",
+				ServiceTier:   ServiceTierDefault,
+				EffectiveFrom: "2026-01-01T00:00:00Z",
+				EffectiveTo:   &t2,
+				InputPer1M:    "3",
+				OutputPer1M:   "15",
+				PricingSource: PricingSourceLiteLLM,
+				Priority:      PriorityCatalog,
+			},
+			{
+				ModelKey:      "test-model",
+				Provider:      "anthropic",
+				ServiceTier:   ServiceTierDefault,
+				EffectiveFrom: "2026-05-01T00:00:00Z",
+				EffectiveTo:   nil,
+				InputPer1M:    "2",
+				OutputPer1M:   "10",
+				PricingSource: PricingSourceLiteLLM,
+				Priority:      PriorityCatalog,
+			},
+		},
+	}
+
+	if err := cat.Validate(); err == nil {
+		t.Fatal("expected Validate to reject overlapping effective ranges")
+	}
+}

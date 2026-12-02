@@ -1,0 +1,170 @@
+package gen
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
+)
+
+func TestGenerate_SyntheticFixture(t *testing.T) {
+	fixturePath := filepath.Join("testdata", "litellm_subset.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+
+	opts := Options{
+		CommitSHA:   "0123456789abcdef0123456789abcdef01234567",
+		RetrievedAt: "2026-12-02",
+	}
+
+	cat, err := Generate(raw, opts)
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	if cat.SchemaVersion != pricing.CatalogSchemaVersion {
+		t.Fatalf("schema_version = %d, want %d", cat.SchemaVersion, pricing.CatalogSchemaVersion)
+	}
+	if cat.Source.CommitSHA != opts.CommitSHA {
+		t.Errorf("source.commit_sha = %q, want %q", cat.Source.CommitSHA, opts.CommitSHA)
+	}
+	if cat.Source.RetrievedAt != opts.RetrievedAt {
+		t.Errorf("source.retrieved_at = %q, want %q", cat.Source.RetrievedAt, opts.RetrievedAt)
+	}
+	if cat.Source.License != "MIT" {
+		t.Errorf("source.license = %q, want MIT", cat.Source.License)
+	}
+
+	// Build lookup index over generated rows.
+	type rowKey struct {
+		model     string
+		tier      string
+		threshold int64
+	}
+	byKey := make(map[rowKey]pricing.PriceRow, len(cat.Prices))
+	for _, r := range cat.Prices {
+		k := rowKey{model: r.ModelKey, tier: r.ServiceTier, threshold: r.ContextTierThresholdTokens}
+		if _, dup := byKey[k]; dup {
+			t.Errorf("duplicate row key %+v", k)
+		}
+		byKey[k] = r
+
+		// Resellers and non-interactive tiers must never appear.
+		if r.Provider == "bedrock" || r.Provider == "azure" || r.Provider == "vertex_ai-anthropic_models" {
+			t.Errorf("excluded provider %q leaked into catalog for %q", r.Provider, r.ModelKey)
+		}
+		if r.ServiceTier == "batches" || r.ServiceTier == "ultrafast" {
+			t.Errorf("dropped service tier %q leaked into catalog for %q", r.ServiceTier, r.ModelKey)
+		}
+	}
+
+	// 1. Bare claude-opus-4-6 wins over [1m] key, and [1m] becomes an alias.
+	opus, ok := byKey[rowKey{"claude-opus-4-6", "default", 0}]
+	if !ok {
+		t.Fatal("missing claude-opus-4-6 default row")
+	}
+	if opus.InputPer1M != "5" || opus.OutputPer1M != "25" {
+		t.Errorf("claude-opus-4-6 in/out = %s/%s, want 5/25", opus.InputPer1M, opus.OutputPer1M)
+	}
+	if opus.CacheReadPer1M == nil || *opus.CacheReadPer1M != "0.5" {
+		t.Errorf("claude-opus-4-6 cache_read = %v, want 0.5", opus.CacheReadPer1M)
+	}
+	if opus.CacheWrite5mPer1M == nil || *opus.CacheWrite5mPer1M != "6.25" {
+		t.Errorf("claude-opus-4-6 cache_write_5m = %v, want 6.25", opus.CacheWrite5mPer1M)
+	}
+	if opus.CacheWrite1hPer1M == nil || *opus.CacheWrite1hPer1M != "10" {
+		t.Errorf("claude-opus-4-6 cache_write_1h = %v, want 10", opus.CacheWrite1hPer1M)
+	}
+	if got := cat.ModelAliases["claude-opus-4-6[1m]"]; got != "claude-opus-4-6" {
+		t.Errorf("alias claude-opus-4-6[1m] = %q, want claude-opus-4-6", got)
+	}
+	if got := cat.ModelAliases["claude-opus-4.6"]; got != "claude-opus-4-6" {
+		t.Errorf("alias claude-opus-4.6 = %q, want claude-opus-4-6", got)
+	}
+
+	// 2. Context-tier + 1h cache write above 100k on claude-haiku-5-5.
+	haiku100k, ok := byKey[rowKey{"claude-haiku-5-5", "default", 100000}]
+	if !ok {
+		t.Fatal("missing claude-haiku-5-5 100k context tier row")
+	}
+	if haiku100k.InputPer1M != "0.5" || haiku100k.OutputPer1M != "2.5" {
+		t.Errorf("claude-haiku-5-5 100k in/out = %s/%s, want 0.5/2.5", haiku100k.InputPer1M, haiku100k.OutputPer1M)
+	}
+	if haiku100k.CacheWrite5mPer1M == nil || *haiku100k.CacheWrite5mPer1M != "0.625" {
+		t.Errorf("claude-haiku-5-5 100k cache_write_5m = %v, want 0.625", haiku100k.CacheWrite5mPer1M)
+	}
+	if haiku100k.CacheWrite1hPer1M == nil || *haiku100k.CacheWrite1hPer1M != "1" {
+		t.Errorf("claude-haiku-5-5 100k cache_write_1h = %v, want 1", haiku100k.CacheWrite1hPer1M)
+	}
+
+	// 3. First-party provider precedence: gemini beats vertex_ai for gemini-2.5-pro,
+	// while vertex_ai still supplies gemini-2.0-flash.
+	g25, ok := byKey[rowKey{"gemini-2.5-pro", "default", 0}]
+	if !ok {
+		t.Fatal("missing gemini-2.5-pro default row")
+	}
+	if g25.Provider != "gemini" || g25.InputPer1M != "1.25" {
+		t.Errorf("gemini-2.5-pro provider/input = %s/%s, want gemini/1.25", g25.Provider, g25.InputPer1M)
+	}
+	g20, ok := byKey[rowKey{"gemini-2.0-flash", "default", 0}]
+	if !ok {
+		t.Fatal("missing vertex_ai fallback gemini-2.0-flash row")
+	}
+	if g20.Provider != "vertex_ai" || g20.InputPer1M != "0.1" {
+		t.Errorf("gemini-2.0-flash provider/input = %s/%s, want vertex_ai/0.1", g20.Provider, g20.InputPer1M)
+	}
+	// NO derived cache prices when LiteLLM omits them.
+	if g20.CacheReadPer1M != nil || g20.CacheWrite5mPer1M != nil || g20.CacheWrite1hPer1M != nil {
+		t.Errorf("gemini-2.0-flash must have nil cache rates, got read=%v w5m=%v w1h=%v",
+			g20.CacheReadPer1M, g20.CacheWrite5mPer1M, g20.CacheWrite1hPer1M)
+	}
+
+	// 4. OpenAI service tiers (priority, flex) + context tier (272k), excluding ft: and image.
+	if _, ok := byKey[rowKey{"gpt-5.4", "priority", 0}]; !ok {
+		t.Error("missing gpt-5.4 priority tier row")
+	}
+	if _, ok := byKey[rowKey{"gpt-5.4", "flex", 0}]; !ok {
+		t.Error("missing gpt-5.4 flex tier row")
+	}
+	if _, ok := byKey[rowKey{"gpt-5.4", "default", 272000}]; !ok {
+		t.Error("missing gpt-5.4 272k context tier row")
+	}
+	if _, ok := byKey[rowKey{"ft:gpt-4.1-2025-04-14", "default", 0}]; ok {
+		t.Error("fine-tuned model ft:gpt-4.1-2025-04-14 should be excluded")
+	}
+	if _, ok := byKey[rowKey{"gpt-image-1", "default", 0}]; ok {
+		t.Error("image model gpt-image-1 should be excluded")
+	}
+
+	// 5. xAI grok, Meta muse, and Antigravity effort aliases.
+	if _, ok := byKey[rowKey{"grok-4.6", "default", 200000}]; !ok {
+		t.Error("missing grok-4.6 200k context tier row")
+	}
+	if _, ok := byKey[rowKey{"muse-spark-1.2", "default", 0}]; !ok {
+		t.Error("missing muse-spark-1.2 row")
+	}
+	if got := cat.ModelAliases["gemini-4-neon-medium"]; got != "gemini-4-neon" {
+		t.Errorf("alias gemini-4-neon-medium = %q, want gemini-4-neon", got)
+	}
+
+	// 6. Determinism: regenerating produces byte-for-byte identical JSON.
+	out1, err := MarshalCatalog(cat)
+	if err != nil {
+		t.Fatalf("MarshalCatalog 1: %v", err)
+	}
+	cat2, err := Generate(raw, opts)
+	if err != nil {
+		t.Fatalf("Generate 2: %v", err)
+	}
+	out2, err := MarshalCatalog(cat2)
+	if err != nil {
+		t.Fatalf("MarshalCatalog 2: %v", err)
+	}
+	if !bytes.Equal(out1, out2) {
+		t.Fatal("generator output is not deterministic across runs")
+	}
+}
