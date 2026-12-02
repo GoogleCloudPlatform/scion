@@ -162,6 +162,10 @@ export class ScionPageMetrics extends LitElement {
   @property({ type: String })
   projectId = '';
 
+  /** When true, hides the standalone hub h1 (used inside Monitoring tabs). */
+  @property({ type: Boolean })
+  embedded = false;
+
   @state() private loading = true;
   @state() private error: string | null = null;
   @state() private activeTab = 'summary';
@@ -894,8 +898,12 @@ export class ScionPageMetrics extends LitElement {
         : nothing}
       <div class="header">
         <div class="header-left">
-          <sl-icon name="graph-up"></sl-icon>
-          <h1>${this.projectId ? 'Project Metrics' : 'Metrics Dashboard'}</h1>
+          ${this.embedded && !this.projectId
+            ? nothing
+            : html`
+                <sl-icon name="graph-up"></sl-icon>
+                <h1>${this.projectId ? 'Project Metrics' : 'Metrics Dashboard'}</h1>
+              `}
           ${sourceLabel
             ? html`<span class="source-indicator" data-testid="metrics-source-indicator"
                 >${sourceLabel}</span

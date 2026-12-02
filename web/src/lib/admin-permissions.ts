@@ -111,8 +111,7 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   '/admin/access-boundaries': ['access_constraint.read', 'access_constraint.admin'],
   '/admin/quotas': ['quota.read'],
   '/admin/operations-settings': ['hub.config.read'],
-  '/health': ['hub.health.read'],
-  '/metrics': ['hub.metrics.read'],
+  '/admin/monitoring': ['hub.health.read', 'hub.metrics.read'],
 };
 
 // ---------------------------------------------------------------------------
@@ -147,8 +146,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, string[]> = {
   'scion-page-admin-access-boundary-detail': ['access_constraint.read', 'access_constraint.admin'],
   'scion-page-admin-access-boundary-editor': ['access_constraint.admin'],
   'scion-page-admin-quotas': ['quota.read'],
-  'scion-page-health-dashboard': ['hub.health.read'],
-  'scion-page-metrics': ['hub.metrics.read'],
+  'scion-page-admin-monitoring': ['hub.health.read', 'hub.metrics.read'],
 };
 
 // ---------------------------------------------------------------------------
@@ -221,7 +219,4 @@ export function canManageExperiments(adminStatus: AdminStatus | null): boolean {
  * These are not gated by the permissions array — only super-admins
  * may access them.
  */
-export const SUPERADMIN_ROUTES = new Set([
-  'scion-page-diagnostics',
-  'scion-page-admin-maintenance',
-]);
+export const SUPERADMIN_ROUTES = new Set(['scion-page-admin-maintenance']);

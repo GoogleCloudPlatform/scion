@@ -40,6 +40,10 @@ describe('app-shell page title with a query string', () => {
     expect(titleFor('/agents?phase=running')).toBe('Agents');
     expect(titleFor('/admin/users?q=ann&page=2')).toBe('Users');
     expect(titleFor('/admin/operations-settings')).toBe('Operations Settings');
+    expect(titleFor('/admin/monitoring')).toBe('Monitoring');
+    expect(titleFor('/admin/monitoring/health')).toBe('Monitoring');
+    expect(titleFor('/admin/monitoring/metrics')).toBe('Monitoring');
+    expect(titleFor('/admin/monitoring/diagnostics')).toBe('Monitoring');
   });
 
   it('names a pattern-match route with a query string or hash', () => {
@@ -57,10 +61,6 @@ describe('app-shell page title with a query string', () => {
 
   it('returns real titles for Hub Resources and admin routes', () => {
     expect(titleFor('/settings')).toBe('Hub Resources');
-    expect(titleFor('/health')).toBe('Health');
-    expect(titleFor('/admin/health')).toBe('Health');
-    expect(titleFor('/admin/metrics')).toBe('Metrics');
-    expect(titleFor('/admin/diagnostics')).toBe('Diagnostics');
     expect(titleFor('/admin/maintenance')).toBe('Maintenance');
     expect(titleFor('/admin/access-boundaries')).toBe('Access Constraints');
     expect(titleFor('/admin/access-boundaries/new')).toBe('New Access Constraint');

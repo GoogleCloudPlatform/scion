@@ -109,19 +109,39 @@ describe('sidebar Admin section permission gating', () => {
     };
     const el = await mount({ id: 'u-hub-admin', role: 'member' });
     await vi.waitFor(() =>
-      expect(adminLinks(el)).toEqual(['/admin/users', '/admin/groups', '/admin/roles', '/health'])
+      expect(adminLinks(el)).toEqual([
+        '/admin/users',
+        '/admin/groups',
+        '/admin/roles',
+        '/admin/monitoring',
+      ])
     );
   });
 
-  it('shows a super admin every admin page, including Diagnostics and Maintenance', async () => {
+  it('shows Monitoring for a metrics-only role', async () => {
+    adminStatusBody = {
+      isAdmin: false,
+      isSuperAdmin: false,
+      permissions: ['hub.metrics.read'],
+    };
+    const el = await mount({ id: 'u-metrics', role: 'member' });
+    await vi.waitFor(() => expect(adminLinks(el)).toEqual(['/admin/monitoring']));
+  });
+
+  it('shows a super admin every admin page, including Monitoring and Maintenance', async () => {
     adminStatusBody = { isAdmin: true, isSuperAdmin: true, permissions: [] };
     const el = await mount({ id: 'u-admin', role: 'admin' });
     const links = adminLinks(el);
     expect(links).toContain('/settings');
     expect(links).toContain('/admin/operations-settings');
-    expect(links.indexOf('/admin/operations-settings')).toBeLessThan(links.indexOf('/health'));
+    expect(links.indexOf('/admin/operations-settings')).toBeLessThan(
+      links.indexOf('/admin/monitoring')
+    );
     expect(links).toContain('/admin/quotas');
-    expect(links).toContain('/admin/diagnostics');
+    expect(links).toContain('/admin/monitoring');
+    expect(links).not.toContain('/health');
+    expect(links).not.toContain('/metrics');
+    expect(links).not.toContain('/admin/diagnostics');
     expect(links).toContain('/admin/maintenance');
     expect(links).not.toContain('/admin/skill-registries');
     expect(links).not.toContain('/admin/access-boundaries');
