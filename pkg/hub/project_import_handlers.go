@@ -182,6 +182,15 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Importing a pre-start hook requires the exact same authorization gate as
+	// direct hook creation (interactive session credential + hub-scope
+	// project.manage_pre_start_hooks; no scoped access tokens, C1).
+	if plan.PreStartHook != nil {
+		if !s.authorizePreStartHookWrite(w, ctx, Resource{Type: "project", ID: "hub"}) {
+			return
+		}
+	}
+
 	if req.ExpectedDigest != "" && req.ExpectedDigest != bundle.Digest {
 		writeError(w, http.StatusConflict, errCodeDigestMismatch,
 			"Bundle digest does not match expectedDigest",

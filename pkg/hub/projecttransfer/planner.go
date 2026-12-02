@@ -22,6 +22,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	mmsemver "github.com/Masterminds/semver/v3"
 )
 
 // TargetFacts captures the read-only Hub state needed to plan an import
@@ -379,6 +380,12 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 
 	// ── 4. Skill injections ──────────────────────────────────────────────
 	if len(m.SkillInjections) > 0 {
+		bundledSkills := make(map[string][]string, len(plan.Skills))
+		for _, ps := range plan.Skills {
+			for _, pv := range ps.Versions {
+				bundledSkills[ps.Entry.Slug] = append(bundledSkills[ps.Entry.Slug], pv.Entry.Version)
+			}
+		}
 		plan.SkillInjections = append([]projectbundle.SkillInjectionEntry(nil), m.SkillInjections...)
 		for _, si := range m.SkillInjections {
 			plan.Items = append(plan.Items, PlanItem{
@@ -388,6 +395,14 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 				Name: si.URI,
 				Mode: "full",
 			})
+			if !strings.HasPrefix(si.URI, api.PlatformSkillScheme+"://") {
+				if u, parseErr := api.ParseSkillURI(si.URI); parseErr == nil && u.Scope == "project" && u.ScopeID == "" {
+					if !bundledSkillSatisfiesVersion(bundledSkills[u.Name], u.Version) {
+						plan.Warnings = append(plan.Warnings,
+							fmt.Sprintf("skill injection %q does not resolve to any bundled version of skill %q", si.URI, u.Name))
+					}
+				}
+			}
 		}
 	}
 
@@ -590,4 +605,29 @@ func ManifestWorkspaceModeToStoreLabel(mode string, isGit bool) (string, error) 
 	default:
 		return "", fmt.Errorf("invalid workspace mode %q", mode)
 	}
+}
+
+func bundledSkillSatisfiesVersion(bundledVersions []string, verSpec string) bool {
+	if len(bundledVersions) == 0 {
+		return false
+	}
+	if verSpec == "" || verSpec == "latest" {
+		return true
+	}
+	for _, v := range bundledVersions {
+		if v == verSpec {
+			return true
+		}
+	}
+	constraint, err := mmsemver.NewConstraint(verSpec)
+	if err != nil {
+		return false
+	}
+	for _, v := range bundledVersions {
+		parsed, pErr := mmsemver.NewVersion(v)
+		if pErr == nil && constraint.Check(parsed) {
+			return true
+		}
+	}
+	return false
 }

@@ -352,7 +352,7 @@ func (s *Server) validateImportPlan(
 	s.validatePlannedSkills(plan)
 	s.validatePlannedSkillInjections(plan)
 	s.validatePlannedEnvAndSecrets(plan)
-	s.validatePlannedPreStartHook(plan)
+	s.validatePlannedPreStartHook(ctx, plan)
 	s.validatePlannedWorkspace(plan)
 	if _, err := encodeBundleRequirementsAnnotation(plan); err != nil {
 		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
@@ -611,11 +611,11 @@ func (s *Server) validatePlannedSkillInjections(plan *projecttransfer.ImportPlan
 func (s *Server) validatePlannedEnvAndSecrets(plan *projecttransfer.ImportPlan) {
 	for _, ev := range plan.EnvVars {
 		itemID := "env/" + ev.Key
-		if secret.IsReservedEnvTarget(ev.Key) {
+		if msg := validateImportedEnvVarKey(ev.Key); msg != "" {
 			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
 				ItemID:  itemID,
 				Code:    ErrCodeValidationError,
-				Message: fmt.Sprintf("env var %q is reserved for scion control-plane variables", ev.Key),
+				Message: msg,
 			})
 		}
 		if ev.Sensitive && ev.Value != "" {
@@ -670,16 +670,54 @@ func (s *Server) validatePlannedEnvAndSecrets(plan *projecttransfer.ImportPlan) 
 	}
 }
 
-func (s *Server) validatePlannedPreStartHook(plan *projecttransfer.ImportPlan) {
+// validateImportedEnvVarKey enforces the same reserved-key rules as the env
+// PUT path: SCION_* / GCE_METADATA_* prefixes, SCION_GIT_SSH_KEY,
+// System One reserved prefixes (systemone.instance.* / SYSTEMONE_INSTANCE_*),
+// and webhook endpoint signing secret prefixes.
+func validateImportedEnvVarKey(key string) string {
+	if secret.IsReservedEnvTarget(key) {
+		return fmt.Sprintf("env var %q is reserved for scion control-plane variables", key)
+	}
+	if strings.EqualFold(strings.TrimSpace(key), store.ProjectGitSSHKeySecretName) {
+		return fmt.Sprintf("env var %q is reserved for project Git SSH keys", key)
+	}
+	if isSystemOneReservedSecretKey(key) {
+		return fmt.Sprintf("env var %q uses a reserved System One credential prefix", key)
+	}
+	if isWebhookEndpointReservedSecretKey(key) {
+		return fmt.Sprintf("env var %q uses a reserved webhook endpoint signing secret prefix", key)
+	}
+	return ""
+}
+
+func (s *Server) validatePlannedPreStartHook(ctx context.Context, plan *projecttransfer.ImportPlan) {
 	if plan.PreStartHook == nil {
 		return
 	}
+	itemID := "hook/" + plan.PreStartHook.Entry.Slug
 	limits := s.projectBundleLimits()
 	if int64(len(plan.PreStartHook.Script)) > limits.MaxHookFileBytes {
 		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
-			ItemID:  "hook/" + plan.PreStartHook.Entry.Slug,
+			ItemID:  itemID,
 			Code:    projectbundle.ErrCodeBundleTooLarge,
 			Message: fmt.Sprintf("pre-start hook exceeds %d byte limit", limits.MaxHookFileBytes),
+		})
+	}
+	// Mirror authorizePreStartHookWrite in dry run so preview matches real import (C1).
+	if !sessionCredentialAllowed(ctx) {
+		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+			ItemID:  itemID,
+			Code:    ErrCodeForbidden,
+			Message: "importing a pre-start hook requires an interactive session credential",
+		})
+		return
+	}
+	userIdent, ok := GetIdentityFromContext(ctx).(UserIdentity)
+	if !ok || s.authzService == nil || !s.authzService.CheckAccess(ctx, userIdent, Resource{Type: "project", ID: "hub"}, ActionManagePreStartHooks).Allowed {
+		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+			ItemID:  itemID,
+			Code:    ErrCodeForbidden,
+			Message: "importing a pre-start hook requires project.manage_pre_start_hooks permission",
 		})
 	}
 }

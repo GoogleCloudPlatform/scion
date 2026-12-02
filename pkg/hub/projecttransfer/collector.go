@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	mmsemver "github.com/Masterminds/semver/v3"
 	"golang.org/x/mod/semver"
 )
 
@@ -300,7 +301,66 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		}
 	}
 
-	// ── 4. Project skills + latest published non-deprecated version ──────
+	// ── 4. List skill injections early so pinned own-project versions are ─
+	//       included alongside the latest published version (R2).
+	injections, err := src.ListProjectSkillInjections(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list project skill injections: %w", err)
+	}
+	sort.Slice(injections, func(i, j int) bool {
+		if injections[i].SortOrder != injections[j].SortOrder {
+			return injections[i].SortOrder < injections[j].SortOrder
+		}
+		return injections[i].SkillURI < injections[j].SkillURI
+	})
+
+	type pinnedInjection struct {
+		uri     string
+		version string
+	}
+	pinnedBySkill := make(map[string][]pinnedInjection)
+	var rewrittenInjections []struct {
+		entry    projectbundle.SkillInjectionEntry
+		ownSkill string
+		ownVer   string
+		external bool
+	}
+	for _, si := range injections {
+		rewritten, external, warn := rewriteSkillInjectionForExport(si.SkillURI, project)
+		if warn != "" {
+			warnings = append(warnings, warn)
+			continue
+		}
+		var ownSkill, ownVer string
+		if !external {
+			if u, parseErr := api.ParseSkillURI(rewritten); parseErr == nil && u.Scope == "project" {
+				ownSkill = u.Name
+				ownVer = u.Version
+				pinnedBySkill[u.Name] = append(pinnedBySkill[u.Name], pinnedInjection{
+					uri:     rewritten,
+					version: u.Version,
+				})
+			}
+		}
+		rewrittenInjections = append(rewrittenInjections, struct {
+			entry    projectbundle.SkillInjectionEntry
+			ownSkill string
+			ownVer   string
+			external bool
+		}{
+			entry: projectbundle.SkillInjectionEntry{
+				URI:       rewritten,
+				As:        si.SkillAs,
+				Optional:  si.Optional,
+				SortOrder: si.SortOrder,
+			},
+			ownSkill: ownSkill,
+			ownVer:   ownVer,
+			external: external,
+		})
+	}
+
+	// ── 5. Project skills + latest published non-deprecated version + pins ─
 	skills, err := src.ListProjectSkills(ctx, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list project skills: %w", err)
@@ -308,6 +368,7 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	sort.Slice(skills, func(i, j int) bool {
 		return skills[i].Slug < skills[j].Slug
 	})
+	exportedSkillVersions := make(map[string]map[string]bool)
 	for i := range skills {
 		sk := &skills[i]
 		versions, err := src.ListSkillVersions(ctx, sk.ID)
@@ -319,62 +380,86 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 			warnings = append(warnings, fmt.Sprintf("skill %q has no published non-deprecated version and was omitted from the bundle", sk.Slug))
 			continue
 		}
-		svFiles, err := src.ReadSkillVersionFiles(ctx, sk, latest)
-		if err != nil {
-			return nil, fmt.Errorf("read skill %q version %q files: %w", sk.Slug, latest.Version, err)
+
+		// Collect the default latest version plus any published non-deprecated
+		// versions pinned by own-project skill injections.
+		selectedByVer := map[string]*store.SkillVersion{
+			latest.Version: latest,
 		}
-		if len(svFiles) == 0 {
-			warnings = append(warnings, fmt.Sprintf("skill %q version %q has no files and was omitted from the bundle", sk.Slug, latest.Version))
+		pins := pinnedBySkill[sk.Slug]
+		if sk.Name != "" && sk.Name != sk.Slug {
+			pins = append(pins, pinnedBySkill[sk.Name]...)
+		}
+		for _, pin := range pins {
+			if pin.version == "" || pin.version == "latest" {
+				continue
+			}
+			matched := selectMatchingPublishedSkillVersion(versions, pin.version)
+			if matched == nil {
+				warnings = append(warnings, fmt.Sprintf("skill injection %q pins version %q of skill %q, which has no matching published non-deprecated version", pin.uri, pin.version, sk.Slug))
+				continue
+			}
+			selectedByVer[matched.Version] = matched
+		}
+
+		verKeys := make([]string, 0, len(selectedByVer))
+		for v := range selectedByVer {
+			verKeys = append(verKeys, v)
+		}
+		sort.Strings(verKeys)
+
+		var versionEntries []projectbundle.SkillVersionEntry
+		for _, vk := range verKeys {
+			sv := selectedByVer[vk]
+			svFiles, err := src.ReadSkillVersionFiles(ctx, sk, sv)
+			if err != nil {
+				return nil, fmt.Errorf("read skill %q version %q files: %w", sk.Slug, sv.Version, err)
+			}
+			if len(svFiles) == 0 {
+				warnings = append(warnings, fmt.Sprintf("skill %q version %q has no files and was omitted from the bundle", sk.Slug, sv.Version))
+				continue
+			}
+			verPath := "skills/" + sk.Slug + "/" + sv.Version
+			versionEntries = append(versionEntries, projectbundle.SkillVersionEntry{
+				Version: sv.Version,
+				Path:    verPath,
+			})
+			if exportedSkillVersions[sk.Slug] == nil {
+				exportedSkillVersions[sk.Slug] = make(map[string]bool)
+			}
+			exportedSkillVersions[sk.Slug][sv.Version] = true
+			for _, f := range svFiles {
+				rel := strings.TrimPrefix(f.Path, "/")
+				files = append(files, projectbundle.FileContent{
+					Path: verPath + "/" + rel,
+					Data: f.Data,
+					Mode: f.Mode,
+				})
+			}
+		}
+		if len(versionEntries) == 0 {
 			continue
 		}
-		verPath := "skills/" + sk.Slug + "/" + latest.Version
 		m.Skills = append(m.Skills, projectbundle.SkillEntry{
 			Slug:        sk.Slug,
 			Name:        sk.Name,
 			Description: sk.Description,
 			Tags:        append([]string(nil), sk.Tags...),
-			Versions: []projectbundle.SkillVersionEntry{
-				{
-					Version: latest.Version,
-					Path:    verPath,
-				},
-			},
+			Versions:    versionEntries,
 		})
-		for _, f := range svFiles {
-			rel := strings.TrimPrefix(f.Path, "/")
-			files = append(files, projectbundle.FileContent{
-				Path: verPath + "/" + rel,
-				Data: f.Data,
-				Mode: f.Mode,
-			})
-		}
 	}
 
-	// ── 5. Skill injections (rewrite own-project, warn non-portable) ─────
-	injections, err := src.ListProjectSkillInjections(ctx, project.ID)
-	if err != nil {
-		return nil, fmt.Errorf("list project skill injections: %w", err)
-	}
-	sort.Slice(injections, func(i, j int) bool {
-		if injections[i].SortOrder != injections[j].SortOrder {
-			return injections[i].SortOrder < injections[j].SortOrder
+	// Emit rewritten skill injections and warn if an own-project injection
+	// references a skill that was not exported.
+	for _, ri := range rewrittenInjections {
+		if !ri.external && ri.ownSkill != "" {
+			if len(exportedSkillVersions[ri.ownSkill]) == 0 {
+				warnings = append(warnings, fmt.Sprintf("skill injection %q references project skill %q which has no exported published version", ri.entry.URI, ri.ownSkill))
+			}
 		}
-		return injections[i].SkillURI < injections[j].SkillURI
-	})
-	for _, si := range injections {
-		rewritten, external, warn := rewriteSkillInjectionForExport(si.SkillURI, project)
-		if warn != "" {
-			warnings = append(warnings, warn)
-			continue
-		}
-		m.SkillInjections = append(m.SkillInjections, projectbundle.SkillInjectionEntry{
-			URI:       rewritten,
-			As:        si.SkillAs,
-			Optional:  si.Optional,
-			SortOrder: si.SortOrder,
-		})
-		if external {
-			reqSkills[rewritten] = true
+		m.SkillInjections = append(m.SkillInjections, ri.entry)
+		if ri.external {
+			reqSkills[ri.entry.URI] = true
 		}
 	}
 
@@ -444,9 +529,11 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 		m.RequiredSecrets = make([]api.RequiredSecret, 0, len(keys))
 		for _, k := range keys {
 			rs := secretMap[k]
-			// Skip reserved env-type required secrets so the exported manifest
-			// never fails validation.
-			if rs.Type == "" || rs.Type == store.SecretTypeEnvironment {
+			// Validate aggregated required secrets so an invalid template/HC
+			// declaration emits a warning and is omitted rather than failing
+			// the entire export.
+			switch rs.Type {
+			case "", store.SecretTypeEnvironment:
 				eff := rs.Target
 				if eff == "" {
 					eff = rs.Key
@@ -455,6 +542,19 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 					warnings = append(warnings, fmt.Sprintf("reserved required secret %q was omitted from the bundle", rs.Key))
 					continue
 				}
+			case store.SecretTypeFile:
+				if err := projectbundle.ValidateFileSecretTarget(rs.Target); err != nil {
+					warnings = append(warnings, fmt.Sprintf("required secret %q has invalid file target and was omitted: %v", rs.Key, err))
+					continue
+				}
+			case store.SecretTypeOnDemand:
+				if rs.Target != "" && rs.Target != rs.Key {
+					warnings = append(warnings, fmt.Sprintf("on_demand required secret %q has mismatched target and was omitted", rs.Key))
+					continue
+				}
+			default:
+				warnings = append(warnings, fmt.Sprintf("required secret %q has unsupported type %q and was omitted", rs.Key, rs.Type))
+				continue
 			}
 			m.RequiredSecrets = append(m.RequiredSecrets, rs)
 		}
@@ -682,6 +782,39 @@ func selectLatestPublishedSkillVersion(versions []store.SkillVersion) *store.Ski
 	})
 	best := published[0]
 	return &best
+}
+
+// selectMatchingPublishedSkillVersion returns the highest published,
+// non-deprecated version matching verSpec (either an exact version string or a
+// semver constraint such as "^1.0"), or nil when none matches.
+func selectMatchingPublishedSkillVersion(versions []store.SkillVersion, verSpec string) *store.SkillVersion {
+	// 1. Exact version match among published non-deprecated versions.
+	for i := range versions {
+		v := &versions[i]
+		if v.Status == store.SkillVersionStatusPublished && v.Version == verSpec {
+			cp := *v
+			return &cp
+		}
+	}
+	// 2. Semver constraint match (e.g. "^1.0", "~1.2").
+	constraint, err := mmsemver.NewConstraint(verSpec)
+	if err != nil {
+		return nil
+	}
+	var matching []store.SkillVersion
+	for _, v := range versions {
+		if v.Status != store.SkillVersionStatusPublished {
+			continue
+		}
+		parsed, pErr := mmsemver.NewVersion(v.Version)
+		if pErr != nil {
+			continue
+		}
+		if constraint.Check(parsed) {
+			matching = append(matching, v)
+		}
+	}
+	return selectLatestPublishedSkillVersion(matching)
 }
 
 func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewritten string, external bool, warning string) {

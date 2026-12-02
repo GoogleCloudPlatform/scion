@@ -1860,3 +1860,144 @@ func TestProjectBundle_SkillValidation_R2(t *testing.T) {
 	_, err := s.GetProjectBySlug(ctx, "big-skill-proj")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
+
+// TestProjectBundle_HookAuthzAndSessionGate_C1 verifies C1: importing a bundle
+// containing a pre-start hook requires BOTH an interactive session credential
+// and hub-scope project.manage_pre_start_hooks (matching authorizePreStartHookWrite).
+func TestProjectBundle_HookAuthzAndSessionGate_C1(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	script := "#!/bin/sh\necho hook-c1\n"
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "hook-c1", ExportedAt: &now},
+		PreStartHook: &projectbundle.PreStartHookEntry{
+			Slug: "setup", Name: "Setup", Path: "hooks/pre-start/setup.sh",
+		},
+	}, []projectbundle.FileContent{
+		{Path: "hooks/pre-start/setup.sh", Data: []byte(script), Mode: 0o755},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+	tgz := buf.Bytes()
+
+	// (a) Non-admin hub member with an interactive session token (can create projects,
+	//     cannot manage pre-start hooks) -> dry run reports forbidden violation,
+	//     real import returns 403 and writes no project or hook.
+	memberID := api.NewUUID()
+	createTestUserWithRole(t, s, memberID, "hook-member@example.com", "member", store.SystemRoleHubMember)
+	memberToken, _, _, err := srv.userTokenService.GenerateTokenPair(memberID, "hook-member@example.com", "Hook Member", "member", ClientTypeWeb)
+	require.NoError(t, err)
+
+	dryMember := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, tgz, "Bearer "+memberToken)
+	require.Equal(t, http.StatusOK, dryMember.Code, dryMember.Body.String())
+	var memberPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryMember.Body).Decode(&memberPlan))
+	require.NotEmpty(t, memberPlan.Violations, "non-admin dry run must flag hook authorization violation")
+	assert.Equal(t, ErrCodeForbidden, memberPlan.Violations[0].Code)
+
+	realMember := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:                         "Member Hook",
+		Slug:                         "member-hook-refused",
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
+	}, tgz, "Bearer "+memberToken)
+	assert.Equal(t, http.StatusForbidden, realMember.Code, realMember.Body.String())
+	_, err = s.GetProjectBySlug(ctx, "member-hook-refused")
+	assert.ErrorIs(t, err, store.ErrNotFound, "non-admin hook import must not create project")
+
+	// (b) Hub admin with a scoped access token carrying project:create + project:import
+	//     -> refused because hook writes require an interactive session credential.
+	adminID := api.NewUUID()
+	createTestUserWithRole(t, s, adminID, "hook-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	mintIdentity := NewAuthenticatedUser(adminID, "hook-admin@example.com", "Hook Admin", "admin", string(ClientTypeWeb))
+	mintCtx := contextWithCredentialContext(contextWithIdentity(ctx, mintIdentity), CredentialContext{Kind: CredentialKindInteractive, ID: "hook-mint-sess"})
+	rawUAT, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:   adminID,
+		Name:     "hook-import-uat",
+		Boundary: hubBoundary(),
+		Scopes:   []string{"project:create", "project:import"},
+	})
+	require.NoError(t, err)
+
+	dryUAT := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, tgz, "Bearer "+rawUAT)
+	require.Equal(t, http.StatusOK, dryUAT.Code, dryUAT.Body.String())
+	var uatPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryUAT.Body).Decode(&uatPlan))
+	require.NotEmpty(t, uatPlan.Violations, "scoped token dry run must flag session-only violation")
+	assert.Equal(t, ErrCodeForbidden, uatPlan.Violations[0].Code)
+
+	realUAT := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:                         "UAT Hook",
+		Slug:                         "uat-hook-refused",
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
+	}, tgz, "Bearer "+rawUAT)
+	assert.Equal(t, http.StatusForbidden, realUAT.Code, realUAT.Body.String())
+	_, err = s.GetProjectBySlug(ctx, "uat-hook-refused")
+	assert.ErrorIs(t, err, store.ErrNotFound, "scoped-token hook import must not create project")
+
+	// (c) Hub admin with an interactive web session + acknowledgement -> 201 and active hook.
+	adminSessionToken, _, _, err := srv.userTokenService.GenerateTokenPair(adminID, "hook-admin@example.com", "Hook Admin", "admin", ClientTypeWeb)
+	require.NoError(t, err)
+	realAdmin := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:                         "Admin Hook",
+		Slug:                         "admin-hook-ok",
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
+	}, tgz, "Bearer "+adminSessionToken)
+	require.Equal(t, http.StatusCreated, realAdmin.Code, realAdmin.Body.String())
+	var adminResp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(realAdmin.Body).Decode(&adminResp))
+	hook, err := s.GetActiveProjectPreStartHook(ctx, adminResp.Project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ProjectPreStartHookStatusActive, hook.Status)
+	assert.Equal(t, script, hook.Script)
+}
+
+// TestProjectBundle_PreservesHubRoleDefaultsWithSettings_R1 verifies R1: when
+// the Hub configures DefaultMaxAgentRole and DefaultAgentRole and a bundle
+// imports non-role settings (e.g. defaultModel), the Hub's create-time role
+// defaults are preserved rather than wiped. Also verifies reserved System One
+// env keys (SYSTEMONE_INSTANCE_*) are refused in dry run.
+func TestProjectBundle_PreservesHubRoleDefaultsWithSettings_R1(t *testing.T) {
+	srv, _ := setupBundleTestServer(t, true)
+	srv.config.AgentDefaults.DefaultMaxAgentRole = "baseline"
+	srv.config.AgentDefaults.DefaultAgentRole = "readonly"
+
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "preserve-defaults", ExportedAt: &now},
+		Settings: map[string]any{"defaultModel": "large"},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	impRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Preserve Defaults",
+		Slug:           "preserve-defaults",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+	var resp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(impRec.Body).Decode(&resp))
+	require.NotNil(t, resp.Project)
+	assert.Equal(t, "large", resp.Project.Annotations[projectSettingDefaultModel])
+	assert.Equal(t, "baseline", resp.Project.Annotations[projectSettingMaxAgentRole], "Hub DefaultMaxAgentRole must be preserved")
+	assert.Equal(t, "readonly", resp.Project.Annotations[projectSettingDefaultAgentRole], "Hub DefaultAgentRole must be preserved")
+
+	// Reserved System One env var key must be refused in dry run.
+	var sysOneBuf bytes.Buffer
+	_, err = projectbundle.Write(&sysOneBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "sysone-env", ExportedAt: &now},
+		EnvVars:  []projectbundle.EnvVarEntry{{Key: "SYSTEMONE_INSTANCE_ABC", Value: "val"}},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	drySysOne := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, sysOneBuf.Bytes(), "")
+	require.Equal(t, http.StatusOK, drySysOne.Code, drySysOne.Body.String())
+	var sysPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(drySysOne.Body).Decode(&sysPlan))
+	require.NotEmpty(t, sysPlan.Violations, "SYSTEMONE_INSTANCE_* env var must be refused in dry run")
+}

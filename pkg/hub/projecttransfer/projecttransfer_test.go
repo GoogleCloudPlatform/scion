@@ -429,3 +429,130 @@ func TestCollector_SkillInjectionSanitizationAndGitHubWarning(t *testing.T) {
 		t.Fatalf("expected userinfo-stripped URI %q, got %q", wantURI, gotURI)
 	}
 }
+
+func TestCollector_PinnedSkillInjections_R2(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	src := &fakeExportSource{
+		project: &store.Project{ID: "proj-1", Name: "Pinned Skills", Slug: "pinned-skills"},
+		skills: []store.Skill{
+			{ID: "sk-exact", Slug: "exact-skill", Name: "exact-skill"},
+			{ID: "sk-range", Slug: "range-skill", Name: "range-skill"},
+			{ID: "sk-draft", Slug: "draft-only", Name: "draft-only"},
+		},
+		skillVersions: map[string][]store.SkillVersion{
+			"sk-exact": {
+				{ID: "e1", SkillID: "sk-exact", Version: "1.0.0", Status: store.SkillVersionStatusPublished},
+				{ID: "e2", SkillID: "sk-exact", Version: "1.2.0", Status: store.SkillVersionStatusPublished},
+			},
+			"sk-range": {
+				{ID: "r1", SkillID: "sk-range", Version: "1.0.0", Status: store.SkillVersionStatusPublished},
+				{ID: "r2", SkillID: "sk-range", Version: "1.2.0", Status: store.SkillVersionStatusPublished},
+				{ID: "r3", SkillID: "sk-range", Version: "2.0.0", Status: store.SkillVersionStatusPublished},
+			},
+			"sk-draft": {
+				{ID: "d1", SkillID: "sk-draft", Version: "1.0.0", Status: store.SkillVersionStatusDraft},
+			},
+		},
+		skillFiles: map[string][]projectbundle.FileContent{
+			"sk-exact/1.0.0": {{Path: "SKILL.md", Data: []byte("# Exact 1.0.0\n"), Mode: 0o644}},
+			"sk-exact/1.2.0": {{Path: "SKILL.md", Data: []byte("# Exact 1.2.0\n"), Mode: 0o644}},
+			"sk-range/1.2.0": {{Path: "SKILL.md", Data: []byte("# Range 1.2.0\n"), Mode: 0o644}},
+			"sk-range/2.0.0": {{Path: "SKILL.md", Data: []byte("# Range 2.0.0\n"), Mode: 0o644}},
+		},
+		injections: []store.SkillInjection{
+			{SkillURI: "skill://project/proj-1/exact-skill@1.0.0", SortOrder: 0},
+			{SkillURI: "skill://project/proj-1/range-skill@^1.0", SortOrder: 1},
+			{SkillURI: "skill://project/proj-1/draft-only@1.0.0", SortOrder: 2},
+		},
+	}
+
+	c := &Collector{ScionVersion: "v0.42.0", Now: func() time.Time { return now }}
+	res, err := c.Collect(context.Background(), src, "proj-1", nil)
+	if err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+
+	// Expect exact-skill to export BOTH 1.0.0 (pinned) and 1.2.0 (latest),
+	// range-skill to export BOTH 1.2.0 (matches ^1.0) and 2.0.0 (latest),
+	// and draft-only to be omitted with warnings.
+	if len(res.Manifest.Skills) != 2 {
+		t.Fatalf("expected 2 exported skills, got %+v", res.Manifest.Skills)
+	}
+	bySlug := map[string][]string{}
+	for _, sk := range res.Manifest.Skills {
+		for _, v := range sk.Versions {
+			bySlug[sk.Slug] = append(bySlug[sk.Slug], v.Version)
+		}
+	}
+	if got := strings.Join(bySlug["exact-skill"], ","); got != "1.0.0,1.2.0" {
+		t.Fatalf("exact-skill versions = %q, want 1.0.0,1.2.0", got)
+	}
+	if got := strings.Join(bySlug["range-skill"], ","); got != "1.2.0,2.0.0" {
+		t.Fatalf("range-skill versions = %q, want 1.2.0,2.0.0", got)
+	}
+
+	// Verify collector warned about draft-only.
+	joinedWarn := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joinedWarn, "draft-only") {
+		t.Fatalf("expected collector warning for draft-only skill injection, got %v", res.Warnings)
+	}
+
+	// Write, read, and Plan: exact-skill and range-skill resolve cleanly; draft-only warns in Plan.
+	var buf bytes.Buffer
+	if _, err := projectbundle.Write(&buf, res.Manifest, res.Files, projectbundle.HostedLimits()); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	plan, err := Plan(b, ImportRequest{}, TargetFacts{Hosted: true})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "draft-only") {
+		t.Fatalf("expected exactly 1 Plan warning (for draft-only), got %v", plan.Warnings)
+	}
+}
+
+func TestCollector_InvalidAggregatedSecretWarnedNotFatal(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	src := &fakeExportSource{
+		project: &store.Project{ID: "proj-1", Name: "Bad Secret", Slug: "bad-secret"},
+		templates: []store.Template{
+			{
+				ID:     "t1",
+				Slug:   "coder",
+				Name:   "coder",
+				Status: store.TemplateStatusActive,
+				AgentConfig: &api.ScionConfig{
+					Secrets: []api.RequiredSecret{
+						{Key: "BAD_FILE_SECRET", Type: "file", Target: "relative/not-allowed"},
+						{Key: "GOOD_SECRET", Type: "environment"},
+					},
+				},
+			},
+		},
+		files: map[string][]projectbundle.FileContent{
+			"t1": {{Path: "scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+	}
+
+	c := &Collector{ScionVersion: "v0.42.0", Now: func() time.Time { return now }}
+	res, err := c.Collect(context.Background(), src, "proj-1", nil)
+	if err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+	if len(res.Manifest.RequiredSecrets) != 1 || res.Manifest.RequiredSecrets[0].Key != "GOOD_SECRET" {
+		t.Fatalf("expected only GOOD_SECRET, got %+v", res.Manifest.RequiredSecrets)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "BAD_FILE_SECRET") {
+		t.Fatalf("expected warning for BAD_FILE_SECRET, got %v", res.Warnings)
+	}
+	var buf bytes.Buffer
+	if _, err := projectbundle.Write(&buf, res.Manifest, res.Files, projectbundle.HostedLimits()); err != nil {
+		t.Fatalf("Write must succeed after dropping invalid aggregated secret: %v", err)
+	}
+}

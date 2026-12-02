@@ -146,10 +146,13 @@ func (s *Server) executeProjectImport(
 		OwnerID:    callerID,
 		Labels:     labels,
 	}
-	s.applyNewProjectDefaults(project)
 	if importedSettings != nil {
 		applyProjectSettingsToAnnotations(project, importedSettings)
 	}
+	// Apply Hub create-time defaults AFTER imported settings so Hub role
+	// defaults (DefaultMaxAgentRole / DefaultAgentRole / DefaultInstallationAgentRole)
+	// are preserved whenever the bundle did not explicitly specify them (R1).
+	s.applyNewProjectDefaults(project)
 	if project.Annotations == nil {
 		project.Annotations = make(map[string]string)
 	}
@@ -801,6 +804,9 @@ func (s *Server) importProjectEnvVars(
 		// (they appear in the setup checklist, design-1174.md §4.5, §5.1).
 		if ev.Sensitive {
 			continue
+		}
+		if msg := validateImportedEnvVarKey(ev.Key); msg != "" {
+			return fmt.Errorf("%s", msg)
 		}
 		injectionMode := ev.InjectionMode
 		if injectionMode == "" {
