@@ -128,9 +128,9 @@ type launchSender struct {
 	lastPostAt     time.Time
 	lastLandedAt   time.Time
 
-	terminalOnce    sync.Once
-	terminalStarted int32 // atomic
-	stopKeepalive   chan struct{}
+	stopKeepaliveOnce sync.Once
+	terminalStarted   int32 // atomic
+	stopKeepalive     chan struct{}
 	// abortCh closes exactly once, when a keepalive answer classifies to an
 	// abort action. runLaunch selects on it to react immediately instead of
 	// waiting for Manager.Start to return on its own.
@@ -196,10 +196,8 @@ func (s *launchSender) isTerminalStarted() bool {
 }
 
 func (s *launchSender) markTerminalStarted() {
-	s.terminalOnce.Do(func() {
-		atomic.StoreInt32(&s.terminalStarted, 1)
-		close(s.stopKeepalive)
-	})
+	atomic.StoreInt32(&s.terminalStarted, 1)
+	s.StopKeepalive()
 }
 
 // recordKeepaliveCompleted marks that a keepalive answer was "completed"
@@ -583,7 +581,7 @@ func (s *launchSender) StartKeepalive(ctx context.Context) {
 // started (unlike markTerminalStarted). Safe to call multiple times and
 // before StartKeepalive.
 func (s *launchSender) StopKeepalive() {
-	s.terminalOnce.Do(func() {
+	s.stopKeepaliveOnce.Do(func() {
 		close(s.stopKeepalive)
 	})
 }
@@ -610,11 +608,23 @@ func (s *launchSender) sendKeepaliveOnce(ctx context.Context) {
 		State:      hubclient.AgentLaunchReportStateProgress,
 		At:         time.Now(),
 	}
+	// A stop, terminal start or abort cancels a keepalive still in flight,
+	// so WaitKeepaliveStopped never stalls for keepaliveAttemptTimeout.
+	keepaliveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.stopKeepalive:
+		case <-s.abortCh:
+		case <-keepaliveCtx.Done():
+		}
+		cancel()
+	}()
 	for {
-		if s.isTerminalStarted() {
+		if s.isTerminalStarted() || keepaliveCtx.Err() != nil {
 			return
 		}
-		result, err := s.sendOnce(ctx, report, keepaliveAttemptTimeout)
+		result, err := s.sendOnce(keepaliveCtx, report, keepaliveAttemptTimeout)
 		if err == nil {
 			if s.isTerminalStarted() {
 				// The terminal's first attempt started while this
@@ -646,13 +656,19 @@ func (s *launchSender) sendKeepaliveOnce(ctx context.Context) {
 			}
 			return
 		}
+		if keepaliveCtx.Err() != nil {
+			return
+		}
 		timer := time.NewTimer(jitteredBackoff(s.timings.keepaliveMinBackoff, s.timings.keepaliveMaxBackoff))
 		select {
 		case <-timer.C:
-		case <-ctx.Done():
+		case <-keepaliveCtx.Done():
 			timer.Stop()
 			return
 		case <-s.stopKeepalive:
+			timer.Stop()
+			return
+		case <-s.abortCh:
 			timer.Stop()
 			return
 		}

@@ -283,6 +283,11 @@ func (s *Server) acceptAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx c
 	}
 	if !ss.handOff(rec) {
 		s.untrackAsyncLaunch(rec)
+		// rec was never handed off and runLaunch will never start to call
+		// launchRegistry.Finish; close rec.done so a DrainLaunches that
+		// snapshotted rec before untrackAsyncLaunch does not wait out its
+		// full budget.
+		close(rec.done)
 		cancel()
 		a.writeCancelled()
 		return false

@@ -607,3 +607,81 @@ func TestLaunchSender_KeepaliveAnswerAfterTerminalStartIsDropped(t *testing.T) {
 		t.Fatalf("LastAbortOutcome = %+v, want nil", got)
 	}
 }
+
+// TestLaunchSender_StopKeepaliveCancelsInFlightAttempt covers D2(a)
+// (ptone/scion#10605): sendKeepaliveOnce must cancel an in-flight keepalive
+// attempt on stopKeepalive or abortCh so WaitKeepaliveStopped does not stall
+// for keepaliveAttemptTimeout (5s).
+func TestLaunchSender_StopKeepaliveCancelsInFlightAttempt(t *testing.T) {
+	cases := []struct {
+		name    string
+		trigger func(s *launchSender)
+	}{
+		{"StopKeepalive", func(s *launchSender) { s.StopKeepalive() }},
+		{"markTerminalStarted", func(s *launchSender) { s.markTerminalStarted() }},
+		{"recordKeepaliveAbort", func(s *launchSender) {
+			s.recordKeepaliveAbort(gateAbortCleanup, &hubclient.AgentLaunchReportResult{HTTPStatus: http.StatusConflict})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inFlight := make(chan struct{})
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			var once atomic.Bool
+			rtb := &mockRuntimeBrokerService{
+				launchReportFunc: func(req *hubclient.AgentLaunchReport) (*hubclient.AgentLaunchReportResult, error) {
+					if once.CompareAndSwap(false, true) {
+						close(inFlight)
+					}
+					<-release
+					return &hubclient.AgentLaunchReportResult{Result: hubclient.AgentLaunchReportResultApplied}, nil
+				},
+			}
+			s := newTestLaunchSender(t, rtb, 5*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			s.StartKeepalive(ctx)
+			select {
+			case <-inFlight:
+			case <-time.After(2 * time.Second):
+				t.Fatal("keepalive attempt never started")
+			}
+
+			start := time.Now()
+			tc.trigger(s)
+			done := make(chan struct{})
+			go func() {
+				s.WaitKeepaliveStopped()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(1 * time.Second):
+				t.Fatalf("WaitKeepaliveStopped stalled after %s", tc.name)
+			}
+			if elapsed := time.Since(start); elapsed >= time.Second {
+				t.Fatalf("WaitKeepaliveStopped took %v after %s, expected immediate cancellation", elapsed, tc.name)
+			}
+		})
+	}
+}
+
+// TestLaunchSender_StopKeepaliveBeforeMarkTerminalStarted covers D2(b)
+// (ptone/scion#10605): calling StopKeepalive before markTerminalStarted must
+// not prevent isTerminalStarted from becoming true.
+func TestLaunchSender_StopKeepaliveBeforeMarkTerminalStarted(t *testing.T) {
+	rtb := &mockRuntimeBrokerService{}
+	s := newTestLaunchSender(t, rtb, time.Hour)
+
+	s.StopKeepalive()
+	if s.isTerminalStarted() {
+		t.Fatal("StopKeepalive must not mark terminal as started")
+	}
+
+	s.markTerminalStarted()
+	if !s.isTerminalStarted() {
+		t.Fatal("markTerminalStarted after StopKeepalive failed to set isTerminalStarted")
+	}
+}

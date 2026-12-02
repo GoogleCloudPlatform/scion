@@ -448,7 +448,7 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 			// time, so a newer launch's same-named resources are untouched.
 			if !alreadyCompleted && !sender.IsCompleted() {
 				rec.resourcesOnlyCleanup.Store(true)
-				s.cleanupLaunchResources(lc.mgr, rec)
+				_ = s.cleanupLaunchResources(context.Background(), lc.mgr, rec)
 			}
 			return
 		}
@@ -634,7 +634,7 @@ func (s *Server) failLaunch(ctx context.Context, sender *launchSender, rec *laun
 			}
 			rec.resourcesOnlyCleanup.Store(true)
 			// A failure is logged and recorded on rec by cleanupLaunchResources.
-			_ = s.cleanupLaunchResources(lc.mgr, rec)
+			_ = s.cleanupLaunchResources(context.Background(), lc.mgr, rec)
 		}
 		return
 	}
@@ -653,7 +653,7 @@ func (s *Server) failLaunch(ctx context.Context, sender *launchSender, rec *laun
 		// time, so only this attempt's objects can go; the files are kept.
 		rec.resourcesOnlyCleanup.Store(true)
 		// A failure is logged and recorded on rec by cleanupLaunchResources.
-		_ = s.cleanupLaunchResources(lc.mgr, rec)
+		_ = s.cleanupLaunchResources(context.Background(), lc.mgr, rec)
 	}
 }
 
@@ -729,8 +729,8 @@ func startFailureCleanup(result *hubclient.AgentLaunchReportResult, err error, p
 // recorded on rec), or nil; a skip is not a failure.
 func (s *Server) cleanupAbortedLaunch(mgr agent.Manager, rec *launchRecord, lc launchCtx) error {
 	err := errors.Join(
-		s.cleanupLaunchResources(mgr, rec),
-		s.cleanupLaunchFiles(rec, lc.opts, lc.sharedWorkspace, lc.key.Slug),
+		s.cleanupLaunchResources(context.Background(), mgr, rec),
+		s.cleanupLaunchFiles(context.Background(), rec, lc.opts, lc.sharedWorkspace, lc.key.Slug),
 	)
 	var hold *ownedHold
 	if lc.owned != nil {
@@ -766,7 +766,7 @@ func (s *Server) retireCleanedCreateLaunch(rec *launchRecord, cleanupErr error, 
 // §3.8.4). opts needs only Name, ProjectPath, HubProjectID,
 // SharedWorkspace and RunID, so boot recovery can rebuild it from the
 // launch journal.
-func (s *Server) cleanupLaunchFiles(rec *launchRecord, opts api.StartOptions, sharedWorkspace bool, slug string) error {
+func (s *Server) cleanupLaunchFiles(ctx context.Context, rec *launchRecord, opts api.StartOptions, sharedWorkspace bool, slug string) error {
 	if rec.Kind != store.LaunchKindCreate || opts.ProjectPath == "" {
 		return nil
 	}
@@ -776,7 +776,7 @@ func (s *Server) cleanupLaunchFiles(rec *launchRecord, opts api.StartOptions, sh
 	if s.agentFilesLockWait > 0 {
 		lockWait = s.agentFilesLockWait
 	}
-	lockCtx, cancelLock := context.WithTimeout(context.Background(), lockWait)
+	lockCtx, cancelLock := context.WithTimeout(ctx, lockWait)
 	defer cancelLock()
 	unlock, err := s.lockAgentFiles(lockCtx, opts.ProjectPath, opts.Name)
 	if err != nil {
@@ -786,6 +786,10 @@ func (s *Server) cleanupLaunchFiles(rec *launchRecord, opts api.StartOptions, sh
 		return failCleanup(rec, cleanupFailFilesLock)
 	}
 	defer unlock()
+	if ctx.Err() != nil {
+		rec.filesCleanupFailed.Store(true)
+		return failCleanup(rec, cleanupFailFilesLock)
+	}
 	if !launchMarkerMatches(opts.ProjectPath, sharedWorkspace, slug, rec.ID) {
 		// A newer launch's marker write means this one's files are no
 		// longer this launch's to delete (design §3.8.4).
@@ -825,9 +829,11 @@ func (s *Server) cleanupLaunchFiles(rec *launchRecord, opts api.StartOptions, sh
 }
 
 // cleanupLaunchResources deletes the runtime resources the launch recorded
-// (design §3.8.4), on a fresh context: ctx' may already be done.
-func (s *Server) cleanupLaunchResources(mgr agent.Manager, rec *launchRecord) error {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), scionrt.AsyncLaunchCleanupBudget)
+// (design §3.8.4), bounded by ctx and AsyncLaunchCleanupBudget. Live launch
+// callers pass context.Background() because ctx' may already be done; boot
+// recovery passes its recovery context so shutdown cancels cleanup promptly.
+func (s *Server) cleanupLaunchResources(ctx context.Context, mgr agent.Manager, rec *launchRecord) error {
+	cleanupCtx, cancel := context.WithTimeout(ctx, scionrt.AsyncLaunchCleanupBudget)
 	defer cancel()
 	handles := rec.HandlesSnapshot()
 	if err := mgr.CleanupLaunch(cleanupCtx, handles); err != nil {

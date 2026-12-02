@@ -172,7 +172,7 @@ func TestFlatRunFence_NoDeleteOrCleanupPathActsOnNewerRun(t *testing.T) {
 		{"async launch cleanup of the old launch", false, func(t *testing.T, f *partitionFixture) {
 			rec := &launchRecord{ID: "launch-old", AgentID: "agent-a1", RunID: fenceOldRun,
 				Handles: []agent.ResourceHandle{{Kind: api.ResourceKindContainer, Name: "worker", UID: "cid-a1"}}}
-			f.a.srv.cleanupLaunchResources(f.a.mgr, rec)
+			_ = f.a.srv.cleanupLaunchResources(context.Background(), f.a.mgr, rec)
 		}},
 		{"aborted launch file cleanup of the old launch", false, func(t *testing.T, f *partitionFixture) {
 			// The agent's files are the newer run's; the old launch's marker

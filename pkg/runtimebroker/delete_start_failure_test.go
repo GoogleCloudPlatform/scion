@@ -153,7 +153,7 @@ func TestCleanupLaunchFiles_KeepsExistingBranch(t *testing.T) {
 	srv, _ := newAsyncTestServer(t, mgr)
 	rec := newLaunchRecord("L1", "agent-id-x", store.LaunchKindCreate, "", time.Now().Add(time.Minute), func() {})
 
-	if err := srv.cleanupLaunchFiles(rec, api.StartOptions{Name: "agent-x", ProjectPath: projectDir, RunID: "run-a"}, false, "agent-x"); err != nil {
+	if err := srv.cleanupLaunchFiles(context.Background(), rec, api.StartOptions{Name: "agent-x", ProjectPath: projectDir, RunID: "run-a"}, false, "agent-x"); err != nil {
 		t.Fatalf("cleanupLaunchFiles: %v", err)
 	}
 	if _, err := os.Lstat(wt); !os.IsNotExist(err) {

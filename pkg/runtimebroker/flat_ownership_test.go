@@ -483,7 +483,7 @@ func TestFlatOwnership_AsyncLaunchCleanupFinishesOnlyItsRun(t *testing.T) {
 	confirmAbsence(f, func(api.ResourceHandle) (bool, error) { return true, nil })
 	rec := &launchRecord{ID: "launch-1", RunID: "run-async", Handles: []agent.ResourceHandle{h},
 		ownedRun: ownedRunKey{projectID: flatTestProjectID, agentID: flatTestAgentID, runID: "run-async"}}
-	f.srv.cleanupLaunchResources(f.mgr, rec)
+	_ = f.srv.cleanupLaunchResources(context.Background(), f.mgr, rec)
 	got, _, _ := st.Get(flatTestProjectID, flatTestAgentID)
 	if r := got.Run("run-async"); r == nil || r.State != OwnershipStateDeleted || got.OwnsUID("uid-async") {
 		t.Fatalf("async run after cleanup = %+v", r)
