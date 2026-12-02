@@ -162,8 +162,11 @@ func (s *Server) computeProjectImportChecklist(ctx context.Context, project *sto
 
 	var checklist []projecttransfer.ChecklistItem
 
-	// 1. Check required secrets against current project-scope secrets.
-	if len(payload.RequiredSecrets) > 0 {
+	// Load project-scope non-internal secrets when checking either required
+	// secrets or sensitive env declarations (a secret env var satisfies a
+	// sensitive-env checklist item as well).
+	var existingSecrets map[string]bool
+	if len(payload.RequiredSecrets) > 0 || len(payload.SensitiveEnvVars) > 0 {
 		secrets, err := s.store.ListSecrets(ctx, store.SecretFilter{
 			Scope:   store.ScopeProject,
 			ScopeID: project.ID,
@@ -171,28 +174,31 @@ func (s *Server) computeProjectImportChecklist(ctx context.Context, project *sto
 		if err != nil {
 			return nil, fmt.Errorf("list project secrets: %w", err)
 		}
-		existingSecrets := make(map[string]bool, len(secrets))
+		existingSecrets = make(map[string]bool, len(secrets))
 		for _, sec := range secrets {
 			if sec.SecretType != store.SecretTypeInternal {
 				existingSecrets[sec.Key] = true
 			}
 		}
-		for _, rs := range payload.RequiredSecrets {
-			if existingSecrets[rs.Key] {
-				continue
-			}
-			checklist = append(checklist, projecttransfer.ChecklistItem{
-				Kind:               "secret",
-				Key:                rs.Key,
-				SecretType:         rs.Type,
-				Target:             rs.Target,
-				Description:        rs.Description,
-				AlternativeEnvKeys: append([]string(nil), rs.AlternativeEnvKeys...),
-			})
-		}
 	}
 
-	// 2. Check declaration-only sensitive env vars against current project env vars.
+	// 1. Check required secrets against current project-scope secrets.
+	for _, rs := range payload.RequiredSecrets {
+		if existingSecrets[rs.Key] {
+			continue
+		}
+		checklist = append(checklist, projecttransfer.ChecklistItem{
+			Kind:               "secret",
+			Key:                rs.Key,
+			SecretType:         rs.Type,
+			Target:             rs.Target,
+			Description:        rs.Description,
+			AlternativeEnvKeys: append([]string(nil), rs.AlternativeEnvKeys...),
+		})
+	}
+
+	// 2. Check declaration-only sensitive env vars against current project env
+	//    vars and project-scope secrets.
 	if len(payload.SensitiveEnvVars) > 0 {
 		envVars, err := s.store.ListEnvVars(ctx, store.EnvVarFilter{
 			Scope:   store.ScopeProject,
@@ -208,7 +214,7 @@ func (s *Server) computeProjectImportChecklist(ctx context.Context, project *sto
 			}
 		}
 		for _, decl := range payload.SensitiveEnvVars {
-			if existingEnv[decl.Key] {
+			if existingEnv[decl.Key] || existingSecrets[decl.Key] {
 				continue
 			}
 			checklist = append(checklist, projecttransfer.ChecklistItem{
@@ -523,7 +529,14 @@ func (s *Server) buildImportTargetFacts(ctx context.Context) projecttransfer.Tar
 			}
 			if u.Scope == "global" || u.Scope == "" {
 				_, err := s.store.GetSkillBySlug(ctx, u.Name, store.SkillScopeGlobal, "")
-				return err == nil
+				if err == nil {
+					return true
+				}
+				if errors.Is(err, store.ErrNotFound) {
+					return false
+				}
+				// Transient/unexpected store error: do not falsely mark as missing.
+				return true
 			}
 			// Registry/platform URIs cannot be verified locally; do not falsely warn.
 			return true

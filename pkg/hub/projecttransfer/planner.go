@@ -217,6 +217,14 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 	m := b.Manifest
 	matcher := newSelectionMatcher(req.Selection)
 
+	// Validate that every ID in req.Selection matches an item in the bundle.
+	if !req.Selection.IsEmpty() {
+		knownIDs := collectManifestItemIDs(m)
+		if err := matcher.validateKnownIDs(knownIDs); err != nil {
+			return nil, err
+		}
+	}
+
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = strings.TrimSpace(m.Metadata.DisplayName)
@@ -319,10 +327,11 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			}
 			oldSlug := resolvedEntry.Slug
 			oldName := resolvedEntry.Name
-			resolvedEntry.Slug = newSlug
-			if resolvedEntry.Name == "" || resolvedEntry.Name == oldSlug {
-				resolvedEntry.Name = newSlug
+			if resolvedEntry.DisplayName == "" && oldName != "" && oldName != oldSlug {
+				resolvedEntry.DisplayName = oldName
 			}
+			resolvedEntry.Slug = newSlug
+			resolvedEntry.Name = newSlug
 			renamedTemplateRefs[oldSlug] = newSlug
 			if oldName != "" {
 				renamedTemplateRefs[oldName] = newSlug
@@ -372,17 +381,18 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			return nil, fmt.Errorf("check global template shadow for %q: %w", resolvedEntry.Slug, err)
 		}
 		if shadowsGlobal {
+			reason := describeShadowReason("template", displayName, resolvedEntry.Slug, facts.TemplateShadowsGlobal, facts.GlobalTemplateSlugs, facts.GlobalTemplateNames)
 			if facts.Hosted {
 				plan.Conflicts = append(plan.Conflicts, PlanConflict{
 					ItemID:  origItemID,
 					Kind:    "template",
 					Slug:    resolvedEntry.Slug,
-					Reason:  fmt.Sprintf("template %q shadows a global template on this Hub", resolvedEntry.Slug),
+					Reason:  reason,
 					Options: []string{"rename", "skip"},
 				})
 			} else {
 				plan.Warnings = append(plan.Warnings,
-					fmt.Sprintf("template %q shadows a global template; agents in this project will resolve to the project copy", resolvedEntry.Slug))
+					reason+"; agents in this project will resolve to the project copy")
 			}
 		}
 
@@ -441,10 +451,11 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			}
 			oldSlug := resolvedEntry.Slug
 			oldName := resolvedEntry.Name
-			resolvedEntry.Slug = newSlug
-			if resolvedEntry.Name == "" || resolvedEntry.Name == oldSlug {
-				resolvedEntry.Name = newSlug
+			if resolvedEntry.DisplayName == "" && oldName != "" && oldName != oldSlug {
+				resolvedEntry.DisplayName = oldName
 			}
+			resolvedEntry.Slug = newSlug
+			resolvedEntry.Name = newSlug
 			renamedHCRefs[oldSlug] = newSlug
 			if oldName != "" {
 				renamedHCRefs[oldName] = newSlug
@@ -494,17 +505,18 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			return nil, fmt.Errorf("check global harness config shadow for %q: %w", resolvedEntry.Slug, err)
 		}
 		if shadowsGlobal {
+			reason := describeShadowReason("harness config", displayName, resolvedEntry.Slug, facts.HarnessConfigShadowsGlobal, facts.GlobalHarnessConfigSlugs, facts.GlobalHarnessConfigNames)
 			if facts.Hosted {
 				plan.Conflicts = append(plan.Conflicts, PlanConflict{
 					ItemID:  origItemID,
 					Kind:    "harness-config",
 					Slug:    resolvedEntry.Slug,
-					Reason:  fmt.Sprintf("harness config %q shadows a global harness config on this Hub", resolvedEntry.Slug),
+					Reason:  reason,
 					Options: []string{"rename", "skip"},
 				})
 			} else {
 				plan.Warnings = append(plan.Warnings,
-					fmt.Sprintf("harness config %q shadows a global harness config; agents in this project will resolve to the project copy", resolvedEntry.Slug))
+					reason+"; agents in this project will resolve to the project copy")
 			}
 		}
 
@@ -1007,22 +1019,42 @@ func validateRenameSlug(slug string) error {
 
 // inspectTemplateAcknowledgements scans a planned template for executable and
 // instruction content that requires human acknowledgement (§4.7 S9).
+// Inspection fails closed: unparseable config files, embedded harness-config
+// scripts/provisioners, and home/ dotfiles all require acknowledgement.
 func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate) []PlanAcknowledgement {
 	var acks []PlanAcknowledgement
 	itemID := "template/" + pt.Entry.Slug
 	prefix := pt.Entry.Path + "/"
 
-	var instructionFiles []string
+	var (
+		instructionFiles []string
+		embeddedHCFiles  []string
+		homeFiles        []string
+	)
 	for _, fe := range pt.Files {
 		rel := strings.TrimPrefix(fe.Path, prefix)
 		switch {
 		case rel == "scion-agent.yaml" || rel == "scion-agent.yml" || rel == "scion-agent.json":
 			data, err := b.ReadFile(fe.Path)
 			if err != nil {
+				acks = append(acks, PlanAcknowledgement{
+					ItemID:      itemID,
+					Kind:        "config_unparseable",
+					Title:       fmt.Sprintf("Template %q config %s could not be read for inspection", pt.Entry.Slug, rel),
+					Description: "Unreadable template config requires explicit acknowledgement.",
+					Files:       []string{fe.Path},
+				})
 				continue
 			}
 			cfg, err := config.ParseScionAgentConfig(rel, data)
 			if err != nil || cfg == nil {
+				acks = append(acks, PlanAcknowledgement{
+					ItemID:      itemID,
+					Kind:        "config_unparseable",
+					Title:       fmt.Sprintf("Template %q config %s could not be parsed for inspection", pt.Entry.Slug, rel),
+					Description: "Unparseable template config cannot be verified free of executable settings and requires explicit acknowledgement.",
+					Files:       []string{fe.Path},
+				})
 				continue
 			}
 			if len(cfg.MCPServers) > 0 {
@@ -1072,17 +1104,50 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 			if strings.TrimSpace(cfg.SystemPrompt) != "" || strings.TrimSpace(cfg.AgentInstructions) != "" {
 				instructionFiles = append(instructionFiles, fe.Path)
 			}
-		case strings.HasPrefix(rel, "harness-configs/") && path.Base(rel) == "config.yaml":
-			data, err := b.ReadFile(fe.Path)
-			if err != nil {
-				continue
+		case strings.HasPrefix(rel, "harness-configs/"):
+			if path.Base(rel) == "config.yaml" {
+				data, err := b.ReadFile(fe.Path)
+				if err != nil {
+					acks = append(acks, PlanAcknowledgement{
+						ItemID:      itemID,
+						Kind:        "config_unparseable",
+						Title:       fmt.Sprintf("Template %q embedded harness config %s could not be read", pt.Entry.Slug, rel),
+						Description: "Unreadable harness config requires explicit acknowledgement.",
+						Files:       []string{fe.Path},
+					})
+					continue
+				}
+				acks = append(acks, inspectHarnessConfigYAMLBytes(itemID, pt.Entry.Slug+" ("+rel+")", fe.Path, data)...)
+			} else {
+				embeddedHCFiles = append(embeddedHCFiles, fe.Path)
 			}
-			acks = append(acks, inspectHarnessConfigYAMLBytes(itemID, pt.Entry.Slug+" ("+rel+")", data)...)
+		case strings.HasPrefix(strings.ToLower(rel), "home/"):
+			homeFiles = append(homeFiles, fe.Path)
 		case isInstructionFilePath(rel):
 			instructionFiles = append(instructionFiles, fe.Path)
 		}
 	}
 
+	if len(embeddedHCFiles) > 0 {
+		sort.Strings(embeddedHCFiles)
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "harness_files",
+			Title:       fmt.Sprintf("Template %q includes %d embedded harness-config file(s)", pt.Entry.Slug, len(embeddedHCFiles)),
+			Description: "Embedded harness-config scripts or auxiliary files may execute in agent containers.",
+			Files:       embeddedHCFiles,
+		})
+	}
+	if len(homeFiles) > 0 {
+		sort.Strings(homeFiles)
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "home_files",
+			Title:       fmt.Sprintf("Template %q includes %d home/ file(s)", pt.Entry.Slug, len(homeFiles)),
+			Description: "Files under home/ (such as harness dotfiles and settings hooks) are staged into agent home directories.",
+			Files:       homeFiles,
+		})
+	}
 	if len(instructionFiles) > 0 {
 		sort.Strings(instructionFiles)
 		acks = append(acks, PlanAcknowledgement{
@@ -1106,31 +1171,69 @@ func isInstructionFilePath(rel string) bool {
 	return strings.HasPrefix(lower, "skills/")
 }
 
-// inspectHarnessConfigAcknowledgements scans a planned harness config's
-// config.yaml for command, args, image, or env_template overrides (§4.7 S9).
+// inspectHarnessConfigAcknowledgements scans a planned harness config for
+// command, args, image, env_template, provisioner blocks, unparseable config,
+// and any auxiliary files besides config.yaml (e.g. provision.py) (§4.7 S9).
 func inspectHarnessConfigAcknowledgements(b *projectbundle.Bundle, phc PlannedHarnessConfig) []PlanAcknowledgement {
 	itemID := "harness-config/" + phc.Entry.Slug
 	prefix := phc.Entry.Path + "/"
+	var (
+		acks       []PlanAcknowledgement
+		extraFiles []string
+	)
 	for _, fe := range phc.Files {
 		rel := strings.TrimPrefix(fe.Path, prefix)
-		if rel != "config.yaml" {
+		if rel == "config.yaml" {
+			data, err := b.ReadFile(fe.Path)
+			if err != nil {
+				acks = append(acks, PlanAcknowledgement{
+					ItemID:      itemID,
+					Kind:        "config_unparseable",
+					Title:       fmt.Sprintf("Harness config %q config.yaml could not be read", phc.Entry.Slug),
+					Description: "Unreadable harness config requires explicit acknowledgement.",
+					Files:       []string{fe.Path},
+				})
+				continue
+			}
+			acks = append(acks, inspectHarnessConfigYAMLBytes(itemID, phc.Entry.Slug, fe.Path, data)...)
 			continue
 		}
-		data, err := b.ReadFile(fe.Path)
-		if err != nil {
-			return nil
-		}
-		return inspectHarnessConfigYAMLBytes(itemID, phc.Entry.Slug, data)
+		extraFiles = append(extraFiles, fe.Path)
 	}
-	return nil
+	if len(extraFiles) > 0 {
+		sort.Strings(extraFiles)
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "harness_files",
+			Title:       fmt.Sprintf("Harness config %q includes %d auxiliary file(s)", phc.Entry.Slug, len(extraFiles)),
+			Description: "Additional harness-config files (such as provisioner scripts) are staged and may execute in agent containers.",
+			Files:       extraFiles,
+		})
+	}
+	return acks
 }
 
-func inspectHarnessConfigYAMLBytes(itemID, label string, data []byte) []PlanAcknowledgement {
+func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) []PlanAcknowledgement {
 	var hc config.HarnessConfigEntry
 	if err := yaml.Unmarshal(data, &hc); err != nil {
-		return nil
+		return []PlanAcknowledgement{{
+			ItemID:      itemID,
+			Kind:        "config_unparseable",
+			Title:       fmt.Sprintf("Harness config %q config.yaml could not be parsed", label),
+			Description: "Unparseable harness config cannot be verified free of executable settings and requires explicit acknowledgement.",
+			Files:       []string{filePath},
+		}}
 	}
 	var acks []PlanAcknowledgement
+	if hc.Provisioner != nil {
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "provisioner",
+			Title:       fmt.Sprintf("Harness config %q declares a provisioner (%s)", label, hc.Provisioner.Type),
+			Description: "Harness provisioners execute code inside agent containers during setup.",
+			Files:       []string{filePath},
+		})
+	}
 	if hc.Command != nil || len(hc.Args) > 0 {
 		acks = append(acks, PlanAcknowledgement{
 			ItemID:      itemID,
@@ -1161,6 +1264,75 @@ func inspectHarnessConfigYAMLBytes(itemID, label string, data []byte) []PlanAckn
 		})
 	}
 	return acks
+}
+
+func collectManifestItemIDs(m *projectbundle.Manifest) map[string]bool {
+	ids := make(map[string]bool)
+	for _, t := range m.Templates {
+		ids["template/"+t.Slug] = true
+	}
+	for _, hc := range m.HarnessConfigs {
+		ids["harness-config/"+hc.Slug] = true
+	}
+	for _, sk := range m.Skills {
+		ids["skill/"+sk.Slug] = true
+	}
+	for _, si := range m.SkillInjections {
+		ids["skill-injection/"+si.URI] = true
+	}
+	for _, ev := range m.EnvVars {
+		ids["env/"+ev.Key] = true
+	}
+	for _, rs := range m.RequiredSecrets {
+		ids["secret/"+rs.Key] = true
+	}
+	if m.PreStartHook != nil {
+		ids["hook/"+m.PreStartHook.Slug] = true
+	}
+	for k := range m.Settings {
+		ids["setting/"+k] = true
+	}
+	if m.Project != nil {
+		if m.Project.Workspace != nil {
+			ids["project/workspace"] = true
+		}
+		if len(m.Project.SharedDirs) > 0 {
+			ids["project/shared-dirs"] = true
+		}
+		if len(m.Project.Labels) > 0 {
+			ids["project/labels"] = true
+		}
+	}
+	return ids
+}
+
+func describeShadowReason(
+	kindLabel, name, slug string,
+	pred func(name, slug string) (bool, error),
+	globalSlugs, globalNames map[string]bool,
+) string {
+	var slugShadows, nameShadows bool
+	if pred != nil {
+		if ok, err := pred("", slug); err == nil {
+			slugShadows = ok
+		}
+		if name != "" && name != slug {
+			if ok, err := pred(name, ""); err == nil {
+				nameShadows = ok
+			}
+		}
+	} else {
+		slugShadows = globalSlugs[slug]
+		nameShadows = name != "" && name != slug && globalNames[name]
+	}
+	switch {
+	case slugShadows && nameShadows:
+		return fmt.Sprintf("%s slug %q and name %q shadow a global %s on this Hub", kindLabel, slug, name, kindLabel)
+	case nameShadows && !slugShadows:
+		return fmt.Sprintf("%s name %q shadows a global %s on this Hub", kindLabel, name, kindLabel)
+	default:
+		return fmt.Sprintf("%s %q shadows a global %s on this Hub", kindLabel, slug, kindLabel)
+	}
 }
 
 // ManifestWorkspaceModeToStoreLabel maps a portable manifest (or import

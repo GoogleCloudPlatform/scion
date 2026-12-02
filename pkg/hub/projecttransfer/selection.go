@@ -16,6 +16,7 @@ package projecttransfer
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
@@ -115,12 +116,17 @@ func newSelectionMatcher(sel *Selection) selectionMatcher {
 }
 
 // validateNotExcluded returns a *SelectionError if sel explicitly includes an
-// item in excludedReasons.
+// item in excludedReasons. IDs are checked in sorted order for determinism.
 func (m selectionMatcher) validateNotExcluded(excludedReasons map[string]string) error {
 	if !m.hasInclude {
 		return nil
 	}
+	ids := make([]string, 0, len(m.include))
 	for id := range m.include {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
 		if reason, isExcluded := excludedReasons[id]; isExcluded {
 			msg := fmt.Sprintf("item %q is excluded and cannot be selected", id)
 			if reason != "" {
@@ -130,6 +136,34 @@ func (m selectionMatcher) validateNotExcluded(excludedReasons map[string]string)
 		}
 	}
 	return nil
+}
+
+// validateKnownIDs returns a *SelectionError if sel references any item ID
+// (in Include or Exclude) that is not present in knownIDs. IDs are checked in
+// sorted order for determinism.
+func (m selectionMatcher) validateKnownIDs(knownIDs map[string]bool) error {
+	if len(m.include) == 0 && len(m.exclude) == 0 {
+		return nil
+	}
+	var unknown []string
+	for id := range m.include {
+		if !knownIDs[id] {
+			unknown = append(unknown, id)
+		}
+	}
+	for id := range m.exclude {
+		if !knownIDs[id] {
+			unknown = append(unknown, id)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	sort.Strings(unknown)
+	return &SelectionError{
+		ItemID:  unknown[0],
+		Message: fmt.Sprintf("selection references unknown item %q", unknown[0]),
+	}
 }
 
 // isSelected reports whether an item with defaultSelected is selected.

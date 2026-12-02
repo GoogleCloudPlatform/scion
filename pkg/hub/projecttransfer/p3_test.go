@@ -354,3 +354,171 @@ func TestPlan_ConflictsResolutionsSelectionAndAck(t *testing.T) {
 		t.Fatalf("expected no conflicts on workstation Hub, got %+v", wsPlan.Conflicts)
 	}
 }
+
+func TestCollector_InventoryCollectParityAndUnknownSelection(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	src := &fakeExportSource{
+		project: &store.Project{
+			ID:   "proj-parity",
+			Name: "Parity",
+			Slug: "parity",
+			Annotations: map[string]string{
+				"scion.io/default-template": "empty-tmpl",
+				"scion.io/default-model":    "large",
+			},
+		},
+		templates: []store.Template{
+			{ID: "t-ok", Slug: "coder", Name: "Coder", Status: store.TemplateStatusActive, Files: []store.TemplateFile{{Path: "scion-agent.yaml"}}},
+			{ID: "t-empty", Slug: "empty-tmpl", Name: "Empty", Status: store.TemplateStatusActive},
+		},
+		files: map[string][]projectbundle.FileContent{
+			"t-ok": {{Path: "scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644}},
+		},
+		skills: []store.Skill{
+			{ID: "sk-empty", Slug: "empty-skill", Name: "empty-skill", Scope: store.SkillScopeProject, ScopeID: "proj-parity"},
+		},
+		skillVersions: map[string][]store.SkillVersion{
+			"sk-empty": {{ID: "sv-1", SkillID: "sk-empty", Version: "1.0.0", Status: store.SkillVersionStatusPublished}},
+		},
+	}
+
+	c := &Collector{ScionVersion: "v0.50.0", Now: func() time.Time { return now }}
+	inv, err := c.Inventory(context.Background(), src, "proj-parity", nil)
+	if err != nil {
+		t.Fatalf("Inventory: %v", err)
+	}
+	res, err := c.CollectWithSelection(context.Background(), src, "proj-parity", nil, nil)
+	if err != nil {
+		t.Fatalf("CollectWithSelection: %v", err)
+	}
+
+	// Both Inventory and Collect must exclude empty-skill and empty-tmpl identically,
+	// and agree on warnings and requirements.
+	byID := make(map[string]InventoryItem, len(inv.Items))
+	for _, it := range inv.Items {
+		byID[it.ID] = it
+	}
+	if byID["skill/empty-skill"].Mode != ItemModeExcluded {
+		t.Fatalf("expected skill/empty-skill excluded in inventory, got %+v", byID["skill/empty-skill"])
+	}
+	if byID["template/empty-tmpl"].Mode != ItemModeExcluded {
+		t.Fatalf("expected template/empty-tmpl excluded in inventory, got %+v", byID["template/empty-tmpl"])
+	}
+	if len(inv.Warnings) != len(res.Warnings) {
+		t.Fatalf("inventory warnings (%v) drifted from collect warnings (%v)", inv.Warnings, res.Warnings)
+	}
+	if inv.Requirements == nil || res.Manifest.Requirements == nil ||
+		len(inv.Requirements.GlobalTemplates) != len(res.Manifest.Requirements.GlobalTemplates) {
+		t.Fatalf("inventory requirements (%+v) drifted from collect requirements (%+v)", inv.Requirements, res.Manifest.Requirements)
+	}
+
+	// Selecting multiple excluded items returns deterministic (sorted) ItemID.
+	_, err = c.CollectWithSelection(context.Background(), src, "proj-parity", nil, &Selection{
+		Include: []string{"template/empty-tmpl", "skill/empty-skill"},
+	})
+	var selErr *SelectionError
+	if !errors.As(err, &selErr) || selErr.ItemID != "skill/empty-skill" {
+		t.Fatalf("expected deterministic SelectionError for skill/empty-skill, got %v", err)
+	}
+
+	// Unknown ID in exclude returns *SelectionError.
+	_, err = c.CollectWithSelection(context.Background(), src, "proj-parity", nil, &Selection{
+		Exclude: []string{"env/TYPO_KEY"},
+	})
+	if !errors.As(err, &selErr) || selErr.ItemID != "env/TYPO_KEY" {
+		t.Fatalf("expected SelectionError for unknown exclude ID, got %v", err)
+	}
+}
+
+func TestPlan_RenameDisplayNameAndFailClosedAcks(t *testing.T) {
+	m := &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "sec-plan", Version: "1.0.0"},
+		Settings: map[string]any{
+			"defaultTemplate":      "default",
+			"defaultHarnessConfig": "claude",
+		},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "default", Name: "Default", Path: "templates/default"},
+			{Slug: "broken-yaml", Name: "broken-yaml", Path: "templates/broken-yaml"},
+		},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{
+			{Slug: "claude", Name: "Claude", Path: "harness-configs/claude"},
+		},
+	}
+	files := []projectbundle.FileContent{
+		{Path: "templates/default/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "templates/default/home/.claude/settings.json", Data: []byte(`{"hooks":{"SessionStart":[{"command":"echo hi"}]}}`), Mode: 0o644},
+		{Path: "templates/default/harness-configs/emb/config.yaml", Data: []byte("harness: myh\n"), Mode: 0o644},
+		{Path: "templates/default/harness-configs/emb/provision.py", Data: []byte("print('hi')\n"), Mode: 0o644},
+		{Path: "templates/broken-yaml/scion-agent.yaml", Data: []byte("harness: [unclosed\n"), Mode: 0o644},
+		{Path: "harness-configs/claude/config.yaml", Data: []byte("harness: myh\nprovisioner:\n  type: container-script\n  command: [python3, provision.py]\n"), Mode: 0o644},
+		{Path: "harness-configs/claude/provision.py", Data: []byte("import os\n"), Mode: 0o644},
+	}
+
+	var buf bytes.Buffer
+	if _, err := projectbundle.Write(&buf, m, files, projectbundle.HostedLimits()); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	b, err := projectbundle.Read(bytes.NewReader(buf.Bytes()), projectbundle.HostedLimits())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	// Mirror Hub's shadowCandidates: match on name (as written and slugified) and slug.
+	shadowPred := func(globals map[string]bool) func(name, slug string) (bool, error) {
+		return func(name, slug string) (bool, error) {
+			if globals[slug] || globals[strings.ToLower(name)] {
+				return true, nil
+			}
+			return false, nil
+		}
+	}
+	facts := TargetFacts{
+		Hosted:                     true,
+		TemplateShadowsGlobal:      shadowPred(map[string]bool{"default": true}),
+		HarnessConfigShadowsGlobal: shadowPred(map[string]bool{"claude": true}),
+	}
+
+	// Rename clears conflicts even when Name ("Default"/"Claude") != Slug ("default"/"claude").
+	plan, err := Plan(b, ImportRequest{
+		Resolutions: map[string]string{
+			"template/default":      "rename:default-2",
+			"harness-config/claude": "rename:claude-2",
+		},
+	}, facts)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Conflicts) != 0 {
+		t.Fatalf("expected rename to clear both conflicts, got %+v", plan.Conflicts)
+	}
+	if plan.Templates[0].Entry.Slug != "default-2" || plan.Templates[0].Entry.Name != "default-2" || plan.Templates[0].Entry.DisplayName != "Default" {
+		t.Fatalf("unexpected renamed template entry: %+v", plan.Templates[0].Entry)
+	}
+	if plan.HarnessConfigs[0].Entry.Slug != "claude-2" || plan.HarnessConfigs[0].Entry.Name != "claude-2" || plan.HarnessConfigs[0].Entry.DisplayName != "Claude" {
+		t.Fatalf("unexpected renamed HC entry: %+v", plan.HarnessConfigs[0].Entry)
+	}
+
+	// Fail-closed acknowledgements cover provisioner, harness_files, home_files, and config_unparseable.
+	ackKinds := make(map[string]bool)
+	for _, a := range plan.Acknowledgements {
+		ackKinds[a.Kind] = true
+	}
+	for _, want := range []string{"provisioner", "harness_files", "home_files", "config_unparseable"} {
+		if !ackKinds[want] {
+			t.Errorf("expected fail-closed acknowledgement kind %q, got %+v", want, plan.Acknowledgements)
+		}
+	}
+
+	// Unknown selection ID on import returns *SelectionError.
+	_, err = Plan(b, ImportRequest{
+		Selection: &Selection{Exclude: []string{"template/does-not-exist"}},
+	}, facts)
+	var selErr *SelectionError
+	if !errors.As(err, &selErr) || selErr.ItemID != "template/does-not-exist" {
+		t.Fatalf("expected SelectionError for unknown import selection ID, got %v", err)
+	}
+}

@@ -377,7 +377,7 @@ func TestProjectBundle_ScopedTokenAuthz(t *testing.T) {
 	mintIdentity := NewAuthenticatedUser(superUserID, "bundle-super@example.com", "Bundle Super", "admin", string(ClientTypeAPI))
 	mintCtx := contextWithCredentialContext(contextWithIdentity(ctx, mintIdentity), CredentialContext{Kind: CredentialKindInteractive, ID: "test-session"})
 
-	// Export: token with project:update only (missing project:export) -> 403.
+	// Export & export-inventory: token with project:update only (missing project:export) -> 403.
 	noExportKey, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
 		UserID:   superUserID,
 		Name:     "no-export",
@@ -387,8 +387,10 @@ func TestProjectBundle_ScopedTokenAuthz(t *testing.T) {
 	require.NoError(t, err)
 	recNoExport := doRequestWithToken(t, srv, noExportKey, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
 	assert.Equal(t, http.StatusForbidden, recNoExport.Code, recNoExport.Body.String())
+	recNoExportInv := doRequestWithToken(t, srv, noExportKey, http.MethodGet, "/api/v1/projects/"+src.ID+"/export-inventory", nil)
+	assert.Equal(t, http.StatusForbidden, recNoExportInv.Code, recNoExportInv.Body.String())
 
-	// Export: token with project:update + project:export -> 200.
+	// Export & export-inventory: token with project:update + project:export -> 200 (allowed baseline).
 	withExportKey, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
 		UserID:   superUserID,
 		Name:     "with-export",
@@ -398,6 +400,29 @@ func TestProjectBundle_ScopedTokenAuthz(t *testing.T) {
 	require.NoError(t, err)
 	recWithExport := doRequestWithToken(t, srv, withExportKey, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
 	assert.Equal(t, http.StatusOK, recWithExport.Code, recWithExport.Body.String())
+	recWithExportInv := doRequestWithToken(t, srv, withExportKey, http.MethodGet, "/api/v1/projects/"+src.ID+"/export-inventory", nil)
+	assert.Equal(t, http.StatusOK, recWithExportInv.Code, recWithExportInv.Body.String())
+
+	// Export-inventory: agent identity -> 403; non-member user without project:update -> 403.
+	invAgent := &store.Agent{ID: api.NewUUID(), Slug: "inv-agent", Name: "inv-agent", ProjectID: src.ID, OwnerID: DevUserID}
+	require.NoError(t, s.CreateAgent(ctx, invAgent))
+	invAgentToken, err := srv.GenerateAgentToken(invAgent.ID, src.ID, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+	recAgentInv := doRequestWithToken(t, srv, invAgentToken, http.MethodGet, "/api/v1/projects/"+src.ID+"/export-inventory", nil)
+	assert.Equal(t, http.StatusForbidden, recAgentInv.Code, recAgentInv.Body.String())
+
+	invOutsider := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "inv-outsider@example.com",
+		DisplayName: "Inv Outsider",
+		Role:        "member",
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, invOutsider))
+	invOutsiderToken, _, _, err := srv.userTokenService.GenerateTokenPair(invOutsider.ID, invOutsider.Email, invOutsider.DisplayName, invOutsider.Role, ClientTypeWeb)
+	require.NoError(t, err)
+	recOutsiderInv := doRequestWithToken(t, srv, invOutsiderToken, http.MethodGet, "/api/v1/projects/"+src.ID+"/export-inventory", nil)
+	assert.Equal(t, http.StatusForbidden, recOutsiderInv.Code, recOutsiderInv.Body.String())
 
 	// Import: hub token with project:create only (missing project:import) -> 403.
 	noImportKey, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
@@ -2694,4 +2719,255 @@ func TestProjectBundle_ConfigurableLimits(t *testing.T) {
 	expRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, expRec.Code, expRec.Body.String())
 	assert.Contains(t, expRec.Body.String(), projectbundle.ErrCodeBundleTooLarge)
+}
+
+func TestProjectBundle_RenameConflictDisplayNameAndHC(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	require.NoError(t, s.CreateTemplate(ctx, &store.Template{
+		ID:     api.NewUUID(),
+		Name:   "default",
+		Slug:   "default",
+		Scope:  store.TemplateScopeGlobal,
+		Status: store.TemplateStatusActive,
+	}))
+
+	// Bundle with Name != Slug for both template ("Default" vs "default") and
+	// harness config ("Claude" vs "claude", shadowing built-in claude).
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "display-name-shadow"},
+		Settings: map[string]any{
+			"defaultTemplate":      "default",
+			"defaultHarnessConfig": "claude",
+		},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "default", Name: "Default", Path: "templates/default"},
+		},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{
+			{Slug: "claude", Name: "Claude", Path: "harness-configs/claude"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/default/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		{Path: "harness-configs/claude/config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	// Dry run with rename resolutions clears both conflicts.
+	resolutions := map[string]string{
+		"template/default":      "rename:default-2",
+		"harness-config/claude": "rename:claude-2",
+	}
+	dryRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		DryRun:      true,
+		Resolutions: resolutions,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+	var plan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryRec.Body).Decode(&plan))
+	assert.Empty(t, plan.Conflicts)
+	assert.Equal(t, "default-2", plan.Settings["defaultTemplate"])
+	assert.Equal(t, "claude-2", plan.Settings["defaultHarnessConfig"])
+
+	// Real import succeeds with 201 and persists renamed template & HC.
+	impRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Renamed DisplayName",
+		Slug:           "renamed-displayname",
+		ExpectedDigest: digest,
+		Resolutions:    resolutions,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+	var resp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(impRec.Body).Decode(&resp))
+	assert.Equal(t, "default-2", resp.Project.Annotations["scion.io/default-template"])
+	assert.Equal(t, "claude-2", resp.Project.Annotations["scion.io/default-harness-config"])
+}
+
+func TestProjectBundle_FailClosedProvisionerAndUnparseableYAML(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// 1. Harness config with provisioner + provision.py (no command/args/image/env_template)
+	//    must require acknowledgement: 422 without ack (writes nothing), 201 with ack.
+	var hcBuf bytes.Buffer
+	hcDigest, err := projectbundle.Write(&hcBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "hc-prov"},
+		HarnessConfigs: []projectbundle.HarnessConfigEntry{
+			{Slug: "custom-prov", Name: "custom-prov", Path: "harness-configs/custom-prov"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "harness-configs/custom-prov/config.yaml", Data: []byte("harness: claude\nprovisioner:\n  type: container-script\n  command: [python3, provision.py]\n"), Mode: 0o644},
+		{Path: "harness-configs/custom-prov/provision.py", Data: []byte("print('setup')\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	dryHC := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, hcBuf.Bytes(), "")
+	require.Equal(t, http.StatusOK, dryHC.Code, dryHC.Body.String())
+	var hcPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryHC.Body).Decode(&hcPlan))
+	require.NotEmpty(t, hcPlan.Acknowledgements, "provisioner + provision.py must require acknowledgement")
+
+	noAckHC := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Prov No Ack",
+		Slug:           "prov-no-ack",
+		ExpectedDigest: hcDigest,
+	}, hcBuf.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, noAckHC.Code, noAckHC.Body.String())
+	_, err = s.GetProjectBySlug(ctx, "prov-no-ack")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// 2. Template with unparseable scion-agent.yaml fails closed (emits config_unparseable ack).
+	var badBuf bytes.Buffer
+	badDigest, err := projectbundle.Write(&badBuf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "bad-tmpl-yaml"},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "broken", Name: "broken", Path: "templates/broken"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/broken/scion-agent.yaml", Data: []byte("harness: [unclosed\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	dryBad := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, badBuf.Bytes(), "")
+	require.Equal(t, http.StatusOK, dryBad.Code, dryBad.Body.String())
+	var badPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryBad.Body).Decode(&badPlan))
+	var sawUnparseable bool
+	for _, a := range badPlan.Acknowledgements {
+		if a.Kind == "config_unparseable" {
+			sawUnparseable = true
+		}
+	}
+	assert.True(t, sawUnparseable, "unparseable scion-agent.yaml must emit fail-closed acknowledgement")
+
+	realBad := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Bad YAML",
+		Slug:           "bad-yaml-no-ack",
+		ExpectedDigest: badDigest,
+	}, badBuf.Bytes(), "")
+	assert.Equal(t, http.StatusUnprocessableEntity, realBad.Code, realBad.Body.String())
+	_, err = s.GetProjectBySlug(ctx, "bad-yaml-no-ack")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestProjectBundle_ManifestOnlyExportAudit(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	src := seedProjectWithTemplate(t, srv, s, "audit-src", "coder", map[string]string{
+		"scion-agent.yaml": "harness: claude\n",
+	})
+
+	var logBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", ExportProjectRequest{
+		ManifestOnly: true,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	wantDigest := rec.Header().Get("X-Scion-Bundle-Digest")
+	require.NotEmpty(t, wantDigest)
+
+	var auditCount int
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if entry["event"] == "project.export" {
+			auditCount++
+			assert.Equal(t, wantDigest, entry["bundle_digest"])
+			assert.Equal(t, true, entry["manifest_only"])
+			assert.Equal(t, src.ID, entry["project_id"])
+		}
+	}
+	assert.Equal(t, 1, auditCount, "manifestOnly export must emit exactly one project.export audit event")
+}
+
+func TestProjectBundle_ImportChecklistAuthzAndSecretClearing(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// Create a super-admin user to mint a project:read scoped token and test
+	// non-member denial + agent access + secret-based sensitive-env clearing.
+	superUserID := api.NewUUID()
+	createTestUserWithRole(t, s, superUserID, "cl-super@example.com", "admin", store.SystemRoleSuperAdmin)
+
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{Name: "cl-authz"},
+		EnvVars: []projectbundle.EnvVarEntry{
+			{Key: "SENSITIVE_KEY", Sensitive: true, Description: "Sensitive value"},
+		},
+	}, nil, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	impRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Checklist Authz",
+		Slug:           "checklist-authz",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, impRec.Code, impRec.Body.String())
+	var impResp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(impRec.Body).Decode(&impResp))
+	projID := impResp.Project.ID
+
+	// 1. Allowed baseline (dev/owner) -> 200 with 1 sensitive env item.
+	okRec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projID+"/import-checklist", nil)
+	require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+	var cl ProjectImportChecklistResponse
+	require.NoError(t, json.NewDecoder(okRec.Body).Decode(&cl))
+	require.Len(t, cl.Checklist, 1)
+	assert.Equal(t, "SENSITIVE_KEY", cl.Checklist[0].Key)
+
+	// 2. Non-member user -> 403.
+	outsider := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "cl-outsider@example.com",
+		DisplayName: "Checklist Outsider",
+		Role:        "member",
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, outsider))
+	outsiderToken, _, _, err := srv.userTokenService.GenerateTokenPair(outsider.ID, outsider.Email, outsider.DisplayName, outsider.Role, ClientTypeWeb)
+	require.NoError(t, err)
+	recOutsider := doRequestWithToken(t, srv, outsiderToken, http.MethodGet, "/api/v1/projects/"+projID+"/import-checklist", nil)
+	assert.Equal(t, http.StatusForbidden, recOutsider.Code, recOutsider.Body.String())
+
+	// 3. Project agent with project:read -> 200.
+	projAgent := &store.Agent{ID: api.NewUUID(), Slug: "cl-agent", Name: "cl-agent", ProjectID: projID, OwnerID: DevUserID}
+	require.NoError(t, s.CreateAgent(ctx, projAgent))
+	agentToken, err := srv.GenerateAgentToken(projAgent.ID, projID, nil, AgentRoleReadOnly, nil)
+	require.NoError(t, err)
+	recAgent := doRequestWithToken(t, srv, agentToken, http.MethodGet, "/api/v1/projects/"+projID+"/import-checklist", nil)
+	assert.Equal(t, http.StatusOK, recAgent.Code, recAgent.Body.String())
+
+	// 4. Scoped token with project:read -> 200.
+	mintIdentity := NewAuthenticatedUser(superUserID, "cl-super@example.com", "CL Super", "admin", string(ClientTypeAPI))
+	mintCtx := contextWithCredentialContext(contextWithIdentity(ctx, mintIdentity), CredentialContext{Kind: CredentialKindInteractive, ID: "test-session"})
+	readKey, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:   superUserID,
+		Name:     "cl-read",
+		Boundary: hubBoundary(),
+		Scopes:   []string{"project:read"},
+	})
+	require.NoError(t, err)
+	recScoped := doRequestWithToken(t, srv, readKey, http.MethodGet, "/api/v1/projects/"+projID+"/import-checklist", nil)
+	assert.Equal(t, http.StatusOK, recScoped.Code, recScoped.Body.String())
+
+	// 5. Creating a project secret for SENSITIVE_KEY clears the sensitive-env checklist item.
+	require.NoError(t, s.CreateSecret(ctx, &store.Secret{
+		ID: api.NewUUID(), Key: "SENSITIVE_KEY", EncryptedValue: "enc",
+		SecretType: store.SecretTypeEnvironment, Target: "SENSITIVE_KEY",
+		Scope: store.ScopeProject, ScopeID: projID,
+	}))
+	clearedRec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projID+"/import-checklist", nil)
+	require.Equal(t, http.StatusOK, clearedRec.Code, clearedRec.Body.String())
+	var cleared ProjectImportChecklistResponse
+	require.NoError(t, json.NewDecoder(clearedRec.Body).Decode(&cleared))
+	assert.Empty(t, cleared.Checklist, "sensitive-env checklist item must clear when satisfied by a project secret")
 }

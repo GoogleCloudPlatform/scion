@@ -88,14 +88,38 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 
 // CollectWithSelection reads the source project and collects the selected
 // portable v1 resources via src. If sel explicitly includes an excluded-mode
-// item, CollectWithSelection returns a *SelectionError.
+// item or references an unknown item ID, CollectWithSelection returns a
+// *SelectionError.
 func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, projectID string, meta *ExportMetadataOverride, sel *Selection) (*CollectResult, error) {
+	eval, err := c.evaluateExport(ctx, src, projectID, meta, sel, true)
+	if err != nil {
+		return nil, err
+	}
+	return eval.result, nil
+}
+
+type exportEvaluation struct {
+	inventory *ExportInventory
+	result    *CollectResult
+}
+
+// evaluateExport runs the single authoritative export pass shared by Inventory
+// (readBlobs=false) and CollectWithSelection (readBlobs=true).
+func (c *Collector) evaluateExport(
+	ctx context.Context,
+	src ExportSource,
+	projectID string,
+	meta *ExportMetadataOverride,
+	sel *Selection,
+	readBlobs bool,
+) (*exportEvaluation, error) {
 	project, err := src.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
 
 	matcher := newSelectionMatcher(sel)
+	knownIDs := make(map[string]bool)
 	excludedReasons := make(map[string]string)
 
 	nowFn := c.Now
@@ -112,6 +136,22 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 		name = "project"
 	}
 	displayName := project.Name
+
+	inv := &ExportInventory{
+		Items: make([]InventoryItem, 0),
+		MetadataDefaults: ExportMetadataDefaults{
+			Name:        name,
+			DisplayName: displayName,
+		},
+	}
+
+	addItem := func(item InventoryItem) {
+		knownIDs[item.ID] = true
+		if item.Mode == ItemModeExcluded {
+			excludedReasons[item.ID] = item.Reason
+		}
+		inv.Items = append(inv.Items, item)
+	}
 
 	m := &projectbundle.Manifest{
 		APIVersion: projectbundle.APIVersionV1Alpha1,
@@ -177,30 +217,91 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 	if projSpec := collectProjectSpec(project, c.FilterLabels); projSpec != nil {
 		var filtered projectbundle.ProjectSpec
 		hasAny := false
-		if projSpec.Workspace != nil && matcher.isSelected("project/workspace", true) {
-			filtered.Workspace = projSpec.Workspace
-			hasAny = true
+		if projSpec.Workspace != nil {
+			selected := matcher.isSelected("project/workspace", true)
+			item := InventoryItem{
+				ID:              "project/workspace",
+				Kind:            "project",
+				Slug:            "workspace",
+				Name:            "Workspace",
+				Mode:            ItemModeFull,
+				DefaultSelected: true,
+				Selected:        selected,
+			}
+			if project.Labels != nil && project.Labels[store.LabelWorkspaceMode] == "linked" {
+				item.Warnings = append(item.Warnings, "linked workspace mode is exported as unspecified")
+			}
+			addItem(item)
+			if selected {
+				filtered.Workspace = projSpec.Workspace
+				hasAny = true
+			}
 		}
-		if len(projSpec.SharedDirs) > 0 && matcher.isSelected("project/shared-dirs", true) {
-			filtered.SharedDirs = projSpec.SharedDirs
-			hasAny = true
+		if len(projSpec.SharedDirs) > 0 {
+			selected := matcher.isSelected("project/shared-dirs", true)
+			addItem(InventoryItem{
+				ID:              "project/shared-dirs",
+				Kind:            "project",
+				Slug:            "shared-dirs",
+				Name:            "Shared directories",
+				Mode:            ItemModeFull,
+				DefaultSelected: true,
+				Selected:        selected,
+			})
+			if selected {
+				filtered.SharedDirs = projSpec.SharedDirs
+				hasAny = true
+			}
 		}
-		if len(projSpec.Labels) > 0 && matcher.isSelected("project/labels", true) {
-			filtered.Labels = projSpec.Labels
-			hasAny = true
+		if len(projSpec.Labels) > 0 {
+			selected := matcher.isSelected("project/labels", true)
+			addItem(InventoryItem{
+				ID:              "project/labels",
+				Kind:            "project",
+				Slug:            "labels",
+				Name:            "Custom labels",
+				Mode:            ItemModeFull,
+				DefaultSelected: true,
+				Selected:        selected,
+			})
+			if selected {
+				filtered.Labels = projSpec.Labels
+				hasAny = true
+			}
 		}
 		if hasAny {
 			m.Project = &filtered
 		}
 	}
 	if project.DefaultRuntimeBrokerID != "" {
-		excludedReasons["project/default-runtime-broker"] = "Runtime Broker bindings are specific to this Hub"
+		addItem(InventoryItem{
+			ID:     "project/default-runtime-broker",
+			Kind:   "project",
+			Slug:   "default-runtime-broker",
+			Name:   "Default Runtime Broker",
+			Mode:   ItemModeExcluded,
+			Reason: "Runtime Broker bindings are specific to this Hub",
+		})
 	}
 	if project.GitHubInstallationID != nil {
-		excludedReasons["project/github-installation"] = "GitHub App installation bindings are specific to this Hub"
+		addItem(InventoryItem{
+			ID:     "project/github-installation",
+			Kind:   "project",
+			Slug:   "github-installation",
+			Name:   "GitHub App installation",
+			Mode:   ItemModeExcluded,
+			Reason: "GitHub App installation bindings are specific to this Hub",
+		})
 	}
 	if project.GitIdentity != nil {
-		excludedReasons["project/git-identity"] = "Personal Git identity is not exported"
+		addItem(InventoryItem{
+			ID:     "project/git-identity",
+			Kind:   "project",
+			Slug:   "git-identity",
+			Name:   "Git identity",
+			Mode:   ItemModeExcluded,
+			Reason: "Personal Git identity is not exported",
+		})
 	}
 
 	// ── 2. Templates (project scope) ─────────────────────────────────────
@@ -216,25 +317,68 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 	for i := range templates {
 		tmpl := &templates[i]
 		itemID := "template/" + tmpl.Slug
+		tmplDisplay := tmpl.Name
+		if tmplDisplay == "" {
+			tmplDisplay = tmpl.Slug
+		}
 		if tmpl.Status != store.TemplateStatusActive {
-			excludedReasons[itemID] = fmt.Sprintf("template status is %q", tmpl.Status)
+			reason := fmt.Sprintf("template status is %q (only active templates are exported)", tmpl.Status)
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "template",
+				Slug:        tmpl.Slug,
+				Name:        tmplDisplay,
+				Description: tmpl.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      reason,
+			})
 			warnings = append(warnings, fmt.Sprintf("template %q has status %q and was omitted from the bundle", tmpl.Slug, tmpl.Status))
 			continue
 		}
+
+		// Determine file presence consistently across Inventory and Collect.
+		// When tmpl.Files metadata is empty, consult ReadTemplateFiles (a zero-I/O
+		// no-op on hubExportSource when tmpl.Files is empty, and accurate for stubs).
+		var tmplFiles []projectbundle.FileContent
+		fileCount := len(tmpl.Files)
+		selected := matcher.isSelected(itemID, true)
+		if (readBlobs && selected) || fileCount == 0 {
+			tmplFiles, err = src.ReadTemplateFiles(ctx, tmpl)
+			if err != nil {
+				return nil, fmt.Errorf("read template %q files: %w", tmpl.Slug, err)
+			}
+			fileCount = len(tmplFiles)
+		}
+		if fileCount == 0 {
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "template",
+				Slug:        tmpl.Slug,
+				Name:        tmplDisplay,
+				Description: tmpl.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "template has no files",
+			})
+			warnings = append(warnings, fmt.Sprintf("template %q has no files and was omitted from the bundle", tmpl.Slug))
+			continue
+		}
+
 		projectTemplateRef[tmpl.Slug] = itemID
 		if tmpl.Name != "" {
 			projectTemplateRef[tmpl.Name] = itemID
 		}
-		if !matcher.isSelected(itemID, true) {
-			continue
-		}
-		tmplFiles, err := src.ReadTemplateFiles(ctx, tmpl)
-		if err != nil {
-			return nil, fmt.Errorf("read template %q files: %w", tmpl.Slug, err)
-		}
-		if len(tmplFiles) == 0 {
-			excludedReasons[itemID] = "template has no files"
-			warnings = append(warnings, fmt.Sprintf("template %q has no files and was omitted from the bundle", tmpl.Slug))
+		addItem(InventoryItem{
+			ID:              itemID,
+			Kind:            "template",
+			Slug:            tmpl.Slug,
+			Name:            tmplDisplay,
+			Description:     tmpl.Description,
+			Mode:            ItemModeFull,
+			DefaultSelected: true,
+			Selected:        selected,
+			FileCount:       fileCount,
+		})
+		if !selected {
 			continue
 		}
 		basePath := "templates/" + tmpl.Slug
@@ -256,11 +400,13 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 		}
 		for _, f := range tmplFiles {
 			rel := strings.TrimPrefix(f.Path, "/")
-			files = append(files, projectbundle.FileContent{
-				Path: basePath + "/" + rel,
-				Data: f.Data,
-				Mode: f.Mode,
-			})
+			if readBlobs {
+				files = append(files, projectbundle.FileContent{
+					Path: basePath + "/" + rel,
+					Data: f.Data,
+					Mode: f.Mode,
+				})
+			}
 			if rel == "scion-agent.yaml" || rel == "scion-agent.yml" || rel == "scion-agent.json" {
 				if cfg, parseErr := config.ParseScionAgentConfig(rel, f.Data); parseErr == nil && cfg != nil {
 					for _, rs := range cfg.Secrets {
@@ -284,25 +430,65 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 	for i := range hcs {
 		hc := &hcs[i]
 		itemID := "harness-config/" + hc.Slug
+		hcDisplay := hc.Name
+		if hcDisplay == "" {
+			hcDisplay = hc.Slug
+		}
 		if hc.Status != store.HarnessConfigStatusActive {
-			excludedReasons[itemID] = fmt.Sprintf("harness config status is %q", hc.Status)
+			reason := fmt.Sprintf("harness config status is %q (only active harness configs are exported)", hc.Status)
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "harness-config",
+				Slug:        hc.Slug,
+				Name:        hcDisplay,
+				Description: hc.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      reason,
+			})
 			warnings = append(warnings, fmt.Sprintf("harness config %q has status %q and was omitted from the bundle", hc.Slug, hc.Status))
 			continue
 		}
+
+		var hcFiles []projectbundle.FileContent
+		fileCount := len(hc.Files)
+		selected := matcher.isSelected(itemID, true)
+		if (readBlobs && selected) || fileCount == 0 {
+			hcFiles, err = src.ReadHarnessConfigFiles(ctx, hc)
+			if err != nil {
+				return nil, fmt.Errorf("read harness config %q files: %w", hc.Slug, err)
+			}
+			fileCount = len(hcFiles)
+		}
+		if fileCount == 0 {
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "harness-config",
+				Slug:        hc.Slug,
+				Name:        hcDisplay,
+				Description: hc.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "harness config has no files",
+			})
+			warnings = append(warnings, fmt.Sprintf("harness config %q has no files and was omitted from the bundle", hc.Slug))
+			continue
+		}
+
 		projectHCRef[hc.Slug] = itemID
 		if hc.Name != "" {
 			projectHCRef[hc.Name] = itemID
 		}
-		if !matcher.isSelected(itemID, true) {
-			continue
-		}
-		hcFiles, err := src.ReadHarnessConfigFiles(ctx, hc)
-		if err != nil {
-			return nil, fmt.Errorf("read harness config %q files: %w", hc.Slug, err)
-		}
-		if len(hcFiles) == 0 {
-			excludedReasons[itemID] = "harness config has no files"
-			warnings = append(warnings, fmt.Sprintf("harness config %q has no files and was omitted from the bundle", hc.Slug))
+		addItem(InventoryItem{
+			ID:              itemID,
+			Kind:            "harness-config",
+			Slug:            hc.Slug,
+			Name:            hcDisplay,
+			Description:     hc.Description,
+			Mode:            ItemModeFull,
+			DefaultSelected: true,
+			Selected:        selected,
+			FileCount:       fileCount,
+		})
+		if !selected {
 			continue
 		}
 		basePath := "harness-configs/" + hc.Slug
@@ -322,13 +508,15 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 				mergeSecret(rs)
 			}
 		}
-		for _, f := range hcFiles {
-			rel := strings.TrimPrefix(f.Path, "/")
-			files = append(files, projectbundle.FileContent{
-				Path: basePath + "/" + rel,
-				Data: f.Data,
-				Mode: f.Mode,
-			})
+		if readBlobs {
+			for _, f := range hcFiles {
+				rel := strings.TrimPrefix(f.Path, "/")
+				files = append(files, projectbundle.FileContent{
+					Path: basePath + "/" + rel,
+					Data: f.Data,
+					Mode: f.Mode,
+				})
+			}
 		}
 	}
 
@@ -350,42 +538,50 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 		version string
 	}
 	pinnedBySkill := make(map[string][]pinnedInjection)
-	var rewrittenInjections []struct {
+	type candidateInjection struct {
+		itemID   string
+		selected bool
 		entry    projectbundle.SkillInjectionEntry
 		ownSkill string
 		ownVer   string
 		external bool
 	}
+	var candidateInjections []candidateInjection
 	excludedInjSeq := 0
 	for _, si := range injections {
 		rewritten, external, warn := rewriteSkillInjectionForExport(si.SkillURI, project)
 		if warn != "" {
 			excludedInjSeq++
-			excludedReasons["skill-injection/"+sanitizeExcludedInjectionSlug(si.SkillURI, excludedInjSeq)] = warn
+			safeSlug := sanitizeExcludedInjectionSlug(si.SkillURI, excludedInjSeq)
+			addItem(InventoryItem{
+				ID:     "skill-injection/" + safeSlug,
+				Kind:   "skill-injection",
+				Slug:   safeSlug,
+				Name:   safeSlug,
+				Mode:   ItemModeExcluded,
+				Reason: warn,
+			})
 			warnings = append(warnings, warn)
 			continue
 		}
 		itemID := "skill-injection/" + rewritten
-		if !matcher.isSelected(itemID, true) {
-			continue
-		}
+		selected := matcher.isSelected(itemID, true)
 		var ownSkill, ownVer string
 		if !external {
 			if u, parseErr := api.ParseSkillURI(rewritten); parseErr == nil && u.Scope == "project" {
 				ownSkill = u.Name
 				ownVer = u.Version
-				pinnedBySkill[u.Name] = append(pinnedBySkill[u.Name], pinnedInjection{
-					uri:     rewritten,
-					version: u.Version,
-				})
+				if selected {
+					pinnedBySkill[u.Name] = append(pinnedBySkill[u.Name], pinnedInjection{
+						uri:     rewritten,
+						version: u.Version,
+					})
+				}
 			}
 		}
-		rewrittenInjections = append(rewrittenInjections, struct {
-			entry    projectbundle.SkillInjectionEntry
-			ownSkill string
-			ownVer   string
-			external bool
-		}{
+		candidateInjections = append(candidateInjections, candidateInjection{
+			itemID:   itemID,
+			selected: selected,
 			entry: projectbundle.SkillInjectionEntry{
 				URI:       rewritten,
 				As:        si.SkillAs,
@@ -411,26 +607,31 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 	for i := range skills {
 		sk := &skills[i]
 		itemID := "skill/" + sk.Slug
+		skDisplay := sk.Name
+		if skDisplay == "" {
+			skDisplay = sk.Slug
+		}
 		versions, err := src.ListSkillVersions(ctx, sk.ID)
 		if err != nil {
 			return nil, fmt.Errorf("list versions for skill %q: %w", sk.Slug, err)
 		}
 		latest := selectLatestPublishedSkillVersion(versions)
 		if latest == nil {
-			excludedReasons[itemID] = "skill has no published non-deprecated version"
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "skill",
+				Slug:        sk.Slug,
+				Name:        skDisplay,
+				Description: sk.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "skill has no published non-deprecated version",
+			})
 			warnings = append(warnings, fmt.Sprintf("skill %q has no published non-deprecated version and was omitted from the bundle", sk.Slug))
-			continue
-		}
-		projectSkillRef[sk.Slug] = itemID
-		if sk.Name != "" {
-			projectSkillRef[sk.Name] = itemID
-		}
-		if !matcher.isSelected(itemID, true) {
 			continue
 		}
 
 		// Collect the default latest version plus any published non-deprecated
-		// versions pinned by own-project skill injections.
+		// versions pinned by selected own-project skill injections.
 		selectedByVer := map[string]*store.SkillVersion{
 			latest.Version: latest,
 		}
@@ -456,44 +657,89 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 		}
 		sort.Strings(verKeys)
 
-		var versionEntries []projectbundle.SkillVersionEntry
+		selected := matcher.isSelected(itemID, true)
+		var (
+			versionEntries []projectbundle.SkillVersionEntry
+			skillFileCount int
+			pendingFiles   []projectbundle.FileContent
+		)
 		for _, vk := range verKeys {
 			sv := selectedByVer[vk]
-			svFiles, err := src.ReadSkillVersionFiles(ctx, sk, sv)
-			if err != nil {
-				return nil, fmt.Errorf("read skill %q version %q files: %w", sk.Slug, sv.Version, err)
+			var svFiles []projectbundle.FileContent
+			fc := len(sv.Files)
+			if (readBlobs && selected) || fc == 0 {
+				svFiles, err = src.ReadSkillVersionFiles(ctx, sk, sv)
+				if err != nil {
+					return nil, fmt.Errorf("read skill %q version %q files: %w", sk.Slug, sv.Version, err)
+				}
+				fc = len(svFiles)
 			}
-			if len(svFiles) == 0 {
+			if fc == 0 {
 				warnings = append(warnings, fmt.Sprintf("skill %q version %q has no files and was omitted from the bundle", sk.Slug, sv.Version))
 				continue
 			}
+			skillFileCount += fc
 			verPath := "skills/" + sk.Slug + "/" + sv.Version
 			versionEntries = append(versionEntries, projectbundle.SkillVersionEntry{
 				Version: sv.Version,
 				Path:    verPath,
 			})
+			if readBlobs && selected {
+				for _, f := range svFiles {
+					rel := strings.TrimPrefix(f.Path, "/")
+					pendingFiles = append(pendingFiles, projectbundle.FileContent{
+						Path: verPath + "/" + rel,
+						Data: f.Data,
+						Mode: f.Mode,
+					})
+				}
+			}
+		}
+
+		if len(versionEntries) == 0 {
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "skill",
+				Slug:        sk.Slug,
+				Name:        skDisplay,
+				Description: sk.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "skill has no published non-deprecated version with files",
+			})
+			continue
+		}
+
+		projectSkillRef[sk.Slug] = itemID
+		if sk.Name != "" {
+			projectSkillRef[sk.Name] = itemID
+		}
+		addItem(InventoryItem{
+			ID:              itemID,
+			Kind:            "skill",
+			Slug:            sk.Slug,
+			Name:            skDisplay,
+			Description:     sk.Description,
+			Mode:            ItemModeFull,
+			DefaultSelected: true,
+			Selected:        selected,
+			FileCount:       skillFileCount,
+		})
+		if !selected {
+			continue
+		}
+		for _, ve := range versionEntries {
 			if exportedSkillVersions[sk.Slug] == nil {
 				exportedSkillVersions[sk.Slug] = make(map[string]bool)
 			}
-			exportedSkillVersions[sk.Slug][sv.Version] = true
+			exportedSkillVersions[sk.Slug][ve.Version] = true
 			if sk.Name != "" && sk.Name != sk.Slug {
 				if exportedSkillVersions[sk.Name] == nil {
 					exportedSkillVersions[sk.Name] = make(map[string]bool)
 				}
-				exportedSkillVersions[sk.Name][sv.Version] = true
-			}
-			for _, f := range svFiles {
-				rel := strings.TrimPrefix(f.Path, "/")
-				files = append(files, projectbundle.FileContent{
-					Path: verPath + "/" + rel,
-					Data: f.Data,
-					Mode: f.Mode,
-				})
+				exportedSkillVersions[sk.Name][ve.Version] = true
 			}
 		}
-		if len(versionEntries) == 0 {
-			continue
-		}
+		files = append(files, pendingFiles...)
 		m.Skills = append(m.Skills, projectbundle.SkillEntry{
 			Slug:        sk.Slug,
 			Name:        sk.Name,
@@ -503,21 +749,42 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 		})
 	}
 
-	// Emit rewritten skill injections; drop own-project injections whose
+	// Emit candidate skill injections; drop own-project injections whose
 	// bundled skill was deselected (dependency closure, §4.4).
-	for _, ri := range rewrittenInjections {
-		if !ri.external && ri.ownSkill != "" {
-			if len(exportedSkillVersions[ri.ownSkill]) == 0 {
-				if depID, wasSelectable := projectSkillRef[ri.ownSkill]; wasSelectable {
-					warnings = append(warnings, fmt.Sprintf("deselecting %s drops skill injection %q", depID, ri.entry.URI))
+	for _, ci := range candidateInjections {
+		item := InventoryItem{
+			ID:              ci.itemID,
+			Kind:            "skill-injection",
+			Slug:            ci.entry.URI,
+			Name:            ci.entry.URI,
+			Mode:            ItemModeFull,
+			DefaultSelected: true,
+			Selected:        ci.selected,
+		}
+		if !ci.external && ci.ownSkill != "" {
+			if depID, wasSelectable := projectSkillRef[ci.ownSkill]; wasSelectable {
+				item.DependsOn = []string{depID}
+				if ci.selected && len(exportedSkillVersions[ci.ownSkill]) == 0 {
+					item.Selected = false
+					w := fmt.Sprintf("deselecting %s drops skill injection %q", depID, ci.entry.URI)
+					item.Warnings = append(item.Warnings, w)
+					warnings = append(warnings, w)
+					addItem(item)
 					continue
 				}
-				warnings = append(warnings, fmt.Sprintf("skill injection %q references project skill %q which has no exported published version", ri.entry.URI, ri.ownSkill))
+			} else if ci.selected && len(exportedSkillVersions[ci.ownSkill]) == 0 {
+				w := fmt.Sprintf("skill injection %q references project skill %q which has no exported published version", ci.entry.URI, ci.ownSkill)
+				item.Warnings = append(item.Warnings, w)
+				warnings = append(warnings, w)
 			}
 		}
-		m.SkillInjections = append(m.SkillInjections, ri.entry)
-		if ri.external {
-			reqSkills[ri.entry.URI] = true
+		addItem(item)
+		if !item.Selected {
+			continue
+		}
+		m.SkillInjections = append(m.SkillInjections, ci.entry)
+		if ci.external {
+			reqSkills[ci.entry.URI] = true
 		}
 	}
 
@@ -532,7 +799,15 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 	for _, ev := range envVars {
 		itemID := "env/" + ev.Key
 		if isReservedEnvKey(ev.Key) {
-			excludedReasons[itemID] = "reserved scion control-plane variable"
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "env",
+				Slug:        ev.Key,
+				Name:        ev.Key,
+				Description: ev.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "reserved scion control-plane variable",
+			})
 			warnings = append(warnings, fmt.Sprintf("reserved env var %q was omitted from the bundle", ev.Key))
 			continue
 		}
@@ -545,11 +820,37 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 			continue
 		}
 		if !projectbundle.IsValidEnvKey(ev.Key) {
-			excludedReasons[itemID] = "key is incompatible with portable bundles"
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "env",
+				Slug:        ev.Key,
+				Name:        ev.Key,
+				Description: ev.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "key is incompatible with portable bundles",
+			})
 			warnings = append(warnings, fmt.Sprintf("env var %q has a key incompatible with portable bundles and was omitted", ev.Key))
 			continue
 		}
-		if !matcher.isSelected(itemID, true) {
+		selected := matcher.isSelected(itemID, true)
+		mode := ItemModeFull
+		reason := ""
+		if ev.Sensitive {
+			mode = ItemModeDeclaration
+			reason = "value not exported (sensitive)"
+		}
+		addItem(InventoryItem{
+			ID:              itemID,
+			Kind:            "env",
+			Slug:            ev.Key,
+			Name:            ev.Key,
+			Description:     ev.Description,
+			Mode:            mode,
+			DefaultSelected: true,
+			Selected:        selected,
+			Reason:          reason,
+		})
+		if !selected {
 			continue
 		}
 		entry := projectbundle.EnvVarEntry{
@@ -571,9 +872,19 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 	if err != nil {
 		return nil, fmt.Errorf("list project secrets: %w", err)
 	}
+	sort.Slice(secrets, func(i, j int) bool {
+		return secrets[i].Key < secrets[j].Key
+	})
 	for _, sec := range secrets {
 		if sec.SecretType == store.SecretTypeInternal {
-			excludedReasons["secret/"+sec.Key] = "internal Hub secret is never exported"
+			addItem(InventoryItem{
+				ID:     "secret/" + sec.Key,
+				Kind:   "secret",
+				Slug:   sec.Key,
+				Name:   sec.Key,
+				Mode:   ItemModeExcluded,
+				Reason: "internal Hub secret is never exported",
+			})
 			continue
 		}
 		secType := sec.SecretType
@@ -600,11 +911,31 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 			rs := secretMap[k]
 			itemID := "secret/" + rs.Key
 			if reason := invalidRequiredSecretReason(rs); reason != "" {
-				excludedReasons[itemID] = reason
+				addItem(InventoryItem{
+					ID:          itemID,
+					Kind:        "secret",
+					Slug:        rs.Key,
+					Name:        rs.Key,
+					Description: rs.Description,
+					Mode:        ItemModeExcluded,
+					Reason:      reason,
+				})
 				warnings = append(warnings, fmt.Sprintf("required secret %q was omitted: %s", rs.Key, reason))
 				continue
 			}
-			if !matcher.isSelected(itemID, true) {
+			selected := matcher.isSelected(itemID, true)
+			addItem(InventoryItem{
+				ID:              itemID,
+				Kind:            "secret",
+				Slug:            rs.Key,
+				Name:            rs.Key,
+				Description:     rs.Description,
+				Mode:            ItemModeDeclaration,
+				DefaultSelected: true,
+				Selected:        selected,
+				Reason:          "value not exported (declaration only)",
+			})
+			if !selected {
 				continue
 			}
 			m.RequiredSecrets = append(m.RequiredSecrets, rs)
@@ -621,7 +952,24 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 	}
 	if hook != nil && hook.Status == store.ProjectPreStartHookStatusActive {
 		hookSlug := resolveHookSlug(hook)
-		if matcher.isSelected("hook/"+hookSlug, true) {
+		hookID := "hook/" + hookSlug
+		hookDisplay := hook.Name
+		if hookDisplay == "" {
+			hookDisplay = hookSlug
+		}
+		selected := matcher.isSelected(hookID, true)
+		addItem(InventoryItem{
+			ID:              hookID,
+			Kind:            "hook",
+			Slug:            hookSlug,
+			Name:            hookDisplay,
+			Description:     hook.Description,
+			Mode:            ItemModeFull,
+			DefaultSelected: true,
+			Selected:        selected,
+			FileCount:       1,
+		})
+		if selected {
 			hookPath := "hooks/pre-start/" + hookSlug + ".sh"
 			m.PreStartHook = &projectbundle.PreStartHookEntry{
 				Slug:        hookSlug,
@@ -629,11 +977,13 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 				Description: hook.Description,
 				Path:        hookPath,
 			}
-			files = append(files, projectbundle.FileContent{
-				Path: hookPath,
-				Data: []byte(hook.Script),
-				Mode: 0o755,
-			})
+			if readBlobs {
+				files = append(files, projectbundle.FileContent{
+					Path: hookPath,
+					Data: []byte(hook.Script),
+					Mode: 0o755,
+				})
+			}
 		}
 	}
 
@@ -657,39 +1007,70 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 				if _, after, ok := strings.Cut(annKey, "/"); ok {
 					slug = after
 				}
-				excludedReasons["setting/"+slug] = sp.Reason
+				addItem(InventoryItem{
+					ID:     "setting/" + slug,
+					Kind:   "setting",
+					Slug:   slug,
+					Name:   slug,
+					Mode:   ItemModeExcluded,
+					Reason: sp.Reason,
+				})
 				continue
 			}
 			typedVal, ok := parsePortableSettingAnnotation(sp, raw)
 			if !ok {
 				continue
 			}
-			if !matcher.isSelected("setting/"+sp.APIKey, true) {
-				continue
+			itemID := "setting/" + sp.APIKey
+			selected := matcher.isSelected(itemID, true)
+			item := InventoryItem{
+				ID:              itemID,
+				Kind:            "setting",
+				Slug:            sp.APIKey,
+				Name:            sp.APIKey,
+				Mode:            ItemModeFull,
+				DefaultSelected: true,
+				Selected:        selected,
 			}
 			// Dependency closure: deselecting a referenced project template or
 			// harness config clears the default setting with a warning (§4.4).
 			if sp.APIKey == "defaultTemplate" {
 				if s, ok := typedVal.(string); ok && s != "" {
-					if depID, isProjectTmpl := projectTemplateRef[s]; isProjectTmpl && !bundledTemplates[s] {
-						warnings = append(warnings, fmt.Sprintf("deselecting %s clears setting/defaultTemplate", depID))
-						continue
-					}
-					if !bundledTemplates[s] {
+					if depID, isProjectTmpl := projectTemplateRef[s]; isProjectTmpl {
+						item.DependsOn = []string{depID}
+						if selected && !bundledTemplates[s] {
+							item.Selected = false
+							w := fmt.Sprintf("deselecting %s clears setting/defaultTemplate", depID)
+							item.Warnings = append(item.Warnings, w)
+							warnings = append(warnings, w)
+							addItem(item)
+							continue
+						}
+					} else if selected && !bundledTemplates[s] {
 						reqTemplates[s] = true
 					}
 				}
 			}
 			if sp.APIKey == "defaultHarnessConfig" {
 				if s, ok := typedVal.(string); ok && s != "" {
-					if depID, isProjectHC := projectHCRef[s]; isProjectHC && !bundledHCs[s] {
-						warnings = append(warnings, fmt.Sprintf("deselecting %s clears setting/defaultHarnessConfig", depID))
-						continue
-					}
-					if !bundledHCs[s] {
+					if depID, isProjectHC := projectHCRef[s]; isProjectHC {
+						item.DependsOn = []string{depID}
+						if selected && !bundledHCs[s] {
+							item.Selected = false
+							w := fmt.Sprintf("deselecting %s clears setting/defaultHarnessConfig", depID)
+							item.Warnings = append(item.Warnings, w)
+							warnings = append(warnings, w)
+							addItem(item)
+							continue
+						}
+					} else if selected && !bundledHCs[s] {
 						reqHCs[s] = true
 					}
 				}
+			}
+			addItem(item)
+			if !item.Selected {
+				continue
 			}
 			settings[sp.APIKey] = typedVal
 			if sp.AddsProfileRequirement {
@@ -703,8 +1084,11 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 		}
 	}
 
-	// Validate that no excluded-mode item was explicitly requested.
+	// Validate selection: reject excluded items and unknown item IDs (422).
 	if err := matcher.validateNotExcluded(excludedReasons); err != nil {
+		return nil, err
+	}
+	if err := matcher.validateKnownIDs(knownIDs); err != nil {
 		return nil, err
 	}
 
@@ -719,12 +1103,17 @@ func (c *Collector) CollectWithSelection(ctx context.Context, src ExportSource, 
 	if len(reqs.GlobalTemplates) > 0 || len(reqs.GlobalHarnessConfigs) > 0 ||
 		len(reqs.Skills) > 0 || len(reqs.Profiles) > 0 || len(reqs.Integrations) > 0 {
 		m.Requirements = reqs
+		inv.Requirements = reqs
 	}
+	inv.Warnings = warnings
 
-	return &CollectResult{
-		Manifest: m,
-		Files:    files,
-		Warnings: warnings,
+	return &exportEvaluation{
+		inventory: inv,
+		result: &CollectResult{
+			Manifest: m,
+			Files:    files,
+			Warnings: warnings,
+		},
 	}, nil
 }
 

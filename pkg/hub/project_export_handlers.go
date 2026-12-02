@@ -118,8 +118,8 @@ func (s *Server) handleProjectExportInventory(w http.ResponseWriter, r *http.Req
 
 func selectionFromQuery(r *http.Request) *projecttransfer.Selection {
 	q := r.URL.Query()
-	includes := splitCommaValues(q["include"])
-	excludes := splitCommaValues(q["exclude"])
+	includes := trimNonEmptyValues(q["include"])
+	excludes := trimNonEmptyValues(q["exclude"])
 	if len(includes) == 0 && len(excludes) == 0 {
 		return nil
 	}
@@ -129,13 +129,11 @@ func selectionFromQuery(r *http.Request) *projecttransfer.Selection {
 	}
 }
 
-func splitCommaValues(vals []string) []string {
+func trimNonEmptyValues(vals []string) []string {
 	var out []string
 	for _, v := range vals {
-		for _, part := range strings.Split(v, ",") {
-			if s := strings.TrimSpace(part); s != "" {
-				out = append(out, s)
-			}
+		if s := strings.TrimSpace(v); s != "" {
+			out = append(out, s)
 		}
 	}
 	return out
@@ -200,8 +198,14 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 	}
 
 	limits := s.projectBundleLimits()
+	var (
+		digest      string
+		yamlBytes   []byte
+		archiveBuf  bytes.Buffer
+		contentType string
+	)
 	if req.ManifestOnly {
-		yamlBytes, digest, err := projectbundle.RenderManifestYAML(collected.Manifest, collected.Files, limits)
+		yamlBytes, digest, err = projectbundle.RenderManifestYAML(collected.Manifest, collected.Files, limits)
 		if err != nil {
 			if writeBundleError(w, err) {
 				return
@@ -209,22 +213,17 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to render project bundle manifest: "+err.Error(), nil)
 			return
 		}
-		w.Header().Set("Content-Type", "application/yaml")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Scion-Bundle-Digest", digest)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(yamlBytes)
-		return
-	}
-
-	var buf bytes.Buffer
-	digest, err := projectbundle.Write(&buf, collected.Manifest, collected.Files, limits)
-	if err != nil {
-		if writeBundleError(w, err) {
+		contentType = "application/yaml"
+	} else {
+		digest, err = projectbundle.Write(&archiveBuf, collected.Manifest, collected.Files, limits)
+		if err != nil {
+			if writeBundleError(w, err) {
+				return
+			}
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to write project bundle: "+err.Error(), nil)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to write project bundle: "+err.Error(), nil)
-		return
+		contentType = "application/gzip"
 	}
 
 	actorID := ""
@@ -244,15 +243,22 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 		"actor_id", actorID,
 		"bundle_digest", digest,
 		"item_count", itemCount,
+		"manifest_only", req.ManifestOnly,
 	)
 
-	filename := bundleExportFilename(collected.Manifest.Metadata.Name, collected.Manifest.Metadata.Version)
-	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Scion-Bundle-Digest", digest)
+	if req.ManifestOnly {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(yamlBytes)
+		return
+	}
+
+	filename := bundleExportFilename(collected.Manifest.Metadata.Name, collected.Manifest.Metadata.Version)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(archiveBuf.Bytes())
 }
 
 func (s *Server) authorizeProjectExport(ctx context.Context, w http.ResponseWriter, src *store.Project) error {

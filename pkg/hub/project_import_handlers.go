@@ -213,6 +213,11 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 
 	plan, err := projecttransfer.Plan(bundle, req, facts)
 	if err != nil {
+		var selErr *projecttransfer.SelectionError
+		if errors.As(err, &selErr) {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, selErr.Message, map[string]interface{}{"itemId": selErr.ItemID})
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
