@@ -806,6 +806,8 @@ def make_lifecycle_event(
         "adopted_from_launch_id": None,
         "adopted_at": None,
         "adoption_source": None,
+        "activity": "completed",
+        "previous_activity": "working",
         "metadata": None,
         "_PARTITIONTIME": pt,
     }

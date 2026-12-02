@@ -180,6 +180,18 @@
     "description": "Adoption provenance (cas or heartbeat_adopt)."
   },
   {
+    "name": "activity",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "New agent activity carried on activity_changed transitions (e.g. completed)."
+  },
+  {
+    "name": "previous_activity",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Prior agent activity carried on activity_changed transitions, when known."
+  },
+  {
     "name": "metadata",
     "type": "RECORD",
     "mode": "NULLABLE",

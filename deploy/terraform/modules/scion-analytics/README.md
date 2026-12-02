@@ -174,10 +174,10 @@ running under a dedicated curation service account:
     `project_id, harness, model, billing_user_id`.
   - `curated_lifecycle_events` — `agent.lifecycle` events deduplicated on
     `(hub_id, event_id)` with parsed `TIMESTAMP`s (`event_ts`, `observed_ts`,
-    `run_changed_at`, `adopted_at`), `DAY`-partitioned on `event_ts`, clustered
-    by `project_id, agent_id, transition`. (Additive `activity` /
-    `previous_activity` columns will be wired once `raw_lifecycle_events` gains
-    them.)
+    `run_changed_at`, `adopted_at`), including `activity` and
+    `previous_activity` (`NULLABLE STRING` pass-through for
+    `activity_changed` transitions), `DAY`-partitioned on `event_ts`, clustered
+    by `project_id, agent_id, transition`.
   - `curation_watermarks` — Per-stream `_PARTITIONTIME` high-water marks used
     for incremental scans.
   - `curation_event_quarantine` — `usage_events` and `lifecycle_events` rows

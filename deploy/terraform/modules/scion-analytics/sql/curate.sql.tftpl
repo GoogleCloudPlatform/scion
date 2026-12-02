@@ -678,6 +678,8 @@ SELECT
   adopted_from_launch_id,
   parse_ts_micros(adopted_at) AS adopted_at,
   adoption_source,
+  activity,
+  previous_activity,
   metadata,
   (
     parse_ts_micros(event_ts) IS NULL
@@ -1226,6 +1228,8 @@ BEGIN
         adopted_from_launch_id,
         adopted_at,
         adoption_source,
+        activity,
+        previous_activity,
         metadata
       FROM staged_lifecycle_events
       WHERE NOT ts_invalid
@@ -1264,6 +1268,8 @@ BEGIN
       adopted_from_launch_id,
       adopted_at,
       adoption_source,
+      activity,
+      previous_activity,
       metadata
     ) VALUES (
       S.schema_version,
@@ -1296,6 +1302,8 @@ BEGIN
       S.adopted_from_launch_id,
       S.adopted_at,
       S.adoption_source,
+      S.activity,
+      S.previous_activity,
       S.metadata
     );
   END IF;
