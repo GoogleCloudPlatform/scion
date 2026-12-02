@@ -511,7 +511,8 @@ func (s *Server) prepareTrajectorySegmentCore(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	if err := validateTrajectoryPrepareHarness(req.Harness, attr); err != nil {
+	expectedHarness := s.expectedTrajectoryHarness(ctx, agent, attr)
+	if err := validateTrajectoryPrepareHarness(req.Harness, expectedHarness); err != nil {
 		writeError(w, http.StatusBadRequest, telemetrycontract.TrajectoryErrInvalidSegment,
 			err.Error(), map[string]any{"reason": "harness_mismatch"})
 		return
@@ -739,20 +740,57 @@ func (s *Server) prepareTrajectorySegmentCore(w http.ResponseWriter, r *http.Req
 	})
 }
 
-// validateTrajectoryPrepareHarness binds req.Harness to the run's recorded
-// harness on run_attribution.harness. If the run's harness is known (non-empty)
-// and differs from reqHarness, prepare rejects the request with 400
-// invalid_segment (reason: harness_mismatch). When run_attribution.harness is
-// empty/unknown, existing behaviour is preserved.
-func validateTrajectoryPrepareHarness(reqHarness string, attr *store.RunAttribution) error {
-	if attr == nil {
+// normalizeTrajectoryHarness canonicalizes a harness identifier for trajectory
+// harness binding comparisons, falling back to lowercased trimmed text for
+// custom/non-builtin harness names.
+func normalizeTrajectoryHarness(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if c := canonicalHarnessName(trimmed); c != "" {
+		return c
+	}
+	return strings.ToLower(trimmed)
+}
+
+// expectedTrajectoryHarness returns the canonical harness expected for a
+// trajectory segment prepare request: run_attribution.harness first, then
+// falling back to the agent's own harness/config when run_attribution.harness
+// is empty (for example, pre-existing runs created before CanonicalHarnessName
+// covered all registered harnesses). Returns "" when the agent's harness is
+// unknown so prepare fails closed only where the truth is known.
+func (s *Server) expectedTrajectoryHarness(ctx context.Context, agent *store.Agent, attr *store.RunAttribution) string {
+	if attr != nil {
+		if h := normalizeTrajectoryHarness(attr.Harness); h != "" {
+			return h
+		}
+	}
+	if agent == nil || !agentNamesHarness(agent) {
+		return ""
+	}
+	if h := normalizeTrajectoryHarness(storedAgentHarness(agent)); h != "" {
+		return h
+	}
+	if h := normalizeTrajectoryHarness(s.resolveAgentHarnessType(ctx, agent)); h != "" && h != "generic" {
+		return h
+	}
+	return ""
+}
+
+// validateTrajectoryPrepareHarness binds reqHarness to expectedHarness. If
+// expectedHarness is known (non-empty) and differs from reqHarness after
+// canonicalization, prepare rejects the request with 400 invalid_segment
+// (reason: harness_mismatch). When expectedHarness is empty/unknown or
+// reqHarness is omitted, this check passes (on the HTTP route,
+// validateTrajectoryPrepareRequest separately requires a supported harness).
+func validateTrajectoryPrepareHarness(reqHarness, expectedHarness string) error {
+	want := normalizeTrajectoryHarness(expectedHarness)
+	got := normalizeTrajectoryHarness(reqHarness)
+	if want == "" || got == "" || want == got {
 		return nil
 	}
-	recorded := strings.TrimSpace(attr.Harness)
-	if recorded == "" || recorded == reqHarness {
-		return nil
-	}
-	return fmt.Errorf("harness_mismatch: request harness %q does not match run attribution harness %q", reqHarness, recorded)
+	return fmt.Errorf("harness_mismatch: request harness %q does not match agent harness %q", reqHarness, want)
 }
 
 func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPrepareRequest) error {
