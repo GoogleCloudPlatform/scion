@@ -84,6 +84,19 @@ var (
 			return `Error: notFound: "(?:get failed: container ` + id + `|container with ID ` + id + `) not found"`
 		},
 	}
+	// appleExecStdinNotFound is appleExecNotFound's strictly pre-start
+	// counterpart for ExecWithStdin. It matches only ContainerClient.get's
+	// initial lookup failure ("get failed: container <id> not found"),
+	// excluding "container with ID <id> not found", which ContainersService
+	// can also throw post-start via ProcessIO.handleProcess -> process.wait()
+	// -> ContainersService.wait -> _getContainerState if the container is
+	// removed mid-exec (ptone/scion#10631).
+	appleExecStdinNotFound = containerExecNotFound{
+		exitCode: 1,
+		line: func(id string) string {
+			return `Error: notFound: "get failed: container ` + id + ` not found"`
+		},
+	}
 )
 
 // classifyExecErr returns err unchanged unless it is the CLI reporting that
