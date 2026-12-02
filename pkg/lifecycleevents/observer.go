@@ -140,6 +140,7 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 	if before != nil {
 		facts.BeforeLive = before.row.DeletedAt.IsZero()
 		facts.BeforePhase, facts.BeforeRunID, facts.BeforeGeneration = before.row.Phase, before.row.RunID, before.row.Generation
+		facts.BeforeActivity = before.row.Activity
 		facts.BeforeDigest, facts.BeforeConfigDigest = before.digest, before.configDigest
 		facts.LaunchActive = before.row.LaunchState == store.LaunchStateActive
 		facts.BeforeReincarnationInFlight = store.ReincarnationInFlight(before.row.ReincarnationState)
@@ -148,6 +149,7 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 	if after != nil {
 		facts.AfterDeleted = !after.row.DeletedAt.IsZero()
 		facts.AfterPhase, facts.AfterRunID, facts.AfterGeneration = after.row.Phase, after.row.RunID, after.row.Generation
+		facts.AfterActivity = after.row.Activity
 		facts.AfterReincarnationInFlight = store.ReincarnationInFlight(after.row.ReincarnationState)
 		facts.AfterDigest, facts.AfterConfigDigest = after.digest, after.configDigest
 	}

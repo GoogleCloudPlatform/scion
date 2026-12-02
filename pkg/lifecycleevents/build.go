@@ -220,6 +220,8 @@ func buildEvent(in eventInput) (*telemetrycontract.LifecycleEvent, error) {
 		StopKind:           p.StopKind,
 		DeleteMode:         p.DeleteMode,
 		LaunchOwner:        p.LaunchOwner,
+		Activity:           p.Activity,
+		PreviousActivity:   p.PreviousActivity,
 	}
 	ev.HubID = in.HubID
 	ev.ProjectID = a.ProjectID

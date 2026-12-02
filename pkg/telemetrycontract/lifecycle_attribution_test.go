@@ -30,6 +30,11 @@ func TestLifecycleAbsentLaunchIDPresenceFixtures(t *testing.T) {
 	seg := func(v int64) *int64 { return &v }
 	cases := map[string]func() *LifecycleEvent{
 		"started": func() *LifecycleEvent { return minimalLifecycleEvent(TransitionStarted) },
+		"activity_changed": func() *LifecycleEvent {
+			e := minimalLifecycleEvent(TransitionActivityChanged)
+			e.PreviousActivity = "working"
+			return e
+		},
 		"stopped(stopped)": func() *LifecycleEvent {
 			return minimalLifecycleEvent(TransitionStopped)
 		},

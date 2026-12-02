@@ -31,6 +31,7 @@ const (
 	TransitionLaunchAccepted  = "launch_accepted"
 	TransitionConfigured      = "configured"
 	TransitionStarted         = "started"
+	TransitionActivityChanged = "activity_changed"
 	TransitionLaunchFailed    = "launch_failed"
 	TransitionMetadataChanged = "metadata_changed"
 	TransitionStopped         = "stopped"
@@ -39,6 +40,11 @@ const (
 	TransitionDeleted         = "deleted"
 	TransitionRestored        = "restored"
 	TransitionResynced        = "resynced"
+)
+
+// activity values with a defined contract meaning on activity_changed.
+const (
+	ActivityCompleted = "completed"
 )
 
 // stop_kind values.
@@ -94,8 +100,9 @@ const (
 
 var (
 	lifecycleTransitions = setOf(TransitionCreated, TransitionLaunchAccepted, TransitionConfigured,
-		TransitionStarted, TransitionLaunchFailed, TransitionMetadataChanged, TransitionStopped,
-		TransitionHalted, TransitionReincarnated, TransitionDeleted, TransitionRestored, TransitionResynced)
+		TransitionStarted, TransitionActivityChanged, TransitionLaunchFailed, TransitionMetadataChanged,
+		TransitionStopped, TransitionHalted, TransitionReincarnated, TransitionDeleted, TransitionRestored,
+		TransitionResynced)
 	snapshotTransitions = setOf(TransitionCreated, TransitionConfigured, TransitionMetadataChanged,
 		TransitionReincarnated, TransitionDeleted, TransitionRestored, TransitionResynced)
 	stopKinds  = setOf(StopKindStopped, StopKindSuspended, StopKindError, StopKindSuperseded)
@@ -184,11 +191,16 @@ type LifecycleEvent struct {
 	// SegmentMetadataRevision is only on closures of an older segment: the
 	// metadata revision frozen at that segment's started. A reference, not
 	// current state.
-	SegmentMetadataRevision *int64             `json:"segment_metadata_revision,omitempty"`
-	AdoptedFromLaunchID     string             `json:"adopted_from_launch_id,omitempty"`
-	AdoptedAt               string             `json:"adopted_at,omitempty"`
-	AdoptionSource          string             `json:"adoption_source,omitempty"`
-	Metadata                *LifecycleMetadata `json:"metadata,omitempty"`
+	SegmentMetadataRevision *int64 `json:"segment_metadata_revision,omitempty"`
+	AdoptedFromLaunchID     string `json:"adopted_from_launch_id,omitempty"`
+	AdoptedAt               string `json:"adopted_at,omitempty"`
+	AdoptionSource          string `json:"adoption_source,omitempty"`
+	// Activity and PreviousActivity are carried on activity_changed
+	// transitions. Activity is the new agent activity (required on
+	// activity_changed); PreviousActivity is the prior activity when known.
+	Activity         string             `json:"activity,omitempty"`
+	PreviousActivity string             `json:"previous_activity,omitempty"`
+	Metadata         *LifecycleMetadata `json:"metadata,omitempty"`
 }
 
 // LifecycleMetadata is the full metadata snapshot carried by snapshot
@@ -282,6 +294,11 @@ func (e *LifecycleEvent) Validate() error {
 	checkEnum("stop_kind", e.StopKind, TransitionStopped, stopKinds, true)
 	checkEnum("end_reason", e.EndReason, TransitionLaunchFailed, endReasons, true)
 	checkEnum("delete_mode", e.DeleteMode, TransitionDeleted, deleteModes, true)
+	checkEnum("activity", e.Activity, TransitionActivityChanged, nil, true)
+	checkEnum("previous_activity", e.PreviousActivity, TransitionActivityChanged, nil, false)
+	if tr == TransitionActivityChanged && e.Activity != "" && e.PreviousActivity == e.Activity {
+		add("previous_activity %q must differ from activity on %s", e.PreviousActivity, tr)
+	}
 
 	// cause: a fixed set per transition, except launch_failed (broker cause
 	// code, free text).
@@ -374,6 +391,9 @@ func describe(e *LifecycleEvent) string {
 	}
 	if e.Cause != "" {
 		parts = append(parts, "cause="+e.Cause)
+	}
+	if e.Activity != "" {
+		parts = append(parts, e.Activity)
 	}
 	if len(parts) == 0 {
 		return e.Transition
