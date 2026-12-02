@@ -3598,6 +3598,11 @@
           "pattern": "^([-+]?0|[-+]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))+)$",
           "description": "Validity of issued identity tokens as a Go duration (e.g. \"15m\", the default) or integer nanoseconds."
         },
+        "agent_identity_tokens": {
+          "type": "boolean",
+          "default": false,
+          "description": "Issue the agent:identity:token scope to agents so they can call POST /api/v1/agent/identity-token. The agent's chain ceiling still decides per agent (recorded provenance that allows agent.identity_token). No effect unless enabled is true. Read at startup; a change needs a restart."
+        },
         "user_token_audiences": {
           "type": "array",
           "items": { "type": "string" },

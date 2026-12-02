@@ -296,7 +296,20 @@ server:
     # Must be valid HTTPS in hosted mode (HTTP allowed in workstation mode).
     issuer_url: "https://hub.scion.dev"
     token_lifetime: "15m"
+    # Let agents request identity tokens (default false).
+    agent_identity_tokens: true
 ```
+
+### Granting agents the identity token scope
+An agent can call `POST /api/v1/agent/identity-token` only when its Hub token carries the `agent:identity:token` scope. No agent role includes it. Set `server.oidc.agent_identity_tokens: true` to add it to every agent token the Hub mints for a role above `none`. Restart the Hub after changing it; running agents get the scope with their next token refresh.
+
+The agent's delegation chain still decides whether the scope is issued:
+- An agent created from a web or CLI session gets it, bounded by the live authority of the user who created it.
+- An agent created by another agent gets it only if its parent's token carried it when the child was created.
+- An agent created with a user access token, or whose chain has no recorded provenance, does not get it.
+- Execution containers (shell agents) never get it.
+
+Without the scope, the endpoint returns `403` with `agent not authorized to request identity tokens`. The delegation-standing check still applies to an agent that has the scope.
 
 ### Endpoints
 When active, the Hub exposes standard OIDC discovery and key endpoints:

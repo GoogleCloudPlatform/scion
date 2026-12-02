@@ -4249,6 +4249,13 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		srv.recordTestAdminPolicyDenial(ctx, userID, class, subject)
 	})
 	srv.authzService.mintDevAuthOverride = cfg.DevAuthToken != ""
+	// Agent identity tokens (server.oidc.agent_identity_tokens): offer the
+	// agent:identity:token scope at mint only when the OIDC provider is
+	// actually serving, so a token never carries a scope for a 501 route.
+	srv.authzService.mintIdentityTokenScope = cfg.OIDCConfig.AgentIdentityTokens && srv.oidcKeyManager != nil
+	if cfg.OIDCConfig.AgentIdentityTokens && srv.oidcKeyManager == nil {
+		slog.Warn("oidc.agent_identity_tokens is set but the OIDC identity provider is not running; agents get no identity token scope")
+	}
 	srv.authzService.saIAMCheckMode = srv.saAssignCheckModeValue
 	srv.wireAgentDelegation()
 
