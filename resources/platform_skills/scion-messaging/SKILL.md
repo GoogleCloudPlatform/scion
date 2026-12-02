@@ -404,6 +404,28 @@ on `ask_user` status notifications to deliver the request.
 - `scion schedule create` schedules messages; see `scion-scheduler`.
 - `scion notifications subscribe` subscribes to agent state changes.
 
+<!-- scion:experiment hub.message_delivery_status -->
+## Checking delivery status
+
+`scion message` is non-blocking by default and returns once the Hub accepts the message. When the `hub.message_delivery_status` experiment is enabled, you can inspect delivery status by message ID or wait for delivery to settle:
+
+```bash
+# Check delivery status once
+scion message status <message-id>
+scion message status <message-id> --json
+
+# Poll until delivery leaves "accepted" (default 120s, max 10m)
+scion message status <message-id> --wait
+scion message status <message-id> --wait=2m
+
+# Send and wait on the returned message ID
+scion message @<agent-name> "Please review." --wait
+scion message @<agent-name> "Please review." --wait=2m
+```
+
+With `--wait`, exit codes report the outcome: `0` delivered, `2` failed, `3` unconfirmed (`partial` — check before resending), `4` timed out while still `accepted`, and `1` error (including when `hub.message_delivery_status` is off or the message resolved to a non-agent recipient whose delivery status is not tracked; if a message ID was printed, the message was sent — check its status rather than resending).
+<!-- scion:end-experiment -->
+
 ## Message length
 
 Messages to users through the human inbox are limited to **2000 characters**

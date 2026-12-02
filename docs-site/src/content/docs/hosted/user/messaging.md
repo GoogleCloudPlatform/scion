@@ -250,9 +250,59 @@ For `--body-file` and stdin, trailing CR/LF characters are trimmed; everything e
 
 A successful send to an agent prints `Message accepted for agent '<name>' (conversation <id>, message <id>).` A group send prints `(conversation <id>, message <id>)` on each accepted recipient's line, and `--format json` includes `conversation_id` and `message_id` on single sends and per-recipient `results` entries. The conversation ID is the conversation the message was recorded in and the one to reply into (`conv:<id>`). "Accepted" means the Hub handed the message to the agent's runtime, which buffered it. It does not mean the agent has read it. A send to an agent that is reincarnating prints a separate notice that the message was saved for catch-up. A send to a soft-deleted agent returns the same `404` as an unknown target.
 
-**Messages to an agent that is still starting.** Until its harness accepts input, an agent's activity is `initializing` (shown as "starting"). Messages sent in that window, from the CLI, web chat or a DM, are accepted and held by the agent's runtime. They are pasted once the harness reports it is ready, or after at most 90 seconds, so early messages are not lost. An `--interrupt` sent in that window is delivered as an ordinary message. To wait for readiness before you send, start the agent with [`scion start --wait-ready`](/scion/reference/cli/#scion-start-or-run).
+**Messages to an agent that is still starting.** Until its harness accepts input, an agent's activity is `initializing` (shown as "starting"). What happens depends on whether the send woke the agent or targeted an agent that is already running:
+
+- **Agent resuming or being woken past the wake wait window** (for example a `--wake` send or automatic wake of an idle-suspended agent): the Hub holds the message (`hold_kind=ready`, bounded by [`server.hub.message_ready_hold`](/scion/reference/server-config/#hub-settings-serverhub), default `5m`, floor `90s`) and redrives it once the harness reports ready; the CLI prints `Message accepted; it is held and will be delivered when the agent is ready (conversation <id>, message <id>).` If the agent does not become ready before the hold expires, the message is marked `failed`.
+- **Agent already running whose harness is still initializing** (for example right after `scion start`): the Hub dispatches the message to the runtime and the CLI prints the ordinary `Message accepted for agent '<name>'` line. For a `verify: hook` harness, the runtime reports not-ready and the Hub holds the message only if the in-container readiness timeout expires, and redrives it once ready; for a `verify: none` harness, the runtime pastes it once ready or after at most `ready.timeout` (90 seconds by default).
+
+An `--interrupt` sent while initializing is delivered as an ordinary message. To wait for readiness before you send, start the agent with [`scion start --wait-ready`](/scion/reference/cli/#scion-start-or-run).
 
 See [`scion message`](/scion/reference/cli/#scion-message-or-msg) for what each status means.
+
+### Delivery Status and Waiting
+
+:::note[Experimental]
+`GET /api/v1/messages/{id}/delivery`, `scion message status`, and `--wait` are gated by the `hub.message_delivery_status` [experiment](/scion/reference/experiments/) (off by default). While it is off, the endpoint answers `404` and the CLI prints a hint naming the experiment.
+:::
+
+Every `scion message` send is **non-blocking by default**: it returns as soon as the Hub accepts the message. When `hub.message_delivery_status` is enabled, a sender (user or agent), recipient, or conversation reader can query a body-free delivery status projection by bare message ID — or opt into waiting for delivery to settle:
+
+```bash
+# Check delivery status once (human or agent mode, including Windows)
+scion message status <message-id>
+scion message status <message-id> --json
+
+# Poll until delivery settles (default 120s, max 10m; backoff 1s -> 5s)
+scion message status <message-id> --wait
+scion message status <message-id> --wait=2m
+
+# Send and wait on the returned message ID
+scion message @tech-lead "Please review the auth module." --wait
+scion message @tech-lead "Wake and run tests." --wake --wait=5m
+```
+
+Other callers without access to the message or its conversation receive `404` so message IDs are not revealed. `--wait` applies to agent recipients only (it is refused for `user:`, `@<email>`, and `group[...]` targets, and stops immediately if a `conv:` or `#thread` message resolves to a non-agent recipient).
+
+When combining `--wait` with `--format json` on `scion message`, stdout always contains a single JSON object `{ "send": <send-response>, "delivery"?: <delivery-projection>, "wait_error"?: <string> }`, so the sent `message_id` and any mention or attachment metadata are preserved even if waiting fails.
+
+**Delivery statuses and verification:**
+
+| `deliveryStatus` | Stored `dispatchState` | Meaning |
+| :--- | :--- | :--- |
+| `accepted` | `pending`, `dispatched`, `delivering`, `awaiting_session`, `deferred` | The Hub accepted the message and is delivering or holding it until the agent is ready. |
+| `delivered` | `delivered` | The message was delivered to the agent. Check `verified` alongside it: `true` means the harness fired a prompt-submit or model-start hook after the paste; `false` means it was delivered without hook confirmation (for example a busy target or a legacy container image); omitted (`unverified (legacy)`) means an older row or broker with no outcome metadata. |
+| `unconfirmed` | `partial` | The runtime pasted the message (and retried once if the harness stayed idle), but no confirmation hook fired. Check the conversation or agent before resending. |
+| `failed` | `failed`, `no_recipient` | Delivery failed permanently (see `failureReason`, for example `agent did not become ready`). |
+
+**Exit codes with `--wait`:**
+
+| Code | Meaning |
+| :--- | :--- |
+| `0` | `delivered` |
+| `1` | Error (network, authentication, invalid `--wait` duration, `hub.message_delivery_status` disabled, or sent to a non-agent recipient whose delivery status is not tracked). If a message ID was printed (in text output or in `send.message_id` under `--format json`), the message **was sent** and waiting failed — check its status rather than resending. |
+| `2` | `failed` |
+| `3` | `unconfirmed` (`partial`) |
+| `4` | Timed out while still `accepted` |
 
 ### Decisions (Experimental)
 

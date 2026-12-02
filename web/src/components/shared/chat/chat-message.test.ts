@@ -1565,6 +1565,21 @@ describe('scion-chat-message delivery state', () => {
     );
   });
 
+  // ptone/scion#10322: exec-path partial delivery (unconfirmed) renders a
+  // warning-toned "Unconfirmed" badge so live SSE partial updates stay visible.
+  it('shows "Unconfirmed" for dispatchState=partial', async () => {
+    const el = await mountOutbound({
+      dispatchState: 'partial',
+    });
+
+    const state = deliveryState(el);
+    expect(state).toBeTruthy();
+    expect(state?.classList.contains('partial')).toBe(true);
+    expect(state?.textContent?.trim()).toBe('Unconfirmed');
+    const tooltip = el.shadowRoot?.querySelector('sl-tooltip');
+    expect(tooltip?.getAttribute('content')).toBe('Delivery unconfirmed: check before resending');
+  });
+
   // ptone/scion#4480: a dispatched message was accepted by the agent's
   // runtime, not confirmed read, so the receipt never claims "Delivered".
   it('shows "Accepted" for dispatchState=dispatched', async () => {

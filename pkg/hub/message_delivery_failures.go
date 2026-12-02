@@ -515,6 +515,7 @@ func (s *Server) applyBrokerMessageDeliveryOutcome(ctx context.Context, brokerID
 				"attempts", d.Attempts,
 			)
 		}
+		s.notifyStoredMessageSenderPartial(finCtx, msg)
 		return true
 	case "", "delivered":
 		won, err := s.store.MarkMessageDelivered(finCtx, msg.ID, outcomeJSON)
@@ -574,6 +575,21 @@ func (s *Server) notifyStoredMessageSenderDelivered(ctx context.Context, msg *st
 	if strings.HasPrefix(msg.Sender, "user:") && s.events != nil {
 		cp := *msg
 		cp.DispatchState = store.MessageDispatchDelivered
+		s.events.PublishUserMessage(ctx, &cp, nil, nil, s.decisionResponseEventOption(ctx, &cp))
+	}
+}
+
+// notifyStoredMessageSenderPartial pushes a live SSE update to connected
+// human browser clients after dispatch_state=partial has committed, so web
+// senders see the unconfirmed/partial state without refreshing.
+func (s *Server) notifyStoredMessageSenderPartial(ctx context.Context, msg *store.Message) {
+	if msg == nil {
+		return
+	}
+	if strings.HasPrefix(msg.Sender, "user:") && s.events != nil {
+		cp := *msg
+		cp.DispatchState = store.MessageDispatchPartial
+		cp.DeliveryStatus = store.DeliveryStatusUnconfirmed
 		s.events.PublishUserMessage(ctx, &cp, nil, nil, s.decisionResponseEventOption(ctx, &cp))
 	}
 }

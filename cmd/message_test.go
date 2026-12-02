@@ -43,15 +43,21 @@ type messageTestState struct {
 	allChanged   bool
 	bodyFile     string
 	rawChanged   bool
+	attach       []string
 }
 
 func saveMessageTestState() messageTestState {
+	var attachCopy []string
+	if msgAttach != nil {
+		attachCopy = append([]string(nil), msgAttach...)
+	}
 	return messageTestState{
 		projectPath:  projectPath,
 		bcastChanged: messageCmd.Flags().Lookup("broadcast").Changed,
 		allChanged:   messageCmd.Flags().Lookup("all").Changed,
 		bodyFile:     msgBodyFile,
 		rawChanged:   messageCmd.Flags().Lookup("raw").Changed,
+		attach:       attachCopy,
 	}
 }
 
@@ -61,6 +67,7 @@ func (s messageTestState) restore() {
 	messageCmd.Flags().Lookup("all").Changed = s.allChanged
 	msgBodyFile = s.bodyFile
 	messageCmd.Flags().Lookup("raw").Changed = s.rawChanged
+	msgAttach = s.attach
 }
 
 // messageMockServer creates a mock Hub server that handles project-scoped

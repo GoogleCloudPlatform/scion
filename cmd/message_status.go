@@ -18,30 +18,122 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/spf13/cobra"
 )
 
-var messageStatusJSON bool
+const (
+	messageWaitDefaultDuration  = 120 * time.Second
+	messageWaitDefaultFlagValue = "120s"
+	messageWaitMaxDuration      = 10 * time.Minute
+	messageWaitInitialInterval  = 1 * time.Second
+	messageWaitMaxInterval      = 5 * time.Second
+	messageWaitFinalPollTimeout = 1 * time.Second
+
+	exitCodeDeliveryDelivered   = 0
+	exitCodeDeliveryError       = 1
+	exitCodeDeliveryFailed      = 2
+	exitCodeDeliveryUnconfirmed = 3
+	exitCodeDeliveryTimeout     = 4
+)
+
+var (
+	messageStatusJSON bool
+	messageStatusWait string
+
+	// Injectable clock and sleep for deterministic unit tests.
+	messageWaitClock = time.Now
+	messageWaitSleep = messageWaitSleepWithContext
+)
+
+func messageWaitSleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// deliveryWaitExitError carries the non-zero exit code for --wait outcomes
+// (2=failed, 3=unconfirmed, 4=timed out while still accepted). When reported
+// is true (JSON mode), Unwrap exposes jsonReportedError so Execute suppresses
+// the duplicate stderr banner while preserving the exit code.
+type deliveryWaitExitError struct {
+	code     int
+	msg      string
+	reported bool
+}
+
+func (e *deliveryWaitExitError) Error() string { return e.msg }
+func (e *deliveryWaitExitError) ExitCode() int { return e.code }
+func (e *deliveryWaitExitError) Unwrap() error {
+	if e.reported {
+		return &jsonReportedError{msg: e.msg}
+	}
+	return nil
+}
 
 var messageStatusCmd = &cobra.Command{
 	Use:   "status <message-id>",
 	Short: "Show delivery status for a message by ID",
 	Long: `Query the Hub for the body-free delivery status projection of a message by
-bare message ID (requires the hub.message_delivery_status experiment).`,
+bare message ID (requires the hub.message_delivery_status experiment).
+
+With --wait[=DUR], polls until the delivery status leaves "accepted" (starting
+at 1s and backing off to 5s; default 120s, max 10m).
+
+Exit codes (with --wait):
+  0  Delivered
+  1  Error (network, auth, invalid flag, or experiment disabled)
+  2  Failed
+  3  Unconfirmed (partial)
+  4  Timed out while still accepted`,
 	Args: cobra.ExactArgs(1),
 	RunE: runMessageStatus,
 }
 
 func init() {
 	messageStatusCmd.Flags().BoolVar(&messageStatusJSON, "json", false, "Output delivery status as JSON")
+	messageStatusCmd.Flags().StringVar(&messageStatusWait, "wait", "", "Wait for delivery to settle (optional duration, e.g. --wait or --wait=2m; default 120s, max 10m)")
+	messageStatusCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultFlagValue
 	messageCmd.AddCommand(messageStatusCmd)
+}
+
+func parseMessageWaitDuration(cmd *cobra.Command, raw string) (time.Duration, bool, error) {
+	if cmd == nil || !cmd.Flags().Changed("wait") {
+		return 0, false, nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return messageWaitDefaultDuration, true, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, false, newUsageError("invalid --wait duration %q: %v", raw, err)
+	}
+	if d <= 0 {
+		return 0, false, newUsageError("--wait duration must be positive (got %s)", d)
+	}
+	if d > messageWaitMaxDuration {
+		return 0, false, newUsageError("--wait duration %s exceeds maximum %s", d, messageWaitMaxDuration)
+	}
+	return d, true, nil
 }
 
 func runMessageStatus(cmd *cobra.Command, args []string) error {
@@ -49,9 +141,22 @@ func runMessageStatus(cmd *cobra.Command, args []string) error {
 		outputFormat = "json"
 	}
 
+	waitDur, waitEnabled, err := parseMessageWaitDuration(cmd, messageStatusWait)
+	if err != nil {
+		return err
+	}
+
 	_, client, err := requireHubClient()
 	if err != nil {
 		return err
+	}
+
+	if waitEnabled {
+		status, timedOut, err := waitForMessageDelivery(cmdContext(cmd), client, args[0], waitDur)
+		if err != nil {
+			return err
+		}
+		return outputAndReturnMessageDeliveryWaitTo(cmd.OutOrStdout(), status, timedOut)
 	}
 
 	ctx, cancel := context.WithTimeout(cmdContext(cmd), 30*time.Second)
@@ -69,16 +174,165 @@ func runMessageStatus(cmd *cobra.Command, args []string) error {
 	return writeMessageDeliveryStatusText(cmd, status)
 }
 
+// isTerminalDeliveryPollError reports whether err from GET /api/v1/messages/{id}/delivery
+// should abort polling immediately rather than retrying until the wait deadline.
+// Auth and not-found / client errors (401, 403, 404, other 4xx except 429/408)
+// are terminal; 5xx, 429, 408, and network/transport errors are transient.
+func isTerminalDeliveryPollError(err error) bool {
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusTooManyRequests, http.StatusRequestTimeout:
+			return false
+		}
+		return apiErr.StatusCode >= 400 && apiErr.StatusCode < 500
+	}
+	return false
+}
+
+// sleepAndBackoff sleeps for min(interval, remaining) while respecting ctx,
+// then doubles interval capped at messageWaitMaxInterval.
+func sleepAndBackoff(ctx context.Context, interval *time.Duration, remaining time.Duration) error {
+	sleepFor := *interval
+	if sleepFor > remaining {
+		sleepFor = remaining
+	}
+	if err := messageWaitSleep(ctx, sleepFor); err != nil {
+		return err
+	}
+	*interval *= 2
+	if *interval > messageWaitMaxInterval {
+		*interval = messageWaitMaxInterval
+	}
+	return nil
+}
+
+// waitForMessageDelivery polls GET /api/v1/messages/{id}/delivery starting at
+// 1s and backing off exponentially to 5s until deliveryStatus is no longer
+// "accepted" or timeout elapses. Transient poll errors (5xx, 429, network)
+// are retried with the same backoff until the deadline; 401/403/404 and
+// non-agent recipients stop immediately.
+func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messageID string, timeout time.Duration) (*hubclient.MessageDeliveryStatus, bool, error) {
+	deadline := messageWaitClock().Add(timeout)
+	interval := messageWaitInitialInterval
+	var lastStatus *hubclient.MessageDeliveryStatus
+
+	for {
+		remaining := deadline.Sub(messageWaitClock())
+		reqTimeout := 30 * time.Second
+		if remaining <= 0 {
+			reqTimeout = messageWaitFinalPollTimeout
+		} else if remaining < reqTimeout {
+			reqTimeout = remaining
+		}
+		reqCtx, reqCancel := context.WithTimeout(ctx, reqTimeout)
+		st, err := client.Messages().GetDelivery(reqCtx, messageID)
+		reqCancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			if isTerminalDeliveryPollError(err) {
+				return nil, false, formatMessageStatusError(err)
+			}
+			remaining = deadline.Sub(messageWaitClock())
+			if remaining <= 0 {
+				if lastStatus != nil {
+					return lastStatus, true, nil
+				}
+				return nil, false, formatMessageStatusError(err)
+			}
+			if serr := sleepAndBackoff(ctx, &interval, remaining); serr != nil {
+				return nil, false, serr
+			}
+			continue
+		}
+		lastStatus = st
+		if st.DeliveryStatus != store.DeliveryStatusAccepted {
+			return st, false, nil
+		}
+		if st.RecipientKind != "agent" {
+			return nil, false, fmt.Errorf("delivery status is tracked only for agent recipients (recipientKind=%q)", st.RecipientKind)
+		}
+
+		remaining = deadline.Sub(messageWaitClock())
+		if remaining <= 0 {
+			return lastStatus, true, nil
+		}
+		if err := sleepAndBackoff(ctx, &interval, remaining); err != nil {
+			return nil, false, err
+		}
+	}
+}
+
+func deliveryWaitResultError(st *hubclient.MessageDeliveryStatus, timedOut bool, reportedInJSON bool) error {
+	if timedOut {
+		return &deliveryWaitExitError{
+			code:     exitCodeDeliveryTimeout,
+			msg:      fmt.Sprintf("timed out waiting for message %s delivery (status: %s)", st.ID, st.DeliveryStatus),
+			reported: reportedInJSON,
+		}
+	}
+	switch st.DeliveryStatus {
+	case store.DeliveryStatusDelivered:
+		return nil
+	case store.DeliveryStatusFailed:
+		msg := fmt.Sprintf("message %s delivery failed", st.ID)
+		if st.FailureReason != nil && *st.FailureReason != "" {
+			msg += ": " + *st.FailureReason
+		}
+		return &deliveryWaitExitError{
+			code:     exitCodeDeliveryFailed,
+			msg:      msg,
+			reported: reportedInJSON,
+		}
+	case store.DeliveryStatusUnconfirmed:
+		return &deliveryWaitExitError{
+			code:     exitCodeDeliveryUnconfirmed,
+			msg:      fmt.Sprintf("message %s delivery unconfirmed", st.ID),
+			reported: reportedInJSON,
+		}
+	default:
+		return &deliveryWaitExitError{
+			code:     exitCodeDeliveryError,
+			msg:      fmt.Sprintf("message %s ended in unexpected delivery status %q", st.ID, st.DeliveryStatus),
+			reported: reportedInJSON,
+		}
+	}
+}
+
+func outputAndReturnMessageDeliveryWaitTo(out io.Writer, st *hubclient.MessageDeliveryStatus, timedOut bool) error {
+	if isJSONOutput() {
+		if out == nil {
+			out = os.Stdout
+		}
+		if err := writeJSONTo(out, st); err != nil {
+			return err
+		}
+		return deliveryWaitResultError(st, timedOut, true)
+	}
+	if err := writeMessageDeliveryStatusTextTo(out, st); err != nil {
+		return err
+	}
+	return deliveryWaitResultError(st, timedOut, false)
+}
+
 func formatMessageStatusError(err error) error {
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("%w (hint: message delivery status requires the hub.message_delivery_status experiment)", err)
+		return fmt.Errorf("%w (hint: message delivery status and --wait require the hub.message_delivery_status experiment)", err)
 	}
 	return err
 }
 
 func writeMessageDeliveryStatusText(cmd *cobra.Command, st *hubclient.MessageDeliveryStatus) error {
-	out := cmd.OutOrStdout()
+	return writeMessageDeliveryStatusTextTo(cmd.OutOrStdout(), st)
+}
+
+func writeMessageDeliveryStatusTextTo(out io.Writer, st *hubclient.MessageDeliveryStatus) error {
+	if out == nil {
+		out = os.Stdout
+	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintf(tw, "ID\t%s\n", st.ID)
 	if st.ConversationID != "" {
