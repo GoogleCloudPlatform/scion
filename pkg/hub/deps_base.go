@@ -100,26 +100,10 @@ func effectiveAgentScopes(agent AgentIdentity) []AgentTokenScope {
 	return effectiveAgentScopesWith(agent, baseDeps{})
 }
 
-func agentScopeRestriction(agent AgentIdentity, resource Resource) Restriction {
-	return agentScopeRestrictionWith(agent, resource, baseDeps{})
-}
-
-func suppliedCredentialCompatible(ctx context.Context, principal PrincipalContext, derived, supplied CredentialContext) bool {
-	return suppliedCredentialCompatibleWith(ctx, baseDeps{}, principal, derived, supplied)
-}
-
-func brokerOnBehalfOfAuthorizes(ctx context.Context, principal PrincipalContext, supplied CredentialContext) bool {
-	return brokerOnBehalfOfAuthorizesWith(ctx, baseDeps{}, principal, supplied)
-}
-
 // BuildDecisionAuditRecord builds a *store.DecisionAuditRecord from an
 // AuthzRequest/Decision pair using hub's Callers seam.
 func BuildDecisionAuditRecord(ctx context.Context, request AuthzRequest, decision Decision) *store.DecisionAuditRecord {
 	return buildDecisionAuditRecordWith(ctx, baseDeps{}, request, decision)
-}
-
-func relationshipStageAncestryAttested(principal PrincipalContext, permissionID string) bool {
-	return relationshipStageAncestryAttestedWith(baseDeps{}, principal, permissionID)
 }
 
 // EvaluateProgenyGrant checks progeny access using hub's Attestor seam.
@@ -136,10 +120,6 @@ func EvaluateProgenyGrant(
 
 func logAuthzCheckFault(ctx context.Context, logger *slog.Logger, site, warnMsg string, err error, attrs ...any) {
 	logAuthzCheckFaultWith(ctx, baseDeps{}, logger, site, warnMsg, err, attrs...)
-}
-
-func noteAuthzStopped(ctx context.Context, logger *slog.Logger, site string, err error, attrs ...any) bool {
-	return noteAuthzStoppedWith(ctx, baseDeps{}, logger, site, err, attrs...)
 }
 
 // hubSeams returns the production hub-backed authzSeams bundle. Every field is
