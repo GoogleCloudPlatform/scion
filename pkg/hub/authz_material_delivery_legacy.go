@@ -41,7 +41,7 @@ package hub
 //     at least one legacy hop.
 //
 // A legacy hop is exactly one of (the cohort names are logged and reported
-// by the census, delivery_census.go):
+// by the census, authz_delivery_census.go):
 //
 //   - legacy_no_edge: the hop's agent has no active edge in the project;
 //   - legacy_sentinel_edge: its only active edge is the delegation-edge

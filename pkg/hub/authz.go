@@ -405,7 +405,7 @@ type AuthzService struct {
 	legacyDeliveryLog *deliveryLogDedup
 
 	// legacyFallbackUses counts uses of the legacy adopted-agent fallback
-	// for owner user secrets (user_secret_legacy_adopted_fallback.go);
+	// for owner user secrets (authz_user_secret_legacy_adopted_fallback.go);
 	// legacyFallbackMetrics, when set, exports them; legacyFallbackWarn
 	// rate limits their Warn line, created on first use.
 	legacyFallbackUses     atomic.Int64
@@ -419,7 +419,7 @@ type AuthzService struct {
 	uatIntrinsicUses    atomic.Int64
 	uatIntrinsicMetrics uatIntrinsicMetrics
 	// ownerChainWithheld counts start-time owner rows the owner material
-	// chain rule withheld (start_owner_material_chain.go);
+	// chain rule withheld (authz_owner_material_chain.go);
 	// ownerChainMetrics, when set, exports the rule's outcomes.
 	ownerChainWithheld atomic.Int64
 	ownerChainMetrics  ownerMaterialChainMetrics

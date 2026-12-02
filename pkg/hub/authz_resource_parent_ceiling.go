@@ -1082,7 +1082,7 @@ func (a *AuthzService) userSecretChainVerdict(ctx context.Context, principal Age
 			}
 		}
 		// S3c, with the legacy adopted-agent fallback (see
-		// user_secret_legacy_adopted_fallback.go). A hop recorded from a user
+		// authz_user_secret_legacy_adopted_fallback.go). A hop recorded from a user
 		// access token applies uatHopEffectCeiling: secret.use is intrinsic
 		// to it, and every other clause, on every hop and on the terminal
 		// user, still applies.

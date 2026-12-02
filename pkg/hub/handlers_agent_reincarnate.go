@@ -1207,7 +1207,7 @@ func (s *Server) reincarnateAuthorityFor(w http.ResponseWriter, r *http.Request,
 			// Owner reclaim: the agent's owner keeping the role of an agent
 			// whose recorded chain ends at another user re-records the edge
 			// with the owner as delegator, so the owner's unshared material
-			// follows the chain again (start_owner_material_chain.go).
+			// follows the chain again (authz_owner_material_chain.go).
 			reclaim, err := s.reincarnateOwnerReclaims(ctx, identity, agent)
 			if err != nil {
 				s.agentLifecycleLog.Error("handleReincarnateAgent: delegation chain lookup failed",
