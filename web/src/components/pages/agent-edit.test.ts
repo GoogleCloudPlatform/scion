@@ -723,6 +723,28 @@ describe('agentEditTopValues: the explicit env record', () => {
     expect(v.autoExposeHubDefault).toBe(true);
     expect(v.envVisible).toBe(true);
   });
+
+  it('forwards resolvedTimezone and timezoneSource from the agent GET response', () => {
+    const agent = makeAgent('stopped', 1);
+    agent.resolvedTimezone = 'America/Chicago';
+    agent.timezoneSource = 'hub-default';
+    const v = agentEditTopValues(agent);
+    expect(v.resolvedTimezone).toBe('America/Chicago');
+    expect(v.timezoneSource).toBe('hub-default');
+  });
+
+  it('shows resolvedTimezone and timezoneSource in the mounted edit page when unpinned', async () => {
+    const agent = makeAgent('stopped', 1);
+    agent.resolvedTimezone = 'America/Chicago';
+    agent.timezoneSource = 'user';
+    const el = await mount(agent);
+    const picker = formOf(el)!.shadowRoot!.querySelector(
+      '.field[data-key="explicitTimezone"] scion-timezone-picker'
+    )!;
+    expect(picker.getAttribute('placeholder')).toBe(
+      'Not pinned: currently America/Chicago (from user TZ setting)'
+    );
+  });
 });
 
 describe('dispositionSummary', () => {

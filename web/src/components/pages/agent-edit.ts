@@ -188,6 +188,8 @@ export function agentEditTopValues(agent: Agent, hubAutoExpose = false): AgentCo
     labels: agent.labels ?? {},
     explicitTimezone: applied?.explicitTimezone,
     explicitTimezoneLegacy: applied?.explicitTimezoneLegacy,
+    resolvedTimezone: agent.resolvedTimezone,
+    timezoneSource: agent.timezoneSource,
     suspendPolicy: agent.suspendPolicy,
     messageMode: agent.messageMode,
     agentRole: applied?.agentRole,

@@ -1293,7 +1293,26 @@ export interface Agent {
   // Effective Track 2 trajectory capture policy for this agent's project.
   // Present on single-agent GET only when experiment tokenomics.trajectory_capture is on.
   trajectory_capture?: TrajectoryCapturePolicyStatus;
+
+  // Container TZ the agent's next start gets and the rung that supplies it
+  // ("" with source "none" when no TZ is sent). Set on single-agent GET and
+  // PATCH responses only for callers who may view the agent's env (ptone/scion#2767).
+  resolvedTimezone?: string;
+  timezoneSource?: AgentTimezoneSource;
 }
+
+/** Rung of the agent TZ chain that supplied `resolvedTimezone` (pkg/hub/agent_tz.go). */
+export type AgentTimezoneSource =
+  | 'explicit'
+  | 'legacy'
+  | 'user'
+  | 'project'
+  | 'hub'
+  | 'broker'
+  | 'progeny'
+  | 'hub-default'
+  | 'none'
+  | (string & Record<never, never>);
 
 /** Track 2 trajectory capture policy values (pkg/telemetrycontract). */
 export type TrajectoryCapturePolicy = 'full' | 'metadata_only' | 'off';
