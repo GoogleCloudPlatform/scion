@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -3964,6 +3965,16 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 		return 0, err
 	}
 	reaped := 0
+	reconciled := 0
+	failed := 0
+	defer func() {
+		if reaped > 0 {
+			slog.Info("trigger: reaped expired trigger fires",
+				"fires_reaped", reaped,
+				"reconciled", reconciled,
+				"failed", failed)
+		}
+	}()
 	for _, f := range expired {
 		errMsg := "hub restarted during fire"
 		switch f.Status {
@@ -4008,6 +4019,7 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 			}
 			if affected > 0 {
 				reaped++
+				reconciled++
 				if f.ActionType != store.TriggerActionNotify {
 					_ = s.FlushTriggerEventCounters(ctx, f.TriggerID.String(), f.EventID.String(), now, store.TriggerFireStatusFired, "")
 				}
@@ -4030,6 +4042,7 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 		}
 		if affected > 0 {
 			reaped++
+			failed++
 			_, _ = s.client.TriggerSubjectClaim.Update().
 				Where(
 					triggersubjectclaim.FireIDEQ(f.ID),

@@ -18,6 +18,8 @@ package entadapter
 
 import (
 	"context"
+	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +30,59 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+type reapLogEntry struct {
+	firesReaped int64
+	reconciled  int64
+	failed      int64
+}
+
+type reapLogCaptureHandler struct {
+	mu      sync.Mutex
+	entries []reapLogEntry
+}
+
+func (h *reapLogCaptureHandler) Enabled(_ context.Context, _ slog.Level) bool { return true }
+func (h *reapLogCaptureHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Message != "trigger: reaped expired trigger fires" {
+		return nil
+	}
+	var e reapLogEntry
+	r.Attrs(func(a slog.Attr) bool {
+		switch a.Key {
+		case "fires_reaped":
+			e.firesReaped = a.Value.Int64()
+		case "reconciled":
+			e.reconciled = a.Value.Int64()
+		case "failed":
+			e.failed = a.Value.Int64()
+		}
+		return true
+	})
+	h.mu.Lock()
+	h.entries = append(h.entries, e)
+	h.mu.Unlock()
+	return nil
+}
+func (h *reapLogCaptureHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
+func (h *reapLogCaptureHandler) WithGroup(_ string) slog.Handler      { return h }
+
+func (h *reapLogCaptureHandler) snapshot() []reapLogEntry {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]reapLogEntry, len(h.entries))
+	copy(out, h.entries)
+	return out
+}
+
+func captureReapLogs(t *testing.T) *reapLogCaptureHandler {
+	t.Helper()
+	h := &reapLogCaptureHandler{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return h
+}
 
 // TestReapExpiredTriggerFires_ABARaceSkipsFreshlyLeasedFire verifies that
 // ReapExpiredTriggerFires re-checks lease_until <= now in its per-fire CAS
@@ -197,10 +252,16 @@ func TestReapExpiredTriggerFires_PreservesBoundSubjectClaimAndReconcilesFired(t 
 	require.NotNil(t, subjClaim2)
 
 	// Run reaper after lease_until.
+	logCap := captureReapLogs(t)
 	reapNow := base.Add(15 * time.Minute)
 	reaped, err := cs.ReapExpiredTriggerFires(ctx, reapNow, 100)
 	require.NoError(t, err)
 	assert.Equal(t, 2, reaped)
+
+	logs := logCap.snapshot()
+	require.Len(t, logs, 1, "expected one aggregate fires_reaped info log")
+	assert.Equal(t, reapLogEntry{firesReaped: 2, reconciled: 1, failed: 1}, logs[0],
+		"aggregate log must distinguish reconciled bound fires from failed reaps")
 
 	// Fire 1 must be reconciled to fired with TargetAgentID set, and its bound
 	// claim must remain active for the still-running agent.
@@ -427,10 +488,16 @@ func TestReapExpiredTriggerFires_ReconcileFlushesCounterOnceAndIsIdempotent(t *t
 	require.True(t, claimed)
 
 	// First reaper pass reconciles fire0 -> fired and flushes counter once.
+	logCap := captureReapLogs(t)
 	reapNow := base.Add(15 * time.Minute)
 	reaped, err := cs.ReapExpiredTriggerFires(ctx, reapNow, 100)
 	require.NoError(t, err)
 	assert.Equal(t, 1, reaped)
+
+	logs := logCap.snapshot()
+	require.Len(t, logs, 1)
+	assert.Equal(t, reapLogEntry{firesReaped: 1, reconciled: 1, failed: 0}, logs[0],
+		"reconcile must increment reconciled, not failed")
 
 	got0, err := cs.GetTriggerFire(ctx, fire0.ID)
 	require.NoError(t, err)
@@ -448,6 +515,7 @@ func TestReapExpiredTriggerFires_ReconcileFlushesCounterOnceAndIsIdempotent(t *t
 	reaped2, err := cs.ReapExpiredTriggerFires(ctx, reapNow.Add(time.Minute), 100)
 	require.NoError(t, err)
 	assert.Equal(t, 0, reaped2, "second reaper pass must be a no-op on already-reconciled fire")
+	assert.Len(t, logCap.snapshot(), 1, "no-op second reaper pass must not emit another fires_reaped log")
 
 	trAfterSecondReap, err := cs.GetTrigger(ctx, trID)
 	require.NoError(t, err)
