@@ -38,7 +38,7 @@ func chatHistoryMessageDeleted(msg store.Message, exts map[string]*WebChatMessag
 }
 
 // errMentionCopyNeedsText is the mention result error of a message without
-// text whose mention copy would carry nothing: processMentions copies the
-// text only, and fanOutAgentMentions copies the text plus the parent's
-// artifact attachments, so with neither the copy is not made.
+// text whose mention copy would carry nothing: both processMentions and
+// fanOutAgentMentions copy the text plus the parent's attachments (artifact
+// deliveries and inline paths), so with neither the copy is not made.
 const errMentionCopyNeedsText = "a message without text is not copied to mentioned agents"

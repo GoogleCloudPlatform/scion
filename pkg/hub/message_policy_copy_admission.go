@@ -653,7 +653,7 @@ func (s *Server) verifyCopyAdmissionPreflight(
 			ParentConvVerified: in.ParentConvVerified,
 		},
 		in.Msg,
-		len(in.ParentAttachments),
+		len(in.ParentAttachments)+len(in.ParentInlineAttachments),
 		false,
 		in.HumanMembers,
 		in.HumanMembers != nil,

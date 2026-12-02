@@ -75,6 +75,9 @@ type groupDefaultWakeInput struct {
 	// ParentAttachments are the attachments stored as artifacts bound to
 	// the post (ptone/scion#4596), delivered with the copy.
 	ParentAttachments []AttachmentRef
+	// ParentInlineAttachments are the post's inline path attachments,
+	// copied onto the default-agent delivery (ptone/scion#6151).
+	ParentInlineAttachments []string
 	// Channel is the post's delivery channel.
 	Channel string
 	// Resolved is the single pre-effect resolution of the group default agent
@@ -202,16 +205,17 @@ func (s *Server) wakeGroupDefaultAgent(ctx context.Context, in groupDefaultWakeI
 	aggregateCtx, cancel := context.WithTimeout(ctx, mentionFanoutAggregateTimeout)
 	defer cancel()
 	out := s.deliverAgentMentionCopy(ctx, aggregateCtx, agentMentionFanoutInput{
-		Sender:             in.Sender,
-		SenderIdent:        in.SenderIdent,
-		Msg:                in.Msg,
-		Type:               in.Type,
-		ParentConv:         parent,
-		ParentConvVerified: true,
-		ParentMessageID:    in.ParentMessageID,
-		ParentAttachments:  in.ParentAttachments,
-		Channel:            in.Channel,
-		CopyAdmission:      in.CopyAdmission,
+		Sender:                  in.Sender,
+		SenderIdent:             in.SenderIdent,
+		Msg:                     in.Msg,
+		Type:                    in.Type,
+		ParentConv:              parent,
+		ParentConvVerified:      true,
+		ParentMessageID:         in.ParentMessageID,
+		ParentAttachments:       in.ParentAttachments,
+		ParentInlineAttachments: in.ParentInlineAttachments,
+		Channel:                 in.Channel,
+		CopyAdmission:           in.CopyAdmission,
 	}, def, "default_agent")
 	s.messageLog.Info("group default agent delivery",
 		"sender_id", in.Sender.ID,

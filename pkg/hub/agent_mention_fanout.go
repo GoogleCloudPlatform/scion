@@ -143,6 +143,10 @@ type agentMentionFanoutInput struct {
 	// the parent for them, immediately before the copy is dispatched.
 	ParentAttachments []AttachmentRef
 
+	// ParentInlineAttachments are the parent message's inline path
+	// attachments, copied onto each mention delivery (ptone/scion#6151).
+	ParentInlineAttachments []string
+
 	// Channel is the delivery channel to stamp on mention deliveries.
 	Channel string
 
@@ -249,7 +253,7 @@ func (s *Server) resolveMentionCopyTargets(ctx context.Context, in agentMentionF
 		return plan
 	}
 
-	if in.Msg == "" && len(in.ParentAttachments) == 0 && !in.HasPendingAttachments {
+	if in.Msg == "" && len(in.ParentAttachments) == 0 && len(in.ParentInlineAttachments) == 0 && !in.HasPendingAttachments {
 		for i := range results {
 			if results[i].Status == "delivered" {
 				results[i].Status, results[i].Error = "error", errMentionCopyNeedsText
@@ -311,7 +315,7 @@ func (s *Server) deliverResolvedAgentMentions(ctx context.Context, in agentMenti
 		return results
 	}
 
-	if in.Msg == "" && len(in.ParentAttachments) == 0 {
+	if in.Msg == "" && len(in.ParentAttachments) == 0 && len(in.ParentInlineAttachments) == 0 {
 		for i := range results {
 			if results[i].Status == "delivered" {
 				results[i].Status, results[i].Error = "error", errMentionCopyNeedsText
@@ -502,11 +506,17 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 		deliveries = attachmentDeliveries(in.ParentMessageID, in.ParentAttachments)
 	}
 
+	var inlineAttachments []string
+	if len(in.ParentInlineAttachments) > 0 {
+		inlineAttachments = append([]string(nil), in.ParentInlineAttachments...)
+	}
+
 	// Bound this one mention's delivery attempt inside the aggregate
 	// budget, so a single slow or unreachable recipient cannot consume
 	// the whole budget and starve every mention after it.
 	dispatchCtx, dispatchCancel := context.WithTimeout(aggregateCtx, mentionDispatchTimeout)
 	dmResult, dmErr := s.ExecuteAgentDM(dispatchCtx, &AgentDMInput{
+		Attachments:    inlineAttachments,
 		Deliveries:     deliveries,
 		SenderAgent:    in.Sender,
 		SenderIdentity: in.SenderIdent,
@@ -534,7 +544,7 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 		// copyIntent alone as the mode discriminator.
 		copyIntent:               true,
 		copyAdmission:            in.CopyAdmission,
-		copyBoundAttachmentCount: len(in.ParentAttachments),
+		copyBoundAttachmentCount: len(in.ParentAttachments) + len(in.ParentInlineAttachments),
 		copyParentMessageID:      in.ParentMessageID,
 	})
 	dispatchCancel()
