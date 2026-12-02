@@ -48,6 +48,11 @@ func TestParseThinkingLevel(t *testing.T) {
 		if !isUsageError(err) {
 			t.Errorf("parseThinkingLevel(%q): error %q is not a usage error", in, err)
 		}
+		for _, name := range []string{"low", "medium", "high", "max"} {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("parseThinkingLevel(%q): error %q does not list %q", in, err, name)
+			}
+		}
 	}
 }
 
