@@ -18,13 +18,17 @@ package hub
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -249,6 +253,214 @@ func TestPlainResumeCarriesCreateGatheredAsNeededEnv(t *testing.T) {
 	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
 	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
 	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_LOCATION")
+}
+
+// TestPlainResumeResolvesRotatedAndSkipsDeletedAsNeededEnv pins that because
+// only key names are persisted on AppliedConfig.GatheredAsNeededKeys, plain
+// resume resolves live values from storage (picking up rotations) and
+// gracefully skips a previously gathered secret that has since been deleted.
+func TestPlainResumeResolvesRotatedAndSkipsDeletedAsNeededEnv(t *testing.T) {
+	t.Run("live value rotation is delivered on plain resume", func(t *testing.T) {
+		m := newLDFixture(t, "plain-resume-rotated", ldOptions{})
+		m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "project-v1", store.ScopeProject)
+		m.asNeededSecret(t, "GOOGLE_CLOUD_LOCATION", "region-v1", store.ScopeProject)
+
+		m.agent.AppliedConfig.HarnessConfig = "claude"
+		m.client.createWithGatherFunc = vertexGatherFunc()
+
+		ctx := context.Background()
+		res, err := m.d.DispatchAgentCreateWithGather(ctx, m.agent)
+		require.NoError(t, err)
+		require.Nil(t, res)
+		require.NoError(t, m.store.UpdateAgent(ctx, m.agent))
+		reloaded, err := m.store.GetAgent(ctx, m.agent.ID)
+		require.NoError(t, err)
+
+		// Rotate both the as_needed env var and secret before plain resume.
+		_, err = m.store.UpsertEnvVar(ctx, &store.EnvVar{
+			ID: api.NewUUID(), Key: "GOOGLE_CLOUD_PROJECT", Value: "project-v2",
+			Scope: store.ScopeProject, ScopeID: m.scopeID(store.ScopeProject),
+			InjectionMode: store.InjectionModeAsNeeded, CreatedBy: m.projectOwnerID,
+		})
+		require.NoError(t, err)
+		m.asNeededSecret(t, "GOOGLE_CLOUD_LOCATION", "region-v2", store.ScopeProject)
+
+		require.NoError(t, m.d.DispatchAgentStart(ctx, reloaded, "", true))
+		require.True(t, m.client.startCalled)
+		assert.Equal(t, "project-v2", m.client.lastResolvedEnv["GOOGLE_CLOUD_PROJECT"])
+		assert.Equal(t, "region-v2", m.client.lastResolvedEnv["GOOGLE_CLOUD_REGION"])
+	})
+
+	t.Run("deleted as_needed secret is gracefully skipped on plain resume", func(t *testing.T) {
+		m := newLDFixture(t, "plain-resume-deleted-secret", ldOptions{})
+		m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "vertex-project-value", store.ScopeProject)
+		m.asNeededSecret(t, "GOOGLE_CLOUD_LOCATION", "vertex-location-value", store.ScopeProject)
+
+		m.agent.AppliedConfig.HarnessConfig = "claude"
+		m.client.createWithGatherFunc = vertexGatherFunc()
+
+		ctx := context.Background()
+		res, err := m.d.DispatchAgentCreateWithGather(ctx, m.agent)
+		require.NoError(t, err)
+		require.Nil(t, res)
+		require.NoError(t, m.store.UpdateAgent(ctx, m.agent))
+		reloaded, err := m.store.GetAgent(ctx, m.agent.ID)
+		require.NoError(t, err)
+
+		// Delete the previously gathered secret before plain resume.
+		require.NoError(t, m.backend.Delete(ctx, "GOOGLE_CLOUD_LOCATION", store.ScopeProject, m.scopeID(store.ScopeProject)))
+
+		require.NoError(t, m.d.DispatchAgentStart(ctx, reloaded, "", true))
+		require.True(t, m.client.startCalled)
+		assert.Equal(t, "vertex-project-value", m.client.lastResolvedEnv["GOOGLE_CLOUD_PROJECT"])
+		assert.NotContains(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_REGION")
+		for _, s := range m.client.lastStartResolvedSecrets {
+			assert.NotEqual(t, "GOOGLE_CLOUD_REGION", s.Target)
+		}
+	})
+}
+
+// TestCrossNodeGatheredAsNeededKeysRoundTrip pins that cross-node durable
+// dispatch serializes GatheredAsNeededKeys in both CreateWithGatherResult and
+// FinalizeEnvResult on the owner node and merges them back into the requesting
+// node's agent.AppliedConfig.
+func TestCrossNodeGatheredAsNeededKeysRoundTrip(t *testing.T) {
+	wantKeys := map[string]string{
+		"GOOGLE_CLOUD_PROJECT":  "GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_REGION":   "GOOGLE_CLOUD_REGION",
+		"GOOGLE_CLOUD_LOCATION": "GOOGLE_CLOUD_REGION",
+		"CLOUD_ML_REGION":       "GOOGLE_CLOUD_REGION",
+	}
+
+	runOwnerOnce := func(ctx context.Context, srv *Server, s store.Store, events *ChannelEventPublisher, brokerID string) error {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			pending, err := s.ListPendingDispatch(ctx, brokerID)
+			if err != nil {
+				return err
+			}
+			if len(pending) == 0 {
+				time.Sleep(5 * time.Millisecond)
+				continue
+			}
+			row := pending[0]
+			if _, err := s.ClaimBrokerDispatch(ctx, row.ID, "owner-node"); err != nil {
+				return err
+			}
+			out, execErr := srv.executeDispatch(ctx, row)
+			if execErr != nil {
+				if ferr := s.FailBrokerDispatch(ctx, row.ID, execErr.Error(), dispatchFailureResult(execErr)); ferr != nil {
+					return ferr
+				}
+				events.PublishDispatchDone(ctx, row.ID)
+				return nil
+			}
+			if err := s.CompleteBrokerDispatch(ctx, row.ID, out); err != nil {
+				return err
+			}
+			events.PublishDispatchDone(ctx, row.ID)
+			return nil
+		}
+		return fmt.Errorf("timed out waiting for pending BrokerDispatch row on broker %s", brokerID)
+	}
+
+	setupCrossNode := func(t *testing.T, suffix string) (*Server, *HTTPAgentDispatcher, *store.Agent, store.Store, *ChannelEventPublisher) {
+		t.Helper()
+		ctx := context.Background()
+		srv, s := testServer(t)
+
+		brokerID := tid("xnode-gk-broker-" + suffix)
+		projectID := tid("xnode-gk-project-" + suffix)
+		agentID := tid("xnode-gk-agent-" + suffix)
+
+		require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+			ID:       brokerID,
+			Name:     "xnode-gk-broker-" + suffix,
+			Slug:     "xnode-gk-broker-" + suffix,
+			Endpoint: "http://localhost:9800",
+			Status:   store.BrokerStatusOnline,
+		}))
+		require.NoError(t, s.CreateProject(ctx, &store.Project{
+			ID:   projectID,
+			Name: "xnode-gk-project-" + suffix,
+			Slug: "xnode-gk-project-" + suffix,
+		}))
+		for _, kv := range [][2]string{
+			{"GOOGLE_CLOUD_PROJECT", "vertex-project-value"},
+			{"GOOGLE_CLOUD_LOCATION", "vertex-location-value"},
+		} {
+			require.NoError(t, s.CreateEnvVar(ctx, &store.EnvVar{
+				ID:            api.NewUUID(),
+				Key:           kv[0],
+				Value:         kv[1],
+				Scope:         store.ScopeProject,
+				ScopeID:       projectID,
+				InjectionMode: store.InjectionModeAsNeeded,
+			}))
+		}
+		agent := &store.Agent{
+			ID:              agentID,
+			Name:            "xnode-gk-agent-" + suffix,
+			Slug:            "xnode-gk-agent-" + suffix,
+			ProjectID:       projectID,
+			OwnerID:         tid("user-xnode-gk-" + suffix),
+			RuntimeBrokerID: brokerID,
+			Phase:           string(state.PhaseProvisioning),
+			AppliedConfig:   &store.AgentAppliedConfig{HarnessConfig: "claude"},
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+
+		ownerClient := &mockRuntimeBrokerClient{createWithGatherFunc: vertexGatherFunc()}
+		ownerDisp := NewHTTPAgentDispatcherWithClient(s, ownerClient, false, slog.Default())
+		srv.SetDispatcher(ownerDisp)
+
+		events := NewChannelEventPublisher()
+		t.Cleanup(func() { events.Close() })
+
+		reqClient := &mockRuntimeBrokerClient{
+			createWithGatherFunc: func(context.Context, string, string, *RemoteCreateAgentRequest) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+				return nil, nil, ErrLifecycleDeferred
+			},
+		}
+		reqDisp := NewHTTPAgentDispatcherWithClient(s, reqClient, false, slog.Default())
+		reqDisp.SetCrossNodeDeps(events, NoopCommandBus{})
+
+		return srv, reqDisp, agent, s, events
+	}
+
+	t.Run("CreateWithGatherResult", func(t *testing.T) {
+		ctx := context.Background()
+		srv, reqDisp, agent, s, events := setupCrossNode(t, "create")
+
+		ownerDone := make(chan error, 1)
+		go func() {
+			ownerDone <- runOwnerOnce(ctx, srv, s, events, agent.RuntimeBrokerID)
+		}()
+
+		res, err := reqDisp.DispatchAgentCreateWithGather(ctx, agent)
+		require.NoError(t, err)
+		assert.Nil(t, res)
+		require.NoError(t, <-ownerDone)
+
+		assert.Equal(t, wantKeys, agent.AppliedConfig.GatheredAsNeededKeys)
+	})
+
+	t.Run("FinalizeEnvResult", func(t *testing.T) {
+		ctx := context.Background()
+		srv, reqDisp, agent, s, events := setupCrossNode(t, "finalize")
+
+		ownerDone := make(chan error, 1)
+		go func() {
+			ownerDone <- runOwnerOnce(ctx, srv, s, events, agent.RuntimeBrokerID)
+		}()
+
+		res, err := reqDisp.DispatchFinalizeEnv(ctx, agent, map[string]string{"CLI_PROVIDED_KEY": "cli-val"})
+		require.NoError(t, err)
+		assert.Nil(t, res)
+		require.NoError(t, <-ownerDone)
+
+		assert.Equal(t, wantKeys, agent.AppliedConfig.GatheredAsNeededKeys)
+	})
 }
 
 // TestPlainResumeAuthorizesCreateGatheredAsNeededEnv pins that persisted
