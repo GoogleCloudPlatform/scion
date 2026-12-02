@@ -71492,21 +71492,24 @@ func (m *InviteCodeMutation) ResetEdge(name string) error {
 // JiraProjectBindingMutation represents an operation that mutates the JiraProjectBinding nodes in the graph.
 type JiraProjectBindingMutation struct {
 	config
-	op               Op
-	typ              string
-	id               *uuid.UUID
-	cloud_id         *string
-	jira_project_id  *string
-	jira_project_key *string
-	verified_at      *time.Time
-	created_by       *string
-	created          *time.Time
-	clearedFields    map[string]struct{}
-	link             *uuid.UUID
-	clearedlink      bool
-	done             bool
-	oldValue         func(context.Context) (*JiraProjectBinding, error)
-	predicates       []predicate.JiraProjectBinding
+	op                          Op
+	typ                         string
+	id                          *uuid.UUID
+	cloud_id                    *string
+	jira_project_id             *string
+	jira_project_key            *string
+	verified_at                 *time.Time
+	verified_service_account_id *uuid.UUID
+	last_error_code             *string
+	checked_at                  *time.Time
+	created_by                  *string
+	created                     *time.Time
+	clearedFields               map[string]struct{}
+	link                        *uuid.UUID
+	clearedlink                 bool
+	done                        bool
+	oldValue                    func(context.Context) (*JiraProjectBinding, error)
+	predicates                  []predicate.JiraProjectBinding
 }
 
 var _ ent.Mutation = (*JiraProjectBindingMutation)(nil)
@@ -71793,6 +71796,153 @@ func (m *JiraProjectBindingMutation) ResetVerifiedAt() {
 	m.verified_at = nil
 }
 
+// SetVerifiedServiceAccountID sets the "verified_service_account_id" field.
+func (m *JiraProjectBindingMutation) SetVerifiedServiceAccountID(u uuid.UUID) {
+	m.verified_service_account_id = &u
+}
+
+// VerifiedServiceAccountID returns the value of the "verified_service_account_id" field in the mutation.
+func (m *JiraProjectBindingMutation) VerifiedServiceAccountID() (r uuid.UUID, exists bool) {
+	v := m.verified_service_account_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVerifiedServiceAccountID returns the old "verified_service_account_id" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldVerifiedServiceAccountID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVerifiedServiceAccountID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVerifiedServiceAccountID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVerifiedServiceAccountID: %w", err)
+	}
+	return oldValue.VerifiedServiceAccountID, nil
+}
+
+// ClearVerifiedServiceAccountID clears the value of the "verified_service_account_id" field.
+func (m *JiraProjectBindingMutation) ClearVerifiedServiceAccountID() {
+	m.verified_service_account_id = nil
+	m.clearedFields[jiraprojectbinding.FieldVerifiedServiceAccountID] = struct{}{}
+}
+
+// VerifiedServiceAccountIDCleared returns if the "verified_service_account_id" field was cleared in this mutation.
+func (m *JiraProjectBindingMutation) VerifiedServiceAccountIDCleared() bool {
+	_, ok := m.clearedFields[jiraprojectbinding.FieldVerifiedServiceAccountID]
+	return ok
+}
+
+// ResetVerifiedServiceAccountID resets all changes to the "verified_service_account_id" field.
+func (m *JiraProjectBindingMutation) ResetVerifiedServiceAccountID() {
+	m.verified_service_account_id = nil
+	delete(m.clearedFields, jiraprojectbinding.FieldVerifiedServiceAccountID)
+}
+
+// SetLastErrorCode sets the "last_error_code" field.
+func (m *JiraProjectBindingMutation) SetLastErrorCode(s string) {
+	m.last_error_code = &s
+}
+
+// LastErrorCode returns the value of the "last_error_code" field in the mutation.
+func (m *JiraProjectBindingMutation) LastErrorCode() (r string, exists bool) {
+	v := m.last_error_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastErrorCode returns the old "last_error_code" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldLastErrorCode(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastErrorCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastErrorCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastErrorCode: %w", err)
+	}
+	return oldValue.LastErrorCode, nil
+}
+
+// ClearLastErrorCode clears the value of the "last_error_code" field.
+func (m *JiraProjectBindingMutation) ClearLastErrorCode() {
+	m.last_error_code = nil
+	m.clearedFields[jiraprojectbinding.FieldLastErrorCode] = struct{}{}
+}
+
+// LastErrorCodeCleared returns if the "last_error_code" field was cleared in this mutation.
+func (m *JiraProjectBindingMutation) LastErrorCodeCleared() bool {
+	_, ok := m.clearedFields[jiraprojectbinding.FieldLastErrorCode]
+	return ok
+}
+
+// ResetLastErrorCode resets all changes to the "last_error_code" field.
+func (m *JiraProjectBindingMutation) ResetLastErrorCode() {
+	m.last_error_code = nil
+	delete(m.clearedFields, jiraprojectbinding.FieldLastErrorCode)
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (m *JiraProjectBindingMutation) SetCheckedAt(t time.Time) {
+	m.checked_at = &t
+}
+
+// CheckedAt returns the value of the "checked_at" field in the mutation.
+func (m *JiraProjectBindingMutation) CheckedAt() (r time.Time, exists bool) {
+	v := m.checked_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCheckedAt returns the old "checked_at" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldCheckedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCheckedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCheckedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCheckedAt: %w", err)
+	}
+	return oldValue.CheckedAt, nil
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (m *JiraProjectBindingMutation) ClearCheckedAt() {
+	m.checked_at = nil
+	m.clearedFields[jiraprojectbinding.FieldCheckedAt] = struct{}{}
+}
+
+// CheckedAtCleared returns if the "checked_at" field was cleared in this mutation.
+func (m *JiraProjectBindingMutation) CheckedAtCleared() bool {
+	_, ok := m.clearedFields[jiraprojectbinding.FieldCheckedAt]
+	return ok
+}
+
+// ResetCheckedAt resets all changes to the "checked_at" field.
+func (m *JiraProjectBindingMutation) ResetCheckedAt() {
+	m.checked_at = nil
+	delete(m.clearedFields, jiraprojectbinding.FieldCheckedAt)
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (m *JiraProjectBindingMutation) SetCreatedBy(s string) {
 	m.created_by = &s
@@ -71952,7 +72102,7 @@ func (m *JiraProjectBindingMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *JiraProjectBindingMutation) Fields() []string {
-	fields := make([]string, 0, 7)
+	fields := make([]string, 0, 10)
 	if m.link != nil {
 		fields = append(fields, jiraprojectbinding.FieldProjectID)
 	}
@@ -71967,6 +72117,15 @@ func (m *JiraProjectBindingMutation) Fields() []string {
 	}
 	if m.verified_at != nil {
 		fields = append(fields, jiraprojectbinding.FieldVerifiedAt)
+	}
+	if m.verified_service_account_id != nil {
+		fields = append(fields, jiraprojectbinding.FieldVerifiedServiceAccountID)
+	}
+	if m.last_error_code != nil {
+		fields = append(fields, jiraprojectbinding.FieldLastErrorCode)
+	}
+	if m.checked_at != nil {
+		fields = append(fields, jiraprojectbinding.FieldCheckedAt)
 	}
 	if m.created_by != nil {
 		fields = append(fields, jiraprojectbinding.FieldCreatedBy)
@@ -71992,6 +72151,12 @@ func (m *JiraProjectBindingMutation) Field(name string) (ent.Value, bool) {
 		return m.JiraProjectKey()
 	case jiraprojectbinding.FieldVerifiedAt:
 		return m.VerifiedAt()
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		return m.VerifiedServiceAccountID()
+	case jiraprojectbinding.FieldLastErrorCode:
+		return m.LastErrorCode()
+	case jiraprojectbinding.FieldCheckedAt:
+		return m.CheckedAt()
 	case jiraprojectbinding.FieldCreatedBy:
 		return m.CreatedBy()
 	case jiraprojectbinding.FieldCreated:
@@ -72015,6 +72180,12 @@ func (m *JiraProjectBindingMutation) OldField(ctx context.Context, name string) 
 		return m.OldJiraProjectKey(ctx)
 	case jiraprojectbinding.FieldVerifiedAt:
 		return m.OldVerifiedAt(ctx)
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		return m.OldVerifiedServiceAccountID(ctx)
+	case jiraprojectbinding.FieldLastErrorCode:
+		return m.OldLastErrorCode(ctx)
+	case jiraprojectbinding.FieldCheckedAt:
+		return m.OldCheckedAt(ctx)
 	case jiraprojectbinding.FieldCreatedBy:
 		return m.OldCreatedBy(ctx)
 	case jiraprojectbinding.FieldCreated:
@@ -72063,6 +72234,27 @@ func (m *JiraProjectBindingMutation) SetField(name string, value ent.Value) erro
 		}
 		m.SetVerifiedAt(v)
 		return nil
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVerifiedServiceAccountID(v)
+		return nil
+	case jiraprojectbinding.FieldLastErrorCode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastErrorCode(v)
+		return nil
+	case jiraprojectbinding.FieldCheckedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCheckedAt(v)
+		return nil
 	case jiraprojectbinding.FieldCreatedBy:
 		v, ok := value.(string)
 		if !ok {
@@ -72107,6 +72299,15 @@ func (m *JiraProjectBindingMutation) AddField(name string, value ent.Value) erro
 // mutation.
 func (m *JiraProjectBindingMutation) ClearedFields() []string {
 	var fields []string
+	if m.FieldCleared(jiraprojectbinding.FieldVerifiedServiceAccountID) {
+		fields = append(fields, jiraprojectbinding.FieldVerifiedServiceAccountID)
+	}
+	if m.FieldCleared(jiraprojectbinding.FieldLastErrorCode) {
+		fields = append(fields, jiraprojectbinding.FieldLastErrorCode)
+	}
+	if m.FieldCleared(jiraprojectbinding.FieldCheckedAt) {
+		fields = append(fields, jiraprojectbinding.FieldCheckedAt)
+	}
 	if m.FieldCleared(jiraprojectbinding.FieldCreatedBy) {
 		fields = append(fields, jiraprojectbinding.FieldCreatedBy)
 	}
@@ -72124,6 +72325,15 @@ func (m *JiraProjectBindingMutation) FieldCleared(name string) bool {
 // error if the field is not defined in the schema.
 func (m *JiraProjectBindingMutation) ClearField(name string) error {
 	switch name {
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		m.ClearVerifiedServiceAccountID()
+		return nil
+	case jiraprojectbinding.FieldLastErrorCode:
+		m.ClearLastErrorCode()
+		return nil
+	case jiraprojectbinding.FieldCheckedAt:
+		m.ClearCheckedAt()
+		return nil
 	case jiraprojectbinding.FieldCreatedBy:
 		m.ClearCreatedBy()
 		return nil
@@ -72149,6 +72359,15 @@ func (m *JiraProjectBindingMutation) ResetField(name string) error {
 		return nil
 	case jiraprojectbinding.FieldVerifiedAt:
 		m.ResetVerifiedAt()
+		return nil
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		m.ResetVerifiedServiceAccountID()
+		return nil
+	case jiraprojectbinding.FieldLastErrorCode:
+		m.ResetLastErrorCode()
+		return nil
+	case jiraprojectbinding.FieldCheckedAt:
+		m.ResetCheckedAt()
 		return nil
 	case jiraprojectbinding.FieldCreatedBy:
 		m.ResetCreatedBy()

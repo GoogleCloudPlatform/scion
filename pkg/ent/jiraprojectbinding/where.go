@@ -81,6 +81,21 @@ func VerifiedAt(v time.Time) predicate.JiraProjectBinding {
 	return predicate.JiraProjectBinding(sql.FieldEQ(FieldVerifiedAt, v))
 }
 
+// VerifiedServiceAccountID applies equality check predicate on the "verified_service_account_id" field. It's identical to VerifiedServiceAccountIDEQ.
+func VerifiedServiceAccountID(v uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldEQ(FieldVerifiedServiceAccountID, v))
+}
+
+// LastErrorCode applies equality check predicate on the "last_error_code" field. It's identical to LastErrorCodeEQ.
+func LastErrorCode(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldEQ(FieldLastErrorCode, v))
+}
+
+// CheckedAt applies equality check predicate on the "checked_at" field. It's identical to CheckedAtEQ.
+func CheckedAt(v time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldEQ(FieldCheckedAt, v))
+}
+
 // CreatedBy applies equality check predicate on the "created_by" field. It's identical to CreatedByEQ.
 func CreatedBy(v string) predicate.JiraProjectBinding {
 	return predicate.JiraProjectBinding(sql.FieldEQ(FieldCreatedBy, v))
@@ -344,6 +359,181 @@ func VerifiedAtLT(v time.Time) predicate.JiraProjectBinding {
 // VerifiedAtLTE applies the LTE predicate on the "verified_at" field.
 func VerifiedAtLTE(v time.Time) predicate.JiraProjectBinding {
 	return predicate.JiraProjectBinding(sql.FieldLTE(FieldVerifiedAt, v))
+}
+
+// VerifiedServiceAccountIDEQ applies the EQ predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDEQ(v uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldEQ(FieldVerifiedServiceAccountID, v))
+}
+
+// VerifiedServiceAccountIDNEQ applies the NEQ predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDNEQ(v uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNEQ(FieldVerifiedServiceAccountID, v))
+}
+
+// VerifiedServiceAccountIDIn applies the In predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDIn(vs ...uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldIn(FieldVerifiedServiceAccountID, vs...))
+}
+
+// VerifiedServiceAccountIDNotIn applies the NotIn predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDNotIn(vs ...uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNotIn(FieldVerifiedServiceAccountID, vs...))
+}
+
+// VerifiedServiceAccountIDGT applies the GT predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDGT(v uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldGT(FieldVerifiedServiceAccountID, v))
+}
+
+// VerifiedServiceAccountIDGTE applies the GTE predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDGTE(v uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldGTE(FieldVerifiedServiceAccountID, v))
+}
+
+// VerifiedServiceAccountIDLT applies the LT predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDLT(v uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldLT(FieldVerifiedServiceAccountID, v))
+}
+
+// VerifiedServiceAccountIDLTE applies the LTE predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDLTE(v uuid.UUID) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldLTE(FieldVerifiedServiceAccountID, v))
+}
+
+// VerifiedServiceAccountIDIsNil applies the IsNil predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDIsNil() predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldIsNull(FieldVerifiedServiceAccountID))
+}
+
+// VerifiedServiceAccountIDNotNil applies the NotNil predicate on the "verified_service_account_id" field.
+func VerifiedServiceAccountIDNotNil() predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNotNull(FieldVerifiedServiceAccountID))
+}
+
+// LastErrorCodeEQ applies the EQ predicate on the "last_error_code" field.
+func LastErrorCodeEQ(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldEQ(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeNEQ applies the NEQ predicate on the "last_error_code" field.
+func LastErrorCodeNEQ(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNEQ(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeIn applies the In predicate on the "last_error_code" field.
+func LastErrorCodeIn(vs ...string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldIn(FieldLastErrorCode, vs...))
+}
+
+// LastErrorCodeNotIn applies the NotIn predicate on the "last_error_code" field.
+func LastErrorCodeNotIn(vs ...string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNotIn(FieldLastErrorCode, vs...))
+}
+
+// LastErrorCodeGT applies the GT predicate on the "last_error_code" field.
+func LastErrorCodeGT(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldGT(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeGTE applies the GTE predicate on the "last_error_code" field.
+func LastErrorCodeGTE(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldGTE(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeLT applies the LT predicate on the "last_error_code" field.
+func LastErrorCodeLT(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldLT(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeLTE applies the LTE predicate on the "last_error_code" field.
+func LastErrorCodeLTE(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldLTE(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeContains applies the Contains predicate on the "last_error_code" field.
+func LastErrorCodeContains(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldContains(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeHasPrefix applies the HasPrefix predicate on the "last_error_code" field.
+func LastErrorCodeHasPrefix(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldHasPrefix(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeHasSuffix applies the HasSuffix predicate on the "last_error_code" field.
+func LastErrorCodeHasSuffix(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldHasSuffix(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeIsNil applies the IsNil predicate on the "last_error_code" field.
+func LastErrorCodeIsNil() predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldIsNull(FieldLastErrorCode))
+}
+
+// LastErrorCodeNotNil applies the NotNil predicate on the "last_error_code" field.
+func LastErrorCodeNotNil() predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNotNull(FieldLastErrorCode))
+}
+
+// LastErrorCodeEqualFold applies the EqualFold predicate on the "last_error_code" field.
+func LastErrorCodeEqualFold(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldEqualFold(FieldLastErrorCode, v))
+}
+
+// LastErrorCodeContainsFold applies the ContainsFold predicate on the "last_error_code" field.
+func LastErrorCodeContainsFold(v string) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldContainsFold(FieldLastErrorCode, v))
+}
+
+// CheckedAtEQ applies the EQ predicate on the "checked_at" field.
+func CheckedAtEQ(v time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldEQ(FieldCheckedAt, v))
+}
+
+// CheckedAtNEQ applies the NEQ predicate on the "checked_at" field.
+func CheckedAtNEQ(v time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNEQ(FieldCheckedAt, v))
+}
+
+// CheckedAtIn applies the In predicate on the "checked_at" field.
+func CheckedAtIn(vs ...time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldIn(FieldCheckedAt, vs...))
+}
+
+// CheckedAtNotIn applies the NotIn predicate on the "checked_at" field.
+func CheckedAtNotIn(vs ...time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNotIn(FieldCheckedAt, vs...))
+}
+
+// CheckedAtGT applies the GT predicate on the "checked_at" field.
+func CheckedAtGT(v time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldGT(FieldCheckedAt, v))
+}
+
+// CheckedAtGTE applies the GTE predicate on the "checked_at" field.
+func CheckedAtGTE(v time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldGTE(FieldCheckedAt, v))
+}
+
+// CheckedAtLT applies the LT predicate on the "checked_at" field.
+func CheckedAtLT(v time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldLT(FieldCheckedAt, v))
+}
+
+// CheckedAtLTE applies the LTE predicate on the "checked_at" field.
+func CheckedAtLTE(v time.Time) predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldLTE(FieldCheckedAt, v))
+}
+
+// CheckedAtIsNil applies the IsNil predicate on the "checked_at" field.
+func CheckedAtIsNil() predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldIsNull(FieldCheckedAt))
+}
+
+// CheckedAtNotNil applies the NotNil predicate on the "checked_at" field.
+func CheckedAtNotNil() predicate.JiraProjectBinding {
+	return predicate.JiraProjectBinding(sql.FieldNotNull(FieldCheckedAt))
 }
 
 // CreatedByEQ applies the EQ predicate on the "created_by" field.

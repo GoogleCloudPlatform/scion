@@ -2422,7 +2422,7 @@ func init() {
 	// jiraprojectbinding.JiraProjectKeyValidator is a validator for the "jira_project_key" field. It is called by the builders before save.
 	jiraprojectbinding.JiraProjectKeyValidator = jiraprojectbindingDescJiraProjectKey.Validators[0].(func(string) error)
 	// jiraprojectbindingDescCreated is the schema descriptor for created field.
-	jiraprojectbindingDescCreated := jiraprojectbindingFields[7].Descriptor()
+	jiraprojectbindingDescCreated := jiraprojectbindingFields[10].Descriptor()
 	// jiraprojectbinding.DefaultCreated holds the default value on creation for the created field.
 	jiraprojectbinding.DefaultCreated = jiraprojectbindingDescCreated.Default.(func() time.Time)
 	// jiraprojectbindingDescID is the schema descriptor for id field.

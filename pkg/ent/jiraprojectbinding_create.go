@@ -55,6 +55,48 @@ func (_c *JiraProjectBindingCreate) SetVerifiedAt(v time.Time) *JiraProjectBindi
 	return _c
 }
 
+// SetVerifiedServiceAccountID sets the "verified_service_account_id" field.
+func (_c *JiraProjectBindingCreate) SetVerifiedServiceAccountID(v uuid.UUID) *JiraProjectBindingCreate {
+	_c.mutation.SetVerifiedServiceAccountID(v)
+	return _c
+}
+
+// SetNillableVerifiedServiceAccountID sets the "verified_service_account_id" field if the given value is not nil.
+func (_c *JiraProjectBindingCreate) SetNillableVerifiedServiceAccountID(v *uuid.UUID) *JiraProjectBindingCreate {
+	if v != nil {
+		_c.SetVerifiedServiceAccountID(*v)
+	}
+	return _c
+}
+
+// SetLastErrorCode sets the "last_error_code" field.
+func (_c *JiraProjectBindingCreate) SetLastErrorCode(v string) *JiraProjectBindingCreate {
+	_c.mutation.SetLastErrorCode(v)
+	return _c
+}
+
+// SetNillableLastErrorCode sets the "last_error_code" field if the given value is not nil.
+func (_c *JiraProjectBindingCreate) SetNillableLastErrorCode(v *string) *JiraProjectBindingCreate {
+	if v != nil {
+		_c.SetLastErrorCode(*v)
+	}
+	return _c
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_c *JiraProjectBindingCreate) SetCheckedAt(v time.Time) *JiraProjectBindingCreate {
+	_c.mutation.SetCheckedAt(v)
+	return _c
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_c *JiraProjectBindingCreate) SetNillableCheckedAt(v *time.Time) *JiraProjectBindingCreate {
+	if v != nil {
+		_c.SetCheckedAt(*v)
+	}
+	return _c
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_c *JiraProjectBindingCreate) SetCreatedBy(v string) *JiraProjectBindingCreate {
 	_c.mutation.SetCreatedBy(v)
@@ -243,6 +285,18 @@ func (_c *JiraProjectBindingCreate) createSpec() (*JiraProjectBinding, *sqlgraph
 		_spec.SetField(jiraprojectbinding.FieldVerifiedAt, field.TypeTime, value)
 		_node.VerifiedAt = value
 	}
+	if value, ok := _c.mutation.VerifiedServiceAccountID(); ok {
+		_spec.SetField(jiraprojectbinding.FieldVerifiedServiceAccountID, field.TypeUUID, value)
+		_node.VerifiedServiceAccountID = &value
+	}
+	if value, ok := _c.mutation.LastErrorCode(); ok {
+		_spec.SetField(jiraprojectbinding.FieldLastErrorCode, field.TypeString, value)
+		_node.LastErrorCode = &value
+	}
+	if value, ok := _c.mutation.CheckedAt(); ok {
+		_spec.SetField(jiraprojectbinding.FieldCheckedAt, field.TypeTime, value)
+		_node.CheckedAt = &value
+	}
 	if value, ok := _c.mutation.CreatedBy(); ok {
 		_spec.SetField(jiraprojectbinding.FieldCreatedBy, field.TypeString, value)
 		_node.CreatedBy = value
@@ -365,6 +419,60 @@ func (u *JiraProjectBindingUpsert) SetVerifiedAt(v time.Time) *JiraProjectBindin
 // UpdateVerifiedAt sets the "verified_at" field to the value that was provided on create.
 func (u *JiraProjectBindingUpsert) UpdateVerifiedAt() *JiraProjectBindingUpsert {
 	u.SetExcluded(jiraprojectbinding.FieldVerifiedAt)
+	return u
+}
+
+// SetVerifiedServiceAccountID sets the "verified_service_account_id" field.
+func (u *JiraProjectBindingUpsert) SetVerifiedServiceAccountID(v uuid.UUID) *JiraProjectBindingUpsert {
+	u.Set(jiraprojectbinding.FieldVerifiedServiceAccountID, v)
+	return u
+}
+
+// UpdateVerifiedServiceAccountID sets the "verified_service_account_id" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsert) UpdateVerifiedServiceAccountID() *JiraProjectBindingUpsert {
+	u.SetExcluded(jiraprojectbinding.FieldVerifiedServiceAccountID)
+	return u
+}
+
+// ClearVerifiedServiceAccountID clears the value of the "verified_service_account_id" field.
+func (u *JiraProjectBindingUpsert) ClearVerifiedServiceAccountID() *JiraProjectBindingUpsert {
+	u.SetNull(jiraprojectbinding.FieldVerifiedServiceAccountID)
+	return u
+}
+
+// SetLastErrorCode sets the "last_error_code" field.
+func (u *JiraProjectBindingUpsert) SetLastErrorCode(v string) *JiraProjectBindingUpsert {
+	u.Set(jiraprojectbinding.FieldLastErrorCode, v)
+	return u
+}
+
+// UpdateLastErrorCode sets the "last_error_code" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsert) UpdateLastErrorCode() *JiraProjectBindingUpsert {
+	u.SetExcluded(jiraprojectbinding.FieldLastErrorCode)
+	return u
+}
+
+// ClearLastErrorCode clears the value of the "last_error_code" field.
+func (u *JiraProjectBindingUpsert) ClearLastErrorCode() *JiraProjectBindingUpsert {
+	u.SetNull(jiraprojectbinding.FieldLastErrorCode)
+	return u
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (u *JiraProjectBindingUpsert) SetCheckedAt(v time.Time) *JiraProjectBindingUpsert {
+	u.Set(jiraprojectbinding.FieldCheckedAt, v)
+	return u
+}
+
+// UpdateCheckedAt sets the "checked_at" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsert) UpdateCheckedAt() *JiraProjectBindingUpsert {
+	u.SetExcluded(jiraprojectbinding.FieldCheckedAt)
+	return u
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (u *JiraProjectBindingUpsert) ClearCheckedAt() *JiraProjectBindingUpsert {
+	u.SetNull(jiraprojectbinding.FieldCheckedAt)
 	return u
 }
 
@@ -493,6 +601,69 @@ func (u *JiraProjectBindingUpsertOne) SetVerifiedAt(v time.Time) *JiraProjectBin
 func (u *JiraProjectBindingUpsertOne) UpdateVerifiedAt() *JiraProjectBindingUpsertOne {
 	return u.Update(func(s *JiraProjectBindingUpsert) {
 		s.UpdateVerifiedAt()
+	})
+}
+
+// SetVerifiedServiceAccountID sets the "verified_service_account_id" field.
+func (u *JiraProjectBindingUpsertOne) SetVerifiedServiceAccountID(v uuid.UUID) *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.SetVerifiedServiceAccountID(v)
+	})
+}
+
+// UpdateVerifiedServiceAccountID sets the "verified_service_account_id" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsertOne) UpdateVerifiedServiceAccountID() *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.UpdateVerifiedServiceAccountID()
+	})
+}
+
+// ClearVerifiedServiceAccountID clears the value of the "verified_service_account_id" field.
+func (u *JiraProjectBindingUpsertOne) ClearVerifiedServiceAccountID() *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.ClearVerifiedServiceAccountID()
+	})
+}
+
+// SetLastErrorCode sets the "last_error_code" field.
+func (u *JiraProjectBindingUpsertOne) SetLastErrorCode(v string) *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.SetLastErrorCode(v)
+	})
+}
+
+// UpdateLastErrorCode sets the "last_error_code" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsertOne) UpdateLastErrorCode() *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.UpdateLastErrorCode()
+	})
+}
+
+// ClearLastErrorCode clears the value of the "last_error_code" field.
+func (u *JiraProjectBindingUpsertOne) ClearLastErrorCode() *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.ClearLastErrorCode()
+	})
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (u *JiraProjectBindingUpsertOne) SetCheckedAt(v time.Time) *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.SetCheckedAt(v)
+	})
+}
+
+// UpdateCheckedAt sets the "checked_at" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsertOne) UpdateCheckedAt() *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.UpdateCheckedAt()
+	})
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (u *JiraProjectBindingUpsertOne) ClearCheckedAt() *JiraProjectBindingUpsertOne {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.ClearCheckedAt()
 	})
 }
 
@@ -791,6 +962,69 @@ func (u *JiraProjectBindingUpsertBulk) SetVerifiedAt(v time.Time) *JiraProjectBi
 func (u *JiraProjectBindingUpsertBulk) UpdateVerifiedAt() *JiraProjectBindingUpsertBulk {
 	return u.Update(func(s *JiraProjectBindingUpsert) {
 		s.UpdateVerifiedAt()
+	})
+}
+
+// SetVerifiedServiceAccountID sets the "verified_service_account_id" field.
+func (u *JiraProjectBindingUpsertBulk) SetVerifiedServiceAccountID(v uuid.UUID) *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.SetVerifiedServiceAccountID(v)
+	})
+}
+
+// UpdateVerifiedServiceAccountID sets the "verified_service_account_id" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsertBulk) UpdateVerifiedServiceAccountID() *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.UpdateVerifiedServiceAccountID()
+	})
+}
+
+// ClearVerifiedServiceAccountID clears the value of the "verified_service_account_id" field.
+func (u *JiraProjectBindingUpsertBulk) ClearVerifiedServiceAccountID() *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.ClearVerifiedServiceAccountID()
+	})
+}
+
+// SetLastErrorCode sets the "last_error_code" field.
+func (u *JiraProjectBindingUpsertBulk) SetLastErrorCode(v string) *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.SetLastErrorCode(v)
+	})
+}
+
+// UpdateLastErrorCode sets the "last_error_code" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsertBulk) UpdateLastErrorCode() *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.UpdateLastErrorCode()
+	})
+}
+
+// ClearLastErrorCode clears the value of the "last_error_code" field.
+func (u *JiraProjectBindingUpsertBulk) ClearLastErrorCode() *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.ClearLastErrorCode()
+	})
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (u *JiraProjectBindingUpsertBulk) SetCheckedAt(v time.Time) *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.SetCheckedAt(v)
+	})
+}
+
+// UpdateCheckedAt sets the "checked_at" field to the value that was provided on create.
+func (u *JiraProjectBindingUpsertBulk) UpdateCheckedAt() *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.UpdateCheckedAt()
+	})
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (u *JiraProjectBindingUpsertBulk) ClearCheckedAt() *JiraProjectBindingUpsertBulk {
+	return u.Update(func(s *JiraProjectBindingUpsert) {
+		s.ClearCheckedAt()
 	})
 }
 

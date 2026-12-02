@@ -29,6 +29,12 @@ type JiraProjectBinding struct {
 	JiraProjectKey string `json:"jira_project_key,omitempty"`
 	// VerifiedAt holds the value of the "verified_at" field.
 	VerifiedAt time.Time `json:"verified_at,omitempty"`
+	// VerifiedServiceAccountID holds the value of the "verified_service_account_id" field.
+	VerifiedServiceAccountID *uuid.UUID `json:"verified_service_account_id,omitempty"`
+	// LastErrorCode holds the value of the "last_error_code" field.
+	LastErrorCode *string `json:"last_error_code,omitempty"`
+	// CheckedAt holds the value of the "checked_at" field.
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
 	CreatedBy string `json:"created_by,omitempty"`
 	// Created holds the value of the "created" field.
@@ -64,9 +70,11 @@ func (*JiraProjectBinding) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case jiraprojectbinding.FieldCloudID, jiraprojectbinding.FieldJiraProjectID, jiraprojectbinding.FieldJiraProjectKey, jiraprojectbinding.FieldCreatedBy:
+		case jiraprojectbinding.FieldVerifiedServiceAccountID:
+			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
+		case jiraprojectbinding.FieldCloudID, jiraprojectbinding.FieldJiraProjectID, jiraprojectbinding.FieldJiraProjectKey, jiraprojectbinding.FieldLastErrorCode, jiraprojectbinding.FieldCreatedBy:
 			values[i] = new(sql.NullString)
-		case jiraprojectbinding.FieldVerifiedAt, jiraprojectbinding.FieldCreated:
+		case jiraprojectbinding.FieldVerifiedAt, jiraprojectbinding.FieldCheckedAt, jiraprojectbinding.FieldCreated:
 			values[i] = new(sql.NullTime)
 		case jiraprojectbinding.FieldID, jiraprojectbinding.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -120,6 +128,27 @@ func (_m *JiraProjectBinding) assignValues(columns []string, values []any) error
 				return fmt.Errorf("unexpected type %T for field verified_at", values[i])
 			} else if value.Valid {
 				_m.VerifiedAt = value.Time
+			}
+		case jiraprojectbinding.FieldVerifiedServiceAccountID:
+			if value, ok := values[i].(*sql.NullScanner); !ok {
+				return fmt.Errorf("unexpected type %T for field verified_service_account_id", values[i])
+			} else if value.Valid {
+				_m.VerifiedServiceAccountID = new(uuid.UUID)
+				*_m.VerifiedServiceAccountID = *value.S.(*uuid.UUID)
+			}
+		case jiraprojectbinding.FieldLastErrorCode:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field last_error_code", values[i])
+			} else if value.Valid {
+				_m.LastErrorCode = new(string)
+				*_m.LastErrorCode = value.String
+			}
+		case jiraprojectbinding.FieldCheckedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field checked_at", values[i])
+			} else if value.Valid {
+				_m.CheckedAt = new(time.Time)
+				*_m.CheckedAt = value.Time
 			}
 		case jiraprojectbinding.FieldCreatedBy:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -188,6 +217,21 @@ func (_m *JiraProjectBinding) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("verified_at=")
 	builder.WriteString(_m.VerifiedAt.Format(time.ANSIC))
+	builder.WriteString(", ")
+	if v := _m.VerifiedServiceAccountID; v != nil {
+		builder.WriteString("verified_service_account_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.LastErrorCode; v != nil {
+		builder.WriteString("last_error_code=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.CheckedAt; v != nil {
+		builder.WriteString("checked_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_by=")
 	builder.WriteString(_m.CreatedBy)

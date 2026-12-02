@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/schema/field"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
+	"github.com/google/uuid"
 )
 
 // JiraProjectBindingUpdate is the builder for updating JiraProjectBinding entities.
@@ -81,6 +82,66 @@ func (_u *JiraProjectBindingUpdate) SetNillableVerifiedAt(v *time.Time) *JiraPro
 	if v != nil {
 		_u.SetVerifiedAt(*v)
 	}
+	return _u
+}
+
+// SetVerifiedServiceAccountID sets the "verified_service_account_id" field.
+func (_u *JiraProjectBindingUpdate) SetVerifiedServiceAccountID(v uuid.UUID) *JiraProjectBindingUpdate {
+	_u.mutation.SetVerifiedServiceAccountID(v)
+	return _u
+}
+
+// SetNillableVerifiedServiceAccountID sets the "verified_service_account_id" field if the given value is not nil.
+func (_u *JiraProjectBindingUpdate) SetNillableVerifiedServiceAccountID(v *uuid.UUID) *JiraProjectBindingUpdate {
+	if v != nil {
+		_u.SetVerifiedServiceAccountID(*v)
+	}
+	return _u
+}
+
+// ClearVerifiedServiceAccountID clears the value of the "verified_service_account_id" field.
+func (_u *JiraProjectBindingUpdate) ClearVerifiedServiceAccountID() *JiraProjectBindingUpdate {
+	_u.mutation.ClearVerifiedServiceAccountID()
+	return _u
+}
+
+// SetLastErrorCode sets the "last_error_code" field.
+func (_u *JiraProjectBindingUpdate) SetLastErrorCode(v string) *JiraProjectBindingUpdate {
+	_u.mutation.SetLastErrorCode(v)
+	return _u
+}
+
+// SetNillableLastErrorCode sets the "last_error_code" field if the given value is not nil.
+func (_u *JiraProjectBindingUpdate) SetNillableLastErrorCode(v *string) *JiraProjectBindingUpdate {
+	if v != nil {
+		_u.SetLastErrorCode(*v)
+	}
+	return _u
+}
+
+// ClearLastErrorCode clears the value of the "last_error_code" field.
+func (_u *JiraProjectBindingUpdate) ClearLastErrorCode() *JiraProjectBindingUpdate {
+	_u.mutation.ClearLastErrorCode()
+	return _u
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_u *JiraProjectBindingUpdate) SetCheckedAt(v time.Time) *JiraProjectBindingUpdate {
+	_u.mutation.SetCheckedAt(v)
+	return _u
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_u *JiraProjectBindingUpdate) SetNillableCheckedAt(v *time.Time) *JiraProjectBindingUpdate {
+	if v != nil {
+		_u.SetCheckedAt(*v)
+	}
+	return _u
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (_u *JiraProjectBindingUpdate) ClearCheckedAt() *JiraProjectBindingUpdate {
+	_u.mutation.ClearCheckedAt()
 	return _u
 }
 
@@ -183,6 +244,24 @@ func (_u *JiraProjectBindingUpdate) sqlSave(ctx context.Context) (_node int, err
 	if value, ok := _u.mutation.VerifiedAt(); ok {
 		_spec.SetField(jiraprojectbinding.FieldVerifiedAt, field.TypeTime, value)
 	}
+	if value, ok := _u.mutation.VerifiedServiceAccountID(); ok {
+		_spec.SetField(jiraprojectbinding.FieldVerifiedServiceAccountID, field.TypeUUID, value)
+	}
+	if _u.mutation.VerifiedServiceAccountIDCleared() {
+		_spec.ClearField(jiraprojectbinding.FieldVerifiedServiceAccountID, field.TypeUUID)
+	}
+	if value, ok := _u.mutation.LastErrorCode(); ok {
+		_spec.SetField(jiraprojectbinding.FieldLastErrorCode, field.TypeString, value)
+	}
+	if _u.mutation.LastErrorCodeCleared() {
+		_spec.ClearField(jiraprojectbinding.FieldLastErrorCode, field.TypeString)
+	}
+	if value, ok := _u.mutation.CheckedAt(); ok {
+		_spec.SetField(jiraprojectbinding.FieldCheckedAt, field.TypeTime, value)
+	}
+	if _u.mutation.CheckedAtCleared() {
+		_spec.ClearField(jiraprojectbinding.FieldCheckedAt, field.TypeTime)
+	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(jiraprojectbinding.FieldCreatedBy, field.TypeString, value)
 	}
@@ -262,6 +341,66 @@ func (_u *JiraProjectBindingUpdateOne) SetNillableVerifiedAt(v *time.Time) *Jira
 	if v != nil {
 		_u.SetVerifiedAt(*v)
 	}
+	return _u
+}
+
+// SetVerifiedServiceAccountID sets the "verified_service_account_id" field.
+func (_u *JiraProjectBindingUpdateOne) SetVerifiedServiceAccountID(v uuid.UUID) *JiraProjectBindingUpdateOne {
+	_u.mutation.SetVerifiedServiceAccountID(v)
+	return _u
+}
+
+// SetNillableVerifiedServiceAccountID sets the "verified_service_account_id" field if the given value is not nil.
+func (_u *JiraProjectBindingUpdateOne) SetNillableVerifiedServiceAccountID(v *uuid.UUID) *JiraProjectBindingUpdateOne {
+	if v != nil {
+		_u.SetVerifiedServiceAccountID(*v)
+	}
+	return _u
+}
+
+// ClearVerifiedServiceAccountID clears the value of the "verified_service_account_id" field.
+func (_u *JiraProjectBindingUpdateOne) ClearVerifiedServiceAccountID() *JiraProjectBindingUpdateOne {
+	_u.mutation.ClearVerifiedServiceAccountID()
+	return _u
+}
+
+// SetLastErrorCode sets the "last_error_code" field.
+func (_u *JiraProjectBindingUpdateOne) SetLastErrorCode(v string) *JiraProjectBindingUpdateOne {
+	_u.mutation.SetLastErrorCode(v)
+	return _u
+}
+
+// SetNillableLastErrorCode sets the "last_error_code" field if the given value is not nil.
+func (_u *JiraProjectBindingUpdateOne) SetNillableLastErrorCode(v *string) *JiraProjectBindingUpdateOne {
+	if v != nil {
+		_u.SetLastErrorCode(*v)
+	}
+	return _u
+}
+
+// ClearLastErrorCode clears the value of the "last_error_code" field.
+func (_u *JiraProjectBindingUpdateOne) ClearLastErrorCode() *JiraProjectBindingUpdateOne {
+	_u.mutation.ClearLastErrorCode()
+	return _u
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_u *JiraProjectBindingUpdateOne) SetCheckedAt(v time.Time) *JiraProjectBindingUpdateOne {
+	_u.mutation.SetCheckedAt(v)
+	return _u
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_u *JiraProjectBindingUpdateOne) SetNillableCheckedAt(v *time.Time) *JiraProjectBindingUpdateOne {
+	if v != nil {
+		_u.SetCheckedAt(*v)
+	}
+	return _u
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (_u *JiraProjectBindingUpdateOne) ClearCheckedAt() *JiraProjectBindingUpdateOne {
+	_u.mutation.ClearCheckedAt()
 	return _u
 }
 
@@ -393,6 +532,24 @@ func (_u *JiraProjectBindingUpdateOne) sqlSave(ctx context.Context) (_node *Jira
 	}
 	if value, ok := _u.mutation.VerifiedAt(); ok {
 		_spec.SetField(jiraprojectbinding.FieldVerifiedAt, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.VerifiedServiceAccountID(); ok {
+		_spec.SetField(jiraprojectbinding.FieldVerifiedServiceAccountID, field.TypeUUID, value)
+	}
+	if _u.mutation.VerifiedServiceAccountIDCleared() {
+		_spec.ClearField(jiraprojectbinding.FieldVerifiedServiceAccountID, field.TypeUUID)
+	}
+	if value, ok := _u.mutation.LastErrorCode(); ok {
+		_spec.SetField(jiraprojectbinding.FieldLastErrorCode, field.TypeString, value)
+	}
+	if _u.mutation.LastErrorCodeCleared() {
+		_spec.ClearField(jiraprojectbinding.FieldLastErrorCode, field.TypeString)
+	}
+	if value, ok := _u.mutation.CheckedAt(); ok {
+		_spec.SetField(jiraprojectbinding.FieldCheckedAt, field.TypeTime, value)
+	}
+	if _u.mutation.CheckedAtCleared() {
+		_spec.ClearField(jiraprojectbinding.FieldCheckedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(jiraprojectbinding.FieldCreatedBy, field.TypeString, value)

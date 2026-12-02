@@ -2439,6 +2439,9 @@ var (
 		{Name: "jira_project_id", Type: field.TypeString},
 		{Name: "jira_project_key", Type: field.TypeString},
 		{Name: "verified_at", Type: field.TypeTime},
+		{Name: "verified_service_account_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "last_error_code", Type: field.TypeString, Nullable: true},
+		{Name: "checked_at", Type: field.TypeTime, Nullable: true},
 		{Name: "created_by", Type: field.TypeString, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 		{Name: "project_id", Type: field.TypeUUID},
@@ -2451,7 +2454,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "jira_project_bindings_jira_project_links_bindings",
-				Columns:    []*schema.Column{JiraProjectBindingsColumns[7]},
+				Columns:    []*schema.Column{JiraProjectBindingsColumns[10]},
 				RefColumns: []*schema.Column{JiraProjectLinksColumns[0]},
 				OnDelete:   schema.Cascade,
 			},
@@ -2460,7 +2463,7 @@ var (
 			{
 				Name:    "jiraprojectbinding_project_id_jira_project_id",
 				Unique:  true,
-				Columns: []*schema.Column{JiraProjectBindingsColumns[7], JiraProjectBindingsColumns[2]},
+				Columns: []*schema.Column{JiraProjectBindingsColumns[10], JiraProjectBindingsColumns[2]},
 			},
 			{
 				Name:    "jiraprojectbinding_cloud_id_jira_project_id",

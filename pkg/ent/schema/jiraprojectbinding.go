@@ -48,6 +48,15 @@ func (JiraProjectBinding) Fields() []ent.Field {
 		field.String("jira_project_key").
 			NotEmpty(),
 		field.Time("verified_at"),
+		field.UUID("verified_service_account_id", uuid.UUID{}).
+			Optional().
+			Nillable(),
+		field.String("last_error_code").
+			Optional().
+			Nillable(),
+		field.Time("checked_at").
+			Optional().
+			Nillable(),
 		field.String("created_by").
 			Optional(),
 		field.Time("created").

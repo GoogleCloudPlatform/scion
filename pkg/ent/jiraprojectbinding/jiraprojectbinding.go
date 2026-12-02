@@ -25,6 +25,12 @@ const (
 	FieldJiraProjectKey = "jira_project_key"
 	// FieldVerifiedAt holds the string denoting the verified_at field in the database.
 	FieldVerifiedAt = "verified_at"
+	// FieldVerifiedServiceAccountID holds the string denoting the verified_service_account_id field in the database.
+	FieldVerifiedServiceAccountID = "verified_service_account_id"
+	// FieldLastErrorCode holds the string denoting the last_error_code field in the database.
+	FieldLastErrorCode = "last_error_code"
+	// FieldCheckedAt holds the string denoting the checked_at field in the database.
+	FieldCheckedAt = "checked_at"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
 	FieldCreatedBy = "created_by"
 	// FieldCreated holds the string denoting the created field in the database.
@@ -50,6 +56,9 @@ var Columns = []string{
 	FieldJiraProjectID,
 	FieldJiraProjectKey,
 	FieldVerifiedAt,
+	FieldVerifiedServiceAccountID,
+	FieldLastErrorCode,
+	FieldCheckedAt,
 	FieldCreatedBy,
 	FieldCreated,
 }
@@ -108,6 +117,21 @@ func ByJiraProjectKey(opts ...sql.OrderTermOption) OrderOption {
 // ByVerifiedAt orders the results by the verified_at field.
 func ByVerifiedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldVerifiedAt, opts...).ToFunc()
+}
+
+// ByVerifiedServiceAccountID orders the results by the verified_service_account_id field.
+func ByVerifiedServiceAccountID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldVerifiedServiceAccountID, opts...).ToFunc()
+}
+
+// ByLastErrorCode orders the results by the last_error_code field.
+func ByLastErrorCode(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldLastErrorCode, opts...).ToFunc()
+}
+
+// ByCheckedAt orders the results by the checked_at field.
+func ByCheckedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCheckedAt, opts...).ToFunc()
 }
 
 // ByCreatedBy orders the results by the created_by field.
