@@ -2604,6 +2604,7 @@ type Server struct {
 	controlChannel           *ControlChannelManager  // WebSocket control channel for runtime brokers
 	portTunnels              *PortTunnelManager      // Agent-held port-forward tunnels
 	authzService             *AuthzService           // Authorization service for policy evaluation
+	devLocalAuthority        atomic.Bool             // Whether dev-local authority is admitted (set at New from DevAuthToken != "")
 	events                   EventPublisher          // Event publisher for real-time SSE updates
 	conversationFeed         *eventfeed.Feed         // Stateless long-poll conversation feed engine
 	commandBus               CommandBus              // Inter-node dispatch signal bus (nil-safe; nil = no-op)
@@ -4294,6 +4295,11 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 
 	// Initialize authorization service
 	//
+	// ptone/scion#2342 (B.3 R6): the same condition that enables dev-token
+	// acceptance and DevUserID seeding below (cfg.DevAuthToken != "") also
+	// gates whether this server currently admits dev_local authority at
+	// all. See devLocalAuthorityEnabled's doc comment (authz_dev_local.go).
+	srv.devLocalAuthority.Store(cfg.DevAuthToken != "")
 	// With server.hub.perf_trace on, the authorization service gets a store
 	// decorator that counts and times its input reads (perftrace_store.go).
 	// With it off, wrapAuthzStoreForPerfTrace returns s itself.
@@ -4302,11 +4308,6 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		logging.Subsystem("hub.auth"),
 		srv.authzWiring(cfg),
 	)
-	// ptone/scion#2342 (B.3 R6): the same condition that enables dev-token
-	// acceptance and DevUserID seeding below (cfg.DevAuthToken != "") also
-	// gates whether this server currently admits dev_local authority at
-	// all. See devLocalAuthorityEnabled's doc comment (devauth.go).
-	srv.authzService.setDevLocalAuthorityEnabled(cfg.DevAuthToken != "")
 
 	// Wire decision logging (remaining-audit P1): an async, non-blocking
 	// writer over the process default handler captured here. Always on.

@@ -452,14 +452,12 @@ type AuthzService struct {
 	// agent row and typed delegation edges.
 	sourceResolver ExecutionSourceResolver
 
-	// devLocalEnabled backs devLocalAuthorityEnabled (devauth.go,
-	// ptone/scion#2342 B.3 R6). Set once at server construction via
-	// setDevLocalAuthorityEnabled, from the same ServerConfig.DevAuthToken
-	// != "" condition that gates dev-token acceptance and DevUserID
-	// seeding. Zero value false: an AuthzService built without going
-	// through that wiring (e.g. a bare &AuthzService{} in a test) fails
-	// closed.
-	devLocalEnabled bool
+	// devLocalAuthority backs devLocalAuthorityEnabled (authz_dev_local.go,
+	// ptone/scion#2342 B.3 R6). Supplied at construction via authzWiring from
+	// Server.devLocalAuthority.Load (which tracks ServerConfig.DevAuthToken !=
+	// ""). Zero value nil: an AuthzService built without that wiring (e.g. a
+	// bare &AuthzService{} or NewAuthzService) fails closed.
+	devLocalAuthority func() bool
 
 	// mintDevAuthOverride mirrors the agent-token mint's dev-auth role
 	// override: when set, mintCandidateScopes raises a role below full to
@@ -486,6 +484,7 @@ type AuthzService struct {
 // server callbacks passed to AuthzService at construction. Zero value produces
 // bare-service fail-closed behaviour. Maps 1:1 to authz.Wiring at A3-p4.
 type authzWiring struct {
+	DevLocalAuthority   func() bool
 	MintDevAuthOverride bool
 	SAIAMCheckMode      func() string
 	AgentDelegation     AgentDelegationHooks
@@ -503,6 +502,7 @@ func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *Aut
 		logger:                  logger,
 		DecisionAuditSampleRate: 1.0,
 		legacyDeliveryLog:       newDeliveryLogDedup(legacyDeliveryLogDedupSize, legacyDeliveryLogDedupWindow),
+		devLocalAuthority:       w.DevLocalAuthority,
 		mintDevAuthOverride:     w.MintDevAuthOverride,
 		saIAMCheckMode:          w.SAIAMCheckMode,
 		agentDelegation:         w.AgentDelegation,

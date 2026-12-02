@@ -74,6 +74,7 @@ func (s *Server) SetUATIntrinsicMetrics(m uatIntrinsicMetrics) {
 // All callbacks close over s and read live state lazily at call time.
 func (s *Server) authzWiring(cfg ServerConfig) authzWiring {
 	return authzWiring{
+		DevLocalAuthority:   s.devLocalAuthority.Load,
 		MintDevAuthOverride: cfg.DevAuthToken != "",
 		SAIAMCheckMode:      s.saAssignCheckModeValue,
 		AgentDelegation:     s.agentDelegationHooks(),

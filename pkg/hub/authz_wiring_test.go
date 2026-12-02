@@ -28,6 +28,13 @@ func newTestAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) 
 	return newAuthzServiceWith(s, logger, w)
 }
 
+// setDevLocalAuthorityEnabled updates the server's dev-local authority flag
+// for hub tests. Production code sets Server.devLocalAuthority once in
+// Server.New and never mutates it afterwards.
+func (s *Server) setDevLocalAuthorityEnabled(enabled bool) {
+	s.devLocalAuthority.Store(enabled)
+}
+
 // setAuthzTestAdminTier is a test-only helper for tests that toggle the admin
 // test-identity tier switch on an existing Server's AuthzService mid-test.
 // Production code wires this exclusively at construction via authzWiring.

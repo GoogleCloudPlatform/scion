@@ -50,8 +50,15 @@ package hub
 // re-derivation of cfg.DevAuthToken != ""), by
 // TestAuthzService_DevLocalAuthorityEnabled.
 func (a *AuthzService) devLocalAuthorityEnabled() bool {
-	if a == nil {
+	if a == nil || a.devLocalAuthority == nil {
 		return false
 	}
-	return a.devLocalEnabled
+	return a.devLocalAuthority()
+}
+
+// setDevLocalAuthorityForCensus sets the dev-local authority provider for a
+// dedicated, unshared census run (LaunchDeliveryCensus). Unexported and pinned
+// to LaunchDeliveryCensus by authz_internal_setters_guard_test.go.
+func (a *AuthzService) setDevLocalAuthorityForCensus(enabled bool) {
+	a.devLocalAuthority = func() bool { return enabled }
 }

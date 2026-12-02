@@ -177,17 +177,6 @@ func isTrustedLocalDevUser(identity Identity) bool {
 	return du.ID() == DevUserID
 }
 
-// setDevLocalAuthorityEnabled sets the bit devLocalAuthorityEnabled reports.
-// Called exactly once, at server construction (server.go, immediately after
-// NewAuthzService), from the same cfg.DevAuthToken != "" condition that
-// governs dev-token acceptance and DevUserID seeding — never from a
-// request. A setter (rather than a NewAuthzService parameter) keeps
-// NewAuthzService(store, logger)'s signature unchanged for its many
-// existing callers.
-func (a *AuthzService) setDevLocalAuthorityEnabled(enabled bool) {
-	a.devLocalEnabled = enabled
-}
-
 // userContextKey is the key for storing the user in the request context.
 type userContextKey struct{}
 
