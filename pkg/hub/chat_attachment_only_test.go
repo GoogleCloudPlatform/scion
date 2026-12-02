@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -569,23 +570,36 @@ func TestProcessMentions_AttachmentOnlyWithMentions(t *testing.T) {
 // inline attachments to the mentioned agent instead of refusing with
 // errMentionCopyNeedsText.
 func TestAgentSend_InlineAttachmentOnlyWithMention(t *testing.T) {
-	f, c := newMentionFixture(t)
-	body := f.messageBody(f.target, "", nil)
-	body.StructuredMessage.Attachments = []string{"/scion-volumes/scratchpad/.attachments/snd/m1/shot.png"}
-	body.Mentions = []string{c.Slug}
-	rec := f.agentRequest(t, f.sender, jsonRequest(t, "/api/v1/agents/"+f.target.ID+"/message", body))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	for _, tc := range []struct {
+		name          string
+		messagePolicy bool
+	}{
+		{name: "default", messagePolicy: false},
+		{name: "message_policies_enabled", messagePolicy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newMentionFixture(t)
+			if tc.messagePolicy {
+				setServerExperimentDefault(t, f.srv, experiments.MessagePolicies, true)
+			}
+			body := f.messageBody(f.target, "", nil)
+			body.StructuredMessage.Attachments = []string{"/scion-volumes/scratchpad/.attachments/snd/m1/shot.png"}
+			body.Mentions = []string{c.Slug}
+			rec := f.agentRequest(t, f.sender, jsonRequest(t, "/api/v1/agents/"+f.target.ID+"/message", body))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	var resp MessageDeliveryResponse
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
-	require.Len(t, resp.MentionResults, 1)
-	require.Equal(t, c.Slug, resp.MentionResults[0].Slug)
-	require.Equal(t, "delivered", resp.MentionResults[0].Status, resp.MentionResults[0].Error)
+			var resp MessageDeliveryResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+			require.Len(t, resp.MentionResults, 1)
+			require.Equal(t, c.Slug, resp.MentionResults[0].Slug)
+			require.Equal(t, "delivered", resp.MentionResults[0].Status, resp.MentionResults[0].Error)
 
-	call := f.lastDispatch(t, c)
-	require.Equal(t, messages.TypeMention, call.StructuredMessage.Type)
-	require.Equal(t, "", call.StructuredMessage.Msg)
-	require.Equal(t, []string{"/scion-volumes/scratchpad/.attachments/snd/m1/shot.png"}, call.StructuredMessage.Attachments)
+			call := f.lastDispatch(t, c)
+			require.Equal(t, messages.TypeMention, call.StructuredMessage.Type)
+			require.Equal(t, "", call.StructuredMessage.Msg)
+			require.Equal(t, []string{"/scion-volumes/scratchpad/.attachments/snd/m1/shot.png"}, call.StructuredMessage.Attachments)
+		})
+	}
 }
 
 // TestAgentMessage_AttachmentIDOnly: an attachment-id-only send (no text, no
