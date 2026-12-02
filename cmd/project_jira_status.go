@@ -121,18 +121,43 @@ func printProjectJiraStatus(out io.Writer, info *hubclient.ProjectJiraStatus) {
 	}
 	_, _ = fmt.Fprintln(out, "Bindings:")
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "KEY\tJIRA PROJECT ID\tVERIFIED AT\tERROR")
+	_, _ = fmt.Fprintln(tw, "KEY\tJIRA PROJECT ID\tSTATE\tVERIFIED AT\tERROR")
 	for _, b := range info.Bindings {
 		verified := "-"
 		if !b.VerifiedAt.IsZero() {
 			verified = b.VerifiedAt.UTC().Format(time.RFC3339)
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
 			singleLine(b.JiraProjectKey),
 			singleLine(b.JiraProjectID),
+			singleLine(jiraBindingState(b)),
 			verified,
-			singleLine(orDash(b.ErrorCode)),
+			singleLine(orDash(jiraBindingError(b))),
 		)
 	}
 	_ = tw.Flush()
+}
+
+// jiraBindingState returns the derived per-binding state for CLI display,
+// falling back to legacy alias fields when connecting to an older Hub.
+func jiraBindingState(b hubclient.JiraProjectBinding) string {
+	if b.State != "" {
+		return b.State
+	}
+	if b.SiteMismatch {
+		return "site_mismatch"
+	}
+	if jiraBindingError(b) != "" {
+		return "proof_failed"
+	}
+	return "ok"
+}
+
+// jiraBindingError returns the binding's error code, preferring the canonical
+// last_error_code field over the legacy error_code alias.
+func jiraBindingError(b hubclient.JiraProjectBinding) string {
+	if b.LastErrorCode != "" {
+		return b.LastErrorCode
+	}
+	return b.ErrorCode
 }

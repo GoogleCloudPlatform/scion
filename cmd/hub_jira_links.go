@@ -81,8 +81,15 @@ func printJiraLinksTable(out io.Writer, resp *hubclient.ListJiraLinksResponse) {
 		keys := make([]string, 0, len(l.Bindings))
 		for _, b := range l.Bindings {
 			k := b.JiraProjectKey
-			if b.ErrorCode != "" {
-				k += " (" + b.ErrorCode + ")"
+			state := jiraBindingState(b)
+			errCode := jiraBindingError(b)
+			switch {
+			case state != "ok" && errCode != "":
+				k += " (" + state + ": " + errCode + ")"
+			case state != "ok":
+				k += " (" + state + ")"
+			case errCode != "":
+				k += " (" + errCode + ")"
 			}
 			keys = append(keys, k)
 		}

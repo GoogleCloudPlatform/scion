@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
 )
@@ -86,9 +87,14 @@ func resolveHubProjectRef(ctx context.Context, projects hubclient.ProjectService
 			name = p.ID
 		}
 		return p.ID, name, nil
+	} else if err != nil && !apiclient.IsNotFoundError(err) {
+		return "", "", wrapHubError(err)
 	}
 	resp, err := projects.List(ctx, &hubclient.ListProjectsOptions{Name: ref})
-	if err == nil && resp != nil {
+	if err != nil {
+		return "", "", wrapHubError(err)
+	}
+	if resp != nil {
 		for _, p := range resp.Projects {
 			if p.ID == ref || p.Slug == ref || p.Name == ref {
 				name := p.Name
@@ -164,10 +170,17 @@ func runHubJiraAssign(
 		singleLine(asa.Name), singleLine(projectName), singleLine(status.AccessLevel))
 	if status.Status != nil && status.Status.State != "" && status.Status.State != "ok" {
 		_, _ = fmt.Fprintf(out, "Link status: %s\n", singleLine(status.Status.State))
-		for _, b := range status.Bindings {
-			if b.ErrorCode != "" {
-				_, _ = fmt.Fprintf(out, "  Warning: binding %s (%s) failed re-proof: %s\n",
-					singleLine(b.JiraProjectKey), singleLine(b.JiraProjectID), singleLine(b.ErrorCode))
+	}
+	for _, b := range status.Bindings {
+		state := jiraBindingState(b)
+		errCode := jiraBindingError(b)
+		if state != "ok" || errCode != "" {
+			if errCode != "" {
+				_, _ = fmt.Fprintf(out, "  Warning: binding %s (%s) [%s]: %s\n",
+					singleLine(b.JiraProjectKey), singleLine(b.JiraProjectID), singleLine(state), singleLine(errCode))
+			} else {
+				_, _ = fmt.Fprintf(out, "  Warning: binding %s (%s) [%s]\n",
+					singleLine(b.JiraProjectKey), singleLine(b.JiraProjectID), singleLine(state))
 			}
 		}
 	}

@@ -341,3 +341,86 @@ func TestJiraService_LinksAndProjectEndpoints(t *testing.T) {
 	assert.Equal(t, http.MethodDelete, lastMethod)
 	assert.Equal(t, "/api/v1/projects/proj-1/jira", lastPath)
 }
+
+func TestJiraService_ProjectIDPathEscaping(t *testing.T) {
+	const (
+		rawProjectID = "org/proj%20name"
+		escProjectID = "org%2Fproj%2520name"
+		rawJiraID    = "100/1%2F2"
+		escJiraID    = "100%2F1%252F2"
+	)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	var gotPaths []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.Method+" "+r.URL.EscapedPath())
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v1/projects/"+escProjectID+"/jira":
+			_ = json.NewEncoder(w).Encode(ProjectJiraStatus{
+				Linked: true,
+				Status: &JiraProjectLinkStatus{State: "ok", CheckedAt: &now},
+				Bindings: []JiraProjectBinding{{
+					ID:                       "b-1",
+					CloudID:                  "cloud-1",
+					JiraProjectID:            "10001",
+					JiraProjectKey:           "ENG",
+					VerifiedAt:               now,
+					VerifiedServiceAccountID: "asa-1",
+					CheckedAt:                &now,
+					State:                    "reproof_required",
+					LastErrorCode:            "jira_project_not_visible",
+					ErrorCode:                "jira_project_not_visible",
+				}},
+			})
+		case r.Method == http.MethodPut && r.URL.EscapedPath() == "/api/v1/projects/"+escProjectID+"/jira":
+			_ = json.NewEncoder(w).Encode(ProjectJiraStatus{Linked: true})
+		case r.Method == http.MethodPost && r.URL.EscapedPath() == "/api/v1/projects/"+escProjectID+"/jira/bindings":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(BindProjectJiraResponse{Created: true})
+		case r.Method == http.MethodDelete && r.URL.EscapedPath() == "/api/v1/projects/"+escProjectID+"/jira/bindings/"+escJiraID:
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.EscapedPath() == "/api/v1/projects/"+escProjectID+"/jira/verify":
+			_ = json.NewEncoder(w).Encode(ProjectJiraStatus{Linked: true})
+		case r.Method == http.MethodDelete && r.URL.EscapedPath() == "/api/v1/projects/"+escProjectID+"/jira":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	c, err := New(ts.URL)
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	status, err := c.Jira().GetProjectJira(ctx, rawProjectID)
+	require.NoError(t, err)
+	require.Len(t, status.Bindings, 1)
+	assert.Equal(t, "reproof_required", status.Bindings[0].State)
+	assert.Equal(t, "jira_project_not_visible", status.Bindings[0].LastErrorCode)
+	assert.Equal(t, "asa-1", status.Bindings[0].VerifiedServiceAccountID)
+	require.NotNil(t, status.Bindings[0].CheckedAt)
+
+	_, err = c.Jira().AssignProjectJira(ctx, rawProjectID, &AssignProjectJiraRequest{ServiceAccountID: "asa-1", AccessLevel: "read"})
+	require.NoError(t, err)
+
+	_, err = c.Jira().BindProjectJira(ctx, rawProjectID, &BindProjectJiraRequest{JiraProjectKey: "ENG"})
+	require.NoError(t, err)
+
+	require.NoError(t, c.Jira().UnbindProjectJira(ctx, rawProjectID, rawJiraID))
+
+	_, err = c.Jira().VerifyProjectJira(ctx, rawProjectID)
+	require.NoError(t, err)
+
+	require.NoError(t, c.Jira().UnassignProjectJira(ctx, rawProjectID))
+
+	assert.Equal(t, []string{
+		"GET /api/v1/projects/" + escProjectID + "/jira",
+		"PUT /api/v1/projects/" + escProjectID + "/jira",
+		"POST /api/v1/projects/" + escProjectID + "/jira/bindings",
+		"DELETE /api/v1/projects/" + escProjectID + "/jira/bindings/" + escJiraID,
+		"POST /api/v1/projects/" + escProjectID + "/jira/verify",
+		"DELETE /api/v1/projects/" + escProjectID + "/jira",
+	}, gotPaths)
+}

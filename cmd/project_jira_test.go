@@ -18,9 +18,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,18 +30,24 @@ import (
 
 type stubJiraProjectLookup struct {
 	hubclient.ProjectService
-	byID map[string]*hubclient.Project
-	list []hubclient.Project
+	byID      map[string]*hubclient.Project
+	list      []hubclient.Project
+	getErr    error
+	listCalls int
 }
 
 func (s *stubJiraProjectLookup) Get(_ context.Context, id string) (*hubclient.Project, error) {
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
 	if p, ok := s.byID[id]; ok {
 		return p, nil
 	}
-	return nil, assert.AnError
+	return nil, &apiclient.APIError{StatusCode: http.StatusNotFound, Code: "not_found", Message: "project not found"}
 }
 
 func (s *stubJiraProjectLookup) List(_ context.Context, _ *hubclient.ListProjectsOptions) (*hubclient.ListProjectsResponse, error) {
+	s.listCalls++
 	return &hubclient.ListProjectsResponse{Projects: s.list}, nil
 }
 
@@ -301,4 +309,170 @@ func TestProjectJiraCommands_AgentAndWindowsGating(t *testing.T) {
 		assert.False(t, agentAllowed[path], "%q must NOT be allowed in agent mode", path)
 		assert.True(t, windowsAllowed[path], "%q must be allowed on Windows", path)
 	}
+}
+
+func TestJiraCLI_DerivedBindingStatesAndJSON(t *testing.T) {
+	prevFormat := outputFormat
+	defer func() { outputFormat = prevFormat }()
+
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	bindings := []hubclient.JiraProjectBinding{
+		{
+			ID:                       "b-ok",
+			CloudID:                  "cloud-2",
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedAt:               now,
+			VerifiedServiceAccountID: "asa-2",
+			CheckedAt:                &now,
+			State:                    "ok",
+		},
+		{
+			ID:                       "b-reproof",
+			CloudID:                  "cloud-2",
+			JiraProjectID:            "10002",
+			JiraProjectKey:           "OPS",
+			VerifiedAt:               now,
+			VerifiedServiceAccountID: "asa-1",
+			CheckedAt:                &now,
+			State:                    "reproof_required",
+			LastErrorCode:            "jira_project_not_visible",
+			ErrorCode:                "jira_project_not_visible",
+		},
+		{
+			ID:             "b-mismatch",
+			CloudID:        "cloud-1",
+			JiraProjectID:  "10003",
+			JiraProjectKey: "OLD",
+			VerifiedAt:     now,
+			CheckedAt:      &now,
+			State:          "site_mismatch",
+			SiteMismatch:   true,
+		},
+		{
+			ID:                       "b-failed",
+			CloudID:                  "cloud-2",
+			JiraProjectID:            "10004",
+			JiraProjectKey:           "SEC",
+			VerifiedAt:               now,
+			VerifiedServiceAccountID: "asa-2",
+			CheckedAt:                &now,
+			State:                    "proof_failed",
+			LastErrorCode:            "jira_project_not_visible",
+		},
+	}
+
+	projects := &stubJiraProjectLookup{
+		byID: map[string]*hubclient.Project{
+			"proj-1": {ID: "proj-1", Name: "Alpha", Slug: "alpha"},
+		},
+	}
+	svc := &stubJiraService{
+		listASAResp: &hubclient.ListJiraServiceAccountsResponse{
+			ServiceAccounts: []hubclient.JiraServiceAccount{{ID: "asa-2", Name: "eng-rw"}},
+			Total:           1,
+		},
+		listLinksResp: &hubclient.ListJiraLinksResponse{
+			Links: []hubclient.JiraAdminLinkSummary{{
+				ProjectID:          "proj-1",
+				ProjectName:        "Alpha",
+				ServiceAccountID:   "asa-2",
+				ServiceAccountName: "eng-rw",
+				AccessLevel:        "read_write",
+				Status:             hubclient.JiraProjectLinkStatus{State: "ok", CheckedAt: &now},
+				EffectiveReady:     true,
+				Bindings:           bindings,
+			}},
+			Total: 1,
+		},
+		projectJiraResp: &hubclient.ProjectJiraStatus{
+			SiteConfigured:  true,
+			CloudIDResolved: true,
+			SiteURL:         "https://acme.atlassian.net",
+			CloudID:         "cloud-2",
+			Linked:          true,
+			AccessLevel:     "read_write",
+			EffectiveReady:  true,
+			ServiceAccount: &hubclient.JiraAssignedASASummary{
+				ID:     "asa-2",
+				Name:   "eng-rw",
+				Status: hubclient.JiraServiceAccountStatus{State: "ok"},
+			},
+			Status:   &hubclient.JiraProjectLinkStatus{State: "ok", CheckedAt: &now},
+			Bindings: bindings,
+		},
+		assignResp: &hubclient.ProjectJiraStatus{
+			Linked:      true,
+			AccessLevel: "read_write",
+			// Even when link state is "ok" (ENG is healthy), non-ok bindings must warn.
+			Status:   &hubclient.JiraProjectLinkStatus{State: "ok", CheckedAt: &now},
+			Bindings: bindings,
+		},
+	}
+
+	// 1. scion project jira status (text) shows STATE column for all 4 derived states + errors.
+	outputFormat = ""
+	var out bytes.Buffer
+	require.NoError(t, runProjectJiraStatus(context.Background(), svc, "proj-1", &out))
+	statusText := out.String()
+	assert.Contains(t, statusText, "STATE")
+	assert.Contains(t, statusText, "ENG")
+	assert.Contains(t, statusText, "ok")
+	assert.Contains(t, statusText, "OPS")
+	assert.Contains(t, statusText, "reproof_required")
+	assert.Contains(t, statusText, "OLD")
+	assert.Contains(t, statusText, "site_mismatch")
+	assert.Contains(t, statusText, "SEC")
+	assert.Contains(t, statusText, "proof_failed")
+	assert.Contains(t, statusText, "jira_project_not_visible")
+
+	// 2. scion project jira status (JSON) includes all new per-binding fields.
+	outputFormat = "json"
+	out.Reset()
+	require.NoError(t, runProjectJiraStatus(context.Background(), svc, "proj-1", &out))
+	var statusJSON map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &statusJSON))
+	rawBindings, ok := statusJSON["bindings"].([]any)
+	require.True(t, ok)
+	require.Len(t, rawBindings, 4)
+	opsJSON := rawBindings[1].(map[string]any)
+	assert.Equal(t, "reproof_required", opsJSON["state"])
+	assert.Equal(t, "jira_project_not_visible", opsJSON["last_error_code"])
+	assert.Equal(t, "asa-1", opsJSON["verified_service_account_id"])
+	assert.NotEmpty(t, opsJSON["checked_at"])
+	oldJSON := rawBindings[2].(map[string]any)
+	assert.Equal(t, "site_mismatch", oldJSON["state"])
+	assert.Equal(t, true, oldJSON["site_mismatch"])
+
+	// 3. scion hub jira links (text) shows derived states + errors.
+	outputFormat = ""
+	out.Reset()
+	require.NoError(t, runHubJiraLinks(context.Background(), svc, &out))
+	linksText := out.String()
+	assert.Contains(t, linksText, "ENG,OPS (reproof_required: jira_project_not_visible),OLD (site_mismatch),SEC (proof_failed: jira_project_not_visible)")
+
+	// 4. scion hub jira assign (text) warns on non-ok bindings even when link state is "ok".
+	out.Reset()
+	require.NoError(t, runHubJiraAssign(context.Background(), projects, svc, "proj-1", "eng-rw", "read-write", &out))
+	assignText := out.String()
+	assert.Contains(t, assignText, "Warning: binding OPS (10002) [reproof_required]: jira_project_not_visible")
+	assert.Contains(t, assignText, "Warning: binding OLD (10003) [site_mismatch]")
+	assert.Contains(t, assignText, "Warning: binding SEC (10004) [proof_failed]: jira_project_not_visible")
+	assert.NotContains(t, assignText, "Warning: binding ENG")
+}
+
+func TestResolveHubProjectRef_PropagatesNon404GetErrors(t *testing.T) {
+	projects := &stubJiraProjectLookup{
+		getErr: &apiclient.APIError{
+			StatusCode: http.StatusInternalServerError,
+			Code:       "internal_error",
+			Message:    "database unavailable",
+		},
+		list: []hubclient.Project{{ID: "proj-1", Name: "Alpha", Slug: "alpha"}},
+	}
+
+	_, _, err := resolveHubProjectRef(context.Background(), projects, "alpha")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "database unavailable")
+	assert.Equal(t, 0, projects.listCalls, "non-404 Get error must propagate without falling back to List")
 }
