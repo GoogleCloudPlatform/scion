@@ -1511,6 +1511,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"user.self.profile", http.MethodGet, "/api/v1/auth/me"}:                                                                "caller self-profile endpoint",
 	{"hub.experiments.read", http.MethodGet, "/api/v1/experiments"}:                                                         "hub-level experiment flag discovery for any signed-in identity",
 	{"hub.profiling.read", http.MethodGet, "/api/v1/profiling"}:                                                             "hub-level profiling status discovery for any signed-in identity",
+	{"hub.scmproviders.read", http.MethodGet, "/api/v1/scm/providers"}:                                                      "hub-level built-in SaaS SCM host table discovery for any signed-in identity",
 	{"hub.injectedskills.read", http.MethodGet, "/api/v1/hub/settings/injected-skills"}:                                     "hub-level injected skills settings for any signed-in identity",
 	{"hub.conduitgrantkeys.read", http.MethodGet, "/api/v1/conduit/grant-keys"}:                                             "hub-level conduit grant public keys for any signed-in identity",
 	{"hub.triggerpresets.read", http.MethodGet, "/api/v1/trigger-presets"}:                                                  "hub-level trigger presets discovery, not a project read",

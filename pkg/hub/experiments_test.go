@@ -174,6 +174,7 @@ func TestResolvedExperiments_WebLayerOnlyFromOneSnapshot(t *testing.T) {
 		experiments.JiraIntegration:           false,
 		experiments.EffectivePermissions:      false,
 		experiments.AccessConstraints:         false,
+		experiments.SCMMultiProvider:          false,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("resolvedExperiments() = %v, want %v", got, want)

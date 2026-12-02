@@ -9434,6 +9434,9 @@ func (s *Server) registerRoutes() {
 	// Profiling switches the web client acts on, for signed-in callers.
 	s.mux.HandleFunc("/api/v1/profiling", s.guarded("/api/v1/profiling", s.handleProfiling))
 
+	// Built-in SaaS SCM provider host table for signed-in callers (ptone/scion#1421).
+	s.mux.HandleFunc("GET /api/v1/scm/providers", s.guarded("GET /api/v1/scm/providers", s.requireExperiment(experiments.SCMMultiProvider, s.handleListSCMProviders)))
+
 	// GitHub App integration endpoints: method-aware permission enforcement.
 	// Read operations use hub.github_app.read; mutations use hub.github_app.update.
 	s.mux.HandleFunc("GET /api/v1/github-app", s.guarded("GET /api/v1/github-app", s.handleGetGitHubApp))

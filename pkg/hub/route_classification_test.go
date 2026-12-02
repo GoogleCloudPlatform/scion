@@ -40,6 +40,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/auth/validate":                                 "public:auth",
 	"/api/v1/experiments":                                   "authenticated:experiments",
 	"/api/v1/profiling":                                     "authenticated:profiling",
+	"GET /api/v1/scm/providers":                             "authenticated:scm-providers",
 	"/api/v1/auth/admin-status":                             "authenticated:user",
 	"/api/v1/auth/logout":                                   "public:auth",
 	"/api/v1/auth/me":                                       "authenticated:user",
