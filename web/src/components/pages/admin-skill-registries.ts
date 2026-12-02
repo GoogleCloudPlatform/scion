@@ -78,6 +78,13 @@ export class ScionPageAdminSkillRegistries extends LitElement {
       color: var(--scion-text-muted, #64748b);
       margin: 0;
     }
+    .embedded-description a {
+      color: var(--scion-primary, #3b82f6);
+      text-decoration: none;
+    }
+    .embedded-description a:hover {
+      text-decoration: underline;
+    }
 
     .table-container {
       background: var(--scion-surface, #ffffff);
@@ -349,7 +356,15 @@ export class ScionPageAdminSkillRegistries extends LitElement {
       <div class="header ${this.embedded ? 'embedded' : ''}">
         ${this.embedded
           ? html`<p class="embedded-description">
-              External sources the hub imports and syncs skills from.
+              External sources the hub imports and syncs skills from. Imported skills appear under
+              <a
+                href="/skills"
+                @click=${(e: Event) => {
+                  e.preventDefault();
+                  navigateTo('/skills');
+                }}
+                >Skills</a
+              >.
             </p>`
           : html`<h1>Skill Registries</h1>`}
         <sl-button

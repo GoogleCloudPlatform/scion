@@ -294,7 +294,7 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
     this.loading = true;
     this.error = null;
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}`);
+      const res = await apiFetch(`/api/v1/skill-registries/${encodeURIComponent(this.registryId)}`);
       if (!res.ok) {
         throw new Error(await extractApiError(res, `HTTP ${res.status}`));
       }
@@ -314,7 +314,9 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   private async loadPinnedHashes(): Promise<void> {
     this.pinnedLoading = true;
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}/pins`);
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}/pins`
+      );
       if (res.ok) {
         const data = (await res.json()) as
           | { pins?: PinnedHash[]; items?: PinnedHash[] }
@@ -373,11 +375,14 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
       if (this.editForm.resolvePath !== undefined) body.resolvePath = this.editForm.resolvePath;
       if (this.editForm.authToken) body.authToken = this.editForm.authToken;
 
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to update registry'));
       }
@@ -401,11 +406,14 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
     const newStatus = this.registry.status === 'active' ? 'disabled' : 'active';
     this.actionLoading = { ...this.actionLoading, toggle: true };
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: newStatus }),
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to update status'));
       }
@@ -423,9 +431,12 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
     if (!(await showConfirm('Are you sure you want to delete this registry?'))) return;
     this.actionLoading = { ...this.actionLoading, delete: true };
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}`, {
-        method: 'DELETE',
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}`,
+        {
+          method: 'DELETE',
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to delete registry'));
       }
@@ -443,11 +454,14 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
     if (!this.pinUri.trim() || !this.pinHash.trim()) return;
     this.pinning = true;
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}/pin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uri: this.pinUri.trim(), hash: this.pinHash.trim() }),
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}/pin`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uri: this.pinUri.trim(), hash: this.pinHash.trim() }),
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to pin hash'));
       }
@@ -465,11 +479,14 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   private async handleUnpin(uri: string): Promise<void> {
     if (!(await showConfirm(`Unpin "${uri}"?`))) return;
     try {
-      const res = await apiFetch(`/api/v1/skill-registries/${this.registryId}/unpin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uri }),
-      });
+      const res = await apiFetch(
+        `/api/v1/skill-registries/${encodeURIComponent(this.registryId)}/unpin`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uri }),
+        }
+      );
       if (!res.ok) {
         throw new Error(await extractApiError(res, 'Failed to unpin'));
       }
