@@ -101,6 +101,7 @@ await import('./agent-detail.js');
 import {
   REINCARNATE_CONFIRM_MESSAGE,
   REINCARNATE_PREPARE_MESSAGE,
+  buildReincarnatePrepareMessage,
 } from '../../shared/agent-reincarnate.js';
 import type { ScionReincarnateDialog } from '../shared/reincarnate-dialog.js';
 type ScionPageAgentDetail = import('./agent-detail.js').ScionPageAgentDetail;
@@ -388,5 +389,98 @@ describe('agent detail Reincarnate action (ptone/scion#3707, ptone/scion#9845)',
     await dialog.updateComplete;
     expect(dialog.prepareAvailable).toBe(false);
     expect(dialog.prepareUnavailableReason).toContain('must be running');
+  });
+
+  it('appends custom instructions to the single prepare message when provided', async () => {
+    const el = await mount(makeAgent());
+    reincarnateButton(el).click();
+    await el.updateComplete;
+    const dialog = reincarnateDialog(el);
+    await dialog.updateComplete;
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-prepare"]')!.click();
+    await dialog.updateComplete;
+
+    const textarea = dialog.shadowRoot!.querySelector<HTMLElement & { value: string }>(
+      '[data-testid="reincarnate-custom-instructions"]'
+    )!;
+    textarea.value = 'Finish the migration test first.\nMention the open PR in the handoff.';
+    textarea.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    await el.updateComplete;
+
+    await vi.waitFor(() => expect(messageCalls()).toHaveLength(1));
+    expect(reincarnateCalls()).toHaveLength(0);
+
+    const [url, init] = messageCalls()[0] as [string, RequestInit];
+    expect(url).toBe(MESSAGE_URL);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({
+      structured_message: {
+        msg: buildReincarnatePrepareMessage(
+          'Finish the migration test first.\nMention the open PR in the handoff.'
+        ),
+      },
+      interrupt: false,
+      wake: true,
+    });
+  });
+
+  it('sends REINCARNATE_PREPARE_MESSAGE unchanged when custom instructions are whitespace-only', async () => {
+    const el = await mount(makeAgent());
+    reincarnateButton(el).click();
+    await el.updateComplete;
+    const dialog = reincarnateDialog(el);
+    await dialog.updateComplete;
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-prepare"]')!.click();
+    await dialog.updateComplete;
+
+    const textarea = dialog.shadowRoot!.querySelector<HTMLElement & { value: string }>(
+      '[data-testid="reincarnate-custom-instructions"]'
+    )!;
+    textarea.value = '   \n\t  ';
+    textarea.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    await el.updateComplete;
+
+    await vi.waitFor(() => expect(messageCalls()).toHaveLength(1));
+    const [, init] = messageCalls()[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      structured_message: { msg: REINCARNATE_PREPARE_MESSAGE },
+      interrupt: false,
+      wake: true,
+    });
+  });
+
+  it('leaves Reincarnate now unaffected even after typing custom instructions under prepare', async () => {
+    const el = await mount(makeAgent());
+    reincarnateButton(el).click();
+    await el.updateComplete;
+    const dialog = reincarnateDialog(el);
+    await dialog.updateComplete;
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-prepare"]')!.click();
+    await dialog.updateComplete;
+    const textarea = dialog.shadowRoot!.querySelector<HTMLElement & { value: string }>(
+      '[data-testid="reincarnate-custom-instructions"]'
+    )!;
+    textarea.value = 'Carry over the draft.';
+    textarea.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-now"]')!.click();
+    await dialog.updateComplete;
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    await el.updateComplete;
+
+    await vi.waitFor(() => expect(reincarnateCalls()).toHaveLength(1));
+    expect(messageCalls()).toHaveLength(0);
+    const [, init] = reincarnateCalls()[0] as [string, RequestInit];
+    expect(init.body).toBe('{}');
   });
 });

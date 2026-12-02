@@ -154,7 +154,7 @@ import {
 } from '../../shared/trajectory-capture-notice.js';
 import '../shared/secret-list.js';
 import {
-  REINCARNATE_PREPARE_MESSAGE,
+  buildReincarnatePrepareMessage,
   reincarnatePrepareAvailability,
 } from '../../shared/agent-reincarnate.js';
 import '../shared/reincarnate-dialog.js';
@@ -3532,7 +3532,7 @@ export class ScionPageAgentDetail extends LitElement {
         prepareUnavailableReason=${prepare.reason}
         ?busy=${this.reincarnating}
         @reincarnate-choice=${(e: CustomEvent<ReincarnateChoiceDetail>) =>
-          void this.handleReincarnateChoice(e.detail.mode)}
+          void this.handleReincarnateChoice(e.detail)}
         @reincarnate-cancel=${() => {
           if (!this.reincarnating) {
             this.reincarnateDialogOpen = false;
@@ -3552,10 +3552,12 @@ export class ScionPageAgentDetail extends LitElement {
   /**
    * Executes the choice made in `<scion-reincarnate-dialog>`:
    * - `now`: POST `/api/v1/agents/{id}/reincarnate` with `{}` and refresh.
-   * - `prepare`: POST `/api/v1/agents/{id}/message` with `REINCARNATE_PREPARE_MESSAGE`,
-   *   `interrupt: false`, and `wake: true`.
+   * - `prepare`: POST `/api/v1/agents/{id}/message` with
+   *   `buildReincarnatePrepareMessage(customInstructions)`, `interrupt: false`,
+   *   and `wake: true`.
    */
-  private async handleReincarnateChoice(mode: 'now' | 'prepare'): Promise<void> {
+  private async handleReincarnateChoice(detail: ReincarnateChoiceDetail): Promise<void> {
+    const { mode, customInstructions } = detail;
     if (!this.agent || this.reincarnateBusy) return;
     this.reincarnateBusy = true;
     this.reincarnating = true;
@@ -3565,11 +3567,12 @@ export class ScionPageAgentDetail extends LitElement {
 
     try {
       if (mode === 'prepare') {
+        const msg = buildReincarnatePrepareMessage(customInstructions);
         const response = await apiFetch(`/api/v1/agents/${this.agentId}/message`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            structured_message: { msg: REINCARNATE_PREPARE_MESSAGE },
+            structured_message: { msg },
             interrupt: false,
             wake: true,
           }),

@@ -19,7 +19,11 @@ import './reincarnate-dialog.js';
 import type { ScionReincarnateDialog, ReincarnateChoiceDetail } from './reincarnate-dialog.js';
 import {
   REINCARNATE_CONFIRM_MESSAGE,
+  REINCARNATE_CUSTOM_INSTRUCTIONS_DELIMITER,
+  REINCARNATE_CUSTOM_INSTRUCTIONS_HEADER,
+  REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH,
   REINCARNATE_PREPARE_MESSAGE,
+  buildReincarnatePrepareMessage,
   reincarnatePrepareAvailability,
 } from '../../shared/agent-reincarnate.js';
 import type { Agent } from '../../shared/types.js';
@@ -125,6 +129,54 @@ describe('reincarnatePrepareAvailability', () => {
   });
 });
 
+describe('buildReincarnatePrepareMessage', () => {
+  it('returns REINCARNATE_PREPARE_MESSAGE unchanged for undefined, empty, or whitespace-only input', () => {
+    expect(buildReincarnatePrepareMessage()).toBe(REINCARNATE_PREPARE_MESSAGE);
+    expect(buildReincarnatePrepareMessage('')).toBe(REINCARNATE_PREPARE_MESSAGE);
+    expect(buildReincarnatePrepareMessage('   \n\t\r\n  ')).toBe(REINCARNATE_PREPARE_MESSAGE);
+  });
+
+  it('appends non-empty custom instructions after a clear delimiter without altering fixed text', () => {
+    const result = buildReincarnatePrepareMessage('  Finish the unit tests first.  ');
+    expect(result.startsWith(REINCARNATE_PREPARE_MESSAGE + '\n\n')).toBe(true);
+    const suffix = result.slice(REINCARNATE_PREPARE_MESSAGE.length);
+    expect(suffix).toBe(
+      `\n\n${REINCARNATE_CUSTOM_INSTRUCTIONS_DELIMITER}\n**${REINCARNATE_CUSTOM_INSTRUCTIONS_HEADER}**\n\nFinish the unit tests first.`
+    );
+  });
+
+  it('preserves multi-line instructions and normalizes CRLF line endings', () => {
+    const input = 'Line one\r\n\r\n- Bullet A\r- Bullet B\n';
+    const result = buildReincarnatePrepareMessage(input);
+    expect(result).toBe(
+      `${REINCARNATE_PREPARE_MESSAGE}\n\n${REINCARNATE_CUSTOM_INSTRUCTIONS_DELIMITER}\n**${REINCARNATE_CUSTOM_INSTRUCTIONS_HEADER}**\n\nLine one\n\n- Bullet A\n- Bullet B`
+    );
+  });
+
+  it('preserves custom text containing the delimiter, header, or replacement metacharacters verbatim', () => {
+    const tricky = [
+      REINCARNATE_CUSTOM_INSTRUCTIONS_DELIMITER,
+      REINCARNATE_CUSTOM_INSTRUCTIONS_HEADER,
+      'Keep $& and $1 intact.',
+    ].join('\n');
+    const result = buildReincarnatePrepareMessage(tricky);
+    expect(result.startsWith(REINCARNATE_PREPARE_MESSAGE)).toBe(true);
+    const expectedPrefix = `${REINCARNATE_PREPARE_MESSAGE}\n\n${REINCARNATE_CUSTOM_INSTRUCTIONS_DELIMITER}\n**${REINCARNATE_CUSTOM_INSTRUCTIONS_HEADER}**\n\n`;
+    expect(result.slice(expectedPrefix.length)).toBe(tricky);
+  });
+
+  it('bounds long custom instructions to REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH', () => {
+    const longText = 'x'.repeat(REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH + 500);
+    const result = buildReincarnatePrepareMessage(longText);
+    const expectedPrefix = `${REINCARNATE_PREPARE_MESSAGE}\n\n${REINCARNATE_CUSTOM_INSTRUCTIONS_DELIMITER}\n**${REINCARNATE_CUSTOM_INSTRUCTIONS_HEADER}**\n\n`;
+    expect(result.startsWith(expectedPrefix)).toBe(true);
+    expect(result.slice(expectedPrefix.length)).toHaveLength(
+      REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH
+    );
+    expect(result.length).toBeLessThan(16000);
+  });
+});
+
 describe('scion-reincarnate-dialog', () => {
   afterEach(() => {
     document.body.innerHTML = '';
@@ -205,5 +257,101 @@ describe('scion-reincarnate-dialog', () => {
 
     el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-cancel"]')!.click();
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the custom instructions textarea only when Ask the agent to prepare is selected', async () => {
+    const el = await mount();
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-custom-instructions"]')
+    ).toBeNull();
+
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-prepare"]')!.click();
+    await el.updateComplete;
+
+    const textarea = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid="reincarnate-custom-instructions"]'
+    );
+    expect(textarea).not.toBeNull();
+    expect(textarea!.tagName.toLowerCase()).toBe('sl-textarea');
+    expect(textarea!.getAttribute('label')).toBe('Custom instructions (optional)');
+    expect(textarea!.getAttribute('maxlength')).toBe(
+      String(REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH)
+    );
+    // Keep textarea outside sl-radio-group so arrow keys and sl-change do not collide.
+    expect(textarea!.closest('sl-radio-group')).toBeNull();
+
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-now"]')!.click();
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-custom-instructions"]')
+    ).toBeNull();
+  });
+
+  it('emits customInstructions on prepare confirm, omits on whitespace-only or now mode, and resets on reopen', async () => {
+    const el = await mount();
+    const onChoice = vi.fn();
+    el.addEventListener('reincarnate-choice', (e) =>
+      onChoice((e as CustomEvent<ReincarnateChoiceDetail>).detail)
+    );
+
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-prepare"]')!.click();
+    await el.updateComplete;
+
+    const textarea = el.shadowRoot!.querySelector<HTMLElement & { value: string }>(
+      '[data-testid="reincarnate-custom-instructions"]'
+    )!;
+
+    // Whitespace-only input omits customInstructions.
+    textarea.value = '   \n  ';
+    textarea.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    expect(onChoice).toHaveBeenLastCalledWith({ mode: 'prepare' });
+
+    // Non-empty multi-line input is emitted with prepare mode.
+    textarea.value = 'Finish tests\nNote open PR';
+    textarea.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    expect(onChoice).toHaveBeenLastCalledWith({
+      mode: 'prepare',
+      customInstructions: 'Finish tests\nNote open PR',
+    });
+
+    // Switching to Reincarnate now never sends customInstructions.
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-now"]')!.click();
+    await el.updateComplete;
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    expect(onChoice).toHaveBeenLastCalledWith({ mode: 'now' });
+
+    // Reopening the dialog resets customInstructions.
+    el.open = false;
+    await el.updateComplete;
+    el.open = true;
+    await el.updateComplete;
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-prepare"]')!.click();
+    await el.updateComplete;
+    const freshTextarea = el.shadowRoot!.querySelector<HTMLElement & { value: string }>(
+      '[data-testid="reincarnate-custom-instructions"]'
+    )!;
+    expect(freshTextarea.value).toBe('');
+  });
+
+  it('does not switch mode to now when typing "now" in custom instructions and firing sl-change', async () => {
+    const el = await mount();
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-prepare"]')!.click();
+    await el.updateComplete;
+
+    const textarea = el.shadowRoot!.querySelector<HTMLElement & { value: string }>(
+      '[data-testid="reincarnate-custom-instructions"]'
+    )!;
+    textarea.value = 'now';
+    textarea.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    textarea.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-custom-instructions"]')
+    ).not.toBeNull();
   });
 });
