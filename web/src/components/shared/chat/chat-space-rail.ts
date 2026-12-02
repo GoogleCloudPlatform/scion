@@ -63,6 +63,7 @@ import {
   CHAT_STARTUP_REUSE_MS,
   chatLoadClock,
   chatSpacesLoad,
+  fetchChatDMsWithRetry,
 } from '../../../client/chat-list-cache.js';
 import { showConfirm } from '../confirm-dialog.js';
 import { showToast } from '../../../utils/toast.js';
@@ -4824,7 +4825,7 @@ export class ScionChatSpaceRail extends LitElement {
   }
 
   private async loadArchivedDMs(): Promise<void> {
-    const res = await apiFetch('/api/v1/chat/dms?archived=only');
+    const res = await fetchChatDMsWithRetry('/api/v1/chat/dms?archived=only');
     if (!res.ok) throw new Error('failed to load archived DMs');
     const body = (await res.json()) as { dms?: ChatDMListEntry[] };
     this.archivedDMs = body.dms ?? [];

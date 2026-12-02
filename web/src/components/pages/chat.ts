@@ -2030,6 +2030,16 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
+   * Note a DM list change and schedule a coalesced `/chat/dms` reload via
+   * `_dmDotsRefresh` (leading + trailing throttle) so bursts of read-state,
+   * lifecycle, or message events cannot trigger a tight refetch loop.
+   */
+  private _scheduleDMListRefresh(at: number = chatLoadClock()): void {
+    this._noteDMListChange(at);
+    this._dmDotsRefresh.schedule(at);
+  }
+
+  /**
    * The unread badge's source while this page is connected: the shared
    * `/chat/spaces` and `/chat/dms` loads, joined with any request another
    * owner (the rail's reload, loadUnreadDMPeers) started after the event.
@@ -3260,8 +3270,8 @@ export class ScionPageChat extends LitElement {
         this.v2UnreadFromIds = this.v2UnreadFromIds.filter((id) => id !== peerId);
       }
       this._localDMReadAt.set(key, Date.now());
-      this._noteDMListChange();
-      void this.loadUnreadDMPeers();
+      const eventAt = e.timeStamp > 0 ? e.timeStamp : chatLoadClock();
+      this._scheduleDMListRefresh(eventAt);
       return;
     }
 
@@ -3315,8 +3325,7 @@ export class ScionPageChat extends LitElement {
           return;
         }
         const eventAt = e.timeStamp > 0 ? e.timeStamp : chatLoadClock();
-        this._noteDMListChange(eventAt);
-        void this.loadUnreadDMPeers();
+        this._scheduleDMListRefresh(eventAt);
       }
       return;
     }
@@ -3373,8 +3382,7 @@ export class ScionPageChat extends LitElement {
         dm.peerId === peerId ? { ...dm, hasUnread: true } : dm
       );
     }
-    this._noteDMListChange();
-    void this.loadUnreadDMPeers();
+    this._scheduleDMListRefresh();
     if (this.v2UnreadFromIds.includes(peerId) || info?.muted) return;
     this.v2UnreadFromIds = [...this.v2UnreadFromIds, peerId];
   }
@@ -3542,7 +3550,8 @@ export class ScionPageChat extends LitElement {
   private handleDMLifecycle(e: Event): void {
     this._markPaletteGroupsDirty('people');
     this._markAgentDmsStale();
-    this._noteDMListChange();
+    const eventAt = e.timeStamp > 0 ? e.timeStamp : chatLoadClock();
+    this._noteDMListChange(eventAt);
 
     const detail = (e as CustomEvent).detail as Record<string, unknown> | undefined;
     const eventData = (detail?.data ?? detail) as Record<string, unknown> | undefined;
@@ -3554,7 +3563,7 @@ export class ScionPageChat extends LitElement {
     if (action === 'deleted' || action === 'archived') {
       this.v2DMList = this.v2DMList.filter((d) => d.conversationKey !== conversationKey);
     }
-    void this.loadUnreadDMPeers();
+    this._dmDotsRefresh.schedule(eventAt);
 
     const rail = this.shadowRoot?.querySelector('scion-chat-space-rail') as
       | import('../shared/chat/chat-space-rail.js').ScionChatSpaceRail
@@ -3612,10 +3621,9 @@ export class ScionPageChat extends LitElement {
     if (mode === 'direct') {
       this._markPaletteGroupsDirty('people');
       this._markAgentDmsStale();
-      this._noteDMListChange();
       const removedKeys = new Set(mutated.map((i) => i.key));
       this.v2DMList = this.v2DMList.filter((d) => !removedKeys.has(d.conversationKey));
-      void this.loadUnreadDMPeers();
+      this._scheduleDMListRefresh();
     } else {
       this._markPaletteGroupsDirty('threads');
     }
@@ -3644,9 +3652,8 @@ export class ScionPageChat extends LitElement {
     if (e.detail?.isDM) {
       this._markPaletteGroupsDirty('people');
       this._markAgentDmsStale();
-      this._noteDMListChange();
       this.v2DMList = this.v2DMList.filter((d) => d.conversationKey !== key);
-      void this.loadUnreadDMPeers();
+      this._scheduleDMListRefresh();
     } else {
       this._markPaletteGroupsDirty('threads');
     }
@@ -3666,9 +3673,8 @@ export class ScionPageChat extends LitElement {
     const key = e.detail?.conversationKey;
     if (!key) return;
     if (e.detail?.isDM) {
-      this._noteDMListChange();
       this.v2DMList = this.v2DMList.filter((d) => d.conversationKey !== key);
-      void this.loadUnreadDMPeers();
+      this._scheduleDMListRefresh();
     }
     if (this.v2Conversation?.conversationKey === key) {
       const next: V2ConversationState = {
@@ -3686,8 +3692,7 @@ export class ScionPageChat extends LitElement {
     const key = e.detail?.conversationKey;
     if (!key) return;
     if (e.detail?.isDM) {
-      this._noteDMListChange();
-      void this.loadUnreadDMPeers();
+      this._scheduleDMListRefresh();
     }
     if (this.v2Conversation?.conversationKey === key && this.v2Conversation.archivedAt) {
       const { archivedAt: _dropped, ...rest } = this.v2Conversation;
@@ -3796,8 +3801,7 @@ export class ScionPageChat extends LitElement {
         conv.isDM ? undefined : conv.projectId
       );
       if (conv.isDM) {
-        this._noteDMListChange();
-        void this.loadUnreadDMPeers();
+        this._scheduleDMListRefresh();
       } else if (rail) {
         void rail.reload();
       }
@@ -3822,8 +3826,7 @@ export class ScionPageChat extends LitElement {
         this.v2Conversation.isDM ? undefined : this.v2Conversation.projectId
       );
       if (this.v2Conversation.isDM) {
-        this._noteDMListChange();
-        void this.loadUnreadDMPeers();
+        this._scheduleDMListRefresh();
       } else if (rail) {
         void rail.reload();
       }

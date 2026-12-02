@@ -5094,6 +5094,12 @@ func (s *Server) handleChatDMs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	releaseDMs, ok := s.allowChatDMs(w, user.ID())
+	if !ok {
+		return
+	}
+	defer releaseDMs()
+
 	dms, err := wcs.ListDMs(ctx, user.ID())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to list DMs", nil)

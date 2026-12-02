@@ -3748,6 +3748,149 @@ describe('chat page — startup after the page is removed', () => {
         el.remove();
       }
     });
+
+    it('coalesces a burst of DM read-state and lifecycle events instead of refetching in a tight loop', async () => {
+      vi.useFakeTimers();
+      const { el } = await connectedPageWithUnread();
+      try {
+        // 20 rapid DM read-state + lifecycle SSE events inside 1 second.
+        for (let i = 0; i < 10; i++) {
+          dispatchSSE('chat-read-state-updated', {
+            data: { conversationKey: OTHER_DM_KEY, userId: 'user-me', messageId: `m${i}` },
+          });
+          dispatchSSE('chat-dm-lifecycle', {
+            data: { conversationKey: OTHER_DM_KEY, action: 'unarchived' },
+          });
+          await vi.advanceTimersByTimeAsync(50);
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        // Leading + single trailing refresh, never 20 un-coalesced fetches.
+        expect(dmListLoads()).toBeLessThanOrEqual(2);
+        expect(dmListLoads()).toBeGreaterThanOrEqual(1);
+      } finally {
+        el.remove();
+      }
+    });
+
+    it('dedupes concurrent /chat/dms requests while one is in flight', async () => {
+      vi.useFakeTimers();
+      const { el } = await connectedPageWithUnread();
+      try {
+        let active = 0;
+        let maxActive = 0;
+        const resolvers: Array<() => void> = [];
+        vi.mocked(apiFetch).mockImplementation((path) => {
+          const url = String(path);
+          if (url === '/api/v1/chat/dms') {
+            active++;
+            maxActive = Math.max(maxActive, active);
+            return new Promise<Response>((resolve) => {
+              resolvers.push(() => {
+                active--;
+                resolve(new Response(JSON.stringify({ dms: [] }), { status: 200 }));
+              });
+            });
+          }
+          return Promise.resolve(new Response(JSON.stringify({ spaces: [] }), { status: 200 }));
+        });
+
+        // Fire a leading event, then more events while the first /chat/dms is still slow/in flight.
+        dispatchSSE('chat-read-state-updated', {
+          data: { conversationKey: DM_KEY, userId: 'user-me', messageId: 'm-slow-1' },
+        });
+        expect(dmListLoads()).toBe(1);
+        expect(maxActive).toBe(1);
+
+        // Even after the 500 ms coalescer fires and more DM events arrive,
+        // no second concurrent /chat/dms request starts while the first is in flight.
+        dispatchSSE('chat-read-state-updated', {
+          data: { conversationKey: OTHER_DM_KEY, userId: 'user-me', messageId: 'm-slow-2' },
+        });
+        await vi.advanceTimersByTimeAsync(2_000);
+        dispatchSSE('chat-dm-lifecycle', {
+          data: { conversationKey: OTHER_DM_KEY, action: 'unarchived' },
+        });
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(dmListLoads()).toBe(1);
+        expect(maxActive).toBe(1);
+
+        // Resolving the first request allows at most one trailing follow-up.
+        resolvers.shift()?.();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(dmListLoads()).toBe(2);
+        expect(maxActive).toBe(1);
+
+        resolvers.shift()?.();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(dmListLoads()).toBe(2);
+      } finally {
+        el.remove();
+      }
+    });
+
+    it('recovers DM list and unread dots after a 429 without waiting for the 60s fallback poll', async () => {
+      vi.useFakeTimers();
+      const { el } = await connectedPageWithUnread();
+      try {
+        let dmAttempts = 0;
+        vi.mocked(apiFetch).mockImplementation((path) => {
+          const url = String(path);
+          if (url === '/api/v1/chat/dms') {
+            dmAttempts++;
+            if (dmAttempts === 1) {
+              return Promise.resolve(
+                new Response('{}', { status: 429, headers: { 'Retry-After': '1' } })
+              );
+            }
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  dms: [
+                    {
+                      conversationKey: OTHER_DM_KEY,
+                      peerId: 'peer-carol',
+                      peerKind: 'user',
+                      peerName: 'Carol',
+                      hasUnread: true,
+                      lastMessageId: 'm-carol-1',
+                    },
+                  ],
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          return Promise.resolve(new Response(JSON.stringify({ spaces: [] }), { status: 200 }));
+        });
+
+        // A single DM event arrives; the hub rejects the initial refresh with 429.
+        dispatchSSE('chat-dm-lifecycle', {
+          data: { conversationKey: OTHER_DM_KEY, action: 'unarchived' },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(dmAttempts).toBe(1);
+
+        // Inside the 1s Retry-After cooldown, no retry fires yet.
+        await vi.advanceTimersByTimeAsync(900);
+        expect(dmAttempts).toBe(1);
+
+        // Once the 1s cooldown expires, one deferred fetch runs and updates DM list + unread dots
+        // without advancing to the 60s fallback poll.
+        await vi.advanceTimersByTimeAsync(200);
+        expect(dmAttempts).toBe(2);
+        const page = el as unknown as {
+          v2DMList: Array<{ peerId: string }>;
+          v2UnreadFromIds: string[];
+        };
+        expect(page.v2DMList.map((d) => d.peerId)).toEqual(['peer-carol']);
+        expect(page.v2UnreadFromIds).toEqual(['peer-carol']);
+      } finally {
+        chatDMsLoad.reset();
+        el.remove();
+      }
+    });
   });
 
   describe('when a lazy import fails', () => {
