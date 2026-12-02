@@ -71,10 +71,10 @@ def env_vars(**values: str | None):
 # Mirrors harnesses/antigravity/config.yaml's model_aliases exactly (G4/am-dev
 # scope rule: tests exercise the real pins, they do not restate or alter them).
 ANTIGRAVITY_MODEL_ALIASES = {
-    "small": "gemini-4-hydrogen-low",
-    "medium": "gemini-4-hydrogen-medium",
-    "large": "gemini-4-neon-medium",
-    "extra-large": "gemini-4-neon-high",
+    "small": "gemini-4-hydrogen",
+    "medium": "gemini-4-hydrogen",
+    "large": "gemini-4-neon",
+    "extra-large": "gemini-4-neon",
 }
 
 _DEFAULT_ALIASES = object()
@@ -309,7 +309,7 @@ class ModelResolutionTest(unittest.TestCase):
             ctx = make_ctx(tmp)
             with env_vars(SCION_MODEL="medium"):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-hydrogen-medium")
+        self.assertEqual(model, "gemini-4-hydrogen")
 
     def test_scion_model_concrete_id_case_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
@@ -326,21 +326,21 @@ class ModelResolutionTest(unittest.TestCase):
             ctx = make_ctx(tmp, model="large")
             with env_vars(SCION_MODEL=None):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-neon-medium")
+        self.assertEqual(model, "gemini-4-neon")
 
     def test_scion_model_unset_uses_harness_config_model_extra_large(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
             ctx = make_ctx(tmp, model="extra-large")
             with env_vars(SCION_MODEL=None):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-neon-high")
+        self.assertEqual(model, "gemini-4-neon")
 
     def test_scion_model_unset_uses_harness_config_model_xl_shorthand(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
             ctx = make_ctx(tmp, model="xl")
             with env_vars(SCION_MODEL=None):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-neon-high")
+        self.assertEqual(model, "gemini-4-neon")
 
     def test_agy_model_env_is_ignored(self) -> None:
         # AGY_MODEL support was removed (ptone/scion#9679): it must be ignored
@@ -394,7 +394,7 @@ class ModelResolutionTest(unittest.TestCase):
             ctx = make_ctx(tmp, model="large")
             with env_vars(SCION_MODEL="medium"):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-hydrogen-medium")
+        self.assertEqual(model, "gemini-4-hydrogen")
 
     def test_blank_scion_model_falls_through_to_harness_config_model(self) -> None:
         # Whitespace-only SCION_MODEL must be treated as unset, not as a
@@ -403,7 +403,7 @@ class ModelResolutionTest(unittest.TestCase):
             ctx = make_ctx(tmp, model="small")
             with env_vars(SCION_MODEL="  "):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-hydrogen-low")
+        self.assertEqual(model, "gemini-4-hydrogen")
 
     def test_harness_config_model_concrete_id_case_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
@@ -909,7 +909,7 @@ class ProvisionModelWiringTest(unittest.TestCase):
         self.assertNotIn("model", settings)
         self.assertEqual(argv.count("--model"), 1)
         idx = argv.index("--model")
-        self.assertEqual(argv[idx + 1], "gemini-4-neon-medium")
+        self.assertEqual(argv[idx + 1], "gemini-4-neon")
 
     def test_explicit_caller_model_flag_wins_without_duplication(self) -> None:
         for flag_args in (

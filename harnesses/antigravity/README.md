@@ -125,9 +125,15 @@ event, and antigravity publishes calls only; a tokens follow-up would need
 mechanism.
 
 **Model selection & label.** `config.yaml` sets `model: medium` (resolved
-through `model_aliases`), so both `SCION_MODEL` and the `--model` argv flag
-carry the concrete default model when no explicit `--model` is supplied, and
-`agy-wrapper.sh` passes `--model` as a fallback if caller argv omits it.
+through `model_aliases` to base model IDs: `small`/`medium` →
+`gemini-4-hydrogen`, `large`/`extra-large` → `gemini-4-neon`), paired with
+`model-alias-thinking-levels.yaml` (`small: 25`, `medium: 50`, `large: 50`,
+`extra-large: 75`), so both `SCION_MODEL` and the `--model` argv flag carry
+the concrete base model and `SCION_THINKING_LEVEL` carries the alias's level
+unless an explicit `--thinking-level` overrides it. `agy-wrapper.sh` passes
+`--model` as a fallback if caller argv omits it, and strips any trailing
+effort suffix (`-low`, `-medium`, `-high`, `-xhigh`, `-max`) when `--effort`
+is also passed (e.g. for an explicit suffixed concrete model ID).
 `provision.py` does not write `"model"` into `settings.json` because `agy`
 matches `settings.json`'s `"model"` field against display labels only while
 `--model` accepts model IDs. The `model` label on `gen_ai.api.calls` comes

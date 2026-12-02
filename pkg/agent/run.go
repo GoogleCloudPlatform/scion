@@ -618,9 +618,11 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	// environment values applied here on every start, never persisted
 	// (ptone/scion#4561).
 	var fileVolumes, settingsVolumes []api.VolumeMount
-	// The on-disk harness-config's model_aliases, for resolving a size alias
-	// in the effective model (resolveEffectiveModel).
+	// The on-disk harness-config's model_aliases and paired
+	// model_alias_thinking_levels sidecar, for resolving a size alias
+	// in the effective model (resolveEffectiveModelWithLevel).
 	var hcModelAliases map[string]string
+	var hcModelAliasThinkingLevels map[string]int
 	// The on-disk harness-config bundle env layer, captured for per-start
 	// literal delivery and legacy demotion. env_template is read from the
 	// resolved harness config (harness.Resolve below) so warnings and runtime
@@ -638,6 +640,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 				}
 			}
 			hcModelAliases = hcDir.Config.ModelAliases
+			hcModelAliasThinkingLevels = hcDir.Config.ModelAliasThinkingLevels
 			rawHCBundleEnv = hcDir.Config.Env
 			hcBundleEnv, _ = BundleEnvLayer(rawHCBundleEnv)
 			if hcDir.Config.Image != "" {
@@ -1747,16 +1750,14 @@ authDone:
 	// env (the hub-resolved model, or an explicit --env) wins over the
 	// broker's own config, so a broker template or harness-config default
 	// cannot override the hub's request > project > template > hub order.
-	effectiveModel := resolveEffectiveModel(opts.Env["SCION_MODEL"], finalScionCfg, hcModelAliases, aliasHarness)
+	effectiveModel, aliasThinkingLevel := resolveEffectiveModelWithLevel(opts.Env["SCION_MODEL"], finalScionCfg, hcModelAliases, hcModelAliasThinkingLevels, aliasHarness)
 	if effectiveModel != "" {
 		if prev := opts.Env["SCION_MODEL"]; prev != "" && prev != effectiveModel {
 			util.Debugf("RunAgent: resolved model alias %q → %q", prev, effectiveModel)
 		}
 		opts.Env["SCION_MODEL"] = effectiveModel
 	}
-	if _, ok := opts.Env["SCION_THINKING_LEVEL"]; !ok && finalScionCfg != nil && finalScionCfg.ThinkingLevel != nil {
-		opts.Env["SCION_THINKING_LEVEL"] = strconv.Itoa(*finalScionCfg.ThinkingLevel)
-	}
+	fillBrokerThinkingLevelEnv(opts.Env, finalScionCfg, aliasThinkingLevel)
 	if _, ok := opts.Env["SCION_CREATOR"]; !ok {
 		if u, err := user.Current(); err == nil {
 			opts.Env["SCION_CREATOR"] = u.Username
@@ -5308,29 +5309,57 @@ func containerHarnessEnv(ctx context.Context, env map[string]string, launched st
 // not: that model may be a broker template or harness-config default, which
 // ranks below the hub-resolved model.
 func resolveEffectiveModel(envModel string, cfg *api.ScionConfig, hcAliases map[string]string, harnessName string) string {
+	model, _ := resolveEffectiveModelWithLevel(envModel, cfg, hcAliases, nil, harnessName)
+	return model
+}
+
+// resolveEffectiveModelWithLevel resolves the agent's effective model and, when
+// a size alias was resolved, the paired alias thinking level from the same
+// source (on-disk harness-config sidecar when hcAliases resolved it, else the
+// harness's built-in sidecar when DefaultModelAliases resolved it). Concrete
+// model IDs return a nil thinking level.
+func resolveEffectiveModelWithLevel(envModel string, cfg *api.ScionConfig, hcAliases map[string]string, hcLevels map[string]int, harnessName string) (string, *int) {
 	model := envModel
 	if model == "" && cfg != nil {
 		model = cfg.Model
 	}
 	if model == "" || !config.KnownModelAliases[config.NormalizeModelAlias(model)] {
-		return model
+		return model, nil
 	}
 	// Normalize once ("L" -> "large"), so an alias a partial on-disk table
 	// lacks still falls through to the built-in table.
 	model = config.NormalizeModelAlias(model)
 	if len(hcAliases) > 0 {
-		if resolved := config.ResolveModelAlias(model, hcAliases); resolved != model {
-			return resolved
+		if resolved := config.ResolveModelAliasWithLevel(model, hcAliases, hcLevels); resolved.Model != model {
+			return resolved.Model, resolved.ThinkingLevel
 		}
 	}
 	if harnessName != "" {
 		if aliases := harness.DefaultModelAliases(harnessName); len(aliases) > 0 {
-			if resolved := config.ResolveModelAlias(model, aliases); resolved != model {
-				return resolved
+			levels := harness.DefaultModelAliasThinkingLevels(harnessName)
+			if resolved := config.ResolveModelAliasWithLevel(model, aliases, levels); resolved.Model != model {
+				return resolved.Model, resolved.ThinkingLevel
 			}
 		}
 	}
-	return model
+	return model, nil
+}
+
+// fillBrokerThinkingLevelEnv fills SCION_THINKING_LEVEL when the hub did not
+// already supply one: finalScionCfg.ThinkingLevel first, then the broker's
+// alias-resolved thinking level as a floor (ptone/scion#10674). Never
+// overwrites a hub-sent SCION_THINKING_LEVEL.
+func fillBrokerThinkingLevelEnv(env map[string]string, cfg *api.ScionConfig, aliasLevel *int) {
+	if _, ok := env["SCION_THINKING_LEVEL"]; ok {
+		return
+	}
+	if cfg != nil && cfg.ThinkingLevel != nil {
+		env["SCION_THINKING_LEVEL"] = strconv.Itoa(*cfg.ThinkingLevel)
+		return
+	}
+	if aliasLevel != nil {
+		env["SCION_THINKING_LEVEL"] = strconv.Itoa(*aliasLevel)
+	}
 }
 
 // resolveBaseCommandInputs computes the task and non-model command arguments

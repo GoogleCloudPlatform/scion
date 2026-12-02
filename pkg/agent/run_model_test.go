@@ -170,6 +170,74 @@ func TestResolveEffectiveModel(t *testing.T) {
 	}
 }
 
+func TestResolveEffectiveModelWithLevel_AndFillBrokerThinkingLevel(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+
+	t.Run("builtin antigravity alias resolves model and level", func(t *testing.T) {
+		model, lvl := resolveEffectiveModelWithLevel("xl", nil, nil, nil, "antigravity")
+		if model != "gemini-4-neon" {
+			t.Fatalf("model = %q, want gemini-4-neon", model)
+		}
+		if lvl == nil || *lvl != 75 {
+			t.Fatalf("level = %v, want 75", lvl)
+		}
+	})
+
+	t.Run("on-disk aliases without levels do not borrow builtin levels (pairing rule)", func(t *testing.T) {
+		hcAliases := map[string]string{"extra-large": "gemini-4-neon-high"}
+		model, lvl := resolveEffectiveModelWithLevel("xl", nil, hcAliases, nil, "antigravity")
+		if model != "gemini-4-neon-high" {
+			t.Fatalf("model = %q, want gemini-4-neon-high", model)
+		}
+		if lvl != nil {
+			t.Fatalf("level = %d, want nil", *lvl)
+		}
+	})
+
+	t.Run("on-disk aliases paired with on-disk levels", func(t *testing.T) {
+		hcAliases := map[string]string{"extra-large": "custom-neon"}
+		hcLevels := map[string]int{"extra-large": 80}
+		model, lvl := resolveEffectiveModelWithLevel("xl", nil, hcAliases, hcLevels, "antigravity")
+		if model != "custom-neon" {
+			t.Fatalf("model = %q, want custom-neon", model)
+		}
+		if lvl == nil || *lvl != 80 {
+			t.Fatalf("level = %v, want 80", lvl)
+		}
+	})
+
+	t.Run("concrete model returns nil level", func(t *testing.T) {
+		model, lvl := resolveEffectiveModelWithLevel("gemini-4-neon", nil, nil, nil, "antigravity")
+		if model != "gemini-4-neon" || lvl != nil {
+			t.Fatalf("got (%q, %v), want (gemini-4-neon, nil)", model, lvl)
+		}
+	})
+
+	t.Run("fillBrokerThinkingLevelEnv fills when empty", func(t *testing.T) {
+		env := map[string]string{}
+		fillBrokerThinkingLevelEnv(env, nil, intPtr(75))
+		if env["SCION_THINKING_LEVEL"] != "75" {
+			t.Fatalf("SCION_THINKING_LEVEL = %q, want 75", env["SCION_THINKING_LEVEL"])
+		}
+	})
+
+	t.Run("fillBrokerThinkingLevelEnv never overrides hub-sent SCION_THINKING_LEVEL", func(t *testing.T) {
+		env := map[string]string{"SCION_THINKING_LEVEL": "25"}
+		fillBrokerThinkingLevelEnv(env, &api.ScionConfig{ThinkingLevel: intPtr(50)}, intPtr(75))
+		if env["SCION_THINKING_LEVEL"] != "25" {
+			t.Fatalf("SCION_THINKING_LEVEL = %q, want 25 (hub-sent must win)", env["SCION_THINKING_LEVEL"])
+		}
+	})
+
+	t.Run("fillBrokerThinkingLevelEnv keeps finalScionCfg.ThinkingLevel over alias floor", func(t *testing.T) {
+		env := map[string]string{}
+		fillBrokerThinkingLevelEnv(env, &api.ScionConfig{ThinkingLevel: intPtr(50)}, intPtr(75))
+		if env["SCION_THINKING_LEVEL"] != "50" {
+			t.Fatalf("SCION_THINKING_LEVEL = %q, want 50", env["SCION_THINKING_LEVEL"])
+		}
+	})
+}
+
 func TestModelCommandArgs(t *testing.T) {
 	if got := modelCommandArgs("", []string{"--x"}); len(got) != 1 || got[0] != "--x" {
 		t.Errorf("empty model: got %v, want [--x]", got)

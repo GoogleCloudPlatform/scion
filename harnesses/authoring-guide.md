@@ -54,6 +54,7 @@ list|show|upgrade|reset|sync|pull`.
   agent-plugins.yaml # optional — native Agent Plugins support (see Capabilities)
   no-auth-env.yaml   # optional — env added only in no-auth mode (see no_auth)
   usage.yaml         # optional — live usage metering capability (see Usage metering)
+  model-alias-thinking-levels.yaml # optional — canonical 0-100 thinking level per size alias
   home/              # seeded into the agent home at install time
     .bashrc
     .<tool>/...      # native client settings, hook wiring, notify scripts
@@ -64,7 +65,8 @@ list|show|upgrade|reset|sync|pull`.
 ```
 
 At install time, `provision.py`, `scion_harness.py`, `capture_auth.py`,
-`dialect.yaml`, `agent-plugins.yaml`, `no-auth-env.yaml`, `usage.yaml` (plus `schema/`, `examples/`, `tests/fixtures/`) stay at the
+`dialect.yaml`, `agent-plugins.yaml`, `no-auth-env.yaml`, `usage.yaml`,
+`model-alias-thinking-levels.yaml` (plus `schema/`, `examples/`, `tests/fixtures/`) stay at the
 bundle root; everything under `home/` is copied into the harness-config's
 `home/` directory verbatim. `Dockerfile`, `cloudbuild.yaml`, `README.md`,
 `provision_test.py`, `.gitkeep`, and `init-firewall.sh` are not installed.
@@ -523,6 +525,35 @@ usage:
   harness usable. Introducing a new token type therefore requires a
   `schema_version` bump or retirement of older runtimes. Every bundled harness
   must ship a valid `usage.yaml`; CI parses them strictly.
+
+### Per-alias thinking levels (`model-alias-thinking-levels.yaml`)
+
+**Per-alias thinking levels go in `model-alias-thinking-levels.yaml`, not in
+`config.yaml`.** Like `usage.yaml`, `agent-plugins.yaml`, and
+`no-auth-env.yaml`, it sits next to `config.yaml` so older binaries ignore it
+without failing schema validation and updates ship via seeding and
+`scion harness-config upgrade`:
+
+```yaml
+# harnesses/<name>/model-alias-thinking-levels.yaml
+schema_version: 1
+levels:
+  small: 25
+  medium: 50
+  large: 50
+  extra-large: 75
+```
+
+- `schema_version` must be `1`.
+- `levels` maps canonical size aliases (`small`, `medium`, `large`,
+  `extra-large`) to canonical 0–100 thinking levels, which are then mapped
+  through `config.yaml`'s `thinking:` block inside the container.
+- Unknown keys are rejected by the strict parser. An unreadable, invalid, or
+  unsupported-version file logs a warning and leaves the alias levels `nil`
+  without failing the harness-config load.
+- The Hub pairs `model_aliases` and `model-alias-thinking-levels.yaml` from the
+  same bundle; an explicit request `--thinking-level` overrides the alias
+  level, while the alias level overrides project, template, and Hub defaults.
 
 ### Auth
 

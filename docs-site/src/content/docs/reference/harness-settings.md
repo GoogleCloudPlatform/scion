@@ -378,6 +378,35 @@ merges missing top-level keys such as `thinking:` without overwriting your value
 block, the provisioner writes no thinking setting, so the CLI's own default applies. codex logs
 a warning on every start; antigravity and claude log one when a thinking level was requested.
 
+### Per-Alias Thinking Levels (`model-alias-thinking-levels.yaml`)
+
+When a harness distinguishes size aliases by thinking level rather than model ID (for example,
+Antigravity maps both `large` and `extra-large` to `gemini-4-neon`), the bundle declares the
+canonical 0–100 level for each size alias in a sidecar file `model-alias-thinking-levels.yaml`
+next to `config.yaml`:
+
+```yaml
+schema_version: 1
+levels:
+  small: 25
+  medium: 50
+  large: 50
+  extra-large: 75
+```
+
+Like `usage.yaml` and `agent-plugins.yaml`, this lives in a separate bundle file rather than in
+`config.yaml` so older hubs, brokers, and CLIs ignore it instead of failing schema validation.
+Keys must be canonical size aliases (`small`, `medium`, `large`, `extra-large`) and values must be
+integers from 0 to 100. An invalid or unreadable sidecar logs a warning and is ignored without
+failing the harness-config load.
+
+At dispatch, an alias's declared thinking level outranks project, template, and Hub default
+thinking levels, while an explicit request `--thinking-level` still wins (see
+[Settings Precedence](/scion/reference/settings-precedence/#b1-harness-configuration-model-thinking-level-and-scalar-limits)).
+If you customize `model_aliases` in a harness-config bundle, edit or remove its
+`model-alias-thinking-levels.yaml` to match; `scion harness-config upgrade <name>` refreshes the
+bundled sidecar alongside other provisioner-owned files.
+
 ### Readiness (`ready`)
 
 A newly started harness needs a moment before it reads its terminal input. A message sent to the
