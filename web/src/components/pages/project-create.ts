@@ -1751,7 +1751,18 @@ export class ScionPageProjectCreate extends LitElement {
                 : nothing}
               ${isNonGitHubProvider
                 ? isSSHGitRemote(this.gitRemote)
-                  ? nothing
+                  ? projectSshKeyEnabled()
+                    ? nothing
+                    : html`
+                        <div class="ssh-remote-hint" data-testid="scm-ssh-disabled-hint">
+                          <sl-icon name="key"></sl-icon>
+                          <span>
+                            SSH remotes require the project SSH key feature. Use an HTTPS
+                            ${detectedProvider.displayName} remote URL with a
+                            <code>${detectedProvider.defaultTokenEnv}</code> secret instead.
+                          </span>
+                        </div>
+                      `
                   : html`
                       <div class="ssh-remote-hint" data-testid="scm-provider-token-hint">
                         <sl-icon name="key"></sl-icon>

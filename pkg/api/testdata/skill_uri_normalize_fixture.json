@@ -116,6 +116,21 @@
       "canonical": "https://gitlab.com/group/sub/project/-/tree/main/custom/dir"
     },
     {
+      "input": "https://gitlab.com/g/p/-/tree/feat%2Fx/skills/s",
+      "multiProvider": true,
+      "canonical": "https://gitlab.com/g/p/-/tree/feat/x/skills/s"
+    },
+    {
+      "input": "https://gitlab.com/g/p/-/tree/main/a/%2e%2e/c",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://gitlab.com/g/p/-/tree/main/a%2Fb/c",
+      "multiProvider": true,
+      "canonical": "https://gitlab.com/g/p/-/tree/main/a/b/c"
+    },
+    {
       "input": "https://oauth2:tok@gitlab.com/group/project/-/tree/main/skills/my-skill",
       "multiProvider": true,
       "errorClass": "invalid_uri"
@@ -229,6 +244,11 @@
       "input": "https://bitbucket.org/ws/repo/src/main/custom/dir",
       "multiProvider": true,
       "canonical": "https://bitbucket.org/ws/repo/src/main/custom/dir"
+    },
+    {
+      "input": "https://bitbucket.org/ws/repo/src/main/a%2Fb",
+      "multiProvider": true,
+      "canonical": "https://bitbucket.org/ws/repo/src/main/a/b"
     },
     {
       "input": "https://bitbucket.org/ws/repo/src/main/skills/my-skill?foo=bar",

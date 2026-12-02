@@ -88,6 +88,9 @@ func buildSkillURIFixture() skillURIFixture {
 		{"https://gitlab.com/group/sub/project/-/tree/main/skills/my-skill?ref_type=heads", true},
 		{"https://gitlab.com/group/sub/project/-/blob/main/skills/my-skill/SKILL.md?token=GL_TOK", true},
 		{"https://gitlab.com/group/sub/project/-/tree/main/custom/dir", true},
+		{"https://gitlab.com/g/p/-/tree/feat%2Fx/skills/s", true},
+		{"https://gitlab.com/g/p/-/tree/main/a/%2e%2e/c", true},
+		{"https://gitlab.com/g/p/-/tree/main/a%2Fb/c", true},
 		{"https://oauth2:tok@gitlab.com/group/project/-/tree/main/skills/my-skill", true},
 		{"https://gitlab.com:8443/group/project/-/tree/main/skills/my-skill", true},
 		{"https://gitlab.com/group/project/-/tree/main/skills/my-skill#frag", true},
@@ -113,6 +116,7 @@ func buildSkillURIFixture() skillURIFixture {
 		{"https://bitbucket.org/ws/repo/src/main/skills/my-skill", true},
 		{"https://bitbucket.org/ws/repo.git/src/main/skills/my-skill?token=BB_TOK", true},
 		{"https://bitbucket.org/ws/repo/src/main/custom/dir", true},
+		{"https://bitbucket.org/ws/repo/src/main/a%2Fb", true},
 		{"https://bitbucket.org/ws/repo/src/main/skills/my-skill?foo=bar", true},
 		// Multi-provider disabled (flag off)
 		{"gl://group/project/my-skill", false},

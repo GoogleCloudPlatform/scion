@@ -1591,4 +1591,19 @@ describe('injected-skills-panel — multi-provider UI & discovery (experiment on
     expect(el.dialogError).toBeNull();
     expect(el.discoveryError).toBeNull();
   });
+
+  it('submits the trimmed raw URI so the Hub stays authoritative for canonicalization', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const calls: Call[] = [];
+    const el = await createPanel('project', calls);
+    const rawUrl = 'https://gitlab.com/group/sub/project/-/tree/main/skills/my-skill';
+    await openUriDialog(el, `  ${rawUrl}  `);
+
+    await el.handleAddSkill(new Event('submit'));
+    await el.updateComplete;
+
+    const postCalls = calls.filter((c) => c.method === 'POST');
+    expect(postCalls).toHaveLength(1);
+    expect(postCalls[0].body.skillUri).toBe(rawUrl);
+  });
 });

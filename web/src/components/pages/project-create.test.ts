@@ -1550,4 +1550,21 @@ describe('SSH remote hint (git.project_ssh_key)', () => {
     expect(q(el, '[data-testid="ssh-remote-hint"]')).toBeNull();
     expect(q(el, '[data-testid="scm-provider-token-hint"]')).not.toBeNull();
   });
+
+  it('shows SSH-feature guidance for an SSH non-GitHub remote when git.project_ssh_key is off', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, false);
+    const { el } = await createForm({});
+    element = el;
+
+    await setValue(el, '#mode', 'git', 'sl-change');
+    await setValue(el, '#gitRemote', 'git@gitlab.com:grp/repo.git', 'sl-input');
+
+    expect(q(el, '[data-testid="ssh-remote-hint"]')).toBeNull();
+    expect(q(el, '[data-testid="scm-provider-token-hint"]')).toBeNull();
+    expect(q(el, '#githubToken')).toBeNull();
+    const hint = text(q(el, '[data-testid="scm-ssh-disabled-hint"]'));
+    expect(hint).toContain('SSH remotes require the project SSH key feature');
+    expect(hint).toContain('GITLAB_TOKEN');
+  });
 });

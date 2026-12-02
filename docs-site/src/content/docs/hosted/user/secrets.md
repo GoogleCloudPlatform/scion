@@ -756,7 +756,7 @@ When the `scm.multi_provider` experiment is enabled, Scion applies the same defa
 | **Azure DevOps** | `AZURE_DEVOPS_EXT_PAT` | `ADO_*` |
 | **Bitbucket** | `BITBUCKET_TOKEN` | `BB_*` |
 
-In the web dashboard, **Project → Settings → Git access** displays per-provider HTTPS token status (read from secret metadata only, never values) and links directly to the project's **Secrets** tab. **Profile → Access Tokens** similarly lists your user-scoped default keys per provider and links to **Profile → Secrets**.
+In the web dashboard, **Project → Settings → Git access** displays per-provider HTTPS token status (read from secret metadata only, never values) and links directly to the project's **Secrets** tab (for project admins; other members see a read-only view). **Profile → Access Tokens** similarly lists your user-scoped default keys per provider and links to **Profile → Secrets**.
 
 :::note[Bitbucket access token plans]
 For Bitbucket Cloud, **repository** access tokens work on all Bitbucket plans, whereas **workspace** access tokens require Bitbucket Premium.

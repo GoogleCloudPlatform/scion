@@ -85,21 +85,30 @@ function validateScmSkillName(name: string, label: string): void {
   }
 }
 
-function decodePathSegments(rawSegs: string[], label: string): string[] {
-  const out: string[] = [];
-  for (const rawSeg of rawSegs) {
-    let seg: string;
-    try {
-      seg = decodeURIComponent(rawSeg);
-    } catch {
-      throw new Error(`Invalid ${label}: invalid skill path`);
-    }
-    if (!seg || seg === '.' || seg.includes('..') || seg.includes('\0') || /[\\?#/]/.test(seg)) {
-      throw new Error(`Invalid ${label}: invalid skill path`);
-    }
-    out.push(seg);
+function extractDecodedUrlPath(raw: string, label: string): string {
+  const schemeIdx = raw.indexOf('://');
+  if (schemeIdx < 0) {
+    throw new Error(`Invalid ${label}: invalid skill path`);
   }
-  return out;
+  const afterScheme = raw.slice(schemeIdx + 3);
+  const queryOrFragIdx = afterScheme.search(/[?#]/);
+  const withoutQuery = queryOrFragIdx >= 0 ? afterScheme.slice(0, queryOrFragIdx) : afterScheme;
+  const pathStart = withoutQuery.indexOf('/');
+  const rawPathEncoded = pathStart >= 0 ? withoutQuery.slice(pathStart) : '';
+  try {
+    return decodeURIComponent(rawPathEncoded);
+  } catch {
+    throw new Error(`Invalid ${label}: invalid skill path`);
+  }
+}
+
+function validatePathSegments(segs: string[], label: string): string[] {
+  for (const seg of segs) {
+    if (!seg || seg === '.' || seg.includes('..') || seg.includes('\0') || /[\\?#]/.test(seg)) {
+      throw new Error(`Invalid ${label}: invalid skill path`);
+    }
+  }
+  return segs;
 }
 
 /**
@@ -450,17 +459,17 @@ function normalizeSCMWebURL(entry: ScmProviderEntry, u: URL, raw: string): strin
 
   switch (entry.provider) {
     case 'gitlab':
-      return normalizeGitLabURL(u, entry.webHost);
+      return normalizeGitLabURL(u, entry.webHost, raw);
     case 'azuredevops':
       return normalizeADOURL(u, entry.webHost, raw);
     case 'bitbucket':
-      return normalizeBitbucketURL(u, entry.webHost);
+      return normalizeBitbucketURL(u, entry.webHost, raw);
     default:
       throw new Error(`Unsupported SCM provider: ${entry.provider}`);
   }
 }
 
-function normalizeGitLabURL(u: URL, webHost: string): string {
+function normalizeGitLabURL(u: URL, webHost: string, raw: string): string {
   let tokenSuffix = '';
   const rawQuery = u.search.startsWith('?') ? u.search.slice(1) : '';
   if (rawQuery) {
@@ -506,7 +515,8 @@ function normalizeGitLabURL(u: URL, webHost: string): string {
     }
   }
 
-  const trimmed = u.pathname.replace(/^\/+|\/+$/g, '');
+  const decodedPath = extractDecodedUrlPath(raw, 'GitLab URL');
+  const trimmed = decodedPath.replace(/^\/+|\/+$/g, '');
   const parts = trimmed ? trimmed.split('/') : [];
   const dashIdx = parts.indexOf('-');
   if (dashIdx < 2 || dashIdx + 3 >= parts.length) {
@@ -532,7 +542,7 @@ function normalizeGitLabURL(u: URL, webHost: string): string {
     throw new Error('Invalid GitLab URL: invalid ref');
   }
 
-  let pathSegs = decodePathSegments(parts.slice(dashIdx + 3), 'GitLab URL');
+  let pathSegs = validatePathSegments(parts.slice(dashIdx + 3), 'GitLab URL');
   if (keyword === 'tree') {
     // pathSegs is the skill directory path.
   } else if (keyword === 'blob') {
@@ -673,7 +683,7 @@ function normalizeADOURL(u: URL, webHost: string, raw: string): string {
   return out;
 }
 
-function normalizeBitbucketURL(u: URL, webHost: string): string {
+function normalizeBitbucketURL(u: URL, webHost: string, raw: string): string {
   let tokenSuffix = '';
   const rawQuery = u.search.startsWith('?') ? u.search.slice(1) : '';
   if (rawQuery) {
@@ -694,7 +704,8 @@ function normalizeBitbucketURL(u: URL, webHost: string): string {
     tokenSuffix = `?${rawQuery}`;
   }
 
-  const trimmed = u.pathname.replace(/^\/+|\/+$/g, '');
+  const decodedPath = extractDecodedUrlPath(raw, 'Bitbucket URL');
+  const trimmed = decodedPath.replace(/^\/+|\/+$/g, '');
   const parts = trimmed ? trimmed.split('/') : [];
   if (parts.length < 5 || parts[2].toLowerCase() !== 'src') {
     throw new Error(
@@ -719,7 +730,7 @@ function normalizeBitbucketURL(u: URL, webHost: string): string {
     throw new Error('Invalid Bitbucket URL: invalid ref');
   }
 
-  const pathSegs = decodePathSegments(parts.slice(4), 'Bitbucket URL');
+  const pathSegs = validatePathSegments(parts.slice(4), 'Bitbucket URL');
   if (pathSegs.length === 2 && pathSegs[0].toLowerCase() === 'skills') {
     const skillName = pathSegs[1];
     validateScmSkillName(skillName, 'Bitbucket URL');
@@ -1432,14 +1443,16 @@ export class ScionInjectedSkillsPanel extends LitElement {
         this.dialogError = 'Skill URI is required';
         return;
       }
-      // Normalize client-side before sending; the hub is authoritative for edge cases.
+      // Validate client-side for immediate actionable hints (such as the nested
+      // GitLab '//' hint), then submit the trimmed raw input so the Hub's
+      // NormalizeSkillURI remains authoritative for what is stored.
       try {
-        const result = normalizeSkillURIClient(raw);
-        uri = result.canonical;
+        normalizeSkillURIClient(raw);
       } catch (normErr) {
         this.dialogError = normErr instanceof Error ? normErr.message : 'Invalid skill URI';
         return;
       }
+      uri = raw;
     }
 
     this.dialogLoading = true;
@@ -1859,6 +1872,7 @@ export class ScionInjectedSkillsPanel extends LitElement {
                 ><sl-icon
                   class="skill-provider-icon"
                   name=${scmProviderIcon(provider)}
+                  label=${getScmProviderEntry(provider).displayName}
                   title=${getScmProviderEntry(provider).displayName}
                 ></sl-icon
                 >${this.renderMiddleTruncatedUri(row.uri)}</span
