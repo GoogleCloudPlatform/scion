@@ -357,14 +357,7 @@ export class ScionPageAdminSkillRegistries extends LitElement {
         ${this.embedded
           ? html`<p class="embedded-description">
               External sources the hub imports and syncs skills from. Imported skills appear under
-              <a
-                href="/skills"
-                @click=${(e: Event) => {
-                  e.preventDefault();
-                  navigateTo('/skills');
-                }}
-                >Skills</a
-              >.
+              <a href="/skills">Skills</a>.
             </p>`
           : html`<h1>Skill Registries</h1>`}
         <sl-button

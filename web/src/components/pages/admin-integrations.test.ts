@@ -1409,19 +1409,13 @@ describe('scion-page-admin-integrations — tab shell and routing (M2.1)', () =>
       expect(skillsLink!.textContent?.trim()).toBe('Skills');
     });
 
-    // Clicking the embedded Skills link and a registry row dispatch nav-click.
+    // Clicking a row dispatches nav-click to /admin/integrations/skill-registries/:id.
     let navigatedPath: string | null = null;
     const navListener = (e: Event) => {
       navigatedPath = (e as CustomEvent<{ path: string }>).detail?.path ?? null;
     };
     document.addEventListener('nav-click', navListener);
     try {
-      const skillsLink = listEl!.shadowRoot?.querySelector(
-        '.embedded-description a[href="/skills"]'
-      ) as HTMLAnchorElement | null;
-      skillsLink!.click();
-      expect(navigatedPath).toBe('/skills');
-
       const row = listEl!.shadowRoot?.querySelector('tbody tr.clickable') as HTMLElement | null;
       expect(row).not.toBeNull();
       row!.click();
