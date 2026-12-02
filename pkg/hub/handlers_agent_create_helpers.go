@@ -3498,7 +3498,7 @@ func (s *Server) projectHasVerifiedGCPSA(ctx context.Context, projectID string) 
 // existence, as the start still authorizes every item before delivery.
 // Once the agent's own record exists (newProbeOwnerChainCheck), an owner's
 // user-scope row not shared with progeny counts only when the owner material
-// chain rule would deliver it (start_owner_material_chain.go), and an
+// chain rule would deliver it (authz_owner_material_chain.go), and an
 // owner's secret shared with progeny or an ancestor's progeny secret counts
 // only when start delivers it too (ownerChainCheck.allowsSecretRow and
 // sharedChainWithheld). Before the agent is stored (the create-time probe)

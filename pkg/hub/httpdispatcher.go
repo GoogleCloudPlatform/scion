@@ -241,7 +241,7 @@ type HTTPAgentDispatcher struct {
 	// constructors; nil logs every occurrence.
 	withheldWarn *hookRefusalLimiter
 	// ownerChainWarn rate limits the Warn of the owner material chain
-	// rule (start_owner_material_chain.go), per (agent, site, reason). Set
+	// rule (authz_owner_material_chain.go), per (agent, site, reason). Set
 	// by the constructors; nil logs every line.
 	ownerChainWarn *hookRefusalLimiter
 	// storageLayout is the hub's projectfs Layout source for
@@ -3534,7 +3534,7 @@ func (d *HTTPAgentDispatcher) WarnOutrankedBrokerEnvKeys(ctx context.Context) er
 //
 // The owner's user-scope rows not shared with progeny, plain or flagged
 // secret, are held to the owner material chain rule
-// (start_owner_material_chain.go): they are skipped when the agent's
+// (authz_owner_material_chain.go): they are skipped when the agent's
 // recorded chain does not end at their owner.
 func (d *HTTPAgentDispatcher) resolveEnvFromStorage(ctx context.Context, agent *store.Agent) (map[string]string, map[string]bool, error) {
 	result, plain, _, err := d.resolveEnvFromStorageWithSource(ctx, agent)
@@ -3605,7 +3605,7 @@ func (d *HTTPAgentDispatcher) resolveEnvFromStorageWithSource(ctx context.Contex
 	}
 
 	// The owner material chain rule for the owner's rows not shared with
-	// progeny (start_owner_material_chain.go).
+	// progeny (authz_owner_material_chain.go).
 	gate := d.newOwnerMaterialGate(agent)
 	defer gate.flush(ctx, ownerMaterialSiteEnvStorage)
 	for _, filter := range d.envScopesForDispatch(ctx, agent) {

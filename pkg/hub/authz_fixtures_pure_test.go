@@ -14,6 +14,14 @@
 
 //go:build !no_sqlite
 
+// Pure AuthzService test fixtures and helpers split out of
+// authz_sqlite_helpers_test.go (Wave A A3-p0c, design §3.5).
+//
+// This file has no direct *Server, testServer, or hub-owned identity type
+// references. It still reaches testServer indirectly through authzTestSetup
+// (and setupDelegationCeilingTest) and reaches agentIdentityWrapper indirectly
+// through dcAgentIdentity; those indirections are swapped for authz.New(...)
+// and hubtestutil.OpenMigratedTestStore per D5=C at A3-p2 or the move.
 package hub
 
 import (
