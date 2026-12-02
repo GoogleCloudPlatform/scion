@@ -36,14 +36,15 @@ type authzSetterCaller struct {
 }
 
 type authzSetterPolicy struct {
-	declFile string              // sole repo-relative file permitted to declare the setter
-	allowed  []authzSetterCaller // exact non-test call sites permitted to reference it
+	declFile string              // sole repo-relative file permitted to declare the symbol
+	allowed  []authzSetterCaller // exact non-test call/reference sites permitted
 }
 
 // authzInternalSetters maps each security-sensitive AuthzRequest/AuthzService
-// setter or audit-suppressing context setter to its sole declaring file and
-// exact permitted non-test callers across the entire module (including callers
-// via pkg/hub type aliases and nested modules such as extras/*).
+// setter, census dev-local entry point, or audit-suppressing context setter/key
+// to its sole declaring file and exact permitted non-test callers across the
+// entire module (including callers via pkg/hub type aliases and nested modules
+// such as extras/*).
 //
 // Because pkg/hub will alias AuthzService and AuthzRequest after A3-p4, an
 // internal/ package boundary alone does not hide exported methods from
@@ -61,6 +62,12 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/authz_delivery_census.go", fn: "(*AuthzService).LaunchDeliveryCensus"},
 		},
 	},
+	"LaunchDeliveryCensus": {
+		declFile: "pkg/hub/authz_delivery_census.go",
+		allowed: []authzSetterCaller{
+			{file: "hack/delivery-census/main.go", fn: "run"},
+		},
+	},
 	"withDryRunPreview": {
 		declFile: "pkg/hub/authz_decision_audit.go",
 		allowed: []authzSetterCaller{
@@ -70,13 +77,30 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/handlers_trigger_simulate.go", fn: "(dryRunRecordedAuthorityChecker).CheckRecordedAuthority"},
 		},
 	},
+	"dryRunPreviewContextKey": {
+		declFile: "pkg/hub/authz_decision_audit.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_decision_audit.go", fn: "withDryRunPreview"},
+			{file: "pkg/hub/authz_decision_audit.go", fn: "isDryRunPreview"},
+		},
+	},
 }
 
 // TestAuthzInternalSetters_PinnedToCallers enforces that security-sensitive
-// authz setters (WithUserSecretChain, setDevLocalAuthorityForCensus, and
-// withDryRunPreview) are referenced in production code exclusively inside
-// their allow-listed callers, and that no exported dev-local authority setter
-// exists anywhere in the repository.
+// authz setters (WithUserSecretChain, setDevLocalAuthorityForCensus,
+// LaunchDeliveryCensus, withDryRunPreview, and dryRunPreviewContextKey) are
+// referenced in production code exclusively inside their allow-listed callers,
+// and that no exported or general dev-local authority setter exists anywhere in
+// the repository.
+//
+// Residual risk (audit L-1): this guard pins setter/key names only. While
+// AuthzRequest and AuthzService still live in package hub (before A3-p4),
+// direct writes to their unexported fields (AuthzRequest.userSecretChain,
+// AuthzService.devLocalAuthority, clamp cache.adminTier) from inside package
+// hub are not intercepted by this guard; once A3-p4 moves authz into
+// pkg/hub/internal/authz, the Go compiler closes direct field access for every
+// caller outside authz. Server.devLocalAuthority remains unexported in package
+// hub and is written only in Server.New (production) and authz_wiring_test.go.
 func TestAuthzInternalSetters_PinnedToCallers(t *testing.T) {
 	root := findAuthzGuardRepoRoot(t)
 
@@ -123,13 +147,18 @@ func (r AuthzRequest) WithUserSecretChain(c *PrecomputedUserSecretChain) AuthzRe
 func (a *AuthzService) setDevLocalAuthorityForCensus(enabled bool) {}
 `,
 					"pkg/hub/authz_decision_audit.go": `package hub
-func withDryRunPreview(ctx any) any { return ctx }
+type dryRunPreviewContextKey struct{}
+func withDryRunPreview(ctx any) any { return withValue(ctx, dryRunPreviewContextKey{}, true) }
+func isDryRunPreview(ctx any) bool { _ = dryRunPreviewContextKey{}; return false }
 `,
 					"pkg/hub/material_runtime.go": `package hub
 func (s *Server) authorizeRuntimeUserItem() { _ = r.WithUserSecretChain(nil) }
 `,
 					"pkg/hub/authz_delivery_census.go": `package hub
 func (a *AuthzService) LaunchDeliveryCensus() { a.setDevLocalAuthorityForCensus(true) }
+`,
+					"hack/delivery-census/main.go": `package main
+func run() { _, _ = hub.NewAuthzService(nil, nil).LaunchDeliveryCensus(nil, true) }
 `,
 					"pkg/hub/firecore_action.go": `package hub
 func (s *Server) previewFireAction() { _ = withDryRunPreview(nil) }
@@ -188,10 +217,67 @@ func (a *AuthzService) helper() { a.setDevLocalAuthorityForCensus(true) }
 				wantErr: true,
 			},
 			{
+				name: "unauthorized_hub_caller_launch_delivery_census",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func (s *Server) handler() { _, _ = s.GetAuthzService().LaunchDeliveryCensus(nil, true) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_cmd_caller_launch_delivery_census",
+				files: map[string]string{
+					"cmd/scion/forged.go": `package main
+func run() { _, _ = srv.GetAuthzService().LaunchDeliveryCensus(nil, true) }
+`,
+				},
+				wantErr: true,
+			},
+			{
 				name: "unauthorized_second_hub_file_dry_run_preview",
 				files: map[string]string{
 					"pkg/hub/other_handler.go": `package hub
 func (s *Server) handler() { _ = withDryRunPreview(nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_direct_dry_run_preview_context_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+import "context"
+func (s *Server) handler(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dryRunPreviewContextKey{}, true)
+}
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_nested_web_dir_in_cmd",
+				files: map[string]string{
+					"cmd/scion/web/forged.go": `package web
+func forged() { _ = r.WithUserSecretChain(nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_nested_web_dir_in_hub",
+				files: map[string]string{
+					"pkg/hub/web/forged.go": `package web
+func forged() { _ = r.WithUserSecretChain(nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_top_level_web_go_file",
+				files: map[string]string{
+					"web/forged.go": `package web
+func forged() { _ = r.WithUserSecretChain(nil) }
 `,
 				},
 				wantErr: true,
@@ -279,16 +365,26 @@ func scanTreeForAuthzInternalSetters(root string) ([]string, map[string]int, int
 	filesScanned := 0
 
 	// pkgmove:scan-covers ./...
-	// Recursive walk from the repository root skipping only non-Go and testdata
-	// directories (.git, .scion, docs-site, node_modules, testdata, vendor, web),
-	// so every pkg/hub subpackage, cmd/, pkg/, hack/, and extras/ module is scanned.
+	// Recursive walk from the repository root skipping only top-level non-Go
+	// trees (.git, .scion, docs-site, web/node_modules, web/dist, web/public)
+	// and Go/JS fixture/dependency dirs (testdata, vendor, node_modules), so
+	// every Go package — including top-level web/, nested web/ dirs, pkg/hub
+	// subpackages, cmd/, pkg/, hack/, and extras/ modules — is scanned.
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
+			relDir, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				return relErr
+			}
+			switch filepath.ToSlash(relDir) {
+			case ".git", ".scion", "docs-site", "node_modules", "web/node_modules", "web/dist", "web/public":
+				return filepath.SkipDir
+			}
 			switch d.Name() {
-			case ".git", ".scion", "docs-site", "node_modules", "testdata", "vendor", "web":
+			case "testdata", "vendor", "node_modules":
 				return filepath.SkipDir
 			}
 			return nil
@@ -326,36 +422,55 @@ func scanFileForAuthzInternalSetters(filename, displayPath string) ([]string, ma
 
 	for _, decl := range file.Decls {
 		enclosing := ""
-		var declNameIdent *ast.Ident
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name != nil {
-			declNameIdent = fn.Name
-			enclosing = formatAuthzGuardFuncDecl(fn)
+		declIdents := make(map[*ast.Ident]bool)
 
-			// No exported dev-local setter may exist anywhere, and the old
-			// general AuthzService mutator must not return.
-			name := fn.Name.Name
-			if strings.HasPrefix(name, "SetDevLocalAuthority") || strings.HasPrefix(name, "WithDevLocalAuthority") {
-				pos := fset.Position(fn.Name.Pos())
-				violations = append(violations, fmt.Sprintf(
-					"%s:%d: forbidden exported dev-local setter %s declared",
-					displayPath, pos.Line, enclosing,
-				))
-			}
-			if name == "setDevLocalAuthorityEnabled" {
-				pos := fset.Position(fn.Name.Pos())
-				violations = append(violations, fmt.Sprintf(
-					"%s:%d: forbidden production dev-local setter %s declared (use D2 construction-time DevLocalAuthority provider)",
-					displayPath, pos.Line, enclosing,
-				))
-			}
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Name != nil {
+				declIdents[d.Name] = true
+				enclosing = formatAuthzGuardFuncDecl(d)
 
-			// Guarded setter may only be declared in its canonical declFile.
-			if policy, guarded := authzInternalSetters[name]; guarded && displayPath != policy.declFile {
-				pos := fset.Position(fn.Name.Pos())
-				violations = append(violations, fmt.Sprintf(
-					"%s:%d: guarded setter %s declared outside %s",
-					displayPath, pos.Line, name, policy.declFile,
-				))
+				// No exported dev-local setter may exist anywhere, and the old
+				// general AuthzService mutator must not return.
+				name := d.Name.Name
+				if strings.HasPrefix(name, "SetDevLocalAuthority") || strings.HasPrefix(name, "WithDevLocalAuthority") {
+					pos := fset.Position(d.Name.Pos())
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: forbidden exported dev-local setter %s declared",
+						displayPath, pos.Line, enclosing,
+					))
+				}
+				if name == "setDevLocalAuthorityEnabled" {
+					pos := fset.Position(d.Name.Pos())
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: forbidden production dev-local setter %s declared (use D2 construction-time DevLocalAuthority provider)",
+						displayPath, pos.Line, enclosing,
+					))
+				}
+
+				// Guarded setter may only be declared in its canonical declFile.
+				if policy, guarded := authzInternalSetters[name]; guarded && displayPath != policy.declFile {
+					pos := fset.Position(d.Name.Pos())
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: guarded setter %s declared outside %s",
+						displayPath, pos.Line, name, policy.declFile,
+					))
+				}
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok || ts.Name == nil {
+					continue
+				}
+				declIdents[ts.Name] = true
+				if policy, guarded := authzInternalSetters[ts.Name.Name]; guarded && displayPath != policy.declFile {
+					pos := fset.Position(ts.Name.Pos())
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d: guarded type %s declared outside %s",
+						displayPath, pos.Line, ts.Name.Name, policy.declFile,
+					))
+				}
 			}
 		}
 
@@ -372,7 +487,7 @@ func scanFileForAuthzInternalSetters(filename, displayPath string) ([]string, ma
 				seenSelIdents[node.Sel] = true
 				checkAuthzSetterRef(fset, displayPath, enclosing, node.Sel, &violations, observed)
 			case *ast.Ident:
-				if node == declNameIdent || seenSelIdents[node] {
+				if declIdents[node] || seenSelIdents[node] {
 					return true
 				}
 				checkAuthzSetterRef(fset, displayPath, enclosing, node, &violations, observed)
