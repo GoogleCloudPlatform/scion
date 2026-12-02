@@ -2132,7 +2132,7 @@ PROBE_PY
 # missing entry here does not produce a wrong answer - it produces a render
 # failure or a leaf that moves nothing, both of which are counted and reported
 # below.
-_RELAY_PROBE_PRE='--set|relay.enabled=true|--set-string|conduit.existingPeerSecret=probe-peer|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000'
+_RELAY_PROBE_PRE='--set|relay.enabled=true|--set-string|conduit.existingPeerSecret=probe-peer|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000'
 declare -A PROBE_MUTATION=(
   [auth.requireStableSigningKey]='--set|auth.requireStableSigningKey=false'
   [auth.sessionSecret]='--set-string|auth.sessionSecret=probe-other-session-secret'
@@ -2171,12 +2171,13 @@ declare -A PROBE_MUTATION=(
   # They also set an image digest: the relay wiring refuses an image tag older
   # than the minimum hub release for relay TLS, and the default tag is the
   # chart's appVersion.
-  [conduit.internalTls.enabled]='--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.enabled=true'
-  [conduit.internalTls.existingSecret]='--set|conduit.internalTls.enabled=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.existingSecret=probe-relay'
-  [conduit.internalTls.port]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.port=9555'
-  [conduit.internalTls.caSecret]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.caSecret=probe-relay-ca'
-  [conduit.internalTls.caKey]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.caKey=probe-ca.pem'
-  [conduit.internalTls.serverName]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.serverName=probe-relay.example.internal'
+  [conduit.internalTls.enabled]='--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.enabled=true'
+  [conduit.internalTls.existingSecret]='--set|conduit.internalTls.enabled=true|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.existingSecret=probe-relay'
+  [conduit.internalTls.port]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.port=9555'
+  [conduit.internalTls.caSecret]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.caSecret=probe-relay-ca'
+  [conduit.internalTls.caKey]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.caKey=probe-ca.pem'
+  [conduit.internalTls.serverName]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.internalTls.serverName=probe-relay.example.internal'
+  [conduit.internalTls.allowUnverifiedImage]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|conduit.internalTls.allowUnverifiedImage=true'
   # hub.hubClass is an enum ("" or test). hub.testIdentities.enabled=true needs
   # hub.hubClass: test to render at all (the render guard), so it carries it.
   [hub.hubClass]='--set-string|hub.hubClass=test'
@@ -2243,12 +2244,12 @@ declare -A PROBE_MUTATION=(
   [hub.pdb.enabled]='--set|hub.pdb.enabled=true'
   [hub.pdb.minAvailable]='--set|hub.pdb.enabled=true|--set|hub.pdb.minAvailable=2'
   [hub.pdb.maxUnavailable]='--set|hub.pdb.enabled=true|--set|hub.pdb.maxUnavailable=2'
-  [conduit.relayMode]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.existingPeerSecret=probe-peer|--set-string|conduit.relayMode=external'
+  [conduit.relayMode]='--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.existingPeerSecret=probe-peer|--set-string|conduit.relayMode=external'
   [conduit.peerAuth]='--set-string|conduit.peerAuth=hmac'
   [conduit.existingPeerSecret]='--set-string|conduit.existingPeerSecret=probe-peer-secret'
   [conduit.existingPeerSecretKey]='--set-string|conduit.existingPeerSecret=probe-peer-secret|--set-string|conduit.existingPeerSecretKey=OTHER_PEER_KEY'
   [conduit.peerSecret]='--set-string|conduit.peerSecret=probe-conduit-peer-secret-0123456789abcdef'
-  [relay.enabled]='--set-string|conduit.existingPeerSecret=probe-peer|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|relay.enabled=true'
+  [relay.enabled]='--set-string|conduit.existingPeerSecret=probe-peer|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set|relay.enabled=true'
   [relay.replicaCount]="${_RELAY_PROBE_PRE}|--set|relay.replicaCount=3"
   [relay.port]="${_RELAY_PROBE_PRE}|--set|relay.port=8088"
   [relay.publicUrl]="${_RELAY_PROBE_PRE}|--set-string|relay.publicUrl=https://relay.example.com"

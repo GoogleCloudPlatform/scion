@@ -2613,7 +2613,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.hubClass, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.hubClass, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2772,6 +2772,7 @@ subpathRoot; change both together.
 {{- end }}
 {{- if ne (trim (toString ($relayInline.caKey | default "ca.crt"))) "ca.crt" }}{{- $inline = append $inline "conduit.internalTls.caKey" }}{{- end }}
 {{- if trim (toString ($relayInline.serverName | default "")) }}{{- $inline = append $inline "conduit.internalTls.serverName" }}{{- end }}
+{{- if eq (toString ($relayInline.allowUnverifiedImage | default false)) "true" }}{{- $inline = append $inline "conduit.internalTls.allowUnverifiedImage" }}{{- end }}
 {{- $rInline := .Values.relay | default (dict) }}
 {{- $rEnabledStr := toString (ternary "auto" $rInline.enabled (eq (toString $rInline.enabled) "<nil>")) }}
 {{- if ne $rEnabledStr "auto" }}{{- $inline = append $inline "relay.enabled" }}{{- end }}
@@ -4614,6 +4615,7 @@ restart.
 {{- $caKey := trim (toString ($c.caKey | default "ca.crt")) }}
 {{- $serverName := trim (toString ($c.serverName | default "")) }}
 {{- $port := int ($c.port | default 9443) }}
+{{- $allowUnverified := eq (toString ($c.allowUnverifiedImage | default false)) "true" }}
 {{- /*
 enabled is true, false or "auto" (the default). "auto" turns the relay hop on
 when replicaCount is above one: those replicas reach each other's relays, and
@@ -4637,6 +4639,24 @@ operator's own file decides.
 {{- if ne $caKey "ca.crt" }}{{- $inert = append $inert "conduit.internalTls.caKey" }}{{- end }}
 {{- if $serverName }}{{- $inert = append $inert "conduit.internalTls.serverName" }}{{- end }}
 {{- if ne $port 9443 }}{{- $inert = append $inert "conduit.internalTls.port" }}{{- end }}
+{{- if $allowUnverified }}
+{{- $extraListen := "" }}
+{{- $extraDoc := .Values.config.extra | default (dict) }}
+{{- if kindIs "map" $extraDoc }}
+{{- $extraServer := index $extraDoc "server" }}
+{{- if kindIs "map" $extraServer }}
+{{- $extraHub := index $extraServer "hub" }}
+{{- if kindIs "map" $extraHub }}
+{{- $extraConduit := index $extraHub "conduit" }}
+{{- if kindIs "map" $extraConduit }}
+{{- $extraListen = toString (index $extraConduit "internal_listen" | default "") }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $extraNonLoopback := and $extraListen (not (include "scion-hub.isLoopbackListen" $extraListen)) }}
+{{- if not $extraNonLoopback }}{{- $inert = append $inert "conduit.internalTls.allowUnverifiedImage" }}{{- end }}
+{{- end }}
 {{- /* Under "auto" the values may be set ahead of a scale-up, so only an explicit false refuses them. */}}
 {{- if and $inert (eq $mode "false") }}
 {{- fail (printf "%s set while the relay hop is off (conduit.internalTls.enabled is %s, replicaCount is %d). The chart renders no relay listener in that case, so the value would reach nothing. Set conduit.internalTls.enabled: true, or remove it." (join " and " $inert) $mode (int .Values.replicaCount)) }}
@@ -4832,14 +4852,17 @@ older. The tag is image.tag, else .Chart.AppVersion.
 - A semver tag (v1.2.3, 1.2.3-preview.4) is compared by semver precedence.
 - A nightly tag (nightly-YYYYMMDD) is compared by date.
 - Anything else, or an image.digest (which a tag cannot describe), cannot be
-  checked: it is allowed, returns "unverified", and the chart warns in
-  NOTES.txt and annotates the Deployment.
+  checked: it fails the render unless conduit.internalTls.allowUnverifiedImage
+  is true. When explicitly allowed, it returns "unverified", and the chart
+  warns in NOTES.txt and annotates the Deployment.
 */}}
 {{- define "scion-hub.relayTlsImageCheck" -}}
 {{- /* dict: root (the chart context), via ("wiring": conduit.internalTls is on;
 "extra": a non-loopback config.extra internal_listen with the wiring off). The
 via value picks the off-remedy the operator can act on. */}}
 {{- $root := .root }}
+{{- $c := ($root.Values.conduit | default (dict)).internalTls | default (dict) }}
+{{- $allowUnverified := eq (toString ($c.allowUnverifiedImage | default false)) "true" }}
 {{- $off := include "scion-hub.relayOffRemedy" (toString .via) }}
 {{- $min := include "scion-hub.relayTlsMinHub" $root | fromYaml }}
 {{- $tag := trim (toString ($root.Values.image.tag | default $root.Chart.AppVersion)) }}
@@ -4854,9 +4877,9 @@ release at or after Y)"). Both are empty when the version floor is empty.
 {{- $orReleaseParen := "" }}
 {{- if $minVersion }}{{- $orRelease = printf " or a release at or after %s" $minVersion }}{{- $orReleaseParen = printf ", or a release at or after %s" $minVersion }}{{- end }}
 {{- $defaultTag := not (trim (toString ($root.Values.image.tag | default ""))) }}
-{{- $remedy := printf "Use nightly-%s or later%s, set image.digest, or %s." $min.nightly $orRelease $off }}
+{{- $remedy := printf "Use nightly-%s or later%s, set image.digest (with conduit.internalTls.allowUnverifiedImage: true), or %s." $min.nightly $orRelease $off }}
 {{- if $defaultTag }}
-{{- $remedy = printf "image.tag is not set, so the tag is the chart's appVersion (%s), which is older than the floor: set image.tag to nightly-%s or later%s, or set image.digest, or %s." $root.Chart.AppVersion $min.nightly $orRelease $off }}
+{{- $remedy = printf "image.tag is not set, so the tag is the chart's appVersion (%s), which is older than the floor: set image.tag to nightly-%s or later%s, or set image.digest (with conduit.internalTls.allowUnverifiedImage: true), or %s." $root.Chart.AppVersion $min.nightly $orRelease $off }}
 {{- end }}
 {{- /*
 Semantic Versioning 2.0.0, with an optional leading v: numeric identifiers
@@ -4876,13 +4899,16 @@ real image tag is affected.
 {{- $preId := "(0|[1-9][0-9]{0,18}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)" }}
 {{- $semverRe := printf "^v?%s\\.%s\\.%s(-%s(\\.%s)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$" $num $num $num $preId $preId }}
 {{- if $root.Values.image.digest }}
+{{- if not $allowUnverified }}
+{{- fail (printf "the hub image is pinned by image.digest, so the chart cannot confirm it meets the minimum hub release that serves the relay hop with the internal_tls_* settings (nightly-%s or later%s). An older hub ignores them and would serve the hop in plaintext. If you have verified the image yourself, set conduit.internalTls.allowUnverifiedImage: true; otherwise use a verified image.tag (nightly-%s or later%s), or %s." $min.nightly $orReleaseParen $min.nightly $orRelease $off) }}
+{{- end }}
 {{- print "unverified" }}
 {{- else if and (regexMatch $semverRe $tag) (not $minVersion) }}
 {{- /* With an empty version floor, every version tag fails, and the message names the nightly, never a version floor. */}}
 {{- if $defaultTag }}
-{{- fail (printf "image.tag is not set, so the tag is the chart's appVersion (%s), a version tag, and no versioned hub release serves the relay hop with the internal_tls_* settings yet, so a version tag cannot pass: set image.tag to nightly-%s or later, or set image.digest, or %s." $root.Chart.AppVersion $min.nightly $off) }}
+{{- fail (printf "image.tag is not set, so the tag is the chart's appVersion (%s), a version tag, and no versioned hub release serves the relay hop with the internal_tls_* settings yet, so a version tag cannot pass: set image.tag to nightly-%s or later, or set image.digest (with conduit.internalTls.allowUnverifiedImage: true), or %s." $root.Chart.AppVersion $min.nightly $off) }}
 {{- end }}
-{{- fail (printf "the hub image tag %s is a version tag, and no versioned hub release serves the relay hop with the internal_tls_* settings yet, so a version tag cannot pass: use nightly-%s or later, set image.digest, or %s." (include "scion-hub.diagValue" $tag) $min.nightly $off) }}
+{{- fail (printf "the hub image tag %s is a version tag, and no versioned hub release serves the relay hop with the internal_tls_* settings yet, so a version tag cannot pass: use nightly-%s or later, set image.digest (with conduit.internalTls.allowUnverifiedImage: true), or %s." (include "scion-hub.diagValue" $tag) $min.nightly $off) }}
 {{- else if regexMatch $semverRe $tag }}
 {{- if lt ((semver $tag).Compare (semver $minVersion)) 0 }}
 {{- fail (printf "the hub image tag %s is older than %s, the first hub release that serves the relay hop with the internal_tls_* settings. An older hub ignores them and would serve the hop in plaintext. %s" (include "scion-hub.diagValue" $tag) $minVersion $remedy) }}
@@ -4890,15 +4916,18 @@ real image tag is affected.
 {{- print "ok" }}
 {{- else if regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag }}
 {{- if $minVersion }}
-{{- fail (printf "the hub image tag %s starts like a version but is not a valid semantic version, so the chart cannot compare it with the minimum hub release that serves the relay hop with the internal_tls_* settings (nightly-%s or later%s). Use a valid version tag or an image digest, or %s." (include "scion-hub.diagValue" $tag) $min.nightly $orReleaseParen $off) }}
+{{- fail (printf "the hub image tag %s starts like a version but is not a valid semantic version, so the chart cannot compare it with the minimum hub release that serves the relay hop with the internal_tls_* settings (nightly-%s or later%s). Use a valid version tag or an image digest (with conduit.internalTls.allowUnverifiedImage: true), or %s." (include "scion-hub.diagValue" $tag) $min.nightly $orReleaseParen $off) }}
 {{- end }}
-{{- fail (printf "the hub image tag %s starts like a version but is not a valid semantic version, and no versioned hub release serves the relay hop with the internal_tls_* settings yet. Use nightly-%s or later or an image digest, or %s." (include "scion-hub.diagValue" $tag) $min.nightly $off) }}
+{{- fail (printf "the hub image tag %s starts like a version but is not a valid semantic version, and no versioned hub release serves the relay hop with the internal_tls_* settings yet. Use nightly-%s or later or an image digest (with conduit.internalTls.allowUnverifiedImage: true), or %s." (include "scion-hub.diagValue" $tag) $min.nightly $off) }}
 {{- else if regexMatch "^nightly-[0-9]{8}$" $tag }}
 {{- if lt (trimPrefix "nightly-" $tag) (toString $min.nightly) }}
 {{- fail (printf "the hub image tag %s is older than nightly-%s, the first nightly that serves the relay hop with the internal_tls_* settings. An older hub ignores them and would serve the hop in plaintext. %s" (include "scion-hub.diagValue" $tag) $min.nightly $remedy) }}
 {{- end }}
 {{- print "ok" }}
 {{- else }}
+{{- if not $allowUnverified }}
+{{- fail (printf "the hub image tag %s is not a semantic version or nightly-YYYYMMDD tag, so the chart cannot confirm it meets the minimum hub release that serves the relay hop with the internal_tls_* settings (nightly-%s or later%s). An older hub ignores them and would serve the hop in plaintext. If you have verified the image yourself, set conduit.internalTls.allowUnverifiedImage: true; otherwise use a verified image.tag (nightly-%s or later%s), or %s." (include "scion-hub.diagValue" $tag) $min.nightly $orReleaseParen $min.nightly $orRelease $off) }}
+{{- end }}
 {{- print "unverified" }}
 {{- end }}
 {{- end }}

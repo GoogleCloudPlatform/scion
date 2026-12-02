@@ -694,7 +694,8 @@
             "existingSecret": {"type": "string", "description": "kubernetes.io/tls Secret with tls.crt and tls.key. Required when enabled."},
             "caSecret": {"type": "string", "description": "Secret holding the CA bundle. Empty means existingSecret."},
             "caKey": {"type": "string", "description": "Key of the CA bundle in caSecret."},
-            "serverName": {"type": "string", "description": "Name verified in peer certificates. Empty means <fullname>-relay.<namespace>.svc."}
+            "serverName": {"type": "string", "description": "Name verified in peer certificates. Empty means <fullname>-relay.<namespace>.svc."},
+            "allowUnverifiedImage": {"type": "boolean", "description": "Explicitly allow rendering with an unverifiable hub image (image.digest or a non-version tag) when relay TLS is on or config.extra sets a non-loopback internal_listen. Default false (refused at render)."}
           }
         }
       }

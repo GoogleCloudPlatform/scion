@@ -820,7 +820,8 @@ workspaceStorage:
 # the internal_tls_* settings, since an older hub would serve the hop in
 # plaintext. The image tag is image.tag, else the chart's appVersion. A
 # digest, or a tag that is not a version (for example latest), cannot be
-# checked: it is allowed, NOTES.txt warns, and the Deployment is annotated
+# checked and is refused unless conduit.internalTls.allowUnverifiedImage is
+# true; when allowed, NOTES.txt warns and the Deployment is annotated
 # scion.io/relay-tls-image-check: unverified. Refused together with
 # config.existingSecret, where your own settings file carries these keys.
 conduit:
@@ -885,6 +886,13 @@ conduit:
     # dialled, so one certificate serves every replica. Empty means
     # <fullname>-relay.<namespace>.svc.
     serverName: ""
+
+    # Explicit acknowledgement to render with an unverifiable hub image
+    # (image.digest or a non-version tag such as latest) when relay TLS is on
+    # or config.extra sets a non-loopback internal_listen. The chart cannot
+    # confirm that such an image honours internal_tls_*; an older hub would
+    # serve the relay hop in plaintext. Does not bypass known-old version tags.
+    allowUnverifiedImage: false
 
 # Where the hub keeps the secrets users and agents store through it, rendered
 # as server.secrets in settings.yaml (V1SecretsConfig,
