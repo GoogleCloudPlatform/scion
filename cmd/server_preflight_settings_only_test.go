@@ -32,6 +32,22 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/preflight"
 )
 
+// runPreflightForTest is the one way a cmd test runs the preflight: it
+// isolates the process-wide no-write switch (internal/writesonread) first,
+// so the switch the run sets is off again when the test ends. Tests that
+// call it must not run in parallel.
+func runPreflightForTest(t *testing.T, o preflightOptions) (stdout, stderr string, err error) {
+	t.Helper()
+	writesonread.IsolateForTest(t)
+	var out, errOut bytes.Buffer
+	o.stdout, o.stderr = &out, &errOut
+	if o.format == "" {
+		o.format = "json"
+	}
+	err = runServerPreflight(context.Background(), o)
+	return out.String(), errOut.String(), err
+}
+
 func TestServerPreflight_SettingsOnly_NoDatabase(t *testing.T) {
 	oldOverlay := config.GetGlobalSettingsOverlay()
 	t.Cleanup(func() { config.SetGlobalSettingsOverlay(oldOverlay) })
@@ -60,18 +76,15 @@ func TestServerPreflight_SettingsOnly_NoDatabase(t *testing.T) {
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(settingsYAML), 0o600))
 
-		writesonread.IsolateForTest(t)
-		var out, errOut bytes.Buffer
-		err := runServerPreflight(context.Background(), preflightOptions{
+		stdout, stderr, err := runPreflightForTest(t, preflightOptions{
 			settingsOnly: true,
 			configPath:   dir,
 			format:       "json",
-			stdout:       &out,
-			stderr:       &errOut,
 		})
-		require.NoError(t, err, "stderr: %s", errOut.String())
+		require.NoError(t, err, "stderr: %s", stderr)
+		assert.True(t, writesonread.Disabled(), "settings-only preflight must keep writes-on-read disabled")
 		var rep preflight.Report
-		require.NoError(t, json.Unmarshal(out.Bytes(), &rep), "stdout: %s", out.String())
+		require.NoError(t, json.Unmarshal([]byte(stdout), &rep), "stdout: %s", stdout)
 		return rep
 	}
 
