@@ -586,7 +586,7 @@ func delegatorLive(ctx context.Context, tx store.Store, delegatorType, delegator
 		if err != nil {
 			return false, err
 		}
-		return u.Status == store.UserStatusActive, nil
+		return userAccountActive(u), nil
 	case store.DelegationPrincipalAgent:
 		a, err := tx.GetAgent(ctx, delegatorID)
 		if errors.Is(err, store.ErrNotFound) {

@@ -3010,7 +3010,7 @@ func (s *Server) brokerProviderHasOwnerConsent(ctx context.Context, broker *stor
 		return true
 	}
 	linker, err := s.store.GetUser(ctx, provider.LinkedBy)
-	if err != nil || linker == nil || linker.Status != store.UserStatusActive {
+	if err != nil || !userAccountActive(linker) {
 		return false
 	}
 	return s.authzService.IsSystemAdmin(ctx, provider.LinkedBy)

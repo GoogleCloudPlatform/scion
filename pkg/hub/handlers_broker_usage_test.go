@@ -193,6 +193,9 @@ func TestBrokerProviderHasOwnerConsent(t *testing.T) {
 	suspended := newSuperAdminUser(t, s, "consent-suspended-admin")
 	suspended.Status = store.UserStatusSuspended
 	require.NoError(t, s.UpdateUser(ctx, suspended))
+	invited := newSuperAdminUser(t, s, "consent-invited-admin")
+	invited.Status = store.UserStatusInvited
+	require.NoError(t, s.UpdateUser(ctx, invited))
 
 	cases := []struct {
 		name     string
@@ -204,6 +207,7 @@ func TestBrokerProviderHasOwnerConsent(t *testing.T) {
 		{"linked by auto-provide", ownerID, strPtr(autoProvideLinkedBy), true},
 		{"linked by a super-admin", ownerID, strPtr(admin.ID), true},
 		{"linked by a suspended super-admin", ownerID, strPtr(suspended.ID), false},
+		{"linked by an invited super-admin", ownerID, strPtr(invited.ID), false},
 		{"linked by an unknown user", ownerID, strPtr(tid("consent-unknown-user")), false},
 		{"ownerless broker, empty linkedBy", "", strPtr(""), true},
 		{"ownerless broker, placeholder linkedBy", "", strPtr("agent-create"), true},

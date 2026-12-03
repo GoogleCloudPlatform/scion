@@ -93,7 +93,7 @@ func (s *Server) handleAgentHoldLift(w http.ResponseWriter, r *http.Request, age
 				}
 				return fmt.Errorf("root user lookup: %w", err)
 			}
-			if u == nil || u.Status != store.UserStatusActive {
+			if !userAccountActive(u) {
 				return errHoldLiftRootNotAdmitted
 			}
 			admitted, err := s.userAdmittedToProjectOn(ctx, tx, u, agent.ProjectID, nil)
