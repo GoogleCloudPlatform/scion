@@ -118,8 +118,9 @@ type SecretRequestPromptInput struct {
 
 // CreatedSecretRequest is one row inserted by CreateSecretRequestPrompt.
 type CreatedSecretRequest struct {
-	Row      *SecretRequest
-	Replaced *SecretRequest // non-nil when an earlier pending/terminal row was linked
+	Row             *SecretRequest
+	Replaced        *SecretRequest // non-nil when an earlier pending/terminal row was linked
+	ReplacedExpired bool           // true when this call transitioned Replaced from pending to expired
 }
 
 // SecretRequestPromptResult is the result of CreateSecretRequestPrompt.

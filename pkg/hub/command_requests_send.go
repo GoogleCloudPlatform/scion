@@ -424,6 +424,25 @@ func (s *Server) emitCommandRequestSendAudit(ctx context.Context, res *store.Com
 			},
 			Timestamp: row.CreatedAt,
 		})
+	} else if res.Replaced != nil && res.ReplacedExpired && res.Replaced.Status == store.CommandRequestStatusExpired {
+		old := res.Replaced
+		s.emitMessageActionEvent(ctx, &MessageActionEvent{
+			Kind:      msgaction.KindCommandRequest,
+			EventType: MessageActionEventExpired,
+			RowID:     old.ID,
+			MessageID: old.MessageID,
+			ProjectID: old.ProjectID,
+			AgentID:   old.AgentID,
+			AgentName: old.AgentName,
+			Key:       old.Key,
+			Version:   old.Version,
+			ActorKind: MessageActionActorHub,
+			Details: map[string]string{
+				"command_sha256":   old.CommandSHA256,
+				"approver_user_id": old.ApproverUserID,
+			},
+			Timestamp: row.CreatedAt,
+		})
 	}
 }
 

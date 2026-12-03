@@ -347,9 +347,10 @@ func (c *CompositeStore) createCommandRequestPromptTx(ctx context.Context, in *s
 	in.Message.Type = msg.Type
 	in.Message.Msg = msg.Msg
 	return &store.CommandRequestPromptResult{
-		Message:  &msg,
-		Request:  entCommandRequestToStore(inserted),
-		Replaced: replacedRow,
+		Message:         &msg,
+		Request:         entCommandRequestToStore(inserted),
+		Replaced:        replacedRow,
+		ReplacedExpired: headExpiredUnswept,
 	}, nil
 }
 

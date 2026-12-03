@@ -1366,3 +1366,117 @@ func TestSecretRequests_SweeperDoesNotResurrectExpiredStaleClaim(t *testing.T) {
 	require.Equal(t, 0, evCounts[msgaction.EventClaimRecovered], "must not emit claim_recovered for expired row")
 	require.Equal(t, 1, evCounts[MessageActionEventExpired], "must emit expired audit event")
 }
+
+// TestSecretRequests_RepostAfterExpiredUnsweptEmitsExpiredAudit verifies R2:
+// reposting a key whose prior version is expired-but-unswept atomically expires
+// v1 and emits exactly one hub-actor expired audit event (and no replaced event),
+// while reposting after an already-swept expired v1 does not emit a duplicate
+// expired audit event.
+func TestSecretRequests_RepostAfterExpiredUnsweptEmitsExpiredAudit(t *testing.T) {
+	f := newSecretRequestsFixture(t, true)
+	ctx := context.Background()
+
+	// 1. Expired-but-unswept v1 -> repost v2 must emit exactly one expired event for v1.
+	pastNow := time.Now().UTC().Add(-(msgaction.SecretRequestTTL + time.Hour)).Truncate(time.Microsecond)
+	v1Prompt, err := f.store.CreateSecretRequestPrompt(ctx, &store.SecretRequestPromptInput{
+		Message: &store.Message{
+			ID:          api.NewUUID(),
+			ProjectID:   f.project.ID,
+			Sender:      "agent:" + f.agent.Slug,
+			SenderID:    f.agent.ID,
+			Recipient:   "user:" + f.alice.Email,
+			RecipientID: f.alice.ID,
+		},
+		AgentID:   f.agent.ID,
+		AgentName: f.agent.Name,
+		Requests: []messages.SecretRequest{
+			{Key: "REPOST_EXPIRED_UNSWEPT", KeyNorm: "REPOST_EXPIRED_UNSWEPT", SecretType: store.SecretTypeEnvironment, Target: "REPOST_TARGET"},
+		},
+		Now: pastNow,
+	})
+	require.NoError(t, err)
+	require.Len(t, v1Prompt.Requests, 1)
+	v1 := v1Prompt.Requests[0].Row
+
+	f.audit.reset()
+	rrRepost := f.sendSecretRequest(t, "user:"+f.alice.Email, []messages.SecretRequestInput{
+		{Key: "REPOST_EXPIRED_UNSWEPT", Description: "repost after unswept expiry"},
+	}, false)
+	require.Equal(t, http.StatusOK, rrRepost.Code, rrRepost.Body.String())
+
+	var card struct {
+		SecretRequests []SecretRequestSendResult `json:"secret_requests"`
+	}
+	require.NoError(t, json.Unmarshal(rrRepost.Body.Bytes(), &card))
+	require.Len(t, card.SecretRequests, 1)
+	require.Equal(t, 2, card.SecretRequests[0].Version)
+	v2Row, err := f.store.GetSecretRequest(ctx, card.SecretRequests[0].RowID)
+	require.NoError(t, err)
+
+	var expiredEvents, replacedEvents, requestedEvents []*MessageActionEvent
+	for _, ev := range f.audit.snapshot() {
+		switch {
+		case ev.EventType == MessageActionEventExpired && ev.RowID == v1.ID:
+			expiredEvents = append(expiredEvents, ev)
+		case ev.EventType == MessageActionEventReplaced && ev.RowID == v1.ID:
+			replacedEvents = append(replacedEvents, ev)
+		case ev.EventType == MessageActionEventRequested && ev.RowID == v2Row.ID:
+			requestedEvents = append(requestedEvents, ev)
+		}
+	}
+	require.Len(t, expiredEvents, 1, "expected exactly one expired audit event for v1")
+	require.Empty(t, replacedEvents, "must not emit replaced audit event for expired v1")
+	require.Len(t, requestedEvents, 1, "expected requested audit event for v2")
+	require.Equal(t, v1.ID, requestedEvents[0].ReplacesRowID)
+
+	expEv := expiredEvents[0]
+	require.Equal(t, msgaction.KindSecretRequest, expEv.Kind)
+	require.Equal(t, v1.MessageID, expEv.MessageID)
+	require.Equal(t, v1.ProjectID, expEv.ProjectID)
+	require.Equal(t, v1.AgentID, expEv.AgentID)
+	require.Equal(t, v1.Key, expEv.Key)
+	require.Equal(t, 1, expEv.Version)
+	require.Empty(t, expEv.ReplacesRowID)
+	require.Equal(t, MessageActionActorHub, expEv.ActorKind)
+	require.Empty(t, expEv.ActorID)
+	require.Equal(t, store.SecretTypeEnvironment, expEv.Details["secret_type"])
+	require.Equal(t, "REPOST_TARGET", expEv.Details["target"])
+	require.True(t, expEv.Timestamp.Equal(v2Row.CreatedAt), "expired timestamp %v != repost time %v", expEv.Timestamp, v2Row.CreatedAt)
+
+	// 2. Already-swept expired v1 -> repost v2 must NOT emit a duplicate expired event.
+	sweptPrompt, err := f.store.CreateSecretRequestPrompt(ctx, &store.SecretRequestPromptInput{
+		Message: &store.Message{
+			ID:          api.NewUUID(),
+			ProjectID:   f.project.ID,
+			Sender:      "agent:" + f.agent.Slug,
+			SenderID:    f.agent.ID,
+			Recipient:   "user:" + f.alice.Email,
+			RecipientID: f.alice.ID,
+		},
+		AgentID:   f.agent.ID,
+		AgentName: f.agent.Name,
+		Requests: []messages.SecretRequest{
+			{Key: "REPOST_ALREADY_SWEPT", KeyNorm: "REPOST_ALREADY_SWEPT", SecretType: store.SecretTypeEnvironment},
+		},
+		Now: pastNow,
+	})
+	require.NoError(t, err)
+	sweptV1 := sweptPrompt.Requests[0].Row
+
+	expN, _, err := f.srv.sweepSecretRequests(ctx, time.Now().UTC())
+	require.NoError(t, err)
+	require.Equal(t, 1, expN)
+
+	f.audit.reset()
+	rrRepostSwept := f.sendSecretRequest(t, "user:"+f.alice.Email, []messages.SecretRequestInput{
+		{Key: "REPOST_ALREADY_SWEPT", Description: "repost after sweep"},
+	}, false)
+	require.Equal(t, http.StatusOK, rrRepostSwept.Code, rrRepostSwept.Body.String())
+
+	for _, ev := range f.audit.snapshot() {
+		if ev.RowID == sweptV1.ID {
+			require.NotEqual(t, MessageActionEventExpired, ev.EventType, "must not emit duplicate expired event for already-swept v1")
+			require.NotEqual(t, MessageActionEventReplaced, ev.EventType, "must not emit replaced event for already-swept v1")
+		}
+	}
+}

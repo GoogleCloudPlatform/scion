@@ -347,8 +347,9 @@ func (c *CompositeStore) createSecretRequestPromptTx(ctx context.Context, in *st
 		}
 
 		created[i] = store.CreatedSecretRequest{
-			Row:      entSecretRequestToStore(inserted),
-			Replaced: replacedRow,
+			Row:             entSecretRequestToStore(inserted),
+			Replaced:        replacedRow,
+			ReplacedExpired: expiredUnswept[i],
 		}
 	}
 
@@ -1523,11 +1524,20 @@ func (c *CompositeStore) WithdrawAgentSecretRequestsOnDelete(ctx context.Context
 	if now.IsZero() {
 		now = time.Now().UTC().Truncate(time.Microsecond)
 	}
+	// Guard expiry for pending rows only: an in-flight fulfilling claim whose
+	// expires_at passed while the claim is still live must still be withdrawn on
+	// agent delete so FinishSecretRequestFulfill CAS-fails and runs AC7 compensation.
+	activePred := secretrequest.Or(
+		secretrequest.And(
+			secretrequest.StatusEQ(secretrequest.StatusPending),
+			secretrequest.ExpiresAtGT(now),
+		),
+		secretrequest.StatusEQ(secretrequest.StatusFulfilling),
+	)
 	q := c.client.SecretRequest.Query().
 		Where(
 			secretrequest.AgentIDEQ(agentUID),
-			secretrequest.StatusIn(secretrequest.StatusPending, secretrequest.StatusFulfilling),
-			secretrequest.ExpiresAtGT(now),
+			activePred,
 			secretrequest.ReplacedByIDIsNil(),
 		)
 	if c.isPostgres() {
@@ -1547,8 +1557,7 @@ func (c *CompositeStore) WithdrawAgentSecretRequestsOnDelete(ctx context.Context
 	n, err := c.client.SecretRequest.Update().
 		Where(
 			secretrequest.IDIn(ids...),
-			secretrequest.StatusIn(secretrequest.StatusPending, secretrequest.StatusFulfilling),
-			secretrequest.ExpiresAtGT(now),
+			activePred,
 			secretrequest.ReplacedByIDIsNil(),
 		).
 		SetStatus(secretrequest.StatusWithdrawn).

@@ -937,3 +937,74 @@ func TestSecretRequestStore_RecoverStaleClaimAndExpireGuards(t *testing.T) {
 		t.Fatalf("freshRow status = %s, want fulfilling", freshReloaded.Status)
 	}
 }
+
+// TestSecretRequestStore_WithdrawOnDelete_FulfillingPastExpiry verifies AC7 + R1:
+// an in-flight fulfilling claim that was claimed before expires_at and whose
+// agent is hard-deleted just after expires_at (while the claim is still fresh)
+// MUST still be withdrawn on delete so FinishSecretRequestFulfill returns a
+// withdrawn conflict and triggers AC7 compensation.
+func TestSecretRequestStore_WithdrawOnDelete_FulfillingPastExpiry(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	projID := uuid.New().String()
+	agentID := uuid.New().String()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	res, err := cs.CreateSecretRequestPrompt(ctx, makeSecretRequestPromptInput(projID, agentID, false, now,
+		messages.SecretRequest{Key: "INFLIGHT_PAST_EXPIRY", KeyNorm: "INFLIGHT_PAST_EXPIRY", SecretType: "environment"},
+	))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	row := res.Requests[0].Row
+
+	// Claim 1s before expires_at so the claim is fresh (within ClaimTTL) at deleteNow.
+	claimNow := row.ExpiresAt.Add(-time.Second)
+	claimRes, err := cs.ClaimSecretRequestsForFulfill(ctx, &store.ClaimSecretRequestsInput{
+		MessageID:      row.MessageID,
+		RowIDs:         []string{row.ID},
+		UserID:         "user-claimer",
+		UserName:       "Claimer Name",
+		UserEmail:      "claimer@example.com",
+		Surface:        store.SecretRequestSurfaceNative,
+		IdempotencyKey: "idem-r1-claim",
+		Now:            claimNow,
+	})
+	if err != nil || len(claimRes.Claimed) != 1 {
+		t.Fatalf("claim: err=%v res=%+v", err, claimRes)
+	}
+
+	// Hard-delete 5s after expires_at (still within 2-min ClaimTTL).
+	deleteNow := row.ExpiresAt.Add(5 * time.Second)
+	withdrawn, err := cs.WithdrawAgentSecretRequestsOnDelete(ctx, agentID, deleteNow)
+	if err != nil {
+		t.Fatalf("WithdrawAgentSecretRequestsOnDelete: %v", err)
+	}
+	if len(withdrawn) != 1 || withdrawn[0].ID != row.ID {
+		t.Fatalf("withdrawn = %+v, want [%s]", withdrawn, row.ID)
+	}
+	if withdrawn[0].Status != store.SecretRequestStatusWithdrawn ||
+		withdrawn[0].WithdrawnBy != store.SecretRequestWithdrawnByHub ||
+		withdrawn[0].ClaimedAt != nil ||
+		withdrawn[0].ResolvedByUserID != "" {
+		t.Fatalf("unexpected withdrawn row: %+v", withdrawn[0])
+	}
+
+	// FinishSecretRequestFulfill must CAS-fail with a withdrawn/hub conflict.
+	finishRes, err := cs.FinishSecretRequestFulfill(ctx, &store.FinishSecretRequestFulfillInput{
+		MessageID:      row.MessageID,
+		RowIDs:         []string{row.ID},
+		UserID:         "user-claimer",
+		ClaimedAt:      claimRes.ClaimedAt,
+		SecretVersions: map[string]int{row.ID: 1},
+		Now:            deleteNow.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatalf("FinishSecretRequestFulfill: %v", err)
+	}
+	if finishRes.Conflict == nil ||
+		finishRes.Conflict.Status != store.SecretRequestStatusWithdrawn ||
+		finishRes.Conflict.WithdrawnBy != store.SecretRequestWithdrawnByHub {
+		t.Fatalf("FinishSecretRequestFulfill = %+v, want withdrawn/hub conflict", finishRes)
+	}
+}
