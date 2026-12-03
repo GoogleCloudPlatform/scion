@@ -16,10 +16,10 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
-## Fixed: Trigger fire reclaim and closed `exec` fire reporting
+## Trigger fires: pre-delivery reclaim (experimental) and accurate closed `exec` fire reporting
 
-- **Pre-delivery reclaim for stranded offline-retry trigger fires (`hub.trigger_fire_reclaim`, alpha, off by default):** When enabled alongside `hub.triggers`, offline-retry trigger fires whose lease expires while stranded in `firing` (for example after a Hub crash) are reclaimed back to `waiting` if no delivery had started (or transitioned to `expired` if their offline-queue TTL has elapsed) without risking duplicate deliveries. Enable only after every Hub replica runs a release carrying this change, and disable before downgrading any Hub replica. With the experiment off, behaviour is unchanged. See [Experiments](/scion/reference/experiments/#server-experiments-with-notes).
-- **Accurate metrics and audit for closed or finished `exec` trigger fires (unconditional):** Trigger `exec` fires that were already closed or finished before dispatch are no longer reported as `fired` in metrics or audit records.
+- **Pre-delivery reclaim for stranded offline-queue trigger fires (`hub.trigger_fire_reclaim`, alpha, off by default):** When enabled alongside `hub.triggers`, fires queued with `--offline queue` whose delivery attempt was interrupted (for example by a Hub crash) are returned to the offline queue to be retried when no delivery had started (such fires whose `--queue-ttl` has already elapsed become `expired` instead of `failed`). Fires whose delivery had already started are not reclaimed and are marked `failed`, avoiding duplicate deliveries. Reclaim runs in the hourly trigger maintenance pass, so a stranded fire may wait up to about an hour; the Hub reads the flag on each pass, so no restart is needed. Enable only after every Hub replica runs a release that supports `hub.trigger_fire_reclaim`, and disable it before downgrading any Hub replica. With the experiment off, behaviour is unchanged. See [Experiments](/scion/reference/experiments/#server-experiments-with-notes).
+- **Accurate metrics and audit for closed or finished `exec` trigger fires (not gated by `hub.trigger_fire_reclaim`):** Trigger `exec` fires that were already closed or finished before dispatch are no longer reported as `fired` in metrics or audit records.
 
 ## Custom system roles contained to the global catalog
 
