@@ -75,7 +75,7 @@ describe('admin server config Artifacts panel', () => {
     const el = document.createElement('scion-page-admin-server-config') as ConfigHost;
     document.body.appendChild(el);
     el.loading = false;
-    el.activeTab = 'hub-server';
+    el.activeTab = 'data';
     el.settingsTier = settingsTier;
     el.populateForm({
       settings_tier: settingsTier,
@@ -207,5 +207,6 @@ describe('admin server config Artifacts panel', () => {
 
     const blockedBanner = el.shadowRoot!.querySelector('.artifacts-blocked');
     expect(blockedBanner).not.toBeNull();
+    expect(blockedBanner!.textContent).toContain('Data & Storage');
   });
 });

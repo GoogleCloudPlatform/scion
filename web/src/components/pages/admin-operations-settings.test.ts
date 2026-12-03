@@ -284,23 +284,23 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
 
     const expectedConfigurationSections = [
       'general.core',
+      'hub.api_server',
+      'hub.message_broker',
+      'hub.native_chat',
       'general.agent_defaults',
       'general.agent_limits',
       'general.project_defaults',
       'general.quotas',
-      'hub.api_server',
-      'hub.uploads',
-      'hub.artifacts',
-      'hub.native_chat',
-      'hub.message_broker',
       'broker.config',
       'broker.instances',
-      'data.database',
-      'data.storage',
-      'data.secrets',
       'runtimes_profiles.runtimes',
       'runtimes_profiles.profiles',
       'runtimes_profiles.harness_configs',
+      'data.database',
+      'data.storage',
+      'data.secrets',
+      'hub.uploads',
+      'hub.artifacts',
     ];
     const expectedAccessSections = [
       'auth.access',
@@ -330,6 +330,51 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
     expect(idsForScope('configuration')).toEqual(expectedConfigurationSections);
     expect(idsForScope('access')).toEqual(expectedAccessSections);
     expect(idsForScope('operations')).toEqual(expectedOperationsSections);
+  });
+
+  it('regroups Server Config into the exact five P4 tabs and section assignments', () => {
+    const configTabs = SERVER_CONFIG_LAYOUT.configuration.map((tab) => ({
+      id: tab.id,
+      label: tab.label,
+      sections: tab.sections.map((s) => s.id),
+    }));
+
+    expect(configTabs).toEqual([
+      {
+        id: 'general',
+        label: 'General',
+        sections: ['general.core', 'hub.api_server', 'hub.message_broker', 'hub.native_chat'],
+      },
+      {
+        id: 'agent-defaults',
+        label: 'Agent Defaults',
+        sections: [
+          'general.agent_defaults',
+          'general.agent_limits',
+          'general.project_defaults',
+          'general.quotas',
+        ],
+      },
+      {
+        id: 'broker',
+        label: 'Runtime Broker',
+        sections: ['broker.config', 'broker.instances'],
+      },
+      {
+        id: 'runtimes-profiles',
+        label: 'Runtimes & Profiles',
+        sections: [
+          'runtimes_profiles.runtimes',
+          'runtimes_profiles.profiles',
+          'runtimes_profiles.harness_configs',
+        ],
+      },
+      {
+        id: 'data',
+        label: 'Data & Storage',
+        sections: ['data.database', 'data.storage', 'data.secrets', 'hub.uploads', 'hub.artifacts'],
+      },
+    ]);
   });
 
   it('registers Operations Settings permissions in NAV_PERMISSION_MAP and ROUTE_PERMISSION_MAP', () => {
@@ -698,6 +743,51 @@ describe('scion-page-admin-operations-settings', () => {
     expect(el.shadowRoot!.querySelector('scion-admin-chat-retention')).toBeNull();
     expect(el.shadowRoot!.querySelector('scion-admin-decision-retention')).toBeNull();
     expect(el.shadowRoot!.querySelector('.version-line')).toBeNull();
+  });
+
+  it('renders Server Config with the exact five P4 tabs, regrouped sections, and no version block', async () => {
+    const el = await mountServerConfig();
+    const root = el.shadowRoot!;
+    const outerTabGroup = root.querySelector('sl-tab-group')!;
+    const topTabs = Array.from(outerTabGroup.querySelectorAll(':scope > sl-tab[slot="nav"]')).map(
+      (t) => ({
+        panel: t.getAttribute('panel'),
+        label: t.textContent?.trim(),
+      })
+    );
+
+    expect(topTabs).toEqual([
+      { panel: 'general', label: 'General' },
+      { panel: 'agent-defaults', label: 'Agent Defaults' },
+      { panel: 'broker', label: 'Runtime Broker' },
+      { panel: 'runtimes-profiles', label: 'Runtimes & Profiles' },
+      { panel: 'data', label: 'Data & Storage' },
+    ]);
+
+    expect(root.querySelector('sl-tab[panel="hub-server"]')).toBeNull();
+    expect(root.querySelector('.version-line')).toBeNull();
+    expect(root.querySelector('.version-info')).toBeNull();
+
+    const generalPanel = root.querySelector('sl-tab-panel[name="general"]')!;
+    const generalHeadings = Array.from(generalPanel.querySelectorAll('.section-title')).map((h) =>
+      h.textContent?.trim()
+    );
+    expect(generalHeadings).toEqual(['General', 'Hub API Server', 'Message Broker', 'Native Chat']);
+
+    const agentDefaultsPanel = root.querySelector('sl-tab-panel[name="agent-defaults"]')!;
+    const agentDefaultsText = agentDefaultsPanel.textContent ?? '';
+    expect(agentDefaultsText).toContain('Agent Defaults');
+    expect(agentDefaultsText).toContain('Project Default Settings');
+    expect(agentDefaultsText).toContain('Quotas');
+    expect(agentDefaultsPanel.querySelector('a[href="/admin/quotas"]')).not.toBeNull();
+
+    const dataPanel = root.querySelector('sl-tab-panel[name="data"]')!;
+    const dataText = dataPanel.textContent ?? '';
+    expect(dataText).toContain('Database');
+    expect(dataText).toContain('Storage');
+    expect(dataText).toContain('Secrets Backend');
+    expect(dataText).toContain('Uploads');
+    expect(dataText).toContain('Artifacts');
   });
 
   it('O1: returns 409 without overwriting when Server Config saves telemetry.enabled and Operations Settings saves telemetry.cloud.endpoint at the old revision', async () => {

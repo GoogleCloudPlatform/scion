@@ -329,9 +329,9 @@ describe('Server Config env badges and Agent Defaults tabs', () => {
     const el = await createPage(makeConfig());
     const outer = shadow(el).querySelector('sl-tab-group')!;
     outer.dispatchEvent(
-      new CustomEvent('sl-tab-show', { detail: { name: 'hub-server' }, bubbles: true })
+      new CustomEvent('sl-tab-show', { detail: { name: 'agent-defaults' }, bubbles: true })
     );
     await el.updateComplete;
-    expect((el as unknown as { activeTab: string }).activeTab).toBe('hub-server');
+    expect((el as unknown as { activeTab: string }).activeTab).toBe('agent-defaults');
   });
 });
