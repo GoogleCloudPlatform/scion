@@ -373,7 +373,7 @@ func (s *Shipper) Rebaseline(ctx context.Context, reason string) (*RebaselineRes
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	lock, err := acquireStateLock(ctx, s.cfg.HomeDir, s.cfg.LockTimeout)
+	lock, err := acquireStateLockOpts(ctx, s.cfg.HomeDir, s.cfg.LockTimeout, !s.noCreate())
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +384,9 @@ func (s *Shipper) Rebaseline(ctx context.Context, reason string) (*RebaselineRes
 		return nil, err
 	}
 	if !exists || st == nil {
+		if s.noCreate() {
+			return nil, ErrNoState
+		}
 		st = &State{
 			Version:   StateVersion,
 			Harness:   s.spec.Name,
@@ -401,7 +404,14 @@ func (s *Shipper) rebaselineLocked(ctx context.Context, st *State, reason string
 	if err != nil {
 		return nil, fmt.Errorf("resolve home directory %s: %w", s.cfg.HomeDir, err)
 	}
-	disc, err := Discover(resolvedHome, s.spec)
+	var disc *DiscoveryResult
+	if s.cfg.HarvestMode {
+		// HarvestMode never walks the untrusted container home; rebaseline only
+		// already-tracked harvestable artifacts from state.json.
+		disc, err = s.discoverTrackedForHarvestLocked(ctx, st)
+	} else {
+		disc, err = Discover(resolvedHome, s.spec)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -597,14 +607,19 @@ func (s *Shipper) rebaselineLocked(ctx context.Context, st *State, reason string
 	}
 
 	// Clear any pending segments on tracked artifacts not seen in this scan.
-	for path, entry := range st.Artifacts {
-		if _, seen := discoveredSet[path]; !seen && entry != nil && entry.Pending != nil {
-			entry.Pending = nil
-			entry.UpdatedAt = &now
+	// Skipped in HarvestMode because unseen tracked entries were intentionally
+	// excluded (e.g. export, in-progress snapshot, SnapshotGap) and must not be
+	// mutated by broker harvest.
+	if !s.cfg.HarvestMode {
+		for path, entry := range st.Artifacts {
+			if _, seen := discoveredSet[path]; !seen && entry != nil && entry.Pending != nil {
+				entry.Pending = nil
+				entry.UpdatedAt = &now
+			}
 		}
 	}
 
-	if err := SaveState(s.cfg.HomeDir, st); err != nil {
+	if err := s.saveState(st); err != nil {
 		return nil, err
 	}
 	return &RebaselineResult{
@@ -613,6 +628,56 @@ func (s *Shipper) rebaselineLocked(ctx context.Context, st *State, reason string
 		RefusedPaths:     disc.Refused,
 		SkippedPaths:     skipped,
 	}, nil
+}
+
+// discoverTrackedForHarvestLocked builds a DiscoveryResult solely from already-tracked
+// entries in st.Artifacts without walking the untrusted container home directory.
+// Used in HarvestMode by both RunRound and rebaselineLocked.
+func (s *Shipper) discoverTrackedForHarvestLocked(ctx context.Context, st *State) (*DiscoveryResult, error) {
+	disc := &DiscoveryResult{}
+	for rel, entry := range st.Artifacts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if entry == nil || entry.NeedsBaseline || entry.SnapshotGap != "" {
+			continue
+		}
+		if entry.ArtifactKind == ArtifactKindExport {
+			continue
+		}
+		if entry.ArtifactKind == ArtifactKindSnapshot && (entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
+			continue
+		}
+		kind, verr := ValidateNativeRelativePath(rel, s.spec)
+		if verr != nil {
+			disc.Refused = append(disc.Refused, RefusedPath{
+				NativeRelativePath: rel,
+				Reason:             verr.Error(),
+			})
+			continue
+		}
+		// Broker harvest mode ships tracked jsonl_append artifacts and
+		// tracked, non-gapped, non-in-progress snapshot artifacts (via
+		// raw_copy_tar); export artifacts are never executed or shipped.
+		if kind == ArtifactKindExport {
+			continue
+		}
+		if kind == ArtifactKindSnapshot && (entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
+			continue
+		}
+		disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{
+			NativeRelativePath: rel,
+			Kind:               kind,
+			SessionID:          extractSessionID(s.spec.Name, rel),
+		})
+	}
+	sort.Slice(disc.Artifacts, func(i, j int) bool {
+		return disc.Artifacts[i].NativeRelativePath < disc.Artifacts[j].NativeRelativePath
+	})
+	sort.Slice(disc.Refused, func(i, j int) bool {
+		return disc.Refused[i].NativeRelativePath < disc.Refused[j].NativeRelativePath
+	})
+	return disc, nil
 }
 
 // findNextNewlineOffset scans forward from startOffset up to fileSize (bounded
@@ -1074,49 +1139,10 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 
 	var disc *DiscoveryResult
 	if s.cfg.HarvestMode {
-		disc = &DiscoveryResult{}
-		for rel, entry := range st.Artifacts {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if entry == nil || entry.NeedsBaseline || entry.SnapshotGap != "" {
-				continue
-			}
-			if entry.ArtifactKind == ArtifactKindExport {
-				continue
-			}
-			if entry.ArtifactKind == ArtifactKindSnapshot && (entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
-				continue
-			}
-			kind, verr := ValidateNativeRelativePath(rel, s.spec)
-			if verr != nil {
-				disc.Refused = append(disc.Refused, RefusedPath{
-					NativeRelativePath: rel,
-					Reason:             verr.Error(),
-				})
-				continue
-			}
-			// Broker harvest mode ships tracked jsonl_append artifacts and
-			// tracked, non-gapped, non-in-progress snapshot artifacts (via
-			// raw_copy_tar); export artifacts are never executed or shipped.
-			if kind == ArtifactKindExport {
-				continue
-			}
-			if kind == ArtifactKindSnapshot && (entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
-				continue
-			}
-			disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{
-				NativeRelativePath: rel,
-				Kind:               kind,
-				SessionID:          extractSessionID(s.spec.Name, rel),
-			})
+		disc, err = s.discoverTrackedForHarvestLocked(ctx, st)
+		if err != nil {
+			return nil, err
 		}
-		sort.Slice(disc.Artifacts, func(i, j int) bool {
-			return disc.Artifacts[i].NativeRelativePath < disc.Artifacts[j].NativeRelativePath
-		})
-		sort.Slice(disc.Refused, func(i, j int) bool {
-			return disc.Refused[i].NativeRelativePath < disc.Refused[j].NativeRelativePath
-		})
 	} else {
 		disc, err = DiscoverContext(ctx, resolvedHome, s.spec)
 		if err != nil {

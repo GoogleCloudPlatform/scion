@@ -645,3 +645,232 @@ func TestShipper_HarvestMode_SkipsSnapshotExportAndRespectsSnapshotGap(t *testin
 		t.Fatalf("PendingBytesForTracked = %d, want 0 (snapshot/export/gap must be skipped)", pending)
 	}
 }
+
+type harvestProbingUploader struct {
+	probeOutcome ShipOutcome
+	probeCalls   int
+	shipCalls    int
+}
+
+func (u *harvestProbingUploader) Probe(_ context.Context, _ Segment) (ShipResult, error) {
+	u.probeCalls++
+	outcome := u.probeOutcome
+	if outcome == "" {
+		outcome = OutcomeCommitted
+	}
+	return ShipResult{Outcome: outcome, SegmentID: "probe-1"}, nil
+}
+
+func (u *harvestProbingUploader) Ship(_ context.Context, _ Segment) (ShipResult, error) {
+	u.shipCalls++
+	return ShipResult{Outcome: OutcomeCommitted, SegmentID: "seg-1"}, nil
+}
+
+func TestShipper_HarvestMode_RefusedPendingRebaselineAcceptedProbeSkipsDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		probeOutcome ShipOutcome
+	}{
+		{name: "committed", probeOutcome: OutcomeCommitted},
+		{name: "conflict", probeOutcome: OutcomeConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			projDir := filepath.Join(home, ".claude", "projects", "p")
+			if err := os.MkdirAll(projDir, 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			trackedRel := ".claude/projects/p/tracked.jsonl"
+			trackedPath := filepath.Join(home, filepath.FromSlash(trackedRel))
+			preLine := "{\"pre\":true}\n"
+			if err := os.WriteFile(trackedPath, []byte(preLine), 0o600); err != nil {
+				t.Fatalf("write tracked: %v", err)
+			}
+
+			baseSh, err := New(Config{HomeDir: home, RunID: "run-d1", Harness: "claude"})
+			if err != nil {
+				t.Fatalf("New baseline: %v", err)
+			}
+			if _, err := baseSh.Baseline(context.Background()); err != nil {
+				t.Fatalf("Baseline: %v", err)
+			}
+
+			// Simulate a prior refusal setting RefusedPendingRebaseline=true in state.json.
+			st, ok, err := LoadState(home)
+			if err != nil || !ok {
+				t.Fatalf("LoadState: ok=%v err=%v", ok, err)
+			}
+			st.RefusedPendingRebaseline = true
+			if err := SaveState(home, st); err != nil {
+				t.Fatalf("SaveState: %v", err)
+			}
+
+			// Create an untracked file in the untrusted home and append new bytes
+			// to the tracked artifact while capture was refused.
+			untrackedRel := ".claude/projects/p/untracked-by-container.jsonl"
+			if err := os.WriteFile(filepath.Join(home, filepath.FromSlash(untrackedRel)), []byte("{\"untracked\":true}\n"), 0o600); err != nil {
+				t.Fatalf("write untracked: %v", err)
+			}
+			postLine := "{\"post\":true}\n"
+			f, err := os.OpenFile(trackedPath, os.O_WRONLY|os.O_APPEND, 0o600)
+			if err != nil {
+				t.Fatalf("open tracked: %v", err)
+			}
+			if _, err := f.WriteString(postLine); err != nil {
+				_ = f.Close()
+				t.Fatalf("append tracked: %v", err)
+			}
+			_ = f.Close()
+
+			up := &harvestProbingUploader{probeOutcome: tc.probeOutcome}
+			harvestSh, err := New(Config{
+				HomeDir:          home,
+				RunID:            "run-d1",
+				Harness:          "claude",
+				HarvestMode:      true,
+				NoCreateStateDir: true,
+				Uploader:         up,
+			})
+			if err != nil {
+				t.Fatalf("New harvest: %v", err)
+			}
+			if _, err := harvestSh.RunRound(context.Background(), RoundOptions{Final: true, Reason: "broker_harvest_pre_delete"}); err != nil {
+				t.Fatalf("RunRound: %v", err)
+			}
+			if up.probeCalls != 1 {
+				t.Fatalf("expected 1 Probe call, got %d", up.probeCalls)
+			}
+			if up.shipCalls != 0 {
+				t.Fatalf("expected 0 Ship calls during rebaseline round, got %d", up.shipCalls)
+			}
+
+			stAfter, ok, err := LoadState(home)
+			if err != nil || !ok {
+				t.Fatalf("LoadState after: ok=%v err=%v", ok, err)
+			}
+			if _, discoveredUntracked := stAfter.Artifacts[untrackedRel]; discoveredUntracked {
+				t.Fatalf("HarvestMode rebaseline called Discover and added untracked artifact %q to state.json", untrackedRel)
+			}
+			if stAfter.RefusedPendingRebaseline {
+				t.Fatal("expected RefusedPendingRebaseline to be cleared after accepted probe")
+			}
+			if stAfter.LastRebaselineReason != "capture_accepted" {
+				t.Fatalf("LastRebaselineReason = %q, want %q", stAfter.LastRebaselineReason, "capture_accepted")
+			}
+			trackedState := stAfter.Artifacts[trackedRel]
+			if trackedState == nil {
+				t.Fatalf("tracked artifact %q missing from state.json", trackedRel)
+			}
+			wantOffset := int64(len(preLine) + len(postLine))
+			if trackedState.RawCommittedOffset != wantOffset {
+				t.Fatalf("tracked RawCommittedOffset = %d, want %d (rebased past refused-window bytes)", trackedState.RawCommittedOffset, wantOffset)
+			}
+		})
+	}
+}
+
+func TestShipper_HarvestMode_RebaselineRespectsNoCreateStateDir(t *testing.T) {
+	home := t.TempDir()
+	sh, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-nocreate",
+		Harness:          "claude",
+		HarvestMode:      true,
+		NoCreateStateDir: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := sh.Rebaseline(context.Background(), "capture_accepted"); !errors.Is(err, ErrNoState) {
+		t.Fatalf("Rebaseline error = %v, want ErrNoState", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".scion")); !os.IsNotExist(err) {
+		t.Fatalf("Rebaseline created .scion dir despite NoCreateStateDir: stat err = %v", err)
+	}
+}
+
+func TestShipper_HarvestMode_RebaselinePreservesPendingOnExcludedTrackedArtifacts(t *testing.T) {
+	home := t.TempDir()
+	projDir := filepath.Join(home, ".claude", "projects", "p")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	trackedRel := ".claude/projects/p/tracked.jsonl"
+	trackedPath := filepath.Join(home, filepath.FromSlash(trackedRel))
+	if err := os.WriteFile(trackedPath, []byte("{\"pre\":true}\n"), 0o600); err != nil {
+		t.Fatalf("write tracked: %v", err)
+	}
+
+	baseSh, err := New(Config{HomeDir: home, RunID: "run-d1-pending", Harness: "claude"})
+	if err != nil {
+		t.Fatalf("New baseline: %v", err)
+	}
+	if _, err := baseSh.Baseline(context.Background()); err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+
+	st, ok, err := LoadState(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadState: ok=%v err=%v", ok, err)
+	}
+	st.RefusedPendingRebaseline = true
+	// Add a tracked export artifact excluded from harvest discovery with an
+	// in-flight Pending segment. HarvestMode rebaseline must leave it untouched.
+	excludedRel := ".claude/exports/session-export.bin"
+	wantPending := &PendingSegment{
+		ByteEnd:        128,
+		RawSHA256:      "deadbeef",
+		IncompleteTail: false,
+	}
+	st.Artifacts[excludedRel] = &ArtifactState{
+		NativeRelativePath: excludedRel,
+		ArtifactKind:       ArtifactKindExport,
+		Generation:         1,
+		Pending:            wantPending,
+	}
+	if err := SaveState(home, st); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+
+	// Append to tracked.jsonl so HarvestMode triggers Prober.Probe -> rebaselineLocked.
+	f, err := os.OpenFile(trackedPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open tracked: %v", err)
+	}
+	if _, err := f.WriteString("{\"post\":true}\n"); err != nil {
+		_ = f.Close()
+		t.Fatalf("append tracked: %v", err)
+	}
+	_ = f.Close()
+
+	up := &harvestProbingUploader{probeOutcome: OutcomeCommitted}
+	harvestSh, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-d1-pending",
+		Harness:          "claude",
+		HarvestMode:      true,
+		NoCreateStateDir: true,
+		Uploader:         up,
+	})
+	if err != nil {
+		t.Fatalf("New harvest: %v", err)
+	}
+	if _, err := harvestSh.RunRound(context.Background(), RoundOptions{Final: true, Reason: "broker_harvest_pre_delete"}); err != nil {
+		t.Fatalf("RunRound: %v", err)
+	}
+	if up.probeCalls != 1 {
+		t.Fatalf("expected 1 Probe call, got %d", up.probeCalls)
+	}
+
+	stAfter, ok, err := LoadState(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadState after: ok=%v err=%v", ok, err)
+	}
+	excludedAfter := stAfter.Artifacts[excludedRel]
+	if excludedAfter == nil || excludedAfter.Pending == nil {
+		t.Fatalf("HarvestMode rebaseline cleared Pending on excluded tracked artifact %q", excludedRel)
+	}
+	if *excludedAfter.Pending != *wantPending {
+		t.Fatalf("excluded artifact Pending = %+v, want %+v", *excludedAfter.Pending, *wantPending)
+	}
+}

@@ -150,6 +150,7 @@ type Runner struct {
 
 	mu               sync.Mutex
 	started          bool
+	stopped          bool
 	originResolved   bool
 	backoffUntil     time.Time
 	loopCancel       context.CancelFunc
@@ -162,6 +163,7 @@ type Runner struct {
 	sessionEndCh chan struct{}
 	modelEndCh   chan struct{}
 	preStopOnce  sync.Once
+	listenWake   func(string, wakesock.Options, func(byte)) (io.Closer, error)
 }
 
 // NewRunner creates a validated trajectory Runner.
@@ -231,6 +233,7 @@ func NewRunner(cfg Config) (*Runner, error) {
 		now:          nowFn,
 		sessionEndCh: make(chan struct{}, 1),
 		modelEndCh:   make(chan struct{}, 1),
+		listenWake:   wakesock.Listen,
 	}, nil
 }
 
@@ -238,32 +241,48 @@ func NewRunner(cfg Config) (*Runner, error) {
 // loop (starting with a single resume_catchup round).
 func (r *Runner) Start(ctx context.Context) error {
 	r.mu.Lock()
-	if r.started {
+	if r.started || r.stopped {
 		r.mu.Unlock()
 		return nil
 	}
 	r.started = true
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	r.loopCancel = loopCancel
-	r.doneCh = make(chan struct{})
+	doneCh := make(chan struct{})
+	r.doneCh = doneCh
+	listenFn := r.listenWake
+	if listenFn == nil {
+		listenFn = wakesock.Listen
+	}
 	r.mu.Unlock()
 
+	var l io.Closer
 	if sockPath := WakeSocketPath(r.cfg.HomeDir); sockPath != "" {
 		var owner *wakesock.Owner
 		if r.cfg.OwnerUID > 0 {
 			owner = &wakesock.Owner{UID: r.cfg.OwnerUID, GID: r.cfg.OwnerGID}
 		}
-		l, err := wakesock.Listen(sockPath, wakesock.Options{Owner: owner}, r.handleWakeByte)
+		var err error
+		l, err = listenFn(sockPath, wakesock.Options{Owner: owner}, r.handleWakeByte)
 		if err != nil {
 			log.Debug("Trajectory wake listener unavailable (periodic and pre_stop still active): %v", err)
-		} else {
-			r.mu.Lock()
-			r.wakeListener = l
-			r.mu.Unlock()
 		}
 	}
 
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		if l != nil {
+			_ = l.Close()
+		}
+		loopCancel()
+		close(doneCh)
+		return nil
+	}
+	r.wakeListener = l
 	go r.loop(loopCtx)
+	r.mu.Unlock()
+
 	return nil
 }
 
@@ -405,6 +424,7 @@ func (r *Runner) PreStop(ctx context.Context) {
 		defer cancel()
 
 		r.mu.Lock()
+		r.stopped = true
 		loopCancel := r.loopCancel
 		roundCancel := r.roundCancel
 		doneCh := r.doneCh

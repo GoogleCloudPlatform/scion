@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/wakesock"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
 )
 
@@ -672,5 +674,197 @@ func TestRunner_NonFinalOriginResolveKeepsDefaultBudget(t *testing.T) {
 	if gotBudget <= DefaultPreStopOriginResolveTimeout || gotBudget > DefaultOriginResolveTimeout {
 		t.Fatalf("non-final origin-hub resolve budget = %s, want (%s, %s]",
 			gotBudget, DefaultPreStopOriginResolveTimeout, DefaultOriginResolveTimeout)
+	}
+}
+
+func TestRunner_PreStopBeforeStartDoesNotResurrectLoopOrLeakWakeListener(t *testing.T) {
+	home := t.TempDir()
+	projDir := filepath.Join(home, ".claude", "projects", "-workspace")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	artPath := filepath.Join(projDir, "sess-prestop-before-start.jsonl")
+	if err := os.WriteFile(artPath, []byte("{\"init\":0}\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	up := &recordingUploader{
+		outcome: shipper.OutcomeCommitted,
+		ch:      make(chan shipper.Segment, 8),
+	}
+	r, err := NewRunner(Config{
+		HomeDir:          home,
+		RunID:            "run-d4-before-start",
+		Harness:          "claude",
+		Uploader:         up,
+		PeriodicInterval: 20 * time.Millisecond,
+		PreStopTimeout:   time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	// PreStop completes before Start runs.
+	r.PreStop(context.Background())
+
+	startCtx, startCancel := context.WithCancel(context.Background())
+	defer func() {
+		startCancel()
+		r.mu.Lock()
+		w := r.wakeListener
+		done := r.doneCh
+		r.mu.Unlock()
+		if w != nil {
+			_ = w.Close()
+		}
+		if done != nil {
+			<-done
+		}
+	}()
+	if err := r.Start(startCtx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	r.mu.Lock()
+	wakeAfterStart := r.wakeListener
+	doneAfterStart := r.doneCh
+	r.mu.Unlock()
+	if wakeAfterStart != nil {
+		t.Fatal("Start after PreStop bound and leaked wakeListener")
+	}
+	if doneAfterStart != nil {
+		t.Fatal("Start after PreStop initialized background loop")
+	}
+
+	// Append a line and verify no resurrected background loop ships it.
+	f, err := os.OpenFile(artPath, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatalf("open append: %v", err)
+	}
+	_, _ = f.WriteString("{\"after_prestop\":true}\n")
+	_ = f.Close()
+
+	select {
+	case seg := <-up.ch:
+		t.Fatalf("resurrected background loop shipped %d bytes after PreStop", seg.RawSize)
+	case <-time.After(120 * time.Millisecond):
+	}
+}
+
+type trackingCloser struct {
+	closed atomic.Int32
+}
+
+func (c *trackingCloser) Close() error {
+	c.closed.Add(1)
+	return nil
+}
+
+func TestRunner_PreStopConcurrentWithStartClosesWakeListener(t *testing.T) {
+	home := t.TempDir()
+	projDir := filepath.Join(home, ".claude", "projects", "-workspace")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	artPath := filepath.Join(projDir, "sess-d4-concurrent.jsonl")
+	if err := os.WriteFile(artPath, []byte("{\"init\":0}\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	up := &recordingUploader{
+		outcome: shipper.OutcomeCommitted,
+		ch:      make(chan shipper.Segment, 8),
+	}
+	r, err := NewRunner(Config{
+		HomeDir:          home,
+		RunID:            "run-d4-concurrent",
+		Harness:          "claude",
+		Uploader:         up,
+		PeriodicInterval: 20 * time.Millisecond,
+		PreStopTimeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	listenEntered := make(chan struct{})
+	releaseListen := make(chan struct{})
+	listener := &trackingCloser{}
+	r.listenWake = func(string, wakesock.Options, func(byte)) (io.Closer, error) {
+		close(listenEntered)
+		<-releaseListen
+		return listener, nil
+	}
+
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- r.Start(context.Background())
+	}()
+
+	// Wait until Start has acquired started=true, unlocked r.mu, and entered listenWake.
+	<-listenEntered
+
+	preStopDone := make(chan struct{})
+	go func() {
+		r.PreStop(context.Background())
+		close(preStopDone)
+	}()
+
+	// Wait until PreStop has acquired r.mu and marked r.stopped=true.
+	deadline := time.Now().Add(time.Second)
+	for {
+		r.mu.Lock()
+		stopped := r.stopped
+		r.mu.Unlock()
+		if stopped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for PreStop to set stopped=true")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Unblock listenWake: Start must close the returned listener, close doneCh,
+	// and return without storing wakeListener or launching r.loop.
+	close(releaseListen)
+
+	select {
+	case err := <-startDone:
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for Start to return")
+	}
+
+	select {
+	case <-preStopDone:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for PreStop to complete (doneCh not closed by Start)")
+	}
+
+	if got := listener.closed.Load(); got != 1 {
+		t.Fatalf("wake listener Close count = %d, want 1", got)
+	}
+	r.mu.Lock()
+	wake := r.wakeListener
+	r.mu.Unlock()
+	if wake != nil {
+		t.Fatal("r.wakeListener is non-nil after concurrent PreStop")
+	}
+
+	// Verify no background loop is shipping after PreStop.
+	f, err := os.OpenFile(artPath, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatalf("open append: %v", err)
+	}
+	_, _ = f.WriteString("{\"after_concurrent_prestop\":true}\n")
+	_ = f.Close()
+
+	select {
+	case seg := <-up.ch:
+		t.Fatalf("background loop shipped %d bytes after concurrent PreStop", seg.RawSize)
+	case <-time.After(120 * time.Millisecond):
 	}
 }
