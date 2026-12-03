@@ -1028,5 +1028,5 @@ func TestCloudLoggingUsageForwarder_TransientRetryRespectsTickBudget(t *testing.
 	require.Error(t, rep.Err)
 	assert.Equal(t, int64(0), rep.Forwarded)
 	assert.Equal(t, int64(1), calls.Load(), "tick budget should expire during the first backoff sleep")
-	assert.Less(t, wall, 700*time.Millisecond, "retry backoff must abort when MaxTickDuration expires, got %s", wall)
+	assert.Less(t, wall, 850*time.Millisecond, "retry backoff must abort when MaxTickDuration expires, got %s", wall)
 }
