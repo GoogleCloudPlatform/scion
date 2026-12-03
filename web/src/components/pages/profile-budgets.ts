@@ -26,14 +26,37 @@ import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
+import type { ScopedUsageResponse } from '../../shared/types.js';
 import type { UsageBudgetEntry, UsageBudgetsResponse } from '../../shared/usage-budgets.js';
-import { FEATURE_FLAGS_CHANGED_EVENT, tokenBudgetsEnabled } from '../../utils/feature-flags.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  tokenBudgetsEnabled,
+  tokenomicsPricingEnabled,
+  usageLedgerEnabled,
+} from '../../utils/feature-flags.js';
+import { formatNumber } from '../../utils/format-number.js';
+import {
+  formatCompactUsageToken,
+  formatUsageCostDisplay,
+  formatUsageCostWindowLabel,
+  formatUsageWindowLabel,
+  hasUsageCostFields,
+  isMeasurementPartial,
+  summableUnknownEvents,
+} from '../../utils/usage-format.js';
+import '../shared/measurement-status-badge.js';
 import '../shared/token-budgets-panel.js';
 
 @customElement('scion-page-profile-budgets')
 export class ScionPageProfileBudgets extends LitElement {
   @state()
   private enabled = tokenBudgetsEnabled();
+
+  @state()
+  private usageLedgerOn = usageLedgerEnabled();
+
+  @state()
+  private pricingOn = tokenomicsPricingEnabled();
 
   @state()
   private loading = false;
@@ -44,8 +67,13 @@ export class ScionPageProfileBudgets extends LitElement {
   @state()
   private budgets: UsageBudgetEntry[] = [];
 
+  @state()
+  private myUsage: ScopedUsageResponse | null = null;
+
   private boundOnFeatureFlagsChanged = (): void => {
     const next = tokenBudgetsEnabled();
+    const nextUsage = usageLedgerEnabled();
+    const nextPricing = tokenomicsPricingEnabled();
     if (next !== this.enabled) {
       this.enabled = next;
       if (next) {
@@ -53,6 +81,15 @@ export class ScionPageProfileBudgets extends LitElement {
       } else {
         this.budgets = [];
         this.error = null;
+      }
+    }
+    if (nextUsage !== this.usageLedgerOn || nextPricing !== this.pricingOn) {
+      this.usageLedgerOn = nextUsage;
+      this.pricingOn = nextPricing;
+      if (nextUsage && nextPricing) {
+        void this.loadMyUsage();
+      } else {
+        this.myUsage = null;
       }
     }
   };
@@ -84,14 +121,75 @@ export class ScionPageProfileBudgets extends LitElement {
       flex-direction: column;
       gap: 1.25rem;
     }
+
+    .usage-summary-card {
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-lg);
+      padding: 1.25rem;
+    }
+
+    .usage-summary-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .usage-summary-header h2 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .usage-stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 1rem;
+    }
+
+    .usage-stat {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .usage-stat-label {
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--scion-text-muted);
+    }
+
+    .usage-stat-value {
+      font-size: 1.125rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .usage-stat-detail {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      line-height: 1.3;
+    }
   `;
 
   override connectedCallback(): void {
     super.connectedCallback();
     this.enabled = tokenBudgetsEnabled();
+    this.usageLedgerOn = usageLedgerEnabled();
+    this.pricingOn = tokenomicsPricingEnabled();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     if (this.enabled) {
       void this.loadBudgets();
+    }
+    if (this.usageLedgerOn && this.pricingOn) {
+      void this.loadMyUsage();
     }
   }
 
@@ -123,6 +221,80 @@ export class ScionPageProfileBudgets extends LitElement {
     }
   }
 
+  private async loadMyUsage(): Promise<void> {
+    if (!this.usageLedgerOn || !this.pricingOn) return;
+    try {
+      const res = await apiFetch('/api/v1/me/usage', { suppressAccessDeniedToast: true });
+      if (!this.isConnected || !this.usageLedgerOn || !this.pricingOn) return;
+      if (!res.ok) {
+        this.myUsage = null;
+        return;
+      }
+      this.myUsage = (await res.json()) as ScopedUsageResponse;
+    } catch {
+      if (this.isConnected) {
+        this.myUsage = null;
+      }
+    }
+  }
+
+  private renderUsageSummaryCard(): TemplateResult | typeof nothing {
+    if (!this.usageLedgerOn || !this.pricingOn || !this.myUsage) return nothing;
+    if (!hasUsageCostFields(this.myUsage)) return nothing;
+    const u = this.myUsage;
+    const costDisplay = formatUsageCostDisplay(u, { saturated: Boolean(u.tokens.saturated) });
+    if (!costDisplay) return nothing;
+    const partialTokens =
+      summableUnknownEvents(u.tokens, u.null_token_events) > 0 ||
+      isMeasurementPartial({
+        status: u.measurement_status,
+        unmeasuredAgents: u.unmeasured_agents,
+        staleAgents: u.stale_agents,
+      });
+
+    return html`
+      <div class="usage-summary-card" data-testid="profile-usage-cost-card">
+        <div class="usage-summary-header">
+          <h2>My Usage &amp; Estimated Cost</h2>
+          <scion-measurement-status-badge
+            .status=${u.measurement_status}
+            .unmeasuredAgents=${u.unmeasured_agents}
+            .staleAgents=${u.stale_agents}
+          ></scion-measurement-status-badge>
+        </div>
+        <div class="usage-stats">
+          <div class="usage-stat">
+            <span class="usage-stat-label">${formatUsageWindowLabel(u.window)}</span>
+            <span class="usage-stat-value" data-testid="profile-usage-tokens">
+              ${formatCompactUsageToken(
+                u.tokens.summable_tokens,
+                partialTokens,
+                Boolean(u.tokens.saturated)
+              )}
+            </span>
+          </div>
+          <div class="usage-stat">
+            <span class="usage-stat-label">Calls</span>
+            <span class="usage-stat-value" data-testid="profile-usage-calls">
+              ${formatNumber(u.calls)}
+            </span>
+          </div>
+          <div class="usage-stat">
+            <span class="usage-stat-label">${formatUsageCostWindowLabel(u.window)}</span>
+            <span class="usage-stat-value" data-testid="profile-usage-est-cost">
+              ${costDisplay.value}
+            </span>
+            ${costDisplay.detail
+              ? html`<span class="usage-stat-detail" data-testid="profile-usage-est-cost-detail">
+                  ${costDisplay.detail}
+                </span>`
+              : nothing}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   override render(): TemplateResult | typeof nothing {
     if (!this.enabled) {
       return html`
@@ -145,6 +317,7 @@ export class ScionPageProfileBudgets extends LitElement {
       </div>
 
       <div class="sections">
+        ${this.renderUsageSummaryCard()}
         <scion-token-budgets-panel
           heading="Personal Budgets (All Projects)"
           emptyMessage="No personal token budgets configured."

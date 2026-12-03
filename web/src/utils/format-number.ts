@@ -31,3 +31,8 @@ import { FORMAT_LOCALE } from './time.js';
 export function formatNumber(n: number): string {
   return new Intl.NumberFormat(FORMAT_LOCALE).format(n);
 }
+
+/** Formats an integer (`number` or `bigint`) with `FORMAT_LOCALE` grouping. */
+export function formatInteger(n: number | bigint): string {
+  return new Intl.NumberFormat(FORMAT_LOCALE).format(n);
+}

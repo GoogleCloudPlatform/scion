@@ -29,9 +29,10 @@ import type {
   AgentUsageTokens,
   DashboardMeasurement,
   DashboardTokenTotals,
+  UsageCostSummary,
   UsageMeasurementStatus,
 } from '../shared/types.js';
-import { formatNumber } from './format-number.js';
+import { formatInteger, formatNumber } from './format-number.js';
 
 export const UNKNOWN_VALUE_DISPLAY = '—';
 
@@ -253,4 +254,145 @@ export function formatDashboardSourceLabel(
           : 'Daily'
         : granularity;
   return `${sourceLabel} · ${granLabel}`;
+}
+
+/**
+ * Decimal-safe USD formatter from integer micro-USD (1 USD = 1_000_000 micros).
+ * Uses BigInt integer arithmetic exclusively (no floating-point accumulation
+ * or rounding drift) and half-up rounding:
+ * - null / undefined / non-finite -> "—"
+ * - 0 -> "$0.00"
+ * - 0 < |micros| < 10_000 (< $0.01): rounds half-up to 4 decimal places;
+ *   non-zero amounts < $0.00005 (< 50 micros) render as "< $0.0001" (or
+ *   "> -$0.0001") so positive costs are never disguised as "$0.00"; if
+ *   4-decimal rounding reaches $0.0100, renders as "$0.01".
+ * - |micros| >= 10_000 (>= $0.01): rounds half-up to 2 decimal places with
+ *   locale grouping on the whole-dollar part.
+ */
+export function formatUsdMicros(
+  micros: number | bigint | null | undefined,
+  options?: { saturated?: boolean }
+): string {
+  if (micros === null || micros === undefined) return UNKNOWN_VALUE_DISPLAY;
+  if (typeof micros === 'number' && !Number.isFinite(micros)) return UNKNOWN_VALUE_DISPLAY;
+
+  const bi = typeof micros === 'bigint' ? micros : BigInt(Math.trunc(micros));
+  const satSuffix = options?.saturated ? '+' : '';
+  if (bi === 0n) return `$0.00${satSuffix}`;
+
+  const negative = bi < 0n;
+  const abs = negative ? -bi : bi;
+  const sign = negative ? '-' : '';
+
+  if (abs < 10_000n) {
+    // Round half-up from micros (1e-6) to ten-thousandths of a dollar (1e-4).
+    const tenThousandths = (abs + 50n) / 100n;
+    if (tenThousandths === 0n) {
+      return negative ? `> -$0.0001${satSuffix}` : `< $0.0001${satSuffix}`;
+    }
+    if (tenThousandths >= 100n) {
+      return `${sign}$0.01${satSuffix}`;
+    }
+    const frac = tenThousandths.toString().padStart(4, '0');
+    return `${sign}$0.${frac}${satSuffix}`;
+  }
+
+  // Round half-up from micros (1e-6) to cents (1e-2).
+  const cents = (abs + 5_000n) / 10_000n;
+  const dollars = cents / 100n;
+  const remCents = cents % 100n;
+  return `${sign}$${formatInteger(dollars)}.${remCents.toString().padStart(2, '0')}${satSuffix}`;
+}
+
+/**
+ * Return true when a usage API response includes pricing cost fields
+ * (i.e. `tokenomics.pricing` is enabled on the Hub). When the API omits cost
+ * fields, cost UI must remain hidden entirely.
+ */
+export function hasUsageCostFields(summary: UsageCostSummary | null | undefined): boolean {
+  if (!summary) return false;
+  return (
+    'cost_usd_micros' in summary ||
+    summary.cost_priced_subtotal_usd_micros !== undefined ||
+    summary.cost_unpriced_tokens !== undefined ||
+    summary.cost_unpriced_events !== undefined
+  );
+}
+
+/** Structured display model for estimated USD cost in usage views. */
+export interface UsageCostDisplay {
+  /** Primary cell/stat value: formatted USD or "—" when incomplete/unpriced. */
+  value: string;
+  /** True when cost_usd_micros is null (some events unpriced or unmetered). */
+  partial: boolean;
+  /** Human-readable partial detail (e.g. "partial: 12,400 unpriced tokens"), or null. */
+  detail: string | null;
+  /** Formatted priced subtotal when partial and subtotal > 0, or null. */
+  pricedSubtotal: string | null;
+}
+
+/**
+ * Build an honest display model for `UsageCostSummary`:
+ * - Returns null when cost fields are absent (pricing disabled on Hub).
+ * - When `cost_usd_micros` is a number, returns the formatted USD estimate.
+ * - When `cost_usd_micros` is null, returns "—" with a partial detail string
+ *   naming unpriced tokens / unpriced or unmetered events, plus the priced
+ *   subtotal when non-zero.
+ */
+export function formatUsageCostDisplay(
+  summary: UsageCostSummary | null | undefined,
+  options?: { saturated?: boolean }
+): UsageCostDisplay | null {
+  if (!hasUsageCostFields(summary)) return null;
+  const s = summary!;
+
+  if (s.cost_usd_micros !== null && s.cost_usd_micros !== undefined) {
+    return {
+      value: formatUsdMicros(s.cost_usd_micros, options),
+      partial: false,
+      detail: null,
+      pricedSubtotal: null,
+    };
+  }
+
+  const unpricedTokens = s.cost_unpriced_tokens ?? 0;
+  const unpricedEvents = s.cost_unpriced_events ?? 0;
+  const subtotalMicros = s.cost_priced_subtotal_usd_micros ?? 0;
+  const pricedSubtotal = subtotalMicros > 0 ? formatUsdMicros(subtotalMicros, options) : null;
+
+  const reasons: string[] = [];
+  if (unpricedTokens > 0) {
+    reasons.push(`${formatNumber(unpricedTokens)} unpriced token${unpricedTokens === 1 ? '' : 's'}`);
+  } else if (unpricedEvents > 0) {
+    reasons.push(`${formatNumber(unpricedEvents)} unpriced event${unpricedEvents === 1 ? '' : 's'}`);
+  } else {
+    reasons.push('unmetered events');
+  }
+
+  const reasonText = `partial: ${reasons.join(' / ')}`;
+  const detail = pricedSubtotal ? `${reasonText} (priced subtotal ${pricedSubtotal})` : reasonText;
+
+  return {
+    value: UNKNOWN_VALUE_DISPLAY,
+    partial: true,
+    detail,
+    pricedSubtotal,
+  };
+}
+
+/**
+ * Format a compact stat label for estimated cost over a usage window
+ * (e.g. "Est. Cost (30d)").
+ */
+export function formatUsageCostWindowLabel(
+  window: { since: string; until: string } | null | undefined
+): string {
+  if (!window) return 'Est. Cost';
+  const sinceMs = Date.parse(window.since);
+  const untilMs = Date.parse(window.until);
+  if (Number.isFinite(sinceMs) && Number.isFinite(untilMs) && untilMs > sinceMs) {
+    const days = Math.max(1, Math.ceil((untilMs - sinceMs) / 86_400_000));
+    return `Est. Cost (${days}d)`;
+  }
+  return 'Est. Cost';
 }

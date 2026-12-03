@@ -25,10 +25,15 @@ import type {
   DashboardMeasurement,
   DashboardTokenTotals,
   NullableFloatPoint,
+  ScopedUsageResponse,
 } from '../../shared/types.js';
 import '../shared/breadcrumb.js';
 import '../shared/measurement-status-badge.js';
-import { FEATURE_FLAGS_CHANGED_EVENT, usageLedgerEnabled } from '../../utils/feature-flags.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  tokenomicsPricingEnabled,
+  usageLedgerEnabled,
+} from '../../utils/feature-flags.js';
 import { formatNumber } from '../../utils/format-number.js';
 import {
   DISPLAY_TIMEZONE_CHANGED_EVENT,
@@ -41,7 +46,9 @@ import {
   formatCacheHitRateValue,
   formatCompactUsageToken,
   formatDashboardSourceLabel,
+  formatUsageCostDisplay,
   hasPartialDashboardTotals,
+  hasUsageCostFields,
   isMeasurementPartial,
 } from '../../utils/usage-format.js';
 
@@ -177,6 +184,9 @@ export class ScionPageMetrics extends LitElement {
   @state() private tokens: TokensData | null = null;
   @state() private projectNamed: Named | null = null;
   @state() private usageLedgerOn = usageLedgerEnabled();
+  @state() private pricingOn = tokenomicsPricingEnabled();
+  @state() private usageCostSummary: ScopedUsageResponse | null = null;
+  private usageCostSeq = 0;
 
   private resolvedProjectId = '';
   private charts: Map<string, Chart> = new Map();
@@ -383,9 +393,13 @@ export class ScionPageMetrics extends LitElement {
     }
     this.syncProjectLabel();
     this.usageLedgerOn = usageLedgerEnabled();
+    this.pricingOn = tokenomicsPricingEnabled();
     window.addEventListener(DISPLAY_TIMEZONE_CHANGED_EVENT, this.handleDisplayZoneChanged);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.handleFeatureFlagsChanged);
     void this.loadView('summary');
+    if (this.usageLedgerOn && this.pricingOn) {
+      void this.loadUsageCost();
+    }
   }
 
   protected override willUpdate(changed: PropertyValues<this>): void {
@@ -421,11 +435,41 @@ export class ScionPageMetrics extends LitElement {
 
   private readonly handleFeatureFlagsChanged = (): void => {
     const next = usageLedgerEnabled();
+    const nextPricing = tokenomicsPricingEnabled();
     if (next !== this.usageLedgerOn) {
       this.usageLedgerOn = next;
       this.destroyAllCharts();
     }
+    if (nextPricing !== this.pricingOn) {
+      this.pricingOn = nextPricing;
+    }
+    if (this.usageLedgerOn && this.pricingOn) {
+      void this.loadUsageCost();
+    } else {
+      this.usageCostSummary = null;
+    }
   };
+
+  private async loadUsageCost(): Promise<void> {
+    if (!this.usageLedgerOn || !this.pricingOn) return;
+    const seq = ++this.usageCostSeq;
+    const url = this.projectId
+      ? `/api/v1/projects/${encodeURIComponent(this.projectId)}/usage?since=${this.periodDays}d`
+      : `/api/v1/usage?since=${this.periodDays}d`;
+    try {
+      const res = await apiFetch(url, { suppressAccessDeniedToast: true });
+      if (!this.isConnected || seq !== this.usageCostSeq) return;
+      if (!res.ok) {
+        this.usageCostSummary = null;
+        return;
+      }
+      this.usageCostSummary = (await res.json()) as ScopedUsageResponse;
+    } catch {
+      if (this.isConnected && seq === this.usageCostSeq) {
+        this.usageCostSummary = null;
+      }
+    }
+  }
 
   /**
    * The day buckets are computed by the hub for the zone the page sends, so a
@@ -534,6 +578,9 @@ export class ScionPageMetrics extends LitElement {
     this.periodDays = days;
     this.destroyAllCharts();
     void this.loadView(this.activeTab === 'model-calls' ? 'model-calls' : this.activeTab);
+    if (this.usageLedgerOn && this.pricingOn) {
+      void this.loadUsageCost();
+    }
   }
 
   private formatCompactNumber(n: number): string {
@@ -1056,6 +1103,35 @@ export class ScionPageMetrics extends LitElement {
           <span class="stat-label">Total Tokens</span>
           <span class="stat-value" data-testid="metrics-summary-tokens">${totalTokensDisplay}</span>
         </div>
+        ${(() => {
+          if (
+            !this.usageLedgerOn ||
+            !this.pricingOn ||
+            !this.usageCostSummary ||
+            !hasUsageCostFields(this.usageCostSummary)
+          ) {
+            return nothing;
+          }
+          const costDisplay = formatUsageCostDisplay(this.usageCostSummary, {
+            saturated: Boolean(this.usageCostSummary.tokens.saturated),
+          });
+          if (!costDisplay) return nothing;
+          return html`
+            <div class="stat-card" data-testid="metrics-summary-est-cost-card">
+              <span class="stat-label">Est. Cost (${this.periodDays}d)</span>
+              <span class="stat-value" data-testid="metrics-summary-est-cost"
+                >${costDisplay.value}</span
+              >
+              ${costDisplay.detail
+                ? html`<span
+                    style="font-size: 0.75rem; color: var(--scion-text-muted); margin-top: 0.25rem;"
+                    data-testid="metrics-summary-est-cost-detail"
+                    >${costDisplay.detail}</span
+                  >`
+                : nothing}
+            </div>
+          `;
+        })()}
         ${showCacheHitRate
           ? html`
               <div class="stat-card">
