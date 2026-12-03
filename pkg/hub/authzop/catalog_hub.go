@@ -131,10 +131,16 @@ var hubOperations = []OperationSpec{
 	{
 		ID:          "hub.config.read",
 		Domain:      "hub",
-		Description: "Read server configuration and schema",
+		Description: "Read server configuration, schema, and pricing catalog/overrides/aliases",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/server-config", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/server-config/schema", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/overrides", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/overrides/{id}", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/aliases", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/aliases/{id}", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/catalog", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/quote", Method: "POST"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
@@ -162,6 +168,12 @@ var hubOperations = []OperationSpec{
 			// (route_metadata.go: admin.serverConfig.sections.byId) that
 			// resets one managed section to its bootstrap material.
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/server-config/sections/{id}", Method: "DELETE"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/overrides", Method: "POST"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/overrides/{id}", Method: "PUT"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/overrides/{id}", Method: "DELETE"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/aliases", Method: "POST"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/aliases/{id}", Method: "PUT"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/pricing/aliases/{id}", Method: "DELETE"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},

@@ -1274,6 +1274,46 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 
 	// -------------------------------------------------------------------------
+	// Hub admin: Pricing configuration (behind tokenomics.pricing, ptone/scion#9266)
+	// -------------------------------------------------------------------------
+	"/api/v1/admin/pricing/overrides": {
+		Pattern: "/api/v1/admin/pricing/overrides", RouteID: "admin.pricing.overrides",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		BearerTarget: "hub_instance",
+	},
+	"/api/v1/admin/pricing/overrides/": {
+		Pattern: "/api/v1/admin/pricing/overrides/", RouteID: "admin.pricing.overrides.byId",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		BearerTarget: "hub_instance",
+	},
+	"/api/v1/admin/pricing/aliases": {
+		Pattern: "/api/v1/admin/pricing/aliases", RouteID: "admin.pricing.aliases",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		BearerTarget: "hub_instance",
+	},
+	"/api/v1/admin/pricing/aliases/": {
+		Pattern: "/api/v1/admin/pricing/aliases/", RouteID: "admin.pricing.aliases.byId",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		BearerTarget: "hub_instance",
+	},
+	"/api/v1/admin/pricing/catalog": {
+		Pattern: "/api/v1/admin/pricing/catalog", RouteID: "admin.pricing.catalog",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		BearerTarget: "hub_instance",
+	},
+	"/api/v1/admin/pricing/quote": {
+		Pattern: "/api/v1/admin/pricing/quote", RouteID: "admin.pricing.quote",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		BearerTarget: "hub_instance",
+	},
+
+	// -------------------------------------------------------------------------
 	// Hub admin: Role management (PR-C1). The route guard checks role.read
 	// on the hub-level role records for every method, so a hub-boundary
 	// token needs role:read; every write method is checked again inline with

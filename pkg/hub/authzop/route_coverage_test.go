@@ -299,6 +299,8 @@ var enumeratedSubRoutePrefixes = map[string]string{
 	"/api/v1/admin/limits/":                     prefixSubRouteTableSource,
 	"/api/v1/admin/maintenance/migrations/":     prefixSubRouteTableSource,
 	"/api/v1/admin/maintenance/operations/":     prefixSubRouteTableSource,
+	"/api/v1/admin/pricing/aliases/":            prefixSubRouteTableSource,
+	"/api/v1/admin/pricing/overrides/":          prefixSubRouteTableSource,
 	"/api/v1/admin/role-bindings/":              prefixSubRouteTableSource,
 	"/api/v1/admin/roles/":                      prefixSubRouteTableSource,
 	"/api/v1/admin/server-config/sections/":     prefixSubRouteTableSource,

@@ -68,6 +68,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/portview"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
+	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecyclehooks"
@@ -3020,6 +3021,12 @@ type Server struct {
 	// server (deps_oidckeys.go); set in New before registerRoutes.
 	oidcHandlers *OIDCHandlers
 
+	// pricingProvider caches the compiled pricing.Resolver built from embedded
+	// snapshots plus Hub DB overrides and aliases; pricingHandlers serves the
+	// /api/v1/admin/pricing/* endpoints (ptone/scion#9266).
+	pricingProvider *hubpricing.Provider
+	pricingHandlers *hubpricing.Handlers
+
 	// GCP token generator for agent identity (nil = GCP identity disabled)
 	gcpTokenGenerator GCPTokenGenerator
 
@@ -4845,6 +4852,8 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	}
 
 	srv.oidcHandlers = NewOIDCHandlers(oidcDeps{srv})
+	srv.pricingProvider = hubpricing.NewProvider(srv.store)
+	srv.pricingHandlers = hubpricing.NewHandlers(pricingDeps{srv})
 
 	srv.registerFireActions()
 	srv.registerRoutes()
@@ -9342,6 +9351,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/usage", s.guarded("/api/v1/usage", s.handleGlobalUsage))
 	s.mux.HandleFunc("/api/v1/me/usage", s.guarded("/api/v1/me/usage", s.handleMeUsage))
 	s.mux.HandleFunc("/api/v1/me/usage/budgets", s.guarded("/api/v1/me/usage/budgets", s.handleMeUsageBudgets))
+
+	// Hub pricing configuration admin APIs (behind tokenomics.pricing, ptone/scion#9266)
+	s.mux.HandleFunc("/api/v1/admin/pricing/overrides", s.guarded("/api/v1/admin/pricing/overrides", s.handleAdminPricingOverrides))
+	s.mux.HandleFunc("/api/v1/admin/pricing/overrides/", s.guarded("/api/v1/admin/pricing/overrides/", s.handleAdminPricingOverrideByID))
+	s.mux.HandleFunc("/api/v1/admin/pricing/aliases", s.guarded("/api/v1/admin/pricing/aliases", s.handleAdminPricingAliases))
+	s.mux.HandleFunc("/api/v1/admin/pricing/aliases/", s.guarded("/api/v1/admin/pricing/aliases/", s.handleAdminPricingAliasByID))
+	s.mux.HandleFunc("/api/v1/admin/pricing/catalog", s.guarded("/api/v1/admin/pricing/catalog", s.handleAdminPricingCatalog))
+	s.mux.HandleFunc("/api/v1/admin/pricing/quote", s.guarded("/api/v1/admin/pricing/quote", s.handleAdminPricingQuote))
 
 	// Role management (PR-C1)
 	s.mux.HandleFunc("/api/v1/admin/roles", s.guarded("/api/v1/admin/roles", s.handleAdminRoles))

@@ -363,7 +363,7 @@
 - [hub.authreset](#hubauthreset) — Reset all agent authentication credentials (emergency action)
 - [hub.authreset.reissue](#hubauthresetreissue) — Re-issue an agent's role scopes from its delegator's current authority (dispatched from POST .../agents/{id}/reset-auth when reissue_scopes is set; hub super-admin only)
 - [hub.authreset.reissueall](#hubauthresetreissueall) — Re-issue every agent's role scopes from its delegator's current authority (dispatched from POST /api/v1/admin/agents/reset-auth-all when reissue_scopes is set; dry run by default; hub super-admin only)
-- [hub.config.read](#hubconfigread) — Read server configuration and schema
+- [hub.config.read](#hubconfigread) — Read server configuration, schema, and pricing catalog/overrides/aliases
 - [hub.config.update](#hubconfigupdate) — Update server configuration sections. The route guard checks hub.config.read, so a token needs hub_config:read and hub_config:update, and writes configuration keys only
 - [hub.federatedworkloads.list](#hubfederatedworkloadslist) — List registered federated workloads or read one by ID. Gated by federation.project_visitors. Requires hub.config.read on system scope with an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read
 - [hub.federatedworkloads.register](#hubfederatedworkloadsregister) — Register a federated workload (trusted issuer, subject) as an active local federated workload account (no grants; project owners grant access separately). Gated by federation.project_visitors. The route guard checks hub.config.read and POST elevates to hub.config.update on system scope, so an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read and hub_config:update is required
@@ -14011,7 +14011,7 @@
 
 **Domain:** hub
 
-**Description:** Read server configuration and schema
+**Description:** Read server configuration, schema, and pricing catalog/overrides/aliases
 
 ### Entry Points
 
@@ -14019,6 +14019,12 @@
 |------|--------|---------|
 | http_route | GET | `/api/v1/admin/server-config` |
 | http_route | GET | `/api/v1/admin/server-config/schema` |
+| http_route | GET | `/api/v1/admin/pricing/overrides` |
+| http_route | GET | `/api/v1/admin/pricing/overrides/{id}` |
+| http_route | GET | `/api/v1/admin/pricing/aliases` |
+| http_route | GET | `/api/v1/admin/pricing/aliases/{id}` |
+| http_route | GET | `/api/v1/admin/pricing/catalog` |
+| http_route | POST | `/api/v1/admin/pricing/quote` |
 
 **Principals:** `user`
 
@@ -14054,6 +14060,12 @@
 | http_route | PATCH | `/api/v1/admin/server-config` |
 | http_route | POST | `/api/v1/admin/server-config` |
 | http_route | DELETE | `/api/v1/admin/server-config/sections/{id}` |
+| http_route | POST | `/api/v1/admin/pricing/overrides` |
+| http_route | PUT | `/api/v1/admin/pricing/overrides/{id}` |
+| http_route | DELETE | `/api/v1/admin/pricing/overrides/{id}` |
+| http_route | POST | `/api/v1/admin/pricing/aliases` |
+| http_route | PUT | `/api/v1/admin/pricing/aliases/{id}` |
+| http_route | DELETE | `/api/v1/admin/pricing/aliases/{id}` |
 
 **Principals:** `user`
 

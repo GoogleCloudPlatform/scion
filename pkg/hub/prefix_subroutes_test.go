@@ -57,6 +57,12 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	// /api/v1/admin/entitlements/
 	{prefix: "/api/v1/admin/entitlements/", pattern: "/api/v1/admin/entitlements/{id}", methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 
+	// /api/v1/admin/pricing/overrides/
+	{prefix: "/api/v1/admin/pricing/overrides/", pattern: "/api/v1/admin/pricing/overrides/{id}", methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
+
+	// /api/v1/admin/pricing/aliases/
+	{prefix: "/api/v1/admin/pricing/aliases/", pattern: "/api/v1/admin/pricing/aliases/{id}", methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
+
 	// /api/v1/admin/federated-workloads/
 	{prefix: "/api/v1/admin/federated-workloads/", pattern: "/api/v1/admin/federated-workloads/{id}", methods: []string{http.MethodGet}},
 

@@ -45,6 +45,7 @@ area        analyticsexport
 area        authz/accessconstraint
 area        maintenance
 area        oidckeys
+area        pricing
 area        projecttransfer
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        webchat
