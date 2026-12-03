@@ -193,6 +193,46 @@ func TestConfigDocument_DocsExampleAndSchemaStayInSync(t *testing.T) {
 			name: "null notes on alias",
 			raw:  `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"x","model_key":"claude-sonnet-4-6","notes":null}]}`,
 		},
+		{
+			name: "scientific notation 1e3 rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1e3","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "scientific notation 3.75E-06 rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"3.75E-06","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "leading plus sign rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"+1","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "leading dot rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":".5","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "trailing dot rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"5.","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "negative zero rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"-0","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "leading whitespace in decimal rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":" 2.5","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "mid-string uppercase model_key rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"acme-Model-x","provider":"acme","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "overrides null rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":null}`,
+		},
+		{
+			name: "aliases null rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"aliases":null}`,
+		},
 	}
 
 	for _, tc := range badFixtures {

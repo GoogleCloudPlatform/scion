@@ -20,11 +20,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// plainNonNegativeDecimalPattern enforces the documented public decimal
+// contract (plain base-10 digits with optional fractional part; no sign,
+// exponent, leading/trailing dot, or whitespace) shared by import and row CRUD.
+var plainNonNegativeDecimalPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 
 const (
 	// ConfigFormat is the required top-level "format" identifier for portable
@@ -937,36 +943,16 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 		return nil, &ConfigValidationError{Problems: problems}
 	}
 
-	// Build snapshot lookup tables matching NewResolver.
-	allKnownModels := make(map[string]struct{})
-	allUnpriceable := make(map[string]struct{})
-	allSnapshotAliases := make(map[string]map[string]struct{})
-	compiledSnaps := make([]compiledSnapshot, len(snapshots))
-
-	for i, s := range snapshots {
-		cs := compiledSnapshot{
-			effectiveDate: s.EffectiveDate,
-			stripPrefixes: append([]string(nil), s.Normalization.StripProviderPrefixes...),
-			stripSuffixes: append([]string(nil), s.Normalization.StripSuffixes...),
-		}
-		for _, row := range s.Prices {
-			allKnownModels[row.ModelKey] = struct{}{}
-		}
-		for k, v := range s.ModelAliases {
-			nk := normalizeModelKey(k)
-			nv := normalizeModelKey(v)
-			targets, ok := allSnapshotAliases[nk]
-			if !ok {
-				targets = make(map[string]struct{}, 1)
-				allSnapshotAliases[nk] = targets
-			}
-			targets[nv] = struct{}{}
-		}
-		for _, m := range s.UnpriceableModels {
-			allUnpriceable[normalizeModelKey(m)] = struct{}{}
-		}
-		compiledSnaps[i] = cs
+	// Build shared snapshot index (identical to NewResolver).
+	idx, err := buildSnapshotIndex(snapshots)
+	if err != nil {
+		return nil, err
 	}
+	allKnownModels := make(map[string]struct{}, len(idx.knownModels)+len(doc.Overrides))
+	for m := range idx.knownModels {
+		allKnownModels[m] = struct{}{}
+	}
+	allUnpriceable := idx.unpriceable
 
 	type indexedOverride struct {
 		idx int
@@ -1174,7 +1160,7 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 		}
 	}
 
-	// Validate aliases.
+	// Validate aliases via the single canonical validateAliasRule shared with NewResolver.
 	seenAliases := make(map[string]int, len(doc.Aliases))
 	canonicalAliases := make([]ConfigAlias, 0, len(doc.Aliases))
 	for i, al := range doc.Aliases {
@@ -1185,90 +1171,30 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 			problems = append(problems, ConfigProblem{Location: prefix + "/" + field, Message: msg})
 		}
 
-		aliasValid := false
-		nk := normalizeModelKey(al.Alias)
-		if nk == "" {
+		if strings.TrimSpace(al.Alias) == "" {
 			addProb("alias", "alias is required")
 		} else if len(al.Alias) > MaxConfigModelKeyLen {
 			addProb("alias", fmt.Sprintf("alias exceeds maximum length of %d bytes", MaxConfigModelKeyLen))
-		} else if al.Alias != nk {
-			addProb("alias", fmt.Sprintf("alias %q must be lowercase and trimmed (%q)", al.Alias, nk))
-		} else {
-			aliasValid = true
 		}
-
-		targetValid := false
-		nv := normalizeModelKey(al.ModelKey)
-		if nv == "" {
+		if strings.TrimSpace(al.ModelKey) == "" {
 			addProb("model_key", "model_key is required")
 		} else if len(al.ModelKey) > MaxConfigModelKeyLen {
 			addProb("model_key", fmt.Sprintf("model_key exceeds maximum length of %d bytes", MaxConfigModelKeyLen))
-		} else if al.ModelKey != nv {
-			addProb("model_key", fmt.Sprintf("model_key %q must be lowercase and trimmed (%q)", al.ModelKey, nv))
-		} else {
-			targetValid = true
 		}
-
 		notes := strings.TrimSpace(al.Notes)
 		if len(notes) > MaxConfigNotesLen {
 			addProb("notes", fmt.Sprintf("notes exceeds maximum length of %d bytes", MaxConfigNotesLen))
 		}
 
-		if aliasValid {
+		if entryProblems == 0 {
+			nk := normalizeModelKey(al.Alias)
 			if firstIdx, dup := seenAliases[nk]; dup {
 				addProb("alias", fmt.Sprintf("duplicate alias %q (first defined at /aliases/%d)", al.Alias, firstIdx))
 			} else {
 				seenAliases[nk] = i
-			}
-			if targetValid && nk == nv {
-				addProb("alias", fmt.Sprintf("alias %q is a self-alias", al.Alias))
-			}
-			if _, isUnpriceable := allUnpriceable[nk]; isUnpriceable {
-				addProb("alias", fmt.Sprintf("alias %q conflicts with unpriceable_models", al.Alias))
-			}
-			if _, isRealModel := allKnownModels[nk]; isRealModel {
-				addProb("alias", fmt.Sprintf("alias %q shadows existing model_key", al.Alias))
-			}
-			if targetValid {
-				if snapTargets, isSnapAlias := allSnapshotAliases[nk]; isSnapAlias {
-					for snapTarget := range snapTargets {
-						if snapTarget != nv {
-							addProb("alias", fmt.Sprintf("alias %q conflicts with snapshot alias targeting %q", al.Alias, snapTarget))
-							break
-						}
-					}
+				if field, ruleErr := validateAliasRule(idx, allKnownModels, al.Alias, al.ModelKey); ruleErr != nil {
+					addProb(field, ruleErr.Error())
 				}
-			}
-			shadowed := false
-			for sIdx := range compiledSnaps {
-				if shadowed {
-					break
-				}
-				for _, form := range normalisedAliasForms(&compiledSnaps[sIdx], nk) {
-					if _, isUnpriceable := allUnpriceable[form]; isUnpriceable {
-						addProb("alias", fmt.Sprintf("alias %q normalizes to unpriceable model %q", al.Alias, form))
-						shadowed = true
-						break
-					}
-					if _, isRealModel := allKnownModels[form]; isRealModel {
-						addProb("alias", fmt.Sprintf("alias %q normalizes to existing model_key %q", al.Alias, form))
-						shadowed = true
-						break
-					}
-					if _, isSnapAlias := allSnapshotAliases[form]; isSnapAlias {
-						addProb("alias", fmt.Sprintf("alias %q normalizes to snapshot alias %q", al.Alias, form))
-						shadowed = true
-						break
-					}
-				}
-			}
-		}
-
-		if targetValid {
-			if _, targetIsSnapAlias := allSnapshotAliases[nv]; targetIsSnapAlias {
-				addProb("model_key", fmt.Sprintf("model_key %q is a snapshot alias (alias chains are forbidden)", al.ModelKey))
-			} else if _, exists := allKnownModels[nv]; !exists {
-				addProb("model_key", fmt.Sprintf("model_key %q is not a known model in snapshots or overrides", al.ModelKey))
 			}
 		}
 
@@ -1339,15 +1265,22 @@ func ParseOptionalWholeSecondRFC3339(field string, raw *string) (*time.Time, err
 }
 
 // CanonicalizeDecimalField parses, bounds-checks, and canonicalizes a required
-// decimal rate/multiplier string. When allowZero is true, values >= 0 are
-// accepted; otherwise values must be strictly > 0. Shared by portable config
-// import and Hub CRUD handlers.
+// decimal rate/multiplier string using the strict plain decimal grammar
+// (^[0-9]+(\.[0-9]+)?$, no sign, exponent, leading/trailing dot, or whitespace).
+// When allowZero is true, values >= 0 are accepted; otherwise values must be
+// strictly > 0. Shared by portable config import and Hub CRUD handlers.
 func CanonicalizeDecimalField(field, raw string, allowZero bool) (string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return "", fmt.Errorf("%s is required", field)
 	}
 	if len(raw) > MaxConfigDecimalFieldLen {
 		return "", fmt.Errorf("%s exceeds maximum length of %d bytes", field, MaxConfigDecimalFieldLen)
+	}
+	if strings.HasPrefix(raw, "-") {
+		return "", fmt.Errorf("negative %s rate %q", field, raw)
+	}
+	if !plainNonNegativeDecimalPattern.MatchString(raw) {
+		return "", fmt.Errorf("invalid %s %q: must be a plain base-10 decimal string (no sign, exponent, leading/trailing dot, or whitespace)", field, raw)
 	}
 	r, err := ParseDecimal(raw)
 	if err != nil {

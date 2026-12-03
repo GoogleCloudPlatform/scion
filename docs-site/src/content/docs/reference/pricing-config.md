@@ -78,8 +78,12 @@ Within any `(model_key, service_tier, context_tier_threshold_tokens, priority)` 
 | Limit | Value |
 | :--- | :--- |
 | Maximum document size | 2 MiB (`2,097,152` bytes) |
+| Maximum JSON nesting depth | `16` (including inside `source`; v1 needs depth ≤ 4 outside `source`) |
+| Maximum JSON tokens | `100,000` |
+| Maximum JSON string / key length | `4,096` bytes |
 | Maximum override entries | `2,000` |
 | Maximum alias entries | `2,000` |
+| Maximum reported validation problems | `100` (plus one truncation notice when exceeded) |
 | Maximum `model_key` / `alias` length | `256` bytes |
 | Maximum `provider` / `service_tier` length | `128` bytes |
 | Maximum decimal string length | `64` bytes |
@@ -88,7 +92,7 @@ Within any `(model_key, service_tier, context_tier_threshold_tokens, priority)` 
 ## Import Semantics, Concurrency, and Error Reporting
 
 - **Atomic full replace:** `POST /api/v1/admin/pricing/import` replaces the entire stored override and alias set inside one database transaction. All rows are re-created with new IDs, `created_by` set to the importing administrator, and new row ETags. Any validation error or mid-write failure persists nothing.
-- **Size cap (`413 Payload Too Large`):** Import requests larger than 2 MiB (`2,097,152` bytes) are rejected with `413 Payload Too Large` before parsing. Note that `GET /api/v1/admin/pricing/export` can exceed 2 MiB if many rows with long notes were created via row-level CRUD; the CLI supports reading larger exports so operators can inspect and trim them before re-importing.
+- **Size cap (`413 Payload Too Large`):** Import requests larger than 2 MiB (`2,097,152` bytes) are rejected with `413 Payload Too Large` before parsing. Note that `GET /api/v1/admin/pricing/export` can exceed both the 2 MiB size limit and the 2,000-entry import count limits if many rows were created via row-level CRUD; the CLI supports reading larger exports so operators can inspect and trim them before re-importing.
 - **Fail closed (no repair exemption):** Even if the Hub's currently stored configuration is invalid, an imported document must pass full validation. Importing a valid document is the supported recovery path for an invalid stored configuration.
 - **Compare-and-swap (`If-Match`):** `GET /api/v1/admin/pricing/export` returns the current monotonic config revision as a strong `ETag` (for example `"rev-4"`). `POST /api/v1/admin/pricing/import` requires `If-Match` with that ETag (`428` if missing, `412` if stale). When importing a file with `scion admin pricing import`, if the file includes `source.hub_revision`, the CLI sends that revision as `If-Match` so concurrent edits made since export return `412` instead of being silently overwritten (pass `--use-current-revision` to overwrite the Hub's current revision). Externally authored files without `source` fetch the current Hub revision for `If-Match`.
 - **Invalid stored config export:** `GET /api/v1/admin/pricing/export` still returns `200 OK` when the stored configuration is invalid so operators can inspect and fix it, setting `X-Scion-Pricing-Config-Valid: false` and `source.config_valid: false`.

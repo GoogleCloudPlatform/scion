@@ -97,7 +97,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\sA-Z](.*[^\\sA-Z])?$",
+          "pattern": "^[^\\sA-Z]([^A-Z]*[^\\sA-Z])?$",
           "description": "Canonical lowercase, trimmed model identifier. Must not target an unpriceable model."
         },
         "provider": {
@@ -112,7 +112,7 @@
           "not": {
             "const": "standard"
           },
-          "pattern": "^(|[^\\sA-Z](.*[^\\sA-Z])?)$",
+          "pattern": "^(|[^\\sA-Z]([^A-Z]*[^\\sA-Z])?)$",
           "description": "Canonical lowercase service tier (default, priority, flex). Defaults to \"default\" when omitted or empty. \"standard\" is rejected."
         },
         "context_tier_threshold_tokens": {
@@ -196,14 +196,14 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\sA-Z](.*[^\\sA-Z])?$",
+          "pattern": "^[^\\sA-Z]([^A-Z]*[^\\sA-Z])?$",
           "description": "Lowercase, trimmed alias name. Must be unique and must not shadow a real model_key, unpriceable model, snapshot alias, or normalized form thereof."
         },
         "model_key": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\sA-Z](.*[^\\sA-Z])?$",
+          "pattern": "^[^\\sA-Z]([^A-Z]*[^\\sA-Z])?$",
           "description": "Target canonical model_key defined in embedded snapshots or overrides in the same document. Alias chains are forbidden."
         },
         "notes": {

@@ -516,17 +516,29 @@ func TestHandlers_RateCanonicalizationLengthCapAndWholeSecondWindows(t *testing.
 	require.NoError(t, err)
 	assert.Empty(t, listEmpty)
 
-	// POST with non-canonical decimal representations stores and returns canonical decimals.
+	// POST rejects scientific notation / explicit sign (enforcing plain decimal grammar ^[0-9]+(\.[0-9]+)?$).
+	for _, badRate := range []string{"+0002.50e0", "1e-3", "3.75E-06", "+1", ".5", "5.", "-0", " 2.5"} {
+		badRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+			ModelKey:      "claude-sonnet-4-6",
+			Provider:      "anthropic",
+			EffectiveFrom: "2026-12-01T00:00:00Z",
+			InputPer1M:    badRate,
+			OutputPer1M:   "10",
+		}, nil)
+		assert.Equal(t, http.StatusBadRequest, badRec.Code, "rate %q must be rejected", badRate)
+	}
+
+	// POST with non-canonical plain decimal representations stores and returns canonical decimals.
 	createRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
 		ModelKey:          "claude-sonnet-4-6",
 		Provider:          "anthropic",
 		EffectiveFrom:     "2026-12-01T00:00:00Z",
-		InputPer1M:        "+0002.50e0",
-		OutputPer1M:       "1e-3",
+		InputPer1M:        "0002.50",
+		OutputPer1M:       "0.00100",
 		CacheReadPer1M:    strPtr("0.250000"),
 		CacheWrite5mPer1M: strPtr("3.12500"),
-		CacheWrite1hPer1M: strPtr("+5.000"),
-		SpeedMultiplier:   strPtr("001.500e0"),
+		CacheWrite1hPer1M: strPtr("5.000"),
+		SpeedMultiplier:   strPtr("001.500"),
 	}, nil)
 	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
 	etag := createRec.Header().Get("ETag")
@@ -573,8 +585,8 @@ func TestHandlers_RateCanonicalizationLengthCapAndWholeSecondWindows(t *testing.
 		ModelKey:      "claude-sonnet-4-6",
 		Provider:      "anthropic",
 		EffectiveFrom: "2026-12-01T00:00:00Z",
-		InputPer1M:    "+004.000",
-		OutputPer1M:   "2.5e-2",
+		InputPer1M:    "004.000",
+		OutputPer1M:   "0.0250",
 	}, map[string]string{"If-Match": etag})
 	require.Equal(t, http.StatusOK, putCanon.Code, putCanon.Body.String())
 	var updated store.PricingOverride
