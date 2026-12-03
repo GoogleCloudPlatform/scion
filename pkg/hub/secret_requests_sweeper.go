@@ -46,55 +46,23 @@ func (s *Server) registerSecretRequestExpiry(sched *Scheduler) {
 		})
 }
 
-// sweepSecretRequests expires overdue pending secret requests (sending NO
-// message to the agent) and recovers stale fulfilling claims when
-// SecretRequestKindSpec.ClaimRecovery == ClaimRecoveryToPending (C1).
+// sweepSecretRequests recovers non-expired stale fulfilling claims when
+// SecretRequestKindSpec.ClaimRecovery == ClaimRecoveryToPending (C1), then
+// expires overdue pending and stale fulfilling secret requests (sending NO
+// message to the agent).
 // Returns (expiredCount, recoveredCount, err).
 func (s *Server) sweepSecretRequests(ctx context.Context, now time.Time) (int, int, error) {
 	now = now.UTC()
-	expiredTotal := 0
-	for {
-		rows, err := s.store.ExpireSecretRequests(ctx, now, secretRequestSweepBatch)
-		if err != nil {
-			return expiredTotal, 0, err
-		}
-		expireHinted := make(map[string]struct{})
-		for _, row := range rows {
-			chatKey := s.publishSecretRequestRowUpdated(ctx, row, nil)
-			s.publishSecretRequestsDMHintsOnce(ctx, expireHinted, row.MessageID, chatKey)
-			details := map[string]string{"secret_type": row.SecretType}
-			if row.Target != "" {
-				details["target"] = row.Target
-			}
-			s.emitMessageActionEvent(ctx, &MessageActionEvent{
-				Kind:      msgaction.KindSecretRequest,
-				EventType: MessageActionEventExpired,
-				RowID:     row.ID,
-				MessageID: row.MessageID,
-				ProjectID: row.ProjectID,
-				AgentID:   row.AgentID,
-				AgentName: row.AgentName,
-				Key:       row.Key,
-				Version:   row.Version,
-				ActorKind: MessageActionActorHub,
-				Details:   details,
-				Timestamp: now,
-			})
-		}
-		expiredTotal += len(rows)
-		if len(rows) < secretRequestSweepBatch {
-			break
-		}
-	}
-
 	recoveredTotal := 0
 	// Honor C1: recover stale claims only when ClaimRecovery == ClaimRecoveryToPending.
+	// Run before expiry and pass now so expired stale claims are never resurrected
+	// back to pending (D5b).
 	if msgaction.SecretRequestKindSpec.ClaimRecovery == msgaction.ClaimRecoveryToPending && msgaction.SecretRequestKindSpec.ClaimTTL > 0 {
 		cutoff := now.Add(-msgaction.SecretRequestKindSpec.ClaimTTL)
 		for {
-			rows, err := s.store.RecoverStaleSecretRequestClaims(ctx, cutoff, secretRequestSweepBatch)
+			rows, err := s.store.RecoverStaleSecretRequestClaims(ctx, cutoff, now, secretRequestSweepBatch)
 			if err != nil {
-				return expiredTotal, recoveredTotal, err
+				return 0, recoveredTotal, err
 			}
 			recoverHinted := make(map[string]struct{})
 			for _, row := range rows {
@@ -123,6 +91,41 @@ func (s *Server) sweepSecretRequests(ctx context.Context, now time.Time) (int, i
 			if len(rows) < secretRequestSweepBatch {
 				break
 			}
+		}
+	}
+
+	expiredTotal := 0
+	for {
+		rows, err := s.store.ExpireSecretRequests(ctx, now, secretRequestSweepBatch)
+		if err != nil {
+			return expiredTotal, recoveredTotal, err
+		}
+		expireHinted := make(map[string]struct{})
+		for _, row := range rows {
+			chatKey := s.publishSecretRequestRowUpdated(ctx, row, nil)
+			s.publishSecretRequestsDMHintsOnce(ctx, expireHinted, row.MessageID, chatKey)
+			details := map[string]string{"secret_type": row.SecretType}
+			if row.Target != "" {
+				details["target"] = row.Target
+			}
+			s.emitMessageActionEvent(ctx, &MessageActionEvent{
+				Kind:      msgaction.KindSecretRequest,
+				EventType: MessageActionEventExpired,
+				RowID:     row.ID,
+				MessageID: row.MessageID,
+				ProjectID: row.ProjectID,
+				AgentID:   row.AgentID,
+				AgentName: row.AgentName,
+				Key:       row.Key,
+				Version:   row.Version,
+				ActorKind: MessageActionActorHub,
+				Details:   details,
+				Timestamp: now,
+			})
+		}
+		expiredTotal += len(rows)
+		if len(rows) < secretRequestSweepBatch {
+			break
 		}
 	}
 

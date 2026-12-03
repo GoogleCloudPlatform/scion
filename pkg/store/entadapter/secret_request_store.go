@@ -126,6 +126,7 @@ func (c *CompositeStore) createSecretRequestPromptTx(ctx context.Context, in *st
 	}
 
 	plans := make([]msgaction.RepostPlan, len(in.Requests))
+	expiredUnswept := make([]bool, len(in.Requests))
 	var pendingConflicts []store.PendingSecretRequestKey
 	var submittingConflicts []store.PendingSecretRequestKey
 	for i := range in.Requests {
@@ -142,6 +143,7 @@ func (c *CompositeStore) createSecretRequestPromptTx(ctx context.Context, in *st
 			// Treat an expired-but-unswept pending row as expired for repost planning.
 			if st.head.Status == secretrequest.StatusPending && !st.head.ExpiresAt.After(now) {
 				h.Status = store.SecretRequestStatusExpired
+				expiredUnswept[i] = true
 			}
 			if st.head.ReplacedByID != nil {
 				h.ReplacedBy = st.head.ReplacedByID.String()
@@ -287,6 +289,34 @@ func (c *CompositeStore) createSecretRequestPromptTx(ctx context.Context, in *st
 				if !ok {
 					return nil, errMessageActionRace
 				}
+			} else if expiredUnswept[i] {
+				// Atomically expire the unswept predecessor while linking replaced_by_id
+				// so no duplicate pending row remains for (agent_id, key_norm).
+				ok, _, cerr := casActionRows[*ent.SecretRequest](
+					ctx,
+					1,
+					func(ctx context.Context) (int, error) {
+						return client.SecretRequest.Update().
+							Where(
+								secretrequest.IDEQ(prevUID),
+								secretrequest.StatusEQ(secretrequest.StatusPending),
+								secretrequest.ExpiresAtLTE(now),
+								secretrequest.ReplacedByIDIsNil(),
+							).
+							SetStatus(secretrequest.StatusExpired).
+							SetReplacedByID(rowID).
+							SetReplacedAt(now).
+							SetResolvedAt(now).
+							Save(ctx)
+					},
+					nil,
+				)
+				if cerr != nil {
+					return nil, cerr
+				}
+				if !ok {
+					return nil, errMessageActionRace
+				}
 			} else {
 				// Terminal prior version: link replaced_by_id without changing terminal status.
 				_, uerr := client.SecretRequest.Update().
@@ -305,6 +335,9 @@ func (c *CompositeStore) createSecretRequestPromptTx(ctx context.Context, in *st
 				prev := entSecretRequestToStore(st.head)
 				if plan.MarkReplaced {
 					prev.Status = store.SecretRequestStatusReplaced
+					prev.ResolvedAt = &now
+				} else if expiredUnswept[i] {
+					prev.Status = store.SecretRequestStatusExpired
 					prev.ResolvedAt = &now
 				}
 				prev.ReplacedByID = rowID.String()
@@ -1337,10 +1370,21 @@ func (c *CompositeStore) ExpireSecretRequests(ctx context.Context, now time.Time
 	if limit <= 0 {
 		limit = 200
 	}
+	statusPred := secretrequest.StatusEQ(secretrequest.StatusPending)
+	if msgaction.SecretRequestKindSpec.ClaimTTL > 0 {
+		staleClaimCutoff := now.Add(-msgaction.SecretRequestKindSpec.ClaimTTL)
+		statusPred = secretrequest.Or(
+			secretrequest.StatusEQ(secretrequest.StatusPending),
+			secretrequest.And(
+				secretrequest.StatusEQ(secretrequest.StatusFulfilling),
+				secretrequest.ClaimedAtLTE(staleClaimCutoff),
+			),
+		)
+	}
 	return withMessageActionRetry(ctx, c, func(tx *CompositeStore) ([]*store.SecretRequest, error) {
 		q := tx.client.SecretRequest.Query().
 			Where(
-				secretrequest.StatusEQ(secretrequest.StatusPending),
+				statusPred,
 				secretrequest.ExpiresAtLTE(now),
 			).
 			Order(ent.Asc(secretrequest.FieldExpiresAt)).
@@ -1362,11 +1406,17 @@ func (c *CompositeStore) ExpireSecretRequests(ctx context.Context, now time.Time
 		n, err := tx.client.SecretRequest.Update().
 			Where(
 				secretrequest.IDIn(ids...),
-				secretrequest.StatusEQ(secretrequest.StatusPending),
+				statusPred,
 				secretrequest.ExpiresAtLTE(now),
 			).
 			SetStatus(secretrequest.StatusExpired).
 			SetResolvedAt(now).
+			ClearClaimedAt().
+			ClearResolvedByUserID().
+			ClearResolvedByName().
+			ClearResolvedByEmail().
+			ClearSurface().
+			ClearIdempotencyKey().
 			Save(ctx)
 		if err != nil {
 			return nil, mapError(err)
@@ -1393,8 +1443,12 @@ func (c *CompositeStore) ExpireSecretRequests(ctx context.Context, now time.Time
 }
 
 // RecoverStaleSecretRequestClaims implements store.SecretRequestStore.
-func (c *CompositeStore) RecoverStaleSecretRequestClaims(ctx context.Context, cutoff time.Time, limit int) ([]*store.SecretRequest, error) {
+func (c *CompositeStore) RecoverStaleSecretRequestClaims(ctx context.Context, cutoff, now time.Time, limit int) ([]*store.SecretRequest, error) {
 	cutoff = cutoff.UTC().Truncate(time.Microsecond)
+	now = now.UTC().Truncate(time.Microsecond)
+	if now.IsZero() {
+		now = time.Now().UTC().Truncate(time.Microsecond)
+	}
 	if limit <= 0 {
 		limit = 200
 	}
@@ -1403,6 +1457,7 @@ func (c *CompositeStore) RecoverStaleSecretRequestClaims(ctx context.Context, cu
 			Where(
 				secretrequest.StatusEQ(secretrequest.StatusFulfilling),
 				secretrequest.ClaimedAtLTE(cutoff),
+				secretrequest.ExpiresAtGT(now),
 			).
 			Order(ent.Asc(secretrequest.FieldClaimedAt)).
 			Limit(limit)
@@ -1425,6 +1480,7 @@ func (c *CompositeStore) RecoverStaleSecretRequestClaims(ctx context.Context, cu
 				secretrequest.IDIn(ids...),
 				secretrequest.StatusEQ(secretrequest.StatusFulfilling),
 				secretrequest.ClaimedAtLTE(cutoff),
+				secretrequest.ExpiresAtGT(now),
 			).
 			SetStatus(secretrequest.StatusPending).
 			ClearClaimedAt().
@@ -1471,6 +1527,8 @@ func (c *CompositeStore) WithdrawAgentSecretRequestsOnDelete(ctx context.Context
 		Where(
 			secretrequest.AgentIDEQ(agentUID),
 			secretrequest.StatusIn(secretrequest.StatusPending, secretrequest.StatusFulfilling),
+			secretrequest.ExpiresAtGT(now),
+			secretrequest.ReplacedByIDIsNil(),
 		)
 	if c.isPostgres() {
 		q = q.ForUpdate()
@@ -1486,22 +1544,37 @@ func (c *CompositeStore) WithdrawAgentSecretRequestsOnDelete(ctx context.Context
 	for i, r := range rows {
 		ids[i] = r.ID
 	}
-	_, err = c.client.SecretRequest.Update().
+	n, err := c.client.SecretRequest.Update().
 		Where(
 			secretrequest.IDIn(ids...),
 			secretrequest.StatusIn(secretrequest.StatusPending, secretrequest.StatusFulfilling),
+			secretrequest.ExpiresAtGT(now),
+			secretrequest.ReplacedByIDIsNil(),
 		).
 		SetStatus(secretrequest.StatusWithdrawn).
 		SetWithdrawnReason("agent deleted").
 		SetWithdrawnBy(store.SecretRequestWithdrawnByHub).
 		SetResolvedAt(now).
 		ClearClaimedAt().
+		ClearResolvedByUserID().
+		ClearResolvedByName().
+		ClearResolvedByEmail().
+		ClearSurface().
+		ClearIdempotencyKey().
 		Save(ctx)
 	if err != nil {
 		return nil, mapError(err)
 	}
+	if n == 0 {
+		return nil, nil
+	}
 	updated, err := c.client.SecretRequest.Query().
-		Where(secretrequest.IDIn(ids...)).
+		Where(
+			secretrequest.IDIn(ids...),
+			secretrequest.StatusEQ(secretrequest.StatusWithdrawn),
+			secretrequest.WithdrawnByEQ(store.SecretRequestWithdrawnByHub),
+			secretrequest.ResolvedAtEQ(now),
+		).
 		All(ctx)
 	if err != nil {
 		return nil, mapError(err)

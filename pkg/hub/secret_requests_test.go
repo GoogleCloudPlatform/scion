@@ -1308,3 +1308,61 @@ func TestSecretRequests_FulfillRevalidatesWriteConstraints(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, store.SecretRequestStatusPending, rows[0].Status)
 }
+
+// TestSecretRequests_SweeperDoesNotResurrectExpiredStaleClaim verifies D5b:
+// an expired stale fulfilling claim must not be resurrected back to pending by
+// sweepSecretRequests; instead it expires with claimer fields cleared.
+func TestSecretRequests_SweeperDoesNotResurrectExpiredStaleClaim(t *testing.T) {
+	f := newSecretRequestsFixture(t, true)
+	ctx := context.Background()
+
+	rrSend := f.sendSecretRequest(t, "user:"+f.alice.Email, []messages.SecretRequestInput{
+		{Key: "EXPIRED_STALE_CLAIM", Description: "d5b regression"},
+	}, false)
+	require.Equal(t, http.StatusOK, rrSend.Code, rrSend.Body.String())
+	var card struct {
+		MessageID      string                    `json:"message_id"`
+		SecretRequests []SecretRequestSendResult `json:"secret_requests"`
+	}
+	require.NoError(t, json.Unmarshal(rrSend.Body.Bytes(), &card))
+	require.Len(t, card.SecretRequests, 1)
+	rowID := card.SecretRequests[0].RowID
+
+	claimNow := time.Now().UTC()
+	_, err := f.store.ClaimSecretRequestsForFulfill(ctx, &store.ClaimSecretRequestsInput{
+		MessageID:      card.MessageID,
+		RowIDs:         []string{rowID},
+		UserID:         f.alice.ID,
+		UserName:       f.alice.DisplayName,
+		UserEmail:      f.alice.Email,
+		Surface:        store.SecretRequestSurfaceNative,
+		IdempotencyKey: "idem-d5b",
+		Now:            claimNow,
+	})
+	require.NoError(t, err)
+
+	f.audit.reset()
+	sweepNow := claimNow.Add(msgaction.SecretRequestTTL + time.Hour)
+	expN, recN, err := f.srv.sweepSecretRequests(ctx, sweepNow)
+	require.NoError(t, err)
+	require.Equal(t, 0, recN, "expired stale fulfilling claim must not be recovered back to pending")
+	require.Equal(t, 1, expN, "expired stale fulfilling claim must be expired")
+
+	got, err := f.store.GetSecretRequest(ctx, rowID)
+	require.NoError(t, err)
+	require.Equal(t, store.SecretRequestStatusExpired, got.Status)
+	require.NotNil(t, got.ResolvedAt)
+	require.Nil(t, got.ClaimedAt)
+	require.Empty(t, got.ResolvedByUserID)
+	require.Empty(t, got.ResolvedByName)
+	require.Empty(t, got.ResolvedByEmail)
+	require.Empty(t, got.Surface)
+	require.Empty(t, got.IdempotencyKey)
+
+	evCounts := map[string]int{}
+	for _, ev := range f.audit.snapshot() {
+		evCounts[ev.EventType]++
+	}
+	require.Equal(t, 0, evCounts[msgaction.EventClaimRecovered], "must not emit claim_recovered for expired row")
+	require.Equal(t, 1, evCounts[MessageActionEventExpired], "must emit expired audit event")
+}

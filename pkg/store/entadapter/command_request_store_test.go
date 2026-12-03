@@ -1714,3 +1714,110 @@ func TestCommandRequestStore_OutcomeDeliveryFencingAndReset(t *testing.T) {
 		t.Fatalf("ResetFailedMessageForRetry on bound failed row = (%v, %v), want (false, nil)", reset, err)
 	}
 }
+
+func TestCommandRequest_RepostAfterExpiredUnsweptAndDeleteWithdrawFilters(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	projectID := uuid.New().String()
+	if err := cs.CreateProject(ctx, &store.Project{
+		ID: projectID, Name: "CmdReq D4", Slug: "cmdreq-d4",
+		Created: now, Updated: now,
+	}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	approverID := uuid.New().String()
+	agent := makeAgent(projectID, "d4-asker")
+	if err := cs.CreateAgent(ctx, agent); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	sendAt := func(key string, at time.Time, ttl time.Duration, update bool) *store.CommandRequestPromptResult {
+		t.Helper()
+		norm, err := messages.NormalizeCommandRequest("command_request", &messages.CommandRequestInput{
+			Key: key, Script: "echo " + key, TimeoutS: 30,
+		})
+		if err != nil {
+			t.Fatalf("NormalizeCommandRequest: %v", err)
+		}
+		res, err := cs.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
+			Message: &store.Message{
+				ID:             uuid.New().String(),
+				ProjectID:      projectID,
+				ConversationID: uuid.New().String(),
+				ThreadID:       "dm:user:" + approverID + ":agent:" + agent.ID,
+				Sender:         "agent:" + agent.Slug,
+				SenderID:       agent.ID,
+				Recipient:      "user:approver@example.com",
+				RecipientID:    approverID,
+			},
+			AgentID:    agent.ID,
+			AgentName:  agent.Slug,
+			ApproverID: approverID,
+			Request:    norm,
+			Update:     update,
+			Now:        at,
+			TTL:        ttl,
+		})
+		if err != nil {
+			t.Fatalf("CreateCommandRequestPrompt(%s, update=%v): %v", key, update, err)
+		}
+		return res
+	}
+
+	// 1. Repost after expired-but-unswept request (update=false) must atomically
+	// mark v1 expired rather than leaving two pending rows.
+	v1 := sendAt("repost-exp", now, 10*time.Second, false)
+	v2 := sendAt("repost-exp", now.Add(20*time.Second), time.Hour, false)
+	if v2.Replaced == nil {
+		t.Fatalf("expected Replaced on v2")
+	}
+	if v2.Replaced.Status != store.CommandRequestStatusExpired || v2.Replaced.ResolvedAt == nil {
+		t.Fatalf("v2.Replaced = %+v, want status=expired with resolved_at set", v2.Replaced)
+	}
+	v1Reloaded, err := cs.GetCommandRequest(ctx, v1.Request.ID)
+	if err != nil {
+		t.Fatalf("GetCommandRequest(v1): %v", err)
+	}
+	if v1Reloaded.Status != store.CommandRequestStatusExpired || v1Reloaded.ReplacedByID != v2.Request.ID || v1Reloaded.ResolvedAt == nil {
+		t.Fatalf("v1 after repost = %+v, want status=expired replaced_by=%s resolved_at!=nil", v1Reloaded, v2.Request.ID)
+	}
+
+	// 2. Same check with update=true on an expired-but-unswept row.
+	u1 := sendAt("repost-exp-upd", now, 10*time.Second, false)
+	u2 := sendAt("repost-exp-upd", now.Add(20*time.Second), time.Hour, true)
+	u1Reloaded, err := cs.GetCommandRequest(ctx, u1.Request.ID)
+	if err != nil {
+		t.Fatalf("GetCommandRequest(u1): %v", err)
+	}
+	if u1Reloaded.Status != store.CommandRequestStatusExpired || u1Reloaded.ReplacedByID != u2.Request.ID {
+		t.Fatalf("u1 after update repost = %+v, want status=expired replaced_by=%s", u1Reloaded, u2.Request.ID)
+	}
+
+	// 3. WithdrawAgentCommandRequestsOnDelete must not withdraw already-expired rows.
+	expiredUnswept := sendAt("del-expired", now, 10*time.Second, false)
+	active := sendAt("del-active", now.Add(20*time.Second), time.Hour, false)
+
+	withdrawn, err := cs.WithdrawAgentCommandRequestsOnDelete(ctx, agent.ID, now.Add(30*time.Second))
+	if err != nil {
+		t.Fatalf("WithdrawAgentCommandRequestsOnDelete: %v", err)
+	}
+	withdrawnIDs := map[string]bool{}
+	for _, r := range withdrawn {
+		withdrawnIDs[r.ID] = true
+	}
+	if !withdrawnIDs[active.Request.ID] || !withdrawnIDs[v2.Request.ID] || !withdrawnIDs[u2.Request.ID] {
+		t.Fatalf("expected active rows withdrawn, got %v", withdrawnIDs)
+	}
+	if withdrawnIDs[expiredUnswept.Request.ID] {
+		t.Fatalf("expired-but-unswept row %s must not be withdrawn on delete", expiredUnswept.Request.ID)
+	}
+	expReloaded, err := cs.GetCommandRequest(ctx, expiredUnswept.Request.ID)
+	if err != nil {
+		t.Fatalf("GetCommandRequest(expiredUnswept): %v", err)
+	}
+	if expReloaded.Status != store.CommandRequestStatusPending {
+		t.Fatalf("expiredUnswept status = %s, want pending (untouched by delete-withdraw)", expReloaded.Status)
+	}
+}

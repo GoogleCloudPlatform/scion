@@ -330,7 +330,8 @@ func TestSecretRequestStore_WithdrawDismissSweeperAndDeleteHooks(t *testing.T) {
 	if err != nil || len(claim.Claimed) != 1 {
 		t.Fatalf("claim K2: %v", err)
 	}
-	rec, err := cs.RecoverStaleSecretRequestClaims(ctx, now.Add(5*time.Second+msgaction.SecretRequestClaimTTL), 10)
+	sweepNow := now.Add(5*time.Second + msgaction.SecretRequestClaimTTL)
+	rec, err := cs.RecoverStaleSecretRequestClaims(ctx, sweepNow.Add(-msgaction.SecretRequestClaimTTL), sweepNow, 10)
 	if err != nil || len(rec) != 1 || rec[0].Status != store.SecretRequestStatusPending {
 		t.Fatalf("recover stale claim: err=%v rec=%+v", err, rec)
 	}
@@ -456,7 +457,8 @@ func TestSecretRequestStore_FinishRequiresMatchingClaimedAt(t *testing.T) {
 	}
 
 	// 2. Recover stale claim past ClaimTTL.
-	rec, err := cs.RecoverStaleSecretRequestClaims(ctx, t1.Add(msgaction.SecretRequestClaimTTL+time.Second), 10)
+	sweepNow := t1.Add(msgaction.SecretRequestClaimTTL + time.Second)
+	rec, err := cs.RecoverStaleSecretRequestClaims(ctx, sweepNow.Add(-msgaction.SecretRequestClaimTTL), sweepNow, 10)
 	if err != nil || len(rec) != 1 {
 		t.Fatalf("recover: err=%v rec=%+v", err, rec)
 	}
@@ -732,5 +734,206 @@ func TestSecretRequestStore_ListOpenAndResolved(t *testing.T) {
 	}
 	if len(resFiltered) != 1 || resFiltered[0].ID != rowDMAlice.ID {
 		t.Fatalf("expected filtered result to contain dmAlice, got %+v", resFiltered)
+	}
+}
+
+func TestSecretRequestStore_RepostAfterExpiredUnsweptAndDeleteWithdraw(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	projID := uuid.New().String()
+	agentID := uuid.New().String()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// 1. D4: Repost after expired-but-unswept secret request must transition v1 to
+	// expired atomically so ListAgentSecretRequests(pending) returns only v2.
+	v1Res, err := cs.CreateSecretRequestPrompt(ctx, makeSecretRequestPromptInput(projID, agentID, false, now,
+		messages.SecretRequest{Key: "EXPIRED_REPOST", KeyNorm: "EXPIRED_REPOST", SecretType: "environment"},
+	))
+	if err != nil {
+		t.Fatalf("create v1: %v", err)
+	}
+	v1 := v1Res.Requests[0].Row
+
+	repostNow := now.Add(msgaction.SecretRequestTTL + time.Minute)
+	v2Res, err := cs.CreateSecretRequestPrompt(ctx, makeSecretRequestPromptInput(projID, agentID, false, repostNow,
+		messages.SecretRequest{Key: "EXPIRED_REPOST", KeyNorm: "EXPIRED_REPOST", SecretType: "environment"},
+	))
+	if err != nil {
+		t.Fatalf("repost v2: %v", err)
+	}
+	v2 := v2Res.Requests[0].Row
+	if v2Res.Requests[0].Replaced == nil || v2Res.Requests[0].Replaced.Status != store.SecretRequestStatusExpired || v2Res.Requests[0].Replaced.ResolvedAt == nil {
+		t.Fatalf("v2.Replaced = %+v, want status=expired with resolved_at set", v2Res.Requests[0].Replaced)
+	}
+	v1Reloaded, err := cs.GetSecretRequest(ctx, v1.ID)
+	if err != nil {
+		t.Fatalf("GetSecretRequest(v1): %v", err)
+	}
+	if v1Reloaded.Status != store.SecretRequestStatusExpired || v1Reloaded.ReplacedByID != v2.ID || v1Reloaded.ResolvedAt == nil {
+		t.Fatalf("v1 after repost = %+v, want status=expired replaced_by=%s resolved_at!=nil", v1Reloaded, v2.ID)
+	}
+	pendingList, err := cs.ListAgentSecretRequests(ctx, &store.ListAgentSecretRequestsOptions{
+		AgentID: agentID,
+		State:   store.SecretRequestListStatePending,
+	})
+	if err != nil {
+		t.Fatalf("ListAgentSecretRequests: %v", err)
+	}
+	if len(pendingList.Items) != 1 || pendingList.Items[0].ID != v2.ID {
+		t.Fatalf("ListAgentSecretRequests(pending) returned %d rows (%+v), want only v2 (%s)", len(pendingList.Items), pendingList.Items, v2.ID)
+	}
+
+	// 2. D4 + D5a: WithdrawAgentSecretRequestsOnDelete skips expired rows and clears
+	// all claimer fields on fulfilling rows.
+	expUnsweptRes, err := cs.CreateSecretRequestPrompt(ctx, makeSecretRequestPromptInput(projID, agentID, false, now,
+		messages.SecretRequest{Key: "EXPIRED_UNSWEPT", KeyNorm: "EXPIRED_UNSWEPT", SecretType: "environment"},
+	))
+	if err != nil {
+		t.Fatalf("create expUnswept: %v", err)
+	}
+	expUnswept := expUnsweptRes.Requests[0].Row
+
+	fulfillRes, err := cs.CreateSecretRequestPrompt(ctx, makeSecretRequestPromptInput(projID, agentID, false, repostNow,
+		messages.SecretRequest{Key: "ACTIVE_FULFILLING", KeyNorm: "ACTIVE_FULFILLING", SecretType: "environment"},
+	))
+	if err != nil {
+		t.Fatalf("create fulfillRes: %v", err)
+	}
+	fulfillRow := fulfillRes.Requests[0].Row
+	claimRes, err := cs.ClaimSecretRequestsForFulfill(ctx, &store.ClaimSecretRequestsInput{
+		MessageID:      fulfillRow.MessageID,
+		RowIDs:         []string{fulfillRow.ID},
+		UserID:         "user-claimer",
+		UserName:       "Claimer Name",
+		UserEmail:      "claimer@example.com",
+		Surface:        store.SecretRequestSurfaceNative,
+		IdempotencyKey: "idem-claim-1",
+		Now:            repostNow.Add(time.Second),
+	})
+	if err != nil || len(claimRes.Claimed) != 1 {
+		t.Fatalf("claim fulfillRow: err=%v res=%+v", err, claimRes)
+	}
+
+	deleteNow := repostNow.Add(10 * time.Second)
+	withdrawn, err := cs.WithdrawAgentSecretRequestsOnDelete(ctx, agentID, deleteNow)
+	if err != nil {
+		t.Fatalf("WithdrawAgentSecretRequestsOnDelete: %v", err)
+	}
+	byID := map[string]*store.SecretRequest{}
+	for _, r := range withdrawn {
+		byID[r.ID] = r
+	}
+	if len(byID) != 2 || byID[v2.ID] == nil || byID[fulfillRow.ID] == nil {
+		t.Fatalf("withdrawn rows = %+v, want exactly v2 (%s) and fulfillRow (%s)", withdrawn, v2.ID, fulfillRow.ID)
+	}
+	if byID[expUnswept.ID] != nil {
+		t.Fatalf("expired-but-unswept row %s must not be withdrawn on delete", expUnswept.ID)
+	}
+	expUnsweptReloaded, err := cs.GetSecretRequest(ctx, expUnswept.ID)
+	if err != nil {
+		t.Fatalf("GetSecretRequest(expUnswept): %v", err)
+	}
+	if expUnsweptReloaded.Status != store.SecretRequestStatusPending {
+		t.Fatalf("expUnswept status = %s, want pending", expUnsweptReloaded.Status)
+	}
+	wdFulfill := byID[fulfillRow.ID]
+	if wdFulfill.Status != store.SecretRequestStatusWithdrawn ||
+		wdFulfill.WithdrawnBy != store.SecretRequestWithdrawnByHub ||
+		wdFulfill.WithdrawnReason != "agent deleted" ||
+		wdFulfill.ClaimedAt != nil ||
+		wdFulfill.ResolvedByUserID != "" ||
+		wdFulfill.ResolvedByName != "" ||
+		wdFulfill.ResolvedByEmail != "" ||
+		wdFulfill.Surface != "" ||
+		wdFulfill.IdempotencyKey != "" {
+		t.Fatalf("withdrawn fulfilling row leaked claimer fields: %+v", wdFulfill)
+	}
+}
+
+func TestSecretRequestStore_RecoverStaleClaimAndExpireGuards(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	projID := uuid.New().String()
+	agentID := uuid.New().String()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Create two requests that expire at now + SecretRequestTTL.
+	res, err := cs.CreateSecretRequestPrompt(ctx, makeSecretRequestPromptInput(projID, agentID, false, now,
+		messages.SecretRequest{Key: "STALE_EXPIRED", KeyNorm: "STALE_EXPIRED", SecretType: "environment"},
+		messages.SecretRequest{Key: "FRESH_EXPIRED", KeyNorm: "FRESH_EXPIRED", SecretType: "environment"},
+	))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	staleRow := res.Requests[0].Row
+	freshRow := res.Requests[1].Row
+
+	// Claim staleRow early (stale by sweepNow) and freshRow right before expiry (fresh at sweepNow).
+	if _, err := cs.ClaimSecretRequestsForFulfill(ctx, &store.ClaimSecretRequestsInput{
+		MessageID:      staleRow.MessageID,
+		RowIDs:         []string{staleRow.ID},
+		UserID:         "user-stale",
+		UserName:       "Stale User",
+		UserEmail:      "stale@example.com",
+		Surface:        store.SecretRequestSurfaceNative,
+		IdempotencyKey: "idem-stale",
+		Now:            now.Add(time.Second),
+	}); err != nil {
+		t.Fatalf("claim staleRow: %v", err)
+	}
+
+	expiresAt := staleRow.ExpiresAt
+	if _, err := cs.ClaimSecretRequestsForFulfill(ctx, &store.ClaimSecretRequestsInput{
+		MessageID:      freshRow.MessageID,
+		RowIDs:         []string{freshRow.ID},
+		UserID:         "user-fresh",
+		UserName:       "Fresh User",
+		UserEmail:      "fresh@example.com",
+		Surface:        store.SecretRequestSurfaceNative,
+		IdempotencyKey: "idem-fresh",
+		Now:            expiresAt.Add(-time.Second),
+	}); err != nil {
+		t.Fatalf("claim freshRow: %v", err)
+	}
+
+	// Sweep 5s after expiry: staleRow is both expired and stale; freshRow is expired
+	// but its claim is still fresh (within ClaimTTL).
+	sweepNow := expiresAt.Add(5 * time.Second)
+	cutoff := sweepNow.Add(-msgaction.SecretRequestClaimTTL)
+
+	// 1. RecoverStaleSecretRequestClaims must NOT resurrect expired staleRow back to pending.
+	rec, err := cs.RecoverStaleSecretRequestClaims(ctx, cutoff, sweepNow, 10)
+	if err != nil {
+		t.Fatalf("RecoverStaleSecretRequestClaims: %v", err)
+	}
+	if len(rec) != 0 {
+		t.Fatalf("RecoverStaleSecretRequestClaims returned %d rows (%+v), want 0", len(rec), rec)
+	}
+
+	// 2. ExpireSecretRequests expires staleRow (clearing claimer fields) while
+	// leaving freshRow in fulfilling so an in-flight submit can still complete.
+	exp, err := cs.ExpireSecretRequests(ctx, sweepNow, 10)
+	if err != nil {
+		t.Fatalf("ExpireSecretRequests: %v", err)
+	}
+	if len(exp) != 1 || exp[0].ID != staleRow.ID {
+		t.Fatalf("ExpireSecretRequests = %+v, want only staleRow (%s)", exp, staleRow.ID)
+	}
+	if exp[0].Status != store.SecretRequestStatusExpired ||
+		exp[0].ClaimedAt != nil ||
+		exp[0].ResolvedByUserID != "" ||
+		exp[0].ResolvedByName != "" ||
+		exp[0].ResolvedByEmail != "" ||
+		exp[0].Surface != "" ||
+		exp[0].IdempotencyKey != "" {
+		t.Fatalf("expired stale fulfilling row leaked claimer fields: %+v", exp[0])
+	}
+
+	freshReloaded, err := cs.GetSecretRequest(ctx, freshRow.ID)
+	if err != nil {
+		t.Fatalf("GetSecretRequest(freshRow): %v", err)
+	}
+	if freshReloaded.Status != store.SecretRequestStatusFulfilling {
+		t.Fatalf("freshRow status = %s, want fulfilling", freshReloaded.Status)
 	}
 }
