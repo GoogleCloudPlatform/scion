@@ -1189,6 +1189,7 @@ func TestDeleteArtifactNotifiesOpenRequestReviewers(t *testing.T) {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body.String())
 	}
 	h.inboxHints = nil
+	h.closedAcks = nil
 
 	delRec := doJSON(svc, http.MethodDelete, "/api/v1/artifacts/"+artID, "user", "alice", nil)
 	if delRec.Code != http.StatusNoContent {
@@ -1201,6 +1202,59 @@ func TestDeleteArtifactNotifiesOpenRequestReviewers(t *testing.T) {
 	}
 	if !got["alice"] || !got["bob"] {
 		t.Errorf("inboxHints on delete = %v, want alice and bob", h.inboxHints)
+	}
+	// Open-request reviewer's ARTIFACT_REVIEW_REQUESTED notifications are acked via RequestClosed.
+	wantAck := artID + ":bob"
+	if len(h.closedAcks) != 1 || h.closedAcks[0] != wantAck {
+		t.Errorf("closedAcks on delete = %v, want [%s]", h.closedAcks, wantAck)
+	}
+}
+
+func TestSweepExpiredAcksOpenReviewRequestsAndHintsInbox(t *testing.T) {
+	svc, h, st, artID := newReviewRequestFixture(t)
+	ctx := context.Background()
+
+	// Alice requests a review from Bob, and Carol holds a review draft.
+	rec := doJSON(svc, http.MethodPost, "/api/v1/artifacts/"+artID+"/review-requests", "user", "alice",
+		CreateReviewRequestsBody{Reviewers: []string{"user:bob"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create review request = %d %s", rec.Code, rec.Body.String())
+	}
+	now := time.Now().UTC()
+	if _, _, err := st.PutReviewDraft(ctx, ReviewDraft{
+		ArtifactID:    artID,
+		PrincipalKind: PrincipalKindUser,
+		PrincipalRef:  "carol",
+		BaseSeq:       1,
+		EntryPath:     "doc.md",
+		Body:          "draft comment",
+	}, 0, now, MaxDraftsPerPrincipal); err != nil {
+		t.Fatalf("PutReviewDraft: %v", err)
+	}
+
+	exp := now.Add(time.Minute)
+	if _, err := st.SetExpiry(ctx, artID, &exp, &Actor{Kind: PrincipalKindUser, Ref: "alice", Authority: AuthorityOwner}); err != nil {
+		t.Fatalf("SetExpiry: %v", err)
+	}
+	h.inboxHints = nil
+	h.closedAcks = nil
+
+	swept, err := SweepExpired(ctx, st, h, exp.Add(time.Second), 100, nil)
+	if err != nil || swept != 1 {
+		t.Fatalf("SweepExpired = %d, %v; want 1, nil", swept, err)
+	}
+	wantAck := artID + ":bob"
+	if len(h.closedAcks) != 1 || h.closedAcks[0] != wantAck {
+		t.Errorf("closedAcks on SweepExpired = %v, want [%s]", h.closedAcks, wantAck)
+	}
+	got := map[string]bool{}
+	for _, u := range h.inboxHints {
+		got[u] = true
+	}
+	for _, u := range []string{"alice", "bob", "carol"} {
+		if !got[u] {
+			t.Errorf("inboxHints on SweepExpired = %v, missing %q", h.inboxHints, u)
+		}
 	}
 }
 
