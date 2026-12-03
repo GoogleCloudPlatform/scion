@@ -335,9 +335,11 @@ instructions. A harness-config can add environment variables for no-auth mode on
 `no-auth-env.yaml` file next to its `config.yaml` with one `env` map; an entry never replaces a
 value already set, including one from the harness config's own `env`. Starts with credentials
 never get these variables. Copilot's `config.yaml` sets `DBUS_SESSION_BUS_ADDRESS: "disabled:"`
-for every start, so it runs with no session bus in every mode and keeps its sign-in in
+by default for every start, so it runs with no session bus in every mode and keeps its sign-in in
 `~/.copilot/config.json`; its `no-auth-env.yaml` (a missing bus path) is only a fallback if that
-entry is removed.
+entry is removed. A value set for the agent, for example in
+`profiles.<profile>.harness_overrides.copilot.env`, replaces the default (see
+`harnesses/copilot/README.md`).
 
 The fallback applies only to **automatic** resolution. If you selected an auth type via the
 [Explicit Path](#the-explicit-path), the fallback is disabled — the required credentials must be

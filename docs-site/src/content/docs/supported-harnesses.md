@@ -189,9 +189,12 @@ The token must be a **fine-grained Personal Access Token** with the "Copilot Req
 permission; classic (`ghp_...`) tokens are not supported. Scion re-exports the resolved token as
 `COPILOT_GITHUB_TOKEN` for the CLI. For `auth-file`, `~/.copilot/config.json` must contain a
 real sign-in (`copilot_tokens`, `copilot_hmac_key`, or `capi_hmac_key`), not
-settings only. Copilot runs with no D-Bus session bus in every auth mode
+settings only. By default Copilot runs with no D-Bus session bus in every auth mode
 (`DBUS_SESSION_BUS_ADDRESS: "disabled:"` in the harness config's `env`), so it keeps its sign-in in
-`~/.copilot/config.json`, never in a desktop keyring. If neither credential is present and no-auth
+`~/.copilot/config.json`, not in a desktop keyring. To give it a real keyring, run a session bus in
+the image and set the variable for the `copilot` harness, for example in
+`profiles.<profile>.harness_overrides.copilot.env` (see `harnesses/copilot/README.md`). If neither
+credential is present and no-auth
 mode is allowed, the agent drops to an interactive shell — run `copilot login` interactively, then
 capture the credential with `capture_auth.py` (see [Harness Authentication](/scion/local/agent-credentials/#capturing-credentials-from-a-running-agent)).
 

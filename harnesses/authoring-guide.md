@@ -646,10 +646,10 @@ keys) and entries with an empty value are ignored with a warning, as is an
 invalid file; an entry whose name is empty or contains `=` is ignored without a
 warning. Like
 `agent-plugins.yaml`, it is kept out of `config.yaml` so older binaries can
-still validate `config.yaml`; they ignore the file. Copilot's names a missing
-session bus. It is only a fallback: Copilot's `config.yaml` `env` already sets
-`DBUS_SESSION_BUS_ADDRESS: "disabled:"` for every start, and a value already set
-is never replaced:
+still validate `config.yaml`; they ignore the file. Copilot's `no-auth-env.yaml`
+names a missing session bus. It is only a fallback: Copilot's `config.yaml` `env`
+already sets `DBUS_SESSION_BUS_ADDRESS: "disabled:"` by default for every start,
+and a value already set is never replaced:
 
 ```yaml
 # harnesses/copilot/no-auth-env.yaml
