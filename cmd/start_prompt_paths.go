@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
@@ -33,6 +35,7 @@ const (
 	maxMissingPromptPathWarnings = 5
 	maxPromptPathCandidates      = 100
 	maxPromptPathTokenLen        = 1024
+	maxPromptContextWords        = 24
 )
 
 // promptCheckScope describes which referenced file paths in a start prompt can
@@ -58,7 +61,7 @@ func warnMissingPromptPaths(w io.Writer, prompt string, scope promptCheckScope) 
 		limit = maxMissingPromptPathWarnings
 	}
 	for _, p := range missing[:limit] {
-		_, _ = fmt.Fprintf(w, "Warning: prompt references a file path that does not exist: %s\n", stripControlChars(p))
+		_, _ = fmt.Fprintf(w, "Warning: prompt references a file path that does not exist: %q\n", stripControlChars(p))
 	}
 	if len(missing) > maxMissingPromptPathWarnings {
 		_, _ = fmt.Fprintf(w, "Warning: ... and %d more missing file path(s) referenced in prompt\n", len(missing)-maxMissingPromptPathWarnings)
@@ -99,8 +102,8 @@ func resolvePromptCheckScope(hubCtx *HubContext, explicitProjectPath, workspaceF
 			}
 		} else if info, err := os.Stat("/workspace"); err == nil && info.IsDir() {
 			wsRoot = "/workspace"
-		} else if wd, err := os.Getwd(); err == nil {
-			wsRoot = wd
+		} else {
+			return promptCheckScope{}
 		}
 		return promptCheckScope{
 			workspaceRoot: wsRoot,
@@ -200,7 +203,7 @@ func resolvePromptCandidatePath(raw string, scope promptCheckScope) (string, boo
 	// Shared volume mount path (/scion-volumes/<name>/...). Only check when
 	// that shared volume mount directory actually exists on this host.
 	if strings.HasPrefix(raw, "/scion-volumes/") {
-		rest := strings.TrimPrefix(raw, "/scion-volumes/")
+		rest := strings.ReplaceAll(strings.TrimPrefix(raw, "/scion-volumes/"), `\`, "/")
 		volName, sub, hasSub := strings.Cut(rest, "/")
 		if volName == "" || volName == "." || volName == ".." || !hasSub {
 			return "", false
@@ -225,20 +228,20 @@ func resolvePromptCandidatePath(raw string, scope promptCheckScope) (string, boo
 		return filepath.FromSlash(cleaned), true
 	}
 
-	// Relative path: resolve against the workspace root. Normalize backslashes
-	// so Windows-style relative paths (e.g. docs\brief.md) resolve cleanly.
+	// Relative path: resolve against the workspace root.
 	if scope.workspaceRoot == "" {
 		return "", false
 	}
-	norm := strings.ReplaceAll(raw, `\`, "/")
-	return resolveContainedWorkspacePath(scope.workspaceRoot, norm)
+	return resolveContainedWorkspacePath(scope.workspaceRoot, raw)
 }
 
-// resolveContainedWorkspacePath resolves a slash-normalized relative path
-// under root and verifies it cannot escape root via ".." or symlinks.
-// It rejects lexical escapes before calling pathcanon.Within so paths such as
-// "../../../../net/host/..." never trigger filesystem lookups outside root.
-func resolveContainedWorkspacePath(root, slashRel string) (string, bool) {
+// resolveContainedWorkspacePath resolves a relative path (normalizing
+// backslashes to forward slashes) under root and verifies it cannot escape
+// root via ".." or symlinks. It rejects lexical escapes before calling
+// pathcanon.Within so paths such as "../../../../net/host/..." never trigger
+// filesystem lookups outside root.
+func resolveContainedWorkspacePath(root, rel string) (string, bool) {
+	slashRel := strings.ReplaceAll(rel, `\`, "/")
 	cleaned := path.Clean(slashRel)
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
 		return "", false
@@ -280,12 +283,16 @@ func extractPromptPaths(prompt string) []string {
 			}
 		}
 
-		// Record normalized word for downstream context cues.
+		// Record normalized word for downstream context cues, resetting at
+		// sentence boundaries so creation cues do not bleed into the next
+		// sentence.
 		if len(rawField) <= maxPromptPathTokenLen {
-			if w := normalizeContextWord(rawField); w != "" {
+			if endsSentence(rawField) {
+				prevWords = prevWords[:0]
+			} else if w := normalizeContextWord(rawField); w != "" {
 				prevWords = append(prevWords, w)
-				if len(prevWords) > 4 {
-					prevWords = prevWords[len(prevWords)-4:]
+				if len(prevWords) > maxPromptContextWords {
+					prevWords = prevWords[len(prevWords)-maxPromptContextWords:]
 				}
 			}
 		}
@@ -416,6 +423,11 @@ func isCandidatePromptPath(tok string, wasQuoted bool, prevWords []string) bool 
 	if tok == "" || len(tok) > maxPromptPathTokenLen || tok == "." || tok == ".." || tok == "/" || tok == "./" || tok == "../" || tok == `\` || tok == `.\` || tok == `..\` {
 		return false
 	}
+	// Reject invalid UTF-8 and control/bidi/format characters outright so
+	// terminal-control sequences or spoofed filenames never become candidates.
+	if !utf8.ValidString(tok) || strings.IndexFunc(tok, isDisallowedPromptPathRune) >= 0 {
+		return false
+	}
 	// Reject CLI flags and home-relative (~) paths.
 	if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "~") {
 		return false
@@ -463,12 +475,55 @@ func isCandidatePromptPath(tok string, wasQuoted bool, prevWords []string) bool 
 	}
 
 	strongBrief := hasStrongBriefCue(prevWords)
+	isAbs := strings.HasPrefix(tok, "/") || isWindowsDrivePath(tok)
+	if !isAbs && !strongBrief && !hasStrongRelativeCue(prevWords) {
+		// Relative paths in free prose have no reliable base directory
+		// (briefs often cite paths relative to a project folder, web/,
+		// docs-site/, or another repo). Only check them after an explicit
+		// file/brief cue.
+		return false
+	}
 	if hasSep {
 		return hasKnownFileExtension(base) || isKnownExtensionlessFilename(base) || strongBrief
 	}
 	// Bare filename without a separator is only accepted immediately after a
 	// strong brief/file cue (e.g. "Read your brief at brief.md").
 	return strongBrief && hasKnownFileExtension(base)
+}
+
+func isDisallowedPromptPathRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r)
+}
+
+func endsSentence(raw string) bool {
+	s := strings.TrimRight(raw, "\"'`)]}>")
+	if s == "" {
+		return false
+	}
+	last := s[len(s)-1]
+	if last != '.' && last != '!' && last != '?' {
+		return false
+	}
+	if last == '.' {
+		stem := s[:len(s)-1]
+		if stem != "" {
+			allDigits := true
+			for i := 0; i < len(stem); i++ {
+				if stem[i] < '0' || stem[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return false
+			}
+		}
+	}
+	switch normalizeContextWord(s) {
+	case "e.g", "i.e", "etc", "vs":
+		return false
+	}
+	return true
 }
 
 func pathBaseAnySep(p string) string {
@@ -507,8 +562,9 @@ func isDomainPrefixedPath(p string) bool {
 }
 
 func isSystemAbsolutePath(p string) bool {
+	lower := strings.ToLower(p)
 	for _, prefix := range systemAbsolutePrefixes {
-		if strings.HasPrefix(p, prefix) {
+		if strings.HasPrefix(lower, prefix) || lower == strings.TrimSuffix(prefix, "/") {
 			return true
 		}
 	}
@@ -542,15 +598,40 @@ func hasExampleCue(prevWords []string) bool {
 	return false
 }
 
+func isReadStopWord(w string) bool {
+	switch w {
+	case "read", "reading", "see", "open", "opening", "check", "checking",
+		"inspect", "inspecting", "edit", "editing", "from", "follow", "following",
+		"consult", "compare":
+		return true
+	}
+	return false
+}
+
 func hasCreationCue(prevWords []string) bool {
 	for i := len(prevWords) - 1; i >= 0; i-- {
 		w := prevWords[i]
-		switch w {
-		case "and", "or", "but", "then",
-			"read", "see", "open", "check", "inspect", "edit", "update", "fix", "review", "from":
+		if w == "but" || w == "then" || isReadStopWord(w) {
 			return false
-		case "create", "creating", "write", "writing", "save", "saving",
-			"output", "generate", "generating", "handoff", "deliverable":
+		}
+		switch w {
+		case "create", "creating", "created",
+			"write", "writing", "written",
+			"save", "saving", "saved",
+			"output", "outputting",
+			"generate", "generating", "generated",
+			"produce", "producing", "produced",
+			"record", "recording", "recorded",
+			"handoff", "deliverable", "deliverables":
+			return true
+		case "report", "verdict", "retrospective", "retro":
+			// Treat output-artifact nouns as creation cues unless a read verb
+			// appears earlier in the same sentence (e.g. "Read the report at X").
+			for j := i - 1; j >= 0; j-- {
+				if isReadStopWord(prevWords[j]) {
+					return false
+				}
+			}
 			return true
 		}
 	}
@@ -563,26 +644,50 @@ func hasReadCue(prevWords []string) bool {
 	}
 	switch prevWords[len(prevWords)-1] {
 	case "at", "in", "from", "read", "see", "open", "check", "inspect",
-		"edit", "update", "fix", "review", "brief", "file", "path", "follow":
+		"edit", "brief", "file", "path", "follow":
 		return true
+	}
+	return false
+}
+
+// hasStrongRelativeCue reports whether prevWords ends with an explicit
+// file-targeting cue that justifies resolving a relative path against the
+// workspace root.
+func hasStrongRelativeCue(prevWords []string) bool {
+	n := len(prevWords)
+	if n == 0 {
+		return false
+	}
+	last := prevWords[n-1]
+	switch last {
+	case "open", "edit":
+		return true
+	case "file":
+		if n >= 2 {
+			switch prevWords[n-2] {
+			case "read", "open", "see", "edit", "check", "inspect", "follow":
+				return true
+			case "the":
+				if n >= 3 {
+					switch prevWords[n-3] {
+					case "read", "open", "see", "edit", "check", "inspect", "follow":
+						return true
+					}
+				}
+			}
+		}
 	}
 	return false
 }
 
 func hasStrongBriefCue(prevWords []string) bool {
 	n := len(prevWords)
-	if n == 0 {
+	if n < 2 || prevWords[n-1] != "at" {
 		return false
 	}
-	last := prevWords[n-1]
-	if last == "brief" {
+	switch prevWords[n-2] {
+	case "brief", "file", "path", "located":
 		return true
-	}
-	if n >= 2 && last == "at" {
-		switch prevWords[n-2] {
-		case "brief", "file", "path", "located":
-			return true
-		}
 	}
 	return false
 }
@@ -616,9 +721,9 @@ var systemAbsolutePrefixes = []string{
 	"/var/run/",
 	"/var/lib/",
 	"/net/",
-	"/Network/",
+	"/network/",
 	"/afs/",
-	"/Volumes/",
+	"/volumes/",
 }
 
 var commonDomainTLDs = map[string]struct{}{

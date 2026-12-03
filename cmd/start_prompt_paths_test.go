@@ -46,14 +46,24 @@ func TestExtractPromptPaths(t *testing.T) {
 			want:   nil,
 		},
 		{
-			name:   "relative path with separator and extension",
+			name:   "relative path without strong cue is ignored",
 			prompt: "Fix the bug in cmd/start.go and update docs/spec.md.",
-			want:   []string{"cmd/start.go", "docs/spec.md"},
+			want:   nil,
 		},
 		{
-			name:   "relative path with line and column numbers",
-			prompt: "Inspect cmd/start.go:42 and pkg/hub/server.go:100:12 for details.",
-			want:   []string{"cmd/start.go", "pkg/hub/server.go"},
+			name:   "relative path after bare read is ignored",
+			prompt: "Read reviews/p4-rev-round1.md and read skills/retrospective/SKILL.md.",
+			want:   nil,
+		},
+		{
+			name:   "relative path after strong cue is extracted",
+			prompt: "Read your brief at docs/brief.md, open cmd/start.go, edit pkg/hub/server.go, see file docs/spec.md, and read the file docs/plan.md.",
+			want:   []string{"docs/brief.md", "cmd/start.go", "pkg/hub/server.go", "docs/spec.md", "docs/plan.md"},
+		},
+		{
+			name:   "absolute path with line and column numbers",
+			prompt: "Inspect /workspace/cmd/start.go:42 and /workspace/pkg/hub/server.go:100:12 for details.",
+			want:   []string{"/workspace/cmd/start.go", "/workspace/pkg/hub/server.go"},
 		},
 		{
 			name:   "read your brief at absolute shared volume path",
@@ -76,9 +86,14 @@ func TestExtractPromptPaths(t *testing.T) {
 			want:   nil,
 		},
 		{
-			name:   "known extensionless filename with separator",
-			prompt: "Check build/Makefile and deploy/Dockerfile.",
-			want:   []string{"build/Makefile", "deploy/Dockerfile"},
+			name:   "known extensionless filename with separator requires strong cue when relative",
+			prompt: "Check build/Makefile and open deploy/Dockerfile.",
+			want:   []string{"deploy/Dockerfile"},
+		},
+		{
+			name:   "known extensionless filename under absolute path",
+			prompt: "Check /workspace/build/Makefile and /workspace/deploy/Dockerfile.",
+			want:   []string{"/workspace/build/Makefile", "/workspace/deploy/Dockerfile"},
 		},
 		{
 			name:   "backtick wrapped path",
@@ -87,8 +102,8 @@ func TestExtractPromptPaths(t *testing.T) {
 		},
 		{
 			name:   "markdown link path",
-			prompt: "See [the spec](docs/spec.md) and [site](https://example.com/a.md).",
-			want:   []string{"docs/spec.md"},
+			prompt: "See file [spec](docs/spec.md), check [the abs](/workspace/docs/abs.md), and [site](https://example.com/a.md).",
+			want:   []string{"docs/spec.md", "/workspace/docs/abs.md"},
 		},
 		{
 			name:   "urls are ignored",
@@ -126,29 +141,39 @@ func TestExtractPromptPaths(t *testing.T) {
 			want:   nil,
 		},
 		{
-			name:   "quoted path after read cue is extracted",
-			prompt: `Read your brief at '/scion-volumes/scratchpad/brief.md' and check "docs/plan.md".`,
-			want:   []string{"/scion-volumes/scratchpad/brief.md", "docs/plan.md"},
+			name:   "quoted path after strong cue or absolute read cue is extracted",
+			prompt: `Read your brief at '/scion-volumes/scratchpad/brief.md', open "docs/plan.md", and check "/workspace/docs/spec.md".`,
+			want:   []string{"/scion-volumes/scratchpad/brief.md", "docs/plan.md", "/workspace/docs/spec.md"},
 		},
 		{
-			name:   "creation and output cues are ignored",
-			prompt: "Create cmd/new_feature.go, write your report to docs/report.md, and read docs/spec.md.",
+			name:   "creation and output cues are ignored including widened window and dropped review noun",
+			prompt: "Create /workspace/cmd/new_feature.go, write the upstream PR summary to /workspace/docs/pr-summary.md, save as /workspace/docs/saved.md, report at /workspace/docs/report.md, Output review record: /workspace/docs/audit.md, Verdict file /workspace/docs/review-1.md, Record the disposition in /workspace/docs/disp.md, written to /workspace/docs/out.md. Read the file docs/spec.md.",
 			want:   []string{"docs/spec.md"},
 		},
 		{
+			name:   "deliverables heading suppresses following output path",
+			prompt: "Deliverables\n- /scion-volumes/scratchpad/review-1.md, containing verdict.",
+			want:   nil,
+		},
+		{
+			name:   "read before report noun still extracts path",
+			prompt: "Read the report at /workspace/docs/report.md.",
+			want:   []string{"/workspace/docs/report.md"},
+		},
+		{
 			name:   "fenced code blocks are ignored",
-			prompt: "Read docs/real.md.\n```bash\ncat /missing/in/fence.md\ncat fake/example.go\n```\n~~~sh\ncat also/ignored.txt\n~~~",
+			prompt: "Read your brief at docs/real.md.\n```bash\ncat /missing/in/fence.md\ncat fake/example.go\n```\n~~~sh\ncat also/ignored.txt\n~~~",
 			want:   []string{"docs/real.md"},
 		},
 		{
 			name:   "windows-style paths are extracted",
-			prompt: `Read docs\brief.md, .\src\main.go, C:\Users\alice\notes.md, and C:/Users/alice/plan.txt.`,
+			prompt: `Open docs\brief.md, edit .\src\main.go, check C:\Users\alice\notes.md, and C:/Users/alice/plan.txt.`,
 			want:   []string{`docs\brief.md`, `.\src\main.go`, `C:\Users\alice\notes.md`, `C:/Users/alice/plan.txt`},
 		},
 		{
 			name:   "duplicates are deduplicated preserving order",
-			prompt: "Read docs/a.md, then docs/b.md, and re-read docs/a.md.",
-			want:   []string{"docs/a.md", "docs/b.md"},
+			prompt: "Read /workspace/docs/a.md, then /workspace/docs/b.md, and re-read /workspace/docs/a.md.",
+			want:   []string{"/workspace/docs/a.md", "/workspace/docs/b.md"},
 		},
 		{
 			name:   "tilde home-relative paths are ignored",
@@ -157,13 +182,13 @@ func TestExtractPromptPaths(t *testing.T) {
 		},
 		{
 			name:   "unmatched backticks from backticked commands are trimmed",
-			prompt: "Run `hack/hubshard/hubshard.sh -locate TestName` and `cat docs/spec.md`.",
-			want:   []string{"hack/hubshard/hubshard.sh", "docs/spec.md"},
+			prompt: "Run `/workspace/hack/hubshard/hubshard.sh -locate TestName` and open `docs/spec.md`.",
+			want:   []string{"/workspace/hack/hubshard/hubshard.sh", "docs/spec.md"},
 		},
 		{
 			name:   "unmatched quotes and wrapper punctuation are trimmed",
-			prompt: "Run \"docs/spec.md -v\", 'docs/plan.md --check', (`docs/a.md`, and `(see docs/b.md)`.",
-			want:   []string{"docs/spec.md", "docs/plan.md", "docs/a.md", "docs/b.md"},
+			prompt: "Run \"/workspace/docs/spec.md -v\", '/workspace/docs/plan.md --check', (`/workspace/docs/a.md`, and `(see /workspace/docs/b.md)`.",
+			want:   []string{"/workspace/docs/spec.md", "/workspace/docs/plan.md", "/workspace/docs/a.md", "/workspace/docs/b.md"},
 		},
 		{
 			name:   "slash-separated inline code spans are ignored",
@@ -172,7 +197,12 @@ func TestExtractPromptPaths(t *testing.T) {
 		},
 		{
 			name:   "over-long path token is skipped",
-			prompt: "Read docs/" + strings.Repeat("a", 1100) + ".md",
+			prompt: "Read your brief at docs/" + strings.Repeat("a", 1100) + ".md",
+			want:   nil,
+		},
+		{
+			name:   "control characters, bidi overrides, and invalid utf-8 are skipped",
+			prompt: "Read /workspace/docs/\x1bc.md /workspace/docs/\u009b2J.md /workspace/docs/\x9b2J.md /workspace/docs/a\u202e.md /workspace/docs/\u2066iso.md /workspace/docs/\x07bell.md",
 			want:   nil,
 		},
 	}
@@ -188,7 +218,7 @@ func TestExtractPromptPaths(t *testing.T) {
 		var b strings.Builder
 		b.WriteString("Read")
 		for i := 0; i < 150; i++ {
-			_, _ = fmt.Fprintf(&b, " docs/f%03d.md", i)
+			_, _ = fmt.Fprintf(&b, " /workspace/docs/f%03d.md", i)
 		}
 		got := extractPromptPaths(b.String())
 		assert.Len(t, got, 100)
@@ -217,16 +247,22 @@ func TestFindMissingPromptPaths(t *testing.T) {
 		want   []string
 	}{
 		{
-			name:   "existing relative path produces no warning",
-			prompt: "Read docs/existing.md",
+			name:   "existing relative path after strong cue produces no warning",
+			prompt: "Read your brief at docs/existing.md",
 			scope:  localScope,
 			want:   nil,
 		},
 		{
-			name:   "missing relative path warns",
-			prompt: "Read docs/missing.md",
+			name:   "missing relative path after strong cue warns",
+			prompt: "Read your brief at docs/missing.md",
 			scope:  localScope,
 			want:   []string{"docs/missing.md"},
+		},
+		{
+			name:   "missing relative path without strong cue does not warn",
+			prompt: "Read docs/missing.md",
+			scope:  localScope,
+			want:   nil,
 		},
 		{
 			name:   "existing /workspace path resolves against workspaceRoot",
@@ -241,14 +277,14 @@ func TestFindMissingPromptPaths(t *testing.T) {
 			want:   []string{"/workspace/docs/missing.md"},
 		},
 		{
-			name:   "existing windows-style relative path produces no warning",
-			prompt: `Read docs\existing.md`,
+			name:   "existing windows-style relative path after strong cue produces no warning",
+			prompt: `Open docs\existing.md`,
 			scope:  localScope,
 			want:   nil,
 		},
 		{
-			name:   "missing windows-style relative path warns",
-			prompt: `Read docs\missing.md`,
+			name:   "missing windows-style relative path after strong cue warns",
+			prompt: `Open docs\missing.md`,
 			scope:  localScope,
 			want:   []string{`docs\missing.md`},
 		},
@@ -271,14 +307,14 @@ func TestFindMissingPromptPaths(t *testing.T) {
 			want:   nil,
 		},
 		{
-			name:   "missing relative path still checked on linked remote hub",
-			prompt: "Read docs/missing.md",
+			name:   "missing relative path after strong cue still checked on linked remote hub",
+			prompt: "Read your brief at docs/missing.md",
 			scope:  linkedRemoteScope,
 			want:   []string{"docs/missing.md"},
 		},
 		{
 			name:   "remote workspace skips all checks",
-			prompt: "Read docs/missing.md and /workspace/docs/missing.md and " + missingAbs,
+			prompt: "Read your brief at docs/missing.md and /workspace/docs/missing.md and " + missingAbs,
 			scope:  remoteScope,
 			want:   nil,
 		},
@@ -308,20 +344,26 @@ func TestFindMissingPromptPaths(t *testing.T) {
 		},
 		{
 			name:   "existing file with stray backtick produces no warning",
-			prompt: "Run `docs/existing.md -v`",
+			prompt: "Run `/workspace/docs/existing.md -v`",
 			scope:  localScope,
 			want:   nil,
 		},
 		{
 			name:   "relative traversal escaping workspace is not checked",
-			prompt: "Read ../outside/missing.md and ../../../../net/attacker.example/x/brief.md",
+			prompt: "Open ../outside/missing.md and open ../../../../net/attacker.example/x/brief.md",
 			scope:  localScope,
 			want:   nil,
 		},
 		{
 			name:   "relative traversal escaping workspace is not checked on linked remote hub",
-			prompt: "Read ../../../../net/attacker.example/x/brief.md",
+			prompt: "Open ../../../../net/attacker.example/x/brief.md",
 			scope:  linkedRemoteScope,
+			want:   nil,
+		},
+		{
+			name:   "relative lexical escape re-entering workspace by basename is rejected (kills m13)",
+			prompt: "Open ../" + filepath.Base(ws) + "/missing.md",
+			scope:  localScope,
 			want:   nil,
 		},
 		{
@@ -331,20 +373,26 @@ func TestFindMissingPromptPaths(t *testing.T) {
 			want:   nil,
 		},
 		{
+			name:   "/workspace backslash traversal is rejected",
+			prompt: `Read /workspace/..\..\outside\missing.md and /workspace/..\` + filepath.Base(ws) + `\missing.md`,
+			scope:  localScope,
+			want:   nil,
+		},
+		{
 			name:   "internal .. staying within workspace is still checked",
-			prompt: "Read docs/../docs/missing.md",
+			prompt: "Open docs/../docs/missing.md",
 			scope:  localScope,
 			want:   []string{"docs/../docs/missing.md"},
 		},
 		{
-			name:   "automount and network absolute prefixes are not checked",
-			prompt: "Check /net/attacker.example/x/a.md /Network/Servers/host/a.md /afs/cell/a.md /Volumes/disk/a.md",
+			name:   "automount and network absolute prefixes are not checked (case-insensitive)",
+			prompt: "Check /net/attacker.example/x/a.md /NET/attacker.example/x/a.md /Network/Servers/host/a.md /network/Servers/host/a.md /afs/cell/a.md /AFS/cell/a.md /Volumes/disk/a.md /VOLUMES/disk/a.md /ETC/missing.conf",
 			scope:  localScope,
 			want:   nil,
 		},
 		{
 			name:   "absolute path traversing into automount prefix is not checked",
-			prompt: "Check /tmp/../net/attacker.example/x/a.md",
+			prompt: "Check /tmp/../net/attacker.example/x/a.md /tmp/../NET/attacker.example/x/a.md",
 			scope:  localScope,
 			want:   nil,
 		},
@@ -357,11 +405,22 @@ func TestFindMissingPromptPaths(t *testing.T) {
 		})
 	}
 
+	t.Run("scion-volumes parent traversal volName '..' is rejected (kills m21)", func(t *testing.T) {
+		for _, raw := range []string{
+			"/scion-volumes/../net/x.md",
+			"/scion-volumes/../tmp/missing.md",
+			`/scion-volumes/..\net\x.md`,
+		} {
+			got, ok := resolvePromptCandidatePath(raw, localScope)
+			assert.False(t, ok, "expected %q to be rejected, got %q", raw, got)
+		}
+	})
+
 	if runtime.GOOS != "windows" {
 		t.Run("symlink escaping workspace is not checked", func(t *testing.T) {
 			outsideLink := filepath.Join(ws, "escape-link")
 			require.NoError(t, os.Symlink(otherDir, outsideLink))
-			got := findMissingPromptPaths("Read escape-link/absent.md", localScope)
+			got := findMissingPromptPaths("Open escape-link/absent.md", localScope)
 			assert.Nil(t, got)
 		})
 
@@ -376,19 +435,19 @@ func TestWarnMissingPromptPaths_MessageFormat(t *testing.T) {
 	ws := t.TempDir()
 	scope := promptCheckScope{workspaceRoot: ws, checkLocalAbs: true}
 
-	t.Run("single missing path exact format", func(t *testing.T) {
+	t.Run("single missing path exact quoted format", func(t *testing.T) {
 		var buf bytes.Buffer
-		warnMissingPromptPaths(&buf, "Read docs/missing.md", scope)
-		assert.Equal(t, "Warning: prompt references a file path that does not exist: docs/missing.md\n", buf.String())
+		warnMissingPromptPaths(&buf, "Read your brief at docs/missing.md", scope)
+		assert.Equal(t, "Warning: prompt references a file path that does not exist: \"docs/missing.md\"\n", buf.String())
 	})
 
 	t.Run("caps output at five paths with summary", func(t *testing.T) {
 		var buf bytes.Buffer
-		prompt := "Read docs/1.md docs/2.md docs/3.md docs/4.md docs/5.md docs/6.md docs/7.md"
+		prompt := "Read /workspace/docs/1.md /workspace/docs/2.md /workspace/docs/3.md /workspace/docs/4.md /workspace/docs/5.md /workspace/docs/6.md /workspace/docs/7.md"
 		warnMissingPromptPaths(&buf, prompt, scope)
 		out := buf.String()
-		assert.Contains(t, out, "Warning: prompt references a file path that does not exist: docs/1.md\n")
-		assert.Contains(t, out, "Warning: prompt references a file path that does not exist: docs/5.md\n")
+		assert.Contains(t, out, "Warning: prompt references a file path that does not exist: \"/workspace/docs/1.md\"\n")
+		assert.Contains(t, out, "Warning: prompt references a file path that does not exist: \"/workspace/docs/5.md\"\n")
 		assert.NotContains(t, out, "docs/6.md")
 		assert.Contains(t, out, "Warning: ... and 2 more missing file path(s) referenced in prompt\n")
 	})
@@ -399,28 +458,18 @@ func TestWarnMissingPromptPaths_MessageFormat(t *testing.T) {
 		assert.Empty(t, buf.String())
 	})
 
-	t.Run("strips ESC c terminal reset from warning output", func(t *testing.T) {
-		var buf bytes.Buffer
-		warnMissingPromptPaths(&buf, "Read docs/\x1bc.md now", scope)
-		out := buf.String()
-		assert.Equal(t, "Warning: prompt references a file path that does not exist: docs/c.md\n", out)
-		assert.NotContains(t, out, "\x1b")
-	})
-
-	t.Run("strips U+009B 8-bit CSI from warning output", func(t *testing.T) {
-		var buf bytes.Buffer
-		warnMissingPromptPaths(&buf, "Read docs/\u009b2J.md", scope)
-		out := buf.String()
-		assert.Equal(t, "Warning: prompt references a file path that does not exist: docs/2J.md\n", out)
-		assert.NotContains(t, out, "\u009b")
-	})
-
-	t.Run("strips U+202E bidi override from warning output", func(t *testing.T) {
-		var buf bytes.Buffer
-		warnMissingPromptPaths(&buf, "Read docs/\u202egnp.md", scope)
-		out := buf.String()
-		assert.Equal(t, "Warning: prompt references a file path that does not exist: docs/gnp.md\n", out)
-		assert.NotContains(t, out, "\u202e")
+	t.Run("skips candidates with ESC c, U+009B, raw 0x9b invalid UTF-8, or U+202E bidi override", func(t *testing.T) {
+		for _, prompt := range []string{
+			"Read /workspace/docs/\x1bc.md now",
+			"Read /workspace/docs/\u009b2J.md",
+			"Read /workspace/docs/\x9b2J.md",
+			"Read /workspace/docs/\u202egnp.md",
+			"Read /workspace/docs/a\u202e.md",
+		} {
+			var buf bytes.Buffer
+			warnMissingPromptPaths(&buf, prompt, scope)
+			assert.Empty(t, buf.String(), "expected no warning for %q", prompt)
+		}
 	})
 }
 
@@ -525,7 +574,7 @@ func TestStartAgentViaHub_WarnsMissingPromptPathWithoutBlocking(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, stub.createCalls)
 		assert.Equal(t, prompt, stub.createBody["task"])
-		assert.Contains(t, errBuf.String(), "Warning: prompt references a file path that does not exist: docs/missing-brief.md\n")
+		assert.Contains(t, errBuf.String(), "Warning: prompt references a file path that does not exist: \"docs/missing-brief.md\"\n")
 	})
 
 	t.Run("no warning when referenced path exists", func(t *testing.T) {
