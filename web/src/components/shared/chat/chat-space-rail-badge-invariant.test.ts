@@ -33,10 +33,24 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import { apiFetch } from '../../../client/api.js';
 import { chatUnread } from '../../../client/chat-unread.js';
 import { requestBodyText } from '../../../client/__fixtures__/request-url.js';
+import type { BulkCleanupCompletedDetail } from './chat-bulk-cleanup-dialog.js';
 import type { ChatSpace, ChatSpaceThread } from './chat-space-rail.js';
 
-vi.mock('../../../client/api.js', () => ({
-  apiFetch: vi.fn(() => Promise.resolve(new Response('{}', { status: 200 }))),
+vi.mock('../../../client/api.js', async () => {
+  const actual =
+    await vi.importActual<typeof import('../../../client/api.js')>('../../../client/api.js');
+  return {
+    ...actual,
+    apiFetch: vi.fn(() => Promise.resolve(new Response('{}', { status: 200 }))),
+  };
+});
+
+vi.mock('../confirm-dialog.js', () => ({
+  showConfirm: vi.fn(() => Promise.resolve(true)),
+}));
+
+vi.mock('../../../utils/toast.js', () => ({
+  showToast: vi.fn(),
 }));
 
 const apiFetchMock = vi.mocked(apiFetch);
@@ -46,10 +60,13 @@ const PROJECT = 'proj-1';
 /** The server's state for one thread. */
 interface ServerThread {
   id: string;
+  conversationId: string;
   lastMessageId: string;
   lastReadMessageId: string;
   muted: boolean;
   mentioned: boolean;
+  archived: boolean;
+  deleted: boolean;
 }
 
 /**
@@ -66,12 +83,19 @@ class FakeHub {
       const lastMessageId = `${t.id}-m2`;
       this.threads.set(t.id, {
         id: t.id,
+        conversationId: `conv-${t.id}`,
         lastMessageId,
         lastReadMessageId: t.unread ? `${t.id}-m1` : lastMessageId,
         muted: t.muted ?? false,
         mentioned: t.mentioned ?? false,
+        archived: t.archived ?? false,
+        deleted: t.deleted ?? false,
       });
     }
+  }
+
+  private active(t: ServerThread): boolean {
+    return !t.archived && !t.deleted;
   }
 
   private unread(t: ServerThread): boolean {
@@ -81,7 +105,9 @@ class FakeHub {
   /** The space's unreadCount, as GET /api/v1/chat/spaces computes it. */
   rollup(): number {
     let n = 0;
-    for (const t of this.threads.values()) if (!t.muted && this.unread(t)) n++;
+    for (const t of this.threads.values()) {
+      if (this.active(t) && !t.muted && this.unread(t)) n++;
+    }
     return n;
   }
 
@@ -93,23 +119,26 @@ class FakeHub {
       projectSlug: 'chat-test',
       unreadCount: this.rollup(),
       hasUnreadMention: [...this.threads.values()].some(
-        (t) => !t.muted && t.mentioned && this.unread(t)
+        (t) => this.active(t) && !t.muted && t.mentioned && this.unread(t)
       ),
     };
   }
 
   /** The space's threads as GET /api/v1/chat/spaces/{id}/threads reports them. */
   threadList(): ChatSpaceThread[] {
-    return [...this.threads.values()].map((t) => ({
-      id: t.id,
-      name: t.id,
-      isGeneral: false,
-      pinned: false,
-      muted: t.muted,
-      lastMessageId: t.lastMessageId,
-      hasUnread: this.unread(t),
-      hasUnreadMention: this.unread(t) && t.mentioned,
-    }));
+    return [...this.threads.values()]
+      .filter((t) => this.active(t))
+      .map((t) => ({
+        id: t.id,
+        conversationId: t.conversationId,
+        name: t.id,
+        isGeneral: false,
+        pinned: false,
+        muted: t.muted,
+        lastMessageId: t.lastMessageId,
+        hasUnread: this.unread(t),
+        hasUnreadMention: this.unread(t) && t.mentioned,
+      }));
   }
 
   /** Mark read from another view (the open thread advancing the watermark). */
@@ -124,19 +153,54 @@ class FakeHub {
     t.lastReadMessageId = `${id}-m1`;
   }
 
+  /** Archive from another tab/agent. */
+  archive(id: string): void {
+    const t = this.threads.get(id)!;
+    t.archived = true;
+  }
+
+  /** Delete from another tab/agent. */
+  deleteThread(id: string): void {
+    const t = this.threads.get(id)!;
+    t.deleted = true;
+  }
+
   handle(path: string, init?: RequestInit): Response {
+    if (path === '/api/v1/chat/spaces') {
+      return new Response(JSON.stringify({ spaces: [this.space()] }), { status: 200 });
+    }
     const conv = /^\/api\/v1\/chat\/conversations\/([^/]+)\/(read|unread|mute)$/.exec(path);
     const space = /^\/api\/v1\/chat\/spaces\/([^/]+)\/read$/.exec(path);
-    if (!conv && !space) return new Response('{}', { status: 200 });
+    const archive = /^\/api\/v1\/conversations\/([^/]+)\/archive$/.exec(path);
+    const topicDelete = /^\/api\/v1\/chat\/topics\/([^/]+)$/.exec(path);
+    if (!conv && !space && !archive && !topicDelete) return new Response('{}', { status: 200 });
     if (this.refusing) return new Response('{}', { status: 403 });
     if (space) {
       for (const t of this.threads.values()) t.lastReadMessageId = t.lastMessageId;
       return new Response('{}', { status: 200 });
     }
-    const id = decodeURIComponent(conv![1]);
+    if (archive) {
+      const convId = decodeURIComponent(archive[1]);
+      const t = [...this.threads.values()].find((x) => x.conversationId === convId);
+      if (!t) return new Response('{}', { status: 404 });
+      t.archived = true;
+      return new Response(
+        JSON.stringify({ conversation: { archivedAt: '2026-12-03T12:00:00Z' } }),
+        { status: 200 }
+      );
+    }
+    if (topicDelete && init?.method === 'DELETE') {
+      const id = decodeURIComponent(topicDelete[1]);
+      const t = this.threads.get(id);
+      if (!t || t.deleted) return new Response('{}', { status: 404 });
+      t.deleted = true;
+      return new Response('{}', { status: 200 });
+    }
+    if (!conv) return new Response('{}', { status: 200 });
+    const id = decodeURIComponent(conv[1]);
     const t = this.threads.get(id);
     if (!t) return new Response('{}', { status: 404 });
-    switch (conv![2]) {
+    switch (conv[2]) {
       case 'read': {
         const body = JSON.parse(requestBodyText(init?.body)) as { messageId?: string };
         if (!body.messageId) return new Response('{}', { status: 400 });
@@ -159,14 +223,27 @@ class FakeHub {
 interface RailInternals {
   spaces: ChatSpace[];
   threadsBySpace: Map<string, ChatSpaceThread[]>;
+  archivedThreadsBySpace: Map<string, ChatSpaceThread[]>;
   collapsedSpaces: Set<string>;
   loading: boolean;
+  spaceFilter: 'all' | 'unread' | 'mentions' | 'starred';
+  selectedKey: string;
   handleMarkRead(thread: ChatSpaceThread, projectId: string): Promise<void>;
   handleMarkUnread(thread: ChatSpaceThread, projectId: string): Promise<void>;
   handleToggleMute(thread: ChatSpaceThread, projectId: string): Promise<void>;
   handleMarkSpaceRead(projectId: string): Promise<void>;
-  markThreadRead(threadId: string): void;
-  markThreadUnread(threadId: string): void;
+  handleArchiveThread(thread: ChatSpaceThread, projectId: string): Promise<void>;
+  handleDeleteThread(thread: ChatSpaceThread, projectId: string): Promise<void>;
+  handleTopicLifecycleEvent(
+    projectId: string,
+    action: string,
+    topic?: Record<string, unknown>
+  ): void;
+  handleBulkCleanupCompleted(e: CustomEvent<BulkCleanupCompletedDetail>): void;
+  markThreadRead(threadId: string, projectId?: string): void;
+  markThreadUnread(threadId: string, projectId?: string): void;
+  getFilteredSpaces(): ChatSpace[];
+  reload(): Promise<void>;
 }
 
 /** A rail showing the hub's space with its thread list loaded. */
@@ -312,5 +389,236 @@ describe('space rail — the badge equals the server rollup', () => {
       hub.refusing = false;
       expect(badge(rail), log.join(' → ')).toBe(hub.rollup());
     }
+  });
+
+  describe('archive and delete lifecycle transitions', () => {
+    it.each(SEED.map((t) => t.id))(
+      'handleArchiveThread on %s matches server rollup (and SSE echo is idempotent)',
+      async (id) => {
+        const rail = createRail(hub);
+        await rail.handleArchiveThread(shown(rail, id), PROJECT);
+        expect(badge(rail)).toBe(hub.rollup());
+        // SSE echo arriving after the local archive must not double-decrement.
+        rail.handleTopicLifecycleEvent(PROJECT, 'archived', { id });
+        expect(badge(rail)).toBe(hub.rollup());
+      }
+    );
+
+    it.each(SEED.map((t) => t.id))(
+      'handleArchiveThread refused on %s leaves badge unchanged',
+      async (id) => {
+        const rail = createRail(hub);
+        hub.refusing = true;
+        await rail.handleArchiveThread(shown(rail, id), PROJECT);
+        hub.refusing = false;
+        expect(badge(rail)).toBe(hub.rollup());
+      }
+    );
+
+    it.each(SEED.map((t) => t.id))(
+      'handleDeleteThread on %s matches server rollup (and SSE echo is idempotent)',
+      async (id) => {
+        const rail = createRail(hub);
+        await rail.handleDeleteThread(shown(rail, id), PROJECT);
+        expect(badge(rail)).toBe(hub.rollup());
+        // SSE echo arriving after the local delete must not double-decrement.
+        rail.handleTopicLifecycleEvent(PROJECT, 'deleted', { id });
+        expect(badge(rail)).toBe(hub.rollup());
+      }
+    );
+
+    it.each(SEED.map((t) => t.id))(
+      'handleDeleteThread refused on %s leaves badge unchanged',
+      async (id) => {
+        const rail = createRail(hub);
+        hub.refusing = true;
+        await rail.handleDeleteThread(shown(rail, id), PROJECT);
+        hub.refusing = false;
+        expect(badge(rail)).toBe(hub.rollup());
+      }
+    );
+
+    it.each(SEED.map((t) => t.id))('SSE archived event on %s matches server rollup', (id) => {
+      const rail = createRail(hub);
+      hub.archive(id);
+      rail.handleTopicLifecycleEvent(PROJECT, 'archived', { id });
+      expect(badge(rail)).toBe(hub.rollup());
+    });
+
+    it.each(SEED.map((t) => t.id))('SSE deleted event on %s matches server rollup', (id) => {
+      const rail = createRail(hub);
+      hub.deleteThread(id);
+      rail.handleTopicLifecycleEvent(PROJECT, 'deleted', { id });
+      expect(badge(rail)).toBe(hub.rollup());
+    });
+
+    it('deleting an already-archived unread thread does not decrement active badge', async () => {
+      const rail = createRail(hub);
+      const target = shown(rail, 'unread');
+      await rail.handleArchiveThread(target, PROJECT);
+      expect(badge(rail)).toBe(hub.rollup());
+      // Place in archivedThreadsBySpace as if the archived section were loaded, then delete it.
+      rail.archivedThreadsBySpace = new Map([
+        [PROJECT, [{ ...target, archivedAt: '2026-12-03T12:00:00Z' }]],
+      ]);
+      await rail.handleDeleteThread(target, PROJECT);
+      expect(badge(rail)).toBe(hub.rollup());
+    });
+
+    it('bulk cleanup of mixed active threads matches server rollup', () => {
+      const rail = createRail(hub);
+      hub.archive('unread');
+      hub.deleteThread('mentioned');
+      hub.archive('muted-unread');
+      hub.deleteThread('read');
+      const detail: BulkCleanupCompletedDetail = {
+        action: 'archive',
+        mode: 'group',
+        projectId: PROJECT,
+        items: [
+          {
+            conversationId: 'conv-unread',
+            kind: 'group',
+            key: 'unread',
+            displayName: 'unread',
+            lastActivityAt: '2026-12-01T00:00:00Z',
+            status: 'archived',
+          },
+          {
+            conversationId: 'conv-mentioned',
+            kind: 'group',
+            key: 'mentioned',
+            displayName: 'mentioned',
+            lastActivityAt: '2026-12-01T00:00:00Z',
+            status: 'deleted',
+          },
+          {
+            conversationId: 'conv-muted-unread',
+            kind: 'group',
+            key: 'muted-unread',
+            displayName: 'muted-unread',
+            lastActivityAt: '2026-12-01T00:00:00Z',
+            status: 'archived',
+          },
+          {
+            conversationId: 'conv-read',
+            kind: 'group',
+            key: 'read',
+            displayName: 'read',
+            lastActivityAt: '2026-12-01T00:00:00Z',
+            status: 'deleted',
+          },
+          {
+            conversationId: 'conv-muted-mentioned',
+            kind: 'group',
+            key: 'muted-mentioned',
+            displayName: 'muted-mentioned',
+            lastActivityAt: '2026-12-01T00:00:00Z',
+            status: 'skipped',
+          },
+        ],
+      };
+      rail.handleBulkCleanupCompleted(new CustomEvent('bulk-cleanup-completed', { detail }));
+      expect(badge(rail)).toBe(hub.rollup());
+      expect(badge(rail)).toBe(0);
+    });
+
+    it.each(['archived', 'deleted'] as const)(
+      'SSE %s event for an unloaded space with unread triggers reload',
+      (action) => {
+        const rail = createRail(hub);
+        rail.threadsBySpace = new Map();
+        const reloadSpy = vi.spyOn(rail, 'reload').mockResolvedValue(undefined);
+        rail.handleTopicLifecycleEvent(PROJECT, action, { id: 'unread' });
+        expect(reloadSpy).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('bulk cleanup for an unloaded space with unread triggers reload', () => {
+      const rail = createRail(hub);
+      rail.threadsBySpace = new Map();
+      const reloadSpy = vi.spyOn(rail, 'reload').mockResolvedValue(undefined);
+      const detail: BulkCleanupCompletedDetail = {
+        action: 'archive',
+        mode: 'group',
+        projectId: PROJECT,
+        items: [
+          {
+            conversationId: 'conv-unread',
+            kind: 'group',
+            key: 'unread',
+            displayName: 'unread',
+            lastActivityAt: '2026-12-01T00:00:00Z',
+            status: 'archived',
+          },
+        ],
+      };
+      rail.handleBulkCleanupCompleted(new CustomEvent('bulk-cleanup-completed', { detail }));
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('defensive guards and clamping', () => {
+    it('markThreadRead with hasUnread=false and hasUnreadMention=true clears mention without decrementing badge', () => {
+      const rail = createRail(hub);
+      const list = rail.threadsBySpace.get(PROJECT)!;
+      list.push({
+        id: 'mention-only',
+        conversationId: 'conv-mention-only',
+        name: 'mention-only',
+        isGeneral: false,
+        pinned: false,
+        muted: false,
+        lastMessageId: 'mention-only-m2',
+        hasUnread: false,
+        hasUnreadMention: true,
+      });
+      rail.threadsBySpace = new Map([[PROJECT, list]]);
+      const before = badge(rail);
+      rail.markThreadRead('mention-only', PROJECT);
+      expect(shown(rail, 'mention-only').hasUnreadMention).toBe(false);
+      expect(badge(rail)).toBe(before);
+    });
+
+    it('unmuting a thread in an untracked space (unreadTracked=false) keeps badge at 0', async () => {
+      const rail = createRail(hub);
+      rail.spaces = [{ ...hub.space(), unreadCount: 0, unreadTracked: false }];
+      await rail.handleToggleMute(shown(rail, 'muted-unread'), PROJECT);
+      expect(badge(rail)).toBe(0);
+    });
+
+    it('never drives badge below 0 even if local count starts at 0', async () => {
+      const rail = createRail(hub);
+      rail.spaces = [{ ...hub.space(), unreadCount: 0 }];
+      rail.markThreadRead('unread', PROJECT);
+      expect(badge(rail)).toBe(0);
+      await rail.handleArchiveThread(shown(rail, 'mentioned'), PROJECT);
+      expect(badge(rail)).toBe(0);
+    });
+
+    it('unread filter drops a space once its last unread+mentioned thread is read, muted, archived, or deleted', async () => {
+      for (const transition of ['read', 'mute', 'archive', 'delete'] as const) {
+        const singleHub = new FakeHub([{ id: 'only-mention', unread: true, mentioned: true }]);
+        apiFetchMock.mockImplementation((path: string, init?: RequestInit) =>
+          Promise.resolve(singleHub.handle(path, init))
+        );
+        const rail = createRail(singleHub);
+        rail.spaceFilter = 'unread';
+        rail.selectedKey = '';
+        expect(rail.getFilteredSpaces().map((s) => s.projectId)).toEqual([PROJECT]);
+
+        const thread = shown(rail, 'only-mention');
+        if (transition === 'read') await rail.handleMarkRead(thread, PROJECT);
+        else if (transition === 'mute') await rail.handleToggleMute(thread, PROJECT);
+        else if (transition === 'archive') await rail.handleArchiveThread(thread, PROJECT);
+        else await rail.handleDeleteThread(thread, PROJECT);
+
+        expect(badge(rail), transition).toBe(0);
+        expect(
+          rail.getFilteredSpaces().map((s) => s.projectId),
+          transition
+        ).toEqual([]);
+      }
+    });
   });
 });

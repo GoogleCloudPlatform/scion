@@ -4082,7 +4082,9 @@ export class ScionChatSpaceRail extends LitElement {
     if (found) {
       if (!found.thread.hasUnread && !found.thread.hasUnreadMention) return;
       this.updateThread(found.projectId, threadId, { hasUnread: false, hasUnreadMention: false });
-      if (!found.thread.muted) this.adjustSpaceUnread(found.projectId, -1);
+      if (!found.thread.muted && found.thread.hasUnread && this.isUnreadTracked(found.projectId)) {
+        this.adjustSpaceUnread(found.projectId, -1);
+      }
       return;
     }
     this.refreshRollupForUnloadedThread(threadId, 'read', projectId);
@@ -4128,8 +4130,11 @@ export class ScionChatSpaceRail extends LitElement {
 
   /** Nudge a space's unread badge, floored at zero. */
   private adjustSpaceUnread(projectId: string, delta: number): void {
+    if (delta === 0) return;
     this.spaces = this.spaces.map((s) =>
-      s.projectId === projectId ? { ...s, unreadCount: Math.max(0, s.unreadCount + delta) } : s
+      s.projectId === projectId
+        ? { ...s, unreadCount: Math.max(0, (s.unreadCount || 0) + delta) }
+        : s
     );
   }
 
@@ -4194,7 +4199,9 @@ export class ScionChatSpaceRail extends LitElement {
     const target = (this.threadsBySpace.get(projectId) || []).find((t) => t.id === threadId);
     if (!target || (target.muted === true) === muted) return;
     this.updateThread(projectId, threadId, { muted });
-    if (target.hasUnread) this.adjustSpaceUnread(projectId, muted ? -1 : 1);
+    if (target.hasUnread && this.isUnreadTracked(projectId)) {
+      this.adjustSpaceUnread(projectId, muted ? -1 : 1);
+    }
   }
 
   private async handleMarkSpaceRead(projectId: string): Promise<void> {
@@ -4515,8 +4522,40 @@ export class ScionChatSpaceRail extends LitElement {
     }
   }
 
+  /**
+   * Remove active threads from a space (archived or deleted) and keep the
+   * space's unread badge in step with the server rollup, which excludes
+   * archived and deleted topics. When the space's thread list is not loaded,
+   * reload if the space currently shows unread.
+   */
+  private removeActiveThreads(projectId: string, threadIds: ReadonlySet<string>): void {
+    if (threadIds.size === 0) return;
+    const threads = this.threadsBySpace.get(projectId);
+    if (!threads) {
+      const space = this.spaces.find((s) => s.projectId === projectId);
+      if (space && (space.unreadCount > 0 || space.hasUnreadMention)) {
+        void this.reload();
+      }
+      return;
+    }
+    let removedUnread = 0;
+    const remaining: ChatSpaceThread[] = [];
+    for (const t of threads) {
+      if (threadIds.has(t.id)) {
+        if (!t.muted && t.hasUnread) removedUnread++;
+      } else {
+        remaining.push(t);
+      }
+    }
+    if (remaining.length === threads.length) return;
+    this.patchThreads(projectId, () => remaining);
+    if (removedUnread > 0 && this.isUnreadTracked(projectId)) {
+      this.adjustSpaceUnread(projectId, -removedUnread);
+    }
+  }
+
   private removeThreadLocally(projectId: string, threadId: string): void {
-    this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== threadId));
+    this.removeActiveThreads(projectId, new Set([threadId]));
     const archived = this.archivedThreadsBySpace.get(projectId);
     if (archived && archived.some((t) => t.id === threadId)) {
       const next = new Map(this.archivedThreadsBySpace);
@@ -4554,7 +4593,7 @@ export class ScionChatSpaceRail extends LitElement {
         return;
       }
       const archivedAt = result.archivedAt || new Date().toISOString();
-      this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== thread.id));
+      this.removeActiveThreads(projectId, new Set([thread.id]));
       if (this._archivedThreadsLoadedSpaces.has(projectId)) {
         const existing = this.archivedThreadsBySpace.get(projectId) ?? [];
         const next = new Map(this.archivedThreadsBySpace);
@@ -4886,7 +4925,7 @@ export class ScionChatSpaceRail extends LitElement {
       this.removeThreadLocally(projectId, topicId);
       if (this.spaceFilter === 'starred') void this.starred.refresh();
     } else if (action === 'archived') {
-      this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== topicId));
+      this.removeActiveThreads(projectId, new Set([topicId]));
       if (this._archivedThreadsLoadedSpaces.has(projectId)) {
         void this.loadArchivedThreadsForSpace(projectId).catch(() => {});
       }
@@ -5247,9 +5286,7 @@ export class ScionChatSpaceRail extends LitElement {
       );
       const removedFromActive = new Set([...deletedKeys, ...archivedKeys]);
       if (removedFromActive.size > 0) {
-        this.patchThreads(projectId, (threads) =>
-          threads.filter((t) => !removedFromActive.has(t.id))
-        );
+        this.removeActiveThreads(projectId, removedFromActive);
       }
       if (this._archivedThreadsLoadedSpaces.has(projectId)) {
         void this.loadArchivedThreadsForSpace(projectId);
@@ -5639,7 +5676,7 @@ export class ScionChatSpaceRail extends LitElement {
       // vanish out from under the user.
       const openProjectId = this.findProjectIdForSelectedThread();
       return sorted.filter(
-        (s) => s.unreadCount > 0 || s.hasUnreadMention || s.projectId === openProjectId
+        (s) => s.unreadCount > 0 || this.spaceHasUnreadMention(s) || s.projectId === openProjectId
       );
     }
     if (this.spaceFilter === 'mentions') {
