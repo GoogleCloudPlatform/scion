@@ -2633,3 +2633,53 @@ func TestAgentStore_ListAgents_ActivityFilter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(withActivityJSON), `"Activity":"waiting_for_input"`)
 }
+
+// TestAgentStore_FailSoftDeletedAgentReincarnation_MoveRestore covers D4
+// (ptone/scion#10732): FailSoftDeletedAgentReincarnation with a non-nil
+// SoftDeletedMoveRestore atomically restores source broker, runtime,
+// workspace placement, run ID, and applied config on a soft-deleted agent
+// without touching deleted_at or phase.
+func TestAgentStore_FailSoftDeletedAgentReincarnation_MoveRestore(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	a := makeAgent(projectID, "sd-move-restore")
+	a.Phase = "provisioning"
+	a.RuntimeBrokerID = "broker-target"
+	a.Runtime = ""
+	a.ReincarnationState = store.ReincarnationStateProvisioning
+	a.AppliedConfig = &store.AgentAppliedConfig{Image: "target-image:v2", HarnessConfig: "claude"}
+	require.NoError(t, s.CreateAgent(ctx, a))
+	_, err := s.SetAgentRunID(ctx, a.ID, "run-target", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.SetAgentWorkspacePlacement(ctx, a.ID, "local"))
+
+	deletedAt := time.Now().UTC().Truncate(time.Microsecond)
+	softDeleteAgentAt(t, ctx, s, a.ID, deletedAt)
+
+	cur, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	require.False(t, cur.DeletedAt.IsZero())
+
+	srcRuntime := "kubernetes"
+	restoredCfg := &store.AgentAppliedConfig{Image: "source-image:v1", HarnessConfig: "claude"}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	newVer, err := s.FailSoftDeletedAgentReincarnation(ctx, cur.ID, cur.StateVersion, restoredCfg, now, &store.SoftDeletedMoveRestore{
+		RuntimeBrokerID:    "broker-source",
+		Runtime:            &srcRuntime,
+		WorkspacePlacement: "export",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, cur.StateVersion+1, newVer)
+
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.False(t, got.DeletedAt.IsZero(), "deleted_at must remain set")
+	assert.Equal(t, "provisioning", got.Phase, "phase must remain untouched")
+	assert.Equal(t, store.ReincarnationStateFailed, got.ReincarnationState)
+	assert.Equal(t, "broker-source", got.RuntimeBrokerID)
+	assert.Equal(t, "kubernetes", got.Runtime)
+	assert.Equal(t, "export", got.WorkspacePlacement)
+	require.NotNil(t, got.AppliedConfig)
+	assert.Equal(t, "source-image:v1", got.AppliedConfig.Image)
+}

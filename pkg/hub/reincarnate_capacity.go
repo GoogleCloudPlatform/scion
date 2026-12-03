@@ -124,9 +124,7 @@ func (s *Server) releaseReservationIfIdleAt(ctx context.Context, limitName, agen
 // releases the rows the reincarnation created (owned). With idle set (a
 // refused move) it releases the agent's idle broker and project slots
 // instead: the atomic broker transfer leaves a source slot the agent held in
-// place, and the failed move's reconcile (reconcileFailedMove, through
-// ensureBrokerReservationOn) restores a source slot without the cap check,
-// also for an agent that held none; this reincarnation created neither.
+// place, and this reincarnation did not create it.
 // Every release is conditional on the agent, as read at release time,
 // holding no capacity and no start-kind claim, so a start that claimed it
 // since keeps them.

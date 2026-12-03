@@ -806,25 +806,53 @@ func TestCleanUpMoveSource_SkipsWithoutRunID(t *testing.T) {
 	assert.Empty(t, deletes)
 }
 
-// F-2: when the stale sweep fails a move's record, the reservation follows
-// the agent's current broker and the source cleanup is recorded as
-// skipped:interrupted.
+// F-2: when the stale sweep fails a move's record, a move interrupted in
+// provisioning rolls back to the source broker (with its reservation), while a
+// move interrupted in starting stays on the target (with its reservation); both
+// record source cleanup as skipped:interrupted.
 func TestSweepFailedMove_ReconcilesReservation(t *testing.T) {
-	for _, onTarget := range []bool{false, true} {
-		t.Run(fmt.Sprintf("agent on target=%t", onTarget), func(t *testing.T) {
+	cases := []struct {
+		name         string
+		recState     string
+		agentBroker  func(f *moveFixture) string
+		wantBroker   func(f *moveFixture) string
+		wantOnTarget bool
+	}{
+		{
+			name:         "provisioning on source",
+			recState:     store.AgentReincarnationStateProvisioning,
+			agentBroker:  func(f *moveFixture) string { return f.src.ID },
+			wantBroker:   func(f *moveFixture) string { return f.src.ID },
+			wantOnTarget: false,
+		},
+		{
+			name:         "provisioning on target rolls back to source",
+			recState:     store.AgentReincarnationStateProvisioning,
+			agentBroker:  func(f *moveFixture) string { return f.dst.ID },
+			wantBroker:   func(f *moveFixture) string { return f.src.ID },
+			wantOnTarget: false,
+		},
+		{
+			name:         "starting on target stays on target",
+			recState:     store.AgentReincarnationStateStarting,
+			agentBroker:  func(f *moveFixture) string { return f.dst.ID },
+			wantBroker:   func(f *moveFixture) string { return f.dst.ID },
+			wantOnTarget: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			f := setupMoveFixture(t, true, nil)
 			ctx := context.Background()
 			a, err := f.s.GetAgent(ctx, f.agent.ID)
 			require.NoError(t, err)
 			// Interrupted after the reservation moved to the target.
 			reserveBrokerSlot(t, f.s, f.dst, a.ID)
-			if onTarget {
-				a.RuntimeBrokerID = f.dst.ID
-			}
-			a.ReincarnationState = store.ReincarnationStateProvisioning
+			a.RuntimeBrokerID = tc.agentBroker(f)
+			a.ReincarnationState = tc.recState
 			require.NoError(t, f.s.UpdateAgent(ctx, a))
 			rec := &store.AgentReincarnation{
-				AgentID: a.ID, FromGeneration: 1, ToGeneration: 2, State: store.AgentReincarnationStateProvisioning,
+				AgentID: a.ID, FromGeneration: 1, ToGeneration: 2, State: tc.recState,
 				PreviousAppliedConfig: a.AppliedConfig, SourceBrokerID: f.src.ID, TargetBrokerID: f.dst.ID,
 			}
 			require.NoError(t, f.s.CreateAgentReincarnation(ctx, rec))
@@ -836,7 +864,11 @@ func TestSweepFailedMove_ReconcilesReservation(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, store.AgentReincarnationStateFailed, got.State)
 			assert.Equal(t, sourceCleanupSkippedInterrupted, got.SourceCleanup)
-			if onTarget {
+
+			gotAgent, err := f.s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantBroker(f), gotAgent.RuntimeBrokerID)
+			if tc.wantOnTarget {
 				assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.dst.ID), "the reservation stays with the agent on the target")
 				assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.src.ID))
 			} else {

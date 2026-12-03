@@ -62,6 +62,18 @@ func IsAgentReincarnationStateNonTerminal(state string) bool {
 // /scion-volumes/scratchpad/projects/agent-migrate/design.md §3.2,
 // ptone/scion#1821). A `--rollback` is recorded as its own row, so the
 // history stays linear and auditable.
+// SoftDeletedMoveRestore carries optional source-broker placement fields to
+// restore atomically on a soft-deleted agent row when a cross-broker move
+// fails and rolls back (ptone/scion#10732).
+type SoftDeletedMoveRestore struct {
+	RuntimeBrokerID    string
+	Runtime            *string
+	WorkspacePlacement string
+	// RestoreRunID, when non-empty, is reverted inside the same transaction
+	// via RevertAgentRunID (preserving the closed set of ent SetRunID writers).
+	RestoreRunID string
+}
+
 type AgentReincarnation struct {
 	ID             string `json:"id"`
 	AgentID        string `json:"agentId"`

@@ -149,8 +149,10 @@ func TestReconcileFailedMove_ReservationOnTargetMovesToSource(t *testing.T) {
 	assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.dst.ID))
 }
 
-// The agent holds no reservation: the reconcile records one on the source.
-func TestReconcileFailedMove_NoReservationCreatesOne(t *testing.T) {
+// The agent holds no reservation: the reconcile leaves it without one rather
+// than creating an unchecked over-cap reservation on the source (D3,
+// ptone/scion#10732).
+func TestReconcileFailedMove_NoReservationLeavesNone(t *testing.T) {
 	f := setupMoveFixture(t, true, nil)
 	prepareMoveWorkerFixture(t, f)
 	rec := failedMoveRecord(t, f)
@@ -159,8 +161,8 @@ func TestReconcileFailedMove_NoReservationCreatesOne(t *testing.T) {
 
 	f.srv.reconcileFailedMove(context.Background(), rec.ID)
 
-	assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.src.ID))
-	assert.Equal(t, f.src.ID, agentBrokerReservation(t, f.s, f.agent.ID).ScopeID)
+	assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.src.ID))
+	assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.dst.ID))
 }
 
 // A failed read of the agent's reservation is logged and falls back to
