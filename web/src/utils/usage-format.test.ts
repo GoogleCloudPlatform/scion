@@ -20,9 +20,13 @@ import {
   formatCacheHitRateValue,
   formatCompactUsageToken,
   formatDashboardSourceLabel,
+  formatUsageCostDisplay,
+  formatUsageCostWindowLabel,
   formatUsageToken,
   formatUsageWindowLabel,
+  formatUsdMicros,
   hasPartialDashboardTotals,
+  hasUsageCostFields,
   isMeasurementPartial,
 } from './usage-format.js';
 
@@ -173,5 +177,131 @@ describe('usage-format helpers', () => {
       })
     ).toBe('Tokens (7d)');
     expect(formatUsageWindowLabel(null)).toBe('Tokens (window)');
+  });
+
+  describe('formatUsdMicros (decimal-safe BigInt USD formatter)', () => {
+    it('renders null, undefined, and non-finite inputs as unknown em-dash', () => {
+      expect(formatUsdMicros(null)).toBe('—');
+      expect(formatUsdMicros(undefined)).toBe('—');
+      expect(formatUsdMicros(Number.NaN)).toBe('—');
+      expect(formatUsdMicros(Number.POSITIVE_INFINITY)).toBe('—');
+    });
+
+    it('formats zero, sub-cent, and half-up rounding boundaries accurately', () => {
+      expect(formatUsdMicros(0)).toBe('$0.00');
+      expect(formatUsdMicros(1)).toBe('< $0.0001');
+      expect(formatUsdMicros(49)).toBe('< $0.0001');
+      expect(formatUsdMicros(50)).toBe('$0.0001');
+      expect(formatUsdMicros(150)).toBe('$0.0002');
+      expect(formatUsdMicros(9_949)).toBe('$0.0099');
+      expect(formatUsdMicros(9_950)).toBe('$0.01');
+      expect(formatUsdMicros(10_000)).toBe('$0.01');
+      expect(formatUsdMicros(14_999)).toBe('$0.01');
+      expect(formatUsdMicros(15_000)).toBe('$0.02');
+      expect(formatUsdMicros(3_425_000)).toBe('$3.43');
+      expect(formatUsdMicros(1_234_567_890)).toBe('$1,234.57');
+    });
+
+    it('handles negative values, saturated suffix, and large BigInt micros without float drift', () => {
+      expect(formatUsdMicros(-25)).toBe('> -$0.0001');
+      expect(formatUsdMicros(-15_000)).toBe('-$0.02');
+      expect(formatUsdMicros(3_425_000, { saturated: true })).toBe('$3.43+');
+      expect(formatUsdMicros(9_223_372_036_854_775_807n)).toBe('$9,223,372,036,854.78');
+      expect(formatUsdMicros(9_007_199_254_745_000n)).toBe('$9,007,199,254.75');
+    });
+  });
+
+  describe('hasUsageCostFields & formatUsageCostDisplay', () => {
+    it('returns false/null when API omits cost fields', () => {
+      expect(hasUsageCostFields(null)).toBe(false);
+      expect(hasUsageCostFields({})).toBe(false);
+      expect(formatUsageCostDisplay({})).toBeNull();
+    });
+
+    it('formats complete cost_usd_micros cleanly', () => {
+      expect(
+        formatUsageCostDisplay({
+          cost_usd_micros: 1_250_000,
+          cost_priced_subtotal_usd_micros: 1_250_000,
+          cost_unpriced_tokens: 0,
+          cost_unpriced_events: 0,
+        })
+      ).toEqual({
+        value: '$1.25',
+        partial: false,
+        detail: null,
+        pricedSubtotal: null,
+      });
+    });
+
+    it('formats partial unpriced tokens with and without priced subtotal', () => {
+      expect(
+        formatUsageCostDisplay({
+          cost_usd_micros: null,
+          cost_priced_subtotal_usd_micros: 12_840_000,
+          cost_unpriced_tokens: 48_500,
+          cost_unpriced_events: 6,
+        })
+      ).toEqual({
+        value: '—',
+        partial: true,
+        detail: 'partial: 48,500 unpriced tokens (priced subtotal $12.84)',
+        pricedSubtotal: '$12.84',
+      });
+
+      expect(
+        formatUsageCostDisplay({
+          cost_usd_micros: null,
+          cost_priced_subtotal_usd_micros: 0,
+          cost_unpriced_tokens: 1,
+          cost_unpriced_events: 1,
+        })
+      ).toEqual({
+        value: '—',
+        partial: true,
+        detail: 'partial: 1 unpriced token',
+        pricedSubtotal: null,
+      });
+    });
+
+    it('formats unpriced events (0 tokens) and unmetered events honestly', () => {
+      expect(
+        formatUsageCostDisplay({
+          cost_usd_micros: null,
+          cost_priced_subtotal_usd_micros: 500_000,
+          cost_unpriced_tokens: 0,
+          cost_unpriced_events: 2,
+        })
+      ).toEqual({
+        value: '—',
+        partial: true,
+        detail: 'partial: 2 unpriced events (priced subtotal $0.50)',
+        pricedSubtotal: '$0.50',
+      });
+
+      expect(
+        formatUsageCostDisplay({
+          cost_usd_micros: null,
+          cost_priced_subtotal_usd_micros: 0,
+          cost_unpriced_tokens: 0,
+          cost_unpriced_events: 0,
+        })
+      ).toEqual({
+        value: '—',
+        partial: true,
+        detail: 'partial: unmetered events',
+        pricedSubtotal: null,
+      });
+    });
+
+    it('formats Est. Cost window labels', () => {
+      expect(
+        formatUsageCostWindowLabel({
+          since: '2026-10-29T00:00:00Z',
+          until: '2026-11-27T03:00:00Z',
+        })
+      ).toBe('Est. Cost (30d)');
+      expect(formatUsageCostWindowLabel(null)).toBe('Est. Cost');
+    });
   });
 });

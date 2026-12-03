@@ -29,6 +29,7 @@ import type { ScionPageProjectDetail } from './project-detail.js';
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
 } from '../../utils/feature-flags.js';
 
@@ -380,5 +381,46 @@ describe('project-detail token total fix & measurement badges', () => {
     expect(
       root.querySelector('[data-testid="project-tokens-24h-label"]')?.textContent?.trim()
     ).toBe('Tokens (24h)');
+  });
+
+  it('shows Est. Cost with partial detail when tokenomics.pricing is ON and cost_usd_micros is null', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    usageResponse = makeProjectUsage({
+      cost_usd_micros: null,
+      cost_priced_subtotal_usd_micros: 12_840_000,
+      cost_unpriced_tokens: 48_500,
+      cost_unpriced_events: 6,
+    });
+
+    const el = await mountProjectDetail();
+    const root = el.shadowRoot!;
+
+    expect(root.querySelector('[data-testid="project-est-cost"]')?.textContent?.trim()).toBe('—');
+    expect(root.querySelector('[data-testid="project-est-cost-detail"]')?.textContent?.trim()).toBe(
+      'partial: 48,500 unpriced tokens (priced subtotal $12.84)'
+    );
+  });
+
+  it('hides Est. Cost when tokenomics.pricing is OFF even if API includes cost fields', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+    usageResponse = makeProjectUsage({
+      cost_usd_micros: 5_000_000,
+      cost_priced_subtotal_usd_micros: 5_000_000,
+      cost_unpriced_tokens: 0,
+      cost_unpriced_events: 0,
+    });
+
+    const el = await mountProjectDetail();
+    expect(el.shadowRoot!.querySelector('[data-testid="project-est-cost-stat"]')).toBeNull();
+  });
+
+  it('hides Est. Cost when API omits cost fields even if tokenomics.pricing is ON', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    const el = await mountProjectDetail();
+    expect(el.shadowRoot!.querySelector('[data-testid="project-est-cost-stat"]')).toBeNull();
   });
 });

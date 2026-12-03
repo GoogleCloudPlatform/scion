@@ -1,0 +1,451 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import type { ScionPageAdminPricing } from './admin-pricing.js';
+import {
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
+} from '../../utils/feature-flags.js';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  if (status === 204) {
+    return new Response(null, { status: 204 });
+  }
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const SAMPLE_OVERRIDE = {
+  id: 'ov-1',
+  model_key: 'claude-sonnet-4-6',
+  provider: 'anthropic',
+  service_tier: 'default',
+  context_tier_threshold_tokens: 0,
+  effective_from: '2026-12-01T00:00:00Z',
+  effective_to: null,
+  input_per_1m: '2.70',
+  output_per_1m: '13.50',
+  cache_read_per_1m: '0.27',
+  priority: 100,
+  pricing_source: 'operator_override',
+  notes: 'Enterprise discount',
+  created_at: '2026-12-01T10:00:00Z',
+  updated_at: '2026-12-02T14:20:00.123456Z',
+};
+
+const SAMPLE_ALIAS = {
+  id: 'al-1',
+  alias: 'internal-coder-v2',
+  model_key: 'claude-sonnet-4-6',
+  notes: 'Internal proxy alias',
+  created_at: '2026-12-01T12:00:00Z',
+  updated_at: '2026-12-02T16:00:00.654321Z',
+};
+
+function makeFetchRouter(opts?: {
+  overrides?: unknown[];
+  aliases?: unknown[];
+  configError?: string;
+  onPostOverride?: (init?: RequestInit) => Response;
+  onPutOverride?: (init?: RequestInit) => Response;
+  onDeleteOverride?: (init?: RequestInit) => Response;
+  onPostAlias?: (init?: RequestInit) => Response;
+  onPutAlias?: (init?: RequestInit) => Response;
+  onDeleteAlias?: (init?: RequestInit) => Response;
+  onCatalog?: (url: string) => Response;
+  onQuote?: (init?: RequestInit) => Response;
+}) {
+  let overrides = [...(opts?.overrides ?? [SAMPLE_OVERRIDE])];
+  let aliases = [...(opts?.aliases ?? [SAMPLE_ALIAS])];
+  let configError = opts?.configError ?? '';
+
+  return vi.fn((input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+
+    if (url === '/api/v1/admin/pricing/overrides' && method === 'GET') {
+      return Promise.resolve(
+        jsonResponse({
+          overrides,
+          total_count: overrides.length,
+          pricing_revision: 4,
+          ...(configError ? { config_error: configError } : {}),
+        })
+      );
+    }
+    if (url === '/api/v1/admin/pricing/overrides' && method === 'POST') {
+      if (opts?.onPostOverride) return Promise.resolve(opts.onPostOverride(init));
+      return Promise.resolve(jsonResponse(SAMPLE_OVERRIDE, 201));
+    }
+    if (url.startsWith('/api/v1/admin/pricing/overrides/') && method === 'PUT') {
+      if (opts?.onPutOverride) return Promise.resolve(opts.onPutOverride(init));
+      return Promise.resolve(jsonResponse(SAMPLE_OVERRIDE, 200));
+    }
+    if (url.startsWith('/api/v1/admin/pricing/overrides/') && method === 'DELETE') {
+      if (opts?.onDeleteOverride) return Promise.resolve(opts.onDeleteOverride(init));
+      const id = decodeURIComponent(url.split('/').pop() ?? '');
+      overrides = overrides.filter((o) => (o as { id: string }).id !== id);
+      configError = '';
+      return Promise.resolve(jsonResponse(null, 204));
+    }
+
+    if (url === '/api/v1/admin/pricing/aliases' && method === 'GET') {
+      return Promise.resolve(
+        jsonResponse({
+          aliases,
+          total_count: aliases.length,
+          pricing_revision: 4,
+          ...(configError ? { config_error: configError } : {}),
+        })
+      );
+    }
+    if (url === '/api/v1/admin/pricing/aliases' && method === 'POST') {
+      if (opts?.onPostAlias) return Promise.resolve(opts.onPostAlias(init));
+      return Promise.resolve(jsonResponse(SAMPLE_ALIAS, 201));
+    }
+    if (url.startsWith('/api/v1/admin/pricing/aliases/') && method === 'PUT') {
+      if (opts?.onPutAlias) return Promise.resolve(opts.onPutAlias(init));
+      return Promise.resolve(jsonResponse(SAMPLE_ALIAS, 200));
+    }
+    if (url.startsWith('/api/v1/admin/pricing/aliases/') && method === 'DELETE') {
+      if (opts?.onDeleteAlias) return Promise.resolve(opts.onDeleteAlias(init));
+      const id = decodeURIComponent(url.split('/').pop() ?? '');
+      aliases = aliases.filter((a) => (a as { id: string }).id !== id);
+      configError = '';
+      return Promise.resolve(jsonResponse(null, 204));
+    }
+
+    if (url.startsWith('/api/v1/admin/pricing/catalog') && method === 'GET') {
+      if (opts?.onCatalog) return Promise.resolve(opts.onCatalog(url));
+      return Promise.resolve(
+        jsonResponse({
+          snapshot_dates: ['2026-12-02'],
+          active_snapshot_date: '2026-12-02',
+          pricing_revision: 4,
+          ...(configError ? { config_error: configError } : {}),
+        })
+      );
+    }
+    if (url === '/api/v1/admin/pricing/quote' && method === 'POST') {
+      if (opts?.onQuote) return Promise.resolve(opts.onQuote(init));
+      return Promise.resolve(
+        jsonResponse({
+          pricing_revision: 4,
+          cost_source: 'override',
+          canonical_model: 'claude-sonnet-4-6',
+          summable_tokens: 125000,
+          total_cost_usd: '0.6075',
+          input_cost_usd: '0.27',
+          output_cost_usd: '0.3375',
+          cost_usd_nanos: 607500000,
+          cost_usd_micros: 607500,
+        })
+      );
+    }
+
+    return Promise.resolve(jsonResponse({}, 404));
+  });
+}
+
+describe('scion-page-admin-pricing', () => {
+  let element: ScionPageAdminPricing | null = null;
+
+  beforeAll(async () => {
+    await import('./admin-pricing.js');
+  }, 60_000);
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function mount(): Promise<ScionPageAdminPricing> {
+    element = document.createElement('scion-page-admin-pricing') as ScionPageAdminPricing;
+    document.body.appendChild(element);
+    await element.updateComplete;
+    return element;
+  }
+
+  it('stays hidden and makes zero API calls when tokenomics.pricing flag is off', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(el.shadowRoot!.querySelector('[data-testid="admin-pricing-page"]')).toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="admin-pricing-disabled"]')?.textContent
+    ).toContain('not enabled');
+  });
+
+  it('loads overrides, aliases, revision, snapshot, and displays prospective-only copy when enabled', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    const fetchMock = makeFetchRouter();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-overrides-table"]')).not.toBeNull();
+    });
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="pricing-prospective-note"]')?.textContent
+    ).toContain('usage recorded after saving');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="pricing-revision-badge"]')?.textContent?.trim()
+    ).toBe('Rev #4');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="pricing-snapshot-badge"]')?.textContent?.trim()
+    ).toBe('Catalog 2026-12-02');
+    expect(el.shadowRoot!.querySelectorAll('[data-testid="pricing-override-row"]').length).toBe(1);
+    expect(el.shadowRoot!.querySelectorAll('[data-testid="pricing-alias-row"]').length).toBe(1);
+    expect(el.shadowRoot!.querySelector('[data-testid="pricing-config-error-banner"]')).toBeNull();
+  });
+
+  it('surfaces server-side validation errors on override creation', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    const fetchMock = makeFetchRouter({
+      onPostOverride: () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'validation_error',
+              message: 'pricing: overlapping effective windows for claude-sonnet-4-6',
+            },
+          },
+          400
+        ),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-add-override-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="pricing-add-override-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    // Fill required fields via sl-input events
+    const setField = (testId: string, val: string) => {
+      const inp = el.shadowRoot!.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement;
+      inp.value = val;
+      inp.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    };
+    setField('override-model-key-input', 'claude-sonnet-4-6');
+    setField('override-provider-input', 'anthropic');
+    setField('override-input-rate-input', '2.50');
+    setField('override-output-rate-input', '12.50');
+    await el.updateComplete;
+
+    (el.shadowRoot!.querySelector('[data-testid="pricing-override-save-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const alert = el.shadowRoot!.querySelector('[data-testid="pricing-override-error-alert"]');
+      expect(alert?.textContent).toContain('overlapping effective windows');
+    });
+  });
+
+  it('sends If-Match strong ETag on override edit and handles 412 CAS conflict', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    let capturedIfMatch: string | null = null;
+    const fetchMock = makeFetchRouter({
+      onPutOverride: (init) => {
+        const hdrs = init?.headers as Record<string, string> | undefined;
+        capturedIfMatch = hdrs?.['If-Match'] ?? null;
+        return jsonResponse(
+          { error: { code: 'revision_conflict', message: 'stale ETag' } },
+          412
+        );
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-edit-override-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="pricing-edit-override-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    (el.shadowRoot!.querySelector('[data-testid="pricing-override-save-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const conflictAlert = el.shadowRoot!.querySelector(
+        '[data-testid="pricing-override-conflict-alert"]'
+      );
+      expect(conflictAlert?.textContent).toContain('412 Precondition Failed');
+    });
+
+    expect(capturedIfMatch).toBe(`"${SAMPLE_OVERRIDE.updated_at}"`);
+    const saveBtn = el.shadowRoot!.querySelector(
+      '[data-testid="pricing-override-save-btn"]'
+    ) as HTMLElement;
+    expect(saveBtn.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('shows invalid-config banner when config_error is present and allows deletes to repair', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    let deleteCalledWithIfMatch: string | null = null;
+    const fetchMock = makeFetchRouter({
+      configError: 'pricing: alias "internal-coder-v2" shadows catalog model',
+      onDeleteAlias: (init) => {
+        const hdrs = init?.headers as Record<string, string> | undefined;
+        deleteCalledWithIfMatch = hdrs?.['If-Match'] ?? null;
+        return jsonResponse(null, 204);
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-config-error-banner"]')
+      ).not.toBeNull();
+    });
+
+    const banner = el.shadowRoot!.querySelector('[data-testid="pricing-config-error-banner"]');
+    expect(banner?.textContent).toContain('all usage costs are unpriced until fixed');
+    expect(banner?.textContent).toContain('shadows catalog model');
+
+    // Delete buttons must remain enabled in invalid-config state (repair rule)
+    const deleteAliasBtn = el.shadowRoot!.querySelector(
+      '[data-testid="pricing-delete-alias-btn"]'
+    ) as HTMLElement;
+    expect(deleteAliasBtn).not.toBeNull();
+    expect(deleteAliasBtn.hasAttribute('disabled')).toBe(false);
+
+    deleteAliasBtn.click();
+    await el.updateComplete;
+
+    const confirmBtn = el.shadowRoot!.querySelector(
+      '[data-testid="pricing-confirm-delete-alias-btn"]'
+    ) as HTMLElement;
+    confirmBtn.click();
+
+    await vi.waitFor(() => {
+      expect(deleteCalledWithIfMatch).toBe(`"${SAMPLE_ALIAS.updated_at}"`);
+    });
+  });
+
+  it('sends If-Match on alias edit and handles 412 CAS conflict', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    let capturedIfMatch: string | null = null;
+    const fetchMock = makeFetchRouter({
+      onPutAlias: (init) => {
+        const hdrs = init?.headers as Record<string, string> | undefined;
+        capturedIfMatch = hdrs?.['If-Match'] ?? null;
+        return jsonResponse({ error: { code: 'revision_conflict' } }, 412);
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-edit-alias-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="pricing-edit-alias-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+    (el.shadowRoot!.querySelector('[data-testid="pricing-alias-save-btn"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-alias-conflict-alert"]')?.textContent
+      ).toContain('412 Precondition Failed');
+    });
+    expect(capturedIfMatch).toBe(`"${SAMPLE_ALIAS.updated_at}"`);
+  });
+
+  it('runs catalog lookup and quote preview panels', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    const fetchMock = makeFetchRouter({
+      onCatalog: (url) => {
+        if (url.includes('model=')) {
+          return jsonResponse({
+            snapshot_dates: ['2026-12-02'],
+            active_snapshot_date: '2026-12-02',
+            pricing_revision: 4,
+            resolution: {
+              status: 'matched',
+              canonical_model: 'claude-sonnet-4-6',
+              snapshot_date: '2026-12-02',
+              source: 'override',
+              row: {
+                model_key: 'claude-sonnet-4-6',
+                provider: 'anthropic',
+                service_tier: 'default',
+                context_tier_threshold_tokens: 0,
+                input: '2.70',
+                output: '13.50',
+                cache_read: '0.27',
+                cache_write_5m: null,
+                cache_write_1h: null,
+                pricing_source: 'operator_override',
+                priority: 100,
+              },
+            },
+          });
+        }
+        return jsonResponse({
+          snapshot_dates: ['2026-12-02'],
+          active_snapshot_date: '2026-12-02',
+          pricing_revision: 4,
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-lookup-model-input"]')).not.toBeNull();
+    });
+
+    const lookupInput = el.shadowRoot!.querySelector(
+      '[data-testid="pricing-lookup-model-input"]'
+    ) as HTMLInputElement;
+    lookupInput.value = 'anthropic/claude-sonnet-4-6';
+    lookupInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    (el.shadowRoot!.querySelector('[data-testid="pricing-lookup-submit-btn"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      const result = el.shadowRoot!.querySelector('[data-testid="pricing-lookup-result"]');
+      expect(result?.textContent).toContain('claude-sonnet-4-6');
+      expect(result?.textContent).toContain('$2.70');
+    });
+
+    const quoteInput = el.shadowRoot!.querySelector(
+      '[data-testid="pricing-quote-model-input"]'
+    ) as HTMLInputElement;
+    quoteInput.value = 'claude-sonnet-4-6';
+    quoteInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    (el.shadowRoot!.querySelector('[data-testid="pricing-quote-submit-btn"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-quote-total"]')?.textContent?.trim()
+      ).toBe('$0.61');
+    });
+  });
+});

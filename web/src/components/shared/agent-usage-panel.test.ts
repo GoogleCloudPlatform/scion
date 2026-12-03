@@ -21,6 +21,11 @@ import {
   formatCacheHitRate,
   formatUsageToken,
 } from '../../utils/usage-format.js';
+import {
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
+} from '../../utils/feature-flags.js';
 import { measurementStatusDisplay } from './measurement-status-badge.js';
 import { ScionAgentUsagePanel } from './agent-usage-panel.js';
 import './agent-usage-panel.js';
@@ -560,5 +565,146 @@ describe('scion-agent-usage-panel', () => {
     expect(
       el.shadowRoot!.querySelector('[data-testid="usage-summable-total"]')?.textContent?.trim()
     ).toBe('15');
+  });
+
+  describe('estimated USD cost display (tokenomics.pricing)', () => {
+    afterEach(() => {
+      delete window.__SCION_FEATURES__;
+      resetServerFlagStateForTests();
+    });
+
+    const basePayload = (costFields?: Record<string, unknown>): AgentUsageResponse => ({
+      agent_id: 'agent-cost-1',
+      project_id: 'proj-1',
+      window: { since: '2026-11-03T00:00:00Z', until: '2026-12-03T03:00:00Z' },
+      calls: 10,
+      error_calls: 0,
+      events: 10,
+      null_token_events: 0,
+      tokens: {
+        input: 100_000,
+        output: 20_000,
+        cache_read: 0,
+        cache_write: 0,
+        cache_write_1h: 0,
+        reasoning: 0,
+        summable_tokens: 120_000,
+      },
+      ...costFields,
+      by_model: [
+        {
+          model: 'claude-sonnet-4-6',
+          calls: 10,
+          error_calls: 0,
+          events: 10,
+          null_token_events: 0,
+          tokens: {
+            input: 100_000,
+            output: 20_000,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: 0,
+            reasoning: 0,
+            summable_tokens: 120_000,
+          },
+          ...costFields,
+        },
+      ],
+      measurement_status: 'measured',
+      as_of: '2026-12-03T03:00:00Z',
+      last_receipt_at: '2026-12-03T02:59:00Z',
+    });
+
+    it('renders Est. Cost total and By Model column when flag is ON and cost fields are present', async () => {
+      setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          basePayload({
+            cost_usd_micros: 3_425_000,
+            cost_priced_subtotal_usd_micros: 3_425_000,
+            cost_unpriced_tokens: 0,
+            cost_unpriced_events: 0,
+          })
+        )
+      );
+
+      const el = document.createElement('scion-agent-usage-panel') as ScionAgentUsagePanel;
+      el.agentId = 'agent-cost-1';
+      container.appendChild(el);
+      await el.loadIfNeeded();
+      await waitForPanel(el);
+
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="usage-est-cost"]')?.textContent?.trim()
+      ).toBe('$3.43');
+      expect(el.shadowRoot!.querySelector('[data-testid="usage-est-cost-detail"]')).toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="usage-model-est-cost"]')?.textContent?.trim()
+      ).toBe('$3.43');
+    });
+
+    it('renders em-dash and partial detail when cost_usd_micros is null', async () => {
+      setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          basePayload({
+            cost_usd_micros: null,
+            cost_priced_subtotal_usd_micros: 1_200_000,
+            cost_unpriced_tokens: 5_000,
+            cost_unpriced_events: 2,
+          })
+        )
+      );
+
+      const el = document.createElement('scion-agent-usage-panel') as ScionAgentUsagePanel;
+      el.agentId = 'agent-cost-2';
+      container.appendChild(el);
+      await el.loadIfNeeded();
+      await waitForPanel(el);
+
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="usage-est-cost"]')?.textContent?.trim()
+      ).toBe('—');
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="usage-est-cost-detail"]')?.textContent?.trim()
+      ).toBe('partial: 5,000 unpriced tokens (priced subtotal $1.20)');
+    });
+
+    it('hides cost completely when tokenomics.pricing flag is OFF even if API includes cost fields', async () => {
+      setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          basePayload({
+            cost_usd_micros: 3_425_000,
+            cost_priced_subtotal_usd_micros: 3_425_000,
+            cost_unpriced_tokens: 0,
+            cost_unpriced_events: 0,
+          })
+        )
+      );
+
+      const el = document.createElement('scion-agent-usage-panel') as ScionAgentUsagePanel;
+      el.agentId = 'agent-cost-3';
+      container.appendChild(el);
+      await el.loadIfNeeded();
+      await waitForPanel(el);
+
+      expect(el.shadowRoot!.querySelector('[data-testid="usage-est-cost-item"]')).toBeNull();
+      expect(el.shadowRoot!.querySelector('[data-testid="usage-model-est-cost"]')).toBeNull();
+    });
+
+    it('hides cost completely when API omits cost fields even if pricing flag is ON', async () => {
+      setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+      fetchMock.mockResolvedValueOnce(jsonResponse(basePayload()));
+
+      const el = document.createElement('scion-agent-usage-panel') as ScionAgentUsagePanel;
+      el.agentId = 'agent-cost-4';
+      container.appendChild(el);
+      await el.loadIfNeeded();
+      await waitForPanel(el);
+
+      expect(el.shadowRoot!.querySelector('[data-testid="usage-est-cost-item"]')).toBeNull();
+      expect(el.shadowRoot!.querySelector('[data-testid="usage-model-est-cost"]')).toBeNull();
+    });
   });
 });
