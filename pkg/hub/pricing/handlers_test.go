@@ -20,9 +20,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -725,4 +727,134 @@ func TestHandlers_RejectsNormalisedFormShadowAliases(t *testing.T) {
 		ModelKey: "claude-sonnet-4-6",
 	}, nil)
 	assert.Equal(t, http.StatusCreated, okRec.Code)
+}
+
+func assertStoreConfigValid(t *testing.T, st store.PricingConfigStore) {
+	t.Helper()
+	snap, err := LoadConfigSnapshot(context.Background(), st)
+	require.NoError(t, err)
+	require.NoError(t, validateCandidateConfig(snap.Overrides, snap.Aliases),
+		"persisted pricing config must pass full resolver validation")
+}
+
+// TestHandlers_ConcurrentOverlappingOverridesSerialized drives the real
+// HandleOverrides HTTP handler concurrently from two goroutines behind a start
+// barrier (with per-iteration timeout). On PostgreSQL (-tags integration +
+// SCION_TEST_POSTGRES_URL) this proves Handlers.mutate's LockPricingConfig
+// prevents two overlapping overrides from both committing.
+func TestHandlers_ConcurrentOverlappingOverridesSerialized(t *testing.T) {
+	h, deps := newTestPricingHandlers(t)
+	const iterations = 6
+
+	for iter := 0; iter < iterations; iter++ {
+		modelKey := fmt.Sprintf("custom-handler-overlap-%d", iter)
+		effFroms := []string{"2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z"}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		codes := make([]int, 2)
+
+		for i := 0; i < 2; i++ {
+			idx := i
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				rec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+					ModelKey:      modelKey,
+					Provider:      "custom",
+					EffectiveFrom: effFroms[idx],
+					InputPer1M:    "1",
+					OutputPer1M:   "2",
+				}, nil)
+				codes[idx] = rec.Code
+			}()
+		}
+
+		close(start)
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("iteration %d timed out (possible deadlock)", iter)
+		}
+
+		createdCount := 0
+		for _, code := range codes {
+			if code == http.StatusCreated {
+				createdCount++
+			}
+		}
+		assert.Equal(t, 1, createdCount, "iteration %d: expected exactly 1 overlapping create to succeed, codes=%v", iter, codes)
+		assertStoreConfigValid(t, deps.st)
+	}
+}
+
+// TestHandlers_ConcurrentOverrideDeleteVsAliasCreateSerialized drives the real
+// HandleOverrideByID (DELETE) and HandleAliases (POST) handlers concurrently
+// behind a start barrier (with per-iteration timeout). Proves Handlers.mutate's
+// LockPricingConfig prevents deleting an override while a concurrent alias
+// creation targeting it commits a dangling alias.
+func TestHandlers_ConcurrentOverrideDeleteVsAliasCreateSerialized(t *testing.T) {
+	h, deps := newTestPricingHandlers(t)
+	const iterations = 6
+
+	for iter := 0; iter < iterations; iter++ {
+		modelKey := fmt.Sprintf("custom-handler-dangling-%d", iter)
+		aliasName := fmt.Sprintf("alias-handler-dangling-%d", iter)
+
+		ovRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+			ModelKey:      modelKey,
+			Provider:      "custom",
+			EffectiveFrom: "2027-01-01T00:00:00Z",
+			InputPer1M:    "1",
+			OutputPer1M:   "2",
+		}, nil)
+		require.Equal(t, http.StatusCreated, ovRec.Code)
+		ovETag := ovRec.Header().Get("ETag")
+		var ov store.PricingOverride
+		require.NoError(t, json.Unmarshal(ovRec.Body.Bytes(), &ov))
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var delCode, aliasCode int
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+			<-start
+			rec := doPricingReq(t, h.HandleOverrideByID, http.MethodDelete, "/api/v1/admin/pricing/overrides/"+ov.ID, nil, map[string]string{"If-Match": ovETag})
+			delCode = rec.Code
+		}()
+
+		go func() {
+			defer wg.Done()
+			<-start
+			rec := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", AliasRequest{
+				Alias:    aliasName,
+				ModelKey: modelKey,
+			}, nil)
+			aliasCode = rec.Code
+		}()
+
+		close(start)
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("iteration %d timed out (possible deadlock)", iter)
+		}
+
+		assert.False(t, delCode == http.StatusNoContent && aliasCode == http.StatusCreated,
+			"iteration %d: both override delete (204) and alias create (201) succeeded (dangling alias)", iter)
+		assertStoreConfigValid(t, deps.st)
+	}
 }
