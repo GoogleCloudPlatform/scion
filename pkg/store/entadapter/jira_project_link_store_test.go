@@ -404,7 +404,7 @@ func TestJiraProjectLinkStore_BindingsDedupReproofAndCloudCheck(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
-func TestJiraProjectLinkStore_FKCascadeRestrictAndForceDelete(t *testing.T) {
+func TestJiraProjectLinkStore_FKCascadeAppGuardAndForceDelete(t *testing.T) {
 	client := enttest.NewClient(t)
 	s := NewCompositeStore(client)
 	ctx := context.Background()
