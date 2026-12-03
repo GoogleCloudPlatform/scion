@@ -59,13 +59,18 @@ func TestStanding_HeldAndChainHeld(t *testing.T) {
 }
 
 func TestStanding_InactiveRootDenied(t *testing.T) {
-	f := newMSFixture(t, "inactive-root")
-	ctx := context.Background()
-	u, err := f.s.GetUser(ctx, f.userID)
-	require.NoError(t, err)
-	u.Status = "suspended"
-	require.NoError(t, f.s.UpdateUser(ctx, u))
-	requireStandingReason(t, f.srv.agentStanding(ctx, f.agentA.ID), standingReasonRootInactive)
+	for _, status := range []string{store.UserStatusSuspended, store.UserStatusInvited} {
+		t.Run(status, func(t *testing.T) {
+			f := newMSFixture(t, "inactive-root-"+status)
+			ctx := context.Background()
+			require.NoError(t, f.srv.agentStanding(ctx, f.agentA.ID))
+			u, err := f.s.GetUser(ctx, f.userID)
+			require.NoError(t, err)
+			u.Status = status
+			require.NoError(t, f.s.UpdateUser(ctx, u))
+			requireStandingReason(t, f.srv.agentStanding(ctx, f.agentA.ID), standingReasonRootInactive)
+		})
+	}
 }
 
 // An agent with no edge, no owner, no ancestry and no creator has no

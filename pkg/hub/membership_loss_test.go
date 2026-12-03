@@ -729,6 +729,7 @@ func TestAgentHoldLift_RootUserMissingNotAdmitted(t *testing.T) {
 	}{
 		{name: "not_found", err: store.ErrNotFound, wantCode: http.StatusConflict},
 		{name: "inactive_user", status: store.UserStatusSuspended, wantCode: http.StatusConflict},
+		{name: "invited_user", status: store.UserStatusInvited, wantCode: http.StatusConflict},
 		{name: "wrapped_not_found", err: fmt.Errorf("get user: %w", store.ErrNotFound), wantCode: http.StatusConflict},
 		{name: "nil_user", wantCode: http.StatusConflict},
 		{name: "lookup_fault", err: errors.New("injected user lookup fault"), wantCode: http.StatusInternalServerError},

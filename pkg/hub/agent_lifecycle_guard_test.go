@@ -313,6 +313,11 @@ func TestRestoreRefusesNotLiveDelegator(t *testing.T) {
 			revive: func(t *testing.T, s store.Store, id string) { setUserStatus(t, s, id, store.UserStatusActive) },
 		},
 		{
+			name: "invited user", delegatorType: store.DelegationPrincipalUser,
+			kill:   func(t *testing.T, s store.Store, id string) { setUserStatus(t, s, id, store.UserStatusInvited) },
+			revive: func(t *testing.T, s store.Store, id string) { setUserStatus(t, s, id, store.UserStatusActive) },
+		},
+		{
 			name: "missing user", delegatorType: store.DelegationPrincipalUser,
 			kill: func(t *testing.T, s store.Store, id string) {
 				require.NoError(t, s.DeleteUser(context.Background(), id))

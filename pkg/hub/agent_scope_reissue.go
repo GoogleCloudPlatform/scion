@@ -522,7 +522,7 @@ func (s *Server) planUserDelegatorReissue(ctx context.Context, plan *scopeReissu
 		}
 		return reissueLookupFault(fmt.Errorf("delegator user lookup: %w", err))
 	}
-	if user == nil || user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		return reissueRefusal(DenyCauseCeilingDelegatorLacksPermission, fmt.Errorf("delegator user %s is not active", edge.DelegatorID))
 	}
 

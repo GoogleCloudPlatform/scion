@@ -303,7 +303,7 @@ func (s *Server) rootUserAdmitted(ctx context.Context, rootID, projectID, agentI
 	if user == nil {
 		return denyStanding(standingReasonRootMissing, agentID, rootID)
 	}
-	if user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		return denyStanding(standingReasonRootInactive, agentID, rootID)
 	}
 	admitted, err := s.userAdmittedToProjectAs(ctx, s.store, user, projectID, adm, nil)
