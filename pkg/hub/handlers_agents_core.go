@@ -784,6 +784,18 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	scopeResult, err := s.authzService.ResolveListScopes(ctx, identity, "agent.list")
 	scopeDone()
 	if err != nil {
+		if errors.Is(err, errUnresolvablePrincipalScope) {
+			// ptone/scion#3441: a principal whose ID cannot be resolved in the
+			// local store (e.g. a federated user/agent with an "issuer:subject"
+			// ID) holds no local grants and cannot read any row. Fail closed
+			// with an empty 200 without querying the store, matching listSkills
+			// (ptone/scion#1954). Log principal type only — never raw ID.
+			logAuthzCheckFault(ctx, nil, "list_agents_scope",
+				"listAgents: unresolvable principal scope; failing closed with empty list", err,
+				"principal_type", identity.Type())
+			writeShortCircuit()
+			return
+		}
 		logAuthzCheckFault(ctx, nil, "list_agents_scope",
 			"listAgents: authorization scope resolution failed (fail-closed)", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
