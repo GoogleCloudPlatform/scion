@@ -601,7 +601,7 @@ const ROUTES: RouteConfig[] = [
   },
   {
     pattern:
-      /^\/admin\/integrations(?:\/(?:chat(?:\/[^/]+)?|github|jira|skill-registries(?:\/[^/]+)?))?$/,
+      /^\/admin\/integrations(?:\/(?:chat(?:\/[^/]+)?|github|jira|scm-providers|skill-registries(?:\/[^/]+)?))?$/,
     tag: 'scion-page-admin-integrations',
     load: () => import('../components/pages/admin-integrations.js'),
   },

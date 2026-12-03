@@ -412,6 +412,7 @@
 - [hub.usage.budgets.self.read](#hubusagebudgetsselfread) — Read the caller's own raw-token budgets and current window state (behind tokenomics.usage_ledger and tokenomics.token_budgets). A project-boundary user access token restricts user_project rows to its boundary project
 - [hub.experiments.read](#hubexperimentsread) — Read the resolved experiment flags. Any signed-in user, agent or broker reads the web-layer map (and any user access token reads it). Project visitors are admitted only for allowlisted named flag probes (?name=hub.mcp_server) and refused on the bare map
 - [hub.profiling.read](#hubprofilingread) — Read the client profiling switch. Any signed-in identity (user, agent or broker) reads it, and any user access token reads it
+- [hub.scmproviders.read](#hubscmprovidersread) — List built-in SaaS SCM provider host definitions. Any signed-in identity (user, agent or broker) reads it, and any user access token reads it; 404 while the scm.multi_provider experiment is off
 - [hub.injectedskills.read](#hubinjectedskillsread) — Read the hub injected skill references. Any signed-in identity reads them, and any token reads them
 - [hub.conduitgrantkeys.read](#hubconduitgrantkeysread) — Read the conduit grant verification keys (public halves only). Any signed-in identity reads them, and any token reads them; 404 while the hub.conduit experiment is off
 - [hub.triggerpresets.read](#hubtriggerpresetsread) — List static trigger rule preset field schemas. Any signed-in user or agent identity reads them, and any token reads them; 404 while the hub.github_triggers experiment is off
@@ -15647,6 +15648,41 @@
 ### Exemptions
 
 - **authentication_only:** One client profiling boolean; carries no authority and no other user's records (scope: client profiling switch) — waives: `base_permission`
+
+---
+
+## hub.scmproviders.read
+
+**Domain:** hub
+
+**Description:** List built-in SaaS SCM provider host definitions. Any signed-in identity (user, agent or broker) reads it, and any user access token reads it; 404 while the scm.multi_provider experiment is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/scm/providers` |
+
+**Principals:** `user`, `agent`, `broker`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`, `broker_token`
+
+**Bearer:** `admit_self` (self filter `none`; pinned by `TestSCMProviders_AnyTokenReads`)
+
+**Resource Resolver:** none
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestSCMProviders_Routes`
+- `pkg/hub:TestSCMProviders_AnyTokenReads`
+
+### Exemptions
+
+- **authentication_only:** Static built-in SaaS SCM host table; reads no tenant records, mutates no state, and carries no authority (scope: built-in SaaS SCM host table) — waives: `base_permission`
 
 ---
 

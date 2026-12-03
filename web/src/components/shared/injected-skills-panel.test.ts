@@ -36,8 +36,16 @@
  * dispatch the sl-* events the component listens for.
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
+import {
+  SCM_MULTI_PROVIDER_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -175,6 +183,8 @@ async function openUriDialog(el: any, uri: string) {
 
 function cleanup() {
   document.body.innerHTML = '';
+  resetServerFlagStateForTests();
+  localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 }
@@ -1016,4 +1026,602 @@ describe('injected-skills-panel — Skills icon', () => {
     const icon = el.shadowRoot?.querySelector('.search-result-item sl-icon');
     expect(icon?.getAttribute('name')).toBe('book');
   });
+});
+
+describe('injected-skills-panel — multi-provider URI normalization (mirrors P5)', () => {
+  let normalizeSkillURIClient: typeof import('./injected-skills-panel.js').normalizeSkillURIClient;
+  let NESTED_GITLAB_GROUP_HINT: string;
+  let skillUriProvider: typeof import('./injected-skills-panel.js').skillUriProvider;
+
+  const SHA = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+
+  beforeAll(async () => {
+    const mod = await import('./injected-skills-panel.js');
+    normalizeSkillURIClient = mod.normalizeSkillURIClient;
+    NESTED_GITLAB_GROUP_HINT = mod.NESTED_GITLAB_GROUP_HINT;
+    skillUriProvider = mod.skillUriProvider;
+  });
+
+  afterEach(cleanup);
+
+  const grammarCases: Array<{
+    name: string;
+    input: string;
+    want?: string;
+    wantErr?: string;
+  }> = [
+    // ── GitLab shorthand ────────────────────────────────────────────────
+    {
+      name: 'gl depth 2 no ref',
+      input: 'gl://group/project/my-skill',
+      want: 'gl://group/project/my-skill',
+    },
+    {
+      name: 'gl depth 2 with explicit double slash canonicalizes',
+      input: 'gl://group/project//my-skill',
+      want: 'gl://group/project/my-skill',
+    },
+    {
+      name: 'gl depth 2 with ref and token',
+      input: 'gl://group/project/my-skill@v1.0?token=GL_CUSTOM',
+      want: 'gl://group/project/my-skill@v1.0?token=GL_CUSTOM',
+    },
+    {
+      name: 'gl nested depth 3 with double slash',
+      input: 'gl://a/b/c//my-skill@v1',
+      want: 'gl://a/b/c//my-skill@v1',
+    },
+    {
+      name: 'gl nested depth 4 with double slash and token',
+      input: `gl://org/div/team/repo//my-skill@${SHA}?token=GL_TEAM`,
+      want: `gl://org/div/team/repo//my-skill@${SHA}?token=GL_TEAM`,
+    },
+    {
+      name: 'gl nested with slashed branch ref',
+      input: 'gl://a/b/c//my-skill@release/v1',
+      want: 'gl://a/b/c//my-skill@release/v1',
+    },
+    {
+      name: 'gl spaced and non-ASCII skill name',
+      input: 'gl://group/project/café skill@main',
+      want: 'gl://group/project/café skill@main',
+    },
+    {
+      name: 'gl nested >3 segments without double slash rejected with fixed hint',
+      input: 'gl://a/b/c/d',
+      wantErr: "nested GitLab groups need '//' before the skill name",
+    },
+    {
+      name: 'gl nested >3 segments with ref without double slash rejected with fixed hint',
+      input: 'gl://a/b/c/skill@v1',
+      wantErr: "nested GitLab groups need '//' before the skill name",
+    },
+    {
+      name: 'gl too few segments',
+      input: 'gl://group/project',
+      wantErr: 'expected gl://group/project/skill',
+    },
+    {
+      name: 'gl single repo segment before double slash',
+      input: 'gl://group//skill',
+      wantErr: "expected at least group/project before '//'",
+    },
+    {
+      name: 'gl multiple double slashes',
+      input: 'gl://a/b//c//skill',
+      wantErr: "multiple '//' delimiters",
+    },
+    {
+      name: 'gl multi-segment skill after double slash',
+      input: 'gl://a/b/c//sub/skill',
+      wantErr: 'single segment',
+    },
+    {
+      name: 'gl invalid repo segment',
+      input: 'gl://a/../c//skill',
+      wantErr: 'invalid repository segment',
+    },
+    {
+      name: 'gl empty ref',
+      input: 'gl://a/b/skill@',
+      wantErr: 'invalid ref',
+    },
+    {
+      name: 'gl fragment rejected',
+      input: 'gl://a/b/skill#frag',
+      wantErr: 'fragments are not supported',
+    },
+    {
+      name: 'gl bad token secret name',
+      input: 'gl://a/b/skill?token=glpat-secret',
+      wantErr: 'must match [A-Z][A-Z0-9_]*',
+    },
+
+    // ── GitLab web URLs ─────────────────────────────────────────────────
+    {
+      name: 'gitlab web URL depth 2 skills/ canonicalizes to gl://',
+      input: 'https://gitlab.com/group/project/-/tree/main/skills/my-skill',
+      want: 'gl://group/project/my-skill@main',
+    },
+    {
+      name: 'gitlab web URL nested skills/ canonicalizes to gl:// with //',
+      input: 'https://gitlab.com/group/sub/project/-/tree/v2/skills/my-skill?token=GL_TOK',
+      want: 'gl://group/sub/project//my-skill@v2?token=GL_TOK',
+    },
+    {
+      name: 'gitlab web URL with ref_type=heads stripped',
+      input: 'https://gitlab.com/group/project/-/tree/main/skills/my-skill?ref_type=heads',
+      want: 'gl://group/project/my-skill@main',
+    },
+    {
+      name: 'gitlab web URL blob strips filename and canonicalizes',
+      input: 'https://gitlab.com/group/sub/project/-/blob/main/skills/my-skill/SKILL.md',
+      want: 'gl://group/sub/project//my-skill@main',
+    },
+    {
+      name: 'gitlab web URL custom path kept as canonical https',
+      input: 'https://GitLab.com/group/sub/project/-/tree/main/custom/dir/my-skill?token=GL_TOK',
+      want: 'https://gitlab.com/group/sub/project/-/tree/main/custom/dir/my-skill?token=GL_TOK',
+    },
+    {
+      name: 'gitlab web URL spaced and non-ASCII skill',
+      input: 'https://gitlab.com/group/project/-/tree/main/skills/café skill',
+      want: 'gl://group/project/café skill@main',
+    },
+    {
+      name: 'gitlab bare repo URL rejected',
+      input: 'https://gitlab.com/group/project',
+      wantErr: 'Invalid GitLab URL',
+    },
+    {
+      name: 'gitlab URL with userinfo rejected',
+      input: 'https://oauth2:secret@gitlab.com/group/project/-/tree/main/skills/my-skill',
+      wantErr: 'username or password',
+    },
+
+    // ── Azure DevOps shorthand ──────────────────────────────────────────
+    {
+      name: 'ado depth 3 no ref',
+      input: 'ado://org/proj/repo/my-skill',
+      want: 'ado://org/proj/repo/my-skill',
+    },
+    {
+      name: 'ado depth 3 with explicit double slash canonicalizes',
+      input: 'ado://org/proj/repo//my-skill@main?token=ADO_TOK',
+      want: 'ado://org/proj/repo/my-skill@main?token=ADO_TOK',
+    },
+    {
+      name: 'ado too few segments',
+      input: 'ado://org/proj/my-skill',
+      wantErr: 'expected ado://org/project/repo/skill',
+    },
+    {
+      name: 'ado too many segments',
+      input: 'ado://org/proj/repo/extra/my-skill',
+      wantErr: 'expected ado://org/project/repo/skill',
+    },
+
+    // ── Azure DevOps web URLs ───────────────────────────────────────────
+    {
+      name: 'ado web URL skills/ with GB branch canonicalizes to ado://',
+      input: 'https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill&version=GBmain',
+      want: 'ado://org/proj/repo/my-skill@main',
+    },
+    {
+      name: 'ado web URL skills/ without version canonicalizes to ado:// without ref',
+      input: 'https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill&token=ADO_TOK',
+      want: 'ado://org/proj/repo/my-skill?token=ADO_TOK',
+    },
+    {
+      name: 'ado web URL skills/ with GT tag',
+      input: 'https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill&version=GTv1.2.3',
+      want: 'ado://org/proj/repo/my-skill@v1.2.3',
+    },
+    {
+      name: 'ado web URL legacy visualstudio.com canonicalizes to ado://',
+      input: `https://myorg.visualstudio.com/DefaultCollection/myproj/_git/myrepo?path=/skills/my-skill&version=GC${SHA}`,
+      want: `ado://myorg/myproj/myrepo/my-skill@${SHA}`,
+    },
+    {
+      name: 'ado web URL custom path kept as canonical https',
+      input:
+        'https://dev.azure.com/org/proj/_git/repo?path=/custom/dir/my%20skill&version=GBmain&token=ADO_TOK',
+      want: 'https://dev.azure.com/org/proj/_git/repo?path=/custom/dir/my%20skill&version=GBmain&token=ADO_TOK',
+    },
+    {
+      name: 'ado web URL spaced and non-ASCII skill in skills/ canonicalizes to ado://',
+      input:
+        'https://dev.azure.com/org/proj/_git/repo?path=%2Fskills%2Fcaf%C3%A9+skill&version=GBmain',
+      want: 'ado://org/proj/repo/café skill@main',
+    },
+    {
+      name: 'ado web URL missing path rejected',
+      input: 'https://dev.azure.com/org/proj/_git/repo?version=GBmain',
+      wantErr: 'missing required path',
+    },
+    {
+      name: 'ado web URL bad version rejected',
+      input: 'https://dev.azure.com/org/proj/_git/repo?path=/skills/a&version=GXmain',
+      wantErr: 'invalid version',
+    },
+
+    // ── Bitbucket shorthand ─────────────────────────────────────────────
+    {
+      name: 'bb depth 2 no ref',
+      input: 'bb://ws/repo/my-skill',
+      want: 'bb://ws/repo/my-skill',
+    },
+    {
+      name: 'bb depth 2 with explicit double slash canonicalizes',
+      input: 'bb://ws/repo//my-skill@main?token=BB_TOK',
+      want: 'bb://ws/repo/my-skill@main?token=BB_TOK',
+    },
+    {
+      name: 'bb too few segments',
+      input: 'bb://ws/my-skill',
+      wantErr: 'expected bb://workspace/repo/skill',
+    },
+    {
+      name: 'bb too many segments',
+      input: 'bb://ws/repo/extra/my-skill',
+      wantErr: 'expected bb://workspace/repo/skill',
+    },
+
+    // ── Bitbucket web URLs ──────────────────────────────────────────────
+    {
+      name: 'bitbucket web URL skills/ canonicalizes to bb://',
+      input: 'https://bitbucket.org/ws/repo/src/main/skills/my-skill?token=BB_TOK',
+      want: 'bb://ws/repo/my-skill@main?token=BB_TOK',
+    },
+    {
+      name: 'bitbucket web URL custom path kept as canonical https',
+      input: 'https://Bitbucket.org/ws/repo/src/main/custom/my-skill',
+      want: 'https://bitbucket.org/ws/repo/src/main/custom/my-skill',
+    },
+    {
+      name: 'bitbucket web URL spaced and non-ASCII skill',
+      input: 'https://bitbucket.org/ws/repo/src/main/skills/café skill',
+      want: 'bb://ws/repo/café skill@main',
+    },
+    {
+      name: 'bitbucket bare repo URL rejected',
+      input: 'https://bitbucket.org/ws/repo',
+      wantErr: 'Invalid Bitbucket URL',
+    },
+  ];
+
+  for (const tc of grammarCases) {
+    it(tc.name, () => {
+      if (tc.wantErr) {
+        expect(() => normalizeSkillURIClient(tc.input, true)).toThrow(tc.wantErr);
+      } else {
+        const res = normalizeSkillURIClient(tc.input, true);
+        expect(res.canonical).toBe(tc.want);
+        // Idempotency check
+        const roundTrip = normalizeSkillURIClient(res.canonical, true);
+        expect(roundTrip.canonical).toBe(res.canonical);
+      }
+    });
+  }
+
+  it('exports the exact nested GitLab group hint constant', () => {
+    expect(NESTED_GITLAB_GROUP_HINT).toBe("nested GitLab groups need '//' before the skill name");
+  });
+
+  it('never echoes query values or userinfo in multi-provider errors', () => {
+    const secret = 's3cr3tVal99';
+    const inputs = [
+      `gl://a/b/skill?token=${secret}`,
+      `gl://a/b/skill?${secret}=1`,
+      `ado://o/p/r/skill?token=${secret}`,
+      `bb://w/r/skill?token=${secret}`,
+      `https://oauth2:${secret}@gitlab.com/a/b/-/tree/main/skills/s`,
+      `https://gitlab.com/a/b/-/tree/main/skills/s?${secret}=1`,
+      `https://dev.azure.com/o/p/_git/r?path=/skills/s&${secret}=1`,
+      `https://dev.azure.com/o/p/_git/r?path=/skills/s&token=${secret}`,
+      `https://bitbucket.org/w/r/src/main/skills/s?token=${secret}`,
+    ];
+    for (const input of inputs) {
+      let caught: Error | null = null;
+      try {
+        normalizeSkillURIClient(input, true);
+      } catch (err) {
+        caught = err as Error;
+      }
+      expect(caught, `expected error for ${input}`).not.toBeNull();
+      expect(caught!.message).not.toContain(secret);
+    }
+  });
+
+  it('rejects encoded delimiters in GitLab and Bitbucket paths without echoing them', () => {
+    const cases = [
+      {
+        input: 'https://gitlab.com/g/p/-/tree/main/catalog/b%3Ftoken=GL_PROD',
+        forbid: ['GL_PROD', 'b%3F', 'b?', 'catalog'],
+      },
+      {
+        input: 'https://gitlab.com/g/p/-/tree/main/catalog/b%23frag',
+        forbid: ['frag', 'b%23', 'b#', 'catalog'],
+      },
+      {
+        input: 'https://bitbucket.org/ws/r/src/main/catalog/b%3Ftoken=BB_PROD',
+        forbid: ['BB_PROD', 'b%3F', 'b?', 'catalog'],
+      },
+      {
+        input: 'https://bitbucket.org/ws/r/src/main/catalog/b%23frag',
+        forbid: ['frag', 'b%23', 'b#', 'catalog'],
+      },
+    ];
+    for (const tc of cases) {
+      let caught: Error | null = null;
+      try {
+        normalizeSkillURIClient(tc.input, true);
+      } catch (err) {
+        caught = err as Error;
+      }
+      expect(caught, `expected error for ${tc.input}`).not.toBeNull();
+      for (const bad of tc.forbid) {
+        expect(caught!.message).not.toContain(bad);
+      }
+    }
+  });
+
+  it('round-trips Azure DevOps query escaping for special characters', () => {
+    const urls = [
+      'https://dev.azure.com/org/proj/_git/repo?path=/custom/c%2B%2B&version=GBmain',
+      'https://dev.azure.com/org/proj/_git/repo?path=/custom/a%26b&version=GBmain',
+      'https://dev.azure.com/org/proj/_git/repo?path=/custom/k%3Dv&version=GBmain',
+      'https://dev.azure.com/org/proj/_git/repo?path=/custom/100%25&version=GBmain',
+      'https://dev.azure.com/org/proj/_git/repo?path=/custom/c%23&version=GBmain',
+      'https://dev.azure.com/org/proj/_git/repo?path=/custom/caf%C3%A9%20c%2B%2B%20%26%20co&version=GBmain&token=ADO_TOK',
+      'https://dev.azure.com/org/My%20Project/_git/repo?path=/other/x',
+    ];
+    for (const u of urls) {
+      const res = normalizeSkillURIClient(u, true);
+      expect(res.canonical).toBe(u);
+      expect(normalizeSkillURIClient(res.canonical, true).canonical).toBe(u);
+    }
+  });
+
+  it('matches Go NormalizeSkillURIWithMultiProvider for every pkg/api fixture case', () => {
+    interface SkillURIFixtureCase {
+      input: string;
+      multiProvider: boolean;
+      canonical?: string;
+      errorClass?: string;
+    }
+    const fixturePath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../../pkg/api/testdata/skill_uri_normalize_fixture.json'
+    );
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf-8')) as {
+      cases: SkillURIFixtureCase[];
+    };
+    expect(fixture.cases.length).toBeGreaterThan(0);
+
+    for (const tc of fixture.cases) {
+      const label = `${tc.input} (multiProvider=${tc.multiProvider})`;
+      if (!tc.errorClass) {
+        const res = normalizeSkillURIClient(tc.input, tc.multiProvider);
+        expect(res.canonical, label).toBe(tc.canonical);
+      } else if (tc.errorClass === 'unsupported_scheme') {
+        // The client passes unknown or flag-disabled schemes through to the Hub.
+        const res = normalizeSkillURIClient(tc.input, tc.multiProvider);
+        expect(res, label).toEqual({ canonical: tc.input.trim(), transformed: false });
+      } else if (tc.errorClass === 'nested_gitlab_delimiter') {
+        expect(() => normalizeSkillURIClient(tc.input, tc.multiProvider), label).toThrow(
+          "nested GitLab groups need '//' before the skill name"
+        );
+      } else if (tc.errorClass === 'scion_scheme') {
+        expect(() => normalizeSkillURIClient(tc.input, tc.multiProvider), label).toThrow(
+          'scion:// is not a supported scheme'
+        );
+      } else {
+        expect(() => normalizeSkillURIClient(tc.input, tc.multiProvider), label).toThrow();
+      }
+    }
+  });
+
+  it('passes non-GitHub schemes and web URLs through untouched when multiProvider is false', () => {
+    const inputs = [
+      'gl://group/project/my-skill',
+      'gl://a/b/c/d',
+      'ado://org/proj/repo/my-skill',
+      'bb://ws/repo/my-skill',
+      'https://gitlab.com/group/project/-/tree/main/skills/my-skill',
+      'https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill&version=GBmain',
+      'https://bitbucket.org/ws/repo/src/main/skills/my-skill',
+    ];
+    for (const input of inputs) {
+      const res = normalizeSkillURIClient(input, false);
+      expect(res.canonical).toBe(input);
+      expect(res.transformed).toBe(false);
+    }
+  });
+
+  it('detects provider for shorthand and web URLs via skillUriProvider', () => {
+    expect(skillUriProvider('gh://org/repo/skill')).toBe('github');
+    expect(skillUriProvider('gl://group/project/skill')).toBe('gitlab');
+    expect(skillUriProvider('ado://org/proj/repo/skill')).toBe('azuredevops');
+    expect(skillUriProvider('bb://ws/repo/skill')).toBe('bitbucket');
+    expect(skillUriProvider('https://github.com/org/repo/tree/main/skills/a')).toBe('github');
+    expect(skillUriProvider('https://gitlab.com/g/p/-/tree/main/skills/a')).toBe('gitlab');
+    expect(skillUriProvider('https://dev.azure.com/o/p/_git/r?path=/skills/a')).toBe('azuredevops');
+    expect(skillUriProvider('https://myorg.visualstudio.com/p/_git/r?path=/skills/a')).toBe(
+      'azuredevops'
+    );
+    expect(skillUriProvider('https://bitbucket.org/w/r/src/main/skills/a')).toBe('bitbucket');
+    expect(skillUriProvider('skill://scion/global/my-skill')).toBeNull();
+    expect(skillUriProvider('scion-platform://git-operations')).toBeNull();
+    expect(skillUriProvider('bare-skill')).toBeNull();
+  });
+});
+
+describe('injected-skills-panel — multi-provider UI & discovery (experiment on vs off)', () => {
+  beforeAll(async () => {
+    await import('./injected-skills-panel.js');
+  });
+
+  afterEach(cleanup);
+
+  it('offers directory discovery for GitLab, ADO, and Bitbucket URLs when scm.multi_provider is on', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const el = await createPanel('project', []);
+
+    for (const dirUrl of [
+      'https://gitlab.com/group/project/-/tree/main/skills',
+      'https://gitlab.com/group/sub/project/-/tree/main/custom',
+      'https://dev.azure.com/org/proj/_git/repo?path=/skills&version=GBmain',
+      'https://myorg.visualstudio.com/proj/_git/repo?path=/skills',
+      'https://bitbucket.org/ws/repo/src/main/skills',
+    ]) {
+      el.dialogUri = dirUrl;
+      el.dialogTransformed = null;
+      expect(el.showDiscoverButton, `expected discover button for ${dirUrl}`).toBe(true);
+    }
+
+    // Single-skill shorthands do not offer discovery
+    for (const singleUri of [
+      'gl://group/project/my-skill@main',
+      'ado://org/proj/repo/my-skill@main',
+      'bb://ws/repo/my-skill@main',
+    ]) {
+      el.dialogUri = singleUri;
+      el.dialogTransformed = null;
+      expect(el.showDiscoverButton, `expected no discover button for ${singleUri}`).toBe(false);
+    }
+
+    // Non-443 port or embedded userinfo does not offer discovery
+    el.dialogUri = 'https://oauth2:tok@gitlab.com/group/project/-/tree/main/skills';
+    el.dialogTransformed = null;
+    expect(el.showDiscoverButton).toBe(false);
+
+    el.dialogUri = 'https://gitlab.com:8443/group/project/-/tree/main/skills';
+    el.dialogTransformed = null;
+    expect(el.showDiscoverButton).toBe(false);
+  });
+
+  it('hides directory discovery for GitLab, ADO, and Bitbucket URLs when scm.multi_provider is off', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+    const el = await createPanel('project', []);
+
+    for (const dirUrl of [
+      'https://gitlab.com/group/project/-/tree/main/skills',
+      'https://dev.azure.com/org/proj/_git/repo?path=/skills',
+      'https://bitbucket.org/ws/repo/src/main/skills',
+    ]) {
+      el.dialogUri = dirUrl;
+      el.dialogTransformed = null;
+      expect(el.showDiscoverButton).toBe(false);
+    }
+  });
+
+  it('posts raw GitLab/ADO/Bitbucket directory URL to discover-directory when experiment is on', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const calls: Call[] = [];
+    const glDir = 'https://gitlab.com/group/sub/project/-/tree/main/skills';
+    const el = await createPanel('project', calls, {
+      discover: {
+        status: 200,
+        body: {
+          skills: [{ uri: 'gl://group/sub/project//alpha@main', name: 'alpha' }],
+          count: 1,
+        },
+      },
+    });
+    await openUriDialog(el, glDir);
+    await el.handleDiscoverDirectory();
+    await el.updateComplete;
+
+    const discover = calls.find((c) => c.url.includes('discover-directory'));
+    expect(discover).toBeDefined();
+    expect(discover!.body).toEqual({ sourceUrl: glDir, projectId: 'proj-1' });
+    expect(el.discoveryDialogOpen).toBe(true);
+    expect(el.discoveredSkills).toEqual([
+      { uri: 'gl://group/sub/project//alpha@main', name: 'alpha' },
+    ]);
+  });
+
+  it('shows provider icons on skill rows only when scm.multi_provider is on', async () => {
+    const entries = [
+      { id: '1', skillUri: 'gh://org/repo/a@main' },
+      { id: '2', skillUri: 'gl://group/sub/proj//b@main' },
+      { id: '3', skillUri: 'ado://org/proj/repo/c@main' },
+      { id: '4', skillUri: 'bb://ws/repo/d@main' },
+      { id: '5', skillUri: 'skill://scion/global/hub-skill' },
+    ];
+
+    // Off: no .skill-provider-icon rendered
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+    const elOff = await createPanel('project', [], { entries });
+    expect(elOff.shadowRoot?.querySelectorAll('.skill-provider-icon').length).toBe(0);
+
+    // On: provider icons rendered for the 4 SCM refs, omitted for skill://
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const elOn = await createPanel('project', [], { entries });
+    const icons = [...(elOn.shadowRoot?.querySelectorAll('.skill-provider-icon') ?? [])].map((i) =>
+      i.getAttribute('name')
+    );
+    expect(icons).toEqual(['github', 'gitlab', 'microsoft', 'bucket']);
+  });
+
+  it('renders provider prefix icon and surfaces nested GitLab // error on submit when experiment is on', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const calls: Call[] = [];
+    const el = await createPanel('project', calls);
+    await openUriDialog(el, 'gl://a/b/c/d');
+
+    const prefixIcon = el.shadowRoot?.querySelector(
+      'sl-input[label="Skill URI"] sl-icon[slot="prefix"]'
+    );
+    expect(prefixIcon?.getAttribute('name')).toBe('gitlab');
+
+    await el.handleAddSkill(new Event('submit'));
+    await el.updateComplete;
+
+    expect(el.dialogError).toContain("nested GitLab groups need '//' before the skill name");
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+
+    // Editing the URI clears stale dialogError / discoveryError immediately
+    el.discoveryError = 'stale discovery error';
+    const input = el.shadowRoot?.querySelector('sl-input[label="Skill URI"]') as any;
+    input.value = 'gl://a/b/c//d';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(el.dialogError).toBeNull();
+    expect(el.discoveryError).toBeNull();
+  });
+
+  it('submits the trimmed raw URI so the Hub stays authoritative for canonicalization', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const calls: Call[] = [];
+    const el = await createPanel('project', calls);
+    const rawUrl = 'https://gitlab.com/group/sub/project/-/tree/main/skills/my-skill';
+    await openUriDialog(el, `  ${rawUrl}  `);
+
+    await el.handleAddSkill(new Event('submit'));
+    await el.updateComplete;
+
+    const postCalls = calls.filter((c) => c.method === 'POST');
+    expect(postCalls).toHaveLength(1);
+    expect(postCalls[0].body.skillUri).toBe(rawUrl);
+  });
+
+  it.each([false, true])(
+    'hub scope PUTs the canonical URI for a GitHub blob URL (scm.multi_provider=%s)',
+    async (multiProvider) => {
+      setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, multiProvider);
+      const calls: Call[] = [];
+      const el = await createPanel('hub', calls);
+      await openUriDialog(el, 'https://github.com/o/r/blob/main/skills/s/SKILL.md');
+
+      await el.handleAddSkill(new Event('submit'));
+      await el.updateComplete;
+
+      const putCalls = calls.filter((c) => c.method === 'PUT');
+      expect(putCalls).toHaveLength(1);
+      const uris: string[] = putCalls[0].body.user_defined.map((r: any) => r.uri);
+      expect(uris).toContain('gh://o/r/s@main');
+    }
+  );
 });

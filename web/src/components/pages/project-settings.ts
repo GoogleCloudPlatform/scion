@@ -90,6 +90,7 @@ import {
   FLAT_BROKERS_FLAG,
   isFeatureEnabled,
   projectSshKeyEnabled,
+  scmMultiProviderEnabled,
   systemOneEnabled,
   tokenBudgetsEnabled,
   trajectoryCaptureEnabled,
@@ -2952,12 +2953,15 @@ export class ScionPageProjectSettings extends LitElement {
 
       ${this.renderConfigSection()} ${this.renderMembersSection()} ${this.renderResourcesSection()}
       ${this.renderMessagingPolicySection()} ${this.renderGitHubAppSection()}
-      ${projectSshKeyEnabled()
+      ${projectSshKeyEnabled() || scmMultiProviderEnabled()
         ? html`
             <scion-project-git-access-card
               .projectId=${this.project.id}
               .gitRemote=${this.project.gitRemote || ''}
               ?canEdit=${canAny(this.project._capabilities, 'update', 'manage')}
+              .showSSHKey=${projectSshKeyEnabled()}
+              .showProviderTokens=${scmMultiProviderEnabled()}
+              @manage-secrets=${() => this.openSecretsTab()}
             ></scion-project-git-access-card>
           `
         : nothing}
@@ -3840,6 +3844,19 @@ export class ScionPageProjectSettings extends LitElement {
     `;
   }
 
+  private openSecretsTab(): void {
+    this.activeResourcesTab = 'secrets';
+    void this.updateComplete.then(() => {
+      const tabGroup = this.shadowRoot?.querySelector<
+        HTMLElement & { show?: (panel: string) => void }
+      >('#project-resources-tabs');
+      tabGroup?.show?.('secrets');
+      this.shadowRoot
+        ?.querySelector<HTMLElement>('#project-resources-section')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+
   private renderResourcesSection() {
     const canEdit = canAny(this.project!._capabilities, 'update', 'manage');
     if (!canEdit) return '';
@@ -3850,11 +3867,12 @@ export class ScionPageProjectSettings extends LitElement {
         : this.activeResourcesTab;
 
     return html`
-      <div class="section">
+      <div class="section" id="project-resources-section">
         <h2>Project Resources</h2>
         <p>Project-scoped resources available to agents.</p>
 
         <sl-tab-group
+          id="project-resources-tabs"
           @sl-tab-show=${(e: CustomEvent) => {
             this.activeResourcesTab = (e.detail as { name: string }).name;
           }}

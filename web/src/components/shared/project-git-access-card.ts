@@ -17,23 +17,26 @@
 /**
  * Project Git access card (`<scion-project-git-access-card>`).
  *
- * Lives on Project -> Settings when the `git.project_ssh_key` experiment is
- * enabled (ptone/scion#1421, Track B P7c). Designed with clear subsections so
- * Track A (P8) can add provider token rows to the same card without reshaping
- * the SSH deploy key section.
- *
- * Contract:
- * - Reads `GET /api/v1/projects/{id}/git/ssh-key`.
- *   - 404 "Project SSH key not found" -> empty state (no key configured).
- *   - 404 "route not found" (experiment disabled server-side) -> hide card.
- * - Mutates via `PUT/DELETE /api/v1/projects/{id}/git/ssh-key`,
- *   `PUT /api/v1/projects/{id}/git/ssh-known-hosts`, and
- *   `POST /api/v1/projects/{id}/git/ssh-known-hosts/scan`.
- * - Never echoes uploaded private keys; clears private-key input on submit and
- *   dialog close.
- * - Never auto-pins scanned host keys (no TOFU): shows fingerprints and waits
- *   for explicit confirmation before PUT.
- * - On 409 version conflict, reloads current key state and notifies the user.
+ * Lives on Project -> Settings when either `git.project_ssh_key` or
+ * `scm.multi_provider` is enabled (ptone/scion#1421, Track B P7c + Track A P8b).
+ * Each subsection is gated independently:
+ * - Provider HTTPS tokens (`showProviderTokens`, behind `scm.multi_provider`):
+ *   reads secret metadata only (`GET /api/v1/projects/{id}/secrets`, never
+ *   values), matches each provider's default key and convention keys
+ *   (`GH_*`, `GL_*`, `ADO_*`, `BB_*`), and links admins to the Secrets tab.
+ * - SSH deploy key & host-key pin (`showSSHKey`, behind `git.project_ssh_key`):
+ *   - Reads `GET /api/v1/projects/{id}/git/ssh-key`.
+ *     - 404 "Project SSH key not found" -> empty state (no key configured).
+ *     - 404 "route not found" (experiment disabled server-side) -> hide SSH
+ *       subsection (and the whole card if provider tokens are also off).
+ *   - Mutates via `PUT/DELETE /api/v1/projects/{id}/git/ssh-key`,
+ *     `PUT /api/v1/projects/{id}/git/ssh-known-hosts`, and
+ *     `POST /api/v1/projects/{id}/git/ssh-known-hosts/scan`.
+ *   - Never echoes uploaded private keys; clears private-key input on submit and
+ *     dialog close.
+ *   - Never auto-pins scanned host keys (no TOFU): shows fingerprints and waits
+ *     for explicit confirmation before PUT.
+ *   - On 409 version conflict, reloads current key state and notifies the user.
  * - Non-admins (`canEdit = false`) see a read-only view with no mutating controls.
  */
 
@@ -42,6 +45,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { extractGitRemoteHost } from '../../client/git-remote.js';
+import { SCM_PROVIDERS, matchProviderSecretKeys } from '../../shared/scm.js';
 import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { formatInstant } from '../../utils/time.js';
 import { showToast } from '../../utils/toast.js';
@@ -122,9 +126,24 @@ export class ScionProjectGitAccessCard extends LitElement {
   @property({ type: Boolean })
   canEdit = false;
 
+  /** Whether to show the SSH deploy key & host-key pin subsection (`git.project_ssh_key`). */
+  @property({ type: Boolean })
+  showSSHKey = true;
+
+  /** Whether to show the per-provider HTTPS token status subsection (`scm.multi_provider`). */
+  @property({ type: Boolean })
+  showProviderTokens = false;
+
   @state() private loading = true;
   @state() private hiddenByServer = false;
   @state() private key: ProjectGitSSHKey | null = null;
+
+  // Provider HTTPS token metadata state (key names only, never secret values)
+  @state() private secretsLoading = false;
+  @state() private secretsLoaded = false;
+  @state() private secretKeys: string[] = [];
+  @state() private secretsError: string | null = null;
+  @state() private secretsForbidden = false;
   @state() private errorMessage: string | null = null;
   @state() private conflictMessage: string | null = null;
   @state() private savingKey = false;
@@ -158,6 +177,7 @@ export class ScionProjectGitAccessCard extends LitElement {
   @state() private clearPinDialogOpen = false;
 
   private loadSeq = 0;
+  private secretsLoadSeq = 0;
   private copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   static override styles = css`
@@ -441,6 +461,81 @@ export class ScionProjectGitAccessCard extends LitElement {
       font-size: 0.8125rem;
     }
 
+    .provider-token-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .provider-token-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.625rem 0.875rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      flex-wrap: wrap;
+    }
+
+    .provider-token-info {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .provider-token-info sl-icon {
+      font-size: 1.125rem;
+      color: var(--scion-text-secondary);
+      flex-shrink: 0;
+    }
+
+    .provider-token-text {
+      display: flex;
+      flex-direction: column;
+      gap: 0.125rem;
+      min-width: 0;
+    }
+
+    .provider-token-name {
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .provider-token-keys {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      flex-wrap: wrap;
+    }
+
+    .provider-token-keys code {
+      font-family: var(--scion-font-mono);
+      font-size: 0.75rem;
+      color: var(--scion-text-secondary);
+    }
+
+    .provider-token-status {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .provider-token-note {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      margin: 0.625rem 0 0 0;
+      line-height: 1.45;
+    }
+
     @media (max-width: 600px) {
       .scan-form-row {
         grid-template-columns: 1fr;
@@ -458,9 +553,24 @@ export class ScionProjectGitAccessCard extends LitElement {
   }
 
   protected override updated(changed: PropertyValues): void {
-    if (changed.has('projectId') && this.projectId) {
+    const projectChanged = changed.has('projectId');
+    if (this.projectId && this.showSSHKey && (projectChanged || changed.has('showSSHKey'))) {
       void this.loadKey();
+    } else if (changed.has('showSSHKey') && !this.showSSHKey) {
+      this.loading = false;
     }
+    if (
+      this.projectId &&
+      this.showProviderTokens &&
+      (projectChanged || changed.has('showProviderTokens'))
+    ) {
+      this.secretsLoaded = false;
+      void this.loadSecretMetadata();
+    }
+  }
+
+  private get secretsUrl(): string {
+    return `/api/v1/projects/${encodeURIComponent(this.projectId)}/secrets`;
   }
 
   private get sshKeyUrl(): string {
@@ -926,6 +1036,192 @@ export class ScionProjectGitAccessCard extends LitElement {
     } finally {
       this.savingKnownHosts = false;
     }
+  }
+
+  /**
+   * Loads secret metadata (key names only, never values) for this project so
+   * the provider HTTPS token rows can indicate which default or convention keys
+   * are configured.
+   */
+  public async loadSecretMetadata(): Promise<void> {
+    if (!this.projectId || !this.showProviderTokens) return;
+    const seq = ++this.secretsLoadSeq;
+    this.secretsLoading = true;
+    this.secretsError = null;
+    this.secretsForbidden = false;
+
+    try {
+      const response = await apiFetch(this.secretsUrl, { suppressAccessDeniedToast: true });
+      if (seq !== this.secretsLoadSeq) return;
+
+      if (response.status === 403) {
+        this.secretsForbidden = true;
+        this.secretKeys = [];
+        return;
+      }
+
+      if (!response.ok) {
+        this.secretsError = await extractApiError(response, 'Failed to load project secret status');
+        return;
+      }
+
+      const data = (await response.json()) as
+        | { secrets?: Array<{ key?: unknown }> }
+        | Array<{ key?: unknown }>;
+      if (seq !== this.secretsLoadSeq) return;
+
+      const list = Array.isArray(data) ? data : (data.secrets ?? []);
+      this.secretKeys = list
+        .map((item) => (typeof item?.key === 'string' ? item.key : ''))
+        .filter((k) => k.length > 0);
+    } catch {
+      if (seq !== this.secretsLoadSeq) return;
+      this.secretsError = 'Failed to load project secret status.';
+    } finally {
+      if (seq === this.secretsLoadSeq) {
+        this.secretsLoading = false;
+        this.secretsLoaded = true;
+      }
+    }
+  }
+
+  private handleManageSecrets(): void {
+    this.dispatchEvent(
+      new CustomEvent('manage-secrets', {
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private renderProviderTokensSection() {
+    if (!this.showProviderTokens) return nothing;
+
+    return html`
+      <div class="subsection" data-testid="git-access-provider-tokens">
+        <div class="subsection-header">
+          <h3 class="subsection-title">
+            <sl-icon name="shield-lock"></sl-icon>
+            HTTPS provider tokens
+          </h3>
+          ${this.canEdit
+            ? html`
+                <div class="actions-row">
+                  <sl-button
+                    size="small"
+                    variant="default"
+                    data-testid="manage-provider-secrets-btn"
+                    @click=${() => this.handleManageSecrets()}
+                  >
+                    <sl-icon slot="prefix" name="shield-lock"></sl-icon>
+                    Manage secrets
+                  </sl-button>
+                </div>
+              `
+            : nothing}
+        </div>
+
+        ${this.secretsLoading || !this.secretsLoaded
+          ? html`
+              <div class="loading-state" data-testid="provider-tokens-loading">
+                <sl-spinner></sl-spinner>
+                <span>Loading provider token status…</span>
+              </div>
+            `
+          : html`
+              ${this.secretsError
+                ? html`
+                    <div class="alert-stack">
+                      <sl-alert variant="danger" open data-testid="provider-tokens-error">
+                        <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                        ${this.secretsError}
+                      </sl-alert>
+                    </div>
+                  `
+                : nothing}
+              <div class="provider-token-list" data-testid="provider-token-list">
+                ${SCM_PROVIDERS.map((entry) => {
+                  const status = matchProviderSecretKeys(entry, this.secretKeys);
+                  const configured = status.hasDefault || status.conventionKeys.length > 0;
+                  const summaryParts: string[] = [];
+                  if (status.hasDefault) {
+                    summaryParts.push(entry.defaultTokenEnv);
+                  }
+                  if (status.conventionKeys.length > 0) {
+                    summaryParts.push(
+                      status.conventionKeys.length === 1
+                        ? status.conventionKeys[0]
+                        : `${status.conventionKeys.length} ${entry.tokenKeyPrefix}* keys`
+                    );
+                  }
+                  return html`
+                    <div
+                      class="provider-token-row"
+                      data-testid="provider-token-row-${entry.provider}"
+                    >
+                      <div class="provider-token-info">
+                        <sl-icon name=${entry.icon}></sl-icon>
+                        <div class="provider-token-text">
+                          <span class="provider-token-name">${entry.displayName}</span>
+                          <span class="provider-token-keys">
+                            <code>${entry.defaultTokenEnv}</code>
+                            <span>or</span>
+                            <code>${entry.tokenKeyPrefix}*</code>
+                            ${status.conventionKeys.length > 0
+                              ? html`<span>(${status.conventionKeys.join(', ')})</span>`
+                              : nothing}
+                          </span>
+                        </div>
+                      </div>
+                      <div class="provider-token-status">
+                        ${this.secretsForbidden || this.secretsError
+                          ? html`
+                              <sl-badge
+                                variant="neutral"
+                                data-testid="provider-token-badge-${entry.provider}"
+                                >Unavailable</sl-badge
+                              >
+                            `
+                          : configured
+                            ? html`
+                                <sl-badge
+                                  variant="success"
+                                  data-testid="provider-token-badge-${entry.provider}"
+                                  >${summaryParts.join(' + ')}</sl-badge
+                                >
+                              `
+                            : html`
+                                <sl-badge
+                                  variant="neutral"
+                                  data-testid="provider-token-badge-${entry.provider}"
+                                  >Not set</sl-badge
+                                >
+                              `}
+                      </div>
+                    </div>
+                  `;
+                })}
+              </div>
+
+              <p class="provider-token-note">
+                Status reflects secret metadata only; secret values are never displayed. For
+                Bitbucket, repository access tokens work on all plans; workspace tokens require
+                Bitbucket Premium.
+              </p>
+
+              ${!this.canEdit
+                ? html`
+                    <p class="readonly-note" data-testid="provider-tokens-readonly-note">
+                      <sl-icon name="lock"></sl-icon>
+                      ${this.secretsForbidden
+                        ? 'Read-only view. Your role does not include viewing project secret metadata.'
+                        : 'Read-only view. Only project admins can manage project secrets.'}
+                    </p>
+                  `
+                : nothing}
+            `}
+      </div>
+    `;
   }
 
   private renderKnownHostsSection() {
@@ -1540,7 +1836,9 @@ ${this.key.known_hosts}</pre
   }
 
   override render() {
-    if (this.hiddenByServer) return nothing;
+    const sshVisible = this.showSSHKey && !this.hiddenByServer;
+    const tokensVisible = this.showProviderTokens;
+    if (!sshVisible && !tokensVisible) return nothing;
 
     return html`
       <div class="section" data-testid="project-git-access-card">
@@ -1557,7 +1855,7 @@ ${this.key.known_hosts}</pre
           </div>
         </div>
 
-        ${this.conflictMessage || this.errorMessage
+        ${sshVisible && (this.conflictMessage || this.errorMessage)
           ? html`
               <div class="alert-stack">
                 ${this.conflictMessage
@@ -1597,13 +1895,15 @@ ${this.key.known_hosts}</pre
               </div>
             `
           : nothing}
-        ${this.renderSSHKeySection()}
-
-        <!-- Extensibility slot: Track A (P8) adds provider token status rows here -->
+        ${sshVisible ? this.renderSSHKeySection() : nothing} ${this.renderProviderTokensSection()}
       </div>
 
-      ${this.renderKeyDialog()} ${this.renderRemoveDialog()} ${this.renderScanDialog()}
-      ${this.renderPasteDialog()} ${this.renderClearPinDialog()}
+      ${sshVisible
+        ? html`
+            ${this.renderKeyDialog()} ${this.renderRemoveDialog()} ${this.renderScanDialog()}
+            ${this.renderPasteDialog()} ${this.renderClearPinDialog()}
+          `
+        : nothing}
     `;
   }
 }

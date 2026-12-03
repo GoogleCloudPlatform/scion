@@ -590,6 +590,21 @@ export function projectSshKeyEnabled(): boolean {
 }
 
 /**
+ * Multi-provider SCM (scm.multi_provider, ptone/scion#1421):
+ * enables GitLab, Azure DevOps, and Bitbucket presentation in remote display,
+ * template/harness-config import, source refresh/commit links, and project
+ * creation hints. Presentation only: the hub enforces scm.multi_provider on
+ * GET /api/v1/scm/providers, import host policy, and git credential resolution.
+ * Default OFF.
+ */
+export const SCM_MULTI_PROVIDER_FLAG = 'scm.multi_provider';
+
+/** Whether multi-provider SCM UI surfaces are enabled in this session. */
+export function scmMultiProviderEnabled(): boolean {
+  return isFeatureEnabled(SCM_MULTI_PROVIDER_FLAG);
+}
+
+/**
  * Hidden-tab stream close (ptone/scion#5235): a tab hidden for 60 s closes
  * its events streams (view, agent feed, terminal metadata) and reopens them
  * with a resync when shown. PTY sockets are unaffected. Presentation only:

@@ -14,12 +14,18 @@
  * limitations under the License.
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import {
-  describeSourceUrl,
-  githubCommitTreeUrl,
-  isTemplateSourceRefreshable,
-} from './source-url.js';
+  SCM_MULTI_PROVIDER_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../utils/feature-flags.js';
+import { commitTreeUrl, describeSourceUrl, isTemplateSourceRefreshable } from './source-url.js';
+
+afterEach(() => {
+  delete window.__SCION_FEATURES__;
+  resetServerFlagStateForTests();
+});
 
 describe('isTemplateSourceRefreshable', () => {
   it.each([
@@ -34,7 +40,30 @@ describe('isTemplateSourceRefreshable', () => {
     ['https://user:secret@github.com/acme/repo', false],
     [':gcs:bucket/path', false],
     ['not a url', false],
-  ])('%s -> %s', (url, want) => {
+    // Non-GitHub providers are not refreshable while scm.multi_provider is off.
+    ['https://gitlab.com/grp/repo/-/tree/main/.scion/templates/t', false],
+    ['https://dev.azure.com/acme/proj/_git/repo?path=/templates', false],
+    ['https://acme.visualstudio.com/proj/_git/repo', false],
+    ['https://bitbucket.org/ws/repo/src/main/templates', false],
+  ])('flag off: %s -> %s', (url, want) => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+    expect(isTemplateSourceRefreshable(url)).toBe(want);
+  });
+
+  it.each([
+    ['https://github.com/acme/repo/tree/main/.scion/templates/t', true],
+    ['https://gitlab.com/grp/sub/repo/-/tree/main/.scion/templates/t', true],
+    ['https://dev.azure.com/acme/proj/_git/repo?path=/templates', true],
+    ['https://acme.visualstudio.com/proj/_git/repo', true],
+    ['https://bitbucket.org/ws/repo/src/main/templates', true],
+    // Non-web hosts, HTTP, credentials, and unknown hosts stay rejected.
+    ['https://vs-ssh.visualstudio.com/v3/acme/proj/repo', false],
+    ['https://ssh.dev.azure.com/v3/acme/proj/repo', false],
+    ['http://gitlab.com/grp/repo', false],
+    ['https://user:secret@gitlab.com/grp/repo', false],
+    ['https://example.com/t.tgz', false],
+  ])('flag on: %s -> %s', (url, want) => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
     expect(isTemplateSourceRefreshable(url)).toBe(want);
   });
 });
@@ -79,7 +108,7 @@ describe('describeSourceUrl', () => {
   });
 });
 
-describe('githubCommitTreeUrl', () => {
+describe('commitTreeUrl', () => {
   const sha = '0123456789abcdef0123456789abcdef01234567';
 
   it.each([
@@ -101,7 +130,50 @@ describe('githubCommitTreeUrl', () => {
     ['https://github.com/acme/repo/tree/main/t', 'abc1234', null],
     ['https://github.com/acme/repo/tree/main/t', '', null],
     [undefined, sha, null],
-  ])('%s @ %s -> %s', (url, commit, want) => {
-    expect(githubCommitTreeUrl(url, commit)).toBe(want);
+    // Non-GitHub URLs return null while scm.multi_provider is off.
+    ['https://gitlab.com/grp/sub/repo/-/tree/main/templates/a', sha, null],
+    ['https://dev.azure.com/acme/proj/_git/repo?path=/templates/a', sha, null],
+    ['https://bitbucket.org/ws/repo/src/main/templates/a', sha, null],
+  ])('flag off: %s @ %s -> %s', (url, commit, want) => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+    expect(commitTreeUrl(url, commit)).toBe(want);
+  });
+
+  it.each([
+    [
+      'https://github.com/acme/repo/tree/main/templates/a',
+      sha,
+      `https://github.com/acme/repo/tree/${sha}/templates/a`,
+    ],
+    [
+      'https://gitlab.com/grp/sub/repo/-/tree/main/templates/a',
+      sha,
+      `https://gitlab.com/grp/sub/repo/-/tree/${sha}/templates/a`,
+    ],
+    ['https://gitlab.com/grp/repo.git', sha, `https://gitlab.com/grp/repo/-/tree/${sha}`],
+    ['https://gitlab.com/grp/repo/-/blob/main/README.md', sha, null],
+    [
+      'https://dev.azure.com/acme/proj/_git/repo?path=/templates/a&version=GBmain',
+      sha,
+      `https://dev.azure.com/acme/proj/_git/repo?version=GC${sha}&path=%2Ftemplates%2Fa`,
+    ],
+    [
+      'https://acme.visualstudio.com/proj/_git/repo',
+      sha,
+      `https://dev.azure.com/acme/proj/_git/repo?version=GC${sha}`,
+    ],
+    [
+      'https://bitbucket.org/ws/repo/src/main/templates/a',
+      sha,
+      `https://bitbucket.org/ws/repo/src/${sha}/templates/a`,
+    ],
+    ['https://bitbucket.org/ws/repo.git', sha, `https://bitbucket.org/ws/repo/src/${sha}`],
+    ['https://bitbucket.org/ws/repo.GIT', sha, `https://bitbucket.org/ws/repo/src/${sha}`],
+    ['https://gitlab.com/grp/repo.GIT', sha, `https://gitlab.com/grp/repo/-/tree/${sha}`],
+    ['https://github.com/acme/repo.GIT', sha, `https://github.com/acme/repo/tree/${sha}`],
+    ['https://bitbucket.org/ws/repo/downloads/file.tgz', sha, null],
+  ])('flag on: %s @ %s -> %s', (url, commit, want) => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    expect(commitTreeUrl(url, commit)).toBe(want);
   });
 });

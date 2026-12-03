@@ -257,6 +257,10 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/profiling", RouteID: "profiling.client",
 		Classification: RouteAuthenticated,
 	},
+	"GET /api/v1/scm/providers": {
+		Pattern: "GET /api/v1/scm/providers", RouteID: "scm.providers.list",
+		Classification: RouteAuthenticated,
+	},
 	"/api/v1/auth/admin-status": {
 		Pattern: "/api/v1/auth/admin-status", RouteID: "auth.admin-status",
 		Classification: RouteAuthenticated,

@@ -215,6 +215,7 @@ export function buildFixture() {
           'hub.welcome_project': false,
           'lifecycle.idle_suspend': false,
           'lifecycle.never_suspend': false,
+          'scm.multi_provider': false,
           'tokenomics.token_budgets': false,
           'tokenomics.trajectory_capture': false,
           'tokenomics.usage_ledger': false,

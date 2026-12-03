@@ -52,11 +52,11 @@ async function flush(): Promise<void> {
 }
 
 describe('scion-project-git-access-card', () => {
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
   let el: ScionProjectGitAccessCard | null = null;
 
   beforeEach(() => {
-    fetchMock = vi.fn();
+    fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
   });
 
@@ -611,5 +611,202 @@ describe('scion-project-git-access-card', () => {
     pasteArea.dispatchEvent(new Event('sl-input', { bubbles: true }));
     await node.updateComplete;
     expect(sr.querySelector('[data-testid="paste-host-mismatch-warning"]')).toBeNull();
+  });
+
+  describe('provider HTTPS tokens and independent experiment gating', () => {
+    async function mountWithFlags(opts: {
+      showSSHKey: boolean;
+      showProviderTokens: boolean;
+      canEdit?: boolean;
+    }): Promise<ScionProjectGitAccessCard> {
+      const node = document.createElement(
+        'scion-project-git-access-card'
+      ) as ScionProjectGitAccessCard;
+      node.projectId = 'proj-1';
+      node.gitRemote = 'https://gitlab.com/grp/repo.git';
+      node.canEdit = opts.canEdit ?? true;
+      node.showSSHKey = opts.showSSHKey;
+      node.showProviderTokens = opts.showProviderTokens;
+      document.body.appendChild(node);
+      el = node;
+      await vi.waitFor(async () => {
+        await node.updateComplete;
+        expect(node.shadowRoot?.querySelector('[data-testid="git-access-loading"]')).toBeNull();
+        expect(
+          node.shadowRoot?.querySelector('[data-testid="provider-tokens-loading"]')
+        ).toBeNull();
+      });
+      return node;
+    }
+
+    it('renders nothing and makes zero fetches when both experiments are off', async () => {
+      const node = await mountWithFlags({ showSSHKey: false, showProviderTokens: false });
+      expect(node.shadowRoot?.querySelector('[data-testid="project-git-access-card"]')).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('renders only SSH subsection when git.project_ssh_key is on and scm.multi_provider is off', async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(makeKey()));
+
+      const node = await mountWithFlags({ showSSHKey: true, showProviderTokens: false });
+      const sr = node.shadowRoot!;
+      expect(sr.querySelector('[data-testid="git-access-ssh-configured"]')).not.toBeNull();
+      expect(sr.querySelector('[data-testid="git-access-provider-tokens"]')).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[0] as string).toContain('/git/ssh-key');
+    });
+
+    it('renders only provider tokens subsection when scm.multi_provider is on and git.project_ssh_key is off (admin)', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          secrets: [
+            { key: 'GITHUB_TOKEN', value: 'NEVER_DISPLAY_THIS_FAKE_VAL' },
+            { key: 'GL_GRP__REPO' },
+            { key: 'AZURE_DEVOPS_EXT_PAT' },
+            { key: 'ADO_ORG__PROJ' },
+            { key: 'UNRELATED_KEY' },
+          ],
+        })
+      );
+
+      const node = await mountWithFlags({
+        showSSHKey: false,
+        showProviderTokens: true,
+        canEdit: true,
+      });
+      const sr = node.shadowRoot!;
+
+      // Only /secrets was fetched; /git/ssh-key was not.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[0] as string).toBe('/api/v1/projects/proj-1/secrets');
+
+      // SSH subsection is absent; provider tokens subsection is present.
+      expect(sr.querySelector('[data-testid="git-access-ssh-configured"]')).toBeNull();
+      expect(sr.querySelector('[data-testid="git-access-ssh-empty"]')).toBeNull();
+      expect(sr.querySelector('[data-testid="git-access-provider-tokens"]')).not.toBeNull();
+
+      // Metadata-only: never renders any secret value.
+      expect(sr.textContent).not.toContain('NEVER_DISPLAY_THIS_FAKE_VAL');
+
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-github"]')?.textContent?.trim()
+      ).toBe('GITHUB_TOKEN');
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-gitlab"]')?.textContent?.trim()
+      ).toBe('GL_GRP__REPO');
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-azuredevops"]')?.textContent?.trim()
+      ).toBe('AZURE_DEVOPS_EXT_PAT + ADO_ORG__PROJ');
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-bitbucket"]')?.textContent?.trim()
+      ).toBe('Not set');
+
+      // Admin sees Manage secrets button and clicking it dispatches manage-secrets.
+      const manageBtn = sr.querySelector<HTMLElement>(
+        '[data-testid="manage-provider-secrets-btn"]'
+      );
+      expect(manageBtn).not.toBeNull();
+      const onManage = vi.fn();
+      node.addEventListener('manage-secrets', onManage);
+      manageBtn!.click();
+      expect(onManage).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders read-only provider tokens view for non-admin without manage button', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          secrets: [{ key: 'BITBUCKET_TOKEN' }],
+        })
+      );
+
+      const node = await mountWithFlags({
+        showSSHKey: false,
+        showProviderTokens: true,
+        canEdit: false,
+      });
+      const sr = node.shadowRoot!;
+
+      expect(sr.querySelector('[data-testid="manage-provider-secrets-btn"]')).toBeNull();
+      expect(sr.querySelector('[data-testid="provider-tokens-readonly-note"]')).not.toBeNull();
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-bitbucket"]')?.textContent?.trim()
+      ).toBe('BITBUCKET_TOKEN');
+    });
+
+    it('handles 403 on project secrets gracefully for non-admin without error banner', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'forbidden', message: 'access denied' } }, 403)
+      );
+
+      const node = await mountWithFlags({
+        showSSHKey: false,
+        showProviderTokens: true,
+        canEdit: false,
+      });
+      const sr = node.shadowRoot!;
+
+      expect(sr.querySelector('[data-testid="provider-tokens-error"]')).toBeNull();
+      expect(
+        sr.querySelector('[data-testid="provider-tokens-readonly-note"]')?.textContent
+      ).toContain('does not include viewing project secret metadata');
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-github"]')?.textContent?.trim()
+      ).toBe('Unavailable');
+    });
+
+    it('renders both subsections when both experiments are on, and keeps provider tokens visible if SSH returns 404 route not found', async () => {
+      fetchMock.mockImplementation((input: string | URL | Request) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+        if (url.endsWith('/git/ssh-key')) {
+          return Promise.resolve(jsonResponse(makeKey()));
+        }
+        if (url.endsWith('/secrets')) {
+          return Promise.resolve(jsonResponse({ secrets: [{ key: 'GITLAB_TOKEN' }] }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      });
+
+      const node = await mountWithFlags({
+        showSSHKey: true,
+        showProviderTokens: true,
+        canEdit: true,
+      });
+      const sr = node.shadowRoot!;
+      expect(sr.querySelector('[data-testid="git-access-ssh-configured"]')).not.toBeNull();
+      expect(sr.querySelector('[data-testid="git-access-provider-tokens"]')).not.toBeNull();
+      expect(
+        sr.querySelector('[data-testid="provider-token-badge-gitlab"]')?.textContent?.trim()
+      ).toBe('GITLAB_TOKEN');
+
+      // Now simulate server-side SSH experiment off (404 route not found):
+      // SSH hides, provider tokens stay visible.
+      el?.remove();
+      el = null;
+      fetchMock.mockImplementation((input: string | URL | Request) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+        if (url.endsWith('/git/ssh-key')) {
+          return Promise.resolve(
+            jsonResponse({ error: { code: 'not_found', message: 'route not found' } }, 404)
+          );
+        }
+        if (url.endsWith('/secrets')) {
+          return Promise.resolve(jsonResponse({ secrets: [{ key: 'GITLAB_TOKEN' }] }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      });
+
+      const node2 = await mountWithFlags({
+        showSSHKey: true,
+        showProviderTokens: true,
+        canEdit: true,
+      });
+      const sr2 = node2.shadowRoot!;
+      expect(sr2.querySelector('[data-testid="project-git-access-card"]')).not.toBeNull();
+      expect(sr2.querySelector('[data-testid="git-access-ssh-configured"]')).toBeNull();
+      expect(sr2.querySelector('[data-testid="git-access-ssh-empty"]')).toBeNull();
+      expect(sr2.querySelector('[data-testid="git-access-provider-tokens"]')).not.toBeNull();
+    });
   });
 });

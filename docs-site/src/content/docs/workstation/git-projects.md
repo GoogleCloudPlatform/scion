@@ -167,7 +167,9 @@ For a private repository on any other host, set `GITHUB_TOKEN` as a project secr
 You can also upload secrets through the Web Dashboard:
 1. Navigate to the project's settings page.
 2. Open the **Secrets** tab.
-3. Click **Add Secret**, enter `GITHUB_TOKEN` as the key, paste the token value, and save.
+3. Click **Add Secret**, enter `GITHUB_TOKEN` (or your provider's default key: `GITLAB_TOKEN`, `AZURE_DEVOPS_EXT_PAT`, `BITBUCKET_TOKEN` when `scm.multi_provider` is enabled) as the key, paste the token value, and save.
+
+When `scm.multi_provider` is enabled, **Project → Settings → Git access** shows per-provider HTTPS token status from secret metadata only (never values) and links to the **Secrets** tab (for project admins; other members see a read-only view); **Profile → Access Tokens** shows the corresponding user-scoped default keys. For Bitbucket Cloud, **repository** access tokens work on all plans, while **workspace** access tokens require Bitbucket Premium.
 
 ---
 

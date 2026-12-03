@@ -1301,6 +1301,32 @@ var hubOperations = []OperationSpec{
 		Bearer: BearerDisposition{Kind: BearerAdmitSelf, SelfFilter: BearerSelfFilterNone, Pin: "TestProfilingRead_AnyTokenReads"},
 	},
 	{
+		ID:          "hub.scmproviders.read",
+		Domain:      "hub",
+		Description: "List built-in SaaS SCM provider host definitions. Any signed-in identity (user, agent or broker) reads it, and any user access token reads it; 404 while the scm.multi_provider experiment is off",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/scm/providers", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent, PrincipalBroker},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT, CredentialBrokerToken},
+		ResourceResolver: "none",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestSCMProviders_Routes"},
+			{Package: "pkg/hub", Function: "TestSCMProviders_AnyTokenReads"},
+		},
+		Exemptions: []Exemption{{
+			Kind:   ExemptionAuthenticationOnly,
+			Reason: "Static built-in SaaS SCM host table; reads no tenant records, mutates no state, and carries no authority",
+			Scope:  "built-in SaaS SCM host table",
+			Waives: []WaivedObligation{WaiveBasePermission},
+		}},
+		Bearer: BearerDisposition{Kind: BearerAdmitSelf, SelfFilter: BearerSelfFilterNone, Pin: "TestSCMProviders_AnyTokenReads"},
+	},
+	{
 		ID:          "hub.injectedskills.read",
 		Domain:      "hub",
 		Description: "Read the hub injected skill references. Any signed-in identity reads them, and any token reads them",

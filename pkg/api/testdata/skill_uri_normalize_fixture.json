@@ -1,0 +1,289 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "multiProvider": true,
+      "errorClass": "empty"
+    },
+    {
+      "input": "   ",
+      "multiProvider": false,
+      "errorClass": "empty"
+    },
+    {
+      "input": "scion://my-skill",
+      "multiProvider": true,
+      "errorClass": "scion_scheme"
+    },
+    {
+      "input": "skill://scion/global/my-skill",
+      "multiProvider": true,
+      "canonical": "skill://scion/global/my-skill"
+    },
+    {
+      "input": "bare-skill",
+      "multiProvider": false,
+      "canonical": "bare-skill"
+    },
+    {
+      "input": "gh://acme/repo/my-skill",
+      "multiProvider": false,
+      "canonical": "gh://acme/repo/my-skill"
+    },
+    {
+      "input": "gh://acme/repo/my-skill@main?token=GITHUB_TOKEN",
+      "multiProvider": true,
+      "canonical": "gh://acme/repo/my-skill@main?token=GITHUB_TOKEN"
+    },
+    {
+      "input": "https://github.com/acme/repo/tree/main/skills/my-skill",
+      "multiProvider": false,
+      "canonical": "gh://acme/repo/my-skill@main"
+    },
+    {
+      "input": "https://github.com/acme/repo/blob/main/skills/my-skill/SKILL.md",
+      "multiProvider": true,
+      "canonical": "gh://acme/repo/my-skill@main"
+    },
+    {
+      "input": "https://github.com/acme/repo/tree/main/custom/dir?token=GH_ACME",
+      "multiProvider": true,
+      "canonical": "https://github.com/acme/repo/tree/main/custom/dir?token=GH_ACME"
+    },
+    {
+      "input": "gh://acme/repo",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/my-skill?token=bad_lower",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gl://group/project/my-skill",
+      "multiProvider": true,
+      "canonical": "gl://group/project/my-skill"
+    },
+    {
+      "input": "gl://group/project/my-skill@main?token=GITLAB_TOKEN",
+      "multiProvider": true,
+      "canonical": "gl://group/project/my-skill@main?token=GITLAB_TOKEN"
+    },
+    {
+      "input": "gl://group/sub/project//my-skill@v1.0?token=GL_GROUP",
+      "multiProvider": true,
+      "canonical": "gl://group/sub/project//my-skill@v1.0?token=GL_GROUP"
+    },
+    {
+      "input": "gl://group/project//my-skill",
+      "multiProvider": true,
+      "canonical": "gl://group/project/my-skill"
+    },
+    {
+      "input": "gl://group/sub/project/my-skill",
+      "multiProvider": true,
+      "errorClass": "nested_gitlab_delimiter"
+    },
+    {
+      "input": "gl://group/sub/project//a/b",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gl://group/project/my-skill#frag",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://gitlab.com/group/project/-/tree/main/skills/my-skill",
+      "multiProvider": true,
+      "canonical": "gl://group/project/my-skill@main"
+    },
+    {
+      "input": "https://gitlab.com/group/sub/project/-/tree/main/skills/my-skill?ref_type=heads",
+      "multiProvider": true,
+      "canonical": "gl://group/sub/project//my-skill@main"
+    },
+    {
+      "input": "https://gitlab.com/group/sub/project/-/blob/main/skills/my-skill/SKILL.md?token=GL_TOK",
+      "multiProvider": true,
+      "canonical": "gl://group/sub/project//my-skill@main?token=GL_TOK"
+    },
+    {
+      "input": "https://gitlab.com/group/sub/project/-/tree/main/custom/dir",
+      "multiProvider": true,
+      "canonical": "https://gitlab.com/group/sub/project/-/tree/main/custom/dir"
+    },
+    {
+      "input": "https://gitlab.com/g/p/-/tree/feat%2Fx/skills/s",
+      "multiProvider": true,
+      "canonical": "https://gitlab.com/g/p/-/tree/feat/x/skills/s"
+    },
+    {
+      "input": "https://gitlab.com/g/p/-/tree/main/a/%2e%2e/c",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://gitlab.com/g/p/-/tree/main/a%2Fb/c",
+      "multiProvider": true,
+      "canonical": "https://gitlab.com/g/p/-/tree/main/a/b/c"
+    },
+    {
+      "input": "https://oauth2:tok@gitlab.com/group/project/-/tree/main/skills/my-skill",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://gitlab.com:8443/group/project/-/tree/main/skills/my-skill",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://gitlab.com/group/project/-/tree/main/skills/my-skill#frag",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "ado://org/proj/repo/my-skill",
+      "multiProvider": true,
+      "canonical": "ado://org/proj/repo/my-skill"
+    },
+    {
+      "input": "ado://org/proj/repo/my-skill@main?token=AZURE_DEVOPS_EXT_PAT",
+      "multiProvider": true,
+      "canonical": "ado://org/proj/repo/my-skill@main?token=AZURE_DEVOPS_EXT_PAT"
+    },
+    {
+      "input": "ado://org/proj/my-skill",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill\u0026version=GBmain",
+      "multiProvider": true,
+      "canonical": "ado://org/proj/repo/my-skill@main"
+    },
+    {
+      "input": "https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill\u0026version=GTv1.2.3\u0026token=ADO_TOK",
+      "multiProvider": true,
+      "canonical": "ado://org/proj/repo/my-skill@v1.2.3?token=ADO_TOK"
+    },
+    {
+      "input": "https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill\u0026version=GCa1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+      "multiProvider": true,
+      "canonical": "ado://org/proj/repo/my-skill@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+    },
+    {
+      "input": "https://acme.visualstudio.com/proj/_git/repo?path=/skills/my-skill",
+      "multiProvider": true,
+      "canonical": "ado://acme/proj/repo/my-skill"
+    },
+    {
+      "input": "https://acme.visualstudio.com/DefaultCollection/proj/_git/repo?path=/skills/my-skill",
+      "multiProvider": true,
+      "canonical": "ado://acme/proj/repo/my-skill"
+    },
+    {
+      "input": "https://dev.azure.com/org/My%20Project/_git/repo?path=/other/x",
+      "multiProvider": true,
+      "canonical": "https://dev.azure.com/org/My%20Project/_git/repo?path=/other/x"
+    },
+    {
+      "input": "https://dev.azure.com/org/My%20Project/_git/repo?path=/skills/my-skill\u0026version=GBmain",
+      "multiProvider": true,
+      "canonical": "https://dev.azure.com/org/My%20Project/_git/repo?path=/skills/my-skill\u0026version=GBmain"
+    },
+    {
+      "input": "https://dev.azure.com/org/proj/_git/repo?path=/custom/caf%C3%A9%20c%2B%2B%20%26%20co\u0026version=GBmain\u0026token=ADO_TOK",
+      "multiProvider": true,
+      "canonical": "https://dev.azure.com/org/proj/_git/repo?path=/custom/caf%C3%A9%20c%2B%2B%20%26%20co\u0026version=GBmain\u0026token=ADO_TOK"
+    },
+    {
+      "input": "https://dev.azure.com/org/a/../proj/_git/repo?path=/skills/my-skill",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://dev.azure.com/org/proj/_git/repo",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill\u0026version=INVALID",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "bb://ws/repo/my-skill",
+      "multiProvider": true,
+      "canonical": "bb://ws/repo/my-skill"
+    },
+    {
+      "input": "bb://ws/repo/my-skill@main?token=BITBUCKET_TOKEN",
+      "multiProvider": true,
+      "canonical": "bb://ws/repo/my-skill@main?token=BITBUCKET_TOKEN"
+    },
+    {
+      "input": "bb://ws/my-skill",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "https://bitbucket.org/ws/repo/src/main/skills/my-skill",
+      "multiProvider": true,
+      "canonical": "bb://ws/repo/my-skill@main"
+    },
+    {
+      "input": "https://bitbucket.org/ws/repo.git/src/main/skills/my-skill?token=BB_TOK",
+      "multiProvider": true,
+      "canonical": "bb://ws/repo/my-skill@main?token=BB_TOK"
+    },
+    {
+      "input": "https://bitbucket.org/ws/repo/src/main/custom/dir",
+      "multiProvider": true,
+      "canonical": "https://bitbucket.org/ws/repo/src/main/custom/dir"
+    },
+    {
+      "input": "https://bitbucket.org/ws/repo/src/main/a%2Fb",
+      "multiProvider": true,
+      "canonical": "https://bitbucket.org/ws/repo/src/main/a/b"
+    },
+    {
+      "input": "https://bitbucket.org/ws/repo/src/main/skills/my-skill?foo=bar",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gl://group/project/my-skill",
+      "multiProvider": false,
+      "errorClass": "unsupported_scheme"
+    },
+    {
+      "input": "ado://org/proj/repo/my-skill",
+      "multiProvider": false,
+      "errorClass": "unsupported_scheme"
+    },
+    {
+      "input": "bb://ws/repo/my-skill",
+      "multiProvider": false,
+      "errorClass": "unsupported_scheme"
+    },
+    {
+      "input": "https://gitlab.com/group/project/-/tree/main/skills/my-skill",
+      "multiProvider": false,
+      "errorClass": "unsupported_scheme"
+    },
+    {
+      "input": "https://dev.azure.com/org/proj/_git/repo?path=/skills/my-skill\u0026version=GBmain",
+      "multiProvider": false,
+      "errorClass": "unsupported_scheme"
+    },
+    {
+      "input": "https://bitbucket.org/ws/repo/src/main/skills/my-skill",
+      "multiProvider": false,
+      "errorClass": "unsupported_scheme"
+    }
+  ]
+}

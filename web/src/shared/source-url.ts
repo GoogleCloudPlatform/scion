@@ -19,22 +19,29 @@
  * imported from).
  */
 
+import { scmMultiProviderEnabled } from '../utils/feature-flags.js';
+import { lookupScmWebHost, parseScmRemote, scmCommitTreeUrl, type ParsedScmRepo } from './scm.js';
+
 /**
  * Whether a template's stored source URL is one the hub can refresh from: an
- * https URL on github.com. Built-in (builtin://) and empty sources are not.
- * The hub applies the full check; this only decides whether to offer the
- * action.
+ * https URL on a supported SaaS SCM web host (GitHub only when
+ * `scm.multi_provider` is off; GitHub, GitLab, Azure DevOps, and Bitbucket
+ * when on). Built-in (builtin://) and empty sources are not. The hub applies
+ * the full check; this only decides whether to offer the action.
  */
 export function isTemplateSourceRefreshable(sourceUrl: string | undefined | null): boolean {
   if (!sourceUrl) return false;
   try {
     const u = new URL(sourceUrl.trim());
-    return (
-      u.protocol === 'https:' &&
-      u.hostname.toLowerCase() === 'github.com' &&
-      u.username === '' &&
-      u.password === ''
-    );
+    if (u.protocol !== 'https:' || u.username !== '' || u.password !== '') {
+      return false;
+    }
+    const entry = lookupScmWebHost(u.hostname);
+    if (!entry) return false;
+    if (!scmMultiProviderEnabled() && entry.provider !== 'github') {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -82,13 +89,91 @@ export function describeSourceUrl(sourceUrl: string | undefined | null): SourceD
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 
+function extractRepoAndSubPath(
+  u: URL,
+  provider: 'github' | 'gitlab' | 'azuredevops' | 'bitbucket'
+): { repo: ParsedScmRepo; subPath: string } | null {
+  const parts = u.pathname.split('/').filter(Boolean);
+
+  switch (provider) {
+    case 'github': {
+      if (parts.length < 2) return null;
+      let subPath = '';
+      const rest = parts.slice(2);
+      if (rest.length > 0) {
+        if (rest[0] === 'tree') {
+          if (rest.length < 2) return null;
+          subPath = rest.slice(2).join('/');
+        } else if (rest[0] === 'archive' || rest[0] === 'blob' || rest[0] === 'releases') {
+          return null;
+        } else {
+          subPath = rest.join('/');
+        }
+      }
+      const parsed = parseScmRemote(`${u.origin}/${parts[0]}/${parts[1]}`);
+      if (!parsed.ok || parsed.repo.provider !== 'github') return null;
+      return { repo: parsed.repo, subPath };
+    }
+
+    case 'gitlab': {
+      const dashIdx = parts.indexOf('-');
+      let repoParts: string[];
+      let subPath = '';
+      if (dashIdx >= 0) {
+        repoParts = parts.slice(0, dashIdx);
+        const afterDash = parts.slice(dashIdx + 1);
+        if (afterDash[0] === 'tree') {
+          if (afterDash.length < 2) return null;
+          subPath = afterDash.slice(2).join('/');
+        } else {
+          return null;
+        }
+      } else {
+        repoParts = parts;
+      }
+      if (repoParts.length < 2) return null;
+      const parsed = parseScmRemote(`${u.origin}/${repoParts.join('/')}`);
+      if (!parsed.ok || parsed.repo.provider !== 'gitlab') return null;
+      return { repo: parsed.repo, subPath };
+    }
+
+    case 'azuredevops': {
+      const parsed = parseScmRemote(`${u.origin}${u.pathname}`);
+      if (!parsed.ok || parsed.repo.provider !== 'azuredevops') return null;
+      const rawPath = u.searchParams.get('path') ?? '';
+      const subPath = rawPath.replace(/^\/+|\/+$/g, '');
+      return { repo: parsed.repo, subPath };
+    }
+
+    case 'bitbucket': {
+      if (parts.length < 2) return null;
+      let subPath = '';
+      const rest = parts.slice(2);
+      if (rest.length > 0) {
+        if (rest[0] === 'src') {
+          if (rest.length < 2) return null;
+          subPath = rest.slice(2).join('/');
+        } else if (rest[0] === 'downloads' || rest[0] === 'get' || rest[0] === 'raw') {
+          return null;
+        } else {
+          subPath = rest.join('/');
+        }
+      }
+      const parsed = parseScmRemote(`${u.origin}/${parts[0]}/${parts[1]}`);
+      if (!parsed.ok || parsed.repo.provider !== 'bitbucket') return null;
+      return { repo: parsed.repo, subPath };
+    }
+  }
+}
+
 /**
- * Builds a GitHub tree link pinned to a specific commit SHA for a template's
- * GitHub source URL (`https://github.com/<owner>/<repo>/tree/<sha>[/<path>]`).
- * Returns null if sourceUrl is not a GitHub folder/repo URL or commit is not a
- * 40-char lowercase hex SHA.
+ * Builds a provider-native tree link pinned to a specific commit SHA for a
+ * template's SCM source URL (GitHub only when `scm.multi_provider` is off;
+ * GitHub, GitLab, Azure DevOps, and Bitbucket when on).
+ * Returns null if sourceUrl is not a supported folder/repo URL or commit is
+ * not a 40-char lowercase hex SHA.
  */
-export function githubCommitTreeUrl(
+export function commitTreeUrl(
   sourceUrl: string | undefined | null,
   commit: string | undefined | null
 ): string | null {
@@ -99,32 +184,16 @@ export function githubCommitTreeUrl(
   } catch {
     return null;
   }
-  if (
-    u.protocol !== 'https:' ||
-    u.hostname.toLowerCase() !== 'github.com' ||
-    u.username !== '' ||
-    u.password !== ''
-  ) {
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '') {
     return null;
   }
-  const parts = u.pathname.split('/').filter(Boolean);
-  if (parts.length < 2) return null;
-  const owner = parts[0];
-  const repo = parts[1].replace(/\.git$/, '');
-  if (!owner || !repo) return null;
-
-  let subPath = '';
-  const rest = parts.slice(2);
-  if (rest.length > 0) {
-    if (rest[0] === 'tree') {
-      if (rest.length < 2) return null;
-      subPath = rest.slice(2).join('/');
-    } else if (rest[0] === 'archive' || rest[0] === 'blob' || rest[0] === 'releases') {
-      return null;
-    } else {
-      subPath = rest.join('/');
-    }
+  const entry = lookupScmWebHost(u.hostname);
+  if (!entry) return null;
+  if (!scmMultiProviderEnabled() && entry.provider !== 'github') {
+    return null;
   }
-  const base = `https://github.com/${owner}/${repo}/tree/${commit}`;
-  return subPath ? `${base}/${subPath}` : base;
+
+  const extracted = extractRepoAndSubPath(u, entry.provider);
+  if (!extracted) return null;
+  return scmCommitTreeUrl(extracted.repo, commit, extracted.subPath);
 }

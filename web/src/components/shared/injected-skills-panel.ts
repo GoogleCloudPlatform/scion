@@ -33,6 +33,15 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import type { Skill } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
+import {
+  getScmProviderEntry,
+  lookupScmWebHost,
+  parseScmRemote,
+  scmProviderIcon,
+  type ScmProvider,
+  type ScmProviderEntry,
+} from '../../shared/scm.js';
+import { FEATURE_FLAGS_CHANGED_EVENT, scmMultiProviderEnabled } from '../../utils/feature-flags.js';
 import { resourceStyles } from './resource-styles.js';
 import { showToast } from '../../utils/toast.js';
 import { showConfirm } from './confirm-dialog.js';
@@ -40,12 +49,93 @@ import { showConfirm } from './confirm-dialog.js';
 export type InjectedSkillsScope = 'project' | 'user' | 'hub';
 
 // ── Skill URI client-side normalization ──────────────────────────────────────
-// Mirrors NormalizeSkillURI in pkg/api/skill_uri_normalize.go.
+// Mirrors NormalizeSkillURI / NormalizeSkillURIWithMultiProvider in
+// pkg/api/skill_uri_normalize.go.
 // The hub's Go implementation is authoritative; these functions provide
 // immediate client-side feedback for the most common cases.
 
+/** Fixed error hint returned when a nested gl:// URI omits the '//' delimiter. */
+export const NESTED_GITLAB_GROUP_HINT = "nested GitLab groups need '//' before the skill name";
+
+const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+const VALID_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
+const FULL_HEX_SHA_RE = /^[0-9a-f]{40}$/;
+
+function isValidScmSegment(seg: string): boolean {
+  return seg !== '.' && seg !== '..' && VALID_SEGMENT_RE.test(seg);
+}
+
+function isValidScmRef(ref: string): boolean {
+  if (!ref || ref.length > 255) return false;
+  if (ref === '.' || ref === '..' || ref.includes('..')) return false;
+  if (ref.startsWith('/') || ref.endsWith('/')) return false;
+  if (ref.includes('\0') || /[:?#\\ \t\r\n]/.test(ref)) return false;
+  for (const seg of ref.split('/')) {
+    if (!seg || seg === '.' || seg === '..') return false;
+  }
+  return true;
+}
+
+function validateScmSkillName(name: string, label: string): void {
+  if (!name) {
+    throw new Error(`Invalid ${label}: empty path component`);
+  }
+  if (name === '.' || name.includes('..') || name.includes('\0') || /[?#&=\\]/.test(name)) {
+    throw new Error(`Invalid ${label}: invalid skill name`);
+  }
+}
+
+function extractDecodedUrlPath(raw: string, label: string): string {
+  const schemeIdx = raw.indexOf('://');
+  if (schemeIdx < 0) {
+    throw new Error(`Invalid ${label}: invalid skill path`);
+  }
+  const afterScheme = raw.slice(schemeIdx + 3);
+  const queryOrFragIdx = afterScheme.search(/[?#]/);
+  const withoutQuery = queryOrFragIdx >= 0 ? afterScheme.slice(0, queryOrFragIdx) : afterScheme;
+  const pathStart = withoutQuery.indexOf('/');
+  const rawPathEncoded = pathStart >= 0 ? withoutQuery.slice(pathStart) : '';
+  try {
+    return decodeURIComponent(rawPathEncoded);
+  } catch {
+    throw new Error(`Invalid ${label}: invalid skill path`);
+  }
+}
+
+function validatePathSegments(segs: string[], label: string): string[] {
+  for (const seg of segs) {
+    if (!seg || seg === '.' || seg.includes('..') || seg.includes('\0') || /[\\?#]/.test(seg)) {
+      throw new Error(`Invalid ${label}: invalid skill path`);
+    }
+  }
+  return segs;
+}
+
+/**
+ * Detects the SCM provider for a skill URI (shorthand or web URL), or null for
+ * hub-bank (`skill://`), platform (`scion-platform://`), or bare skill names.
+ */
+export function skillUriProvider(uri: string | undefined | null): ScmProvider | null {
+  const trimmed = uri?.trim() ?? '';
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('gh://')) return 'github';
+  if (lower.startsWith('gl://')) return 'gitlab';
+  if (lower.startsWith('ado://')) return 'azuredevops';
+  if (lower.startsWith('bb://')) return 'bitbucket';
+  if (lower.startsWith('https://') || lower.startsWith('http://')) {
+    try {
+      const u = new URL(trimmed);
+      return lookupScmWebHost(u.hostname)?.provider ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /** Result of client-side URI normalization. */
-interface NormalizeResult {
+export interface NormalizeResult {
   canonical: string;
   /** True when canonical differs from the original input. */
   transformed: boolean;
@@ -54,17 +144,53 @@ interface NormalizeResult {
 /**
  * Normalizes a user-supplied skill URI to its canonical stored form.
  * Throws an Error with an actionable message for unsupported inputs.
+ * Multi-provider schemes (`gl://`, `ado://`, `bb://`) and GitLab/ADO/Bitbucket
+ * web URLs are only normalized when `multiProvider` is true (defaults to
+ * `scmMultiProviderEnabled()`).
  */
-function normalizeSkillURIClient(input: string): NormalizeResult {
+export function normalizeSkillURIClient(
+  input: string,
+  multiProvider = scmMultiProviderEnabled()
+): NormalizeResult {
   const trimmed = input.trim();
   if (!trimmed) throw new Error('Skill URI is required');
   const lower = trimmed.toLowerCase();
   if (lower.startsWith('gh://')) {
-    return { canonical: validateGHShorthand(trimmed), transformed: false };
-  }
-  if (lower.startsWith('https://github.com/') || lower.startsWith('http://github.com/')) {
-    const canonical = normalizeGitHubURL(trimmed);
+    const canonical = validateGHShorthand(trimmed);
     return { canonical, transformed: canonical !== trimmed };
+  }
+  if (multiProvider) {
+    if (lower.startsWith('gl://')) {
+      const canonical = normalizeSCMShorthand('gitlab', 'gl', trimmed);
+      return { canonical, transformed: canonical !== trimmed };
+    }
+    if (lower.startsWith('ado://')) {
+      const canonical = normalizeSCMShorthand('azuredevops', 'ado', trimmed);
+      return { canonical, transformed: canonical !== trimmed };
+    }
+    if (lower.startsWith('bb://')) {
+      const canonical = normalizeSCMShorthand('bitbucket', 'bb', trimmed);
+      return { canonical, transformed: canonical !== trimmed };
+    }
+  }
+  if (lower.startsWith('https://') || lower.startsWith('http://')) {
+    let parsed: URL | null;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      parsed = null;
+    }
+    if (parsed && parsed.hostname) {
+      const entry = lookupScmWebHost(parsed.hostname);
+      if (entry?.provider === 'github') {
+        const canonical = normalizeGitHubURL(trimmed, entry.webHost);
+        return { canonical, transformed: canonical !== trimmed };
+      }
+      if (multiProvider && entry && parsed.protocol === 'https:') {
+        const canonical = normalizeSCMWebURL(entry, parsed, trimmed);
+        return { canonical, transformed: canonical !== trimmed };
+      }
+    }
   }
   if (lower.startsWith('scion://')) {
     throw new Error('scion:// is not a supported scheme; use skill:// for hub-bank skills');
@@ -83,7 +209,7 @@ function validateGHShorthand(uri: string): string {
     if (!query.startsWith('token='))
       throw new Error('Invalid gh:// URI: only ?token=SECRET_NAME is supported');
     const tokenName = query.slice('token='.length);
-    if (!tokenName || !/^[A-Z][A-Z0-9_]*$/.test(tokenName)) {
+    if (!tokenName || !SECRET_NAME_RE.test(tokenName)) {
       throw new Error(
         'Invalid gh:// URI: ?token= value must be an uppercase env-var name (e.g. SKILLS_TOKEN)'
       );
@@ -108,9 +234,9 @@ function validateGHShorthand(uri: string): string {
   return 'gh://' + main + refSuffix + tokenSuffix;
 }
 
-function normalizeGitHubURL(uri: string): string {
+function normalizeGitHubURL(uri: string, webHost: string): string {
   let rest = uri;
-  for (const prefix of ['https://github.com/', 'http://github.com/']) {
+  for (const prefix of [`https://${webHost}/`, `http://${webHost}/`]) {
     if (rest.toLowerCase().startsWith(prefix)) {
       rest = rest.slice(prefix.length);
       break;
@@ -124,7 +250,7 @@ function normalizeGitHubURL(uri: string): string {
     if (!query.startsWith('token='))
       throw new Error('Invalid GitHub URL: only ?token=SECRET_NAME is supported');
     const tokenName = query.slice('token='.length);
-    if (!tokenName || !/^[A-Z][A-Z0-9_]*$/.test(tokenName)) {
+    if (!tokenName || !SECRET_NAME_RE.test(tokenName)) {
       throw new Error(
         'Invalid GitHub URL: ?token= value must be an uppercase env-var name (e.g. SKILLS_TOKEN)'
       );
@@ -146,7 +272,7 @@ function normalizeGitHubURL(uri: string): string {
     ref === '..'
   ) {
     throw new Error(
-      'Invalid GitHub URL: expected https://github.com/owner/repo/tree/ref/path/to/skill'
+      `Invalid GitHub URL: expected https://${webHost}/owner/repo/tree/ref/path/to/skill`
     );
   }
   const kw = keyword.toLowerCase();
@@ -173,12 +299,445 @@ function normalizeGitHubURL(uri: string): string {
       `Invalid GitHub URL: expected /tree/ or /blob/ after owner/repo, got /${keyword}/`
     );
   }
+  if (fullPath.includes('..')) {
+    throw new Error("Invalid GitHub URL: path must not contain '..'");
+  }
   // Use gh:// shorthand for skills/skill-name paths (standard layout).
   const pathSegs = fullPath.split('/');
   if (pathSegs.length === 2 && pathSegs[0].toLowerCase() === 'skills' && pathSegs[1]) {
     return `gh://${owner}/${repo}/${pathSegs[1]}@${ref}${tokenSuffix}`;
   }
-  return `https://github.com/${owner}/${repo}/tree/${ref}/${fullPath}${tokenSuffix}`;
+  return `https://${webHost}/${owner}/${repo}/tree/${ref}/${fullPath}${tokenSuffix}`;
+}
+
+function normalizeSCMShorthand(
+  provider: 'gitlab' | 'azuredevops' | 'bitbucket',
+  scheme: 'gl' | 'ado' | 'bb',
+  uri: string
+): string {
+  let rest = uri.slice(scheme.length + '://'.length);
+  if (rest.includes('#')) {
+    throw new Error(`Invalid ${scheme}:// URI: fragments are not supported`);
+  }
+
+  let tokenSuffix = '';
+  const qIdx = rest.indexOf('?');
+  if (qIdx >= 0) {
+    const query = rest.slice(qIdx + 1);
+    rest = rest.slice(0, qIdx);
+    if (!query.startsWith('token=')) {
+      throw new Error(
+        `Invalid ${scheme}:// URI: unsupported query parameter; only ?token=SECRET_NAME is supported`
+      );
+    }
+    const tokenName = query.slice('token='.length);
+    if (!tokenName) {
+      throw new Error(`Invalid ${scheme}:// URI: empty ?token= value`);
+    }
+    if (!SECRET_NAME_RE.test(tokenName)) {
+      throw new Error(
+        `Invalid ${scheme}:// URI: the token secret name must match [A-Z][A-Z0-9_]* (uppercase env-var style)`
+      );
+    }
+    tokenSuffix = '?' + query;
+  }
+
+  let refSuffix = '';
+  const atIdx = rest.lastIndexOf('@');
+  if (atIdx >= 0) {
+    const ref = rest.slice(atIdx + 1);
+    rest = rest.slice(0, atIdx);
+    if (!isValidScmRef(ref)) {
+      throw new Error(`Invalid ${scheme}:// URI: invalid ref`);
+    }
+    refSuffix = '@' + ref;
+  }
+
+  const { repoParts, skillName } = splitSCMShorthandPath(provider, scheme, rest);
+  if (provider === 'gitlab' && repoParts.length > 2) {
+    return `${scheme}://${repoParts.join('/')}//${skillName}${refSuffix}${tokenSuffix}`;
+  }
+  return `${scheme}://${repoParts.join('/')}/${skillName}${refSuffix}${tokenSuffix}`;
+}
+
+function splitSCMShorthandPath(
+  provider: 'gitlab' | 'azuredevops' | 'bitbucket',
+  scheme: 'gl' | 'ado' | 'bb',
+  rest: string
+): { repoParts: string[]; skillName: string } {
+  let repoParts: string[];
+  let skillName: string;
+
+  const delimIdx = rest.indexOf('//');
+  if (delimIdx >= 0) {
+    const before = rest.slice(0, delimIdx);
+    const after = rest.slice(delimIdx + 2);
+    if (after.includes('//')) {
+      throw new Error(`Invalid ${scheme}:// URI: multiple '//' delimiters are not allowed`);
+    }
+    if (!before || !after) {
+      throw new Error(`Invalid ${scheme}:// URI: empty path component`);
+    }
+    if (after.includes('/')) {
+      throw new Error(
+        `Invalid ${scheme}:// URI: skill name after '//' must be a single segment; use a full web URL for custom paths`
+      );
+    }
+    repoParts = before.split('/');
+    skillName = after;
+    if (provider === 'gitlab' && repoParts.length < 2) {
+      throw new Error("Invalid gl:// URI: expected at least group/project before '//'");
+    }
+    if (provider === 'azuredevops' && repoParts.length !== 3) {
+      throw new Error(
+        'Invalid ado:// URI: expected ado://org/project/repo/skill[@ref][?token=SECRET_NAME]'
+      );
+    }
+    if (provider === 'bitbucket' && repoParts.length !== 2) {
+      throw new Error(
+        'Invalid bb:// URI: expected bb://workspace/repo/skill[@ref][?token=SECRET_NAME]'
+      );
+    }
+  } else {
+    const parts = rest.split('/');
+    if (provider === 'gitlab') {
+      if (parts.length > 3) {
+        throw new Error(`Invalid gl:// URI: ${NESTED_GITLAB_GROUP_HINT}`);
+      }
+      if (parts.length < 3) {
+        throw new Error(
+          'Invalid gl:// URI: expected gl://group/project/skill[@ref][?token=SECRET_NAME]'
+        );
+      }
+      repoParts = parts.slice(0, 2);
+      skillName = parts[2];
+    } else if (provider === 'azuredevops') {
+      if (parts.length !== 4) {
+        throw new Error(
+          'Invalid ado:// URI: expected ado://org/project/repo/skill[@ref][?token=SECRET_NAME]'
+        );
+      }
+      repoParts = parts.slice(0, 3);
+      skillName = parts[3];
+    } else {
+      if (parts.length !== 3) {
+        throw new Error(
+          'Invalid bb:// URI: expected bb://workspace/repo/skill[@ref][?token=SECRET_NAME]'
+        );
+      }
+      repoParts = parts.slice(0, 2);
+      skillName = parts[2];
+    }
+  }
+
+  for (const seg of repoParts) {
+    if (!seg) {
+      throw new Error(`Invalid ${scheme}:// URI: empty path component`);
+    }
+    if (!isValidScmSegment(seg)) {
+      throw new Error(
+        `Invalid ${scheme}:// URI: invalid repository segment (must match [a-zA-Z0-9._-]+)`
+      );
+    }
+  }
+  validateScmSkillName(skillName, `${scheme}:// URI`);
+  return { repoParts, skillName };
+}
+
+function normalizeSCMWebURL(entry: ScmProviderEntry, u: URL, raw: string): string {
+  if (u.username || u.password) {
+    throw new Error(
+      `Invalid ${entry.displayName} URL: source URL must not include a username or password`
+    );
+  }
+  if (u.port && u.port !== '443') {
+    throw new Error(`Invalid ${entry.displayName} URL: unsupported port`);
+  }
+  if (u.hash || raw.includes('#')) {
+    throw new Error(`Invalid ${entry.displayName} URL: fragments are not supported`);
+  }
+
+  switch (entry.provider) {
+    case 'gitlab':
+      return normalizeGitLabURL(u, entry.webHost, raw);
+    case 'azuredevops':
+      return normalizeADOURL(u, entry.webHost, raw);
+    case 'bitbucket':
+      return normalizeBitbucketURL(u, entry.webHost, raw);
+    default:
+      throw new Error(`Unsupported SCM provider: ${entry.provider}`);
+  }
+}
+
+function normalizeGitLabURL(u: URL, webHost: string, raw: string): string {
+  let tokenSuffix = '';
+  const rawQuery = u.search.startsWith('?') ? u.search.slice(1) : '';
+  if (rawQuery) {
+    if (rawQuery.includes(';')) {
+      throw new Error(
+        'Invalid GitLab URL: unsupported query parameter; only ?token=SECRET_NAME is supported'
+      );
+    }
+    for (const param of rawQuery.split('&')) {
+      if (!param) continue;
+      const eqIdx = param.indexOf('=');
+      if (eqIdx < 0) {
+        throw new Error(
+          'Invalid GitLab URL: unsupported query parameter; only ?token=SECRET_NAME is supported'
+        );
+      }
+      const k = param.slice(0, eqIdx);
+      const v = param.slice(eqIdx + 1);
+      if (k === 'token') {
+        if (tokenSuffix) {
+          throw new Error('Invalid GitLab URL: duplicate ?token= parameter');
+        }
+        if (!v) {
+          throw new Error('Invalid GitLab URL: empty ?token= value');
+        }
+        if (!SECRET_NAME_RE.test(v)) {
+          throw new Error(
+            'Invalid GitLab URL: the token secret name must match [A-Z][A-Z0-9_]* (uppercase env-var style)'
+          );
+        }
+        tokenSuffix = `?token=${v}`;
+      } else if (k === 'ref_type') {
+        if (v !== 'heads' && v !== 'tags') {
+          throw new Error(
+            'Invalid GitLab URL: unsupported query parameter; only ?token=SECRET_NAME is supported'
+          );
+        }
+      } else {
+        throw new Error(
+          'Invalid GitLab URL: unsupported query parameter; only ?token=SECRET_NAME is supported'
+        );
+      }
+    }
+  }
+
+  const decodedPath = extractDecodedUrlPath(raw, 'GitLab URL');
+  const trimmed = decodedPath.replace(/^\/+|\/+$/g, '');
+  const parts = trimmed ? trimmed.split('/') : [];
+  const dashIdx = parts.indexOf('-');
+  if (dashIdx < 2 || dashIdx + 3 >= parts.length) {
+    throw new Error(
+      `Invalid GitLab URL: expected https://${webHost}/group/project/-/tree/ref/path/to/skill`
+    );
+  }
+
+  const repoParts = parts.slice(0, dashIdx);
+  const last = repoParts[repoParts.length - 1];
+  if (last.length > 4 && last.toLowerCase().endsWith('.git')) {
+    repoParts[repoParts.length - 1] = last.slice(0, -4);
+  }
+  for (const seg of repoParts) {
+    if (!isValidScmSegment(seg)) {
+      throw new Error('Invalid GitLab URL: invalid repository segment');
+    }
+  }
+
+  const keyword = parts[dashIdx + 1].toLowerCase();
+  const ref = parts[dashIdx + 2];
+  if (!isValidScmRef(ref)) {
+    throw new Error('Invalid GitLab URL: invalid ref');
+  }
+
+  let pathSegs = validatePathSegments(parts.slice(dashIdx + 3), 'GitLab URL');
+  if (keyword === 'tree') {
+    // pathSegs is the skill directory path.
+  } else if (keyword === 'blob') {
+    if (pathSegs.length < 2) {
+      throw new Error(
+        'Invalid GitLab URL: cannot determine skill directory from blob URL (no parent directory)'
+      );
+    }
+    pathSegs = pathSegs.slice(0, -1);
+  } else {
+    throw new Error(
+      `Invalid GitLab URL: expected /-/tree/ or /-/blob/, got /-/${parts[dashIdx + 1]}/`
+    );
+  }
+
+  if (pathSegs.length === 2 && pathSegs[0].toLowerCase() === 'skills') {
+    const skillName = pathSegs[1];
+    validateScmSkillName(skillName, 'GitLab URL');
+    if (repoParts.length > 2) {
+      return `gl://${repoParts.join('/')}//${skillName}@${ref}${tokenSuffix}`;
+    }
+    return `gl://${repoParts.join('/')}/${skillName}@${ref}${tokenSuffix}`;
+  }
+
+  return `https://${webHost}/${repoParts.join('/')}/-/tree/${ref}/${pathSegs.join('/')}${tokenSuffix}`;
+}
+
+function parseADOVersionForSkill(v: string): { ref: string; canonical: string } | null {
+  if (v.length < 3) return null;
+  const prefix = v.slice(0, 2);
+  const rest = v.slice(2);
+  if (prefix === 'GB' || prefix === 'GT') {
+    if (!isValidScmRef(rest)) return null;
+    return { ref: rest, canonical: prefix + rest };
+  }
+  if (prefix === 'GC') {
+    const sha = rest.toLowerCase();
+    if (!FULL_HEX_SHA_RE.test(sha)) return null;
+    return { ref: sha, canonical: 'GC' + sha };
+  }
+  return null;
+}
+
+function escapeQuerySegmentLikeGo(seg: string): string {
+  // Matches Go's strings.ReplaceAll(url.QueryEscape(seg), "+", "%20").
+  return encodeURIComponent(seg).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+function normalizeADOURL(u: URL, webHost: string, raw: string): string {
+  const parsed = parseScmRemote(raw);
+  if (!parsed.ok || parsed.repo.provider !== 'azuredevops' || parsed.repo.path.length !== 3) {
+    throw new Error(
+      `Invalid Azure DevOps URL: expected https://${webHost}/org/project/_git/repo?path=/skills/name`
+    );
+  }
+  const repo = parsed.repo;
+
+  const rawQuery = u.search.startsWith('?') ? u.search.slice(1) : '';
+  if (!rawQuery || rawQuery.includes(';')) {
+    throw new Error('Invalid Azure DevOps URL: missing required path query parameter');
+  }
+
+  const params = new URLSearchParams(rawQuery);
+  const seenKeys = new Set<string>();
+  let skillPath = '';
+  let versionRaw = '';
+  let versionRef = '';
+  let tokenName = '';
+
+  for (const [k, v] of params.entries()) {
+    if (seenKeys.has(k)) {
+      throw new Error('Invalid Azure DevOps URL: duplicate query parameter');
+    }
+    seenKeys.add(k);
+
+    if (k === 'path') {
+      const trimmed = v.replace(/^\/+|\/+$/g, '');
+      if (!trimmed) {
+        throw new Error('Invalid Azure DevOps URL: empty path query parameter');
+      }
+      for (const seg of trimmed.split('/')) {
+        if (!seg || seg === '.' || seg.includes('..') || seg.includes('\0') || seg.includes('\\')) {
+          throw new Error('Invalid Azure DevOps URL: invalid skill path');
+        }
+      }
+      skillPath = trimmed;
+    } else if (k === 'version') {
+      const ver = parseADOVersionForSkill(v);
+      if (!ver) {
+        throw new Error('Invalid Azure DevOps URL: invalid version parameter');
+      }
+      versionRaw = ver.canonical;
+      versionRef = ver.ref;
+    } else if (k === 'token') {
+      if (!v) {
+        throw new Error('Invalid Azure DevOps URL: empty ?token= value');
+      }
+      if (!SECRET_NAME_RE.test(v)) {
+        throw new Error(
+          'Invalid Azure DevOps URL: the token secret name must match [A-Z][A-Z0-9_]* (uppercase env-var style)'
+        );
+      }
+      tokenName = v;
+    } else {
+      throw new Error('Invalid Azure DevOps URL: unsupported query parameter');
+    }
+  }
+
+  if (!skillPath) {
+    throw new Error('Invalid Azure DevOps URL: missing required path query parameter');
+  }
+
+  const allSegmentsValid =
+    isValidScmSegment(repo.path[0]) &&
+    isValidScmSegment(repo.path[1]) &&
+    isValidScmSegment(repo.path[2]);
+  const pathSegs = skillPath.split('/');
+  if (allSegmentsValid && pathSegs.length === 2 && pathSegs[0].toLowerCase() === 'skills') {
+    const skillName = pathSegs[1];
+    validateScmSkillName(skillName, 'Azure DevOps URL');
+    let out = `ado://${repo.path[0]}/${repo.path[1]}/${repo.path[2]}/${skillName}`;
+    if (versionRef) out += `@${versionRef}`;
+    if (tokenName) out += `?token=${tokenName}`;
+    return out;
+  }
+
+  const escapedPath = '/' + pathSegs.map(escapeQuerySegmentLikeGo).join('/');
+  let out = `https://${webHost}/${encodeURIComponent(repo.path[0])}/${encodeURIComponent(repo.path[1])}/_git/${encodeURIComponent(repo.path[2])}?path=${escapedPath}`;
+  if (versionRaw) {
+    out += `&version=${escapeQuerySegmentLikeGo(versionRaw)}`;
+  }
+  if (tokenName) {
+    out += `&token=${tokenName}`;
+  }
+  return out;
+}
+
+function normalizeBitbucketURL(u: URL, webHost: string, raw: string): string {
+  let tokenSuffix = '';
+  const rawQuery = u.search.startsWith('?') ? u.search.slice(1) : '';
+  if (rawQuery) {
+    if (!rawQuery.startsWith('token=')) {
+      throw new Error(
+        'Invalid Bitbucket URL: unsupported query parameter; only ?token=SECRET_NAME is supported'
+      );
+    }
+    const tokenName = rawQuery.slice('token='.length);
+    if (!tokenName) {
+      throw new Error('Invalid Bitbucket URL: empty ?token= value');
+    }
+    if (!SECRET_NAME_RE.test(tokenName)) {
+      throw new Error(
+        'Invalid Bitbucket URL: the token secret name must match [A-Z][A-Z0-9_]* (uppercase env-var style)'
+      );
+    }
+    tokenSuffix = `?${rawQuery}`;
+  }
+
+  const decodedPath = extractDecodedUrlPath(raw, 'Bitbucket URL');
+  const trimmed = decodedPath.replace(/^\/+|\/+$/g, '');
+  const parts = trimmed ? trimmed.split('/') : [];
+  if (parts.length < 5 || parts[2].toLowerCase() !== 'src') {
+    throw new Error(
+      `Invalid Bitbucket URL: expected https://${webHost}/workspace/repo/src/ref/path/to/skill`
+    );
+  }
+
+  const workspace = parts[0];
+  let repo = parts[1];
+  if (repo.length > 4 && repo.toLowerCase().endsWith('.git')) {
+    repo = repo.slice(0, -4);
+  }
+  if (!isValidScmSegment(workspace)) {
+    throw new Error('Invalid Bitbucket URL: invalid workspace');
+  }
+  if (!isValidScmSegment(repo)) {
+    throw new Error('Invalid Bitbucket URL: invalid repo');
+  }
+
+  const ref = parts[3];
+  if (!isValidScmRef(ref)) {
+    throw new Error('Invalid Bitbucket URL: invalid ref');
+  }
+
+  const pathSegs = validatePathSegments(parts.slice(4), 'Bitbucket URL');
+  if (pathSegs.length === 2 && pathSegs[0].toLowerCase() === 'skills') {
+    const skillName = pathSegs[1];
+    validateScmSkillName(skillName, 'Bitbucket URL');
+    return `bb://${workspace}/${repo}/${skillName}@${ref}${tokenSuffix}`;
+  }
+
+  return `https://${webHost}/${workspace}/${repo}/src/${ref}/${pathSegs.join('/')}${tokenSuffix}`;
 }
 
 /** Normalized internal row — covers both SkillInjectionEntry and SkillReference shapes. */
@@ -351,6 +910,23 @@ export class ScionInjectedSkillsPanel extends LitElement {
         flex-direction: column;
       }
 
+      .skill-uri-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        margin-top: 0.125rem;
+      }
+
+      .skill-uri-row .skill-uri {
+        margin-top: 0;
+      }
+
+      .skill-provider-icon {
+        font-size: 0.875rem;
+        color: var(--scion-text-muted, #64748b);
+        flex-shrink: 0;
+      }
+
       .mode-toggle {
         display: flex;
         gap: 0.5rem;
@@ -437,8 +1013,23 @@ export class ScionInjectedSkillsPanel extends LitElement {
     `,
   ];
 
+  private boundOnFeatureFlagsChanged = (): void => {
+    if (this.dialogOpen && this.dialogMode === 'uri' && this.dialogUri) {
+      try {
+        const result = normalizeSkillURIClient(this.dialogUri);
+        this.dialogTransformed = result.transformed ? result.canonical : null;
+      } catch {
+        this.dialogTransformed = null;
+      }
+    }
+    this.requestUpdate();
+  };
+
   override connectedCallback(): void {
     super.connectedCallback();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    }
     // Lit applies element properties/attributes AFTER connectedCallback via its
     // update cycle. For project-scoped panels, scopeId may still be '' here,
     // which would produce a malformed URL (/api/v1/projects//injected-skills).
@@ -469,6 +1060,9 @@ export class ScionInjectedSkillsPanel extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    }
     if (this.searchTimer) {
       clearTimeout(this.searchTimer);
       this.searchTimer = null;
@@ -849,14 +1443,19 @@ export class ScionInjectedSkillsPanel extends LitElement {
         this.dialogError = 'Skill URI is required';
         return;
       }
-      // Normalize client-side before sending; the hub is authoritative for edge cases.
+      // Validate client-side for immediate actionable hints (such as the nested
+      // GitLab '//' hint). Project and user scopes submit the trimmed raw input
+      // so the Hub's NormalizeSkillURI remains authoritative. Hub scope PUTs
+      // into `user_defined` verbatim without server-side normalization, so hub
+      // scope submits the client-canonicalized form.
+      let result: { canonical: string; transformed: boolean };
       try {
-        const result = normalizeSkillURIClient(raw);
-        uri = result.canonical;
+        result = normalizeSkillURIClient(raw);
       } catch (normErr) {
         this.dialogError = normErr instanceof Error ? normErr.message : 'Invalid skill URI';
         return;
       }
+      uri = this.scope === 'hub' ? result.canonical : raw;
     }
 
     this.dialogLoading = true;
@@ -875,19 +1474,32 @@ export class ScionInjectedSkillsPanel extends LitElement {
 
   /**
    * True when the URI currently typed in the dialog should offer directory
-   * discovery. A URL that normalizes to a gh:// or skill:// URI is
-   * unambiguously a single skill, so only "Add Skill" is offered. A URL that
-   * stays a full https:// URL either points at a directory of skills or at a
-   * single skill on a non-standard path — the user's choice of button
-   * disambiguates.
+   * discovery. A URL that normalizes to a shorthand (`gh://`, `gl://`, `ado://`,
+   * `bb://`) or `skill://` URI is unambiguously a single skill, so only "Add Skill"
+   * is offered. A URL that stays a full `https://` URL on a supported SCM web host
+   * either points at a directory of skills or at a single skill on a non-standard
+   * path — the user's choice of button disambiguates.
    *
-   * The github.com host is required because the discover endpoint rejects
-   * anything else; offering the button for other hosts would only buy the user
-   * a round-trip to a 400.
+   * When `scm.multi_provider` is off, only GitHub is accepted (matching the hub).
    */
   private get showDiscoverButton(): boolean {
     const candidate = this.dialogTransformed ?? this.dialogUri.trim();
-    return candidate.toLowerCase().startsWith('https://github.com/');
+    if (!candidate.toLowerCase().startsWith('https://')) {
+      return false;
+    }
+    try {
+      const u = new URL(candidate);
+      if (u.username || u.password) return false;
+      if (u.port && u.port !== '443') return false;
+      const entry = lookupScmWebHost(u.hostname);
+      if (!entry) return false;
+      if (!scmMultiProviderEnabled()) {
+        return entry.provider === 'github';
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1254,7 +1866,21 @@ export class ScionInjectedSkillsPanel extends LitElement {
         <td>
           <div class="skill-info">
             ${row.skillName ? html`<span class="skill-name">${row.skillName}</span>` : nothing}
-            ${this.renderMiddleTruncatedUri(row.uri)}
+            ${(() => {
+              const provider = scmMultiProviderEnabled() ? skillUriProvider(row.uri) : null;
+              if (!provider) {
+                return this.renderMiddleTruncatedUri(row.uri);
+              }
+              return html`<span class="skill-uri-row"
+                ><sl-icon
+                  class="skill-provider-icon"
+                  name=${scmProviderIcon(provider)}
+                  label=${getScmProviderEntry(provider).displayName}
+                  title=${getScmProviderEntry(provider).displayName}
+                ></sl-icon
+                >${this.renderMiddleTruncatedUri(row.uri)}</span
+              >`;
+            })()}
             ${row.skillSlug ? html`<span class="skill-uri">/${row.skillSlug}</span>` : nothing}
           </div>
           ${rowReadonly
@@ -1440,41 +2066,62 @@ export class ScionInjectedSkillsPanel extends LitElement {
                     `
                   : nothing}
               `
-            : html`
-                <sl-input
-                  label="Skill URI"
-                  placeholder="e.g. skill://scion/global/my-skill or https://github.com/org/repo/tree/main/skills/my-skill"
-                  help-text="Hub-skill URI (skill://…), GitHub tree or blob URL (auto-transformed), or gh:// shorthand."
-                  .value=${this.dialogUri}
-                  @sl-input=${(e: Event) => {
-                    const val = (e.target as HTMLInputElement).value;
-                    this.dialogUri = val;
-                    // Live transform preview: attempt normalization on each keystroke.
-                    try {
-                      const result = normalizeSkillURIClient(val);
-                      this.dialogTransformed = result.transformed ? result.canonical : null;
-                    } catch {
-                      this.dialogTransformed = null;
-                    }
-                  }}
-                ></sl-input>
-                ${this.dialogTransformed
-                  ? html`<div class="dialog-hint">
-                      <sl-icon name="arrow-right-circle"></sl-icon>
-                      Will be stored as: <strong>${this.dialogTransformed}</strong>
-                    </div>`
-                  : nothing}
-                ${this.showDiscoverButton
-                  ? html`<div class="dialog-hint">
-                      <sl-icon name="folder2-open"></sl-icon>
-                      This looks like it could be a directory of skills — use
-                      <strong>Discover Skills from Directory</strong> to pick several at once.
-                    </div>`
-                  : nothing}
-                ${this.discoveryError
-                  ? html`<div class="dialog-error">${this.discoveryError}</div>`
-                  : nothing}
-              `}
+            : (() => {
+                const multiProvider = scmMultiProviderEnabled();
+                const detectedProvider = multiProvider ? skillUriProvider(this.dialogUri) : null;
+                const uriPlaceholder = multiProvider
+                  ? 'e.g. skill://scion/global/my-skill, gh://org/repo/skill, gl://group/project/skill, or provider web URL'
+                  : 'e.g. skill://scion/global/my-skill or https://github.com/org/repo/tree/main/skills/my-skill';
+                const uriHelpText = multiProvider
+                  ? 'Hub-skill URI (skill://…), shorthand (gh://, gl://, ado://, bb://), or a GitHub/GitLab/Azure DevOps/Bitbucket web URL.'
+                  : 'Hub-skill URI (skill://…), GitHub tree or blob URL (auto-transformed), or gh:// shorthand.';
+                return html`
+                  <sl-input
+                    label="Skill URI"
+                    placeholder=${uriPlaceholder}
+                    help-text=${uriHelpText}
+                    .value=${this.dialogUri}
+                    @sl-input=${(e: Event) => {
+                      const val = (e.target as HTMLInputElement).value;
+                      this.dialogUri = val;
+                      this.dialogError = null;
+                      this.discoveryError = null;
+                      // Live transform preview: attempt normalization on each keystroke.
+                      try {
+                        const result = normalizeSkillURIClient(val);
+                        this.dialogTransformed = result.transformed ? result.canonical : null;
+                      } catch {
+                        this.dialogTransformed = null;
+                      }
+                    }}
+                  >
+                    ${multiProvider
+                      ? html`<sl-icon
+                          slot="prefix"
+                          name=${detectedProvider
+                            ? scmProviderIcon(detectedProvider)
+                            : 'link-45deg'}
+                        ></sl-icon>`
+                      : nothing}
+                  </sl-input>
+                  ${this.dialogTransformed
+                    ? html`<div class="dialog-hint">
+                        <sl-icon name="arrow-right-circle"></sl-icon>
+                        Will be stored as: <strong>${this.dialogTransformed}</strong>
+                      </div>`
+                    : nothing}
+                  ${this.showDiscoverButton
+                    ? html`<div class="dialog-hint">
+                        <sl-icon name="folder2-open"></sl-icon>
+                        This looks like it could be a directory of skills — use
+                        <strong>Discover Skills from Directory</strong> to pick several at once.
+                      </div>`
+                    : nothing}
+                  ${this.discoveryError
+                    ? html`<div class="dialog-error">${this.discoveryError}</div>`
+                    : nothing}
+                `;
+              })()}
 
           <sl-input
             label="Alias (as)"

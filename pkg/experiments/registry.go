@@ -1768,9 +1768,9 @@ var compiled = []Experiment{
 	{
 		Name:        SCMMultiProvider,
 		Title:       "Multi-provider SCM",
-		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket) and Hub-side per-provider git HTTPS clone/pull credentials (GITLAB_TOKEN, AZURE_DEVOPS_EXT_PAT, BITBUCKET_TOKEN, or convention keys; ptone/scion#1421). While on, GITHUB_TOKEN is no longer offered to non-GitHub or self-hosted/non-SaaS remotes on Hub-side git operations; in-container git still uses GITHUB_TOKEN until a follow-up. While off, only GitHub is default-allowed and git credential resolution is unchanged.",
+		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket), GET /api/v1/scm/providers, multi-provider web UI presentation, and Hub-side per-provider git HTTPS clone/pull credentials (GITLAB_TOKEN, AZURE_DEVOPS_EXT_PAT, BITBUCKET_TOKEN, or convention keys; ptone/scion#1421). While on, GITHUB_TOKEN is no longer offered to non-GitHub or self-hosted/non-SaaS remotes on Hub-side git operations; in-container git still uses GITHUB_TOKEN until a follow-up. While off, only GitHub is default-allowed, GET /api/v1/scm/providers answers 404, web UI shows GitHub-only presentation, and git credential resolution is unchanged.",
 		Default:     false,
-		Layers:      []Layer{LayerServer},
+		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#1421",
 		Owner:       "@ptone",

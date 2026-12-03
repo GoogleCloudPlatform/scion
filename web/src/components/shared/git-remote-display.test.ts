@@ -16,6 +16,11 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Project } from '../../shared/types.js';
+import {
+  SCM_MULTI_PROVIDER_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
 import './git-remote-display.js';
 import type { ScionGitRemoteDisplay } from './git-remote-display.js';
 
@@ -41,7 +46,11 @@ function text(el: ScionGitRemoteDisplay): string {
   return (el.shadowRoot?.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
-afterEach(() => document.body.replaceChildren());
+afterEach(() => {
+  document.body.replaceChildren();
+  delete window.__SCION_FEATURES__;
+  resetServerFlagStateForTests();
+});
 
 describe('scion-git-remote-display workspace mode', () => {
   it('shows "Empty directory per agent" for a non-git per-agent project', async () => {
@@ -86,4 +95,84 @@ describe('scion-git-remote-display workspace mode', () => {
       expect(el.shadowRoot?.querySelector('sl-tooltip')?.getAttribute('content')).toBe(tooltip);
     }
   );
+});
+
+describe('scion-git-remote-display multi-provider links', () => {
+  it('links only GitHub when scm.multi_provider is off', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+    const gh = await mount({ gitRemote: 'git@github.com:acme/api.git' });
+    const ghLink = gh.shadowRoot?.querySelector('a');
+    expect(ghLink?.getAttribute('href')).toBe('https://github.com/acme/api');
+    expect(ghLink?.textContent).toBe('github.com/acme/api');
+
+    const gl = await mount({ gitRemote: 'https://gitlab.com/grp/sub/api.git' });
+    expect(gl.shadowRoot?.querySelector('a')).toBeNull();
+    expect(text(gl)).toContain('https://gitlab.com/grp/sub/api.git');
+  });
+
+  it('preserves exact baseline gitHubLink behavior when scm.multi_provider is off', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+
+    // ssh:// and ssh.github.com were not linked before P8
+    const sshProto = await mount({ gitRemote: 'ssh://git@github.com/acme/api.git' });
+    expect(sshProto.shadowRoot?.querySelector('a')).toBeNull();
+
+    const sshAlt = await mount({ gitRemote: 'git@ssh.github.com:acme/api.git' });
+    expect(sshAlt.shadowRoot?.querySelector('a')).toBeNull();
+
+    // Extra path segments on github.com HTTPS URLs remained linked before P8
+    const extra = await mount({ gitRemote: 'https://github.com/acme/api/extra' });
+    const extraAnchor = extra.shadowRoot?.querySelector('a');
+    expect(extraAnchor?.getAttribute('href')).toBe('https://github.com/acme/api/extra');
+    expect(extraAnchor?.textContent).toBe('github.com/acme/api/extra');
+  });
+
+  it.each([
+    ['https://github.com/acme/api.git', 'https://github.com/acme/api', 'github.com/acme/api'],
+    ['git@github.com:acme/api.git', 'https://github.com/acme/api', 'github.com/acme/api'],
+    [
+      'https://gitlab.com/grp/sub/api.git',
+      'https://gitlab.com/grp/sub/api',
+      'gitlab.com/grp/sub/api',
+    ],
+    ['git@gitlab.com:grp/sub/api.git', 'https://gitlab.com/grp/sub/api', 'gitlab.com/grp/sub/api'],
+    [
+      'https://dev.azure.com/acme/proj/_git/api',
+      'https://dev.azure.com/acme/proj/_git/api',
+      'dev.azure.com/acme/proj/_git/api',
+    ],
+    [
+      'git@ssh.dev.azure.com:v3/acme/proj/api',
+      'https://dev.azure.com/acme/proj/_git/api',
+      'dev.azure.com/acme/proj/_git/api',
+    ],
+    [
+      'https://acme.visualstudio.com/proj/_git/api',
+      'https://dev.azure.com/acme/proj/_git/api',
+      'dev.azure.com/acme/proj/_git/api',
+    ],
+    ['https://bitbucket.org/ws/api.git', 'https://bitbucket.org/ws/api', 'bitbucket.org/ws/api'],
+    ['git@bitbucket.org:ws/api.git', 'https://bitbucket.org/ws/api', 'bitbucket.org/ws/api'],
+  ])('links %s to %s when scm.multi_provider is on', async (remote, wantHref, wantDisplay) => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const el = await mount({ gitRemote: remote });
+    const anchor = el.shadowRoot?.querySelector('a');
+    expect(anchor?.getAttribute('href')).toBe(wantHref);
+    expect(anchor?.textContent).toBe(wantDisplay);
+  });
+
+  it('keeps the GitHub App badge GitHub-only', async () => {
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    const gh = await mount({
+      gitRemote: 'https://github.com/acme/api.git',
+      githubInstallationId: 12345,
+    });
+    expect(gh.shadowRoot?.querySelector('sl-icon[name="github"]')).not.toBeNull();
+
+    const gl = await mount({
+      gitRemote: 'https://gitlab.com/grp/api.git',
+      githubInstallationId: 12345,
+    });
+    expect(gl.shadowRoot?.querySelector('sl-icon[name="github"]')).toBeNull();
+  });
 });

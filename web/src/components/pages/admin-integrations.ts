@@ -22,7 +22,11 @@ import { loadAdminStatus } from '../../client/admin-status.js';
 import { pushUrl, replaceUrl } from '../../client/navigation.js';
 import { hasAnyPermission, type AdminStatus } from '../../lib/admin-permissions.js';
 import type { PageData } from '../../shared/types.js';
-import { FEATURE_FLAGS_CHANGED_EVENT, jiraIntegrationEnabled } from '../../utils/feature-flags.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  jiraIntegrationEnabled,
+  scmMultiProviderEnabled,
+} from '../../utils/feature-flags.js';
 import {
   INTEGRATION_TABS,
   legacyIntegrationRedirect,
@@ -45,9 +49,11 @@ export class ScionPageAdminIntegrations extends LitElement {
   @state() private statusResolved = false;
   @state() private probingGitHub = true;
   @state() private probingJira = false;
+  @state() private probingSCMProviders = false;
   @state() private canReadIntegrations = true;
   @state() private canReadGitHubApp = false;
   @state() private canReadJira = false;
+  @state() private canReadSCMProviders = false;
   @state() private canRegisterSkills = false;
   @state() private activeTabId = 'chat';
   @state() private subPath: string | null = null;
@@ -61,14 +67,26 @@ export class ScionPageAdminIntegrations extends LitElement {
     void this.ensureActiveTabLoaded();
   };
   private featureFlagsHandler = () => {
+    let triggeredProbe = false;
     if (
       jiraIntegrationEnabled() &&
       this.canReadIntegrations &&
       !this.canReadJira &&
       !this.probingJira
     ) {
+      triggeredProbe = true;
       void this.probeJira();
-    } else {
+    }
+    if (
+      scmMultiProviderEnabled() &&
+      this.canReadIntegrations &&
+      !this.canReadSCMProviders &&
+      !this.probingSCMProviders
+    ) {
+      triggeredProbe = true;
+      void this.probeSCMProviders();
+    }
+    if (!triggeredProbe) {
       this.requestUpdate();
     }
   };
@@ -155,6 +173,7 @@ export class ScionPageAdminIntegrations extends LitElement {
       canReadIntegrations: this.canReadIntegrations,
       canReadGitHubApp: this.canReadGitHubApp,
       canReadJira: this.canReadJira,
+      canReadSCMProviders: this.canReadSCMProviders,
       canRegisterSkills: this.canRegisterSkills,
     };
     return INTEGRATION_TABS.filter((tab) => tab.visible(ctx));
@@ -198,6 +217,7 @@ export class ScionPageAdminIntegrations extends LitElement {
     ) {
       this.probingGitHub = false;
       this.probingJira = false;
+      this.probingSCMProviders = false;
       await this.ensureActiveTabLoaded();
       return;
     }
@@ -207,7 +227,7 @@ export class ScionPageAdminIntegrations extends LitElement {
     const activeAlreadyVisible = this.visibleTabs.some((t) => t.id === this.activeTabId);
     const preloadPromise = activeAlreadyVisible ? this.ensureActiveTabLoaded() : null;
 
-    await Promise.all([this.probeGitHub(), this.probeJira()]);
+    await Promise.all([this.probeGitHub(), this.probeJira(), this.probeSCMProviders()]);
 
     // Ensure activeTabId is actually visible to the caller; fall back to first visible tab.
     const visible = this.visibleTabs;
@@ -263,6 +283,25 @@ export class ScionPageAdminIntegrations extends LitElement {
       this.canReadJira = true;
     } finally {
       this.probingJira = false;
+    }
+  }
+
+  private async probeSCMProviders(): Promise<void> {
+    if (!scmMultiProviderEnabled() || !this.canReadIntegrations) {
+      this.canReadSCMProviders = false;
+      this.probingSCMProviders = false;
+      return;
+    }
+    this.probingSCMProviders = true;
+    try {
+      const res = await apiFetch('/api/v1/scm/providers', { suppressAccessDeniedToast: true });
+      // Hide the Git Providers tab on 401/403 (unauthorized) or 404 (experiment off on hub).
+      // Transient 5xx or network errors keep the tab visible so the card can render its error.
+      this.canReadSCMProviders = res.status !== 401 && res.status !== 403 && res.status !== 404;
+    } catch {
+      this.canReadSCMProviders = true;
+    } finally {
+      this.probingSCMProviders = false;
     }
   }
 
@@ -377,7 +416,7 @@ export class ScionPageAdminIntegrations extends LitElement {
     // views render immediately without waiting on probes.
     if (
       !this.statusResolved ||
-      ((this.probingGitHub || this.probingJira) &&
+      ((this.probingGitHub || this.probingJira || this.probingSCMProviders) &&
         (!activeTab || activeTab.id !== this.activeTabId))
     ) {
       return html`<div class="loading-container"><sl-spinner></sl-spinner></div>`;
