@@ -516,8 +516,8 @@ func (s *Sweeper) recordOutcome(ctx context.Context, seg *store.TrajectorySegmen
 		m.RecordRepair(ctx, kind, outcome)
 	}
 
-	if err != nil {
-		s.logger.InfoContext(ctx, "trajectory manifest repair",
+	if outcome == OutcomeError || err != nil {
+		s.logger.WarnContext(ctx, "trajectory manifest repair",
 			"segment_id", seg.ID,
 			"agent_id", seg.AgentID,
 			"run_id", seg.RunID,
