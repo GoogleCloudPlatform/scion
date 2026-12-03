@@ -133,6 +133,9 @@ export class AgentSeedEpoch {
     for (const id of data?.deleted ?? []) this.deletedIds.add(id);
     for (const id of data?.upserted ?? []) {
       this.upsertedIds.add(id);
+      // A restore reuses the deleted ID; drop any earlier delete recorded in
+      // this epoch so replaying live changes does not remove the restored row.
+      this.deletedIds.delete(id);
       // The store now holds the agent, with every earlier unknown delta
       // applied, so its object supersedes the recorded one.
       this.unknownDeltas.delete(id);
@@ -186,12 +189,13 @@ export class AgentSeedEpoch {
   }
 
   /**
-   * IDs deleted live since the epoch opened, in the shape of
-   * {@link AgentsChangedDetail.deleted}. Replaying them is always safe: a
-   * delete is idempotent. Recording stops at {@link close}.
+   * IDs deleted live since the epoch opened, minus those restored since, in
+   * the shape of {@link AgentsChangedDetail.deleted}. Recording stops at
+   * {@link close}.
    */
   get deletedChanges(): string[] {
-    return Array.from(this.deletedIds);
+    const tombstones = this.state.getDeletedAgentIds();
+    return Array.from(this.deletedIds).filter((id) => tombstones.has(id));
   }
 
   /**

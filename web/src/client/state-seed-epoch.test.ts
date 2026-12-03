@@ -433,6 +433,61 @@ describe('W3 seed epoch', () => {
     expect(sm.getAgent('u')?.activity).toBe('working');
   });
 
+  it('pre-epoch pending deltas survive a mid-epoch created event and seedAgents', () => {
+    const sm = new StateManager();
+    sm.setScope({ type: 'dashboard' });
+
+    // Status delta arrives for an unknown agent before any seed epoch opens.
+    emit(sm, 'agent.a1.status', { phase: 'error', labels: { env: 'prod' } });
+
+    const token = sm.beginSeedEpoch();
+    // A second delta arrives mid-epoch, then lagging created drains both.
+    emit(sm, 'agent.a1.status', { detail: { message: 'boom' } });
+    emit(sm, 'agent.a1.created', { name: 'A1', phase: 'provisioning' });
+
+    expect(sm.getAgent('a1')?.phase).toBe('error');
+    expect(sm.getAgent('a1')?.labels).toEqual({ env: 'prod' });
+    expect(sm.getAgent('a1')?.message).toBe('boom');
+
+    // A fresh REST snapshot carrying phase='error' must not regress to 'provisioning'.
+    sm.seedAgents([{ id: 'a1', name: 'A1', phase: 'error' } as Agent], { token });
+
+    expect(sm.getAgent('a1')?.phase).toBe('error');
+    expect(sm.getAgent('a1')?.labels).toEqual({ env: 'prod' });
+    expect(sm.getAgent('a1')?.message).toBe('boom');
+  });
+
+  it('a mid-epoch delete clears open seed-epoch deltas so a restore does not resurrect pre-delete state', () => {
+    const sm = new StateManager();
+    sm.setScope({ type: 'dashboard' });
+    sm.seedAgents([{ id: 'a1', name: 'A1', phase: 'running' } as Agent]);
+
+    const token = sm.beginSeedEpoch();
+    emit(sm, 'agent.a1.status', {
+      phase: 'running',
+      activity: 'waiting_for_input',
+      detail: { message: 'pre-delete message' },
+    });
+    emit(sm, 'agent.a1.deleted', {});
+    expect(sm.getAgent('a1')).toBeUndefined();
+
+    emit(sm, 'agent.a1.created', {
+      name: 'A1',
+      phase: 'running',
+      activity: 'working',
+      restoredAt: '2026-12-03T00:00:00Z',
+    });
+    expect(sm.getAgent('a1')?.activity).toBe('working');
+    expect(sm.getAgent('a1')?.message).toBeUndefined();
+
+    sm.seedAgents([{ id: 'a1', name: 'A1', phase: 'running', activity: 'working' } as Agent], {
+      token,
+    });
+
+    expect(sm.getAgent('a1')?.activity).toBe('working');
+    expect(sm.getAgent('a1')?.message).toBeUndefined();
+  });
+
   it('a delta that is a no-op against live state is still recorded into an open epoch', () => {
     // The REST row an epoch guards can be older than what the client
     // already had *before* the epoch even opened (replica lag, a stale

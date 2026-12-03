@@ -211,6 +211,43 @@ describe('AgentSeedEpoch', () => {
     expect(epoch.deletedChanges.sort()).toEqual(['a', 'x']);
   });
 
+  it('deletedChanges drops an ID restored live during the epoch', () => {
+    const sm = newState();
+    sm.seedAgents([makeAgent('a1')]);
+    const epoch = new AgentSeedEpoch(sm);
+    emit(sm, 'agent.a1.deleted', { agentId: 'a1' });
+    expect(epoch.deletedChanges).toEqual(['a1']);
+
+    emit(sm, 'agent.a1.created', {
+      ...makeAgent('a1'),
+      agentId: 'a1',
+      restoredAt: '2026-12-03T00:00:00Z',
+    });
+
+    expect(sm.getAgent('a1')?.id).toBe('a1');
+    expect(epoch.changedIds).toContain('a1');
+    expect(epoch.deletedChanges).not.toContain('a1');
+    expect(epoch.sawChanges).toBe(true);
+    epoch.close();
+  });
+
+  it('deletedChanges omits an ID whose live restore has not flushed yet', () => {
+    const sm = newState();
+    sm.seedAgents([makeAgent('a1')]);
+    const epoch = new AgentSeedEpoch(sm);
+    emit(sm, 'agent.a1.deleted', { agentId: 'a1' });
+    expect(epoch.deletedChanges).toEqual(['a1']);
+
+    emitUnflushed(sm, 'agent.a1.created', {
+      ...makeAgent('a1'),
+      agentId: 'a1',
+      restoredAt: '2026-12-03T00:00:00Z',
+    });
+
+    expect(epoch.deletedChanges).not.toContain('a1');
+    epoch.close();
+  });
+
   it('seed leaves out a row tombstoned before the epoch opened without reporting it as dropped', () => {
     const sm = newState();
     sm.seedAgents([makeAgent('a'), makeAgent('c')]);
