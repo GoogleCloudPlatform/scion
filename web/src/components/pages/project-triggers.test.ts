@@ -116,9 +116,9 @@ describe('scion-page-project-triggers', () => {
     expect(triggerList.pendingCreatePreset).toBe('p-1');
 
     const eventList = el.shadowRoot?.querySelector('scion-trigger-event-list') as HTMLElement & {
-      initialSourceKind: string;
+      initialQuery: string;
     };
-    expect(eventList.initialSourceKind).toBe('');
+    expect(eventList.initialQuery).toBe('');
   });
 
   it('passes source query param to scion-trigger-event-list when deep-linking to Events tab', async () => {
@@ -158,9 +158,9 @@ describe('scion-page-project-triggers', () => {
     await el.updateComplete;
 
     const eventList = el.shadowRoot?.querySelector('scion-trigger-event-list') as HTMLElement & {
-      initialSourceKind: string;
+      initialQuery: string;
     };
-    expect(eventList.initialSourceKind).toBe('github');
+    expect(eventList.initialQuery).toBe('source:github');
     expect(
       eventUrls.every((u) => new URL(u, 'http://localhost').searchParams.get('source') === 'github')
     ).toBe(true);
@@ -901,6 +901,146 @@ describe('scion-page-project-triggers', () => {
     expect(reloadedBox.value).toBe('status:failed is:matched');
     expect(
       eventUrls.some((u) => new URL(u, 'http://localhost').searchParams.get('status') === 'failed')
+    ).toBe(true);
+
+    // Reload History tab with ?q=status:failed — History query round-trips (N1)
+    reloaded.remove();
+    fireUrls.length = 0;
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=history&q=status:failed');
+    const reloadedHistory = document.createElement(
+      'scion-page-project-triggers'
+    ) as ScionPageProjectTriggers;
+    document.body.appendChild(reloadedHistory);
+    await vi.waitFor(() => {
+      expect(reloadedHistory.shadowRoot?.querySelector('scion-trigger-fire-list')).toBeTruthy();
+      expect(fireUrls.length).toBeGreaterThan(0);
+    });
+    await reloadedHistory.updateComplete;
+
+    const reloadedFireList = reloadedHistory.shadowRoot?.querySelector(
+      'scion-trigger-fire-list'
+    ) as HTMLElement & { shadowRoot: ShadowRoot | null; updateComplete: Promise<boolean> };
+    await reloadedFireList.updateComplete;
+    const reloadedFireBox = reloadedFireList.shadowRoot?.querySelector(
+      'scion-filter-box'
+    ) as HTMLElement & { value: string };
+    expect(reloadedFireBox.value).toBe('status:failed');
+    expect(
+      fireUrls.some((u) => new URL(u, 'http://localhost').searchParams.get('status') === 'failed')
+    ).toBe(true);
+  });
+
+  it('treats ?source= on Events as a one-shot seed that clears cleanly and survives tab switch (R1)', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=events&source=github');
+
+    const eventUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          eventUrls.push(url);
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-trigger-event-list')).toBeTruthy();
+      expect(eventUrls.length).toBeGreaterThan(0);
+    });
+    await el.updateComplete;
+
+    const eventList = el.shadowRoot?.querySelector('scion-trigger-event-list') as HTMLElement & {
+      shadowRoot: ShadowRoot | null;
+      updateComplete: Promise<boolean>;
+    };
+    await eventList.updateComplete;
+    const eventBox = eventList.shadowRoot?.querySelector('scion-filter-box') as HTMLElement & {
+      value: string;
+      shadowRoot: ShadowRoot | null;
+      updateComplete: Promise<boolean>;
+    };
+    await eventBox.updateComplete;
+    expect(eventBox.value).toBe('source:github');
+
+    // Switching to History and back preserves q=source:github in the URL.
+    const tabGroup = el.shadowRoot?.querySelector('sl-tab-group') as HTMLElement;
+    tabGroup.dispatchEvent(
+      new CustomEvent('sl-tab-show', { detail: { name: 'history' }, bubbles: true })
+    );
+    await el.updateComplete;
+    tabGroup.dispatchEvent(
+      new CustomEvent('sl-tab-show', { detail: { name: 'events' }, bubbles: true })
+    );
+    await el.updateComplete;
+    expect(new URLSearchParams(window.location.search).get('q')).toBe('source:github');
+
+    const commit = async (raw: string): Promise<void> => {
+      const input = eventBox.shadowRoot?.querySelector('input') as HTMLInputElement;
+      input.value = raw;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await eventBox.updateComplete;
+      await eventList.updateComplete;
+      await el.updateComplete;
+    };
+
+    // Commit another query, then clear to ''.
+    await commit('status:failed');
+    expect(new URLSearchParams(window.location.search).get('q')).toBe('status:failed');
+
+    eventUrls.length = 0;
+    await commit('');
+    await vi.waitFor(() => {
+      expect(eventUrls.length).toBeGreaterThan(0);
+    });
+    await eventBox.updateComplete;
+
+    expect(eventBox.value).toBe('');
+    const lastParams = new URL(eventUrls[eventUrls.length - 1], 'http://localhost').searchParams;
+    expect(lastParams.get('source')).toBeNull();
+    const afterClearSearch = new URLSearchParams(window.location.search);
+    expect(afterClearSearch.get('q')).toBeNull();
+    expect(afterClearSearch.get('source')).toBeNull();
+
+    // Reload stays cleared.
+    el.remove();
+    eventUrls.length = 0;
+    const reloaded = document.createElement(
+      'scion-page-project-triggers'
+    ) as ScionPageProjectTriggers;
+    document.body.appendChild(reloaded);
+    await vi.waitFor(() => {
+      expect(reloaded.shadowRoot?.querySelector('scion-trigger-event-list')).toBeTruthy();
+      expect(eventUrls.length).toBeGreaterThan(0);
+    });
+    await reloaded.updateComplete;
+    const reloadedList = reloaded.shadowRoot?.querySelector(
+      'scion-trigger-event-list'
+    ) as HTMLElement & { shadowRoot: ShadowRoot | null; updateComplete: Promise<boolean> };
+    await reloadedList.updateComplete;
+    const reloadedBox = reloadedList.shadowRoot?.querySelector(
+      'scion-filter-box'
+    ) as HTMLElement & { value: string };
+    expect(reloadedBox.value).toBe('');
+    expect(
+      eventUrls.every((u) => new URL(u, 'http://localhost').searchParams.get('source') === null)
     ).toBe(true);
   });
 });

@@ -32,7 +32,7 @@ import { resourceStyles } from '../shared/resource-styles.js';
 import '../shared/filter-box/filter-box.js';
 import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
 import { formatFilterResultCount } from '../shared/filter-box/filter-count.js';
-import { setSingleKeyInQuery, type Query } from '../../shared/filter-query/index.js';
+import { setSingleKeyInQueryWithNotice, type Query } from '../../shared/filter-query/index.js';
 import {
   TRIGGER_FIRES_FILTER_SCHEMA,
   buildFireValueSuggestions,
@@ -91,6 +91,7 @@ export class ScionTriggerFireList extends LitElement {
   // Shared filter-box state
   @state() private filterQueryText = '';
   @state() private filterQuery: Query | null = null;
+  @state() private filterNotice = '';
   @state() private filterCommitSeq = 0;
   private committedServerKey = '';
   private lastFetchNowMs = Date.now();
@@ -278,10 +279,12 @@ export class ScionTriggerFireList extends LitElement {
   }
 
   private handleFilterInput(e: CustomEvent<FilterInputDetail>): void {
+    this.filterNotice = '';
     this.filterQueryText = e.detail.value;
   }
 
   private handleFilterCommit(e: CustomEvent<FilterCommitDetail>): void {
+    this.filterNotice = '';
     this.filterQueryText = e.detail.value;
     this.filterQuery = e.detail.query;
     this.filterCommitSeq++;
@@ -293,18 +296,19 @@ export class ScionTriggerFireList extends LitElement {
   }
 
   private clearEventFilterChip(): void {
-    const nextRaw = setSingleKeyInQuery(
+    const edit = setSingleKeyInQueryWithNotice(
       this.filterQueryText,
       'event',
       '',
       TRIGGER_FIRES_FILTER_SCHEMA
     );
-    this.filterQueryText = nextRaw;
-    this.filterQuery = nextRaw.trim()
-      ? parseValidTriggerQuery(nextRaw, TRIGGER_FIRES_FILTER_SCHEMA)
+    this.filterNotice = edit.notice ?? '';
+    this.filterQueryText = edit.value;
+    this.filterQuery = edit.value.trim()
+      ? parseValidTriggerQuery(edit.value, TRIGGER_FIRES_FILTER_SCHEMA)
       : null;
     this.filterCommitSeq++;
-    this.emitFilterQueryChange(nextRaw);
+    this.emitFilterQueryChange(edit.value);
     const nextServer = extractFireServerParams(this.filterQuery, this.triggers);
     if (nextServer.serverKey !== this.committedServerKey || this.error) {
       void this.loadFires(false);
@@ -312,6 +316,7 @@ export class ScionTriggerFireList extends LitElement {
   }
 
   private clearFilter(): void {
+    this.filterNotice = '';
     this.filterQueryText = '';
     this.filterQuery = null;
     this.filterCommitSeq++;
@@ -652,6 +657,7 @@ export class ScionTriggerFireList extends LitElement {
         <scion-filter-box
           view="trigger_fires"
           .value=${this.filterQueryText}
+          .notice=${this.filterNotice}
           .valueSuggestions=${buildFireValueSuggestions(this.fires, this.triggers)}
           .resultCount=${resultCount}
           .resultCountCommit=${this.filterCommitSeq}
@@ -671,7 +677,7 @@ export class ScionTriggerFireList extends LitElement {
         ? html`
             <div class="active-chips" data-active-filter-chips>
               <span class="filter-chip" data-event-filter-chip=${activeEventId}>
-                <sl-icon name="funnel"></sl-icon>
+                <sl-icon name="funnel" aria-hidden="true"></sl-icon>
                 <span
                   >Event:
                   <code class="mono"

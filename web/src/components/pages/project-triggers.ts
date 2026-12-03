@@ -33,7 +33,10 @@ import { paginateAll } from '../../client/paginate-all.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
 import { navigateTo, pushUrl, replaceSearch, replaceUrl } from '../../client/navigation.js';
 import { setSingleKeyInQuery } from '../../shared/filter-query/index.js';
-import { TRIGGER_FIRES_FILTER_SCHEMA } from '../triggers/trigger-filter.js';
+import {
+  TRIGGER_EVENTS_FILTER_SCHEMA,
+  TRIGGER_FIRES_FILTER_SCHEMA,
+} from '../triggers/trigger-filter.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, triggersEnabled } from '../../utils/feature-flags.js';
@@ -84,7 +87,6 @@ export class ScionPageProjectTriggers extends LitElement {
   @state() private activeTab: TriggersTab = 'endpoints';
   @state() private pendingCreateSource = '';
   @state() private pendingCreatePreset = '';
-  @state() private initialEventSourceKind = '';
   @state() private eventsQuery = '';
   @state() private historyQuery = '';
 
@@ -289,12 +291,11 @@ export class ScionPageProjectTriggers extends LitElement {
       this.pendingCreateSource = source;
       this.pendingCreatePreset = preset;
     } else if (this.activeTab === 'events') {
-      const urlQ = params.get('q');
-      if (urlQ !== null) {
-        this.eventsQuery = urlQ;
-      }
-      this.initialEventSourceKind =
-        params.get('source')?.trim() || params.get('sourceKind')?.trim() || '';
+      const urlQ = params.get('q') ?? '';
+      const src = params.get('source')?.trim() || params.get('sourceKind')?.trim() || '';
+      this.eventsQuery = src
+        ? setSingleKeyInQuery(urlQ, 'source', src, TRIGGER_EVENTS_FILTER_SCHEMA)
+        : urlQ;
     } else if (this.activeTab === 'history') {
       const urlQ = params.get('q') ?? '';
       const eventId = params.get('eventId')?.trim() || '';
@@ -596,7 +597,6 @@ export class ScionPageProjectTriggers extends LitElement {
             <scion-trigger-event-list
               .projectId=${this.projectId}
               .endpoints=${this.endpoints}
-              .initialSourceKind=${this.initialEventSourceKind}
               .initialQuery=${this.eventsQuery}
               @filter-query-change=${(e: CustomEvent<{ value: string }>) => {
                 this.eventsQuery = e.detail.value;

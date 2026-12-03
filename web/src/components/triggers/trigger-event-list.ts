@@ -221,15 +221,22 @@ export class ScionTriggerEventList extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    this.seedInitialFilter();
+    this.seedInitialFilter(true);
     if (this.projectId) {
       void this.loadEvents(false);
     }
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('initialQuery') || changed.has('initialSourceKind')) {
-      this.seedInitialFilter();
+    if (changed.has('initialQuery')) {
+      const prev = changed.get('initialQuery');
+      if (prev !== undefined || this.initialQuery.trim() !== '') {
+        this.applyFilterText(this.initialQuery);
+        return;
+      }
+    }
+    if (changed.has('initialSourceKind') && !this.initialQuery.trim()) {
+      this.seedInitialFilter(true);
     }
   }
 
@@ -251,11 +258,18 @@ export class ScionTriggerEventList extends LitElement {
     }
   }
 
-  private seedInitialFilter(): void {
+  private applyFilterText(raw: string): void {
+    this.filterQueryText = raw;
+    this.filterQuery = raw.trim()
+      ? parseValidTriggerQuery(raw, TRIGGER_EVENTS_FILTER_SCHEMA)
+      : null;
+  }
+
+  private seedInitialFilter(allowSourceSeed: boolean): void {
     const raw =
       this.initialQuery.trim() !== ''
         ? this.initialQuery
-        : this.initialSourceKind.trim() !== ''
+        : allowSourceSeed && this.initialSourceKind.trim() !== ''
           ? setSingleKeyInQuery(
               '',
               'source',
@@ -263,8 +277,7 @@ export class ScionTriggerEventList extends LitElement {
               TRIGGER_EVENTS_FILTER_SCHEMA
             )
           : '';
-    this.filterQueryText = raw;
-    this.filterQuery = raw ? parseValidTriggerQuery(raw, TRIGGER_EVENTS_FILTER_SCHEMA) : null;
+    this.applyFilterText(raw);
   }
 
   private knownSourceKinds(): Set<string> {

@@ -731,9 +731,10 @@ describe('scion-trigger-fire-list', () => {
     expect(initialParams.get('eventId')).toBe(eventUuid);
     expect(initialParams.get('status')).toBe('failed');
 
-    // Removable event chip is rendered from the query
+    // Removable event chip is rendered from the query with decorative aria-hidden icon (N5)
     const chip = el.shadowRoot?.querySelector(`[data-event-filter-chip="${eventUuid}"]`);
     expect(chip).toBeTruthy();
+    expect(chip?.querySelector('sl-icon[name="funnel"]')?.getAttribute('aria-hidden')).toBe('true');
 
     // Clicking the chip clear button removes event: while preserving status:failed and refetches
     fetchedUrls.length = 0;
@@ -781,5 +782,18 @@ describe('scion-trigger-fire-list', () => {
       expect(el.shadowRoot?.querySelectorAll('[data-fire-row]')).toHaveLength(1);
     });
     expect(el.shadowRoot?.querySelector('[data-fire-row="f-1"]')).toBeTruthy();
+
+    // Clearing the event chip when excluded text cannot be represented in pure-text mode surfaces notice (N4)
+    el.initialQuery = `event:${eventUuid} -foo`;
+    await el.updateComplete;
+    await filterBox.updateComplete;
+    const clearChipForNotice = el.shadowRoot?.querySelector(
+      '[data-clear-event-chip]'
+    ) as HTMLButtonElement;
+    expect(clearChipForNotice).toBeTruthy();
+    clearChipForNotice.click();
+    await el.updateComplete;
+    await filterBox.updateComplete;
+    expect((filterBox as unknown as { notice: string }).notice).not.toBe('');
   });
 });

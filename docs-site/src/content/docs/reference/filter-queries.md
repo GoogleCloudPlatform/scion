@@ -21,7 +21,7 @@ Scion list views share a Gmail/GitHub-style `key:value` filter query dialect.
 ### Reserved syntax and limits
 
 - Bare `OR`, `AND`, parentheses `( )`, and comparison prefixes (`>`, `<`, `>=`, `<=`) are reserved and return a syntax error in structured mode.
-- Queries are bounded to 512 bytes, 32 terms, 20 values per key, 200 characters of search text, and 20 distinct reference values across all reference keys (`project`, `broker`, `owner`, `agent`, `conversation`, `by`).
+- Queries are bounded to 512 bytes, 32 terms, 20 values per key, 200 characters of search text, and 20 distinct reference values across all reference keys (`project`, `broker`, `owner`, `agent`, `conversation`, `by`, `rule`, `event`).
 - On syntax or value errors, the web UI keeps the last valid filter applied while displaying the error inline; the Hub API returns `400 invalid_filter_query` with `details.offset` and `details.length` measured in **UTF-8 bytes** into the raw `q` query string.
 
 ## Views
@@ -142,8 +142,8 @@ Text search matches **rule name**, **event ID**, **status**, **exec outcome**, *
 | Key | Kind | Values | Execution | Example | Description |
 | --- | --- | --- | --- | --- | --- |
 | `status` | enum | `fired`, `waiting`, `coalescing`, `deferred`, `firing`, `failed`, `refused`, `skipped`, `expired` | server | `status:failed`, `status:waiting,deferred` | Trigger fire status |
-| `rule` | ref | trigger rule name or UUID | server | `rule:deploy-bot` | Trigger rule name or ID |
-| `event` | ref | trigger event UUID (or prefix on loaded page) | server | `event:00000000-0000-0000-0000-000000000001` | Trigger event ID |
+| `rule` | ref | trigger rule name, full UUID, or 8-character short ID on loaded page | server | `rule:deploy-bot` | Trigger rule name or ID |
+| `event` | ref | trigger event full UUID (or 8-character short ID on loaded page) | server | `event:00000000-0000-0000-0000-000000000001` | Trigger event ID |
 | `source` | string | source kind or source ID (case-insensitive) | client | `source:webhook` | Event source kind or ID (loaded page) |
 | `since` | enum | `1h`, `24h`, `7d` | server | `since:24h` | Started within time window |
 | `dialect` | enum | `cel`, `system_one` | client | `dialect:cel` | Decided match dialect (loaded page) |
