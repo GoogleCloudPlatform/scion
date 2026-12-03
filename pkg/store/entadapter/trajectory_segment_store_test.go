@@ -796,27 +796,51 @@ func TestTrajectorySegmentStore_ReconcileToManifestCAS(t *testing.T) {
 		CommittedAt:      manifestCommitAt,
 	}
 
-	// Wrong expectation (simulating concurrent refresh) loses CAS cleanly.
-	ok, err := cs.ReconcileTrajectorySegmentToManifest(ctx, prep.ID, store.TrajectorySegmentCommitExpectation{
-		ByteEnd:          200,
-		RawSHA256:        prep.RawSHA256,
-		CompressedSize:   80,
-		CompressedSHA256: prep.CompressedSHA256,
-		IncompleteTail:   false, // mismatched
-		SessionID:        "sess-refreshed",
-	}, reconcilePayload)
-	require.NoError(t, err)
-	assert.False(t, ok)
-
-	// Matching expectation succeeds and converges row onto manifest.
-	ok, err = cs.ReconcileTrajectorySegmentToManifest(ctx, prep.ID, store.TrajectorySegmentCommitExpectation{
+	// Each guarded content field must independently reject a mismatched CAS
+	// (simulating a concurrent pending refresh changing only that field) and
+	// leave the row pending with manifest_state="".
+	baseExpect := store.TrajectorySegmentCommitExpectation{
 		ByteEnd:          200,
 		RawSHA256:        prep.RawSHA256,
 		CompressedSize:   80,
 		CompressedSHA256: prep.CompressedSHA256,
 		IncompleteTail:   true,
 		SessionID:        "sess-refreshed",
-	}, reconcilePayload)
+	}
+	artSize := int64(4096)
+	mismatchCases := []struct {
+		name   string
+		mutate func(e *store.TrajectorySegmentCommitExpectation)
+	}{
+		{"byte_end", func(e *store.TrajectorySegmentCommitExpectation) { e.ByteEnd = 201 }},
+		{"raw_sha256", func(e *store.TrajectorySegmentCommitExpectation) { e.RawSHA256 = strings.Repeat("e", 64) }},
+		{"compressed_size", func(e *store.TrajectorySegmentCommitExpectation) { e.CompressedSize = 81 }},
+		{"compressed_sha256", func(e *store.TrajectorySegmentCommitExpectation) { e.CompressedSHA256 = strings.Repeat("f", 64) }},
+		{"incomplete_tail", func(e *store.TrajectorySegmentCommitExpectation) { e.IncompleteTail = false }},
+		{"session_id", func(e *store.TrajectorySegmentCommitExpectation) { e.SessionID = "sess-other" }},
+		{"artifact_size", func(e *store.TrajectorySegmentCommitExpectation) { e.ArtifactSize = &artSize }},
+		{"artifact_sha256", func(e *store.TrajectorySegmentCommitExpectation) { e.ArtifactSHA256 = strings.Repeat("1", 64) }},
+		{"snapshot_method", func(e *store.TrajectorySegmentCommitExpectation) {
+			e.SnapshotMethod = telemetrycontract.TrajectorySnapshotMethodVacuumInto
+		}},
+	}
+	for _, tc := range mismatchCases {
+		t.Run("mismatch_"+tc.name, func(t *testing.T) {
+			exp := baseExpect
+			tc.mutate(&exp)
+			ok, err := cs.ReconcileTrajectorySegmentToManifest(ctx, prep.ID, exp, reconcilePayload)
+			require.NoError(t, err)
+			assert.False(t, ok, "CAS must reject mismatch on %s", tc.name)
+
+			unchanged, err := cs.GetTrajectorySegment(ctx, prep.ID)
+			require.NoError(t, err)
+			assert.Equal(t, telemetrycontract.TrajectorySegmentStatusPending, unchanged.Status)
+			assert.Equal(t, store.TrajectoryManifestStateUnknown, unchanged.ManifestState)
+		})
+	}
+
+	// Matching expectation succeeds and converges row onto manifest.
+	ok, err := cs.ReconcileTrajectorySegmentToManifest(ctx, prep.ID, baseExpect, reconcilePayload)
 	require.NoError(t, err)
 	assert.True(t, ok)
 
