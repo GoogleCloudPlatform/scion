@@ -75,6 +75,7 @@ func TestUsageExportRecordV1_Golden(t *testing.T) {
 				IdentityAmbiguous:    boolPtr(true),
 				SourceOccurrence:     i64Ptr(2),
 				SourceEventID:        strPtr("src-001"),
+				SourceSchemaVersion:  strPtr("2"),
 			},
 			goldenFile: "usage_export_record_v1_full.golden.json",
 		},
@@ -133,8 +134,8 @@ func TestUsageExportRecordV1_Golden(t *testing.T) {
 			if _, hasID := obj["id"]; hasID {
 				t.Fatalf("exported row must not include internal id column")
 			}
-			if len(obj) != 40 {
-				t.Fatalf("expected 40 JSON fields (39 columns + schema_version), got %d", len(obj))
+			if len(obj) != 41 {
+				t.Fatalf("expected 41 JSON fields (40 columns + schema_version), got %d", len(obj))
 			}
 		})
 	}

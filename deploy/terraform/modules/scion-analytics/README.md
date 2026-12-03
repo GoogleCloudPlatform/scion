@@ -171,8 +171,8 @@ phases and read exclusively from the curated tables below.
 ### Rollout order for new `usage_events` columns
 
 When a Hub release adds columns to the exported `usage_events` record (for
-example `input_derivation`, `identity_ambiguous`, `source_occurrence` and
-`source_event_id`), **apply this module's Terraform schema first, then roll out
+example `input_derivation`, `identity_ambiguous`, `source_occurrence`,
+`source_event_id` and `source_schema_version`), **apply this module's Terraform schema first, then roll out
 the Hubs**. The DTS transfer config sets `ignore_unknown_values = "true"`, so a
 Hub that exports a field the raw table does not yet have is not rejected: the
 unknown field is silently dropped from the load. Rows exported during that

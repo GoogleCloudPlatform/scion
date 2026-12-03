@@ -313,10 +313,11 @@ type UsageEvent struct {
 	// Source provenance persisted at ingest. nil means "not recorded" (rows
 	// ingested before these columns existed, legacy conversions); it is never
 	// equivalent to "", false or 0.
-	InputDerivation   *string `json:"inputDerivation,omitempty"`
-	IdentityAmbiguous *bool   `json:"identityAmbiguous,omitempty"`
-	SourceOccurrence  *int64  `json:"sourceOccurrence,omitempty"`
-	SourceEventID     *string `json:"sourceEventId,omitempty"`
+	InputDerivation     *string `json:"inputDerivation,omitempty"`
+	IdentityAmbiguous   *bool   `json:"identityAmbiguous,omitempty"`
+	SourceOccurrence    *int64  `json:"sourceOccurrence,omitempty"`
+	SourceEventID       *string `json:"sourceEventId,omitempty"`
+	SourceSchemaVersion *string `json:"sourceSchemaVersion,omitempty"`
 
 	// Prospective cost resolved at ingest when tokenomics.pricing is enabled
 	// (Tokenomics P9.2a). nil when pricing was disabled at ingest.

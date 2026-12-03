@@ -772,6 +772,7 @@ def make_usage_event(
         "identity_ambiguous": None,
         "source_occurrence": None,
         "source_event_id": None,
+        "source_schema_version": None,
         "_PARTITIONTIME": pt,
     }
 

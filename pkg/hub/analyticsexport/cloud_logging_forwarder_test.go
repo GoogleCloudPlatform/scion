@@ -304,6 +304,9 @@ func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(
 			if failMode == "blocked_c" && eventID == "evt-c" {
 				return telemetryemit.Blocked(telemetryemit.ReasonPermission, errors.New("permission denied"))
 			}
+			if failMode == "circuit_open_c" && eventID == "evt-c" {
+				return telemetryemit.Transient(telemetryemit.ReasonCircuitOpen, errors.New("circuit open"))
+			}
 			return nil
 		},
 	}
@@ -350,7 +353,7 @@ func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(
 	require.NotNil(t, cur1)
 	assert.Equal(t, "evt-b", cur1.EventID, "cursor must stop at last successfully emitted event")
 
-	// 3. Blocked error on evt-c -> stops immediately (1 sink call, not 2), cursor stays at evt-b.
+	// 3. Blocked error on evt-c -> stops immediately (1 sink call, not retried), cursor stays at evt-b.
 	sinkCalls = 0
 	failMode = "blocked_c"
 	rep2 := fwd.RunTick(ctx, cfg)
@@ -360,6 +363,17 @@ func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(
 	require.NoError(t, err)
 	require.NotNil(t, cur2)
 	assert.Equal(t, "evt-b", cur2.EventID)
+
+	// 3b. Circuit-open error on evt-c -> also stops immediately without in-tick retry, cursor stays at evt-b.
+	sinkCalls = 0
+	failMode = "circuit_open_c"
+	rep2b := fwd.RunTick(ctx, cfg)
+	require.Error(t, rep2b.Err)
+	assert.Equal(t, 1, sinkCalls, "circuit_open must stop tick immediately without in-tick retry")
+	cur2b, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur2b)
+	assert.Equal(t, "evt-b", cur2b.EventID)
 
 	// 4. Sink recovers -> evt-c and evt-d are delivered without loss.
 	failMode = ""
@@ -376,6 +390,7 @@ func TestCloudLoggingUsageForwarder_TransientAndBlockedFailuresRetryWithoutLoss(
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(ctx, &rm))
 	assert.Equal(t, int64(2), sumCounterValue(rm, MetricCloudLoggingFailuresTotal, map[string]string{"class": "transient", "reason": "unavailable"}))
+	assert.Equal(t, int64(1), sumCounterValue(rm, MetricCloudLoggingFailuresTotal, map[string]string{"class": "transient", "reason": telemetryemit.ReasonCircuitOpen}))
 	assert.Equal(t, int64(1), sumCounterValue(rm, MetricCloudLoggingFailuresTotal, map[string]string{"class": "blocked", "reason": "permission"}))
 }
 
@@ -423,7 +438,9 @@ func TestCloudLoggingUsageForwarder_PermanentFailureAndSizeCap(t *testing.T) {
 	assert.Equal(t, int64(2), rep.Forwarded)
 	assert.Equal(t, int64(2), rep.PermanentFailures)
 	assert.Equal(t, int64(2), rep.Trimmed)
-	assert.Equal(t, []string{"evt-ok-1", "evt-ok-2"}, sink.snapshotIDs())
+	// DefaultCloudLoggingForwarderConfig emits concurrently within a batch;
+	// cursor ordering is checked below.
+	assert.ElementsMatch(t, []string{"evt-ok-1", "evt-ok-2"}, sink.snapshotIDs())
 
 	cur, err := fwd.UsageExportCursor(ctx)
 	require.NoError(t, err)
@@ -548,14 +565,16 @@ func TestCloudLoggingUsageForwarder_ForwardsStoredProvenanceAndMarksLegacyRows(t
 	boolp := func(b bool) *bool { return &b }
 	i64 := func(v int64) *int64 { return &v }
 
-	// Codex-style: input derived from an inclusive count.
+	// Codex-style: input derived from an inclusive count, with producer source_schema_version.
 	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-a-derived", rcv, rcv, 1, func(ev *store.UsageEvent) {
 		ev.InputDerivation = str(telemetrycontract.InputDerivationDerived)
 		ev.IdentityAmbiguous = boolp(false)
 		ev.SourceOccurrence = i64(1)
 		ev.SourceEventID = str("rid1:evt-a-derived")
+		ev.SourceSchemaVersion = str("codex-2")
 	})
-	// Composite identity, second occurrence, ambiguous.
+	// Composite identity, second occurrence, ambiguous; stored provenance without
+	// persisted source_schema_version (transitional row) falls back to "1".
 	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-b-composite", rcv, rcv, 2, func(ev *store.UsageEvent) {
 		ev.SourceIdentity = telemetrycontract.SourceIdentityComposite
 		ev.NativeRequestID = nil
@@ -592,13 +611,13 @@ func TestCloudLoggingUsageForwarder_ForwardsStoredProvenanceAndMarksLegacyRows(t
 	assert.Equal(t, telemetrycontract.InputDerivationDerived, d.InputDerivation)
 	assert.False(t, d.IdentityAmbiguous)
 	assert.Equal(t, int64(1), d.SourceOccurrence)
-	assert.Equal(t, "1", d.SourceSchemaVersion)
+	assert.Equal(t, "codex-2", d.SourceSchemaVersion)
 
 	c := got["evt-b-composite"]
 	assert.True(t, c.IdentityAmbiguous)
 	assert.Equal(t, int64(2), c.SourceOccurrence)
 	assert.Equal(t, "cmp1:abc", c.SourceEventID)
-	assert.Equal(t, "1", c.SourceSchemaVersion)
+	assert.Equal(t, "1", c.SourceSchemaVersion, "transitional row with stored provenance but NULL source_schema_version falls back to \"1\"")
 
 	l := got["evt-c-legacy"]
 	assert.Equal(t, SourceSchemaVersionHubSynthesized, l.SourceSchemaVersion)
@@ -891,4 +910,123 @@ func TestCloudLoggingUsageForwarder_SameEventIDDifferentHub(t *testing.T) {
 	require.NotNil(t, cur2)
 	assert.Equal(t, "evt-shared-clfwd", cur2.EventID)
 	assert.Equal(t, "hub-2", cur2.HubID)
+}
+
+// A non-blocked transient sink error is retried within the tick budget rather
+// than ending the tick; blocked errors still stop immediately without retry.
+func TestCloudLoggingUsageForwarder_RetriesTransientSinkErrorWithinTick(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	rcv := now.Add(-10 * time.Minute)
+	for i := 0; i < 6; i++ {
+		seedForwarderUsageEvent(t, cs, projectID, agentID, runID, fmt.Sprintf("evt-r-%02d", i), rcv, rcv.Add(time.Duration(i)*time.Millisecond), int64(i+1), nil)
+	}
+
+	var mu sync.Mutex
+	attempts := map[string]int{}
+	sink := &fakeCloudLoggingSink{
+		emitFn: func(_ context.Context, eventID string, _ []byte) error {
+			mu.Lock()
+			attempts[eventID]++
+			n := attempts[eventID]
+			mu.Unlock()
+			// Fail evt-r-01 once and evt-r-04 twice transiently before succeeding.
+			if eventID == "evt-r-01" && n == 1 {
+				return telemetryemit.Transient("unavailable", errors.New("hiccup 1"))
+			}
+			if eventID == "evt-r-04" && n <= 2 {
+				return telemetryemit.Transient("resource_exhausted", errors.New("hiccup 2"))
+			}
+			return nil
+		},
+	}
+
+	reader := sdkmetric.NewManualReader()
+	metrics, err := NewCloudLoggingForwarderMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test"))
+	require.NoError(t, err)
+
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return now, nil }),
+		WithForwarderMetrics(metrics),
+	)
+	require.NoError(t, err)
+
+	cfg := CloudLoggingForwarderConfig{
+		BatchSize:         3, // 2 batches so we also verify the tick continues to batch 2
+		MaxBatchesPerTick: 5,
+		LagWindow:         2 * time.Minute,
+		MaxBacklogAge:     72 * time.Hour,
+		MaxBacklogRows:    100_000,
+		MaxTickDuration:   5 * time.Second,
+		EmitConcurrency:   3,
+	}
+
+	rep := fwd.RunTick(ctx, cfg)
+	require.NoError(t, rep.Err, "recoverable transient errors must not fail or end the tick")
+	assert.Equal(t, int64(6), rep.Forwarded, "all 6 rows across both batches must forward in one tick")
+
+	cur, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur)
+	assert.Equal(t, "evt-r-05", cur.EventID)
+
+	mu.Lock()
+	assert.Equal(t, 2, attempts["evt-r-01"])
+	assert.Equal(t, 3, attempts["evt-r-04"])
+	mu.Unlock()
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+	assert.Equal(t, int64(6), sumCounterValue(rm, MetricCloudLoggingForwardedTotal, nil))
+	assert.Equal(t, int64(0), sumCounterValue(rm, MetricCloudLoggingFailuresTotal, map[string]string{"class": "transient"}),
+		"rows that recover on in-tick retry must not increment failures_total")
+}
+
+// Retries for transient sink errors must stay within MaxTickDuration rather
+// than blocking past the tick budget. Uses a 1s backoff (at the backoff cap)
+// against a 200ms tick and bounds wall time well below 1s so a backoff sleep
+// that ignores ctx cancellation fails the test.
+func TestCloudLoggingUsageForwarder_TransientRetryRespectsTickBudget(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+	primeForwarderCursor(t, cs, time.Hour)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	rcv := now.Add(-10 * time.Minute)
+	seedForwarderUsageEvent(t, cs, projectID, agentID, runID, "evt-budget-retry", rcv, rcv, 1, nil)
+
+	var calls atomic.Int64
+	sink := &fakeCloudLoggingSink{
+		emitFn: func(_ context.Context, _ string, _ []byte) error {
+			calls.Add(1)
+			return telemetryemit.Transient("unavailable", errors.New("still down"))
+		},
+	}
+
+	fwd, err := NewCloudLoggingUsageForwarder("hub-clfwd-1", cs, sink,
+		WithForwarderClock(func(context.Context) (time.Time, error) { return now, nil }),
+	)
+	require.NoError(t, err)
+
+	cfg := CloudLoggingForwarderConfig{
+		BatchSize:         10,
+		MaxBatchesPerTick: 1,
+		LagWindow:         2 * time.Minute,
+		MaxTickDuration:   200 * time.Millisecond,
+		EmitConcurrency:   1,
+		EmitMaxRetries:    10,
+		EmitRetryBackoff:  1 * time.Second,
+	}
+
+	start := time.Now()
+	rep := fwd.RunTick(ctx, cfg)
+	wall := time.Since(start)
+
+	require.Error(t, rep.Err)
+	assert.Equal(t, int64(0), rep.Forwarded)
+	assert.Equal(t, int64(1), calls.Load(), "tick budget should expire during the first backoff sleep")
+	assert.Less(t, wall, 850*time.Millisecond, "retry backoff must abort when MaxTickDuration expires, got %s", wall)
 }

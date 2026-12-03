@@ -599,7 +599,7 @@ func buildUsageEventsInsertSQL(dialectName string, rowCount int) string {
 	?, %s, ?, ?,
 	?, ?, ?, ?, ?,
 	?, %s, ?,
-	?, ?, ?, ?,
+	?, ?, ?, ?, ?,
 	?, ?, ?, ?
 )`, jsonbParam, jsonbParam)
 
@@ -613,7 +613,7 @@ INSERT INTO usage_events (
 	token_status, malformed_fields, reported_cost_micros, reported_cost_currency,
 	reported_cost_source, event_ts, received_at, producer_epoch, producer_seq,
 	anomalous, charged_group_ids, relocated_from_hub_id,
-	input_derivation, identity_ambiguous, source_occurrence, source_event_id,
+	input_derivation, identity_ambiguous, source_occurrence, source_event_id, source_schema_version,
 	cost_usd_nanos, cost_source, cost_unpriced_reason, pricing_revision
 ) VALUES `)
 	for i := 0; i < rowCount; i++ {
@@ -691,6 +691,7 @@ func appendUsageEventInsertArgs(dst []any, ev *store.UsageEvent) ([]any, error) 
 		nullableBoolArg(ev.IdentityAmbiguous),
 		nullableInt64Arg(ev.SourceOccurrence),
 		nullableStringArg(ev.SourceEventID),
+		nullableStringArg(ev.SourceSchemaVersion),
 		nullableInt64Arg(ev.CostUSDNanos),
 		nullableStringArg(ev.CostSource),
 		nullableStringArg(ev.CostUnpricedReason),
@@ -700,7 +701,7 @@ func appendUsageEventInsertArgs(dst []any, ev *store.UsageEvent) ([]any, error) 
 
 func insertUsageEventsBatchReturning(ctx context.Context, drv dialect.Driver, dialectName string, events []*store.UsageEvent) (map[usageEventKey]struct{}, error) {
 	insertSQL := buildUsageEventsInsertSQL(dialectName, len(events))
-	args := make([]any, 0, len(events)*44)
+	args := make([]any, 0, len(events)*45)
 	var err error
 	for _, ev := range events {
 		args, err = appendUsageEventInsertArgs(args, ev)
@@ -732,7 +733,7 @@ func insertUsageEventsBatchReturning(ctx context.Context, drv dialect.Driver, di
 }
 
 func insertUsageEventReturning(ctx context.Context, drv dialect.Driver, insertSQL string, ev *store.UsageEvent) (bool, error) {
-	args, err := appendUsageEventInsertArgs(make([]any, 0, 44), ev)
+	args, err := appendUsageEventInsertArgs(make([]any, 0, 45), ev)
 	if err != nil {
 		return false, err
 	}

@@ -1755,6 +1755,7 @@ func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
 	derived.IdentityAmbiguous = boolp(false)
 	derived.SourceOccurrence = i64p(1)
 	derived.SourceEventID = str("src-derived")
+	derived.SourceSchemaVersion = str("2")
 	// Composite identity, second occurrence, ambiguous.
 	amb := makeStoreUsageEvent("hub-test", "evt-amb", runID, projectID, agentID, nil, 2, ts.Add(time.Second), 10, 5, 0, 0)
 	amb.SourceIdentity = telemetrycontract.SourceIdentityComposite
@@ -1762,7 +1763,8 @@ func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
 	amb.IdentityAmbiguous = boolp(true)
 	amb.SourceOccurrence = i64p(2)
 	amb.SourceEventID = str("")
-	// Pre-provenance row: all four stay NULL.
+	amb.SourceSchemaVersion = str("codex-3")
+	// Pre-provenance row: all five stay NULL.
 	legacy := makeStoreUsageEvent("hub-test", "evt-legacy", runID, projectID, agentID, nil, 3, ts.Add(2*time.Second), 1, 1, 0, 0)
 
 	res, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
@@ -1778,6 +1780,7 @@ func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
 	dup.IdentityAmbiguous = boolp(true)
 	dup.SourceOccurrence = i64p(9)
 	dup.SourceEventID = str("other")
+	dup.SourceSchemaVersion = str("99")
 	res, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{AgentID: agentID, Events: []*store.UsageEvent{dup}})
 	require.NoError(t, err)
 	require.Equal(t, 1, res.Duplicates)
@@ -1799,6 +1802,8 @@ func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
 	assert.Equal(t, int64(1), *d.SourceOccurrence)
 	require.NotNil(t, d.SourceEventID)
 	assert.Equal(t, "src-derived", *d.SourceEventID)
+	require.NotNil(t, d.SourceSchemaVersion)
+	assert.Equal(t, "2", *d.SourceSchemaVersion)
 
 	a := got["evt-amb"]
 	require.NotNil(t, a.IdentityAmbiguous)
@@ -1807,10 +1812,13 @@ func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
 	assert.Equal(t, int64(2), *a.SourceOccurrence)
 	require.NotNil(t, a.InputDerivation)
 	assert.Equal(t, "", *a.InputDerivation)
+	require.NotNil(t, a.SourceSchemaVersion)
+	assert.Equal(t, "codex-3", *a.SourceSchemaVersion)
 
 	l := got["evt-legacy"]
 	assert.Nil(t, l.InputDerivation)
 	assert.Nil(t, l.IdentityAmbiguous)
 	assert.Nil(t, l.SourceOccurrence)
 	assert.Nil(t, l.SourceEventID)
+	assert.Nil(t, l.SourceSchemaVersion)
 }

@@ -241,6 +241,11 @@ func SourceEventID(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldSourceEventID, v))
 }
 
+// SourceSchemaVersion applies equality check predicate on the "source_schema_version" field. It's identical to SourceSchemaVersionEQ.
+func SourceSchemaVersion(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldSourceSchemaVersion, v))
+}
+
 // CostUsdNanos applies equality check predicate on the "cost_usd_nanos" field. It's identical to CostUsdNanosEQ.
 func CostUsdNanos(v int64) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldCostUsdNanos, v))
@@ -2484,6 +2489,81 @@ func SourceEventIDEqualFold(v string) predicate.UsageEvent {
 // SourceEventIDContainsFold applies the ContainsFold predicate on the "source_event_id" field.
 func SourceEventIDContainsFold(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldContainsFold(FieldSourceEventID, v))
+}
+
+// SourceSchemaVersionEQ applies the EQ predicate on the "source_schema_version" field.
+func SourceSchemaVersionEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionNEQ applies the NEQ predicate on the "source_schema_version" field.
+func SourceSchemaVersionNEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionIn applies the In predicate on the "source_schema_version" field.
+func SourceSchemaVersionIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldSourceSchemaVersion, vs...))
+}
+
+// SourceSchemaVersionNotIn applies the NotIn predicate on the "source_schema_version" field.
+func SourceSchemaVersionNotIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldSourceSchemaVersion, vs...))
+}
+
+// SourceSchemaVersionGT applies the GT predicate on the "source_schema_version" field.
+func SourceSchemaVersionGT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionGTE applies the GTE predicate on the "source_schema_version" field.
+func SourceSchemaVersionGTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionLT applies the LT predicate on the "source_schema_version" field.
+func SourceSchemaVersionLT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionLTE applies the LTE predicate on the "source_schema_version" field.
+func SourceSchemaVersionLTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionContains applies the Contains predicate on the "source_schema_version" field.
+func SourceSchemaVersionContains(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContains(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionHasPrefix applies the HasPrefix predicate on the "source_schema_version" field.
+func SourceSchemaVersionHasPrefix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasPrefix(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionHasSuffix applies the HasSuffix predicate on the "source_schema_version" field.
+func SourceSchemaVersionHasSuffix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasSuffix(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionIsNil applies the IsNil predicate on the "source_schema_version" field.
+func SourceSchemaVersionIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldSourceSchemaVersion))
+}
+
+// SourceSchemaVersionNotNil applies the NotNil predicate on the "source_schema_version" field.
+func SourceSchemaVersionNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldSourceSchemaVersion))
+}
+
+// SourceSchemaVersionEqualFold applies the EqualFold predicate on the "source_schema_version" field.
+func SourceSchemaVersionEqualFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEqualFold(FieldSourceSchemaVersion, v))
+}
+
+// SourceSchemaVersionContainsFold applies the ContainsFold predicate on the "source_schema_version" field.
+func SourceSchemaVersionContainsFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContainsFold(FieldSourceSchemaVersion, v))
 }
 
 // CostUsdNanosEQ applies the EQ predicate on the "cost_usd_nanos" field.

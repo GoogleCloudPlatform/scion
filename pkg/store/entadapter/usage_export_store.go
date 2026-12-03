@@ -187,6 +187,7 @@ func entUsageEventToStore(row *ent.UsageEvent) *store.UsageEvent {
 		IdentityAmbiguous:    row.IdentityAmbiguous,
 		SourceOccurrence:     row.SourceOccurrence,
 		SourceEventID:        row.SourceEventID,
+		SourceSchemaVersion:  row.SourceSchemaVersion,
 		CostUSDNanos:         row.CostUsdNanos,
 		CostSource:           row.CostSource,
 		CostUnpricedReason:   row.CostUnpricedReason,

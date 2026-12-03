@@ -98,6 +98,8 @@ type UsageEvent struct {
 	SourceOccurrence *int64 `json:"source_occurrence,omitempty"`
 	// SourceEventID holds the value of the "source_event_id" field.
 	SourceEventID *string `json:"source_event_id,omitempty"`
+	// SourceSchemaVersion holds the value of the "source_schema_version" field.
+	SourceSchemaVersion *string `json:"source_schema_version,omitempty"`
 	// CostUsdNanos holds the value of the "cost_usd_nanos" field.
 	CostUsdNanos *int64 `json:"cost_usd_nanos,omitempty"`
 	// CostSource holds the value of the "cost_source" field.
@@ -143,7 +145,7 @@ func (*UsageEvent) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq, usageevent.FieldSourceOccurrence, usageevent.FieldCostUsdNanos, usageevent.FieldPricingRevision:
 			values[i] = new(sql.NullInt64)
-		case usageevent.FieldHubID, usageevent.FieldEventID, usageevent.FieldRunID, usageevent.FieldProjectID, usageevent.FieldAgentID, usageevent.FieldBillingUserID, usageevent.FieldBrokerID, usageevent.FieldHarness, usageevent.FieldModel, usageevent.FieldModelSource, usageevent.FieldUsageSource, usageevent.FieldSourceKind, usageevent.FieldSourceIdentity, usageevent.FieldNativeRequestID, usageevent.FieldSessionIDHash, usageevent.FieldStatus, usageevent.FieldTokenStatus, usageevent.FieldReportedCostCurrency, usageevent.FieldReportedCostSource, usageevent.FieldProducerEpoch, usageevent.FieldRelocatedFromHubID, usageevent.FieldInputDerivation, usageevent.FieldSourceEventID, usageevent.FieldCostSource, usageevent.FieldCostUnpricedReason:
+		case usageevent.FieldHubID, usageevent.FieldEventID, usageevent.FieldRunID, usageevent.FieldProjectID, usageevent.FieldAgentID, usageevent.FieldBillingUserID, usageevent.FieldBrokerID, usageevent.FieldHarness, usageevent.FieldModel, usageevent.FieldModelSource, usageevent.FieldUsageSource, usageevent.FieldSourceKind, usageevent.FieldSourceIdentity, usageevent.FieldNativeRequestID, usageevent.FieldSessionIDHash, usageevent.FieldStatus, usageevent.FieldTokenStatus, usageevent.FieldReportedCostCurrency, usageevent.FieldReportedCostSource, usageevent.FieldProducerEpoch, usageevent.FieldRelocatedFromHubID, usageevent.FieldInputDerivation, usageevent.FieldSourceEventID, usageevent.FieldSourceSchemaVersion, usageevent.FieldCostSource, usageevent.FieldCostUnpricedReason:
 			values[i] = new(sql.NullString)
 		case usageevent.FieldEventTs, usageevent.FieldReceivedAt:
 			values[i] = new(sql.NullTime)
@@ -425,6 +427,13 @@ func (_m *UsageEvent) assignValues(columns []string, values []any) error {
 				_m.SourceEventID = new(string)
 				*_m.SourceEventID = value.String
 			}
+		case usageevent.FieldSourceSchemaVersion:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field source_schema_version", values[i])
+			} else if value.Valid {
+				_m.SourceSchemaVersion = new(string)
+				*_m.SourceSchemaVersion = value.String
+			}
 		case usageevent.FieldCostUsdNanos:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
 				return fmt.Errorf("unexpected type %T for field cost_usd_nanos", values[i])
@@ -642,6 +651,11 @@ func (_m *UsageEvent) String() string {
 	builder.WriteString(", ")
 	if v := _m.SourceEventID; v != nil {
 		builder.WriteString("source_event_id=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.SourceSchemaVersion; v != nil {
+		builder.WriteString("source_schema_version=")
 		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")
