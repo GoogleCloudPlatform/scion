@@ -134,28 +134,36 @@ func usagePricingPickModels(t *testing.T) (untieredModel, tieredModel string) {
 func usagePricingPtrI64(v int64) *int64 { return &v }
 
 func usagePricingWireEvent(hubID, agentID, projectID, runID, eventID, model string, seq int64, ts time.Time, calls, in, out int64) telemetrycontract.UsageEvent {
+	env := telemetrycontract.NewEnvelope(
+		telemetrycontract.EventTypeUsage,
+		eventID,
+		"sciontool/agent/"+agentID,
+		ts,
+		ts,
+	)
+	env.HubID = hubID
+	env.ProjectID = projectID
+	env.AgentID = agentID
 	return telemetrycontract.UsageEvent{
-		SchemaVersion:  telemetrycontract.UsageEventSchemaVersion,
-		EventID:        eventID,
-		HubID:          hubID,
-		RunID:          runID,
-		ProjectID:      projectID,
-		AgentID:        agentID,
-		Harness:        "claude",
-		Model:          model,
-		ModelSource:    telemetrycontract.ModelSourceEvent,
-		UsageSource:    store.UsageSourceNative,
-		SourceKind:     "claude.api_request",
-		SourceIdentity: telemetrycontract.SourceIdentityRequestID,
-		SourceEventID:  eventID,
-		Status:         telemetrycontract.StatusSuccess,
-		Calls:          calls,
-		Input:          usagePricingPtrI64(in),
-		Output:         usagePricingPtrI64(out),
-		TokenStatus:    telemetrycontract.TokenStatusReported,
-		EventTS:        telemetrycontract.FormatTS(ts),
-		ProducerEpoch:  "ep-pricing",
-		ProducerSeq:    seq,
+		Envelope:            env,
+		RunID:               runID,
+		Harness:             "claude",
+		Model:               model,
+		ModelSource:         telemetrycontract.ModelSourceEvent,
+		UsageSource:         store.UsageSourceNative,
+		SourceKind:          "claude.api_request",
+		SourceSchemaVersion: "1",
+		SourceIdentity:      telemetrycontract.SourceIdentityRequestID,
+		SourceEventID:       "rid1:" + eventID,
+		SourceOccurrence:    1,
+		Status:              telemetrycontract.StatusSuccess,
+		Calls:               calls,
+		Input:               usagePricingPtrI64(in),
+		Output:              usagePricingPtrI64(out),
+		InputDerivation:     telemetrycontract.InputDerivationReported,
+		TokenStatus:         telemetrycontract.TokenStatusReported,
+		ProducerEpoch:       "ep-pricing",
+		ProducerSeq:         seq,
 	}
 }
 
@@ -255,7 +263,8 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 		Priority:      pricing.PriorityOverride,
 		CreatedBy:     owner.ID,
 	}
-	require.NoError(t, s.CreatePricingOverride(ctx, ov))
+	createdOv, err := s.CreatePricingOverride(ctx, ov)
+	require.NoError(t, err)
 	_, _, err = srv.PricingProvider().Refresh(ctx)
 	require.NoError(t, err)
 
@@ -272,11 +281,12 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 	wantOv1Nanos := int64(2_000_000_000)
 
 	// Edit override to $100/$200 per 1M (10x) — prospective only!
-	ovFetched, err := s.GetPricingOverride(ctx, ov.ID)
+	ovFetched, err := s.GetPricingOverride(ctx, createdOv.ID)
 	require.NoError(t, err)
 	ovFetched.InputPer1M = "100"
 	ovFetched.OutputPer1M = "200"
-	require.NoError(t, s.UpdatePricingOverride(ctx, ovFetched, ovFetched.UpdatedAt))
+	_, err = s.UpdatePricingOverrideIfMatch(ctx, ovFetched, ovFetched.UpdatedAt)
+	require.NoError(t, err)
 	_, _, err = srv.PricingProvider().Refresh(ctx)
 	require.NoError(t, err)
 
@@ -303,9 +313,9 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 	assert.Equal(t, pricing.NanosToMicros(wantOv1Nanos+wantOv2Nanos), *agProspResp.CostUSDMicros)
 
 	// Clean up override before next cases.
-	ovLatest, err := s.GetPricingOverride(ctx, ov.ID)
+	ovLatest, err := s.GetPricingOverride(ctx, createdOv.ID)
 	require.NoError(t, err)
-	require.NoError(t, s.DeletePricingOverride(ctx, ov.ID, ovLatest.UpdatedAt))
+	require.NoError(t, s.DeletePricingOverrideIfMatch(ctx, createdOv.ID, ovLatest.UpdatedAt))
 	_, _, err = srv.PricingProvider().Refresh(ctx)
 	require.NoError(t, err)
 
@@ -378,7 +388,8 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 		Priority:      pricing.PriorityOverride,
 		CreatedBy:     owner.ID,
 	}
-	require.NoError(t, s.CreatePricingOverride(ctx, badOv))
+	_, err = s.CreatePricingOverride(ctx, badOv)
+	require.NoError(t, err)
 	_, _, refreshErr := srv.PricingProvider().Refresh(ctx)
 	require.ErrorIs(t, refreshErr, hubpricing.ErrConfigInvalid)
 
@@ -400,10 +411,20 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 	assert.Equal(t, int64(1500), agBadResp.CostUnpricedTokens)
 
 	// --- Case 7: Scoped read APIs all-or-nothing across grains (incl. groupBy without model) ---
+	// Establish hourly coverage start at the current UTC hour so groupBy=hour is allowed.
+	hourStart := now.UTC().Truncate(time.Hour)
+	markerPayload, err := json.Marshal(map[string]string{"started_at": hourStart.Format(time.RFC3339)})
+	require.NoError(t, err)
+	_, err = s.UpsertHubSetting(ctx, store.UsageRollupHourlyCoverageSection, markerPayload, "test", -1, "seeded")
+	require.NoError(t, err)
+
 	// Project has agCatalog (pure priced), agProsp (pure priced), agUnp (unpriced), agOff (unmetered), agBad (unpriced).
 	// So project totals are mixed: cost_usd_micros == null, subtotal > 0, unpriced_events > 0.
 	for _, groupBy := range []string{"agent", "model", "day", "hour"} {
 		path := "/api/v1/projects/" + proj.ID + "/usage?groupBy=" + groupBy
+		if groupBy == "hour" {
+			path += "&since=" + hourStart.Format(time.RFC3339)
+		}
 		recScope := usagePricingUserGET(t, srv, path, owner)
 		require.Equal(t, http.StatusOK, recScope.Code, "groupBy=%s: %s", groupBy, recScope.Body.String())
 
