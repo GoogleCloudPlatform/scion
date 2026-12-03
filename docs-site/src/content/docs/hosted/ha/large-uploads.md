@@ -24,7 +24,7 @@ While `hub.large_uploads` is off, all `.../uploads` routes answer `404` (`experi
 
 ## Raising per-file limits for 1 GiB
 
-Enabling `hub.large_uploads` does not automatically raise per-file size caps. Raise the target limits under **Admin → Server Config** (or `PUT /api/v1/admin/server-config`) to the size you want:
+Enabling `hub.large_uploads` does not automatically raise per-file size caps. Raise the target limits under **Admin → Server Config → Data & Storage** (or `PUT /api/v1/admin/server-config`) to the size you want:
 
 ### Workspace and shared-directory files
 
@@ -84,7 +84,7 @@ Every non-final chunk (`offset + contentLength < declaredSize`) must be at least
 ## Mixed-version rollout note
 
 :::caution[Upgrade all replicas before saving new `uploads.*` keys]
-Do **not** save any of the new chunking or quota keys (`chunk_bytes`, `session_idle_ttl`, `session_max_lifetime`, `max_sessions_per_user`, `max_pending_bytes_per_user`, `max_pending_bytes_hub`) in **Admin → Server Config** or `PUT /api/v1/admin/server-config` until **every** Hub replica is running a release that supports them. Older replicas reject unknown fields when decoding the `uploads` operational settings document.
+Do **not** save any of the new chunking or quota keys (`chunk_bytes`, `session_idle_ttl`, `session_max_lifetime`, `max_sessions_per_user`, `max_pending_bytes_per_user`, `max_pending_bytes_hub`) in **Admin → Server Config → Data & Storage** or `PUT /api/v1/admin/server-config` until **every** Hub replica is running a release that supports them. Older replicas reject unknown fields when decoding the `uploads` operational settings document.
 :::
 
 During a rolling update while some replicas do not yet serve the `.../uploads` routes, an older replica returns `404`; the Web UI retries `404` responses on active chunk/status requests for up to 60 seconds so in-flight uploads can ride out the rollout once all replicas are updated.
