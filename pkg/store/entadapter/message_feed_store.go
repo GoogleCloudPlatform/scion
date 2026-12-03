@@ -82,6 +82,9 @@ func (s *MessageStore) MessageConversationSeq(ctx context.Context, conversationI
 // ListConversationFeed returns messages in a conversation with
 // conversation_seq in (q.AfterSeq, head], ordered ascending by
 // conversation_seq, filtered in SQL according to q.Filter (ptone/scion#8136).
+// Reaction-notice dispatch rows and mention/default-agent fan-out copies
+// (fanout_copy=true, ptone/scion#10839) are excluded; sole-copy TypeMention
+// rows (fanout_copy=false) stay visible.
 func (s *MessageStore) ListConversationFeed(ctx context.Context, q store.ConversationFeedQuery) (store.ConversationFeedPage, error) {
 	cid, err := parseGetID(q.ConversationID)
 	if err != nil {
@@ -146,6 +149,11 @@ func (s *MessageStore) ListConversationFeed(ctx context.Context, q store.Convers
 			message.ConversationSeqGT(q.AfterSeq),
 			message.ConversationSeqLTE(head),
 			message.TypeNEQ(messages.TypeReactionNotice),
+			// Exclude per-recipient fan-out copies stamped fanout_copy=true
+			// (proven duplicates of a visible primary in the same conversation),
+			// keeping sole-copy TypeMention rows (fanout_copy=false) visible
+			// (ptone/scion#8303, ptone/scion#10839).
+			message.FanoutCopyEQ(false),
 		)
 
 	switch filter {

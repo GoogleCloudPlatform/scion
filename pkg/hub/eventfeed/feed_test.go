@@ -132,6 +132,9 @@ func (s *fakeStore) ListConversationFeed(_ context.Context, q store.Conversation
 		if m.ConversationSeq <= q.AfterSeq || m.ConversationSeq > head {
 			continue
 		}
+		if m.FanoutCopy {
+			continue
+		}
 		isSelf := q.PrincipalKind != "" && q.PrincipalID != "" &&
 			m.SenderID == q.PrincipalID && strings.HasPrefix(m.Sender, q.PrincipalKind+":")
 		switch q.Filter {
