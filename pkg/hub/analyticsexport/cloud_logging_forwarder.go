@@ -39,9 +39,19 @@ const (
 	// DefaultCLForwarderEmitConcurrency bounds in-flight Cloud Logging writes
 	// within one batch.
 	DefaultCLForwarderEmitConcurrency = 32
-	DefaultCLForwarderLagWindow       = DefaultLagWindow
-	DefaultCLForwarderMaxBacklogAge   = 72 * time.Hour
-	DefaultCLForwarderMaxBacklogRows  = 100_000
+	// DefaultCLForwarderEmitMaxRetries is the maximum number of in-tick retries
+	// for a non-blocked transient sink error on one row (beyond the initial
+	// attempt), always bounded by MaxTickDuration.
+	DefaultCLForwarderEmitMaxRetries = 3
+	// DefaultCLForwarderEmitRetryBackoff is the initial exponential backoff
+	// before retrying a non-blocked transient sink error within a tick.
+	DefaultCLForwarderEmitRetryBackoff = 100 * time.Millisecond
+	// DefaultCLForwarderEmitRetryMaxBackoff caps the per-attempt exponential
+	// backoff within a tick.
+	DefaultCLForwarderEmitRetryMaxBackoff = 1 * time.Second
+	DefaultCLForwarderLagWindow           = DefaultLagWindow
+	DefaultCLForwarderMaxBacklogAge       = 72 * time.Hour
+	DefaultCLForwarderMaxBacklogRows      = 100_000
 )
 
 // CloudLoggingForwarderStore is the store subset needed by
@@ -76,6 +86,16 @@ type CloudLoggingForwarderConfig struct {
 	// written or permanently skipped, so concurrency never opens a gap. Zero
 	// means DefaultCLForwarderEmitConcurrency; 1 forwards strictly in order.
 	EmitConcurrency int
+	// EmitMaxRetries is the maximum number of in-tick retries for a non-blocked
+	// transient sink error on one row (beyond the initial attempt), always
+	// bounded by MaxTickDuration. Zero uses DefaultCLForwarderEmitMaxRetries;
+	// a negative value disables in-tick retries.
+	EmitMaxRetries int
+	// EmitRetryBackoff is the initial exponential backoff before retrying a
+	// non-blocked transient sink error within a tick (doubled per retry up to
+	// DefaultCLForwarderEmitRetryMaxBackoff). Zero uses
+	// DefaultCLForwarderEmitRetryBackoff; a negative value retries immediately.
+	EmitRetryBackoff time.Duration
 }
 
 // DefaultCloudLoggingForwarderConfig returns the compiled defaults for the
@@ -89,6 +109,8 @@ func DefaultCloudLoggingForwarderConfig() CloudLoggingForwarderConfig {
 		MaxBacklogRows:    DefaultCLForwarderMaxBacklogRows,
 		MaxTickDuration:   DefaultCLForwarderMaxTickDuration,
 		EmitConcurrency:   DefaultCLForwarderEmitConcurrency,
+		EmitMaxRetries:    DefaultCLForwarderEmitMaxRetries,
+		EmitRetryBackoff:  DefaultCLForwarderEmitRetryBackoff,
 	}
 }
 
@@ -113,6 +135,16 @@ func (c CloudLoggingForwarderConfig) normalized() CloudLoggingForwarderConfig {
 	}
 	if c.EmitConcurrency <= 0 {
 		c.EmitConcurrency = DefaultCLForwarderEmitConcurrency
+	}
+	if c.EmitMaxRetries == 0 {
+		c.EmitMaxRetries = DefaultCLForwarderEmitMaxRetries
+	} else if c.EmitMaxRetries < 0 {
+		c.EmitMaxRetries = 0
+	}
+	if c.EmitRetryBackoff == 0 {
+		c.EmitRetryBackoff = DefaultCLForwarderEmitRetryBackoff
+	} else if c.EmitRetryBackoff < 0 {
+		c.EmitRetryBackoff = 0
 	}
 	return c
 }
@@ -423,7 +455,7 @@ func (f *CloudLoggingUsageForwarder) RunTick(ctx context.Context, cfg CloudLoggi
 			break
 		}
 
-		lastCommitted, batchForwarded, batchStoppedOnError := f.forwardBatch(ctx, events, cfg.EmitConcurrency, &report)
+		lastCommitted, batchForwarded, batchStoppedOnError := f.forwardBatch(ctx, events, cfg, &report)
 
 		if lastCommitted != nil {
 			lastFwd := state.LastForwardedAt
@@ -485,7 +517,7 @@ func (f *CloudLoggingUsageForwarder) observeLag(ctx context.Context, cursor *sto
 const SourceSchemaVersionHubSynthesized = "hub-synthesized-1"
 
 // hasStoredProvenance reports whether ingest recorded provenance for ev. The
-// four columns are written together, so identity_ambiguous being non-NULL
+// provenance columns are written together, so identity_ambiguous being non-NULL
 // marks a row with stored provenance.
 func hasStoredProvenance(ev *store.UsageEvent) bool {
 	return ev.IdentityAmbiguous != nil
@@ -496,8 +528,10 @@ func hasStoredProvenance(ev *store.UsageEvent) bool {
 // Cloud Logging emission.
 //
 // Provenance (input_derivation, identity_ambiguous, source_occurrence,
-// source_event_id) is forwarded from the values stored at ingest. Rows ingested
-// before those columns existed have NULL provenance; they are forwarded with
+// source_event_id, source_schema_version) is forwarded from the values stored
+// at ingest. Rows with stored provenance written before source_schema_version
+// was persisted fall back to "1". Rows ingested before provenance columns
+// existed have NULL provenance; they are forwarded with
 // source_schema_version = SourceSchemaVersionHubSynthesized and conservative
 // values (identity_ambiguous = true unless the identity kind is request_id,
 // occurrence 1, input_derivation "reported" when input is present).
@@ -565,6 +599,9 @@ func UsageEventToContract(ev *store.UsageEvent, defaultHubID, producerBuild stri
 	)
 	if hasStoredProvenance(ev) {
 		// Forward exactly what ingest recorded.
+		if ev.SourceSchemaVersion != nil && *ev.SourceSchemaVersion != "" {
+			schemaVersion = *ev.SourceSchemaVersion
+		}
 		if ev.SourceEventID != nil {
 			sourceEventID = *ev.SourceEventID
 		}
@@ -653,27 +690,51 @@ const (
 	rowTransientFail        // transient or blocked sink failure
 )
 
+type clSinkFailure struct {
+	class  string
+	reason string
+}
+
 type clRowResult struct {
 	state       int
 	payload     []byte
 	trimReason  string
-	failReason  string // metric reason for skips and failures
+	failReason  string // metric reason for skips and terminal failures
 	failClass   string
 	logMsg      string
 	logBytes    int
 	err         error
 	skipFromErr bool // the skip came from a sink error (already counted as a failure)
+	sinkFails   []clSinkFailure
 }
 
-// forwardBatch writes one batch through the sink with at most concurrency
-// writes in flight and returns the cursor of the contiguous prefix of rows that
-// were forwarded or permanently skipped. Rows after the first transient or
-// blocked failure (or not yet attempted) are never committed, so the cursor can
-// never move past a row that has not been written: out-of-order completion only
-// causes duplicates (at-least-once), never gaps. Counters, logs and report
-// fields are recorded for the committed prefix only, so rows re-sent on the
-// next tick are not double counted.
-func (f *CloudLoggingUsageForwarder) forwardBatch(ctx context.Context, events []*store.UsageEvent, concurrency int, report *CloudLoggingForwarderReport) (lastCommitted *store.UsageExportCursor, forwarded int64, stoppedOnError bool) {
+func emitRetryBackoff(base time.Duration, retryIndex int) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	shift := retryIndex
+	if shift > 10 {
+		shift = 10
+	}
+	d := base << shift
+	if d > DefaultCLForwarderEmitRetryMaxBackoff {
+		return DefaultCLForwarderEmitRetryMaxBackoff
+	}
+	return d
+}
+
+// forwardBatch writes one batch through the sink with at most
+// cfg.EmitConcurrency writes in flight and returns the cursor of the contiguous
+// prefix of rows that were forwarded or permanently skipped. Non-blocked
+// transient sink errors are retried with bounded exponential backoff within the
+// tick context; blocked errors and exhausted transient retries stop the batch.
+// Rows after the first unrecovered transient or blocked failure (or not yet
+// attempted) are never committed, so the cursor can never move past a row that
+// has not been written: out-of-order completion only causes duplicates
+// (at-least-once), never gaps. Counters, logs and report fields are recorded
+// for the committed prefix only, so rows re-sent on the next tick are not
+// double counted.
+func (f *CloudLoggingUsageForwarder) forwardBatch(ctx context.Context, events []*store.UsageEvent, cfg CloudLoggingForwarderConfig, report *CloudLoggingForwarderReport) (lastCommitted *store.UsageExportCursor, forwarded int64, stoppedOnError bool) {
 	results := make([]clRowResult, len(events))
 
 	// Convert, validate and size-check sequentially (CPU only).
@@ -703,16 +764,25 @@ func (f *CloudLoggingUsageForwarder) forwardBatch(ctx context.Context, events []
 		toEmit = append(toEmit, i)
 	}
 
-	// Emit with bounded concurrency. After the first transient failure no new
-	// writes are started (in-flight ones finish).
+	// Emit with bounded concurrency. Non-blocked transient errors are retried
+	// within the tick budget; after a blocked error or an exhausted retry no
+	// new writes are started (in-flight ones finish, sleeping retries abort).
+	concurrency := cfg.EmitConcurrency
 	if concurrency < 1 {
 		concurrency = 1
 	}
 	var (
-		wg      sync.WaitGroup
-		stopNew atomic.Bool
-		next    atomic.Int64
+		wg          sync.WaitGroup
+		stopNew     atomic.Bool
+		stopOnce    sync.Once
+		stopRetryCh = make(chan struct{})
+		next        atomic.Int64
 	)
+	stopBatch := func() {
+		stopNew.Store(true)
+		stopOnce.Do(func() { close(stopRetryCh) })
+	}
+
 	workers := concurrency
 	if workers > len(toEmit) {
 		workers = len(toEmit)
@@ -727,42 +797,18 @@ func (f *CloudLoggingUsageForwarder) forwardBatch(ctx context.Context, events []
 					return
 				}
 				i := toEmit[k]
-				emitErr := f.sink.Emit(ctx, results[i].payload)
-				if emitErr == nil {
-					results[i].state = rowForwarded
-					continue
-				}
-				if ctx.Err() != nil {
-					// The tick budget ended mid-write: not a sink failure. The
-					// row stays uncommitted and is retried next tick.
-					return
-				}
-				class, reason := telemetryemit.Classify(emitErr)
-				results[i].err = emitErr
-				results[i].failClass = class.String()
-				results[i].failReason = reason
-				if class == telemetryemit.ClassPermanent {
-					results[i].state = rowSkipped
-					results[i].skipFromErr = true
-					results[i].logMsg = "skipping permanently rejected event"
-					results[i].trimReason = CLTrimReasonPermanentFailure
-					if reason == telemetryemit.ReasonTooLarge {
-						results[i].trimReason = CLTrimReasonTooLarge
-					}
-					continue
-				}
-				results[i].state = rowTransientFail
-				stopNew.Store(true)
+				f.emitRowWithRetry(ctx, &results[i], cfg.EmitMaxRetries, cfg.EmitRetryBackoff, &stopNew, stopRetryCh, stopBatch)
 			}
 		}()
 	}
 	wg.Wait()
 
-	// Record every transient failure that happened (retries are expected), then
-	// walk the contiguous committed prefix.
+	// Record every non-permanent sink failure that happened (including
+	// transient failures that subsequently recovered on retry), then walk the
+	// contiguous committed prefix.
 	for i := range results {
-		if results[i].state == rowTransientFail {
-			f.metrics.RecordFailure(ctx, results[i].failClass, results[i].failReason)
+		for _, sf := range results[i].sinkFails {
+			f.metrics.RecordFailure(ctx, sf.class, sf.reason)
 		}
 	}
 	for i, ev := range events {
@@ -800,4 +846,82 @@ func (f *CloudLoggingUsageForwarder) forwardBatch(ctx context.Context, events []
 		}
 	}
 	return lastCommitted, forwarded, false
+}
+
+// emitRowWithRetry writes one row to f.sink, retrying non-blocked transient
+// errors with bounded exponential backoff within ctx. Blocked errors and
+// exhausted transient retries call stopBatch so no further rows are started in
+// the batch.
+func (f *CloudLoggingUsageForwarder) emitRowWithRetry(
+	ctx context.Context,
+	res *clRowResult,
+	maxRetries int,
+	baseBackoff time.Duration,
+	stopNew *atomic.Bool,
+	stopRetryCh <-chan struct{},
+	stopBatch func(),
+) {
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			if stopNew.Load() || ctx.Err() != nil {
+				return
+			}
+			if d := emitRetryBackoff(baseBackoff, attempt-1); d > 0 {
+				timer := time.NewTimer(d)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-stopRetryCh:
+					timer.Stop()
+					return
+				}
+			}
+			if stopNew.Load() || ctx.Err() != nil {
+				return
+			}
+		}
+
+		emitErr := f.sink.Emit(ctx, res.payload)
+		if emitErr == nil {
+			res.state = rowForwarded
+			res.err = nil
+			return
+		}
+		if ctx.Err() != nil {
+			// The tick budget ended mid-write: not a sink failure. If an
+			// earlier attempt already recorded a transient failure, keep
+			// rowTransientFail so report.Err reflects it; otherwise leave
+			// rowNotRun (normal budget stop).
+			return
+		}
+
+		class, reason := telemetryemit.Classify(emitErr)
+		res.err = emitErr
+		res.failClass = class.String()
+		res.failReason = reason
+		if class == telemetryemit.ClassPermanent {
+			res.state = rowSkipped
+			res.skipFromErr = true
+			res.logMsg = "skipping permanently rejected event"
+			res.trimReason = CLTrimReasonPermanentFailure
+			if reason == telemetryemit.ReasonTooLarge {
+				res.trimReason = CLTrimReasonTooLarge
+			}
+			return
+		}
+
+		res.sinkFails = append(res.sinkFails, clSinkFailure{class: class.String(), reason: reason})
+		res.state = rowTransientFail
+
+		if class == telemetryemit.ClassBlocked {
+			stopBatch()
+			return
+		}
+		if attempt >= maxRetries {
+			stopBatch()
+			return
+		}
+	}
 }

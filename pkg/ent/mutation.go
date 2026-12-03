@@ -151518,6 +151518,7 @@ type UsageEventMutation struct {
 	source_occurrence       *int64
 	addsource_occurrence    *int64
 	source_event_id         *string
+	source_schema_version   *string
 	cost_usd_nanos          *int64
 	addcost_usd_nanos       *int64
 	cost_source             *string
@@ -153579,6 +153580,55 @@ func (m *UsageEventMutation) ResetSourceEventID() {
 	delete(m.clearedFields, usageevent.FieldSourceEventID)
 }
 
+// SetSourceSchemaVersion sets the "source_schema_version" field.
+func (m *UsageEventMutation) SetSourceSchemaVersion(s string) {
+	m.source_schema_version = &s
+}
+
+// SourceSchemaVersion returns the value of the "source_schema_version" field in the mutation.
+func (m *UsageEventMutation) SourceSchemaVersion() (r string, exists bool) {
+	v := m.source_schema_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceSchemaVersion returns the old "source_schema_version" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldSourceSchemaVersion(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceSchemaVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceSchemaVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceSchemaVersion: %w", err)
+	}
+	return oldValue.SourceSchemaVersion, nil
+}
+
+// ClearSourceSchemaVersion clears the value of the "source_schema_version" field.
+func (m *UsageEventMutation) ClearSourceSchemaVersion() {
+	m.source_schema_version = nil
+	m.clearedFields[usageevent.FieldSourceSchemaVersion] = struct{}{}
+}
+
+// SourceSchemaVersionCleared returns if the "source_schema_version" field was cleared in this mutation.
+func (m *UsageEventMutation) SourceSchemaVersionCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldSourceSchemaVersion]
+	return ok
+}
+
+// ResetSourceSchemaVersion resets all changes to the "source_schema_version" field.
+func (m *UsageEventMutation) ResetSourceSchemaVersion() {
+	m.source_schema_version = nil
+	delete(m.clearedFields, usageevent.FieldSourceSchemaVersion)
+}
+
 // SetCostUsdNanos sets the "cost_usd_nanos" field.
 func (m *UsageEventMutation) SetCostUsdNanos(i int64) {
 	m.cost_usd_nanos = &i
@@ -153891,7 +153941,7 @@ func (m *UsageEventMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageEventMutation) Fields() []string {
-	fields := make([]string, 0, 43)
+	fields := make([]string, 0, 44)
 	if m.hub_id != nil {
 		fields = append(fields, usageevent.FieldHubID)
 	}
@@ -154009,6 +154059,9 @@ func (m *UsageEventMutation) Fields() []string {
 	if m.source_event_id != nil {
 		fields = append(fields, usageevent.FieldSourceEventID)
 	}
+	if m.source_schema_version != nil {
+		fields = append(fields, usageevent.FieldSourceSchemaVersion)
+	}
 	if m.cost_usd_nanos != nil {
 		fields = append(fields, usageevent.FieldCostUsdNanos)
 	}
@@ -154107,6 +154160,8 @@ func (m *UsageEventMutation) Field(name string) (ent.Value, bool) {
 		return m.SourceOccurrence()
 	case usageevent.FieldSourceEventID:
 		return m.SourceEventID()
+	case usageevent.FieldSourceSchemaVersion:
+		return m.SourceSchemaVersion()
 	case usageevent.FieldCostUsdNanos:
 		return m.CostUsdNanos()
 	case usageevent.FieldCostSource:
@@ -154202,6 +154257,8 @@ func (m *UsageEventMutation) OldField(ctx context.Context, name string) (ent.Val
 		return m.OldSourceOccurrence(ctx)
 	case usageevent.FieldSourceEventID:
 		return m.OldSourceEventID(ctx)
+	case usageevent.FieldSourceSchemaVersion:
+		return m.OldSourceSchemaVersion(ctx)
 	case usageevent.FieldCostUsdNanos:
 		return m.OldCostUsdNanos(ctx)
 	case usageevent.FieldCostSource:
@@ -154492,6 +154549,13 @@ func (m *UsageEventMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSourceEventID(v)
 		return nil
+	case usageevent.FieldSourceSchemaVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceSchemaVersion(v)
+		return nil
 	case usageevent.FieldCostUsdNanos:
 		v, ok := value.(int64)
 		if !ok {
@@ -154766,6 +154830,9 @@ func (m *UsageEventMutation) ClearedFields() []string {
 	if m.FieldCleared(usageevent.FieldSourceEventID) {
 		fields = append(fields, usageevent.FieldSourceEventID)
 	}
+	if m.FieldCleared(usageevent.FieldSourceSchemaVersion) {
+		fields = append(fields, usageevent.FieldSourceSchemaVersion)
+	}
 	if m.FieldCleared(usageevent.FieldCostUsdNanos) {
 		fields = append(fields, usageevent.FieldCostUsdNanos)
 	}
@@ -154860,6 +154927,9 @@ func (m *UsageEventMutation) ClearField(name string) error {
 		return nil
 	case usageevent.FieldSourceEventID:
 		m.ClearSourceEventID()
+		return nil
+	case usageevent.FieldSourceSchemaVersion:
+		m.ClearSourceSchemaVersion()
 		return nil
 	case usageevent.FieldCostUsdNanos:
 		m.ClearCostUsdNanos()
@@ -154997,6 +155067,9 @@ func (m *UsageEventMutation) ResetField(name string) error {
 		return nil
 	case usageevent.FieldSourceEventID:
 		m.ResetSourceEventID()
+		return nil
+	case usageevent.FieldSourceSchemaVersion:
+		m.ResetSourceSchemaVersion()
 		return nil
 	case usageevent.FieldCostUsdNanos:
 		m.ResetCostUsdNanos()

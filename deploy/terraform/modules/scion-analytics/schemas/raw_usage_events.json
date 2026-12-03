@@ -238,5 +238,11 @@
     "type": "STRING",
     "mode": "NULLABLE",
     "description": "Source-native event identifier as reported by the producer; NULL when not recorded."
+  },
+  {
+    "name": "source_schema_version",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Producer-reported source_schema_version for the event; NULL on rows ingested before it was persisted."
   }
 ]

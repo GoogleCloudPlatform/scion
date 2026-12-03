@@ -5088,6 +5088,7 @@ var (
 		{Name: "identity_ambiguous", Type: field.TypeBool, Nullable: true},
 		{Name: "source_occurrence", Type: field.TypeInt64, Nullable: true},
 		{Name: "source_event_id", Type: field.TypeString, Nullable: true},
+		{Name: "source_schema_version", Type: field.TypeString, Nullable: true},
 		{Name: "cost_usd_nanos", Type: field.TypeInt64, Nullable: true},
 		{Name: "cost_source", Type: field.TypeString, Nullable: true},
 		{Name: "cost_unpriced_reason", Type: field.TypeString, Nullable: true},
@@ -5102,7 +5103,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "usage_events_run_attribution_usage_events",
-				Columns:    []*schema.Column{UsageEventsColumns[43]},
+				Columns:    []*schema.Column{UsageEventsColumns[44]},
 				RefColumns: []*schema.Column{RunAttributionColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -5136,7 +5137,7 @@ var (
 			{
 				Name:    "usageevent_run_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageEventsColumns[43]},
+				Columns: []*schema.Column{UsageEventsColumns[44]},
 			},
 			{
 				Name:    "usageevent_event_ts",

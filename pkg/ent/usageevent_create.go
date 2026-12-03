@@ -467,6 +467,20 @@ func (_c *UsageEventCreate) SetNillableSourceEventID(v *string) *UsageEventCreat
 	return _c
 }
 
+// SetSourceSchemaVersion sets the "source_schema_version" field.
+func (_c *UsageEventCreate) SetSourceSchemaVersion(v string) *UsageEventCreate {
+	_c.mutation.SetSourceSchemaVersion(v)
+	return _c
+}
+
+// SetNillableSourceSchemaVersion sets the "source_schema_version" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableSourceSchemaVersion(v *string) *UsageEventCreate {
+	if v != nil {
+		_c.SetSourceSchemaVersion(*v)
+	}
+	return _c
+}
+
 // SetCostUsdNanos sets the "cost_usd_nanos" field.
 func (_c *UsageEventCreate) SetCostUsdNanos(v int64) *UsageEventCreate {
 	_c.mutation.SetCostUsdNanos(v)
@@ -916,6 +930,10 @@ func (_c *UsageEventCreate) createSpec() (*UsageEvent, *sqlgraph.CreateSpec) {
 		_spec.SetField(usageevent.FieldSourceEventID, field.TypeString, value)
 		_node.SourceEventID = &value
 	}
+	if value, ok := _c.mutation.SourceSchemaVersion(); ok {
+		_spec.SetField(usageevent.FieldSourceSchemaVersion, field.TypeString, value)
+		_node.SourceSchemaVersion = &value
+	}
 	if value, ok := _c.mutation.CostUsdNanos(); ok {
 		_spec.SetField(usageevent.FieldCostUsdNanos, field.TypeInt64, value)
 		_node.CostUsdNanos = &value
@@ -1134,6 +1152,9 @@ func (u *UsageEventUpsertOne) UpdateNewValues() *UsageEventUpsertOne {
 		}
 		if _, exists := u.create.mutation.SourceEventID(); exists {
 			s.SetIgnore(usageevent.FieldSourceEventID)
+		}
+		if _, exists := u.create.mutation.SourceSchemaVersion(); exists {
+			s.SetIgnore(usageevent.FieldSourceSchemaVersion)
 		}
 		if _, exists := u.create.mutation.CostUsdNanos(); exists {
 			s.SetIgnore(usageevent.FieldCostUsdNanos)
@@ -1477,6 +1498,9 @@ func (u *UsageEventUpsertBulk) UpdateNewValues() *UsageEventUpsertBulk {
 			}
 			if _, exists := b.mutation.SourceEventID(); exists {
 				s.SetIgnore(usageevent.FieldSourceEventID)
+			}
+			if _, exists := b.mutation.SourceSchemaVersion(); exists {
+				s.SetIgnore(usageevent.FieldSourceSchemaVersion)
 			}
 			if _, exists := b.mutation.CostUsdNanos(); exists {
 				s.SetIgnore(usageevent.FieldCostUsdNanos)

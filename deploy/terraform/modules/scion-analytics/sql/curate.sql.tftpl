@@ -631,6 +631,7 @@ SELECT
   identity_ambiguous,
   source_occurrence,
   source_event_id,
+  source_schema_version,
   _PARTITIONTIME AS pt
 FROM `${project_id}.${dataset_id}.raw_usage_events`
 WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(ue_watermark, INTERVAL overlap_hours HOUR))
@@ -1115,7 +1116,8 @@ BEGIN
         input_derivation,
         identity_ambiguous,
         source_occurrence,
-        source_event_id
+        source_event_id,
+        source_schema_version
       FROM staged_usage_events
       WHERE NOT ts_invalid
     ) AS S
@@ -1162,7 +1164,8 @@ BEGIN
       input_derivation,
       identity_ambiguous,
       source_occurrence,
-      source_event_id
+      source_event_id,
+      source_schema_version
     ) VALUES (
       S.schema_version,
       S.hub_id,
@@ -1203,7 +1206,8 @@ BEGIN
       S.input_derivation,
       S.identity_ambiguous,
       S.source_occurrence,
-      S.source_event_id
+      S.source_event_id,
+      S.source_schema_version
     );
   END IF;
 

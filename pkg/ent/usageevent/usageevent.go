@@ -93,6 +93,8 @@ const (
 	FieldSourceOccurrence = "source_occurrence"
 	// FieldSourceEventID holds the string denoting the source_event_id field in the database.
 	FieldSourceEventID = "source_event_id"
+	// FieldSourceSchemaVersion holds the string denoting the source_schema_version field in the database.
+	FieldSourceSchemaVersion = "source_schema_version"
 	// FieldCostUsdNanos holds the string denoting the cost_usd_nanos field in the database.
 	FieldCostUsdNanos = "cost_usd_nanos"
 	// FieldCostSource holds the string denoting the cost_source field in the database.
@@ -158,6 +160,7 @@ var Columns = []string{
 	FieldIdentityAmbiguous,
 	FieldSourceOccurrence,
 	FieldSourceEventID,
+	FieldSourceSchemaVersion,
 	FieldCostUsdNanos,
 	FieldCostSource,
 	FieldCostUnpricedReason,
@@ -408,6 +411,11 @@ func BySourceOccurrence(opts ...sql.OrderTermOption) OrderOption {
 // BySourceEventID orders the results by the source_event_id field.
 func BySourceEventID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSourceEventID, opts...).ToFunc()
+}
+
+// BySourceSchemaVersion orders the results by the source_schema_version field.
+func BySourceSchemaVersion(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSourceSchemaVersion, opts...).ToFunc()
 }
 
 // ByCostUsdNanos orders the results by the cost_usd_nanos field.

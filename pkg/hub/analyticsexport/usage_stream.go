@@ -70,6 +70,7 @@ func UsageExportRecordFromStore(ev *store.UsageEvent) telemetrycontract.UsageExp
 		IdentityAmbiguous:    ev.IdentityAmbiguous,
 		SourceOccurrence:     ev.SourceOccurrence,
 		SourceEventID:        ev.SourceEventID,
+		SourceSchemaVersion:  ev.SourceSchemaVersion,
 	}
 	return rec.Normalize()
 }

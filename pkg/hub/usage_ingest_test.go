@@ -630,12 +630,14 @@ func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
 	// Codex-style event whose input was derived from an inclusive count.
 	derived := makeWireUsageEvent("hub-prov", ag.ID, proj.ID, "run-prov", "evt-prov-derived", 1, now, 100, 50)
 	derived.InputDerivation = telemetrycontract.InputDerivationDerived
+	derived.SourceSchemaVersion = "codex-2"
 	// Composite identity, second occurrence of an ambiguous source record.
 	amb := makeWireUsageEvent("hub-prov", ag.ID, proj.ID, "run-prov", "evt-prov-amb", 2, now, 10, 5)
 	amb.SourceIdentity = telemetrycontract.SourceIdentityComposite
 	amb.SourceEventID = "cmp1:abc"
 	amb.SourceOccurrence = 2
 	amb.IdentityAmbiguous = true
+	amb.SourceSchemaVersion = "3"
 
 	rec := doAgentUsageRequest(t, srv, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
 		Events:        []telemetrycontract.UsageEvent{derived, amb},
@@ -662,6 +664,8 @@ func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
 	assert.Equal(t, int64(1), *d.SourceOccurrence)
 	require.NotNil(t, d.SourceEventID)
 	assert.Equal(t, "rid1:evt-prov-derived", *d.SourceEventID)
+	require.NotNil(t, d.SourceSchemaVersion)
+	assert.Equal(t, "codex-2", *d.SourceSchemaVersion)
 
 	a, err := entClient.UsageEvent.Query().Where(usageevent.EventIDEQ("evt-prov-amb")).Only(ctx)
 	require.NoError(t, err)
@@ -671,4 +675,6 @@ func TestUsageIngest_PersistsSourceProvenance(t *testing.T) {
 	assert.Equal(t, int64(2), *a.SourceOccurrence)
 	require.NotNil(t, a.SourceEventID)
 	assert.Equal(t, "cmp1:abc", *a.SourceEventID)
+	require.NotNil(t, a.SourceSchemaVersion)
+	assert.Equal(t, "3", *a.SourceSchemaVersion)
 }

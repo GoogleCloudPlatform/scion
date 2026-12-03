@@ -471,6 +471,7 @@ def make_t1(
         "identity_ambiguous": None,
         "source_occurrence": None,
         "source_event_id": None,
+        "source_schema_version": None,
     }
 
 

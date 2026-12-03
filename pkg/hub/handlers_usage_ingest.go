@@ -448,6 +448,7 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 		identityAmbiguous := ev.IdentityAmbiguous
 		sourceOccurrence := ev.SourceOccurrence
 		sourceEventID := ev.SourceEventID
+		sourceSchemaVersion := ev.SourceSchemaVersion
 
 		storeEv := &store.UsageEvent{
 			HubID:                effectiveHubID,
@@ -487,6 +488,7 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 			IdentityAmbiguous:    &identityAmbiguous,
 			SourceOccurrence:     &sourceOccurrence,
 			SourceEventID:        &sourceEventID,
+			SourceSchemaVersion:  &sourceSchemaVersion,
 		}
 		if storeEv.BrokerID == "" && brokerID != "" {
 			storeEv.BrokerID = brokerID
