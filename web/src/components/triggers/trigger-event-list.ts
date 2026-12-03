@@ -28,7 +28,19 @@ import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
 import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
+import '../shared/filter-box/filter-box.js';
+import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
+import { formatFilterResultCount } from '../shared/filter-box/filter-count.js';
+import { setSingleKeyInQuery, type Query } from '../../shared/filter-query/index.js';
 import './trigger-match-trace.js';
+import {
+  TRIGGER_EVENTS_FILTER_SCHEMA,
+  buildEventValueSuggestions,
+  extractEventServerParams,
+  isQueryActive,
+  matchTriggerEventQuery,
+  parseValidTriggerQuery,
+} from './trigger-filter.js';
 import {
   fireStatusBadgeVariant,
   type ListTriggerEventsResponse,
@@ -45,7 +57,6 @@ import {
   getEventColumnsRegistration,
   getEventDetail,
   getRegisteredSourceKinds,
-  getSourceKind,
   renderEventColumnCell,
   renderEventDetail,
   type EventColumnDef,
@@ -65,6 +76,9 @@ export class ScionTriggerEventList extends LitElement {
   @property({ type: String })
   initialSourceKind = '';
 
+  @property({ type: String })
+  initialQuery = '';
+
   @state() private events: TriggerEventSummary[] = [];
   @state() private nextCursor = '';
   @state() private totalCount = 0;
@@ -72,11 +86,12 @@ export class ScionTriggerEventList extends LitElement {
   @state() private loadingMore = false;
   @state() private error: string | null = null;
 
-  // Filters
-  @state() private filterSourceKind = '';
-  @state() private filterSourceId = '';
-  @state() private filterStatus = '';
-  @state() private filterSince = '';
+  // Shared filter-box state
+  @state() private filterQueryText = '';
+  @state() private filterQuery: Query | null = null;
+  @state() private filterCommitSeq = 0;
+  private committedServerKey = '';
+  private lastFetchNowMs = Date.now();
 
   // Event detail dialog
   @state() private detailOpen = false;
@@ -101,13 +116,14 @@ export class ScionTriggerEventList extends LitElement {
       .filter-bar {
         display: flex;
         flex-wrap: wrap;
-        align-items: flex-end;
+        align-items: flex-start;
         gap: 0.75rem;
         margin-bottom: 1rem;
       }
 
-      .filter-bar sl-select {
-        min-width: 11rem;
+      .filter-bar scion-filter-box {
+        flex: 1 1 320px;
+        max-width: 640px;
       }
 
       .mono {
@@ -205,47 +221,115 @@ export class ScionTriggerEventList extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    if (this.initialSourceKind && !this.filterSourceKind) {
-      this.filterSourceKind = this.initialSourceKind;
-    }
+    this.seedInitialFilter();
     if (this.projectId) {
       void this.loadEvents(false);
     }
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('initialSourceKind')) {
-      this.filterSourceKind = this.initialSourceKind;
-      if (this.filterSourceKind && this.filterSourceKind !== 'webhook') {
-        this.filterSourceId = '';
-      }
+    if (changed.has('initialQuery') || changed.has('initialSourceKind')) {
+      this.seedInitialFilter();
     }
   }
 
   override updated(changed: Map<string, unknown>): void {
-    if ((changed.has('projectId') || changed.has('initialSourceKind')) && this.projectId) {
+    if (changed.has('projectId') && this.projectId) {
+      void this.loadEvents(false);
+      return;
+    }
+    if (
+      (changed.has('initialQuery') ||
+        changed.has('initialSourceKind') ||
+        changed.has('endpoints')) &&
+      this.projectId
+    ) {
+      const nextServer = this.computeServerParams();
+      if (nextServer.serverKey !== this.committedServerKey) {
+        void this.loadEvents(false);
+      }
+    }
+  }
+
+  private seedInitialFilter(): void {
+    const raw =
+      this.initialQuery.trim() !== ''
+        ? this.initialQuery
+        : this.initialSourceKind.trim() !== ''
+          ? setSingleKeyInQuery(
+              '',
+              'source',
+              this.initialSourceKind.trim(),
+              TRIGGER_EVENTS_FILTER_SCHEMA
+            )
+          : '';
+    this.filterQueryText = raw;
+    this.filterQuery = raw ? parseValidTriggerQuery(raw, TRIGGER_EVENTS_FILTER_SCHEMA) : null;
+  }
+
+  private knownSourceKinds(): Set<string> {
+    return new Set(getRegisteredSourceKinds().map(({ sourceKind }) => sourceKind.toLowerCase()));
+  }
+
+  private computeServerParams(nowMs = Date.now()) {
+    return extractEventServerParams(
+      this.filterQuery,
+      this.endpoints,
+      this.knownSourceKinds(),
+      nowMs
+    );
+  }
+
+  private handleFilterInput(e: CustomEvent<FilterInputDetail>): void {
+    this.filterQueryText = e.detail.value;
+  }
+
+  private handleFilterCommit(e: CustomEvent<FilterCommitDetail>): void {
+    this.filterQueryText = e.detail.value;
+    this.filterQuery = e.detail.query;
+    this.filterCommitSeq++;
+    this.dispatchEvent(
+      new CustomEvent<{ value: string }>('filter-query-change', {
+        detail: { value: e.detail.value },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const nextServer = this.computeServerParams();
+    if (nextServer.serverKey !== this.committedServerKey) {
       void this.loadEvents(false);
     }
   }
 
-  private computeSinceIso(): string {
-    if (!this.filterSince) return '';
-    const now = Date.now();
-    const hours =
-      this.filterSince === '1h'
-        ? 1
-        : this.filterSince === '24h'
-          ? 24
-          : this.filterSince === '7d'
-            ? 168
-            : 0;
-    if (!hours) return '';
-    return new Date(now - hours * 3600 * 1000).toISOString();
+  private clearFilter(): void {
+    this.filterQueryText = '';
+    this.filterQuery = null;
+    this.filterCommitSeq++;
+    this.dispatchEvent(
+      new CustomEvent<{ value: string }>('filter-query-change', {
+        detail: { value: '' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    if (this.committedServerKey !== '') {
+      void this.loadEvents(false);
+    }
+  }
+
+  private filteredEvents(): TriggerEventSummary[] {
+    if (!this.filterQuery) return this.events;
+    return this.events.filter((ev) =>
+      matchTriggerEventQuery(this.filterQuery, ev, this.endpoints, this.lastFetchNowMs)
+    );
   }
 
   async loadEvents(append: boolean): Promise<void> {
     if (!this.projectId) return;
     const seq = ++this.loadSeq;
+    const nowMs = Date.now();
+    const serverParams = this.computeServerParams(nowMs);
+    this.committedServerKey = serverParams.serverKey;
     if (append) {
       this.loadingMore = true;
     } else {
@@ -254,11 +338,10 @@ export class ScionTriggerEventList extends LitElement {
     }
     try {
       const params = new URLSearchParams({ limit: '50' });
-      if (this.filterSourceKind) params.set('source', this.filterSourceKind);
-      if (this.filterSourceId) params.set('sourceId', this.filterSourceId);
-      if (this.filterStatus) params.set('status', this.filterStatus);
-      const sinceIso = this.computeSinceIso();
-      if (sinceIso) params.set('since', sinceIso);
+      if (serverParams.source) params.set('source', serverParams.source);
+      if (serverParams.sourceId) params.set('sourceId', serverParams.sourceId);
+      if (serverParams.status) params.set('status', serverParams.status);
+      if (serverParams.since) params.set('since', serverParams.since);
       if (append && this.nextCursor) params.set('cursor', this.nextCursor);
 
       const res = await apiFetch(
@@ -272,6 +355,7 @@ export class ScionTriggerEventList extends LitElement {
       const data = (await res.json()) as ListTriggerEventsResponse;
       if (seq !== this.loadSeq) return;
       const pageItems = Array.isArray(data.events) ? data.events : [];
+      this.lastFetchNowMs = nowMs;
       this.events = append ? [...this.events, ...pageItems] : pageItems;
       this.nextCursor = data.nextCursor ?? '';
       this.totalCount = data.totalCount ?? this.events.length;
@@ -456,92 +540,32 @@ export class ScionTriggerEventList extends LitElement {
   }
 
   override render() {
+    const visibleEvents = this.filteredEvents();
     const extraCols = this.collectExtraColumns();
     const canExplain = triggersEnabled();
+    const filterActive = isQueryActive(this.filterQuery, this.filterQueryText);
+    const resultCount = formatFilterResultCount({
+      active: filterActive,
+      matched: visibleEvents.length,
+      matchedApproximate: Boolean(this.nextCursor),
+      total: this.totalCount,
+      singular: 'event',
+      plural: 'events',
+    });
+
     return html`
       <div class="filter-bar">
-        <sl-select
-          label="Source kind"
-          size="small"
-          hoist
-          clearable
-          .value=${this.filterSourceKind}
-          data-filter-event-source-kind
-          @sl-change=${(e: Event) => {
-            this.filterSourceKind = (e.target as HTMLSelectElement).value;
-            if (this.filterSourceKind && this.filterSourceKind !== 'webhook') {
-              this.filterSourceId = '';
-            }
-            void this.loadEvents(false);
-          }}
-        >
-          <sl-option value="webhook">Webhook endpoint</sl-option>
-          ${getRegisteredSourceKinds().map(
-            ({ sourceKind, entry }) =>
-              html`<sl-option value=${sourceKind}>${entry.label}</sl-option>`
-          )}
-          ${this.filterSourceKind &&
-          this.filterSourceKind !== 'webhook' &&
-          !getSourceKind(this.filterSourceKind)
-            ? html`<sl-option value=${this.filterSourceKind}>${this.filterSourceKind}</sl-option>`
-            : nothing}
-        </sl-select>
-
-        <sl-select
-          label="Source endpoint"
-          size="small"
-          hoist
-          clearable
-          .value=${this.filterSourceId}
-          data-filter-event-source
-          @sl-change=${(e: Event) => {
-            this.filterSourceId = (e.target as HTMLSelectElement).value;
-            if (
-              this.filterSourceId &&
-              this.filterSourceKind &&
-              this.filterSourceKind !== 'webhook'
-            ) {
-              this.filterSourceKind = '';
-            }
-            void this.loadEvents(false);
-          }}
-        >
-          ${this.endpoints.map((ep) => html`<sl-option value=${ep.id}>${ep.name}</sl-option>`)}
-        </sl-select>
-
-        <sl-select
-          label="Status"
-          size="small"
-          hoist
-          clearable
-          .value=${this.filterStatus}
-          data-filter-event-status
-          @sl-change=${(e: Event) => {
-            this.filterStatus = (e.target as HTMLSelectElement).value;
-            void this.loadEvents(false);
-          }}
-        >
-          <sl-option value="pending">Pending</sl-option>
-          <sl-option value="processed">Processed</sl-option>
-          <sl-option value="failed">Failed</sl-option>
-        </sl-select>
-
-        <sl-select
-          label="Time range"
-          size="small"
-          hoist
-          clearable
-          .value=${this.filterSince}
-          data-filter-event-since
-          @sl-change=${(e: Event) => {
-            this.filterSince = (e.target as HTMLSelectElement).value;
-            void this.loadEvents(false);
-          }}
-        >
-          <sl-option value="1h">Last hour</sl-option>
-          <sl-option value="24h">Last 24 hours</sl-option>
-          <sl-option value="7d">Last 7 days</sl-option>
-        </sl-select>
+        <scion-filter-box
+          view="trigger_events"
+          .value=${this.filterQueryText}
+          .valueSuggestions=${buildEventValueSuggestions(this.events, this.endpoints)}
+          .resultCount=${resultCount}
+          .resultCountCommit=${this.filterCommitSeq}
+          .resultCountLoading=${this.loading}
+          placeholder="Filter events… (try status:failed source:webhook is:matched)"
+          @filter-input=${this.handleFilterInput}
+          @filter-commit=${this.handleFilterCommit}
+        ></scion-filter-box>
 
         <sl-button size="small" variant="default" @click=${() => this.loadEvents(false)}>
           <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
@@ -564,12 +588,28 @@ export class ScionTriggerEventList extends LitElement {
               <p>Loading trigger events...</p>
             </div>
           `
-        : this.events.length === 0
+        : visibleEvents.length === 0
           ? html`
               <div class="empty-state">
                 <sl-icon name="clock-history"></sl-icon>
-                <h3>No trigger events</h3>
-                <p>Events received on your project sources will appear here.</p>
+                <h3>${filterActive ? 'No matching trigger events' : 'No trigger events'}</h3>
+                <p>
+                  ${filterActive
+                    ? 'Try adjusting or clearing your filter query.'
+                    : 'Events received on your project sources will appear here.'}
+                </p>
+                ${filterActive
+                  ? html`
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        data-clear-event-filter
+                        @click=${() => this.clearFilter()}
+                      >
+                        Clear filter
+                      </sl-button>
+                    `
+                  : nothing}
               </div>
             `
           : html`
@@ -590,7 +630,7 @@ export class ScionTriggerEventList extends LitElement {
                     </tr>
                   </thead>
                   <tbody>
-                    ${this.events.map(
+                    ${visibleEvents.map(
                       (ev) => html`
                         <tr
                           class="clickable-row"

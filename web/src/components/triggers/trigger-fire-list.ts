@@ -29,6 +29,19 @@ import { apiFetch, extractApiError } from '../../client/api.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
+import '../shared/filter-box/filter-box.js';
+import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
+import { formatFilterResultCount } from '../shared/filter-box/filter-count.js';
+import { setSingleKeyInQuery, type Query } from '../../shared/filter-query/index.js';
+import {
+  TRIGGER_FIRES_FILTER_SCHEMA,
+  buildFireValueSuggestions,
+  extractFireServerParams,
+  getActiveEventIdFromQuery,
+  isQueryActive,
+  matchTriggerFireQuery,
+  parseValidTriggerQuery,
+} from './trigger-filter.js';
 import {
   fireStatusBadgeVariant,
   type ListTriggerFiresResponse,
@@ -46,18 +59,6 @@ import {
 
 const FIRE_PAGE_LIMIT = 50;
 const MAX_CONCURRENT_EVENT_FETCHES = 6;
-
-const ALL_FIRE_STATUSES = [
-  'fired',
-  'waiting',
-  'coalescing',
-  'deferred',
-  'firing',
-  'failed',
-  'refused',
-  'skipped',
-  'expired',
-] as const;
 
 @customElement('scion-trigger-fire-list')
 export class ScionTriggerFireList extends LitElement {
@@ -78,7 +79,7 @@ export class ScionTriggerFireList extends LitElement {
   active = true;
 
   @property({ type: String })
-  eventId = '';
+  initialQuery = '';
 
   @state() private fires: TriggerFire[] = [];
   @state() private nextCursor = '';
@@ -87,11 +88,12 @@ export class ScionTriggerFireList extends LitElement {
   @state() private loadingMore = false;
   @state() private error: string | null = null;
 
-  // Filters
-  @state() private filterTriggerId = '';
-  @state() private filterStatus = '';
-  @state() private filterSince = '';
-  @state() private filterReason = '';
+  // Shared filter-box state
+  @state() private filterQueryText = '';
+  @state() private filterQuery: Query | null = null;
+  @state() private filterCommitSeq = 0;
+  private committedServerKey = '';
+  private lastFetchNowMs = Date.now();
 
   private loadSeq = 0;
   private firesFetchController: AbortController | null = null;
@@ -109,22 +111,51 @@ export class ScionTriggerFireList extends LitElement {
       .filter-bar {
         display: flex;
         flex-wrap: wrap;
-        align-items: flex-end;
+        align-items: flex-start;
         gap: 0.75rem;
         margin-bottom: 1rem;
       }
 
-      .filter-bar sl-select,
-      .filter-bar sl-input {
-        min-width: 10.5rem;
+      .filter-bar scion-filter-box {
+        flex: 1 1 320px;
+        max-width: 640px;
       }
 
-      .active-filters {
+      .active-chips {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 0.5rem;
-        margin-bottom: 1rem;
+        margin-bottom: 0.75rem;
+      }
+
+      .filter-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        padding: 0.25rem 0.5rem;
+        border-radius: var(--scion-radius);
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        color: var(--scion-text);
+        font-size: 0.8125rem;
+      }
+
+      .chip-clear {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: var(--scion-text-muted);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0.125rem;
+        border-radius: var(--scion-radius-sm, var(--scion-radius));
+      }
+
+      .chip-clear:hover {
+        color: var(--scion-text);
       }
 
       .mono {
@@ -175,6 +206,7 @@ export class ScionTriggerFireList extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.seedInitialFilter();
     if (this.projectId) {
       void this.loadFires(false);
     }
@@ -184,6 +216,12 @@ export class ScionTriggerFireList extends LitElement {
     super.disconnectedCallback();
     this.cancelFiresFetch();
     this.cancelEventFetches();
+  }
+
+  override willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('initialQuery')) {
+      this.seedInitialFilter();
+    }
   }
 
   override updated(changed: Map<string, unknown>): void {
@@ -196,20 +234,90 @@ export class ScionTriggerFireList extends LitElement {
       }
       return;
     }
-    if (changed.has('active') && !this.active) {
-      this.cancelEventFetches();
-    }
-    if (changed.has('eventId')) {
-      if (this.projectId) {
+    if (changed.has('initialQuery') && this.projectId) {
+      const nextServer = extractFireServerParams(this.filterQuery, this.triggers);
+      if (nextServer.serverKey !== this.committedServerKey) {
         void this.loadFires(false);
       }
       return;
     }
-    if (!this.active) {
+    if (changed.has('triggers') && this.projectId && this.filterQuery) {
+      const nextServer = extractFireServerParams(this.filterQuery, this.triggers);
+      if (nextServer.serverKey !== this.committedServerKey) {
+        void this.loadFires(false);
+        return;
+      }
+    }
+    if (changed.has('active') && !this.active) {
+      this.cancelEventFetches();
       return;
     }
-    if ((changed.has('active') || changed.has('triggers')) && this.fires.length > 0) {
+    if (
+      this.active &&
+      (changed.has('active') || changed.has('triggers')) &&
+      this.fires.length > 0
+    ) {
       this.fetchMissingEventSummaries(this.filteredFires());
+    }
+  }
+
+  private seedInitialFilter(): void {
+    const raw = this.initialQuery;
+    this.filterQueryText = raw;
+    this.filterQuery = raw.trim() ? parseValidTriggerQuery(raw, TRIGGER_FIRES_FILTER_SCHEMA) : null;
+  }
+
+  private emitFilterQueryChange(value: string): void {
+    this.dispatchEvent(
+      new CustomEvent<{ value: string }>('filter-query-change', {
+        detail: { value },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private handleFilterInput(e: CustomEvent<FilterInputDetail>): void {
+    this.filterQueryText = e.detail.value;
+  }
+
+  private handleFilterCommit(e: CustomEvent<FilterCommitDetail>): void {
+    this.filterQueryText = e.detail.value;
+    this.filterQuery = e.detail.query;
+    this.filterCommitSeq++;
+    this.emitFilterQueryChange(e.detail.value);
+    const nextServer = extractFireServerParams(this.filterQuery, this.triggers);
+    if (nextServer.serverKey !== this.committedServerKey || this.error) {
+      void this.loadFires(false);
+    }
+  }
+
+  private clearEventFilterChip(): void {
+    const nextRaw = setSingleKeyInQuery(
+      this.filterQueryText,
+      'event',
+      '',
+      TRIGGER_FIRES_FILTER_SCHEMA
+    );
+    this.filterQueryText = nextRaw;
+    this.filterQuery = nextRaw.trim()
+      ? parseValidTriggerQuery(nextRaw, TRIGGER_FIRES_FILTER_SCHEMA)
+      : null;
+    this.filterCommitSeq++;
+    this.emitFilterQueryChange(nextRaw);
+    const nextServer = extractFireServerParams(this.filterQuery, this.triggers);
+    if (nextServer.serverKey !== this.committedServerKey || this.error) {
+      void this.loadFires(false);
+    }
+  }
+
+  private clearFilter(): void {
+    this.filterQueryText = '';
+    this.filterQuery = null;
+    this.filterCommitSeq++;
+    this.emitFilterQueryChange('');
+    if (this.committedServerKey !== '') {
+      void this.loadFires(false);
     }
   }
 
@@ -227,24 +335,12 @@ export class ScionTriggerFireList extends LitElement {
     this.eventFetchGen++;
   }
 
-  private computeSinceIso(): string {
-    if (!this.filterSince) return '';
-    const now = Date.now();
-    const hours =
-      this.filterSince === '1h'
-        ? 1
-        : this.filterSince === '24h'
-          ? 24
-          : this.filterSince === '7d'
-            ? 168
-            : 0;
-    if (!hours) return '';
-    return new Date(now - hours * 3600 * 1000).toISOString();
-  }
-
   async loadFires(append: boolean): Promise<void> {
     if (!this.projectId) return;
     const seq = ++this.loadSeq;
+    const nowMs = Date.now();
+    const serverParams = extractFireServerParams(this.filterQuery, this.triggers, nowMs);
+    this.committedServerKey = serverParams.serverKey;
     this.cancelFiresFetch();
     const controller = new AbortController();
     this.firesFetchController = controller;
@@ -256,12 +352,10 @@ export class ScionTriggerFireList extends LitElement {
     }
     try {
       const params = new URLSearchParams({ limit: String(FIRE_PAGE_LIMIT) });
-      const activeEventId = this.eventId.trim();
-      if (activeEventId) params.set('eventId', activeEventId);
-      if (this.filterTriggerId) params.set('triggerId', this.filterTriggerId);
-      if (this.filterStatus) params.set('status', this.filterStatus);
-      const sinceIso = this.computeSinceIso();
-      if (sinceIso) params.set('since', sinceIso);
+      if (serverParams.triggerId) params.set('triggerId', serverParams.triggerId);
+      if (serverParams.eventId) params.set('eventId', serverParams.eventId);
+      if (serverParams.status) params.set('status', serverParams.status);
+      if (serverParams.since) params.set('since', serverParams.since);
       if (append && this.nextCursor) params.set('cursor', this.nextCursor);
 
       const res = await apiFetch(
@@ -276,6 +370,7 @@ export class ScionTriggerFireList extends LitElement {
       const data = (await res.json()) as ListTriggerFiresResponse;
       if (seq !== this.loadSeq || controller.signal.aborted) return;
       const pageItems = Array.isArray(data.fires) ? data.fires : [];
+      this.lastFetchNowMs = nowMs;
       this.fires = append ? [...this.fires, ...pageItems] : pageItems;
       this.nextCursor = data.nextCursor ?? '';
       this.totalCount = data.totalCount ?? this.fires.length;
@@ -294,36 +389,6 @@ export class ScionTriggerFireList extends LitElement {
         this.loadingMore = false;
       }
     }
-  }
-
-  private clearEventFilter(): void {
-    if (!this.eventId.trim()) return;
-    this.eventId = '';
-    this.dispatchEvent(
-      new CustomEvent('clear-event-filter', {
-        bubbles: true,
-        composed: true,
-      })
-    );
-  }
-
-  private renderActiveEventChip() {
-    const activeEventId = this.eventId.trim();
-    if (!activeEventId) return nothing;
-    return html`
-      <div class="active-filters" data-active-fire-filters>
-        <sl-tag
-          size="small"
-          variant="primary"
-          removable
-          title=${`Event: ${activeEventId}`}
-          data-filter-event-chip=${activeEventId}
-          @sl-remove=${() => this.clearEventFilter()}
-        >
-          Event: ${activeEventId.length > 12 ? `${activeEventId.slice(0, 8)}…` : activeEventId}
-        </sl-tag>
-      </div>
-    `;
   }
 
   private triggerNameFor(triggerId: string): string {
@@ -479,14 +544,22 @@ export class ScionTriggerFireList extends LitElement {
   }
 
   private filteredFires(): TriggerFire[] {
-    const q = this.filterReason.trim().toLowerCase();
-    if (!q) return this.fires;
-    return this.fires.filter(
-      (f) =>
-        (f.error && f.error.toLowerCase().includes(q)) ||
-        f.status.toLowerCase().includes(q) ||
-        (f.decidedDialect && f.decidedDialect.toLowerCase().includes(q))
-    );
+    if (!this.filterQuery) return this.fires;
+    return this.fires.filter((f) => {
+      const trigger = this.triggers.find((t) => t.id === f.triggerId);
+      const event = this.eventForFire(f);
+      const sourceKind = this.sourceKindForFire(f, event);
+      return matchTriggerFireQuery(
+        this.filterQuery,
+        f,
+        {
+          ...(trigger ? { trigger } : {}),
+          ...(event ? { event } : {}),
+          ...(sourceKind ? { sourceKind } : {}),
+        },
+        this.lastFetchNowMs
+      );
+    });
   }
 
   private renderStatusDetails(fire: TriggerFire) {
@@ -563,66 +636,30 @@ export class ScionTriggerFireList extends LitElement {
   override render() {
     const visibleFires = this.filteredFires();
     const extraCols = this.collectExtraColumns(visibleFires);
+    const activeEventId = getActiveEventIdFromQuery(this.filterQuery);
+    const filterActive = isQueryActive(this.filterQuery, this.filterQueryText);
+    const resultCount = formatFilterResultCount({
+      active: filterActive,
+      matched: visibleFires.length,
+      matchedApproximate: Boolean(this.nextCursor),
+      total: this.totalCount,
+      singular: 'fire',
+      plural: 'fires',
+    });
+
     return html`
       <div class="filter-bar">
-        <sl-select
-          label="Rule"
-          size="small"
-          hoist
-          clearable
-          .value=${this.filterTriggerId}
-          data-filter-fire-trigger
-          @sl-change=${(e: Event) => {
-            this.filterTriggerId = (e.target as HTMLSelectElement).value;
-            void this.loadFires(false);
-          }}
-        >
-          ${this.triggers.map((t) => html`<sl-option value=${t.id}>${t.name}</sl-option>`)}
-        </sl-select>
-
-        <sl-select
-          label="Status"
-          size="small"
-          hoist
-          clearable
-          .value=${this.filterStatus}
-          data-filter-fire-status
-          @sl-change=${(e: Event) => {
-            this.filterStatus = (e.target as HTMLSelectElement).value;
-            void this.loadFires(false);
-          }}
-        >
-          ${ALL_FIRE_STATUSES.map((st) => html`<sl-option value=${st}>${st}</sl-option>`)}
-        </sl-select>
-
-        <sl-select
-          label="Time range"
-          size="small"
-          hoist
-          clearable
-          .value=${this.filterSince}
-          data-filter-fire-since
-          @sl-change=${(e: Event) => {
-            this.filterSince = (e.target as HTMLSelectElement).value;
-            void this.loadFires(false);
-          }}
-        >
-          <sl-option value="1h">Last hour</sl-option>
-          <sl-option value="24h">Last 24 hours</sl-option>
-          <sl-option value="7d">Last 7 days</sl-option>
-        </sl-select>
-
-        <sl-input
-          label="Outcome reason (loaded rows)"
-          size="small"
-          clearable
-          placeholder="Filter loaded rows..."
-          .value=${this.filterReason}
-          data-filter-fire-reason
-          @sl-input=${(e: Event) => {
-            this.filterReason = (e.target as HTMLInputElement).value;
-          }}
-        ></sl-input>
+        <scion-filter-box
+          view="trigger_fires"
+          .value=${this.filterQueryText}
+          .valueSuggestions=${buildFireValueSuggestions(this.fires, this.triggers)}
+          .resultCount=${resultCount}
+          .resultCountCommit=${this.filterCommitSeq}
+          .resultCountLoading=${this.loading}
+          placeholder="Filter history… (try status:failed rule:deploy since:24h)"
+          @filter-input=${this.handleFilterInput}
+          @filter-commit=${this.handleFilterCommit}
+        ></scion-filter-box>
 
         <sl-button size="small" variant="default" @click=${() => this.loadFires(false)}>
           <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
@@ -630,7 +667,30 @@ export class ScionTriggerFireList extends LitElement {
         </sl-button>
       </div>
 
-      ${this.renderActiveEventChip()}
+      ${activeEventId
+        ? html`
+            <div class="active-chips" data-active-filter-chips>
+              <span class="filter-chip" data-event-filter-chip=${activeEventId}>
+                <sl-icon name="funnel"></sl-icon>
+                <span
+                  >Event:
+                  <code class="mono"
+                    >${activeEventId.length > 12 ? activeEventId.slice(0, 8) : activeEventId}</code
+                  ></span
+                >
+                <button
+                  type="button"
+                  class="chip-clear"
+                  aria-label="Clear event filter"
+                  data-clear-event-chip
+                  @click=${() => this.clearEventFilterChip()}
+                >
+                  <sl-icon name="x-lg"></sl-icon>
+                </button>
+              </span>
+            </div>
+          `
+        : nothing}
       ${this.error
         ? html`
             <sl-alert variant="danger" open style="margin-bottom: 1rem;">
@@ -650,8 +710,24 @@ export class ScionTriggerFireList extends LitElement {
           ? html`
               <div class="empty-state">
                 <sl-icon name="clock-history"></sl-icon>
-                <h3>No trigger fires</h3>
-                <p>Recorded trigger executions across this project will appear here.</p>
+                <h3>${filterActive ? 'No matching trigger fires' : 'No trigger fires'}</h3>
+                <p>
+                  ${filterActive
+                    ? 'Try adjusting or clearing your filter query.'
+                    : 'Recorded trigger executions across this project will appear here.'}
+                </p>
+                ${filterActive
+                  ? html`
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        data-clear-fire-filter
+                        @click=${() => this.clearFilter()}
+                      >
+                        Clear filter
+                      </sl-button>
+                    `
+                  : nothing}
               </div>
             `
           : html`
