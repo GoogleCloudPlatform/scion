@@ -827,6 +827,12 @@ func usageEventSummableTokens(ev *store.UsageEvent) (int64, bool) {
 // Any unpriced event with calls != 0, summable > 0, token overflow, malformed
 // token fields, or CostPricingMalformed set by the ingest pricing classifier
 // counts as unpriced (no reason-string matching).
+//
+// This rule is intentionally stricter than pricing.AggregateGroup, which only
+// counts unpriced rows with SummableTokens > 0 or Malformed == true: counting
+// unpriced calls != 0 events with zero tokens fails closed so calls against an
+// unpriceable model or unavailable pricing configuration surface as null rather
+// than a confident $0 estimate.
 func usageEventCountsAsUnpriced(ev *store.UsageEvent, summable int64, summableOverflow bool) bool {
 	if summable > 0 || summableOverflow || ev.Calls != 0 || ev.CostPricingMalformed {
 		return true

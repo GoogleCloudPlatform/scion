@@ -806,11 +806,9 @@ func copyUsageInt64Ptr(v *int64) *int64 {
 // eventCostClassification is the single pure output of classifyEventCost for
 // one Track 1 usage event at ingest.
 type eventCostClassification struct {
-	Metered        bool
 	CostSource     string
 	CostUSDNanos   *int64
 	UnpricedReason string
-	UnpricedTokens int64
 	Malformed      bool
 }
 
@@ -834,9 +832,6 @@ func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, 
 			continue
 		}
 		c := classifyEventCost(ev, res, err)
-		if !c.Metered {
-			continue
-		}
 		src := c.CostSource
 		ev.CostSource = &src
 		ev.CostUSDNanos = c.CostUSDNanos
@@ -853,7 +848,8 @@ func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, 
 
 func isUnmeasuredTokenStatus(tokenStatus string) bool {
 	switch tokenStatus {
-	case telemetrycontract.TokenStatusNotReported,
+	case telemetrycontract.TokenStatusPartial,
+		telemetrycontract.TokenStatusNotReported,
 		telemetrycontract.TokenStatusUnverified,
 		telemetrycontract.TokenStatusMalformed:
 		return true
@@ -862,21 +858,18 @@ func isUnmeasuredTokenStatus(tokenStatus string) bool {
 	}
 }
 
-func sumUsageEventNonNegativeTokens(ev *store.UsageEvent) (int64, bool) {
+func hasSummableTokenOverflow(ev *store.UsageEvent) bool {
 	var sum int64
-	var overflow bool
 	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite} {
 		if p == nil || *p <= 0 {
 			continue
 		}
 		if *p > math.MaxInt64-sum {
-			sum = math.MaxInt64
-			overflow = true
-		} else {
-			sum += *p
+			return true
 		}
+		sum += *p
 	}
-	return sum, overflow
+	return false
 }
 
 // classifyEventCost is the single pure classification choke point for Track 1
@@ -888,16 +881,13 @@ func classifyEventCost(ev *store.UsageEvent, res *pricing.Resolver, resolveErr e
 	if ev == nil {
 		return eventCostClassification{}
 	}
-	summable, overflow := sumUsageEventNonNegativeTokens(ev)
 
-	// Calls with unmeasured or malformed token counts must never price as a
-	// confident $0 estimate, regardless of whether a resolver is available.
+	// Calls with partial, unmeasured, or malformed token counts must never price
+	// as a confident estimate, regardless of whether a resolver is available.
 	if ev.Calls > 0 && isUnmeasuredTokenStatus(ev.TokenStatus) {
 		return eventCostClassification{
-			Metered:        true,
 			CostSource:     string(pricing.CostSourceUnpriced),
 			UnpricedReason: "unmeasured_tokens",
-			UnpricedTokens: summable,
 			Malformed:      true,
 		}
 	}
@@ -908,11 +898,9 @@ func classifyEventCost(ev *store.UsageEvent, res *pricing.Resolver, resolveErr e
 			reason = hubpricing.UnpricedReasonConfigInvalid
 		}
 		return eventCostClassification{
-			Metered:        true,
 			CostSource:     string(pricing.CostSourceUnpriced),
 			UnpricedReason: reason,
-			UnpricedTokens: summable,
-			Malformed:      overflow || ev.Calls != 0,
+			Malformed:      hasSummableTokenOverflow(ev) || ev.Calls != 0,
 		}
 	}
 
@@ -940,7 +928,6 @@ func classifyEventCost(ev *store.UsageEvent, res *pricing.Resolver, resolveErr e
 		nanos, ok := pricing.RatToNanos(priced.TotalCostUSD)
 		if ok {
 			return eventCostClassification{
-				Metered:      true,
 				CostSource:   string(priced.CostSource),
 				CostUSDNanos: &nanos,
 			}
@@ -948,19 +935,15 @@ func classifyEventCost(ev *store.UsageEvent, res *pricing.Resolver, resolveErr e
 		// Per-event conversion exceeding int64 is treated as malformed
 		// (unpriced, reason cost_overflow).
 		return eventCostClassification{
-			Metered:        true,
 			CostSource:     string(pricing.CostSourceUnpriced),
 			UnpricedReason: "cost_overflow",
-			UnpricedTokens: summable,
 			Malformed:      true,
 		}
 	}
 
 	return eventCostClassification{
-		Metered:        true,
 		CostSource:     string(pricing.CostSourceUnpriced),
 		UnpricedReason: priced.UnpricedReason,
-		UnpricedTokens: priced.UnpricedTokens,
 		Malformed:      priced.Malformed,
 	}
 }
