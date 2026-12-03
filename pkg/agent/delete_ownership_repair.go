@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -244,35 +245,23 @@ func resolveDeleteRepairCandidateHomes(ctx context.Context, agentName, sharerKey
 	return homes, resolvedProjectDir
 }
 
-// runtimeImageForDelete returns the image of the runtime entry ref names, or
-// "" when there is none or it cannot be listed. Delete calls it before it
-// removes the entry.
-func (m *AgentManager) runtimeImageForDelete(ctx context.Context, agentName string, ref runtime.RunRef) string {
-	if m == nil || m.Runtime == nil || ref.ID == "" {
-		return ""
-	}
-	entries, err := m.listRuntime(ctx, map[string]string{"scion.name": api.Slugify(agentName)})
-	if err != nil {
-		return ""
-	}
-	for _, e := range entries {
-		if runtime.AgentOperationID(e) == ref.ID {
-			return e.Image
-		}
-	}
-	return ""
-}
-
 // resolveDeleteRepairImage finds an already-present local image on rt for the
 // ownership repair helper (which runs with --pull=never). It checks the
 // agent's recorded image first, then the image of the agent's runtime entry
-// read before the entry was removed, then the project's effective
-// harness-config images. It never pulls an image during delete.
+// that the caller resolved before the entry was removed, then the project's
+// effective harness-config images (from settings, then from the project's
+// and the global harness-configs/ directories), each also with the effective
+// image_registry applied: a Hub with image_registry runs agents on
+// <registry>/<image> while harness configs name the bare image, and once the
+// entry is gone (a retried delete) that is the only way to find it. It never
+// pulls an image during delete.
 func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedProjectDir, preDeleteImage, runtimeImage string, settings *config.VersionedSettings) string {
 	var candidates []string
 	seen := map[string]struct{}{}
 	add := func(img string) {
-		if img == "" {
+		// An image reference never starts with "-"; refuse one that
+		// would read as a flag to the runtime CLI.
+		if img == "" || strings.HasPrefix(img, "-") {
 			return
 		}
 		if _, ok := seen[img]; ok {
@@ -283,10 +272,18 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 	}
 	add(preDeleteImage)
 	add(runtimeImage)
+	// The node env (SCION_IMAGE_REGISTRY) beats every settings layer, as on
+	// start (run.go). ImageRegistryLayers is nil-safe.
+	imageRegistry := config.ResolveImageRegistryLayers(
+		settings.ImageRegistryLayers("", config.ImageRegistryFromEnv())).Value
+	addHarness := func(img string) {
+		add(img)
+		add(config.RewriteImageRegistry(img, imageRegistry))
+	}
 	if settings != nil {
 		if settings.DefaultHarnessConfig != "" {
 			if hc, ok := settings.HarnessConfigs[settings.DefaultHarnessConfig]; ok {
-				add(hc.Image)
+				addHarness(hc.Image)
 			}
 		}
 		names := make([]string, 0, len(settings.HarnessConfigs))
@@ -295,7 +292,15 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			add(settings.HarnessConfigs[name].Image)
+			addHarness(settings.HarnessConfigs[name].Image)
+		}
+	}
+	// Harness configs on disk (the project's, then the global
+	// harness-configs/ directory): a Hub keeps its harness configs there,
+	// not in settings. Their images are only checked for local presence.
+	if dirs, err := config.ListHarnessConfigDirs(resolvedProjectDir); err == nil {
+		for _, hc := range dirs {
+			addHarness(hc.Config.Image)
 		}
 	}
 	for _, img := range candidates {
@@ -372,6 +377,9 @@ func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName,
 // single-VM setup) otherwise keep every agent directory whose home holds a
 // file another uid wrote.
 func deleteRepairAllowed(owner agentHomeOwner, procUID, procGID int) bool {
+	if procUID < 0 || procGID < 0 {
+		return false
+	}
 	if owner.uid != procUID {
 		return false
 	}

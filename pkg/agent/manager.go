@@ -521,6 +521,7 @@ func (m *AgentManager) Delete(ctx context.Context, agentID string, deleteFiles b
 	agents, err := m.listRuntime(ctx, map[string]string{"scion.name": slug})
 	util.Debugf("delete: mgr.Delete container list completed in %v", time.Since(listStart))
 	var target runtime.RunRef
+	var runtimeImage string
 	if err == nil {
 		// Resolve project name from projectPath (if provided) to scope the
 		// container lookup; refuse ambiguous matches rather than picking one.
@@ -531,9 +532,10 @@ func (m *AgentManager) Delete(ctx context.Context, agentID string, deleteFiles b
 		}
 		if found {
 			target = runtime.RunRef{ID: runtime.AgentOperationID(entry), RunID: entry.RunID}
+			runtimeImage = entry.Image
 		}
 	}
-	return m.deleteResolved(ctx, agentID, "", target, deleteFiles, projectPath, removeBranch)
+	return m.deleteResolved(ctx, agentID, "", target, runtimeImage, deleteFiles, projectPath, removeBranch)
 }
 
 // ErrAgentFilesDelete wraps a failure of the agent's file cleanup in a
@@ -549,9 +551,16 @@ var ErrAgentFilesDelete = errors.New("failed to delete agent files")
 // the resolved entry's run ID and is passed through to Runtime.Delete.
 // projectPath is used verbatim for file deletion. sharerKey ("" means
 // agentName) and the Hub project ID from ctx (api.HubProjectIDFromContext)
-// are passed to DeleteHubAgentFiles.
+// are passed to DeleteHubAgentFiles. The image of the resolved entry, when
+// the caller attached it (api.ContextWithDeleteRuntimeImage), is offered to a
+// delete-time agent home ownership repair; DeleteTarget never lists the
+// runtime to find it.
 func (m *AgentManager) DeleteTarget(ctx context.Context, agentName, sharerKey string, ref runtime.RunRef, deleteFiles bool, projectPath string, removeBranch bool) (bool, error) {
-	return m.deleteResolved(ctx, agentName, sharerKey, ref, deleteFiles, projectPath, removeBranch)
+	var runtimeImage string
+	if ref.ID != "" {
+		runtimeImage = api.DeleteRuntimeImageFromContext(ctx)
+	}
+	return m.deleteResolved(ctx, agentName, sharerKey, ref, runtimeImage, deleteFiles, projectPath, removeBranch)
 }
 
 // deletePreStopTimeout bounds the graceful stop delete runs before it
@@ -560,14 +569,12 @@ func (m *AgentManager) DeleteTarget(ctx context.Context, agentName, sharerKey st
 // the hub's deferred-delete wait (dispatchDeleteTimeout, 15s, in pkg/hub).
 const deletePreStopTimeout = 10 * time.Second
 
-func (m *AgentManager) deleteResolved(ctx context.Context, agentName, sharerKey string, ref runtime.RunRef, deleteFiles bool, projectPath string, removeBranch bool) (bool, error) {
-	// The runtime entry's image is read before the entry is removed: an
-	// agent started through the Hub has no image in scion-agent.json, so
-	// this is the only local record of the image an ownership repair can run.
-	var runtimeImage string
-	if deleteFiles {
-		runtimeImage = m.runtimeImageForDelete(ctx, agentName, ref)
-	}
+// deleteResolved deletes the runtime entry ref and, with deleteFiles, the
+// agent's files. runtimeImage is the image of the entry the caller resolved
+// ("" when there is none): an agent started through the Hub records no image
+// in scion-agent.json, so after the entry is removed it is the only local
+// record of an image the ownership repair helper can run on.
+func (m *AgentManager) deleteResolved(ctx context.Context, agentName, sharerKey string, ref runtime.RunRef, runtimeImage string, deleteFiles bool, projectPath string, removeBranch bool) (bool, error) {
 	if targetID := ref.ID; targetID != "" {
 		// Stop the container gracefully before force-removing it. This ensures
 		// bind mounts (e.g. shared-dir volumes) are properly released before

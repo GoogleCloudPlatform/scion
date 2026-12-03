@@ -1281,6 +1281,26 @@ func IsForceDeleteFromContext(ctx context.Context) bool {
 	return v
 }
 
+type deleteRuntimeImageContextKey struct{}
+
+// ContextWithDeleteRuntimeImage attaches the image of the runtime entry a
+// delete resolved (the broker's resolveDeleteTarget), so a delete-time agent
+// home ownership repair can run its helper on that image without listing
+// the runtime again.
+func ContextWithDeleteRuntimeImage(ctx context.Context, image string) context.Context {
+	if image == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, deleteRuntimeImageContextKey{}, image)
+}
+
+// DeleteRuntimeImageFromContext returns the image attached by
+// ContextWithDeleteRuntimeImage, or "".
+func DeleteRuntimeImageFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(deleteRuntimeImageContextKey{}).(string)
+	return v
+}
+
 type emptyPerAgentWorkspaceContextKey struct{}
 
 // ContextWithEmptyPerAgentWorkspace returns a new context marking the agent's

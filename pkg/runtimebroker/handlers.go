@@ -3860,6 +3860,9 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	if forceDelete {
 		deleteCtx = api.ContextWithForceDelete(deleteCtx)
 	}
+	// The entry's image, already in hand, lets a delete-time ownership
+	// repair run its helper without DeleteTarget listing the runtime again.
+	deleteCtx = api.ContextWithDeleteRuntimeImage(deleteCtx, target.image)
 	_, err = target.mgr.DeleteTarget(deleteCtx, target.name, sharerKey, deleteRunRef(target, runID), filesToDelete, projectPath, removeBranch)
 	// A soft delete marks agent-info.json deleted only once the runtime
 	// entry is gone (ptone/scion#4766): some runtimes do not let the host
@@ -9484,6 +9487,7 @@ type deleteTarget struct {
 	runID       string // the entry's scion.run_id label; empty for legacy or file-only entries
 	agentID     string // the entry's agent_id label; empty for file-only or unlabelled entries
 	harness     string // resolved harness/harness_config hint from runtime entry, if present
+	image       string // the entry's image; empty for a file-only entry
 	projectPath string
 	projectID   string
 }
@@ -9733,6 +9737,7 @@ func (s *Server) resolveDeleteTarget(ctx context.Context, id, projectID, runID, 
 			runID:       m.entry.RunID,
 			agentID:     m.entry.Labels[api.LabelAgentID],
 			harness:     m.entry.Harness,
+			image:       m.entry.Image,
 			projectPath: m.entry.ProjectPath,
 			projectID:   m.entry.ProjectID,
 		}
