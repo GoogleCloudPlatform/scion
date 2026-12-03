@@ -23,6 +23,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -46,6 +47,11 @@ const (
 	// initialDataTimeout is the maximum time to wait for first data from server
 	// This helps detect when the server-side PTY stream fails silently
 	initialDataTimeout = 30 * time.Second
+	// writeTimeout bounds each WebSocket data/resize write so a stalled
+	// connection cannot hold writeMu indefinitely.
+	writeTimeout = 10 * time.Second
+	// closeWriteTimeout bounds the best-effort close control frame write on exit.
+	closeWriteTimeout = 1 * time.Second
 )
 
 // AttachUnsupportedMessage is the one fixed, actionable error text a caller
@@ -165,9 +171,11 @@ type PTYClientConfig struct {
 // PTYClient manages a WebSocket PTY connection.
 type PTYClient struct {
 	config PTYClientConfig
-	// conn is the current connection. Run replaces it on reconnect, under
-	// writeMu, so writers always see either the old or the new connection.
-	conn      *websocket.Conn
+	// conn is the current connection. Stored atomically so Close() can
+	// close the socket without acquiring writeMu (avoiding deadlock when a
+	// write is blocked on a backpressured or half-open connection).
+	conn      atomic.Pointer[websocket.Conn]
+	termMu    sync.Mutex
 	termState *term.State
 	oldFd     int
 	writeMu   sync.Mutex
@@ -258,7 +266,7 @@ func (c *PTYClient) Connect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.conn = conn
+	c.conn.Store(conn)
 	return nil
 }
 
@@ -289,18 +297,46 @@ func (c *PTYClient) dial(ctx context.Context) (*websocket.Conn, error) {
 	dialCtx, dialCancel := context.WithTimeout(ctx, connectTimeout)
 	defer dialCancel()
 
+	// gorilla/websocket's DialContext honours dialCtx for the TCP dial but
+	// not for the HTTP upgrade handshake that follows. Close the underlying
+	// net.Conn when dialCtx is cancelled so an unanswered upgrade aborts
+	// immediately instead of waiting for connectTimeout.
+	var (
+		cancelMu   sync.Mutex
+		stopCancel func() bool
+	)
 	dialer := websocket.Dialer{
-		ReadBufferSize:  4096,
-		WriteBufferSize: 4096,
+		ReadBufferSize:   4096,
+		WriteBufferSize:  4096,
+		HandshakeTimeout: connectTimeout,
+		NetDialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+			rawConn, err := (&net.Dialer{}).DialContext(dctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			cancelMu.Lock()
+			stopCancel = context.AfterFunc(dialCtx, func() { _ = rawConn.Close() })
+			cancelMu.Unlock()
+			return rawConn, nil
+		},
 	}
 
 	conn, resp, err := dialer.DialContext(dialCtx, wsURL, headers)
+	cancelMu.Lock()
+	stop := stopCancel
+	cancelMu.Unlock()
 	if err != nil {
+		if stop != nil {
+			stop()
+		}
 		// gorilla/websocket returns a non-nil resp (with an unread body) on a
 		// failed handshake so callers can inspect the status/body. Close it
 		// once parseAttachFailureBody has had a chance to read it, or it leaks.
 		if resp != nil && resp.Body != nil {
 			defer func() { _ = resp.Body.Close() }()
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("connection failed: %w", ctx.Err())
 		}
 		if dialCtx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("connection timed out after %v", connectTimeout)
@@ -313,6 +349,15 @@ func (c *PTYClient) dial(ctx context.Context) (*websocket.Conn, error) {
 			return nil, fmt.Errorf("connection failed with status %d: %s", resp.StatusCode, detail)
 		}
 		return nil, fmt.Errorf("connection failed: %w", err)
+	}
+	if stop != nil && !stop() {
+		// dialCtx was cancelled as the handshake completed: the cancellation
+		// may have closed the connection, so close it and do not return it.
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("connection failed: %w", ctx.Err())
+		}
+		return nil, fmt.Errorf("connection timed out after %v", connectTimeout)
 	}
 	return conn, nil
 }
@@ -511,10 +556,11 @@ func (c *PTYClient) Run() error {
 		slog.Debug("PTY client reconnecting", "code", closeErr.Code, "reason", closeErr.Reason, "delay", delay)
 
 		var newConn *websocket.Conn
+		prevCtrlB := false
 		for {
 			var stop bool
 			var reconnErr error
-			newConn, stop, reconnErr = c.reconnect(delay, stdinCh, closeErr)
+			newConn, stop, reconnErr = c.reconnect(delay, stdinCh, closeErr, &prevCtrlB)
 			if stop {
 				runErr = reconnErr
 				return runErr
@@ -542,6 +588,10 @@ func (c *PTYClient) Run() error {
 			_, _ = fmt.Fprintf(c.notice, "\r\nthe Hub could not be reached (%v); retrying...\r\n", transport.err)
 			slog.Debug("PTY client: preflight unreachable, retrying", "error", transport.err, "delay", delay)
 		}
+		if c.ctx.Err() != nil {
+			runErr = c.ctx.Err()
+			return runErr
+		}
 		conn = newConn
 		pendingClose = closeErr
 		// Redraw: make the new remote PTY match the local terminal.
@@ -559,11 +609,9 @@ func backoffCeiling(attempt int) time.Duration {
 	return min(d, reconnectBackoffMax)
 }
 
-// currentConn returns the current connection.
+// currentConn returns the current connection without acquiring writeMu.
 func (c *PTYClient) currentConn() *websocket.Conn {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	return c.conn
+	return c.conn.Load()
 }
 
 // sendResize sends the local terminal size, if stdin is a terminal.
@@ -628,7 +676,11 @@ func (c *PTYClient) startStdinReader() <-chan stdinResult {
 // preflight gets no answer, stop is false and err is a
 // *preflightTransportError, which Run retries under the backoff. When the
 // dial fails, stop is false and err is the dial error.
-func (c *PTYClient) reconnect(delay time.Duration, stdinCh <-chan stdinResult, closeErr *PTYCloseError) (conn *websocket.Conn, stop bool, err error) {
+func (c *PTYClient) reconnect(delay time.Duration, stdinCh <-chan stdinResult, closeErr *PTYCloseError, prevCtrlB *bool) (conn *websocket.Conn, stop bool, err error) {
+	if prevCtrlB == nil {
+		var local bool
+		prevCtrlB = &local
+	}
 	type dialResult struct {
 		conn *websocket.Conn
 		err  error
@@ -644,7 +696,6 @@ func (c *PTYClient) reconnect(delay time.Duration, stdinCh <-chan stdinResult, c
 			}
 		}(results)
 	}
-	prevCtrlB := false
 	// handleInput applies the key handling to one stdin read. stop reports
 	// that the reconnect must end, with err as Run's result.
 	handleInput := func(in stdinResult) (stop bool, err error) {
@@ -658,10 +709,10 @@ func (c *PTYClient) reconnect(delay time.Duration, stdinCh <-chan stdinResult, c
 			switch {
 			case b == keyCtrlC, b == keyCtrlD:
 				return true, closeErr
-			case prevCtrlB && b == keyDetach:
+			case *prevCtrlB && b == keyDetach:
 				return true, nil
 			}
-			prevCtrlB = b == keyCtrlB
+			*prevCtrlB = b == keyCtrlB
 		}
 		return false, nil
 	}
@@ -692,29 +743,37 @@ func (c *PTYClient) reconnect(delay time.Duration, stdinCh <-chan stdinResult, c
 				results <- dialResult{conn, err}
 			}(results)
 		case r := <-results:
-			if r.err != nil {
-				// A dial cut short by the cancel can report its error
-				// before the select sees ctx.Done: report the cancel.
-				if c.ctx.Err() != nil {
-					return nil, true, c.ctx.Err()
+			if c.ctx.Err() != nil {
+				// A dial that completed or failed concurrently with cancel
+				// must not install its connection on the cancelled session.
+				if r.conn != nil {
+					_ = r.conn.Close()
 				}
+				return nil, true, c.ctx.Err()
+			}
+			if r.err != nil {
 				return nil, false, r.err
 			}
 			// Input that arrived together with the dial result was
-			// typed before the new session existed: handle it here, so
-			// it never reaches the new session.
-			select {
-			case in := <-stdinCh:
-				if stop, err := handleInput(in); stop {
-					_ = r.conn.Close()
-					return nil, true, err
+			// typed before the new session existed: drain all queued
+			// chunks here so none reach the new session.
+		drainStdin:
+			for {
+				select {
+				case in := <-stdinCh:
+					if stop, err := handleInput(in); stop {
+						_ = r.conn.Close()
+						return nil, true, err
+					}
+				default:
+					break drainStdin
 				}
-			default:
 			}
-			c.writeMu.Lock()
-			old := c.conn
-			c.conn = r.conn
-			c.writeMu.Unlock()
+			if c.ctx.Err() != nil {
+				_ = r.conn.Close()
+				return nil, true, c.ctx.Err()
+			}
+			old := c.conn.Swap(r.conn)
 			if old != nil {
 				_ = old.Close()
 			}
@@ -733,11 +792,14 @@ func (c *PTYClient) reconnect(delay time.Duration, stdinCh <-chan stdinResult, c
 
 // runConnection pumps one connection: stdin to the WebSocket in this
 // goroutine, the WebSocket to stdout in another. It returns when either
-// direction ends, after sending a normal close frame.
+// direction ends, after sending a normal close frame, closing conn, and
+// joining the reader goroutine.
 func (c *PTYClient) runConnection(conn *websocket.Conn, stdinCh <-chan stdinResult) error {
 	c.connLive.Store(false)
 	wsErrCh := make(chan error, 1)
+	readerDone := make(chan struct{})
 	go func() {
+		defer close(readerDone)
 		slog.Debug("PTY client websocket reader starting")
 		err := c.readFromWebSocket(conn)
 		slog.Debug("PTY client websocket reader exited", "error", err)
@@ -747,36 +809,39 @@ func (c *PTYClient) runConnection(conn *websocket.Conn, stdinCh <-chan stdinResu
 	err := c.pumpStdin(stdinCh, wsErrCh)
 	slog.Debug("PTY client connection ended", "error", err)
 
-	// Close connection
+	// Send a bounded normal close frame, close conn to unblock the reader
+	// if pumpStdin exited first, and wait for readFromWebSocket to exit so
+	// no late server output can race terminal restoration.
 	slog.Debug("PTY client sending close message")
-	c.writeMu.Lock()
-	_ = conn.WriteMessage(
+	_ = conn.WriteControl(
 		websocket.CloseMessage,
 		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+		time.Now().Add(closeWriteTimeout),
 	)
-	c.writeMu.Unlock()
+	_ = conn.Close()
+	<-readerDone
 	return err
 }
 
 // pumpStdin forwards stdin to the current connection until the connection's
 // reader ends, stdin ends, or the context is cancelled.
 func (c *PTYClient) pumpStdin(stdinCh <-chan stdinResult, wsErrCh <-chan error) error {
-	send := func(data []byte) error {
+	send := func(data []byte) (done bool, err error) {
 		if err := c.writeToWebSocket(wsprotocol.NewPTYDataMessage(data)); err != nil {
 			slog.Debug("PTY stdin reader: write error", "error", err)
-			// The write may have raced a server close; prefer the close
-			// code if the reader reports one promptly.
+			// The write may have raced a server close; prefer the reader's
+			// outcome (clean 1000 nil, 4501 attach_unsupported, server
+			// TypeError, or *PTYCloseError) if it arrives promptly.
 			select {
+			case <-c.ctx.Done():
+				return true, c.ctx.Err()
 			case wsErr := <-wsErrCh:
-				var closeErr *PTYCloseError
-				if errors.As(wsErr, &closeErr) {
-					return wsErr
-				}
+				return true, wsErr
 			case <-c.after(writeFailGrace):
 			}
-			return err
+			return true, err
 		}
-		return nil
+		return false, nil
 	}
 	for {
 		select {
@@ -794,7 +859,7 @@ func (c *PTYClient) pumpStdin(stdinCh <-chan stdinResult, wsErrCh <-chan error) 
 				slog.Debug("PTY stdin reader: error", "error", r.err)
 				return r.err
 			}
-			if err := send(r.data); err != nil {
+			if done, err := send(r.data); done {
 				return err
 			}
 		}
@@ -811,7 +876,9 @@ func (c *PTYClient) setupTerminal() error {
 	if err != nil {
 		return err
 	}
+	c.termMu.Lock()
 	c.termState = state
+	c.termMu.Unlock()
 
 	return nil
 }
@@ -831,27 +898,32 @@ var terminalResetSequences = strings.Join([]string{
 	"\x1b[?2004l", // Disable bracketed paste mode
 }, "")
 
-// restoreTerminal restores the terminal to its original state.
+// restoreTerminal restores the terminal to its original state and reports
+// whether it actually performed the restore.
 // When writeResetSeqs is true, it writes escape sequences to undo terminal mode
 // changes that may have been applied by programs running in the PTY session
 // (e.g., tmux), then restores the original termios state. When false (i.e., on
 // error), it skips the reset sequences so that error output remains visible.
 // Subsequent calls after the first restore are no-ops.
-func (c *PTYClient) restoreTerminal(writeResetSeqs bool) {
-	if c.termState != nil {
-		if writeResetSeqs {
-			// Write reset sequences before restoring termios, while stdout is
-			// still connected. These are idempotent — sending them when the
-			// modes are already off is harmless.
-			_, _ = os.Stdout.Write([]byte(terminalResetSequences))
-		}
-		restore := c.restoreTerm
-		if restore == nil {
-			restore = term.Restore
-		}
-		_ = restore(c.oldFd, c.termState)
-		c.termState = nil
+func (c *PTYClient) restoreTerminal(writeResetSeqs bool) bool {
+	c.termMu.Lock()
+	defer c.termMu.Unlock()
+	if c.termState == nil {
+		return false
 	}
+	if writeResetSeqs {
+		// Write reset sequences before restoring termios, while stdout is
+		// still connected. These are idempotent — sending them when the
+		// modes are already off is harmless.
+		_, _ = os.Stdout.Write([]byte(terminalResetSequences))
+	}
+	restore := c.restoreTerm
+	if restore == nil {
+		restore = term.Restore
+	}
+	_ = restore(c.oldFd, c.termState)
+	c.termState = nil
+	return true
 }
 
 // restoreAfterRun restores the terminal when Run ends. On a clean end it
@@ -863,10 +935,9 @@ func (c *PTYClient) restoreTerminal(writeResetSeqs bool) {
 // sequences keeps earlier output (and the cursor) where they were. After a
 // reset on error it also starts a fresh line for the error message.
 func (c *PTYClient) restoreAfterRun(runErr error) {
-	hadTerminal := c.termState != nil
 	writeReset := runErr == nil || c.receivedData.Load()
-	c.restoreTerminal(writeReset)
-	if hadTerminal && writeReset && runErr != nil {
+	restored := c.restoreTerminal(writeReset)
+	if restored && writeReset && runErr != nil {
 		_, _ = os.Stdout.Write([]byte("\r\n"))
 	}
 }
@@ -893,7 +964,7 @@ func (c *PTYClient) handleResize() {
 
 // readFromWebSocket reads from conn and writes to stdout.
 func (c *PTYClient) readFromWebSocket(conn *websocket.Conn) error {
-	gotMessage := false
+	gotData := false
 	// Set initial read deadline to detect if server-side PTY fails to start
 	if err := conn.SetReadDeadline(time.Now().Add(initialDataTimeout)); err != nil {
 		return fmt.Errorf("failed to set read deadline: %w", err)
@@ -922,21 +993,12 @@ func (c *PTYClient) readFromWebSocket(conn *websocket.Conn) error {
 				return &PTYCloseError{Code: closeErr.Code, Reason: closeErr.Text}
 			}
 			// Check if this is a timeout on initial data
-			if !gotMessage {
+			if !gotData {
 				if netErr, ok := err.(interface{ Timeout() bool }); ok && netErr.Timeout() {
 					return fmt.Errorf("timed out waiting for PTY data (server may have failed to start the session)")
 				}
 			}
 			return err
-		}
-
-		// Clear the read deadline after the first message from the server.
-		if !gotMessage {
-			gotMessage = true
-			slog.Debug("PTY websocket reader: received first message, clearing deadline")
-			if err := conn.SetReadDeadline(time.Time{}); err != nil {
-				return fmt.Errorf("failed to clear read deadline: %w", err)
-			}
 		}
 
 		env, err := wsprotocol.ParseEnvelope(data)
@@ -949,6 +1011,15 @@ func (c *PTYClient) readFromWebSocket(conn *websocket.Conn) error {
 			var msg wsprotocol.PTYDataMessage
 			if err := json.Unmarshal(data, &msg); err != nil {
 				continue
+			}
+			// Clear the initial-data read deadline only on the first valid
+			// data frame, matching when the connection becomes live.
+			if !gotData {
+				gotData = true
+				slog.Debug("PTY websocket reader: received first data frame, clearing deadline")
+				if err := conn.SetReadDeadline(time.Time{}); err != nil {
+					return fmt.Errorf("failed to clear read deadline: %w", err)
+				}
 			}
 			// Only a data frame makes the connection live: a session that
 			// sends anything else and closes did not serve the terminal.
@@ -972,11 +1043,14 @@ func (c *PTYClient) writeToWebSocket(v interface{}) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
-	if c.conn == nil {
+	conn := c.conn.Load()
+	if conn == nil {
 		return fmt.Errorf("not connected")
 	}
-
-	return c.conn.WriteJSON(v)
+	if err := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+		return err
+	}
+	return conn.WriteJSON(v)
 }
 
 // Close closes the PTY client.
