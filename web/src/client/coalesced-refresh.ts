@@ -113,7 +113,7 @@ export function coalescedRefresh(
     try {
       run();
     } finally {
-      armQuiet();
+      if (inWindow) armQuiet();
     }
   };
 

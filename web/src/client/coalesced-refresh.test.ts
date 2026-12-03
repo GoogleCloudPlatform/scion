@@ -146,6 +146,46 @@ describe('coalescedRefresh', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    {
+      name: 'leading',
+      opts: { waitMs: 500, maxWaitMs: 2000, leading: true },
+      trigger: (r: ReturnType<typeof coalescedRefresh>): void => {
+        r.schedule();
+      },
+    },
+    {
+      name: 'trailing (onQuiet)',
+      opts: { waitMs: 500, maxWaitMs: 2000, leading: false },
+      trigger: (r: ReturnType<typeof coalescedRefresh>): void => {
+        r.schedule();
+        vi.advanceTimersByTime(500);
+      },
+    },
+    {
+      name: 'max-wait (onMaxWait) while quietTimer is still armed',
+      opts: { waitMs: 500, maxWaitMs: 1000, leading: false },
+      trigger: (r: ReturnType<typeof coalescedRefresh>): void => {
+        r.schedule();
+        vi.advanceTimersByTime(400);
+        r.schedule();
+        vi.advanceTimersByTime(400);
+        r.schedule();
+        vi.advanceTimersByTime(200);
+      },
+    },
+  ])(
+    'does not re-arm the quiet timer when cancel() is called synchronously inside fn ($name)',
+    ({ opts, trigger }) => {
+      const r = coalescedRefresh(() => {
+        r.cancel();
+      }, opts);
+
+      trigger(r);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  );
+
   it('flush runs a queued call at once', () => {
     const fn = vi.fn();
     const r = coalescedRefresh(fn, { waitMs: 500, maxWaitMs: 2000, leading: false });

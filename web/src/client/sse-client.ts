@@ -346,10 +346,7 @@ export class SSEClient extends EventTarget {
       }
       if (reason === 'session_mode') {
         if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-          this.pendingSessionModeReload = false;
-          es.close();
-          this.eventSource = null;
-          this.reloadPage();
+          this.reloadForSessionMode();
           return;
         }
         this.pendingSessionModeReload = true;
@@ -510,6 +507,8 @@ export class SSEClient extends EventTarget {
       return;
     }
 
+    // Restart the backoff from the shortest delay.
+    this.reconnectAttempts = 0;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -614,8 +613,6 @@ export class SSEClient extends EventTarget {
         this.connectionOpen = false;
         this.dispatchEvent(new CustomEvent('disconnected'));
       }
-      // Restart the backoff from the shortest delay.
-      this.reconnectAttempts = 0;
       this.reconnectNow();
     }
   }
@@ -691,6 +688,26 @@ export class SSEClient extends EventTarget {
   }
 
   /**
+   * Tear down the active stream and all timers before reloading for a
+   * session_mode change, while keeping subjects and resume listeners intact
+   * so the client can recover on the next resume if a beforeunload guard
+   * cancels the reload.
+   */
+  private reloadForSessionMode(): void {
+    this.pendingSessionModeReload = false;
+    this.generation++;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.stopStaleCheck();
+    this.clearResumeCheck();
+    this.clearHiddenClose();
+    this.closeEventSource();
+    this.reloadPage();
+  }
+
+  /**
    * Reconnect as soon as the tab is shown, not after whatever backoff was
    * pending when it was hidden. Mobile browsers suspend a backgrounded tab and
    * close its connections, so the feed is usually dead on return - or, worse,
@@ -704,9 +721,7 @@ export class SSEClient extends EventTarget {
       if (document.visibilityState === 'visible') {
         this.clearHiddenClose();
         if (this.pendingSessionModeReload) {
-          this.pendingSessionModeReload = false;
-          this.closeEventSource();
-          this.reloadPage();
+          this.reloadForSessionMode();
           return;
         }
         // A stream closed for the hidden tab is not connected, so onResume
@@ -722,9 +737,7 @@ export class SSEClient extends EventTarget {
     this.onPageShow = (event: PageTransitionEvent): void => {
       if (event.persisted) {
         if (this.pendingSessionModeReload) {
-          this.pendingSessionModeReload = false;
-          this.closeEventSource();
-          this.reloadPage();
+          this.reloadForSessionMode();
           return;
         }
         this.onResume();
