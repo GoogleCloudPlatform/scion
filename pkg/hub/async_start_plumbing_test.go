@@ -370,10 +370,12 @@ func TestHubInstanceSnapshot_Features(t *testing.T) {
 
 	stats := api.HubInstanceStats{Features: hubInstanceFeatures()}
 	snap := hubInstanceSnapshotFromChecks("hub-a", "v1", map[string]string{"database": "healthy"}, stats)
-	assert.Equal(t, []string{api.HubInstanceFeatureAsyncStartV1}, snap.Stats.Features)
+	assert.Equal(t, hubInstanceFeatures(), snap.Stats.Features)
+	assert.Contains(t, snap.Stats.Features, api.HubInstanceFeatureAsyncStartV1)
 	var stored api.HubInstanceStats
 	require.NoError(t, json.Unmarshal(snap.statsJSON(), &stored))
-	assert.Equal(t, []string{api.HubInstanceFeatureAsyncStartV1}, stored.Features)
+	assert.Equal(t, hubInstanceFeatures(), stored.Features)
+	assert.Contains(t, stored.Features, api.HubInstanceFeatureAsyncStartV1)
 
 	without := hubInstanceSnapshotFromChecks("hub-a", "v1", map[string]string{"database": "healthy"}, api.HubInstanceStats{})
 	assert.NotEqual(t, string(snap.material()), string(without.material()), "Features is material")
