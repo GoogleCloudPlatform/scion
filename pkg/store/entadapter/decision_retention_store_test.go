@@ -1348,3 +1348,354 @@ func TestDecisionRetentionStore_CreateProjectPrunesPreExistingOverride(t *testin
 	require.NotNil(t, cfg.ProjectOverrides[pLive].Days)
 	assert.Equal(t, 60, *cfg.ProjectOverrides[pLive].Days)
 }
+
+// TestDecisionRetentionStore_ReplacementChainPreservationAndPurge verifies
+// ptone/scion#10729 (D6):
+//   - A settled message whose decision is referenced via replaced_by_id from a
+//     surviving row (whether in the same batch or outside it) is NOT purged.
+//   - Protection propagates transitively across multi-version chains (v1->v2->v3).
+//   - PreviewDecisionMessages matches PurgeDecisionMessages in every case.
+//   - Once the surviving blocker settles and the whole chain is evaluated
+//     together, all messages in the chain purge cleanly.
+func TestDecisionRetentionStore_ReplacementChainPreservationAndPurge(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	st := cs.DecisionRetention()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := now.Add(-30 * 24 * time.Hour)
+	oldTime := now.Add(-60 * 24 * time.Hour)
+
+	proj := uuid.NewString()
+	require.NoError(t, cs.CreateProject(ctx, &store.Project{
+		ID: proj, Name: "ret-chain-p", Slug: "ret-chain-p", Created: oldTime,
+	}))
+	user1 := uuid.NewString()
+	require.NoError(t, cs.CreateUser(ctx, &store.User{
+		ID: user1, Email: "ret-chain-u@test.com", DisplayName: "Chain User",
+		Role: store.UserRoleMember, Status: "active", Created: oldTime,
+	}))
+	agentID := uuid.NewString()
+	topic := "topic-chain-" + uuid.NewString()
+	choices := []messages.Choice{{ID: "1", Label: "Yes"}, {ID: "2", Label: "No"}}
+
+	postPrompt := func(update bool, keys ...string) (string, []string) {
+		msgID := uuid.NewString()
+		decs := make([]messages.Decision, len(keys))
+		for i, k := range keys {
+			decs[i] = messages.Decision{Key: k, Question: "Q " + k, Choices: choices}
+		}
+		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+			Message: &store.Message{
+				ID: msgID, ProjectID: proj, ThreadID: topic,
+				Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
+			},
+			AskerAgentID:   agentID,
+			AskerAgentName: "bot",
+			Decisions:      decs,
+			Update:         update,
+		})
+		require.NoError(t, err)
+		ids := make([]string, len(res.Decisions))
+		for i, d := range res.Decisions {
+			ids[i] = d.RowID
+		}
+		return msgID, ids
+	}
+
+	backdateDecision := func(id string, created time.Time, decided, replaced *time.Time) {
+		uid := uuid.MustParse(id)
+		db := clientDB(cs.client)
+		q := "UPDATE decisions SET created_at = ? WHERE id = ?"
+		if cs.isPostgres() {
+			q = "UPDATE decisions SET created_at = $1 WHERE id = $2"
+		}
+		_, err := db.ExecContext(ctx, q, created.UTC(), uid)
+		require.NoError(t, err)
+		upd := cs.client.Decision.UpdateOneID(uid)
+		changed := false
+		if decided != nil {
+			upd.SetDecidedAt(decided.UTC())
+			changed = true
+		}
+		if replaced != nil {
+			upd.SetReplacedAt(replaced.UTC())
+			changed = true
+		}
+		if changed {
+			require.NoError(t, upd.Exec(ctx))
+		}
+	}
+
+	backdateAnswers := func(decRowID string, ts time.Time) {
+		uid := uuid.MustParse(decRowID)
+		db := clientDB(cs.client)
+		q := "UPDATE decision_answers SET created_at = ? WHERE decision_row_id = ?"
+		if cs.isPostgres() {
+			q = "UPDATE decision_answers SET created_at = $1 WHERE decision_row_id = $2"
+		}
+		_, err := db.ExecContext(ctx, q, ts.UTC(), uid)
+		require.NoError(t, err)
+	}
+
+	answerDirect := func(decRowID string) {
+		_, _, err := cs.RecordAnswer(ctx, &store.RecordAnswerInput{
+			DecisionRowID:    decRowID,
+			ChoiceID:         "1",
+			AnsweredByUserID: user1,
+			AnsweredByName:   "Chain User",
+			AnsweredByEmail:  "ret-chain-u@test.com",
+			Provenance:       store.DecisionProvenanceDirect,
+			Surface:          store.DecisionSurfaceNative,
+			ResponseMessage: &store.Message{
+				ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+				Sender: "user:" + user1, SenderID: user1, Recipient: "agent:bot", RecipientID: agentID,
+			},
+		})
+		require.NoError(t, err)
+	}
+
+	// Build chain:
+	//   msg1: K v1 (replaced -> v2) + S (pending unsettled sibling)
+	//   msg2: K v2 (replaced -> v3)
+	//   msg3: K v3 (decided direct)
+	msg1, decs1 := postPrompt(false, "K", "S")
+	v1ID, sibID := decs1[0], decs1[1]
+	msg2, decs2 := postPrompt(true, "K")
+	v2ID := decs2[0]
+	msg3, decs3 := postPrompt(true, "K")
+	v3ID := decs3[0]
+	answerDirect(v3ID)
+
+	// Backdate all 3 messages well past cutoff and rebuild facets.
+	backdateDecision(v1ID, oldTime, nil, &oldTime)
+	backdateDecision(sibID, oldTime, nil, nil)
+	backdateDecision(v2ID, oldTime, nil, &oldTime)
+	backdateDecision(v3ID, oldTime, &oldTime, nil)
+	backdateAnswers(v3ID, oldTime)
+	_, err := cs.client.DecisionFacetEntry.Delete().Exec(ctx)
+	require.NoError(t, err)
+	require.NoError(t, cs.client.Decision.Update().SetFacetIndexed(false).Exec(ctx))
+	require.NoError(t, cs.client.DecisionAnswer.Update().SetFacetIndexed(false).Exec(ctx))
+	drainDecisionIndex(t, ctx, cs, 100)
+
+	cutoffs := map[string]time.Time{proj: cutoff}
+
+	// 1. Same-batch evaluation: msg1 is ineligible (pending S), which must
+	// transitively protect msg2 (v2) and msg3 (v3).
+	prevAll, err := st.PreviewDecisionMessages(ctx, []string{msg1, msg2, msg3}, cutoffs)
+	require.NoError(t, err)
+	assert.Equal(t, 0, prevAll.PurgedMessages)
+	assert.Equal(t, 3, prevAll.SkippedMessages)
+
+	purgeAll, err := st.PurgeDecisionMessages(ctx, []string{msg1, msg2, msg3}, cutoffs)
+	require.NoError(t, err)
+	assert.Equal(t, prevAll, purgeAll)
+
+	// 2. Partial-batch evaluation excluding msg1: external referrer v1 blocks
+	// msg2, and transitive propagation blocks msg3.
+	prevTail, err := st.PreviewDecisionMessages(ctx, []string{msg2, msg3}, cutoffs)
+	require.NoError(t, err)
+	assert.Equal(t, 0, prevTail.PurgedMessages)
+	assert.Equal(t, 2, prevTail.SkippedMessages)
+
+	purgeTail, err := st.PurgeDecisionMessages(ctx, []string{msg2, msg3}, cutoffs)
+	require.NoError(t, err)
+	assert.Equal(t, prevTail, purgeTail)
+
+	// Single-message evaluation of msg3 alone is blocked by external referrer v2.
+	purgeLeaf, err := st.PurgeDecisionMessages(ctx, []string{msg3}, cutoffs)
+	require.NoError(t, err)
+	assert.Equal(t, 0, purgeLeaf.PurgedMessages)
+	assert.Equal(t, 1, purgeLeaf.SkippedMessages)
+
+	for _, id := range []string{v1ID, sibID, v2ID, v3ID} {
+		_, err := cs.GetDecision(ctx, id)
+		assert.NoError(t, err, "decision %s must survive while chain head survives", id)
+	}
+
+	// 3. Settle sibling S and backdate it. Purging [msg2, msg3] without msg1
+	// is still blocked (msg1 is still surviving in the DB), while purging
+	// [msg1, msg2, msg3] together purges the entire chain cleanly.
+	answerDirect(sibID)
+	backdateDecision(sibID, oldTime, &oldTime, nil)
+	backdateAnswers(sibID, oldTime)
+	_, err = cs.client.DecisionFacetEntry.Delete().Exec(ctx)
+	require.NoError(t, err)
+	require.NoError(t, cs.client.Decision.Update().SetFacetIndexed(false).Exec(ctx))
+	require.NoError(t, cs.client.DecisionAnswer.Update().SetFacetIndexed(false).Exec(ctx))
+	drainDecisionIndex(t, ctx, cs, 100)
+
+	purgeStillExternal, err := st.PurgeDecisionMessages(ctx, []string{msg2, msg3}, cutoffs)
+	require.NoError(t, err)
+	assert.Equal(t, 0, purgeStillExternal.PurgedMessages)
+	assert.Equal(t, 2, purgeStillExternal.SkippedMessages)
+
+	prevTogether, err := st.PreviewDecisionMessages(ctx, []string{msg1, msg2, msg3}, cutoffs)
+	require.NoError(t, err)
+	assert.Equal(t, 3, prevTogether.PurgedMessages)
+	assert.Equal(t, 0, prevTogether.SkippedMessages)
+	assert.Equal(t, int64(4), prevTogether.ByProject[proj].Decisions)
+	assert.Equal(t, int64(2), prevTogether.ByProject[proj].Answers)
+
+	purgeTogether, err := st.PurgeDecisionMessages(ctx, []string{msg1, msg2, msg3}, cutoffs)
+	require.NoError(t, err)
+	assert.Equal(t, prevTogether, purgeTogether)
+
+	for _, id := range []string{v1ID, sibID, v2ID, v3ID} {
+		_, err := cs.GetDecision(ctx, id)
+		assert.ErrorIs(t, err, store.ErrNotFound, "decision %s must be purged when chain purges together", id)
+	}
+	assertFacetSummaryMatchesRecompute(t, ctx, cs.client)
+}
+
+// TestDecisionStore_DanglingReplacementToleranceAndNextVersion verifies
+// ptone/scion#10729 (D6) for already-dangling replacement pointers (e.g. a
+// surviving v1 whose v2 replacement row is missing):
+//   - WithdrawDecisions tolerates the missing replacement row and returns
+//     *store.WithdrawDecisionsError (WithdrawReasonNotFound) instead of
+//     failing permanently with store.ErrTransient (HTTP 503).
+//   - CreateDecisionPrompt(update=true) advances past the purged replacement's
+//     version (creating v3, not reusing v2) and preserves the original display
+//     key while leaving v1.ReplacedByID intact.
+//   - Both status=replaced and terminal status (withdrawn) + replaced_by_id
+//     behave consistently.
+func TestDecisionStore_DanglingReplacementToleranceAndNextVersion(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	proj := uuid.NewString()
+	require.NoError(t, cs.CreateProject(ctx, &store.Project{
+		ID: proj, Name: "dangling-p", Slug: "dangling-p", Created: now,
+	}))
+	user1 := uuid.NewString()
+	require.NoError(t, cs.CreateUser(ctx, &store.User{
+		ID: user1, Email: "dangling-u@test.com", DisplayName: "Dangling User",
+		Role: store.UserRoleMember, Status: "active", Created: now,
+	}))
+	agentID := uuid.NewString()
+	topic := "topic-dangling-" + uuid.NewString()
+	choices := []messages.Choice{{ID: "1", Label: "Yes"}, {ID: "2", Label: "No"}}
+
+	postPrompt := func(update bool, keys ...string) *store.DecisionPromptResult {
+		decs := make([]messages.Decision, len(keys))
+		for i, k := range keys {
+			decs[i] = messages.Decision{Key: k, Question: "Q " + k, Choices: choices}
+		}
+		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+			Message: &store.Message{
+				ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+				Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
+			},
+			AskerAgentID:   agentID,
+			AskerAgentName: "bot",
+			Decisions:      decs,
+			Update:         update,
+		})
+		require.NoError(t, err)
+		return res
+	}
+
+	// Case 1: v1 (status=replaced, replaced_by_id=v2) + pending sibling S; delete v2.
+	r1 := postPrompt(false, "Key-D6", "Sib-D6")
+	v1ID := r1.Decisions[0].RowID
+	r2 := postPrompt(true, "Key-D6")
+	v2ID := r2.Decisions[0].RowID
+	require.Equal(t, 2, r2.Decisions[0].Version)
+
+	// Delete v2 directly to simulate a pre-fix retention purge leaving v1 dangling.
+	require.NoError(t, cs.client.Decision.DeleteOneID(uuid.MustParse(v2ID)).Exec(ctx))
+
+	// WithdrawDecisions must NOT return store.ErrTransient; it must report
+	// WithdrawReasonNotFound cleanly (both single-key and WholeSet).
+	for _, wholeSet := range []bool{false, true} {
+		_, err := cs.WithdrawDecisions(ctx, &store.WithdrawDecisionsInput{
+			AskerAgentID: agentID,
+			Keys:         []string{"Key-D6"},
+			WholeSet:     wholeSet,
+			Reason:       "cleanup",
+		})
+		require.NotErrorIs(t, err, store.ErrTransient, "wholeSet=%v must not fail with ErrTransient", wholeSet)
+		var wdErr *store.WithdrawDecisionsError
+		require.ErrorAs(t, err, &wdErr, "wholeSet=%v must return WithdrawDecisionsError", wholeSet)
+		require.Len(t, wdErr.Failures, 1)
+		assert.Equal(t, store.WithdrawReasonNotFound, wdErr.Failures[0].Reason)
+		assert.Equal(t, "Key-D6", wdErr.Failures[0].Key)
+	}
+
+	// CreateDecisionPrompt without --update must reject with DecisionKeyExistsError
+	// reporting at least version 2 and preserving the original key casing.
+	_, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message: &store.Message{
+			ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+			Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
+		},
+		AskerAgentID:   agentID,
+		AskerAgentName: "bot",
+		Decisions:      []messages.Decision{{Key: "key-d6", Question: "Q", Choices: choices}},
+		Update:         false,
+	})
+	var existsErr *store.DecisionKeyExistsError
+	require.ErrorAs(t, err, &existsErr)
+	require.Len(t, existsErr.Existing, 1)
+	assert.Equal(t, "Key-D6", existsErr.Existing[0].Key)
+	assert.Equal(t, 2, existsErr.Existing[0].Version)
+	assert.Equal(t, store.DecisionStatusReplaced, existsErr.Existing[0].Status)
+
+	// CreateDecisionPrompt with --update must advance to Version=3 (not reuse 2),
+	// preserve display key "Key-D6", and leave v1.ReplacedByID untouched.
+	r3 := postPrompt(true, "key-d6")
+	require.Len(t, r3.Decisions, 1)
+	assert.Equal(t, 3, r3.Decisions[0].Version, "must not reuse purged v2 version")
+	assert.Equal(t, "Key-D6", r3.Decisions[0].Key, "must preserve original display key casing")
+	assert.Nil(t, r3.Decisions[0].Replaced)
+
+	v1After, err := cs.GetDecision(ctx, v1ID)
+	require.NoError(t, err)
+	assert.Equal(t, v2ID, v1After.ReplacedByID, "v1.ReplacedByID must remain pointing to purged v2")
+
+	// Subsequent WithdrawDecisions withdraws v3 cleanly, and another --update creates v4.
+	wdRes, err := cs.WithdrawDecisions(ctx, &store.WithdrawDecisionsInput{
+		AskerAgentID: agentID,
+		Keys:         []string{"Key-D6"},
+		Reason:       "done",
+	})
+	require.NoError(t, err)
+	require.Len(t, wdRes.Withdrawn, 1)
+	assert.Equal(t, r3.Decisions[0].RowID, wdRes.Withdrawn[0].ID)
+
+	r4 := postPrompt(true, "Key-D6")
+	assert.Equal(t, 4, r4.Decisions[0].Version)
+
+	// Case 2: v1 withdrawn + replaced_by_id pointing to deleted v2.
+	w1 := postPrompt(false, "Key-W")
+	_, err = cs.WithdrawDecisions(ctx, &store.WithdrawDecisionsInput{
+		AskerAgentID: agentID,
+		Keys:         []string{"Key-W"},
+		Reason:       "withdrawn first",
+	})
+	require.NoError(t, err)
+	w2 := postPrompt(true, "Key-W")
+	require.Equal(t, 2, w2.Decisions[0].Version)
+	w1After, err := cs.GetDecision(ctx, w1.Decisions[0].RowID)
+	require.NoError(t, err)
+	require.Equal(t, store.DecisionStatusWithdrawn, w1After.Status)
+	require.Equal(t, w2.Decisions[0].RowID, w1After.ReplacedByID)
+
+	require.NoError(t, cs.client.Decision.DeleteOneID(uuid.MustParse(w2.Decisions[0].RowID)).Exec(ctx))
+
+	_, err = cs.WithdrawDecisions(ctx, &store.WithdrawDecisionsInput{
+		AskerAgentID: agentID,
+		Keys:         []string{"Key-W"},
+		Reason:       "again",
+	})
+	require.NotErrorIs(t, err, store.ErrTransient)
+	var wdErr2 *store.WithdrawDecisionsError
+	require.ErrorAs(t, err, &wdErr2)
+	require.Len(t, wdErr2.Failures, 1)
+	assert.Equal(t, store.WithdrawReasonNotFound, wdErr2.Failures[0].Reason)
+
+	w3 := postPrompt(true, "Key-W")
+	assert.Equal(t, 3, w3.Decisions[0].Version, "withdrawn+replaced_by_id dangling chain must also advance to v3")
+}

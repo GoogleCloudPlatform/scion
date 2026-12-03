@@ -183,8 +183,38 @@ func parseUniqueMessageUUIDs(messageIDs []string) []uuid.UUID {
 	return msgUUIDs
 }
 
+// loadExternalReplacementTargets returns the set of decision row IDs in decIDs
+// that are referenced via replaced_by_id by any decision row outside msgUUIDs.
+// Those rows must not be purged while their referrer survives.
+func loadExternalReplacementTargets(ctx context.Context, client *ent.Client, msgUUIDs, decIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	if len(decIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := client.Decision.Query().
+		Where(
+			decision.ReplacedByIDIn(decIDs...),
+			decision.MessageIDNotIn(msgUUIDs...),
+		).
+		Select(decision.FieldID, decision.FieldReplacedByID).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	targets := make(map[uuid.UUID]bool, len(rows))
+	for _, r := range rows {
+		if r.ReplacedByID != nil {
+			targets[*r.ReplacedByID] = true
+		}
+	}
+	return targets, nil
+}
+
 // evaluateDecisionRetentionMessages applies the whole-message eligibility rule
 // (design-8984 §3.2) to decs and ansByDec for msgUUIDs under cutoffByProject.
+// externalRefTargets holds IDs of rows in decs referenced via replaced_by_id
+// from surviving rows outside msgUUIDs; messages holding such rows (and any
+// downstream replacements reachable from any surviving message in msgUUIDs)
+// are kept so retention never leaves dangling replaced_by_id pointers.
 // Shared by PurgeDecisionMessages and PreviewDecisionMessages so preview counts
 // match purge counts by construction.
 func evaluateDecisionRetentionMessages(
@@ -192,12 +222,17 @@ func evaluateDecisionRetentionMessages(
 	decs []*ent.Decision,
 	ansByDec map[uuid.UUID][]*ent.DecisionAnswer,
 	cutoffByProject map[string]time.Time,
+	externalRefTargets map[uuid.UUID]bool,
 ) (res store.DecisionRetentionPurgeResult, eligibleDecs []*ent.Decision, eligibleDecIDs, eligibleAnsIDs []uuid.UUID) {
 	res = store.DecisionRetentionPurgeResult{ByProject: map[string]store.DecisionRetentionCounts{}}
 	byMsg := make(map[uuid.UUID][]*ent.Decision)
+	msgByDecID := make(map[uuid.UUID]uuid.UUID, len(decs))
 	for _, d := range decs {
 		byMsg[d.MessageID] = append(byMsg[d.MessageID], d)
+		msgByDecID[d.ID] = d.MessageID
 	}
+
+	eligibleByMsg := make(map[uuid.UUID]bool, len(msgUUIDs))
 	for _, mid := range msgUUIDs {
 		msgDecs := byMsg[mid]
 		if len(msgDecs) == 0 {
@@ -205,6 +240,10 @@ func evaluateDecisionRetentionMessages(
 		}
 		eligible := true
 		for _, d := range msgDecs {
+			if externalRefTargets[d.ID] {
+				eligible = false
+				break
+			}
 			cutoff, ok := cutoffByProject[d.ProjectID.String()]
 			if !ok || cutoff.IsZero() {
 				eligible = false
@@ -237,7 +276,37 @@ func evaluateDecisionRetentionMessages(
 				break
 			}
 		}
-		if !eligible {
+		eligibleByMsg[mid] = eligible
+	}
+
+	// Propagate ineligibility forward along replaced_by_id edges: if a message
+	// in this batch survives, any replacement target in this batch referenced
+	// by its rows must also survive (transitively across multi-version chains).
+	for changed := true; changed; {
+		changed = false
+		for _, mid := range msgUUIDs {
+			msgDecs := byMsg[mid]
+			if len(msgDecs) == 0 || eligibleByMsg[mid] {
+				continue
+			}
+			for _, d := range msgDecs {
+				if d.ReplacedByID == nil {
+					continue
+				}
+				if targetMsg, ok := msgByDecID[*d.ReplacedByID]; ok && eligibleByMsg[targetMsg] {
+					eligibleByMsg[targetMsg] = false
+					changed = true
+				}
+			}
+		}
+	}
+
+	for _, mid := range msgUUIDs {
+		msgDecs := byMsg[mid]
+		if len(msgDecs) == 0 {
+			continue
+		}
+		if !eligibleByMsg[mid] {
 			res.SkippedMessages++
 			continue
 		}
@@ -297,7 +366,11 @@ func (s *DecisionRetentionStore) PreviewDecisionMessages(ctx context.Context, me
 	for _, a := range ans {
 		ansByDec[a.DecisionRowID] = append(ansByDec[a.DecisionRowID], a)
 	}
-	res, _, _, _ = evaluateDecisionRetentionMessages(msgUUIDs, decs, ansByDec, cutoffByProject)
+	externalRefTargets, err := loadExternalReplacementTargets(ctx, s.client, msgUUIDs, decIDs)
+	if err != nil {
+		return res, err
+	}
+	res, _, _, _ = evaluateDecisionRetentionMessages(msgUUIDs, decs, ansByDec, cutoffByProject, externalRefTargets)
 	return res, nil
 }
 
@@ -375,8 +448,15 @@ func (s *DecisionRetentionStore) purgeDecisionMessagesTx(
 		ansByDec[a.DecisionRowID] = append(ansByDec[a.DecisionRowID], a)
 	}
 
-	// 3. Re-check whole-message eligibility on the locked rows.
-	res, eligibleDecs, eligibleDecIDs, eligibleAnsIDs := evaluateDecisionRetentionMessages(msgUUIDs, lockedDecs, ansByDec, cutoffByProject)
+	// 3. Find any decision rows outside msgUUIDs whose replaced_by_id points
+	// into lockedDecIDs, then re-check whole-message eligibility on the locked
+	// rows. No FOR UPDATE is needed on external referrers: replaced_by_id is
+	// write-once and only set to newly inserted rows in the same transaction.
+	externalRefTargets, err := loadExternalReplacementTargets(ctx, client, msgUUIDs, lockedDecIDs)
+	if err != nil {
+		return res, err
+	}
+	res, eligibleDecs, eligibleDecIDs, eligibleAnsIDs := evaluateDecisionRetentionMessages(msgUUIDs, lockedDecs, ansByDec, cutoffByProject, externalRefTargets)
 
 	if len(eligibleDecIDs) == 0 {
 		return res, nil
