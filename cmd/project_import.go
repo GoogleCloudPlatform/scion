@@ -267,12 +267,14 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 		if !opts.IsTTY {
 			return errors.New("refusing non-interactive import without --yes")
 		}
+		safeName, _ := sanitizeTerminalText(plan.Name, false)
+		safeSlug, _ := sanitizeTerminalText(plan.Slug, false)
 		if len(plan.Acknowledgements) > 0 {
 			_, _ = fmt.Fprintf(out, "Acknowledge the executable/instruction content above and import bundle %s as project %q (slug: %s)? [y/N]: ",
-				projectbundle.ShortDigest(plan.Digest), plan.Name, plan.Slug)
+				projectbundle.ShortDigest(plan.Digest), safeName, safeSlug)
 		} else {
 			_, _ = fmt.Fprintf(out, "Import bundle %s as project %q (slug: %s)? [y/N]: ",
-				projectbundle.ShortDigest(plan.Digest), plan.Name, plan.Slug)
+				projectbundle.ShortDigest(plan.Digest), safeName, safeSlug)
 		}
 		reader := bufio.NewReader(opts.In)
 		answer, readErr := reader.ReadString('\n')
@@ -298,29 +300,70 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 		return writeJSONTo(out, resp)
 	}
 
+	safeProjName, _ := sanitizeTerminalText(resp.Project.Name, false)
+	safeProjSlug, _ := sanitizeTerminalText(resp.Project.Slug, false)
 	_, _ = fmt.Fprintf(out, "Imported project %q (slug: %s, id: %s, digest: %s)\n",
-		resp.Project.Name, resp.Project.Slug, resp.Project.ID, projectbundle.ShortDigest(resp.Digest))
+		safeProjName, safeProjSlug, resp.Project.ID, projectbundle.ShortDigest(resp.Digest))
 	printImportChecklist(out, resp.Checklist)
 	for _, w := range resp.Warnings {
-		_, _ = fmt.Fprintf(out, "Warning: %s\n", w)
+		safeW, _ := sanitizeTerminalText(w, false)
+		_, _ = fmt.Fprintf(out, "Warning: %s\n", safeW)
 	}
 	return nil
 }
 
+// sanitizeTerminalText renders C0, DEL, and C1 terminal control characters
+// (including \r, ESC 0x1b for CSI/OSC sequences, and C1 0x80..0x9f such as
+// 0x9b) as visible escape sequences so untrusted bundle text cannot overwrite
+// or conceal lines on a TTY. Tabs (\t) are always preserved; newlines (\n) are
+// preserved only when allowNewline is true (e.g. multi-line hook scripts).
+func sanitizeTerminalText(s string, allowNewline bool) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(s))
+	hadControl := false
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			b.WriteRune(r)
+		case r == '\n':
+			if allowNewline {
+				b.WriteRune(r)
+			} else {
+				b.WriteString(`\n`)
+				hadControl = true
+			}
+		case r == '\r':
+			b.WriteString(`\r`)
+			hadControl = true
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			_, _ = fmt.Fprintf(&b, `\x%02x`, r)
+			hadControl = true
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String(), hadControl
+}
+
+func safeLine(s string) string {
+	out, _ := sanitizeTerminalText(s, false)
+	return out
+}
+
 func printImportPlan(out io.Writer, plan *hubclient.ImportProjectBundlePlan) {
-	bundleLabel := plan.Manifest.Name
+	bundleLabel := safeLine(plan.Manifest.Name)
 	if plan.Manifest.Version != "" {
-		bundleLabel += " v" + plan.Manifest.Version
+		bundleLabel += " v" + safeLine(plan.Manifest.Version)
 	}
 	_, _ = fmt.Fprintf(out, "Bundle: %s (%s)\n", bundleLabel, projectbundle.ShortDigest(plan.Digest))
 	if plan.Manifest.Description != "" {
-		_, _ = fmt.Fprintf(out, "Description: %s\n", plan.Manifest.Description)
+		_, _ = fmt.Fprintf(out, "Description: %s\n", safeLine(plan.Manifest.Description))
 	}
-	_, _ = fmt.Fprintf(out, "Target project: %s (slug: %s)\n", plan.Name, plan.Slug)
+	_, _ = fmt.Fprintf(out, "Target project: %s (slug: %s)\n", safeLine(plan.Name), safeLine(plan.Slug))
 	if plan.Project != nil && plan.Project.Workspace != nil && plan.Project.Workspace.Mode != "" {
-		wsLine := plan.Project.Workspace.Mode
+		wsLine := safeLine(plan.Project.Workspace.Mode)
 		if plan.Project.Workspace.GitRemote != "" {
-			wsLine += " (" + plan.Project.Workspace.GitRemote + ")"
+			wsLine += " (" + safeLine(plan.Project.Workspace.GitRemote) + ")"
 		}
 		_, _ = fmt.Fprintf(out, "Workspace: %s\n", wsLine)
 	}
@@ -328,40 +371,48 @@ func printImportPlan(out io.Writer, plan *hubclient.ImportProjectBundlePlan) {
 	for _, item := range plan.Items {
 		switch {
 		case item.FileCount > 0:
-			_, _ = fmt.Fprintf(out, "  - %s (%d files)\n", item.ID, item.FileCount)
+			_, _ = fmt.Fprintf(out, "  - %s (%d files)\n", safeLine(item.ID), item.FileCount)
 		case item.Mode != "" && item.Mode != "full":
-			_, _ = fmt.Fprintf(out, "  - %s (%s)\n", item.ID, item.Mode)
+			_, _ = fmt.Fprintf(out, "  - %s (%s)\n", safeLine(item.ID), safeLine(item.Mode))
 		default:
-			_, _ = fmt.Fprintf(out, "  - %s\n", item.ID)
+			_, _ = fmt.Fprintf(out, "  - %s\n", safeLine(item.ID))
 		}
 	}
 	for _, c := range plan.Conflicts {
-		_, _ = fmt.Fprintf(out, "Conflict [%s]: %s\n", c.ItemID, c.Reason)
+		_, _ = fmt.Fprintf(out, "Conflict [%s]: %s\n", safeLine(c.ItemID), safeLine(c.Reason))
 	}
 	for _, v := range plan.Violations {
-		_, _ = fmt.Fprintf(out, "Violation [%s]: %s (%s)\n", v.ItemID, v.Message, v.Code)
+		_, _ = fmt.Fprintf(out, "Violation [%s]: %s (%s)\n", safeLine(v.ItemID), safeLine(v.Message), safeLine(v.Code))
 	}
 	if len(plan.Acknowledgements) > 0 {
 		_, _ = fmt.Fprintf(out, "Executable/instruction content requiring acknowledgement (%d):\n", len(plan.Acknowledgements))
 		for _, ack := range plan.Acknowledgements {
-			_, _ = fmt.Fprintf(out, "  - [%s] %s\n", ack.Kind, ack.Title)
+			_, _ = fmt.Fprintf(out, "  - [%s] %s\n", safeLine(ack.Kind), safeLine(ack.Title))
 			if ack.Description != "" {
-				_, _ = fmt.Fprintf(out, "    %s\n", ack.Description)
+				_, _ = fmt.Fprintf(out, "    %s\n", safeLine(ack.Description))
 			}
 			if len(ack.Files) > 0 {
-				_, _ = fmt.Fprintf(out, "    Files: %s\n", strings.Join(ack.Files, ", "))
+				safeFiles := make([]string, len(ack.Files))
+				for i, f := range ack.Files {
+					safeFiles[i] = safeLine(f)
+				}
+				_, _ = fmt.Fprintf(out, "    Files: %s\n", strings.Join(safeFiles, ", "))
 			}
 			if ack.SHA256 != "" {
-				_, _ = fmt.Fprintf(out, "    SHA256: %s\n", ack.SHA256)
+				_, _ = fmt.Fprintf(out, "    SHA256: %s\n", safeLine(ack.SHA256))
 			}
 			if ack.Script != "" {
-				_, _ = fmt.Fprintf(out, "    --- script ---\n%s\n    --- end script ---\n", strings.TrimRight(ack.Script, "\n"))
+				cleanScript, hadCtrl := sanitizeTerminalText(strings.TrimRight(ack.Script, "\n"), true)
+				_, _ = fmt.Fprintf(out, "    --- script ---\n%s\n    --- end script ---\n", cleanScript)
+				if hadCtrl {
+					_, _ = fmt.Fprintln(out, "    Warning: hook script contains terminal control characters (escaped above for safe display)")
+				}
 			}
 		}
 	}
 	printImportChecklist(out, plan.Checklist)
 	for _, w := range plan.Warnings {
-		_, _ = fmt.Fprintf(out, "Warning: %s\n", w)
+		_, _ = fmt.Fprintf(out, "Warning: %s\n", safeLine(w))
 	}
 }
 
@@ -371,18 +422,18 @@ func printImportChecklist(out io.Writer, checklist []hubclient.ImportProjectBund
 	}
 	_, _ = fmt.Fprintf(out, "Setup checklist (%d):\n", len(checklist))
 	for _, item := range checklist {
-		detail := item.Key
+		detail := safeLine(item.Key)
 		if item.SecretType != "" {
-			detail += " (" + item.SecretType
+			detail += " (" + safeLine(item.SecretType)
 			if item.Target != "" {
-				detail += ", target: " + item.Target
+				detail += ", target: " + safeLine(item.Target)
 			}
 			detail += ")"
 		}
 		if item.Description != "" {
-			detail += " — " + item.Description
+			detail += " — " + safeLine(item.Description)
 		}
-		_, _ = fmt.Fprintf(out, "  - [%s] %s\n", item.Kind, detail)
+		_, _ = fmt.Fprintf(out, "  - [%s] %s\n", safeLine(item.Kind), detail)
 	}
 }
 

@@ -845,3 +845,124 @@ func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
 		t.Fatalf("expected importProjectJSON=true and importProjectDryRun=true after cobra parse, got json=%v dryRun=%v", importProjectJSON, importProjectDryRun)
 	}
 }
+
+func TestRunProjectImport_EscapesTerminalControlChars(t *testing.T) {
+	dir := t.TempDir()
+	bundleFile := filepath.Join(dir, "evil.scion-project.tgz")
+	if err := os.WriteFile(bundleFile, []byte("tgz-payload"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	wantDigest := "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	// Malicious hook script combining CR, CSI, OSC, and C1 (U+009B) plus legitimate \t and \n.
+	evilScript := "#!/bin/sh\n\techo legit\nmalicious\recho safe\n\x1b[1A\x1b[2K\x1b]0;spoof\x07\u009b2K\n"
+	evilTitle := "Pre-start\r\x1b[2K\x1b]0;title\x07\u009b1A"
+	evilDesc := "desc\r\x1b[31mred\x1b]8;;https://evil\x1b\\\u009b0m"
+
+	svc := &fakeBundleProjectsService{
+		plan: &hubclient.ImportProjectBundlePlan{
+			Digest: wantDigest,
+			Name:   "Demo",
+			Slug:   "demo",
+			Manifest: hubclient.ImportProjectBundleManifestSummary{
+				Name: "evil-bundle",
+			},
+			Acknowledgements: []hubclient.ImportProjectBundleAcknowledgement{
+				{
+					ItemID:      "hook/setup",
+					Kind:        "pre_start_hook",
+					Title:       evilTitle,
+					Description: evilDesc,
+					Script:      evilScript,
+					SHA256:      "deadbeef",
+				},
+			},
+			Checklist: []hubclient.ImportProjectBundleChecklistItem{
+				{
+					Kind:        "secret",
+					Key:         "TOKEN",
+					Description: "secret\r\x1b[2K\u009b2K",
+				},
+			},
+			Warnings: []string{"warn\r\x1b[1A\x1b]0;w\x07\u009b2K"},
+		},
+		importResp: &hubclient.ImportProjectBundleResponse{
+			Project: &hubclient.Project{ID: "p-evil", Name: "Demo", Slug: "demo"},
+			Digest:  wantDigest,
+		},
+	}
+
+	var out bytes.Buffer
+	if err := runProjectImport(context.Background(), svc, bundleFile, projectImportOptions{
+		IsTTY: true,
+		Yes:   false,
+		In:    strings.NewReader("n\n"),
+		Out:   &out,
+	}); err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("expected cancelled error, got %v", err)
+	}
+
+	printed := out.String()
+
+	// Raw terminal control characters must never reach the output stream.
+	for _, forbidden := range []struct {
+		name string
+		raw  string
+	}{
+		{"CR", "\r"},
+		{"ESC", "\x1b"},
+		{"BEL", "\x07"},
+		{"C1 CSI (U+009B)", "\u009b"},
+	} {
+		if strings.Contains(printed, forbidden.raw) {
+			t.Errorf("output must not contain raw %s, got:\n%q", forbidden.name, printed)
+		}
+	}
+
+	// Escaped representations and legitimate \t / \n in the hook script must appear.
+	for _, want := range []string{
+		"\techo legit\n",
+		`malicious\recho safe`,
+		`\x1b[1A\x1b[2K`,
+		`\x1b]0;spoof\x07`,
+		`\x9b2K`,
+		`Pre-start\r\x1b[2K\x1b]0;title\x07\x9b1A`,
+		`desc\r\x1b[31mred\x1b]8;;https://evil\x1b\\x9b0m`,
+		`secret\r\x1b[2K\x9b2K`,
+		`warn\r\x1b[1A\x1b]0;w\x07\x9b2K`,
+		"Warning: hook script contains terminal control characters",
+	} {
+		if !strings.Contains(printed, want) {
+			t.Errorf("expected %q in sanitized output, got:\n%s", want, printed)
+		}
+	}
+
+	// Control-char warning must appear before the confirmation prompt.
+	warnIdx := strings.Index(printed, "Warning: hook script contains terminal control characters")
+	promptIdx := strings.Index(printed, "Acknowledge the executable/instruction content above")
+	if warnIdx < 0 || promptIdx < 0 || warnIdx >= promptIdx {
+		t.Fatalf("expected control-character warning before prompt, got:\n%s", printed)
+	}
+
+	// Clean hook script (with \n and \t only) must not emit the control-character warning.
+	var cleanOut bytes.Buffer
+	printImportPlan(&cleanOut, &hubclient.ImportProjectBundlePlan{
+		Digest: wantDigest,
+		Name:   "Clean",
+		Slug:   "clean",
+		Manifest: hubclient.ImportProjectBundleManifestSummary{
+			Name: "clean-bundle",
+		},
+		Acknowledgements: []hubclient.ImportProjectBundleAcknowledgement{
+			{
+				ItemID: "hook/setup",
+				Kind:   "pre_start_hook",
+				Title:  "Setup",
+				Script: "#!/bin/sh\n\techo clean\n",
+			},
+		},
+	})
+	if strings.Contains(cleanOut.String(), "terminal control characters") {
+		t.Fatalf("did not expect control-character warning for clean script, got:\n%s", cleanOut.String())
+	}
+}
