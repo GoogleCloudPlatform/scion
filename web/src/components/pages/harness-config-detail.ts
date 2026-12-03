@@ -49,6 +49,7 @@ import type { FileEditorDataSource, ScionFileEditor } from '../shared/file-edito
 import '../shared/hash-display.js';
 import { showToast } from '../../utils/toast.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
+import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { addLeaveGuard, navigateTo } from '../../client/navigation.js';
 import { describeSourceUrl } from '../../shared/source-url.js';
 
@@ -103,6 +104,7 @@ interface ImageBuildRun {
 @customElement('scion-page-harness-config-detail')
 export class ScionPageHarnessConfigDetail extends LitElement {
   readonly _dialogKeyboard = new DialogKeyboardController(this);
+  readonly _zone = new DisplayZoneController(this);
   @property({ type: Object })
   pageData: PageData | null = null;
 
@@ -227,6 +229,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
     }
     .resource-meta-row {
       display: flex;
+      flex-wrap: wrap;
       gap: 1rem;
       margin-top: 0.5rem;
       font-size: 0.75rem;

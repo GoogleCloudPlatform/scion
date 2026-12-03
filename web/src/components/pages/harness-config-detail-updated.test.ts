@@ -16,7 +16,7 @@
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import type { ScionPageHarnessConfigDetail } from './harness-config-detail.js';
-import { formatInstantWithZone } from '../../utils/time.js';
+import { formatInstantWithZone, setPreferredTimeZone } from '../../utils/time.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -67,6 +67,7 @@ describe('harness config detail: updated timestamp', () => {
   afterEach(() => {
     element?.remove();
     element = null;
+    setPreferredTimeZone('');
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -102,5 +103,21 @@ describe('harness config detail: updated timestamp', () => {
     element.remove();
     element = await createElement('not-a-timestamp');
     expect(element.shadowRoot?.querySelector('.updated-meta')).toBeNull();
+  });
+
+  it('updates the timestamp tooltip when the display timezone changes', async () => {
+    setPreferredTimeZone('UTC');
+    const updatedIso = '2026-12-03T09:00:00Z';
+    element = await createElement(updatedIso);
+
+    const initialTitle = element.shadowRoot?.querySelector('.updated-meta')?.getAttribute('title');
+    expect(initialTitle).toBe('Dec 3, 2026, 09:00 (UTC)');
+
+    setPreferredTimeZone('Asia/Tokyo');
+    await element.updateComplete;
+
+    const nextTitle = element.shadowRoot?.querySelector('.updated-meta')?.getAttribute('title');
+    expect(nextTitle).toBe('Dec 3, 2026, 18:00 (Asia/Tokyo)');
+    expect(nextTitle).toBe(formatInstantWithZone(updatedIso));
   });
 });
