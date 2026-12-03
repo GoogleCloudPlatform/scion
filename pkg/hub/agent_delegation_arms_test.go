@@ -40,16 +40,24 @@ import (
 // adtTestIdentity returns a DelegatedAgentIdentity for unit tests,
 // with a hub boundary and an agent.read ceiling.
 func adtTestIdentity(agentID, projectID string) *DelegatedAgentIdentity {
-	return &DelegatedAgentIdentity{
-		agentID:             agentID,
-		agentProjectID:      projectID,
-		authorizingUserID:   "delegation-test-issuer",
-		grantID:             "delegation-test-grant",
-		credentialID:        "delegation-test-credential",
-		exchangeAgentCredID: "delegation-test-agent-credential",
-		boundary:            TokenBoundary{Kind: BoundaryKindHub},
-		ceiling:             permissions.FrozenPermissionCeiling{Version: permissions.CeilingVersionV1, PermissionIDs: []string{"agent.read"}},
-	}
+	return adtTestIdentityWith(agentID, projectID, "delegation-test-credential", []string{"agent.read"})
+}
+
+func adtTestIdentityWith(agentID, projectID, credID string, perms []string) *DelegatedAgentIdentity {
+	return NewDelegatedAgentIdentity(
+		&store.AgentDelegatedCredential{
+			ID:                        credID,
+			ExchangeAgentCredentialID: "delegation-test-agent-credential",
+			CeilingPermissionIDs:      perms,
+		},
+		&store.AgentDelegationGrant{
+			ID:             "delegation-test-grant",
+			AgentID:        agentID,
+			AgentProjectID: projectID,
+			IssuerUserID:   "delegation-test-issuer",
+			BoundaryKind:   string(BoundaryKindHub),
+		},
+	)
 }
 
 // adtFakeTypeIdentity reports the delegated Type() string without
@@ -109,18 +117,18 @@ func TestAgentDelegation_DecideWithoutRequestStateDenies(t *testing.T) {
 	assert.Equal(t, actorKindAgentDelegated, d.AgentDelegation.ActorKind)
 
 	// State present, but no route admission in the context.
-	ctx := ContextWithDelegatedState(context.Background(), &DelegatedRequestState{identity: id})
+	ctx := ContextWithDelegatedState(context.Background(), NewDelegatedRequestState(id, nil, nil, nil, nil, nil, PrincipalContext{}, nil))
 	d = a.Decide(ctx, req)
 	assert.False(t, d.Allowed)
 	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, d.AgentDelegation.AgentDelegationCode)
 
 	// State for another identity object with the same values.
-	ctx = ContextWithDelegatedState(context.Background(), &DelegatedRequestState{identity: adtTestIdentity("agent-x", "project-x")})
+	ctx = ContextWithDelegatedState(context.Background(), NewDelegatedRequestState(adtTestIdentity("agent-x", "project-x"), nil, nil, nil, nil, nil, PrincipalContext{}, nil))
 	d = a.Decide(ctx, req)
 	assert.Equal(t, agentDelegationCodeStateMissing, d.AgentDelegation.AgentDelegationCode)
 
 	// Admitted route, but no server hooks (the experiment cannot be read).
-	ctx = ContextWithDelegatedState(context.Background(), &DelegatedRequestState{identity: id})
+	ctx = ContextWithDelegatedState(context.Background(), NewDelegatedRequestState(id, nil, nil, nil, nil, nil, PrincipalContext{}, nil))
 	ctx = ContextWithDelegatedAdmission(ctx, agentDelegationAdmittedRoutes[0])
 	d = a.Decide(ctx, req)
 	assert.Equal(t, agentDelegationCodeExperimentDisabled, d.AgentDelegation.AgentDelegationCode)
@@ -164,8 +172,7 @@ func TestAgentDelegation_PermissiveHelpersRefuse(t *testing.T) {
 	assert.Error(t, err)
 
 	binding := scopedCursorBinding("agents", map[string]string{}, id)
-	other := adtTestIdentity("agent-x", "project-x")
-	other.credentialID = "another-credential"
+	other := adtTestIdentityWith("agent-x", "project-x", "another-credential", []string{"agent.read"})
 	assert.NotEqual(t, binding, scopedCursorBinding("agents", map[string]string{}, other), "a cursor is bound to the credential")
 
 	target := &store.Agent{ID: "agent-y", ProjectID: "project-x"}
@@ -375,7 +382,7 @@ func TestAgentDelegationPermissions_NoTokenScopeAndNoRoleButSuperAdmin(t *testin
 func adtChainState(standing func(context.Context, string) error) (*AuthzService, *DelegatedRequestState) {
 	now := time.Now()
 	id := adtTestIdentity("agent-x", "project-x")
-	a := &AuthzService{agentDelegation: AgentDelegationHooks{
+	a := newAuthzServiceWithSeams(nil, nil, hubSeams(), authzWiring{AgentDelegation: AgentDelegationHooks{
 		Enabled:          func() bool { return true },
 		Audience:         func() string { return "scion-hub:test" },
 		ReservedIdentity: func(email string) bool { return email == "reserved@example.com" },
@@ -385,17 +392,19 @@ func adtChainState(standing func(context.Context, string) error) (*AuthzService,
 		},
 		AdmissionFor: agentDelegationAdmissionFor,
 		Now:          func() time.Time { return now },
-	}}
-	st := &DelegatedRequestState{
-		identity: id,
-		credential: &store.AgentDelegatedCredential{ID: id.credentialID, GrantID: id.grantID, AgentID: id.agentID,
-			Audience: "scion-hub:test", ExchangeAgentCredentialID: id.exchangeAgentCredID, ExpiresAt: now.Add(time.Hour)},
-		grant: &store.AgentDelegationGrant{ID: id.grantID, AgentID: id.agentID, AgentProjectID: "project-x",
-			IssuerUserID: id.authorizingUserID, BoundaryKind: "hub", CeilingVersion: 1, CeilingPermissionIDs: []string{"agent.read"}, ExpiresAt: now.Add(time.Hour)},
-		issuer: &store.User{ID: id.authorizingUserID, Email: "issuer@example.com", Status: store.UserStatusActive},
-		agent:  &store.Agent{ID: id.agentID, ProjectID: "project-x", OwnerID: id.authorizingUserID, Ancestry: []string{id.authorizingUserID}},
-		memo:   &ProjectAdmissionCache{},
-	}
+	}})
+	st := NewDelegatedRequestState(
+		id,
+		&store.AgentDelegatedCredential{ID: id.CredentialID(), GrantID: id.GrantID(), AgentID: id.ID(),
+			Audience: "scion-hub:test", ExchangeAgentCredentialID: "delegation-test-agent-credential", ExpiresAt: now.Add(time.Hour)},
+		&store.AgentDelegationGrant{ID: id.GrantID(), AgentID: id.ID(), AgentProjectID: "project-x",
+			IssuerUserID: id.AuthorizingUserID(), BoundaryKind: "hub", CeilingVersion: 1, CeilingPermissionIDs: []string{"agent.read"}, ExpiresAt: now.Add(time.Hour)},
+		&store.User{ID: id.AuthorizingUserID(), Email: "issuer@example.com", Status: store.UserStatusActive},
+		&store.Agent{ID: id.ID(), ProjectID: "project-x", OwnerID: id.AuthorizingUserID(), Ancestry: []string{id.AuthorizingUserID()}},
+		nil,
+		PrincipalContext{},
+		&ProjectAdmissionCache{},
+	)
 	return a, st
 }
 
@@ -408,7 +417,7 @@ func TestAgentDelegation_ChainCodesForRowShapesHandlersNeverWrite(t *testing.T) 
 
 	for _, version := range []int{0, 2} {
 		a, st := adtChainState(ok)
-		st.grant.CeilingVersion = version
+		st.Grant().CeilingVersion = version
 		assert.Equal(t, agentDelegationCodeGrantInactive, a.delegatedChainCode(ctx, st), "ceiling version %d", version)
 	}
 
@@ -419,23 +428,23 @@ func TestAgentDelegation_ChainCodesForRowShapesHandlersNeverWrite(t *testing.T) 
 	assert.Equal(t, agentDelegationCodeGrantAgentChanged, a.delegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
-	st.issuer.Email = "reserved@example.com"
+	st.Issuer().Email = "reserved@example.com"
 	assert.Equal(t, agentDelegationCodeReservedIdentity, a.delegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
-	st.grant.ParentGrantID = "parent"
+	st.Grant().ParentGrantID = "parent"
 	assert.Equal(t, agentDelegationCodeSubdelegation, a.delegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
-	st.credential.Audience = "scion-hub:elsewhere"
+	st.Credential().Audience = "scion-hub:elsewhere"
 	assert.Equal(t, agentDelegationCodeInvalidAudience, a.delegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
-	st.agent = nil
+	st = NewDelegatedRequestState(st.Identity(), st.Credential(), st.Grant(), st.Issuer(), nil, nil, PrincipalContext{}, &ProjectAdmissionCache{})
 	assert.Equal(t, agentDelegationCodeGrantAgentChanged, a.delegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
-	st.issuer = nil
+	st = NewDelegatedRequestState(st.Identity(), st.Credential(), st.Grant(), nil, st.Agent(), nil, PrincipalContext{}, &ProjectAdmissionCache{})
 	assert.Equal(t, agentDelegationCodeIssuerInvalid, a.delegatedChainCode(ctx, st))
 }
 

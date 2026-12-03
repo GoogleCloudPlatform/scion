@@ -308,7 +308,7 @@ func TestSenderAgentProject_CoversDelegatedSenders(t *testing.T) {
 	f := newADTFixture(t, "adt-sender-project")
 	cred := f.delegated(t, f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "agent:read").ID)
 	st := adtLoadedState(t, f, cred.Token)
-	withState := ContextWithDelegatedState(contextWithIdentity(context.Background(), st.identity), st)
+	withState := ContextWithDelegatedState(contextWithIdentity(context.Background(), st.Identity()), st)
 
 	got, ok := senderAgentProject(withState)
 	assert.True(t, ok)
@@ -605,10 +605,10 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 		DelegatedRouteTarget{Type: "agent", ID: b.ID}))
 
 	decisions.reset()
-	allowed, _, _ := f.srv.authorizeAgentMessage(ctx, st.identity, f.agentC, false)
+	allowed, _, _ := f.srv.authorizeAgentMessage(ctx, st.Identity(), f.agentC, false)
 	assert.False(t, allowed, "another agent is not the route target")
 	assert.Empty(t, decisions.delegated(), "no decision runs for another target")
-	allowed, reason, _ := f.srv.authorizeAgentMessage(ctx, st.identity, b, false)
+	allowed, reason, _ := f.srv.authorizeAgentMessage(ctx, st.Identity(), b, false)
 	assert.True(t, allowed, reason)
 	assert.Len(t, decisions.delegated(), 1, "one decision for the route target")
 
@@ -636,7 +636,7 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 		moded := *b
 		moded.ProjectID = tc.project
 		moded.MessageMode = tc.mode
-		allowed, reason, d := f.srv.authorizeAgentMessage(ctx, st.identity, &moded, false)
+		allowed, reason, d := f.srv.authorizeAgentMessage(ctx, st.Identity(), &moded, false)
 		assert.Equal(t, tc.allow, allowed, "%s: %s", tc.name, reason)
 		require.NotNil(t, d, tc.name)
 		assert.Equal(t, tc.code, d.Code, tc.name)
@@ -648,7 +648,7 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 	rctx := withStandingMemo(ContextWithDelegatedTarget(
 		ContextWithDelegatedAdmission(ContextWithDelegatedState(context.Background(), st), readEntry),
 		DelegatedRouteTarget{Type: "agent", ID: b.ID}))
-	allowed, _, _ = f.srv.authorizeAgentMessage(rctx, st.identity, b, false)
+	allowed, _, _ = f.srv.authorizeAgentMessage(rctx, st.Identity(), b, false)
 	assert.False(t, allowed)
 
 	// Route target matching on the project form.
@@ -1007,7 +1007,7 @@ func TestAgentDelegatedAttach_OrdinaryAgentTokenGainsNothing(t *testing.T) {
 func TestAgentDelegatedAttach_ConduitPathRefusedBeforeUpgrade(t *testing.T) {
 	f := newPTYConduitFixture(t)
 	ctx := context.Background()
-	delegated := &DelegatedAgentIdentity{agentID: tid("conduit-delegated-agent")}
+	delegated := newTestDelegatedAgentIdentity(tid("conduit-delegated-agent"), "", "", "")
 	f.startPTYAgent(t, f.public.URL)
 
 	f.setBrokerRow(t, attachCaps(false), "")

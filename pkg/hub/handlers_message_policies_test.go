@@ -1117,17 +1117,18 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 	// Row 8: Agent-delegated credential, broker / broker on-behalf-of,
 	// hub-delivery, federation, and visitor -> 403 across ALL columns.
 	t.Run("disallowed credentials and principals get 403 across all columns", func(t *testing.T) {
-		delegated := &DelegatedAgentIdentity{
-			agentID:           f.projectAgent,
-			agentProjectID:    f.project,
-			authorizingUserID: f.owner,
-			grantID:           "grant-1",
-			credentialID:      "dcred-1",
-			ceiling: permissions.FrozenPermissionCeiling{
-				Version:       permissions.CeilingVersionV1,
-				PermissionIDs: []string{"project.read_message_policies", "project.manage_message_policies"},
+		delegated := NewDelegatedAgentIdentity(
+			&store.AgentDelegatedCredential{
+				ID:                   "dcred-1",
+				CeilingPermissionIDs: []string{"project.read_message_policies", "project.manage_message_policies"},
 			},
-		}
+			&store.AgentDelegationGrant{
+				ID:             "grant-1",
+				AgentID:        f.projectAgent,
+				AgentProjectID: f.project,
+				IssuerUserID:   f.owner,
+			},
+		)
 		assertMatrix(t, "agent-delegated", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, delegated, CredentialContext{Kind: CredentialKindDelegatedAgent, ID: "dcred-1"}, method, path, body)
 		}, false, false, false)

@@ -837,20 +837,20 @@ func TestAgentDelegation_PermissionUnresolvedDenies(t *testing.T) {
 	require.NoError(t, err)
 	ac, err := f.store.GetAgentCredentialByID(ctx, row.ExchangeAgentCredentialID)
 	require.NoError(t, err)
-	st := &DelegatedRequestState{
-		identity: NewDelegatedAgentIdentity(row, grant), credential: row, grant: grant,
-		issuer: issuer, agent: agent, exchangeCred: ac, issuerPC: issuerPrincipal(issuer), memo: &ProjectAdmissionCache{},
-	}
+	st := NewDelegatedRequestState(
+		NewDelegatedAgentIdentity(row, grant), row, grant,
+		issuer, agent, ac, issuerPrincipal(issuer), &ProjectAdmissionCache{},
+	)
 	dctx := withStandingMemo(ContextWithDelegatedAdmission(ContextWithDelegatedState(ctx, st), agentDelegationAdmittedRoutes[0]))
 	target := agentResource(f.agentB)
 
-	d := f.srv.authzService.Decide(dctx, AuthzRequest{Principal: PrincipalContext{Identity: st.identity}, Resource: target, Action: Action("no_such_action")})
+	d := f.srv.authzService.Decide(dctx, AuthzRequest{Principal: PrincipalContext{Identity: st.Identity()}, Resource: target, Action: Action("no_such_action")})
 	assert.False(t, d.Allowed)
 	require.NotNil(t, d.AgentDelegation)
 	assert.Equal(t, agentDelegationCodePermissionUnresolved, d.AgentDelegation.AgentDelegationCode)
 
 	// Control: the same state and target with the read action is allowed.
-	d = f.srv.authzService.Decide(dctx, AuthzRequest{Principal: PrincipalContext{Identity: st.identity}, Resource: target, Action: ActionRead})
+	d = f.srv.authzService.Decide(dctx, AuthzRequest{Principal: PrincipalContext{Identity: st.Identity()}, Resource: target, Action: ActionRead})
 	assert.True(t, d.Allowed, d.Reason)
 }
 

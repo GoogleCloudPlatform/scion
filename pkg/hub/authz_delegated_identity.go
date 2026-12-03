@@ -207,6 +207,30 @@ func (s *DelegatedRequestState) IssuerPC() PrincipalContext {
 	return s.issuerPC
 }
 
+// Credential returns the delegated credential row loaded for this request.
+func (s *DelegatedRequestState) Credential() *store.AgentDelegatedCredential {
+	if s == nil {
+		return nil
+	}
+	return s.credential
+}
+
+// Grant returns the delegation grant row loaded for this request.
+func (s *DelegatedRequestState) Grant() *store.AgentDelegationGrant {
+	if s == nil {
+		return nil
+	}
+	return s.grant
+}
+
+// Issuer returns the authorizing user row loaded for this request.
+func (s *DelegatedRequestState) Issuer() *store.User {
+	if s == nil {
+		return nil
+	}
+	return s.issuer
+}
+
 type delegatedRequestStateKey struct{}
 
 // ContextWithDelegatedState attaches st to ctx under a private context key.

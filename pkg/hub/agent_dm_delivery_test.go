@@ -1040,12 +1040,7 @@ func TestDelivery_DelegatedSendShuttingDown_RefusesBeforePersistence(t *testing.
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	delegated := &DelegatedAgentIdentity{
-		agentID:           sender.ID,
-		agentProjectID:    sender.ProjectID,
-		authorizingUserID: target.Ancestry[0],
-		grantID:           tid("delegated-shutdown-grant"),
-	}
+	delegated := newTestDelegatedAgentIdentity(sender.ID, sender.ProjectID, target.Ancestry[0], tid("delegated-shutdown-grant"))
 	req = req.WithContext(contextWithIdentity(req.Context(), delegated))
 	rec := httptest.NewRecorder()
 

@@ -895,8 +895,8 @@ func TestAgentSecretRead_ReusedVerdictRecordsUATIntrinsicOnce(t *testing.T) {
 
 	uses0, verdicts0 := a.UATIntrinsicUses(), count(id)
 	chain := a.userSecretChainVerdict(ctx, ident, nil)
-	require.True(t, chain.decision.Allowed, "fixture: the chain admits the secret: %s", chain.decision.Reason)
-	require.True(t, chain.uatIntrinsic, "fixture: S3c passes only through the intrinsic rule")
+	require.True(t, chain.Decision().Allowed, "fixture: the chain admits the secret: %s", chain.Decision().Reason)
+	require.True(t, chain.UATIntrinsic(), "fixture: S3c passes only through the intrinsic rule")
 	assert.Equal(t, 1, count(id)-verdicts0, "one verdict computed")
 	assert.Equal(t, uses0, a.UATIntrinsicUses(), "computing the verdict counts no use")
 

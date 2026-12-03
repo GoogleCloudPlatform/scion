@@ -78,7 +78,7 @@ func TestBaseDeps_AttestorParity(t *testing.T) {
 		{"typed-nil *FederatedAgentIdentity", (*FederatedAgentIdentity)(nil)},
 		{"*FederatedServiceIdentity", NewFederatedServiceIdentity("https://issuer.example", "sub", "sa@example.com", nil)},
 		{"typed-nil *FederatedServiceIdentity", (*FederatedServiceIdentity)(nil)},
-		{"*DelegatedAgentIdentity", &DelegatedAgentIdentity{agentID: tid("deps-delegated")}},
+		{"*DelegatedAgentIdentity", newTestDelegatedAgentIdentity(tid("deps-delegated"), "", "", "")},
 		{"typed-nil *DelegatedAgentIdentity", (*DelegatedAgentIdentity)(nil)},
 		{"*testRelAgentIdentity", &testRelAgentIdentity{id: tid("deps-rel")}},
 		{"federated fake carrying the marker", &federatedWithAncestryMarkerTestIdentity{id: tid("deps-fed-marker")}},
@@ -270,7 +270,7 @@ func TestBaseDeps_IdentityClassifierParity(t *testing.T) {
 	peerAg := &peerAgentIdentity{agent: storeAgent("deps-cls-peer")}
 	explainAg := newAgentIdentityFromStore(storeAgent("deps-cls-explain"))
 	hubDelivery := &hubDeliveryIdentity{agentID: tid("deps-cls-hd"), deliveryProjectID: tid("deps-cls-project"), deliveryBoundAgentID: tid("deps-cls-hd"), evidence: storedAg}
-	delegated := &DelegatedAgentIdentity{agentID: tid("deps-cls-delegated")}
+	delegated := newTestDelegatedAgentIdentity(tid("deps-cls-delegated"), "", "", "")
 	scoped := NewScopedUserIdentity(localUser, tid("deps-cls-project"), []string{"agent:read"})
 	explicitFake := &recognizedPrincipalEmptyCredentialMockIdentity{id: tid("deps-cls-explicit")}
 	unclassifiedFake := &unclassifiedMockIdentity{}

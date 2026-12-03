@@ -435,17 +435,17 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 	ctx := context.Background()
 
 	// Create a delegated agent identity (delegated agents never satisfy keep_direct).
-	delegatedAuth := &DelegatedAgentIdentity{
-		agentID:           f.agentA.ID,
-		agentProjectID:    f.projectID,
-		authorizingUserID: f.owner.ID,
-		grantID:           "grant-test-1",
-		credentialID:      "cred-test-1",
-		boundary: TokenBoundary{
-			Kind:      BoundaryKindProject,
-			ProjectID: f.projectID,
+	delegatedAuth := NewDelegatedAgentIdentity(
+		&store.AgentDelegatedCredential{ID: "cred-test-1"},
+		&store.AgentDelegationGrant{
+			ID:                "grant-test-1",
+			AgentID:           f.agentA.ID,
+			AgentProjectID:    f.projectID,
+			IssuerUserID:      f.owner.ID,
+			BoundaryKind:      string(BoundaryKindProject),
+			BoundaryProjectID: f.projectID,
 		},
-	}
+	)
 
 	countTriggers := func() int {
 		t.Helper()

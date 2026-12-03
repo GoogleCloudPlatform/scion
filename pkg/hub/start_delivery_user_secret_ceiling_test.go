@@ -823,7 +823,7 @@ func TestStartDelivery_UATHopBoundedByCeiling(t *testing.T) {
 				assert.Equal(t, tc.cause, d.DenyCause, "reason %q", d.Reason)
 			}
 			if !tc.want {
-				assert.False(t, d.uatIntrinsic)
+				assert.False(t, d.UATIntrinsic())
 			}
 		})
 	}
@@ -932,7 +932,7 @@ func TestStartDelivery_UATHopBoundedByCeiling(t *testing.T) {
 			id, _ := f.direct(t, "ub-neg", false)
 			f.recordEdge(t, store.DelegationPrincipalUser, f.UserID, id, boundedCeiling(uiTokenList...), mutate)
 			d := f.ceiling(t, id, sdAlwaysKey)
-			assert.False(t, d.uatIntrinsic, "case %d", i)
+			assert.False(t, d.UATIntrinsic(), "case %d", i)
 			assert.Equal(t, d.Allowed, sdStartDelivery(t, f.disp, f.Store, id).always, "case %d: start equals the verdict", i)
 		}
 	})

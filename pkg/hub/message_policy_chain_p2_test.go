@@ -169,11 +169,7 @@ func (f *mpChainP2Fixture) senderAgentIdent() AgentIdentity {
 }
 
 func (f *mpChainP2Fixture) delegatedSenderIdent() *DelegatedAgentIdentity {
-	return &DelegatedAgentIdentity{
-		agentID:           f.sender.ID,
-		agentProjectID:    f.project.ID,
-		authorizingUserID: f.owner.ID,
-	}
+	return newTestDelegatedAgentIdentity(f.sender.ID, f.project.ID, f.owner.ID, "")
 }
 
 // normalizedDecisionRow strips non-deterministic / additive fields per SP1 §1.3
