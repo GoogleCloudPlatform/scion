@@ -701,18 +701,25 @@ func (c *testFixtureGrantClamp) ListRoleBindingsForPrincipal(ctx context.Context
 // otherwise). principals must be the list the bindings were read for. A
 // kind-read error is returned.
 func clampTestIdentityBindings(ctx context.Context, st store.Store, authz *AuthzService, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
+	// The view-as-member marker is read through the service's own Callers
+	// seam. A nil authz or a service without the seam grants nothing (the
+	// clamp fails closed); a hub caller with no service passes its Callers
+	// explicitly through clampTestIdentityBindingsWith.
+	var callers hubdeps.Callers
+	if authz != nil {
+		callers = authz.callers
+	}
+	return clampTestIdentityBindingsWith(ctx, st, callers, authz, principals, bindings)
+}
+
+// clampTestIdentityBindingsWith is clampTestIdentityBindings with the Callers
+// seam supplied by the caller. A nil callers grants nothing.
+func clampTestIdentityBindingsWith(ctx context.Context, st store.Store, callers hubdeps.Callers, authz *AuthzService, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
 	cache := &testFixtureClampCache{}
 	if src := authz.kindCache(); src != nil {
 		src.mu.Lock()
 		cache.adminTier, cache.now = src.adminTier, src.now
 		src.mu.Unlock()
-	}
-	// Hub-side helper (callable without an authorization service): the
-	// view-as-member marker is read through the service's Callers seam, or the
-	// hub's own when there is none.
-	var callers hubdeps.Callers = baseDeps{}
-	if authz != nil && authz.callers != nil {
-		callers = authz.callers
 	}
 	c := &testFixtureGrantClamp{Store: st, cache: cache, callers: callers}
 	if memo := authzInputMemoFromContext(ctx); memo != nil && ctx.Err() == nil {

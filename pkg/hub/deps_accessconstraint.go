@@ -88,6 +88,6 @@ func accessConstraintAuditCredential(ctx context.Context) (*auditevent.Credentia
 // never count as constraint admins).
 func checkUserRemovalAdminLockout(ctx context.Context, st store.Store, now time.Time, userID string, action userRemovalAction) error {
 	return CheckUserRemovalAdminLockout(ctx, st, now, userID, action, func(ctx context.Context, st store.Store, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
-		return clampTestIdentityBindings(ctx, st, nil, principals, bindings)
+		return clampTestIdentityBindingsWith(ctx, st, baseDeps{}, nil, principals, bindings)
 	})
 }

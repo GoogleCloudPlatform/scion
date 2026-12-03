@@ -45,6 +45,11 @@ var forbiddenAuthzHubIdentityTypes = map[string]bool{
 	"VisitorIdentity":                true,
 	"brokerIdentityImpl":             true,
 	"explicitIdentityClassification": true,
+	// Hub's seam adapter and its bundle: authz receives seams through its
+	// constructor and fails closed on a nil one; it must never reach for the
+	// hub implementation (design §3.3.2, "never default to hub").
+	"baseDeps": true,
+	"hubSeams": true,
 }
 
 // TestAuthzFreeOfHubIdentityTypes ensures that no non-test authz production
@@ -109,6 +114,33 @@ func bad(id *agentIdentityWrapper) {}
 `,
 				},
 				wantErr: true,
+			},
+			{
+				name: "planted_base_deps_default_in_authz",
+				files: map[string]string{
+					"pkg/hub/authz_planted.go": `package hub
+func bad() any { return baseDeps{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "planted_hub_seams_in_authz",
+				files: map[string]string{
+					"pkg/hub/authz_planted.go": `package hub
+func bad() any { return hubSeams() }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "base_deps_in_hub_adapter_file_passes",
+				files: map[string]string{
+					"pkg/hub/deps_accessconstraint.go": `package hub
+func ok() any { return baseDeps{} }
+`,
+				},
+				wantErr: false,
 			},
 			{
 				name: "planted_visitor_in_internal_authz",
