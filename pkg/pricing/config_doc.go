@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,7 +45,7 @@ const (
 	// MaxConfigAliases caps the number of alias entries in one document.
 	MaxConfigAliases = 2000
 
-	// Field length bounds aligned with Hub admin pricing handlers.
+	// Field length bounds shared by portable config import and Hub CRUD handlers.
 	MaxConfigDecimalFieldLen = 64
 	MaxConfigModelKeyLen     = 256
 	MaxConfigProviderLen     = 128
@@ -185,24 +186,249 @@ type CanonicalConfig struct {
 	Aliases   []ConfigAlias
 }
 
-// wireConfigDocument is used for strict decoding so that unknown fields at
-// top-level, in overrides, or in aliases are rejected while the read-only
-// "source" object is ignored on import.
-type wireConfigDocument struct {
-	Format    *string          `json:"format"`
-	Version   *int             `json:"version"`
-	Source    json.RawMessage  `json:"source,omitempty"`
-	Overrides []ConfigOverride `json:"overrides"`
-	Aliases   []ConfigAlias    `json:"aliases"`
+// joinJSONPointer appends a single reference token to a base RFC 6901 JSON Pointer.
+func joinJSONPointer(base, token string) string {
+	escaped := strings.ReplaceAll(strings.ReplaceAll(token, "~", "~0"), "/", "~1")
+	return base + "/" + escaped
+}
+
+// precheckJSONTokens walks the raw JSON token stream once before any struct
+// allocation to reject:
+//   - syntax errors and trailing data
+//   - duplicate keys in any JSON object (top-level, overrides, aliases, source)
+//   - overrides/aliases arrays exceeding MaxConfigOverrides/MaxConfigAliases
+//     (preventing allocation amplification on oversized arrays of empty entries).
+func precheckJSONTokens(trimmed []byte) []ConfigProblem {
+	type frame struct {
+		isObject  bool
+		pointer   string
+		seen      map[string]struct{}
+		expectKey bool
+		curKey    string
+		arrCount  int
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+
+	var stack []frame
+	var problems []ConfigProblem
+	rootDone := false
+
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return []ConfigProblem{{Location: "", Message: "invalid JSON syntax"}}
+		}
+		if rootDone {
+			return []ConfigProblem{{Location: "", Message: "unexpected trailing data after JSON document"}}
+		}
+
+		// Handle closing delimiters first.
+		if d, ok := tok.(json.Delim); ok && (d == '}' || d == ']') {
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if !top.isObject {
+				if top.pointer == "/overrides" && top.arrCount > MaxConfigOverrides {
+					problems = append(problems, ConfigProblem{
+						Location: "/overrides",
+						Message:  fmt.Sprintf("overrides count %d exceeds maximum of %d", top.arrCount, MaxConfigOverrides),
+					})
+				} else if top.pointer == "/aliases" && top.arrCount > MaxConfigAliases {
+					problems = append(problems, ConfigProblem{
+						Location: "/aliases",
+						Message:  fmt.Sprintf("aliases count %d exceeds maximum of %d", top.arrCount, MaxConfigAliases),
+					})
+				}
+			}
+			if len(stack) == 0 {
+				rootDone = true
+			} else {
+				parent := &stack[len(stack)-1]
+				if parent.isObject {
+					parent.expectKey = true
+				}
+			}
+			continue
+		}
+
+		// If we are inside an object expecting a key name, record it and check duplicates.
+		if len(stack) > 0 && stack[len(stack)-1].isObject && stack[len(stack)-1].expectKey {
+			key, ok := tok.(string)
+			if !ok {
+				return []ConfigProblem{{Location: stack[len(stack)-1].pointer, Message: "invalid JSON object key"}}
+			}
+			top := &stack[len(stack)-1]
+			if _, dup := top.seen[key]; dup {
+				problems = append(problems, ConfigProblem{
+					Location: joinJSONPointer(top.pointer, key),
+					Message:  fmt.Sprintf("duplicate key %q", key),
+				})
+			} else {
+				top.seen[key] = struct{}{}
+			}
+			top.curKey = key
+			top.expectKey = false
+			continue
+		}
+
+		// We are reading a value (at root, as an object property value, or as an array element).
+		valPointer := ""
+		if len(stack) > 0 {
+			parent := &stack[len(stack)-1]
+			if parent.isObject {
+				valPointer = joinJSONPointer(parent.pointer, parent.curKey)
+			} else {
+				idx := parent.arrCount
+				parent.arrCount++
+				valPointer = parent.pointer + "/" + strconv.Itoa(idx)
+			}
+		}
+
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{':
+				stack = append(stack, frame{
+					isObject:  true,
+					pointer:   valPointer,
+					seen:      make(map[string]struct{}),
+					expectKey: true,
+				})
+			case '[':
+				stack = append(stack, frame{
+					isObject: false,
+					pointer:  valPointer,
+				})
+			}
+			continue
+		}
+
+		// Primitive value finished.
+		if len(stack) == 0 {
+			rootDone = true
+		} else if stack[len(stack)-1].isObject {
+			stack[len(stack)-1].expectKey = true
+		}
+	}
+
+	return problems
+}
+
+var allowedTopLevelKeys = map[string]struct{}{
+	"format":    {},
+	"version":   {},
+	"source":    {},
+	"overrides": {},
+	"aliases":   {},
+}
+
+var allowedOverrideKeys = map[string]struct{}{
+	"model_key":                     {},
+	"provider":                      {},
+	"service_tier":                  {},
+	"context_tier_threshold_tokens": {},
+	"effective_from":                {},
+	"effective_to":                  {},
+	"input_per_1m":                  {},
+	"output_per_1m":                 {},
+	"cache_read_per_1m":             {},
+	"cache_write_5m_per_1m":         {},
+	"cache_write_1h_per_1m":         {},
+	"speed_multiplier":              {},
+	"priority":                      {},
+	"pricing_source":                {},
+	"notes":                         {},
+}
+
+var allowedAliasKeys = map[string]struct{}{
+	"alias":     {},
+	"model_key": {},
+	"notes":     {},
+}
+
+func sortedMapKeys(m map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func decodeStrictString(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func decodeStrictOptionalString(raw json.RawMessage) (*string, bool) {
+	if isJSONNull(raw) {
+		return nil, true
+	}
+	s, ok := decodeStrictString(raw)
+	if !ok {
+		return nil, false
+	}
+	return &s, true
+}
+
+func decodeStrictInt64(raw json.RawMessage) (int64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	// Reject strings, booleans, null, floats, arrays, objects.
+	if trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9') {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(string(trimmed), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func decodeStrictOptionalInt(raw json.RawMessage) (*int, bool) {
+	if isJSONNull(raw) {
+		return nil, true
+	}
+	v64, ok := decodeStrictInt64(raw)
+	if !ok {
+		return nil, false
+	}
+	v := int(v64)
+	if int64(v) != v64 {
+		return nil, false
+	}
+	return &v, true
 }
 
 // ParseConfigDocument strictly decodes a portable pricing configuration JSON
-// document, enforcing MaxConfigDocumentBytes, disallowing unknown fields and
-// trailing tokens, checking format/version and entry count limits, and
-// discarding the read-only source block.
+// document, enforcing MaxConfigDocumentBytes, rejecting UTF-8 BOMs, duplicate
+// keys, unknown fields, type mismatches (with RFC 6901 JSON Pointer locations
+// and neutral messages), trailing tokens, unsupported format/version, and entry
+// count limits, while discarding the read-only source block.
 func ParseConfigDocument(data []byte) (*ConfigDocument, error) {
 	if len(data) > MaxConfigDocumentBytes {
 		return nil, fmt.Errorf("%w (%d bytes > limit %d bytes)", ErrConfigDocumentTooLarge, len(data), MaxConfigDocumentBytes)
+	}
+	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
+		return nil, &ConfigValidationError{
+			Problems: []ConfigProblem{{Location: "", Message: "UTF-8 byte order mark (BOM) is not allowed"}},
+		}
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
@@ -216,89 +442,320 @@ func ParseConfigDocument(data []byte) (*ConfigDocument, error) {
 		}
 	}
 
-	var wire wireConfigDocument
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&wire); err != nil {
-		return nil, &ConfigValidationError{
-			Problems: []ConfigProblem{{Location: "", Message: fmt.Sprintf("invalid JSON: %v", err)}},
-		}
+	if preProblems := precheckJSONTokens(trimmed); len(preProblems) > 0 {
+		return nil, &ConfigValidationError{Problems: preProblems}
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &top); err != nil {
 		return nil, &ConfigValidationError{
-			Problems: []ConfigProblem{{Location: "", Message: "unexpected trailing data after JSON document"}},
+			Problems: []ConfigProblem{{Location: "", Message: "invalid JSON syntax"}},
 		}
 	}
 
 	var problems []ConfigProblem
-	if wire.Format == nil || strings.TrimSpace(*wire.Format) == "" {
-		problems = append(problems, ConfigProblem{
-			Location: "/format",
-			Message:  fmt.Sprintf("format is required and must be %q", ConfigFormat),
-		})
-	} else if *wire.Format != ConfigFormat {
-		problems = append(problems, ConfigProblem{
-			Location: "/format",
-			Message:  fmt.Sprintf("unsupported format %q (expected %q)", *wire.Format, ConfigFormat),
-		})
-	}
 
-	if wire.Version == nil {
-		problems = append(problems, ConfigProblem{
-			Location: "/version",
-			Message:  fmt.Sprintf("version is required and must be %d", ConfigVersion),
-		})
-	} else if *wire.Version != ConfigVersion {
-		problems = append(problems, ConfigProblem{
-			Location: "/version",
-			Message:  fmt.Sprintf("unsupported version %d (expected %d)", *wire.Version, ConfigVersion),
-		})
-	}
-
-	if len(wire.Source) > 0 {
-		srcTrimmed := bytes.TrimSpace(wire.Source)
-		if !bytes.Equal(srcTrimmed, []byte("null")) && (len(srcTrimmed) == 0 || srcTrimmed[0] != '{') {
+	// Reject unknown top-level keys with exact JSON Pointer locations.
+	for _, k := range sortedMapKeys(top) {
+		if _, ok := allowedTopLevelKeys[k]; !ok {
 			problems = append(problems, ConfigProblem{
-				Location: "/source",
-				Message:  "source must be a JSON object or null",
+				Location: joinJSONPointer("", k),
+				Message:  fmt.Sprintf("unknown field %q", k),
 			})
 		}
 	}
 
-	if len(wire.Overrides) > MaxConfigOverrides {
+	// format
+	var formatVal string
+	if rawFmt, ok := top["format"]; !ok {
 		problems = append(problems, ConfigProblem{
-			Location: "/overrides",
-			Message:  fmt.Sprintf("overrides count %d exceeds maximum of %d", len(wire.Overrides), MaxConfigOverrides),
+			Location: "/format",
+			Message:  fmt.Sprintf("format is required and must be %q", ConfigFormat),
 		})
+	} else if s, ok := decodeStrictString(rawFmt); !ok {
+		problems = append(problems, ConfigProblem{
+			Location: "/format",
+			Message:  "must be a string",
+		})
+	} else if strings.TrimSpace(s) == "" {
+		problems = append(problems, ConfigProblem{
+			Location: "/format",
+			Message:  fmt.Sprintf("format is required and must be %q", ConfigFormat),
+		})
+	} else if s != ConfigFormat {
+		problems = append(problems, ConfigProblem{
+			Location: "/format",
+			Message:  fmt.Sprintf("unsupported format %q (expected %q)", s, ConfigFormat),
+		})
+	} else {
+		formatVal = s
 	}
-	if len(wire.Aliases) > MaxConfigAliases {
+
+	// version
+	var versionVal int
+	if rawVer, ok := top["version"]; !ok {
 		problems = append(problems, ConfigProblem{
-			Location: "/aliases",
-			Message:  fmt.Sprintf("aliases count %d exceeds maximum of %d", len(wire.Aliases), MaxConfigAliases),
+			Location: "/version",
+			Message:  fmt.Sprintf("version is required and must be %d", ConfigVersion),
 		})
+	} else if v64, ok := decodeStrictInt64(rawVer); !ok {
+		problems = append(problems, ConfigProblem{
+			Location: "/version",
+			Message:  "must be an integer",
+		})
+	} else if v64 != ConfigVersion {
+		problems = append(problems, ConfigProblem{
+			Location: "/version",
+			Message:  fmt.Sprintf("unsupported version %d (expected %d)", v64, ConfigVersion),
+		})
+	} else {
+		versionVal = int(v64)
+	}
+
+	// source (read-only metadata; ignored on import, must be object or null if present)
+	if rawSrc, ok := top["source"]; ok && !isJSONNull(rawSrc) {
+		srcTrimmed := bytes.TrimSpace(rawSrc)
+		if len(srcTrimmed) == 0 || srcTrimmed[0] != '{' {
+			problems = append(problems, ConfigProblem{
+				Location: "/source",
+				Message:  "must be a JSON object or null",
+			})
+		}
+	}
+
+	// overrides
+	overrides := []ConfigOverride{}
+	if rawOverridesField, ok := top["overrides"]; ok && !isJSONNull(rawOverridesField) {
+		var rawItems []json.RawMessage
+		if err := json.Unmarshal(rawOverridesField, &rawItems); err != nil {
+			problems = append(problems, ConfigProblem{
+				Location: "/overrides",
+				Message:  "must be an array",
+			})
+		} else if len(rawItems) > MaxConfigOverrides {
+			problems = append(problems, ConfigProblem{
+				Location: "/overrides",
+				Message:  fmt.Sprintf("overrides count %d exceeds maximum of %d", len(rawItems), MaxConfigOverrides),
+			})
+		} else {
+			overrides = make([]ConfigOverride, 0, len(rawItems))
+			for i, rawItem := range rawItems {
+				ov, itemProbs := decodeOverrideEntry(i, rawItem)
+				problems = append(problems, itemProbs...)
+				if len(itemProbs) == 0 {
+					overrides = append(overrides, ov)
+				}
+			}
+		}
+	}
+
+	// aliases
+	aliases := []ConfigAlias{}
+	if rawAliasesField, ok := top["aliases"]; ok && !isJSONNull(rawAliasesField) {
+		var rawItems []json.RawMessage
+		if err := json.Unmarshal(rawAliasesField, &rawItems); err != nil {
+			problems = append(problems, ConfigProblem{
+				Location: "/aliases",
+				Message:  "must be an array",
+			})
+		} else if len(rawItems) > MaxConfigAliases {
+			problems = append(problems, ConfigProblem{
+				Location: "/aliases",
+				Message:  fmt.Sprintf("aliases count %d exceeds maximum of %d", len(rawItems), MaxConfigAliases),
+			})
+		} else {
+			aliases = make([]ConfigAlias, 0, len(rawItems))
+			for i, rawItem := range rawItems {
+				al, itemProbs := decodeAliasEntry(i, rawItem)
+				problems = append(problems, itemProbs...)
+				if len(itemProbs) == 0 {
+					aliases = append(aliases, al)
+				}
+			}
+		}
 	}
 
 	if len(problems) > 0 {
 		return nil, &ConfigValidationError{Problems: problems}
 	}
 
-	overrides := wire.Overrides
-	if overrides == nil {
-		overrides = []ConfigOverride{}
-	}
-	aliases := wire.Aliases
-	if aliases == nil {
-		aliases = []ConfigAlias{}
-	}
-
 	return &ConfigDocument{
-		Format:    *wire.Format,
-		Version:   *wire.Version,
+		Format:    formatVal,
+		Version:   versionVal,
 		Source:    nil, // source is read-only and ignored on import
 		Overrides: overrides,
 		Aliases:   aliases,
 	}, nil
+}
+
+func decodeOverrideEntry(idx int, raw json.RawMessage) (ConfigOverride, []ConfigProblem) {
+	prefix := fmt.Sprintf("/overrides/%d", idx)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ConfigOverride{}, []ConfigProblem{{Location: prefix, Message: "must be a JSON object"}}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return ConfigOverride{}, []ConfigProblem{{Location: prefix, Message: "must be a JSON object"}}
+	}
+
+	var probs []ConfigProblem
+	var ov ConfigOverride
+
+	for _, k := range sortedMapKeys(fields) {
+		if _, ok := allowedOverrideKeys[k]; !ok {
+			probs = append(probs, ConfigProblem{
+				Location: joinJSONPointer(prefix, k),
+				Message:  fmt.Sprintf("unknown field %q", k),
+			})
+			continue
+		}
+		v := fields[k]
+		loc := joinJSONPointer(prefix, k)
+		switch k {
+		case "model_key":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				ov.ModelKey = s
+			}
+		case "provider":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				ov.Provider = s
+			}
+		case "service_tier":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				ov.ServiceTier = s
+			}
+		case "context_tier_threshold_tokens":
+			if n, ok := decodeStrictInt64(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be an integer"})
+			} else {
+				ov.ContextTierThresholdTokens = n
+			}
+		case "effective_from":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				ov.EffectiveFrom = s
+			}
+		case "effective_to":
+			if sp, ok := decodeStrictOptionalString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string or null"})
+			} else {
+				ov.EffectiveTo = sp
+			}
+		case "input_per_1m":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				ov.InputPer1M = s
+			}
+		case "output_per_1m":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				ov.OutputPer1M = s
+			}
+		case "cache_read_per_1m":
+			if sp, ok := decodeStrictOptionalString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string or null"})
+			} else {
+				ov.CacheReadPer1M = sp
+			}
+		case "cache_write_5m_per_1m":
+			if sp, ok := decodeStrictOptionalString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string or null"})
+			} else {
+				ov.CacheWrite5mPer1M = sp
+			}
+		case "cache_write_1h_per_1m":
+			if sp, ok := decodeStrictOptionalString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string or null"})
+			} else {
+				ov.CacheWrite1hPer1M = sp
+			}
+		case "speed_multiplier":
+			if sp, ok := decodeStrictOptionalString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string or null"})
+			} else {
+				ov.SpeedMultiplier = sp
+			}
+		case "priority":
+			if ip, ok := decodeStrictOptionalInt(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be an integer or null"})
+			} else {
+				ov.Priority = ip
+			}
+		case "pricing_source":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				ov.PricingSource = s
+			}
+		case "notes":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				ov.Notes = s
+			}
+		}
+	}
+
+	return ov, probs
+}
+
+func decodeAliasEntry(idx int, raw json.RawMessage) (ConfigAlias, []ConfigProblem) {
+	prefix := fmt.Sprintf("/aliases/%d", idx)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ConfigAlias{}, []ConfigProblem{{Location: prefix, Message: "must be a JSON object"}}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return ConfigAlias{}, []ConfigProblem{{Location: prefix, Message: "must be a JSON object"}}
+	}
+
+	var probs []ConfigProblem
+	var al ConfigAlias
+
+	for _, k := range sortedMapKeys(fields) {
+		if _, ok := allowedAliasKeys[k]; !ok {
+			probs = append(probs, ConfigProblem{
+				Location: joinJSONPointer(prefix, k),
+				Message:  fmt.Sprintf("unknown field %q", k),
+			})
+			continue
+		}
+		v := fields[k]
+		loc := joinJSONPointer(prefix, k)
+		switch k {
+		case "alias":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				al.Alias = s
+			}
+		case "model_key":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				al.ModelKey = s
+			}
+		case "notes":
+			if s, ok := decodeStrictString(v); !ok {
+				probs = append(probs, ConfigProblem{Location: loc, Message: "must be a string"})
+			} else {
+				al.Notes = s
+			}
+		}
+	}
+
+	return al, probs
 }
 
 // ParseAndValidateConfigDocument parses and fully validates data against the
@@ -450,38 +907,18 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 			addProb("context_tier_threshold_tokens", fmt.Sprintf("context_tier_threshold_tokens %d must be >= 0", ov.ContextTierThresholdTokens))
 		}
 
-		// effective_from / effective_to
-		var effFrom time.Time
-		effFromOK := false
-		if strings.TrimSpace(ov.EffectiveFrom) == "" {
-			addProb("effective_from", "effective_from is required (RFC3339)")
-		} else {
-			parsed, err := time.Parse(time.RFC3339, ov.EffectiveFrom)
-			if err != nil {
-				addProb("effective_from", fmt.Sprintf("invalid effective_from %q: %v", ov.EffectiveFrom, err))
-			} else if parsed.Truncate(time.Second) != parsed {
-				addProb("effective_from", fmt.Sprintf("effective_from %q must be whole-second RFC3339 without fractional seconds", ov.EffectiveFrom))
-			} else {
-				effFrom = parsed.UTC()
-				effFromOK = true
-			}
+		// effective_from / effective_to (shared canonicalizers)
+		effFrom, effFromErr := ParseWholeSecondRFC3339("effective_from", ov.EffectiveFrom)
+		effFromOK := effFromErr == nil
+		if effFromErr != nil {
+			addProb("effective_from", effFromErr.Error())
 		}
 
-		var effTo *time.Time
-		if ov.EffectiveTo != nil {
-			parsedTo, err := time.Parse(time.RFC3339, *ov.EffectiveTo)
-			if err != nil {
-				addProb("effective_to", fmt.Sprintf("invalid effective_to %q: %v", *ov.EffectiveTo, err))
-			} else if parsedTo.Truncate(time.Second) != parsedTo {
-				addProb("effective_to", fmt.Sprintf("effective_to %q must be whole-second RFC3339 without fractional seconds", *ov.EffectiveTo))
-			} else {
-				t := parsedTo.UTC()
-				if effFromOK && !t.After(effFrom) {
-					addProb("effective_to", fmt.Sprintf("effective_to %q must be after effective_from %q", *ov.EffectiveTo, ov.EffectiveFrom))
-				} else {
-					effTo = &t
-				}
-			}
+		effTo, effToErr := ParseOptionalWholeSecondRFC3339("effective_to", ov.EffectiveTo)
+		if effToErr != nil {
+			addProb("effective_to", effToErr.Error())
+		} else if effTo != nil && effFromOK && !effTo.After(effFrom) {
+			addProb("effective_to", fmt.Sprintf("effective_to %q must be after effective_from %q", *ov.EffectiveTo, ov.EffectiveFrom))
 		}
 
 		// priority
@@ -505,28 +942,28 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 			addProb("notes", fmt.Sprintf("notes exceeds maximum length of %d bytes", MaxConfigNotesLen))
 		}
 
-		// decimal rates
-		inputPer1M, err := canonicalizeConfigDecimal("input_per_1m", ov.InputPer1M, true)
+		// decimal rates (shared canonicalizers)
+		inputPer1M, err := CanonicalizeDecimalField("input_per_1m", ov.InputPer1M, true)
 		if err != nil {
 			addProb("input_per_1m", err.Error())
 		}
-		outputPer1M, err := canonicalizeConfigDecimal("output_per_1m", ov.OutputPer1M, true)
+		outputPer1M, err := CanonicalizeDecimalField("output_per_1m", ov.OutputPer1M, true)
 		if err != nil {
 			addProb("output_per_1m", err.Error())
 		}
-		cacheRead, err := canonicalizeOptionalConfigDecimal("cache_read_per_1m", ov.CacheReadPer1M, true)
+		cacheRead, err := CanonicalizeOptionalDecimalField("cache_read_per_1m", ov.CacheReadPer1M, true)
 		if err != nil {
 			addProb("cache_read_per_1m", err.Error())
 		}
-		cacheWrite5m, err := canonicalizeOptionalConfigDecimal("cache_write_5m_per_1m", ov.CacheWrite5mPer1M, true)
+		cacheWrite5m, err := CanonicalizeOptionalDecimalField("cache_write_5m_per_1m", ov.CacheWrite5mPer1M, true)
 		if err != nil {
 			addProb("cache_write_5m_per_1m", err.Error())
 		}
-		cacheWrite1h, err := canonicalizeOptionalConfigDecimal("cache_write_1h_per_1m", ov.CacheWrite1hPer1M, true)
+		cacheWrite1h, err := CanonicalizeOptionalDecimalField("cache_write_1h_per_1m", ov.CacheWrite1hPer1M, true)
 		if err != nil {
 			addProb("cache_write_1h_per_1m", err.Error())
 		}
-		speedMult, err := canonicalizeOptionalConfigDecimal("speed_multiplier", ov.SpeedMultiplier, false)
+		speedMult, err := CanonicalizeOptionalDecimalField("speed_multiplier", ov.SpeedMultiplier, false)
 		if err != nil {
 			addProb("speed_multiplier", err.Error())
 		}
@@ -753,7 +1190,42 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 	}, nil
 }
 
-func canonicalizeConfigDecimal(field, raw string, allowZero bool) (string, error) {
+// ParseWholeSecondRFC3339 parses a required whole-second RFC3339 timestamp
+// (without fractional seconds) and returns it in UTC. Shared by portable
+// config import and Hub CRUD handlers.
+func ParseWholeSecondRFC3339(field, raw string) (time.Time, error) {
+	if strings.TrimSpace(raw) == "" {
+		return time.Time{}, fmt.Errorf("%s is required (RFC3339)", field)
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid %s %q: %w", field, raw, err)
+	}
+	if parsed.Truncate(time.Second) != parsed {
+		return time.Time{}, fmt.Errorf("%s %q must be whole-second RFC3339 without fractional seconds", field, raw)
+	}
+	return parsed.UTC(), nil
+}
+
+// ParseOptionalWholeSecondRFC3339 parses an optional whole-second RFC3339
+// timestamp (without fractional seconds) and returns it in UTC, or nil if raw
+// is nil. Shared by portable config import and Hub CRUD handlers.
+func ParseOptionalWholeSecondRFC3339(field string, raw *string) (*time.Time, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	t, err := ParseWholeSecondRFC3339(field, *raw)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// CanonicalizeDecimalField parses, bounds-checks, and canonicalizes a required
+// decimal rate/multiplier string. When allowZero is true, values >= 0 are
+// accepted; otherwise values must be strictly > 0. Shared by portable config
+// import and Hub CRUD handlers.
+func CanonicalizeDecimalField(field, raw string, allowZero bool) (string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return "", fmt.Errorf("%s is required", field)
 	}
@@ -762,7 +1234,7 @@ func canonicalizeConfigDecimal(field, raw string, allowZero bool) (string, error
 	}
 	r, err := ParseDecimal(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid %s: %v", field, err)
+		return "", fmt.Errorf("invalid %s: %w", field, err)
 	}
 	if allowZero {
 		if r.Sign() < 0 {
@@ -775,16 +1247,19 @@ func canonicalizeConfigDecimal(field, raw string, allowZero bool) (string, error
 	}
 	canon, err := FormatExactDecimal(r)
 	if err != nil {
-		return "", fmt.Errorf("invalid %s: %v", field, err)
+		return "", fmt.Errorf("invalid %s: %w", field, err)
 	}
 	return canon, nil
 }
 
-func canonicalizeOptionalConfigDecimal(field string, raw *string, allowZero bool) (*string, error) {
+// CanonicalizeOptionalDecimalField canonicalizes an optional decimal string
+// field, returning (nil, nil) when raw is nil. Shared by portable config
+// import and Hub CRUD handlers.
+func CanonicalizeOptionalDecimalField(field string, raw *string, allowZero bool) (*string, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	canon, err := canonicalizeConfigDecimal(field, *raw, allowZero)
+	canon, err := CanonicalizeDecimalField(field, *raw, allowZero)
 	if err != nil {
 		return nil, err
 	}

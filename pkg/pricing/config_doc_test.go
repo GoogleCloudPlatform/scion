@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -133,20 +134,38 @@ func TestParseConfigDocument_StrictRejections(t *testing.T) {
 		{
 			name:    "unknown top-level field",
 			body:    `{"format":"scion.pricing-config","version":1,"bogus":true}`,
-			wantLoc: "",
+			wantLoc: "/bogus",
 			wantSub: "unknown field",
 		},
 		{
 			name:    "unknown override field",
 			body:    `{"format":"scion.pricing-config","version":1,"overrides":[{"id":"forbidden","model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}]}`,
-			wantLoc: "",
+			wantLoc: "/overrides/0/id",
 			wantSub: "unknown field",
 		},
 		{
 			name:    "unknown alias field",
 			body:    `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"x","model_key":"claude-sonnet-4-6","created_by":"u1"}]}`,
-			wantLoc: "",
+			wantLoc: "/aliases/0/created_by",
 			wantSub: "unknown field",
+		},
+		{
+			name:    "UTF-8 BOM rejected",
+			body:    "\xef\xbb\xbf{\"format\":\"scion.pricing-config\",\"version\":1}",
+			wantLoc: "",
+			wantSub: "UTF-8 byte order mark",
+		},
+		{
+			name:    "null notes rejected on override",
+			body:    `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2","notes":null}]}`,
+			wantLoc: "/overrides/0/notes",
+			wantSub: "must be a string",
+		},
+		{
+			name:    "null notes rejected on alias",
+			body:    `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"corp-x","model_key":"claude-sonnet-4-6","notes":null}]}`,
+			wantLoc: "/aliases/0/notes",
+			wantSub: "must be a string",
 		},
 		{
 			name:    "trailing tokens",
@@ -357,5 +376,138 @@ func TestValidateConfigDocument_OverlapReportedAtOverrideIndex(t *testing.T) {
 	}
 	if len(valErr.Problems) != 1 || valErr.Problems[0].Location != "/overrides/1" {
 		t.Fatalf("expected overlap problem at /overrides/1, got %+v", valErr.Problems)
+	}
+}
+
+func TestParseConfigDocument_DuplicateKeysRejectedWithLocations(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantLoc string
+	}{
+		{
+			name:    "top-level duplicate format",
+			body:    `{"format":"wrong","format":"scion.pricing-config","version":1}`,
+			wantLoc: "/format",
+		},
+		{
+			name:    "override duplicate input_per_1m",
+			body:    `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","input_per_1m":"9","output_per_1m":"2"}]}`,
+			wantLoc: "/overrides/0/input_per_1m",
+		},
+		{
+			name:    "alias duplicate model_key",
+			body:    `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"corp-x","model_key":"claude-sonnet-4-6","model_key":"claude-opus-4-6"}]}`,
+			wantLoc: "/aliases/0/model_key",
+		},
+		{
+			name:    "source duplicate key",
+			body:    `{"format":"scion.pricing-config","version":1,"source":{"hub_revision":1,"hub_revision":2}}`,
+			wantLoc: "/source/hub_revision",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseConfigDocument([]byte(tc.body))
+			var valErr *ConfigValidationError
+			if !errors.As(err, &valErr) {
+				t.Fatalf("expected *ConfigValidationError, got %v", err)
+			}
+			found := false
+			for _, p := range valErr.Problems {
+				if p.Location == tc.wantLoc && strings.Contains(strings.ToLower(p.Message), "duplicate") {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected duplicate problem at %q, got %+v", tc.wantLoc, valErr.Problems)
+			}
+		})
+	}
+}
+
+func TestParseConfigDocument_LocatedDecodeErrorsAndNoGoTypeLeaks(t *testing.T) {
+	body := []byte(`{
+		"format": "scion.pricing-config",
+		"version": 1,
+		"overrides": [
+			{
+				"model_key": "claude-sonnet-4-6",
+				"provider": "anthropic",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_1m": 2.5,
+				"output_per_1m": "12"
+			},
+			{"model_key": "claude-sonnet-4-6", "provider": "anthropic", "effective_from": "2026-12-01T00:00:00Z", "input_per_1m": "2", "output_per_1m": "10"},
+			{"model_key": "claude-sonnet-4-6", "provider": "anthropic", "effective_from": "2026-12-01T00:00:00Z", "input_per_1m": "2", "output_per_1m": "10"},
+			{
+				"model_key": "claude-sonnet-4-6",
+				"provider": "anthropic",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_mtok": "3",
+				"output_per_1m": "10"
+			}
+		],
+		"aliases": [
+			{"alias": 123, "model_key": "claude-sonnet-4-6"}
+		]
+	}`)
+
+	_, err := ParseConfigDocument(body)
+	var valErr *ConfigValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected *ConfigValidationError, got %v", err)
+	}
+
+	locs := make(map[string]string)
+	for _, p := range valErr.Problems {
+		locs[p.Location] = p.Message
+		if strings.Contains(p.Message, "Go struct") || strings.Contains(p.Message, "ConfigOverride") || strings.Contains(p.Message, "ConfigAlias") {
+			t.Errorf("problem message leaked Go type info: %+v", p)
+		}
+	}
+	if _, ok := locs["/overrides/0/input_per_1m"]; !ok {
+		t.Errorf("expected problem at /overrides/0/input_per_1m, got %+v", valErr.Problems)
+	}
+	if _, ok := locs["/overrides/3/input_per_mtok"]; !ok {
+		t.Errorf("expected problem at /overrides/3/input_per_mtok, got %+v", valErr.Problems)
+	}
+	if _, ok := locs["/aliases/0/alias"]; !ok {
+		t.Errorf("expected problem at /aliases/0/alias, got %+v", valErr.Problems)
+	}
+}
+
+func TestParseConfigDocument_BoundedAllocationOnMaxSizeEmptyEntries(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteString(`{"format":"scion.pricing-config","version":1,"overrides":[`)
+	first := true
+	for buf.Len()+4 < MaxConfigDocumentBytes {
+		if !first {
+			buf.WriteByte(',')
+		}
+		buf.WriteString(`{}`)
+		first = false
+	}
+	buf.WriteString(`]}`)
+	payload := buf.Bytes()
+	if len(payload) > MaxConfigDocumentBytes {
+		t.Fatalf("test payload %d exceeds MaxConfigDocumentBytes", len(payload))
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := ParseConfigDocument(payload)
+	runtime.ReadMemStats(&after)
+
+	var valErr *ConfigValidationError
+	if !errors.As(err, &valErr) || len(valErr.Problems) == 0 || valErr.Problems[0].Location != "/overrides" {
+		t.Fatalf("expected /overrides count error, got %v", err)
+	}
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	const maxAllowedAlloc = 64 << 20 // 64 MiB
+	if allocDelta > maxAllowedAlloc {
+		t.Fatalf("allocation amplification too high: %d bytes (limit %d bytes)", allocDelta, maxAllowedAlloc)
 	}
 }

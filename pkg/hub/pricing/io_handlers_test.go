@@ -117,7 +117,7 @@ func TestHandlers_Import_ValidationErrorsAndLocationsPersistNothing(t *testing.T
 		{
 			name:         "unknown top-level field",
 			body:         `{"format":"scion.pricing-config","version":1,"unknown_key":123}`,
-			wantLocation: "",
+			wantLocation: "/unknown_key",
 		},
 		{
 			name:         "wrong format",
