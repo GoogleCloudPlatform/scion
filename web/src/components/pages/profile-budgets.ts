@@ -296,13 +296,17 @@ export class ScionPageProfileBudgets extends LitElement {
   }
 
   override render(): TemplateResult | typeof nothing {
+    const usageCard = this.renderUsageSummaryCard();
     if (!this.enabled) {
       return html`
-        <div
-          data-testid="profile-budgets-disabled"
-          style="padding: 2rem; text-align: center; color: var(--scion-text-muted); font-size: 0.875rem;"
-        >
-          Token budgets are not enabled on this hub.
+        <div class="sections">
+          ${usageCard}
+          <div
+            data-testid="profile-budgets-disabled"
+            style="padding: 2rem; text-align: center; color: var(--scion-text-muted); font-size: 0.875rem;"
+          >
+            Token budgets are not enabled on this hub.
+          </div>
         </div>
       `;
     }
@@ -317,7 +321,7 @@ export class ScionPageProfileBudgets extends LitElement {
       </div>
 
       <div class="sections">
-        ${this.renderUsageSummaryCard()}
+        ${usageCard}
         <scion-token-budgets-panel
           heading="Personal Budgets (All Projects)"
           emptyMessage="No personal token budgets configured."
