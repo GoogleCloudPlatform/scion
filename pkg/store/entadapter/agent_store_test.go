@@ -1576,8 +1576,10 @@ func TestListAgentsWithStaleNonTerminalReincarnationState_ExcludesSoftDeletedAnd
 	require.NoError(t, err)
 	require.False(t, softDeleted.DeletedAt.IsZero(), "agent must be soft-deleted")
 
-	// Live agent at gen 1 whose record already reached completed (to_gen=2):
-	// must be excluded.
+	// Live agent at gen 1 whose record freshly reached completed (to_gen=2,
+	// completed_at >= cutoff): must be excluded so the live worker can finish
+	// persisting the agent completion write.
+	freshCompletedAt := cutoff.Add(time.Second)
 	completedAhead := makeAgent(projectID, "backstop-completed-ahead")
 	completedAhead.Generation = 1
 	completedAhead.ReincarnationState = store.ReincarnationStateStarting
@@ -1585,7 +1587,22 @@ func TestListAgentsWithStaleNonTerminalReincarnationState_ExcludesSoftDeletedAnd
 	completedAhead.ReincarnationUpdatedAt = &staleClock
 	require.NoError(t, s.UpdateAgent(ctx, completedAhead))
 	require.NoError(t, recStore.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
-		AgentID: completedAhead.ID, FromGeneration: 1, ToGeneration: 2, State: store.AgentReincarnationStateCompleted,
+		AgentID: completedAhead.ID, FromGeneration: 1, ToGeneration: 2, State: store.AgentReincarnationStateCompleted, CompletedAt: &freshCompletedAt,
+	}))
+
+	// Live agent at gen 1 whose completed record (to_gen=2) is ALSO stale
+	// (completed_at < cutoff): the worker died or failed before writing the
+	// agent row, so Pass 2 must see it to roll it forward instead of wedging
+	// the agent forever (ptone/scion#10731 R1).
+	staleCompletedAt := cutoff.Add(-30 * time.Minute)
+	staleCompletedAhead := makeAgent(projectID, "backstop-stale-completed-ahead")
+	staleCompletedAhead.Generation = 1
+	staleCompletedAhead.ReincarnationState = store.ReincarnationStateStarting
+	require.NoError(t, s.CreateAgent(ctx, staleCompletedAhead))
+	staleCompletedAhead.ReincarnationUpdatedAt = &staleClock
+	require.NoError(t, s.UpdateAgent(ctx, staleCompletedAhead))
+	require.NoError(t, recStore.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
+		AgentID: staleCompletedAhead.ID, FromGeneration: 1, ToGeneration: 2, State: store.AgentReincarnationStateCompleted, CompletedAt: &staleCompletedAt,
 	}))
 
 	// Live agent at gen 2 with only an older completed record (to_gen=2) and
@@ -1608,7 +1625,8 @@ func TestListAgentsWithStaleNonTerminalReincarnationState_ExcludesSoftDeletedAnd
 		ids[a.ID] = true
 	}
 	assert.False(t, ids[deletedOrphan.ID], "soft-deleted orphan must be excluded")
-	assert.False(t, ids[completedAhead.ID], "agent with completed record ahead of its generation must be excluded")
+	assert.False(t, ids[completedAhead.ID], "agent with fresh completed record ahead of its generation must be excluded")
+	assert.True(t, ids[staleCompletedAhead.ID], "agent with stale completed record ahead of its generation must be included for roll-forward")
 	assert.True(t, ids[gen2Orphan.ID], "live orphan at gen 2 with only a prior gen-2 completed record must be included")
 }
 

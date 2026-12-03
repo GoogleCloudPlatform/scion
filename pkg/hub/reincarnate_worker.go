@@ -131,9 +131,14 @@ type reincarnationStepFence struct {
 	// Orphan-sweep fence (Pass 2): the agent must still be live (not
 	// soft-deleted), at the listed non-terminal state/generation/timestamp,
 	// stale relative to orphanCutoff, with no non-terminal record and no
-	// completed record ahead of agent.Generation.
-	orphan       *store.Agent
-	orphanCutoff time.Time
+	// fresh completed record ahead of agent.Generation. When
+	// rollForwardRecordID is set, Pass 2 is rolling the agent forward to that
+	// stale completed record's ToGeneration; otherwise no completed record
+	// ahead of agent.Generation may exist.
+	orphan              *store.Agent
+	orphanCutoff        time.Time
+	rollForwardRecordID string
+	rollForwardToGen    int
 }
 
 func reincarnationRecordFence(reincarnationID, expectRecordState string) *reincarnationStepFence {
@@ -147,6 +152,15 @@ func reincarnationOrphanFence(orphan *store.Agent, cutoff time.Time) *reincarnat
 	return &reincarnationStepFence{
 		orphan:       orphan,
 		orphanCutoff: cutoff,
+	}
+}
+
+func reincarnationOrphanRollForwardFence(orphan *store.Agent, cutoff time.Time, recordID string, toGen int) *reincarnationStepFence {
+	return &reincarnationStepFence{
+		orphan:              orphan,
+		orphanCutoff:        cutoff,
+		rollForwardRecordID: recordID,
+		rollForwardToGen:    toGen,
 	}
 }
 
@@ -213,11 +227,50 @@ func (f *reincarnationStepFence) checkOrphan(ctx context.Context, st store.Store
 		if store.IsAgentReincarnationStateNonTerminal(r.State) {
 			return errReincarnationFenceLost
 		}
-		if r.State == store.AgentReincarnationStateCompleted && r.ToGeneration > agent.Generation {
+	}
+	staleBest, hasFresh := classifyCompletedAheadRecords(recs, agent.Generation, f.orphanCutoff)
+	if hasFresh {
+		return errReincarnationFenceLost
+	}
+	if f.rollForwardRecordID != "" {
+		if staleBest == nil || staleBest.ID != f.rollForwardRecordID || staleBest.ToGeneration != f.rollForwardToGen {
 			return errReincarnationFenceLost
 		}
+		return nil
+	}
+	if staleBest != nil {
+		return errReincarnationFenceLost
 	}
 	return nil
+}
+
+func completedRecordTime(r *store.AgentReincarnation) time.Time {
+	if r.CompletedAt != nil {
+		return *r.CompletedAt
+	}
+	return r.UpdatedAt
+}
+
+// classifyCompletedAheadRecords inspects recs for completed records whose
+// ToGeneration is ahead of agentGen. If any such record is still fresh
+// (completed at or after cutoff), hasFresh is true and the sweep must leave
+// the agent alone so the live worker can persist its completion write.
+// Otherwise staleBest is the highest-ToGeneration stale completed record
+// ahead of agentGen (nil if none).
+func classifyCompletedAheadRecords(recs []*store.AgentReincarnation, agentGen int, cutoff time.Time) (staleBest *store.AgentReincarnation, hasFresh bool) {
+	for _, r := range recs {
+		if r.State != store.AgentReincarnationStateCompleted || r.ToGeneration <= agentGen {
+			continue
+		}
+		if !completedRecordTime(r).Before(cutoff) {
+			return nil, true
+		}
+		if staleBest == nil || r.ToGeneration > staleBest.ToGeneration ||
+			(r.ToGeneration == staleBest.ToGeneration && completedRecordTime(r).After(completedRecordTime(staleBest))) {
+			staleBest = r
+		}
+	}
+	return staleBest, false
 }
 
 func hasSupersedingReincarnation(ctx context.Context, st store.Store, agentID string, rec *store.AgentReincarnation, agentGen int) (bool, error) {
@@ -236,9 +289,6 @@ func hasSupersedingReincarnation(ctx context.Context, st store.Store, agentID st
 			return true, nil
 		}
 		if other.RequestedAt.After(rec.RequestedAt) {
-			return true, nil
-		}
-		if other.RequestedAt.Equal(rec.RequestedAt) && other.UpdatedAt.After(rec.UpdatedAt) {
 			return true, nil
 		}
 	}
@@ -2404,6 +2454,39 @@ func (s *Server) sweepStaleReincarnationsWithCutoffs(ctx context.Context, cutoff
 		// A nil reincarnation_updated_at is always eligible (see
 		// ListAgentsWithStaleNonTerminalReincarnationState).
 		if orphan.ReincarnationUpdatedAt != nil && !orphan.ReincarnationUpdatedAt.Before(orphanCutoff) {
+			continue
+		}
+		recs, err := s.store.ListAgentReincarnations(ctx, orphan.ID)
+		if err != nil {
+			s.agentLifecycleLog.Warn("boot sweep: failed to list reincarnation records for orphan",
+				"agent_id", orphan.ID, "error", err)
+			continue
+		}
+		rollForward, hasFreshCompleted := classifyCompletedAheadRecords(recs, orphan.Generation, orphanCutoff)
+		if hasFreshCompleted {
+			continue
+		}
+		if rollForward != nil {
+			toGen := rollForward.ToGeneration
+			if _, err := s.updateReincarnationStep(ctx, orphan.ID, reincarnationStepUpdate{
+				reincarnationState:   store.ReincarnationStateNone,
+				generation:           &toGen,
+				appliedConfig:        rollForward.NewAppliedConfig,
+				clearMessageIfEquals: reincarnationMigratingMessage(toGen),
+				fence:                reincarnationOrphanRollForwardFence(orphan, orphanCutoff, rollForward.ID, toGen),
+			}, reincarnationStepMaxAttempts); err != nil {
+				if errors.Is(err, errReincarnationFenceLost) {
+					s.agentLifecycleLog.Info("boot sweep: orphaned agent reincarnation state changed before roll-forward, skipping",
+						"agent_id", orphan.ID, "reincarnation_id", rollForward.ID)
+					continue
+				}
+				s.agentLifecycleLog.Warn("boot sweep: failed to roll forward orphaned agent to completed generation",
+					"agent_id", orphan.ID, "reincarnation_id", rollForward.ID, "target_generation", toGen, "error", err)
+				continue
+			}
+			s.agentLifecycleLog.Info("boot sweep: rolled forward orphaned agent to completed generation",
+				"agent_id", orphan.ID, "reincarnation_id", rollForward.ID, "generation", toGen)
+			swept++
 			continue
 		}
 		if _, err := s.updateReincarnationStep(ctx, orphan.ID, reincarnationStepUpdate{

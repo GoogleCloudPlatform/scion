@@ -33,17 +33,19 @@ import (
 
 // TestReincarnateOrphanSweep_DoesNotOverwriteCompletedGeneration covers D1a
 // (ptone/scion#10731): Pass 2 of the orphan sweep must not overwrite a live,
-// completed generation either when the record reached completed before the
-// agent write landed, or when the agent write lands between the orphan list
-// query and Pass 2's reset write.
+// freshly completed generation either when the record reached completed before
+// the agent write landed or when the agent write lands between the orphan list
+// query and Pass 2's reset write, while rolling forward a stale completed
+// record whose worker died before persisting the agent completion write (R1).
 func TestReincarnateOrphanSweep_DoesNotOverwriteCompletedGeneration(t *testing.T) {
-	t.Run("record completed before agent write", func(t *testing.T) {
+	t.Run("fresh record completed before agent write", func(t *testing.T) {
 		ctx := context.Background()
 		disp := newReincarnateTestDispatcher()
 		srv, s, project, broker := setupReincarnateTestServer(t, disp)
 		agent := newReincarnateTestAgent(t, s, project, broker, nil)
 
 		stale := time.Now().Add(-time.Hour)
+		cutoff := time.Now().Add(-time.Minute)
 		agent.Generation = 1
 		agent.Phase = string(state.PhaseStarting)
 		agent.ReincarnationState = store.ReincarnationStateStarting
@@ -59,14 +61,63 @@ func TestReincarnateOrphanSweep_DoesNotOverwriteCompletedGeneration(t *testing.T
 			CompletedAt:    &compAt,
 		}))
 
-		swept, err := srv.sweepStaleReincarnationsOlderThan(ctx, time.Now().Add(time.Hour))
+		swept, err := srv.sweepStaleReincarnationsOlderThan(ctx, cutoff)
 		require.NoError(t, err)
-		assert.Equal(t, 0, swept, "agent with completed record ahead of its generation must not be swept")
+		assert.Equal(t, 0, swept, "agent with fresh completed record ahead of its generation must not be swept")
 
 		got, err := s.GetAgent(ctx, agent.ID)
 		require.NoError(t, err)
+		assert.Equal(t, 1, got.Generation)
 		assert.Equal(t, store.ReincarnationStateStarting, got.ReincarnationState)
 		assert.Equal(t, string(state.PhaseStarting), got.Phase)
+	})
+
+	t.Run("stale record completed before agent write rolls forward", func(t *testing.T) {
+		ctx := context.Background()
+		disp := newReincarnateTestDispatcher()
+		srv, s, project, broker := setupReincarnateTestServer(t, disp)
+		agent := newReincarnateTestAgent(t, s, project, broker, nil)
+
+		stale := time.Now().Add(-time.Hour)
+		compAt := time.Now().Add(-30 * time.Minute)
+		cutoff := time.Now().Add(-time.Minute)
+		agent.Generation = 1
+		agent.Phase = string(state.PhaseStarting)
+		agent.ReincarnationState = store.ReincarnationStateStarting
+		agent.ReincarnationUpdatedAt = &stale
+		agent.Message = reincarnationMigratingMessage(2)
+		require.NoError(t, s.UpdateAgent(ctx, agent))
+
+		newCfg := &store.AgentAppliedConfig{
+			Harness: "claude",
+			Image:   "gen2-image:v2",
+			Profile: "gen2-profile",
+		}
+		require.NoError(t, s.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
+			AgentID:          agent.ID,
+			FromGeneration:   1,
+			ToGeneration:     2,
+			State:            store.AgentReincarnationStateCompleted,
+			CompletedAt:      &compAt,
+			NewAppliedConfig: newCfg,
+		}))
+
+		swept, err := srv.sweepStaleReincarnationsOlderThan(ctx, cutoff)
+		require.NoError(t, err)
+		assert.Equal(t, 1, swept, "stale completed-ahead agent must be rolled forward in one sweep")
+
+		got, err := s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 2, got.Generation, "agent must roll forward to completed record's ToGeneration")
+		assert.Equal(t, store.ReincarnationStateNone, got.ReincarnationState, "agent must leave in-flight state so heartbeats and new claims work")
+		assert.Equal(t, string(state.PhaseStarting), got.Phase, "roll-forward leaves Phase untouched like normal completion")
+		assert.Empty(t, got.Message, "migrating message must be cleared on roll-forward")
+		require.NotNil(t, got.AppliedConfig)
+		assert.Equal(t, "gen2-image:v2", got.AppliedConfig.Image)
+
+		// Verify the agent is now claimable for a subsequent reincarnation.
+		_, err = s.ClaimAgentReincarnation(ctx, got.ID, got.StateVersion, time.Now())
+		require.NoError(t, err, "rolled-forward agent must be claimable again")
 	})
 
 	t.Run("agent completes between orphan list and reset write", func(t *testing.T) {
@@ -211,18 +262,29 @@ func TestReincarnateOrphanSweep_ExcludesSoftDeletedOrphan(t *testing.T) {
 
 // rollbackRaceMoveDispatcher hooks DispatchAgentDeleteLocalOnly so a test can
 // inject a sweep + second reincarnation claim during rollbackMoveTarget
-// (ptone/scion#10731 D1b).
+// (ptone/scion#10731 D1b) and count target cleanup calls.
 type rollbackRaceMoveDispatcher struct {
 	*reincarnateTestDispatcher
-	once     sync.Once
-	onDelete func()
+	mu               sync.Mutex
+	deleteLocalCalls int
+	once             sync.Once
+	onDelete         func()
 }
 
 func (d *rollbackRaceMoveDispatcher) DispatchAgentDeleteLocalOnly(ctx context.Context, agent *store.Agent) error {
+	d.mu.Lock()
+	d.deleteLocalCalls++
+	d.mu.Unlock()
 	if d.onDelete != nil {
 		d.once.Do(d.onDelete)
 	}
 	return d.reincarnateTestDispatcher.DispatchAgentDeleteLocalOnly(ctx, agent)
+}
+
+func (d *rollbackRaceMoveDispatcher) localDeleteCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.deleteLocalCalls
 }
 
 // TestReincarnateMoveRollback_FencedAgainstNewerReincarnation covers D1b
@@ -243,33 +305,71 @@ func TestReincarnateMoveRollback_FencedAgainstNewerReincarnation(t *testing.T) {
 		Image:   "r2-image:v2",
 		Profile: "r2-profile",
 	}
-	var r2ID string
 	r2Claimed := make(chan struct{})
+	hookErrCh := make(chan error, 1)
+	fenceLostCh := make(chan struct{})
+	var fenceOnce sync.Once
+
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			OnWithTx: func(ctx context.Context, fn func(store.Store) error) error {
+				err := inner.WithTx(ctx, fn)
+				if errors.Is(err, errReincarnationFenceLost) {
+					select {
+					case <-r2Claimed:
+						fenceOnce.Do(func() { close(fenceLostCh) })
+					default:
+					}
+				}
+				return err
+			},
+		}
+	})
+
 	raceDisp.onDelete = func() {
+		defer close(r2Claimed)
 		// R1's record is already "failed" here, and rollbackMoveTarget is in
 		// flight. Simulate the sweep clearing the agent and R2 claiming it at
 		// the same generation (FromGeneration=1 -> ToGeneration=2).
 		cur, err := f.s.GetAgent(ctx, f.agent.ID)
-		require.NoError(t, err)
+		if err != nil {
+			hookErrCh <- err
+			return
+		}
 		now := time.Now().Add(time.Second)
 		cur.ReincarnationState = store.ReincarnationStateFailed
 		cur.Phase = "error"
 		cur.ReincarnationUpdatedAt = &now
-		require.NoError(t, f.s.UpdateAgent(ctx, cur))
+		if err := f.s.UpdateAgent(ctx, cur); err != nil {
+			hookErrCh <- err
+			return
+		}
 
 		cur, err = f.s.GetAgent(ctx, f.agent.ID)
-		require.NoError(t, err)
+		if err != nil {
+			hookErrCh <- err
+			return
+		}
 		claimAt := now.Add(time.Second)
-		_, err = f.s.ClaimAgentReincarnation(ctx, cur.ID, cur.StateVersion, claimAt)
-		require.NoError(t, err)
+		if _, err := f.s.ClaimAgentReincarnation(ctx, cur.ID, cur.StateVersion, claimAt); err != nil {
+			hookErrCh <- err
+			return
+		}
 
 		cur, err = f.s.GetAgent(ctx, f.agent.ID)
-		require.NoError(t, err)
+		if err != nil {
+			hookErrCh <- err
+			return
+		}
 		cur.Phase = string(state.PhaseStopping)
 		cur.RuntimeBrokerID = f.dst.ID
 		cur.AppliedConfig = r2Cfg
 		cur.Message = "r2 in flight"
-		require.NoError(t, f.s.UpdateAgent(ctx, cur))
+		if err := f.s.UpdateAgent(ctx, cur); err != nil {
+			hookErrCh <- err
+			return
+		}
 
 		rec2 := &store.AgentReincarnation{
 			AgentID:        f.agent.ID,
@@ -278,9 +378,11 @@ func TestReincarnateMoveRollback_FencedAgainstNewerReincarnation(t *testing.T) {
 			State:          store.AgentReincarnationStatePending,
 			RequestedAt:    claimAt,
 		}
-		require.NoError(t, f.s.CreateAgentReincarnation(ctx, rec2))
-		r2ID = rec2.ID
-		close(r2Claimed)
+		if err := f.s.CreateAgentReincarnation(ctx, rec2); err != nil {
+			hookErrCh <- err
+			return
+		}
+		hookErrCh <- nil
 	}
 
 	rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "move-r1", TargetBroker: f.dst.ID})
@@ -291,23 +393,15 @@ func TestReincarnateMoveRollback_FencedAgainstNewerReincarnation(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for rollbackMoveTarget hook")
 	}
+	require.NoError(t, <-hookErrCh, "onDelete hook failed")
 
-	// Wait briefly for R1's worker goroutine to finish its rollback path after
-	// rollbackMoveTarget returns.
-	require.Eventually(t, func() bool {
-		recs, err := f.s.ListAgentReincarnations(ctx, f.agent.ID)
-		if err != nil || len(recs) < 2 {
-			return false
-		}
-		for _, r := range recs {
-			if r.ID != r2ID && r.State == store.AgentReincarnationStateFailed {
-				return true
-			}
-		}
-		return false
-	}, 5*time.Second, 20*time.Millisecond)
-	// Give R1's goroutine a moment to complete post-delete rollback steps.
-	time.Sleep(150 * time.Millisecond)
+	// Wait on the positive signal that R1's post-delete rollback hit the
+	// transactional ownership fence and aborted.
+	select {
+	case <-fenceLostCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for R1 rollback to hit ownership fence")
+	}
 
 	got, err := f.s.GetAgent(ctx, f.agent.ID)
 	require.NoError(t, err)
@@ -317,6 +411,112 @@ func TestReincarnateMoveRollback_FencedAgainstNewerReincarnation(t *testing.T) {
 	assert.Equal(t, "r2 in flight", got.Message, "R1 rollback must not overwrite R2's message")
 	require.NotNil(t, got.AppliedConfig)
 	assert.Equal(t, "r2-image:v2", got.AppliedConfig.Image, "R1 rollback must not restore R1's previous config over R2")
+}
+
+// TestReincarnateMoveRollback_PreCleanupFenceSkipsTargetDelete covers D1b
+// (ptone/scion#10731): if a newer reincarnation R2 claims the agent in the
+// window between R1's record CAS to failed and rollbackMove's pre-cleanup
+// fence check, rollbackMove must abort BEFORE calling
+// DispatchAgentDeleteLocalOnly on the target broker (which could otherwise
+// delete R2's container on the same target broker).
+func TestReincarnateMoveRollback_PreCleanupFenceSkipsTargetDelete(t *testing.T) {
+	ctx := context.Background()
+	f := setupMoveFixture(t, true, nil)
+	raceDisp := &rollbackRaceMoveDispatcher{reincarnateTestDispatcher: f.disp}
+
+	t1 := time.Now().Add(-time.Minute)
+	_, err := f.s.ClaimAgentReincarnation(ctx, f.agent.ID, f.agent.StateVersion, t1)
+	require.NoError(t, err)
+	srcAgent, err := f.s.GetAgent(ctx, f.agent.ID)
+	require.NoError(t, err)
+	srcAgentCopy := *srcAgent
+
+	cur, err := f.s.GetAgent(ctx, f.agent.ID)
+	require.NoError(t, err)
+	cur.ReincarnationState = store.ReincarnationStateProvisioning
+	cur.RuntimeBrokerID = f.dst.ID
+	require.NoError(t, f.s.UpdateAgent(ctx, cur))
+
+	rec1 := &store.AgentReincarnation{
+		AgentID:        f.agent.ID,
+		FromGeneration: 1,
+		ToGeneration:   2,
+		State:          store.AgentReincarnationStateProvisioning,
+		RequestedAt:    t1,
+		SourceBrokerID: f.src.ID,
+		TargetBrokerID: f.dst.ID,
+	}
+	require.NoError(t, f.s.CreateAgentReincarnation(ctx, rec1))
+
+	r2Cfg := &store.AgentAppliedConfig{
+		Harness: "claude",
+		Image:   "r2-image:v2",
+		Profile: "r2-profile",
+	}
+
+	var once sync.Once
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			OnTryAdvanceAgentReincarnation: func(ctx context.Context, r *store.AgentReincarnation, expectState string, olderThan time.Time) (bool, error) {
+				ok, err := inner.TryAdvanceAgentReincarnation(ctx, r, expectState, olderThan)
+				if ok && err == nil && r.ID == rec1.ID && r.State == store.AgentReincarnationStateFailed {
+					once.Do(func() {
+						// Inject sweep + R2 takeover right after R1's record
+						// CASes to failed and before rollbackMove runs.
+						a, gerr := inner.GetAgent(ctx, f.agent.ID)
+						require.NoError(t, gerr)
+						now := time.Now().Add(time.Second)
+						a.ReincarnationState = store.ReincarnationStateFailed
+						a.Phase = "error"
+						a.ReincarnationUpdatedAt = &now
+						require.NoError(t, inner.UpdateAgent(ctx, a))
+
+						a, gerr = inner.GetAgent(ctx, f.agent.ID)
+						require.NoError(t, gerr)
+						claimAt := now.Add(time.Second)
+						_, cerr := inner.ClaimAgentReincarnation(ctx, a.ID, a.StateVersion, claimAt)
+						require.NoError(t, cerr)
+
+						a, gerr = inner.GetAgent(ctx, f.agent.ID)
+						require.NoError(t, gerr)
+						a.Phase = string(state.PhaseStopping)
+						a.RuntimeBrokerID = f.dst.ID
+						a.AppliedConfig = r2Cfg
+						a.Message = "r2 pre-cleanup active"
+						require.NoError(t, inner.UpdateAgent(ctx, a))
+
+						require.NoError(t, inner.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
+							AgentID:        f.agent.ID,
+							FromGeneration: 1,
+							ToGeneration:   2,
+							State:          store.AgentReincarnationStatePending,
+							RequestedAt:    claimAt,
+						}))
+					})
+				}
+				return ok, err
+			},
+		}
+	})
+
+	mv := &reincarnationMove{
+		SourceBrokerID: f.src.ID,
+		TargetBrokerID: f.dst.ID,
+		ProjectID:      f.project.ID,
+	}
+	f.srv.failMoveAndRollBack(ctx, raceDisp, f.agent.ID, rec1.ID, store.AgentReincarnationStateProvisioning, "target provision failed", &store.AgentAppliedConfig{Image: "old-r1"}, mv, &srcAgentCopy, false)
+
+	assert.Equal(t, 0, raceDisp.localDeleteCount(), "pre-cleanup fence must abort before calling DispatchAgentDeleteLocalOnly on target")
+
+	got, err := f.s.GetAgent(ctx, f.agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ReincarnationStatePending, got.ReincarnationState)
+	assert.Equal(t, string(state.PhaseStopping), got.Phase)
+	assert.Equal(t, f.dst.ID, got.RuntimeBrokerID)
+	assert.Equal(t, "r2 pre-cleanup active", got.Message)
+	require.NotNil(t, got.AppliedConfig)
+	assert.Equal(t, "r2-image:v2", got.AppliedConfig.Image)
 }
 
 // TestReincarnateWorkerStepsAndTouch_FencedWhenOwnershipLost covers D1b

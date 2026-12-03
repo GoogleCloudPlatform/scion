@@ -1965,6 +1965,13 @@ func (s *AgentStore) ListAgentsWithStaleNonTerminalReincarnationState(ctx contex
 					agentreincarnation.And(
 						agentreincarnation.StateEQ(agentreincarnation.StateCompleted),
 						agentreincarnation.ToGenerationGT(a.Generation),
+						agentreincarnation.Or(
+							agentreincarnation.CompletedAtGTE(olderThan),
+							agentreincarnation.And(
+								agentreincarnation.CompletedAtIsNil(),
+								agentreincarnation.UpdatedAtGTE(olderThan),
+							),
+						),
 					),
 				),
 			).
