@@ -805,8 +805,7 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 
-	prevValue := existing.Value
-	prevSubjectID := existing.SubjectID
+	prev := *existing
 
 	existing.SubjectType = req.SubjectType
 	existing.SubjectID = req.SubjectID
@@ -831,6 +830,10 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 			NotFound(w, "Entitlement Binding")
 			return
 		}
+		if errors.Is(err, store.ErrAlreadyExists) {
+			Conflict(w, "an entitlement binding with these parameters already exists")
+			return
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -841,20 +844,20 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 		s.InvalidatePooledGroupCacheAll()
 		_ = s.TokenBudgetEvaluator()
 		if seeder := s.GroupBudgetSeeder(); seeder != nil {
-			// D6a: If the binding deactivated for prevSubjectID (value -> 0 or
-			// subject moved), close prevSubjectID's episode if no active pooled
+			// D6a: If the binding deactivated for prev.SubjectID (value -> 0 or
+			// subject moved), close prev.SubjectID's episode if no active pooled
 			// bindings remain.
-			if prevValue > 0 && (updated.Value <= 0 || prevSubjectID != updated.SubjectID) {
-				if seedErr := seeder.OnGroupBindingDeactivated(r.Context(), prevSubjectID, time.Time{}); seedErr != nil {
+			if prev.Value > 0 && (updated.Value <= 0 || prev.SubjectID != updated.SubjectID) {
+				if seedErr := seeder.OnGroupBindingDeactivated(r.Context(), prev.SubjectID, time.Time{}); seedErr != nil {
 					slog.Warn("failed to close pooled group charging episode on binding update",
-						"binding_id", updated.ID, "group_id", prevSubjectID, "error", seedErr)
+						"binding_id", updated.ID, "group_id", prev.SubjectID, "error", seedErr)
 				}
 			}
 			// D6a: If the binding is active on updated.SubjectID and just
 			// activated (0 -> >0 or subject moved), open an episode if none is
 			// open. Ordinary cap/action/scope edits inside an open episode are
 			// a no-op.
-			if updated.Value > 0 && (prevValue <= 0 || prevSubjectID != updated.SubjectID) {
+			if updated.Value > 0 && (prev.Value <= 0 || prev.SubjectID != updated.SubjectID) {
 				if seedErr := seeder.OnGroupBindingActivated(r.Context(), updated.SubjectID, time.Time{}); seedErr != nil {
 					slog.Warn("failed to open pooled group charging episode on binding update",
 						"binding_id", updated.ID, "group_id", updated.SubjectID, "error", seedErr)
@@ -868,6 +871,12 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 
 	if limitDef.ResourceType == store.LimitResourceTypeLLMTokens {
 		if eval := s.TokenBudgetEvaluator(); eval != nil {
+			if prev.SubjectType != updated.SubjectType ||
+				prev.SubjectID != updated.SubjectID ||
+				prev.ScopeType != updated.ScopeType ||
+				prev.ScopeID != updated.ScopeID {
+				eval.ScheduleReevaluateAfterEntitlementChange(r.Context(), limitDef, &prev)
+			}
 			eval.ScheduleReevaluateAfterEntitlementChange(r.Context(), limitDef, updated)
 		}
 	}

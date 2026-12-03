@@ -299,6 +299,10 @@ func (q *QuotaStore) UpdateEntitlementBinding(ctx context.Context, binding *stor
 		}
 	}
 	upd := q.client.EntitlementBinding.UpdateOneID(uid).
+		SetSubjectType(entitlementbinding.SubjectType(binding.SubjectType)).
+		SetSubjectID(binding.SubjectID).
+		SetScopeType(entitlementbinding.ScopeType(binding.ScopeType)).
+		SetScopeID(binding.ScopeID).
 		SetValue(binding.Value).
 		SetUpdatedAt(now)
 	if binding.TokenAction != nil && *binding.TokenAction != "" {
@@ -334,6 +338,10 @@ func (q *QuotaStore) UpdateEntitlementBindingIfMatch(ctx context.Context, bindin
 			entitlementbinding.UpdatedAtGTE(expectedUTC),
 			entitlementbinding.UpdatedAtLT(expectedUTC.Add(time.Microsecond)),
 		).
+		SetSubjectType(entitlementbinding.SubjectType(binding.SubjectType)).
+		SetSubjectID(binding.SubjectID).
+		SetScopeType(entitlementbinding.ScopeType(binding.ScopeType)).
+		SetScopeID(binding.ScopeID).
 		SetValue(binding.Value).
 		SetUpdatedAt(nextUpdatedAt)
 	if binding.TokenAction != nil && *binding.TokenAction != "" {

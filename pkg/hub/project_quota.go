@@ -389,7 +389,7 @@ func (s *Server) ReconcileStaleProjectQuotaReservations(ctx context.Context) {
 		}
 		for i := range page.Items {
 			agent := &page.Items[i]
-			if held[agent.ID] || agent.ProjectID == "" || !agentHoldsBrokerCapacity(agent) {
+			if held[agent.ID] || agent.ProjectID == "" || !brokerBackfillHolds(agent) {
 				continue
 			}
 			created, err := s.recordProjectReservationUnchecked(ctx, def.ID, agent)

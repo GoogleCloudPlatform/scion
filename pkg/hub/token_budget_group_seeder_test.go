@@ -17,6 +17,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -723,4 +724,79 @@ func TestGroupUsageBudgets_ReadAndAuthz(t *testing.T) {
 	setTokenomicsExperimentsForTest(t, srv, true, false)
 	recOff := doAdminJSONRequest(t, srv, http.MethodGet, path, nil)
 	assert.Equal(t, http.StatusNotFound, recOff.Code)
+}
+
+func TestPutEntitlement_MovePooledGroupPersistsSubjectAndHandsOffEpisode(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setTokenomicsExperimentsForTest(t, srv, true, true)
+	srv.reconcileTokenBudgets(ctx)
+	srv.stopGroupBudgetSeedDrainer(ctx)
+
+	groupA := createTestGroupForBudgets(t, st, "d5-move-group-a", store.GroupTypeExplicit, "")
+	groupB := createTestGroupForBudgets(t, st, "d5-move-group-b", store.GroupTypeExplicit, "")
+	groupC := createTestGroupForBudgets(t, st, "d5-move-group-c", store.GroupTypeExplicit, "")
+
+	monthDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerGroupMonth)
+	require.NoError(t, err)
+
+	// Create pooled binding on groupA via admin API (opens groupA's charging episode).
+	createRec := doAdminJSONRequest(t, srv, http.MethodPost, "/api/v1/admin/limits/"+monthDef.ID+"/entitlements", createEntitlementBindingRequest{
+		SubjectType: store.EntitlementSubjectGroup,
+		SubjectID:   groupA.ID,
+		ScopeType:   store.QuotaScopeSystem,
+		Value:       1000,
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created store.EntitlementBinding
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+
+	_, err = st.GetOpenUsageGroupChargingEpisode(ctx, groupA.ID)
+	require.NoError(t, err, "groupA episode opened on create")
+
+	// 1. Unconditional PUT moving binding from groupA -> groupB.
+	putRec := doAdminJSONRequest(t, srv, http.MethodPut, "/api/v1/admin/entitlements/"+created.ID, updateEntitlementBindingRequest{
+		SubjectType: store.EntitlementSubjectGroup,
+		SubjectID:   groupB.ID,
+		ScopeType:   store.QuotaScopeSystem,
+		Value:       2000,
+	})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	var updated store.EntitlementBinding
+	require.NoError(t, json.Unmarshal(putRec.Body.Bytes(), &updated))
+	assert.Equal(t, int64(2000), updated.Value)
+	assert.Equal(t, groupB.ID, updated.SubjectID, "PUT must persist SubjectID change")
+
+	_, err = st.GetOpenUsageGroupChargingEpisode(ctx, groupA.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "groupA episode must be closed after moving binding away")
+	_, err = st.GetOpenUsageGroupChargingEpisode(ctx, groupB.ID)
+	assert.NoError(t, err, "groupB episode must be opened after moving binding onto groupB")
+
+	// 2. If-Match PUT moving binding from groupB -> groupC.
+	etag := putRec.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+	ifMatchBody, err := json.Marshal(updateEntitlementBindingRequest{
+		SubjectType: store.EntitlementSubjectGroup,
+		SubjectID:   groupC.ID,
+		ScopeType:   store.QuotaScopeSystem,
+		Value:       3000,
+	})
+	require.NoError(t, err)
+	ifMatchReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/entitlements/"+created.ID, bytes.NewReader(ifMatchBody))
+	ifMatchReq.Header.Set("Content-Type", "application/json")
+	ifMatchReq.Header.Set("Authorization", "Bearer "+testDevToken)
+	ifMatchReq.Header.Set("If-Match", etag)
+	putIfMatchRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(putIfMatchRec, ifMatchReq)
+	require.Equal(t, http.StatusOK, putIfMatchRec.Code, putIfMatchRec.Body.String())
+
+	var updated2 store.EntitlementBinding
+	require.NoError(t, json.Unmarshal(putIfMatchRec.Body.Bytes(), &updated2))
+	assert.Equal(t, groupC.ID, updated2.SubjectID, "If-Match PUT must persist SubjectID change")
+
+	_, err = st.GetOpenUsageGroupChargingEpisode(ctx, groupB.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "groupB episode must be closed after If-Match move")
+	_, err = st.GetOpenUsageGroupChargingEpisode(ctx, groupC.ID)
+	assert.NoError(t, err, "groupC episode must be opened after If-Match move")
 }
