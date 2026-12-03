@@ -20,6 +20,7 @@ import {
   BROKER_RESTART_HINT,
   registryPrefill,
   registryPreviewImage,
+  resolveImageStatusPill,
   welcomeProjectLabel,
   welcomeResultNote,
   type WelcomePhase,
@@ -818,6 +819,435 @@ describe('onboarding system check step: runtime daemon reachability', () => {
       expect(checkCalls).toBe(2);
     } finally {
       el.remove();
+    }
+  });
+});
+
+describe('onboarding harness step: image status pill and local images', () => {
+  const listPath = '/api/v1/harness-configs?scope=global&status=active';
+
+  it('resolveImageStatusPill maps every status/source combination explicitly', () => {
+    expect(resolveImageStatusPill('valid', 'local')).toEqual({
+      cssClass: 'done',
+      label: '✓ ready',
+      needsPull: false,
+    });
+    expect(resolveImageStatusPill('valid', 'registry')).toEqual({
+      cssClass: 'pulling',
+      label: '↓ available',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill('valid')).toEqual({
+      cssClass: 'pulling',
+      label: '↓ available',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill('valid', 'broker_check')).toEqual({
+      cssClass: 'pulling',
+      label: '↓ available',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill('invalid')).toEqual({
+      cssClass: 'error',
+      label: '✗ not found',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill('missing')).toEqual({
+      cssClass: 'error',
+      label: '✗ not found',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill('error')).toEqual({
+      cssClass: 'error',
+      label: '⚠ error',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill('unknown', 'broker_check')).toEqual({
+      cssClass: 'queued',
+      label: '? unknown',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill(undefined)).toEqual({
+      cssClass: 'queued',
+      label: '? unknown',
+      needsPull: true,
+    });
+  });
+
+  it('re-checks freshly persisted valid harness configs lacking source and shows local images as ready without pull', async () => {
+    const recent = new Date().toISOString();
+    const configs = [
+      {
+        id: 'hc-antigravity',
+        name: 'antigravity',
+        slug: 'antigravity',
+        harness: 'antigravity',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'valid',
+        imageStatusCheckedAt: recent,
+        config: { image: 'scion-antigravity:latest' },
+      },
+      {
+        id: 'hc-claude',
+        name: 'claude',
+        slug: 'claude',
+        harness: 'claude',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-claude:latest' },
+      },
+    ];
+
+    const checkCalls: string[] = [];
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: configs }));
+      }
+      if (path === '/api/v1/harness-configs/hc-antigravity/check-image') {
+        checkCalls.push('hc-antigravity');
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'local' }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        checkCalls.push('hc-claude');
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    document.body.appendChild(el);
+    try {
+      await vi.waitFor(() => {
+        expect(el.loading).toBe(false);
+      });
+      el.currentStep = 4;
+      await el.loadHarnessConfigs();
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        expect(checkCalls).toContain('hc-antigravity');
+        expect(checkCalls).toContain('hc-claude');
+        const texts = Array.from(
+          el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+        ).map((p) => p.textContent?.trim());
+        expect(texts).not.toContain('checking');
+      });
+
+      const pills = Array.from(
+        el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+      ).map((p) => ({ text: p.textContent?.trim(), classes: p.className }));
+      expect(pills).toEqual([
+        { text: '✓ ready', classes: 'image-status done' },
+        { text: '↓ available', classes: 'image-status pulling' },
+      ]);
+
+      // Only antigravity was preselected (imageStatus === 'valid'), and it is
+      // local so no Pull selected button should be offered.
+      const buttonTexts = Array.from(
+        el.shadowRoot?.querySelectorAll('.image-actions sl-button') ?? []
+      ).map((b) => b.textContent?.trim());
+      expect(buttonTexts.some((t) => t?.includes('Pull selected'))).toBe(false);
+    } finally {
+      el.remove();
+    }
+  });
+
+  it('renders every hub image_status/source combination without silently falling through to unknown', async () => {
+    const configs = [
+      {
+        id: 'hc-local',
+        name: 'local-img',
+        slug: 'local-img',
+        harness: 'antigravity',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-antigravity:latest' },
+      },
+      {
+        id: 'hc-registry',
+        name: 'registry-img',
+        slug: 'registry-img',
+        harness: 'claude',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-claude:latest' },
+      },
+      {
+        id: 'hc-valid-nosource',
+        name: 'valid-nosource',
+        slug: 'valid-nosource',
+        harness: 'codex',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-codex:latest' },
+      },
+      {
+        id: 'hc-invalid',
+        name: 'invalid-img',
+        slug: 'invalid-img',
+        harness: 'gemini',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-gemini:latest' },
+      },
+      {
+        id: 'hc-missing',
+        name: 'missing-img',
+        slug: 'missing-img',
+        harness: 'opencode',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-opencode:latest' },
+      },
+      {
+        id: 'hc-error',
+        name: 'error-img',
+        slug: 'error-img',
+        harness: 'amp',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-amp:latest' },
+      },
+      {
+        id: 'hc-unknown',
+        name: 'unknown-img',
+        slug: 'unknown-img',
+        harness: 'cursor',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-cursor:latest' },
+      },
+    ];
+
+    const responses: Record<string, { image_status: string; source?: string }> = {
+      'hc-local': { image_status: 'valid', source: 'local' },
+      'hc-registry': { image_status: 'valid', source: 'registry' },
+      'hc-valid-nosource': { image_status: 'valid' },
+      'hc-invalid': { image_status: 'invalid' },
+      'hc-missing': { image_status: 'missing' },
+      'hc-error': { image_status: 'error' },
+      'hc-unknown': { image_status: 'unknown', source: 'broker_check' },
+    };
+
+    let checked = 0;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: configs }));
+      }
+      const match = /^\/api\/v1\/harness-configs\/([^/]+)\/check-image$/.exec(String(path));
+      if (match && responses[match[1]]) {
+        checked++;
+        return Promise.resolve(jsonResponse(responses[match[1]]));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    document.body.appendChild(el);
+    try {
+      await vi.waitFor(() => {
+        expect(el.loading).toBe(false);
+      });
+      el.currentStep = 4;
+      await el.loadHarnessConfigs();
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        expect(checked).toBe(configs.length);
+        const texts = Array.from(
+          el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+        ).map((p) => p.textContent?.trim());
+        expect(texts).not.toContain('checking');
+      });
+
+      const pills = Array.from(
+        el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+      ).map((p) => p.textContent?.trim());
+      expect(pills).toEqual([
+        '✓ ready',
+        '↓ available',
+        '↓ available',
+        '✗ not found',
+        '✗ not found',
+        '⚠ error',
+        '? unknown',
+      ]);
+    } finally {
+      el.remove();
+    }
+  });
+
+  it('clears cached local image check statuses on handleSaveRegistry and re-checks them', async () => {
+    sessionStorage.clear();
+    const recent = new Date().toISOString();
+    const configs = [
+      {
+        id: 'hc-antigravity',
+        name: 'antigravity',
+        slug: 'antigravity',
+        harness: 'antigravity',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'valid',
+        imageStatusCheckedAt: recent,
+        config: { image: 'scion-antigravity:latest' },
+      },
+    ];
+
+    let checkCalls = 0;
+    vi.mocked(apiFetch).mockImplementation((path, init) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: configs }));
+      }
+      if (path === '/api/v1/harness-configs/hc-antigravity/check-image') {
+        checkCalls++;
+        if (checkCalls === 1) {
+          return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'local' }));
+        }
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      if (path === '/api/v1/system/registry' && init?.method === 'PUT') {
+        return Promise.resolve(jsonResponse({ image_registry: 'ghcr.io/new-org' }));
+      }
+      if (path === '/api/v1/system/status') {
+        return Promise.resolve(jsonResponse({ complete: false, embeddedBrokerID: 'broker-1' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    document.body.appendChild(el);
+    try {
+      await vi.waitFor(() => {
+        expect(el.loading).toBe(false);
+      });
+      el.currentStep = 4;
+      await el.loadHarnessConfigs();
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        expect(checkCalls).toBe(1);
+        const text = el.shadowRoot
+          ?.querySelector('.harness-item .image-status')
+          ?.textContent?.trim();
+        expect(text).toBe('✓ ready');
+      });
+
+      // Reloading without changing the registry keeps the cached local status
+      // and does not re-check the image.
+      await el.loadHarnessConfigs();
+      await el.updateComplete;
+      expect(checkCalls).toBe(1);
+
+      // Saving a new registry must clear cached imageCheckStatuses so the
+      // harness is re-checked instead of keeping the stale local status.
+      el.registryInput = 'ghcr.io/new-org';
+      await el.handleSaveRegistry();
+
+      await el.loadHarnessConfigs();
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        expect(checkCalls).toBe(2);
+        const text = el.shadowRoot
+          ?.querySelector('.harness-item .image-status')
+          ?.textContent?.trim();
+        expect(text).toBe('↓ available');
+      });
+    } finally {
+      el.remove();
+      sessionStorage.clear();
+    }
+  });
+
+  it('skips in-flight image checks when checkStaleImageStatuses runs concurrently', async () => {
+    sessionStorage.clear();
+    const recent = new Date().toISOString();
+    const configs = [
+      {
+        id: 'hc-antigravity',
+        name: 'antigravity',
+        slug: 'antigravity',
+        harness: 'antigravity',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'valid',
+        imageStatusCheckedAt: recent,
+        config: { image: 'scion-antigravity:latest' },
+      },
+      {
+        id: 'hc-claude',
+        name: 'claude',
+        slug: 'claude',
+        harness: 'claude',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-claude:latest' },
+      },
+    ];
+
+    const pending = new Map<string, (res: Response) => void>();
+    const checkCalls: Record<string, number> = { 'hc-antigravity': 0, 'hc-claude': 0 };
+
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: configs }));
+      }
+      const match = /^\/api\/v1\/harness-configs\/([^/]+)\/check-image$/.exec(String(path));
+      if (match) {
+        const id = match[1];
+        checkCalls[id] = (checkCalls[id] ?? 0) + 1;
+        return new Promise<Response>((resolve) => {
+          pending.set(id, resolve);
+        });
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    document.body.appendChild(el);
+    try {
+      await vi.waitFor(() => {
+        expect(el.loading).toBe(false);
+      });
+      el.currentStep = 4;
+      await el.loadHarnessConfigs();
+      await vi.waitFor(() => {
+        expect(checkCalls['hc-antigravity']).toBe(1);
+        expect(checkCalls['hc-claude']).toBe(1);
+      });
+
+      // Re-entering Step 4 (or reloading harness configs) while checks are
+      // still in flight must not send duplicate concurrent check-image POSTs.
+      await el.loadHarnessConfigs();
+      await el.updateComplete;
+      expect(checkCalls['hc-antigravity']).toBe(1);
+      expect(checkCalls['hc-claude']).toBe(1);
+
+      // Resolve the original in-flight checks and verify pills settle cleanly.
+      pending.get('hc-antigravity')?.(jsonResponse({ image_status: 'valid', source: 'local' }));
+      pending.get('hc-claude')?.(jsonResponse({ image_status: 'valid', source: 'registry' }));
+
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        const pills = Array.from(
+          el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+        ).map((p) => p.textContent?.trim());
+        expect(pills).toEqual(['✓ ready', '↓ available']);
+      });
+      expect(checkCalls['hc-antigravity']).toBe(1);
+      expect(checkCalls['hc-claude']).toBe(1);
+    } finally {
+      pending.get('hc-antigravity')?.(jsonResponse({ image_status: 'valid', source: 'local' }));
+      pending.get('hc-claude')?.(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      el.remove();
+      sessionStorage.clear();
     }
   });
 });

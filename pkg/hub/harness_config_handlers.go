@@ -1171,8 +1171,12 @@ func (s *Server) handleHarnessConfigCheckImage(w http.ResponseWriter, r *http.Re
 	if imagecheck.IsBareImageName(image) {
 		status := store.HarnessConfigImageStatusUnknown
 		source := "broker_check"
+		longImage := ""
+		if resolvedImage != image {
+			longImage = resolvedImage
+		}
 
-		if s.localImagePresent(ctx, image, "") {
+		if s.localImagePresent(ctx, image, longImage) {
 			status = store.HarnessConfigImageStatusValid
 			source = "local"
 		}
