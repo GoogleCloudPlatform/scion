@@ -538,3 +538,147 @@ func TestChatV2Interrupt_InitializingPrimaryBuffered(t *testing.T) {
 		})
 	}
 }
+
+// TestChatV2Interrupt_ResponseInterruptedFlag verifies that chatMessageResponse
+// and MentionResult report per-recipient `interrupted` when interrupt=true was
+// requested and the recipient was dispatched/delivered, and omit it otherwise
+// (ptone/scion#2832).
+func TestChatV2Interrupt_ResponseInterruptedFlag(t *testing.T) {
+	t.Run("running primary and running mention with interrupt true", func(t *testing.T) {
+		srv, s, wcs, proj, db := setupSendTest(t)
+		srv.SetDispatcher(&brokerMockDispatcher{})
+		interruptTestAgent(t, s, proj.ID, "int-primary", "running")
+		interruptTestAgent(t, s, proj.ID, "int-second", "running")
+
+		resp := interruptTopicSend(t, srv, wcs, s, db, proj.ID, "int-primary",
+			map[string]interface{}{"content": "stop @int-second", "interrupt": true})
+		if resp.Interrupted == nil || !*resp.Interrupted {
+			t.Errorf("resp.Interrupted = %v, want *true", resp.Interrupted)
+		}
+		mr := interruptMentionResult(t, resp, "int-second")
+		if mr.Interrupted == nil || !*mr.Interrupted {
+			t.Errorf("mention.Interrupted = %v, want *true", mr.Interrupted)
+		}
+	})
+
+	t.Run("ordinary send without interrupt omits interrupted flag", func(t *testing.T) {
+		srv, s, wcs, proj, db := setupSendTest(t)
+		srv.SetDispatcher(&brokerMockDispatcher{})
+		interruptTestAgent(t, s, proj.ID, "int-primary", "running")
+		interruptTestAgent(t, s, proj.ID, "int-second", "running")
+
+		resp := interruptTopicSend(t, srv, wcs, s, db, proj.ID, "int-primary",
+			map[string]interface{}{"content": "hello @int-second"})
+		if resp.Interrupted != nil {
+			t.Errorf("resp.Interrupted = %v, want nil", *resp.Interrupted)
+		}
+		mr := interruptMentionResult(t, resp, "int-second")
+		if mr.Interrupted != nil {
+			t.Errorf("mention.Interrupted = %v, want nil", *mr.Interrupted)
+		}
+	})
+
+	t.Run("starting primary downgraded to queued reports interrupted false", func(t *testing.T) {
+		srv, s, _, proj, _ := setupSendTest(t)
+		srv.SetDispatcher(&interruptBrokerDispatcher{})
+		agent := interruptTestAgent(t, s, proj.ID, "int-starting", string(state.PhaseStarting))
+		dmKey := "dm:agent:" + agent.ID + ":user:" + DevUserID
+		setDMConversationID(t, s, dmKey, proj.ID)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/chat/conversations/"+dmKey+"/messages",
+			map[string]interface{}{"content": "stop", "interrupt": true})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp chatMessageResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.Interrupted == nil || *resp.Interrupted {
+			t.Errorf("resp.Interrupted = %v, want *false", resp.Interrupted)
+		}
+	})
+
+	t.Run("initializing primary downgraded to queued reports interrupted false", func(t *testing.T) {
+		srv, s, _, proj, _ := setupSendTest(t)
+		srv.SetDispatcher(&brokerMockDispatcher{})
+		agent := interruptTestAgent(t, s, proj.ID, "int-init", "running")
+		if err := s.UpdateAgentStatus(t.Context(), agent.ID, store.AgentStatusUpdate{Activity: "initializing"}); err != nil {
+			t.Fatal(err)
+		}
+		dmKey := "dm:agent:" + agent.ID + ":user:" + DevUserID
+		setDMConversationID(t, s, dmKey, proj.ID)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/chat/conversations/"+dmKey+"/messages",
+			map[string]interface{}{"content": "stop", "interrupt": true})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp chatMessageResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.Interrupted == nil || *resp.Interrupted {
+			t.Errorf("resp.Interrupted = %v, want *false", resp.Interrupted)
+		}
+	})
+
+	t.Run("running primary and starting secondary mention reports per-recipient interrupted", func(t *testing.T) {
+		srv, s, wcs, proj, db := setupSendTest(t)
+		srv.SetDispatcher(&interruptBrokerDispatcher{})
+		interruptTestAgent(t, s, proj.ID, "int-primary", "running")
+		interruptTestAgent(t, s, proj.ID, "int-second", string(state.PhaseStarting))
+
+		resp := interruptTopicSend(t, srv, wcs, s, db, proj.ID, "int-primary",
+			map[string]interface{}{"content": "stop @int-second", "interrupt": true})
+		if resp.Interrupted == nil || !*resp.Interrupted {
+			t.Errorf("resp.Interrupted = %v, want *true", resp.Interrupted)
+		}
+		mr := interruptMentionResult(t, resp, "int-second")
+		if mr.Status != "delivered" {
+			t.Fatalf("mention.Status = %q, want delivered", mr.Status)
+		}
+		if mr.Interrupted == nil || *mr.Interrupted {
+			t.Errorf("mention.Interrupted = %v, want *false", mr.Interrupted)
+		}
+	})
+
+	t.Run("deferred and failed secondary mentions omit interrupted flag", func(t *testing.T) {
+		srv, s, wcs, proj, db := setupSendTest(t)
+		srv.SetDispatcher(&interruptBrokerDispatcher{failInterrupt: map[string]bool{"int-fail": true}})
+		interruptTestAgent(t, s, proj.ID, "int-primary", "running")
+		reinc := interruptTestAgent(t, s, proj.ID, "int-reinc", "running")
+		setReincarnationState(t, s, reinc, store.ReincarnationStatePending)
+		interruptTestAgent(t, s, proj.ID, "int-fail", "running")
+
+		resp := interruptTopicSend(t, srv, wcs, s, db, proj.ID, "int-primary",
+			map[string]interface{}{"content": "stop @int-reinc @int-fail", "interrupt": true})
+		if mr := interruptMentionResult(t, resp, "int-reinc"); mr.Status != "deferred" || mr.Interrupted != nil {
+			t.Errorf("reinc mention = %+v, want status=deferred interrupted=nil", mr)
+		}
+		if mr := interruptMentionResult(t, resp, "int-fail"); mr.Status != "error" || mr.Interrupted != nil {
+			t.Errorf("fail mention = %+v, want status=error interrupted=nil", mr)
+		}
+	})
+
+	t.Run("unreachable primary omits interrupted flag", func(t *testing.T) {
+		srv, s, _, proj, _ := setupSendTest(t)
+		srv.SetDispatcher(&brokerMockDispatcher{})
+		agent := interruptTestAgent(t, s, proj.ID, "int-suspended", "suspended")
+		dmKey := "dm:agent:" + agent.ID + ":user:" + DevUserID
+		setDMConversationID(t, s, dmKey, proj.ID)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/chat/conversations/"+dmKey+"/messages",
+			map[string]interface{}{"content": "stop", "interrupt": true})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp chatMessageResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.Interrupted != nil {
+			t.Errorf("resp.Interrupted = %v, want nil", *resp.Interrupted)
+		}
+	})
+}

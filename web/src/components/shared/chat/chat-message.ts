@@ -1538,6 +1538,14 @@ export class ScionChatMessage extends LitElement {
   @property({ type: Boolean })
   seen = false;
 
+  /**
+   * True when the sender requested "Send with interruption" but the hub
+   * downgraded the primary dispatch to a normal queued/buffered message
+   * because the agent was not running yet (ptone/scion#2832).
+   */
+  @property({ type: Boolean })
+  interruptDowngraded = false;
+
   /** Agent slug the message was routed to (shown in bubble header). */
   @property()
   routedTo = '';
@@ -2756,6 +2764,21 @@ export class ScionChatMessage extends LitElement {
 
     .delivery-state.partial sl-icon {
       color: var(--scion-warning-600, #d97706);
+    }
+
+    .delivery-state.interrupt-downgraded {
+      color: var(--scion-warning-600);
+    }
+
+    .delivery-state.interrupt-downgraded sl-icon {
+      color: var(--scion-warning-600);
+    }
+
+    .delivery-state-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
     }
 
     /* ---- Phase-3: Reply preview quote block ---- */
@@ -4626,7 +4649,7 @@ export class ScionChatMessage extends LitElement {
           ${isDeleted ? nothing : this.renderAttachments()}
           ${isDeleted || decisionCard ? nothing : this.renderArtifactChips()}
           ${isDeleted ? nothing : this.renderBadges()} ${this.renderReactions()}
-          ${isDeleted ? nothing : this.renderDeliveryState()}
+          ${isDeleted ? nothing : this.renderDeliveryStateRow()}
           ${this.showsStarMeta() ? this.renderStarMeta() : nothing}
           ${attachmentOnly && !isDeleted ? this.renderReactToolbarButton() : nothing}
           ${attachmentOnly && !isDeleted ? this.renderActionsButton() : nothing}
@@ -5018,6 +5041,42 @@ export class ScionChatMessage extends LitElement {
   private renderStarMeta(): TemplateResult | typeof nothing {
     if (!this.starred) return nothing;
     return html`<div class="star-meta">${this.renderStarIndicator()}</div>`;
+  }
+
+  /** Render delivery state and any downgraded-interrupt note together. */
+  private renderDeliveryStateRow() {
+    const state = this.renderDeliveryState();
+    const downgraded = this.renderInterruptDowngraded();
+    if (state === nothing && downgraded === nothing) return nothing;
+    if (downgraded === nothing) return state;
+    return html`<div class="delivery-state-row">${state}${downgraded}</div>`;
+  }
+
+  /**
+   * Render a subtle indicator when "Send with interruption" was downgraded to
+   * a normal queued/buffered delivery because the agent was not running yet
+   * (ptone/scion#2832).
+   */
+  private renderInterruptDowngraded() {
+    if (!this.interruptDowngraded || this.fromAgent) return nothing;
+    if (
+      this.dispatchState === 'failed' ||
+      this.dispatchState === 'deferred' ||
+      this.dispatchState === 'no_recipient'
+    ) {
+      return nothing;
+    }
+    return html`
+      <sl-tooltip
+        content="Agent was not running yet; sent as a normal queued message instead of interrupting"
+        hoist
+      >
+        <div class="delivery-state interrupt-downgraded">
+          <sl-icon name="clock" aria-hidden="true"></sl-icon>
+          Queued (not interrupted)
+        </div>
+      </sl-tooltip>
+    `;
   }
 
   /** Render delivery state indicator for outbound (user-sent) messages. */
