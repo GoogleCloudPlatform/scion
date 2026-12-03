@@ -860,3 +860,107 @@ func TestHandlers_ConcurrentOverrideDeleteVsAliasCreateSerialized(t *testing.T) 
 		assertStoreConfigValid(t, deps.st)
 	}
 }
+
+func TestHandlers_TextFieldLengthCaps(t *testing.T) {
+	h, deps := newTestPricingHandlers(t)
+
+	overModel := strings.Repeat("a", maxModelKeyLen+1)
+	overProvider := strings.Repeat("p", maxProviderLen+1)
+	overNotes := strings.Repeat("n", maxNotesLen+1)
+
+	overrideBadCases := []struct {
+		name string
+		req  OverrideRequest
+	}{
+		{
+			name: "model_key too long",
+			req: OverrideRequest{
+				ModelKey: overModel, Provider: "anthropic",
+				EffectiveFrom: "2026-12-01T00:00:00Z", InputPer1M: "1", OutputPer1M: "2",
+			},
+		},
+		{
+			name: "provider too long",
+			req: OverrideRequest{
+				ModelKey: "claude-sonnet-4-6", Provider: overProvider,
+				EffectiveFrom: "2026-12-01T00:00:00Z", InputPer1M: "1", OutputPer1M: "2",
+			},
+		},
+		{
+			name: "notes too long",
+			req: OverrideRequest{
+				ModelKey: "claude-sonnet-4-6", Provider: "anthropic",
+				EffectiveFrom: "2026-12-01T00:00:00Z", InputPer1M: "1", OutputPer1M: "2",
+				Notes: overNotes,
+			},
+		},
+	}
+	for _, tc := range overrideBadCases {
+		t.Run("override_post_"+tc.name, func(t *testing.T) {
+			rec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", tc.req, nil)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+	}
+
+	aliasBadCases := []struct {
+		name string
+		req  AliasRequest
+	}{
+		{
+			name: "alias too long",
+			req:  AliasRequest{Alias: overModel, ModelKey: "claude-sonnet-4-6"},
+		},
+		{
+			name: "model_key too long",
+			req:  AliasRequest{Alias: "short-alias", ModelKey: overModel},
+		},
+		{
+			name: "notes too long",
+			req:  AliasRequest{Alias: "short-alias", ModelKey: "claude-sonnet-4-6", Notes: overNotes},
+		},
+	}
+	for _, tc := range aliasBadCases {
+		t.Run("alias_post_"+tc.name, func(t *testing.T) {
+			rec := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", tc.req, nil)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+	}
+
+	// Nothing persisted on rejected POSTs.
+	ovs, err := deps.st.ListPricingOverrides(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, ovs)
+	als, err := deps.st.ListPricingAliases(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, als)
+
+	// PUT enforces the same length caps on both overrides and aliases.
+	ovRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+		ModelKey: "claude-sonnet-4-6", Provider: "anthropic",
+		EffectiveFrom: "2026-12-01T00:00:00Z", InputPer1M: "1", OutputPer1M: "2",
+	}, nil)
+	require.Equal(t, http.StatusCreated, ovRec.Code)
+	ovETag := ovRec.Header().Get("ETag")
+	var ov store.PricingOverride
+	require.NoError(t, json.Unmarshal(ovRec.Body.Bytes(), &ov))
+
+	putOvBad := doPricingReq(t, h.HandleOverrideByID, http.MethodPut, "/api/v1/admin/pricing/overrides/"+ov.ID, OverrideRequest{
+		ModelKey: "claude-sonnet-4-6", Provider: "anthropic",
+		EffectiveFrom: "2026-12-01T00:00:00Z", InputPer1M: "1", OutputPer1M: "2",
+		Notes: overNotes,
+	}, map[string]string{"If-Match": ovETag})
+	assert.Equal(t, http.StatusBadRequest, putOvBad.Code)
+
+	alRec := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", AliasRequest{
+		Alias: "cap-test-alias", ModelKey: "claude-sonnet-4-6",
+	}, nil)
+	require.Equal(t, http.StatusCreated, alRec.Code)
+	alETag := alRec.Header().Get("ETag")
+	var al store.PricingAlias
+	require.NoError(t, json.Unmarshal(alRec.Body.Bytes(), &al))
+
+	putAlBad := doPricingReq(t, h.HandleAliasByID, http.MethodPut, "/api/v1/admin/pricing/aliases/"+al.ID, AliasRequest{
+		Alias: "cap-test-alias", ModelKey: "claude-sonnet-4-6", Notes: overNotes,
+	}, map[string]string{"If-Match": alETag})
+	assert.Equal(t, http.StatusBadRequest, putAlBad.Code)
+}

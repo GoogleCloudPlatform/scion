@@ -35,6 +35,9 @@ const (
 	errCodePreconditionRequired = "precondition_required"
 	unpricedReasonCostOverflow  = "cost_overflow"
 	maxDecimalFieldLen          = 64
+	maxModelKeyLen              = 256
+	maxProviderLen              = 128
+	maxNotesLen                 = 2000
 )
 
 // Handlers serves the Hub admin pricing endpoints under /api/v1/admin/pricing/*.
@@ -582,11 +585,10 @@ func (h *Handlers) createAlias(w http.ResponseWriter, r *http.Request, caller Ca
 	if !apierr.DecodeJSON(w, r, &req) {
 		return
 	}
-	candidate := &store.PricingAlias{
-		Alias:     req.Alias,
-		ModelKey:  req.ModelKey,
-		Notes:     strings.TrimSpace(req.Notes),
-		CreatedBy: caller.UserID,
+	candidate, err := aliasFromRequest(&req, caller.UserID)
+	if err != nil {
+		apierr.ValidationError(w, err.Error(), nil)
+		return
 	}
 
 	ctx := r.Context()
@@ -643,12 +645,12 @@ func (h *Handlers) updateAlias(w http.ResponseWriter, r *http.Request, id string
 	if !apierr.DecodeJSON(w, r, &req) {
 		return
 	}
-	candidate := &store.PricingAlias{
-		ID:       id,
-		Alias:    req.Alias,
-		ModelKey: req.ModelKey,
-		Notes:    strings.TrimSpace(req.Notes),
+	candidate, err := aliasFromRequest(&req, caller.UserID)
+	if err != nil {
+		apierr.ValidationError(w, err.Error(), nil)
+		return
 	}
+	candidate.ID = id
 
 	ctx := r.Context()
 	var updated *store.PricingAlias
@@ -923,6 +925,19 @@ func (h *Handlers) postQuote(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.PricingOverride, error) {
+	if len(req.ModelKey) > maxModelKeyLen {
+		return nil, fmt.Errorf("model_key exceeds maximum length of %d bytes", maxModelKeyLen)
+	}
+	if len(req.Provider) > maxProviderLen {
+		return nil, fmt.Errorf("provider exceeds maximum length of %d bytes", maxProviderLen)
+	}
+	if len(req.ServiceTier) > maxProviderLen {
+		return nil, fmt.Errorf("service_tier exceeds maximum length of %d bytes", maxProviderLen)
+	}
+	notes := strings.TrimSpace(req.Notes)
+	if len(notes) > maxNotesLen {
+		return nil, fmt.Errorf("notes exceeds maximum length of %d bytes", maxNotesLen)
+	}
 	if strings.TrimSpace(req.EffectiveFrom) == "" {
 		return nil, errors.New("effective_from is required (RFC3339)")
 	}
@@ -1001,8 +1016,27 @@ func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.Pricing
 		SpeedMultiplier:            speedMultiplier,
 		Priority:                   priority,
 		PricingSource:              pricingSource,
-		Notes:                      strings.TrimSpace(req.Notes),
+		Notes:                      notes,
 		CreatedBy:                  createdBy,
+	}, nil
+}
+
+func aliasFromRequest(req *AliasRequest, createdBy string) (*store.PricingAlias, error) {
+	if len(req.Alias) > maxModelKeyLen {
+		return nil, fmt.Errorf("alias exceeds maximum length of %d bytes", maxModelKeyLen)
+	}
+	if len(req.ModelKey) > maxModelKeyLen {
+		return nil, fmt.Errorf("model_key exceeds maximum length of %d bytes", maxModelKeyLen)
+	}
+	notes := strings.TrimSpace(req.Notes)
+	if len(notes) > maxNotesLen {
+		return nil, fmt.Errorf("notes exceeds maximum length of %d bytes", maxNotesLen)
+	}
+	return &store.PricingAlias{
+		Alias:     req.Alias,
+		ModelKey:  req.ModelKey,
+		Notes:     notes,
+		CreatedBy: createdBy,
 	}, nil
 }
 

@@ -502,3 +502,155 @@ func TestProvider_FreshCacheReaderNotBlockedByStuckRefreshAndColdStartBackoff(t 
 	coldStore.mu.Unlock()
 	assert.Equal(t, 2, callsAfterBackoff, "call after backoff elapsed should retry store")
 }
+
+type hookRevStore struct {
+	store.PricingConfigStore
+	mu     sync.Mutex
+	calls  int
+	onCall func(callNum int, ctx context.Context) error
+}
+
+func (h *hookRevStore) GetPricingConfigRevision(ctx context.Context) (int64, error) {
+	h.mu.Lock()
+	h.calls++
+	n := h.calls
+	fn := h.onCall
+	h.mu.Unlock()
+
+	if fn != nil {
+		if err := fn(n, ctx); err != nil {
+			return 0, err
+		}
+	}
+	return h.PricingConfigStore.GetPricingConfigRevision(ctx)
+}
+
+func TestProvider_RefreshDoesNotJoinStaleInFlightRefresh(t *testing.T) {
+	ctx := context.Background()
+	base := newTestCompositeStore(t)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	f1Paused := make(chan struct{})
+	f1Release := make(chan struct{})
+
+	// Pause F1 right after LoadConfigSnapshot reads revAfter == 0, while F1 is
+	// still in flight and has not yet published.
+	postRevStore := &postRevPauseStore{
+		PricingConfigStore: base,
+		pauseOnCall:        2,
+		paused:             f1Paused,
+		release:            f1Release,
+	}
+	prov := NewProvider(postRevStore, WithClock(func() time.Time { return now }), WithRefreshInterval(30*time.Second))
+
+	f1Done := make(chan int64, 1)
+	go func() {
+		_, rev, err := prov.Refresh(ctx)
+		if err != nil {
+			f1Done <- -1
+			return
+		}
+		f1Done <- rev
+	}()
+
+	// Wait until F1 has read revBefore=0, lists, and revAfter=0 and is paused
+	// before publishing rev 0.
+	<-f1Paused
+
+	// Writer B commits a new override (rev 1) and calls Refresh while F1 is still in flight.
+	_, err := base.CreatePricingOverride(ctx, &store.PricingOverride{
+		ModelKey:      "claude-sonnet-4-6",
+		Provider:      "anthropic",
+		ServiceTier:   pricingpkg.ServiceTierDefault,
+		EffectiveFrom: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		InputPer1M:    "1.5",
+		OutputPer1M:   "7.5",
+		Priority:      100,
+		PricingSource: pricingpkg.PricingSourceOverride,
+	})
+	require.NoError(t, err)
+
+	rB, revB, errB := prov.Refresh(ctx)
+	require.NoError(t, errB)
+	require.NotNil(t, rB)
+	assert.Equal(t, int64(1), revB, "forced Refresh after commit must observe committed revision 1, not join stale flight at rev 0")
+
+	// Release F1 and verify it cannot regress the cache back to rev 0.
+	close(f1Release)
+	<-f1Done
+
+	rCur, revCur, errCur := prov.Current(ctx)
+	require.NoError(t, errCur)
+	require.NotNil(t, rCur)
+	assert.Equal(t, int64(1), revCur, "Current() must stay at rev 1 after earlier flight completes")
+}
+
+type postRevPauseStore struct {
+	store.PricingConfigStore
+	mu          sync.Mutex
+	calls       int
+	pauseOnCall int
+	paused      chan struct{}
+	release     chan struct{}
+}
+
+func (s *postRevPauseStore) GetPricingConfigRevision(ctx context.Context) (int64, error) {
+	rev, err := s.PricingConfigStore.GetPricingConfigRevision(ctx)
+	if err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	s.calls++
+	shouldPause := s.calls == s.pauseOnCall
+	s.mu.Unlock()
+	if shouldPause {
+		close(s.paused)
+		<-s.release
+	}
+	return rev, nil
+}
+
+func TestProvider_StaleBuildFailureNotCachedWhenRevisionAdvances(t *testing.T) {
+	ctx := context.Background()
+	base := newTestCompositeStore(t)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	// Seed an invalid stored row at rev 1.
+	corrupt, err := base.CreatePricingOverride(ctx, &store.PricingOverride{
+		ModelKey:      "opus",
+		Provider:      "anthropic",
+		ServiceTier:   pricingpkg.ServiceTierDefault,
+		EffectiveFrom: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		InputPer1M:    "1",
+		OutputPer1M:   "2",
+		Priority:      100,
+		PricingSource: pricingpkg.PricingSourceOverride,
+	})
+	require.NoError(t, err)
+
+	// On call 3 to GetPricingConfigRevision (the post-build revCheck after
+	// LoadConfigSnapshot read revBefore=1, revAfter=1 and NewDefaultResolver
+	// failed), repair the DB to rev 2 so revCheck sees rev 2 != snap.Revision (1).
+	wrapped := &hookRevStore{
+		PricingConfigStore: base,
+		onCall: func(callNum int, ctx context.Context) error {
+			if callNum == 3 {
+				return base.DeletePricingOverrideIfMatch(ctx, corrupt.ID, corrupt.UpdatedAt)
+			}
+			return nil
+		},
+	}
+
+	prov := NewProvider(wrapped, WithClock(func() time.Time { return now }))
+
+	res, rev, err := prov.Current(ctx)
+	require.NoError(t, err, "stale build failure at rev 1 must not be cached when rev 2 already exists")
+	require.NotNil(t, res)
+	assert.Equal(t, int64(2), rev)
+
+	// Subsequent Current() serves the valid cached resolver at rev 2.
+	res2, rev2, err2 := prov.Current(ctx)
+	require.NoError(t, err2)
+	assert.Same(t, res, res2)
+	assert.Equal(t, int64(2), rev2)
+}

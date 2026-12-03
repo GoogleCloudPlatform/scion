@@ -230,8 +230,12 @@ func (p *Provider) Current(ctx context.Context) (*pricingpkg.Resolver, int64, er
 
 // Refresh forces an immediate consistent-snapshot rebuild outside the cache
 // lock (called after local admin mutations so changes take effect without
-// waiting for refreshInterval).
+// waiting for refreshInterval). Forgetting any in-flight refresh key before Do
+// guarantees a caller that committed after an earlier refresh began starts a
+// fresh load instead of joining the pre-commit flight; publish() rejects older
+// revisions so the earlier flight cannot regress the cache.
 func (p *Provider) Refresh(ctx context.Context) (*pricingpkg.Resolver, int64, error) {
+	p.sf.Forget("refresh")
 	return p.syncSingleflight(ctx, true)
 }
 
