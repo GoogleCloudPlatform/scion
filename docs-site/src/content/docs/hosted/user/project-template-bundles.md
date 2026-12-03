@@ -39,12 +39,13 @@ scion project export my-project --list
 ```
 
 ```text
-ID                       MODE         DEFAULT  REASON
-template/coder           full         yes
-harness-config/custom    full         yes
-env/LOG_LEVEL            full         yes
-env/API_TOKEN            declaration  yes      sensitive value omitted
-sa/deploy-bot            excluded     no       hub-specific service account
+ID                              MODE         DEFAULT  REASON
+template/coder                  full         yes
+harness-config/custom           full         yes
+env/LOG_LEVEL                   full         yes
+env/API_TOKEN                   declaration  yes      value not exported (sensitive)
+secret/OPENAI_API_KEY           declaration  yes      value not exported (declaration only)
+project/default-runtime-broker  excluded     no       Runtime Broker bindings are specific to this Hub
 ```
 
 Pass `--json` for machine-readable inventory output, or combine `--list` with `--include` / `--exclude` to preview dependency warnings for a specific selection.

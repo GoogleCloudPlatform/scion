@@ -80,10 +80,10 @@ All fields are advisory and surfaced during import dry-run planning when unmet:
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `workspace.mode` | string | `git`, `shared`, `empty-per-agent`, or `unspecified` (linked workspaces export as `unspecified`). |
+| `workspace.mode` | string | `git`, `worktree-per-agent`, `shared`, `empty-per-agent`, or `unspecified` (linked workspaces export as `unspecified`). |
 | `workspace.gitRemote` | string | Sanitized git remote URL (credentials stripped). May be overridden at import time with `--git-remote`. |
 | `workspace.defaultBranch` | string | Default git branch name. |
-| `sharedDirs` | list | Shared directory declarations (`name`, `readOnly`, `inWorkspace`). Directory contents are never exported. |
+| `sharedDirs` | list | Shared directory declarations (`name`, `read_only`, `in_workspace`). Directory contents are never exported. |
 | `labels` | map | Custom project labels only. Reserved `scion.io/*` and derived labels are stripped. |
 
 ### `templates` and `harnessConfigs`
@@ -207,7 +207,8 @@ project:
     defaultBranch: main
   sharedDirs:
     - name: assets
-      readOnly: false
+      read_only: false
+      in_workspace: false
   labels:
     team: web
 settings:

@@ -497,6 +497,45 @@ func TestRunProjectImport_OnConflictModes(t *testing.T) {
 	if len(svcRename.dryRunReqs) != 3 {
 		t.Fatalf("expected 3 dry-run calls (initial, -2, -3), got %d", len(svcRename.dryRunReqs))
 	}
+
+	// --on-conflict=rename retries -3 when -2 collides with another item in the bundle (planner violation).
+	svcBundleCollision := &fakeBundleProjectsService{
+		dryRunFn: func(req hubclient.ImportProjectBundleRequest) (*hubclient.ImportProjectBundlePlan, error) {
+			plan := &hubclient.ImportProjectBundlePlan{Digest: wantDigest, Name: "Demo", Slug: "demo"}
+			switch req.Resolutions["template/default"] {
+			case "":
+				plan.Conflicts = []hubclient.ImportProjectBundleConflict{
+					{ItemID: "template/default", Kind: "template", Slug: "default", Reason: "shadows global"},
+				}
+			case "rename:default-2":
+				plan.Violations = []hubclient.ImportProjectBundleViolation{
+					{ItemID: "template/default", Code: "validation_error", Message: `renamed template slug "default-2" collides with another template in the bundle`},
+				}
+			case "rename:default-3":
+				// Resolved!
+			default:
+				t.Errorf("unexpected resolution: %q", req.Resolutions["template/default"])
+			}
+			return plan, nil
+		},
+		importResp: &hubclient.ImportProjectBundleResponse{
+			Project: &hubclient.Project{ID: "p-rename-bundle", Name: "Demo", Slug: "demo"},
+			Digest:  wantDigest,
+		},
+	}
+	if err := runProjectImport(context.Background(), svcBundleCollision, bundleFile, projectImportOptions{
+		OnConflict: "rename",
+		Yes:        true,
+		Out:        &out,
+	}); err != nil {
+		t.Fatalf("import --on-conflict=rename with bundle collision failed: %v", err)
+	}
+	if svcBundleCollision.lastImport.Resolutions["template/default"] != "rename:default-3" {
+		t.Fatalf("expected rename:default-3 resolution after bundle collision, got %+v", svcBundleCollision.lastImport.Resolutions)
+	}
+	if len(svcBundleCollision.dryRunReqs) != 3 {
+		t.Fatalf("expected 3 dry-run calls (initial, -2 collision, -3 resolved), got %d", len(svcBundleCollision.dryRunReqs))
+	}
 }
 
 func TestRunProjectImport_DisplaysAcknowledgementsBeforePrompt(t *testing.T) {
@@ -727,5 +766,82 @@ func TestRunProjectBundleValidate_InvalidBundles(t *testing.T) {
 	var missingOut bytes.Buffer
 	if err := runProjectBundleValidate(filepath.Join(t.TempDir(), "missing.tgz"), false, &missingOut); err == nil {
 		t.Fatal("expected error for missing bundle path")
+	}
+}
+
+func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
+	archivePath, _, wantDigest := writeTestBundleArchiveAndDir(t)
+
+	// Restore global cobra/flag state after executing through rootCmd.
+	origFormat := outputFormat
+	origExportJSON := exportProjectJSON
+	origImportJSON := importProjectJSON
+	origValidateJSON := bundleValidateJSON
+	origExportList := exportProjectList
+	origImportDryRun := importProjectDryRun
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		outputFormat = origFormat
+		exportProjectJSON = origExportJSON
+		importProjectJSON = origImportJSON
+		bundleValidateJSON = origValidateJSON
+		exportProjectList = origExportList
+		importProjectDryRun = origImportDryRun
+		_ = projectExportCmd.Flags().Set("json", "false")
+		_ = projectExportCmd.Flags().Set("list", "false")
+		_ = projectImportCmd.Flags().Set("json", "false")
+		_ = projectImportCmd.Flags().Set("dry-run", "false")
+		_ = projectBundleValidateCmd.Flags().Set("json", "false")
+	})
+
+	// 1. scion project bundle validate <archive> --json executes end-to-end through Cobra.
+	var validateOut, validateErr bytes.Buffer
+	outputFormat = ""
+	bundleValidateJSON = false
+	rootCmd.SetOut(&validateOut)
+	rootCmd.SetErr(&validateErr)
+	rootCmd.SetArgs([]string{"project", "bundle", "validate", archivePath, "--json"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("cobra Execute 'project bundle validate --json' failed: %v (stderr: %s)", err, validateErr.String())
+	}
+	if !bundleValidateJSON {
+		t.Fatal("expected bundleValidateJSON=true after cobra flag parsing")
+	}
+	var gotValidate bundleValidateResult
+	if err := json.Unmarshal(validateOut.Bytes(), &gotValidate); err != nil {
+		t.Fatalf("expected valid JSON from cobra 'project bundle validate --json', got err=%v\nstdout:\n%s", err, validateOut.String())
+	}
+	if !gotValidate.Valid || gotValidate.Digest != wantDigest {
+		t.Fatalf("unexpected validate JSON result: %+v", gotValidate)
+	}
+
+	// 2. scion project export <project> --list --json parses --json via Cobra without "unknown flag".
+	var exportOut, exportErr bytes.Buffer
+	exportProjectJSON = false
+	exportProjectList = false
+	rootCmd.SetOut(&exportOut)
+	rootCmd.SetErr(&exportErr)
+	rootCmd.SetArgs([]string{"project", "export", "demo-proj", "--list", "--json", "--help"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("cobra Execute 'project export --list --json --help' failed: %v", err)
+	}
+	if !exportProjectJSON || !exportProjectList {
+		t.Fatalf("expected exportProjectJSON=true and exportProjectList=true after cobra parse, got json=%v list=%v", exportProjectJSON, exportProjectList)
+	}
+
+	// 3. scion project import <file> --dry-run --json parses --json via Cobra without "unknown flag".
+	var importOut, importErr bytes.Buffer
+	importProjectJSON = false
+	importProjectDryRun = false
+	rootCmd.SetOut(&importOut)
+	rootCmd.SetErr(&importErr)
+	rootCmd.SetArgs([]string{"project", "import", archivePath, "--dry-run", "--json", "--help"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("cobra Execute 'project import --dry-run --json --help' failed: %v", err)
+	}
+	if !importProjectJSON || !importProjectDryRun {
+		t.Fatalf("expected importProjectJSON=true and importProjectDryRun=true after cobra parse, got json=%v dryRun=%v", importProjectJSON, importProjectDryRun)
 	}
 }

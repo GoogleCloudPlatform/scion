@@ -44,6 +44,7 @@ var (
 	importProjectOnConflict    string
 	importProjectDryRun        bool
 	importProjectYes           bool
+	importProjectJSON          bool
 )
 
 var projectImportCmd = &cobra.Command{
@@ -97,10 +98,10 @@ permission when using --as-template).`,
 			OnConflict:    importProjectOnConflict,
 			DryRun:        importProjectDryRun,
 			Yes:           importProjectYes,
-			JSONOut:       isJSONOutput(),
+			JSONOut:       importProjectJSON || isJSONOutput(),
 			IsTTY:         isTTY,
-			In:            os.Stdin,
-			Out:           os.Stdout,
+			In:            cmd.InOrStdin(),
+			Out:           cmd.OutOrStdout(),
 		})
 	},
 }
@@ -192,10 +193,14 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 			maxAttempts = maxConflictRenameAttempts
 		}
 
-		for attempt := 0; attempt < maxAttempts && len(plan.Conflicts) > 0; attempt++ {
+		for attempt := 0; attempt < maxAttempts; attempt++ {
+			changed := false
 			for _, c := range plan.Conflicts {
 				if onConflict == "skip" {
-					resolutions[c.ItemID] = "skip"
+					if resolutions[c.ItemID] != "skip" {
+						resolutions[c.ItemID] = "skip"
+						changed = true
+					}
 					continue
 				}
 				base, ok := baseSlugs[c.ItemID]
@@ -207,6 +212,23 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 					suffixes[c.ItemID]++
 				}
 				resolutions[c.ItemID] = "rename:" + renameConflictSlug(base, suffixes[c.ItemID])
+				changed = true
+			}
+			// If a renamed slug collided with another item already in the bundle,
+			// advance its suffix (-3, -4, ...) and retry dry-run.
+			if onConflict == "rename" {
+				for _, v := range plan.Violations {
+					base, renamed := baseSlugs[v.ItemID]
+					if !renamed || !strings.Contains(v.Message, "collides with another") {
+						continue
+					}
+					suffixes[v.ItemID]++
+					resolutions[v.ItemID] = "rename:" + renameConflictSlug(base, suffixes[v.ItemID])
+					changed = true
+				}
+			}
+			if !changed {
+				break
 			}
 			req.Resolutions = resolutions
 			plan, err = projects.ImportDryRun(ctx, req, bytes.NewReader(data))
@@ -369,11 +391,12 @@ func init() {
 	projectImportCmd.Flags().StringVar(&importProjectSlug, "slug", "", "Explicit slug for the imported project (default: auto-generated)")
 	projectImportCmd.Flags().BoolVar(&importProjectAsTemplate, "as-template", false, "Import as a Hub project template (requires hub project.clone permission)")
 	projectImportCmd.Flags().StringVar(&importProjectGitRemote, "git-remote", "", "Override the bundle's workspace git remote URL")
-	projectImportCmd.Flags().StringVar(&importProjectWorkspaceMode, "workspace-mode", "", "Override the bundle's workspace mode (e.g., git, shared, empty-per-agent)")
+	projectImportCmd.Flags().StringVar(&importProjectWorkspaceMode, "workspace-mode", "", "Override the bundle's workspace mode (e.g., git, worktree-per-agent, shared, empty-per-agent)")
 	projectImportCmd.Flags().StringSliceVar(&importProjectInclude, "include", nil, "Import only the specified item ID(s) (repeatable)")
 	projectImportCmd.Flags().StringSliceVar(&importProjectExclude, "exclude", nil, "Exclude the specified item ID(s) from import (repeatable)")
 	projectImportCmd.Flags().StringVar(&importProjectOnConflict, "on-conflict", "fail", "How to handle global-name conflicts: fail, skip, or rename")
 	projectImportCmd.Flags().BoolVar(&importProjectDryRun, "dry-run", false, "Preview the import plan without creating a project")
 	projectImportCmd.Flags().BoolVarP(&importProjectYes, "yes", "y", false, "Confirm import without interactive prompt")
+	projectImportCmd.Flags().BoolVar(&importProjectJSON, "json", false, "Output in JSON format")
 	projectCmd.AddCommand(projectImportCmd)
 }

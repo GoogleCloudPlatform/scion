@@ -40,6 +40,7 @@ var (
 	exportProjectVersion      string
 	exportProjectDescription  string
 	exportProjectManifestOnly bool
+	exportProjectJSON         bool
 )
 
 var projectExportCmd = &cobra.Command{
@@ -96,8 +97,8 @@ Requires Hub connectivity and project owner/admin access.`,
 			Version:      exportProjectVersion,
 			Description:  exportProjectDescription,
 			ManifestOnly: exportProjectManifestOnly,
-			JSONOut:      isJSONOutput(),
-			Out:          os.Stdout,
+			JSONOut:      exportProjectJSON || isJSONOutput(),
+			Out:          cmd.OutOrStdout(),
 		})
 	},
 }
@@ -321,5 +322,6 @@ func init() {
 	projectExportCmd.Flags().StringVar(&exportProjectVersion, "version", "", "Override bundle metadata version")
 	projectExportCmd.Flags().StringVar(&exportProjectDescription, "description", "", "Override bundle metadata description")
 	projectExportCmd.Flags().BoolVar(&exportProjectManifestOnly, "manifest-only", false, "Export only the scion-project.yaml manifest (no archive)")
+	projectExportCmd.Flags().BoolVar(&exportProjectJSON, "json", false, "Output in JSON format")
 	projectCmd.AddCommand(projectExportCmd)
 }
