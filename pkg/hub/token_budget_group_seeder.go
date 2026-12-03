@@ -257,9 +257,9 @@ func (gs *GroupBudgetSeeder) RunSeed(ctx context.Context, payload GroupBudgetSee
 // ReconcileMissingSeeds enqueues seed passes ONLY for:
 //  1. Existing non-finalized usage_group_budget_seeds episodes (recovering lost
 //     queue items).
-//  2. Groups that currently hold at least one active pooled binding created in
-//     the current UTC month but have NO open charging episode (recovering a
-//     direct store write or failed activation write).
+//  2. Groups that currently hold at least one active pooled binding but have
+//     NO open charging episode (recovering a direct store write, failed
+//     activation write, or prior-month binding without an open episode).
 //
 // It NEVER inspects binding.UpdatedAt and NEVER re-enqueues a finalized
 // episode (D6a, R1).
@@ -312,9 +312,9 @@ func (gs *GroupBudgetSeeder) ReconcileMissingSeeds(ctx context.Context) (int, er
 		}
 	}
 
-	// 2. Recover any group with an active pooled binding created in the current
-	//    UTC month that has no open charging episode (e.g. direct store write
-	//    or lost activation write).
+	// 2. Recover any group with an active pooled binding (including bindings
+	//    created in earlier UTC months) that has no open charging episode
+	//    (e.g. direct store write or lost activation write).
 	//
 	//    Note (O6): Using binding.CreatedAt as the fallback activation timestamp
 	//    avoids ever inferring activation from binding.UpdatedAt (which would

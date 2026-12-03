@@ -500,12 +500,12 @@ func (h *BudgetBreachHandler) claimAndSendNotifications(
 			return
 		}
 		// Reject stale async crossings after the budget was re-evaluated
-		// (e.g., cap raised, lowered, or removed) so a delayed goroutine cannot
-		// stamp ThresholdsNotified on a reset row or emit a false alert.
+		// (e.g., cap raised or removed) so a delayed goroutine cannot stamp
+		// ThresholdsNotified for unmet thresholds or emit a false alert.
 		if row.State != store.UsageBudgetStateWarn && row.State != store.UsageBudgetStateExhausted {
 			return
 		}
-		if row.CapAtEval <= 0 || (crossing.Cap > 0 && row.CapAtEval != crossing.Cap) {
+		if row.CapAtEval <= 0 {
 			return
 		}
 		stillMetBits := budgetThresholdBitsForRatio(row.ConsumedAtEval, row.CapAtEval)
@@ -556,7 +556,16 @@ func (h *BudgetBreachHandler) claimAndSendNotifications(
 		return
 	}
 
-	msg := formatBudgetThresholdNotificationMessage(crossing, pct, skippedNeverSuspendSlugs, skippedCannotSuspendSlugs)
+	// Populate Consumed/Cap/WindowEndUTC from the claimed row so the message
+	// reflects current values even if the cap or usage changed while the async
+	// crossing was in flight.
+	msgCrossing := crossing
+	msgCrossing.Consumed = claimedRow.ConsumedAtEval
+	msgCrossing.Cap = claimedRow.CapAtEval
+	if !claimedRow.WindowEndUTC.IsZero() {
+		msgCrossing.WindowEndUTC = claimedRow.WindowEndUTC
+	}
+	msg := formatBudgetThresholdNotificationMessage(msgCrossing, pct, skippedNeverSuspendSlugs, skippedCannotSuspendSlugs)
 	status := budgetNotificationStatusForPct(pct)
 	projectID := ""
 	switch crossing.ScopeKind {

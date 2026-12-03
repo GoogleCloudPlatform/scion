@@ -1564,7 +1564,9 @@ func TestBudgetBreach_StaleCrossingAfterCapRaiseIgnored(t *testing.T) {
 	eval.ReevaluateAfterEntitlementChange(ctx, userDayDef, binding)
 	h.Wait()
 
-	// Delayed crossing for old cap=1000 must not emit a false exhaustion alert or stamp bits.
+	// Delayed 100% crossing for old cap=1000 must not emit a false 100%/80% alert or
+	// stamp bits 80/100; only the still-met 50% threshold may be claimed, and its
+	// message must reflect the current 1050/1500 values.
 	h.OnThresholdCrossing(ctx, staleCrossing)
 	h.Wait()
 
@@ -1577,13 +1579,15 @@ func TestBudgetBreach_StaleCrossingAfterCapRaiseIgnored(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, store.UsageBudgetStateWarn, rowWarn.State)
-	assert.Equal(t, int64(0), rowWarn.ThresholdsNotified, "stale crossing for old cap must not stamp ThresholdsNotified on warn row")
+	assert.Equal(t, store.UsageBudgetThresholdBit50, rowWarn.ThresholdsNotified, "only still-met 50% bit may be stamped on warn row")
 
 	notifsAfterWarnStale, err := s.GetNotifications(ctx, store.SubscriberTypeUser, userID, false)
 	require.NoError(t, err)
-	assert.Empty(t, notifsAfterWarnStale, "stale crossing must not send a false alert after cap raise to warn")
+	require.Len(t, notifsAfterWarnStale, 1, "still-met 50% warning should be delivered with current cap")
+	assert.Equal(t, store.NotificationStatusBudgetWarn50, notifsAfterWarnStale[0].Status)
+	assert.Contains(t, notifsAfterWarnStale[0].Message, "1050/1500")
 
-	// 3. Admin raises cap 1500 -> 3000 (1050/3000 = 35% -> ok).
+	// 3. Admin raises cap 1500 -> 3000 (1050/3000 = 35% -> ok), clearing ThresholdsNotified to 0.
 	binding.Value = 3000
 	binding, err = s.UpdateEntitlementBinding(ctx, binding)
 	require.NoError(t, err)
@@ -1606,7 +1610,7 @@ func TestBudgetBreach_StaleCrossingAfterCapRaiseIgnored(t *testing.T) {
 
 	notifsAfterOKStale, err := s.GetNotifications(ctx, store.SubscriberTypeUser, userID, false)
 	require.NoError(t, err)
-	assert.Empty(t, notifsAfterOKStale, "stale crossing must not send a false alert after cap raise to ok")
+	assert.Len(t, notifsAfterOKStale, 1, "stale crossing must not send a false alert after cap raise to ok")
 
 	// 4. Usage now legitimately crosses 100% of the raised cap=3000 (1050 + 2000 = 3050/3000).
 	ev2 := ingestTestTokens(t, s, projID, tbStrPtr(userID), now, 2000, false)
@@ -1615,6 +1619,81 @@ func TestBudgetBreach_StaleCrossingAfterCapRaiseIgnored(t *testing.T) {
 
 	notifsAfterLegit, err := s.GetNotifications(ctx, store.SubscriberTypeUser, userID, false)
 	require.NoError(t, err)
-	require.Len(t, notifsAfterLegit, 1, "legitimate 100% breach under raised cap must still send notification")
-	assert.Equal(t, store.NotificationStatusBudgetExhausted, notifsAfterLegit[0].Status)
+	require.Len(t, notifsAfterLegit, 2, "legitimate 100% breach under raised cap must still send notification")
+	var foundExhausted bool
+	for _, n := range notifsAfterLegit {
+		if n.Status == store.NotificationStatusBudgetExhausted {
+			foundExhausted = true
+			assert.Contains(t, n.Message, "3050/3000")
+		}
+	}
+	assert.True(t, foundExhausted, "expected budget_exhausted notification for 3050/3000")
+}
+
+// TestBudgetBreach_CapRaiseWhileThresholdStillMetPreservesAlert verifies that when
+// an admin raises the cap while an in-flight 80% crossing is pending and usage still
+// exceeds 80% under the new cap (e.g. 900/1000 -> 900/1100 = 81.8%), the 80% warning
+// is NOT silently lost and its message uses the updated 900/1100 numbers.
+func TestBudgetBreach_CapRaiseWhileThresholdStillMetPreservesAlert(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	srv, s, h, _, _ := setupBudgetBreachServer(t, now)
+	eval := srv.TokenBudgetEvaluator()
+
+	userID := uuid.NewString()
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: userID, Email: "cap-race-80@example.com", DisplayName: "Cap Race 80", Role: store.UserRoleMember, Status: store.UserStatusActive,
+	}))
+	projID := uuid.NewString()
+	require.NoError(t, s.CreateProject(ctx, &store.Project{ID: projID, Name: "p-cap-race", Slug: "p-cap-race"}))
+
+	userDayDef, err := s.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerUserDay)
+	require.NoError(t, err)
+	binding, err := s.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: userDayDef.ID,
+		SubjectType:       store.EntitlementSubjectUser,
+		SubjectID:         userID,
+		ScopeType:         store.QuotaScopeSystem,
+		Value:             1000,
+	})
+	require.NoError(t, err)
+
+	var captured []BudgetThresholdCrossing
+	eval.SetThresholdHook(func(_ context.Context, c BudgetThresholdCrossing) {
+		captured = append(captured, c)
+	})
+
+	// 1. Cross 80% under cap=1000 (900/1000 -> warn).
+	ev1 := ingestTestTokens(t, s, projID, tbStrPtr(userID), now, 900, false)
+	eval.EvaluateIngestedEvents(ctx, []*store.UsageEvent{ev1})
+	require.Len(t, captured, 1)
+	inFlightCrossing := captured[0]
+
+	// 2. Admin raises cap 1000 -> 1100 before the async handler runs (900/1100 = 81.8%, still >= 80%).
+	eval.SetThresholdHook(h.OnThresholdCrossing)
+	binding.Value = 1100
+	binding, err = s.UpdateEntitlementBinding(ctx, binding)
+	require.NoError(t, err)
+	eval.ReevaluateAfterEntitlementChange(ctx, userDayDef, binding)
+	h.Wait()
+
+	// 3. Delayed crossing executes; 80% is still met so the alert must be delivered with 900/1100.
+	h.OnThresholdCrossing(ctx, inFlightCrossing)
+	h.Wait()
+
+	notifs, err := s.GetNotifications(ctx, store.SubscriberTypeUser, userID, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 1, "still-met 80% warning must not be lost on cap-raise race")
+	assert.Equal(t, store.NotificationStatusBudgetWarn80, notifs[0].Status)
+	assert.Contains(t, notifs[0].Message, "900/1100")
+
+	dayStart, _ := utcDayWindow(now)
+	row, err := s.GetUsageBudgetState(ctx, store.UsageBudgetStateKey{
+		LimitDefinitionID: userDayDef.ID,
+		ScopeKind:         store.UsageScopeKindUser,
+		ScopeID:           userID,
+		WindowStartUTC:    dayStart,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, store.UsageBudgetThresholdBit50|store.UsageBudgetThresholdBit80, row.ThresholdsNotified)
 }
