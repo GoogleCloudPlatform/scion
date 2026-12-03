@@ -51,16 +51,10 @@ const ALLOWLIST: Record<string, string> = {
   // Implements its own bottom-anchored `--palette-vvh` visualViewport layout
   // for the command palette rather than the shared `sl-dialog` helper.
   'components/shared/palette/quick-palette.ts': 'custom --palette-vvh visualViewport layout',
-
-  // Its two `<sl-dialog>` modals (capture-auth conflict confirmation and scope
-  // radio selector) contain no text entry; the `<input>` in the file is the
-  // hidden file-upload input outside any dialog.
-  'components/terminal/terminal-pane.ts':
-    'confirmation/radio-only dialogs; no text entry in dialog',
 };
 
 const DIALOG_TAG_RE = /<sl-dialog\b/;
-const TEXT_ENTRY_RE = /<(sl-input|sl-textarea|input|textarea)\b|contenteditable/i;
+const TEXT_ENTRY_RE = /<(sl-input|sl-textarea|input|textarea)\b|\bcontenteditable\b/i;
 const CONTROLLER_RE = /\bDialogKeyboardController\b/;
 const KEYBOARD_STYLES_RE =
   /\b(keyboardSafeDialogStyles|resourceStyles|dismissDialogStyles|decisionsPageSharedStyles)\b/;
@@ -157,6 +151,21 @@ describe('Dialog keyboard-safe recurrence guard', () => {
       `static styles = [keyboardSafeDialogStyles]; readonly _k = new DialogKeyboardController(this); html\`<sl-dialog><sl-input></sl-input></sl-dialog>\``
     );
     expect(properlyWired).toBeNull();
+
+    const isContentEditableNonTextDialog = auditSource(
+      'components/example/non-text-dialog.ts',
+      `const editable = el.isContentEditable === true; html\`<sl-dialog><p>Confirm?</p></sl-dialog>\``
+    );
+    expect(isContentEditableNonTextDialog).toBeNull();
+
+    const contentEditableAttrDialog = auditSource(
+      'components/example/editable-attr-dialog.ts',
+      `html\`<sl-dialog><div contenteditable="true"></div></sl-dialog>\``
+    );
+    expect(contentEditableAttrDialog?.reasons).toEqual([
+      'missing DialogKeyboardController',
+      'missing keyboardSafeDialogStyles (or shared stylesheet embedding it: resourceStyles, dismissDialogStyles, decisionsPageSharedStyles)',
+    ]);
   });
 
   it('finds wired text-entry dialogs and resourceStyles dialog hosts across web/src', () => {

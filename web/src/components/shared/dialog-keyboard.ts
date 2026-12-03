@@ -71,7 +71,7 @@ export const keyboardSafeDialogStyles = css`
     sl-dialog::part(base) {
       top: var(--scion-dialog-vv-top, 0px);
       bottom: auto;
-      height: var(--scion-dialog-vv-height, 100dvh);
+      height: min(var(--scion-dialog-vv-height, 100dvh), var(--scion-app-height, 100dvh));
       padding: max(env(safe-area-inset-top), 0.5rem) 0.75rem
         max(0.5rem, calc(env(safe-area-inset-bottom, 0px) * (1 - var(--scion-kb-open, 0))));
       box-sizing: border-box;

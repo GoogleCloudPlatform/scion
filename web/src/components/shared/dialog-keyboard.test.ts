@@ -227,10 +227,12 @@ describe('DialogKeyboardController', () => {
     expect(el.style.getPropertyValue(DIALOG_VV_HEIGHT_VAR)).toBe('');
   });
 
-  it('scopes keyboardSafeDialogStyles to mobile/coarse-pointer media query', () => {
+  it('scopes keyboardSafeDialogStyles to mobile/coarse-pointer media query and clamps to --scion-app-height', () => {
     const cssText = keyboardSafeDialogStyles.cssText;
     expect(cssText).toContain('@media (max-width: 768px), (pointer: coarse)');
-    expect(cssText).toContain(`var(${DIALOG_VV_HEIGHT_VAR}, 100dvh)`);
+    expect(cssText).toContain(
+      `height: min(var(${DIALOG_VV_HEIGHT_VAR}, 100dvh), var(--scion-app-height, 100dvh))`
+    );
     expect(cssText).toContain(`var(${DIALOG_VV_TOP_VAR}, 0px)`);
   });
 });
