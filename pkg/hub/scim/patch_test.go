@@ -625,6 +625,30 @@ func TestNormalizeUserPatchIdPFixtures(t *testing.T) {
 			t.Fatalf("unexpected DisplayName: %v", got.DisplayName)
 		}
 	})
+
+	t.Run("pathless colon-qualified extension attributes ignored cleanly alongside core attributes", func(t *testing.T) {
+		payload := `{
+			"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+			"Operations": [
+				{"op": "replace", "value": {
+					"displayName": "Alice",
+					"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department": "Platform",
+					"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:manager.value": "mgr-42"
+				}}
+			]
+		}`
+		var req scim.PatchRequest
+		if err := json.Unmarshal([]byte(payload), &req); err != nil {
+			t.Fatal(err)
+		}
+		got, perr := scim.NormalizeUserPatch(req)
+		if perr != nil {
+			t.Fatalf("unexpected error: %v", perr)
+		}
+		if got.DisplayName == nil || *got.DisplayName != "Alice" {
+			t.Fatalf("unexpected DisplayName: %v", got.DisplayName)
+		}
+	})
 }
 
 func TestNormalizeUserPatchValidationErrors(t *testing.T) {
@@ -1150,6 +1174,29 @@ func TestNormalizeGroupPatchIdPFixturesAndOrdering(t *testing.T) {
 			t.Fatalf("unexpected error: %v", perr)
 		}
 		if got.DisplayName == nil || *got.DisplayName != "ExtGroup" {
+			t.Fatalf("unexpected DisplayName: %v", got.DisplayName)
+		}
+	})
+
+	t.Run("Group pathless colon-qualified extension attributes ignored cleanly alongside core attributes", func(t *testing.T) {
+		payload := `{
+			"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+			"Operations": [
+				{"op": "replace", "value": {
+					"displayName": "Eng",
+					"urn:ietf:params:scim:schemas:extension:custom:2.0:Group:tier": "gold"
+				}}
+			]
+		}`
+		var req scim.PatchRequest
+		if err := json.Unmarshal([]byte(payload), &req); err != nil {
+			t.Fatal(err)
+		}
+		got, perr := scim.NormalizeGroupPatch(req)
+		if perr != nil {
+			t.Fatalf("unexpected error: %v", perr)
+		}
+		if got.DisplayName == nil || *got.DisplayName != "Eng" {
 			t.Fatalf("unexpected DisplayName: %v", got.DisplayName)
 		}
 	})

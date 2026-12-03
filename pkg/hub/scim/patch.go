@@ -286,7 +286,7 @@ func applyUserPathlessObject(patch *UserPatch, op string, obj map[string]json.Ra
 			}
 			continue
 		}
-		if allowSchemaWrapper && isExtensionSchemaURI(key) {
+		if allowSchemaWrapper && isBareExtensionSchemaURI(key) {
 			if perr := validateExtensionObject(key, val, opCount); perr != nil {
 				return perr
 			}
@@ -385,7 +385,7 @@ func applyGroupPathlessObject(patch *GroupPatch, op string, obj map[string]json.
 			}
 			continue
 		}
-		if allowSchemaWrapper && isExtensionSchemaURI(key) {
+		if allowSchemaWrapper && isBareExtensionSchemaURI(key) {
 			if perr := validateExtensionObject(key, val, opCount); perr != nil {
 				return perr
 			}
