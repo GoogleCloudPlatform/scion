@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -311,12 +312,58 @@ func (s *Server) holdAgentConfigPatch(ctx context.Context, agent *store.Agent, p
 	// resolved and env merged by key against base. The pending config keeps
 	// the model value as sent; it is resolved again when applied.
 	cmp := withMergedEnv(p.cfg, base, ep)
+	var reqModelSize string
+	var reqModelThinkingLevel *int
 	if cmp.Model != "" {
-		cmp.Model = s.resolveModelAliasForAgent(ctx, agent, cmp.Model)
+		reqModelSize = config.ModelSizeAlias(cmp.Model)
+		resolved := s.resolveModelAliasWithLevelForAgent(ctx, agent, cmp.Model)
+		cmp.Model = resolved.Model
+		reqModelThinkingLevel = resolved.ThinkingLevel
 	}
 	// changed: the keys this save changes from the next-run value (base);
 	// only they are stored and reported.
 	changed, _ := configEditDisposition(p.raw, cmp, base, nil, nil, nil)
+	// Also treat a model edit between aliases sharing a base model (e.g.
+	// antigravity xl -> large) as changed when the alias size or alias
+	// thinking level differs, and treat an explicit thinking_level equal to
+	// the default-ladder value as changed when it overrides a non-explicit
+	// alias thinking level (ptone/scion#10674).
+	var baseModelSize string
+	var baseModelThinkingLevel *int
+	var baseTLExplicit bool
+	if agent.AppliedConfig != nil {
+		baseModelSize = agent.AppliedConfig.ModelSize
+		baseModelThinkingLevel = agent.AppliedConfig.ModelThinkingLevel
+		baseTLExplicit = thinkingLevelExplicit(agent.AppliedConfig)
+	}
+	if !agent.PendingConfig.IsEmpty() {
+		pend := pendingConfigPatch(agent.PendingConfig)
+		if pend.cfg.Model != "" {
+			baseModelSize = config.ModelSizeAlias(pend.cfg.Model)
+			baseModelThinkingLevel = s.resolveModelAliasWithLevelForAgent(ctx, agent, pend.cfg.Model).ThinkingLevel
+		}
+		if pend.present["thinking_level"] {
+			baseTLExplicit = pend.cfg.ThinkingLevel != nil
+		}
+	}
+	changedAdded := false
+	if p.cfg.Model != "" && (reqModelSize != baseModelSize || !thinkingLevelEqual(reqModelThinkingLevel, baseModelThinkingLevel)) &&
+		!slices.Contains(changed, agentConfigKeyPrefix+"model") {
+		changed = append(changed, agentConfigKeyPrefix+"model")
+		changedAdded = true
+	}
+	afterModelThinkingLevel := baseModelThinkingLevel
+	if p.cfg.Model != "" {
+		afterModelThinkingLevel = reqModelThinkingLevel
+	}
+	if p.present["thinking_level"] && p.cfg.ThinkingLevel != nil && afterModelThinkingLevel != nil && !baseTLExplicit &&
+		!slices.Contains(changed, agentConfigKeyPrefix+"thinking_level") {
+		changed = append(changed, agentConfigKeyPrefix+"thinking_level")
+		changedAdded = true
+	}
+	if changedAdded {
+		sort.Strings(changed)
+	}
 	// Whether a start applies a changed key is decided as the fold will
 	// decide it: by applyAgentConfigPatch's rules, against the applied
 	// config (the fold applies the pending keys to it, not to base), with

@@ -21,6 +21,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -710,6 +711,24 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	res.warnings = append(res.warnings, sup.reincarnateOnlyEditWarnings(provision, cleared)...)
 	res.warnings = append(res.warnings, removedEntriesWarnings(removed)...)
 	res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, storedInline, provision, cleared, removed)
+	// A model PATCH between aliases that share a base model ID (e.g.
+	// antigravity xl -> large) changes ModelSize / ModelThinkingLevel even
+	// though resolved Model is unchanged; report config.model as applied.
+	if cfg.Model != "" && (modelSize != old.ModelSize || !thinkingLevelEqual(modelThinkingLevel, old.ModelThinkingLevel)) &&
+		!slices.Contains(res.applied, agentConfigKeyPrefix+"model") &&
+		!slices.Contains(res.heldForReincarnate, agentConfigKeyPrefix+"model") {
+		res.applied = append(res.applied, agentConfigKeyPrefix+"model")
+		sort.Strings(res.applied)
+	}
+	// An explicit thinking_level PATCH equal to the default-ladder value still
+	// overrides an active alias thinking level (ptone/scion#10674); report
+	// config.thinking_level as applied.
+	if p.present["thinking_level"] && cfg.ThinkingLevel != nil && old.ModelThinkingLevel != nil && !thinkingLevelExplicit(&old) &&
+		!slices.Contains(res.applied, agentConfigKeyPrefix+"thinking_level") &&
+		!slices.Contains(res.heldForReincarnate, agentConfigKeyPrefix+"thinking_level") {
+		res.applied = append(res.applied, agentConfigKeyPrefix+"thinking_level")
+		sort.Strings(res.applied)
+	}
 	return res, nil
 }
 

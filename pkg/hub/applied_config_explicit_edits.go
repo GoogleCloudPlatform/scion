@@ -138,7 +138,12 @@ func recordExplicitEdits(ci *store.AgentCreateInputs, old *store.AgentAppliedCon
 	// cfg.ThinkingLevel only when "thinking_level" is in the request, so an
 	// absent key changes nothing here either. When present, nil IS a value
 	// (an explicit null unsets it), so a nil is compared, not skipped.
-	if present["thinking_level"] && !thinkingLevelEqual(cfg.ThinkingLevel, old.ThinkingLevel) {
+	// When the agent currently runs at an alias-declared thinking level
+	// (old.ModelThinkingLevel != nil && !thinkingLevelExplicit(old)), a
+	// non-nil PATCH value that equals old.ThinkingLevel (the default-ladder
+	// value) is still an explicit override of the alias level (ptone/scion#10674).
+	if present["thinking_level"] && (!thinkingLevelEqual(cfg.ThinkingLevel, old.ThinkingLevel) ||
+		(cfg.ThinkingLevel != nil && old.ModelThinkingLevel != nil && !thinkingLevelExplicit(old))) {
 		ci.ThinkingLevel = cfg.ThinkingLevel
 		ensureInline().ThinkingLevel = cfg.ThinkingLevel
 	}

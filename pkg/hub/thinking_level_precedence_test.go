@@ -732,3 +732,228 @@ func TestReincarnateAgent_RecomputesModelThinkingLevel(t *testing.T) {
 		})
 	}
 }
+
+// TestPatchAgent_ExplicitThinkingLevelEqualToLadderBeatsAlias is the R1
+// regression test: an explicit PATCH thinking_level whose value happens to
+// equal the current default-ladder value (AppliedConfig.ThinkingLevel) must
+// still be recorded as explicit when an alias thinking level is active, on
+// both the live (stopped) and held (running) PATCH paths, while remaining a
+// no-op for non-alias agents and preserving PATCH null -> alias fallback.
+func TestPatchAgent_ExplicitThinkingLevelEqualToLadderBeatsAlias(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("live_patch_equal_to_ladder_beats_alias_and_null_restores_alias", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-r1-live",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "75", mockClient.lastCreateReq.ResolvedEnv["SCION_THINKING_LEVEL"])
+
+		ag, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		ag.Phase = string(state.PhaseStopped)
+		require.NoError(t, s.UpdateAgent(ctx, ag))
+
+		// Explicit PATCH thinking_level=50 equals the project default (50) while
+		// the agent currently runs at alias level 75.
+		pRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
+			"config": map[string]interface{}{"thinking_level": 50},
+		})
+		require.Equal(t, http.StatusOK, pRec.Code, "body: %s", pRec.Body.String())
+		var pResp struct {
+			Disposition AgentUpdateDisposition `json:"disposition"`
+		}
+		require.NoError(t, json.Unmarshal(pRec.Body.Bytes(), &pResp))
+		assert.Contains(t, pResp.Disposition.Applied, "config.thinking_level")
+
+		updated, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		require.NotNil(t, updated.AppliedConfig.CreateInputs)
+		require.NotNil(t, updated.AppliedConfig.CreateInputs.ThinkingLevel)
+		assert.Equal(t, 50, *updated.AppliedConfig.CreateInputs.ThinkingLevel)
+
+		require.NoError(t, srv.dispatcher.DispatchAgentStart(ctx, updated, "", false))
+		assert.Equal(t, "50", mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"], "explicit PATCH 50 must beat alias 75")
+
+		// PATCH null must still return to alias level 75.
+		nullRec := doRequestRaw(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID,
+			[]byte(`{"config":{"thinking_level":null}}`), "application/json")
+		require.Equal(t, http.StatusOK, nullRec.Code, "body: %s", nullRec.Body.String())
+		afterNull, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Nil(t, afterNull.AppliedConfig.CreateInputs.ThinkingLevel)
+		require.NoError(t, srv.dispatcher.DispatchAgentStart(ctx, afterNull, "", false))
+		assert.Equal(t, "75", mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+
+	t.Run("live_patch_equal_to_ladder_on_non_alias_agent_remains_noop", func(t *testing.T) {
+		srv, s, project, _ := setupThinkingLevelDispatch(t)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "claude-r1-noop",
+			ProjectID:     project.ID,
+			HarnessConfig: "claude",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		ag, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		ag.Phase = string(state.PhaseStopped)
+		require.NoError(t, s.UpdateAgent(ctx, ag))
+
+		pRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
+			"config": map[string]interface{}{"thinking_level": 50},
+		})
+		require.Equal(t, http.StatusOK, pRec.Code, "body: %s", pRec.Body.String())
+
+		updated, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		require.NotNil(t, updated.AppliedConfig.ThinkingLevel)
+		assert.Equal(t, 50, *updated.AppliedConfig.ThinkingLevel)
+		assert.Nil(t, updated.AppliedConfig.CreateInputs.ThinkingLevel, "redundant PATCH on non-alias agent must not freeze project default into CreateInputs")
+	})
+
+	t.Run("held_patch_equal_to_ladder_beats_alias_after_stop_start", func(t *testing.T) {
+		srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+		setHeldEditsExperiment(t, srv, true)
+		setProjectAnnotations(t, s, project, map[string]string{
+			projectSettingDefaultThinkingLevel: "50",
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "agy-r1-held",
+			ProjectID:     project.ID,
+			HarnessConfig: "antigravity",
+			Task:          "do something",
+			Config:        &api.ScionConfig{Model: "xl"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		ag, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		ag.Phase = string(state.PhaseRunning)
+		require.NoError(t, s.UpdateAgent(ctx, ag))
+
+		pRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
+			"config":       map[string]interface{}{"thinking_level": 50},
+			"stateVersion": ag.StateVersion,
+		})
+		require.Equal(t, http.StatusOK, pRec.Code, "body: %s", pRec.Body.String())
+		var pResp struct {
+			Disposition AgentUpdateDisposition `json:"disposition"`
+		}
+		require.NoError(t, json.Unmarshal(pRec.Body.Bytes(), &pResp))
+		assert.Equal(t, []string{"config.thinking_level"}, pResp.Disposition.Held)
+
+		pendingLifecycleWarnings(t, srv, ag.ID, "stop")
+		pendingLifecycleWarnings(t, srv, ag.ID, "start")
+
+		after, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		require.NotNil(t, after.AppliedConfig.CreateInputs)
+		require.NotNil(t, after.AppliedConfig.CreateInputs.ThinkingLevel)
+		assert.Equal(t, 50, *after.AppliedConfig.CreateInputs.ThinkingLevel)
+		assert.Equal(t, "50", mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"])
+	})
+}
+
+// TestHeldPatch_ModelAliasSameBaseModel is the R2 regression test: with
+// hub.agent_edit_held enabled, a running-agent PATCH between antigravity size
+// aliases that share a base model ID (xl -> large on gemini-4-neon, small ->
+// medium on gemini-4-hydrogen) must be held as config.model and applied on
+// stop/start with the new ModelSize, ModelThinkingLevel, and dispatched
+// SCION_THINKING_LEVEL.
+func TestHeldPatch_ModelAliasSameBaseModel(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name          string
+		initialAlias  string
+		patchAlias    string
+		wantBaseModel string
+		wantSize      string
+		wantLevel     int
+	}{
+		{
+			name:          "xl_to_large_on_gemini_4_neon",
+			initialAlias:  "xl",
+			patchAlias:    "large",
+			wantBaseModel: "gemini-4-neon",
+			wantSize:      "large",
+			wantLevel:     50,
+		},
+		{
+			name:          "small_to_medium_on_gemini_4_hydrogen",
+			initialAlias:  "small",
+			patchAlias:    "medium",
+			wantBaseModel: "gemini-4-hydrogen",
+			wantSize:      "medium",
+			wantLevel:     50,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+			setHeldEditsExperiment(t, srv, true)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+				Name:          "agy-r2-" + tc.patchAlias,
+				ProjectID:     project.ID,
+				HarnessConfig: "antigravity",
+				Task:          "do something",
+				Config:        &api.ScionConfig{Model: tc.initialAlias},
+			})
+			require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+			var resp CreateAgentResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+			ag, err := s.GetAgent(ctx, resp.Agent.ID)
+			require.NoError(t, err)
+			ag.Phase = string(state.PhaseRunning)
+			require.NoError(t, s.UpdateAgent(ctx, ag))
+
+			pRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
+				"config":       map[string]interface{}{"model": tc.patchAlias},
+				"stateVersion": ag.StateVersion,
+			})
+			require.Equal(t, http.StatusOK, pRec.Code, "body: %s", pRec.Body.String())
+			var pResp struct {
+				Disposition AgentUpdateDisposition `json:"disposition"`
+			}
+			require.NoError(t, json.Unmarshal(pRec.Body.Bytes(), &pResp))
+			assert.Equal(t, []string{"config.model"}, pResp.Disposition.Held)
+			assert.Empty(t, pResp.Disposition.HeldForReincarnate)
+
+			pendingLifecycleWarnings(t, srv, ag.ID, "stop")
+			pendingLifecycleWarnings(t, srv, ag.ID, "start")
+
+			after, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantBaseModel, after.AppliedConfig.Model)
+			assert.Equal(t, tc.wantSize, after.AppliedConfig.ModelSize)
+			require.NotNil(t, after.AppliedConfig.ModelThinkingLevel)
+			assert.Equal(t, tc.wantLevel, *after.AppliedConfig.ModelThinkingLevel)
+			assert.Equal(t, strconv.Itoa(tc.wantLevel), mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"])
+		})
+	}
+}

@@ -837,8 +837,12 @@ sidecar (such as Antigravity), the resolved size alias's thinking level sits bet
 request `--thinking-level` and all default rungs (project, template, and Hub defaults). Concrete
 model IDs and harnesses without that sidecar skip this rung. An explicit `PATCH` to a concrete
 model clears the alias level, and `PATCH` with `thinking_level: null` returns to the alias level.
-Until the web UI displays the effective thinking level directly, the agent view continues to show
-the default-ladder value even when an alias level overrides it at dispatch.
+When no Hub rung sets a model, the Hub still sends the harness-config default `model:` alias's
+thinking level (`SCION_THINKING_LEVEL`), so a model selected only on the broker side (such as a
+broker settings-profile model) inherits that Hub-sent level rather than its own alias level unless
+an explicit `--thinking-level` is supplied. Until the web UI displays the effective thinking level
+directly, the agent view continues to show the default-ladder value even when an alias level
+overrides it at dispatch.
 
 When a template declares both `harness_config` and `default_harness_config`,
 `default_harness_config` wins, on the hub and on the broker (`config.ResolveHarnessConfigName`).
