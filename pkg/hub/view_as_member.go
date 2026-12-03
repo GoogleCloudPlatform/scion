@@ -162,7 +162,7 @@ func (s *Server) AuthorizeViewAsMemberChange(ctx context.Context, userID string,
 		}
 		return err
 	}
-	if u.Status != store.UserStatusActive || isReservedTestIdentityEmail(u.Email) {
+	if !userAccountActive(u) || isReservedTestIdentityEmail(u.Email) {
 		return errViewAsMemberForbidden
 	}
 	kind, err := classifyUserKind(u)
@@ -370,7 +370,7 @@ func (ws *WebServer) handleViewAsMember(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "session has expired", nil)
 			return
 		}
-		if dbUser.Status != store.UserStatusActive {
+		if !userAccountActive(dbUser) {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "account is not active", nil)
 			return
 		}

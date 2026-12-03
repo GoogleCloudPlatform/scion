@@ -1842,7 +1842,7 @@ func (s *Server) revalidateDelegatedHeldMessage(ctx context.Context, row *store.
 		}
 		return false, fmt.Errorf("delegation issuer lookup: %w", err)
 	}
-	if issuer == nil || issuer.Status != store.UserStatusActive ||
+	if !userAccountActive(issuer) ||
 		(issuer.ExpiresAt != nil && !now.Before(*issuer.ExpiresAt)) ||
 		s.isTransportIdentity(issuer.Email) || !issuer.IsHumanKind() || isReservedTestIdentityEmail(issuer.Email) {
 		return false, nil

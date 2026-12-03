@@ -65,7 +65,7 @@ func (s *Server) resolveBrokerInboundSender(ctx context.Context, sender string) 
 	}
 	// Require active status before constructing an AuthenticatedUser from
 	// broker-supplied sender data.
-	if senderUser.Status != store.UserStatusActive {
+	if !userAccountActive(senderUser) {
 		return nil, nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
 			message: "sender identity is not active",
 			details: map[string]interface{}{"sender": sender, "status": senderUser.Status}}

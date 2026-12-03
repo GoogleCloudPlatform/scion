@@ -1102,7 +1102,7 @@ func (s *Server) checkScheduledFire(ctx context.Context, m *ScheduledChatMessage
 	if err != nil {
 		return scheduledFireCheck{transient: true}
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		return scheduledFireCheck{reason: ScheduledFailureSenderInactive}
 	}
 	user := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, scheduledSendClientType)

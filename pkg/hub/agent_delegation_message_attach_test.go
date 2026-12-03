@@ -1115,3 +1115,47 @@ func TestAgentDelegatedAttach_ConduitPathRefusedThroughTheHandler(t *testing.T) 
 	assert.Equal(t, http.StatusServiceUnavailable, wsResp.StatusCode)
 	assert.Empty(t, f.spawned, "no terminal was spawned on the agent")
 }
+
+// TestRevalidateDelegatedHeldMessage_IssuerAccountStatus pins
+// revalidateDelegatedHeldMessage's account-status check: an active issuer
+// passes revalidation while any non-active status (suspended, invited) denies.
+func TestRevalidateDelegatedHeldMessage_IssuerAccountStatus(t *testing.T) {
+	f := newADTFixture(t, "adt-redrive-status")
+	ctx := context.Background()
+	f.adtMessageWorld(t)
+	grant := f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "agent:message")
+
+	row := &store.Message{
+		Sender:            "agent:" + f.agentA.Slug,
+		SenderID:          f.agentA.ID,
+		AuthorizingUserID: f.alice.ID,
+		DelegationGrantID: grant.ID,
+	}
+
+	target, err := f.store.GetAgent(ctx, f.agentB.ID)
+	require.NoError(t, err)
+
+	ok, err := f.srv.revalidateDelegatedHeldMessage(ctx, row, target)
+	require.NoError(t, err)
+	assert.True(t, ok, "active issuer should pass delegated held-message revalidation")
+
+	for _, status := range []string{store.UserStatusSuspended, store.UserStatusInvited} {
+		u, err := f.store.GetUser(ctx, f.alice.ID)
+		require.NoError(t, err)
+		u.Status = status
+		require.NoError(t, f.store.UpdateUser(ctx, u))
+
+		ok, err = f.srv.revalidateDelegatedHeldMessage(ctx, row, target)
+		require.NoError(t, err)
+		assert.False(t, ok, "non-active issuer status %q should fail revalidation", status)
+	}
+
+	u, err := f.store.GetUser(ctx, f.alice.ID)
+	require.NoError(t, err)
+	u.Status = store.UserStatusActive
+	require.NoError(t, f.store.UpdateUser(ctx, u))
+
+	ok, err = f.srv.revalidateDelegatedHeldMessage(ctx, row, target)
+	require.NoError(t, err)
+	assert.True(t, ok, "restored active issuer should pass revalidation again")
+}
