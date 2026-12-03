@@ -193,7 +193,7 @@ func TestTestAdminA3_AgentMintCensus(t *testing.T) {
 	for key := range agentScopeCensusExempt {
 		assert.True(t, used[key], "stale agent mint exemption %s", key)
 	}
-	for _, want := range []string{"agent_token_mint.go:AuthorizeAgentToken", "firecore_authority.go:resolveFireAgent",
+	for _, want := range []string{"agent_token_mint.go:AuthorizeAgentToken", "firecore_authority.go:resolveFireAgentWithStore",
 		"skill_dispatch_resolve.go:creatorIdentityForAgent", "artifacts_recipient.go:recipientIdentity"} {
 		assert.True(t, sites[want], "scope site %s found", want)
 	}
