@@ -98,7 +98,62 @@ var explicitEditExcludedFields = map[string]bool{
 // would land in CreateInputs.InlineConfig.Env here (via the per-key Env diff
 // below) and be replayed by reincarnate's create-time timezone capture as a
 // pin the request never asked for.
-func recordExplicitEdits(ci *store.AgentCreateInputs, old *store.AgentAppliedConfig, cfg *api.ScionConfig, present map[string]bool, ep envPatch, imageRegistry string, canAttachEnv bool) {
+// aliasPatchState captures the alias/thinking-level baseline of an agent
+// (AppliedConfig on the live PATCH path, or AppliedConfig overlaid with
+// PendingConfig on the held PATCH path) needed to evaluate whether a PATCH
+// changes a model size alias or overrides an alias-declared thinking level.
+type aliasPatchState struct {
+	modelSize          string
+	modelThinkingLevel *int
+	thinkingLevel      *int
+	thinkingExplicit   bool
+}
+
+// aliasPatchDelta holds the post-PATCH alias/thinking-level consequences
+// computed by evalAliasPatchDelta for both live PATCH (applyAgentConfigPatch /
+// recordExplicitEdits) and held PATCH (holdAgentConfigPatch).
+type aliasPatchDelta struct {
+	// modelAliasChanged is true when the PATCH sets a model whose size alias or
+	// alias thinking level differs from base, even if the resolved base model
+	// ID is unchanged (e.g. antigravity xl -> large).
+	modelAliasChanged bool
+	// thinkingLevelOverridesAlias is true when the PATCH explicitly supplies a
+	// non-nil thinking_level while the POST-PATCH resolved alias declares a
+	// thinking level and base was not already explicit (including when the
+	// supplied value equals the default-ladder value, ptone/scion#10674 R1/R1b).
+	thinkingLevelOverridesAlias bool
+	// thinkingLevelBecomesExplicit is true when recordExplicitEdits must write
+	// CreateInputs.ThinkingLevel (either the value differs from base's ladder
+	// value or thinkingLevelOverridesAlias is true).
+	thinkingLevelBecomesExplicit bool
+}
+
+// evalAliasPatchDelta is the single source of truth for alias-level PATCH
+// change detection and thinking-level explicitness against the POST-PATCH
+// resolved alias level.
+func evalAliasPatchDelta(
+	base aliasPatchState,
+	reqHasModel bool,
+	reqModelSize string,
+	reqModelThinkingLevel *int,
+	reqHasThinkingLevel bool,
+	reqThinkingLevel *int,
+) aliasPatchDelta {
+	postAliasLevel := base.modelThinkingLevel
+	if reqHasModel {
+		postAliasLevel = reqModelThinkingLevel
+	}
+	modelChanged := reqHasModel && (reqModelSize != base.modelSize || !thinkingLevelEqual(reqModelThinkingLevel, base.modelThinkingLevel))
+	overridesAlias := reqHasThinkingLevel && reqThinkingLevel != nil && postAliasLevel != nil && !base.thinkingExplicit
+	becomesExplicit := reqHasThinkingLevel && (!thinkingLevelEqual(reqThinkingLevel, base.thinkingLevel) || overridesAlias)
+	return aliasPatchDelta{
+		modelAliasChanged:            modelChanged,
+		thinkingLevelOverridesAlias:  overridesAlias,
+		thinkingLevelBecomesExplicit: becomesExplicit,
+	}
+}
+
+func recordExplicitEdits(ci *store.AgentCreateInputs, old *store.AgentAppliedConfig, cfg *api.ScionConfig, present map[string]bool, ep envPatch, imageRegistry string, canAttachEnv bool, thinkingLevelExplicitEdit bool) {
 	if ci == nil {
 		return
 	}
@@ -136,9 +191,10 @@ func recordExplicitEdits(ci *store.AgentCreateInputs, old *store.AgentAppliedCon
 
 	// ThinkingLevel, present key only: applyAgentUpdate's live write applies
 	// cfg.ThinkingLevel only when "thinking_level" is in the request, so an
-	// absent key changes nothing here either. When present, nil IS a value
-	// (an explicit null unsets it), so a nil is compared, not skipped.
-	if present["thinking_level"] && !thinkingLevelEqual(cfg.ThinkingLevel, old.ThinkingLevel) {
+	// absent key changes nothing here either. Explicitness is decided by
+	// evalAliasPatchDelta against the POST-PATCH resolved alias level
+	// (thinkingLevelExplicitEdit).
+	if thinkingLevelExplicitEdit {
 		ci.ThinkingLevel = cfg.ThinkingLevel
 		ensureInline().ThinkingLevel = cfg.ThinkingLevel
 	}

@@ -36,9 +36,12 @@ DEFAULT_MODEL_ALIAS = "medium"
 # Last-resort fallback only when harness_config.model_aliases is missing or
 # omits DEFAULT_MODEL_ALIAS.
 FLASH_MODEL = "Gemini 3.8 Flash (Medium)"
-# Effort suffixes accepted on agy model IDs. Stripped whenever --effort is
-# passed so the resolved thinking level overrides the alias's embedded level
-# without triggering agy's model/effort conflict error.
+# Effort suffixes accepted on agy model IDs. Bundled size aliases normally
+# arrive suffix-free (paired with model-alias-thinking-levels.yaml), so this
+# strip is a no-op for them, but it remains necessary for explicit concrete
+# suffixed IDs (e.g. --model gemini-4-neon-medium --thinking-level 10),
+# customized harness configs with suffixed aliases, and pre-sync hub records
+# so --model and --effort never trigger agy's conflict error.
 _EFFORT_SUFFIXES = ("-low", "-medium", "-high", "-xhigh", "-max")
 
 

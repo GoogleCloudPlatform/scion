@@ -21,6 +21,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -575,6 +576,7 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	cfg := p.cfg
 	ep := envPatchFrom(p.raw, cfg)
 	var modelSize string
+	var modelThinkingLevel *int
 	if cfg.Model != "" {
 		// Resolved here, ahead of both recordExplicitEdits and the live
 		// write below, so both compare/store the same resolved value
@@ -589,7 +591,9 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 		// badge is display-only, and keeping the alias would change
 		// the reincarnate explicit-input contract.
 		modelSize = config.ModelSizeAlias(cfg.Model)
-		cfg.Model = s.resolveModelAliasForAgent(ctx, agent, cfg.Model)
+		resolved := s.resolveModelAliasWithLevelForAgent(ctx, agent, cfg.Model)
+		cfg.Model = resolved.Model
+		modelThinkingLevel = resolved.ThinkingLevel
 	}
 
 	// old is a snapshot of the live config exactly as it stood before
@@ -605,6 +609,19 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	if stripEnvPatchTZ(&ep, cfg) {
 		res.warnings = append(res.warnings, configEnvTZIgnoredWarning)
 	}
+	// Compute post-PATCH alias/thinking-level delta before recordExplicitEdits
+	// mutates agent.AppliedConfig.CreateInputs (shared by live and held paths).
+	aliasDelta := evalAliasPatchDelta(
+		aliasPatchState{
+			modelSize:          old.ModelSize,
+			modelThinkingLevel: old.ModelThinkingLevel,
+			thinkingLevel:      old.ThinkingLevel,
+			thinkingExplicit:   thinkingLevelExplicit(&old),
+		},
+		cfg.Model != "", modelSize, modelThinkingLevel,
+		p.present["thinking_level"], cfg.ThinkingLevel,
+	)
+
 	// canAttachEnv is the same attach-equivalent-access gate the GET
 	// response's Env redaction uses (ResponseView). A caller who fails
 	// it never saw the live Env to begin with -- see recordExplicitEdits'
@@ -612,7 +629,7 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	// (removedConfigEntries, nextClearedFields).
 	if agent.AppliedConfig.CreateInputs != nil {
 		recordExplicitEdits(agent.AppliedConfig.CreateInputs, &old, cfg, p.present, ep,
-			dispatchImageRegistry(s.GetDispatcher(), agent), canAttachEnv)
+			dispatchImageRegistry(s.GetDispatcher(), agent), canAttachEnv, aliasDelta.thinkingLevelBecomesExplicit)
 	}
 
 	if cfg.Image != "" {
@@ -621,6 +638,7 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	if cfg.Model != "" {
 		agent.AppliedConfig.Model = cfg.Model
 		agent.AppliedConfig.ModelSize = modelSize
+		agent.AppliedConfig.ModelThinkingLevel = modelThinkingLevel
 	}
 	// Thinking level is applied only when the request names it; an
 	// explicit null unsets it, an absent key leaves it alone.
@@ -706,6 +724,15 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	res.warnings = append(res.warnings, sup.reincarnateOnlyEditWarnings(provision, cleared)...)
 	res.warnings = append(res.warnings, removedEntriesWarnings(removed)...)
 	res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, storedInline, provision, cleared, removed)
+	// A model PATCH between aliases that share a base model ID (e.g.
+	// antigravity xl -> large) changes ModelSize / ModelThinkingLevel even
+	// though resolved Model is unchanged; report config.model as applied.
+	if aliasDelta.modelAliasChanged &&
+		!slices.Contains(res.applied, agentConfigKeyPrefix+"model") &&
+		!slices.Contains(res.heldForReincarnate, agentConfigKeyPrefix+"model") {
+		res.applied = append(res.applied, agentConfigKeyPrefix+"model")
+		sort.Strings(res.applied)
+	}
 	return res, nil
 }
 

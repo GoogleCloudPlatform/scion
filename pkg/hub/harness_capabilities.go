@@ -350,22 +350,28 @@ func (s *Server) resolveAgentHarnessCapabilities(ctx context.Context, agent *sto
 
 // resolveModelAliasForAgent resolves a model size alias (e.g. "extra-large")
 // to a concrete model name (e.g. "fable") using the agent's harness config's
-// model_aliases map. When the stored harness config has no model_aliases (or
-// can't be found at all — e.g. it was deleted, or the agent only has an
-// inline/harness-name reference), this falls back to the harness's built-in
-// alias table (harnesses/<name>/config.yaml) so aliases still resolve rather
-// than passing through unchanged to a resumed agent.
+// model_aliases map. See resolveModelAliasWithLevelForAgent for the tier order
+// and pairing rule.
 func (s *Server) resolveModelAliasForAgent(ctx context.Context, agent *store.Agent, model string) string {
+	return s.resolveModelAliasWithLevelForAgent(ctx, agent, model).Model
+}
+
+// resolveModelAliasWithLevelForAgent resolves a model size alias to both a
+// concrete model name and optional canonical thinking level using the agent's
+// harness config. Both maps always come from the same tier (stored by ID,
+// stored by slug, or built-in defaults) so a record stamped with suffixed
+// model_aliases and no levels never borrows built-in levels.
+func (s *Server) resolveModelAliasWithLevelForAgent(ctx context.Context, agent *store.Agent, model string) config.ResolvedModelAlias {
 	if agent == nil || agent.AppliedConfig == nil || model == "" {
-		return model
+		return config.ResolvedModelAlias{Model: model}
 	}
 
 	// Try by ID first (fast path — stamped during create)
 	if hcID := agent.AppliedConfig.HarnessConfigID; hcID != "" {
 		hc, err := s.store.GetHarnessConfig(ctx, hcID)
 		if err == nil && hc != nil {
-			if aliases := s.modelAliasesForHarnessConfig(ctx, hc); len(aliases) > 0 {
-				return config.ResolveModelAlias(model, aliases)
+			if aliases, levels := s.modelAliasTableForHarnessConfig(ctx, hc); len(aliases) > 0 {
+				return config.ResolveModelAliasWithLevel(model, aliases, levels)
 			}
 		}
 	}
@@ -377,8 +383,8 @@ func (s *Server) resolveModelAliasForAgent(ctx context.Context, agent *store.Age
 	if hcSlug != "" {
 		hc, _ := s.resolveHarnessConfigBySlug(ctx, agent.ProjectID, hcSlug)
 		if hc != nil {
-			if aliases := s.modelAliasesForHarnessConfig(ctx, hc); len(aliases) > 0 {
-				return config.ResolveModelAlias(model, aliases)
+			if aliases, levels := s.modelAliasTableForHarnessConfig(ctx, hc); len(aliases) > 0 {
+				return config.ResolveModelAliasWithLevel(model, aliases, levels)
 			}
 		}
 	}
@@ -388,34 +394,61 @@ func (s *Server) resolveModelAliasForAgent(ctx context.Context, agent *store.Age
 	// defaults instead of passing the alias through unresolved.
 	if harnessType := s.resolveAgentHarnessType(ctx, agent); harnessType != "" {
 		if aliases := harness.DefaultModelAliases(harnessType); len(aliases) > 0 {
-			return config.ResolveModelAlias(model, aliases)
+			levels := harness.DefaultModelAliasThinkingLevels(harnessType)
+			return config.ResolveModelAliasWithLevel(model, aliases, levels)
 		}
 	}
-	return model
+	return config.ResolvedModelAlias{Model: model}
 }
 
-// modelAliasesForHarnessConfig returns hc's model_aliases map, backfilling
-// it from the record's own stored config.yaml when the DB record predates
-// resource_store.go stamping ModelAliases onto HarnessConfigData (or was
-// otherwise never synced since). This is a read-time-only backfill — it does
-// not persist the result — so a record missing aliases self-heals on every
-// resolution rather than only on its next sync/create/update/finalize.
-func (s *Server) modelAliasesForHarnessConfig(ctx context.Context, hc *store.HarnessConfig) map[string]string {
+// modelAliasTableForHarnessConfig returns hc's paired model_aliases and
+// model_alias_thinking_levels maps, backfilling both from the record's own
+// stored bundle when the DB record predates stamping ModelAliases onto
+// HarnessConfigData. When the record already has ModelAliases, both maps come
+// from hc.Config (even if ModelAliasThinkingLevels is nil) so a pre-slice-2
+// record with suffixed IDs does not mix with built-in levels.
+func (s *Server) modelAliasTableForHarnessConfig(ctx context.Context, hc *store.HarnessConfig) (map[string]string, map[string]int) {
 	if hc == nil {
-		return nil
+		return nil, nil
 	}
 	if hc.Config != nil && len(hc.Config.ModelAliases) > 0 {
-		return hc.Config.ModelAliases
+		return hc.Config.ModelAliases, hc.Config.ModelAliasThinkingLevels
 	}
 	stor := s.GetStorage()
 	if stor == nil || hc.StoragePath == "" {
-		return nil
+		return nil, nil
 	}
 	entry, ok := s.extractHarnessConfigEntryFromStorage(ctx, stor, hc)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	return entry.ModelAliases
+	return entry.ModelAliases, entry.ModelAliasThinkingLevels
+}
+
+// defaultHarnessModelForAgent returns the harness config's default `model:`
+// (stored HarnessConfigData.Model, else built-in harness.DefaultModel) so that
+// an agent created without an explicit model can still inherit the alias's
+// declared thinking level (decision D2, ptone/scion#10674).
+func (s *Server) defaultHarnessModelForAgent(ctx context.Context, agent *store.Agent, resolvedHC *store.HarnessConfig) string {
+	if resolvedHC != nil && resolvedHC.Config != nil && resolvedHC.Config.Model != "" {
+		return resolvedHC.Config.Model
+	}
+	if agent != nil && agent.AppliedConfig != nil {
+		if hcID := agent.AppliedConfig.HarnessConfigID; hcID != "" && (resolvedHC == nil || resolvedHC.ID != hcID) {
+			if hc, err := s.store.GetHarnessConfig(ctx, hcID); err == nil && hc != nil && hc.Config != nil && hc.Config.Model != "" {
+				return hc.Config.Model
+			}
+		}
+		if hcSlug := agent.AppliedConfig.HarnessConfig; hcSlug != "" && resolvedHC == nil {
+			if hc, _ := s.resolveHarnessConfigBySlug(ctx, agent.ProjectID, hcSlug); hc != nil && hc.Config != nil && hc.Config.Model != "" {
+				return hc.Config.Model
+			}
+		}
+	}
+	if harnessType := s.resolveAgentHarnessType(ctx, agent); harnessType != "" {
+		return harness.DefaultModel(harnessType)
+	}
+	return ""
 }
 
 func supportReason(field api.CapabilityField) string {

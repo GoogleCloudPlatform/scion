@@ -5153,6 +5153,26 @@ func TestInjectThinkingLevelEnv(t *testing.T) {
 			cfg:  &store.AgentAppliedConfig{ThinkingLevel: level(7)},
 			want: map[string]string{"SCION_THINKING_LEVEL": "3"},
 		},
+		{
+			name: "alias level beats default thinking level (P2)",
+			env:  map[string]string{},
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel:      level(50),
+				ModelThinkingLevel: level(75),
+				CreateInputs:       &store.AgentCreateInputs{},
+			},
+			want: map[string]string{"SCION_THINKING_LEVEL": "75"},
+		},
+		{
+			name: "explicit thinking level beats alias level (P2)",
+			env:  map[string]string{},
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel:      level(25),
+				ModelThinkingLevel: level(75),
+				CreateInputs:       &store.AgentCreateInputs{ThinkingLevel: level(25)},
+			},
+			want: map[string]string{"SCION_THINKING_LEVEL": "25"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -5166,6 +5186,122 @@ func TestInjectThinkingLevelEnv(t *testing.T) {
 				if got := tt.env[k]; got != want {
 					t.Errorf("env[%q] = %q, want %q", k, got, want)
 				}
+			}
+		})
+	}
+}
+
+func TestEffectiveThinkingLevel(t *testing.T) {
+	level := func(n int) *int { return &n }
+
+	tests := []struct {
+		name string
+		cfg  *store.AgentAppliedConfig
+		want *int
+	}{
+		{
+			name: "nil config",
+			cfg:  nil,
+			want: nil,
+		},
+		{
+			name: "none + none + CreateInputs non-nil",
+			cfg: &store.AgentAppliedConfig{
+				CreateInputs: &store.AgentCreateInputs{},
+			},
+			want: nil,
+		},
+		{
+			name: "none + alias level + CreateInputs non-nil",
+			cfg: &store.AgentAppliedConfig{
+				ModelThinkingLevel: level(75),
+				CreateInputs:       &store.AgentCreateInputs{},
+			},
+			want: level(75),
+		},
+		{
+			name: "default-only + none + CreateInputs non-nil",
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel: level(50),
+				CreateInputs:  &store.AgentCreateInputs{},
+			},
+			want: level(50),
+		},
+		{
+			name: "default-only + alias level -> alias wins (P2)",
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel:      level(50),
+				ModelThinkingLevel: level(75),
+				CreateInputs:       &store.AgentCreateInputs{},
+			},
+			want: level(75),
+		},
+		{
+			name: "explicit + none -> explicit",
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel: level(25),
+				CreateInputs:  &store.AgentCreateInputs{ThinkingLevel: level(25)},
+			},
+			want: level(25),
+		},
+		{
+			name: "explicit + alias level -> explicit wins (P2)",
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel:      level(25),
+				ModelThinkingLevel: level(75),
+				CreateInputs:       &store.AgentCreateInputs{ThinkingLevel: level(25)},
+			},
+			want: level(25),
+		},
+		{
+			name: "explicit zero + alias level -> explicit zero wins",
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel:      level(0),
+				ModelThinkingLevel: level(75),
+				CreateInputs:       &store.AgentCreateInputs{ThinkingLevel: level(0)},
+			},
+			want: level(0),
+		},
+		{
+			name: "legacy nil CreateInputs + stored level + no alias -> stored level",
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel: level(50),
+			},
+			want: level(50),
+		},
+		{
+			name: "legacy nil CreateInputs + stored level + alias level -> stored treated as explicit",
+			cfg: &store.AgentAppliedConfig{
+				ThinkingLevel:      level(50),
+				ModelThinkingLevel: level(75),
+			},
+			want: level(50),
+		},
+		{
+			name: "legacy nil CreateInputs + no stored level + alias level -> alias level",
+			cfg: &store.AgentAppliedConfig{
+				ModelThinkingLevel: level(75),
+			},
+			want: level(75),
+		},
+		{
+			name: "legacy nil CreateInputs + no stored level + no alias -> nil",
+			cfg:  &store.AgentAppliedConfig{},
+			want: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := effectiveThinkingLevel(tt.cfg)
+			if tt.want == nil {
+				if got != nil {
+					t.Fatalf("effectiveThinkingLevel() = %d, want nil", *got)
+				}
+				return
+			}
+			if got == nil || *got != *tt.want {
+				t.Fatalf("effectiveThinkingLevel() = %v, want %d", got, *tt.want)
 			}
 		})
 	}

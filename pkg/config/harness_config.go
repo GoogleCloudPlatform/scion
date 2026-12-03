@@ -226,6 +226,8 @@ func LoadHarnessConfigDir(dirPath string) (*HarnessConfigDir, error) {
 	}, filepath.Join(absPath, NoAuthEnvSidecarFile))
 	// Usage metering capabilities come only from usage.yaml.
 	ApplyUsageSidecarDir(&entry, absPath)
+	// Per-alias thinking levels come only from model-alias-thinking-levels.yaml.
+	ApplyModelAliasThinkingLevelsSidecarDir(&entry, absPath)
 
 	name, err := harnessConfigDirName(entry, filepath.Base(absPath))
 	if err != nil {
@@ -271,6 +273,7 @@ func LoadHarnessConfigFromFiles(dirName, where string, read func(name string) ([
 	}
 	applyNoAuthEnvSidecar(&entry, read, filepath.Join(where, NoAuthEnvSidecarFile))
 	applyUsageSidecarFromReader(&entry, read, filepath.Join(where, UsageSidecarFile))
+	applyModelAliasThinkingLevelsSidecarFromReader(&entry, read, filepath.Join(where, ModelAliasThinkingLevelsSidecarFile))
 
 	name, err := harnessConfigDirName(entry, dirName)
 	if err != nil {
@@ -607,7 +610,7 @@ func mapEmbedFileToHarnessConfigPath(targetDir, homeDir, configDir, fileName str
 }
 
 func isHarnessConfigRootSupportFile(relPath string) bool {
-	if relPath == "provision.py" || relPath == "dialect.yaml" || relPath == "capture_auth.py" || relPath == "scion_harness.py" || relPath == AgentPluginsSidecarFile || relPath == NoAuthEnvSidecarFile || relPath == UsageSidecarFile {
+	if relPath == "provision.py" || relPath == "dialect.yaml" || relPath == "capture_auth.py" || relPath == "scion_harness.py" || relPath == AgentPluginsSidecarFile || relPath == NoAuthEnvSidecarFile || relPath == UsageSidecarFile || relPath == ModelAliasThinkingLevelsSidecarFile {
 		return true
 	}
 	for _, prefix := range []string{"schema/", "schemas/", "examples/", "tests/fixtures/"} {

@@ -1006,6 +1006,12 @@ func ModelSizeAlias(model string) string {
 	return alias
 }
 
+// ResolvedModelAlias is what a size alias resolves to.
+type ResolvedModelAlias struct {
+	Model         string // concrete ID (or input unchanged if not an alias)
+	ThinkingLevel *int   // nil when the alias declares no level or input is concrete
+}
+
 // ResolveModelAlias resolves a model size alias to a concrete model name
 // using the given alias map. Alias lookup is case-insensitive (and accepts
 // short forms s, m, l, xl). If the model is not a known alias, it is returned
@@ -1023,6 +1029,59 @@ func ResolveModelAlias(model string, aliases map[string]string) string {
 		return concrete
 	}
 	return normalized // alias not mapped, pass through normalized
+}
+
+// ResolveModelAliasWithLevel resolves a model size alias to a concrete model
+// name and optional canonical thinking level (0-100). Concrete model names
+// pass through unchanged with a nil ThinkingLevel. When aliases does not map
+// a known alias, the model follows ResolveModelAlias and any declared level
+// for that alias still applies.
+func ResolveModelAliasWithLevel(model string, aliases map[string]string, levels map[string]int) ResolvedModelAlias {
+	res := ResolvedModelAlias{
+		Model: ResolveModelAlias(model, aliases),
+	}
+	if model == "" || len(levels) == 0 {
+		return res
+	}
+	normalized := NormalizeModelAlias(model)
+	if !KnownModelAliases[normalized] {
+		return res
+	}
+	if lvl, ok := levels[normalized]; ok {
+		v := lvl
+		res.ThinkingLevel = &v
+	}
+	return res
+}
+
+// ValidateModelAliasThinkingLevels checks that every key in levels is a
+// recognized size alias (KnownModelAliases) and every value is in 0..100.
+// Keys absent from aliases are allowed (they apply to the pass-through alias
+// name) and returned as warnings.
+func ValidateModelAliasThinkingLevels(levels map[string]int, aliases map[string]string) ([]string, error) {
+	if len(levels) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(levels))
+	for k := range levels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var warnings []string
+	for _, k := range keys {
+		if !KnownModelAliases[k] {
+			return nil, fmt.Errorf("model_alias_thinking_levels: unknown size alias %q (must be one of small, medium, large, extra-large)", k)
+		}
+		v := levels[k]
+		if v < 0 || v > 100 {
+			return nil, fmt.Errorf("model_alias_thinking_levels[%q]: thinking level must be between 0 and 100, got %d", k, v)
+		}
+		if _, ok := aliases[k]; !ok {
+			warnings = append(warnings, fmt.Sprintf("model_alias_thinking_levels[%q] has no corresponding entry in model_aliases", k))
+		}
+	}
+	return warnings, nil
 }
 
 func MergeScionConfig(base, override *api.ScionConfig) *api.ScionConfig {

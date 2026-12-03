@@ -472,7 +472,11 @@ type AgentAppliedConfig struct {
 	Env           map[string]string `json:"env,omitempty"`
 	Model         string            `json:"model,omitempty"`
 	ThinkingLevel *int              `json:"thinkingLevel,omitempty"`
-	Profile       string            `json:"profile,omitempty"` // Settings profile for the runtime broker
+	// ModelThinkingLevel is the thinking level the model's size alias declares
+	// (harness config model_alias_thinking_levels), recorded when the hub
+	// resolved the alias. Nil for a concrete model or an alias with no level.
+	ModelThinkingLevel *int   `json:"modelThinkingLevel,omitempty"`
+	Profile            string `json:"profile,omitempty"` // Settings profile for the runtime broker
 	// RuntimeTarget is the broker runtime target (runtime name, plus cluster
 	// context and namespace for Kubernetes) whose listing reported the agent.
 	// Recorded from heartbeats once two consecutive reports name the same
@@ -2001,19 +2005,20 @@ const HarnessConfigLayoutBlobs = TemplateLayoutBlobs
 
 // HarnessConfigData holds the harness-specific configuration details.
 type HarnessConfigData struct {
-	Harness          string                           `json:"harness,omitempty"`
-	Image            string                           `json:"image,omitempty"`
-	User             string                           `json:"user,omitempty"`
-	Model            string                           `json:"model,omitempty"`
-	Args             []string                         `json:"args,omitempty"`
-	Env              map[string]string                `json:"env,omitempty"`
-	AuthSelectedType string                           `json:"authSelectedType,omitempty"`
-	Secrets          []api.RequiredSecret             `json:"secrets,omitempty"`
-	ModelAliases     map[string]string                `json:"modelAliases,omitempty"`
-	NoAuthBehavior   string                           `json:"noAuthBehavior,omitempty"`
-	AuthMeta         *api.HarnessAuthMetadata         `json:"authMeta,omitempty"`
-	Capabilities     *api.HarnessAdvancedCapabilities `json:"capabilities,omitempty"`
-	Usage            *api.HarnessUsageCapabilities    `json:"usage,omitempty"`
+	Harness                  string                           `json:"harness,omitempty"`
+	Image                    string                           `json:"image,omitempty"`
+	User                     string                           `json:"user,omitempty"`
+	Model                    string                           `json:"model,omitempty"`
+	Args                     []string                         `json:"args,omitempty"`
+	Env                      map[string]string                `json:"env,omitempty"`
+	AuthSelectedType         string                           `json:"authSelectedType,omitempty"`
+	Secrets                  []api.RequiredSecret             `json:"secrets,omitempty"`
+	ModelAliases             map[string]string                `json:"modelAliases,omitempty"`
+	ModelAliasThinkingLevels map[string]int                   `json:"modelAliasThinkingLevels,omitempty"`
+	NoAuthBehavior           string                           `json:"noAuthBehavior,omitempty"`
+	AuthMeta                 *api.HarnessAuthMetadata         `json:"authMeta,omitempty"`
+	Capabilities             *api.HarnessAdvancedCapabilities `json:"capabilities,omitempty"`
+	Usage                    *api.HarnessUsageCapabilities    `json:"usage,omitempty"`
 }
 
 // HarnessConfigStatus constants

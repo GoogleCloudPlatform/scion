@@ -1,0 +1,9 @@
+schema_version: 1
+# Canonical 0-100 thinking level per size alias; mapped through config.yaml
+# `thinking:` like any SCION_THINKING_LEVEL. Applies only when the request sets
+# no explicit thinking level.
+levels:
+  small: 25        # -> low
+  medium: 50       # -> medium
+  large: 50        # -> medium
+  extra-large: 75  # -> high

@@ -274,6 +274,91 @@ func TestResolveModelAliasForAgent_BackfillsFromStorageWhenRecordPredatesSync(t 
 	assert.Equal(t, "stored-large-model", got, "must backfill aliases from the record's own stored config.yaml rather than the built-in codex table")
 }
 
+// TestResolveModelAliasWithLevelForAgent_PairingRule pins §3.2's pairing rule:
+// (1) A stored record that has ModelAliases without ModelAliasThinkingLevels
+//
+//	(e.g. a pre-slice-2 antigravity record with suffixed IDs) must NOT borrow
+//	built-in levels from harnesses/antigravity/model-alias-thinking-levels.yaml.
+//
+// (2) A stored record with no ModelAliases backfills BOTH maps together from
+//
+//	storage.
+//
+// (3) A record with neither falls back to the built-in paired table.
+func TestResolveModelAliasWithLevelForAgent_PairingRule(t *testing.T) {
+	t.Run("stored_aliases_without_levels_does_not_borrow_builtin_levels", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		ctx := context.Background()
+
+		hc := &store.HarnessConfig{
+			ID:          api.NewUUID(),
+			Slug:        "antigravity",
+			Name:        "antigravity",
+			Harness:     "antigravity",
+			Scope:       store.HarnessConfigScopeGlobal,
+			Status:      store.HarnessConfigStatusActive,
+			ContentHash: "legacy-hash",
+			Config: &store.HarnessConfigData{
+				Harness: "antigravity",
+				ModelAliases: map[string]string{
+					"extra-large": "gemini-4-neon-high",
+				},
+			},
+		}
+		require.NoError(t, s.CreateHarnessConfig(ctx, hc))
+
+		agent := seedCreatedAgentForHarnessTest(t, s, "agy-legacy-agent", "antigravity")
+		agent.AppliedConfig.HarnessConfigID = hc.ID
+		require.NoError(t, s.UpdateAgent(ctx, agent))
+
+		res := srv.resolveModelAliasWithLevelForAgent(ctx, agent, "xl")
+		assert.Equal(t, "gemini-4-neon-high", res.Model)
+		assert.Nil(t, res.ThinkingLevel, "must not mix stored suffixed aliases with built-in levels")
+	})
+
+	t.Run("storage_backfill_loads_paired_aliases_and_levels", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		ctx := context.Background()
+
+		dir := makeHarnessConfigDir(t, "antigravity-backfill", map[string]string{
+			"config.yaml": "harness: antigravity\n" +
+				"model_aliases:\n  extra-large: gemini-4-neon\n",
+			"model-alias-thinking-levels.yaml": "schema_version: 1\n" +
+				"levels:\n  extra-large: 80\n",
+		})
+		require.NoError(t, srv.BootstrapHarnessConfigsFromDir(ctx, dir))
+
+		hc, err := s.GetHarnessConfigBySlug(ctx, "antigravity-backfill", store.HarnessConfigScopeGlobal, "")
+		require.NoError(t, err)
+		require.NotNil(t, hc.Config)
+		require.Equal(t, 80, hc.Config.ModelAliasThinkingLevels["extra-large"], "bootstrap must stamp sidecar levels")
+
+		// Clear Config to simulate a pre-stamp row; storage still holds both files.
+		hc.Config = &store.HarnessConfigData{Harness: "antigravity"}
+		require.NoError(t, setHarnessConfigContentForTest(ctx, s, hc))
+
+		agent := seedCreatedAgentForHarnessTest(t, s, "agy-backfill-agent", "antigravity-backfill")
+		agent.AppliedConfig.HarnessConfigID = hc.ID
+		require.NoError(t, s.UpdateAgent(ctx, agent))
+
+		res := srv.resolveModelAliasWithLevelForAgent(ctx, agent, "xl")
+		assert.Equal(t, "gemini-4-neon", res.Model)
+		require.NotNil(t, res.ThinkingLevel)
+		assert.Equal(t, 80, *res.ThinkingLevel)
+	})
+
+	t.Run("builtin_fallback_returns_paired_antigravity_table", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		ctx := context.Background()
+
+		agent := seedCreatedAgentForHarnessTest(t, s, "agy-builtin-agent", "antigravity")
+		res := srv.resolveModelAliasWithLevelForAgent(ctx, agent, "xl")
+		assert.Equal(t, "gemini-4-neon", res.Model)
+		require.NotNil(t, res.ThinkingLevel)
+		assert.Equal(t, 75, *res.ThinkingLevel)
+	})
+}
+
 func TestUpdateAgent_AllowsConfigUpdateWhenStoppedAndRejectsWhenRunning(t *testing.T) {
 	t.Run("stopped agent allows config model update", func(t *testing.T) {
 		srv, s := testServer(t)

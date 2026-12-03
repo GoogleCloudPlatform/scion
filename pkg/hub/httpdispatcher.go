@@ -5670,11 +5670,35 @@ func injectModelEnv(env map[string]string, cfg *store.AgentAppliedConfig) {
 	}
 }
 
+// effectiveThinkingLevel applies P2 precedence (ptone/scion#10674):
+// explicit request thinking level > alias thinking level > project/template/hub
+// default thinking level.
+func effectiveThinkingLevel(ac *store.AgentAppliedConfig) *int {
+	if ac == nil {
+		return nil
+	}
+	if ac.ModelThinkingLevel == nil || thinkingLevelExplicit(ac) {
+		return ac.ThinkingLevel
+	}
+	return ac.ModelThinkingLevel
+}
+
+// thinkingLevelExplicit reports whether the requester explicitly set a thinking
+// level. CreateInputs.ThinkingLevel is the record of explicit input (set from
+// the request at create, updated by PATCH and reincarnate patches). A legacy
+// agent with no CreateInputs treats any stored level as explicit.
+func thinkingLevelExplicit(ac *store.AgentAppliedConfig) bool {
+	if ac.CreateInputs == nil {
+		return ac.ThinkingLevel != nil
+	}
+	return ac.CreateInputs.ThinkingLevel != nil
+}
+
 // injectThinkingLevelEnv sets SCION_THINKING_LEVEL in env from the agent's
-// applied config, if a thinking level is configured and the key is not already
-// present in env. Mirrors the SCION_MODEL injector above and must be called
-// from exactly the same dispatch sites — a site that injects one and not the
-// other reproduces the annotation-drop bug on that path only, silently.
+// applied config, if an effective thinking level is configured and the key is
+// not already present in env. Mirrors the SCION_MODEL injector above and must
+// be called from exactly the same dispatch sites — a site that injects one and
+// not the other reproduces the annotation-drop bug on that path only, silently.
 // env must be non-nil.
 //
 // The env var is the terminal hop for thinking level: pkg/agent/run.go reads
@@ -5682,11 +5706,12 @@ func injectModelEnv(env map[string]string, cfg *store.AgentAppliedConfig) {
 // hub-supplied value wins and this fix works against already-deployed brokers
 // without a wire-field change.
 func injectThinkingLevelEnv(env map[string]string, cfg *store.AgentAppliedConfig) {
-	if cfg == nil || cfg.ThinkingLevel == nil {
+	level := effectiveThinkingLevel(cfg)
+	if level == nil {
 		return
 	}
 	if _, ok := env["SCION_THINKING_LEVEL"]; !ok {
-		env["SCION_THINKING_LEVEL"] = strconv.Itoa(*cfg.ThinkingLevel)
+		env["SCION_THINKING_LEVEL"] = strconv.Itoa(*level)
 	}
 }
 
