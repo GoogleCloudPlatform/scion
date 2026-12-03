@@ -182,7 +182,8 @@ export class ScionGithubEventAutomations extends LitElement {
       .event-group-header {
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: flex-start;
+        flex-wrap: wrap;
         gap: 0.5rem;
       }
 
