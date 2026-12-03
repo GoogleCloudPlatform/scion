@@ -324,6 +324,11 @@ type UsageEvent struct {
 	CostSource         *string `json:"costSource,omitempty"`
 	CostUnpricedReason *string `json:"costUnpricedReason,omitempty"`
 	PricingRevision    *int64  `json:"pricingRevision,omitempty"`
+
+	// CostPricingMalformed carries the ingest pricing classifier's malformed
+	// signal into rollup aggregation without persisting a separate column or
+	// matching reason strings in the store.
+	CostPricingMalformed bool `json:"-"`
 }
 
 // UsageRollupDaily is one row in usage_rollups_daily. BillingUserID uses ""

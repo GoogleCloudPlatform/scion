@@ -812,6 +812,7 @@ func TestUsageCLI_CostColumnRendering(t *testing.T) {
 	assert.Contains(t, out, "$1.25")
 	assert.Contains(t, out, usageUnknownCell)
 	assert.Contains(t, out, "* partial: estimated cost reflects priced events only")
+	assert.Contains(t, out, "— cost unavailable: one or more events in this bucket were unpriced or unmetered")
 
 	// 3. Agent usage table with COST (est.) column.
 	var agBuf bytes.Buffer

@@ -373,8 +373,8 @@ func writeScopedUsageTable(out io.Writer, resp *hubclient.UsageSummaryResponse) 
 		}
 	}
 
-	var hasPartial, hasCostPartial, hasSaturated bool
-	writeUsageTotalsTable(out, resp.Calls, resp.ErrorCalls, resp.Tokens, resp.UsageCostSummary, hasCost, &hasPartial, &hasCostPartial, &hasSaturated)
+	var hasPartial, hasCostPartial, hasCostUnpriced, hasSaturated bool
+	writeUsageTotalsTable(out, resp.Calls, resp.ErrorCalls, resp.Tokens, resp.UsageCostSummary, hasCost, &hasPartial, &hasCostPartial, &hasCostUnpriced, &hasSaturated)
 
 	if len(resp.Groups) > 0 {
 		_, _ = fmt.Fprintln(out)
@@ -402,14 +402,14 @@ func writeScopedUsageTable(out io.Writer, resp *hubclient.UsageSummaryResponse) 
 				tcells.input, tcells.output, tcells.cacheRead, tcells.cacheWrite, tcells.reasoning, tcells.summable,
 			)
 			if hasCost {
-				cells = append(cells, formatCostCell(g.UsageCostSummary, &hasCostPartial))
+				cells = append(cells, formatCostCell(g.UsageCostSummary, &hasCostPartial, &hasCostUnpriced))
 			}
 			_, _ = fmt.Fprintln(gtw, strings.Join(cells, "\t"))
 		}
 		_ = gtw.Flush()
 	}
 
-	writeUsageFootnotes(out, hasPartial, hasCostPartial, hasSaturated, resp.Truncated)
+	writeUsageFootnotes(out, hasPartial, hasCostPartial, hasCostUnpriced, hasSaturated, resp.Truncated)
 }
 
 func writeUsageTotalsTable(
@@ -418,7 +418,7 @@ func writeUsageTotalsTable(
 	tokens hubclient.UsageTokens,
 	cost *hubclient.UsageCostSummary,
 	hasCost bool,
-	hasPartial, hasCostPartial, hasSaturated *bool,
+	hasPartial, hasCostPartial, hasCostUnpriced, hasSaturated *bool,
 ) {
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	headers := []string{"CALLS", "ERRORS", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE", "REASONING", "SUMMABLE"}
@@ -430,7 +430,7 @@ func writeUsageTotalsTable(
 	}
 	if hasCost {
 		headers = append(headers, "COST (est.)")
-		cells = append(cells, formatCostCell(cost, hasCostPartial))
+		cells = append(cells, formatCostCell(cost, hasCostPartial, hasCostUnpriced))
 	}
 	_, _ = fmt.Fprintln(tw, strings.Join(headers, "\t"))
 	_, _ = fmt.Fprintln(tw, strings.Join(cells, "\t"))
@@ -460,8 +460,8 @@ func writeAgentUsageTable(out io.Writer, resp *hubclient.AgentUsageResponse) {
 		}
 	}
 
-	var hasPartial, hasCostPartial, hasSaturated bool
-	writeUsageTotalsTable(out, resp.Calls, resp.ErrorCalls, resp.Tokens, resp.UsageCostSummary, hasCost, &hasPartial, &hasCostPartial, &hasSaturated)
+	var hasPartial, hasCostPartial, hasCostUnpriced, hasSaturated bool
+	writeUsageTotalsTable(out, resp.Calls, resp.ErrorCalls, resp.Tokens, resp.UsageCostSummary, hasCost, &hasPartial, &hasCostPartial, &hasCostUnpriced, &hasSaturated)
 
 	if len(resp.ByModel) > 0 {
 		_, _ = fmt.Fprintln(out)
@@ -489,14 +489,14 @@ func writeAgentUsageTable(out io.Writer, resp *hubclient.AgentUsageResponse) {
 				tcells.input, tcells.output, tcells.cacheRead, tcells.cacheWrite, tcells.reasoning, tcells.summable,
 			}
 			if hasCost {
-				cells = append(cells, formatCostCell(m.UsageCostSummary, &hasCostPartial))
+				cells = append(cells, formatCostCell(m.UsageCostSummary, &hasCostPartial, &hasCostUnpriced))
 			}
 			_, _ = fmt.Fprintln(mtw, strings.Join(cells, "\t"))
 		}
 		_ = mtw.Flush()
 	}
 
-	writeUsageFootnotes(out, hasPartial, hasCostPartial, hasSaturated, false)
+	writeUsageFootnotes(out, hasPartial, hasCostPartial, hasCostUnpriced, hasSaturated, false)
 }
 
 func formatUsageWindow(w hubclient.UsageWindow) string {
@@ -650,7 +650,7 @@ func formatOptionalDim(p *string) string {
 	return *p
 }
 
-func formatCostCell(cost *hubclient.UsageCostSummary, hasCostPartial *bool) string {
+func formatCostCell(cost *hubclient.UsageCostSummary, hasCostPartial, hasCostUnpriced *bool) string {
 	if cost == nil {
 		return usageUnknownCell
 	}
@@ -661,6 +661,7 @@ func formatCostCell(cost *hubclient.UsageCostSummary, hasCostPartial *bool) stri
 		*hasCostPartial = true
 		return formatUSDMicros(cost.CostPricedSubtotalUSDMicros) + "*"
 	}
+	*hasCostUnpriced = true
 	return usageUnknownCell
 }
 
@@ -727,8 +728,8 @@ func formatCommaUint(n uint64) string {
 	return b.String()
 }
 
-func writeUsageFootnotes(out io.Writer, hasPartial, hasCostPartial, hasSaturated, truncated bool) {
-	if !hasPartial && !hasCostPartial && !hasSaturated && !truncated {
+func writeUsageFootnotes(out io.Writer, hasPartial, hasCostPartial, hasCostUnpriced, hasSaturated, truncated bool) {
+	if !hasPartial && !hasCostPartial && !hasCostUnpriced && !hasSaturated && !truncated {
 		return
 	}
 	_, _ = fmt.Fprintln(out)
@@ -739,6 +740,9 @@ func writeUsageFootnotes(out io.Writer, hasPartial, hasCostPartial, hasSaturated
 		_, _ = fmt.Fprintln(out, "* partial: some events in this bucket had unknown token counts")
 	case hasCostPartial:
 		_, _ = fmt.Fprintln(out, "* partial: estimated cost reflects priced events only; some events were unpriced or unmetered")
+	}
+	if hasCostUnpriced {
+		_, _ = fmt.Fprintln(out, "— cost unavailable: one or more events in this bucket were unpriced or unmetered")
 	}
 	if hasSaturated {
 		_, _ = fmt.Fprintln(out, "+ saturated: value reached the int64 saturation ceiling")

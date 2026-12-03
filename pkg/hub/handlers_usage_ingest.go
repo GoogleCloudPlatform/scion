@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -802,42 +803,51 @@ func copyUsageInt64Ptr(v *int64) *int64 {
 	return &cp
 }
 
+// eventCostClassification is the single pure output of classifyEventCost for
+// one Track 1 usage event at ingest.
+type eventCostClassification struct {
+	Metered        bool
+	CostSource     string
+	CostUSDNanos   *int64
+	UnpricedReason string
+	UnpricedTokens int64
+	Malformed      bool
+}
+
 // priceUsageBatch resolves the Hub's pricing provider once for the entire
-// ingest batch and prices each validated event prospectively at ev.EventTS.
+// ingest batch and classifies each validated event through classifyEventCost.
 // When provider is nil, events are left unmetered (nil CostSource).
 // When the provider has never loaded a resolver (ErrPricingUnavailable),
-// PricingRevision is left nil so it is not mistaken for revision 0, and every
-// event is recorded as unpriced with reason "pricing_unavailable".
+// PricingRevision is left nil so it is not mistaken for revision 0.
 func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, events []*store.UsageEvent) {
 	if provider == nil || len(events) == 0 {
 		return
 	}
 	res, rev, err := provider.Current(ctx)
 	var revPtr *int64
-	if !errors.Is(err, hubpricing.ErrPricingUnavailable) {
+	if err == nil || errors.Is(err, hubpricing.ErrConfigInvalid) {
 		r := rev
 		revPtr = &r
 	}
-	if err != nil || res == nil {
-		reason := hubpricing.UnpricedReasonConfigInvalid
-		if errors.Is(err, hubpricing.ErrPricingUnavailable) {
-			reason = hubpricing.UnpricedReasonUnavailable
-		}
-		for _, ev := range events {
-			if ev == nil {
-				continue
-			}
-			src := string(pricing.CostSourceUnpriced)
-			r := reason
-			ev.CostUSDNanos = nil
-			ev.CostSource = &src
-			ev.CostUnpricedReason = &r
-			ev.PricingRevision = copyUsageInt64Ptr(revPtr)
-		}
-		return
-	}
 	for _, ev := range events {
-		priceUsageEventWithResolver(res, revPtr, ev)
+		if ev == nil {
+			continue
+		}
+		c := classifyEventCost(ev, res, err)
+		if !c.Metered {
+			continue
+		}
+		src := c.CostSource
+		ev.CostSource = &src
+		ev.CostUSDNanos = c.CostUSDNanos
+		if c.UnpricedReason != "" {
+			r := c.UnpricedReason
+			ev.CostUnpricedReason = &r
+		} else {
+			ev.CostUnpricedReason = nil
+		}
+		ev.PricingRevision = copyUsageInt64Ptr(revPtr)
+		ev.CostPricingMalformed = c.Malformed
 	}
 }
 
@@ -852,21 +862,58 @@ func isUnmeasuredTokenStatus(tokenStatus string) bool {
 	}
 }
 
-func priceUsageEventWithResolver(res *pricing.Resolver, revPtr *int64, ev *store.UsageEvent) {
-	if res == nil || ev == nil {
-		return
+func sumUsageEventNonNegativeTokens(ev *store.UsageEvent) (int64, bool) {
+	var sum int64
+	var overflow bool
+	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite} {
+		if p == nil || *p <= 0 {
+			continue
+		}
+		if *p > math.MaxInt64-sum {
+			sum = math.MaxInt64
+			overflow = true
+		} else {
+			sum += *p
+		}
 	}
-	ev.PricingRevision = copyUsageInt64Ptr(revPtr)
+	return sum, overflow
+}
+
+// classifyEventCost is the single pure classification choke point for Track 1
+// ingest pricing. It applies the unmeasured-token rule before any resolver
+// branch, maps resolver/provider errors explicitly, and forwards
+// PricedUsage.Malformed so downstream rollup aggregation never matches reason
+// strings.
+func classifyEventCost(ev *store.UsageEvent, res *pricing.Resolver, resolveErr error) eventCostClassification {
+	if ev == nil {
+		return eventCostClassification{}
+	}
+	summable, overflow := sumUsageEventNonNegativeTokens(ev)
 
 	// Calls with unmeasured or malformed token counts must never price as a
-	// confident catalog $0 estimate.
+	// confident $0 estimate, regardless of whether a resolver is available.
 	if ev.Calls > 0 && isUnmeasuredTokenStatus(ev.TokenStatus) {
-		src := string(pricing.CostSourceUnpriced)
-		reason := "unmeasured_tokens"
-		ev.CostUSDNanos = nil
-		ev.CostSource = &src
-		ev.CostUnpricedReason = &reason
-		return
+		return eventCostClassification{
+			Metered:        true,
+			CostSource:     string(pricing.CostSourceUnpriced),
+			UnpricedReason: "unmeasured_tokens",
+			UnpricedTokens: summable,
+			Malformed:      true,
+		}
+	}
+
+	if resolveErr != nil || res == nil {
+		reason := hubpricing.UnpricedReasonUnavailable
+		if errors.Is(resolveErr, hubpricing.ErrConfigInvalid) {
+			reason = hubpricing.UnpricedReasonConfigInvalid
+		}
+		return eventCostClassification{
+			Metered:        true,
+			CostSource:     string(pricing.CostSourceUnpriced),
+			UnpricedReason: reason,
+			UnpricedTokens: summable,
+			Malformed:      overflow || ev.Calls != 0,
+		}
 	}
 
 	var reportedCurrency string
@@ -892,27 +939,28 @@ func priceUsageEventWithResolver(res *pricing.Resolver, revPtr *int64, ev *store
 	if priced.CostSource != pricing.CostSourceUnpriced && priced.TotalCostUSD != nil {
 		nanos, ok := pricing.RatToNanos(priced.TotalCostUSD)
 		if ok {
-			src := string(priced.CostSource)
-			ev.CostUSDNanos = &nanos
-			ev.CostSource = &src
-			ev.CostUnpricedReason = nil
-			return
+			return eventCostClassification{
+				Metered:      true,
+				CostSource:   string(priced.CostSource),
+				CostUSDNanos: &nanos,
+			}
 		}
 		// Per-event conversion exceeding int64 is treated as malformed
 		// (unpriced, reason cost_overflow).
-		src := string(pricing.CostSourceUnpriced)
-		reason := "cost_overflow"
-		ev.CostUSDNanos = nil
-		ev.CostSource = &src
-		ev.CostUnpricedReason = &reason
-		return
+		return eventCostClassification{
+			Metered:        true,
+			CostSource:     string(pricing.CostSourceUnpriced),
+			UnpricedReason: "cost_overflow",
+			UnpricedTokens: summable,
+			Malformed:      true,
+		}
 	}
 
-	src := string(pricing.CostSourceUnpriced)
-	ev.CostUSDNanos = nil
-	ev.CostSource = &src
-	if priced.UnpricedReason != "" {
-		reason := priced.UnpricedReason
-		ev.CostUnpricedReason = &reason
+	return eventCostClassification{
+		Metered:        true,
+		CostSource:     string(pricing.CostSourceUnpriced),
+		UnpricedReason: priced.UnpricedReason,
+		UnpricedTokens: priced.UnpricedTokens,
+		Malformed:      priced.Malformed,
 	}
 }

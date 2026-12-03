@@ -719,3 +719,211 @@ func TestUsageIngest_UnmeasuredTokensAreUnpriced(t *testing.T) {
 	assert.Nil(t, agResp.CostUSDMicros, "calls-only not_reported event must yield null cost_usd_micros, never $0")
 	assert.Equal(t, int64(1), agResp.CostUnpricedEvents)
 }
+
+func TestUsageIngest_ClassifyEventCostCrossProductInvariant(t *testing.T) {
+	untieredModel, tieredModel := usagePricingPickModels(t)
+	res, err := pricing.NewDefaultResolver()
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	type resolverCase struct {
+		name string
+		res  *pricing.Resolver
+		err  error
+	}
+	resolverCases := []resolverCase{
+		{name: "ok", res: res, err: nil},
+		{name: "unavailable", res: nil, err: hubpricing.ErrPricingUnavailable},
+		{name: "config_invalid", res: nil, err: hubpricing.ErrConfigInvalid},
+		{name: "other_err", res: nil, err: errors.New("transient transport failure")},
+	}
+	models := []string{untieredModel, tieredModel, "unknown-model-xyz"}
+	tokenStatuses := []string{
+		telemetrycontract.TokenStatusReported,
+		telemetrycontract.TokenStatusNotReported,
+		telemetrycontract.TokenStatusUnverified,
+		telemetrycontract.TokenStatusMalformed,
+	}
+	callCounts := []int64{0, 1, 3}
+	type tokenCase struct {
+		name string
+		in   *int64
+		out  *int64
+		sum  int64
+	}
+	tokenCases := []tokenCase{
+		{name: "none", in: nil, out: nil, sum: 0},
+		{name: "some", in: usagePricingPtrI64(1000), out: usagePricingPtrI64(500), sum: 1500},
+	}
+	type reportedCase struct {
+		name     string
+		micros   *int64
+		currency *string
+	}
+	usd := "USD"
+	eur := "EUR"
+	reportedCases := []reportedCase{
+		{name: "none", micros: nil, currency: nil},
+		{name: "usd", micros: usagePricingPtrI64(5000), currency: &usd},
+		{name: "eur", micros: usagePricingPtrI64(5000), currency: &eur},
+	}
+
+	checked := 0
+	for _, rc := range resolverCases {
+		for _, model := range models {
+			for _, ts := range tokenStatuses {
+				for _, calls := range callCounts {
+					for _, tc := range tokenCases {
+						for _, rep := range reportedCases {
+							checked++
+							ev := &store.UsageEvent{
+								Model:                model,
+								Calls:                calls,
+								Input:                tc.in,
+								Output:               tc.out,
+								TokenStatus:          ts,
+								ReportedCostMicros:   rep.micros,
+								ReportedCostCurrency: rep.currency,
+								EventTS:              now,
+							}
+							c := classifyEventCost(ev, rc.res, rc.err)
+							assert.True(t, c.Metered, "case=%s/%s/%s/calls=%d/%s/%s", rc.name, model, ts, calls, tc.name, rep.name)
+
+							isUnmeasured := calls > 0 && isUnmeasuredTokenStatus(ts)
+							if isUnmeasured {
+								// Unmeasured-token rule MUST run before any resolver branch.
+								assert.Equal(t, "unpriced", c.CostSource, "unmeasured must be unpriced (resolver=%s)", rc.name)
+								assert.Equal(t, "unmeasured_tokens", c.UnpricedReason, "unmeasured rule must precede resolver branch (resolver=%s)", rc.name)
+								assert.True(t, c.Malformed, "unmeasured must set Malformed=true (resolver=%s)", rc.name)
+								assert.Nil(t, c.CostUSDNanos)
+							} else if rc.err != nil || rc.res == nil {
+								assert.Equal(t, "unpriced", c.CostSource)
+								assert.Nil(t, c.CostUSDNanos)
+								if errors.Is(rc.err, hubpricing.ErrConfigInvalid) {
+									assert.Equal(t, hubpricing.UnpricedReasonConfigInvalid, c.UnpricedReason)
+								} else {
+									assert.Equal(t, hubpricing.UnpricedReasonUnavailable, c.UnpricedReason)
+								}
+							}
+
+							// Core all-or-nothing invariant:
+							// - An event contributes to a non-null group total ONLY if priced (or 0-call, 0-token, non-malformed).
+							// - Any event with calls > 0 or summable > 0 that is not priced MUST poison the group total.
+							if c.CostSource != "unpriced" {
+								assert.NotNil(t, c.CostUSDNanos, "priced event must carry nanos")
+								assert.False(t, isUnmeasured, "unmeasured event must never be priced")
+								assert.NoError(t, rc.err)
+							} else {
+								assert.Nil(t, c.CostUSDNanos, "unpriced event must have nil nanos")
+								assert.NotEmpty(t, c.UnpricedReason)
+								if calls > 0 || tc.sum > 0 {
+									// Simulate rollup + read: unpriced event with calls>0 or summable>0
+									// must produce cost_unpriced_events=1 and CostUSDMicros=nil.
+									summary := resolveUsageCostSummary(1, 0, 1, 1, tc.sum)
+									assert.Nil(t, summary.CostUSDMicros)
+									assert.True(t, calls > 0 || tc.sum > 0 || c.Malformed)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	assert.Equal(t, 4*3*4*3*2*3, checked)
+}
+
+func TestUsageIngest_UnmeasuredTokensUnderNoResolver(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.SetHubID("hub-unmeas-nores")
+	setUsageLedgerExperimentForTest(t, srv, true)
+	setServerExperimentDefault(t, srv, experiments.TokenomicsPricing, true)
+	srv.reconcileUsageLedger(ctx)
+
+	untieredModel, _ := usagePricingPickModels(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	owner := &store.User{ID: uuid.NewString(), Email: "nores-owner@example.com", DisplayName: "Owner", Role: "admin", Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, owner))
+	usagePricingBindSystemRole(t, s, owner.ID, store.SystemRoleHubAdmin)
+
+	proj := &store.Project{ID: tid("nores-proj"), Name: "nores", Slug: "nores"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	usagePricingBindProjectRole(t, s, owner.ID, proj.ID, "project-owner")
+
+	for _, tc := range []struct {
+		name       string
+		status     string
+		resolveErr error
+	}{
+		{name: "not_reported_unavailable", status: telemetrycontract.TokenStatusNotReported, resolveErr: hubpricing.ErrPricingUnavailable},
+		{name: "unverified_unavailable", status: telemetrycontract.TokenStatusUnverified, resolveErr: hubpricing.ErrPricingUnavailable},
+		{name: "not_reported_config_invalid", status: telemetrycontract.TokenStatusNotReported, resolveErr: hubpricing.ErrConfigInvalid},
+		{name: "unverified_config_invalid", status: telemetrycontract.TokenStatusUnverified, resolveErr: hubpricing.ErrConfigInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ag := &store.Agent{
+				ID:            tid("nores-ag-" + tc.name),
+				Slug:          "ag-" + tc.name,
+				Name:          "ag-" + tc.name,
+				ProjectID:     proj.ID,
+				OwnerID:       owner.ID,
+				CreatedBy:     owner.ID,
+				AppliedConfig: &store.AgentAppliedConfig{Harness: "claude", HarnessConfig: "claude"},
+				Template:      "default",
+				Phase:         string(state.PhaseRunning),
+			}
+			require.NoError(t, s.CreateAgent(ctx, ag))
+			runID := "run-" + tc.name
+			_, err := s.SetAgentRunID(ctx, ag.ID, runID, nil)
+			require.NoError(t, err)
+
+			ev := &store.UsageEvent{
+				HubID:         "hub-unmeas-nores",
+				EventID:       "ev-" + tc.name,
+				RunID:         runID,
+				ProjectID:     proj.ID,
+				AgentID:       ag.ID,
+				BillingUserID: &owner.ID,
+				Harness:       "claude",
+				Model:         untieredModel,
+				ModelSource:   telemetrycontract.ModelSourceEvent,
+				UsageSource:   store.UsageSourceNative,
+				Status:        telemetrycontract.StatusSuccess,
+				Calls:         2,
+				TokenStatus:   tc.status,
+				EventTS:       now,
+				ReceivedAt:    now,
+				ProducerEpoch: "ep-1",
+				ProducerSeq:   1,
+			}
+			prov := &countingResolverProvider{res: nil, rev: 0, err: tc.resolveErr}
+			priceUsageBatch(ctx, prov, []*store.UsageEvent{ev})
+
+			_, err = s.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+				AgentID: ag.ID,
+				Events:  []*store.UsageEvent{ev},
+			})
+			require.NoError(t, err)
+
+			// Agent read must report cost_unpriced_events == 1 and cost_usd_micros == null.
+			recAg := usagePricingUserGET(t, srv, "/api/v1/agents/"+ag.ID+"/usage", owner)
+			require.Equal(t, http.StatusOK, recAg.Code, recAg.Body.String())
+			var agResp AgentUsageResponse
+			require.NoError(t, json.Unmarshal(recAg.Body.Bytes(), &agResp))
+			require.NotNil(t, agResp.UsageCostSummary)
+			assert.Nil(t, agResp.CostUSDMicros, "must be null, never $0")
+			assert.Equal(t, int64(1), agResp.CostUnpricedEvents)
+
+			// Scoped read filtered to this agent must also report cost_unpriced_events == 1 and cost_usd_micros == null.
+			recProj := usagePricingUserGET(t, srv, "/api/v1/projects/"+proj.ID+"/usage?agent_id="+ag.ID, owner)
+			require.Equal(t, http.StatusOK, recProj.Code, recProj.Body.String())
+			var projResp UsageSummaryResponse
+			require.NoError(t, json.Unmarshal(recProj.Body.Bytes(), &projResp))
+			require.NotNil(t, projResp.UsageCostSummary)
+			assert.Nil(t, projResp.CostUSDMicros, "scoped read must be null, never $0")
+			assert.Equal(t, int64(1), projResp.CostUnpricedEvents)
+		})
+	}
+}

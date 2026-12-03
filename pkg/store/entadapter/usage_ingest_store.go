@@ -822,8 +822,13 @@ func usageEventSummableTokens(ev *store.UsageEvent) (int64, bool) {
 	return sum, overflow
 }
 
-func isUsageEventPricingMalformed(ev *store.UsageEvent, summableOverflow bool) bool {
-	if summableOverflow || ev.Calls < 0 {
+// usageEventCountsAsUnpriced reports whether an unpriced event must increment
+// cost_unpriced_events (poisoning the group's all-or-nothing cost_usd_micros).
+// Any unpriced event with calls != 0, summable > 0, token overflow, malformed
+// token fields, or CostPricingMalformed set by the ingest pricing classifier
+// counts as unpriced (no reason-string matching).
+func usageEventCountsAsUnpriced(ev *store.UsageEvent, summable int64, summableOverflow bool) bool {
+	if summable > 0 || summableOverflow || ev.Calls != 0 || ev.CostPricingMalformed {
 		return true
 	}
 	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite, ev.CacheWrite1h} {
@@ -836,12 +841,6 @@ func isUsageEventPricingMalformed(ev *store.UsageEvent, summableOverflow bool) b
 	}
 	if ev.TokenStatus == telemetrycontract.TokenStatusMalformed || len(ev.MalformedFields) > 0 {
 		return true
-	}
-	if ev.CostUnpricedReason != nil {
-		switch *ev.CostUnpricedReason {
-		case "cost_overflow", "negative_calls", "negative_tokens", "token_count_overflow", "inconsistent_cache_write", "unmeasured_tokens":
-			return true
-		}
 	}
 	return false
 }
@@ -912,7 +911,7 @@ func upsertRollupsTx(ctx context.Context, drv dialect.Driver, dialectName, table
 				agg.costPricedEvents = saturatingAddInt64(agg.costPricedEvents, 1)
 			} else {
 				summable, overflow := usageEventSummableTokens(ev)
-				if summable > 0 || isUsageEventPricingMalformed(ev, overflow) {
+				if usageEventCountsAsUnpriced(ev, summable, overflow) {
 					agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, 1)
 					if summable > 0 {
 						agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, summable)

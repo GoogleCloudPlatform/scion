@@ -104,20 +104,23 @@ func TestUsageIngest_PricingColumnsAndRollupSums(t *testing.T) {
 	ev3.CostUnpricedReason = strPtr("model_not_found")
 	ev3.PricingRevision = i64Ptr(4)
 
-	// 4. Unpriced zero-token event (valid 0-token unpriced must NOT increment cost_unpriced_events).
+	// 4. Unpriced zero-call zero-token event (valid 0-call, 0-token unpriced must NOT increment cost_unpriced_events).
 	ev4 := mkEvent("ev-unpriced-zero", "unknown-custom-model", now.Add(16*time.Minute))
+	ev4.Calls = 0
 	ev4.Input = i64Ptr(0)
 	ev4.Output = i64Ptr(0)
 	ev4.CostSource = strPtr("unpriced")
 	ev4.CostUnpricedReason = strPtr("model_not_found")
 	ev4.PricingRevision = i64Ptr(4)
 
-	// 5. Malformed unpriced event (cost_overflow with 0 tokens still increments cost_unpriced_events).
+	// 5. Malformed unpriced event (CostPricingMalformed set by classifier with 0 calls/tokens still increments cost_unpriced_events).
 	ev5 := mkEvent("ev-malformed-overflow", "overflow-model", now.Add(17*time.Minute))
+	ev5.Calls = 0
 	ev5.Input = i64Ptr(0)
 	ev5.Output = i64Ptr(0)
 	ev5.CostSource = strPtr("unpriced")
 	ev5.CostUnpricedReason = strPtr("cost_overflow")
+	ev5.CostPricingMalformed = true
 	ev5.PricingRevision = i64Ptr(4)
 
 	// 6. Unmetered event (ingested while pricing was off => nil CostSource).
@@ -285,4 +288,85 @@ func TestUsageIngest_PricingColumnsAndRollupSums(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), preMigQ.Totals.Events)
 	assert.Equal(t, int64(0), preMigQ.Totals.CostMeteredEvents)
+}
+
+func TestUsageIngest_NoResolverUnmeasuredCallsRollUpAsUnpriced(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	now := time.Now().UTC().Truncate(time.Hour)
+	projectID := uuid.NewString()
+	agentID := uuid.NewString()
+	userID := uuid.NewString()
+	runID := "run-no-resolver-unmeas-1"
+	hubID := "hub-no-resolver-unmeas"
+
+	_, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		HubID:         hubID,
+		ProjectID:     projectID,
+		AgentID:       agentID,
+		BillingUserID: &userID,
+		Harness:       "claude",
+	})
+	require.NoError(t, err)
+
+	mkCallsOnly := func(eventID, reason string, seq int64) *store.UsageEvent {
+		return &store.UsageEvent{
+			HubID:              hubID,
+			EventID:            eventID,
+			RunID:              runID,
+			ProjectID:          projectID,
+			AgentID:            agentID,
+			BillingUserID:      &userID,
+			Harness:            "claude",
+			Model:              "claude-sonnet-4-6",
+			ModelSource:        telemetrycontract.ModelSourceEvent,
+			UsageSource:        store.UsageSourceNative,
+			Status:             telemetrycontract.StatusSuccess,
+			Calls:              3,
+			TokenStatus:        telemetrycontract.TokenStatusNotReported,
+			EventTS:            now.Add(time.Duration(seq) * time.Minute),
+			ReceivedAt:         now.Add(time.Duration(seq) * time.Minute),
+			ProducerEpoch:      "ep-1",
+			ProducerSeq:        seq,
+			CostSource:         strPtr("unpriced"),
+			CostUnpricedReason: strPtr(reason),
+		}
+	}
+
+	ev1 := mkCallsOnly("ev-unavail-1", "pricing_unavailable", 1)
+	ev2 := mkCallsOnly("ev-invalid-1", "pricing_config_invalid", 2)
+
+	res, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		Events:  []*store.UsageEvent{ev1, ev2},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.Accepted)
+
+	dailyRows, err := cs.ListUsageRollupsDailyByAgent(ctx, agentID, now, now)
+	require.NoError(t, err)
+	require.Len(t, dailyRows, 1)
+	assert.Equal(t, int64(2), dailyRows[0].Events)
+	assert.Equal(t, int64(2), dailyRows[0].CostMeteredEvents)
+	assert.Equal(t, int64(2), dailyRows[0].CostUnpricedEvents, "unpriced calls-only events must increment cost_unpriced_events")
+	assert.Equal(t, int64(0), dailyRows[0].CostUSDNanos)
+
+	for _, gran := range []string{store.UsageGranularityDay, store.UsageGranularityHour} {
+		qRes, err := cs.QueryUsageRollups(ctx, store.UsageRollupQuery{
+			Granularity: gran,
+			ProjectID:   projectID,
+			AgentID:     agentID,
+			Since:       now.Add(-time.Hour),
+			Until:       now.Add(time.Hour),
+		})
+		require.NoError(t, err, "granularity=%s", gran)
+		assert.Equal(t, int64(2), qRes.Totals.Events, "granularity=%s", gran)
+		assert.Equal(t, int64(2), qRes.Totals.CostMeteredEvents, "granularity=%s", gran)
+		assert.Equal(t, int64(2), qRes.Totals.CostUnpricedEvents, "granularity=%s", gran)
+		assert.Equal(t, int64(0), qRes.Totals.CostUSDNanos, "granularity=%s", gran)
+	}
 }
