@@ -183,6 +183,10 @@ describe('scion-admin-github-routing', () => {
 
     // Filter by installation 9001
     const filterSelect = query(element, '[data-installation-filter]')!;
+    expect(filterSelect.hasAttribute('hoist')).toBe(true);
+    for (const select of queryAll(element, '[data-routing-select]')) {
+      expect(select.hasAttribute('hoist')).toBe(true);
+    }
     setSelectValue(filterSelect, '9001');
     await element.updateComplete;
     expect(queryAll(element, '[data-routing-row]')).toHaveLength(1);
