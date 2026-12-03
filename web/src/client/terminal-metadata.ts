@@ -258,6 +258,7 @@ export class TerminalMetadata {
       if (data.phase !== undefined) patch.phase = data.phase;
       if (data.activity !== undefined) patch.activity = data.activity;
       if (data.suspendReason !== undefined) patch.suspendReason = data.suspendReason;
+      if (data.lastActivityEvent !== undefined) patch.lastActivityEvent = data.lastActivityEvent;
     } else return;
     entry.patch = { ...entry.patch, ...patch };
     if (entry.value.agent)
