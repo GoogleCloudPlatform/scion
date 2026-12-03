@@ -68,6 +68,7 @@ type HookStore struct {
 	OnDeactivateAgentServiceAccountAssigns       func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
 	OnDeactivateDelegationEdgesForDelegate       func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
 	OnDeleteAgent                                func(ctx context.Context, id string) error
+	OnDeleteHubSetting                           func(ctx context.Context, section string) error
 	OnDeleteJiraServiceAccount                   func(ctx context.Context, id string) error
 	OnDeleteUser                                 func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus               func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
@@ -988,6 +989,13 @@ func (h *HookStore) UpsertHubSetting(ctx context.Context, section string, value 
 		return h.OnUpsertHubSetting(ctx, section, value, updatedBy, expectedRevision, origin)
 	}
 	return h.Store.UpsertHubSetting(ctx, section, value, updatedBy, expectedRevision, origin)
+}
+
+func (h *HookStore) DeleteHubSetting(ctx context.Context, section string) error {
+	if h.OnDeleteHubSetting != nil && h.Fault.Active() {
+		return h.OnDeleteHubSetting(ctx, section)
+	}
+	return h.Store.DeleteHubSetting(ctx, section)
 }
 
 func (h *HookStore) CreateJiraServiceAccount(ctx context.Context, sa *store.JiraServiceAccount) error {

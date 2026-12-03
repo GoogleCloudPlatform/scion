@@ -119,10 +119,11 @@ func readRollbackMarker(installRoot string) (*RollbackMarker, error) {
 }
 
 // newRollbackMarker returns the rollback marker when there is one the hub
-// has not seen yet (nil otherwise). A missing, unreadable or malformed
-// marker is nil, with a warning for the latter two: it must never block
-// boot reconciliation.
-func (s *Server) newRollbackMarker(ctx context.Context) *RollbackMarker {
+// has not seen yet, or when it was already recorded for pendingRunID (so a
+// retried startup reconciliation after a partial failure remains idempotent).
+// A missing, unreadable or malformed marker is nil, with a warning for the
+// latter two: it must never block boot reconciliation.
+func (s *Server) newRollbackMarker(ctx context.Context, pendingRunID string) *RollbackMarker {
 	m, err := readRollbackMarker(s.config.MaintenanceConfig.InstallRoot)
 	if err != nil {
 		s.maintenanceLog.Warn("Ignoring an unreadable rollback marker", "error", err)
@@ -136,6 +137,9 @@ func (s *Server) newRollbackMarker(ctx context.Context) *RollbackMarker {
 		s.maintenanceLog.Warn("Cannot read the last seen rollback marker; not reporting the marker", "error", err)
 		return nil
 	} else if found && err == nil && seen.At == m.At {
+		if pendingRunID != "" && seen.RunID == pendingRunID {
+			return m
+		}
 		return nil
 	}
 	return m

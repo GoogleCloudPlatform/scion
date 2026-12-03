@@ -28,9 +28,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -747,4 +749,78 @@ func TestListenThenNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = ln3.Close()
+}
+
+func TestReconcilePendingUpdate_RollbackMarkerRetryPreservesStatus(t *testing.T) {
+	ctx := context.Background()
+	const marker = `{"at":"2026-10-24T03:10:00Z","from":"nightly-20261024","to":"nightly-20261023"}` + "\n"
+
+	srv, s := newTestServerWithStore(t)
+	var failOnce atomic.Bool
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnDeleteHubSetting: func(ctx context.Context, section string) error {
+				if section == HubSettingSectionPendingUpdate && failOnce.CompareAndSwap(true, false) {
+					return errors.New("simulated transient error deleting hub setting")
+				}
+				return inner.DeleteHubSetting(ctx, section)
+			},
+		}
+	})
+	root := t.TempDir()
+	srv.config.MaintenanceConfig.InstallRoot = root
+	writeRollbackMarker(t, root, marker)
+
+	run := newRestartingRun(t, s)
+	putPendingUpdate(t, s, PendingUpdate{
+		RunID:    run.ID,
+		From:     "nightly-20261023",
+		To:       "nightly-20261024",
+		Strategy: maintenance.StrategySymlink,
+		At:       "2026-10-24T03:00:00Z",
+	})
+
+	failOnce.Store(true)
+	fault.Arm()
+
+	// Boot 1 fails when deleting pending_update after writing last_update and rollback_marker.
+	if err := srv.reconcilePendingUpdate(ctx, "nightly-20261023"); err == nil {
+		t.Fatal("expected first reconcilePendingUpdate to fail deleting pending_update")
+	}
+	last1 := getLastUpdate(t, s)
+	if last1 == nil || last1.Status != LastUpdateRolledBack || last1.Restored != "nightly-20261023" {
+		t.Fatalf("boot 1 last_update = %+v, want rolled_back restoring nightly-20261023", last1)
+	}
+
+	// Boot 2 retry must remain idempotent and preserve rolled_back + Restored.
+	if err := srv.reconcilePendingUpdate(ctx, "nightly-20261023"); err != nil {
+		t.Fatalf("boot 2 reconcilePendingUpdate failed: %v", err)
+	}
+	last2 := getLastUpdate(t, s)
+	if last2 == nil || last2.Status != LastUpdateRolledBack || last2.RunID != run.ID ||
+		last2.Restored != "nightly-20261023" || last2.At != "2026-10-24T03:10:00Z" {
+		t.Fatalf("boot 2 last_update = %+v, want rolled_back restoring nightly-20261023", last2)
+	}
+	requireNoPendingUpdate(t, s)
+	if seen := getSeenRollbackMarker(t, s); seen == nil || seen.At != "2026-10-24T03:10:00Z" || seen.RunID != run.ID {
+		t.Fatalf("seen marker = %+v, want RunID=%s", seen, run.ID)
+	}
+
+	// A later, distinct pending update must still not reuse the already-seen marker.
+	run2 := newRestartingRun(t, s)
+	putPendingUpdate(t, s, PendingUpdate{
+		RunID:    run2.ID,
+		From:     "nightly-20261023",
+		To:       "nightly-20261024",
+		Strategy: maintenance.StrategySymlink,
+		At:       "2026-10-24T03:00:00Z",
+	})
+	if err := srv.reconcilePendingUpdate(ctx, "nightly-20261023"); err != nil {
+		t.Fatalf("run2 reconcilePendingUpdate failed: %v", err)
+	}
+	if last3 := getLastUpdate(t, s); last3 == nil || last3.Status != LastUpdateFailed || last3.RunID != run2.ID || last3.Restored != "" {
+		t.Fatalf("run2 last_update = %+v, want failed with empty Restored", last3)
+	}
 }

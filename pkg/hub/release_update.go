@@ -156,6 +156,14 @@ func (s *Server) storeUpdateAvailable(ctx context.Context, result *maintenance.R
 // and parameter validation as a run requested through the API. It never passes
 // confirm_downgrade. Returns the created run ID and outcome.
 func (s *Server) autoApplyUpdate(ctx context.Context, channel, targetTag string, executor MaintenanceExecutor) (runID string, outcome string) {
+	return s.autoApplyUpdateBeforeLaunch(ctx, channel, targetTag, executor, nil)
+}
+
+// autoApplyUpdateBeforeLaunch is autoApplyUpdate with an optional hook run
+// after the exclusive maintenance run row is created and before the executor
+// goroutine is launched. If beforeLaunch returns an error, the run is marked
+// failed and the executor is not launched.
+func (s *Server) autoApplyUpdateBeforeLaunch(ctx context.Context, channel, targetTag string, executor MaintenanceExecutor, beforeLaunch func(runID string) error) (runID string, outcome string) {
 	log := logging.Subsystem("hub.maintenance.release-auto-update")
 
 	// Check for an already-running update or rebuild (one exclusive group).
@@ -200,6 +208,22 @@ func (s *Server) autoApplyUpdate(ctx context.Context, channel, targetTag string,
 		log.Info("Update or rebuild started meanwhile, skipping auto-apply",
 			"run_id", blocking.ID, "operation_key", blocking.OperationKey)
 		return "", AutoUpdateOutcomeSkippedInFlight
+	}
+	if beforeLaunch != nil {
+		if err := beforeLaunch(run.ID); err != nil {
+			log.Error("Failed to persist auto-update state before launch; aborting run",
+				"run_id", run.ID, "target_version", targetTag, "error", err)
+			now := time.Now()
+			run.Status = store.MaintenanceStatusFailed
+			run.CompletedAt = &now
+			if enc, eerr := encodeRunResult(map[string]any{"error": "failed to persist auto-update state before launch: " + err.Error()}); eerr == nil {
+				run.Result = enc
+			}
+			if uerr := s.store.UpdateMaintenanceRun(ctx, run); uerr != nil {
+				log.Error("Failed to mark aborted auto-update run as failed", "run_id", run.ID, "error", uerr)
+			}
+			return "", AutoUpdateOutcomeSkippedError
+		}
 	}
 	log.Info("Auto update started", "run_id", run.ID, "target_version", targetTag, "channel", channel)
 
