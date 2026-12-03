@@ -817,18 +817,72 @@ type eventCostClassification struct {
 }
 
 // budgetChargeNanos is the single choke point returning the nano-USD amount
-// charged to USD budgets for one classified usage event (Tokenomics P9.2b).
+// charged to USD budgets for one usage event (Tokenomics P9.2b, contract v7).
 //
-// Default policy: charge the stored per-event CostUSDNanos resolved under the
-// 4-tier pricing precedence. Keeping this in one function — and persisting its
-// output on usage_events.budget_charge_nanos — allows switching cleanly if the
-// reported-cost policy changes (e.g. max(reported, catalog)) so ingest
-// counters, group seeder backfill, and member breakdowns all follow.
-func budgetChargeNanos(c eventCostClassification) int64 {
-	if c.CostSource == "" || c.CostSource == string(pricing.CostSourceUnpriced) || c.CostUSDNanos == nil || *c.CostUSDNanos <= 0 {
+// Policy (higher of two):
+//
+//	max(valid reported USD cost nanos, resolver-priced nanos from override or catalog)
+//
+// over whichever of the two exist; if neither exists, returns 0. Anomalous
+// events always charge 0. An event that is unpriced by C3 display rules (e.g.
+// unmeasured tokens or unavailable resolver) but carries a valid reported USD
+// cost is still charged that reported cost while still counting as unpriced for
+// coverage and deny. Displayed estimates keep C3 precedence unchanged.
+func budgetChargeNanos(ev *store.UsageEvent, c eventCostClassification, res *pricing.Resolver, resolveErr error) int64 {
+	if ev == nil || ev.Anomalous {
 		return 0
 	}
-	return *c.CostUSDNanos
+
+	var reportedNanos int64
+	if ev.ReportedCostMicros != nil && *ev.ReportedCostMicros > 0 {
+		currency := ""
+		if ev.ReportedCostCurrency != nil {
+			currency = strings.TrimSpace(*ev.ReportedCostCurrency)
+		}
+		if currency == "" || strings.EqualFold(currency, "USD") {
+			if *ev.ReportedCostMicros <= math.MaxInt64/1000 {
+				reportedNanos = *ev.ReportedCostMicros * 1000
+			} else {
+				reportedNanos = math.MaxInt64
+			}
+		}
+	}
+
+	var resolverNanos int64
+	switch c.CostSource {
+	case string(pricing.CostSourceOverride), string(pricing.CostSourceCatalog):
+		if c.CostUSDNanos != nil && *c.CostUSDNanos > 0 {
+			resolverNanos = *c.CostUSDNanos
+		}
+	case string(pricing.CostSourceReported):
+		// C3 chose Tier 2 (reported) over Tier 3 (catalog). Price without the
+		// reported cost so budgets charge max(reported, catalog).
+		if res != nil && resolveErr == nil && (ev.Calls <= 0 || !isUnmeasuredTokenStatus(ev.TokenStatus)) {
+			in := pricing.UsageInput{
+				Model:             ev.Model,
+				ServiceTier:       pricing.ServiceTierDefault,
+				EventTS:           ev.EventTS,
+				Calls:             ev.Calls,
+				Input:             ev.Input,
+				Output:            ev.Output,
+				CacheRead:         ev.CacheRead,
+				CacheWrite:        ev.CacheWrite,
+				CacheWrite1h:      ev.CacheWrite1h,
+				ContextInputTotal: nil,
+			}
+			priced := res.Price(in)
+			if (priced.CostSource == pricing.CostSourceOverride || priced.CostSource == pricing.CostSourceCatalog) && priced.TotalCostUSD != nil {
+				if nanos, ok := pricing.RatToNanos(priced.TotalCostUSD); ok && nanos > 0 {
+					resolverNanos = nanos
+				}
+			}
+		}
+	}
+
+	if reportedNanos > resolverNanos {
+		return reportedNanos
+	}
+	return resolverNanos
 }
 
 // budgetCostCountsAsUnpriced is the single choke point determining whether a
@@ -874,10 +928,7 @@ func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, 
 		}
 		ev.PricingRevision = copyUsageInt64Ptr(revPtr)
 		ev.CostPricingMalformed = c.Malformed
-		charge := budgetChargeNanos(c)
-		if ev.Anomalous {
-			charge = 0
-		}
+		charge := budgetChargeNanos(ev, c, res, err)
 		ev.BudgetChargeNanos = &charge
 		unpriced := budgetCostCountsAsUnpriced(ev, c)
 		ev.CostCountsUnpriced = &unpriced

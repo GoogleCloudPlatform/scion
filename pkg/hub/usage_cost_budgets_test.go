@@ -815,30 +815,237 @@ func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
 }
 
 func TestUSDBudgets_BudgetChargeNanosChokePoint(t *testing.T) {
-	pos := int64(42_000_000)
-	zero := int64(0)
-	neg := int64(-5)
+	snaps, err := pricing.DefaultSnapshots()
+	require.NoError(t, err)
+	baseRes, err := pricing.NewResolver(snaps)
+	require.NoError(t, err)
 
-	assert.Equal(t, int64(42_000_000), budgetChargeNanos(eventCostClassification{
-		CostSource:   string(pricing.CostSourceCatalog),
-		CostUSDNanos: &pos,
+	// Resolver with an operator override for claude-sonnet-4-5 ($10/1M input, $20/1M output).
+	ovRes, err := pricing.NewResolver(snaps, pricing.WithOverrides([]pricing.PriceRow{
+		{
+			ModelKey:      "claude-sonnet-4-5",
+			Provider:      "anthropic",
+			ServiceTier:   pricing.ServiceTierDefault,
+			EffectiveFrom: "2025-01-01T00:00:00Z",
+			InputPer1M:    "10",
+			OutputPer1M:   "20",
+			PricingSource: pricing.PricingSourceOverride,
+			Priority:      pricing.PriorityOverride,
+		},
 	}))
-	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
-		CostSource:   string(pricing.CostSourceUnpriced),
-		CostUSDNanos: &pos,
-	}))
-	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
-		CostSource:   "",
-		CostUSDNanos: &pos,
-	}))
-	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
-		CostSource:   string(pricing.CostSourceCatalog),
-		CostUSDNanos: &zero,
-	}))
-	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
-		CostSource:   string(pricing.CostSourceCatalog),
-		CostUSDNanos: &neg,
-	}))
+	require.NoError(t, err)
+
+	eventTS := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	in1M := int64(1_000_000)
+	outZero := int64(0)
+	usd := "USD"
+	eur := "EUR"
+	negMicros := int64(-500)
+
+	// Measure baseline catalog price for 1M input tokens of claude-sonnet-4-5.
+	catProbe := baseRes.Price(pricing.UsageInput{
+		Model:       "claude-sonnet-4-5",
+		ServiceTier: pricing.ServiceTierDefault,
+		EventTS:     eventTS,
+		Calls:       1,
+		Input:       &in1M,
+		Output:      &outZero,
+	})
+	require.Equal(t, pricing.CostSourceCatalog, catProbe.CostSource)
+	catNanos, ok := pricing.RatToNanos(catProbe.TotalCostUSD)
+	require.True(t, ok)
+	require.Greater(t, catNanos, int64(0))
+
+	// Override price for 1M input tokens at $10/1M = 10_000_000_000 nanos ($10.00).
+	ovNanos := int64(10_000_000_000)
+	higherThanCatMicros := (catNanos / 1000) + 5_000_000 // catalog + $5
+	lowerThanCatMicros := int64(1_000)                   // $0.001 < catalog
+	higherThanOvMicros := int64(15_000_000)              // $15 > $10 override
+	lowerThanOvMicros := int64(4_000_000)                // $4 < $10 override
+	reportedOnlyMicros := int64(2_500_000)               // $2.50
+
+	cases := []struct {
+		name              string
+		res               *pricing.Resolver
+		ev                *store.UsageEvent
+		wantDisplaySource string
+		wantChargeNanos   int64
+		wantUnpriced      bool
+	}{
+		{
+			name: "reported greater than catalog charges reported while display stays reported",
+			res:  baseRes,
+			ev: &store.UsageEvent{
+				Model:                "claude-sonnet-4-5",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				Output:               &outZero,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				ReportedCostMicros:   &higherThanCatMicros,
+				ReportedCostCurrency: &usd,
+			},
+			wantDisplaySource: string(pricing.CostSourceReported),
+			wantChargeNanos:   higherThanCatMicros * 1000,
+			wantUnpriced:      false,
+		},
+		{
+			name: "catalog greater than reported charges catalog while display stays reported",
+			res:  baseRes,
+			ev: &store.UsageEvent{
+				Model:                "claude-sonnet-4-5",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				Output:               &outZero,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				ReportedCostMicros:   &lowerThanCatMicros,
+				ReportedCostCurrency: &usd,
+			},
+			wantDisplaySource: string(pricing.CostSourceReported),
+			wantChargeNanos:   catNanos,
+			wantUnpriced:      false,
+		},
+		{
+			name: "override greater than reported charges override",
+			res:  ovRes,
+			ev: &store.UsageEvent{
+				Model:                "claude-sonnet-4-5",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				Output:               &outZero,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				ReportedCostMicros:   &lowerThanOvMicros,
+				ReportedCostCurrency: &usd,
+			},
+			wantDisplaySource: string(pricing.CostSourceOverride),
+			wantChargeNanos:   ovNanos,
+			wantUnpriced:      false,
+		},
+		{
+			name: "reported greater than override charges reported while display stays override",
+			res:  ovRes,
+			ev: &store.UsageEvent{
+				Model:                "claude-sonnet-4-5",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				Output:               &outZero,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				ReportedCostMicros:   &higherThanOvMicros,
+				ReportedCostCurrency: &usd,
+			},
+			wantDisplaySource: string(pricing.CostSourceOverride),
+			wantChargeNanos:   higherThanOvMicros * 1000,
+			wantUnpriced:      false,
+		},
+		{
+			name: "reported-only with unmeasured tokens charges reported AND still counts unpriced",
+			res:  baseRes,
+			ev: &store.UsageEvent{
+				Model:                "claude-sonnet-4-5",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				TokenStatus:          telemetrycontract.TokenStatusPartial,
+				ReportedCostMicros:   &reportedOnlyMicros,
+				ReportedCostCurrency: &usd,
+			},
+			wantDisplaySource: string(pricing.CostSourceUnpriced),
+			wantChargeNanos:   reportedOnlyMicros * 1000,
+			wantUnpriced:      true,
+		},
+		{
+			name: "non-USD reported ignored and falls back to catalog",
+			res:  baseRes,
+			ev: &store.UsageEvent{
+				Model:                "claude-sonnet-4-5",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				Output:               &outZero,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				ReportedCostMicros:   &higherThanCatMicros,
+				ReportedCostCurrency: &eur,
+			},
+			wantDisplaySource: string(pricing.CostSourceCatalog),
+			wantChargeNanos:   catNanos,
+			wantUnpriced:      false,
+		},
+		{
+			name: "non-USD reported on unknown model charges 0 and counts unpriced",
+			res:  baseRes,
+			ev: &store.UsageEvent{
+				Model:                "unknown-model-xyz",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				ReportedCostMicros:   &reportedOnlyMicros,
+				ReportedCostCurrency: &eur,
+			},
+			wantDisplaySource: string(pricing.CostSourceUnpriced),
+			wantChargeNanos:   0,
+			wantUnpriced:      true,
+		},
+		{
+			name: "neither reported nor catalog charges 0 and counts unpriced",
+			res:  baseRes,
+			ev: &store.UsageEvent{
+				Model:       "unknown-model-xyz",
+				EventTS:     eventTS,
+				Calls:       1,
+				Input:       &in1M,
+				TokenStatus: telemetrycontract.TokenStatusReported,
+			},
+			wantDisplaySource: string(pricing.CostSourceUnpriced),
+			wantChargeNanos:   0,
+			wantUnpriced:      true,
+		},
+		{
+			name: "negative reported ignored",
+			res:  baseRes,
+			ev: &store.UsageEvent{
+				Model:                "unknown-model-xyz",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				ReportedCostMicros:   &negMicros,
+				ReportedCostCurrency: &usd,
+			},
+			wantDisplaySource: string(pricing.CostSourceUnpriced),
+			wantChargeNanos:   0,
+			wantUnpriced:      true,
+		},
+		{
+			name: "anomalous event always charges 0",
+			res:  baseRes,
+			ev: &store.UsageEvent{
+				Model:                "claude-sonnet-4-5",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				Anomalous:            true,
+				ReportedCostMicros:   &higherThanCatMicros,
+				ReportedCostCurrency: &usd,
+			},
+			wantDisplaySource: string(pricing.CostSourceReported),
+			wantChargeNanos:   0,
+			wantUnpriced:      false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := classifyEventCost(tc.ev, tc.res, nil)
+			assert.Equal(t, tc.wantDisplaySource, c.CostSource)
+			assert.Equal(t, tc.wantChargeNanos, budgetChargeNanos(tc.ev, c, tc.res, nil))
+			assert.Equal(t, tc.wantUnpriced, budgetCostCountsAsUnpriced(tc.ev, c))
+		})
+	}
 }
 
 func TestUSDBudgets_IngestVsSeedParity(t *testing.T) {
