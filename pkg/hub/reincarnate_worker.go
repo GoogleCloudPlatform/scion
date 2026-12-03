@@ -1680,10 +1680,10 @@ func (s *Server) failMoveAndRollBack(ctx context.Context, md agentMoveDispatcher
 	if s.rollbackMove(ctx, md, agentID, reincarnationID, move, srcAgent, targetUntouched) {
 		return
 	}
-	var moveRestore *store.SoftDeletedMoveRestore
+	var moveRestore *store.MoveRestore
 	if move != nil && srcAgent != nil {
 		srcRuntime := srcAgent.Runtime
-		moveRestore = &store.SoftDeletedMoveRestore{
+		moveRestore = &store.MoveRestore{
 			RuntimeBrokerID:    move.SourceBrokerID,
 			Runtime:            &srcRuntime,
 			WorkspacePlacement: srcAgent.WorkspacePlacement,
@@ -1693,7 +1693,13 @@ func (s *Server) failMoveAndRollBack(ctx context.Context, md agentMoveDispatcher
 	if !s.writeFailedAgentWithMoveRestore(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, "", previous, moveRestore, failNow) {
 		return
 	}
-	s.reconcileFailedMoveWithPolicy(ctx, reincarnationID, move != nil && move.releasedSourceReservation)
+	policy := failedMoveReservationChecked
+	if move != nil && move.releasedSourceReservation {
+		policy = failedMoveReservationUnchecked
+	} else if move != nil && move.createdTargetReservationID != "" {
+		policy = failedMoveReservationSkip
+	}
+	s.reconcileFailedMoveWithPolicy(ctx, reincarnationID, policy)
 }
 
 // failReincarnationUnknownState is failReincarnation's fallback for panic
@@ -1753,7 +1759,7 @@ func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reinc
 	return s.writeFailedAgentWithMoveRestore(ctx, agentID, reincarnationID, cause, errMsg, agentMsg, restoreConfig, nil, now)
 }
 
-func (s *Server) writeFailedAgentWithMoveRestore(ctx context.Context, agentID, reincarnationID string, cause store.EdgeDeactivationCause, errMsg, agentMsg string, restoreConfig *store.AgentAppliedConfig, moveRestore *store.SoftDeletedMoveRestore, now time.Time) bool {
+func (s *Server) writeFailedAgentWithMoveRestore(ctx context.Context, agentID, reincarnationID string, cause store.EdgeDeactivationCause, errMsg, agentMsg string, restoreConfig *store.AgentAppliedConfig, moveRestore *store.MoveRestore, now time.Time) bool {
 	if agentMsg == "" {
 		agentMsg = "reincarnation failed: " + errMsg
 	}
@@ -1838,7 +1844,7 @@ func (s *Server) restoreFailedReincarnationOnSoftDeletedAgent(
 	ctx context.Context,
 	agentID string,
 	restoreConfig *store.AgentAppliedConfig,
-	moveRestore *store.SoftDeletedMoveRestore,
+	moveRestore *store.MoveRestore,
 	now time.Time,
 	txWork func(ctx context.Context, tx store.Store, agent *store.Agent) error,
 	fence *reincarnationStepFence,
@@ -1918,7 +1924,7 @@ func (s *Server) failListedReincarnationRecordOnly(ctx context.Context, rec *sto
 // cause is recorded on the service-account assignment the reincarnation's
 // claim recorded, when the failure restores the previous one (see
 // writeFailedAgent).
-func (s *Server) failListedReincarnation(ctx context.Context, rec *store.AgentReincarnation, errMsg string, cause store.EdgeDeactivationCause, restoreConfig *store.AgentAppliedConfig, moveRestore *store.SoftDeletedMoveRestore, cutoff time.Time) bool {
+func (s *Server) failListedReincarnation(ctx context.Context, rec *store.AgentReincarnation, errMsg string, cause store.EdgeDeactivationCause, restoreConfig *store.AgentAppliedConfig, moveRestore *store.MoveRestore, cutoff time.Time) bool {
 	s.agentLifecycleLog.Error("reincarnation failed (sweep)",
 		"agent_id", rec.AgentID, "reincarnation_id", rec.ID, "error", errMsg)
 
@@ -1931,7 +1937,12 @@ func (s *Server) failListedReincarnation(ctx context.Context, rec *store.AgentRe
 	if !s.writeFailedAgentWithMoveRestore(ctx, rec.AgentID, rec.ID, cause, errMsg, "", restoreConfig, moveRestore, failNow) {
 		return true
 	}
-	s.reconcileFailedMove(ctx, rec.ID)
+	// The sweep runs after the worker is gone and cannot tell whether the
+	// forward move moved a source slot (TransferMoved) or created a fresh
+	// target slot for an initially stopped agent (TransferAbsent). Use the
+	// cap-checked policy so a full source broker never goes over cap
+	// (D2+D3, ptone/scion#10732).
+	s.reconcileFailedMoveWithPolicy(ctx, rec.ID, failedMoveReservationChecked)
 	return true
 }
 
@@ -2405,11 +2416,13 @@ func (s *Server) sweepFailStaleRecord(ctx context.Context, rec *store.AgentReinc
 		// changed.
 		restoreConfig = reincarnationRecoveryConfig(rec.PreviousAppliedConfig, rec.ToGeneration, rec.Handoff, rec.State)
 	}
-	var moveRestore *store.SoftDeletedMoveRestore
+	var moveRestore *store.MoveRestore
 	if rec.SourceBrokerID != "" && rec.State != store.AgentReincarnationStateStarting {
 		// Roll back the broker assignment to the source before reconcileFailedMove
-		// deletes any staged bundle (D2, ptone/scion#10732).
-		moveRestore = &store.SoftDeletedMoveRestore{
+		// deletes any staged bundle (D2, ptone/scion#10732). Source runtime is
+		// not persisted on the reincarnation record, so Runtime remains empty
+		// until re-learned on the next start.
+		moveRestore = &store.MoveRestore{
 			RuntimeBrokerID: rec.SourceBrokerID,
 		}
 	}

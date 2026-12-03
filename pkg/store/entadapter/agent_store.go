@@ -3403,11 +3403,11 @@ func (s *AgentStore) UpdateAgentAppliedConfigMaintenance(ctx context.Context, ag
 // FailSoftDeletedAgentReincarnation marks reincarnation_state="failed" (and,
 // when applied is non-nil, restores applied_config and its harness_config
 // shadow; when moveRestore is non-nil, restores the source broker assignment
-// and optional runtime/placement/run ID) on a soft-deleted agent row,
+// and optional runtime/placement) on a soft-deleted agent row,
 // compare-and-set on expectedVersion. Matches only rows with deleted_at IS NOT
 // NULL and never touches deleted_at, last_seen, phase, status, or
 // pending_config.
-func (s *AgentStore) FailSoftDeletedAgentReincarnation(ctx context.Context, agentID string, expectedVersion int64, applied *store.AgentAppliedConfig, now time.Time, moveRestore *store.SoftDeletedMoveRestore) (int64, error) {
+func (s *AgentStore) FailSoftDeletedAgentReincarnation(ctx context.Context, agentID string, expectedVersion int64, applied *store.AgentAppliedConfig, now time.Time, moveRestore *store.MoveRestore) (int64, error) {
 	uid, err := parseUUID(agentID)
 	if err != nil {
 		return 0, err

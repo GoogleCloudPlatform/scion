@@ -372,6 +372,9 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 	// reservation there (TransferMoved). An initially stopped agent that held
 	// no source reservation must not receive an unchecked over-cap slot on the
 	// source (ptone/scion#10732).
+	// Known limitation: when the forward move released the source's slot, a
+	// source that filled while the move ran ends one over its cap after this
+	// rollback, as after the restart backstop's re-assert.
 	if mv.releasedSourceReservation {
 		s.ensureBrokerReservationOn(ctx, cur, mv.SourceBrokerID)
 	}
@@ -413,6 +416,37 @@ func (s *Server) ensureBrokerReservationOn(ctx context.Context, a *store.Agent, 
 	}
 	s.releaseBrokerQuota(ctx, on)
 	s.restoreBrokerReservation(ctx, on)
+}
+
+// ensureBrokerReservationOnChecked moves agent a's existing
+// max_agents_per_broker reservation to brokerID only within brokerID's cap
+// (QuotaService.TransferBroker with RequireAgentOnTo). When the agent already
+// holds its reservation on brokerID (TransferAlreadyOn) or holds none
+// (TransferAbsent), nothing is written. When brokerID is at its cap
+// (QuotaExceededError), the reservation on the other broker is released
+// conditionally (only if the agent still holds no capacity and no start-kind
+// claim) rather than putting brokerID over its cap (D3, ptone/scion#10732).
+func (s *Server) ensureBrokerReservationOnChecked(ctx context.Context, a *store.Agent, brokerID string) {
+	if s.quotaService == nil || a == nil || brokerID == "" {
+		return
+	}
+	res, limited, err := s.quotaService.TransferBroker(ctx, a.ID, brokerID, TransferOpts{RequireAgentOnTo: true})
+	if err == nil || !limited {
+		return
+	}
+	var exceeded *QuotaExceededError
+	if errors.As(err, &exceeded) {
+		s.agentLifecycleLog.Info("failed move: source broker at capacity; releasing target broker reservation",
+			"agent_id", a.ID, "source_broker_id", brokerID, "count", exceeded.Count, "max", exceeded.Max)
+		_, _ = s.releaseBrokerQuotaIf(ctx, a, store.AgentReleaseCond{
+			ExpectedRunID:    a.RunID,
+			NoStartKindClaim: true,
+			NotCounted:       true,
+		})
+		return
+	}
+	s.agentLifecycleLog.Warn("failed move: could not transfer broker reservation back to source",
+		"agent_id", a.ID, "source_broker_id", brokerID, "outcome", res.Outcome, "error", err)
 }
 
 // rollbackMoveTarget removes what a failed move created for the agent on
@@ -473,6 +507,24 @@ const (
 	sourceCleanupSkippedInterrupted    = "skipped:interrupted"
 )
 
+type failedMoveReservationPolicy int
+
+const (
+	// failedMoveReservationSkip leaves broker reservations untouched (the
+	// worker knows no source reservation was released and releases any target
+	// reservation it created via releaseFailedReincarnationCapacity).
+	failedMoveReservationSkip failedMoveReservationPolicy = iota
+	// failedMoveReservationUnchecked moves an existing reservation back to
+	// the source broker without a cap check (used when the caller knows the
+	// agent held a source slot before the move).
+	failedMoveReservationUnchecked
+	// failedMoveReservationChecked moves an existing reservation back to the
+	// source broker only within the source broker's cap; on refusal, releases
+	// the target reservation rather than putting the source over cap (used by
+	// the stale sweep and anomalous pre-states, D3 ptone/scion#10732).
+	failedMoveReservationChecked
+)
+
 // reconcileFailedMove runs whenever a move's record is failed (by the worker
 // or the stale sweep). The agent row's runtime broker is the truth: on the
 // source (and not soft-deleted), an existing reservation on another broker is
@@ -481,21 +533,26 @@ const (
 // it already follows the agent. A record with no source cleanup outcome yet
 // records skipped:interrupted. A plain reincarnation's record is left alone.
 func (s *Server) reconcileFailedMove(ctx context.Context, reincarnationID string) {
-	s.reconcileFailedMoveWithPolicy(ctx, reincarnationID, true)
+	s.reconcileFailedMoveWithPolicy(ctx, reincarnationID, failedMoveReservationUnchecked)
 }
 
-func (s *Server) reconcileFailedMoveWithPolicy(ctx context.Context, reincarnationID string, allowSourceReserve bool) {
+func (s *Server) reconcileFailedMoveWithPolicy(ctx context.Context, reincarnationID string, policy failedMoveReservationPolicy) {
 	rec, err := s.store.GetAgentReincarnation(ctx, reincarnationID)
 	if err != nil || rec.SourceBrokerID == "" {
 		return
 	}
-	if allowSourceReserve {
+	if policy != failedMoveReservationSkip {
 		a, err := s.store.GetAgent(ctx, rec.AgentID)
 		if err != nil {
 			s.agentLifecycleLog.Warn("failed move: could not load the agent to reconcile its reservation",
 				"agent_id", rec.AgentID, "reincarnation_id", rec.ID, "error", err)
 		} else if a.DeletedAt.IsZero() && a.RuntimeBrokerID == rec.SourceBrokerID {
-			s.ensureBrokerReservationOn(ctx, a, rec.SourceBrokerID)
+			switch policy {
+			case failedMoveReservationUnchecked:
+				s.ensureBrokerReservationOn(ctx, a, rec.SourceBrokerID)
+			case failedMoveReservationChecked:
+				s.ensureBrokerReservationOnChecked(ctx, a, rec.SourceBrokerID)
+			}
 		}
 	}
 	if rec.SourceCleanup == "" {

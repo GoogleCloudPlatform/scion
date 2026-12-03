@@ -2636,9 +2636,9 @@ func TestAgentStore_ListAgents_ActivityFilter(t *testing.T) {
 
 // TestAgentStore_FailSoftDeletedAgentReincarnation_MoveRestore covers D4
 // (ptone/scion#10732): FailSoftDeletedAgentReincarnation with a non-nil
-// SoftDeletedMoveRestore atomically restores source broker, runtime,
-// workspace placement, run ID, and applied config on a soft-deleted agent
-// without touching deleted_at or phase.
+// MoveRestore atomically restores source broker, runtime, workspace placement,
+// and applied config on a soft-deleted agent without touching deleted_at or
+// phase.
 func TestAgentStore_FailSoftDeletedAgentReincarnation_MoveRestore(t *testing.T) {
 	ctx := context.Background()
 	s, projectID := newTestAgentStore(t)
@@ -2664,7 +2664,7 @@ func TestAgentStore_FailSoftDeletedAgentReincarnation_MoveRestore(t *testing.T) 
 	srcRuntime := "kubernetes"
 	restoredCfg := &store.AgentAppliedConfig{Image: "source-image:v1", HarnessConfig: "claude"}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	newVer, err := s.FailSoftDeletedAgentReincarnation(ctx, cur.ID, cur.StateVersion, restoredCfg, now, &store.SoftDeletedMoveRestore{
+	newVer, err := s.FailSoftDeletedAgentReincarnation(ctx, cur.ID, cur.StateVersion, restoredCfg, now, &store.MoveRestore{
 		RuntimeBrokerID:    "broker-source",
 		Runtime:            &srcRuntime,
 		WorkspacePlacement: "export",

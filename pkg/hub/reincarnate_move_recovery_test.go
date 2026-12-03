@@ -147,6 +147,75 @@ func TestSweepFailStaleRecord_ProvisioningMoveRollsBackBrokerBeforeDeletingBundl
 	assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.dst.ID), "no reservation left on target")
 }
 
+// TestSweepFailStaleRecord_StoppedMoveDoesNotLeakOverCapSourceReservation
+// covers R1 (D2+D3, ptone/scion#10732): when a cross-broker move of an
+// initially stopped agent (holding a target reservation created via
+// TransferAbsent) is swept in provisioning while the source broker is at its
+// per-broker cap with another running agent, rolling back to the source must
+// not move the reservation onto the full source broker unchecked (leaking
+// over-cap on the failed agent); instead the target reservation is released.
+func TestSweepFailStaleRecord_StoppedMoveDoesNotLeakOverCapSourceReservation(t *testing.T) {
+	ctx := context.Background()
+	f := setupMoveFixture(t, true, nil)
+	setBrokerAgentCeiling(t, f.s, 1)
+
+	// Occupy the source broker's sole slot with another running agent.
+	occ := newCreatorAgent(t, f.s, f.src, f.project, "r1-src-occ", state.PhaseRunning, tid("r1-occ-user"))
+	reserveBrokerSlot(t, f.s, f.src, occ.ID)
+	require.EqualValues(t, 1, brokerReservationCount(t, f.s, f.src.ID), "setup: source broker at cap 1/1")
+
+	a, err := f.s.GetAgent(ctx, f.agent.ID)
+	require.NoError(t, err)
+	prevCfg := *a.AppliedConfig
+	prevCfg.Image = "source-image:v1"
+	freshCfg := prevCfg
+	freshCfg.Image = "target-image:v2"
+
+	// Simulate an interrupted provisioning move of an initially stopped agent:
+	// moveBrokerQuota's TransferAbsent created a reservation on dst and the
+	// worker assigned RuntimeBrokerID to dst before the hub crashed.
+	reserveBrokerSlot(t, f.s, f.dst, a.ID)
+	a.Phase = string(state.PhaseStopped)
+	a.RuntimeBrokerID = f.dst.ID
+	a.Runtime = ""
+	a.AppliedConfig = &freshCfg
+	a.ReincarnationState = store.ReincarnationStateProvisioning
+	require.NoError(t, f.s.UpdateAgent(ctx, a))
+
+	rec := &store.AgentReincarnation{
+		AgentID:               a.ID,
+		FromGeneration:        1,
+		ToGeneration:          2,
+		State:                 store.AgentReincarnationStateProvisioning,
+		PreviousAppliedConfig: &prevCfg,
+		SourceBrokerID:        f.src.ID,
+		TargetBrokerID:        f.dst.ID,
+	}
+	require.NoError(t, f.s.CreateAgentReincarnation(ctx, rec))
+
+	swept, err := f.srv.sweepStaleReincarnationsOlderThan(ctx, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, 1, swept)
+
+	gotRec, err := f.s.GetAgentReincarnation(ctx, rec.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.AgentReincarnationStateFailed, gotRec.State)
+	assert.Equal(t, sourceCleanupSkippedInterrupted, gotRec.SourceCleanup)
+
+	gotAgent, err := f.s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ReincarnationStateFailed, gotAgent.ReincarnationState)
+	assert.Equal(t, "error", gotAgent.Phase)
+	assert.Equal(t, f.src.ID, gotAgent.RuntimeBrokerID, "D2: broker assignment must roll back to source")
+
+	assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.src.ID), "R1/D3: source broker must stay at cap (occupant only), not over-cap")
+	assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.dst.ID), "R1/D3: target reservation must be released")
+	def, err := f.s.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
+	require.NoError(t, err)
+	_, err = f.s.GetActiveReservation(ctx, def.ID, a.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "R1/D3: failed stopped agent must not hold an active broker reservation")
+}
+
 // TestMoveStoppedAgent_FailedAfterStopDoesNotLeakOverCapSourceReservation
 // covers D3 (ptone/scion#10732): when a cross-broker move of an initially
 // stopped agent (holding no source broker reservation) fails after stop on a
@@ -313,6 +382,8 @@ func TestMoveRollback_SoftDeletedAgentRestoresConsistentBrokerAndConfig(t *testi
 	sdDisp := &softDeleteOnProvisionDispatcher{
 		reincarnateTestDispatcher: f.disp,
 		onProvision: func() {
+			_, runErr := f.s.SetAgentRunID(ctx, a.ID, "run-target", nil)
+			require.NoError(t, runErr)
 			deletedAt := time.Now()
 			n, delErr := f.s.FinalizeAgentDeletion(ctx, a.ID, store.DeletionPredicate{}, store.DeletionFinalizeSoft,
 				store.DeletionFields{DeletedAt: &deletedAt}, nil)
@@ -347,6 +418,7 @@ func TestMoveRollback_SoftDeletedAgentRestoresConsistentBrokerAndConfig(t *testi
 	assert.Equal(t, f.src.ID, gotAgent.RuntimeBrokerID, "D4: soft-deleted agent must be restored to source broker, not left on target")
 	assert.Equal(t, "kubernetes", gotAgent.Runtime, "D4: soft-deleted agent must restore source runtime")
 	assert.Equal(t, api.WorkspacePlacementExport, gotAgent.WorkspacePlacement, "D4: soft-deleted agent must keep source workspace placement")
+	assert.Equal(t, "run-src", gotAgent.RunID, "D4: soft-deleted agent must revert run ID to source")
 }
 
 // TestSweepFailStaleRecord_SoftDeletedProvisioningMoveRestoresBrokerAndConfig
