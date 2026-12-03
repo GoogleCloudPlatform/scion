@@ -355,9 +355,14 @@ func TestProjectMembersGroup_AllowsExistingSystemGroupForSameProject(t *testing.
 
 	srv.createProjectMembersGroup(ctx, project)
 
-	membership, err := s.GetGroupMembership(ctx, membersGroup.ID, store.GroupMemberTypeUser, creator.ID)
+	// Adopting an existing system members group preserves the group as-is and
+	// does not re-add a creator who holds no project role binding (ptone/scion#2723).
+	adopted, err := s.GetGroupBySlug(ctx, projectMembersGroupSlug(project.Slug))
 	require.NoError(t, err)
-	assert.Equal(t, store.GroupMemberRoleOwner, membership.Role)
+	assert.Equal(t, membersGroup.ID, adopted.ID)
+	assert.Equal(t, project.ID, adopted.ProjectID)
+	_, err = s.GetGroupMembership(ctx, membersGroup.ID, store.GroupMemberTypeUser, creator.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "adopting an existing members group must not add an unbound creator")
 }
 
 // =============================================================================
