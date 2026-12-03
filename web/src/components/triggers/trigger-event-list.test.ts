@@ -590,64 +590,65 @@ describe('scion-trigger-event-list', () => {
       )
     ).toBe(true);
 
-    const kindSelect = el.shadowRoot?.querySelector(
-      '[data-filter-event-source-kind]'
-    ) as HTMLSelectElement;
-    expect(kindSelect).toBeTruthy();
-    expect(kindSelect.value).toBe('github');
-    const options = Array.from(kindSelect.querySelectorAll('sl-option')).map((o) => ({
-      value: o.getAttribute('value'),
-      label: o.textContent?.trim(),
-    }));
-    expect(options).toEqual([
-      { value: 'webhook', label: 'Webhook endpoint' },
-      { value: 'github', label: 'GitHub' },
-    ]);
+    const filterBox = el.shadowRoot?.querySelector('scion-filter-box') as HTMLElement & {
+      view: string;
+      value: string;
+      shadowRoot: ShadowRoot | null;
+      updateComplete: Promise<boolean>;
+    };
+    expect(filterBox).toBeTruthy();
+    expect(filterBox.view).toBe('trigger_events');
+    expect(filterBox.value).toBe('source:github');
 
-    // Selecting a webhook endpoint clears the non-webhook source kind so filters do not conflict.
+    const commitFilter = async (raw: string): Promise<void> => {
+      await filterBox.updateComplete;
+      const input = filterBox.shadowRoot?.querySelector('input') as HTMLInputElement;
+      input.value = raw;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await filterBox.updateComplete;
+      await el.updateComplete;
+    };
+
+    // Filtering by a webhook endpoint name maps to ?sourceId=ep-1 without ?source=.
     fetchedUrls.length = 0;
-    const epSelect = el.shadowRoot?.querySelector(
-      '[data-filter-event-source]'
-    ) as HTMLSelectElement;
-    epSelect.value = 'ep-1';
-    epSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
-    await el.updateComplete;
+    await commitFilter('source:ci-hook');
     await vi.waitFor(() => {
       expect(fetchedUrls.length).toBe(1);
     });
     const afterEpParams = new URL(fetchedUrls[0], 'http://localhost').searchParams;
     expect(afterEpParams.get('sourceId')).toBe('ep-1');
     expect(afterEpParams.get('source')).toBeNull();
-    expect(kindSelect.value).toBe('');
 
-    // Switching source kind back to github clears the webhook endpoint filter.
+    // Switching source back to github maps to ?source=github without ?sourceId=.
     fetchedUrls.length = 0;
-    kindSelect.value = 'github';
-    kindSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
-    await el.updateComplete;
+    await commitFilter('source:github');
     await vi.waitFor(() => {
       expect(fetchedUrls.length).toBe(1);
     });
     const afterKindParams = new URL(fetchedUrls[0], 'http://localhost').searchParams;
     expect(afterKindParams.get('source')).toBe('github');
     expect(afterKindParams.get('sourceId')).toBeNull();
-    expect(epSelect.value).toBe('');
 
-    // Clearing source kind omits the source query param.
+    // Clearing the filter omits both source and sourceId params.
     fetchedUrls.length = 0;
-    kindSelect.value = '';
-    kindSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
-    await el.updateComplete;
+    await commitFilter('');
     await vi.waitFor(() => {
       expect(fetchedUrls.length).toBe(1);
     });
-    expect(new URL(fetchedUrls[0], 'http://localhost').searchParams.get('source')).toBeNull();
+    const afterClear = new URL(fetchedUrls[0], 'http://localhost').searchParams;
+    expect(afterClear.get('source')).toBeNull();
+    expect(afterClear.get('sourceId')).toBeNull();
   });
 
-  it('renders a fallback option when initialSourceKind is not registered', async () => {
+  it('seeds unregistered initialSourceKind into the filter box and sends ?source=', async () => {
+    const fetchedUrls: string[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ events: [], totalCount: 0 })))
+      vi.fn().mockImplementation((url: string) => {
+        fetchedUrls.push(url);
+        return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+      })
     );
 
     const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
@@ -655,15 +656,88 @@ describe('scion-trigger-event-list', () => {
     el.initialSourceKind = 'custom-src';
     document.body.appendChild(el);
     await el.updateComplete;
+    await vi.waitFor(() => {
+      expect(fetchedUrls.length).toBeGreaterThan(0);
+    });
 
-    const kindSelect = el.shadowRoot?.querySelector(
-      '[data-filter-event-source-kind]'
-    ) as HTMLSelectElement;
-    expect(kindSelect.value).toBe('custom-src');
-    const values = Array.from(kindSelect.querySelectorAll('sl-option')).map((o) =>
-      o.getAttribute('value')
+    const filterBox = el.shadowRoot?.querySelector('scion-filter-box') as HTMLElement & {
+      value: string;
+    };
+    expect(filterBox.value).toBe('source:custom-src');
+    expect(new URL(fetchedUrls[0], 'http://localhost').searchParams.get('source')).toBe(
+      'custom-src'
     );
-    expect(values).toContain('custom-src');
+  });
+
+  it('filters loaded events client-side with is:matched and renders shared validation messages', async () => {
+    const evMatched = {
+      id: 'ev-m',
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: 'deploy/prod',
+      dedupKey: 'd1',
+      occurredAt: '2026-12-03T10:00:00Z',
+      receivedAt: '2026-12-03T10:00:00Z',
+      payloadBytes: 10,
+      status: 'processed',
+      matchCount: 2,
+      fireCount: 1,
+      createdAt: '2026-12-03T10:00:00Z',
+    };
+    const evUnmatched = {
+      ...evMatched,
+      id: 'ev-u',
+      type: 'custom.ping',
+      subject: 'health',
+      matchCount: 0,
+      fireCount: 0,
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ events: [evMatched, evUnmatched], totalCount: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-event-row]')).toHaveLength(2);
+    });
+
+    const filterBox = el.shadowRoot?.querySelector('scion-filter-box') as HTMLElement & {
+      shadowRoot: ShadowRoot | null;
+      updateComplete: Promise<boolean>;
+    };
+    await filterBox.updateComplete;
+    const input = filterBox.shadowRoot?.querySelector('input') as HTMLInputElement;
+
+    // Client-side is:matched filters without refetching
+    const callsBefore = fetchMock.mock.calls.length;
+    input.value = 'is:matched';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await filterBox.updateComplete;
+    await el.updateComplete;
+
+    expect(fetchMock.mock.calls.length).toBe(callsBefore);
+    expect(el.shadowRoot?.querySelectorAll('[data-event-row]')).toHaveLength(1);
+    expect(el.shadowRoot?.querySelector('[data-event-row="ev-m"]')).toBeTruthy();
+
+    // Unknown key renders the shared non-blocking warning
+    input.value = 'bogus:123';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await filterBox.updateComplete;
+    const warn = filterBox.shadowRoot?.querySelector('.feedback.warning');
+    expect(warn?.textContent).toContain("Unknown key 'bogus'");
+
+    // Invalid enum value renders the shared inline error
+    input.value = 'status:notastatus';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await filterBox.updateComplete;
+    const err = filterBox.shadowRoot?.querySelector('.feedback.error');
+    expect(err?.textContent).toContain('invalid value "notastatus" for status');
   });
 
   it('shows history icon link when matches/fires > 0, hides when 0, and dispatches view-event-fires without opening detail', async () => {

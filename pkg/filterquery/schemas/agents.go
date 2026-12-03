@@ -205,5 +205,7 @@ func All() []filterquery.Schema {
 		ProfileDecisions,
 		Files,
 		Graph,
+		TriggerEvents,
+		TriggerFires,
 	}
 }

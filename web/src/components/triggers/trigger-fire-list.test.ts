@@ -530,11 +530,13 @@ describe('scion-trigger-fire-list', () => {
     expect(secondSignal?.aborted).toBe(false);
   });
 
-  it('filters fires by eventId, renders a removable chip, and restores the full list when cleared', async () => {
+  it('filters fires by event:, renders a removable chip, and restores the full list when cleared', async () => {
+    const targetEventUuid = '44444444-4444-4444-8444-444444444444';
+    const otherEventUuid = '55555555-5555-4555-8555-555555555555';
     const fireForEv1 = {
       id: 'f-ev1',
       triggerId: 'tr-1',
-      eventId: 'ev-target-123456',
+      eventId: targetEventUuid,
       projectId: 'proj-1',
       actionType: 'message',
       status: 'fired',
@@ -543,7 +545,7 @@ describe('scion-trigger-fire-list', () => {
     const fireForEv2 = {
       id: 'f-ev2',
       triggerId: 'tr-1',
-      eventId: 'ev-other',
+      eventId: otherEventUuid,
       projectId: 'proj-1',
       actionType: 'message',
       status: 'fired',
@@ -557,16 +559,18 @@ describe('scion-trigger-fire-list', () => {
         fetchedUrls.push(url);
         const parsed = new URL(url, 'http://localhost');
         const eventId = parsed.searchParams.get('eventId');
-        const fires = eventId === 'ev-target-123456' ? [fireForEv1] : [fireForEv1, fireForEv2];
+        const fires = eventId === targetEventUuid ? [fireForEv1] : [fireForEv1, fireForEv2];
         return Promise.resolve(jsonResponse({ fires, totalCount: fires.length }));
       })
     );
 
     const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
     el.projectId = 'proj-1';
-    el.eventId = 'ev-target-123456';
-    const cleared: number[] = [];
-    el.addEventListener('clear-event-filter', () => cleared.push(1));
+    el.initialQuery = `event:${targetEventUuid}`;
+    const queryChanges: string[] = [];
+    el.addEventListener('filter-query-change', (e) => {
+      queryChanges.push((e as CustomEvent<{ value: string }>).detail.value);
+    });
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
@@ -575,36 +579,37 @@ describe('scion-trigger-fire-list', () => {
 
     expect(
       fetchedUrls.every(
-        (u) => new URL(u, 'http://localhost').searchParams.get('eventId') === 'ev-target-123456'
+        (u) => new URL(u, 'http://localhost').searchParams.get('eventId') === targetEventUuid
       )
     ).toBe(true);
     expect(el.shadowRoot?.querySelector('[data-fire-row="f-ev1"]')).toBeTruthy();
     expect(el.shadowRoot?.querySelector('[data-fire-row="f-ev2"]')).toBeNull();
 
     const chip = el.shadowRoot?.querySelector(
-      '[data-filter-event-chip="ev-target-123456"]'
+      `[data-event-filter-chip="${targetEventUuid}"]`
     ) as HTMLElement | null;
     expect(chip).toBeTruthy();
-    expect(chip?.hasAttribute('removable')).toBe(true);
-    expect(chip?.getAttribute('title')).toBe('Event: ev-target-123456');
 
-    // Remove the chip -> clears eventId, dispatches clear-event-filter, reloads full list
+    // Remove the chip -> clears event:, dispatches filter-query-change, reloads full list
     fetchedUrls.length = 0;
-    chip?.dispatchEvent(new CustomEvent('sl-remove', { bubbles: true }));
+    const clearBtn = el.shadowRoot?.querySelector(
+      '[data-clear-event-chip]'
+    ) as HTMLButtonElement | null;
+    clearBtn?.click();
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelectorAll('[data-fire-row]')).toHaveLength(2);
     });
 
-    expect(cleared).toHaveLength(1);
-    expect(el.eventId).toBe('');
-    expect(el.shadowRoot?.querySelector('[data-filter-event-chip]')).toBeNull();
-    expect(el.shadowRoot?.querySelector('[data-active-fire-filters]')).toBeNull();
+    expect(queryChanges).toEqual(['']);
+    expect(el.shadowRoot?.querySelector('[data-event-filter-chip]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-active-filter-chips]')).toBeNull();
     expect(
       fetchedUrls.some((u) => new URL(u, 'http://localhost').searchParams.get('eventId') === null)
     ).toBe(true);
   });
 
   it('renders an error alert while keeping the removable event chip when filtered fetch fails', async () => {
+    const badEventUuid = '66666666-6666-4666-8666-666666666666';
     let failNext = true;
     vi.stubGlobal(
       'fetch',
@@ -618,7 +623,7 @@ describe('scion-trigger-fire-list', () => {
               {
                 id: 'f-ok',
                 triggerId: 'tr-1',
-                eventId: 'ev-ok',
+                eventId: '77777777-7777-4777-8777-777777777777',
                 projectId: 'proj-1',
                 status: 'fired',
                 startedAt: '2026-11-20T10:00:00Z',
@@ -632,7 +637,7 @@ describe('scion-trigger-fire-list', () => {
 
     const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
     el.projectId = 'proj-1';
-    el.eventId = 'ev-bad';
+    el.initialQuery = `event:${badEventUuid}`;
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
@@ -641,16 +646,154 @@ describe('scion-trigger-fire-list', () => {
       );
     });
 
-    const chip = el.shadowRoot?.querySelector('[data-filter-event-chip="ev-bad"]');
+    const chip = el.shadowRoot?.querySelector(`[data-event-filter-chip="${badEventUuid}"]`);
     expect(chip).toBeTruthy();
 
     // Clearing the chip recovers by fetching the full list
     failNext = false;
-    chip?.dispatchEvent(new CustomEvent('sl-remove', { bubbles: true }));
+    const clearBtn = el.shadowRoot?.querySelector(
+      '[data-clear-event-chip]'
+    ) as HTMLButtonElement | null;
+    clearBtn?.click();
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-fire-row="f-ok"]')).toBeTruthy();
     });
     expect(el.shadowRoot?.querySelector('sl-alert[variant="danger"]')).toBeNull();
-    expect(el.shadowRoot?.querySelector('[data-filter-event-chip]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-event-filter-chip]')).toBeNull();
+  });
+
+  it('filters fires via shared filter-box, renders removable event chip, and shows validation feedback', async () => {
+    const eventUuid = '11111111-1111-4111-8111-111111111111';
+    const triggerUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const fires = [
+      {
+        id: 'f-1',
+        triggerId: triggerUuid,
+        eventId: eventUuid,
+        projectId: 'proj-1',
+        actionType: 'exec',
+        status: 'failed',
+        error: 'command exited with timeout',
+        decidedDialect: 'cel',
+        matchedThrough: 'rule[0]',
+        execSummary: { outcome: 'timed_out', exitCode: 124, durationMs: 5000, outputBytes: 0 },
+        startedAt: '2026-12-03T10:00:00Z',
+      },
+      {
+        id: 'f-2',
+        triggerId: triggerUuid,
+        eventId: '22222222-2222-4222-8222-222222222222',
+        projectId: 'proj-1',
+        actionType: 'message',
+        status: 'fired',
+        resultRef: 'msg-42',
+        decidedDialect: 'system_one',
+        startedAt: '2026-12-03T09:00:00Z',
+      },
+    ];
+
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        fetchedUrls.push(url);
+        return Promise.resolve(jsonResponse({ fires, totalCount: fires.length }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    el.triggers = [
+      {
+        id: triggerUuid,
+        projectId: 'proj-1',
+        name: 'deploy-bot',
+        source: { kind: 'webhook', id: 'ep-1' },
+        match: { rules: [{ dialect: 'cel', expr: 'true' }] },
+        subject: {},
+        status: 'active',
+        authorizationRevision: 1,
+        fireCount: 2,
+        errorCount: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+    el.initialQuery = `event:${eventUuid} status:failed`;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(fetchedUrls.length).toBe(1);
+    });
+    await el.updateComplete;
+
+    // Initial fetch maps event: and status: to server params
+    const initialParams = new URL(fetchedUrls[0], 'http://localhost').searchParams;
+    expect(initialParams.get('eventId')).toBe(eventUuid);
+    expect(initialParams.get('status')).toBe('failed');
+
+    // Removable event chip is rendered from the query with decorative aria-hidden icon (N5)
+    const chip = el.shadowRoot?.querySelector(`[data-event-filter-chip="${eventUuid}"]`);
+    expect(chip).toBeTruthy();
+    expect(chip?.querySelector('sl-icon[name="funnel"]')?.getAttribute('aria-hidden')).toBe('true');
+
+    // Clicking the chip clear button removes event: while preserving status:failed and refetches
+    fetchedUrls.length = 0;
+    const clearBtn = el.shadowRoot?.querySelector('[data-clear-event-chip]') as HTMLButtonElement;
+    clearBtn.click();
+    await vi.waitFor(() => {
+      expect(fetchedUrls.length).toBe(1);
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-event-filter-chip]')).toBeNull();
+    const afterChipParams = new URL(fetchedUrls[0], 'http://localhost').searchParams;
+    expect(afterChipParams.get('eventId')).toBeNull();
+    expect(afterChipParams.get('status')).toBe('failed');
+
+    // Shared filter-box renders unknown-key warning and invalid-enum error
+    const filterBox = el.shadowRoot?.querySelector('scion-filter-box') as HTMLElement & {
+      shadowRoot: ShadowRoot | null;
+      updateComplete: Promise<boolean>;
+    };
+    await filterBox.updateComplete;
+    const input = filterBox.shadowRoot?.querySelector('input') as HTMLInputElement;
+
+    input.value = 'unknownkey:abc';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await filterBox.updateComplete;
+    expect(filterBox.shadowRoot?.querySelector('.feedback.warning')?.textContent).toContain(
+      "Unknown key 'unknownkey'"
+    );
+
+    input.value = 'status:bogus';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await filterBox.updateComplete;
+    expect(filterBox.shadowRoot?.querySelector('.feedback.error')?.textContent).toContain(
+      'invalid value "bogus" for status'
+    );
+
+    // Extended free text matches execSummary.outcome without refetching
+    fetchedUrls.length = 0;
+    input.value = 'timed_out';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await filterBox.updateComplete;
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-fire-row]')).toHaveLength(1);
+    });
+    expect(el.shadowRoot?.querySelector('[data-fire-row="f-1"]')).toBeTruthy();
+
+    // Clearing the event chip when excluded text cannot be represented in pure-text mode surfaces notice (N4)
+    el.initialQuery = `event:${eventUuid} -foo`;
+    await el.updateComplete;
+    await filterBox.updateComplete;
+    const clearChipForNotice = el.shadowRoot?.querySelector(
+      '[data-clear-event-chip]'
+    ) as HTMLButtonElement;
+    expect(clearChipForNotice).toBeTruthy();
+    clearChipForNotice.click();
+    await el.updateComplete;
+    await filterBox.updateComplete;
+    expect((filterBox as unknown as { notice: string }).notice).not.toBe('');
   });
 });
