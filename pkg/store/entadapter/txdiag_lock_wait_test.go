@@ -245,3 +245,109 @@ func TestLockWaitNamesStoreCallerOnOneSecondHold(t *testing.T) {
 		})
 	}
 }
+
+//go:noinline
+func hubWaiterRunSerializable(ctx context.Context, cs *entadapter.CompositeStore) error {
+	return cs.RunSerializable(ctx, func(_ context.Context, _ *sql.Tx) error {
+		return nil
+	})
+}
+
+//go:noinline
+func hubWaiterRawSQLTx(ctx context.Context, db *sql.DB) error {
+	tx, err := txdiag.BeginTx(ctx, db, nil)
+	if err != nil {
+		return err
+	}
+	return tx.Rollback()
+}
+
+// TestRawSQLTransactionLockWaitNamesOp verifies ptone/scion#6389 end to end:
+// when a raw-SQL transaction (RunSerializable or direct txdiag.BeginTx on the
+// hub store's *sql.DB) waits behind a held SQLite connection, txdiag emits a
+// db_lock_wait WARN naming that operation and records it in the lock-wait
+// recorder.
+func TestRawSQLTransactionLockWaitNamesOp(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		wantOp string
+		run    func(ctx context.Context, cs *entadapter.CompositeStore) error
+	}{
+		{
+			name:   "run_serializable",
+			wantOp: "entadapter_test.hubWaiterRunSerializable",
+			run: func(ctx context.Context, cs *entadapter.CompositeStore) error {
+				return hubWaiterRunSerializable(ctx, cs)
+			},
+		},
+		{
+			name:   "raw_begin_tx",
+			wantOp: "entadapter_test.hubWaiterRawSQLTx",
+			run: func(ctx context.Context, cs *entadapter.CompositeStore) error {
+				return hubWaiterRawSQLTx(ctx, cs.DB())
+			},
+		},
+		{
+			name:   "launch_reaper_conn",
+			wantOp: "entadapter.(*AgentStore).RunLaunchReaperTick",
+			run: func(ctx context.Context, cs *entadapter.CompositeStore) error {
+				_, err := cs.RunLaunchReaperTick(ctx, store.ReaperParams{})
+				return err
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &checkoutPauseClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+			h := &lockWaitCaptureHandler{}
+			cfg := &txdiag.Config{
+				HoldWarnThreshold:     5 * time.Second,
+				LockWaitWarnThreshold: time.Second,
+				Logger:                slog.New(h),
+				Now:                   clk.Now,
+			}
+			dsn := "file:" + filepath.Join(t.TempDir(), "hub.db")
+			client, err := entc.OpenSQLite(dsn, entc.PoolConfig{MaxOpenConns: 1, Diag: cfg})
+			require.NoError(t, err)
+			cs := entadapter.NewCompositeStore(client)
+			t.Cleanup(func() { _ = cs.Close() })
+			require.NoError(t, entc.AutoMigrate(context.Background(), client))
+
+			db := cs.DB()
+			require.NotNil(t, db)
+			mon, ok := entc.DiagMonitor(client)
+			require.True(t, ok)
+			require.NoError(t, mon.Flush(5*time.Second))
+
+			// Hold the single SQLite connection via a raw transaction.
+			holder, err := txdiag.BeginTx(context.Background(), db, nil)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback() }()
+
+			baseWait := db.Stats().WaitCount
+			waiterErr := make(chan error, 1)
+			go func() {
+				waiterErr <- tc.run(context.Background(), cs)
+			}()
+			require.Eventually(t, func() bool {
+				return db.Stats().WaitCount >= baseWait+1
+			}, 5*time.Second, time.Millisecond)
+
+			clk.Advance(1500 * time.Millisecond)
+			require.NoError(t, holder.Rollback())
+
+			select {
+			case err := <-waiterErr:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for raw-SQL waiter to finish")
+			}
+			require.NoError(t, mon.Flush(5*time.Second))
+
+			waits := h.byMsg(txdiag.MessageLockWait)
+			require.Len(t, waits, 1, "expected 1 db_lock_wait WARN, got %+v", waits)
+			got := waits[0].attrs
+			require.Equal(t, tc.wantOp, got["op"], "attrs=%v", got)
+			require.Contains(t, got["site"], tc.wantOp, "attrs=%v", got)
+		})
+	}
+}

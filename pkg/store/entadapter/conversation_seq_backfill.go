@@ -22,6 +22,8 @@ import (
 
 	"entgo.io/ent/dialect"
 	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 const conversationSeqBackfillBatchSize = 100
@@ -116,7 +118,7 @@ func listConversationsNeedingSeqBackfill(ctx context.Context, db *sql.DB, limit 
 }
 
 func backfillOneConversationSeq(ctx context.Context, db *sql.DB, isPostgres bool, convID uuid.UUID) (int64, error) {
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, db, nil)
 	if err != nil {
 		return 0, err
 	}

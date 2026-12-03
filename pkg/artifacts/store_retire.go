@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // Event actions recorded in artifact_event (design section 3.5, plus moved,
@@ -265,7 +267,7 @@ func (s *sqlStore) DeleteArtifact(ctx context.Context, artifactID string, opts D
 	if now.IsZero() {
 		now = time.Now()
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return DeleteResult{}, fmt.Errorf("artifacts: begin delete: %w", err)
 	}
@@ -536,7 +538,7 @@ func (s *sqlStore) setOwnerOrphaned(ctx context.Context, owner Owner, orphaned b
 	if len(ids) == 0 && s.beforeOrphanUpdate == nil {
 		return 0, nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return 0, fmt.Errorf("artifacts: begin orphan mark: %w", err)
 	}

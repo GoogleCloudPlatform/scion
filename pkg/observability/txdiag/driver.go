@@ -41,6 +41,9 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if hasUnstampedProbe(ctx) {
+		stampProbe(ctx, c.mon.now())
+	}
 	return &conn{base: bc, mon: c.mon}, nil
 }
 

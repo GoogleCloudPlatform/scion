@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/google/uuid"
@@ -503,7 +504,7 @@ func (s *PgWebChatStore) CreateTopic(ctx context.Context, topic WebChatTopic) er
 	}
 
 	// Atomic dual-write: topic + conversation in one transaction.
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("webchat store: begin create topic tx: %w", err)
 	}
@@ -988,7 +989,7 @@ func (s *PgWebChatStore) UpdateTopic(ctx context.Context, topicID string, update
 		return err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("webchat store: begin update topic tx: %w", err)
 	}
@@ -1091,7 +1092,7 @@ func (s *PgWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID str
 		}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("webchat store: delete topic begin tx: %w", err)
 	}
@@ -1227,7 +1228,7 @@ func (s *PgWebChatStore) ArchiveTopicGuarded(ctx context.Context, topicID string
 		return ErrConversationNotLinked
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("webchat store: archive topic begin tx: %w", err)
 	}
@@ -1371,7 +1372,7 @@ func (s *PgWebChatStore) EnsureGeneralTopic(ctx context.Context, projectID, crea
 		convID = existingConvID
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return "", false, fmt.Errorf("webchat store: begin ensure general tx: %w", err)
 	}
@@ -1874,7 +1875,7 @@ SELECT m.id, m.project_id, COALESCE(t.id, CASE WHEN c.kind = 'direct' THEN c.ext
 	// cancels a runaway statement (57014) even if the client stops waiting,
 	// and SET LOCAL ends with the transaction, so the timeout never leaks to
 	// the next user of the pooled connection (design v3 section 6.1).
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := txdiag.BeginTx(ctx, s.db, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, "", SearchError(ctx, "search begin", err)
 	}
@@ -2012,7 +2013,7 @@ func (s *PgWebChatStore) runMigrations() error {
 	acquireCtx, cancelAcquire := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelAcquire()
 
-	conn, err := s.db.Conn(acquireCtx)
+	conn, err := txdiag.Conn(acquireCtx, s.db)
 	if err != nil {
 		return fmt.Errorf("webchat migration conn: %w", err)
 	}
@@ -2160,7 +2161,7 @@ func (s *PgWebChatStore) backfillTopicConversations() error {
 				convID = uuid.New().String()
 			}
 
-			tx, err := s.db.BeginTx(context.Background(), nil)
+			tx, err := txdiag.BeginTx(context.Background(), s.db, nil)
 			if err != nil {
 				return fmt.Errorf("begin backfill tx for topic %s: %w", t.id, err)
 			}
@@ -2881,7 +2882,7 @@ func (s *PgWebChatStore) SoftDeleteDM(ctx context.Context, dmKey, expectConvID s
 		}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return "", fmt.Errorf("webchat store: soft-delete DM begin tx: %w", err)
 	}
@@ -3010,7 +3011,7 @@ func (s *PgWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, keys
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: begin promote tx: %w", err)
 	}
@@ -3306,7 +3307,7 @@ ON CONFLICT (message_id, user_id) DO NOTHING
 `
 	// One transaction for the whole batch: a single commit instead of an
 	// implicit one per row, and the batch lands atomically.
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("webchat store: record mentions begin tx: %w", err)
 	}

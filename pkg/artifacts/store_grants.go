@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // lockLiveArtifact takes the artifact row's lock (Postgres) or the write
@@ -110,7 +112,7 @@ func (s *sqlStore) putGrant(ctx context.Context, g *Grant, maxGrants int, crossS
 	if stewardActor(actor) && g.Permission == GrantAdmin {
 		return GrantPutUnchanged, false, ErrStewardActionNotAllowed
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return GrantPutUnchanged, false, fmt.Errorf("artifacts: begin grant: %w", err)
 	}
@@ -327,7 +329,7 @@ func (s *sqlStore) DeleteGrant(ctx context.Context, artifactID, grantID string, 
 	if !actor.valid() {
 		return errNoActor
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin delete grant: %w", err)
 	}
@@ -394,7 +396,7 @@ func (s *sqlStore) UpdateArtifact(ctx context.Context, artifactID string, u Arti
 		return nil, ErrStewardActionNotAllowed
 	}
 	now := time.Now()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, fmt.Errorf("artifacts: begin update: %w", err)
 	}

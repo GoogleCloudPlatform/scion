@@ -21,6 +21,7 @@ import (
 
 	"entgo.io/ent/dialect"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -43,7 +44,7 @@ func (c *CompositeStore) MigrateWithSchemaLock(ctx context.Context) error {
 	if db == nil {
 		return fmt.Errorf("postgres store does not expose a database connection")
 	}
-	conn, err := db.Conn(ctx)
+	conn, err := txdiag.Conn(ctx, db)
 	if err != nil {
 		return fmt.Errorf("acquiring migration lock connection: %w", err)
 	}

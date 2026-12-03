@@ -29,6 +29,7 @@ package txdiag
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"sync"
@@ -157,9 +158,10 @@ type Monitor struct {
 
 	sites *callsites
 
-	mu      sync.Mutex // guards limiter and dropped
+	mu      sync.Mutex // guards limiter, dropped, and dbs
 	limiter map[limKey]*limState
-	dropped int64 // records dropped since the last emitted line
+	dropped int64     // records dropped since the last emitted line
+	dbs     []*sql.DB // DBs registered via OpenDB; removed on Close
 
 	queue     chan record // never closed
 	done      chan struct{}
@@ -232,6 +234,7 @@ func (m *Monitor) recorder() Recorder {
 func (m *Monitor) Close() {
 	m.closeOnce.Do(func() {
 		m.closed.Store(true)
+		m.unregisterDBs()
 		close(m.done)
 		t := time.NewTimer(drainDeadline + closeMargin)
 		defer t.Stop()

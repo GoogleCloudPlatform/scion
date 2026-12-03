@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -405,7 +406,7 @@ SELECT id FROM messages
 		}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return 0, fmt.Errorf("webchat store: delete message reactions for conversation begin tx: %w", err)
 	}
@@ -445,7 +446,7 @@ func (s *SqliteWebChatStore) DeleteMessageReactionsOfUser(ctx context.Context, u
 		return 0, fmt.Errorf("webchat store: delete message reactions for user: %w", store.ErrInvalidInput)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return 0, fmt.Errorf("webchat store: delete message reactions for user begin tx: %w", err)
 	}
@@ -513,7 +514,7 @@ SELECT id FROM messages WHERE project_id = ?`
 		subArgs = append(subArgs, projectID)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return 0, fmt.Errorf("webchat store: delete message reactions for project begin tx: %w", err)
 	}

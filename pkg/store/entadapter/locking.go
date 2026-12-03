@@ -24,6 +24,7 @@ import (
 	"entgo.io/ent/dialect"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -87,7 +88,7 @@ func (c *CompositeStore) TryAdvisoryLockObject(ctx context.Context, classID stor
 	acquireCtx, cancelAcquire := context.WithTimeout(ctx, advisoryLockTimeout)
 	defer cancelAcquire()
 
-	conn, err := db.Conn(acquireCtx)
+	conn, err := txdiag.Conn(acquireCtx, db)
 	if err != nil {
 		return false, noopRelease, fmt.Errorf("advisory lock object: acquiring connection: %w", err)
 	}
@@ -161,7 +162,7 @@ func (c *CompositeStore) TryAdvisoryLock(ctx context.Context, key store.Advisory
 	acquireCtx, cancelAcquire := context.WithTimeout(ctx, advisoryLockTimeout)
 	defer cancelAcquire()
 
-	conn, err := db.Conn(acquireCtx)
+	conn, err := txdiag.Conn(acquireCtx, db)
 	if err != nil {
 		return false, noopRelease, fmt.Errorf("advisory lock: acquiring connection: %w", err)
 	}
@@ -279,7 +280,7 @@ func (c *CompositeStore) RunSerializable(ctx context.Context, fn func(ctx contex
 	}
 
 	for attempt := 0; attempt < attempts; attempt++ {
-		tx, err := db.BeginTx(ctx, opts)
+		tx, err := txdiag.BeginTx(ctx, db, opts)
 		if err != nil {
 			if isSerializationFailure(err) {
 				lastErr = err

@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -117,7 +118,7 @@ func (s *AgentStore) RunLaunchReaperTick(ctx context.Context, p store.ReaperPara
 	}
 
 	acquireCtx, cancelAcquire := context.WithTimeout(tickCtx, advisoryLockTimeout)
-	conn, err := db.Conn(acquireCtx)
+	conn, err := txdiag.Conn(acquireCtx, db)
 	cancelAcquire()
 	if err != nil {
 		return store.ReaperTickResult{Outcome: store.ReaperTickUnavailable}, nil
@@ -597,7 +598,7 @@ func (s *AgentStore) bestEffortDisarm() {
 	if db == nil {
 		return
 	}
-	conn, err := db.Conn(disarmCtx)
+	conn, err := txdiag.Conn(disarmCtx, db)
 	if err != nil {
 		slog.Warn("launch reaper: best-effort disarm: acquiring connection failed", "error", err)
 		return

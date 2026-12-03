@@ -438,7 +438,7 @@ func openSQLiteDiag(dsn string, cfg txdiag.Config) (*sql.DB, *txdiag.Monitor, er
 	}
 	cfg.Dialect = dialect.SQLite
 	mon := txdiag.NewMonitor(cfg)
-	return sql.OpenDB(txdiag.WrapConnector(conn, mon)), mon, nil
+	return txdiag.OpenDB(conn, mon), mon, nil
 }
 
 // diagDriver returns drv wrapped with lock-wait probes when mon is set, and
@@ -692,7 +692,7 @@ func openPostgres(dsn string, pool PoolConfig, readOnly bool, opts ...ent.Option
 		cfg := *pool.Diag
 		cfg.Dialect = dialect.Postgres
 		mon = txdiag.NewMonitor(cfg)
-		db = sql.OpenDB(txdiag.WrapConnector(stdlib.GetConnector(*connConfig, afterConnect), mon))
+		db = txdiag.OpenDB(stdlib.GetConnector(*connConfig, afterConnect), mon)
 	} else {
 		db = stdlib.OpenDB(*connConfig, afterConnect)
 	}
