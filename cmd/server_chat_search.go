@@ -15,12 +15,16 @@
 package cmd
 
 import (
+	"context"
+	"database/sql"
 	"log"
+	"log/slog"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // chatSearchTimeout returns the configured chat search time limit, or 0 (the
@@ -68,4 +72,45 @@ func webChatSearchOptions(cfg *config.GlobalConfig) ([]hub.WebChatStoreOption, f
 	db.SetMaxOpenConns(effective)
 	log.Printf("Chat search: read-only search handle opened")
 	return []hub.WebChatStoreOption{hub.WithSearchDB(db)}, func() { _ = db.Close() }
+}
+
+// ensureChatSearchTrigramIndexFn is the package seam used by
+// startChatSearchTrigramIndexBuilder so tests can assert wiring without a live
+// PostgreSQL server.
+var ensureChatSearchTrigramIndexFn = entc.EnsureChatSearchTrigramIndex
+
+// startChatSearchTrigramIndexBuilder launches a background goroutine on
+// PostgreSQL hubs to enable pg_trgm (when permitted) and build the chat search
+// trigram index concurrently without blocking hub startup or live writes
+// (ptone/scion#7587). On SQLite hubs it is a no-op.
+//
+// The builder runs under store.LockChatSearchTrigramIndex so concurrent hub
+// replicas do not race to build the index; if another replica holds the lock,
+// this replica skips cleanly.
+func startChatSearchTrigramIndexBuilder(ctx context.Context, cfg *config.GlobalConfig, s store.Store, db *sql.DB) {
+	if db == nil {
+		return
+	}
+	switch cfg.Database.Driver {
+	case "postgres", "pgx":
+	default:
+		return
+	}
+	driver := cfg.Database.Driver
+	go runWithAdvisoryLock(ctx, s, store.LockChatSearchTrigramIndex, "chat search trigram index", func() {
+		status, err := ensureChatSearchTrigramIndexFn(ctx, db, driver, slog.Default())
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("Warning: chat search trigram index build failed (will retry on next start): %v", err)
+			return
+		}
+		switch status {
+		case entc.TrigramIndexCreated:
+			log.Printf("Chat search: trigram index %s created", entc.ChatSearchTrigramIndexName)
+		case entc.TrigramIndexRebuilt:
+			log.Printf("Chat search: trigram index %s rebuilt after interrupted build", entc.ChatSearchTrigramIndexName)
+		}
+	})
 }

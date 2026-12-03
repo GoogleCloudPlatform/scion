@@ -610,7 +610,7 @@ test-store-postgres-tail: test-store-postgres-env-check
 		exit 1; \
 	fi
 	@go test -tags integration -count=1 -timeout 10m -v \
-		-run '^(TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres|TestMigrateSkillCoreScope_Postgres|TestMigrateMessageModeRename_Postgres|TestAutoMigrateNoOp_Postgres)$$' \
+		-run '^(TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres|TestMigrateSkillCoreScope_Postgres|TestMigrateMessageModeRename_Postgres|TestAutoMigrateNoOp_Postgres|TestEnsureChatSearchTrigramIndex_Postgres|TestEnsureChatSearchTrigramIndex_RestrictedRole_Postgres)$$' \
 		./pkg/ent/entc/ > /tmp/test-launch-store-postgres-entc.log 2>&1; \
 	status=$$?; \
 	cat /tmp/test-launch-store-postgres-entc.log; \
@@ -633,6 +633,14 @@ test-store-postgres-tail: test-store-postgres-env-check
 	fi; \
 	if ! grep -qE '^--- PASS: TestAutoMigrateNoOp_Postgres ' /tmp/test-launch-store-postgres-entc.log; then \
 		echo "ERROR: the AutoMigrate no-op Postgres test did not run." >&2; \
+		exit 1; \
+	fi; \
+	if ! grep -qE '^--- PASS: TestEnsureChatSearchTrigramIndex_Postgres ' /tmp/test-launch-store-postgres-entc.log; then \
+		echo "ERROR: the chat search trigram index Postgres test did not run." >&2; \
+		exit 1; \
+	fi; \
+	if ! grep -qE '^--- PASS: TestEnsureChatSearchTrigramIndex_RestrictedRole_Postgres ' /tmp/test-launch-store-postgres-entc.log; then \
+		echo "ERROR: the chat search trigram index restricted-role Postgres test did not run." >&2; \
 		exit 1; \
 	fi
 	@go test -tags integration -count=1 -timeout 10m -v \
@@ -856,6 +864,7 @@ HUB_WEBCHAT_POSTGRES_TESTS := TestScheduledStore_Postgres \
 	TestChatSearchStatementTimeout_Postgres \
 	TestChatSearchVisibility_Postgres \
 	TestChatSearchStoreTimeoutStopsStatement_Postgres \
+	TestChatSearchTrigramIndex_Postgres \
 	TestPromoteDM_ReallocatesConversationSeqWithoutCollision_Postgres \
 	TestChatSearchConversationIDWithoutThreadID_Postgres \
 	TestBackfillNativeMessageConversations_Idempotent_Postgres

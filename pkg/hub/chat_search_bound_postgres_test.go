@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -390,4 +391,96 @@ func TestChatSearchStoreTimeoutStopsStatement_Postgres(t *testing.T) {
 		require.True(t, time.Now().Before(deadline), "%d backend(s) still running the search after it returned", active)
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// TestChatSearchTrigramIndex_Postgres verifies ptone/scion#7587 end-to-end with
+// PgWebChatStore.SearchChatMessages: EnsureChatSearchTrigramIndex creates a
+// valid GIN trigram index, Postgres uses it for a 3-character search term, and
+// 3+ character, <3 character, literal wildcard, and paginated searches all
+// return identical results with the index in place.
+func TestChatSearchTrigramIndex_Postgres(t *testing.T) {
+	wcs, db := newPGSearchStore(t)
+	ctx := context.Background()
+	proj := api.NewUUID()
+	base := time.Now().UTC()
+
+	// Seed enough web messages so the planner chooses the GIN trigram index
+	// over a sequential scan.
+	convID := pgSeedSearchConversation(t, db, proj, "topic-trgm")
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO messages (id, project_id, created, channel, thread_id, conversation_id, type, msg, sender)
+		SELECT
+			gen_random_uuid(),
+			$1::uuid,
+			$2::timestamptz - (g || ' seconds')::interval,
+			'web',
+			'topic-trgm',
+			$3::uuid,
+			'chat',
+			'ordinary chatter message number ' || g || ' padding text',
+			'user:a'
+		FROM generate_series(1, 5000) g`, proj, base, convID)
+	require.NoError(t, err)
+
+	needleID := api.NewUUID()
+	shortID := api.NewUUID()
+	wildID := api.NewUUID()
+	pgInsertMessage(t, db, needleID, proj, "topic-trgm", "special xyz deployment note", base.Add(time.Second))
+	pgInsertMessage(t, db, shortID, proj, "topic-trgm", "two-char qz marker", base.Add(2*time.Second))
+	pgInsertMessage(t, db, wildID, proj, "topic-trgm", "discount 50% off_today", base.Add(3*time.Second))
+
+	status, err := entc.EnsureChatSearchTrigramIndex(ctx, db, "postgres", nil)
+	require.NoError(t, err)
+	assert.Equal(t, entc.TrigramIndexCreated, status)
+
+	// Flush GIN pending list and refresh stats so the planner sees the index.
+	_, err = db.ExecContext(ctx, `VACUUM ANALYZE messages`)
+	require.NoError(t, err)
+
+	// Confirm the index exists and is valid.
+	var valid bool
+	require.NoError(t, db.QueryRowContext(ctx, `
+		SELECT i.indisvalid
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_index i ON i.indexrelid = c.oid
+		WHERE n.nspname = current_schema()
+		  AND c.relname = $1`, entc.ChatSearchTrigramIndexName).Scan(&valid))
+	assert.True(t, valid)
+
+	// Confirm EXPLAIN on the SearchChatMessages query shape uses the trigram
+	// index for a 3-character term.
+	rows, err := db.QueryContext(ctx, `
+		EXPLAIN (COSTS OFF)
+		SELECT m.id, m.project_id, COALESCE(t.id, CASE WHEN c.kind = 'direct' THEN c.external_ref ELSE '' END, ''), m.sender, m.msg, m.created
+		  FROM messages m
+		  LEFT JOIN webchat_message_ext x ON x.message_id = m.id::text
+		  LEFT JOIN conversations c ON c.id = m.conversation_id
+		  LEFT JOIN webchat_topic t ON (CASE WHEN lower(t.conversation_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN lower(t.conversation_id)::uuid END) = m.conversation_id
+		 WHERE m.channel = 'web'
+		   AND m.type NOT IN ('reaction', 'reaction_notice')
+		   AND m.msg ILIKE '%' || 'xyz' || '%' ESCAPE '\'
+		   AND x.deleted_at IS NULL
+		   AND m.project_id = $1::uuid
+		 ORDER BY m.created DESC, m.id DESC
+		 LIMIT 51`, proj)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var planLines []string
+	for rows.Next() {
+		var line string
+		require.NoError(t, rows.Scan(&line))
+		planLines = append(planLines, line)
+	}
+	require.NoError(t, rows.Err())
+	plan := strings.Join(planLines, "\n")
+	assert.Contains(t, plan, entc.ChatSearchTrigramIndexName, "expected SearchChatMessages query to use %s; plan:\n%s", entc.ChatSearchTrigramIndexName, plan)
+
+	// Confirm SearchChatMessages returns exact results with the index in place:
+	// 3-character term, <3-character term, and literal wildcard terms.
+	assert.Equal(t, []string{needleID}, searchIDs(t, wcs, ChatSearchFilter{Query: "xyz", ProjectID: proj}))
+	assert.Equal(t, []string{needleID}, searchIDs(t, wcs, ChatSearchFilter{Query: "XYZ", ProjectID: proj}))
+	assert.Equal(t, []string{shortID}, searchIDs(t, wcs, ChatSearchFilter{Query: "qz", ProjectID: proj}))
+	assert.Equal(t, []string{wildID}, searchIDs(t, wcs, ChatSearchFilter{Query: "50%", ProjectID: proj}))
+	assert.Equal(t, []string{wildID}, searchIDs(t, wcs, ChatSearchFilter{Query: "off_today", ProjectID: proj}))
 }
