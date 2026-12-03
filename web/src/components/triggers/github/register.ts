@@ -35,6 +35,7 @@ import {
   registerEventColumns,
   registerEventDetail,
   registerSourceCard,
+  registerSourceEntryPoints,
   registerSourceKind,
   type EventColumnDef,
 } from '../source-extensions.js';
@@ -206,6 +207,14 @@ export function registerGitHubExtensions(): void {
         .projectId=${ctx.projectId}
         .triggers=${ctx.triggers ?? []}
       ></scion-github-source-card>
+    `,
+  });
+
+  registerSourceEntryPoints(GITHUB_SOURCE_KIND, {
+    isEnabled: () => githubTriggersEnabled(),
+    load: () => import('./github-entry-points.js'),
+    render: (ctx) => html`
+      <scion-github-entry-points .projectId=${ctx.projectId}></scion-github-entry-points>
     `,
   });
 

@@ -30,6 +30,7 @@ import {
   getEventDetail,
   getManagedRuleLink,
   getRegisteredSourceCards,
+  getRegisteredSourceEntryPoints,
   getSourceKind,
 } from '../source-extensions.js';
 import {
@@ -78,6 +79,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
     expect(getSourceKind('github')).toBeUndefined();
     expect(getRegisteredSourceCards()).toEqual([]);
+    expect(getRegisteredSourceEntryPoints()).toEqual([]);
     expect(getEventColumns('github')).toEqual([]);
     expect(getEventDetail('github')).toBeUndefined();
     expect(getActionEditor('github.comment')).toBeUndefined();
@@ -92,6 +94,9 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(kind).toBeDefined();
     expect(kind!.label).toBe('GitHub');
     expect(kind!.sourceIdMode).toBe('none');
+
+    const entryPointRegs = getRegisteredSourceEntryPoints();
+    expect(entryPointRegs.map((r) => r.sourceKind)).toEqual(['github']);
 
     const cols = getEventColumns('github');
     expect(cols.map((c) => c.id)).toEqual(['repo_number', 'action', 'sender', 'command']);
