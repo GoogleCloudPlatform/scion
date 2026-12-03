@@ -4478,9 +4478,17 @@ type MaintenanceStore interface {
 	// UpdateMaintenanceRun updates a run's status, result, and log.
 	UpdateMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun) error
 
-	// FinishMaintenanceRun conditionally records the terminal outcome of a
-	// running maintenance run only if it is still "running" and owned by
-	// ownerInstanceID, clearing claimed_by_instance. Returns
+	// UpdateRunningMaintenanceRun conditionally updates an in-progress run's
+	// result and log only if it is still "running" and owned by
+	// ownerInstanceID, without modifying status, completed_at, or
+	// claimed_by_instance. Returns ErrVersionConflict if the claim was
+	// reclaimed or the run is no longer running, or ErrNotFound if the run
+	// does not exist.
+	UpdateRunningMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun, ownerInstanceID string) error
+
+	// FinishMaintenanceRun conditionally records the terminal outcome of an
+	// in-flight ("running" or "restarting") maintenance run only if it is still
+	// owned by ownerInstanceID, clearing claimed_by_instance. Returns
 	// ErrVersionConflict if the claim was reclaimed or already finished, or
 	// ErrNotFound if the run does not exist.
 	FinishMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun, ownerInstanceID string) error

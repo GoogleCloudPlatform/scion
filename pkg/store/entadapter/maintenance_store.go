@@ -598,9 +598,45 @@ func (s *MaintenanceStore) UpdateMaintenanceRun(ctx context.Context, run *store.
 	return nil
 }
 
-// FinishMaintenanceRun conditionally records the terminal outcome of a running
-// maintenance run only if it is still "running" and owned by ownerInstanceID,
-// clearing claimed_by_instance.
+// UpdateRunningMaintenanceRun conditionally updates an in-progress run's
+// result and log only if it is still "running" and owned by ownerInstanceID,
+// without modifying status, completed_at, or claimed_by_instance.
+func (s *MaintenanceStore) UpdateRunningMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {
+	uid, err := parseUUID(run.ID)
+	if err != nil {
+		return err
+	}
+
+	n, err := s.client.MaintenanceOperationRun.Update().
+		Where(
+			maintenanceoperationrun.IDEQ(uid),
+			maintenanceoperationrun.StatusEQ(store.MaintenanceStatusRunning),
+			maintenanceoperationrun.ClaimedByInstanceEQ(ownerInstanceID),
+		).
+		SetResult(run.Result).
+		SetLog(run.Log).
+		Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if n == 0 {
+		exists, existsErr := s.client.MaintenanceOperationRun.Query().
+			Where(maintenanceoperationrun.IDEQ(uid)).
+			Exist(ctx)
+		if existsErr != nil {
+			return mapError(existsErr)
+		}
+		if !exists {
+			return store.ErrNotFound
+		}
+		return store.ErrVersionConflict
+	}
+	return nil
+}
+
+// FinishMaintenanceRun conditionally records the terminal outcome of an
+// in-flight ("running" or "restarting") maintenance run only if it is still
+// owned by ownerInstanceID, clearing claimed_by_instance.
 func (s *MaintenanceStore) FinishMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {
 	uid, err := parseUUID(run.ID)
 	if err != nil {
@@ -610,7 +646,7 @@ func (s *MaintenanceStore) FinishMaintenanceRun(ctx context.Context, run *store.
 	update := s.client.MaintenanceOperationRun.Update().
 		Where(
 			maintenanceoperationrun.IDEQ(uid),
-			maintenanceoperationrun.StatusEQ(store.MaintenanceStatusRunning),
+			maintenanceoperationrun.StatusIn(store.MaintenanceStatusRunning, store.MaintenanceStatusRestarting),
 			maintenanceoperationrun.ClaimedByInstanceEQ(ownerInstanceID),
 		).
 		SetStatus(run.Status).
@@ -696,12 +732,18 @@ func liveHubInstanceSet(rows []store.HubInstance, now time.Time, selfID string, 
 }
 
 // maintenanceOwnerLive reports whether ownerID is live according to the
-// hub_instances snapshot. Empty ownerID (legacy row written by an older
-// binary) is treated as live while another hub instance is live, protecting
-// mixed-version rolling restarts while preserving single-hub recovery.
-func maintenanceOwnerLive(ownerID string, liveOwners map[string]struct{}, otherLive bool) bool {
+// hub_instances snapshot. The sweeper's own instance ID (selfID, when
+// non-empty) is always treated as live because the caller is running now (even
+// before its first registry tick or if a heartbeat write was delayed). Empty
+// ownerID (legacy row written by an older binary) is treated as live while
+// another hub instance is live, protecting mixed-version rolling restarts
+// while preserving single-hub recovery.
+func maintenanceOwnerLive(ownerID, selfID string, liveOwners map[string]struct{}, otherLive bool) bool {
 	if ownerID == "" {
 		return otherLive
+	}
+	if selfID != "" && ownerID == selfID {
+		return true
 	}
 	_, ok := liveOwners[ownerID]
 	return ok
@@ -764,7 +806,7 @@ func (s *MaintenanceStore) AbortRunningMaintenanceOps(ctx context.Context, selfI
 		return res, err
 	}
 	for _, r := range runningRuns {
-		if maintenanceOwnerLive(r.ClaimedByInstance, liveOwners, otherLive) {
+		if maintenanceOwnerLive(r.ClaimedByInstance, selfID, liveOwners, otherLive) {
 			res.SkippedRuns++
 			recordSkippedOwner(r.ClaimedByInstance)
 			continue
@@ -791,7 +833,7 @@ func (s *MaintenanceStore) AbortRunningMaintenanceOps(ctx context.Context, selfI
 				// No longer running: nothing to abort.
 			case err != nil:
 				return res, err
-			case maintenanceOwnerLive(cur.ClaimedByInstance, liveOwners, otherLive):
+			case maintenanceOwnerLive(cur.ClaimedByInstance, selfID, liveOwners, otherLive):
 				res.SkippedRuns++
 				recordSkippedOwner(cur.ClaimedByInstance)
 			default:
@@ -823,7 +865,7 @@ func (s *MaintenanceStore) AbortRunningMaintenanceOps(ctx context.Context, selfI
 		return res, err
 	}
 	for _, m := range runningMigrations {
-		if maintenanceOwnerLive(m.ClaimedByInstance, liveOwners, otherLive) {
+		if maintenanceOwnerLive(m.ClaimedByInstance, selfID, liveOwners, otherLive) {
 			res.SkippedMigrations++
 			recordSkippedOwner(m.ClaimedByInstance)
 			continue

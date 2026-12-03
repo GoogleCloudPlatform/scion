@@ -366,8 +366,12 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 		finished := timestampNow()
 		op.Status = store.MaintenanceStatusFailed
 		op.CompletedAt = &finished
-		if ferr := s.store.FinishMaintenanceOperation(context.WithoutCancel(ctx), op, ownerID); ferr != nil && errors.Is(ferr, store.ErrVersionConflict) {
-			slog.Warn("timestamp normalize: claim was reclaimed; outcome not recorded", "status", op.Status)
+		if ferr := s.store.FinishMaintenanceOperation(context.WithoutCancel(ctx), op, ownerID); ferr != nil {
+			if errors.Is(ferr, store.ErrVersionConflict) {
+				slog.Warn("timestamp normalize: claim was reclaimed; outcome not recorded", "status", op.Status)
+			} else {
+				slog.Warn("timestamp normalize: could not record failed startup claim", "status", op.Status, "error", ferr)
+			}
 		}
 		return autoRunSkipped, time.Time{}
 	}

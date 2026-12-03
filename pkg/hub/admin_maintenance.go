@@ -745,6 +745,8 @@ func (s *Server) executeOperation(w http.ResponseWriter, r *http.Request, key st
 //     forcedBy = override verbatim + {runId} onto the failed run.
 //   - Write 1b: set overrideApplied = true on the forced run and persist.
 func (s *Server) makeMaintenanceCheckpoint(run *store.MaintenanceOperationRun, buf *runLogBuffer, grant *rebuildpreflight.ForceGrant) func(map[string]any) error {
+	ownerID := run.ClaimedByInstance
+	log := s.maintenanceLog
 	return func(result map[string]any) error {
 		ctx, cancel := context.WithTimeout(context.Background(), maintenanceCleanupTimeout)
 		defer cancel()
@@ -761,7 +763,11 @@ func (s *Server) makeMaintenanceCheckpoint(run *store.MaintenanceOperationRun, b
 		}
 		run.Result = enc
 		run.Log = buf.String()
-		if err := s.store.UpdateMaintenanceRun(ctx, run); err != nil {
+		if err := s.store.UpdateRunningMaintenanceRun(ctx, run, ownerID); err != nil {
+			if errors.Is(err, store.ErrVersionConflict) {
+				log.Warn("Operation claim was reclaimed; checkpoint not recorded",
+					maintenanceLogAttrs(run.OperationKey, "run_id", run.ID)...)
+			}
 			return fmt.Errorf("checkpoint write 1: %w", err)
 		}
 
@@ -804,7 +810,11 @@ func (s *Server) makeMaintenanceCheckpoint(run *store.MaintenanceOperationRun, b
 			}
 			run.Result = enc1b
 			run.Log = buf.String()
-			if err := s.store.UpdateMaintenanceRun(ctx, run); err != nil {
+			if err := s.store.UpdateRunningMaintenanceRun(ctx, run, ownerID); err != nil {
+				if errors.Is(err, store.ErrVersionConflict) {
+					log.Warn("Operation claim was reclaimed; checkpoint 1b not recorded",
+						maintenanceLogAttrs(run.OperationKey, "run_id", run.ID)...)
+				}
 				return fmt.Errorf("checkpoint write 1b update: %w", err)
 			}
 		}

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -53,8 +54,8 @@ func backdateHubInstanceLastSeen(t *testing.T, s store.Store, instanceID string,
 	}
 }
 
-// TestMaintenanceClaimLiveness_RollingRestartAndStaleReap exercises the full
-// two-hub lifecycle from ptone/scion#10827:
+// TestMaintenanceClaimLiveness_RollingRestartDoesNotResetLiveHub exercises the
+// full two-hub lifecycle from ptone/scion#10827:
 //  1. Hub 1 claims a migration whose executor blocks on a channel.
 //  2. Hub 2 is constructed on the same store (running the startup sweep) ->
 //     migration stays "running" owned by hub 1, and hub 2's run request gets 409.
@@ -348,5 +349,126 @@ func TestMaintenanceClaimReaper_RegisteredAsSingleton(t *testing.T) {
 	}
 	if found.Interval != 1 {
 		t.Fatalf("expected maintenance-claim-reaper interval 1 minute, got %d", found.Interval)
+	}
+}
+
+func TestMaintenanceClaimLiveness_SelfClaimSurvivesMissingOrStaleRow(t *testing.T) {
+	ctx := context.Background()
+	const migKey = "applied-config-env-cleanup"
+
+	s, err := newTestStore(t, ":memory:")
+	if err != nil {
+		t.Fatalf("newTestStore: %v", err)
+	}
+	srv, err := New(DefaultServerConfig(), s)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	if err := s.ClaimMaintenanceOperationRunning(ctx, migKey, "admin", srv.InstanceID(), time.Now().UTC(), false); err != nil {
+		t.Fatalf("ClaimMaintenanceOperationRunning: %v", err)
+	}
+
+	// No hub_instances row yet for srv (e.g. scheduler tick 0): self claim must survive.
+	srv.maintenanceClaimReaperHandler()(ctx)
+	op, err := s.GetMaintenanceOperation(ctx, migKey)
+	if err != nil {
+		t.Fatalf("GetMaintenanceOperation: %v", err)
+	}
+	if op.Status != store.MaintenanceStatusRunning || op.ClaimedByInstance != srv.InstanceID() {
+		t.Fatalf("expected self claim to survive missing registry row, got status=%q owner=%q", op.Status, op.ClaimedByInstance)
+	}
+
+	// Stale hub_instances row for srv (e.g. delayed heartbeat during SQLite snapshot): self claim must survive.
+	if err := s.UpsertHubInstance(ctx, store.HubInstance{
+		ID: srv.InstanceID(), Label: "self", Version: "test", Status: "healthy",
+	}); err != nil {
+		t.Fatalf("UpsertHubInstance: %v", err)
+	}
+	_, storeNow, err := s.ListHubInstances(ctx, time.Hour)
+	if err != nil {
+		t.Fatalf("ListHubInstances: %v", err)
+	}
+	backdateHubInstanceLastSeen(t, s, srv.InstanceID(), storeNow.Add(-hubInstanceStaleAfter-10*time.Second))
+
+	srv.maintenanceClaimReaperHandler()(ctx)
+	op, err = s.GetMaintenanceOperation(ctx, migKey)
+	if err != nil {
+		t.Fatalf("GetMaintenanceOperation after stale self sweep: %v", err)
+	}
+	if op.Status != store.MaintenanceStatusRunning || op.ClaimedByInstance != srv.InstanceID() {
+		t.Fatalf("expected self claim to survive stale registry row, got status=%q owner=%q", op.Status, op.ClaimedByInstance)
+	}
+}
+
+func TestMaintenanceClaimLiveness_CheckpointAfterReapDoesNotResurrect(t *testing.T) {
+	ctx := context.Background()
+
+	s, err := newTestStore(t, ":memory:")
+	if err != nil {
+		t.Fatalf("newTestStore: %v", err)
+	}
+	hub1, err := New(DefaultServerConfig(), s)
+	if err != nil {
+		t.Fatalf("New(hub1): %v", err)
+	}
+	t.Cleanup(func() { _ = hub1.Shutdown(context.Background()) })
+
+	hub2, err := New(DefaultServerConfig(), s)
+	if err != nil {
+		t.Fatalf("New(hub2): %v", err)
+	}
+	t.Cleanup(func() { _ = hub2.Shutdown(context.Background()) })
+
+	if err := s.UpsertHubInstance(ctx, store.HubInstance{
+		ID: hub1.InstanceID(), Label: "hub-1", Version: "test", Status: "healthy",
+	}); err != nil {
+		t.Fatalf("UpsertHubInstance(hub1): %v", err)
+	}
+	if err := s.UpsertHubInstance(ctx, store.HubInstance{
+		ID: hub2.InstanceID(), Label: "hub-2", Version: "test", Status: "healthy",
+	}); err != nil {
+		t.Fatalf("UpsertHubInstance(hub2): %v", err)
+	}
+
+	run := &store.MaintenanceOperationRun{
+		OperationKey:      "rebuild-server",
+		Status:            store.MaintenanceStatusRunning,
+		StartedBy:         "admin@example.com",
+		ClaimedByInstance: hub1.InstanceID(),
+	}
+	if err := s.CreateMaintenanceRun(ctx, run); err != nil {
+		t.Fatalf("CreateMaintenanceRun: %v", err)
+	}
+
+	cp := hub1.makeMaintenanceCheckpoint(run, &runLogBuffer{}, nil)
+	if err := cp(map[string]any{"step": "preflight"}); err != nil {
+		t.Fatalf("initial checkpoint while live: %v", err)
+	}
+
+	// Mark hub 1 stale and let hub 2 reap the run.
+	_, storeNow, err := s.ListHubInstances(ctx, time.Hour)
+	if err != nil {
+		t.Fatalf("ListHubInstances: %v", err)
+	}
+	backdateHubInstanceLastSeen(t, s, hub1.InstanceID(), storeNow.Add(-hubInstanceStaleAfter-10*time.Second))
+	hub2.maintenanceClaimReaperHandler()(ctx)
+
+	// Late checkpoint from hub 1 must fail with ErrVersionConflict and never resurrect the run.
+	err = cp(map[string]any{"step": "late-write"})
+	if !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("expected checkpoint after reap to return ErrVersionConflict, got %v", err)
+	}
+
+	got, err := s.GetMaintenanceRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("GetMaintenanceRun: %v", err)
+	}
+	if got.Status != store.MaintenanceStatusFailed {
+		t.Fatalf("expected reaped run to remain %q after late checkpoint, got %q", store.MaintenanceStatusFailed, got.Status)
+	}
+	if got.ClaimedByInstance != "" {
+		t.Fatalf("expected claimed_by_instance to remain empty, got %q", got.ClaimedByInstance)
 	}
 }
