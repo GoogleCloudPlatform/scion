@@ -45,7 +45,7 @@ func doPricingAdminRequest(t *testing.T, srv *Server, method, path string, user 
 		req.Header.Set(k, v)
 	}
 	if user != nil {
-		tok, err := srv.userTokenService.GenerateAccessToken(user.ID, user.Email, user.DisplayName, user.Role, ClientTypeWeb)
+		tok, _, err := srv.userTokenService.GenerateAccessToken(user.ID, user.Email, user.DisplayName, user.Role, ClientTypeWeb)
 		require.NoError(t, err)
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
