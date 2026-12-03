@@ -384,13 +384,13 @@ func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity 
 	if !ok {
 		return nil, spec, entry, agentDelegationCodeCredentialNotAdmitted
 	}
-	if a.agentDelegation.AdmissionFor == nil {
-		return nil, spec, entry, agentDelegationCodeCredentialNotAdmitted
+	if !a.agentDelegation.complete() {
+		return nil, spec, entry, agentDelegationCodeExperimentDisabled
 	}
 	if listed, ok := a.agentDelegation.AdmissionFor(entry.Method, entry.RouteID); !ok || listed.Operation != entry.Operation {
 		return nil, spec, entry, agentDelegationCodeCredentialNotAdmitted
 	}
-	if !a.agentDelegation.complete() || !a.agentDelegation.Enabled() {
+	if !a.agentDelegation.Enabled() {
 		return nil, spec, entry, agentDelegationCodeExperimentDisabled
 	}
 
