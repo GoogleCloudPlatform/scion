@@ -141,6 +141,16 @@ func TestExtractPromptPaths(t *testing.T) {
 			want:   nil,
 		},
 		{
+			name:   "example absolute paths are ignored",
+			prompt: `The layout is illustrative, e.g. /workspace/docs/missing.md or for example /workspace/docs/sample.txt or such as /workspace/docs/other.md.`,
+			want:   nil,
+		},
+		{
+			name:   "quoted absolute paths without read cue are ignored",
+			prompt: `The pattern "/workspace/docs/missing.md" is illustrative, and '/workspace/docs/other.md' is a placeholder.`,
+			want:   nil,
+		},
+		{
 			name:   "quoted path after strong cue or absolute read cue is extracted",
 			prompt: `Read your brief at '/scion-volumes/scratchpad/brief.md', open "docs/plan.md", and check "/workspace/docs/spec.md".`,
 			want:   []string{"/scion-volumes/scratchpad/brief.md", "docs/plan.md", "/workspace/docs/spec.md"},
@@ -297,6 +307,24 @@ func TestFindMissingPromptPaths(t *testing.T) {
 		{
 			name:   "missing absolute path warns on local scope",
 			prompt: "Read " + missingAbs,
+			scope:  localScope,
+			want:   []string{missingAbs},
+		},
+		{
+			name:   "missing absolute path in example does not warn",
+			prompt: "The layout is illustrative, e.g. " + missingAbs,
+			scope:  localScope,
+			want:   nil,
+		},
+		{
+			name:   "quoted missing absolute path without read cue does not warn",
+			prompt: `The pattern "` + missingAbs + `" is illustrative`,
+			scope:  localScope,
+			want:   nil,
+		},
+		{
+			name:   "quoted missing absolute path in read context warns",
+			prompt: `Read "` + missingAbs + `"`,
 			scope:  localScope,
 			want:   []string{missingAbs},
 		},
@@ -642,7 +670,7 @@ func TestStartAgentViaHub_WarnsMissingPromptPathWithoutBlocking(t *testing.T) {
 		c := &cobra.Command{}
 		c.SetErr(&errBuf)
 
-		err = startAgentViaHub(c, hctx, "worker-4", "Read docs/missing-brief.md", true, nil)
+		err = startAgentViaHub(c, hctx, "worker-4", "Read your brief at docs/missing-brief.md", true, nil)
 		require.NoError(t, err)
 		assert.NotContains(t, errBuf.String(), "Warning: prompt references")
 	})
