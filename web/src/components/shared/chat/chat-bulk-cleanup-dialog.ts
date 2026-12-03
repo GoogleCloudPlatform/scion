@@ -42,6 +42,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import type { PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../dialog-keyboard.js';
 import {
   BULK_DEFAULT_INACTIVE_DAYS,
   BULK_DEFAULT_LIMIT,
@@ -143,8 +144,11 @@ export class ScionChatBulkCleanupDialog extends LitElement {
   private _activeDeleteKeys = new Set<string>();
 
   readonly _zone = new DisplayZoneController(this);
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     sl-dialog::part(panel) {
       width: min(40rem, calc(100vw - 2rem));
       max-width: 100%;

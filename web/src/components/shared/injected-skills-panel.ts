@@ -43,6 +43,7 @@ import {
 } from '../../shared/scm.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, scmMultiProviderEnabled } from '../../utils/feature-flags.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import { showToast } from '../../utils/toast.js';
 import { showConfirm } from './confirm-dialog.js';
 
@@ -764,6 +765,7 @@ interface SkillRow {
 
 @customElement('scion-injected-skills-panel')
 export class ScionInjectedSkillsPanel extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Which scope this panel manages. */
   @property() scope: InjectedSkillsScope = 'project';
 

@@ -29,6 +29,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type { SharedDir } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import { showToast } from '../../utils/toast.js';
 import { showConfirm } from './confirm-dialog.js';
 
@@ -36,6 +37,7 @@ const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*[a-z0-9]$/;
 
 @customElement('scion-shared-dir-list')
 export class ScionSharedDirList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property() projectId = '';
   @property() apiBasePath = '';
 

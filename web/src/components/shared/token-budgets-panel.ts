@@ -43,6 +43,7 @@ import {
   type UsageBudgetEntry,
 } from '../../shared/usage-budgets.js';
 import { formatNumber } from '../../utils/format-number.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 export type BudgetListItem = UsageBudgetEntry | GroupBudgetItem;
 
@@ -52,6 +53,8 @@ function hasGroupFields(item: BudgetListItem): item is GroupBudgetItem {
 
 @customElement('scion-token-budgets-panel')
 export class ScionTokenBudgetsPanel extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   @property({ type: Array })
   budgets: BudgetListItem[] = [];
 
@@ -110,6 +113,8 @@ export class ScionTokenBudgetsPanel extends LitElement {
   private inlineError: string | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

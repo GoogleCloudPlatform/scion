@@ -61,6 +61,7 @@ import {
   messageActionBannerStyles,
   messageActionRowStatusClass,
 } from './message-action-state.js';
+import { DialogKeyboardController } from '../dialog-keyboard.js';
 import '../secret-value-field.js';
 import type {
   ScionSecretValueField,
@@ -104,6 +105,7 @@ function secretRequestTypeLabel(secretType: string): string {
 @customElement('scion-chat-secret-request')
 export class ScionChatSecretRequest extends LitElement {
   readonly _zone = new DisplayZoneController(this);
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
 
   private readonly actionState = new MessageActionStateController<SecretRequestUpdatedEvent>(this, {
     kind: 'secret_request',

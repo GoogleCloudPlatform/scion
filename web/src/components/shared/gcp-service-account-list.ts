@@ -60,6 +60,7 @@ import {
 } from '../../shared/gcp-service-account-urls.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import { showToast } from '../../utils/toast.js';
 import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { showConfirm } from './confirm-dialog.js';
@@ -74,6 +75,7 @@ export interface SAListChangedDetail {
 
 @customElement('scion-gcp-service-account-list')
 export class ScionGCPServiceAccountList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** 'project' for a Scion project's own accounts, 'hub' for hub-scoped ones. */
   @property() scope: GCPSAListScope = 'project';
 

@@ -39,6 +39,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
@@ -95,6 +96,7 @@ export const VISITORS_UNAVAILABLE_MESSAGE = 'Visitor access is not available on 
 
 @customElement('scion-project-visitors-editor')
 export class ScionProjectVisitorsEditor extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Project ID whose visitors are managed. */
   @property() projectId = '';
 
@@ -126,6 +128,8 @@ export class ScionProjectVisitorsEditor extends LitElement {
   @state() private extendError: string | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

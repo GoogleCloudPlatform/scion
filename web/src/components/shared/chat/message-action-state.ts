@@ -31,6 +31,7 @@ import { css, html, nothing } from 'lit';
 import type { ReactiveController, ReactiveControllerHost, TemplateResult } from 'lit';
 import { stateManager } from '../../../client/state.js';
 import { formatInstant, formatInstantWithZone } from '../../../utils/time.js';
+import { keyboardSafeDialogStyles } from '../dialog-keyboard.js';
 
 /** Maximum Unicode code points allowed in a dismissal reason (mirrors `pkg/msgaction`). */
 export const MAX_ACTION_DISMISS_REASON_RUNES = 500;
@@ -45,6 +46,8 @@ export function clampActionDismissReason(raw: string): string {
 
 /** Shared styles for the dismiss confirmation dialog. */
 export const dismissDialogStyles = css`
+  ${keyboardSafeDialogStyles}
+
   sl-dialog.dismiss-dialog {
     --sl-panel-background-color: var(--scion-surface, #fff);
     --sl-panel-border-color: var(--scion-border, #e2e8f0);

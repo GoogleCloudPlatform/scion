@@ -28,6 +28,7 @@ import {
   REINCARNATE_CONFIRM_MESSAGE,
   REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH,
 } from '../../shared/agent-reincarnate.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 export type ReincarnateChoiceMode = 'now' | 'prepare';
 
@@ -38,6 +39,8 @@ export interface ReincarnateChoiceDetail {
 
 @customElement('scion-reincarnate-dialog')
 export class ScionReincarnateDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   /** Whether the dialog is open. */
   @property({ type: Boolean, reflect: true }) open = false;
 
@@ -56,83 +59,86 @@ export class ScionReincarnateDialog extends LitElement {
   @state() private selectedMode: ReincarnateChoiceMode = 'now';
   @state() private customInstructions = '';
 
-  static override styles = css`
-    :host {
-      display: contents;
-    }
+  static override styles = [
+    keyboardSafeDialogStyles,
+    css`
+      :host {
+        display: contents;
+      }
 
-    sl-radio-group::part(form-control-label) {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      white-space: nowrap;
-      border: 0;
-    }
+      sl-radio-group::part(form-control-label) {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
 
-    .options {
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
+      .options {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
 
-    .option-card {
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius);
-      padding: 0.875rem 1rem;
-      background: var(--scion-surface);
-      transition: border-color 150ms ease;
-    }
+      .option-card {
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        padding: 0.875rem 1rem;
+        background: var(--scion-surface);
+        transition: border-color 150ms ease;
+      }
 
-    .option-card.selected {
-      border-color: var(--scion-primary);
-    }
+      .option-card.selected {
+        border-color: var(--scion-primary);
+      }
 
-    .option-card.disabled {
-      background: var(--scion-bg-subtle);
-    }
+      .option-card.disabled {
+        background: var(--scion-bg-subtle);
+      }
 
-    sl-radio {
-      width: 100%;
-    }
+      sl-radio {
+        width: 100%;
+      }
 
-    sl-radio::part(base) {
-      align-items: flex-start;
-    }
+      sl-radio::part(base) {
+        align-items: flex-start;
+      }
 
-    .option-title {
-      font-weight: 600;
-      color: var(--scion-text);
-      line-height: 1.3;
-    }
+      .option-title {
+        font-weight: 600;
+        color: var(--scion-text);
+        line-height: 1.3;
+      }
 
-    .option-desc {
-      margin-top: 0.25rem;
-      font-size: var(--sl-font-size-small);
-      color: var(--scion-text-secondary);
-      line-height: 1.45;
-    }
+      .option-desc {
+        margin-top: 0.25rem;
+        font-size: var(--sl-font-size-small);
+        color: var(--scion-text-secondary);
+        line-height: 1.45;
+      }
 
-    .option-reason {
-      margin-top: 0.375rem;
-      font-size: var(--sl-font-size-small);
-      color: var(--scion-text-muted);
-      line-height: 1.4;
-    }
+      .option-reason {
+        margin-top: 0.375rem;
+        font-size: var(--sl-font-size-small);
+        color: var(--scion-text-muted);
+        line-height: 1.4;
+      }
 
-    .custom-instructions {
-      margin-top: 0.875rem;
-    }
+      .custom-instructions {
+        margin-top: 0.875rem;
+      }
 
-    .dialog-footer {
-      display: flex;
-      justify-content: flex-end;
-      gap: var(--sl-spacing-x-small);
-    }
-  `;
+      .dialog-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: var(--sl-spacing-x-small);
+      }
+    `,
+  ];
 
   protected override willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('open') && this.open) {

@@ -82,6 +82,7 @@ import {
   messageActionBannerStyles,
   messageActionRowStatusClass,
 } from './message-action-state.js';
+import { DialogKeyboardController } from '../dialog-keyboard.js';
 export { dismissDialogStyles };
 import {
   DecisionPreferencesController,
@@ -116,6 +117,7 @@ let hintSeq = 0;
 export class ScionChatDecisions extends LitElement {
   readonly _zone = new DisplayZoneController(this);
   readonly _decisionPrefs = new DecisionPreferencesController(this);
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   private readonly touchPrimary = new TouchPrimaryController(this);
   private readonly actionState = new MessageActionStateController(this, {
     kind: 'decision',

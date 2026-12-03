@@ -40,6 +40,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { apiFetch, extractApiError, parseApiError } from '../../client/api.js';
 import type { ApiErrorInfo } from '../../client/api.js';
@@ -567,6 +568,7 @@ export const TRANSFER_OPENED_ON_LOAD_EVENT = 'scion-transfer-opened-on-load';
 
 @customElement('scion-project-members-editor')
 export class ScionProjectMembersEditor extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** The project ID. */
   @property() projectId = '';
 
@@ -648,6 +650,7 @@ export class ScionProjectMembersEditor extends LitElement {
   @state() private actionFeedback: { message: string; variant: 'success' | 'danger' } | null = null;
 
   static override styles = [
+    keyboardSafeDialogStyles,
     invitedStatusTagStyles,
     css`
       :host {

@@ -35,9 +35,11 @@ import { seedChatDraft } from '../../client/chat-drafts.js';
 import { stateManager } from '../../client/state.js';
 import { isFeatureEnabled } from '../../utils/feature-flags.js';
 import { autoDetectedClientTimeZone } from '../../utils/time.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 @customElement('scion-quick-message-dialog')
 export class ScionQuickMessageDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** The agent ID to send the message to. */
   @property({ type: String }) agentId = '';
 
@@ -61,40 +63,43 @@ export class ScionQuickMessageDialog extends LitElement {
   @state() private sending = false;
   @state() private sendError: string | null = null;
 
-  static styles = css`
-    .dialog-body {
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
+  static styles = [
+    keyboardSafeDialogStyles,
+    css`
+      .dialog-body {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
 
-    sl-textarea::part(textarea) {
-      min-height: 100px;
-      resize: vertical;
-    }
+      sl-textarea::part(textarea) {
+        min-height: 100px;
+        resize: vertical;
+      }
 
-    .dialog-error {
-      color: var(--sl-color-danger-600);
-      font-size: var(--sl-font-size-small);
-    }
+      .dialog-error {
+        color: var(--sl-color-danger-600);
+        font-size: var(--sl-font-size-small);
+      }
 
-    .dialog-footer {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--sl-spacing-x-small);
-    }
+      .dialog-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
 
-    .dialog-footer-actions {
-      display: flex;
-      gap: var(--sl-spacing-x-small);
-      margin-inline-start: auto;
-    }
+      .dialog-footer-actions {
+        display: flex;
+        gap: var(--sl-spacing-x-small);
+        margin-inline-start: auto;
+      }
 
-    .open-dm sl-icon {
-      font-size: 1rem;
-    }
-  `;
+      .open-dm sl-icon {
+        font-size: 1rem;
+      }
+    `,
+  ];
 
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has('open') && this.open) {

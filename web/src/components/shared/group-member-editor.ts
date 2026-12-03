@@ -32,6 +32,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import type { GroupMember } from '../../shared/types.js';
 import type { Capabilities } from '../../shared/groups.js';
@@ -48,6 +49,7 @@ import './security-review-dialog.js';
 
 @customElement('scion-group-member-editor')
 export class ScionGroupMemberEditor extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** The group ID to manage members for */
   @property() groupId = '';
 
@@ -139,6 +141,8 @@ export class ScionGroupMemberEditor extends LitElement {
   }
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

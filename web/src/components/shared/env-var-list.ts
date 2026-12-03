@@ -30,12 +30,14 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type { EnvVar, ResourceScope, InjectionMode } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import { showToast } from '../../utils/toast.js';
 import { showConfirm } from './confirm-dialog.js';
 import { formatRelative } from '../../utils/time.js';
 
 @customElement('scion-env-var-list')
 export class ScionEnvVarList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property() scope: ResourceScope = 'user';
   @property() scopeId = '';
   @property() apiBasePath = '/api/v1';

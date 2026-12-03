@@ -22,8 +22,11 @@
  */
 
 import { css } from 'lit';
+import { keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 export const resourceStyles = css`
+  ${keyboardSafeDialogStyles}
+
   :host {
     display: block;
   }
