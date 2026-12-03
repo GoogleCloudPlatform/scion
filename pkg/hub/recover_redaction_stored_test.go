@@ -227,6 +227,8 @@ func TestRecoverRedaction_ReincarnationWorker(t *testing.T) {
 				AppliedConfig:   &store.AgentAppliedConfig{Image: "img:1"},
 			}
 			require.NoError(t, s.CreateAgent(ctx, ag))
+			_, err := s.ClaimAgentReincarnation(ctx, ag.ID, ag.StateVersion, time.Now().UTC())
+			require.NoError(t, err)
 
 			reincID := tid("reinc-panic-" + tc.name)
 			reincRec := &store.AgentReincarnation{

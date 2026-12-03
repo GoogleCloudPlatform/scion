@@ -1938,6 +1938,7 @@ func (s *AgentStore) ListAgentsWithStaleNonTerminalReincarnationState(ctx contex
 	}
 	rows, err := s.client.Agent.Query().
 		Where(
+			agent.DeletedAtIsNil(),
 			agent.ReincarnationStateIn(nonTerminal...),
 			agent.Or(
 				agent.ReincarnationUpdatedAtIsNil(),
@@ -1956,16 +1957,29 @@ func (s *AgentStore) ListAgentsWithStaleNonTerminalReincarnationState(ctx contex
 
 	out := make([]*store.Agent, 0, len(rows))
 	for _, a := range rows {
-		hasNonTerminalRecord, err := s.client.AgentReincarnation.Query().
+		hasBlockingRecord, err := s.client.AgentReincarnation.Query().
 			Where(
 				agentreincarnation.AgentIDEQ(a.ID.String()),
-				agentreincarnation.StateIn(recNonTerminal...),
+				agentreincarnation.Or(
+					agentreincarnation.StateIn(recNonTerminal...),
+					agentreincarnation.And(
+						agentreincarnation.StateEQ(agentreincarnation.StateCompleted),
+						agentreincarnation.ToGenerationGT(a.Generation),
+						agentreincarnation.Or(
+							agentreincarnation.CompletedAtGTE(olderThan),
+							agentreincarnation.And(
+								agentreincarnation.CompletedAtIsNil(),
+								agentreincarnation.UpdatedAtGTE(olderThan),
+							),
+						),
+					),
+				),
 			).
 			Exist(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if hasNonTerminalRecord {
+		if hasBlockingRecord {
 			continue
 		}
 		out = append(out, entAgentToStore(a))

@@ -551,6 +551,12 @@ func (s *failAssignStore) UpdateAgent(ctx context.Context, a *store.Agent) error
 	return s.Store.UpdateAgent(ctx, a)
 }
 
+func (s *failAssignStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return s.Store.WithTx(ctx, func(tx store.Store) error {
+		return fn(&failAssignStore{Store: tx, fault: s.fault, target: s.target})
+	})
+}
+
 // A forced move that fails after the agent is assigned to the target but
 // before the provision is sent (the provider link, or persisting the new
 // config) has sent the target nothing: its absence check never ran, so the

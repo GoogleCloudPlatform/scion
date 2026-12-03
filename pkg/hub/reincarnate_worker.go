@@ -104,6 +104,205 @@ type reincarnationStepUpdate struct {
 	// write, after the write, on the row as written; an error rolls the
 	// agent write back. A version conflict retries both.
 	txWork func(ctx context.Context, tx store.Store, agent *store.Agent) error
+	// fence, when non-nil, verifies that this caller still owns the agent's
+	// reincarnation state inside the same transaction as the agent read and
+	// write (ptone/scion#10731). A failed fence returns errReincarnationFenceLost
+	// without retrying or writing the agent row.
+	fence *reincarnationStepFence
+}
+
+// errReincarnationFenceLost is returned by updateReincarnationStep when its
+// ownership fence detects that another writer (such as the stale sweep, a
+// completing worker, or a newly claimed reincarnation) has already taken over
+// or resolved the agent's reincarnation state.
+var errReincarnationFenceLost = errors.New("reincarnation ownership fence lost")
+
+// reincarnationStepFence guards an agent-row write in updateReincarnationStep
+// against stale workers and stale orphan sweeps (ptone/scion#10731).
+type reincarnationStepFence struct {
+	// Record-owned fence (worker steps, touch, completion, rollback, failure):
+	// reincarnationID must still be in expectRecordState, the agent must still
+	// be in-flight at rec.FromGeneration, and (when checkSuperseding is true,
+	// for terminal record states completed/failed) no newer or non-terminal
+	// reincarnation record may exist for the agent.
+	reincarnationID   string
+	expectRecordState string
+
+	// Orphan-sweep fence (Pass 2): the agent must still be live (not
+	// soft-deleted), at the listed non-terminal state/generation/timestamp,
+	// stale relative to orphanCutoff, with no non-terminal record and no
+	// fresh completed record ahead of agent.Generation. When
+	// rollForwardRecordID is set, Pass 2 is rolling the agent forward to that
+	// stale completed record's ToGeneration; otherwise no completed record
+	// ahead of agent.Generation may exist.
+	orphan              *store.Agent
+	orphanCutoff        time.Time
+	rollForwardRecordID string
+	rollForwardToGen    int
+}
+
+func reincarnationRecordFence(reincarnationID, expectRecordState string) *reincarnationStepFence {
+	return &reincarnationStepFence{
+		reincarnationID:   reincarnationID,
+		expectRecordState: expectRecordState,
+	}
+}
+
+func reincarnationOrphanFence(orphan *store.Agent, cutoff time.Time) *reincarnationStepFence {
+	return &reincarnationStepFence{
+		orphan:       orphan,
+		orphanCutoff: cutoff,
+	}
+}
+
+func reincarnationOrphanRollForwardFence(orphan *store.Agent, cutoff time.Time, recordID string, toGen int) *reincarnationStepFence {
+	return &reincarnationStepFence{
+		orphan:              orphan,
+		orphanCutoff:        cutoff,
+		rollForwardRecordID: recordID,
+		rollForwardToGen:    toGen,
+	}
+}
+
+func (f *reincarnationStepFence) check(ctx context.Context, st store.Store, agent *store.Agent) error {
+	if f == nil {
+		return nil
+	}
+	if f.orphan != nil {
+		return f.checkOrphan(ctx, st, agent)
+	}
+	return f.checkRecord(ctx, st, agent)
+}
+
+func (f *reincarnationStepFence) checkRecord(ctx context.Context, st store.Store, agent *store.Agent) error {
+	if !store.ReincarnationInFlight(agent.ReincarnationState) {
+		return errReincarnationFenceLost
+	}
+	rec, err := st.GetAgentReincarnation(ctx, f.reincarnationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errReincarnationFenceLost
+		}
+		return err
+	}
+	if rec.State != f.expectRecordState {
+		return errReincarnationFenceLost
+	}
+	if agent.Generation != rec.FromGeneration {
+		return errReincarnationFenceLost
+	}
+	if !store.IsAgentReincarnationStateNonTerminal(f.expectRecordState) {
+		superseded, err := hasSupersedingReincarnation(ctx, st, agent.ID, rec, agent.Generation)
+		if err != nil {
+			return err
+		}
+		if superseded {
+			return errReincarnationFenceLost
+		}
+	}
+	return nil
+}
+
+func (f *reincarnationStepFence) checkOrphan(ctx context.Context, st store.Store, agent *store.Agent) error {
+	if !agent.DeletedAt.IsZero() {
+		return errReincarnationFenceLost
+	}
+	if !store.ReincarnationInFlight(agent.ReincarnationState) {
+		return errReincarnationFenceLost
+	}
+	if agent.ReincarnationState != f.orphan.ReincarnationState || agent.Generation != f.orphan.Generation {
+		return errReincarnationFenceLost
+	}
+	if !sameOptionalTime(agent.ReincarnationUpdatedAt, f.orphan.ReincarnationUpdatedAt) {
+		return errReincarnationFenceLost
+	}
+	if agent.ReincarnationUpdatedAt != nil && !agent.ReincarnationUpdatedAt.Before(f.orphanCutoff) {
+		return errReincarnationFenceLost
+	}
+	recs, err := st.ListAgentReincarnations(ctx, agent.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range recs {
+		if store.IsAgentReincarnationStateNonTerminal(r.State) {
+			return errReincarnationFenceLost
+		}
+	}
+	staleBest, hasFresh := classifyCompletedAheadRecords(recs, agent.Generation, f.orphanCutoff)
+	if hasFresh {
+		return errReincarnationFenceLost
+	}
+	if f.rollForwardRecordID != "" {
+		if staleBest == nil || staleBest.ID != f.rollForwardRecordID || staleBest.ToGeneration != f.rollForwardToGen {
+			return errReincarnationFenceLost
+		}
+		return nil
+	}
+	if staleBest != nil {
+		return errReincarnationFenceLost
+	}
+	return nil
+}
+
+func completedRecordTime(r *store.AgentReincarnation) time.Time {
+	if r.CompletedAt != nil {
+		return *r.CompletedAt
+	}
+	return r.UpdatedAt
+}
+
+// classifyCompletedAheadRecords inspects recs for completed records whose
+// ToGeneration is ahead of agentGen. If any such record is still fresh
+// (completed at or after cutoff), hasFresh is true and the sweep must leave
+// the agent alone so the live worker can persist its completion write.
+// Otherwise staleBest is the highest-ToGeneration stale completed record
+// ahead of agentGen (nil if none).
+func classifyCompletedAheadRecords(recs []*store.AgentReincarnation, agentGen int, cutoff time.Time) (staleBest *store.AgentReincarnation, hasFresh bool) {
+	for _, r := range recs {
+		if r.State != store.AgentReincarnationStateCompleted || r.ToGeneration <= agentGen {
+			continue
+		}
+		if !completedRecordTime(r).Before(cutoff) {
+			return nil, true
+		}
+		if staleBest == nil || r.ToGeneration > staleBest.ToGeneration ||
+			(r.ToGeneration == staleBest.ToGeneration && completedRecordTime(r).After(completedRecordTime(staleBest))) {
+			staleBest = r
+		}
+	}
+	return staleBest, false
+}
+
+func hasSupersedingReincarnation(ctx context.Context, st store.Store, agentID string, rec *store.AgentReincarnation, agentGen int) (bool, error) {
+	recs, err := st.ListAgentReincarnations(ctx, agentID)
+	if err != nil {
+		return false, err
+	}
+	for _, other := range recs {
+		if other.ID == rec.ID {
+			continue
+		}
+		if store.IsAgentReincarnationStateNonTerminal(other.State) {
+			return true, nil
+		}
+		if other.State == store.AgentReincarnationStateCompleted && other.ToGeneration > agentGen {
+			return true, nil
+		}
+		if other.RequestedAt.After(rec.RequestedAt) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func sameOptionalTime(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
 }
 
 // reincarnationStartEcho is what a start dispatch's broker answer wrote onto
@@ -176,7 +375,7 @@ func (s *Server) updateReincarnationStep(ctx context.Context, agentID string, up
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		var agent *store.Agent
 		var err error
-		if upd.txWork == nil {
+		if upd.txWork == nil && upd.fence == nil {
 			agent, err = writeReincarnationStep(ctx, s.store, agentID, upd)
 		} else {
 			err = s.store.WithTx(ctx, func(tx store.Store) error {
@@ -184,8 +383,10 @@ func (s *Server) updateReincarnationStep(ctx context.Context, agentID string, up
 				if err != nil {
 					return err
 				}
-				if err := upd.txWork(ctx, tx, written); err != nil {
-					return err
+				if upd.txWork != nil {
+					if err := upd.txWork(ctx, tx, written); err != nil {
+						return err
+					}
 				}
 				agent = written
 				return nil
@@ -210,6 +411,11 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 	agent, err := st.GetAgent(ctx, agentID)
 	if err != nil {
 		return nil, err
+	}
+	if upd.fence != nil {
+		if err := upd.fence.check(ctx, st, agent); err != nil {
+			return nil, err
+		}
 	}
 	agent.ReincarnationState = upd.reincarnationState
 	stepNow := upd.now
@@ -726,8 +932,14 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		message:            reincarnateStrPtr(lastMigratingMsg),
 		clearExit:          true,
 		now:                stoppingNow,
+		fence:              reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateStopping),
 	}, reincarnationStepMaxAttempts)
 	if err != nil {
+		if errors.Is(err, errReincarnationFenceLost) {
+			s.agentLifecycleLog.Warn("reincarnation worker: lost ownership fence before writing stopping state, aborting",
+				"agent_id", agentID, "reincarnation_id", reincarnationID)
+			return
+		}
 		s.failReincarnation(ctx, agentID, reincarnationID, store.AgentReincarnationStateStopping, "failed to record stopping state: "+err.Error(), recovery(store.AgentReincarnationStateStopping))
 		return
 	}
@@ -854,6 +1066,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		phase:              string(state.PhaseProvisioning),
 		appliedConfig:      fresh,
 		now:                provisioningNow,
+		fence:              reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateProvisioning),
 	}
 	if move != nil {
 		// Assign the agent to the target broker. Its runtime is the
@@ -863,6 +1076,11 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		provisioningUpd.runtime = &noRuntime
 	}
 	agent, err = s.updateReincarnationStep(ctx, agentID, provisioningUpd, reincarnationStepMaxAttempts)
+	if errors.Is(err, errReincarnationFenceLost) {
+		s.agentLifecycleLog.Warn("reincarnation worker: lost ownership fence before writing provisioning state, aborting",
+			"agent_id", agentID, "reincarnation_id", reincarnationID)
+		return
+	}
 	if err != nil && move != nil {
 		// Restore the source reservation (and assignment, should the
 		// write have landed) before failing.
@@ -1020,8 +1238,14 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		phase:              string(state.PhaseStarting),
 		appliedConfig:      fresh,
 		now:                startingNow,
+		fence:              reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateStarting),
 	}, reincarnationStepMaxAttempts)
 	if err != nil {
+		if errors.Is(err, errReincarnationFenceLost) {
+			s.agentLifecycleLog.Warn("reincarnation worker: lost ownership fence before writing starting state, aborting",
+				"agent_id", agentID, "reincarnation_id", reincarnationID)
+			return
+		}
 		failAfterProvision(store.AgentReincarnationStateStarting, "failed to record starting state: "+err.Error())
 		return
 	}
@@ -1171,13 +1395,19 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		now:                   completedNow,
 		startEcho:             startEcho,
 		containerStatusBefore: beforeStart.containerStatus,
+		fence:                 reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateCompleted),
 	}, reincarnationStepMaxAttempts+3); err != nil {
-		// The new generation is already running at this point — do not mark
-		// the reincarnation failed over a bookkeeping write. Log loudly so an
-		// operator can reconcile agents.generation/reincarnation_state by
-		// hand if this persistently fails to land.
-		s.agentLifecycleLog.Error("reincarnation worker: agent started on new generation but failed to persist completion",
-			"agent_id", agentID, "reincarnation_id", reincarnationID, "target_generation", toGeneration, "error", err)
+		if errors.Is(err, errReincarnationFenceLost) {
+			s.agentLifecycleLog.Warn("reincarnation worker: lost ownership fence before persisting completion; skipping agent write",
+				"agent_id", agentID, "reincarnation_id", reincarnationID, "target_generation", toGeneration)
+		} else {
+			// The new generation is already running at this point — do not mark
+			// the reincarnation failed over a bookkeeping write. Log loudly so an
+			// operator can reconcile agents.generation/reincarnation_state by
+			// hand if this persistently fails to land.
+			s.agentLifecycleLog.Error("reincarnation worker: agent started on new generation but failed to persist completion",
+				"agent_id", agentID, "reincarnation_id", reincarnationID, "target_generation", toGeneration, "error", err)
+		}
 	}
 
 	s.agentLifecycleLog.Info("reincarnation completed",
@@ -1447,8 +1677,12 @@ func (s *Server) failMoveAndRollBack(ctx context.Context, md agentMoveDispatcher
 			"agent_id", agentID, "reincarnation_id", reincarnationID, "error", err)
 		return
 	}
-	s.rollbackMove(ctx, md, agentID, reincarnationID, move, srcAgent, targetUntouched)
-	s.writeFailedAgent(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, previous, failNow)
+	if s.rollbackMove(ctx, md, agentID, reincarnationID, move, srcAgent, targetUntouched) {
+		return
+	}
+	if !s.writeFailedAgent(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, previous, failNow) {
+		return
+	}
 	s.reconcileFailedMove(ctx, reincarnationID)
 }
 
@@ -1481,7 +1715,9 @@ func (s *Server) finishFailReincarnation(ctx context.Context, agentID, reincarna
 			"agent_id", agentID, "reincarnation_id", reincarnationID)
 		return
 	}
-	s.writeFailedAgentWithMessage(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, agentMsg, restoreConfig, failNow)
+	if !s.writeFailedAgentWithMessage(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, agentMsg, restoreConfig, failNow) {
+		return
+	}
 	s.reconcileFailedMove(ctx, reincarnationID)
 }
 
@@ -1499,11 +1735,11 @@ func (s *Server) finishFailReincarnation(ctx context.Context, agentID, reincarna
 // the restored configuration change together. Without restoreConfig the disk
 // keeps the new generation's configuration, and the authority records
 // written for it stay.
-func (s *Server) writeFailedAgent(ctx context.Context, agentID, reincarnationID string, cause store.EdgeDeactivationCause, errMsg string, restoreConfig *store.AgentAppliedConfig, now time.Time) {
-	s.writeFailedAgentWithMessage(ctx, agentID, reincarnationID, cause, errMsg, "", restoreConfig, now)
+func (s *Server) writeFailedAgent(ctx context.Context, agentID, reincarnationID string, cause store.EdgeDeactivationCause, errMsg string, restoreConfig *store.AgentAppliedConfig, now time.Time) bool {
+	return s.writeFailedAgentWithMessage(ctx, agentID, reincarnationID, cause, errMsg, "", restoreConfig, now)
 }
 
-func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reincarnationID string, cause store.EdgeDeactivationCause, errMsg, agentMsg string, restoreConfig *store.AgentAppliedConfig, now time.Time) {
+func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reincarnationID string, cause store.EdgeDeactivationCause, errMsg, agentMsg string, restoreConfig *store.AgentAppliedConfig, now time.Time) bool {
 	if agentMsg == "" {
 		agentMsg = "reincarnation failed: " + errMsg
 	}
@@ -1513,6 +1749,7 @@ func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reinc
 		activity:           reincarnateStrPtr(""),
 		now:                now,
 		message:            reincarnateStrPtr(agentMsg),
+		fence:              reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateFailed),
 	}
 	if restoreConfig != nil {
 		upd.appliedConfig = restoreConfig
@@ -1533,9 +1770,14 @@ func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reinc
 	// restore, the assignment and delegation edge restores are lost with it:
 	// all roll back together.
 	agent, err := s.updateReincarnationStep(ctx, agentID, upd, reincarnationStepMaxAttempts+3)
+	if errors.Is(err, errReincarnationFenceLost) {
+		s.agentLifecycleLog.Warn("failReincarnation: lost ownership fence before writing failed agent state, skipping",
+			"agent_id", agentID, "reincarnation_id", reincarnationID)
+		return false
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		if softErr := s.restoreFailedReincarnationOnSoftDeletedAgent(ctx, agentID, restoreConfig, now, upd.txWork, reincarnationStepMaxAttempts+3); softErr == nil {
-			return
+			return true
 		} else if !errors.Is(softErr, store.ErrNotFound) {
 			err = softErr
 		}
@@ -1548,9 +1790,11 @@ func (s *Server) writeFailedAgentWithMessage(ctx context.Context, agentID, reinc
 			s.agentLifecycleLog.Error("failReincarnation: failed to update agent after retries",
 				"agent_id", agentID, "error", err)
 		}
+		return true
 	} else if s.events != nil {
 		s.events.PublishAgentStatus(ctx, agent)
 	}
+	return true
 }
 
 // restoreFailedReincarnationOnSoftDeletedAgent records reincarnation_state="failed"
@@ -1643,7 +1887,9 @@ func (s *Server) failListedReincarnation(ctx context.Context, rec *store.AgentRe
 	if err != nil || !ok {
 		return false
 	}
-	s.writeFailedAgent(ctx, rec.AgentID, rec.ID, cause, errMsg, restoreConfig, failNow)
+	if !s.writeFailedAgent(ctx, rec.AgentID, rec.ID, cause, errMsg, restoreConfig, failNow) {
+		return true
+	}
 	s.reconcileFailedMove(ctx, rec.ID)
 	return true
 }
@@ -2210,12 +2456,51 @@ func (s *Server) sweepStaleReincarnationsWithCutoffs(ctx context.Context, cutoff
 		if orphan.ReincarnationUpdatedAt != nil && !orphan.ReincarnationUpdatedAt.Before(orphanCutoff) {
 			continue
 		}
+		recs, err := s.store.ListAgentReincarnations(ctx, orphan.ID)
+		if err != nil {
+			s.agentLifecycleLog.Warn("boot sweep: failed to list reincarnation records for orphan",
+				"agent_id", orphan.ID, "error", err)
+			continue
+		}
+		rollForward, hasFreshCompleted := classifyCompletedAheadRecords(recs, orphan.Generation, orphanCutoff)
+		if hasFreshCompleted {
+			continue
+		}
+		if rollForward != nil {
+			toGen := rollForward.ToGeneration
+			if _, err := s.updateReincarnationStep(ctx, orphan.ID, reincarnationStepUpdate{
+				reincarnationState:   store.ReincarnationStateNone,
+				generation:           &toGen,
+				appliedConfig:        rollForward.NewAppliedConfig,
+				clearMessageIfEquals: reincarnationMigratingMessage(toGen),
+				fence:                reincarnationOrphanRollForwardFence(orphan, orphanCutoff, rollForward.ID, toGen),
+			}, reincarnationStepMaxAttempts); err != nil {
+				if errors.Is(err, errReincarnationFenceLost) {
+					s.agentLifecycleLog.Info("boot sweep: orphaned agent reincarnation state changed before roll-forward, skipping",
+						"agent_id", orphan.ID, "reincarnation_id", rollForward.ID)
+					continue
+				}
+				s.agentLifecycleLog.Warn("boot sweep: failed to roll forward orphaned agent to completed generation",
+					"agent_id", orphan.ID, "reincarnation_id", rollForward.ID, "target_generation", toGen, "error", err)
+				continue
+			}
+			s.agentLifecycleLog.Info("boot sweep: rolled forward orphaned agent to completed generation",
+				"agent_id", orphan.ID, "reincarnation_id", rollForward.ID, "generation", toGen)
+			swept++
+			continue
+		}
 		if _, err := s.updateReincarnationStep(ctx, orphan.ID, reincarnationStepUpdate{
 			reincarnationState: store.ReincarnationStateFailed,
 			phase:              "error",
 			activity:           reincarnateStrPtr(""),
 			message:            reincarnateStrPtr("reincarnation failed: " + orphanReason + " (no matching reincarnation record found)"),
+			fence:              reincarnationOrphanFence(orphan, orphanCutoff),
 		}, reincarnationStepMaxAttempts); err != nil {
+			if errors.Is(err, errReincarnationFenceLost) {
+				s.agentLifecycleLog.Info("boot sweep: orphaned agent reincarnation state changed before reset, skipping",
+					"agent_id", orphan.ID)
+				continue
+			}
 			s.agentLifecycleLog.Warn("boot sweep: failed to reset orphaned agent reincarnation state",
 				"agent_id", orphan.ID, "error", err)
 			continue

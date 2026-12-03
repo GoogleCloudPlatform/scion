@@ -1549,6 +1549,87 @@ func TestListAgentsWithStaleNonTerminalReincarnationState_ExcludesAgentWithNonTe
 	assert.False(t, ids[owned.ID], "a stale agent with a fresh non-terminal record must be excluded")
 }
 
+// TestListAgentsWithStaleNonTerminalReincarnationState_ExcludesSoftDeletedAndCompletedAhead
+// covers ptone/scion#10731 (D1a): soft-deleted agents are excluded so the
+// orphan sweep does not retry them forever, and agents with a completed
+// reincarnation record ahead of their stored generation are excluded so the
+// orphan sweep does not clobber a live, completed reincarnation whose agent
+// bookkeeping write has not landed yet.
+func TestListAgentsWithStaleNonTerminalReincarnationState_ExcludesSoftDeletedAndCompletedAhead(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	recStore := NewAgentReincarnationStore(s.client)
+	cutoff := time.Now()
+	staleClock := time.Now().Add(-time.Hour)
+
+	// Soft-deleted orphan: must be excluded.
+	deletedOrphan := makeAgent(projectID, "backstop-soft-deleted-orphan")
+	deletedOrphan.ReincarnationState = store.ReincarnationStateStarting
+	require.NoError(t, s.CreateAgent(ctx, deletedOrphan))
+	deletedOrphan.ReincarnationUpdatedAt = &staleClock
+	require.NoError(t, s.UpdateAgent(ctx, deletedOrphan))
+	deletedAt := time.Now()
+	n, err := s.UpdateAgentDeletion(ctx, deletedOrphan.ID, store.DeletionPredicate{}, store.DeletionFields{DeletedAt: &deletedAt})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	softDeleted, err := s.GetAgent(ctx, deletedOrphan.ID)
+	require.NoError(t, err)
+	require.False(t, softDeleted.DeletedAt.IsZero(), "agent must be soft-deleted")
+
+	// Live agent at gen 1 whose record freshly reached completed (to_gen=2,
+	// completed_at >= cutoff): must be excluded so the live worker can finish
+	// persisting the agent completion write.
+	freshCompletedAt := cutoff.Add(time.Second)
+	completedAhead := makeAgent(projectID, "backstop-completed-ahead")
+	completedAhead.Generation = 1
+	completedAhead.ReincarnationState = store.ReincarnationStateStarting
+	require.NoError(t, s.CreateAgent(ctx, completedAhead))
+	completedAhead.ReincarnationUpdatedAt = &staleClock
+	require.NoError(t, s.UpdateAgent(ctx, completedAhead))
+	require.NoError(t, recStore.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
+		AgentID: completedAhead.ID, FromGeneration: 1, ToGeneration: 2, State: store.AgentReincarnationStateCompleted, CompletedAt: &freshCompletedAt,
+	}))
+
+	// Live agent at gen 1 whose completed record (to_gen=2) is ALSO stale
+	// (completed_at < cutoff): the worker died or failed before writing the
+	// agent row, so Pass 2 must see it to roll it forward instead of wedging
+	// the agent forever (ptone/scion#10731 R1).
+	staleCompletedAt := cutoff.Add(-30 * time.Minute)
+	staleCompletedAhead := makeAgent(projectID, "backstop-stale-completed-ahead")
+	staleCompletedAhead.Generation = 1
+	staleCompletedAhead.ReincarnationState = store.ReincarnationStateStarting
+	require.NoError(t, s.CreateAgent(ctx, staleCompletedAhead))
+	staleCompletedAhead.ReincarnationUpdatedAt = &staleClock
+	require.NoError(t, s.UpdateAgent(ctx, staleCompletedAhead))
+	require.NoError(t, recStore.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
+		AgentID: staleCompletedAhead.ID, FromGeneration: 1, ToGeneration: 2, State: store.AgentReincarnationStateCompleted, CompletedAt: &staleCompletedAt,
+	}))
+
+	// Live agent at gen 2 with only an older completed record (to_gen=2) and
+	// a stale non-terminal state (from a later orphaned migration): must still
+	// be included.
+	gen2Orphan := makeAgent(projectID, "backstop-gen2-orphan")
+	gen2Orphan.ReincarnationState = store.ReincarnationStateProvisioning
+	require.NoError(t, s.CreateAgent(ctx, gen2Orphan))
+	gen2Orphan.Generation = 2
+	gen2Orphan.ReincarnationUpdatedAt = &staleClock
+	require.NoError(t, s.UpdateAgent(ctx, gen2Orphan))
+	require.NoError(t, recStore.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
+		AgentID: gen2Orphan.ID, FromGeneration: 1, ToGeneration: 2, State: store.AgentReincarnationStateCompleted,
+	}))
+
+	got, err := s.ListAgentsWithStaleNonTerminalReincarnationState(ctx, cutoff)
+	require.NoError(t, err)
+	ids := make(map[string]bool, len(got))
+	for _, a := range got {
+		ids[a.ID] = true
+	}
+	assert.False(t, ids[deletedOrphan.ID], "soft-deleted orphan must be excluded")
+	assert.False(t, ids[completedAhead.ID], "agent with fresh completed record ahead of its generation must be excluded")
+	assert.True(t, ids[staleCompletedAhead.ID], "agent with stale completed record ahead of its generation must be included for roll-forward")
+	assert.True(t, ids[gen2Orphan.ID], "live orphan at gen 2 with only a prior gen-2 completed record must be included")
+}
+
 // TestAgentStore_HarnessConfigFilter verifies filtering agents by the
 // harness_config shadow column (pkg/ent/schema/agent.go), which
 // CreateAgent/UpdateAgent keep in sync with the top-level
