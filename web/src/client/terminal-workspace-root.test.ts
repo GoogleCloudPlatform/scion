@@ -17,6 +17,7 @@ import {
   OUTPUT_ACTIVITY_THROTTLE_MS,
   TerminalSessionRegistry,
   type TerminalSession,
+  type TerminalSessionState,
 } from './terminal-sessions.js';
 import type { Agent } from '../shared/types.js';
 import { _appFrameRefCountForTests } from '../components/shared/app-frame.js';
@@ -5431,6 +5432,116 @@ describe('terminal rail sort (ptone/scion#1703)', () => {
     // Switching to 'activity' immediately reflects the recorded lastOutputAt.
     selectSort('activity');
     expect(railNames()).toEqual(['zeta-agent', 'alpha-agent']);
+  });
+
+  it('refreshes the rail when another field, an added field, or a removed field changes alongside lastOutputAt', async () => {
+    const sessionListeners: Array<(state: TerminalSessionState) => void> = [];
+    const wrapped = new WeakSet<TerminalSession>();
+    const origRegSubscribe = reg.subscribe.bind(reg);
+    vi.spyOn(reg, 'subscribe').mockImplementation((listener) =>
+      origRegSubscribe((sessions) => {
+        for (const session of sessions) {
+          if (!wrapped.has(session)) {
+            wrapped.add(session);
+            const origSessionSubscribe = session.subscribe.bind(session);
+            vi.spyOn(session, 'subscribe').mockImplementation((stateListener) => {
+              sessionListeners.push(stateListener);
+              return origSessionSubscribe(stateListener);
+            });
+          }
+        }
+        listener(sessions);
+      })
+    );
+
+    const sessionA = root.create(reg, AGENT_A);
+    await sessionA.connect();
+    for (const es of eventSources) es.open();
+    await vi.waitFor(() => {
+      expect(railNames()).toEqual(['zeta-agent']);
+      expect(socketsByAgent.has(AGENT_A)).toBe(true);
+      const item = root.element.querySelector('.terminal-rail-list .terminal-rail-item');
+      expect(item?.getAttribute('data-availability')).toBe('ready');
+    });
+
+    const sockA = socketsByAgent.get(AGENT_A)!;
+    sockA.open();
+    sockA.sendData('');
+    await flush();
+
+    expect(sessionListeners.length).toBeGreaterThan(0);
+    const emitState = (next: TerminalSessionState): void => {
+      for (const listener of sessionListeners) listener(next);
+    };
+    const baseState: TerminalSessionState = { ...sessionA.state };
+
+    // 1. Baseline: lastOutputAt-only change skips rail DOM rebuild in default 'added' mode.
+    const itemBeforeOutputOnly = root.element.querySelector(
+      '.terminal-rail-list .terminal-rail-item'
+    );
+    expect(itemBeforeOutputOnly).not.toBeNull();
+    const outputOnlyState: TerminalSessionState = {
+      ...baseState,
+      lastOutputAt: Date.parse('2026-11-19T19:00:00.000Z'),
+    };
+    emitState(outputOnlyState);
+    await flush();
+    expect(root.element.querySelector('.terminal-rail-list .terminal-rail-item')).toBe(
+      itemBeforeOutputOnly
+    );
+
+    // 2. Existing field changing alongside lastOutputAt triggers a rail refresh.
+    const withChangedField: TerminalSessionState = {
+      ...outputOnlyState,
+      lastOutputAt: Date.parse('2026-11-19T19:00:01.000Z'),
+      lastSize: { cols: 120, rows: 40 },
+    };
+    emitState(withChangedField);
+    await flush();
+    const itemAfterFieldChange = root.element.querySelector(
+      '.terminal-rail-list .terminal-rail-item'
+    );
+    expect(itemAfterFieldChange).not.toBeNull();
+    expect(itemAfterFieldChange).not.toBe(itemBeforeOutputOnly);
+
+    // 3. Added/unknown own field on next alongside lastOutputAt triggers a rail refresh.
+    const withAddedField = {
+      ...withChangedField,
+      lastOutputAt: Date.parse('2026-11-19T19:00:02.000Z'),
+      futureField: 'added',
+    } as TerminalSessionState & { futureField?: string };
+    emitState(withAddedField);
+    await flush();
+    const itemAfterAddedField = root.element.querySelector(
+      '.terminal-rail-list .terminal-rail-item'
+    );
+    expect(itemAfterAddedField).not.toBeNull();
+    expect(itemAfterAddedField).not.toBe(itemAfterFieldChange);
+
+    // 4. Removed own field from prev alongside lastOutputAt triggers a rail refresh.
+    const { futureField: _removed, ...withoutFutureField } = withAddedField;
+    void _removed;
+    const withRemovedField: TerminalSessionState = {
+      ...withoutFutureField,
+      lastOutputAt: Date.parse('2026-11-19T19:00:03.000Z'),
+    };
+    emitState(withRemovedField);
+    await flush();
+    const itemAfterRemovedField = root.element.querySelector(
+      '.terminal-rail-list .terminal-rail-item'
+    );
+    expect(itemAfterRemovedField).not.toBeNull();
+    expect(itemAfterRemovedField).not.toBe(itemAfterAddedField);
+
+    // 5. Subsequent lastOutputAt-only change skips rail DOM rebuild again.
+    emitState({
+      ...withRemovedField,
+      lastOutputAt: Date.parse('2026-11-19T19:00:04.000Z'),
+    });
+    await flush();
+    expect(root.element.querySelector('.terminal-rail-list .terminal-rail-item')).toBe(
+      itemAfterRemovedField
+    );
   });
 
   it('persists sort mode to localStorage and restores it on mount', async () => {
