@@ -208,14 +208,23 @@ data "http" "shared_health_check" {
       condition = (
         self.status_code == 200 &&
         !coalesce(try(jsondecode(self.response_body).disabled, false), false) &&
-        contains(
-          flatten([
-            for a in try(jsondecode(self.response_body).allowed, []) :
-            try(a.ports, [])
-            if lower(try(a.IPProtocol, "")) == "tcp"
-          ]),
-          tostring(local.hub_port),
-        )
+        anytrue(try([
+          for a in jsondecode(self.response_body).allowed : (
+            contains(["tcp", "all"], lower(try(a.IPProtocol, ""))) && (
+              try(length(a.ports), 0) == 0 ? true : anytrue([
+                for p in try(a.ports, []) : (
+                  try(tostring(p) == tostring(local.hub_port), false) ? true : (
+                    try(length(split("-", tostring(p))) == 2, false) ? try(
+                      tonumber(split("-", tostring(p))[0]) <= local.hub_port &&
+                      local.hub_port <= tonumber(split("-", tostring(p))[1]),
+                      false,
+                    ) : false
+                  )
+                )
+              ])
+            )
+          )
+        ], []))
       )
       error_message = "shared health-check firewall rule \"${var.shared_prefix}-allow-lb-hc\" must exist, be enabled, and allow tcp/${local.hub_port} before hub-gke can omit its per-hub rule (HTTP ${coalesce(self.status_code, 0)}). Apply configurations/shared-infra first (or temporarily set create_health_check_firewall = true); see configurations/hub-gke/README.md, \"Health-check firewall\"."
     }

@@ -910,3 +910,68 @@ run "shared_health_check_wrong_port_fails_plan" {
 
   expect_failures = [data.http.shared_health_check[0]]
 }
+
+run "shared_health_check_tcp_all_ports_passes_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\"}]}"
+    }
+  }
+
+  assert {
+    condition     = length(data.http.shared_health_check) == 1
+    error_message = "An allowed TCP block with omitted ports allows all TCP ports and must pass the plan-time guard."
+  }
+}
+
+run "shared_health_check_protocol_all_passes_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"all\"}]}"
+    }
+  }
+
+  assert {
+    condition     = length(data.http.shared_health_check) == 1
+    error_message = "An allowed block with IPProtocol \"all\" covers tcp/8080 and must pass the plan-time guard."
+  }
+}
+
+run "shared_health_check_covering_port_range_passes_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8000-9000\"]}]}"
+    }
+  }
+
+  assert {
+    condition     = length(data.http.shared_health_check) == 1
+    error_message = "An allowed TCP port range covering hub_port (8000-9000 covers 8080) must pass the plan-time guard."
+  }
+}
+
+run "shared_health_check_non_covering_port_range_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8000-8079\",\"8081-9000\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
+}
