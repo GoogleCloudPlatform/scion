@@ -2180,6 +2180,32 @@ var projectOperations = []OperationSpec{
 		Bearer: artifactVersionBearer,
 	},
 	{
+		ID:          "artifact.review.draft.list",
+		Domain:      "artifact",
+		Description: "List metadata only for the caller's own saved review drafts across artifacts they can still read and review (ptone/scion#8473); 404 while the hub.artifacts_review_drafts experiment is off; draft bodies, notes and carried text are never returned, and any artifact the caller cannot read or review is omitted so no titles or metadata leak",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/review-drafts", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "artifact-home-project",
+		BasePermission:   "artifact.create",
+		Effects:          []SecurityEffect{EffectListScoped},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestArtifactsReviewDraftsListRoute"},
+			{Package: "pkg/artifacts", Function: "TestListReviewDraftsMetadataAndAccess"},
+		},
+		Bearer: BearerDisposition{
+			Kind:       BearerAdmit,
+			Target:     BearerTargetArtifactRecord,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub},
+			Pin:        "TestArtifactsReviewDraftsListRoute",
+		},
+	},
+	{
 		ID:          "artifact.review.draft.read",
 		Domain:      "artifact",
 		Description: "Read the caller's own saved draft review of an artifact (200 with draft null when none exists, plus currentSeq; ptone/scion#7116, ptone/scion#8470); 404 while the hub.artifacts_review_drafts experiment is off; requires review access (the readableArtifact and canWriteErr checks of artifact.version.create); the row is always keyed by the caller's own principal with no administrator, steward, owner or publisher override",

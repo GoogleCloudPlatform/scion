@@ -54,6 +54,19 @@ type ReviewDraftKey struct {
 	PrincipalRef  string
 }
 
+// ReviewDraftMeta is the metadata-only view of one saved review draft row
+// returned by Store.ListReviewDraftsByPrincipal. It never carries the draft
+// body, carried body, or note.
+type ReviewDraftMeta struct {
+	ArtifactID string
+	Rev        int
+	BaseSeq    int
+	EntryPath  string
+	HasCarried bool
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
 // ErrDraftConflict is wrapped by *DraftConflictError when a conditional write
 // or delete of a review draft finds a different stored revision.
 var ErrDraftConflict = errors.New("artifacts: review draft conflict")
@@ -557,6 +570,39 @@ func (s *sqlStore) ListReviewDraftPrincipals(ctx context.Context, artifactID str
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("artifacts: list review draft principals: %w", err)
+	}
+	return out, nil
+}
+
+// ListReviewDraftsByPrincipal implements Store: returns metadata for all saved
+// review drafts held by (kind, ref), newest save first, without reading draft
+// bodies, carried bodies, or notes.
+func (s *sqlStore) ListReviewDraftsByPrincipal(ctx context.Context, kind, ref string) ([]ReviewDraftMeta, error) {
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT artifact_id, rev, base_seq, entry_path,
+		carried_base_seq IS NOT NULL, created_at, updated_at
+		FROM artifact_review_draft
+		WHERE principal_kind = ? AND principal_ref = ?
+		ORDER BY updated_at DESC, artifact_id ASC`), kind, ref)
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: list review drafts by principal: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ReviewDraftMeta
+	for rows.Next() {
+		var (
+			m       ReviewDraftMeta
+			created dbTime
+			updated dbTime
+		)
+		if err := rows.Scan(&m.ArtifactID, &m.Rev, &m.BaseSeq, &m.EntryPath, &m.HasCarried, &created, &updated); err != nil {
+			return nil, fmt.Errorf("artifacts: scan review draft metadata: %w", err)
+		}
+		m.CreatedAt = created.Time
+		m.UpdatedAt = updated.Time
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("artifacts: list review drafts by principal: %w", err)
 	}
 	return out, nil
 }

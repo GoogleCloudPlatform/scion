@@ -531,3 +531,142 @@ func mustJSONString(t *testing.T, s string) string {
 	require.NoError(t, err)
 	return string(b)
 }
+
+// TestArtifactsReviewDraftsListRoute verifies GET /api/v1/artifacts/review-drafts
+// end-to-end through the Hub (ptone/scion#8473):
+//   - 404 while hub.artifacts_review_drafts is off;
+//   - metadata only (no body, note, or carried text);
+//   - caller isolation (user A never sees user B's or agent's drafts);
+//   - unreadable artifacts and read-only artifacts are omitted with zero title leak;
+//   - scoped UATs bounded to another project or lacking artifact:read/create see no rows.
+func TestArtifactsReviewDraftsListRoute(t *testing.T) {
+	srv, s := testServer(t)
+	enableArtifactsForTest(t, srv)
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "review-drafts-list.db")+"?_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	st := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, st.Init(context.Background()))
+	srv.SetArtifactStore(st)
+
+	ctx := context.Background()
+	p1 := artifactProject(t, s, "drafts-list-p1")
+	p2 := artifactProject(t, s, "drafts-list-p2")
+	ownerAgent, ownerTok := artifactAgent(t, srv, s, p1.ID, "drafts-list-owner", AgentRoleBaseline)
+
+	createTestUserWithProjectRole(t, s, tid("drafts-list-alice"), "alice-dl@test.com", p1.ID, store.ProjectRoleMember)
+	alice, err := s.GetUser(ctx, tid("drafts-list-alice"))
+	require.NoError(t, err)
+	createTestUserWithProjectRole(t, s, tid("drafts-list-bob"), "bob-dl@test.com", p1.ID, store.ProjectRoleMember)
+	bob, err := s.GetUser(ctx, tid("drafts-list-bob"))
+	require.NoError(t, err)
+
+	publish := func(projectID, name, title, body string) string {
+		t.Helper()
+		rec := doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts?name="+name+"&title="+title+"&scope="+projectID, []byte(body), ownerTok)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		return decodeArtifactID(t, rec)
+	}
+	artVisible := publish(p1.ID, "plan.md", "Visible-Plan", "# Plan\n")
+
+	// Publish a second artifact in p2 owned by an agent in p2 (Alice is not a member of p2).
+	_, p2OwnerTok := artifactAgent(t, srv, s, p2.ID, "drafts-list-p2-owner", AgentRoleBaseline)
+	recP2 := doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts?name=secret.md&title=Secret-P2-Artifact&scope="+p2.ID, []byte("# Secret\n"), p2OwnerTok)
+	require.Equal(t, http.StatusCreated, recP2.Code, recP2.Body.String())
+	artSecret := decodeArtifactID(t, recP2)
+
+	// Grant Alice and Bob review on artVisible.
+	now := time.Now().UTC()
+	for _, u := range []*store.User{alice, bob} {
+		_, err = db.Exec(`INSERT INTO artifact_grant (id, artifact_id, subject_kind, subject_ref, permission, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			"g-dl-"+u.ID, artVisible, artifacts.SubjectPrincipal, artifacts.PrincipalRef(artifacts.PrincipalKindUser, u.ID), artifacts.GrantReview,
+			now.Format("2006-01-02T15:04:05.000000000Z07:00"))
+		require.NoError(t, err)
+	}
+
+	// Seed drafts: Alice on artVisible and artSecret (which she cannot read),
+	// Bob on artVisible, and ownerAgent on artVisible.
+	_, _, err = st.PutReviewDraft(ctx, artifacts.ReviewDraft{
+		ArtifactID: artVisible, PrincipalKind: artifacts.PrincipalKindUser, PrincipalRef: alice.ID,
+		BaseSeq: 1, EntryPath: "plan.md", Body: "ALICE-SECRET-BODY", Note: "ALICE-SECRET-NOTE",
+	}, 0, now.Add(-time.Minute), artifacts.MaxDraftsPerPrincipal)
+	require.NoError(t, err)
+	_, _, err = st.PutReviewDraft(ctx, artifacts.ReviewDraft{
+		ArtifactID: artSecret, PrincipalKind: artifacts.PrincipalKindUser, PrincipalRef: alice.ID,
+		BaseSeq: 1, EntryPath: "secret.md", Body: "ALICE-P2-BODY",
+	}, 0, now, artifacts.MaxDraftsPerPrincipal)
+	require.NoError(t, err)
+	_, _, err = st.PutReviewDraft(ctx, artifacts.ReviewDraft{
+		ArtifactID: artVisible, PrincipalKind: artifacts.PrincipalKindUser, PrincipalRef: bob.ID,
+		BaseSeq: 1, EntryPath: "plan.md", Body: "BOB-SECRET-BODY",
+	}, 0, now, artifacts.MaxDraftsPerPrincipal)
+	require.NoError(t, err)
+	_, _, err = st.PutReviewDraft(ctx, artifacts.ReviewDraft{
+		ArtifactID: artVisible, PrincipalKind: artifacts.PrincipalKindAgent, PrincipalRef: ownerAgent.ID,
+		BaseSeq: 1, EntryPath: "plan.md", Body: "AGENT-SECRET-BODY",
+	}, 0, now, artifacts.MaxDraftsPerPrincipal)
+	require.NoError(t, err)
+
+	const listURL = "/api/v1/artifacts/review-drafts"
+
+	// Experiment off -> 404.
+	require.False(t, srv.experimentEnabled(experiments.ArtifactsReviewDrafts))
+	rec := userArtifactRequest(t, srv, alice, http.MethodGet, listURL, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	// Enable hub.artifacts_review_drafts.
+	setReviewDraftsForTest(t, srv, true)
+
+	// Alice sees only artVisible; artSecret title and draft bodies never leak.
+	rec = userArtifactRequest(t, srv, alice, http.MethodGet, listURL, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	raw := rec.Body.String()
+	assert.NotContains(t, raw, "ALICE-SECRET-BODY")
+	assert.NotContains(t, raw, "ALICE-SECRET-NOTE")
+	assert.NotContains(t, raw, "BOB-SECRET-BODY")
+	assert.NotContains(t, raw, "AGENT-SECRET-BODY")
+	assert.NotContains(t, raw, "Secret-P2-Artifact")
+	assert.NotContains(t, raw, artSecret)
+	var listResp artifacts.ReviewDraftListResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Drafts, 1)
+	assert.Equal(t, artVisible, listResp.Drafts[0].ArtifactID)
+	assert.Equal(t, "Visible-Plan", listResp.Drafts[0].Title)
+	assert.Equal(t, "plan.md", listResp.Drafts[0].Entry)
+	assert.Equal(t, 1, listResp.Drafts[0].Base)
+	assert.Equal(t, 1, listResp.Drafts[0].Rev)
+
+	// Agent sees only its own draft on artVisible.
+	recAgent := doRawAgentRequest(t, srv, http.MethodGet, listURL, nil, ownerTok)
+	require.Equal(t, http.StatusOK, recAgent.Code, recAgent.Body.String())
+	var agentResp artifacts.ReviewDraftListResponse
+	require.NoError(t, json.Unmarshal(recAgent.Body.Bytes(), &agentResp))
+	require.Len(t, agentResp.Drafts, 1)
+	assert.Equal(t, artVisible, agentResp.Drafts[0].ArtifactID)
+	assert.NotContains(t, recAgent.Body.String(), "AGENT-SECRET-BODY")
+
+	// Scoped UAT bounded to p2 (or lacking artifact:create) gets 200 with empty list.
+	aliceSession := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, "session")
+	uatOtherProject := artifactTestUAT(t, aliceSession, p2.ID, "artifact:read", "artifact:create")
+	recUAT := identityArtifactRequest(t, srv, uatOtherProject, http.MethodGet, listURL, nil)
+	require.Equal(t, http.StatusOK, recUAT.Code, recUAT.Body.String())
+	var uatResp artifacts.ReviewDraftListResponse
+	require.NoError(t, json.Unmarshal(recUAT.Body.Bytes(), &uatResp))
+	assert.Empty(t, uatResp.Drafts)
+	assert.NotContains(t, recUAT.Body.String(), "Visible-Plan")
+
+	uatReadOnly := artifactTestUAT(t, aliceSession, p1.ID, "artifact:read")
+	recUATRO := identityArtifactRequest(t, srv, uatReadOnly, http.MethodGet, listURL, nil)
+	require.Equal(t, http.StatusOK, recUATRO.Code, recUATRO.Body.String())
+	var uatROResp artifacts.ReviewDraftListResponse
+	require.NoError(t, json.Unmarshal(recUATRO.Body.Bytes(), &uatROResp))
+	assert.Empty(t, uatROResp.Drafts)
+
+	uatFull := artifactTestUAT(t, aliceSession, p1.ID, "artifact:read", "artifact:create")
+	recUATFull := identityArtifactRequest(t, srv, uatFull, http.MethodGet, listURL, nil)
+	require.Equal(t, http.StatusOK, recUATFull.Code, recUATFull.Body.String())
+	var uatFullResp artifacts.ReviewDraftListResponse
+	require.NoError(t, json.Unmarshal(recUATFull.Body.Bytes(), &uatFullResp))
+	require.Len(t, uatFullResp.Drafts, 1)
+	assert.Equal(t, artVisible, uatFullResp.Drafts[0].ArtifactID)
+}

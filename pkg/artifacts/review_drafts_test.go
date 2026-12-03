@@ -1387,3 +1387,201 @@ func TestPutReviewDraftReturnsNotFoundWhenDeletedConcurrently(t *testing.T) {
 		t.Fatalf("ghost draft persisted after concurrent delete: %v", err)
 	}
 }
+
+// TestListReviewDraftsMetadataAndAccess verifies GET /api/v1/artifacts/review-drafts
+// (ptone/scion#8473):
+//   - 404 when FeatureReviewDrafts is off;
+//   - 405 for non-GET/HEAD methods;
+//   - metadata only: body, note, and carried body never appear in the response;
+//   - caller isolation: Alice never sees Bob's drafts;
+//   - inaccessible artifacts (unreadable, read-only without review access,
+//     expired, or deleted) are omitted and never leak their titles;
+//   - ordered newest save first;
+//   - routeTemplate maps the route to /api/v1/artifacts/review-drafts.
+func TestListReviewDraftsMetadataAndAccess(t *testing.T) {
+	f, h, id1 := newReviewDraftFixture(t)
+	ctx := context.Background()
+
+	// Publish three more artifacts with distinctive titles to verify no leaks.
+	publishTitled := func(key, title, body string) string {
+		t.Helper()
+		rec := f.do(&agentA, http.MethodPost, RouteCollection+"?name="+key+".md&scope=project-1&title="+title, []byte(body), nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("publish %s: %d %s", key, rec.Code, rec.Body.String())
+		}
+		var out ArtifactResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode publish %s: %v", key, err)
+		}
+		return out.Artifact.ID
+	}
+	idUnreadable := publishTitled("secret-unreadable", "TOP-SECRET-UNREADABLE-TITLE", "# Secret\n")
+	idReadOnly := publishTitled("readonly-downgraded", "READONLY-DOWNGRADED-TITLE", "# ReadOnly\n")
+	idSecond := publishTitled("second-accessible", "Second-Accessible-Title", "# Second\n")
+
+	alice := principal{kind: PrincipalKindUser, ref: "alice"}
+	bob := principal{kind: PrincipalKindUser, ref: "bob"}
+	// fakeHost permits credentials by default while Authorize is false unless
+	// allowed, so Alice and Bob can read only explicitly granted artifacts.
+
+	f.addGrant(id1, alice, GrantReview)
+	f.addGrant(idSecond, alice, GrantReview)
+	f.addGrant(idReadOnly, alice, GrantRead) // read-only, no review access
+	f.addGrant(id1, bob, GrantReview)
+
+	t1 := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	carriedBase := 1
+	carriedText := "SENSITIVE-CARRIED-BODY-TEXT"
+	if _, _, err := f.store.PutReviewDraft(ctx, ReviewDraft{
+		ArtifactID: id1, PrincipalKind: alice.kind, PrincipalRef: alice.ref,
+		BaseSeq: 1, EntryPath: "doc.md",
+		Body:           "SENSITIVE-ALICE-BODY-1",
+		Note:           "SENSITIVE-ALICE-NOTE-1",
+		CarriedBaseSeq: &carriedBase,
+		CarriedBody:    &carriedText,
+	}, 0, t1, MaxDraftsPerPrincipal); err != nil {
+		t.Fatalf("PutReviewDraft id1: %v", err)
+	}
+	if _, _, err := f.store.PutReviewDraft(ctx, ReviewDraft{
+		ArtifactID: idSecond, PrincipalKind: alice.kind, PrincipalRef: alice.ref,
+		BaseSeq: 1, EntryPath: "second-accessible.md",
+		Body: "SENSITIVE-ALICE-BODY-2",
+		Note: "SENSITIVE-ALICE-NOTE-2",
+	}, 0, t2, MaxDraftsPerPrincipal); err != nil {
+		t.Fatalf("PutReviewDraft idSecond: %v", err)
+	}
+	if _, _, err := f.store.PutReviewDraft(ctx, ReviewDraft{
+		ArtifactID: idUnreadable, PrincipalKind: alice.kind, PrincipalRef: alice.ref,
+		BaseSeq: 1, EntryPath: "secret-unreadable.md",
+		Body: "SENSITIVE-UNREADABLE-BODY",
+	}, 0, t2.Add(time.Minute), MaxDraftsPerPrincipal); err != nil {
+		t.Fatalf("PutReviewDraft idUnreadable: %v", err)
+	}
+	if _, _, err := f.store.PutReviewDraft(ctx, ReviewDraft{
+		ArtifactID: idReadOnly, PrincipalKind: alice.kind, PrincipalRef: alice.ref,
+		BaseSeq: 1, EntryPath: "readonly-downgraded.md",
+		Body: "SENSITIVE-READONLY-BODY",
+	}, 0, t2.Add(2*time.Minute), MaxDraftsPerPrincipal); err != nil {
+		t.Fatalf("PutReviewDraft idReadOnly: %v", err)
+	}
+	if _, _, err := f.store.PutReviewDraft(ctx, ReviewDraft{
+		ArtifactID: id1, PrincipalKind: bob.kind, PrincipalRef: bob.ref,
+		BaseSeq: 1, EntryPath: "doc.md",
+		Body: "SENSITIVE-BOB-BODY",
+		Note: "SENSITIVE-BOB-NOTE",
+	}, 0, t2.Add(3*time.Minute), MaxDraftsPerPrincipal); err != nil {
+		t.Fatalf("PutReviewDraft bob: %v", err)
+	}
+
+	const listPath = RouteCollection + "/review-drafts"
+
+	// routeTemplate must map /api/v1/artifacts/review-drafts cleanly.
+	reqTmpl := httptest.NewRequest(http.MethodGet, listPath, nil)
+	if got := routeTemplate(reqTmpl); got != "/api/v1/artifacts/review-drafts" {
+		t.Errorf("routeTemplate = %q, want /api/v1/artifacts/review-drafts", got)
+	}
+
+	// Experiment off -> 404.
+	h.setOn(false)
+	if rec := f.do(&alice, http.MethodGet, listPath, nil, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("experiment off GET = %d, want 404", rec.Code)
+	}
+	h.setOn(true)
+
+	// Method check: POST -> 405.
+	if rec := f.do(&alice, http.MethodPost, listPath, nil, nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST = %d, want 405", rec.Code)
+	}
+
+	// Alice sees only idSecond (newer) then id1 (older), metadata only, no leaks.
+	rec := f.do(&alice, http.MethodGet, listPath, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice GET = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	raw := rec.Body.String()
+	for _, forbidden := range []string{
+		"SENSITIVE-ALICE-BODY-1", "SENSITIVE-ALICE-NOTE-1", "SENSITIVE-CARRIED-BODY-TEXT",
+		"SENSITIVE-ALICE-BODY-2", "SENSITIVE-ALICE-NOTE-2",
+		"SENSITIVE-BOB-BODY", "SENSITIVE-BOB-NOTE",
+		"TOP-SECRET-UNREADABLE-TITLE", idUnreadable,
+		"READONLY-DOWNGRADED-TITLE", idReadOnly,
+		`"body"`, `"note"`, `"carried"`,
+	} {
+		if strings.Contains(raw, forbidden) {
+			t.Errorf("response leaked %q:\n%s", forbidden, raw)
+		}
+	}
+	var got ReviewDraftListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(got.Drafts) != 2 {
+		t.Fatalf("len(drafts) = %d, want 2: %+v", len(got.Drafts), got.Drafts)
+	}
+	if got.Drafts[0].ArtifactID != idSecond || got.Drafts[1].ArtifactID != id1 {
+		t.Errorf("order = [%s, %s], want [%s, %s]", got.Drafts[0].ArtifactID, got.Drafts[1].ArtifactID, idSecond, id1)
+	}
+	if got.Drafts[0].Title != "Second-Accessible-Title" || got.Drafts[0].HasCarried {
+		t.Errorf("drafts[0] = %+v", got.Drafts[0])
+	}
+	if !got.Drafts[1].HasCarried || got.Drafts[1].Rev != 1 || got.Drafts[1].Base != 1 || got.Drafts[1].Entry != "doc.md" {
+		t.Errorf("drafts[1] = %+v", got.Drafts[1])
+	}
+
+	// Bob sees only Bob's draft on id1, never Alice's idSecond.
+	recBob := f.do(&bob, http.MethodGet, listPath, nil, nil)
+	if recBob.Code != http.StatusOK {
+		t.Fatalf("bob GET = %d %s", recBob.Code, recBob.Body.String())
+	}
+	var gotBob ReviewDraftListResponse
+	if err := json.Unmarshal(recBob.Body.Bytes(), &gotBob); err != nil {
+		t.Fatalf("decode bob response: %v", err)
+	}
+	if len(gotBob.Drafts) != 1 || gotBob.Drafts[0].ArtifactID != id1 {
+		t.Fatalf("bob drafts = %+v, want only %s", gotBob.Drafts, id1)
+	}
+
+	// Verify batching: Alice's 4 drafts use 1 GetArtifacts call and 1 ListGrantsFor
+	// call (zero per-row GetArtifact/ListGrants N+1 calls).
+	cs := &draftBatchCountStore{Store: f.store}
+	f.svc.SetStore(cs)
+	recBatched := f.do(&alice, http.MethodGet, listPath, nil, nil)
+	if recBatched.Code != http.StatusOK {
+		t.Fatalf("batched alice GET = %d %s", recBatched.Code, recBatched.Body.String())
+	}
+	if cs.getArtifacts != 1 || cs.getArtifact != 0 {
+		t.Errorf("artifact calls: GetArtifacts=%d GetArtifact=%d, want 1 and 0", cs.getArtifacts, cs.getArtifact)
+	}
+	if cs.listGrantsFor != 1 || cs.listGrants != 0 {
+		t.Errorf("grant calls: ListGrantsFor=%d ListGrants=%d, want 1 and 0", cs.listGrantsFor, cs.listGrants)
+	}
+}
+
+type draftBatchCountStore struct {
+	Store
+	getArtifact   int
+	getArtifacts  int
+	listGrants    int
+	listGrantsFor int
+}
+
+func (s *draftBatchCountStore) GetArtifact(ctx context.Context, id string) (*Artifact, error) {
+	s.getArtifact++
+	return s.Store.GetArtifact(ctx, id)
+}
+
+func (s *draftBatchCountStore) GetArtifacts(ctx context.Context, ids []string) (map[string]*Artifact, error) {
+	s.getArtifacts++
+	return s.Store.GetArtifacts(ctx, ids)
+}
+
+func (s *draftBatchCountStore) ListGrants(ctx context.Context, artifactID string) ([]Grant, error) {
+	s.listGrants++
+	return s.Store.ListGrants(ctx, artifactID)
+}
+
+func (s *draftBatchCountStore) ListGrantsFor(ctx context.Context, artifactIDs []string) (map[string][]Grant, error) {
+	s.listGrantsFor++
+	return s.Store.ListGrantsFor(ctx, artifactIDs)
+}

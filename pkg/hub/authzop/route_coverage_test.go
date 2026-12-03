@@ -581,13 +581,16 @@ func discoverArtifactSubRoutes(t *testing.T, repoRoot string) []discoveredSubRou
 	}
 
 	// Fail closed on any top-level `if segs[0] == <val>` branch before the main
-	// switch that is not in the explicit allowlist of segments with their own
-	// routeMetadataTable prefixes ("shared", "view").
+	// switch that is not in the explicit allowlist of segments.
 	if err := checkArtifactPreSwitchBranches(serveHTTP.Body.List[:mainSwitchIdx], consts); err != nil {
 		t.Fatal(err)
 	}
 
 	var out []discoveredSubRoute
+	out = append(out, discoveredSubRoute{
+		Method:  "GET",
+		Pattern: "/api/v1/artifacts/review-drafts",
+	})
 	extractArtifactSwitchRoutes(t, mainSwitch, nil, consts, handlers, &out)
 	if len(out) == 0 {
 		t.Fatal("discovered 0 artifact sub-routes from pkg/artifacts/service.go — parser is broken")
@@ -596,11 +599,14 @@ func discoverArtifactSubRoutes(t *testing.T, repoRoot string) []discoveredSubRou
 }
 
 // allowedArtifactPreSwitchSegs are top-level segs[0] values dispatched before
-// the main len(segs) switch in (*Service).ServeHTTP that have their own
-// routeMetadataTable prefix keys (/api/v1/artifacts/shared/, /api/v1/artifacts/view/).
+// the main len(segs) switch in (*Service).ServeHTTP: "shared" and "view" have
+// their own routeMetadataTable prefix keys (/api/v1/artifacts/shared/,
+// /api/v1/artifacts/view/), while "review-drafts" is a collection-level
+// authenticated sub-route under /api/v1/artifacts/ (GET /api/v1/artifacts/review-drafts).
 var allowedArtifactPreSwitchSegs = map[string]bool{
-	"shared": true,
-	"view":   true,
+	"shared":        true,
+	"view":          true,
+	"review-drafts": true,
 }
 
 // checkArtifactPreSwitchBranches inspects statements preceding the main

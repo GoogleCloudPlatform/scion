@@ -137,6 +137,21 @@ type ArtifactService interface {
 	// DismissReviewRequest dismisses the caller's open review request on
 	// artifact id with an optional note (POST /api/v1/artifacts/{id}/review-request/dismiss).
 	DismissReviewRequest(ctx context.Context, id, note string) (*ArtifactDismissReviewRequestResponse, error)
+
+	// ListReviewDrafts lists metadata for the caller's own saved review drafts
+	// on artifacts they can still read and review
+	// (GET /api/v1/artifacts/review-drafts). Draft bodies and notes are never
+	// included.
+	ListReviewDrafts(ctx context.Context) (*ArtifactReviewDraftListResponse, error)
+
+	// GetReviewDraft returns the caller's saved review draft for artifact id
+	// (GET /api/v1/artifacts/{id}/review-draft). Draft is nil when none exists.
+	GetReviewDraft(ctx context.Context, id string) (*ArtifactReviewDraftResponse, error)
+
+	// DeleteReviewDraft deletes the caller's saved review draft for artifact id
+	// (DELETE /api/v1/artifacts/{id}/review-draft). When expectRev > 0, passes
+	// ?rev=<expectRev> for optimistic concurrency control.
+	DeleteReviewDraft(ctx context.Context, id string, expectRev int) error
 }
 
 // ArtifactLink describes a share link. It never carries the token.
@@ -962,4 +977,82 @@ func (s *artifactService) DismissReviewRequest(ctx context.Context, id, note str
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ArtifactDismissReviewRequestResponse](resp)
+}
+
+// ArtifactReviewDraftListResponse is the response of ListReviewDrafts
+// (GET /api/v1/artifacts/review-drafts).
+type ArtifactReviewDraftListResponse struct {
+	Drafts []ArtifactReviewDraftListItem `json:"drafts"`
+}
+
+// ArtifactReviewDraftListItem is one metadata-only entry in
+// ArtifactReviewDraftListResponse.
+type ArtifactReviewDraftListItem struct {
+	ArtifactID string    `json:"artifactId"`
+	Title      string    `json:"title,omitempty"`
+	ScopeRef   string    `json:"scopeRef,omitempty"`
+	CurrentSeq int       `json:"currentSeq"`
+	Rev        int       `json:"rev"`
+	Base       int       `json:"base"`
+	Entry      string    `json:"entry"`
+	HasCarried bool      `json:"hasCarried,omitempty"`
+	SavedAt    time.Time `json:"savedAt"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// ArtifactReviewDraftResponse is the response of GetReviewDraft
+// (GET /api/v1/artifacts/{id}/review-draft).
+type ArtifactReviewDraftResponse struct {
+	Draft      *ArtifactReviewDraft `json:"draft"`
+	CurrentSeq int                  `json:"currentSeq"`
+}
+
+// ArtifactReviewDraft is the caller's saved review draft for one artifact.
+type ArtifactReviewDraft struct {
+	Rev       int                         `json:"rev"`
+	Base      int                         `json:"base"`
+	Entry     string                      `json:"entry"`
+	Body      string                      `json:"body"`
+	Note      string                      `json:"note"`
+	Carried   *ArtifactCarriedReviewDraft `json:"carried"`
+	SavedAt   time.Time                   `json:"savedAt"`
+	CreatedAt time.Time                   `json:"createdAt"`
+}
+
+// ArtifactCarriedReviewDraft holds read-only earlier review text kept when a
+// draft was moved from an older base version.
+type ArtifactCarriedReviewDraft struct {
+	Base int    `json:"base"`
+	Body string `json:"body"`
+}
+
+// ListReviewDrafts implements ArtifactService.
+func (s *artifactService) ListReviewDrafts(ctx context.Context) (*ArtifactReviewDraftListResponse, error) {
+	resp, err := s.c.get(ctx, "/api/v1/artifacts/review-drafts", nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ArtifactReviewDraftListResponse](resp)
+}
+
+// GetReviewDraft implements ArtifactService.
+func (s *artifactService) GetReviewDraft(ctx context.Context, id string) (*ArtifactReviewDraftResponse, error) {
+	resp, err := s.c.get(ctx, artifactPath(id)+"/review-draft", nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ArtifactReviewDraftResponse](resp)
+}
+
+// DeleteReviewDraft implements ArtifactService.
+func (s *artifactService) DeleteReviewDraft(ctx context.Context, id string, expectRev int) error {
+	p := artifactPath(id) + "/review-draft"
+	if expectRev > 0 {
+		p += "?rev=" + strconv.Itoa(expectRev)
+	}
+	resp, err := s.c.delete(ctx, p, nil)
+	if err != nil {
+		return err
+	}
+	return apiclient.CheckResponse(resp)
 }

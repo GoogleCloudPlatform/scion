@@ -107,6 +107,13 @@ var windowsAllowed = map[string]bool{
 	"artifact.dismiss-review":  true,
 	"artifact.review-requests": true,
 
+	// Artifact review drafts (ptone/scion#8473): Hub API calls plus private
+	// local file writes through privatefs.
+	"artifact.drafts":      true,
+	"artifact.drafts.list": true,
+	"artifact.drafts.pull": true,
+	"artifact.drafts.rm":   true,
+
 	// Token usage summary and budgets (ptone/scion#9239 D10, ptone/scion#9240):
 	// pure Hub API calls, no local writes.
 	"usage":                  true,
