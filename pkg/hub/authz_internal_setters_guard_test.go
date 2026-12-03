@@ -122,6 +122,19 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/agent_delegation.go", fn: "(*Server).authenticateDelegatedAgentCredential"},
 		},
 	},
+	"WithReissueOverlay": {
+		declFile: "pkg/hub/authz_agent_scope_reissue_overlay.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_scope_reissue_bulk.go", fn: "(*Server).runScopeReissueBulk"},
+		},
+	},
+	"reissueOverlayKey": {
+		declFile: "pkg/hub/authz_agent_scope_reissue_overlay.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_agent_scope_reissue_overlay.go", fn: "WithReissueOverlay"},
+			{file: "pkg/hub/authz_agent_scope_reissue_overlay.go", fn: "reissueOverlayFrom"},
+		},
+	},
 }
 
 // authzDelegatedLiteralAllowed pins every non-empty composite literal of the
@@ -245,8 +258,34 @@ func (s *Server) admitDelegatedRequest() { _ = ContextWithDelegatedAdmission(nil
 					"pkg/hub/agent_delegation.go": `package hub
 func (s *Server) authenticateDelegatedAgentCredential() { _ = NewDelegatedRequestState(NewDelegatedAgentIdentity(nil, nil)) }
 `,
+					"pkg/hub/authz_agent_scope_reissue_overlay.go": `package hub
+type reissueOverlayKey struct{}
+func WithReissueOverlay(ctx, o any) any { _ = reissueOverlayKey{}; return ctx }
+func reissueOverlayFrom(ctx any) any { _ = reissueOverlayKey{}; return nil }
+`,
+					"pkg/hub/agent_scope_reissue_bulk.go": `package hub
+func (s *Server) runScopeReissueBulk() { _ = WithReissueOverlay(nil, nil) }
+`,
 				},
 				wantErr: false,
+			},
+			{
+				name: "unauthorized_with_reissue_overlay",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = WithReissueOverlay(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_reissue_overlay_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = reissueOverlayKey{} }
+`,
+				},
+				wantErr: true,
 			},
 			{
 				name: "unauthorized_hub_subpackage_with_user_secret_chain",
