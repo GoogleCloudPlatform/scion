@@ -441,14 +441,14 @@ func ptyCloseCause(err error) (int, string) {
 	case errors.As(err, &brokerWrite):
 		return wsprotocol.ClosePTYUpstreamUnavailable, wsprotocol.CloseReasonBrokerWriteFailed
 	case errors.As(err, &clientRead):
-		var ce *websocket.CloseError
-		if errors.As(clientRead.err, &ce) {
+		if isDeliberateClientClose(clientRead.err) {
 			// Close-code row 1000: the client closed deliberately. (gorilla has
 			// already echoed the client's own close frame, so this frame is
 			// best effort.)
 			return websocket.CloseNormalClosure, ""
 		}
-		// Read error without a close frame (pong timeout, TCP loss): the
+		// Read error without a close frame (pong timeout, TCP loss, or a
+		// synthesized local-only CloseError such as 1006 on TCP FIN): the
 		// client did not close deliberately, so never report 1000. The frame
 		// is best effort; a client that still receives it may retry.
 		return wsprotocol.ClosePTYInternalError, wsprotocol.CloseReasonClientReadFailed
@@ -457,6 +457,16 @@ func ptyCloseCause(err error) (int, string) {
 	default:
 		return wsprotocol.ClosePTYInternalError, wsprotocol.CloseReasonInternalError
 	}
+}
+
+// isDeliberateClientClose reports whether err wraps a WebSocket CloseError
+// with a wire-sendable status code. Local-only sentinel codes synthesized by
+// gorilla/websocket when no wire status was received (1006 CloseAbnormalClosure
+// on a TCP FIN without a close frame, 1005 CloseNoStatusReceived on an empty
+// close frame) return false.
+func isDeliberateClientClose(err error) bool {
+	var ce *websocket.CloseError
+	return errors.As(err, &ce) && wsprotocol.IsSendableCloseCode(ce.Code)
 }
 
 // isExpectedPTYEnd reports whether err is an ordinary end of a PTY session
@@ -478,8 +488,7 @@ func isExpectedPTYEnd(err error) bool {
 	if errors.As(err, &streamClosed) {
 		return true
 	}
-	var ce *websocket.CloseError
-	return errors.As(err, &ce)
+	return isDeliberateClientClose(err)
 }
 
 // newPTYSession creates a PTY session on the broker's current control

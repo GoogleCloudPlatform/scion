@@ -200,6 +200,23 @@ func TestPTYCloseCode_ClientLossIsNotNormalClosure(t *testing.T) {
 	require.True(t, reason == wsprotocol.CloseReasonClientReadFailed || reason == wsprotocol.CloseReasonClientWriteFailed, reason)
 }
 
+// A client that disappears without a close frame via TCP FIN (process crash,
+// proxy/LB idle drop, conn.Close()) causes gorilla/websocket to synthesize a
+// CloseError with code 1006 (CloseAbnormalClosure). That must be treated as an
+// abnormal client read failure (1011 / client_read_failed) and not as a clean
+// 1000 detach or an expected session end.
+func TestPTYCloseCode_ClientFINWithoutCloseFrameIsNotNormalClosure(t *testing.T) {
+	f := startCloseCodeSession(t)
+	// Plain TCP close (FIN, no WebSocket close frame, no SetLinger(0) RST).
+	require.NoError(t, f.browser.UnderlyingConn().Close())
+	runErr := f.waitDone(t)
+
+	code, reason := f.session.CloseCause()
+	require.Equal(t, wsprotocol.ClosePTYInternalError, code)
+	require.Equal(t, wsprotocol.CloseReasonClientReadFailed, reason)
+	require.False(t, isExpectedPTYEnd(runErr))
+}
+
 // A deliberate client close is recorded as 1000.
 func TestPTYCloseCode_ClientCloseIsNormalClosure(t *testing.T) {
 	f := startCloseCodeSession(t)
@@ -257,6 +274,8 @@ func TestPTYCloseCause_Mapping(t *testing.T) {
 		{"stream open", &ptyStreamOpenError{err: errors.New("x")}, 4503, wsprotocol.CloseReasonStreamOpenFailed},
 		{"broker write", &ptyBrokerWriteError{err: errors.New("x")}, 4503, wsprotocol.CloseReasonBrokerWriteFailed},
 		{"client close frame", &ptyClientReadError{err: &websocket.CloseError{Code: 1001}}, 1000, ""},
+		{"client abnormal closure 1006", &ptyClientReadError{err: &websocket.CloseError{Code: websocket.CloseAbnormalClosure, Text: "unexpected EOF"}}, 1011, wsprotocol.CloseReasonClientReadFailed},
+		{"client close no status 1005", &ptyClientReadError{err: &websocket.CloseError{Code: websocket.CloseNoStatusReceived}}, 1011, wsprotocol.CloseReasonClientReadFailed},
 		{"client read error", &ptyClientReadError{err: errors.New("i/o timeout")}, 1011, wsprotocol.CloseReasonClientReadFailed},
 		{"client write error", &ptyClientWriteError{err: errors.New("broken pipe")}, 1011, wsprotocol.CloseReasonClientWriteFailed},
 		{"context cancelled", context.Canceled, 1011, wsprotocol.CloseReasonInternalError},
@@ -289,6 +308,9 @@ func TestIsExpectedPTYEnd_Mapping(t *testing.T) {
 		{"wrapped context canceled", fmt.Errorf("read: %w", context.Canceled), true},
 		{"stream closed", &StreamClosedError{Code: 4410, Reason: "agent_stopped"}, true},
 		{"client close frame", &websocket.CloseError{Code: 1001}, true},
+		{"client abnormal closure 1006", &websocket.CloseError{Code: websocket.CloseAbnormalClosure, Text: "unexpected EOF"}, false},
+		{"wrapped client abnormal closure 1006", &ptyClientReadError{err: &websocket.CloseError{Code: websocket.CloseAbnormalClosure, Text: "unexpected EOF"}}, false},
+		{"client close no status 1005", &websocket.CloseError{Code: websocket.CloseNoStatusReceived}, false},
 		{"unexpected error", errors.New("boom"), false},
 		{"deadline exceeded is not cancellation", context.DeadlineExceeded, false},
 	}
