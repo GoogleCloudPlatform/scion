@@ -70,6 +70,13 @@ type MentionResult struct {
 	// SuspendReason records why the target agent was suspended (e.g. "user",
 	// "idle", "stalled") when AgentPhase is "suspended".
 	SuspendReason string `json:"suspend_reason,omitempty"`
+
+	// Interrupted reports whether a requested interrupt actually applied to
+	// this mentioned recipient (ptone/scion#2832). Present only when the
+	// sender requested interrupt=true and the mention was delivered: true
+	// means the broker received an interrupt dispatch; false means the
+	// interrupt was downgraded to a normal queued/buffered delivery.
+	Interrupted *bool `json:"interrupted,omitempty"`
 }
 
 // MentionOptions configures optional mention extraction and translation

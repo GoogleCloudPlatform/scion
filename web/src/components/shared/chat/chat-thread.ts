@@ -220,7 +220,19 @@ interface MentionResult {
   slug: string;
   status: string;
   error?: string;
+  interrupted?: boolean;
 }
+
+/** MentionResult statuses treated as delivery failures in the UI (#2830). */
+const FAILED_MENTION_STATUSES = new Set([
+  'error',
+  'failed',
+  'unauthorized',
+  'timeout',
+  'rate_limited',
+  'suppressed',
+  'ambiguous',
+]);
 
 /** Unused — replaced by flat interagentMessages array grouped inline. */
 
@@ -1008,6 +1020,7 @@ export class ScionChatThread extends LitElement {
   private _knownMentionSlugsKey = '';
   /** Mention results keyed by message ID (for "also notified" footer per message). */
   @state() private mentionResultsByMessageId = new Map<string, MentionResult[]>();
+  @state() private interruptDowngradedIds = new Set<string>();
 
   /**
    * Raw inter-agent messages to render as inline markers in agent DMs.
@@ -1835,6 +1848,10 @@ export class ScionChatThread extends LitElement {
 
       /* Mention results footer */
       .mention-results {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.375rem 0.625rem;
         padding: 0.25rem 1rem;
         font-size: var(--chat-fs-sm);
         color: var(--scion-text-muted, #64748b);
@@ -1843,6 +1860,35 @@ export class ScionChatThread extends LitElement {
 
       .mention-results .mention-slug {
         font-weight: 600;
+      }
+
+      .mention-results .mention-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        font-size: var(--chat-fs-xs);
+      }
+
+      .mention-results .mention-badge sl-icon,
+      .mention-results .mention-status sl-icon {
+        font-size: var(--chat-fs-sm);
+      }
+
+      .mention-results .mention-deferred {
+        color: var(--scion-warning-600);
+      }
+
+      .mention-results .mention-failed {
+        color: var(--scion-danger-600);
+      }
+
+      .mention-results .mention-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.2rem;
+        margin-left: 0.2rem;
+        font-size: var(--chat-fs-xs);
+        color: var(--scion-warning-600);
       }
 
       /* Inter-agent toggle bar */
@@ -2636,6 +2682,7 @@ export class ScionChatThread extends LitElement {
         this.reactionsStore.delete(msg.id);
         // Prune mention results for evicted messages (R1 fix).
         this.mentionResultsByMessageId.delete(msg.id);
+        this.interruptDowngradedIds.delete(msg.id);
         // An evicted message no longer keeps the artifact refs notice up.
         this._artifactRefsUnavailable.delete(msg.id);
       }
@@ -4047,6 +4094,8 @@ export class ScionChatThread extends LitElement {
           dispatchState?: string;
           dispatchFailureReason?: string;
           dispatchFailureCode?: string;
+          mentions?: MentionResult[];
+          interrupted?: boolean;
         } | null;
         if (resData?.id && resData?.attachments && resData.attachments.length > 0) {
           this.v2AttachmentMap.set(resData.id, resData.attachments);
@@ -4054,6 +4103,18 @@ export class ScionChatThread extends LitElement {
         if (resData?.id && resData?.artifacts && resData.artifacts.length > 0) {
           this.v2ArtifactMap.set(resData.id, resData.artifacts);
           this.requestUpdate();
+        }
+        if (!switchedAway() && resData?.id) {
+          if (resData.mentions && resData.mentions.length > 0) {
+            const updated = new Map(this.mentionResultsByMessageId);
+            updated.set(resData.id, resData.mentions);
+            this.mentionResultsByMessageId = updated;
+          }
+          if (interrupt && resData.interrupted === false) {
+            const updated = new Set(this.interruptDowngradedIds);
+            updated.add(resData.id);
+            this.interruptDowngradedIds = updated;
+          }
         }
         if (resData?.artifactWarning) {
           showToast(resData.artifactWarning, 'warning');
@@ -8315,6 +8376,7 @@ export class ScionChatThread extends LitElement {
             @command-request-jump=${this.handleCommandRequestJump}
             dispatchState=${this.deliveryStateFor(msg, lastOwnMessageId, seenExpired)}
             ?seen=${msg.id === lastOwnMessageId && this.isMessageSeen(msg)}
+            ?interruptDowngraded=${this.interruptDowngradedIds.has(msg.id)}
             dispatchFailureReason=${msg.dispatchFailureReason || ''}
             dispatchFailureCode=${msg.dispatchFailureCode || ''}
             .attachments=${msg.attachments || EMPTY_ATTACHMENTS}
@@ -8355,18 +8417,74 @@ export class ScionChatThread extends LitElement {
         `,
       });
 
-      // Render "also notified" footer under the specific message bubble (O3).
+      // Render per-mention delivery results footer under the message bubble
+      // (O3, ptone/scion#2830, ptone/scion#2832).
       const msgMentionResults = this.mentionResultsByMessageId.get(msg.id);
       if (msgMentionResults) {
-        const delivered = msgMentionResults.filter((r) => r.status === 'delivered');
-        if (delivered.length > 0) {
-          const slugs = delivered.map((r) => html`<span class="mention-slug">@${r.slug}</span>`);
+        const primarySlug = msg.recipient?.startsWith('agent:')
+          ? msg.recipient.slice(6).toLowerCase()
+          : '';
+        const secondaryResults = primarySlug
+          ? msgMentionResults.filter((r) => r.slug.toLowerCase() !== primarySlug)
+          : msgMentionResults;
+        const delivered = secondaryResults.filter((r) => r.status === 'delivered');
+        const deferred = secondaryResults.filter((r) => r.status === 'deferred');
+        const failed = secondaryResults.filter((r) => FAILED_MENTION_STATUSES.has(r.status));
+        if (delivered.length > 0 || deferred.length > 0 || failed.length > 0) {
+          const deliveredItems = delivered.map((r) =>
+            r.interrupted === false
+              ? html`<sl-tooltip
+                  content="Agent was not running yet; interrupt was downgraded to a queued message"
+                  hoist
+                  ><span class="mention-delivered-item"
+                    ><span class="mention-slug">@${r.slug}</span
+                    ><span class="mention-status mention-status-queued"
+                      ><sl-icon name="clock" aria-hidden="true"></sl-icon>queued (not
+                      interrupted)</span
+                    ></span
+                  ></sl-tooltip
+                >`
+              : html`<span class="mention-slug">@${r.slug}</span>`
+          );
           rows.push({
             key: `mention:${msg.id}`,
             tpl: html`
               <div class="mention-results">
-                Also notified:
-                ${slugs.reduce((acc, s, i) => (i === 0 ? [s] : [...acc, ', ', s]), [] as unknown[])}
+                ${delivered.length > 0
+                  ? html`<span class="mention-delivered-group">
+                      Also notified:
+                      ${deliveredItems.reduce(
+                        (acc, s, i) => (i === 0 ? [s] : [...acc, ', ', s]),
+                        [] as unknown[]
+                      )}
+                    </span>`
+                  : nothing}
+                ${deferred.map(
+                  (r) => html`
+                    <sl-tooltip
+                      content=${r.error ||
+                      'Agent is reincarnating; message saved and will be seen on catch-up'}
+                      hoist
+                    >
+                      <span class="mention-badge mention-deferred">
+                        <sl-icon name="pause-circle" aria-hidden="true"></sl-icon>
+                        <span class="mention-slug">@${r.slug}</span> deferred
+                      </span>
+                    </sl-tooltip>
+                  `
+                )}
+                ${failed.map(
+                  (r) => html`
+                    <sl-tooltip content=${r.error || 'Mention delivery failed'} hoist>
+                      <span class="mention-badge mention-failed">
+                        <sl-icon name="exclamation-circle" aria-hidden="true"></sl-icon>
+                        <span class="mention-slug">@${r.slug}</span> failed${r.error
+                          ? ` (${r.error})`
+                          : ''}
+                      </span>
+                    </sl-tooltip>
+                  `
+                )}
               </div>
             `,
           });

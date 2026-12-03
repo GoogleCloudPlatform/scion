@@ -2356,6 +2356,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// gate and the dispatch outcome (see logMessageRecord).
 	logMessageRecord(s.recordLog(), primaryAgent, msg)
 
+	primaryInterrupted := false
 	if willDispatchPrimary {
 		// withDispatchMessageID carries the hub message ID to the broker so a
 		// later buffered-delivery failure report (#1820) can mark this row
@@ -2465,6 +2466,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 					withAdjustUrgentAfterWake(func(target *store.Agent, _ bool) bool {
 						return interrupt && state.Phase(target.Phase) == state.PhaseRunning
 					}),
+					withEffectiveInterruptOut(&primaryInterrupted),
 				)
 			})
 		}
@@ -2717,9 +2719,19 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			if mentionPersisted && dispatcher != nil && s.shouldQueueAutoWake(mentionAgent) &&
 				!s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
 				s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItem(mentionStoreMsg.ID, mentionAddressee, agentContent, mentionMsg)) {
+				if interrupt {
+					notInterrupted := false
+					for i, mr := range mentionResults {
+						if strings.EqualFold(mr.Slug, mentionAgent.Slug) && mr.Status == "delivered" {
+							mentionResults[i].Interrupted = &notInterrupted
+							break
+						}
+					}
+				}
 				dispatchedAgents = append(dispatchedAgents, mentionAgent)
 				continue
 			}
+			mentionInterrupted := false
 			if dispatcher != nil {
 				// withDispatchMessageID: same rationale as the primary dispatch
 				// above, so a buffered-delivery failure on this mention row can
@@ -2737,13 +2749,22 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 					mentionPtr = mentionStoreMsg
 				}
 				if _, err := s.holdOrDispatch(retryCtx, mentionAgent, mentionID, mentionPtr, func() error {
-					return dispatchWithBrokerRetry(retryCtx, s.deliveryMarker(), nil, dispatcher, mentionAgent, agentContent, mentionInterrupt, mentionMsg)
+					return dispatchWithBrokerRetry(retryCtx, s.deliveryMarker(), nil, dispatcher, mentionAgent, agentContent, mentionInterrupt, mentionMsg, withEffectiveInterruptOut(&mentionInterrupted))
 				}); err != nil {
 					var idleErr *errAgentIdleSuspending
 					if errors.As(err, &idleErr) && mentionPersisted &&
 						s.shouldQueueAutoWake(mentionAgent) && !s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
 						s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItem(mentionStoreMsg.ID, mentionAddressee, agentContent, mentionMsg)) {
 						cancel()
+						if interrupt {
+							notInterrupted := false
+							for i, mr := range mentionResults {
+								if strings.EqualFold(mr.Slug, mentionAgent.Slug) && mr.Status == "delivered" {
+									mentionResults[i].Interrupted = &notInterrupted
+									break
+								}
+							}
+						}
 						dispatchedAgents = append(dispatchedAgents, mentionAgent)
 						continue
 					}
@@ -2768,6 +2789,15 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				cancel()
 			}
 			if mentionDispatchOK {
+				if interrupt && dispatcher != nil {
+					applied := mentionInterrupted
+					for i, mr := range mentionResults {
+						if strings.EqualFold(mr.Slug, mentionAgent.Slug) && mr.Status == "delivered" {
+							mentionResults[i].Interrupted = &applied
+							break
+						}
+					}
+				}
 				dispatchedAgents = append(dispatchedAgents, mentionAgent)
 				s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, nil)
 			}
@@ -2795,6 +2825,18 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		DispatchState:       storeMsg.DispatchState,
 		DispatchFailureCode: dispatchFailureCode,
 		ArtifactWarning:     artifactWarning,
+	}
+	if interrupt && willDispatchPrimary && primaryDispatchOK &&
+		storeMsg.DispatchState != store.MessageDispatchFailed &&
+		storeMsg.DispatchState != store.MessageDispatchDeferred {
+		applied := primaryInterrupted
+		resp.Interrupted = &applied
+		for i, mr := range resp.Mentions {
+			if strings.EqualFold(mr.Slug, primaryAgent.Slug) && mr.Status == "delivered" {
+				resp.Mentions[i].Interrupted = &applied
+				break
+			}
+		}
 	}
 	if storeMsg.ConversationID != "" && storeMsg.ConversationSeq > 0 {
 		resp.Cursor = string(eventfeed.EncodeCursor(storeMsg.ConversationID, storeMsg.ConversationSeq))
@@ -6795,6 +6837,14 @@ type chatMessageResponse struct {
 	DispatchState         string `json:"dispatchState,omitempty"`
 	DispatchFailureReason string `json:"dispatchFailureReason,omitempty"`
 	DispatchFailureCode   string `json:"dispatchFailureCode,omitempty"`
+
+	// Interrupted reports whether a requested interrupt actually applied to the
+	// primary agent dispatch (ptone/scion#2832). Present only when the sender
+	// requested interrupt=true and the primary was dispatched (not failed or
+	// deferred): true means the broker received an interrupt dispatch; false
+	// means the interrupt was downgraded to a normal queued/buffered delivery
+	// (e.g. the agent was not running yet or was still initializing).
+	Interrupted *bool `json:"interrupted,omitempty"`
 }
 
 type chatHistoryResponse struct {

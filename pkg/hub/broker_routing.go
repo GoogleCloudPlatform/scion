@@ -409,6 +409,7 @@ type dispatchRetryConfig struct {
 	syncAutoWake          func(ctx context.Context, agent *store.Agent) (context.Context, context.CancelFunc, error)
 	adjustUrgentAfterWake func(agent *store.Agent, urgent bool) bool
 	beforeBrokerAttempt   func()
+	effectiveInterruptOut *bool
 }
 
 type dispatchRetryOption func(*dispatchRetryConfig)
@@ -428,6 +429,12 @@ func withAdjustUrgentAfterWake(fn func(agent *store.Agent, urgent bool) bool) di
 func withBeforeBrokerAttempt(fn func()) dispatchRetryOption {
 	return func(cfg *dispatchRetryConfig) {
 		cfg.beforeBrokerAttempt = fn
+	}
+}
+
+func withEffectiveInterruptOut(out *bool) dispatchRetryOption {
+	return func(cfg *dispatchRetryConfig) {
+		cfg.effectiveInterruptOut = out
 	}
 }
 
@@ -474,6 +481,9 @@ func dispatchWithBrokerRetry(
 		}
 		err := dispatchMarkedAgentMessage(attemptCtx, marker, nextLog, hook, dispatcher, agent, msg, urgent, structuredMsg)
 		if err == nil {
+			if cfg.effectiveInterruptOut != nil {
+				*cfg.effectiveInterruptOut = urgent && !agentStillInitializing(agent)
+			}
 			return nil
 		}
 		var idleErr *errAgentIdleSuspending
