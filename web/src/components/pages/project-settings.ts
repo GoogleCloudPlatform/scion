@@ -20,7 +20,7 @@
  * Displays project-scoped templates, environment variables, secrets, and danger-zone actions (delete).
  */
 
-import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import type {
@@ -31,6 +31,8 @@ import type {
   RuntimeBroker,
   BrokerProfile,
   GCPServiceAccount,
+  GCPServiceAccountProfileMapping,
+  GCPServiceAccountStatus,
   PreStartHook,
   PreStartHookSummary,
   CrossProjectInboundPolicy,
@@ -46,6 +48,7 @@ import { projectVisitorsVisible } from '../../shared/project-visitors.js';
 import { isBrokerKubernetesOnly } from '../../shared/runtime-kind.js';
 import { KUBERNETES_BLOCK_HINT } from '../../shared/gcp-identity-state.js';
 import { projectServiceAccountListUrl } from '../../shared/gcp-sa-assign-status.js';
+import { saDetailPath, saStatusUrl } from '../../shared/gcp-service-account-urls.js';
 import {
   BROKER_DEFAULTS_FIELD,
   brokerCollectionProblem,
@@ -518,6 +521,20 @@ export class ScionPageProjectSettings extends LitElement {
   @state()
   private gcpServiceAccounts: GCPServiceAccount[] = [];
 
+  /** Shared per-account cache for GET .../gcp-service-accounts/{id}/status. */
+  private saStatusCache = new Map<
+    string,
+    | { state: 'loading' }
+    | { state: 'loaded'; status: GCPServiceAccountStatus }
+    | { state: 'forbidden' }
+    | { state: 'error' }
+  >();
+
+  private saStatusGeneration = 0;
+
+  @state()
+  private saStatusVersion = 0;
+
   @state()
   private projectGitHub: ProjectGitHubInfo | null = null;
 
@@ -953,6 +970,23 @@ export class ScionPageProjectSettings extends LitElement {
         border-bottom: 1px solid var(--scion-border, #e2e8f0);
       }
 
+      .effective-identity-cell {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+      }
+
+      .effective-sa-link {
+        color: var(--scion-primary);
+        text-decoration: none;
+        font-weight: 500;
+      }
+
+      .effective-sa-link:hover {
+        text-decoration: underline;
+      }
+
       .config-field.hub-inherited {
         border-left: 2px solid var(--sl-color-primary-300, #93c5fd);
         padding-left: 0.5rem;
@@ -1170,6 +1204,15 @@ export class ScionPageProjectSettings extends LitElement {
     }
     this.stopBrokerRelativeTimeTick?.();
     this.stopBrokerRelativeTimeTick = null;
+  }
+
+  override updated(changed: PropertyValues): void {
+    super.updated(changed);
+    if (changed.has('projectId')) {
+      this.saStatusGeneration++;
+      this.saStatusCache.clear();
+    }
+    this.syncReferencedSAStatuses();
   }
 
   private async loadProject(): Promise<void> {
@@ -2037,6 +2080,23 @@ export class ScionPageProjectSettings extends LitElement {
     };
   }
 
+  private effectiveIdentitySourceSuffix(
+    source: (EffectiveIdentity | BrokerEffectiveIdentity)['source']
+  ): string {
+    switch (source) {
+      case 'broker':
+        return " (this broker's default)";
+      case 'profile':
+        return " (this profile's default)";
+      case 'project':
+        return ' (project default)';
+      case 'hub':
+        return ' (hub default)';
+      default:
+        return '';
+    }
+  }
+
   private describeEffectiveIdentity(
     e: EffectiveIdentity | BrokerEffectiveIdentity,
     kubernetes: boolean
@@ -2051,18 +2111,206 @@ export class ScionPageProjectSettings extends LitElement {
             : kubernetes
               ? 'No identity set (the Kubernetes runtime applies its default)'
               : 'No identity set (the runtime applies its default)';
-    switch (e.source) {
-      case 'broker':
-        return `${what} (this broker's default)`;
-      case 'profile':
-        return `${what} (this profile's default)`;
-      case 'project':
-        return `${what} (project default)`;
-      case 'hub':
-        return `${what} (hub default)`;
-      default:
-        return what;
+    return `${what}${this.effectiveIdentitySourceSuffix(e.source)}`;
+  }
+
+  private serviceAccountDetailHref(saId: string): string | null {
+    const sa = this.gcpServiceAccounts.find((s) => s.id === saId);
+    if (sa) return saDetailPath(sa);
+    const cached = this.saStatusCache.get(saId);
+    if (cached?.state === 'loaded' && cached.status?.account?.id) {
+      const acct = cached.status.account;
+      return saDetailPath({
+        id: acct.id,
+        scope: acct.scope,
+        scopeId: acct.scope === 'project' ? this.projectId : '',
+      });
     }
+    if (this.projectId) {
+      return saDetailPath({ id: saId, scope: 'project', scopeId: this.projectId });
+    }
+    return null;
+  }
+
+  private summarizeMappingStates(
+    mappings: readonly GCPServiceAccountProfileMapping[]
+  ): 'mapped' | 'creatable' | 'not_mapped' | 'unknown' | null {
+    if (mappings.length === 0) return null;
+    if (mappings.some((m) => m.state === 'not_mapped')) return 'not_mapped';
+    if (mappings.some((m) => m.state === 'unknown' || m.state === 'not_reported')) return 'unknown';
+    if (mappings.some((m) => m.state === 'creatable')) return 'creatable';
+    if (mappings.every((m) => m.state === 'mapped')) return 'mapped';
+    return 'unknown';
+  }
+
+  private effectiveMappingState(
+    saId: string,
+    predicate: (m: GCPServiceAccountProfileMapping) => boolean
+  ): 'mapped' | 'creatable' | 'not_mapped' | 'unknown' | 'error' | null {
+    // Reference reactive version so Lit tracks cache updates during render.
+    void this.saStatusVersion;
+    const entry = this.saStatusCache.get(saId);
+    if (!entry || entry.state === 'loading' || entry.state === 'forbidden') return null;
+    if (entry.state === 'error') return 'error';
+    const list = Array.isArray(entry.status?.mappings) ? entry.status.mappings : [];
+    return this.summarizeMappingStates(list.filter(predicate));
+  }
+
+  private renderEffectiveMappingBadge(
+    state: 'mapped' | 'creatable' | 'not_mapped' | 'unknown' | 'error' | null
+  ): TemplateResult | typeof nothing {
+    if (!state) return nothing;
+    switch (state) {
+      case 'mapped':
+        return html`<sl-badge
+          class="effective-mapping-badge"
+          data-mapping-state="mapped"
+          variant="success"
+          >Mapped</sl-badge
+        >`;
+      case 'creatable':
+        return html`<sl-badge
+          class="effective-mapping-badge"
+          data-mapping-state="creatable"
+          variant="primary"
+          >KSA created at start</sl-badge
+        >`;
+      case 'not_mapped':
+        return html`<sl-badge
+          class="effective-mapping-badge"
+          data-mapping-state="not_mapped"
+          variant="warning"
+          >Not mapped</sl-badge
+        >`;
+      case 'unknown':
+        return html`<sl-badge
+          class="effective-mapping-badge"
+          data-mapping-state="unknown"
+          variant="neutral"
+          >Unknown</sl-badge
+        >`;
+      case 'error':
+        return html`<sl-badge
+          class="effective-mapping-badge"
+          data-mapping-state="error"
+          variant="danger"
+          >Status error</sl-badge
+        >`;
+    }
+  }
+
+  private renderEffectiveIdentity(
+    e: EffectiveIdentity | BrokerEffectiveIdentity,
+    kubernetes: boolean,
+    mappingPredicate: (m: GCPServiceAccountProfileMapping) => boolean
+  ): TemplateResult | string {
+    if (e.mode !== 'assign' || !e.serviceAccountId) {
+      return this.describeEffectiveIdentity(e, kubernetes);
+    }
+    const label = this.serviceAccountLabel(e.serviceAccountId);
+    const href = this.serviceAccountDetailHref(e.serviceAccountId);
+    const saNode = href
+      ? html`<a class="effective-sa-link" href=${href}>${label}</a>`
+      : html`${label}`;
+    const suffix = this.effectiveIdentitySourceSuffix(e.source);
+    const badge = this.renderEffectiveMappingBadge(
+      this.effectiveMappingState(e.serviceAccountId, mappingPredicate)
+    );
+    return html`<span class="effective-identity-cell"
+      ><span>Assign ${saNode}${suffix}</span>${badge}</span
+    >`;
+  }
+
+  private syncReferencedSAStatuses(): void {
+    const projectId = this.projectId;
+    if (!projectId) return;
+
+    const project = {
+      mode: this.configDefaultGCPIdentityMode,
+      serviceAccountId:
+        this.configDefaultGCPIdentityMode === 'assign' ? this.configDefaultGCPIdentitySAID : '',
+    };
+    const hub = this.hubGCPIdentityDefault;
+    const referenced = new Set<string>();
+
+    const profileMap = mapFromRows(this.profileDefaultRows);
+    const knownProfileNames = new Set(this.knownBrokerProfiles.map((p) => p.name));
+    const profileNames = [
+      ...this.knownBrokerProfiles.map((p) => p.name),
+      ...this.profileDefaultRows
+        .filter((r) => r.profile && !knownProfileNames.has(r.profile))
+        .map((r) => r.profile),
+    ];
+    for (const name of profileNames) {
+      const eff = effectiveIdentityForProfile(name, profileMap, project, hub);
+      if (eff.mode === 'assign' && eff.serviceAccountId) {
+        referenced.add(eff.serviceAccountId);
+      }
+    }
+
+    if (isFeatureEnabled(FLAT_BROKERS_FLAG)) {
+      const brokerMap = brokerMapFromRows(this.brokerDefaultRows);
+      const knownBrokerIds = new Set(this.knownFlatProjectBrokers.map((b) => b.id));
+      const brokerIds = [
+        ...this.knownFlatProjectBrokers.map((b) => b.id),
+        ...this.brokerDefaultRows
+          .filter((r) => r.brokerId && !knownBrokerIds.has(r.brokerId))
+          .map((r) => r.brokerId),
+      ];
+      for (const id of brokerIds) {
+        const eff = effectiveIdentityForBroker(id, brokerMap, project, hub);
+        if (eff.mode === 'assign' && eff.serviceAccountId) {
+          referenced.add(eff.serviceAccountId);
+        }
+      }
+    }
+
+    const generation = this.saStatusGeneration;
+    for (const saId of referenced) {
+      if (this.saStatusCache.has(saId)) continue;
+      this.saStatusCache.set(saId, { state: 'loading' });
+      void this.fetchSAStatus(projectId, saId, generation);
+    }
+  }
+
+  private async fetchSAStatus(projectId: string, saId: string, generation: number): Promise<void> {
+    try {
+      const response = await apiFetch(saStatusUrl(projectId, saId), {
+        suppressAccessDeniedToast: true,
+      });
+      if (
+        !this.isConnected ||
+        generation !== this.saStatusGeneration ||
+        this.projectId !== projectId
+      ) {
+        return;
+      }
+      if (response.status === 401 || response.status === 403) {
+        this.saStatusCache.set(saId, { state: 'forbidden' });
+      } else if (!response.ok) {
+        this.saStatusCache.set(saId, { state: 'error' });
+      } else {
+        const status = (await response.json()) as GCPServiceAccountStatus;
+        if (
+          !this.isConnected ||
+          generation !== this.saStatusGeneration ||
+          this.projectId !== projectId
+        ) {
+          return;
+        }
+        this.saStatusCache.set(saId, { state: 'loaded', status });
+      }
+    } catch {
+      if (
+        !this.isConnected ||
+        generation !== this.saStatusGeneration ||
+        this.projectId !== projectId
+      ) {
+        return;
+      }
+      this.saStatusCache.set(saId, { state: 'error' });
+    }
+    this.saStatusVersion++;
   }
 
   private loadBrokerDefaultRows(map: Record<string, string> | null | undefined): void {
@@ -2218,9 +2466,10 @@ export class ScionPageProjectSettings extends LitElement {
                         <tr data-broker=${b.id}>
                           <td>${b.name}</td>
                           <td>
-                            ${this.describeEffectiveIdentity(
+                            ${this.renderEffectiveIdentity(
                               effectiveIdentityForBroker(b.id, currentMap, project, hub),
-                              b.kubernetes
+                              b.kubernetes,
+                              (m) => m.brokerId === b.id
                             )}
                           </td>
                         </tr>
@@ -2442,9 +2691,10 @@ export class ScionPageProjectSettings extends LitElement {
                         <tr data-profile=${p.name}>
                           <td>${p.name}</td>
                           <td>
-                            ${this.describeEffectiveIdentity(
+                            ${this.renderEffectiveIdentity(
                               effectiveIdentityForProfile(p.name, currentMap, project, hub),
-                              p.kubernetes
+                              p.kubernetes,
+                              (m) => m.profile === p.name
                             )}
                           </td>
                         </tr>
@@ -2598,11 +2848,18 @@ export class ScionPageProjectSettings extends LitElement {
 
     if (action === 'deleted') {
       this.gcpServiceAccounts = this.gcpServiceAccounts.filter((sa) => sa.id !== account.id);
+      this.saStatusCache.delete(account.id);
+      this.saStatusVersion++;
       // Clear the default SA selection if the deleted account was selected.
       if (this.configDefaultGCPIdentitySAID === account.id) {
         this.configDefaultGCPIdentitySAID = '';
       }
       return;
+    }
+
+    // Refresh cached mapping status when an account is added or re-verified.
+    if (this.saStatusCache.delete(account.id)) {
+      this.saStatusVersion++;
     }
 
     // Only add verified accounts to the dropdown
