@@ -68,7 +68,11 @@ func WithOverrides(rows []PriceRow) ResolverOption {
 	}
 }
 
-// WithAliases adds or overrides model aliases (alias -> canonical model_key).
+// WithAliases adds operator model aliases (alias -> canonical model_key).
+// Operator aliases must be lowercase and trimmed, must target a known model_key
+// (from snapshots or overrides), must not form alias chains, and must not shadow
+// a real model_key, an unpriceable_models entry, or an existing snapshot alias
+// with a different target.
 func WithAliases(aliases map[string]string) ResolverOption {
 	return func(cfg *resolverConfig) {
 		if cfg.aliases == nil {
@@ -149,6 +153,7 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 	compiled := make([]compiledSnapshot, len(snapshots))
 	allKnownModels := make(map[string]struct{})
 	allUnpriceable := make(map[string]struct{})
+	allSnapshotAliases := make(map[string]map[string]struct{})
 
 	for i, s := range snapshots {
 		effAt, err := s.EffectiveAt()
@@ -174,7 +179,15 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 			allKnownModels[row.ModelKey] = struct{}{}
 		}
 		for k, v := range s.ModelAliases {
-			cs.aliases[normalizeModelKey(k)] = normalizeModelKey(v)
+			nk := normalizeModelKey(k)
+			nv := normalizeModelKey(v)
+			cs.aliases[nk] = nv
+			targets, ok := allSnapshotAliases[nk]
+			if !ok {
+				targets = make(map[string]struct{}, 1)
+				allSnapshotAliases[nk] = targets
+			}
+			targets[nv] = struct{}{}
 		}
 		for _, m := range s.UnpriceableModels {
 			nm := normalizeModelKey(m)
@@ -210,10 +223,40 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 		if nk == "" || nv == "" {
 			return nil, fmt.Errorf("pricing: invalid override alias %q -> %q", k, v)
 		}
+		if k != nk {
+			return nil, fmt.Errorf("pricing: alias %q must be lowercase and trimmed (%q)", k, nk)
+		}
+		if v != nv {
+			return nil, fmt.Errorf("pricing: alias %q target %q must be lowercase and trimmed (%q)", k, v, nv)
+		}
+		if nk == nv {
+			return nil, fmt.Errorf("pricing: alias %q is a self-alias", k)
+		}
+		if _, isUnpriceable := allUnpriceable[nk]; isUnpriceable {
+			return nil, fmt.Errorf("pricing: alias %q conflicts with unpriceable_models", k)
+		}
+		if _, isRealModel := allKnownModels[nk]; isRealModel {
+			return nil, fmt.Errorf("pricing: alias %q shadows existing model_key", k)
+		}
+		if snapTargets, isSnapAlias := allSnapshotAliases[nk]; isSnapAlias {
+			for snapTarget := range snapTargets {
+				if snapTarget != nv {
+					return nil, fmt.Errorf("pricing: alias %q conflicts with snapshot alias targeting %q", k, snapTarget)
+				}
+			}
+		}
 		if _, exists := allKnownModels[nv]; !exists {
 			return nil, fmt.Errorf("pricing: override alias %q targets unknown model_key %q", k, v)
 		}
+		if _, targetIsSnapAlias := allSnapshotAliases[nv]; targetIsSnapAlias {
+			return nil, fmt.Errorf("pricing: alias %q targets snapshot alias %q (alias chains are forbidden)", k, v)
+		}
 		extraAliases[nk] = nv
+	}
+	for k, v := range extraAliases {
+		if _, targetIsAlias := extraAliases[v]; targetIsAlias {
+			return nil, fmt.Errorf("pricing: alias %q targets alias %q (alias chains are forbidden)", k, v)
+		}
 	}
 
 	return &Resolver{
@@ -221,6 +264,34 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 		overridesByModel: overridesByModel,
 		extraAliases:     extraAliases,
 	}, nil
+}
+
+// ValidateConfig validates a complete candidate set of operator overrides and
+// aliases against the embedded default snapshots using the full NewResolver
+// validation rules (row fields, unpriceable conflicts, effective-date overlaps,
+// and alias shadowing/chain/target checks).
+func ValidateConfig(overrides []PriceRow, aliases map[string]string) error {
+	_, err := NewDefaultResolver(WithOverrides(overrides), WithAliases(aliases))
+	return err
+}
+
+// SnapshotDates returns the ordered YYYY-MM-DD effective dates of all snapshots
+// loaded into the resolver.
+func (r *Resolver) SnapshotDates() []string {
+	dates := make([]string, len(r.snapshots))
+	for i := range r.snapshots {
+		dates[i] = r.snapshots[i].effectiveDate
+	}
+	return dates
+}
+
+// ActiveSnapshotDate returns the YYYY-MM-DD effective date of the snapshot
+// active at timestamp at.
+func (r *Resolver) ActiveSnapshotDate(at time.Time) string {
+	if len(r.snapshots) == 0 {
+		return ""
+	}
+	return r.snapshots[r.activeSnapshotIndex(at)].effectiveDate
 }
 
 // Lookup resolves req.Model at req.At, checking operator overrides first and
