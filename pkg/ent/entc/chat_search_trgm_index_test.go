@@ -30,6 +30,10 @@ func TestEnsureChatSearchTrigramIndex_NonPostgresNoOp(t *testing.T) {
 		status, err := entc.EnsureChatSearchTrigramIndex(ctx, nil, d, nil)
 		require.NoError(t, err, "dialect %q", d)
 		assert.Equal(t, entc.TrigramIndexSkippedDialect, status, "dialect %q", d)
+
+		status, err = entc.EnsureChatSearchTrigramIndexWithAdvisoryLock(ctx, nil, d, 0x5C100042, nil)
+		require.NoError(t, err, "with lock dialect %q", d)
+		assert.Equal(t, entc.TrigramIndexSkippedDialect, status, "with lock dialect %q", d)
 	}
 }
 
@@ -38,5 +42,9 @@ func TestEnsureChatSearchTrigramIndex_PostgresNilDB(t *testing.T) {
 		status, err := entc.EnsureChatSearchTrigramIndex(context.Background(), nil, d, nil)
 		require.Error(t, err, "dialect %q", d)
 		assert.Empty(t, status, "dialect %q", d)
+
+		status, err = entc.EnsureChatSearchTrigramIndexWithAdvisoryLock(context.Background(), nil, d, 0x5C100042, nil)
+		require.Error(t, err, "with lock dialect %q", d)
+		assert.Empty(t, status, "with lock dialect %q", d)
 	}
 }

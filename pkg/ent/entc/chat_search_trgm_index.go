@@ -17,14 +17,22 @@ package entc
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"entgo.io/ent/dialect"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	// trigramAdvisoryLockTimeout bounds acquiring/releasing the session-level
+	// advisory lock and resetting session GUCs on the dedicated build connection.
+	trigramAdvisoryLockTimeout = 5 * time.Second
 )
 
 // ChatSearchTrigramIndexName is the PostgreSQL GIN trigram index on
@@ -50,6 +58,9 @@ const (
 	// TrigramIndexSkippedNoExtension means pg_trgm is not installed and could
 	// not be enabled (e.g. insufficient privileges); search keeps its bounded fallback.
 	TrigramIndexSkippedNoExtension TrigramIndexStatus = "skipped_no_extension"
+	// TrigramIndexSkippedLockHeld means another replica already holds the
+	// advisory lock for the trigram index build.
+	TrigramIndexSkippedLockHeld TrigramIndexStatus = "skipped_lock_held"
 )
 
 // EnsureChatSearchTrigramIndex ensures the PostgreSQL pg_trgm extension is
@@ -72,6 +83,19 @@ const (
 //     role): logs one warning and returns (TrigramIndexSkippedNoExtension, nil)
 //     so startup is never blocked and chat search keeps its bounded fallback.
 func EnsureChatSearchTrigramIndex(ctx context.Context, db *sql.DB, dialectName string, logger *slog.Logger) (TrigramIndexStatus, error) {
+	return ensureChatSearchTrigramIndex(ctx, db, dialectName, 0, false, logger)
+}
+
+// EnsureChatSearchTrigramIndexWithAdvisoryLock behaves like
+// EnsureChatSearchTrigramIndex, but acquires PostgreSQL session advisory lock
+// lockKey on the SAME dedicated *sql.Conn used for the index build so the
+// background builder holds only one pool connection for the entire build.
+// If another replica holds lockKey, it returns (TrigramIndexSkippedLockHeld, nil).
+func EnsureChatSearchTrigramIndexWithAdvisoryLock(ctx context.Context, db *sql.DB, dialectName string, lockKey int64, logger *slog.Logger) (TrigramIndexStatus, error) {
+	return ensureChatSearchTrigramIndex(ctx, db, dialectName, lockKey, true, logger)
+}
+
+func ensureChatSearchTrigramIndex(ctx context.Context, db *sql.DB, dialectName string, lockKey int64, withLock bool, logger *slog.Logger) (TrigramIndexStatus, error) {
 	if !isPostgresDialect(dialectName) {
 		return TrigramIndexSkippedDialect, nil
 	}
@@ -82,8 +106,32 @@ func EnsureChatSearchTrigramIndex(ctx context.Context, db *sql.DB, dialectName s
 		logger = slog.Default()
 	}
 
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return "", fmt.Errorf("acquire connection for trigram index: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if withLock {
+		acquireCtx, cancelAcquire := context.WithTimeout(ctx, trigramAdvisoryLockTimeout)
+		var acquired bool
+		lockErr := conn.QueryRowContext(acquireCtx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&acquired)
+		cancelAcquire()
+		if lockErr != nil {
+			return "", fmt.Errorf("acquire trigram index advisory lock: %w", lockErr)
+		}
+		if !acquired {
+			return TrigramIndexSkippedLockHeld, nil
+		}
+		defer func() {
+			unlockCtx, cancelUnlock := context.WithTimeout(context.Background(), trigramAdvisoryLockTimeout)
+			defer cancelUnlock()
+			_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock($1)`, lockKey)
+		}()
+	}
+
 	var currentSchema sql.NullString
-	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&currentSchema); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&currentSchema); err != nil {
 		return "", fmt.Errorf("resolve current schema: %w", err)
 	}
 	if !currentSchema.Valid || currentSchema.String == "" {
@@ -93,7 +141,7 @@ func EnsureChatSearchTrigramIndex(ctx context.Context, db *sql.DB, dialectName s
 
 	// Skip cleanly if the messages table has not been created in this schema yet.
 	var hasMessages bool
-	if err := db.QueryRowContext(ctx, `
+	if err := conn.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1
 			FROM pg_class c
@@ -109,7 +157,7 @@ func EnsureChatSearchTrigramIndex(ctx context.Context, db *sql.DB, dialectName s
 	}
 
 	// Fast path: check whether the index already exists and whether it is valid.
-	exists, valid, err := lookupPostgresIndexState(ctx, db, schemaName, ChatSearchTrigramIndexName)
+	exists, valid, err := lookupPostgresIndexState(ctx, conn, schemaName, ChatSearchTrigramIndexName)
 	if err != nil {
 		return "", fmt.Errorf("inspect trigram index state: %w", err)
 	}
@@ -119,7 +167,7 @@ func EnsureChatSearchTrigramIndex(ctx context.Context, db *sql.DB, dialectName s
 
 	// Resolve pg_trgm's schema, installing the extension if it is absent and
 	// this role is permitted to do so.
-	extSchema, ok, err := ensurePgTrgmExtension(ctx, db, logger)
+	extSchema, ok, err := ensurePgTrgmExtension(ctx, conn, logger)
 	if err != nil {
 		return "", err
 	}
@@ -127,16 +175,59 @@ func EnsureChatSearchTrigramIndex(ctx context.Context, db *sql.DB, dialectName s
 		return TrigramIndexSkippedNoExtension, nil
 	}
 
+	rebuilt, err := runTrigramIndexDDL(ctx, conn, schemaName, extSchema, exists && !valid, logger)
+	if err != nil {
+		// If a concurrent replica raced and created the index, verify it is
+		// valid before treating 42P07 ("relation already exists") as ready.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42P07" {
+			nowExists, nowValid, checkErr := lookupPostgresIndexState(ctx, conn, schemaName, ChatSearchTrigramIndexName)
+			if checkErr == nil && nowExists && nowValid {
+				return TrigramIndexReady, nil
+			}
+		}
+		return "", err
+	}
+
+	if rebuilt {
+		return TrigramIndexRebuilt, nil
+	}
+	return TrigramIndexCreated, nil
+}
+
+// runTrigramIndexDDL runs DROP INDEX CONCURRENTLY (when dropInvalid is true)
+// and CREATE INDEX CONCURRENTLY on conn with session statement_timeout disabled
+// for those two DDL statements only, restoring the session default via RESET
+// statement_timeout (or discarding conn if RESET fails) before returning.
+func runTrigramIndexDDL(ctx context.Context, conn *sql.Conn, schemaName, extSchema string, dropInvalid bool, logger *slog.Logger) (bool, error) {
+	if _, err := conn.ExecContext(ctx, `SET statement_timeout = 0`); err != nil {
+		return false, fmt.Errorf("disable statement_timeout for trigram index build: %w", err)
+	}
+	defer func() {
+		resetCtx, cancel := context.WithTimeout(context.Background(), trigramAdvisoryLockTimeout)
+		defer cancel()
+		if _, resetErr := conn.ExecContext(resetCtx, `RESET statement_timeout`); resetErr != nil {
+			// Discard the underlying driver connection so the pool never
+			// reuses a session left with statement_timeout = 0.
+			_ = conn.Raw(func(driverConn any) error {
+				if c, ok := driverConn.(driver.Conn); ok {
+					_ = c.Close()
+				}
+				return nil
+			})
+		}
+	}()
+
 	rebuilt := false
-	if exists && !valid {
+	if dropInvalid {
 		logger.Warn("chat search: dropping invalid trigram index from an interrupted build before rebuilding",
 			"index", ChatSearchTrigramIndexName,
 			"schema", schemaName,
 		)
 		dropStmt := fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s`,
 			pgx.Identifier{schemaName, ChatSearchTrigramIndexName}.Sanitize())
-		if _, err := db.ExecContext(ctx, dropStmt); err != nil {
-			return "", fmt.Errorf("drop invalid trigram index %s: %w", ChatSearchTrigramIndexName, err)
+		if _, err := conn.ExecContext(ctx, dropStmt); err != nil {
+			return false, fmt.Errorf("drop invalid trigram index %s: %w", ChatSearchTrigramIndexName, err)
 		}
 		rebuilt = true
 	}
@@ -151,23 +242,10 @@ func EnsureChatSearchTrigramIndex(ctx context.Context, db *sql.DB, dialectName s
 		pgx.Identifier{schemaName, "messages"}.Sanitize(),
 		pgx.Identifier{extSchema}.Sanitize(),
 	)
-	if _, err := db.ExecContext(ctx, createStmt); err != nil {
-		// If a concurrent replica raced and created the index, verify it is
-		// valid before treating 42P07 ("relation already exists") as ready.
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42P07" {
-			nowExists, nowValid, checkErr := lookupPostgresIndexState(ctx, db, schemaName, ChatSearchTrigramIndexName)
-			if checkErr == nil && nowExists && nowValid {
-				return TrigramIndexReady, nil
-			}
-		}
-		return "", fmt.Errorf("create trigram index %s: %w", ChatSearchTrigramIndexName, err)
+	if _, err := conn.ExecContext(ctx, createStmt); err != nil {
+		return rebuilt, fmt.Errorf("create trigram index %s: %w", ChatSearchTrigramIndexName, err)
 	}
-
-	if rebuilt {
-		return TrigramIndexRebuilt, nil
-	}
-	return TrigramIndexCreated, nil
+	return rebuilt, nil
 }
 
 func isPostgresDialect(dialectName string) bool {
@@ -179,8 +257,8 @@ func isPostgresDialect(dialectName string) bool {
 	}
 }
 
-func lookupPostgresIndexState(ctx context.Context, db *sql.DB, schemaName, indexName string) (exists bool, valid bool, err error) {
-	err = db.QueryRowContext(ctx, `
+func lookupPostgresIndexState(ctx context.Context, conn *sql.Conn, schemaName, indexName string) (exists bool, valid bool, err error) {
+	err = conn.QueryRowContext(ctx, `
 		SELECT i.indisvalid
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -196,9 +274,9 @@ func lookupPostgresIndexState(ctx context.Context, db *sql.DB, schemaName, index
 	return true, valid, nil
 }
 
-func lookupPgTrgmSchema(ctx context.Context, db *sql.DB) (string, bool, error) {
+func lookupPgTrgmSchema(ctx context.Context, conn *sql.Conn) (string, bool, error) {
 	var extSchema string
-	err := db.QueryRowContext(ctx, `
+	err := conn.QueryRowContext(ctx, `
 		SELECT n.nspname
 		FROM pg_extension e
 		JOIN pg_namespace n ON n.oid = e.extnamespace
@@ -212,14 +290,14 @@ func lookupPgTrgmSchema(ctx context.Context, db *sql.DB) (string, bool, error) {
 	return extSchema, true, nil
 }
 
-func ensurePgTrgmExtension(ctx context.Context, db *sql.DB, logger *slog.Logger) (string, bool, error) {
-	if extSchema, ok, err := lookupPgTrgmSchema(ctx, db); err != nil {
+func ensurePgTrgmExtension(ctx context.Context, conn *sql.Conn, logger *slog.Logger) (string, bool, error) {
+	if extSchema, ok, err := lookupPgTrgmSchema(ctx, conn); err != nil {
 		return "", false, fmt.Errorf("check pg_trgm extension: %w", err)
 	} else if ok {
 		return extSchema, true, nil
 	}
 
-	if _, err := db.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
+	if _, err := conn.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
 		if ctx.Err() != nil {
 			return "", false, ctx.Err()
 		}
@@ -234,7 +312,7 @@ func ensurePgTrgmExtension(ctx context.Context, db *sql.DB, logger *slog.Logger)
 		return "", false, fmt.Errorf("enable pg_trgm extension: %w", err)
 	}
 
-	extSchema, ok, err := lookupPgTrgmSchema(ctx, db)
+	extSchema, ok, err := lookupPgTrgmSchema(ctx, conn)
 	if err != nil {
 		return "", false, fmt.Errorf("lookup pg_trgm extension schema after install: %w", err)
 	}

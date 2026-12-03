@@ -922,7 +922,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 				webStore = ws
 				hubSrv.SetWebChatStore(webStore)
 				log.Printf("Web chat store initialized")
-				startChatSearchTrigramIndexBuilder(ctx, cfg, s, rawDB)
+				startChatSearchTrigramIndexBuilder(ctx, cfg, rawDB)
 
 				// Chat message retention purges the web chat tables
 				// and messages in one transaction on this same DB, so

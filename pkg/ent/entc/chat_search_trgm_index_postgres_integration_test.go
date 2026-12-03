@@ -293,6 +293,222 @@ func TestEnsureChatSearchTrigramIndex_Postgres(t *testing.T) {
 		maxLat := <-maxLatencyCh
 		t.Logf("max concurrent insert latency during CONCURRENTLY index build: %v", maxLat)
 	})
+
+	// M2 reproduction & regression test: a role- or DSN-level statement_timeout
+	// must NOT cancel DROP INDEX CONCURRENTLY or CREATE INDEX CONCURRENTLY, and
+	// statement_timeout must be restored on the session afterward.
+	t.Run("statement_timeout_overridden_for_ddl_only", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s`, entc.ChatSearchTrigramIndexName))
+		require.NoError(t, err)
+
+		timeoutDSN, err := withQueryParam(dsn, "statement_timeout", "150")
+		require.NoError(t, err)
+		timeoutDB, err := sql.Open("pgx", timeoutDSN)
+		require.NoError(t, err)
+		defer func() { _ = timeoutDB.Close() }()
+		timeoutDB.SetMaxOpenConns(2)
+
+		// Verify the DSN actually enforces a 150ms statement_timeout.
+		var gotTimeout string
+		require.NoError(t, timeoutDB.QueryRowContext(ctx, `SHOW statement_timeout`).Scan(&gotTimeout))
+		require.Equal(t, "150ms", gotTimeout)
+
+		// Hold an open transaction on the separate db handle for 350ms so
+		// CREATE INDEX CONCURRENTLY takes longer than the 150ms statement_timeout.
+		blockerStarted := make(chan struct{})
+		releaseBlocker := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tx, txErr := db.BeginTx(ctx, nil)
+			if txErr != nil {
+				return
+			}
+			defer func() { _ = tx.Rollback() }()
+			var cnt int
+			_ = tx.QueryRowContext(ctx, `SELECT count(*) FROM messages`).Scan(&cnt)
+			close(blockerStarted)
+			select {
+			case <-releaseBlocker:
+			case <-time.After(350 * time.Millisecond):
+			}
+		}()
+		<-blockerStarted
+		defer func() {
+			select {
+			case <-releaseBlocker:
+			default:
+				close(releaseBlocker)
+			}
+			wg.Wait()
+		}()
+
+		status, err := entc.EnsureChatSearchTrigramIndex(ctx, timeoutDB, dialect.Postgres, nil)
+		require.NoError(t, err, "statement_timeout must not cancel CREATE INDEX CONCURRENTLY")
+		assert.Equal(t, entc.TrigramIndexCreated, status)
+
+		// Confirm statement_timeout was restored on the pooled connection.
+		require.NoError(t, timeoutDB.QueryRowContext(ctx, `SHOW statement_timeout`).Scan(&gotTimeout))
+		require.Equal(t, "150ms", gotTimeout, "statement_timeout must be restored after CREATE INDEX CONCURRENTLY")
+
+		// Also verify DROP INDEX CONCURRENTLY + rebuild succeeds under statement_timeout.
+		_, err = db.ExecContext(ctx, fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s`, entc.ChatSearchTrigramIndexName))
+		require.NoError(t, err)
+
+		// Leave an invalid index using a timed-out raw CREATE INDEX CONCURRENTLY.
+		var extSchema string
+		require.NoError(t, db.QueryRowContext(ctx, `
+			SELECT n.nspname
+			FROM pg_extension e
+			JOIN pg_namespace n ON n.oid = e.extnamespace
+			WHERE e.extname = 'pg_trgm'`).Scan(&extSchema))
+		invBlockerStarted := make(chan struct{})
+		invReleaseBlocker := make(chan struct{})
+		var invWG sync.WaitGroup
+		invWG.Add(1)
+		go func() {
+			defer invWG.Done()
+			tx, txErr := db.BeginTx(ctx, nil)
+			if txErr != nil {
+				return
+			}
+			defer func() { _ = tx.Rollback() }()
+			var cnt int
+			_ = tx.QueryRowContext(ctx, `SELECT count(*) FROM messages`).Scan(&cnt)
+			close(invBlockerStarted)
+			<-invReleaseBlocker
+		}()
+		<-invBlockerStarted
+		_, rawErr := timeoutDB.ExecContext(ctx, fmt.Sprintf(
+			`CREATE INDEX CONCURRENTLY %s ON messages USING gin (msg "%s".gin_trgm_ops) WHERE channel = 'web'`,
+			entc.ChatSearchTrigramIndexName, extSchema))
+		close(invReleaseBlocker)
+		invWG.Wait()
+		require.Error(t, rawErr, "raw build without timeout override must fail under 150ms statement_timeout")
+
+		// Hold a 350ms blocker again so DROP INDEX CONCURRENTLY exceeds 150ms.
+		dropBlockerStarted := make(chan struct{})
+		var dropWG sync.WaitGroup
+		dropWG.Add(1)
+		go func() {
+			defer dropWG.Done()
+			tx, txErr := db.BeginTx(ctx, nil)
+			if txErr != nil {
+				return
+			}
+			defer func() { _ = tx.Rollback() }()
+			var cnt int
+			_ = tx.QueryRowContext(ctx, `SELECT count(*) FROM messages`).Scan(&cnt)
+			close(dropBlockerStarted)
+			time.Sleep(350 * time.Millisecond)
+		}()
+		<-dropBlockerStarted
+
+		status, err = entc.EnsureChatSearchTrigramIndex(ctx, timeoutDB, dialect.Postgres, nil)
+		dropWG.Wait()
+		require.NoError(t, err, "statement_timeout must not cancel DROP/CREATE INDEX CONCURRENTLY rebuild")
+		assert.Equal(t, entc.TrigramIndexRebuilt, status)
+
+		require.NoError(t, timeoutDB.QueryRowContext(ctx, `SHOW statement_timeout`).Scan(&gotTimeout))
+		assert.Equal(t, "150ms", gotTimeout, "statement_timeout must be restored after rebuild")
+	})
+
+	// M1 regression test: advisory lock and index build share ONE dedicated
+	// connection from the pool (InUse == 1, works even on a MaxOpenConns=1 pool),
+	// concurrent callers skip cleanly while the lock is held, and the lock is
+	// released when the build finishes.
+	t.Run("single_connection_with_advisory_lock", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s`, entc.ChatSearchTrigramIndexName))
+		require.NoError(t, err)
+
+		const lockKey int64 = 0x5C100042
+		poolDB, err := sql.Open("pgx", dsn)
+		require.NoError(t, err)
+		defer func() { _ = poolDB.Close() }()
+		poolDB.SetMaxOpenConns(5)
+
+		blockerStarted := make(chan struct{})
+		releaseBlocker := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tx, txErr := db.BeginTx(ctx, nil)
+			if txErr != nil {
+				return
+			}
+			defer func() { _ = tx.Rollback() }()
+			var cnt int
+			_ = tx.QueryRowContext(ctx, `SELECT count(*) FROM messages`).Scan(&cnt)
+			close(blockerStarted)
+			<-releaseBlocker
+		}()
+		<-blockerStarted
+
+		type buildResult struct {
+			status entc.TrigramIndexStatus
+			err    error
+		}
+		done := make(chan buildResult, 1)
+		go func() {
+			st, bErr := entc.EnsureChatSearchTrigramIndexWithAdvisoryLock(ctx, poolDB, dialect.Postgres, lockKey, nil)
+			done <- buildResult{status: st, err: bErr}
+		}()
+
+		// Wait until CREATE INDEX CONCURRENTLY is actively running in Postgres.
+		require.Eventually(t, func() bool {
+			var active bool
+			qErr := db.QueryRowContext(ctx, `
+				SELECT EXISTS (
+					SELECT 1
+					FROM pg_stat_progress_create_index p
+					JOIN pg_class c ON c.oid = p.index_relid
+					JOIN pg_namespace n ON n.oid = c.relnamespace
+					WHERE n.nspname = current_schema()
+					  AND c.relname = $1
+				)`, entc.ChatSearchTrigramIndexName).Scan(&active)
+			return qErr == nil && active
+		}, 3*time.Second, 10*time.Millisecond, "expected CREATE INDEX CONCURRENTLY to appear in pg_stat_progress_create_index")
+
+		// While the build is active, the pool must hold only 1 connection (lock + build combined).
+		assert.Equal(t, 1, poolDB.Stats().InUse, "advisory lock + index build must hold exactly 1 pool connection")
+
+		// A second replica attempting the same lock key must skip cleanly.
+		skipCtx, cancelSkip := context.WithTimeout(ctx, 2*time.Second)
+		skipStatus, skipErr := entc.EnsureChatSearchTrigramIndexWithAdvisoryLock(skipCtx, db, dialect.Postgres, lockKey, nil)
+		cancelSkip()
+
+		close(releaseBlocker)
+		wg.Wait()
+		res := <-done
+
+		require.NoError(t, skipErr)
+		assert.Equal(t, entc.TrigramIndexSkippedLockHeld, skipStatus)
+		require.NoError(t, res.err)
+		assert.Equal(t, entc.TrigramIndexCreated, res.status)
+		assert.Equal(t, 0, poolDB.Stats().InUse, "build connection must be returned to the pool")
+
+		// Confirm the advisory lock was released.
+		var reacquired bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&reacquired))
+		require.True(t, reacquired, "advisory lock must be released after build completes")
+		_, _ = db.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, lockKey)
+
+		// Also prove the build succeeds on a 1-connection pool (would deadlock if 2 connections were needed).
+		_, err = db.ExecContext(ctx, fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s`, entc.ChatSearchTrigramIndexName))
+		require.NoError(t, err)
+		oneConnDB, err := sql.Open("pgx", dsn)
+		require.NoError(t, err)
+		defer func() { _ = oneConnDB.Close() }()
+		oneConnDB.SetMaxOpenConns(1)
+
+		oneCtx, cancelOne := context.WithTimeout(ctx, 5*time.Second)
+		defer cancelOne()
+		oneStatus, oneErr := entc.EnsureChatSearchTrigramIndexWithAdvisoryLock(oneCtx, oneConnDB, dialect.Postgres, lockKey, nil)
+		require.NoError(t, oneErr, "single-connection pool must not deadlock")
+		assert.Equal(t, entc.TrigramIndexCreated, oneStatus)
+	})
 }
 
 func TestEnsureChatSearchTrigramIndex_RestrictedRole_Postgres(t *testing.T) {
@@ -389,5 +605,16 @@ func withDatabaseAndUser(dsn, dbName, user, pass string) (string, error) {
 	}
 	u.Path = "/" + dbName
 	u.User = url.UserPassword(user, pass)
+	return u.String(), nil
+}
+
+func withQueryParam(dsn, key, val string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	q.Set(key, val)
+	u.RawQuery = q.Encode()
 	return u.String(), nil
 }

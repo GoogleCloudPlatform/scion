@@ -17,6 +17,9 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"testing"
 	"time"
@@ -31,7 +34,7 @@ import (
 func TestStartChatSearchTrigramIndexBuilder_SQLiteNoOp(t *testing.T) {
 	called := make(chan struct{}, 1)
 	orig := ensureChatSearchTrigramIndexFn
-	ensureChatSearchTrigramIndexFn = func(context.Context, *sql.DB, string, *slog.Logger) (entc.TrigramIndexStatus, error) {
+	ensureChatSearchTrigramIndexFn = func(context.Context, *sql.DB, string, int64, *slog.Logger) (entc.TrigramIndexStatus, error) {
 		called <- struct{}{}
 		return entc.TrigramIndexCreated, nil
 	}
@@ -39,36 +42,92 @@ func TestStartChatSearchTrigramIndexBuilder_SQLiteNoOp(t *testing.T) {
 
 	cfg := &config.GlobalConfig{}
 	cfg.Database.Driver = "sqlite"
-	s := &fakeLockingStore{acquired: true}
-	startChatSearchTrigramIndexBuilder(context.Background(), cfg, s, new(sql.DB))
+	startChatSearchTrigramIndexBuilder(context.Background(), cfg, new(sql.DB))
 
 	select {
 	case <-called:
 		t.Fatal("trigram index builder must not run on SQLite")
 	case <-time.After(30 * time.Millisecond):
 	}
-	assert.Empty(t, s.keys)
 }
 
 func TestStartChatSearchTrigramIndexBuilder_PostgresAcquiresLockAndRuns(t *testing.T) {
-	called := make(chan string, 1)
+	type callArgs struct {
+		dialect string
+		lockKey int64
+	}
+	called := make(chan callArgs, 1)
 	orig := ensureChatSearchTrigramIndexFn
-	ensureChatSearchTrigramIndexFn = func(_ context.Context, _ *sql.DB, dialectName string, _ *slog.Logger) (entc.TrigramIndexStatus, error) {
-		called <- dialectName
+	ensureChatSearchTrigramIndexFn = func(_ context.Context, _ *sql.DB, dialectName string, lockKey int64, _ *slog.Logger) (entc.TrigramIndexStatus, error) {
+		called <- callArgs{dialect: dialectName, lockKey: lockKey}
 		return entc.TrigramIndexCreated, nil
 	}
 	t.Cleanup(func() { ensureChatSearchTrigramIndexFn = orig })
 
 	cfg := &config.GlobalConfig{}
 	cfg.Database.Driver = "postgres"
-	s := &fakeLockingStore{acquired: true}
-	startChatSearchTrigramIndexBuilder(context.Background(), cfg, s, new(sql.DB))
+	startChatSearchTrigramIndexBuilder(context.Background(), cfg, new(sql.DB))
 
 	select {
-	case gotDialect := <-called:
-		assert.Equal(t, "postgres", gotDialect)
+	case got := <-called:
+		assert.Equal(t, "postgres", got.dialect)
+		require.Equal(t, int64(store.LockChatSearchTrigramIndex), got.lockKey)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for trigram index builder")
 	}
-	require.Equal(t, []store.AdvisoryLockKey{store.LockChatSearchTrigramIndex}, s.keys)
+}
+
+// TestRunServerStart_WiresChatSearchTrigramIndexBuilder is a structural wiring
+// guard ensuring runServerStart in server_foreground.go starts the trigram
+// index builder after initializing the web chat store (SetWebChatStore).
+func TestRunServerStart_WiresChatSearchTrigramIndexBuilder(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "server_foreground.go", nil, 0)
+	require.NoError(t, err)
+
+	var fn *ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "runServerStart" {
+			fn = fd
+			break
+		}
+	}
+	require.NotNil(t, fn, "runServerStart not found in server_foreground.go")
+
+	foundInWebChatBlock := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		block, ok := n.(*ast.BlockStmt)
+		if !ok {
+			return true
+		}
+		setWebChatIdx := -1
+		builderIdx := -1
+		for i, stmt := range block.List {
+			exprStmt, ok := stmt.(*ast.ExprStmt)
+			if !ok {
+				continue
+			}
+			call, ok := exprStmt.X.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if fun.Sel.Name == "SetWebChatStore" {
+					setWebChatIdx = i
+				}
+			case *ast.Ident:
+				if fun.Name == "startChatSearchTrigramIndexBuilder" {
+					builderIdx = i
+				}
+			}
+		}
+		if setWebChatIdx >= 0 && builderIdx > setWebChatIdx {
+			foundInWebChatBlock = true
+			return false
+		}
+		return true
+	})
+	require.True(t, foundInWebChatBlock,
+		"runServerStart must call startChatSearchTrigramIndexBuilder after hubSrv.SetWebChatStore in the webchat init block")
 }
