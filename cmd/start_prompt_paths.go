@@ -20,14 +20,20 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 )
 
-const maxMissingPromptPathWarnings = 5
+const (
+	maxMissingPromptPathWarnings = 5
+	maxPromptPathCandidates      = 100
+	maxPromptPathTokenLen        = 1024
+)
 
 // promptCheckScope describes which referenced file paths in a start prompt can
 // be checked locally from the CLI host. A zero value means the agent workspace
@@ -52,7 +58,7 @@ func warnMissingPromptPaths(w io.Writer, prompt string, scope promptCheckScope) 
 		limit = maxMissingPromptPathWarnings
 	}
 	for _, p := range missing[:limit] {
-		_, _ = fmt.Fprintf(w, "Warning: prompt references a file path that does not exist: %s\n", p)
+		_, _ = fmt.Fprintf(w, "Warning: prompt references a file path that does not exist: %s\n", stripControlChars(p))
 	}
 	if len(missing) > maxMissingPromptPathWarnings {
 		_, _ = fmt.Fprintf(w, "Warning: ... and %d more missing file path(s) referenced in prompt\n", len(missing)-maxMissingPromptPathWarnings)
@@ -169,6 +175,11 @@ func findMissingPromptPaths(prompt string, scope promptCheckScope) []string {
 // local filesystem path to stat. It returns ok=false when the path cannot be
 // reliably checked from the CLI host.
 func resolvePromptCandidatePath(raw string, scope promptCheckScope) (string, bool) {
+	// Home-relative paths (~ and ~user/...) are never workspace-relative.
+	if strings.HasPrefix(raw, "~") {
+		return "", false
+	}
+
 	// Windows drive-letter absolute paths (e.g. C:\Users\alice\brief.md).
 	if isWindowsDrivePath(raw) {
 		if runtime.GOOS != "windows" || !scope.checkLocalAbs {
@@ -183,15 +194,15 @@ func resolvePromptCandidatePath(raw string, scope promptCheckScope) (string, boo
 			return "", false
 		}
 		rel := strings.TrimPrefix(raw, "/workspace/")
-		return filepath.Join(scope.workspaceRoot, filepath.FromSlash(rel)), true
+		return resolveContainedWorkspacePath(scope.workspaceRoot, rel)
 	}
 
 	// Shared volume mount path (/scion-volumes/<name>/...). Only check when
 	// that shared volume mount directory actually exists on this host.
 	if strings.HasPrefix(raw, "/scion-volumes/") {
 		rest := strings.TrimPrefix(raw, "/scion-volumes/")
-		volName, _, hasSub := strings.Cut(rest, "/")
-		if volName == "" || !hasSub {
+		volName, sub, hasSub := strings.Cut(rest, "/")
+		if volName == "" || volName == "." || volName == ".." || !hasSub {
 			return "", false
 		}
 		mountRoot := filepath.Join("/scion-volumes", volName)
@@ -199,7 +210,7 @@ func resolvePromptCandidatePath(raw string, scope promptCheckScope) (string, boo
 		if err != nil || !info.IsDir() {
 			return "", false
 		}
-		return filepath.Clean(raw), true
+		return resolveContainedWorkspacePath(mountRoot, sub)
 	}
 
 	// Other Unix absolute paths.
@@ -207,10 +218,11 @@ func resolvePromptCandidatePath(raw string, scope promptCheckScope) (string, boo
 		if runtime.GOOS == "windows" || !scope.checkLocalAbs {
 			return "", false
 		}
-		if isSystemAbsolutePath(raw) {
+		cleaned := path.Clean(raw)
+		if isSystemAbsolutePath(cleaned) {
 			return "", false
 		}
-		return filepath.Clean(raw), true
+		return filepath.FromSlash(cleaned), true
 	}
 
 	// Relative path: resolve against the workspace root. Normalize backslashes
@@ -219,7 +231,24 @@ func resolvePromptCandidatePath(raw string, scope promptCheckScope) (string, boo
 		return "", false
 	}
 	norm := strings.ReplaceAll(raw, `\`, "/")
-	return filepath.Join(scope.workspaceRoot, filepath.FromSlash(norm)), true
+	return resolveContainedWorkspacePath(scope.workspaceRoot, norm)
+}
+
+// resolveContainedWorkspacePath resolves a slash-normalized relative path
+// under root and verifies it cannot escape root via ".." or symlinks.
+// It rejects lexical escapes before calling pathcanon.Within so paths such as
+// "../../../../net/host/..." never trigger filesystem lookups outside root.
+func resolveContainedWorkspacePath(root, slashRel string) (string, bool) {
+	cleaned := path.Clean(slashRel)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", false
+	}
+	target := filepath.Join(root, filepath.FromSlash(cleaned))
+	ok, err := pathcanon.Within(root, target)
+	if err != nil || !ok {
+		return "", false
+	}
+	return target, true
 }
 
 // extractPromptPaths conservatively extracts tokens from prompt that look
@@ -238,19 +267,26 @@ func extractPromptPaths(prompt string) []string {
 	var prevWords []string
 
 	for _, rawField := range fields {
-		tok, wasQuoted := cleanPromptToken(rawField)
-		if tok != "" && isCandidatePromptPath(tok, wasQuoted, prevWords) {
-			if _, ok := seen[tok]; !ok {
-				seen[tok] = struct{}{}
-				results = append(results, tok)
+		if len(rawField) <= maxPromptPathTokenLen {
+			tok, wasQuoted := cleanPromptToken(rawField)
+			if tok != "" && isCandidatePromptPath(tok, wasQuoted, prevWords) {
+				if _, ok := seen[tok]; !ok {
+					seen[tok] = struct{}{}
+					results = append(results, tok)
+					if len(results) >= maxPromptPathCandidates {
+						break
+					}
+				}
 			}
 		}
 
 		// Record normalized word for downstream context cues.
-		if w := normalizeContextWord(rawField); w != "" {
-			prevWords = append(prevWords, w)
-			if len(prevWords) > 4 {
-				prevWords = prevWords[len(prevWords)-4:]
+		if len(rawField) <= maxPromptPathTokenLen {
+			if w := normalizeContextWord(rawField); w != "" {
+				prevWords = append(prevWords, w)
+				if len(prevWords) > 4 {
+					prevWords = prevWords[len(prevWords)-4:]
+				}
 			}
 		}
 	}
@@ -335,8 +371,19 @@ func cleanPromptToken(raw string) (tok string, wasQuoted bool) {
 		}
 	}
 
-	// Strip trailing punctuation that may have been inside quotes/backticks.
-	s = strings.TrimRight(s, ".,;:!?")
+	// Trim unmatched outer backticks or quotes (for example from a backticked
+	// command like "`hack/hubshard/hubshard.sh -locate TestName`") without
+	// setting wasQuoted, then trim any newly exposed grouping/sentence wrappers.
+	for len(s) > 0 {
+		orig := s
+		s = strings.Trim(s, "`\"'")
+		s = strings.TrimLeft(s, "([{<")
+		s = strings.TrimRight(s, ")]}>.,;:!?")
+		if s == orig {
+			break
+		}
+	}
+
 	s = stripLineColSuffix(s)
 	return s, wasQuoted
 }
@@ -366,11 +413,11 @@ func stripLineColSuffix(s string) string {
 }
 
 func isCandidatePromptPath(tok string, wasQuoted bool, prevWords []string) bool {
-	if tok == "" || tok == "." || tok == ".." || tok == "/" || tok == "./" || tok == "../" || tok == `\` || tok == `.\` || tok == `..\` {
+	if tok == "" || len(tok) > maxPromptPathTokenLen || tok == "." || tok == ".." || tok == "/" || tok == "./" || tok == "../" || tok == `\` || tok == `.\` || tok == `..\` {
 		return false
 	}
-	// Reject CLI flags.
-	if strings.HasPrefix(tok, "-") {
+	// Reject CLI flags and home-relative (~) paths.
+	if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "~") {
 		return false
 	}
 	// Reject URLs and URIs.
@@ -381,8 +428,9 @@ func isCandidatePromptPath(tok string, wasQuoted bool, prevWords []string) bool 
 		strings.HasPrefix(lower, "git@") {
 		return false
 	}
-	// Reject globs, templates, placeholders, GitHub refs, and ellipsis patterns.
-	if strings.ContainsAny(tok, "*?[]{}<>$%#") || strings.Contains(tok, "...") {
+	// Reject globs, templates, placeholders, GitHub refs, inline code pairs
+	// (e.g. `go.mod`/`go.sum`), and ellipsis patterns.
+	if strings.ContainsAny(tok, "*?[]{}<>$%#`") || strings.Contains(tok, "...") {
 		return false
 	}
 	// Reject @mentions, scoped packages, and emails.
@@ -567,6 +615,10 @@ var systemAbsolutePrefixes = []string{
 	"/var/log/",
 	"/var/run/",
 	"/var/lib/",
+	"/net/",
+	"/Network/",
+	"/afs/",
+	"/Volumes/",
 }
 
 var commonDomainTLDs = map[string]struct{}{

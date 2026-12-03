@@ -16,9 +16,11 @@ package cmd
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -148,6 +150,31 @@ func TestExtractPromptPaths(t *testing.T) {
 			prompt: "Read docs/a.md, then docs/b.md, and re-read docs/a.md.",
 			want:   []string{"docs/a.md", "docs/b.md"},
 		},
+		{
+			name:   "tilde home-relative paths are ignored",
+			prompt: "Inspect ~/.scion/settings.yaml and ~alice/notes.md.",
+			want:   nil,
+		},
+		{
+			name:   "unmatched backticks from backticked commands are trimmed",
+			prompt: "Run `hack/hubshard/hubshard.sh -locate TestName` and `cat docs/spec.md`.",
+			want:   []string{"hack/hubshard/hubshard.sh", "docs/spec.md"},
+		},
+		{
+			name:   "unmatched quotes and wrapper punctuation are trimmed",
+			prompt: "Run \"docs/spec.md -v\", 'docs/plan.md --check', (`docs/a.md`, and `(see docs/b.md)`.",
+			want:   []string{"docs/spec.md", "docs/plan.md", "docs/a.md", "docs/b.md"},
+		},
+		{
+			name:   "slash-separated inline code spans are ignored",
+			prompt: "Check `go.mod`/`go.sum` and `Dockerfile`/`cloudbuild.yaml`.",
+			want:   nil,
+		},
+		{
+			name:   "over-long path token is skipped",
+			prompt: "Read docs/" + strings.Repeat("a", 1100) + ".md",
+			want:   nil,
+		},
 	}
 
 	for _, tc := range tests {
@@ -156,6 +183,16 @@ func TestExtractPromptPaths(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+
+	t.Run("candidate count is capped", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("Read")
+		for i := 0; i < 150; i++ {
+			_, _ = fmt.Fprintf(&b, " docs/f%03d.md", i)
+		}
+		got := extractPromptPaths(b.String())
+		assert.Len(t, got, 100)
+	})
 }
 
 func TestFindMissingPromptPaths(t *testing.T) {
@@ -263,6 +300,54 @@ func TestFindMissingPromptPaths(t *testing.T) {
 			scope:  localScope,
 			want:   nil,
 		},
+		{
+			name:   "tilde home-relative path produces no warning",
+			prompt: "Read ~/.gemini/antigravity-cli/settings.json and ~alice/notes.md",
+			scope:  localScope,
+			want:   nil,
+		},
+		{
+			name:   "existing file with stray backtick produces no warning",
+			prompt: "Run `docs/existing.md -v`",
+			scope:  localScope,
+			want:   nil,
+		},
+		{
+			name:   "relative traversal escaping workspace is not checked",
+			prompt: "Read ../outside/missing.md and ../../../../net/attacker.example/x/brief.md",
+			scope:  localScope,
+			want:   nil,
+		},
+		{
+			name:   "relative traversal escaping workspace is not checked on linked remote hub",
+			prompt: "Read ../../../../net/attacker.example/x/brief.md",
+			scope:  linkedRemoteScope,
+			want:   nil,
+		},
+		{
+			name:   "/workspace traversal escaping workspace is not checked",
+			prompt: "Read /workspace/../../outside/missing.md",
+			scope:  localScope,
+			want:   nil,
+		},
+		{
+			name:   "internal .. staying within workspace is still checked",
+			prompt: "Read docs/../docs/missing.md",
+			scope:  localScope,
+			want:   []string{"docs/../docs/missing.md"},
+		},
+		{
+			name:   "automount and network absolute prefixes are not checked",
+			prompt: "Check /net/attacker.example/x/a.md /Network/Servers/host/a.md /afs/cell/a.md /Volumes/disk/a.md",
+			scope:  localScope,
+			want:   nil,
+		},
+		{
+			name:   "absolute path traversing into automount prefix is not checked",
+			prompt: "Check /tmp/../net/attacker.example/x/a.md",
+			scope:  localScope,
+			want:   nil,
+		},
 	}
 
 	for _, tc := range tests {
@@ -273,6 +358,13 @@ func TestFindMissingPromptPaths(t *testing.T) {
 	}
 
 	if runtime.GOOS != "windows" {
+		t.Run("symlink escaping workspace is not checked", func(t *testing.T) {
+			outsideLink := filepath.Join(ws, "escape-link")
+			require.NoError(t, os.Symlink(otherDir, outsideLink))
+			got := findMissingPromptPaths("Read escape-link/absent.md", localScope)
+			assert.Nil(t, got)
+		})
+
 		t.Run("windows drive-letter path skipped on non-windows", func(t *testing.T) {
 			got := findMissingPromptPaths(`Read C:\Users\alice\missing.md`, localScope)
 			assert.Nil(t, got)
@@ -306,6 +398,30 @@ func TestWarnMissingPromptPaths_MessageFormat(t *testing.T) {
 		warnMissingPromptPaths(&buf, "Just fix the tests.", scope)
 		assert.Empty(t, buf.String())
 	})
+
+	t.Run("strips ESC c terminal reset from warning output", func(t *testing.T) {
+		var buf bytes.Buffer
+		warnMissingPromptPaths(&buf, "Read docs/\x1bc.md now", scope)
+		out := buf.String()
+		assert.Equal(t, "Warning: prompt references a file path that does not exist: docs/c.md\n", out)
+		assert.NotContains(t, out, "\x1b")
+	})
+
+	t.Run("strips U+009B 8-bit CSI from warning output", func(t *testing.T) {
+		var buf bytes.Buffer
+		warnMissingPromptPaths(&buf, "Read docs/\u009b2J.md", scope)
+		out := buf.String()
+		assert.Equal(t, "Warning: prompt references a file path that does not exist: docs/2J.md\n", out)
+		assert.NotContains(t, out, "\u009b")
+	})
+
+	t.Run("strips U+202E bidi override from warning output", func(t *testing.T) {
+		var buf bytes.Buffer
+		warnMissingPromptPaths(&buf, "Read docs/\u202egnp.md", scope)
+		out := buf.String()
+		assert.Equal(t, "Warning: prompt references a file path that does not exist: docs/gnp.md\n", out)
+		assert.NotContains(t, out, "\u202e")
+	})
 }
 
 func TestResolvePromptCheckScope(t *testing.T) {
@@ -335,8 +451,8 @@ func TestResolvePromptCheckScope(t *testing.T) {
 	})
 
 	t.Run("global hub-native project skips check", func(t *testing.T) {
-		hctx := &HubContext{Endpoint: "http://127.0.0.1:8080", IsGlobal: true}
-		assert.Equal(t, promptCheckScope{}, resolvePromptCheckScope(hctx, "", "", ""))
+		hctx := &HubContext{Endpoint: "http://127.0.0.1:8080", ProjectPath: dotScion, IsGlobal: true}
+		assert.Equal(t, promptCheckScope{}, resolvePromptCheckScope(hctx, projDir, "", ""))
 	})
 
 	t.Run("local workstation linked project checks workspace and local abs", func(t *testing.T) {
