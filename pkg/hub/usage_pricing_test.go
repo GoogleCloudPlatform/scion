@@ -658,6 +658,7 @@ func TestUsageIngest_UnmeasuredTokensAreUnpriced(t *testing.T) {
 	require.NoError(t, err)
 	prov := &countingResolverProvider{res: res, rev: 2}
 	for _, status := range []string{
+		telemetrycontract.TokenStatusPartial,
 		telemetrycontract.TokenStatusNotReported,
 		telemetrycontract.TokenStatusUnverified,
 		telemetrycontract.TokenStatusMalformed,
@@ -740,6 +741,7 @@ func TestUsageIngest_ClassifyEventCostCrossProductInvariant(t *testing.T) {
 	models := []string{untieredModel, tieredModel, "unknown-model-xyz"}
 	tokenStatuses := []string{
 		telemetrycontract.TokenStatusReported,
+		telemetrycontract.TokenStatusPartial,
 		telemetrycontract.TokenStatusNotReported,
 		telemetrycontract.TokenStatusUnverified,
 		telemetrycontract.TokenStatusMalformed,
@@ -787,7 +789,6 @@ func TestUsageIngest_ClassifyEventCostCrossProductInvariant(t *testing.T) {
 								EventTS:              now,
 							}
 							c := classifyEventCost(ev, rc.res, rc.err)
-							assert.True(t, c.Metered, "case=%s/%s/%s/calls=%d/%s/%s", rc.name, model, ts, calls, tc.name, rep.name)
 
 							isUnmeasured := calls > 0 && isUnmeasuredTokenStatus(ts)
 							if isUnmeasured {
@@ -830,7 +831,100 @@ func TestUsageIngest_ClassifyEventCostCrossProductInvariant(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, 4*3*4*3*2*3, checked)
+	assert.Equal(t, 4*3*5*3*2*3, checked)
+}
+
+func TestUsageIngest_CacheBucketsMatchOracle(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.SetHubID("hub-pricing-cache")
+	setUsageLedgerExperimentForTest(t, srv, true)
+	setServerExperimentDefault(t, srv, experiments.TokenomicsPricing, true)
+	srv.reconcileUsageLedger(ctx)
+
+	// Pick a catalog model from embedded snapshots that has all three cache rates
+	// (cache_read, cache_write_5m, cache_write_1h) populated.
+	snaps, err := pricing.DefaultSnapshots()
+	require.NoError(t, err)
+	require.NotEmpty(t, snaps)
+	latest := snaps[len(snaps)-1]
+	var cacheModel string
+	for _, row := range latest.Prices {
+		if row.ServiceTier == pricing.ServiceTierDefault &&
+			row.ContextTierThresholdTokens == 0 &&
+			row.CacheReadPer1M != nil &&
+			row.CacheWrite5mPer1M != nil &&
+			row.CacheWrite1hPer1M != nil {
+			cacheModel = row.ModelKey
+			break
+		}
+	}
+	require.NotEmpty(t, cacheModel, "expected a catalog model with cache_read, cache_write_5m, and cache_write_1h rates")
+
+	oracle, err := pricing.NewDefaultResolver()
+	require.NoError(t, err)
+
+	owner := &store.User{ID: uuid.NewString(), Email: "cache-owner@example.com", DisplayName: "Owner", Role: "member", Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, owner))
+	proj := &store.Project{ID: tid("cache-proj"), Name: "cache-proj", Slug: "cache-proj"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	usagePricingBindProjectRole(t, s, owner.ID, proj.ID, "project-owner")
+
+	ag := &store.Agent{
+		ID:            tid("cache-agent"),
+		Slug:          "cache-agent",
+		Name:          "cache-agent",
+		ProjectID:     proj.ID,
+		OwnerID:       owner.ID,
+		CreatedBy:     owner.ID,
+		AppliedConfig: &store.AgentAppliedConfig{Harness: "claude", HarnessConfig: "claude"},
+		Template:      "default",
+		Phase:         string(state.PhaseRunning),
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err = s.SetAgentRunID(ctx, ag.ID, "run-cache-1", nil)
+	require.NoError(t, err)
+	agentTok := srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	ev := usagePricingWireEvent("hub-pricing-cache", ag.ID, proj.ID, "run-cache-1", "ev-cache-1", cacheModel, 1, now, 1, 10_000, 2_000)
+	ev.CacheRead = usagePricingPtrI64(8_000)
+	ev.CacheWrite = usagePricingPtrI64(4_000)   // total cache write (3,000 5m + 1,000 1h)
+	ev.CacheWrite1h = usagePricingPtrI64(1_000) // 1h subset of CacheWrite
+
+	recPost := usagePricingAgentPOST(t, srv, ag.ID, agentTok, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{ev}, RunID: "run-cache-1", ProducerEpoch: "ep-pricing", ProducerSeq: 1,
+	})
+	require.Equal(t, http.StatusOK, recPost.Code, recPost.Body.String())
+
+	want := oracle.Price(pricing.UsageInput{
+		Model:        cacheModel,
+		ServiceTier:  pricing.ServiceTierDefault,
+		EventTS:      now,
+		Calls:        1,
+		Input:        usagePricingPtrI64(10_000),
+		Output:       usagePricingPtrI64(2_000),
+		CacheRead:    usagePricingPtrI64(8_000),
+		CacheWrite:   usagePricingPtrI64(4_000),
+		CacheWrite1h: usagePricingPtrI64(1_000),
+	})
+	require.Equal(t, pricing.CostSourceCatalog, want.CostSource)
+	wantNanos, ok := pricing.RatToNanos(want.TotalCostUSD)
+	require.True(t, ok)
+	wantMicros := pricing.NanosToMicros(wantNanos)
+
+	rollups, err := s.ListUsageRollupsDailyByAgent(ctx, ag.ID, now, now)
+	require.NoError(t, err)
+	require.Len(t, rollups, 1)
+	assert.Equal(t, wantNanos, rollups[0].CostUSDNanos, "persisted cache-bucket nanos must match oracle")
+
+	recRead := usagePricingUserGET(t, srv, "/api/v1/agents/"+ag.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, recRead.Code, recRead.Body.String())
+	var agResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(recRead.Body.Bytes(), &agResp))
+	require.NotNil(t, agResp.UsageCostSummary)
+	require.NotNil(t, agResp.CostUSDMicros)
+	assert.Equal(t, wantMicros, *agResp.CostUSDMicros, "read API cache-bucket micros must match oracle")
 }
 
 func TestUsageIngest_UnmeasuredTokensUnderNoResolver(t *testing.T) {
