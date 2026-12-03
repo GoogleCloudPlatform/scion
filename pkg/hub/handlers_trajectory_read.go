@@ -442,7 +442,9 @@ func (s *Server) handleAgentTrajectorySegmentDownload(w http.ResponseWriter, r *
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if seg == nil || seg.AgentID != agent.ID || seg.ProjectID != agent.ProjectID || seg.Status != telemetrycontract.TrajectorySegmentStatusCommitted {
+	if seg == nil || seg.AgentID != agent.ID || seg.ProjectID != agent.ProjectID ||
+		seg.Status != telemetrycontract.TrajectorySegmentStatusCommitted ||
+		seg.ManifestState == store.TrajectoryManifestStateUnrecoverable {
 		NotFound(w, "Trajectory segment")
 		return
 	}
@@ -633,7 +635,9 @@ func (s *Server) handleAgentTrajectorySegmentContentRead(w http.ResponseWriter, 
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if seg == nil || seg.AgentID != id || seg.Status != telemetrycontract.TrajectorySegmentStatusCommitted {
+	if seg == nil || seg.AgentID != id ||
+		seg.Status != telemetrycontract.TrajectorySegmentStatusCommitted ||
+		seg.ManifestState == store.TrajectoryManifestStateUnrecoverable {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"Invalid or expired trajectory download signature", nil)
 		return

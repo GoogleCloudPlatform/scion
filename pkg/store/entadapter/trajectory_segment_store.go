@@ -677,6 +677,7 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectorySegments(ctx context.Con
 		Where(
 			trajectorysegment.AgentIDEQ(filter.AgentID),
 			trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusCommitted),
+			trajectorysegment.ManifestStateNEQ(store.TrajectoryManifestStateUnrecoverable),
 		)
 	if filter.ProjectID != "" {
 		q = q.Where(trajectorysegment.ProjectIDEQ(filter.ProjectID))
@@ -744,6 +745,7 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectoryRuns(ctx context.Context
 		Where(entsql.And(
 			entsql.EQ(trajectorysegment.FieldAgentID, agentID),
 			entsql.EQ(trajectorysegment.FieldStatus, telemetrycontract.TrajectorySegmentStatusCommitted),
+			entsql.NEQ(trajectorysegment.FieldManifestState, store.TrajectoryManifestStateUnrecoverable),
 		)).
 		GroupBy(trajectorysegment.FieldRunID).
 		OrderBy(entsql.Asc(trajectorysegment.FieldRunID)).

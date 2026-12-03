@@ -834,3 +834,74 @@ func TestTrajectorySegmentStore_ReconcileToManifestCAS(t *testing.T) {
 	require.NotNil(t, got.CommittedAt)
 	assert.Equal(t, manifestCommitAt, got.CommittedAt.UTC())
 }
+
+func TestTrajectorySegmentStore_ListExcludesUnrecoverable(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	commitSeg := func(id, runID string, byteStart, byteEnd int64) *store.TrajectorySegment {
+		p, err := cs.PrepareTrajectorySegment(ctx, &store.TrajectorySegment{
+			ID:                 id,
+			HubID:              "hub-1",
+			OriginHubID:        "hub-1",
+			ProjectID:          "proj-1",
+			AgentID:            "agent-1",
+			RunID:              runID,
+			Harness:            "claude",
+			NativeRelativePath: ".claude/projects/x/session.jsonl",
+			ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+			Generation:         0,
+			ByteStart:          byteStart,
+			ByteEnd:            byteEnd,
+			RawSHA256:          strings.Repeat("a", 64),
+			CompressedSize:     50,
+			CompressedSHA256:   strings.Repeat("b", 64),
+			ObjectPath:         "hub-1/" + runID + "/" + id + ".seg.gz",
+			CreatedAt:          now,
+			PrepareExpiresAt:   now.Add(15 * time.Minute),
+		})
+		require.NoError(t, err)
+		c, err := cs.CommitTrajectorySegment(ctx, p.ID, p.ObjectPath+".manifest.json", now.Add(time.Second), store.TrajectorySegmentCommitExpectation{
+			ByteEnd:          p.ByteEnd,
+			RawSHA256:        p.RawSHA256,
+			CompressedSize:   p.CompressedSize,
+			CompressedSHA256: p.CompressedSHA256,
+		})
+		require.NoError(t, err)
+		return c
+	}
+
+	cGood := commitSeg("seg-good", "run-1", 0, 100)
+	cBad1 := commitSeg("seg-bad-1", "run-1", 100, 300)
+	cBad2 := commitSeg("seg-bad-2", "run-2", 0, 400)
+
+	ok, err := cs.MarkTrajectorySegmentManifestState(ctx, cGood.ID, telemetrycontract.TrajectorySegmentStatusCommitted, store.TrajectoryManifestStateWritten)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = cs.MarkTrajectorySegmentManifestState(ctx, cBad1.ID, telemetrycontract.TrajectorySegmentStatusCommitted, store.TrajectoryManifestStateUnrecoverable)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = cs.MarkTrajectorySegmentManifestState(ctx, cBad2.ID, telemetrycontract.TrajectorySegmentStatusCommitted, store.TrajectoryManifestStateUnrecoverable)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	segs, hasMore, err := cs.ListCommittedTrajectorySegments(ctx, store.TrajectorySegmentListFilter{
+		ProjectID: "proj-1",
+		AgentID:   "agent-1",
+		Limit:     10,
+	})
+	require.NoError(t, err)
+	assert.False(t, hasMore)
+	require.Len(t, segs, 1)
+	assert.Equal(t, cGood.ID, segs[0].ID)
+
+	runs, hasMoreRuns, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", "", 10)
+	require.NoError(t, err)
+	assert.False(t, hasMoreRuns)
+	require.Len(t, runs, 1)
+	assert.Equal(t, "run-1", runs[0].RunID)
+	assert.Equal(t, int64(1), runs[0].SegmentCount)
+	assert.Equal(t, int64(100), runs[0].RawBytes)
+}

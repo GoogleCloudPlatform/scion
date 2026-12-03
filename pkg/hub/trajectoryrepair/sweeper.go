@@ -90,8 +90,9 @@ type Sweeper struct {
 	maxRowsPerTick    int
 	commitGracePeriod time.Duration
 
-	mu     sync.Mutex
-	cursor string
+	mu      sync.Mutex
+	cursor  string
+	metrics Metrics
 }
 
 // Option configures a Sweeper.
@@ -141,6 +142,23 @@ func WithCommitGracePeriod(d time.Duration) Option {
 			s.commitGracePeriod = d
 		}
 	}
+}
+
+// WithMetrics installs a Metrics recorder on the Sweeper.
+func WithMetrics(m Metrics) Option {
+	return func(s *Sweeper) {
+		s.metrics = m
+	}
+}
+
+// SetMetrics installs or replaces the Metrics recorder on the Sweeper.
+func (s *Sweeper) SetMetrics(m Metrics) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.metrics = m
+	s.mu.Unlock()
 }
 
 // NewSweeper creates a new trajectory segment manifest repair Sweeper.
@@ -489,6 +507,13 @@ func (s *Sweeper) recordOutcome(ctx context.Context, seg *store.TrajectorySegmen
 		stats.Unrecoverable++
 	case OutcomeError:
 		stats.Error++
+	}
+
+	s.mu.Lock()
+	m := s.metrics
+	s.mu.Unlock()
+	if m != nil {
+		m.RecordRepair(ctx, kind, outcome)
 	}
 
 	if err != nil {

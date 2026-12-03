@@ -17,11 +17,32 @@ package hub
 import (
 	"context"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 const trajectoryManifestRepairJobName = "trajectory-manifest-repair"
+
+// MetricTrajectoryManifestRepair is the OTel counter name for trajectory
+// segment manifest repair outcomes.
+const MetricTrajectoryManifestRepair = trajectoryrepair.MetricManifestRepair
+
+// NewOTelTrajectoryManifestRepairMetrics creates the OTel counter for
+// trajectory segment manifest repairs.
+func NewOTelTrajectoryManifestRepairMetrics(mp metric.MeterProvider) (*trajectoryrepair.OTelMetrics, error) {
+	return trajectoryrepair.NewOTelMetrics(mp)
+}
+
+// SetTrajectoryManifestRepairMetrics installs the manifest repair metrics
+// recorder on the server's repair sweeper.
+func (s *Server) SetTrajectoryManifestRepairMetrics(m trajectoryrepair.Metrics) {
+	if s == nil {
+		return
+	}
+	s.trajectoryManifestRepairSweeper().SetMetrics(m)
+}
 
 func (s *Server) trajectoryManifestRepairSweeper() *trajectoryrepair.Sweeper {
 	s.mu.Lock()

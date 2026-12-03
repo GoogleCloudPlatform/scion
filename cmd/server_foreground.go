@@ -3716,6 +3716,12 @@ func wireHubCoreMetrics(hubSrv *hub.Server, mp metric.MeterProvider) dbmetrics.R
 		hubSrv.SetUATIntrinsicMetrics(uatIntrinsicRec)
 	}
 
+	if trajRepairRec, err := hub.NewOTelTrajectoryManifestRepairMetrics(mp); err != nil {
+		log.Printf("WARNING: hub trajectory manifest repair metrics disabled: %v", err)
+	} else {
+		hubSrv.SetTrajectoryManifestRepairMetrics(trajRepairRec)
+	}
+
 	if ownerChainRec, err := hub.NewOTelOwnerMaterialChainMetrics(mp); err != nil {
 		log.Printf("WARNING: hub owner material chain metrics disabled: %v", err)
 	} else {
