@@ -99,6 +99,13 @@ type HubServerConfig struct {
 	// (settings file only, no env); read once at startup.
 	AllowedImportSources []string `json:"allowedImportSources,omitempty" yaml:"allowedImportSources,omitempty" koanf:"allowedImportSources"`
 
+	// Experiments (server.hub.experiments) seeds initial hub-wide experiment
+	// overrides into the Hub database at startup when no admin-managed
+	// overrides exist. Merged with SCION_SEED_SERVER_HUB_EXPERIMENTS (env wins
+	// over YAML). Uses koanf:"-" because experiment names contain dots and
+	// settings.yaml decodes directly via yaml.v3.
+	Experiments map[string]bool `json:"experiments,omitempty" yaml:"experiments,omitempty" koanf:"-"`
+
 	// SoftDeleteRetention is how long soft-deleted agents are retained before purging.
 	// Zero means soft-delete is disabled (hard-delete immediately).
 	SoftDeleteRetention time.Duration `json:"softDeleteRetention" yaml:"softDeleteRetention" koanf:"softDeleteRetention"`

@@ -16,6 +16,29 @@ The **Operations Settings → Experiments** tab lists every experiment this hub 
 - **The admin value applies on every page load where the experiments request succeeds.** If that request fails for a given page load (a transient error, a mixed-version replica during a rollout, an expired session), the browser falls back to its localStorage override, then to the compiled default, for that page load only; the next successful load restores the admin value.
 - **If the stored experiment settings become unreadable:** every server-layer experiment turns off (regardless of its default or any override), every web-only experiment returns to its registry default (so a disabled default-on UI experiment can reappear until the row is reset), an error is logged on the hub, and the tab shows a banner with a **"Reset all to defaults"** button that clears every stored override, including overrides for experiments not known to this hub version.
 
+### Seeding overrides at startup
+
+Fresh hubs (ephemeral test hubs, CI, or new deployments) can seed initial experiment overrides at startup from `settings.yaml` or an environment variable:
+
+- **Settings file (`server.hub.experiments`):** a map of registered experiment names to booleans:
+
+  ```yaml
+  server:
+    hub:
+      experiments:
+        hub.artifacts: true
+        web.agent_edit: false
+  ```
+
+- **Environment variable (`SCION_SEED_SERVER_HUB_EXPERIMENTS`):** comma-separated `name=bool` pairs (booleans parsed with Go's `strconv.ParseBool`, such as `true`/`false` or `1`/`0`), for example `SCION_SEED_SERVER_HUB_EXPERIMENTS="hub.artifacts=true,web.agent_edit=false"`.
+
+**Precedence and lifecycle:**
+1. **Persisted database overrides** always win over startup seeds. When the `experiments` row is absent, the Hub creates it with origin `seeded` (`updated_by: "seed"`). When a `seeded` row already exists, startup seeding only adds keys not already present. Once an admin edits or resets any experiment through the Admin UI, CLI, or API, the row becomes `managed` and startup seeding leaves it untouched on subsequent restarts. A malformed row is likewise left untouched so fail-closed handling is preserved.
+2. **`SCION_SEED_SERVER_HUB_EXPERIMENTS`** takes precedence over **`server.hub.experiments`** when both set the same experiment.
+3. **Deployment defaults** (such as `hub.conduit` in hosted HA or `hub.attachment_artifacts`) and **compiled registry defaults** apply for any experiment with no stored override.
+
+**Validation:** unknown or retired experiment names (valid pattern, not in this binary's registry) are logged as warnings and skipped so rolling upgrades do not fail. Malformed syntax, invalid experiment name patterns, or non-boolean values fail Hub startup.
+
 ## For agents
 
 An agent can see which experiments are on with `scion whoami --full`, which reads `GET /api/v1/experiments` live (see [`scion whoami`](/scion/reference/cli/#scion-whoami)). That includes `hub.artifacts` (and web-only experiments such as `web.artifact_review_editor`, the graphical review editor for Markdown artifacts, and `web.artifact_manage_access`, the unified Manage access dialog on the artifact page; see [Artifacts](/scion/reference/artifacts/#web-pages)). The environment variable `SCION_HUB_EXPERIMENTS` covers only the experiments dispatched to agents (currently `hub.conduit`, `hub.conduit_deliver`, `hub.exec_schedules` and `hub.command_requests`), fixed when the agent starts; it is not the list of enabled experiments.

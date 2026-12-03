@@ -1655,6 +1655,16 @@
           "items": { "type": "string" },
           "description": "Sources, beyond https://github.com URLs, that a hosted Hub may fetch on its own host when it imports or discovers templates and harness-configs (import, discover, harness-config reimport). Each entry is an https:// URL prefix (no username, password, port other than 443, query or fragment) or a Google Cloud Storage prefix, gs://<bucket>/<prefix> or :gcs:<bucket>/<prefix>. Entries match on whole path segments. Plain http, the rclone local backend, other rclone backends and rclone connection strings with inline options can never be allowed. HTTP downloads reach public addresses only; redirects are blocked on allowlisted non-GitHub https:// sources. Unset, a hosted Hub fetches only https://github.com URLs. Workstation hubs are exempt. The Hub fails to start with an invalid entry. Read once at startup. Settable only in the settings file (no environment variable): the server-config API refuses this key in every mode."
         },
+        "experiments": {
+          "type": "object",
+          "description": "Initial hub-wide experiment overrides seeded into the Hub database at startup (keyed by experiment name, e.g. 'hub.artifacts': true). Applied only when no admin-managed overrides exist in the database; persisted admin overrides always win. Can also be seeded via SCION_SEED_SERVER_HUB_EXPERIMENTS (comma-separated name=bool pairs, which take precedence over this map).",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$": {
+              "type": "boolean"
+            }
+          }
+        },
         "soft_delete_retention": {
           "type": "string",
           "description": "How long soft-deleted agents are retained before permanent cleanup (e.g., '72h').",

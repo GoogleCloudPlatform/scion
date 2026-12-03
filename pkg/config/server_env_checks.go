@@ -23,6 +23,7 @@ import (
 
 	"github.com/knadh/koanf/providers/env"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -189,6 +190,12 @@ func ValidateServerEnv(environ []string, isLayer1 func(string) bool) error {
 			}
 			if _, ok := util.ParseBool(value); !ok {
 				bad = append(bad, fmt.Sprintf("%s: the value is not a boolean (true, 1, t, yes, y, on, or false, 0, f, no, n, off)", name))
+			}
+			continue
+		}
+		if name == SeedExperimentsEnvVar {
+			if _, err := experiments.ParseSeedOverrides(value); err != nil {
+				bad = append(bad, fmt.Sprintf("%s (%s): %v", name, HubExperimentsKey, err))
 			}
 			continue
 		}
