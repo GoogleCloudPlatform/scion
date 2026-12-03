@@ -1359,3 +1359,31 @@ func TestReapLostAccessReviewDraftsNoCrossPrincipalDeletion(t *testing.T) {
 		}
 	}
 }
+
+type deleteBeforePutDraftStore struct {
+	Store
+	actor *Actor
+}
+
+func (w deleteBeforePutDraftStore) PutReviewDraft(ctx context.Context, d ReviewDraft, expectRev int, now time.Time, maxPerPrincipal int) (ReviewDraft, bool, error) {
+	if _, err := w.DeleteArtifact(ctx, d.ArtifactID, DeleteOptions{Actor: w.actor, Now: now}); err != nil {
+		return ReviewDraft{}, false, err
+	}
+	return w.Store.PutReviewDraft(ctx, d, expectRev, now, maxPerPrincipal)
+}
+
+func TestPutReviewDraftReturnsNotFoundWhenDeletedConcurrently(t *testing.T) {
+	f, _, id := newReviewDraftFixture(t)
+	f.svc.SetStore(deleteBeforePutDraftStore{
+		Store: f.store,
+		actor: &Actor{Kind: agentA.kind, Ref: agentA.ref, Authority: AuthorityOwner},
+	})
+	body := `{"rev":0,"base":1,"entry":"doc.md","body":"hello","note":""}`
+	rec := f.putDraftRaw(&userU, id, []byte(body))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("PUT review-draft after concurrent delete: got %d (%s), want 404", rec.Code, rec.Body.String())
+	}
+	if _, err := f.store.GetReviewDraft(context.Background(), id, userU.kind, userU.ref); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ghost draft persisted after concurrent delete: %v", err)
+	}
+}

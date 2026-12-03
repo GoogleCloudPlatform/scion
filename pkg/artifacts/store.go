@@ -421,7 +421,8 @@ type Store interface {
 	// within ReviewLiveWindow) on the artifact returns
 	// ErrTooManyReviewSessions and records nothing. A beat of an existing
 	// row is never refused, so a row that beats again after leaving the
-	// live window is not counted again.
+	// live window is not counted again. It returns ErrNotFound when the
+	// artifact is absent or deleted.
 	TouchReviewSession(ctx context.Context, rs ReviewSession, edited bool, now time.Time, maxPerPrincipal int) error
 
 	// EndReviewSession deletes the caller's session and reports whether a
@@ -445,7 +446,8 @@ type Store interface {
 	// the stored row's revision, save time and base version (or zero values
 	// when expectRev > 0 and no row exists), never its body or note. An insert
 	// when the principal already holds maxPerPrincipal drafts returns
-	// ErrTooManyDrafts and writes nothing.
+	// ErrTooManyDrafts and writes nothing. It returns ErrNotFound when the
+	// artifact is absent or deleted.
 	PutReviewDraft(ctx context.Context, d ReviewDraft, expectRev int, now time.Time, maxPerPrincipal int) (ReviewDraft, bool, error)
 
 	// GetReviewDraft returns the principal's saved draft of the artifact,

@@ -819,7 +819,8 @@ func (s *sqlStore) reapVersion(ctx context.Context, versionID, artifactID string
 		return false, fmt.Errorf("artifacts: begin reap: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	now := s.timeArg(time.Now())
+	at := time.Now().UTC()
+	now := s.timeArg(at)
 	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET updated_at = ? WHERE id = ?`), now, artifactID); err != nil {
 		return false, fmt.Errorf("artifacts: lock artifact: %w", err)
 	}
@@ -834,11 +835,17 @@ func (s *sqlStore) reapVersion(ctx context.Context, versionID, artifactID string
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_file WHERE version_id = ?`), versionID); err != nil {
 		return false, fmt.Errorf("artifacts: drop manifest: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET deleted_at = ?
+	var empty int
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM artifact
 		WHERE id = ? AND deleted_at IS NULL AND current_seq IS NULL
 		AND NOT EXISTS (SELECT 1 FROM artifact_version WHERE artifact_id = ? AND state IN (?, ?))`),
-		now, artifactID, artifactID, VersionStatePending, VersionStateFinalizing); err != nil {
-		return false, fmt.Errorf("artifacts: retire empty artifact: %w", err)
+		artifactID, artifactID, VersionStatePending, VersionStateFinalizing).Scan(&empty); err != nil {
+		return false, fmt.Errorf("artifacts: check empty artifact: %w", err)
+	}
+	if empty == 1 {
+		if _, err := s.deleteArtifactTx(ctx, tx, artifactID, DeleteOptions{Actor: &retentionActor}, at); err != nil {
+			return false, fmt.Errorf("artifacts: retire empty artifact: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("artifacts: commit reap: %w", err)

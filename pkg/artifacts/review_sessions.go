@@ -427,6 +427,9 @@ func (s *Service) handleReviewSession(w http.ResponseWriter, r *http.Request, id
 		ArtifactID: a.ID, PrincipalKind: kind, PrincipalRef: ref, SessionID: sid, BaseSeq: req.Base, Dirty: req.Dirty,
 	}, req.Edited, time.Now().UTC(), MaxReviewSessionsPerPrincipal)
 	switch {
+	case errors.Is(err, ErrNotFound):
+		writeNotFound(w)
+		return
 	case errors.Is(err, ErrTooManyReviewSessions):
 		writeError(w, http.StatusTooManyRequests, CodeTooManyReviewSessions,
 			fmt.Sprintf("you have at least %d live review sessions on this artifact; close some", MaxReviewSessionsPerPrincipal))
