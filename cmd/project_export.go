@@ -17,8 +17,11 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -29,7 +32,14 @@ import (
 )
 
 var (
-	exportProjectOutput string
+	exportProjectOutput       string
+	exportProjectList         bool
+	exportProjectInclude      []string
+	exportProjectExclude      []string
+	exportProjectName         string
+	exportProjectVersion      string
+	exportProjectDescription  string
+	exportProjectManifestOnly bool
 )
 
 var projectExportCmd = &cobra.Command{
@@ -39,8 +49,15 @@ var projectExportCmd = &cobra.Command{
 (.scion-project.tgz) that can be imported on any Scion Hub.
 
 The <project> argument identifies the project to export (name, slug, or UUID).
-If -o / --output is omitted, the bundle is written to ./<slug>.scion-project.tgz
-with owner-only permissions (0600).
+If -o / --output is omitted, the bundle is written to
+./<name>-<version>.scion-project.tgz (or ./<name>.scion-project.tgz when no
+version is set) with owner-only permissions (0600).
+
+Use --list to inspect all exportable, declaration-only, and excluded items
+without downloading the archive. Use --include and --exclude (repeatable) to
+select specific items by ID (e.g., template/coder, env/LOG_LEVEL). Use
+--manifest-only to export the scion-project.yaml manifest without archiving
+files.
 
 Requires Hub connectivity and project owner/admin access.`,
 	Args: cobra.ExactArgs(1),
@@ -70,26 +87,158 @@ Requires Hub connectivity and project owner/admin access.`,
 			return fmt.Errorf("failed to find project: %w", err)
 		}
 
-		return runProjectExport(ctx, client.Projects(), source, exportProjectOutput, isJSONOutput())
+		return runProjectExport(ctx, client.Projects(), source, projectExportOptions{
+			Output:       exportProjectOutput,
+			List:         exportProjectList,
+			Include:      exportProjectInclude,
+			Exclude:      exportProjectExclude,
+			Name:         exportProjectName,
+			Version:      exportProjectVersion,
+			Description:  exportProjectDescription,
+			ManifestOnly: exportProjectManifestOnly,
+			JSONOut:      isJSONOutput(),
+			Out:          os.Stdout,
+		})
 	},
 }
 
-func runProjectExport(ctx context.Context, projects hubclient.ProjectService, source *hubclient.Project, outPath string, jsonOut bool) error {
-	res, err := projects.Export(ctx, source.ID, nil)
+type projectExportOptions struct {
+	Output       string
+	List         bool
+	Include      []string
+	Exclude      []string
+	Name         string
+	Version      string
+	Description  string
+	ManifestOnly bool
+	JSONOut      bool
+	Out          io.Writer
+}
+
+func buildBundleSelection(include, exclude []string) *hubclient.ProjectBundleSelection {
+	var inc, exc []string
+	for _, id := range include {
+		if s := strings.TrimSpace(id); s != "" {
+			inc = append(inc, s)
+		}
+	}
+	for _, id := range exclude {
+		if s := strings.TrimSpace(id); s != "" {
+			exc = append(exc, s)
+		}
+	}
+	if len(inc) == 0 && len(exc) == 0 {
+		return nil
+	}
+	return &hubclient.ProjectBundleSelection{
+		Include: inc,
+		Exclude: exc,
+	}
+}
+
+func runProjectExport(ctx context.Context, projects hubclient.ProjectService, source *hubclient.Project, opts projectExportOptions) error {
+	out := opts.Out
+	if out == nil {
+		out = os.Stdout
+	}
+
+	sel := buildBundleSelection(opts.Include, opts.Exclude)
+
+	if opts.List {
+		inv, err := projects.ExportInventory(ctx, source.ID, sel)
+		if err != nil {
+			return fmt.Errorf("failed to inspect export inventory: %w", err)
+		}
+		if opts.JSONOut {
+			return writeJSONTo(out, inv)
+		}
+		printExportInventory(out, inv)
+		return nil
+	}
+
+	// Fetch inventory for the same selection to surface dependency warnings
+	// (warnings are not carried on the binary archive stream).
+	var warnings []string
+	if inv, err := projects.ExportInventory(ctx, source.ID, sel); err != nil {
+		return fmt.Errorf("failed to inspect export inventory: %w", err)
+	} else if inv != nil {
+		warnings = inv.Warnings
+	}
+
+	var meta *hubclient.ProjectBundleMetadataOverride
+	if opts.Name != "" || opts.Version != "" || opts.Description != "" {
+		meta = &hubclient.ProjectBundleMetadataOverride{
+			Name:        opts.Name,
+			Version:     opts.Version,
+			Description: opts.Description,
+		}
+	}
+
+	var req *hubclient.ExportProjectBundleRequest
+	if meta != nil || sel != nil || opts.ManifestOnly {
+		req = &hubclient.ExportProjectBundleRequest{
+			Metadata:     meta,
+			Selection:    sel,
+			ManifestOnly: opts.ManifestOnly,
+		}
+	}
+
+	res, err := projects.Export(ctx, source.ID, req)
 	if err != nil {
 		return fmt.Errorf("failed to export project: %w", err)
 	}
 
-	targetPath := strings.TrimSpace(outPath)
+	targetPath := strings.TrimSpace(opts.Output)
+
+	// For --manifest-only without -o, write the YAML manifest directly to output
+	// (or emit JSON when --json is set).
+	if opts.ManifestOnly && targetPath == "" {
+		if opts.JSONOut {
+			details := map[string]interface{}{
+				"project_id":    source.ID,
+				"digest":        res.Digest,
+				"bytes":         len(res.Data),
+				"manifest_only": true,
+				"manifest":      string(res.Data),
+			}
+			if len(warnings) > 0 {
+				details["warnings"] = warnings
+			}
+			return writeJSONTo(out, ActionResult{
+				Status:  "success",
+				Command: "project export",
+				Message: fmt.Sprintf("Exported manifest for project %q", source.Name),
+				Details: details,
+			})
+		}
+		_, err := out.Write(res.Data)
+		if err != nil {
+			return fmt.Errorf("write manifest to output: %w", err)
+		}
+		if len(res.Data) > 0 && res.Data[len(res.Data)-1] != '\n' {
+			_, _ = fmt.Fprintln(out)
+		}
+		for _, w := range warnings {
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
+		}
+		return nil
+	}
+
 	if targetPath == "" {
 		if res.Filename != "" {
 			targetPath = filepath.Base(res.Filename)
 		} else {
-			slug := source.Slug
-			if slug == "" {
-				slug = "project"
+			base := strings.TrimSpace(opts.Name)
+			if base == "" {
+				base = source.Slug
 			}
-			targetPath = slug + projectbundle.DefaultExtension
+			if base == "" {
+				base = "project"
+			}
+			if v := strings.TrimSpace(opts.Version); v != "" {
+				base += "-" + v
+			}
+			targetPath = base + projectbundle.DefaultExtension
 		}
 	}
 
@@ -110,26 +259,67 @@ func runProjectExport(ctx context.Context, projects hubclient.ProjectService, so
 		return fmt.Errorf("write bundle file %s: %w", targetPath, err)
 	}
 
-	if jsonOut {
-		return outputJSON(ActionResult{
+	if opts.JSONOut {
+		details := map[string]interface{}{
+			"project_id": source.ID,
+			"path":       targetPath,
+			"digest":     res.Digest,
+			"bytes":      len(res.Data),
+		}
+		if opts.ManifestOnly {
+			details["manifest_only"] = true
+		}
+		if len(warnings) > 0 {
+			details["warnings"] = warnings
+		}
+		return writeJSONTo(out, ActionResult{
 			Status:  "success",
 			Command: "project export",
 			Message: fmt.Sprintf("Exported project %q to %s", source.Name, targetPath),
-			Details: map[string]interface{}{
-				"project_id": source.ID,
-				"path":       targetPath,
-				"digest":     res.Digest,
-				"bytes":      len(res.Data),
-			},
+			Details: details,
 		})
 	}
 
-	fmt.Printf("Exported project %q → %s (%d bytes, %s)\n",
+	_, _ = fmt.Fprintf(out, "Exported project %q → %s (%d bytes, %s)\n",
 		source.Name, targetPath, len(res.Data), projectbundle.ShortDigest(res.Digest))
+	for _, w := range warnings {
+		_, _ = fmt.Fprintf(out, "Warning: %s\n", w)
+	}
 	return nil
 }
 
+func printExportInventory(out io.Writer, inv *hubclient.ExportProjectBundleInventory) {
+	if inv == nil || len(inv.Items) == 0 {
+		_, _ = fmt.Fprintln(out, "No exportable items found.")
+		return
+	}
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "ID\tMODE\tDEFAULT\tREASON")
+	for _, item := range inv.Items {
+		def := "no"
+		if item.DefaultSelected {
+			def = "yes"
+		}
+		reason := item.Reason
+		if reason == "" && len(item.Warnings) > 0 {
+			reason = strings.Join(item.Warnings, "; ")
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", item.ID, item.Mode, def, reason)
+	}
+	_ = tw.Flush()
+	for _, w := range inv.Warnings {
+		_, _ = fmt.Fprintf(out, "\nWarning: %s\n", w)
+	}
+}
+
 func init() {
-	projectExportCmd.Flags().StringVarP(&exportProjectOutput, "output", "o", "", "Output bundle file path (default: ./<project>.scion-project.tgz)")
+	projectExportCmd.Flags().StringVarP(&exportProjectOutput, "output", "o", "", "Output bundle file path (default: ./<name>-<version>.scion-project.tgz)")
+	projectExportCmd.Flags().BoolVar(&exportProjectList, "list", false, "List exportable and excluded items without downloading a bundle")
+	projectExportCmd.Flags().StringSliceVar(&exportProjectInclude, "include", nil, "Include only the specified item ID(s) (repeatable)")
+	projectExportCmd.Flags().StringSliceVar(&exportProjectExclude, "exclude", nil, "Exclude the specified item ID(s) (repeatable)")
+	projectExportCmd.Flags().StringVar(&exportProjectName, "name", "", "Override bundle metadata name")
+	projectExportCmd.Flags().StringVar(&exportProjectVersion, "version", "", "Override bundle metadata version")
+	projectExportCmd.Flags().StringVar(&exportProjectDescription, "description", "", "Override bundle metadata description")
+	projectExportCmd.Flags().BoolVar(&exportProjectManifestOnly, "manifest-only", false, "Export only the scion-project.yaml manifest (no archive)")
 	projectCmd.AddCommand(projectExportCmd)
 }

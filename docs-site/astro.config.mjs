@@ -39,6 +39,7 @@ const hostedUserGuide = {
 		{ label: 'Receiving Replies (Third-Party Agents)', slug: 'hosted/user/receiving-replies' },
 		{ label: 'Secrets & Environment', slug: 'hosted/user/secrets' },
 		{ label: 'Pre-Start Hooks', slug: 'hosted/user/pre-start-hooks' },
+		{ label: 'Exporting and Importing Project Templates', slug: 'hosted/user/project-template-bundles' },
 		{ label: 'Agent Plugins (Experimental)', slug: 'local/agent-plugins' },
 		{ label: 'Port Forwarding & Auto-Expose', slug: 'hosted/user/port-forwarding' },
 		{ label: 'Messaging & Notifications', slug: 'hosted/user/messaging' },

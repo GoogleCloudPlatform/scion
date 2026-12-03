@@ -30,6 +30,9 @@ A namespace and collection of agents and configuration, represented by a `.scion
 ### Template
 A harness-agnostic folder resource defining a generic agent — its system prompt, agent instructions, skills, services, and more — containing nothing specific to any one harness. Templates can live locally (project or global scope) or be managed as fully fledged Hub-level resources (user, project, and global scopes) with CRUD, CLI, SDK, and Web UI support. The harness-agnostic counterpart to a **Harness-config**.
 
+### Project template bundle
+A portable, versioned export artifact (`.scion-project.tgz` archive, or the same directory layout in a git folder) with a `scion-project.yaml` manifest, used to export a project or Hub project template and import it as a new project or Hub project template on any Hub. Called an *exported template* in the web UI. See [Exporting and Importing Project Templates](/scion/hosted/user/project-template-bundles/).
+
 ### Harness
 The external, vendor-supplied agent software that Scion drives, such as Claude Code, Gemini CLI, Codex, or OpenCode. Provided outside Scion; Scion only configures and runs it. A harness is **not** a plugin.
 

@@ -202,11 +202,14 @@ var windowsAllowed = map[string]bool{
 	// and the leave), no local writes. The parent 'project' stays gated, as
 	// for project.use.
 	"project.leave": true,
-	// Project template bundle export and import (ptone/scion#1174): pure Hub
-	// API calls plus privatefs owner-only file write on export. The parent
-	// 'project' stays gated, as for project.use.
-	"project.export": true,
-	"project.import": true,
+	// Project template bundle export, import, and offline validate (ptone/scion#1174):
+	// export/import are pure Hub API calls plus privatefs owner-only file write on
+	// export; bundle validate is read-only offline validation. The parent 'project'
+	// stays gated, as for project.use.
+	"project.export":          true,
+	"project.import":          true,
+	"project.bundle":          true,
+	"project.bundle.validate": true,
 	// Project GitHub App integration (ptone/scion#9327): pure Hub API calls,
 	// no local writes. The parent 'project' stays gated, as for project.use.
 	"project.github":                   true,
