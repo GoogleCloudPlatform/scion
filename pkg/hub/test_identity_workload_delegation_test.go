@@ -1729,13 +1729,13 @@ func TestWorkloadWebCodeAdmitted(t *testing.T) {
 
 func TestWorkloadDelegation_CallerRejectsInactiveHuman(t *testing.T) {
 	e := newX2Env(t, true)
-	var targetID atomic.Value
+	var targetID string
 	_, fault := installStoreFault(t, e.srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
 		return &hubstorefakes.HookStore{
 			Store: inner,
 			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
 				u, err := inner.GetUser(ctx, id)
-				if !f.Active() || err != nil || id != targetID.Load() {
+				if !f.Active() || err != nil || id != targetID {
 					return u, err
 				}
 				cp := *u
@@ -1745,7 +1745,7 @@ func TestWorkloadDelegation_CallerRejectsInactiveHuman(t *testing.T) {
 		}
 	})
 	g := e.grantor(t, "x2-caller-inactive")
-	targetID.Store(g.ID)
+	targetID = g.ID
 
 	call := func() (*httptest.ResponseRecorder, bool) {
 		ident := NewAuthenticatedUser(g.ID, g.Email, g.DisplayName, g.Role, string(ClientTypeWeb))
