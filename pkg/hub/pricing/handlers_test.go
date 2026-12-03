@@ -864,9 +864,9 @@ func TestHandlers_ConcurrentOverrideDeleteVsAliasCreateSerialized(t *testing.T) 
 func TestHandlers_TextFieldLengthCaps(t *testing.T) {
 	h, deps := newTestPricingHandlers(t)
 
-	overModel := strings.Repeat("a", maxModelKeyLen+1)
-	overProvider := strings.Repeat("p", maxProviderLen+1)
-	overNotes := strings.Repeat("n", maxNotesLen+1)
+	overModel := strings.Repeat("a", pricingpkg.MaxConfigModelKeyLen+1)
+	overProvider := strings.Repeat("p", pricingpkg.MaxConfigProviderLen+1)
+	overNotes := strings.Repeat("n", pricingpkg.MaxConfigNotesLen+1)
 
 	overrideBadCases := []struct {
 		name string

@@ -34,10 +34,6 @@ import (
 const (
 	errCodePreconditionRequired = "precondition_required"
 	unpricedReasonCostOverflow  = "cost_overflow"
-	maxDecimalFieldLen          = 64
-	maxModelKeyLen              = 256
-	maxProviderLen              = 128
-	maxNotesLen                 = 2000
 )
 
 // Handlers serves the Hub admin pricing endpoints under /api/v1/admin/pricing/*.
@@ -925,40 +921,26 @@ func (h *Handlers) postQuote(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.PricingOverride, error) {
-	if len(req.ModelKey) > maxModelKeyLen {
-		return nil, fmt.Errorf("model_key exceeds maximum length of %d bytes", maxModelKeyLen)
+	if len(req.ModelKey) > pricingpkg.MaxConfigModelKeyLen {
+		return nil, fmt.Errorf("model_key exceeds maximum length of %d bytes", pricingpkg.MaxConfigModelKeyLen)
 	}
-	if len(req.Provider) > maxProviderLen {
-		return nil, fmt.Errorf("provider exceeds maximum length of %d bytes", maxProviderLen)
+	if len(req.Provider) > pricingpkg.MaxConfigProviderLen {
+		return nil, fmt.Errorf("provider exceeds maximum length of %d bytes", pricingpkg.MaxConfigProviderLen)
 	}
-	if len(req.ServiceTier) > maxProviderLen {
-		return nil, fmt.Errorf("service_tier exceeds maximum length of %d bytes", maxProviderLen)
+	if len(req.ServiceTier) > pricingpkg.MaxConfigProviderLen {
+		return nil, fmt.Errorf("service_tier exceeds maximum length of %d bytes", pricingpkg.MaxConfigProviderLen)
 	}
 	notes := strings.TrimSpace(req.Notes)
-	if len(notes) > maxNotesLen {
-		return nil, fmt.Errorf("notes exceeds maximum length of %d bytes", maxNotesLen)
+	if len(notes) > pricingpkg.MaxConfigNotesLen {
+		return nil, fmt.Errorf("notes exceeds maximum length of %d bytes", pricingpkg.MaxConfigNotesLen)
 	}
-	if strings.TrimSpace(req.EffectiveFrom) == "" {
-		return nil, errors.New("effective_from is required (RFC3339)")
-	}
-	effFrom, err := time.Parse(time.RFC3339, req.EffectiveFrom)
+	effFrom, err := pricingpkg.ParseWholeSecondRFC3339("effective_from", req.EffectiveFrom)
 	if err != nil {
-		return nil, fmt.Errorf("invalid effective_from %q: %w", req.EffectiveFrom, err)
+		return nil, err
 	}
-	if effFrom.Truncate(time.Second) != effFrom {
-		return nil, fmt.Errorf("effective_from %q must be whole-second RFC3339 without fractional seconds", req.EffectiveFrom)
-	}
-	var effTo *time.Time
-	if req.EffectiveTo != nil {
-		parsedTo, err := time.Parse(time.RFC3339, *req.EffectiveTo)
-		if err != nil {
-			return nil, fmt.Errorf("invalid effective_to %q: %w", *req.EffectiveTo, err)
-		}
-		if parsedTo.Truncate(time.Second) != parsedTo {
-			return nil, fmt.Errorf("effective_to %q must be whole-second RFC3339 without fractional seconds", *req.EffectiveTo)
-		}
-		t := parsedTo.UTC()
-		effTo = &t
+	effTo, err := pricingpkg.ParseOptionalWholeSecondRFC3339("effective_to", req.EffectiveTo)
+	if err != nil {
+		return nil, err
 	}
 
 	serviceTier := req.ServiceTier
@@ -976,27 +958,27 @@ func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.Pricing
 		return nil, fmt.Errorf("pricing_source must be %q", pricingpkg.PricingSourceOverride)
 	}
 
-	inputPer1M, err := canonicalizeDecimalField("input_per_1m", req.InputPer1M, true)
+	inputPer1M, err := pricingpkg.CanonicalizeDecimalField("input_per_1m", req.InputPer1M, true)
 	if err != nil {
 		return nil, err
 	}
-	outputPer1M, err := canonicalizeDecimalField("output_per_1m", req.OutputPer1M, true)
+	outputPer1M, err := pricingpkg.CanonicalizeDecimalField("output_per_1m", req.OutputPer1M, true)
 	if err != nil {
 		return nil, err
 	}
-	cacheRead, err := canonicalizeOptionalDecimalField("cache_read_per_1m", req.CacheReadPer1M, true)
+	cacheRead, err := pricingpkg.CanonicalizeOptionalDecimalField("cache_read_per_1m", req.CacheReadPer1M, true)
 	if err != nil {
 		return nil, err
 	}
-	cacheWrite5m, err := canonicalizeOptionalDecimalField("cache_write_5m_per_1m", req.CacheWrite5mPer1M, true)
+	cacheWrite5m, err := pricingpkg.CanonicalizeOptionalDecimalField("cache_write_5m_per_1m", req.CacheWrite5mPer1M, true)
 	if err != nil {
 		return nil, err
 	}
-	cacheWrite1h, err := canonicalizeOptionalDecimalField("cache_write_1h_per_1m", req.CacheWrite1hPer1M, true)
+	cacheWrite1h, err := pricingpkg.CanonicalizeOptionalDecimalField("cache_write_1h_per_1m", req.CacheWrite1hPer1M, true)
 	if err != nil {
 		return nil, err
 	}
-	speedMultiplier, err := canonicalizeOptionalDecimalField("speed_multiplier", req.SpeedMultiplier, false)
+	speedMultiplier, err := pricingpkg.CanonicalizeOptionalDecimalField("speed_multiplier", req.SpeedMultiplier, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1006,7 +988,7 @@ func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.Pricing
 		Provider:                   req.Provider,
 		ServiceTier:                serviceTier,
 		ContextTierThresholdTokens: req.ContextTierThresholdTokens,
-		EffectiveFrom:              effFrom.UTC(),
+		EffectiveFrom:              effFrom,
 		EffectiveTo:                effTo,
 		InputPer1M:                 inputPer1M,
 		OutputPer1M:                outputPer1M,
@@ -1022,15 +1004,15 @@ func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.Pricing
 }
 
 func aliasFromRequest(req *AliasRequest, createdBy string) (*store.PricingAlias, error) {
-	if len(req.Alias) > maxModelKeyLen {
-		return nil, fmt.Errorf("alias exceeds maximum length of %d bytes", maxModelKeyLen)
+	if len(req.Alias) > pricingpkg.MaxConfigModelKeyLen {
+		return nil, fmt.Errorf("alias exceeds maximum length of %d bytes", pricingpkg.MaxConfigModelKeyLen)
 	}
-	if len(req.ModelKey) > maxModelKeyLen {
-		return nil, fmt.Errorf("model_key exceeds maximum length of %d bytes", maxModelKeyLen)
+	if len(req.ModelKey) > pricingpkg.MaxConfigModelKeyLen {
+		return nil, fmt.Errorf("model_key exceeds maximum length of %d bytes", pricingpkg.MaxConfigModelKeyLen)
 	}
 	notes := strings.TrimSpace(req.Notes)
-	if len(notes) > maxNotesLen {
-		return nil, fmt.Errorf("notes exceeds maximum length of %d bytes", maxNotesLen)
+	if len(notes) > pricingpkg.MaxConfigNotesLen {
+		return nil, fmt.Errorf("notes exceeds maximum length of %d bytes", pricingpkg.MaxConfigNotesLen)
 	}
 	return &store.PricingAlias{
 		Alias:     req.Alias,
@@ -1038,41 +1020,6 @@ func aliasFromRequest(req *AliasRequest, createdBy string) (*store.PricingAlias,
 		Notes:     notes,
 		CreatedBy: createdBy,
 	}, nil
-}
-
-func canonicalizeDecimalField(field, raw string, allowZero bool) (string, error) {
-	if len(raw) > maxDecimalFieldLen {
-		return "", fmt.Errorf("%s exceeds maximum length of %d bytes", field, maxDecimalFieldLen)
-	}
-	r, err := pricingpkg.ParseDecimal(raw)
-	if err != nil {
-		return "", fmt.Errorf("invalid %s: %w", field, err)
-	}
-	if allowZero {
-		if r.Sign() < 0 {
-			return "", fmt.Errorf("negative %s rate %q", field, raw)
-		}
-	} else {
-		if r.Sign() <= 0 {
-			return "", fmt.Errorf("%s %q must be > 0", field, raw)
-		}
-	}
-	canon, err := pricingpkg.FormatExactDecimal(r)
-	if err != nil {
-		return "", fmt.Errorf("invalid %s: %w", field, err)
-	}
-	return canon, nil
-}
-
-func canonicalizeOptionalDecimalField(field string, raw *string, allowZero bool) (*string, error) {
-	if raw == nil {
-		return nil, nil
-	}
-	canon, err := canonicalizeDecimalField(field, *raw, allowZero)
-	if err != nil {
-		return nil, err
-	}
-	return &canon, nil
 }
 
 func validateCandidateWithRepairRule(
