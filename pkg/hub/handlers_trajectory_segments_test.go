@@ -2177,3 +2177,173 @@ func TestTrajectorySegments_PrepareHarnessBinding(t *testing.T) {
 		assert.Equal(t, telemetrycontract.TrajectoryErrInvalidSegment, decodeTrajectoryErrorCode(t, rec))
 	})
 }
+
+// TestTrajectorySegments_CommitConcurrentReprepareNoSplitBrainOrDeadlock
+// verifies that a commit rejected with 422 after a concurrent prepare refresh
+// does not publish an immutable manifest to storage, and that retrying commit
+// on the refreshed pending row succeeds without deadlocking.
+func TestTrajectorySegments_CommitConcurrentReprepareNoSplitBrainOrDeadlock(t *testing.T) {
+	srv, s, stor, _, agent, tok := setupTrajectorySegmentFixture(t)
+	ctx := context.Background()
+
+	raw := []byte("{\"type\":\"assistant\",\"text\":\"splitbrain-regression\"}\n")
+	comp, rawSHA, compSHA := gzipAndHash(t, raw)
+
+	prepReq := telemetrycontract.TrajectorySegmentPrepareRequest{
+		Harness:            "claude",
+		NativeRelativePath: ".claude/projects/-workspace/commit-reprepare-race.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            int64(len(raw)),
+		RawSHA256:          rawSHA,
+		CompressedSize:     int64(len(comp)),
+		CompressedSHA256:   compSHA,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+		IncompleteTail:     false,
+		SessionID:          "sess-race",
+	}
+
+	prepRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, prepReq)
+	require.Equal(t, http.StatusOK, prepRec.Code, prepRec.Body.String())
+	var prep telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(prepRec.Body.Bytes(), &prep))
+
+	putRec := doTrajectoryAgentPut(t, srv, prep.Upload.URL, tok, comp, prep.Upload.Headers)
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	segBefore, err := s.GetTrajectorySegment(ctx, prep.SegmentID)
+	require.NoError(t, err)
+	manifestPath := telemetrycontract.TrajectoryRawManifestPath(segBefore.ObjectPath)
+
+	// Simulate a concurrent prepare refresh flipping IncompleteTail between
+	// verifyStoredTrajectorySegment and DB commit.
+	srv.trajectoryCommitAfterVerifyHook = func(hookCtx context.Context, seg *store.TrajectorySegment) {
+		flip := *seg
+		flip.ID = ""
+		flip.IncompleteTail = true
+		_, hookErr := s.PrepareTrajectorySegment(hookCtx, &flip)
+		require.NoError(t, hookErr)
+	}
+	commitRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), tok,
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prep.SegmentID})
+	srv.trajectoryCommitAfterVerifyHook = nil
+
+	require.Equal(t, http.StatusUnprocessableEntity, commitRec.Code, commitRec.Body.String())
+	assert.Equal(t, telemetrycontract.TrajectoryErrVerificationFailed, decodeTrajectoryErrorCode(t, commitRec))
+
+	// DB row remains pending with refreshed metadata, and NO manifest was written.
+	row, err := s.GetTrajectorySegment(ctx, prep.SegmentID)
+	require.NoError(t, err)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusPending, row.Status)
+	assert.True(t, row.IncompleteTail)
+	assert.Empty(t, row.ManifestPath)
+
+	manifestExists, err := stor.Exists(ctx, manifestPath)
+	require.NoError(t, err)
+	require.False(t, manifestExists, "422-rejected commit must not publish an immutable manifest to storage")
+
+	// Retrying commit on the refreshed pending row succeeds and publishes a
+	// manifest matching the committed DB row.
+	retryCommit := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), tok,
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prep.SegmentID})
+	require.Equal(t, http.StatusOK, retryCommit.Code, retryCommit.Body.String())
+
+	rowAfter, err := s.GetTrajectorySegment(ctx, prep.SegmentID)
+	require.NoError(t, err)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, rowAfter.Status)
+	assert.True(t, rowAfter.IncompleteTail)
+	assert.Equal(t, manifestPath, rowAfter.ManifestPath)
+
+	rc, _, err := stor.Download(ctx, manifestPath)
+	require.NoError(t, err)
+	defer func() { _ = rc.Close() }()
+	var manifest telemetrycontract.TrajectorySegmentManifest
+	require.NoError(t, json.NewDecoder(rc).Decode(&manifest))
+	assert.True(t, manifest.IncompleteTail)
+	assert.Equal(t, rawSHA, manifest.RawSHA256)
+}
+
+// TestTrajectorySegments_CommitManifestBackfillOnRetry verifies that if a
+// segment row is committed in the DB but its manifest is missing from storage
+// (e.g., transient storage error or crash after DB CAS), retrying either
+// commit or prepare backfills the manifest before reporting committed.
+func TestTrajectorySegments_CommitManifestBackfillOnRetry(t *testing.T) {
+	for _, retryVia := range []string{"commit", "prepare"} {
+		t.Run("retry_via_"+retryVia, func(t *testing.T) {
+			srv, s, stor, _, agent, tok := setupTrajectorySegmentFixture(t)
+			ctx := context.Background()
+
+			raw := []byte("{\"type\":\"assistant\",\"text\":\"backfill-" + retryVia + "\"}\n")
+			comp, rawSHA, compSHA := gzipAndHash(t, raw)
+
+			prepReq := telemetrycontract.TrajectorySegmentPrepareRequest{
+				Harness:            "claude",
+				NativeRelativePath: ".claude/projects/-workspace/backfill-" + retryVia + ".jsonl",
+				ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+				Generation:         0,
+				ByteStart:          0,
+				ByteEnd:            int64(len(raw)),
+				RawSHA256:          rawSHA,
+				CompressedSize:     int64(len(comp)),
+				CompressedSHA256:   compSHA,
+				ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+				SessionID:          "sess-backfill",
+			}
+
+			prepRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+				telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, prepReq)
+			require.Equal(t, http.StatusOK, prepRec.Code, prepRec.Body.String())
+			var prep telemetrycontract.TrajectorySegmentPrepareResponse
+			require.NoError(t, json.Unmarshal(prepRec.Body.Bytes(), &prep))
+
+			putRec := doTrajectoryAgentPut(t, srv, prep.Upload.URL, tok, comp, prep.Upload.Headers)
+			require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+			commitRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+				telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), tok,
+				telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prep.SegmentID})
+			require.Equal(t, http.StatusOK, commitRec.Code, commitRec.Body.String())
+
+			row, err := s.GetTrajectorySegment(ctx, prep.SegmentID)
+			require.NoError(t, err)
+			require.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, row.Status)
+			manifestPath := row.ManifestPath
+
+			// Remove the manifest to simulate a crash/error right after DB CAS.
+			require.NoError(t, stor.Delete(ctx, manifestPath))
+			exists, err := stor.Exists(ctx, manifestPath)
+			require.NoError(t, err)
+			require.False(t, exists)
+
+			if retryVia == "commit" {
+				rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+					telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), tok,
+					telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prep.SegmentID})
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			} else {
+				rec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+					telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, prepReq)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				var rePrep telemetrycontract.TrajectorySegmentPrepareResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rePrep))
+				assert.Equal(t, telemetrycontract.TrajectorySegmentStateCommitted, rePrep.State)
+			}
+
+			exists, err = stor.Exists(ctx, manifestPath)
+			require.NoError(t, err)
+			require.True(t, exists, "retry via %s must backfill missing manifest", retryVia)
+
+			rc, _, err := stor.Download(ctx, manifestPath)
+			require.NoError(t, err)
+			defer func() { _ = rc.Close() }()
+			var manifest telemetrycontract.TrajectorySegmentManifest
+			require.NoError(t, json.NewDecoder(rc).Decode(&manifest))
+			assert.Equal(t, rawSHA, manifest.RawSHA256)
+			assert.Equal(t, row.CommittedAt.UTC().Format(time.RFC3339), manifest.CommittedAt)
+		})
+	}
+}

@@ -1392,6 +1392,7 @@ func reassembleSegments(
 		}
 
 		var expectedOffset int64
+		var genDeclaredBytes int64
 		wholeSHA := sha256.New()
 
 		for _, vs := range segs {
@@ -1425,11 +1426,11 @@ func reassembleSegments(
 				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s declared raw length %d exceeds per-segment cap %d",
 					listedPath, wantLen, telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes))
 			}
-			if totalDeclaredBytes+wantLen > telemetrycontract.DefaultTrajectoryMaxRunRawBytes {
+			if totalDeclaredBytes+genDeclaredBytes+wantLen > telemetrycontract.DefaultTrajectoryMaxRunRawBytes {
 				_ = outFile.Close()
 				_ = os.Remove(outPath)
 				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("run declared raw size %d exceeds per-run cap %d",
-					totalDeclaredBytes+wantLen, telemetrycontract.DefaultTrajectoryMaxRunRawBytes))
+					totalDeclaredBytes+genDeclaredBytes+wantLen, telemetrycontract.DefaultTrajectoryMaxRunRawBytes))
 			}
 
 			// Always read from the authoritative listedPath, never trusting
@@ -1529,7 +1530,7 @@ func reassembleSegments(
 				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw_sha256 mismatch: got %s, manifest says %s", listedPath, gotSHA, seg.RawSHA256))
 			}
 			expectedOffset = seg.ByteEnd
-			totalDeclaredBytes += wantLen
+			genDeclaredBytes += wantLen
 		}
 
 		if err := outFile.Close(); err != nil {
@@ -1554,6 +1555,10 @@ func reassembleSegments(
 			_ = os.Remove(outPath)
 			return converterArtifact{}, fmt.Errorf("chmod spool file: %w", err)
 		}
+		// Charge this generation against the per-run cap only after it passes
+		// whole-file verification and is kept, so discarded corrupt generations
+		// cannot starve healthy fallbacks.
+		totalDeclaredBytes += genDeclaredBytes
 		return converterArtifact{
 			Key:            k.path,
 			Path:           outPath,
