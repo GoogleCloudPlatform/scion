@@ -990,7 +990,7 @@ func TestTestAdmin_SiblingClamp(t *testing.T) {
 	require.Error(t, err)
 
 	// Outside the authorization service: unwired means off.
-	got, err = clampTestIdentityBindings(ctx, s, nil, []store.PrincipalRef{user}, []*store.RoleBinding{issuance})
+	got, err = hubClampTestIdentityBindings(ctx, s, nil, []store.PrincipalRef{user}, []*store.RoleBinding{issuance})
 	require.NoError(t, err)
 	assert.Empty(t, got, "no admin tier wiring: the admin kind has no authority")
 	got, err = clampTestIdentityBindings(ctx, s, srv.authzService, []store.PrincipalRef{user}, []*store.RoleBinding{issuance})

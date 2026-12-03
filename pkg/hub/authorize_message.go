@@ -139,7 +139,7 @@ func checkEffectiveMembership(ctx context.Context, st store.Store, authz *AuthzS
 		return EffectiveMembershipResult{Err: fmt.Errorf("list direct bindings for user %s: %w", userID, err)}
 	}
 	// Unclamped read: apply the test identity clamps (fail closed).
-	if directBindings, err = clampBindingsForUser(ctx, st, authz, userID, directBindings); err != nil {
+	if directBindings, err = hubClampBindingsForUser(ctx, st, authz, userID, directBindings); err != nil {
 		return EffectiveMembershipResult{Err: fmt.Errorf("test identity clamp for user %s: %w", userID, err)}
 	}
 
@@ -186,7 +186,7 @@ func checkEffectiveMembership(ctx context.Context, st store.Store, authz *AuthzS
 		if err != nil {
 			return EffectiveMembershipResult{Err: fmt.Errorf("list group bindings: %w", err)}
 		}
-		if groupBindings, err = clampBindingsForUser(ctx, st, authz, userID, groupBindings); err != nil {
+		if groupBindings, err = hubClampBindingsForUser(ctx, st, authz, userID, groupBindings); err != nil {
 			return EffectiveMembershipResult{Err: fmt.Errorf("test identity clamp for user %s: %w", userID, err)}
 		}
 		for _, rb := range groupBindings {

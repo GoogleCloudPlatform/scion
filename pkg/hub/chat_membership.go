@@ -111,7 +111,7 @@ func (s *Server) chatMemberProjectIDs(ctx context.Context, userID string) (map[s
 		return nil, fmt.Errorf("list direct bindings: %w", err)
 	}
 	// Unclamped reads: apply the test identity clamps (fail closed).
-	if direct, err = clampBindingsForUser(ctx, s.store, s.authzService, userID, direct); err != nil {
+	if direct, err = hubClampBindingsForUser(ctx, s.store, s.authzService, userID, direct); err != nil {
 		return nil, fmt.Errorf("test identity clamp: %w", err)
 	}
 	for _, rb := range direct {
@@ -145,7 +145,7 @@ func (s *Server) chatMemberProjectIDs(ctx context.Context, userID string) (map[s
 		if err != nil {
 			return nil, fmt.Errorf("list group bindings: %w", err)
 		}
-		if bindings, err = clampBindingsForUser(ctx, s.store, s.authzService, userID, bindings); err != nil {
+		if bindings, err = hubClampBindingsForUser(ctx, s.store, s.authzService, userID, bindings); err != nil {
 			return nil, fmt.Errorf("test identity clamp: %w", err)
 		}
 		for _, rb := range bindings {
