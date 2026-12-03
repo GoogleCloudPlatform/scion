@@ -2538,6 +2538,15 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		"unchanged", unchanged,
 	)
 
+	// Warn when newly saved stored profiles omit active_profile, a project's
+	// activeProfile, or saved profiles still referenced by non-deleted agents
+	// on a co-located hub (ptone/scion#5015).
+	if _, profilesWritten := written["profiles"]; profilesWritten {
+		snap := ops.Snapshot()
+		saveWarnings = append(saveWarnings, s.warnMissingStoredProfilesOnSave(
+			r.Context(), snap.Runtimes, snap.Profiles, runtimesBefore, profilesBefore)...)
+	}
+
 	appliedKeys := mapKeys(written)
 	requiresRestart := []string{}
 	fileApplied := []string{}
