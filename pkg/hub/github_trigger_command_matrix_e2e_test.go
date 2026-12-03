@@ -557,10 +557,10 @@ func TestGitHubTriggerCommandMatrix_E2E(t *testing.T) {
 	applyPreset := func(
 		presetID string,
 		fields map[string]any,
-		name, literalTemplate, subjectModeOverride string,
+		name, literalTemplate string,
 	) TriggerResponse {
 		t.Helper()
-		_, req := compileAndBuildPresetTrigger(t, f, ownerCtx, presetID, fields, name, literalTemplate, subjectModeOverride, nil)
+		_, req := compileAndBuildPresetTrigger(t, f, ownerCtx, presetID, fields, name, literalTemplate, "", nil)
 		rec := f.doJSON(t, ownerCtx, http.MethodPost, triggersPath, req)
 		require.Equal(t, http.StatusCreated, rec.Code, "apply preset %s (%s): %s", presetID, name, rec.Body.String())
 		var out TriggerResponse
@@ -572,44 +572,44 @@ func TestGitHubTriggerCommandMatrix_E2E(t *testing.T) {
 	// 1. /review: on=pull_request, mode=new, ack_comment=yes, branch=head_ref (non-fork)
 	trReview := applyPreset(githubtrigger.PresetCommand,
 		map[string]any{"command": "review", "on": "pull_request"},
-		"cmd-review", "review", "")
+		"cmd-review", "review")
 	assert.Equal(t, store.TriggerSubjectModeNew, trReview.Subject.Mode)
 
 	// 2. /validate: on=pull_request, mode=new, ack_comment=yes, branch=head_ref
 	trValidate := applyPreset(githubtrigger.PresetCommand,
 		map[string]any{"command": "validate", "on": "pull_request"},
-		"cmd-validate", "validate", "")
+		"cmd-validate", "validate")
 	assert.Equal(t, store.TriggerSubjectModeNew, trValidate.Subject.Mode)
 
 	// 3. /fix: on=pull_request, mode=reuse, ack_comment=yes on dispatch / none on reuse, branch=head_ref.
 	trFix := applyPreset(githubtrigger.PresetCommand,
 		map[string]any{"command": "fix", "on": "pull_request", "subject_mode": store.TriggerSubjectModeReuse},
-		"cmd-fix", "fix", "")
+		"cmd-fix", "fix")
 	assert.Equal(t, store.TriggerSubjectModeReuse, trFix.Subject.Mode)
 
 	// 4. /plan: on=any (issue or PR), mode=reuse, ack_comment=yes, branch=none.
 	trPlan := applyPreset(githubtrigger.PresetCommand,
 		map[string]any{"command": "plan", "on": "any", "include_body": true, "subject_mode": store.TriggerSubjectModeReuse},
-		"cmd-plan", "plan", "")
+		"cmd-plan", "plan")
 	assert.Equal(t, store.TriggerSubjectModeReuse, trPlan.Subject.Mode)
 
 	// 5. /implement: on=any, mode=new, ack_comment=yes, branch=none (include_forks=true; on=any never sets branch).
 	trImplement := applyPreset(githubtrigger.PresetCommand,
 		map[string]any{"command": "implement", "on": "any", "include_body": true, "include_forks": true},
-		"cmd-implement", "implement", "")
+		"cmd-implement", "implement")
 	assert.Equal(t, store.TriggerSubjectModeNew, trImplement.Subject.Mode)
 
 	// 5b. PR-scoped fork-enabled command rule (on=pull_request, include_forks=true) to exercise
 	// non-vacuous branch omission and `gh pr checkout` task guidance on fork PRs.
 	trForkReview := applyPreset(githubtrigger.PresetCommand,
 		map[string]any{"command": "review-fork", "on": "pull_request", "include_forks": true},
-		"cmd-review-fork", "fork-review", "")
+		"cmd-review-fork", "fork-review")
 	assert.Equal(t, store.TriggerSubjectModeNew, trForkReview.Subject.Mode)
 
 	// 6. Preset PR-updated rule (§7.2) to exercise synchronize coalescing within the same project.
 	trPRUpdated := applyPreset(githubtrigger.PresetPRUpdated,
 		map[string]any{"base_branches": []string{"default"}, "coalesce_window": "30s"},
-		"pr-updated-coalesce", "pr-sync", "")
+		"pr-updated-coalesce", "pr-sync")
 	assert.Equal(t, store.TriggerSubjectModeReuse, trPRUpdated.Subject.Mode)
 	assert.Equal(t, "30s", trPRUpdated.Subject.CoalesceWindow)
 
