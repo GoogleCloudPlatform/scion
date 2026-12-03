@@ -600,7 +600,8 @@ func buildUsageEventsInsertSQL(dialectName string, rowCount int) string {
 	?, ?, ?, ?, ?,
 	?, %s, ?,
 	?, ?, ?, ?, ?,
-	?, ?, ?, ?
+	?, ?, ?, ?,
+	?, ?
 )`, jsonbParam, jsonbParam)
 
 	var b strings.Builder
@@ -614,7 +615,8 @@ INSERT INTO usage_events (
 	reported_cost_source, event_ts, received_at, producer_epoch, producer_seq,
 	anomalous, charged_group_ids, relocated_from_hub_id,
 	input_derivation, identity_ambiguous, source_occurrence, source_event_id, source_schema_version,
-	cost_usd_nanos, cost_source, cost_unpriced_reason, pricing_revision
+	cost_usd_nanos, cost_source, cost_unpriced_reason, pricing_revision,
+	budget_charge_nanos, cost_counts_unpriced
 ) VALUES `)
 	for i := 0; i < rowCount; i++ {
 		if i > 0 {
@@ -696,12 +698,14 @@ func appendUsageEventInsertArgs(dst []any, ev *store.UsageEvent) ([]any, error) 
 		nullableStringArg(ev.CostSource),
 		nullableStringArg(ev.CostUnpricedReason),
 		nullableInt64Arg(ev.PricingRevision),
+		nullableInt64Arg(ev.BudgetChargeNanos),
+		nullableBoolArg(ev.CostCountsUnpriced),
 	), nil
 }
 
 func insertUsageEventsBatchReturning(ctx context.Context, drv dialect.Driver, dialectName string, events []*store.UsageEvent) (map[usageEventKey]struct{}, error) {
 	insertSQL := buildUsageEventsInsertSQL(dialectName, len(events))
-	args := make([]any, 0, len(events)*45)
+	args := make([]any, 0, len(events)*47)
 	var err error
 	for _, ev := range events {
 		args, err = appendUsageEventInsertArgs(args, ev)
@@ -823,35 +827,6 @@ func usageEventSummableTokens(ev *store.UsageEvent) (int64, bool) {
 	return sum, overflow
 }
 
-// usageEventCountsAsUnpriced reports whether an unpriced event must increment
-// cost_unpriced_events (poisoning the group's all-or-nothing cost_usd_micros).
-// Any unpriced event with calls != 0, summable > 0, token overflow, malformed
-// token fields, or CostPricingMalformed set by the ingest pricing classifier
-// counts as unpriced (no reason-string matching).
-//
-// This rule is intentionally stricter than pricing.AggregateGroup, which only
-// counts unpriced rows with SummableTokens > 0 or Malformed == true: counting
-// unpriced calls != 0 events with zero tokens fails closed so calls against an
-// unpriceable model or unavailable pricing configuration surface as null rather
-// than a confident $0 estimate.
-func usageEventCountsAsUnpriced(ev *store.UsageEvent, summable int64, summableOverflow bool) bool {
-	if summable > 0 || summableOverflow || ev.Calls != 0 || ev.CostPricingMalformed {
-		return true
-	}
-	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite, ev.CacheWrite1h} {
-		if p != nil && *p < 0 {
-			return true
-		}
-	}
-	if ev.CacheWrite != nil && ev.CacheWrite1h != nil && *ev.CacheWrite1h > *ev.CacheWrite {
-		return true
-	}
-	if ev.TokenStatus == telemetrycontract.TokenStatusMalformed || len(ev.MalformedFields) > 0 {
-		return true
-	}
-	return false
-}
-
 func upsertRollupsTx(ctx context.Context, drv dialect.Driver, dialectName, tableName string, bucketFn func(time.Time) time.Time, events []*store.UsageEvent) error {
 	aggs := make(map[usageRollupKey]*usageRollupAgg, len(events))
 	for _, ev := range events {
@@ -917,8 +892,8 @@ func upsertRollupsTx(ctx context.Context, drv dialect.Driver, dialectName, table
 				agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, *ev.CostUSDNanos)
 				agg.costPricedEvents = saturatingAddInt64(agg.costPricedEvents, 1)
 			} else {
-				summable, overflow := usageEventSummableTokens(ev)
-				if usageEventCountsAsUnpriced(ev, summable, overflow) {
+				summable, _ := usageEventSummableTokens(ev)
+				if store.UsageEventCountsAsUnpriced(ev) {
 					agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, 1)
 					if summable > 0 {
 						agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, summable)
@@ -1238,19 +1213,17 @@ func upsertScopeCountersDailyTx(
 		}
 
 		var costNanos, unpricedEvents, unpricedTokens, meteredEvents, meteredCalls, meteredTokens int64
-		if ev.CostSource != nil && *ev.CostSource != "" {
+		if ev.BudgetChargeNanos != nil && ev.CostCountsUnpriced != nil {
 			meteredEvents = 1
 			meteredCalls = ev.Calls
 			meteredTokens = tokens
-			if *ev.CostSource != "unpriced" {
-				costNanos = store.BudgetChargeNanosFromEvent(ev)
-			} else {
-				summable, overflow := usageEventSummableTokens(ev)
-				if usageEventCountsAsUnpriced(ev, summable, overflow) {
-					unpricedEvents = 1
-					if !ev.Anomalous && summable > 0 {
-						unpricedTokens = summable
-					}
+			if !ev.Anomalous && *ev.BudgetChargeNanos > 0 {
+				costNanos = *ev.BudgetChargeNanos
+			}
+			if *ev.CostCountsUnpriced {
+				unpricedEvents = 1
+				if !ev.Anomalous && tokens > 0 {
+					unpricedTokens = tokens
 				}
 			}
 		}
@@ -1432,17 +1405,15 @@ func upsertGroupRollupsDailyTx(ctx context.Context, drv dialect.Driver, dialectN
 		}
 
 		var costNanos, unpricedEvents, unpricedTokens, meteredEvents int64
-		if ev.CostSource != nil && *ev.CostSource != "" {
+		if ev.BudgetChargeNanos != nil && ev.CostCountsUnpriced != nil {
 			meteredEvents = 1
-			if *ev.CostSource != "unpriced" {
-				costNanos = store.BudgetChargeNanosFromEvent(ev)
-			} else {
-				summable, overflow := usageEventSummableTokens(ev)
-				if usageEventCountsAsUnpriced(ev, summable, overflow) {
-					unpricedEvents = 1
-					if !ev.Anomalous && summable > 0 {
-						unpricedTokens = summable
-					}
+			if !ev.Anomalous && *ev.BudgetChargeNanos > 0 {
+				costNanos = *ev.BudgetChargeNanos
+			}
+			if *ev.CostCountsUnpriced {
+				unpricedEvents = 1
+				if !ev.Anomalous && tokens > 0 {
+					unpricedTokens = tokens
 				}
 			}
 		}

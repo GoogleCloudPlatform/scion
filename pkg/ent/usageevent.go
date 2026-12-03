@@ -108,6 +108,10 @@ type UsageEvent struct {
 	CostUnpricedReason *string `json:"cost_unpriced_reason,omitempty"`
 	// PricingRevision holds the value of the "pricing_revision" field.
 	PricingRevision *int64 `json:"pricing_revision,omitempty"`
+	// BudgetChargeNanos holds the value of the "budget_charge_nanos" field.
+	BudgetChargeNanos *int64 `json:"budget_charge_nanos,omitempty"`
+	// CostCountsUnpriced holds the value of the "cost_counts_unpriced" field.
+	CostCountsUnpriced *bool `json:"cost_counts_unpriced,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the UsageEventQuery when eager-loading is set.
 	Edges        UsageEventEdges `json:"edges"`
@@ -141,9 +145,9 @@ func (*UsageEvent) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case usageevent.FieldMalformedFields, usageevent.FieldChargedGroupIds:
 			values[i] = new([]byte)
-		case usageevent.FieldAnomalous, usageevent.FieldIdentityAmbiguous:
+		case usageevent.FieldAnomalous, usageevent.FieldIdentityAmbiguous, usageevent.FieldCostCountsUnpriced:
 			values[i] = new(sql.NullBool)
-		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq, usageevent.FieldSourceOccurrence, usageevent.FieldCostUsdNanos, usageevent.FieldPricingRevision:
+		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq, usageevent.FieldSourceOccurrence, usageevent.FieldCostUsdNanos, usageevent.FieldPricingRevision, usageevent.FieldBudgetChargeNanos:
 			values[i] = new(sql.NullInt64)
 		case usageevent.FieldHubID, usageevent.FieldEventID, usageevent.FieldRunID, usageevent.FieldProjectID, usageevent.FieldAgentID, usageevent.FieldBillingUserID, usageevent.FieldBrokerID, usageevent.FieldHarness, usageevent.FieldModel, usageevent.FieldModelSource, usageevent.FieldUsageSource, usageevent.FieldSourceKind, usageevent.FieldSourceIdentity, usageevent.FieldNativeRequestID, usageevent.FieldSessionIDHash, usageevent.FieldStatus, usageevent.FieldTokenStatus, usageevent.FieldReportedCostCurrency, usageevent.FieldReportedCostSource, usageevent.FieldProducerEpoch, usageevent.FieldRelocatedFromHubID, usageevent.FieldInputDerivation, usageevent.FieldSourceEventID, usageevent.FieldSourceSchemaVersion, usageevent.FieldCostSource, usageevent.FieldCostUnpricedReason:
 			values[i] = new(sql.NullString)
@@ -462,6 +466,20 @@ func (_m *UsageEvent) assignValues(columns []string, values []any) error {
 				_m.PricingRevision = new(int64)
 				*_m.PricingRevision = value.Int64
 			}
+		case usageevent.FieldBudgetChargeNanos:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field budget_charge_nanos", values[i])
+			} else if value.Valid {
+				_m.BudgetChargeNanos = new(int64)
+				*_m.BudgetChargeNanos = value.Int64
+			}
+		case usageevent.FieldCostCountsUnpriced:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_counts_unpriced", values[i])
+			} else if value.Valid {
+				_m.CostCountsUnpriced = new(bool)
+				*_m.CostCountsUnpriced = value.Bool
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -676,6 +694,16 @@ func (_m *UsageEvent) String() string {
 	builder.WriteString(", ")
 	if v := _m.PricingRevision; v != nil {
 		builder.WriteString("pricing_revision=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.BudgetChargeNanos; v != nil {
+		builder.WriteString("budget_charge_nanos=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.CostCountsUnpriced; v != nil {
+		builder.WriteString("cost_counts_unpriced=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteByte(')')

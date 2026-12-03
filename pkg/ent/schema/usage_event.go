@@ -204,6 +204,19 @@ func (UsageEvent) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Immutable(),
+		// Per-event USD budget charge and unpriced-coverage classification
+		// computed at ingest from the single Hub choke points (Tokenomics
+		// P9.2b). NULL on events ingested while pricing is disabled or
+		// pre-migration, which budget counters and group seeders treat as
+		// unmetered.
+		field.Int64("budget_charge_nanos").
+			Optional().
+			Nillable().
+			Immutable(),
+		field.Bool("cost_counts_unpriced").
+			Optional().
+			Nillable().
+			Immutable(),
 	}
 }
 

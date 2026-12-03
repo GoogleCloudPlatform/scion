@@ -58,6 +58,9 @@ func TestUsageCostBudgetStore_CountersAndWindowSums(t *testing.T) {
 	unpricedSrc := "unpriced"
 	unpricedReason := "model_not_found"
 	nanos1 := int64(2_500_000_000) // $2.50
+	zeroNanos := int64(0)
+	unpricedFalse := false
+	unpricedTrue := true
 	in1, out1 := int64(1000), int64(500)
 	in2, out2 := int64(400), int64(200)
 
@@ -65,26 +68,28 @@ func TestUsageCostBudgetStore_CountersAndWindowSums(t *testing.T) {
 		AgentID: "agent-cost-1",
 		Events: []*store.UsageEvent{
 			{
-				HubID:           "hub-1",
-				EventID:         "ev-priced-1",
-				RunID:           runID,
-				ProjectID:       projID,
-				AgentID:         "agent-cost-1",
-				BillingUserID:   &uid,
-				Harness:         "claude",
-				Model:           "claude-sonnet-4-5",
-				ModelSource:     "native",
-				UsageSource:     store.UsageSourceNative,
-				Status:          telemetrycontract.StatusSuccess,
-				Calls:           1,
-				Input:           &in1,
-				Output:          &out1,
-				TokenStatus:     telemetrycontract.TokenStatusReported,
-				EventTS:         day.Add(time.Hour),
-				ReceivedAt:      day.Add(time.Hour),
-				ChargedGroupIDs: []string{grpID},
-				CostSource:      &catSrc,
-				CostUSDNanos:    &nanos1,
+				HubID:              "hub-1",
+				EventID:            "ev-priced-1",
+				RunID:              runID,
+				ProjectID:          projID,
+				AgentID:            "agent-cost-1",
+				BillingUserID:      &uid,
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &in1,
+				Output:             &out1,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            day.Add(time.Hour),
+				ReceivedAt:         day.Add(time.Hour),
+				ChargedGroupIDs:    []string{grpID},
+				CostSource:         &catSrc,
+				CostUSDNanos:       &nanos1,
+				BudgetChargeNanos:  &nanos1,
+				CostCountsUnpriced: &unpricedFalse,
 			},
 			{
 				HubID:              "hub-1",
@@ -107,6 +112,8 @@ func TestUsageCostBudgetStore_CountersAndWindowSums(t *testing.T) {
 				ChargedGroupIDs:    []string{grpID},
 				CostSource:         &unpricedSrc,
 				CostUnpricedReason: &unpricedReason,
+				BudgetChargeNanos:  &zeroNanos,
+				CostCountsUnpriced: &unpricedTrue,
 			},
 		},
 	})
@@ -200,29 +207,32 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 
 	catSrc := "catalog"
 	nanos := int64(1_000_000)
+	unpricedFalse := false
 	inTok := int64(100)
 	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
 		AgentID: "agent-premig",
 		Events: []*store.UsageEvent{
 			{
-				HubID:           "hub-1",
-				EventID:         "ev-postmig-1",
-				RunID:           "run-premig",
-				ProjectID:       "proj-premig",
-				AgentID:         "agent-premig",
-				Harness:         "claude",
-				Model:           "claude-sonnet-4-5",
-				ModelSource:     "native",
-				UsageSource:     store.UsageSourceNative,
-				Status:          telemetrycontract.StatusSuccess,
-				Calls:           1,
-				Input:           &inTok,
-				TokenStatus:     telemetrycontract.TokenStatusReported,
-				EventTS:         day.Add(time.Hour),
-				ReceivedAt:      day.Add(time.Hour),
-				ChargedGroupIDs: []string{"grp-premig"},
-				CostSource:      &catSrc,
-				CostUSDNanos:    &nanos,
+				HubID:              "hub-1",
+				EventID:            "ev-postmig-1",
+				RunID:              "run-premig",
+				ProjectID:          "proj-premig",
+				AgentID:            "agent-premig",
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &inTok,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            day.Add(time.Hour),
+				ReceivedAt:         day.Add(time.Hour),
+				ChargedGroupIDs:    []string{"grp-premig"},
+				CostSource:         &catSrc,
+				CostUSDNanos:       &nanos,
+				BudgetChargeNanos:  &nanos,
+				CostCountsUnpriced: &unpricedFalse,
 			},
 		},
 	})
@@ -356,6 +366,9 @@ func TestUsageCostBudgetStore_GroupSeederBackfillsCostAndBreakdown(t *testing.T)
 	unpricedSrc := "unpriced"
 	reason := "model_not_found"
 	nanos := int64(3_250_000_000) // $3.25
+	zeroNanos := int64(0)
+	unpricedFalse := false
+	unpricedTrue := true
 	in1, out1 := int64(2000), int64(1000)
 	in2 := int64(500)
 
@@ -364,25 +377,27 @@ func TestUsageCostBudgetStore_GroupSeederBackfillsCostAndBreakdown(t *testing.T)
 		AgentID: "agent-cost-seed",
 		Events: []*store.UsageEvent{
 			{
-				HubID:         "hub-1",
-				EventID:       "ev-seed-priced",
-				RunID:         runID,
-				ProjectID:     projID,
-				AgentID:       "agent-cost-seed",
-				BillingUserID: &user.ID,
-				Harness:       "claude",
-				Model:         "claude-sonnet-4-5",
-				ModelSource:   "native",
-				UsageSource:   store.UsageSourceNative,
-				Status:        telemetrycontract.StatusSuccess,
-				Calls:         1,
-				Input:         &in1,
-				Output:        &out1,
-				TokenStatus:   telemetrycontract.TokenStatusReported,
-				EventTS:       evTS,
-				ReceivedAt:    evTS,
-				CostSource:    &catSrc,
-				CostUSDNanos:  &nanos,
+				HubID:              "hub-1",
+				EventID:            "ev-seed-priced",
+				RunID:              runID,
+				ProjectID:          projID,
+				AgentID:            "agent-cost-seed",
+				BillingUserID:      &user.ID,
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &in1,
+				Output:             &out1,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            evTS,
+				ReceivedAt:         evTS,
+				CostSource:         &catSrc,
+				CostUSDNanos:       &nanos,
+				BudgetChargeNanos:  &nanos,
+				CostCountsUnpriced: &unpricedFalse,
 			},
 			{
 				HubID:              "hub-1",
@@ -403,6 +418,8 @@ func TestUsageCostBudgetStore_GroupSeederBackfillsCostAndBreakdown(t *testing.T)
 				ReceivedAt:         evTS.Add(time.Second),
 				CostSource:         &unpricedSrc,
 				CostUnpricedReason: &reason,
+				BudgetChargeNanos:  &zeroNanos,
+				CostCountsUnpriced: &unpricedTrue,
 			},
 		},
 	})
@@ -469,5 +486,207 @@ func TestUsageCostBudgetStore_GroupSeederBackfillsCostAndBreakdown(t *testing.T)
 	assert.Equal(t, nanos, members[0].CostUSDNanos)
 	assert.Equal(t, int64(1), members[0].CostUnpricedEvents)
 	assert.Equal(t, int64(500), members[0].CostUnpricedTokens)
+	assert.Equal(t, int64(0), members[0].UnmeteredEvents)
+}
+
+func TestUsageCostBudgetStore_OverflowAnomalousUnpricedSeedAndBreakdown(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	now := time.Now().UTC().Truncate(time.Second)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	monthEnd := monthStart.AddDate(0, 1, 0)
+	evTS := monthStart.Add(2 * time.Hour)
+	if !evTS.Before(now) {
+		evTS = now.Add(-time.Minute)
+	}
+
+	user := &store.User{
+		ID:          uuid.New().String(),
+		Email:       "overflow-seed-member@example.com",
+		DisplayName: "Overflow Seed Member",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, cs.CreateUser(ctx, user))
+
+	grp := &store.Group{
+		ID:        uuid.New().String(),
+		Name:      "Overflow Seed Group",
+		Slug:      "overflow-seed-group",
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, cs.CreateGroup(ctx, grp))
+	require.NoError(t, cs.AddGroupMember(ctx, &store.GroupMember{
+		GroupID:    grp.ID,
+		MemberType: store.GroupMemberTypeUser,
+		MemberID:   user.ID,
+		Role:       store.GroupMemberRoleMember,
+	}))
+
+	projID := "proj-overflow-seed"
+	runID := "run-overflow-seed"
+	_, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		ProjectID:     projID,
+		AgentID:       "agent-overflow-seed",
+		BillingUserID: &user.ID,
+		Harness:       "claude",
+		CreatedAt:     evTS,
+	})
+	require.NoError(t, err)
+
+	unpricedSrc := "unpriced"
+	overflowReason := "token_count_overflow"
+	catSrc := "catalog"
+	hugeIn := int64(math.MaxInt64 - 1)
+	smallOut := int64(10)
+	zeroNanos := int64(0)
+	nearMaxNanos := int64(math.MaxInt64 - 5)
+	extraNanos := int64(100)
+	unpricedTrue := true
+	unpricedFalse := false
+	normIn := int64(250)
+
+	// Ingest an overflowing anomalous unpriced event (calls=0) plus two huge-cost
+	// events whose sum exceeds MaxInt64, all uncharged so the seed pass must
+	// aggregate them in SQL without PostgreSQL bigint overflow (SQLSTATE 22003).
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: "agent-overflow-seed",
+		Events: []*store.UsageEvent{
+			{
+				HubID:              "hub-1",
+				EventID:            "ev-overflow-unpriced-seed",
+				RunID:              runID,
+				ProjectID:          projID,
+				AgentID:            "agent-overflow-seed",
+				BillingUserID:      &user.ID,
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              0,
+				Input:              &hugeIn,
+				Output:             &smallOut,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				Anomalous:          true,
+				EventTS:            evTS,
+				ReceivedAt:         evTS,
+				CostSource:         &unpricedSrc,
+				CostUnpricedReason: &overflowReason,
+				BudgetChargeNanos:  &zeroNanos,
+				CostCountsUnpriced: &unpricedTrue,
+			},
+			{
+				HubID:              "hub-1",
+				EventID:            "ev-huge-cost-1",
+				RunID:              runID,
+				ProjectID:          projID,
+				AgentID:            "agent-overflow-seed",
+				BillingUserID:      &user.ID,
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &normIn,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            evTS.Add(time.Second),
+				ReceivedAt:         evTS.Add(time.Second),
+				CostSource:         &catSrc,
+				CostUSDNanos:       &nearMaxNanos,
+				BudgetChargeNanos:  &nearMaxNanos,
+				CostCountsUnpriced: &unpricedFalse,
+			},
+			{
+				HubID:              "hub-1",
+				EventID:            "ev-huge-cost-2",
+				RunID:              runID,
+				ProjectID:          projID,
+				AgentID:            "agent-overflow-seed",
+				BillingUserID:      &user.ID,
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &normIn,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            evTS.Add(2 * time.Second),
+				ReceivedAt:         evTS.Add(2 * time.Second),
+				CostSource:         &catSrc,
+				CostUSDNanos:       &extraNanos,
+				BudgetChargeNanos:  &extraNanos,
+				CostCountsUnpriced: &unpricedFalse,
+			},
+			// Also ingest an overflowing anomalous unpriced event directly charged to
+			// the group so QueryGroupMemberUsageBreakdown exercises both branches.
+			{
+				HubID:              "hub-1",
+				EventID:            "ev-overflow-unpriced-charged",
+				RunID:              runID,
+				ProjectID:          projID,
+				AgentID:            "agent-overflow-seed",
+				BillingUserID:      &user.ID,
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              0,
+				Input:              &hugeIn,
+				Output:             &smallOut,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				Anomalous:          true,
+				EventTS:            evTS.Add(3 * time.Second),
+				ReceivedAt:         evTS.Add(3 * time.Second),
+				ChargedGroupIDs:    []string{grp.ID},
+				CostSource:         &unpricedSrc,
+				CostUnpricedReason: &overflowReason,
+				BudgetChargeNanos:  &zeroNanos,
+				CostCountsUnpriced: &unpricedTrue,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	actAt := evTS.Add(time.Minute)
+	ep, opened, err := cs.OpenUsageGroupChargingEpisode(ctx, grp.ID, actAt)
+	require.NoError(t, err)
+	require.True(t, opened)
+
+	passRes, err := cs.ExecuteUsageGroupEpisodeSeedPass(ctx, store.UsageGroupEpisodeSeedPassInput{
+		EpisodeID:   ep.ID,
+		GroupID:     grp.ID,
+		Now:         actAt.Add(3 * time.Minute),
+		IsFinalPass: true,
+	})
+	require.NoError(t, err)
+	require.True(t, passRes.DidMutate)
+
+	gsum, err := cs.SumUsageGroupRollupWindow(ctx, grp.ID, "", monthStart, monthEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(500), gsum.TokensSummable)
+	assert.Equal(t, int64(math.MaxInt64), gsum.CostUSDNanos)
+	assert.True(t, gsum.Saturated)
+	assert.Equal(t, int64(2), gsum.CostUnpricedEvents)
+	assert.Equal(t, int64(0), gsum.CostUnpricedTokens)
+	assert.Equal(t, int64(0), gsum.UnmeteredEvents)
+
+	eps, err := cs.ListUsageGroupSeedEpisodesOverlapping(ctx, grp.ID, monthStart, monthEnd)
+	require.NoError(t, err)
+	members, err := cs.QueryGroupMemberUsageBreakdown(ctx, grp.ID, "", eps, monthStart, monthEnd)
+	require.NoError(t, err)
+	require.Len(t, members, 1)
+	assert.Equal(t, user.ID, members[0].UserID)
+	assert.Equal(t, int64(500), members[0].TokensSummable)
+	assert.Equal(t, int64(math.MaxInt64), members[0].CostUSDNanos)
+	assert.Equal(t, int64(2), members[0].CostUnpricedEvents)
+	assert.Equal(t, int64(0), members[0].CostUnpricedTokens)
 	assert.Equal(t, int64(0), members[0].UnmeteredEvents)
 }

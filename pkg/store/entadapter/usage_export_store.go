@@ -192,6 +192,8 @@ func entUsageEventToStore(row *ent.UsageEvent) *store.UsageEvent {
 		CostSource:           row.CostSource,
 		CostUnpricedReason:   row.CostUnpricedReason,
 		PricingRevision:      row.PricingRevision,
+		BudgetChargeNanos:    row.BudgetChargeNanos,
+		CostCountsUnpriced:   row.CostCountsUnpriced,
 	}
 	if len(row.MalformedFields) > 0 {
 		ev.MalformedFields = append([]string(nil), row.MalformedFields...)

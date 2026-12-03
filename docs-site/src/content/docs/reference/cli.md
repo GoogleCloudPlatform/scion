@@ -856,7 +856,7 @@ scion usage --since 7d --json
 
 ### `scion usage budgets`
 
-Shows raw-token budgets with their cap, consumption, state (`ok`, `warn` or `exhausted`), window and any override. Requires the `tokenomics.usage_ledger` and `tokenomics.token_budgets` [experiments](/scion/reference/experiments/) on the Hub. By default, it shows the current project's budgets when invoked inside one (or the calling agent's own project in agent mode), and otherwise your own user budgets (`/api/v1/me/usage/budgets`).
+Shows raw-token budgets and (when `tokenomics.pricing` is also enabled) estimated USD cost budgets with their unit, cap, consumption, state (`ok`, `warn` or `exhausted`), coverage (`*` indicator and footnotes when a cost budget window contains unpriced or unmetered events), window and any override. Requires the `tokenomics.usage_ledger` and `tokenomics.token_budgets` [experiments](/scion/reference/experiments/) on the Hub. By default, it shows the current project's budgets when invoked inside one (or the calling agent's own project in agent mode), and otherwise your own user budgets (`/api/v1/me/usage/budgets`).
 
 **Usage:** `scion usage budgets [flags]`
 

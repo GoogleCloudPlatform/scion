@@ -73,39 +73,22 @@ func TestUsageBudgetLimitSpecTable(t *testing.T) {
 	assert.Equal(t, "", UsageBudgetLimitUnit("nonexistent"))
 }
 
-func TestBudgetChargeNanosFromEvent(t *testing.T) {
-	cat := "catalog"
-	unpriced := "unpriced"
-	n1000 := int64(1_000_000)
-	n500 := int64(500_000)
-	neg := int64(-10)
+func TestUsageEventCountsAsUnpriced(t *testing.T) {
+	pos := int64(10)
+	zero := int64(0)
+	neg := int64(-1)
+	big := int64(1<<62 - 1)
+	cw := int64(5)
+	cw1h := int64(10)
 
-	assert.Equal(t, int64(0), BudgetChargeNanosFromEvent(nil))
-	assert.Equal(t, int64(1_000_000), BudgetChargeNanosFromEvent(&UsageEvent{
-		CostSource:   &cat,
-		CostUSDNanos: &n1000,
-	}))
-	// Explicit BudgetChargeNanos overrides fallback.
-	assert.Equal(t, int64(500_000), BudgetChargeNanosFromEvent(&UsageEvent{
-		CostSource:        &cat,
-		CostUSDNanos:      &n1000,
-		BudgetChargeNanos: &n500,
-	}))
-	// Anomalous events never charge budgets.
-	assert.Equal(t, int64(0), BudgetChargeNanosFromEvent(&UsageEvent{
-		Anomalous:         true,
-		CostSource:        &cat,
-		CostUSDNanos:      &n1000,
-		BudgetChargeNanos: &n1000,
-	}))
-	// Unpriced events charge 0.
-	assert.Equal(t, int64(0), BudgetChargeNanosFromEvent(&UsageEvent{
-		CostSource:   &unpriced,
-		CostUSDNanos: &n1000,
-	}))
-	// Negative values clamp to 0.
-	assert.Equal(t, int64(0), BudgetChargeNanosFromEvent(&UsageEvent{
-		CostSource:   &cat,
-		CostUSDNanos: &neg,
-	}))
+	assert.False(t, UsageEventCountsAsUnpriced(nil))
+	assert.False(t, UsageEventCountsAsUnpriced(&UsageEvent{Input: &zero, Output: &zero}))
+	assert.True(t, UsageEventCountsAsUnpriced(&UsageEvent{Input: &pos}))
+	assert.True(t, UsageEventCountsAsUnpriced(&UsageEvent{Calls: 1}))
+	assert.True(t, UsageEventCountsAsUnpriced(&UsageEvent{Input: &neg}))
+	assert.True(t, UsageEventCountsAsUnpriced(&UsageEvent{Input: &big, Output: &big, CacheRead: &big}))
+	assert.True(t, UsageEventCountsAsUnpriced(&UsageEvent{CacheWrite: &cw, CacheWrite1h: &cw1h}))
+	assert.True(t, UsageEventCountsAsUnpriced(&UsageEvent{TokenStatus: "malformed"}))
+	assert.True(t, UsageEventCountsAsUnpriced(&UsageEvent{MalformedFields: []string{"input"}}))
+	assert.True(t, UsageEventCountsAsUnpriced(&UsageEvent{CostPricingMalformed: true}))
 }

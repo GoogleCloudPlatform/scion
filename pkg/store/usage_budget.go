@@ -155,23 +155,10 @@ type UsageBudgetStateCount struct {
 // UsageBudgetStore defines persistence operations for raw-token budget state
 // and scope-counter window sums (Tokenomics P3.1, P3.3).
 type UsageBudgetStore interface {
-	// SumUsageScopeCounterTokens returns the saturating SUM(tokens_summable)
-	// from usage_scope_counters_daily for (scopeKind, counterScopeID) over the
-	// half-open UTC day range [fromDayUTC, toDayUTC). For ScopeKind ==
-	// "user_project", counterScopeID is "<user_id>:<project_id>".
-	SumUsageScopeCounterTokens(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error)
-
 	// SumUsageScopeCounterWindow returns saturating token and USD cost counter
 	// sums (plus unpriced/unmetered counts) from usage_scope_counters_daily for
 	// (scopeKind, counterScopeID) over [fromDayUTC, toDayUTC).
 	SumUsageScopeCounterWindow(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (UsageBudgetCounterSum, error)
-
-	// SumUsageGroupRollupTokens returns the saturating SUM(tokens_summable)
-	// from usage_group_rollups_daily across ALL origins ("ingest" and every
-	// "seed:<episode_id>") for (groupID, projectScopeID) over the half-open UTC
-	// day range [fromDayUTC, toDayUTC). projectScopeID == "" selects the
-	// system-wide pool.
-	SumUsageGroupRollupTokens(ctx context.Context, groupID, projectScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error)
 
 	// SumUsageGroupRollupWindow returns saturating token and USD cost sums
 	// (plus unpriced/unmetered counts) from usage_group_rollups_daily across all
@@ -223,13 +210,6 @@ type UsageBudgetStore interface {
 	// events (groupID in charged_group_ids) and pre-activation seeded events
 	// from the overlapping episodes (each event counted at most once).
 	QueryGroupMemberUsageBreakdown(ctx context.Context, groupID, projectScopeID string, episodes []*UsageGroupSeedEpisode, windowStartUTC, windowEndUTC time.Time) ([]UsageGroupMemberBreakdown, error)
-
-	// SumUsageScopeCounterTokensByPrefix returns a map of counterScopeID ->
-	// saturating SUM(tokens_summable) from usage_scope_counters_daily for
-	// scopeKind over [fromDayUTC, toDayUTC) whose scope_id starts with
-	// scopeIDPrefix (e.g. "<user_id>:" for ScopeKind == "user_project").
-	// Returns an empty map when no counter rows match.
-	SumUsageScopeCounterTokensByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]int64, error)
 
 	// SumUsageScopeCounterWindowByPrefix returns a map of counterScopeID ->
 	// UsageBudgetCounterSum from usage_scope_counters_daily for scopeKind over

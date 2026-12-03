@@ -149,15 +149,6 @@ func accumulateGroupRollupRow(dst *store.UsageBudgetCounterSum, r *ent.UsageGrou
 	}
 }
 
-// SumUsageScopeCounterTokens implements store.UsageBudgetStore.SumUsageScopeCounterTokens.
-func (s *UsageLedgerStore) SumUsageScopeCounterTokens(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error) {
-	sum, err := s.SumUsageScopeCounterWindow(ctx, scopeKind, counterScopeID, fromDayUTC, toDayUTC)
-	if err != nil {
-		return 0, err
-	}
-	return sum.TokensSummable, nil
-}
-
 // SumUsageScopeCounterWindow implements store.UsageBudgetStore.SumUsageScopeCounterWindow.
 // Scans at most 31 daily counter rows for a calendar month window and sums
 // token and USD cost counters with int64 saturation so SQLite and Postgres
@@ -191,15 +182,6 @@ func (s *UsageLedgerStore) SumUsageScopeCounterWindow(ctx context.Context, scope
 	return sum, nil
 }
 
-// SumUsageGroupRollupTokens implements store.UsageBudgetStore.SumUsageGroupRollupTokens.
-func (s *UsageLedgerStore) SumUsageGroupRollupTokens(ctx context.Context, groupID, projectScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error) {
-	sum, err := s.SumUsageGroupRollupWindow(ctx, groupID, projectScopeID, fromDayUTC, toDayUTC)
-	if err != nil {
-		return 0, err
-	}
-	return sum.TokensSummable, nil
-}
-
 // SumUsageGroupRollupWindow implements store.UsageBudgetStore.SumUsageGroupRollupWindow.
 // Scans at most 62 daily rows (31 days x 2 origins: "ingest" and "seed") for a
 // calendar month window and sums token and USD cost counters with int64
@@ -231,19 +213,6 @@ func (s *UsageLedgerStore) SumUsageGroupRollupWindow(ctx context.Context, groupI
 		accumulateGroupRollupRow(&sum, r)
 	}
 	return sum, nil
-}
-
-// SumUsageScopeCounterTokensByPrefix implements store.UsageBudgetStore.SumUsageScopeCounterTokensByPrefix.
-func (s *UsageLedgerStore) SumUsageScopeCounterTokensByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]int64, error) {
-	sums, err := s.SumUsageScopeCounterWindowByPrefix(ctx, scopeKind, scopeIDPrefix, fromDayUTC, toDayUTC)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]int64, len(sums))
-	for k, v := range sums {
-		out[k] = v.TokensSummable
-	}
-	return out, nil
 }
 
 // SumUsageScopeCounterWindowByPrefix implements store.UsageBudgetStore.SumUsageScopeCounterWindowByPrefix.

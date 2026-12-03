@@ -238,30 +238,33 @@ func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
 			// with small token count (100 tokens) so tokens != nanos is proven.
 			catSrc := string(pricing.CostSourceCatalog)
 			nanos := int64(1_250_000_000)
+			unpricedFalse := false
 			inTok := int64(100)
 			res, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
 				AgentID: agentID,
 				Events: []*store.UsageEvent{
 					{
-						HubID:           "hub-1",
-						EventID:         "ev-" + uuid.NewString(),
-						RunID:           runID,
-						ProjectID:       proj.ID,
-						AgentID:         agentID,
-						BillingUserID:   &user.ID,
-						Harness:         "claude",
-						Model:           "claude-sonnet-4-5",
-						ModelSource:     "native",
-						UsageSource:     store.UsageSourceNative,
-						Status:          telemetrycontract.StatusSuccess,
-						Calls:           1,
-						Input:           &inTok,
-						TokenStatus:     telemetrycontract.TokenStatusReported,
-						EventTS:         now,
-						ReceivedAt:      now,
-						ChargedGroupIDs: chargedGroups,
-						CostSource:      &catSrc,
-						CostUSDNanos:    &nanos,
+						HubID:              "hub-1",
+						EventID:            "ev-" + uuid.NewString(),
+						RunID:              runID,
+						ProjectID:          proj.ID,
+						AgentID:            agentID,
+						BillingUserID:      &user.ID,
+						Harness:            "claude",
+						Model:              "claude-sonnet-4-5",
+						ModelSource:        "native",
+						UsageSource:        store.UsageSourceNative,
+						Status:             telemetrycontract.StatusSuccess,
+						Calls:              1,
+						Input:              &inTok,
+						TokenStatus:        telemetrycontract.TokenStatusReported,
+						EventTS:            now,
+						ReceivedAt:         now,
+						ChargedGroupIDs:    chargedGroups,
+						CostSource:         &catSrc,
+						CostUSDNanos:       &nanos,
+						BudgetChargeNanos:  &nanos,
+						CostCountsUnpriced: &unpricedFalse,
 					},
 				},
 			})
@@ -369,29 +372,32 @@ func TestUSDBudgets_MixedTokenAndUSDBudgetsOnOneScope(t *testing.T) {
 
 	catSrc := string(pricing.CostSourceCatalog)
 	nanos := int64(2_500_000_000) // $2.50 > $2.00 cap
-	inTok := int64(500)           // 500 << 1_000_000 token cap
+	unpricedFalse := false
+	inTok := int64(500) // 500 << 1_000_000 token cap
 	res, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
 		AgentID: agentID,
 		Events: []*store.UsageEvent{
 			{
-				HubID:         "hub-1",
-				EventID:       "ev-mixed-1",
-				RunID:         runID,
-				ProjectID:     proj.ID,
-				AgentID:       agentID,
-				BillingUserID: &owner.ID,
-				Harness:       "claude",
-				Model:         "claude-sonnet-4-5",
-				ModelSource:   "native",
-				UsageSource:   store.UsageSourceNative,
-				Status:        telemetrycontract.StatusSuccess,
-				Calls:         1,
-				Input:         &inTok,
-				TokenStatus:   telemetrycontract.TokenStatusReported,
-				EventTS:       now,
-				ReceivedAt:    now,
-				CostSource:    &catSrc,
-				CostUSDNanos:  &nanos,
+				HubID:              "hub-1",
+				EventID:            "ev-mixed-1",
+				RunID:              runID,
+				ProjectID:          proj.ID,
+				AgentID:            agentID,
+				BillingUserID:      &owner.ID,
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &inTok,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            now,
+				ReceivedAt:         now,
+				CostSource:         &catSrc,
+				CostUSDNanos:       &nanos,
+				BudgetChargeNanos:  &nanos,
+				CostCountsUnpriced: &unpricedFalse,
 			},
 		},
 	})
@@ -472,58 +478,6 @@ func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	unpricedSrc := string(pricing.CostSourceUnpriced)
-	reason := "model_not_found"
-	inTok, outTok := int64(1000), int64(500)
-	res, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
-		AgentID: agentID,
-		Events: []*store.UsageEvent{
-			{
-				HubID:              "hub-1",
-				EventID:            "ev-unpriced-only",
-				RunID:              runID,
-				ProjectID:          proj.ID,
-				AgentID:            agentID,
-				BillingUserID:      &owner.ID,
-				Harness:            "claude",
-				Model:              "unpriced-model-xyz",
-				ModelSource:        "native",
-				UsageSource:        store.UsageSourceNative,
-				Status:             telemetrycontract.StatusSuccess,
-				Calls:              1,
-				Input:              &inTok,
-				Output:             &outTok,
-				TokenStatus:        telemetrycontract.TokenStatusReported,
-				EventTS:            now,
-				ReceivedAt:         now,
-				CostSource:         &unpricedSrc,
-				CostUnpricedReason: &reason,
-			},
-		},
-	})
-	require.NoError(t, err)
-	srv.TokenBudgetEvaluator().EvaluateIngestedEvents(ctx, res.InsertedEvents)
-
-	// Budget read API reports consumed=0, state=ok (NOT exhausted), coverage=partial with unpriced counts.
-	rec := doUserJSONRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/usage/budgets", owner, nil, nil)
-	require.Equal(t, http.StatusOK, rec.Code)
-	var resp UsageBudgetsResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	var costEntry *UsageBudgetEntry
-	for i := range resp.Budgets {
-		if resp.Budgets[i].LimitName == store.LimitLLMCostUSDPerProjectDay {
-			costEntry = &resp.Budgets[i]
-			break
-		}
-	}
-	require.NotNil(t, costEntry)
-	assert.Equal(t, store.LimitUnitUSDMicros, costEntry.Unit)
-	assert.Equal(t, int64(0), costEntry.Consumed)
-	assert.Equal(t, store.UsageBudgetStateOK, costEntry.State, "unpriced usage must never trip a USD hard limit by itself")
-	assert.Equal(t, MeasurementStatusPartial, costEntry.Coverage)
-	assert.Equal(t, int64(1), costEntry.UnpricedEvents)
-	assert.Equal(t, int64(1500), costEntry.UnpricedTokens)
-
 	// Seed a measured harness config so harness coverage is "measured" and
 	// admission exercises the USD-budget D-unpriced deny path (not unmeasured harness).
 	require.NoError(t, st.CreateHarnessConfig(ctx, &store.HarnessConfig{
@@ -552,6 +506,119 @@ func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
 		OwnerID:       owner.ID,
 		HarnessConfig: "claude",
 	}
+
+	// 1. Ingest an UNMETERED event first (nil BudgetChargeNanos / CostCountsUnpriced,
+	//    as for pre-migration rows or events ingested before pricing was enabled).
+	//    It must surface partial coverage (unmetered_events=1) on reads, yet NOT
+	//    trigger deny under usage.unmeasured_policy = deny.
+	unmeteredIn := int64(200)
+	unmeteredRes, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		Events: []*store.UsageEvent{
+			{
+				HubID:         "hub-1",
+				EventID:       "ev-unmetered-only",
+				RunID:         runID,
+				ProjectID:     proj.ID,
+				AgentID:       agentID,
+				BillingUserID: &owner.ID,
+				Harness:       "claude",
+				Model:         "claude-sonnet-4-5",
+				ModelSource:   "native",
+				UsageSource:   store.UsageSourceNative,
+				Status:        telemetrycontract.StatusSuccess,
+				Calls:         1,
+				Input:         &unmeteredIn,
+				TokenStatus:   telemetrycontract.TokenStatusReported,
+				EventTS:       now.Add(-time.Second),
+				ReceivedAt:    now.Add(-time.Second),
+			},
+		},
+	})
+	require.NoError(t, err)
+	srv.TokenBudgetEvaluator().EvaluateIngestedEvents(ctx, unmeteredRes.InsertedEvents)
+
+	proj.Annotations[projectSettingUsageUnmeasuredPolicy] = UsageUnmeasuredPolicyDeny
+	require.NoError(t, st.UpdateProject(ctx, proj))
+
+	// Unmetered-only window: read API shows partial coverage with unmetered_events=1,
+	// and admission ALLOWS launches even under usage.unmeasured_policy = deny.
+	unmeteredRec := doUserJSONRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/usage/budgets", owner, nil, nil)
+	require.Equal(t, http.StatusOK, unmeteredRec.Code)
+	var unmeteredResp UsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(unmeteredRec.Body.Bytes(), &unmeteredResp))
+	var unmeteredCostEntry *UsageBudgetEntry
+	for i := range unmeteredResp.Budgets {
+		if unmeteredResp.Budgets[i].LimitName == store.LimitLLMCostUSDPerProjectDay {
+			unmeteredCostEntry = &unmeteredResp.Budgets[i]
+			break
+		}
+	}
+	require.NotNil(t, unmeteredCostEntry)
+	assert.Equal(t, MeasurementStatusPartial, unmeteredCostEntry.Coverage)
+	assert.Equal(t, int64(1), unmeteredCostEntry.UnmeteredEvents)
+	assert.Equal(t, int64(0), unmeteredCostEntry.UnpricedEvents)
+	require.NoError(t, srv.checkTokenBudgetAdmission(ctx, agent, proj), "unmetered-only usage must not trigger deny")
+
+	// Reset to allow before ingesting the unpriced metered event.
+	delete(proj.Annotations, projectSettingUsageUnmeasuredPolicy)
+	require.NoError(t, st.UpdateProject(ctx, proj))
+
+	unpricedSrc := string(pricing.CostSourceUnpriced)
+	reason := "model_not_found"
+	zeroNanos := int64(0)
+	unpricedTrue := true
+	inTok, outTok := int64(1000), int64(500)
+	res, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		Events: []*store.UsageEvent{
+			{
+				HubID:              "hub-1",
+				EventID:            "ev-unpriced-only",
+				RunID:              runID,
+				ProjectID:          proj.ID,
+				AgentID:            agentID,
+				BillingUserID:      &owner.ID,
+				Harness:            "claude",
+				Model:              "unpriced-model-xyz",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &inTok,
+				Output:             &outTok,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            now,
+				ReceivedAt:         now,
+				CostSource:         &unpricedSrc,
+				CostUnpricedReason: &reason,
+				BudgetChargeNanos:  &zeroNanos,
+				CostCountsUnpriced: &unpricedTrue,
+			},
+		},
+	})
+	require.NoError(t, err)
+	srv.TokenBudgetEvaluator().EvaluateIngestedEvents(ctx, res.InsertedEvents)
+
+	// Budget read API reports consumed=0, state=ok (NOT exhausted), coverage=partial with unpriced counts.
+	rec := doUserJSONRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/usage/budgets", owner, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp UsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	var costEntry *UsageBudgetEntry
+	for i := range resp.Budgets {
+		if resp.Budgets[i].LimitName == store.LimitLLMCostUSDPerProjectDay {
+			costEntry = &resp.Budgets[i]
+			break
+		}
+	}
+	require.NotNil(t, costEntry)
+	assert.Equal(t, store.LimitUnitUSDMicros, costEntry.Unit)
+	assert.Equal(t, int64(0), costEntry.Consumed)
+	assert.Equal(t, store.UsageBudgetStateOK, costEntry.State, "unpriced usage must never trip a USD hard limit by itself")
+	assert.Equal(t, MeasurementStatusPartial, costEntry.Coverage)
+	assert.Equal(t, int64(1), costEntry.UnpricedEvents)
+	assert.Equal(t, int64(1500), costEntry.UnpricedTokens)
 
 	// Default policy (allow): admission succeeds despite unpriced usage.
 	require.NoError(t, srv.checkTokenBudgetAdmission(ctx, agent, proj))
@@ -638,29 +705,34 @@ func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
 	unpricedSrc := string(pricing.CostSourceUnpriced)
 	reason := "model_not_found"
 	nanos := int64(4_000_000_000) // $4.00
+	zeroNanos := int64(0)
+	unpricedFalse := false
+	unpricedTrue := true
 	inTok := int64(1000)
 	_, err = st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
 		AgentID: "agent-grp-cost",
 		Events: []*store.UsageEvent{
 			{
-				HubID:         "hub-1",
-				EventID:       "ev-grp-priced",
-				RunID:         runID,
-				ProjectID:     proj.ID,
-				AgentID:       "agent-grp-cost",
-				BillingUserID: &admin.ID,
-				Harness:       "claude",
-				Model:         "claude-sonnet-4-5",
-				ModelSource:   "native",
-				UsageSource:   store.UsageSourceNative,
-				Status:        telemetrycontract.StatusSuccess,
-				Calls:         1,
-				Input:         &inTok,
-				TokenStatus:   telemetrycontract.TokenStatusReported,
-				EventTS:       evTS,
-				ReceivedAt:    evTS,
-				CostSource:    &catSrc,
-				CostUSDNanos:  &nanos,
+				HubID:              "hub-1",
+				EventID:            "ev-grp-priced",
+				RunID:              runID,
+				ProjectID:          proj.ID,
+				AgentID:            "agent-grp-cost",
+				BillingUserID:      &admin.ID,
+				Harness:            "claude",
+				Model:              "claude-sonnet-4-5",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &inTok,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            evTS,
+				ReceivedAt:         evTS,
+				CostSource:         &catSrc,
+				CostUSDNanos:       &nanos,
+				BudgetChargeNanos:  &nanos,
+				CostCountsUnpriced: &unpricedFalse,
 			},
 			{
 				HubID:              "hub-1",
@@ -681,6 +753,8 @@ func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
 				ReceivedAt:         evTS.Add(time.Second),
 				CostSource:         &unpricedSrc,
 				CostUnpricedReason: &reason,
+				BudgetChargeNanos:  &zeroNanos,
+				CostCountsUnpriced: &unpricedTrue,
 			},
 		},
 	})
@@ -765,4 +839,191 @@ func TestUSDBudgets_BudgetChargeNanosChokePoint(t *testing.T) {
 		CostSource:   string(pricing.CostSourceCatalog),
 		CostUSDNanos: &neg,
 	}))
+}
+
+func TestUSDBudgets_IngestVsSeedParity(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setCostBudgetExperimentsForTest(t, srv, true, true, true)
+	now := time.Now().UTC().Truncate(time.Second)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	monthEnd := monthStart.AddDate(0, 1, 0)
+	evTS := monthStart.Add(2 * time.Hour)
+	if !evTS.Before(now) {
+		evTS = now.Add(-time.Minute)
+	}
+
+	userA := &store.User{
+		ID:          uuid.New().String(),
+		Email:       "parity-a@example.com",
+		DisplayName: "Parity A",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	userB := &store.User{
+		ID:          uuid.New().String(),
+		Email:       "parity-b@example.com",
+		DisplayName: "Parity B",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, st.CreateUser(ctx, userA))
+	require.NoError(t, st.CreateUser(ctx, userB))
+
+	groupA := &store.Group{
+		ID:        uuid.New().String(),
+		Name:      "Parity Ingest Group",
+		Slug:      "parity-ingest-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	groupB := &store.Group{
+		ID:        uuid.New().String(),
+		Name:      "Parity Seed Group",
+		Slug:      "parity-seed-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, st.CreateGroup(ctx, groupA))
+	require.NoError(t, st.CreateGroup(ctx, groupB))
+	require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: groupA.ID, MemberType: store.GroupMemberTypeUser, MemberID: userA.ID, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: groupB.ID, MemberType: store.GroupMemberTypeUser, MemberID: userB.ID, Role: store.GroupMemberRoleMember,
+	}))
+
+	proj := &store.Project{
+		ID:      uuid.New().String(),
+		Name:    "parity-proj",
+		Slug:    "parity-proj-" + uuid.NewString()[:8],
+		OwnerID: userA.ID,
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	runA := "run-parity-a-" + uuid.NewString()
+	runB := "run-parity-b-" + uuid.NewString()
+	_, err := st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID: runA, ProjectID: proj.ID, AgentID: "agent-parity-a", BillingUserID: &userA.ID, Harness: "claude", CreatedAt: evTS,
+	})
+	require.NoError(t, err)
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID: runB, ProjectID: proj.ID, AgentID: "agent-parity-b", BillingUserID: &userB.ID, Harness: "claude", CreatedAt: evTS,
+	})
+	require.NoError(t, err)
+
+	makeEvents := func(prefix, runID, agentID, userID string, chargedGroups []string) ([]*store.UsageEvent, *store.UsageEvent) {
+		in1, out1 := int64(1000), int64(500)
+		in2, out2 := int64(200), int64(100)
+		in3 := int64(400)
+		repMicros := int64(750_000) // $0.75 reported USD
+		usd := "USD"
+		repSrc := "provider"
+		anomIn := int64(60_000_000)
+		unmetIn := int64(50)
+		metered := []*store.UsageEvent{
+			{
+				HubID: "hub-1", EventID: prefix + "-cat", RunID: runID, ProjectID: proj.ID, AgentID: agentID,
+				BillingUserID: &userID, Harness: "claude", Model: "claude-sonnet-4-5", ModelSource: "native",
+				UsageSource: store.UsageSourceNative, Status: telemetrycontract.StatusSuccess, Calls: 1,
+				Input: &in1, Output: &out1, TokenStatus: telemetrycontract.TokenStatusReported,
+				EventTS: evTS, ReceivedAt: evTS, ChargedGroupIDs: chargedGroups,
+			},
+			{
+				HubID: "hub-1", EventID: prefix + "-rep", RunID: runID, ProjectID: proj.ID, AgentID: agentID,
+				BillingUserID: &userID, Harness: "claude", Model: "claude-sonnet-4-5", ModelSource: "native",
+				UsageSource: store.UsageSourceNative, Status: telemetrycontract.StatusSuccess, Calls: 1,
+				Input: &in2, Output: &out2, TokenStatus: telemetrycontract.TokenStatusReported,
+				ReportedCostMicros: &repMicros, ReportedCostCurrency: &usd, ReportedCostSource: &repSrc,
+				EventTS: evTS.Add(time.Second), ReceivedAt: evTS.Add(time.Second), ChargedGroupIDs: chargedGroups,
+			},
+			{
+				HubID: "hub-1", EventID: prefix + "-unpriced", RunID: runID, ProjectID: proj.ID, AgentID: agentID,
+				BillingUserID: &userID, Harness: "claude", Model: "unknown-parity-model", ModelSource: "native",
+				UsageSource: store.UsageSourceNative, Status: telemetrycontract.StatusSuccess, Calls: 1,
+				Input: &in3, TokenStatus: telemetrycontract.TokenStatusReported,
+				EventTS: evTS.Add(2 * time.Second), ReceivedAt: evTS.Add(2 * time.Second), ChargedGroupIDs: chargedGroups,
+			},
+			{
+				HubID: "hub-1", EventID: prefix + "-anom", RunID: runID, ProjectID: proj.ID, AgentID: agentID,
+				BillingUserID: &userID, Harness: "claude", Model: "unknown-parity-model", ModelSource: "native",
+				UsageSource: store.UsageSourceNative, Status: telemetrycontract.StatusSuccess, Calls: 0,
+				Input: &anomIn, TokenStatus: telemetrycontract.TokenStatusReported, Anomalous: true,
+				EventTS: evTS.Add(3 * time.Second), ReceivedAt: evTS.Add(3 * time.Second), ChargedGroupIDs: chargedGroups,
+			},
+		}
+		unmetered := &store.UsageEvent{
+			HubID: "hub-1", EventID: prefix + "-unmetered", RunID: runID, ProjectID: proj.ID, AgentID: agentID,
+			BillingUserID: &userID, Harness: "claude", Model: "claude-sonnet-4-5", ModelSource: "native",
+			UsageSource: store.UsageSourceNative, Status: telemetrycontract.StatusSuccess, Calls: 1,
+			Input: &unmetIn, TokenStatus: telemetrycontract.TokenStatusReported,
+			EventTS: evTS.Add(4 * time.Second), ReceivedAt: evTS.Add(4 * time.Second), ChargedGroupIDs: chargedGroups,
+		}
+		return metered, unmetered
+	}
+
+	provider := srv.PricingProvider()
+	require.NotNil(t, provider)
+
+	meteredA, unmeteredA := makeEvents("pa", runA, "agent-parity-a", userA.ID, []string{groupA.ID})
+	priceUsageBatch(ctx, provider, meteredA)
+	_, err = st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: "agent-parity-a",
+		Events:  append(meteredA, unmeteredA),
+	})
+	require.NoError(t, err)
+
+	meteredB, unmeteredB := makeEvents("pb", runB, "agent-parity-b", userB.ID, nil)
+	priceUsageBatch(ctx, provider, meteredB)
+	_, err = st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: "agent-parity-b",
+		Events:  append(meteredB, unmeteredB),
+	})
+	require.NoError(t, err)
+
+	// Seed groupB from its uncharged events.
+	actAt := evTS.Add(time.Minute)
+	epB, opened, err := st.OpenUsageGroupChargingEpisode(ctx, groupB.ID, actAt)
+	require.NoError(t, err)
+	require.True(t, opened)
+	_, err = st.ExecuteUsageGroupEpisodeSeedPass(ctx, store.UsageGroupEpisodeSeedPassInput{
+		EpisodeID:   epB.ID,
+		GroupID:     groupB.ID,
+		Now:         actAt.Add(3 * time.Minute),
+		IsFinalPass: true,
+	})
+	require.NoError(t, err)
+
+	sumA, err := st.SumUsageGroupRollupWindow(ctx, groupA.ID, "", monthStart, monthEnd)
+	require.NoError(t, err)
+	sumB, err := st.SumUsageGroupRollupWindow(ctx, groupB.ID, "", monthStart, monthEnd)
+	require.NoError(t, err)
+
+	// Both paths must agree on every counter field and reflect budgetChargeNanos.
+	assert.Greater(t, sumA.CostUSDNanos, int64(0))
+	assert.Equal(t, int64(2), sumA.CostUnpricedEvents)
+	assert.Equal(t, int64(400), sumA.CostUnpricedTokens)
+	assert.Equal(t, int64(1), sumA.UnmeteredEvents)
+	assert.Equal(t, sumA, sumB, "ingest-charged and episode-seeded group rollups must be identical")
+
+	var expectedCharge int64
+	for _, ev := range meteredB {
+		if !ev.Anomalous && ev.BudgetChargeNanos != nil && *ev.BudgetChargeNanos > 0 {
+			expectedCharge += *ev.BudgetChargeNanos
+		}
+	}
+	assert.Equal(t, expectedCharge, sumB.CostUSDNanos, "seeded group cost must match persisted budgetChargeNanos")
+
+	// Member breakdown must also match between ingest-charged groupA and seeded groupB.
+	bdA, err := st.QueryGroupMemberUsageBreakdown(ctx, groupA.ID, "", nil, monthStart, monthEnd)
+	require.NoError(t, err)
+	epsB, err := st.ListUsageGroupSeedEpisodesOverlapping(ctx, groupB.ID, monthStart, monthEnd)
+	require.NoError(t, err)
+	bdB, err := st.QueryGroupMemberUsageBreakdown(ctx, groupB.ID, "", epsB, monthStart, monthEnd)
+	require.NoError(t, err)
+	require.Len(t, bdA, 1)
+	require.Len(t, bdB, 1)
+	assert.Equal(t, bdA[0].TokensSummable, bdB[0].TokensSummable)
+	assert.Equal(t, bdA[0].CostUSDNanos, bdB[0].CostUSDNanos)
+	assert.Equal(t, bdA[0].CostUnpricedEvents, bdB[0].CostUnpricedEvents)
+	assert.Equal(t, bdA[0].CostUnpricedTokens, bdB[0].CostUnpricedTokens)
+	assert.Equal(t, bdA[0].UnmeteredEvents, bdB[0].UnmeteredEvents)
 }

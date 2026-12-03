@@ -134,23 +134,23 @@ func TestUsageGroupRollupStore_IngestAdditiveAndBothScopes(t *testing.T) {
 	dec01 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 	// g1 has 185 (day1) + 300 (day2) = 485 in both system ("") and project (projID) scopes.
-	g1Sys, err := cs.SumUsageGroupRollupTokens(ctx, g1, "", nov01, dec01)
+	g1Sys, err := cs.SumUsageGroupRollupWindow(ctx, g1, "", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(485), g1Sys)
+	assert.Equal(t, int64(485), g1Sys.TokensSummable)
 
-	g1Proj, err := cs.SumUsageGroupRollupTokens(ctx, g1, projID, nov01, dec01)
+	g1Proj, err := cs.SumUsageGroupRollupWindow(ctx, g1, projID, nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(485), g1Proj)
+	assert.Equal(t, int64(485), g1Proj.TokensSummable)
 
 	// Unrelated project scope has 0.
-	g1OtherProj, err := cs.SumUsageGroupRollupTokens(ctx, g1, "other-proj", nov01, dec01)
+	g1OtherProj, err := cs.SumUsageGroupRollupWindow(ctx, g1, "other-proj", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(0), g1OtherProj)
+	assert.Equal(t, int64(0), g1OtherProj.TokensSummable)
 
 	// g2 has 185 (day1 only) in both system and project scopes.
-	g2Sys, err := cs.SumUsageGroupRollupTokens(ctx, g2, "", nov01, dec01)
+	g2Sys, err := cs.SumUsageGroupRollupWindow(ctx, g2, "", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(185), g2Sys)
+	assert.Equal(t, int64(185), g2Sys.TokensSummable)
 
 	// Verify detailed counters on (day1, g1, "", "ingest").
 	row, err := client.UsageGroupRollupDaily.Query().Where(
@@ -221,12 +221,12 @@ func TestUsageGroupRollupStore_AnomalousExcluded(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	sum, err := cs.SumUsageGroupRollupTokens(ctx, g1, "",
+	sum, err := cs.SumUsageGroupRollupWindow(ctx, g1, "",
 		time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
 		time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC),
 	)
 	require.NoError(t, err)
-	assert.Equal(t, int64(0), sum, "anomalous event tokens must be excluded from group rollups")
+	assert.Equal(t, int64(0), sum.TokensSummable, "anomalous event tokens must be excluded from group rollups")
 
 	row, err := client.UsageGroupRollupDaily.Query().Where(
 		usagegrouprollupdaily.GroupIDEQ(g1),
@@ -268,9 +268,9 @@ func TestUsageGroupRollupStore_SumBothOriginsAndSaturation(t *testing.T) {
 		SetOrigin(store.UsageGroupRollupOriginIngest).SetTokensSummable(9999).Save(ctx)
 	require.NoError(t, err)
 
-	sum, err := cs.SumUsageGroupRollupTokens(ctx, g1, "", d1, d2.AddDate(0, 0, 1))
+	sum, err := cs.SumUsageGroupRollupWindow(ctx, g1, "", d1, d2.AddDate(0, 0, 1))
 	require.NoError(t, err)
-	assert.Equal(t, int64(1650), sum)
+	assert.Equal(t, int64(1650), sum.TokensSummable)
 
 	// Saturation check across origins.
 	_, err = client.UsageGroupRollupDaily.Create().
@@ -282,9 +282,9 @@ func TestUsageGroupRollupStore_SumBothOriginsAndSaturation(t *testing.T) {
 		SetOrigin(store.UsageGroupRollupOriginIngest).SetTokensSummable(100).Save(ctx)
 	require.NoError(t, err)
 
-	satSum, err := cs.SumUsageGroupRollupTokens(ctx, gSat, "", d1, d2)
+	satSum, err := cs.SumUsageGroupRollupWindow(ctx, gSat, "", d1, d2)
 	require.NoError(t, err)
-	assert.Equal(t, int64(math.MaxInt64), satSum)
+	assert.Equal(t, int64(math.MaxInt64), satSum.TokensSummable)
 }
 
 func TestUsageGroupRollupStore_SweepUsageGroupRollupsDailyBatch(t *testing.T) {
@@ -404,16 +404,16 @@ func TestUsageGroupRollupStore_ConcurrentReversedBatches(t *testing.T) {
 
 	// Each of the 8 workers added 150 tokens to both gA and gB (4 in proj1, 4 in proj2).
 	for _, g := range []string{gA, gB} {
-		sumAll, err := cs.SumUsageGroupRollupTokens(ctx, g, "", dayStart, dayEnd)
+		sumAll, err := cs.SumUsageGroupRollupWindow(ctx, g, "", dayStart, dayEnd)
 		require.NoError(t, err)
-		assert.Equal(t, int64(8*150), sumAll)
+		assert.Equal(t, int64(8*150), sumAll.TokensSummable)
 
-		sumP1, err := cs.SumUsageGroupRollupTokens(ctx, g, proj1, dayStart, dayEnd)
+		sumP1, err := cs.SumUsageGroupRollupWindow(ctx, g, proj1, dayStart, dayEnd)
 		require.NoError(t, err)
-		assert.Equal(t, int64(4*150), sumP1)
+		assert.Equal(t, int64(4*150), sumP1.TokensSummable)
 
-		sumP2, err := cs.SumUsageGroupRollupTokens(ctx, g, proj2, dayStart, dayEnd)
+		sumP2, err := cs.SumUsageGroupRollupWindow(ctx, g, proj2, dayStart, dayEnd)
 		require.NoError(t, err)
-		assert.Equal(t, int64(4*150), sumP2)
+		assert.Equal(t, int64(4*150), sumP2.TokensSummable)
 	}
 }

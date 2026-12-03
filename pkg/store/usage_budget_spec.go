@@ -14,6 +14,12 @@
 
 package store
 
+import (
+	"math"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+)
+
 // UsageBudgetWindowKind identifies the UTC window duration for a usage budget limit.
 type UsageBudgetWindowKind string
 
@@ -282,23 +288,48 @@ func UsageBudgetLimitUnit(name string) string {
 	return ""
 }
 
-// BudgetChargeNanosFromEvent returns the nano-USD amount charged to USD budgets
-// for a single UsageEvent. When BudgetChargeNanos was explicitly computed by
-// the Hub's budgetChargeNanos choke point, that value is used; otherwise it
-// falls back to the stored per-event CostUSDNanos when CostSource is priced.
-// Anomalous events never charge budgets (0).
-func BudgetChargeNanosFromEvent(ev *UsageEvent) int64 {
-	if ev == nil || ev.Anomalous {
-		return 0
+// UsageEventCountsAsUnpriced is the single Go rule determining whether an
+// unpriced usage event must increment cost_unpriced_events (and surface
+// partial coverage on USD budgets and null estimates on usage rollups).
+//
+// An unpriced event counts when it has any summable tokens (including overflow),
+// any non-zero call count, any negative token count, inconsistent cache-write
+// breakdown (cache_write_1h > cache_write), malformed token status or fields,
+// or pricing-classifier malformation.
+func UsageEventCountsAsUnpriced(ev *UsageEvent) bool {
+	if ev == nil {
+		return false
 	}
-	if ev.BudgetChargeNanos != nil {
-		if *ev.BudgetChargeNanos > 0 {
-			return *ev.BudgetChargeNanos
+	if ev.Calls != 0 || ev.CostPricingMalformed {
+		return true
+	}
+	var sum int64
+	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite} {
+		if p == nil {
+			continue
 		}
-		return 0
+		v := *p
+		if v < 0 {
+			return true
+		}
+		if v > 0 {
+			if sum > math.MaxInt64-v {
+				return true
+			}
+			sum += v
+		}
 	}
-	if ev.CostSource != nil && *ev.CostSource != "" && *ev.CostSource != "unpriced" && ev.CostUSDNanos != nil && *ev.CostUSDNanos > 0 {
-		return *ev.CostUSDNanos
+	if sum > 0 {
+		return true
 	}
-	return 0
+	if ev.CacheWrite1h != nil && *ev.CacheWrite1h < 0 {
+		return true
+	}
+	if ev.CacheWrite != nil && ev.CacheWrite1h != nil && *ev.CacheWrite1h > *ev.CacheWrite {
+		return true
+	}
+	if ev.TokenStatus == telemetrycontract.TokenStatusMalformed || len(ev.MalformedFields) > 0 {
+		return true
+	}
+	return false
 }

@@ -63,9 +63,20 @@ func utcMonthStart(ts time.Time) time.Time {
 
 func sqlBigIntSumExpr(dialectName, innerExpr string) string {
 	if dialectName == dialect.Postgres {
-		return fmt.Sprintf("CAST(COALESCE(SUM(%s), 0) AS BIGINT)", innerExpr)
+		return fmt.Sprintf("CAST(LEAST(COALESCE(SUM(%s), 0), 9223372036854775807) AS BIGINT)", innerExpr)
 	}
-	return fmt.Sprintf("COALESCE(SUM(%s), 0)", innerExpr)
+	// SQLite's SUM() raises "integer overflow" if the 64-bit integer sum
+	// exceeds MaxInt64 (9223372036854775807). Splitting non-negative terms by
+	// 1e9 preserves exact int64 precision up to MaxInt64 and saturates cleanly
+	// without throwing.
+	hi := fmt.Sprintf("COALESCE(SUM((%s) / 1000000000), 0)", innerExpr)
+	lo := fmt.Sprintf("COALESCE(SUM((%s) %% 1000000000), 0)", innerExpr)
+	totHi := fmt.Sprintf("((%s) + (%s) / 1000000000)", hi, lo)
+	rem := fmt.Sprintf("((%s) %% 1000000000)", lo)
+	return fmt.Sprintf(
+		"CASE WHEN %s > 9223372036 OR (%s = 9223372036 AND %s > 854775807) THEN 9223372036854775807 ELSE %s * 1000000000 + %s END",
+		totHi, totHi, rem, totHi, rem,
+	)
 }
 
 // acquireGroupEpisodeAdvisoryLock takes a two-key per-group transaction-scoped
@@ -159,10 +170,10 @@ func computeUnchargedGroupEpisodeRollupSeedWithDriver(
 	sumCW := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 ELSE COALESCE(cache_write, 0) END")
 	sumCalls := sqlBigIntSumExpr(dialectName, "COALESCE(calls, 0)")
 	cntEvents := "COUNT(*)"
-	sumCostNanos := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN cost_source IS NOT NULL AND cost_source <> '' AND cost_source <> 'unpriced' AND COALESCE(cost_usd_nanos, 0) > 0 THEN COALESCE(cost_usd_nanos, 0) ELSE 0 END")
-	sumCostUnpricedEv := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source = 'unpriced' AND (COALESCE(calls, 0) <> 0 OR COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) > 0 OR token_status = 'malformed' OR cost_unpriced_reason IN ('cost_overflow', 'unmeasured_tokens', 'negative_calls', 'negative_tokens', 'token_count_overflow', 'inconsistent_cache_write')) THEN 1 ELSE 0 END")
-	sumCostUnpricedTok := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source = 'unpriced' AND NOT anomalous AND (COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)) > 0 THEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) ELSE 0 END")
-	sumCostMeteredEv := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source IS NOT NULL AND cost_source <> '' THEN 1 ELSE 0 END")
+	sumCostNanos := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced IS NOT NULL AND budget_charge_nanos > 0 THEN budget_charge_nanos ELSE 0 END")
+	sumCostUnpricedEv := sqlBigIntSumExpr(dialectName, "CASE WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced THEN 1 ELSE 0 END")
+	sumCostUnpricedTok := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced THEN CASE WHEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) > 0 THEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) ELSE 0 END ELSE 0 END")
+	sumCostMeteredEv := sqlBigIntSumExpr(dialectName, "CASE WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced IS NOT NULL THEN 1 ELSE 0 END")
 
 	membersJSON, err := json.Marshal(memberUserIDs)
 	if err != nil {
@@ -786,10 +797,10 @@ func (s *UsageLedgerStore) QueryGroupMemberUsageBreakdown(
 
 	sumTok := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 ELSE COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) END")
 	sumCalls := sqlBigIntSumExpr(dialectName, "COALESCE(calls, 0)")
-	sumCostNanos := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN cost_source IS NOT NULL AND cost_source <> '' AND cost_source <> 'unpriced' AND COALESCE(cost_usd_nanos, 0) > 0 THEN COALESCE(cost_usd_nanos, 0) ELSE 0 END")
-	sumCostUnpricedEv := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source = 'unpriced' AND (COALESCE(calls, 0) <> 0 OR COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) > 0 OR token_status = 'malformed' OR cost_unpriced_reason IN ('cost_overflow', 'unmeasured_tokens', 'negative_calls', 'negative_tokens', 'token_count_overflow', 'inconsistent_cache_write')) THEN 1 ELSE 0 END")
-	sumCostUnpricedTok := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source = 'unpriced' AND NOT anomalous AND (COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)) > 0 THEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) ELSE 0 END")
-	sumCostMeteredEv := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source IS NOT NULL AND cost_source <> '' THEN 1 ELSE 0 END")
+	sumCostNanos := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced IS NOT NULL AND budget_charge_nanos > 0 THEN budget_charge_nanos ELSE 0 END")
+	sumCostUnpricedEv := sqlBigIntSumExpr(dialectName, "CASE WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced THEN 1 ELSE 0 END")
+	sumCostUnpricedTok := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced THEN CASE WHEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) > 0 THEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) ELSE 0 END ELSE 0 END")
+	sumCostMeteredEv := sqlBigIntSumExpr(dialectName, "CASE WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced IS NOT NULL THEN 1 ELSE 0 END")
 
 	var whereParts []string
 	args := make([]any, 0, 16)

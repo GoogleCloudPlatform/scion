@@ -331,10 +331,13 @@ type UsageEvent struct {
 	// matching reason strings in the store.
 	CostPricingMalformed bool `json:"-"`
 
-	// BudgetChargeNanos carries the nano-USD amount computed by the Hub's
-	// single budgetChargeNanos(classification) choke point into daily budget
-	// counter increments without persisting a separate column.
-	BudgetChargeNanos *int64 `json:"-"`
+	// BudgetChargeNanos and CostCountsUnpriced are persisted on usage_events at
+	// ingest from the Hub's single budgetChargeNanos and cost-unpriced
+	// classification functions (Tokenomics P9.2b). Both are nil on events
+	// ingested while pricing is disabled or pre-migration, which budget
+	// counters, group seeders, and member breakdowns treat as unmetered.
+	BudgetChargeNanos  *int64 `json:"budgetChargeNanos,omitempty"`
+	CostCountsUnpriced *bool  `json:"costCountsUnpriced,omitempty"`
 }
 
 // UsageRollupDaily is one row in usage_rollups_daily. BillingUserID uses ""

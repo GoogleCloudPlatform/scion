@@ -152462,6 +152462,9 @@ type UsageEventMutation struct {
 	cost_unpriced_reason    *string
 	pricing_revision        *int64
 	addpricing_revision     *int64
+	budget_charge_nanos     *int64
+	addbudget_charge_nanos  *int64
+	cost_counts_unpriced    *bool
 	clearedFields           map[string]struct{}
 	run_attribution         *string
 	clearedrun_attribution  bool
@@ -154804,6 +154807,125 @@ func (m *UsageEventMutation) ResetPricingRevision() {
 	delete(m.clearedFields, usageevent.FieldPricingRevision)
 }
 
+// SetBudgetChargeNanos sets the "budget_charge_nanos" field.
+func (m *UsageEventMutation) SetBudgetChargeNanos(i int64) {
+	m.budget_charge_nanos = &i
+	m.addbudget_charge_nanos = nil
+}
+
+// BudgetChargeNanos returns the value of the "budget_charge_nanos" field in the mutation.
+func (m *UsageEventMutation) BudgetChargeNanos() (r int64, exists bool) {
+	v := m.budget_charge_nanos
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBudgetChargeNanos returns the old "budget_charge_nanos" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldBudgetChargeNanos(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBudgetChargeNanos is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBudgetChargeNanos requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBudgetChargeNanos: %w", err)
+	}
+	return oldValue.BudgetChargeNanos, nil
+}
+
+// AddBudgetChargeNanos adds i to the "budget_charge_nanos" field.
+func (m *UsageEventMutation) AddBudgetChargeNanos(i int64) {
+	if m.addbudget_charge_nanos != nil {
+		*m.addbudget_charge_nanos += i
+	} else {
+		m.addbudget_charge_nanos = &i
+	}
+}
+
+// AddedBudgetChargeNanos returns the value that was added to the "budget_charge_nanos" field in this mutation.
+func (m *UsageEventMutation) AddedBudgetChargeNanos() (r int64, exists bool) {
+	v := m.addbudget_charge_nanos
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearBudgetChargeNanos clears the value of the "budget_charge_nanos" field.
+func (m *UsageEventMutation) ClearBudgetChargeNanos() {
+	m.budget_charge_nanos = nil
+	m.addbudget_charge_nanos = nil
+	m.clearedFields[usageevent.FieldBudgetChargeNanos] = struct{}{}
+}
+
+// BudgetChargeNanosCleared returns if the "budget_charge_nanos" field was cleared in this mutation.
+func (m *UsageEventMutation) BudgetChargeNanosCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldBudgetChargeNanos]
+	return ok
+}
+
+// ResetBudgetChargeNanos resets all changes to the "budget_charge_nanos" field.
+func (m *UsageEventMutation) ResetBudgetChargeNanos() {
+	m.budget_charge_nanos = nil
+	m.addbudget_charge_nanos = nil
+	delete(m.clearedFields, usageevent.FieldBudgetChargeNanos)
+}
+
+// SetCostCountsUnpriced sets the "cost_counts_unpriced" field.
+func (m *UsageEventMutation) SetCostCountsUnpriced(b bool) {
+	m.cost_counts_unpriced = &b
+}
+
+// CostCountsUnpriced returns the value of the "cost_counts_unpriced" field in the mutation.
+func (m *UsageEventMutation) CostCountsUnpriced() (r bool, exists bool) {
+	v := m.cost_counts_unpriced
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostCountsUnpriced returns the old "cost_counts_unpriced" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldCostCountsUnpriced(ctx context.Context) (v *bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostCountsUnpriced is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostCountsUnpriced requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostCountsUnpriced: %w", err)
+	}
+	return oldValue.CostCountsUnpriced, nil
+}
+
+// ClearCostCountsUnpriced clears the value of the "cost_counts_unpriced" field.
+func (m *UsageEventMutation) ClearCostCountsUnpriced() {
+	m.cost_counts_unpriced = nil
+	m.clearedFields[usageevent.FieldCostCountsUnpriced] = struct{}{}
+}
+
+// CostCountsUnpricedCleared returns if the "cost_counts_unpriced" field was cleared in this mutation.
+func (m *UsageEventMutation) CostCountsUnpricedCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldCostCountsUnpriced]
+	return ok
+}
+
+// ResetCostCountsUnpriced resets all changes to the "cost_counts_unpriced" field.
+func (m *UsageEventMutation) ResetCostCountsUnpriced() {
+	m.cost_counts_unpriced = nil
+	delete(m.clearedFields, usageevent.FieldCostCountsUnpriced)
+}
+
 // SetRunAttributionID sets the "run_attribution" edge to the RunAttribution entity by id.
 func (m *UsageEventMutation) SetRunAttributionID(id string) {
 	m.run_attribution = &id
@@ -154878,7 +155000,7 @@ func (m *UsageEventMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageEventMutation) Fields() []string {
-	fields := make([]string, 0, 44)
+	fields := make([]string, 0, 46)
 	if m.hub_id != nil {
 		fields = append(fields, usageevent.FieldHubID)
 	}
@@ -155011,6 +155133,12 @@ func (m *UsageEventMutation) Fields() []string {
 	if m.pricing_revision != nil {
 		fields = append(fields, usageevent.FieldPricingRevision)
 	}
+	if m.budget_charge_nanos != nil {
+		fields = append(fields, usageevent.FieldBudgetChargeNanos)
+	}
+	if m.cost_counts_unpriced != nil {
+		fields = append(fields, usageevent.FieldCostCountsUnpriced)
+	}
 	return fields
 }
 
@@ -155107,6 +155235,10 @@ func (m *UsageEventMutation) Field(name string) (ent.Value, bool) {
 		return m.CostUnpricedReason()
 	case usageevent.FieldPricingRevision:
 		return m.PricingRevision()
+	case usageevent.FieldBudgetChargeNanos:
+		return m.BudgetChargeNanos()
+	case usageevent.FieldCostCountsUnpriced:
+		return m.CostCountsUnpriced()
 	}
 	return nil, false
 }
@@ -155204,6 +155336,10 @@ func (m *UsageEventMutation) OldField(ctx context.Context, name string) (ent.Val
 		return m.OldCostUnpricedReason(ctx)
 	case usageevent.FieldPricingRevision:
 		return m.OldPricingRevision(ctx)
+	case usageevent.FieldBudgetChargeNanos:
+		return m.OldBudgetChargeNanos(ctx)
+	case usageevent.FieldCostCountsUnpriced:
+		return m.OldCostCountsUnpriced(ctx)
 	}
 	return nil, fmt.Errorf("unknown UsageEvent field %s", name)
 }
@@ -155521,6 +155657,20 @@ func (m *UsageEventMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetPricingRevision(v)
 		return nil
+	case usageevent.FieldBudgetChargeNanos:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBudgetChargeNanos(v)
+		return nil
+	case usageevent.FieldCostCountsUnpriced:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostCountsUnpriced(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent field %s", name)
 }
@@ -155565,6 +155715,9 @@ func (m *UsageEventMutation) AddedFields() []string {
 	if m.addpricing_revision != nil {
 		fields = append(fields, usageevent.FieldPricingRevision)
 	}
+	if m.addbudget_charge_nanos != nil {
+		fields = append(fields, usageevent.FieldBudgetChargeNanos)
+	}
 	return fields
 }
 
@@ -155597,6 +155750,8 @@ func (m *UsageEventMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedCostUsdNanos()
 	case usageevent.FieldPricingRevision:
 		return m.AddedPricingRevision()
+	case usageevent.FieldBudgetChargeNanos:
+		return m.AddedBudgetChargeNanos()
 	}
 	return nil, false
 }
@@ -155690,6 +155845,13 @@ func (m *UsageEventMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddPricingRevision(v)
 		return nil
+	case usageevent.FieldBudgetChargeNanos:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBudgetChargeNanos(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent numeric field %s", name)
 }
@@ -155781,6 +155943,12 @@ func (m *UsageEventMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(usageevent.FieldPricingRevision) {
 		fields = append(fields, usageevent.FieldPricingRevision)
+	}
+	if m.FieldCleared(usageevent.FieldBudgetChargeNanos) {
+		fields = append(fields, usageevent.FieldBudgetChargeNanos)
+	}
+	if m.FieldCleared(usageevent.FieldCostCountsUnpriced) {
+		fields = append(fields, usageevent.FieldCostCountsUnpriced)
 	}
 	return fields
 }
@@ -155879,6 +156047,12 @@ func (m *UsageEventMutation) ClearField(name string) error {
 		return nil
 	case usageevent.FieldPricingRevision:
 		m.ClearPricingRevision()
+		return nil
+	case usageevent.FieldBudgetChargeNanos:
+		m.ClearBudgetChargeNanos()
+		return nil
+	case usageevent.FieldCostCountsUnpriced:
+		m.ClearCostCountsUnpriced()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent nullable field %s", name)
@@ -156019,6 +156193,12 @@ func (m *UsageEventMutation) ResetField(name string) error {
 		return nil
 	case usageevent.FieldPricingRevision:
 		m.ResetPricingRevision()
+		return nil
+	case usageevent.FieldBudgetChargeNanos:
+		m.ResetBudgetChargeNanos()
+		return nil
+	case usageevent.FieldCostCountsUnpriced:
+		m.ResetCostCountsUnpriced()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent field %s", name)

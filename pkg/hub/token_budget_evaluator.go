@@ -908,7 +908,11 @@ func (e *TokenBudgetEvaluator) IsScopeExhaustedForAction(
 				TokenAction:    action,
 			}, nil
 		}
-		if !out.HasUnpricedCostBudget && spec.counterColumn == store.UsageBudgetCounterCost && sum.HasUnpricedOrUnmeteredCost() {
+		// Deny under usage.unmeasured_policy = deny fires only on unpriced
+		// metered events (cost_unpriced_events > 0). Unmetered usage
+		// (pre-migration rows or events ingested before pricing was enabled)
+		// surfaces partial coverage in read APIs without refusing launches.
+		if !out.HasUnpricedCostBudget && spec.counterColumn == store.UsageBudgetCounterCost && sum.CostUnpricedEvents > 0 {
 			out.HasUnpricedCostBudget = true
 			out.UnpricedLimitName = spec.limitName
 			out.UnpricedScopeKind = spec.scopeKind

@@ -820,8 +820,10 @@ type eventCostClassification struct {
 // charged to USD budgets for one classified usage event (Tokenomics P9.2b).
 //
 // Default policy: charge the stored per-event CostUSDNanos resolved under the
-// 4-tier pricing precedence. Keeping this in one function allows switching
-// cleanly if the reported-cost policy changes (e.g. max(reported, catalog)).
+// 4-tier pricing precedence. Keeping this in one function — and persisting its
+// output on usage_events.budget_charge_nanos — allows switching cleanly if the
+// reported-cost policy changes (e.g. max(reported, catalog)) so ingest
+// counters, group seeder backfill, and member breakdowns all follow.
 func budgetChargeNanos(c eventCostClassification) int64 {
 	if c.CostSource == "" || c.CostSource == string(pricing.CostSourceUnpriced) || c.CostUSDNanos == nil || *c.CostUSDNanos <= 0 {
 		return 0
@@ -829,9 +831,21 @@ func budgetChargeNanos(c eventCostClassification) int64 {
 	return *c.CostUSDNanos
 }
 
+// budgetCostCountsAsUnpriced is the single choke point determining whether a
+// classified usage event increments unpriced budget coverage counters. Its
+// result is persisted on usage_events.cost_counts_unpriced so ingest counters,
+// group seeder backfill, and member breakdowns sum the persisted column only.
+func budgetCostCountsAsUnpriced(ev *store.UsageEvent, c eventCostClassification) bool {
+	if c.CostSource != string(pricing.CostSourceUnpriced) {
+		return false
+	}
+	return store.UsageEventCountsAsUnpriced(ev)
+}
+
 // priceUsageBatch resolves the Hub's pricing provider once for the entire
 // ingest batch and classifies each validated event through classifyEventCost.
-// When provider is nil, events are left unmetered (nil CostSource).
+// When provider is nil, events are left unmetered (nil CostSource,
+// BudgetChargeNanos, and CostCountsUnpriced).
 // When the provider has never loaded a resolver (ErrPricingUnavailable),
 // PricingRevision is left nil so it is not mistaken for revision 0.
 func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, events []*store.UsageEvent) {
@@ -861,7 +875,12 @@ func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, 
 		ev.PricingRevision = copyUsageInt64Ptr(revPtr)
 		ev.CostPricingMalformed = c.Malformed
 		charge := budgetChargeNanos(c)
+		if ev.Anomalous {
+			charge = 0
+		}
 		ev.BudgetChargeNanos = &charge
+		unpriced := budgetCostCountsAsUnpriced(ev, c)
+		ev.CostCountsUnpriced = &unpriced
 	}
 }
 

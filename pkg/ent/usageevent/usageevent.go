@@ -103,6 +103,10 @@ const (
 	FieldCostUnpricedReason = "cost_unpriced_reason"
 	// FieldPricingRevision holds the string denoting the pricing_revision field in the database.
 	FieldPricingRevision = "pricing_revision"
+	// FieldBudgetChargeNanos holds the string denoting the budget_charge_nanos field in the database.
+	FieldBudgetChargeNanos = "budget_charge_nanos"
+	// FieldCostCountsUnpriced holds the string denoting the cost_counts_unpriced field in the database.
+	FieldCostCountsUnpriced = "cost_counts_unpriced"
 	// EdgeRunAttribution holds the string denoting the run_attribution edge name in mutations.
 	EdgeRunAttribution = "run_attribution"
 	// RunAttributionFieldID holds the string denoting the ID field of the RunAttribution.
@@ -165,6 +169,8 @@ var Columns = []string{
 	FieldCostSource,
 	FieldCostUnpricedReason,
 	FieldPricingRevision,
+	FieldBudgetChargeNanos,
+	FieldCostCountsUnpriced,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -436,6 +442,16 @@ func ByCostUnpricedReason(opts ...sql.OrderTermOption) OrderOption {
 // ByPricingRevision orders the results by the pricing_revision field.
 func ByPricingRevision(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPricingRevision, opts...).ToFunc()
+}
+
+// ByBudgetChargeNanos orders the results by the budget_charge_nanos field.
+func ByBudgetChargeNanos(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBudgetChargeNanos, opts...).ToFunc()
+}
+
+// ByCostCountsUnpriced orders the results by the cost_counts_unpriced field.
+func ByCostCountsUnpriced(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostCountsUnpriced, opts...).ToFunc()
 }
 
 // ByRunAttributionField orders the results by run_attribution field.

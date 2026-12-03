@@ -1303,25 +1303,11 @@ type budgetCountingStore struct {
 	getStateCalls  atomic.Int64
 }
 
-func (c *budgetCountingStore) SumUsageScopeCounterTokens(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error) {
-	if c.fault.Active() {
-		c.sumCalls.Add(1)
-	}
-	return c.Store.SumUsageScopeCounterTokens(ctx, scopeKind, counterScopeID, fromDayUTC, toDayUTC)
-}
-
 func (c *budgetCountingStore) SumUsageScopeCounterWindow(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (store.UsageBudgetCounterSum, error) {
 	if c.fault.Active() {
 		c.sumCalls.Add(1)
 	}
 	return c.Store.SumUsageScopeCounterWindow(ctx, scopeKind, counterScopeID, fromDayUTC, toDayUTC)
-}
-
-func (c *budgetCountingStore) SumUsageScopeCounterTokensByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]int64, error) {
-	if c.fault.Active() {
-		c.prefixSumCalls.Add(1)
-	}
-	return c.Store.SumUsageScopeCounterTokensByPrefix(ctx, scopeKind, scopeIDPrefix, fromDayUTC, toDayUTC)
 }
 
 func (c *budgetCountingStore) SumUsageScopeCounterWindowByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]store.UsageBudgetCounterSum, error) {

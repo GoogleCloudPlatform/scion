@@ -206,9 +206,9 @@ func TestPooledGroupSeeder_MidMonthD6AndIdempotency(t *testing.T) {
 	}))
 
 	// Total = pre-activation seed (300+200=500) + concurrent ingest (200) = 700 (warn).
-	total, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthEnd)
+	total, err := st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", monthStart, monthEnd)
 	require.NoError(t, err)
-	assert.Equal(t, int64(700), total)
+	assert.Equal(t, int64(700), total.TokensSummable)
 
 	stRow, err := st.GetUsageBudgetState(ctx, store.UsageBudgetStateKey{
 		LimitDefinitionID: monthDef.ID,
@@ -269,13 +269,13 @@ func TestPooledGroupSeeder_MidMonthD6AndIdempotency(t *testing.T) {
 	assert.Equal(t, 0, enq)
 
 	// Month AND day windows BOTH read the exact same 700 tokens (A's 300 preserved, C's 400 excluded).
-	totalMonth, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthEnd)
+	totalMonth, err := st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", monthStart, monthEnd)
 	require.NoError(t, err)
-	assert.Equal(t, int64(700), totalMonth, "month total must remain 700 (never refund leaver A)")
+	assert.Equal(t, int64(700), totalMonth.TokensSummable, "month total must remain 700 (never refund leaver A)")
 
-	totalDay, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", dayStart, dayEnd)
+	totalDay, err := st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", dayStart, dayEnd)
 	require.NoError(t, err)
-	assert.Equal(t, int64(700), totalDay, "day limit must read the same episode seed+ingest rows (700)")
+	assert.Equal(t, int64(700), totalDay.TokensSummable, "day limit must read the same episode seed+ingest rows (700)")
 
 	// 7. Deactivate -> gap spend -> reactivate (Episode 2):
 	//    Deleting only the month binding keeps episode 1 OPEN because dayBind is still active.
@@ -331,9 +331,9 @@ func TestPooledGroupSeeder_MidMonthD6AndIdempotency(t *testing.T) {
 	assert.Equal(t, 2, drainGroupSeedQueueAt(t, ctx, st, seeder, tAct2.Add(2*time.Minute)))
 
 	// Total = ep1 (700) + ep2 gap (150) = 850 (C's pre-ep1 400 is STILL excluded; ep1's rows untouched).
-	totalFinal, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthEnd)
+	totalFinal, err := st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", monthStart, monthEnd)
 	require.NoError(t, err)
-	assert.Equal(t, int64(850), totalFinal, "episode 2 must add only the gap spend (150) on top of episode 1 (700)")
+	assert.Equal(t, int64(850), totalFinal.TokensSummable, "episode 2 must add only the gap spend (150) on top of episode 1 (700)")
 }
 
 func TestPooledGroupSeeder_ReconcileStep2AndProjectScopeE2E(t *testing.T) {
@@ -430,9 +430,9 @@ func TestPooledGroupSeeder_ReconcileStep2AndProjectScopeE2E(t *testing.T) {
 	assert.Equal(t, int64(300), resp.Budgets[0].Members[0].TokensSummable)
 
 	monthStart, monthEnd = utcMonthWindow(now)
-	sysSum, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthEnd)
+	sysSum, err := st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", monthStart, monthEnd)
 	require.NoError(t, err)
-	assert.Equal(t, int64(550), sysSum, "episode seed mirrors ingest by writing both system (550) and project (300/250) rows")
+	assert.Equal(t, int64(550), sysSum.TokensSummable, "episode seed mirrors ingest by writing both system (550) and project (300/250) rows")
 }
 
 func TestPooledGroupSeeder_MultiReplicaConcurrency(t *testing.T) {
@@ -510,13 +510,13 @@ func TestPooledGroupSeeder_MultiReplicaConcurrency(t *testing.T) {
 	assert.True(t, got2.Finalized)
 	assert.Equal(t, []string{u2.ID}, got2.FrozenMemberIDs)
 
-	sum1, err := st.SumUsageGroupRollupTokens(ctx, g1.ID, "", monthStart, monthEnd)
+	sum1, err := st.SumUsageGroupRollupWindow(ctx, g1.ID, "", monthStart, monthEnd)
 	require.NoError(t, err)
-	assert.Equal(t, int64(400), sum1)
+	assert.Equal(t, int64(400), sum1.TokensSummable)
 
-	sum2, err := st.SumUsageGroupRollupTokens(ctx, g2.ID, "", monthStart, monthEnd)
+	sum2, err := st.SumUsageGroupRollupWindow(ctx, g2.ID, "", monthStart, monthEnd)
 	require.NoError(t, err)
-	assert.Equal(t, int64(600), sum2)
+	assert.Equal(t, int64(600), sum2.TokensSummable)
 }
 
 func TestPooledGroupSeeder_ExperimentOffNoWrites(t *testing.T) {
@@ -907,9 +907,9 @@ func TestPooledGroupSeeder_ReconcileMissingSeedsPriorMonthBinding(t *testing.T) 
 
 	// Drain the enqueued final pass at ep.CutoffAt and verify mid-month spend was seeded.
 	assert.Equal(t, 1, drainGroupSeedQueueAt(t, ctx, st, seeder, ep.CutoffAt))
-	total, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthEnd)
+	total, err := st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", monthStart, monthEnd)
 	require.NoError(t, err)
-	assert.Equal(t, int64(300), total, "recovered episode must seed uncharged spend from earlier in the month")
+	assert.Equal(t, int64(300), total.TokensSummable, "recovered episode must seed uncharged spend from earlier in the month")
 
 	// Second reconcile must be a no-op once the episode is open and finalized.
 	enq2, err := seeder.ReconcileMissingSeeds(ctx)
