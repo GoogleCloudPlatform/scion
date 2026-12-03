@@ -22,6 +22,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
+import { navigateTo } from '../../client/navigation.js';
 import { triggersEnabled } from '../../utils/feature-flags.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
@@ -121,6 +122,27 @@ export class ScionTriggerEventList extends LitElement {
 
       .clickable-row {
         cursor: pointer;
+      }
+
+      .matches-fires-cell {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+      }
+
+      .fires-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0.125rem 0.25rem;
+        border-radius: var(--scion-radius);
+        color: var(--scion-primary);
+        text-decoration: none;
+        line-height: 1;
+      }
+
+      .fires-link:hover {
+        background: var(--scion-bg-subtle);
       }
 
       .load-more {
@@ -372,6 +394,28 @@ export class ScionTriggerEventList extends LitElement {
     }
   }
 
+  private eventFiresHref(eventId: string): string {
+    return `/projects/${encodeURIComponent(this.projectId)}/triggers?tab=history&eventId=${encodeURIComponent(eventId)}`;
+  }
+
+  private handleViewFiresClick(e: MouseEvent, eventId: string): void {
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    const custom = new CustomEvent<{ eventId: string }>('view-event-fires', {
+      detail: { eventId },
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    this.dispatchEvent(custom);
+    if (!custom.defaultPrevented) {
+      navigateTo(this.eventFiresHref(eventId));
+    }
+  }
+
   private collectExtraColumns(): EventColumnDef[] {
     const seen = new Set<string>();
     const cols: EventColumnDef[] = [];
@@ -569,7 +613,26 @@ export class ScionTriggerEventList extends LitElement {
                               >${ev.status}</sl-badge
                             >
                           </td>
-                          <td>${ev.matchCount} / ${ev.fireCount}</td>
+                          <td>
+                            <span class="matches-fires-cell">
+                              <span>${ev.matchCount} / ${ev.fireCount}</span>
+                              ${ev.matchCount > 0 || ev.fireCount > 0
+                                ? html`
+                                    <a
+                                      class="fires-link"
+                                      href=${this.eventFiresHref(ev.id)}
+                                      title="View fires in History"
+                                      aria-label="View fires for event ${ev.id}"
+                                      data-view-event-fires=${ev.id}
+                                      @click=${(e: MouseEvent) =>
+                                        this.handleViewFiresClick(e, ev.id)}
+                                    >
+                                      <sl-icon name="clock-history" aria-hidden="true"></sl-icon>
+                                    </a>
+                                  `
+                                : nothing}
+                            </span>
+                          </td>
                           ${extraCols.map((col) => {
                             const text = renderEventColumnCell(col, ev);
                             return html`<td data-ext-col-cell=${col.id}>${text}</td>`;

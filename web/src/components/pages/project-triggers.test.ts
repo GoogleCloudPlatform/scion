@@ -575,4 +575,195 @@ describe('scion-page-project-triggers', () => {
       expect(el.shadowRoot?.querySelector('[data-source-entry-points-list]')).toBeNull();
     });
   });
+
+  it('navigates from an event row history icon to the History tab filtered by eventId and clears the URL param on chip removal', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=events');
+
+    const ev1 = {
+      id: 'ev-1',
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: 'webhook:ep-1',
+      dedupKey: 'd-1',
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 10,
+      status: 'processed',
+      matchCount: 1,
+      fireCount: 1,
+      createdAt: '2026-11-20T10:00:00Z',
+    };
+    const fire1 = {
+      id: 'fire-1',
+      triggerId: 'tr-1',
+      eventId: 'ev-1',
+      projectId: 'proj-1',
+      status: 'fired',
+      startedAt: '2026-11-20T10:00:01Z',
+    };
+    const fire2 = {
+      id: 'fire-2',
+      triggerId: 'tr-1',
+      eventId: 'ev-2',
+      projectId: 'proj-1',
+      status: 'fired',
+      startedAt: '2026-11-20T09:00:00Z',
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [ev1], totalCount: 1 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          const parsed = new URL(url, 'http://localhost');
+          const eventId = parsed.searchParams.get('eventId');
+          const fires = eventId === 'ev-1' ? [fire1] : [fire1, fire2];
+          return Promise.resolve(jsonResponse({ fires, totalCount: fires.length }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const eventList = el.shadowRoot?.querySelector('scion-trigger-event-list');
+      expect(eventList?.shadowRoot?.querySelector('[data-view-event-fires="ev-1"]')).toBeTruthy();
+    });
+
+    const eventList = el.shadowRoot?.querySelector('scion-trigger-event-list');
+    const firesLink = eventList?.shadowRoot?.querySelector(
+      '[data-view-event-fires="ev-1"]'
+    ) as HTMLAnchorElement | null;
+    expect(firesLink).toBeTruthy();
+    firesLink?.click();
+
+    await vi.waitFor(() => {
+      const fireList = el.shadowRoot?.querySelector('scion-trigger-fire-list');
+      expect(fireList?.shadowRoot?.querySelector('[data-filter-event-chip="ev-1"]')).toBeTruthy();
+      expect(fireList?.shadowRoot?.querySelectorAll('[data-fire-row]')).toHaveLength(1);
+    });
+
+    expect(window.location.pathname).toBe('/projects/proj-1/triggers');
+    const afterClickParams = new URLSearchParams(window.location.search);
+    expect(afterClickParams.get('tab')).toBe('history');
+    expect(afterClickParams.get('eventId')).toBe('ev-1');
+    expect(
+      el.shadowRoot?.querySelector('sl-tab-panel[name="history"]')?.hasAttribute('active')
+    ).toBe(true);
+
+    // Removing the chip drops eventId from the URL and restores the full list
+    const fireList = el.shadowRoot?.querySelector('scion-trigger-fire-list');
+    const chip = fireList?.shadowRoot?.querySelector('[data-filter-event-chip="ev-1"]');
+    expect(chip).toBeTruthy();
+    chip?.dispatchEvent(new CustomEvent('sl-remove', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(fireList?.shadowRoot?.querySelectorAll('[data-fire-row]')).toHaveLength(2);
+    });
+
+    expect(fireList?.shadowRoot?.querySelector('[data-filter-event-chip]')).toBeNull();
+    const afterClearParams = new URLSearchParams(window.location.search);
+    expect(afterClearParams.get('tab')).toBe('history');
+    expect(afterClearParams.get('eventId')).toBeNull();
+  });
+
+  it('deep-links and reloads /projects/:id/triggers?tab=history&eventId=<id> with the active event filter', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=history&eventId=ev-deep');
+
+    const fireUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          fireUrls.push(url);
+          const parsed = new URL(url, 'http://localhost');
+          const eventId = parsed.searchParams.get('eventId');
+          const fires =
+            eventId === 'ev-deep'
+              ? [
+                  {
+                    id: 'fire-deep',
+                    triggerId: 'tr-1',
+                    eventId: 'ev-deep',
+                    projectId: 'proj-1',
+                    status: 'fired',
+                    startedAt: '2026-11-20T10:00:00Z',
+                  },
+                ]
+              : [];
+          return Promise.resolve(jsonResponse({ fires, totalCount: fires.length }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const fireList = el.shadowRoot?.querySelector('scion-trigger-fire-list');
+      expect(
+        fireList?.shadowRoot?.querySelector('[data-filter-event-chip="ev-deep"]')
+      ).toBeTruthy();
+      expect(fireList?.shadowRoot?.querySelector('[data-fire-row="fire-deep"]')).toBeTruthy();
+    });
+
+    expect(
+      el.shadowRoot?.querySelector('sl-tab-panel[name="history"]')?.hasAttribute('active')
+    ).toBe(true);
+    expect(
+      fireUrls.every(
+        (u) => new URL(u, 'http://localhost').searchParams.get('eventId') === 'ev-deep'
+      )
+    ).toBe(true);
+
+    // Simulate reload by unmounting and remounting with the same URL
+    el.remove();
+    fireUrls.length = 0;
+    const reloaded = document.createElement(
+      'scion-page-project-triggers'
+    ) as ScionPageProjectTriggers;
+    document.body.appendChild(reloaded);
+
+    await vi.waitFor(() => {
+      const fireList = reloaded.shadowRoot?.querySelector('scion-trigger-fire-list');
+      expect(
+        fireList?.shadowRoot?.querySelector('[data-filter-event-chip="ev-deep"]')
+      ).toBeTruthy();
+      expect(fireList?.shadowRoot?.querySelector('[data-fire-row="fire-deep"]')).toBeTruthy();
+    });
+    expect(
+      fireUrls.every(
+        (u) => new URL(u, 'http://localhost').searchParams.get('eventId') === 'ev-deep'
+      )
+    ).toBe(true);
+  });
 });

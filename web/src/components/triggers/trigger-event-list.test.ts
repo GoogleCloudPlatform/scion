@@ -665,4 +665,104 @@ describe('scion-trigger-event-list', () => {
     );
     expect(values).toContain('custom-src');
   });
+
+  it('shows history icon link when matches/fires > 0, hides when 0, and dispatches view-event-fires without opening detail', async () => {
+    const baseEvent = {
+      projectId: 'proj-1',
+      source: { kind: 'webhook', id: 'ep-1' },
+      type: 'webhook.received',
+      subject: 'webhook:ep-1',
+      occurredAt: '2026-11-20T10:00:00Z',
+      receivedAt: '2026-11-20T10:00:00Z',
+      payloadBytes: 10,
+      status: 'processed',
+      createdAt: '2026-11-20T10:00:00Z',
+    };
+    const evZero = { ...baseEvent, id: 'ev-zero', dedupKey: 'd-0', matchCount: 0, fireCount: 0 };
+    const evMatchedNoFire = {
+      ...baseEvent,
+      id: 'ev-match-only',
+      dedupKey: 'd-1',
+      matchCount: 2,
+      fireCount: 0,
+    };
+    const evFired = {
+      ...baseEvent,
+      id: 'ev-fired',
+      dedupKey: 'd-2',
+      matchCount: 1,
+      fireCount: 1,
+    };
+
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        requestedUrls.push(url);
+        return Promise.resolve(
+          jsonResponse({ events: [evZero, evMatchedNoFire, evFired], totalCount: 3 })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-trigger-event-list') as ScionTriggerEventList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-event-row]')).toHaveLength(3);
+    });
+
+    // Hidden when Matches / Fires is 0 / 0
+    expect(el.shadowRoot?.querySelector('[data-view-event-fires="ev-zero"]')).toBeNull();
+
+    // Shown when matchCount > 0 (even if fireCount === 0, e.g. failed/waiting fires)
+    const matchOnlyLink = el.shadowRoot?.querySelector(
+      '[data-view-event-fires="ev-match-only"]'
+    ) as HTMLAnchorElement | null;
+    expect(matchOnlyLink).toBeTruthy();
+    expect(matchOnlyLink?.getAttribute('href')).toBe(
+      '/projects/proj-1/triggers?tab=history&eventId=ev-match-only'
+    );
+    expect(matchOnlyLink?.querySelector('sl-icon')?.getAttribute('name')).toBe('clock-history');
+
+    // Shown when fireCount > 0
+    const firedLink = el.shadowRoot?.querySelector(
+      '[data-view-event-fires="ev-fired"]'
+    ) as HTMLAnchorElement | null;
+    expect(firedLink).toBeTruthy();
+    expect(firedLink?.getAttribute('href')).toBe(
+      '/projects/proj-1/triggers?tab=history&eventId=ev-fired'
+    );
+
+    // Clicking dispatches view-event-fires and does NOT open the row's event detail dialog
+    const viewEvents: string[] = [];
+    const navClicks: string[] = [];
+    const onView = (e: Event) => {
+      e.preventDefault();
+      viewEvents.push((e as CustomEvent<{ eventId: string }>).detail.eventId);
+    };
+    const onNav = (e: Event) => {
+      navClicks.push((e as CustomEvent<{ path: string }>).detail.path);
+    };
+    el.addEventListener('view-event-fires', onView);
+    document.addEventListener('nav-click', onNav);
+    try {
+      firedLink?.click();
+      await el.updateComplete;
+      expect(viewEvents).toEqual(['ev-fired']);
+      expect(navClicks).toEqual([]);
+      expect(el.shadowRoot?.querySelector('[data-event-detail-dialog]')?.hasAttribute('open')).toBe(
+        false
+      );
+      expect(requestedUrls.some((u) => u.includes('/trigger-events/ev-fired'))).toBe(false);
+
+      // When no parent handles view-event-fires, falls back to navigateTo (nav-click)
+      el.removeEventListener('view-event-fires', onView);
+      matchOnlyLink?.click();
+      expect(navClicks).toEqual(['/projects/proj-1/triggers?tab=history&eventId=ev-match-only']);
+    } finally {
+      el.removeEventListener('view-event-fires', onView);
+      document.removeEventListener('nav-click', onNav);
+    }
+  });
 });
