@@ -227,3 +227,147 @@ func TestFireCore_BeforeDelivery_NonMessageActionLeaseLostHasNoSideEffect(t *tes
 	assert.Equal(t, int32(1), beforeDeliveryCalls.Load())
 	assert.Equal(t, int32(0), act.fireCalls.Load(), "LeaseLost must prevent action.Fire from executing")
 }
+
+// TestFireCore_MessageAction_BeforeDeliveryRouting pins R3: routing a
+// messageAction through the real core entry point (fireActionWithRawError)
+// honors messageAction.OwnsBeforeDelivery() so BeforeDelivery is NEVER invoked
+// before offline checks (offline -> 0 calls, Waiting), is invoked EXACTLY ONCE
+// on an online target (delivered, Fired), and aborts with content-free
+// LeaseLost and 0 side effects on CAS failure.
+func TestFireCore_MessageAction_BeforeDeliveryRouting(t *testing.T) {
+	t.Parallel()
+
+	newFixture := func(t *testing.T, phase string) (*mockScheduledEventStore, *Server, *countingBeforeDeliveryDispatcher, *store.Agent, hubfire.RecordedAuthority) {
+		t.Helper()
+		ctx := context.Background()
+		const projectID = "proj-core-msg-bd"
+		ms := newMockStore()
+		srv := newEventHandlerTestServer(ms)
+		disp := &countingBeforeDeliveryDispatcher{}
+		srv.SetDispatcher(disp)
+
+		userID := seedEventHandlerMessageUser(ms, projectID)
+		agent := &store.Agent{
+			ID:          "agent-core-" + phase,
+			Slug:        "worker-" + phase,
+			Name:        "worker-" + phase,
+			ProjectID:   projectID,
+			OwnerID:     userID,
+			Phase:       phase,
+			MessageMode: store.MessageModeProject,
+		}
+		require.NoError(t, ms.CreateAgent(ctx, agent))
+		evt := withSessionRevision(store.ScheduledEvent{ID: "fire-core-" + phase, ProjectID: projectID}, userID)
+		auth := hubfire.RecordedAuthority{
+			Attribution:    evt.InitiatorAttribution,
+			Ceiling:        evt.AuthorityCeiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   "trig-core-1",
+			FireID:         "fire-core-" + phase,
+		}
+		return ms, srv, disp, agent, auth
+	}
+
+	t.Run("offline target returns Waiting with 0 BeforeDelivery calls", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		ms, srv, disp, agent, auth := newFixture(t, "stopped")
+
+		var calls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID:  agent.ProjectID,
+			ActionType: store.TriggerActionMessage,
+			Payload:    `{"agentId":"` + agent.ID + `","message":"hello","offline":"queue"}`,
+			Authority:  auth,
+			Event: &hubfire.FireEvent{
+				ID:         "ev-core-off",
+				ProjectID:  agent.ProjectID,
+				SourceKind: store.TriggerSourceKindGitHub,
+				SourceID:   "github",
+				Type:       "push",
+			},
+			FireAt: time.Now().UTC(),
+			BeforeDelivery: func(_ context.Context) error {
+				calls.Add(1)
+				return nil
+			},
+		}
+
+		out, err := srv.fireActionWithRawError(ctx, req, &messageAction{srv: srv})
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusWaiting, out.Status)
+		assert.Equal(t, int32(0), calls.Load(), "core must not call BeforeDelivery before messageAction offline check")
+		assert.Equal(t, int32(0), disp.messageCalls.Load())
+		assert.Empty(t, ms.messages)
+	})
+
+	t.Run("online target invokes BeforeDelivery once and delivers", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		_, srv, disp, agent, auth := newFixture(t, "running")
+
+		var calls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID:  agent.ProjectID,
+			ActionType: store.TriggerActionMessage,
+			Payload:    `{"agentId":"` + agent.ID + `","message":"hello","offline":"queue"}`,
+			Authority:  auth,
+			Event: &hubfire.FireEvent{
+				ID:         "ev-core-on",
+				ProjectID:  agent.ProjectID,
+				SourceKind: store.TriggerSourceKindGitHub,
+				SourceID:   "github",
+				Type:       "push",
+			},
+			FireAt: time.Now().UTC(),
+			BeforeDelivery: func(_ context.Context) error {
+				// Simulate real StartTriggerFireDelivery CAS: second call sees marker set -> LeaseLost.
+				if calls.Add(1) > 1 {
+					return hubfire.ErrFireLeaseLost
+				}
+				return nil
+			},
+		}
+
+		out, err := srv.fireActionWithRawError(ctx, req, &messageAction{srv: srv})
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusFired, out.Status, "online message must be delivered when BeforeDelivery runs once")
+		assert.Equal(t, int32(1), calls.Load(), "BeforeDelivery must be invoked exactly once")
+		assert.Equal(t, int32(1), disp.messageCalls.Load(), "message must be dispatched once")
+	})
+
+	t.Run("online target CAS failure returns content-free LeaseLost with 0 side effects", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		ms, srv, disp, agent, auth := newFixture(t, "running")
+
+		var calls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID:  agent.ProjectID,
+			ActionType: store.TriggerActionMessage,
+			Payload:    `{"agentId":"` + agent.ID + `","message":"hello","offline":"queue"}`,
+			Authority:  auth,
+			Event: &hubfire.FireEvent{
+				ID:         "ev-core-ll",
+				ProjectID:  agent.ProjectID,
+				SourceKind: store.TriggerSourceKindGitHub,
+				SourceID:   "github",
+				Type:       "push",
+			},
+			FireAt: time.Now().UTC(),
+			BeforeDelivery: func(_ context.Context) error {
+				calls.Add(1)
+				return hubfire.ErrFireLeaseLost
+			},
+		}
+
+		out, err := srv.fireActionWithRawError(ctx, req, &messageAction{srv: srv})
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusLeaseLost, out.Status)
+		assert.Empty(t, out.Error, "FireStatusLeaseLost must be content-free")
+		assert.Empty(t, out.ResultRef)
+		assert.Equal(t, int32(1), calls.Load())
+		assert.Equal(t, int32(0), disp.messageCalls.Load())
+		assert.Empty(t, ms.messages)
+	})
+}

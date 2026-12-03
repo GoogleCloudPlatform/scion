@@ -969,3 +969,297 @@ func TestDetachedAndLeaseLostBookkeeping_DispatcherAndRetryDrainer(t *testing.T)
 		assert.Equal(t, store.TriggerFireStatusFailed, audit.records[0].Status)
 	})
 }
+
+// TestDispatcherParkAfterMarkerSet_DrainerRedeliversOnce pins R2 end-to-end:
+// when a first-pass message fire commits BeforeDelivery (setting
+// delivery_started_at) and then returns FireStatusWaiting (e.g., broker
+// agent-not-found or errAutoWakeRefused), the dispatcher parks via P1
+// (ParkTriggerFireWaiting), which MUST clear delivery_started_at so the retry
+// drainer redelivers once and ends fired rather than failing
+// prior_delivery_detected via N9.
+func TestDispatcherParkAfterMarkerSet_DrainerRedeliversOnce(t *testing.T) {
+	ctx := context.Background()
+	cs, projID, epID := setupRealFireRetryStore(t)
+	t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	targetID := uuid.NewString()
+
+	tr := &store.Trigger{
+		ID:             uuid.NewString(),
+		ProjectID:      projID,
+		Name:           "r2-park-clear-" + uuid.NewString()[:8],
+		SourceKind:     store.TriggerSourceKindWebhook,
+		SourceID:       epID,
+		MatchTypes:     []string{"webhook.received"},
+		ActionType:     store.TriggerActionMessage,
+		ActionPayload:  `{"agentId":"` + targetID + `","message":"hi","offline":"queue"}`,
+		SubjectDialect: store.TriggerDialectCEL,
+		SubjectMode:    store.TriggerSubjectModeNew,
+		Status:         store.TriggerStatusActive,
+		CreatedAt:      t0,
+		UpdatedAt:      t0,
+	}
+	require.NoError(t, cs.CreateTrigger(ctx, tr))
+	ev := &store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  projID,
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   epID,
+		Type:       "webhook.received",
+		Subject:    "s-r2",
+		DedupKey:   "r2-" + uuid.NewString()[:8],
+		Status:     store.TriggerEventStatusPending,
+		OccurredAt: t0,
+		ReceivedAt: t0,
+		CreatedAt:  t0,
+	}
+	require.NoError(t, cs.CreateTriggerEvent(ctx, ev))
+
+	var pass atomic.Int32
+	var deliveries atomic.Int32
+	core := &fakeRetryCore{
+		fireFn: func(fctx context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+			n := pass.Add(1)
+			require.NotNil(t, req.BeforeDelivery)
+			require.NoError(t, req.BeforeDelivery(fctx))
+			if n == 1 {
+				// Simulate post-marker Waiting return (e.g. broker agent-not-found).
+				return hubfire.FireOutcome{
+					Status:        hubfire.FireStatusWaiting,
+					Error:         "target not running",
+					TargetAgentID: targetID,
+				}
+			}
+			deliveries.Add(1)
+			return hubfire.FireOutcome{
+				Status:        hubfire.FireStatusFired,
+				ResultRef:     "msg-r2-ok",
+				TargetAgentID: targetID,
+			}
+		},
+	}
+
+	q := durablequeue.NewQueue(cs, durablequeue.WithQueueClock(func() time.Time { return t0 }))
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:  core,
+		Store: cs,
+		Queue: q,
+		Now:   func() time.Time { return t0 },
+	})
+	require.NoError(t, err)
+
+	// 1. First pass sets marker, returns Waiting -> dispatcher parks via P1.
+	raw, _ := json.Marshal(trigger.EventQueuePayload{Version: 1, EventID: ev.ID})
+	res1 := disp.HandleItem(ctx, durablequeue.Item{Seq: 1, Kind: trigger.EventQueueKind, DedupKey: ev.ID, ProjectID: projID, Payload: raw}, nil)
+	require.True(t, res1.Done)
+	require.NoError(t, res1.Err)
+
+	fires, err := cs.ListTriggerFires(ctx, store.TriggerFireFilter{TriggerID: tr.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, fires.Items, 1)
+	parkedFire := fires.Items[0]
+	require.Equal(t, store.TriggerFireStatusWaiting, parkedFire.Status)
+	require.Nil(t, parkedFire.DeliveryStartedAt, "P1 park must clear delivery_started_at")
+
+	// 2. Retry drainer picks up the waiting fire and delivers once (not failed/prior_delivery_detected).
+	retryRaw, _ := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: parkedFire.ID})
+	res2 := disp.HandleFireRetryItem(ctx, durablequeue.Item{Seq: 2, Kind: trigger.FireRetryQueueKind, DedupKey: trigger.FireRetryDedupPrefix + parkedFire.ID, Payload: retryRaw, Attempts: 1}, nil)
+	require.True(t, res2.Done)
+	require.NoError(t, res2.Err)
+
+	got, err := cs.GetTriggerFire(ctx, parkedFire.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerFireStatusFired, got.Status, "drainer must deliver parked fire, not fail prior_delivery_detected")
+	assert.Equal(t, "msg-r2-ok", got.ResultRef)
+	assert.Equal(t, int32(1), deliveries.Load())
+}
+
+type faultStartDeliveryStore struct {
+	store.TriggerStore
+	onStart func(ctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error)
+}
+
+func (s *faultStartDeliveryStore) StartTriggerFireDelivery(ctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {
+	if s.onStart != nil {
+		return s.onStart(ctx, id, expectedAttempts, now)
+	}
+	return s.TriggerStore.StartTriggerFireDelivery(ctx, id, expectedAttempts, now)
+}
+
+// TestBeforeDeliveryGate_TransportErrorRetryBounds pins O3 (binding arch
+// ruling): beforeDeliveryGate retries StartTriggerFireDelivery with bounded
+// backoff (~350ms, 4 attempts) on TRANSPORT ERROR ONLY, in both first-pass and
+// retry-drainer paths:
+//   - transient error then success -> delivered once;
+//   - ambiguous commit then retry -> 0 rows -> LeaseLost, 0 deliveries;
+//   - persistent error -> LeaseLost after the bound, 0 deliveries;
+//   - immediate 0-row CAS -> 1 call (never retried on 0 rows), LeaseLost.
+func TestBeforeDeliveryGate_TransportErrorRetryBounds(t *testing.T) {
+	ctx := context.Background()
+
+	runDrainerCase := func(t *testing.T, onStart func(cs store.TriggerStore, fireID string) func(context.Context, string, int, time.Time) (bool, error)) (status string, deliveries int32, startCalls int32) {
+		t.Helper()
+		cs, projID, epID := setupRealFireRetryStore(t)
+		t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		_, _, fire, targetID := seedWaitingRetryFire(t, cs, projID, epID, t0, t0.Add(time.Hour))
+
+		var calls atomic.Int32
+		inner := onStart(cs, fire.ID)
+		wrapped := &faultStartDeliveryStore{
+			TriggerStore: cs,
+			onStart: func(fctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {
+				calls.Add(1)
+				return inner(fctx, id, expectedAttempts, now)
+			},
+		}
+
+		var delivered atomic.Int32
+		core := &fakeRetryCore{
+			fireFn: func(fctx context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+				require.NotNil(t, req.BeforeDelivery)
+				if err := req.BeforeDelivery(fctx); err != nil {
+					return hubfire.FireOutcome{Status: hubfire.FireStatusLeaseLost}
+				}
+				delivered.Add(1)
+				return hubfire.FireOutcome{Status: hubfire.FireStatusFired, ResultRef: "msg-o3", TargetAgentID: targetID}
+			},
+		}
+
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:  core,
+			Store: wrapped,
+			Now:   func() time.Time { return t0 },
+		})
+		require.NoError(t, err)
+
+		retryRaw, _ := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+		_ = disp.HandleFireRetryItem(ctx, durablequeue.Item{Seq: 1, Kind: trigger.FireRetryQueueKind, DedupKey: trigger.FireRetryDedupPrefix + fire.ID, Payload: retryRaw, Attempts: 1}, nil)
+
+		got, err := cs.GetTriggerFire(ctx, fire.ID)
+		require.NoError(t, err)
+		return got.Status, delivered.Load(), calls.Load()
+	}
+
+	t.Run("transient transport error then success delivers once (drainer)", func(t *testing.T) {
+		var attempt atomic.Int32
+		status, delivered, calls := runDrainerCase(t, func(cs store.TriggerStore, _ string) func(context.Context, string, int, time.Time) (bool, error) {
+			return func(fctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {
+				if attempt.Add(1) == 1 {
+					return false, errors.New("injected: connection reset")
+				}
+				return cs.StartTriggerFireDelivery(fctx, id, expectedAttempts, now)
+			}
+		})
+		assert.Equal(t, store.TriggerFireStatusFired, status)
+		assert.Equal(t, int32(1), delivered)
+		assert.Equal(t, int32(2), calls)
+	})
+
+	t.Run("transient transport error then success delivers once (first pass)", func(t *testing.T) {
+		cs, projID, epID := setupRealFireRetryStore(t)
+		t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		targetID := uuid.NewString()
+		tr := &store.Trigger{
+			ID:             uuid.NewString(),
+			ProjectID:      projID,
+			Name:           "o3-fp-" + uuid.NewString()[:8],
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       epID,
+			MatchTypes:     []string{"webhook.received"},
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + targetID + `","message":"hi","offline":"queue"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         store.TriggerStatusActive,
+			CreatedAt:      t0,
+			UpdatedAt:      t0,
+		}
+		require.NoError(t, cs.CreateTrigger(ctx, tr))
+		ev := &store.TriggerEvent{
+			ID:         uuid.NewString(),
+			ProjectID:  projID,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   epID,
+			Type:       "webhook.received",
+			Subject:    "s-o3-fp",
+			DedupKey:   "o3fp-" + uuid.NewString()[:8],
+			Status:     store.TriggerEventStatusPending,
+			OccurredAt: t0,
+			ReceivedAt: t0,
+			CreatedAt:  t0,
+		}
+		require.NoError(t, cs.CreateTriggerEvent(ctx, ev))
+
+		var calls atomic.Int32
+		wrapped := &faultStartDeliveryStore{
+			TriggerStore: cs,
+			onStart: func(fctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {
+				if calls.Add(1) == 1 {
+					return false, errors.New("injected: transient io timeout")
+				}
+				return cs.StartTriggerFireDelivery(fctx, id, expectedAttempts, now)
+			},
+		}
+		var delivered atomic.Int32
+		core := &fakeRetryCore{
+			fireFn: func(fctx context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+				require.NotNil(t, req.BeforeDelivery)
+				if err := req.BeforeDelivery(fctx); err != nil {
+					return hubfire.FireOutcome{Status: hubfire.FireStatusLeaseLost}
+				}
+				delivered.Add(1)
+				return hubfire.FireOutcome{Status: hubfire.FireStatusFired, ResultRef: "msg-o3-fp", TargetAgentID: targetID}
+			},
+		}
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{Core: core, Store: wrapped, Now: func() time.Time { return t0 }})
+		require.NoError(t, err)
+
+		raw, _ := json.Marshal(trigger.EventQueuePayload{Version: 1, EventID: ev.ID})
+		res := disp.HandleItem(ctx, durablequeue.Item{Seq: 1, Kind: trigger.EventQueueKind, DedupKey: ev.ID, ProjectID: projID, Payload: raw}, nil)
+		require.True(t, res.Done)
+		require.NoError(t, res.Err)
+		assert.Equal(t, int32(2), calls.Load())
+		assert.Equal(t, int32(1), delivered.Load())
+	})
+
+	t.Run("ambiguous commit then retry sees 0 rows and aborts LeaseLost with 0 deliveries", func(t *testing.T) {
+		var attempt atomic.Int32
+		status, delivered, calls := runDrainerCase(t, func(cs store.TriggerStore, _ string) func(context.Context, string, int, time.Time) (bool, error) {
+			return func(fctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {
+				if attempt.Add(1) == 1 {
+					ok, err := cs.StartTriggerFireDelivery(fctx, id, expectedAttempts, now)
+					require.NoError(t, err)
+					require.True(t, ok)
+					// Commit succeeded in DB, but caller sees transport error.
+					return false, errors.New("injected: broken pipe after commit")
+				}
+				// Retry sees marker already set -> 0 rows, nil error -> immediate LeaseLost.
+				return cs.StartTriggerFireDelivery(fctx, id, expectedAttempts, now)
+			}
+		})
+		assert.Equal(t, store.TriggerFireStatusFiring, status, "LeaseLost must not overwrite row")
+		assert.Equal(t, int32(0), delivered, "ambiguous commit retry must abort with 0 deliveries")
+		assert.Equal(t, int32(2), calls, "must stop immediately on 0-row retry")
+	})
+
+	t.Run("persistent transport error aborts LeaseLost after bound", func(t *testing.T) {
+		status, delivered, calls := runDrainerCase(t, func(_ store.TriggerStore, _ string) func(context.Context, string, int, time.Time) (bool, error) {
+			return func(_ context.Context, _ string, _ int, _ time.Time) (bool, error) {
+				return false, errors.New("injected: database unreachable")
+			}
+		})
+		assert.Equal(t, store.TriggerFireStatusFiring, status)
+		assert.Equal(t, int32(0), delivered)
+		assert.Equal(t, int32(3), calls, "persistent transport error must stop after bounded attempts (1 initial + 2 retries)")
+	})
+
+	t.Run("0-row CAS is never retried", func(t *testing.T) {
+		status, delivered, calls := runDrainerCase(t, func(_ store.TriggerStore, _ string) func(context.Context, string, int, time.Time) (bool, error) {
+			return func(_ context.Context, _ string, _ int, _ time.Time) (bool, error) {
+				return false, nil
+			}
+		})
+		assert.Equal(t, store.TriggerFireStatusFiring, status)
+		assert.Equal(t, int32(0), delivered)
+		assert.Equal(t, int32(1), calls, "0-row CAS must not be retried")
+	})
+}

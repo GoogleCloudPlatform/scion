@@ -307,12 +307,111 @@ func TestFinishClaimedTriggerFire_AttemptsFence(t *testing.T) {
 	assert.Equal(t, "msg-ok", got.ResultRef)
 }
 
-// TestClearDeliveryStartedAt_ParkDeferCoalesce verifies N6: ParkTriggerFireWaiting,
-// DeferTriggerFire, and ClaimTriggerFireCoalescing promote/revive clear delivery_started_at.
-func TestClearDeliveryStartedAt_ParkDeferCoalesce(t *testing.T) {
+// TestClaimWaitingTriggerFire_StaleSnapshotRefusedAndInvalidAttemptsRejected
+// pins R1 (protocol-table N1): ClaimWaitingTriggerFire rejects attempts <= 0
+// and CAS-checks attempts == attempts-1 so a stale-snapshot second claim after
+// a committed Return gets 0 rows and cannot share an attempts value with an
+// earlier claimer's ambiguous-commit Return retry.
+func TestClaimWaitingTriggerFire_StaleSnapshotRefusedAndInvalidAttemptsRejected(t *testing.T) {
 	ctx := context.Background()
 	cs := newTestCompositeStore(t)
 	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+
+	_, _, _, _, fire := seedD5ReclaimFixture(t, cs, base, base.Add(8*time.Hour))
+
+	// Invalid attempts (<= 0) must return ErrInvalidInput rather than silently
+	// leaving attempts unchanged.
+	for _, bad := range []int{0, -1} {
+		ok, err := cs.ClaimWaitingTriggerFire(ctx, fire.ID, bad, base.Add(10*time.Minute))
+		assert.ErrorIs(t, err, store.ErrInvalidInput)
+		assert.False(t, ok)
+	}
+
+	row, err := cs.GetTriggerFire(ctx, fire.ID)
+	require.NoError(t, err)
+	snapB := row.Attempts // B reads waiting row (attempts=1) and stalls
+
+	// A claims (att=2), gets offline, and commits fenced Return (ambiguous commit
+	// from A's perspective, so A will retry Return with att=2 later).
+	okA, err := cs.ClaimWaitingTriggerFire(ctx, fire.ID, row.Attempts+1, base.Add(10*time.Minute))
+	require.NoError(t, err)
+	require.True(t, okA)
+	retA, err := cs.ReturnFiringTriggerFireToWaiting(ctx, fire.ID, row.Attempts+1, "target not running")
+	require.NoError(t, err)
+	require.True(t, retA)
+
+	// B resumes on its stale snapshot (snapB+1 == 2): must affect 0 rows.
+	okB, err := cs.ClaimWaitingTriggerFire(ctx, fire.ID, snapB+1, base.Add(10*time.Minute))
+	require.NoError(t, err)
+	assert.False(t, okB, "stale-snapshot second claim must be refused (0 rows)")
+
+	// Fresh claimer C reads attempts=2, claims att=3, and starts delivery.
+	fresh, err := cs.GetTriggerFire(ctx, fire.ID)
+	require.NoError(t, err)
+	require.Equal(t, 2, fresh.Attempts)
+	okC, err := cs.ClaimWaitingTriggerFire(ctx, fire.ID, fresh.Attempts+1, base.Add(15*time.Minute))
+	require.NoError(t, err)
+	require.True(t, okC)
+	startedC, err := cs.StartTriggerFireDelivery(ctx, fire.ID, fresh.Attempts+1, base.Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, startedC)
+
+	// A's ambiguous-commit Return retry with att=2 must affect 0 rows and must
+	// not disturb C's firing row or its delivery_started_at marker.
+	retA2, err := cs.ReturnFiringTriggerFireToWaiting(ctx, fire.ID, row.Attempts+1, "target not running")
+	require.NoError(t, err)
+	assert.False(t, retA2, "stale claimer's Return retry must affect 0 rows on a newer claim")
+
+	after, err := cs.GetTriggerFire(ctx, fire.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerFireStatusFiring, after.Status)
+	assert.Equal(t, 3, after.Attempts)
+	assert.NotNil(t, after.DeliveryStartedAt, "C's delivery_started_at marker must remain set")
+}
+
+// TestClearDeliveryStartedAt_ParkAndDefer verifies N6: ParkTriggerFireWaiting
+// (P1) and DeferTriggerFire (D1) clear delivery_started_at when moving a firing
+// row back out of firing.
+func TestClearDeliveryStartedAt_ParkAndDefer(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+
+	t.Run("ParkTriggerFireWaiting clears delivery_started_at", func(t *testing.T) {
+		projID := uuid.NewString()
+		trID := uuid.NewString()
+		evID := uuid.NewString()
+		targetID := uuid.NewString()
+		fire := &store.TriggerFire{
+			ID:           uuid.NewString(),
+			ProjectID:    projID,
+			TriggerID:    trID,
+			EventID:      evID,
+			Subject:      "s-park",
+			ActionType:   store.TriggerActionMessage,
+			ExecutorKind: "trigger_drainer",
+			LeaseUntil:   base.Add(10 * time.Minute),
+			StartedAt:    base,
+			CreatedAt:    base,
+		}
+		claimed, _, err := cs.ClaimTriggerFire(ctx, fire)
+		require.NoError(t, err)
+		require.True(t, claimed)
+
+		started, err := cs.StartTriggerFireDelivery(ctx, fire.ID, 0, base.Add(time.Second))
+		require.NoError(t, err)
+		require.True(t, started)
+
+		parked, capHit, err := cs.ParkTriggerFireWaiting(ctx, fire.ID, projID, targetID, "target not running", base.Add(time.Hour), 100, 1000)
+		require.NoError(t, err)
+		require.True(t, parked)
+		require.False(t, capHit)
+
+		got, err := cs.GetTriggerFire(ctx, fire.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerFireStatusWaiting, got.Status)
+		assert.Nil(t, got.DeliveryStartedAt, "P1 ParkTriggerFireWaiting must clear delivery_started_at")
+	})
 
 	t.Run("DeferTriggerFire clears delivery_started_at", func(t *testing.T) {
 		markAt := base.Add(time.Second)
@@ -342,6 +441,68 @@ func TestClearDeliveryStartedAt_ParkDeferCoalesce(t *testing.T) {
 		assert.Equal(t, store.TriggerFireStatusDeferred, got.Status)
 		assert.Nil(t, got.DeliveryStartedAt)
 	})
+}
+
+// TestClaimTriggerFireCoalescing_PreservesUnexpectedMarkerAndFailsClosed pins
+// O2 (binding arch ruling): C3a (promote coalescing/deferred) and C3b (revive
+// reaped-pending) do NOT clear delivery_started_at, so any unexpected marker on
+// a promoted row fails closed at N3 (StartTriggerFireDelivery affects 0 rows ->
+// LeaseLost, no delivery).
+func TestClaimTriggerFireCoalescing_PreservesUnexpectedMarkerAndFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+
+	projID := uuid.NewString()
+	trID := uuid.NewString()
+	evID := uuid.NewString()
+	markAt := base.Add(time.Second)
+
+	// Seed a coalescing row whose delivery_started_at is unexpectedly set.
+	fire := &store.TriggerFire{
+		ID:                uuid.NewString(),
+		ProjectID:         projID,
+		TriggerID:         trID,
+		EventID:           evID,
+		Subject:           "s-o2",
+		ActionType:        store.TriggerActionMessage,
+		Status:            store.TriggerFireStatusCoalescing,
+		ExecutorKind:      "trigger_drainer",
+		NotBefore:         &base,
+		LeaseUntil:        base.Add(10 * time.Minute),
+		StartedAt:         base,
+		DeliveryStartedAt: &markAt,
+		CreatedAt:         base,
+	}
+	claimed, promoted, _, _, err := cs.ClaimTriggerFireCoalescing(ctx, fire, "coalesced", base, base.Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.False(t, promoted)
+
+	// Advance past not_before and promote via C3a.
+	promoteAt := base.Add(2 * time.Minute)
+	fire2 := &store.TriggerFire{
+		ID:           uuid.NewString(),
+		ProjectID:    projID,
+		TriggerID:    trID,
+		EventID:      evID,
+		Subject:      "s-o2",
+		ActionType:   store.TriggerActionMessage,
+		ExecutorKind: "trigger_drainer",
+		LeaseUntil:   promoteAt.Add(10 * time.Minute),
+		StartedAt:    promoteAt,
+		CreatedAt:    promoteAt,
+	}
+	claimed2, promoted2, _, _, err := cs.ClaimTriggerFireCoalescing(ctx, fire2, "coalesced", promoteAt, promoteAt.Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, claimed2)
+	require.True(t, promoted2)
+	assert.NotNil(t, fire2.DeliveryStartedAt, "C3a promote must not clear an unexpected delivery_started_at marker")
+
+	// N3 StartTriggerFireDelivery must fail closed (0 rows -> LeaseLost).
+	started, err := cs.StartTriggerFireDelivery(ctx, fire2.ID, fire2.Attempts, promoteAt.Add(time.Second))
+	require.NoError(t, err)
+	assert.False(t, started, "unexpected marker on promoted row must yield 0 rows at N3 (LeaseLost, no delivery)")
 }
 
 // TestReapExpiredTriggerFires_GateOffBehavesIdenticallyToMain pins N7 gate-off:

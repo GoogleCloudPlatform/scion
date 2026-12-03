@@ -3135,7 +3135,6 @@ func (s *TriggerStore) ClaimTriggerFireCoalescing(
 					Where(triggerfire.IDEQ(ex.ID), triggerfire.StatusEQ(ex.Status)).
 					SetStatus(store.TriggerFireStatusFiring).
 					ClearError().
-					ClearDeliveryStartedAt().
 					SetLeaseUntil(now.Add(leaseHorizon)).
 					Save(ctx)
 				if uErr != nil {
@@ -3169,7 +3168,6 @@ func (s *TriggerStore) ClaimTriggerFireCoalescing(
 					SetStatus(store.TriggerFireStatusFiring).
 					ClearError().
 					ClearFinishedAt().
-					ClearDeliveryStartedAt().
 					SetLeaseUntil(now.Add(leaseHorizon)).
 					Save(ctx)
 				if uErr != nil {
@@ -3542,22 +3540,21 @@ func (s *TriggerStore) ClaimWaitingTriggerFire(ctx context.Context, id string, a
 	if err != nil {
 		return false, err
 	}
-	if leaseUntil.IsZero() {
+	if leaseUntil.IsZero() || attempts <= 0 {
 		return false, store.ErrInvalidInput
 	}
 	u := s.client.TriggerFire.Update().
 		Where(
 			triggerfire.IDEQ(uid),
 			triggerfire.StatusEQ(store.TriggerFireStatusWaiting),
+			triggerfire.AttemptsEQ(attempts-1),
 			triggerfire.DeliveryStartedAtIsNil(),
 		).
 		SetStatus(store.TriggerFireStatusFiring).
 		SetExecutorKind(store.TriggerFireExecutorKindTriggerRetryDrainer).
 		SetLeaseUntil(leaseUntil.UTC()).
+		SetAttempts(attempts).
 		ClearFinishedAt()
-	if attempts > 0 {
-		u.SetAttempts(attempts)
-	}
 	affected, err := u.Save(ctx)
 	if err != nil {
 		return false, mapError(err)
@@ -4079,8 +4076,10 @@ func (s *TriggerStore) ReapExpiredTriggerFiresWithOptions(ctx context.Context, n
 		// Pre-delivery marker reclaim (ptone/scion#10607, gated by
 		// hub.trigger_fire_reclaim): an expired-lease retry-drainer row whose
 		// delivery marker is unset and has no bound subject claim provably never
-		// reached delivery. Reclaim to waiting while its offline-queue TTL is
-		// live, or transition to expired once wait_until has elapsed.
+		// reached delivery. Only message fires reach the retry drainer (never
+		// binding a subject claim), so the boundAgentID pre-read mirrors RP1/RP2.
+		// Reclaim to waiting while its offline-queue TTL is live, or transition
+		// to expired once wait_until has elapsed.
 		if opts.ReclaimUndelivered &&
 			boundAgentID == nil &&
 			f.Status == store.TriggerFireStatusFiring &&

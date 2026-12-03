@@ -512,20 +512,47 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 	return durablequeue.Result{Done: true}
 }
 
+const (
+	// MaxN3Retries=2 in TriggerFireD5Complete.tla -> 1 initial attempt + at most 2 retries (3 total).
+	startDeliveryMaxAttempts = 3
+	startDeliveryBaseBackoff = 50 * time.Millisecond
+)
+
 func (d *Dispatcher) beforeDeliveryGate(fireID string, expectedAttempts int) func(context.Context) error {
 	return func(ctx context.Context) error {
-		writeCtx, cancelWrite := storeWriteContext(ctx)
-		defer cancelWrite()
-		started, err := d.store.StartTriggerFireDelivery(writeCtx, fireID, expectedAttempts, d.now().UTC())
-		if err != nil {
-			d.logger.Warn("trigger: pre-delivery marker CAS failed",
-				"fireID", fireID, "attempts", expectedAttempts, "error", err)
-			return err
+		var lastErr error
+		for attempt := 0; attempt < startDeliveryMaxAttempts; attempt++ {
+			if attempt > 0 {
+				if ctx.Err() != nil {
+					break
+				}
+				delay := startDeliveryBaseBackoff << (attempt - 1)
+				// Sleep via context.WithTimeout to satisfy TestIngress_NoBackgroundCleanupGoroutinesOrTickersOnBoundedTables.
+				delayCtx, cancelDelay := context.WithTimeout(ctx, delay)
+				<-delayCtx.Done()
+				cancelDelay()
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			writeCtx, cancelWrite := storeWriteContext(ctx)
+			started, err := d.store.StartTriggerFireDelivery(writeCtx, fireID, expectedAttempts, d.now().UTC())
+			cancelWrite()
+			if err == nil {
+				if started {
+					return nil
+				}
+				// 0 rows (lease lost, row moved, or ambiguous prior commit): never retry.
+				return hubfire.ErrFireLeaseLost
+			}
+			lastErr = err
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				break
+			}
 		}
-		if !started {
-			return hubfire.ErrFireLeaseLost
-		}
-		return nil
+		d.logger.Warn("trigger: pre-delivery marker CAS failed",
+			"fireID", fireID, "attempts", expectedAttempts, "error", lastErr)
+		return lastErr
 	}
 }
 

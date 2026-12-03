@@ -672,19 +672,20 @@ func (m *memTriggerStore) FinishWaitingTriggerFire(_ context.Context, id, status
 	return true, nil
 }
 func (m *memTriggerStore) ClaimWaitingTriggerFire(_ context.Context, id string, attempts int, leaseUntil time.Time) (bool, error) {
+	if leaseUntil.IsZero() || attempts <= 0 {
+		return false, store.ErrInvalidInput
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
-	if !ok || f.Status != store.TriggerFireStatusWaiting || f.DeliveryStartedAt != nil {
+	if !ok || f.Status != store.TriggerFireStatusWaiting || f.Attempts != attempts-1 || f.DeliveryStartedAt != nil {
 		return false, nil
 	}
 	f.Status = store.TriggerFireStatusFiring
 	f.ExecutorKind = store.TriggerFireExecutorKindTriggerRetryDrainer
 	f.LeaseUntil = leaseUntil.UTC()
 	f.FinishedAt = nil
-	if attempts > 0 {
-		f.Attempts = attempts
-	}
+	f.Attempts = attempts
 	return true, nil
 }
 func (m *memTriggerStore) StartTriggerFireDelivery(_ context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {

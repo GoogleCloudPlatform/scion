@@ -560,6 +560,8 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	// Commit the pre-delivery marker strictly after template rendering, wake,
 	// and offline/FireStatusWaiting checks, and strictly before the first
 	// irreversible delivery effect (store.Message persistence or dispatch).
+	// A wake without delivery (since wake runs before the marker) is the
+	// accepted cost on a lost lease.
 	// On CAS failure/error, abort with content-free FireStatusLeaseLost.
 	if req.BeforeDelivery != nil {
 		if bdErr := req.BeforeDelivery(ctx); bdErr != nil {

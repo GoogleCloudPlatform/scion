@@ -140,7 +140,7 @@ func TestReapExpiredTriggerFires_ABARaceSkipsFreshlyLeasedFire(t *testing.T) {
 		returned, rErr := cs.ReturnFiringTriggerFireToWaiting(hctx, fireID.String(), 0, "target not running")
 		require.NoError(t, rErr)
 		require.True(t, returned)
-		reclaimed, cErr := cs.ClaimWaitingTriggerFire(hctx, fireID.String(), 2, freshLease)
+		reclaimed, cErr := cs.ClaimWaitingTriggerFire(hctx, fireID.String(), 1, freshLease)
 		require.NoError(t, cErr)
 		require.True(t, reclaimed)
 	}
@@ -374,7 +374,7 @@ func TestReapExpiredTriggerFires_ABARaceSkipsFreshlyLeasedBoundFire(t *testing.T
 		returned, rErr := cs.ReturnFiringTriggerFireToWaiting(hctx, fireID.String(), 0, "re-leased")
 		require.NoError(t, rErr)
 		require.True(t, returned)
-		reclaimed, cErr := cs.ClaimWaitingTriggerFire(hctx, fireID.String(), 2, freshLease)
+		reclaimed, cErr := cs.ClaimWaitingTriggerFire(hctx, fireID.String(), 1, freshLease)
 		require.NoError(t, cErr)
 		require.True(t, reclaimed)
 	}

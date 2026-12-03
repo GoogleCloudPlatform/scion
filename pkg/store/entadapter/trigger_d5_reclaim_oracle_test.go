@@ -34,7 +34,9 @@ const (
 	workerPhaseClaimed oracleWorkerPhase = iota
 	workerPhaseMarkerSet
 	workerPhaseDelivered
+	workerPhasePendingAmbiguousStart
 	workerPhasePendingAmbiguousReturn
+	workerPhasePendingAmbiguousFinish
 	workerPhaseDone
 )
 
@@ -77,6 +79,8 @@ func TestTriggerFireD5Reclaim_InterleavingPropertyOracle(t *testing.T) {
 			workers        []*oracleWorker
 			nextWorkerID   = 1
 			deliveredCount = 0
+			seenAttempts   = make(map[int]int) // attempt -> workerID
+			staleSnapshots = []int{1}
 			trace          []string
 		)
 
@@ -106,20 +110,45 @@ func TestTriggerFireD5Reclaim_InterleavingPropertyOracle(t *testing.T) {
 				break
 			}
 
-			action := rng.Intn(7)
+			action := rng.Intn(8)
 			switch action {
-			case 0: // Claim waiting
+			case 0: // Claim waiting from fresh snapshot (and record snapshot for later stale claims)
+				if row.Status == store.TriggerFireStatusWaiting {
+					staleSnapshots = append(staleSnapshots, row.Attempts)
+				}
 				nextAtt := row.Attempts + 1
 				ok, err := cs.ClaimWaitingTriggerFire(ctx, fire.ID, nextAtt, now.Add(10*time.Minute))
 				require.NoError(t, err)
 				if ok {
+					if prev, dup := seenAttempts[nextAtt]; dup {
+						t.Fatalf("seed=%d UniqueAttemptPerClaim violated: attempt=%d claimed by w=%d and w=%d\ntrace:\n%v",
+							seed, nextAtt, prev, nextWorkerID, trace)
+					}
 					w := &oracleWorker{id: nextWorkerID, attempt: nextAtt, phase: workerPhaseClaimed}
+					seenAttempts[nextAtt] = w.id
 					nextWorkerID++
 					workers = append(workers, w)
 					assertInvariants(fmt.Sprintf("step=%d claim(w=%d,att=%d)", step, w.id, nextAtt))
 				}
 
-			case 1, 2: // Advance an active worker one step (start / deliver / finish / ambiguous return retry)
+			case 7: // Stale-snapshot claim (R1): attempt to claim using a previously observed snapshot
+				snap := staleSnapshots[rng.Intn(len(staleSnapshots))]
+				candAtt := snap + 1
+				ok, err := cs.ClaimWaitingTriggerFire(ctx, fire.ID, candAtt, now.Add(10*time.Minute))
+				require.NoError(t, err)
+				if ok {
+					if prev, dup := seenAttempts[candAtt]; dup {
+						t.Fatalf("seed=%d UniqueAttemptPerClaim violated via stale snapshot (snap=%d): attempt=%d claimed by w=%d and w=%d\ntrace:\n%v",
+							seed, snap, candAtt, prev, nextWorkerID, trace)
+					}
+					w := &oracleWorker{id: nextWorkerID, attempt: candAtt, phase: workerPhaseClaimed}
+					seenAttempts[candAtt] = w.id
+					nextWorkerID++
+					workers = append(workers, w)
+					assertInvariants(fmt.Sprintf("step=%d stale_snap_claim_won(w=%d,snap=%d,att=%d)", step, w.id, snap, candAtt))
+				}
+
+			case 1, 2: // Advance an active worker one step (start / deliver / finish / ambiguous retries)
 				var active []*oracleWorker
 				for _, w := range workers {
 					if w.phase != workerPhaseDone {
@@ -135,12 +164,25 @@ func TestTriggerFireD5Reclaim_InterleavingPropertyOracle(t *testing.T) {
 					started, err := cs.StartTriggerFireDelivery(ctx, fire.ID, w.attempt, now)
 					require.NoError(t, err)
 					if started {
-						w.phase = workerPhaseMarkerSet
-						assertInvariants(fmt.Sprintf("step=%d start_delivery(w=%d,att=%d)", step, w.id, w.attempt))
+						if rng.Intn(100) < 25 {
+							// Ambiguous-commit StartDelivery: committed in DB, worker retries or aborts.
+							w.phase = workerPhasePendingAmbiguousStart
+							assertInvariants(fmt.Sprintf("step=%d start_delivery_ambiguous(w=%d,att=%d)", step, w.id, w.attempt))
+						} else {
+							w.phase = workerPhaseMarkerSet
+							assertInvariants(fmt.Sprintf("step=%d start_delivery(w=%d,att=%d)", step, w.id, w.attempt))
+						}
 					} else {
 						w.phase = workerPhaseDone
 						assertInvariants(fmt.Sprintf("step=%d start_lease_lost(w=%d,att=%d)", step, w.id, w.attempt))
 					}
+				case workerPhasePendingAmbiguousStart:
+					// Retry of already-committed StartDelivery must see 0 rows (marker already set) and abort.
+					started2, err := cs.StartTriggerFireDelivery(ctx, fire.ID, w.attempt, now)
+					require.NoError(t, err)
+					require.False(t, started2, "seed=%d ambiguous StartDelivery retry must affect 0 rows\ntrace:\n%v", seed, trace)
+					w.phase = workerPhaseDone
+					assertInvariants(fmt.Sprintf("step=%d ambiguous_start_retry_aborted(w=%d,att=%d)", step, w.id, w.attempt))
 				case workerPhaseMarkerSet:
 					deliveredCount++
 					w.phase = workerPhaseDelivered
@@ -148,8 +190,19 @@ func TestTriggerFireD5Reclaim_InterleavingPropertyOracle(t *testing.T) {
 				case workerPhaseDelivered:
 					ok, err := cs.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-once", targetID, "", now, w.attempt)
 					require.NoError(t, err)
+					if ok && rng.Intn(100) < 25 {
+						w.phase = workerPhasePendingAmbiguousFinish
+						assertInvariants(fmt.Sprintf("step=%d finish_ambiguous(w=%d,att=%d)", step, w.id, w.attempt))
+					} else {
+						w.phase = workerPhaseDone
+						assertInvariants(fmt.Sprintf("step=%d finish(w=%d,att=%d,ok=%v)", step, w.id, w.attempt, ok))
+					}
+				case workerPhasePendingAmbiguousFinish:
+					ok2, err := cs.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-once", targetID, "", now, w.attempt)
+					require.NoError(t, err)
+					require.False(t, ok2, "seed=%d ambiguous Finish retry must affect 0 rows\ntrace:\n%v", seed, trace)
 					w.phase = workerPhaseDone
-					assertInvariants(fmt.Sprintf("step=%d finish(w=%d,att=%d,ok=%v)", step, w.id, w.attempt, ok))
+					assertInvariants(fmt.Sprintf("step=%d ambiguous_finish_retry(w=%d,att=%d,ok=%v)", step, w.id, w.attempt, ok2))
 				case workerPhasePendingAmbiguousReturn:
 					ok, err := cs.ReturnFiringTriggerFireToWaiting(ctx, fire.ID, w.attempt, "target not running")
 					require.NoError(t, err)

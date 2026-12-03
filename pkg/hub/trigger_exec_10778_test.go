@@ -266,3 +266,110 @@ func TestExecAction_FinishedBeforeDispatchMirrorsRecordedOutcome(t *testing.T) {
 		})
 	}
 }
+
+// TestExecAction_StaleFireAttemptsRollsBackAndReturnsLeaseLost pins O1 (N10
+// wiring in action_exec.go): when req.FireAttempts does not match the
+// trigger_fires row's current attempts value, CreateScheduledExecRun rolls back
+// with ErrScheduledExecEventClosed and execAction.Fire returns content-free
+// FireStatusLeaseLost with Detached: true, no persisted scheduled_exec_runs
+// row, and zero exec-start sends.
+func TestExecAction_StaleFireAttemptsRollsBackAndReturnsLeaseLost(t *testing.T) {
+	ctx := context.Background()
+	f := newExecRouteFixture(t)
+	f.startAgent(t)
+
+	p := scheduledExecPayload{AgentID: f.launched.ID, AgentName: f.launched.Slug, Command: []string{"echo", "hi"}, TimeoutSeconds: 10}
+	raw, err := p.encode()
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	trID := uuid.NewString()
+	evID := uuid.NewString()
+	require.NoError(t, f.store.CreateTrigger(ctx, &store.Trigger{
+		ID:             trID,
+		ProjectID:      f.launched.ProjectID,
+		Name:           "o1-n10-" + trID[:8],
+		SourceKind:     store.TriggerSourceKindGitHub,
+		SourceID:       "github",
+		MatchTypes:     []string{"push"},
+		ActionType:     store.TriggerActionExec,
+		ActionPayload:  raw,
+		SubjectDialect: store.TriggerDialectCEL,
+		SubjectMode:    store.TriggerSubjectModeNew,
+		Status:         store.TriggerStatusActive,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}))
+
+	// Seed a firing trigger_fires row and advance its attempts to 2 (park + claim).
+	fire := &store.TriggerFire{
+		ID:           uuid.NewString(),
+		ProjectID:    f.launched.ProjectID,
+		TriggerID:    trID,
+		EventID:      evID,
+		Subject:      "s-o1",
+		ActionType:   store.TriggerActionExec,
+		ExecutorKind: "trigger_drainer",
+		LeaseUntil:   now.Add(10 * time.Minute),
+		StartedAt:    now,
+		CreatedAt:    now,
+	}
+	claimed, _, err := f.store.ClaimTriggerFire(ctx, fire)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	parked, capHit, err := f.store.ParkTriggerFireWaiting(ctx, fire.ID, f.launched.ProjectID, f.launched.ID, "target not running", now.Add(time.Hour), 100, 1000)
+	require.NoError(t, err)
+	require.True(t, parked)
+	require.False(t, capHit)
+	claimed2, err := f.store.ClaimWaitingTriggerFire(ctx, fire.ID, 2, now.Add(10*time.Minute))
+	require.NoError(t, err)
+	require.True(t, claimed2)
+
+	evt := withSessionRevision(store.ScheduledEvent{
+		ID:        fire.ID,
+		ProjectID: f.launched.ProjectID,
+		EventType: scheduledEventTypeExec,
+		Payload:   raw,
+		CreatedBy: f.launched.OwnerID,
+		FireAt:    now,
+	}, f.launched.OwnerID)
+
+	staleAttempts := 1 // row is at attempts=2
+	req := hubfire.FireRequest{
+		ProjectID:  f.launched.ProjectID,
+		ActionType: store.TriggerActionExec,
+		Payload:    raw,
+		Event: &hubfire.FireEvent{
+			ID:         evID,
+			SourceKind: store.TriggerSourceKindGitHub,
+			SourceID:   "github",
+			Type:       "push",
+			Subject:    "s-o1",
+		},
+		Authority: hubfire.RecordedAuthority{
+			Attribution:    evt.InitiatorAttribution,
+			Ceiling:        evt.AuthorityCeiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   trID,
+			FireID:         fire.ID,
+		},
+		FireAt:       now,
+		FireAttempts: &staleAttempts,
+	}
+
+	act := &execAction{srv: f.srv}
+	out, fireErr := f.srv.fireActionWithRawError(ctx, req, act)
+	require.NoError(t, fireErr)
+	assert.Equal(t, hubfire.FireStatusLeaseLost, out.Status, "stale FireAttempts must return FireStatusLeaseLost")
+	assert.True(t, out.Detached, "Detached must remain true")
+	assert.Empty(t, out.Error, "FireStatusLeaseLost must be content-free")
+	assert.Zero(t, f.capture.count(execRoutePath(agentcontrol.RouteExecStart)), "zero exec-start sends")
+
+	_, runErr := f.store.GetScheduledExecRun(ctx, fire.ID)
+	assert.ErrorIs(t, runErr, store.ErrNotFound, "rolled-back N10 admission must not persist a scheduled_exec_runs row")
+
+	gotFire, err := f.store.GetTriggerFire(ctx, fire.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerFireStatusFiring, gotFire.Status, "newer attempt's firing row must remain untouched")
+	assert.Equal(t, 2, gotFire.Attempts)
+}
