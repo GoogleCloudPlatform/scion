@@ -1071,13 +1071,19 @@ func TestCommandRequestStore_P5_DismissWithdrawCapDeleteAndOutcomeRetry(t *testi
 	if err != nil || len(staleClaimList) != 1 || staleClaimList[0].ID != app5.Run.ID {
 		t.Fatalf("stale pre-message claim should be re-listed (O3): (%+v, %v)", staleClaimList, err)
 	}
-	if rerr := cs.RecordCommandRunOutcomeMessage(ctx, app5.Run.ID, uuid.New().String()); rerr != nil {
-		t.Fatalf("RecordCommandRunOutcomeMessage: %v", rerr)
+	msgID5 := uuid.New().String()
+	recorded, rerr := cs.RecordCommandRunOutcomeMessage(ctx, app5.Run.ID, msgID5, claimAt)
+	if rerr != nil || !recorded {
+		t.Fatalf("RecordCommandRunOutcomeMessage = (%v, %v)", recorded, rerr)
 	}
-	// Once outcome_message_id is recorded, a stale claim timestamp must NOT re-list it (already delivered).
-	deliveredList, err := cs.ListCommandRunsPendingOutcomeDelivery(ctx, finAt.Add(-30*time.Minute), claimAt.Add(time.Hour), 10)
-	if err != nil || len(deliveredList) != 0 {
-		t.Fatalf("delivered run with message ID must not be re-listed: (%+v, %v)", deliveredList, err)
+	// D1a: Recording outcome_message_id does NOT mark delivery complete; a stale claim must STILL be re-listed.
+	stalePostMsgList, err := cs.ListCommandRunsPendingOutcomeDelivery(ctx, finAt.Add(-30*time.Minute), claimAt.Add(time.Hour), 10)
+	if err != nil || len(stalePostMsgList) != 1 || stalePostMsgList[0].ID != app5.Run.ID {
+		t.Fatalf("stale claim after RecordCommandRunOutcomeMessage must still be re-listed (D1a): (%+v, %v)", stalePostMsgList, err)
+	}
+	// D1b: A second RecordCommandRunOutcomeMessage (wrong claim or already set) must be rejected and not overwrite.
+	if dup, derr := cs.RecordCommandRunOutcomeMessage(ctx, app5.Run.ID, uuid.New().String(), claimAt); derr != nil || dup {
+		t.Fatalf("duplicate RecordCommandRunOutcomeMessage = (%v, %v), want (false, nil)", dup, derr)
 	}
 	if ok, cerr := cs.ClearCommandRunOutcomeDelivery(ctx, app5.Run.ID, claimAt); cerr != nil || !ok {
 		t.Fatalf("ClearCommandRunOutcomeDelivery after RecordOutcomeMessage = (%v, %v)", ok, cerr)
@@ -1085,6 +1091,21 @@ func TestCommandRequestStore_P5_DismissWithdrawCapDeleteAndOutcomeRetry(t *testi
 	pendingDeliv2, err := cs.ListCommandRunsPendingOutcomeDelivery(ctx, finAt.Add(-30*time.Minute), claimAt.Add(-2*time.Minute), 10)
 	if err != nil || len(pendingDeliv2) != 1 || pendingDeliv2[0].ID != app5.Run.ID {
 		t.Fatalf("ListCommandRunsPendingOutcomeDelivery after clear = (%+v, %v)", pendingDeliv2, err)
+	}
+	// Re-claim and complete: once CompleteCommandRunOutcomeDelivery commits, it is never re-listed or re-claimed.
+	claimAt2 := claimAt.Add(5 * time.Second)
+	if ok, cerr := cs.ClaimCommandRunOutcomeDelivery(ctx, app5.Run.ID, claimAt2, claimAt2.Add(-2*time.Minute)); cerr != nil || !ok {
+		t.Fatalf("ClaimCommandRunOutcomeDelivery 2 = (%v, %v)", ok, cerr)
+	}
+	if ok, cerr := cs.CompleteCommandRunOutcomeDelivery(ctx, app5.Run.ID, claimAt2, claimAt2.Add(time.Second)); cerr != nil || !ok {
+		t.Fatalf("CompleteCommandRunOutcomeDelivery = (%v, %v)", ok, cerr)
+	}
+	deliveredList, err := cs.ListCommandRunsPendingOutcomeDelivery(ctx, finAt.Add(-30*time.Minute), claimAt2.Add(time.Hour), 10)
+	if err != nil || len(deliveredList) != 0 {
+		t.Fatalf("completed run must not be re-listed: (%+v, %v)", deliveredList, err)
+	}
+	if ok, cerr := cs.ClaimCommandRunOutcomeDelivery(ctx, app5.Run.ID, claimAt2.Add(2*time.Hour), claimAt2.Add(time.Hour)); cerr != nil || ok {
+		t.Fatalf("completed run must not be re-claimed: (%v, %v)", ok, cerr)
 	}
 
 	// 6. Asker hard-delete hook: pending -> withdrawn (withdrawn_by=system); approved & runs untouched.
@@ -1498,5 +1519,198 @@ func TestCommandRequestStore_InboxListOpenResolvedAndBatchLookups(t *testing.T) 
 	}
 	if !hasMap[appRes.Run.ID] || hasMap[schedRunID.String()] {
 		t.Fatalf("HasActionRunOutputs = %+v, want only %s=true", hasMap, appRes.Run.ID)
+	}
+}
+
+// TestCommandRequestStore_OutcomeDeliveryFencingAndReset verifies store-level
+// invariants for ptone/scion#10727:
+//   - D1a: outcome_claimed_at (lease) is separate from outcome_delivered_at
+//     (completion), so a stale claim after RecordCommandRunOutcomeMessage is
+//     re-listed and reclaimable until CompleteCommandRunOutcomeDelivery commits.
+//   - D1b: RecordCommandRunOutcomeMessage is fenced by outcome_claimed_at,
+//     outcome_delivered_at IS NULL, and outcome_message_id IS NULL.
+//   - D2: ResetFailedMessageForRetry resets failed->dispatched (clearing
+//     dispatch_failure_reason and delivery_outcome) only when delivery_id is nil.
+func TestCommandRequestStore_OutcomeDeliveryFencingAndReset(t *testing.T) {
+	ctx := context.Background()
+	cs, projID, agentID := newCommandRequestTestStore(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	execAgentID := uuid.New().String()
+	approverID := "user-approver-fence"
+
+	norm, err := messages.NormalizeCommandRequest("command_request", &messages.CommandRequestInput{
+		Key:      "fence-test",
+		Script:   "echo hi",
+		TimeoutS: 30,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeCommandRequest: %v", err)
+	}
+	promptRes, err := cs.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
+		Message: &store.Message{
+			ID:             uuid.New().String(),
+			ProjectID:      projID,
+			ConversationID: uuid.New().String(),
+			ThreadID:       "dm:user:" + approverID + ":agent:" + agentID,
+			Sender:         "agent:asker",
+			SenderID:       agentID,
+			Recipient:      "user:" + approverID,
+			RecipientID:    approverID,
+			DispatchState:  store.MessageDispatchDispatched,
+		},
+		AgentID:    agentID,
+		AgentName:  "asker",
+		ApproverID: approverID,
+		Request:    norm,
+		Now:        now,
+		TTL:        24 * time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("CreateCommandRequestPrompt: %v", err)
+	}
+	appRes, err := cs.ApproveCommandRequest(ctx, &store.ApproveCommandRequestInput{
+		RequestID:      promptRes.Request.ID,
+		CommandSHA256:  promptRes.Request.CommandSHA256,
+		UserID:         approverID,
+		UserName:       "Approver",
+		Surface:        msgaction.CommandRequestSurfaceCLI,
+		IdempotencyKey: "idem-fence",
+		ExecAgentID:    execAgentID,
+		ExecProjectID:  projID,
+		LeaseUntil:     now.Add(5 * time.Minute),
+		Now:            now.Add(time.Second),
+	})
+	if err != nil || appRes.Run == nil {
+		t.Fatalf("ApproveCommandRequest = (%+v, %v)", appRes, err)
+	}
+	runID := appRes.Run.ID
+
+	finAt := now.Add(2 * time.Second)
+	won, err := cs.FinishCommandRun(ctx, &store.FinishCommandRunInput{
+		RunID:      runID,
+		Status:     store.CommandRunStatusSucceeded,
+		FinishedAt: finAt,
+	})
+	if err != nil || !won {
+		t.Fatalf("FinishCommandRun = (%v, %v)", won, err)
+	}
+
+	// Worker 1 claims at T1, stalls. Worker 2 reclaims at T2 > T1+lease, records msg2, completes.
+	t1 := finAt.Add(time.Second)
+	ok, err := cs.ClaimCommandRunOutcomeDelivery(ctx, runID, t1, t1.Add(-2*time.Minute))
+	if err != nil || !ok {
+		t.Fatalf("worker1 claim = (%v, %v)", ok, err)
+	}
+	t2 := t1.Add(3 * time.Minute)
+	ok, err = cs.ClaimCommandRunOutcomeDelivery(ctx, runID, t2, t2.Add(-2*time.Minute))
+	if err != nil || !ok {
+		t.Fatalf("worker2 reclaim = (%v, %v)", ok, err)
+	}
+	msg1ID := uuid.New().String()
+	msg2ID := uuid.New().String()
+	// Worker 1 wakes up with stale t1: fenced out BEFORE worker 2 even records msg2.
+	rec1, err := cs.RecordCommandRunOutcomeMessage(ctx, runID, msg1ID, t1)
+	if err != nil || rec1 {
+		t.Fatalf("stale worker1 RecordCommandRunOutcomeMessage = (%v, %v), want (false, nil)", rec1, err)
+	}
+	// Worker 2 records msg2 with valid t2: succeeds.
+	rec2, err := cs.RecordCommandRunOutcomeMessage(ctx, runID, msg2ID, t2)
+	if err != nil || !rec2 {
+		t.Fatalf("worker2 RecordCommandRunOutcomeMessage = (%v, %v), want (true, nil)", rec2, err)
+	}
+	// Worker 1 (or any caller) cannot overwrite outcome_message_id even with t2.
+	recDup, err := cs.RecordCommandRunOutcomeMessage(ctx, runID, msg1ID, t2)
+	if err != nil || recDup {
+		t.Fatalf("overwrite RecordCommandRunOutcomeMessage = (%v, %v), want (false, nil)", recDup, err)
+	}
+	// Stale worker1 cannot complete or clear worker2's claim.
+	if cleared, cerr := cs.ClearCommandRunOutcomeDelivery(ctx, runID, t1); cerr != nil || cleared {
+		t.Fatalf("stale worker1 Clear = (%v, %v), want (false, nil)", cleared, cerr)
+	}
+	if comp, cerr := cs.CompleteCommandRunOutcomeDelivery(ctx, runID, t1, t2.Add(time.Second)); cerr != nil || comp {
+		t.Fatalf("stale worker1 Complete = (%v, %v), want (false, nil)", comp, cerr)
+	}
+	// D1a: If worker2 crashes after recording msg2, a worker3 past lease can reclaim while keeping msg2.
+	t3 := t2.Add(3 * time.Minute)
+	pending, err := cs.ListCommandRunsPendingOutcomeDelivery(ctx, finAt.Add(-time.Hour), t3.Add(-2*time.Minute), 10)
+	if err != nil || len(pending) != 1 || pending[0].ID != runID || pending[0].OutcomeMessageID != msg2ID {
+		t.Fatalf("D1a pending after post-record crash = (%+v, %v)", pending, err)
+	}
+	ok, err = cs.ClaimCommandRunOutcomeDelivery(ctx, runID, t3, t3.Add(-2*time.Minute))
+	if err != nil || !ok {
+		t.Fatalf("worker3 reclaim after post-record crash = (%v, %v)", ok, err)
+	}
+	if comp, cerr := cs.CompleteCommandRunOutcomeDelivery(ctx, runID, t3, t3.Add(time.Second)); cerr != nil || !comp {
+		t.Fatalf("worker3 Complete = (%v, %v), want (true, nil)", comp, cerr)
+	}
+	gotRun, err := cs.GetCommandRun(ctx, runID)
+	if err != nil {
+		t.Fatalf("GetCommandRun: %v", err)
+	}
+	if gotRun.OutcomeMessageID != msg2ID || gotRun.OutcomeDeliveredAt == nil || gotRun.OutcomeClaimedAt != nil {
+		t.Fatalf("final run state unexpected: msg=%q delivered=%v claimed=%v", gotRun.OutcomeMessageID, gotRun.OutcomeDeliveredAt, gotRun.OutcomeClaimedAt)
+	}
+
+	// D2: ResetFailedMessageForRetry resets failed->dispatched when delivery_id is nil,
+	// and rejects delivered or delivery_id-bound failed rows.
+	msgA := &store.Message{
+		ID:            uuid.New().String(),
+		ProjectID:     projID,
+		Sender:        "system:hub",
+		SenderID:      "system:hub",
+		Recipient:     "agent:asker",
+		RecipientID:   agentID,
+		Msg:           "outcome retry",
+		Type:          messages.TypeCommandResponse,
+		DispatchState: store.MessageDispatchDispatched,
+	}
+	if err := cs.CreateMessage(ctx, msgA); err != nil {
+		t.Fatalf("CreateMessage msgA: %v", err)
+	}
+	// Not failed yet -> returns false.
+	if reset, err := cs.ResetFailedMessageForRetry(ctx, msgA.ID); err != nil || reset {
+		t.Fatalf("ResetFailedMessageForRetry on dispatched = (%v, %v), want (false, nil)", reset, err)
+	}
+	if err := cs.MarkMessageFailed(ctx, msgA.ID, "transient broker error"); err != nil {
+		t.Fatalf("MarkMessageFailed: %v", err)
+	}
+	if reset, err := cs.ResetFailedMessageForRetry(ctx, msgA.ID); err != nil || !reset {
+		t.Fatalf("ResetFailedMessageForRetry on failed = (%v, %v), want (true, nil)", reset, err)
+	}
+	gotMsgA, err := cs.GetMessage(ctx, msgA.ID)
+	if err != nil {
+		t.Fatalf("GetMessage msgA: %v", err)
+	}
+	if gotMsgA.DispatchState != store.MessageDispatchDispatched || gotMsgA.DispatchFailureReason != nil {
+		t.Fatalf("msgA after reset = state=%q reason=%v", gotMsgA.DispatchState, gotMsgA.DispatchFailureReason)
+	}
+	// MarkMessageDelivered now succeeds!
+	if deliv, err := cs.MarkMessageDelivered(ctx, msgA.ID, ""); err != nil || !deliv {
+		t.Fatalf("MarkMessageDelivered after reset = (%v, %v), want (true, nil)", deliv, err)
+	}
+	// Failed row with bound delivery_id must NOT be reset.
+	msgB := &store.Message{
+		ID:            uuid.New().String(),
+		ProjectID:     projID,
+		Sender:        "system:hub",
+		SenderID:      "system:hub",
+		Recipient:     "agent:asker",
+		RecipientID:   agentID,
+		Msg:           "bound delivery",
+		Type:          messages.TypeCommandResponse,
+		DispatchState: store.MessageDispatchDispatched,
+	}
+	if err := cs.CreateMessage(ctx, msgB); err != nil {
+		t.Fatalf("CreateMessage msgB: %v", err)
+	}
+	if _, err := cs.BindMessageDelivery(ctx, agentID, "deliv-bound-1", []string{msgB.ID}, now); err != nil {
+		t.Fatalf("BindMessageDelivery: %v", err)
+	}
+	if err := cs.MarkMessageFailed(ctx, msgB.ID, "failed while delivering"); err != nil {
+		t.Fatalf("MarkMessageFailed msgB: %v", err)
+	}
+	if reset, err := cs.ResetFailedMessageForRetry(ctx, msgB.ID); err != nil || reset {
+		t.Fatalf("ResetFailedMessageForRetry on bound failed row = (%v, %v), want (false, nil)", reset, err)
 	}
 }

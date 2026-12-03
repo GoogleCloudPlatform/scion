@@ -65,6 +65,8 @@ const (
 	FieldDispatchedAt = "dispatched_at"
 	// FieldFinishedAt holds the string denoting the finished_at field in the database.
 	FieldFinishedAt = "finished_at"
+	// FieldOutcomeClaimedAt holds the string denoting the outcome_claimed_at field in the database.
+	FieldOutcomeClaimedAt = "outcome_claimed_at"
 	// FieldOutcomeDeliveredAt holds the string denoting the outcome_delivered_at field in the database.
 	FieldOutcomeDeliveredAt = "outcome_delivered_at"
 	// FieldOutcomeMessageID holds the string denoting the outcome_message_id field in the database.
@@ -101,6 +103,7 @@ var Columns = []string{
 	FieldCreatedAt,
 	FieldDispatchedAt,
 	FieldFinishedAt,
+	FieldOutcomeClaimedAt,
 	FieldOutcomeDeliveredAt,
 	FieldOutcomeMessageID,
 }
@@ -339,6 +342,11 @@ func ByDispatchedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByFinishedAt orders the results by the finished_at field.
 func ByFinishedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldFinishedAt, opts...).ToFunc()
+}
+
+// ByOutcomeClaimedAt orders the results by the outcome_claimed_at field.
+func ByOutcomeClaimedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOutcomeClaimedAt, opts...).ToFunc()
 }
 
 // ByOutcomeDeliveredAt orders the results by the outcome_delivered_at field.

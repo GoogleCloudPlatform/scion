@@ -139,6 +139,7 @@ type CommandRun struct {
 	CreatedAt          time.Time
 	DispatchedAt       *time.Time
 	FinishedAt         *time.Time
+	OutcomeClaimedAt   *time.Time
 	OutcomeDeliveredAt *time.Time
 	OutcomeMessageID   string
 }
@@ -466,21 +467,29 @@ type CommandRequestStore interface {
 	// owner_kind='action_run' in the same transaction.
 	FinishCommandRun(ctx context.Context, in *FinishCommandRunInput) (bool, error)
 
-	// ClaimCommandRunOutcomeDelivery atomically sets outcome_delivered_at on a
-	// finished run where outcome_delivered_at IS NULL (or where a prior claim
-	// without an outcome_message_id has aged past staleClaimBefore, when
-	// non-zero) so outbound delivery of the command-response message is claimed
-	// at-least-once across crashes.
-	ClaimCommandRunOutcomeDelivery(ctx context.Context, runID string, deliveredAt, staleClaimBefore time.Time) (bool, error)
+	// ClaimCommandRunOutcomeDelivery atomically sets outcome_claimed_at on a
+	// finished run where outcome_delivered_at IS NULL and either
+	// outcome_claimed_at IS NULL or (when staleClaimBefore is non-zero)
+	// outcome_claimed_at <= staleClaimBefore, so outbound delivery of the
+	// command-response message is claimed at-least-once across crashes.
+	ClaimCommandRunOutcomeDelivery(ctx context.Context, runID string, claimedAt, staleClaimBefore time.Time) (bool, error)
 
-	// ClearCommandRunOutcomeDelivery clears outcome_delivered_at when the exact
-	// claimed timestamp matches, allowing a retry after a transient send or
-	// dispatch failure while preserving any recorded outcome_message_id.
+	// ClearCommandRunOutcomeDelivery clears outcome_claimed_at when
+	// outcome_delivered_at IS NULL and the exact claimed timestamp matches,
+	// allowing an immediate retry after a transient send or dispatch failure
+	// while preserving any recorded outcome_message_id.
 	ClearCommandRunOutcomeDelivery(ctx context.Context, runID string, claimedAt time.Time) (bool, error)
 
-	// RecordCommandRunOutcomeMessage records outcome_message_id on a run after
-	// the command-response message is sent.
-	RecordCommandRunOutcomeMessage(ctx context.Context, runID, messageID string) error
+	// CompleteCommandRunOutcomeDelivery atomically sets outcome_delivered_at
+	// and clears outcome_claimed_at when outcome_delivered_at IS NULL and the
+	// exact claimed timestamp matches.
+	CompleteCommandRunOutcomeDelivery(ctx context.Context, runID string, claimedAt, deliveredAt time.Time) (bool, error)
+
+	// RecordCommandRunOutcomeMessage atomically records outcome_message_id on a
+	// run fenced by outcome_delivered_at IS NULL, outcome_claimed_at == claimedAt,
+	// and outcome_message_id IS NULL. Returns true when this call recorded the
+	// message ID, or false if the claim was lost or already recorded.
+	RecordCommandRunOutcomeMessage(ctx context.Context, runID, messageID string, claimedAt time.Time) (bool, error)
 
 	// ListExpiredCommandRuns returns up to limit unfinished runs
 	// (finished_at IS NULL) whose lease_until < now, oldest lease first.
@@ -494,9 +503,9 @@ type CommandRequestStore interface {
 	ClaimCommandRunsForPoll(ctx context.Context, now time.Time, claimTTL time.Duration, limit int, excludeRunIDs []string) ([]*CommandRun, error)
 
 	// ListCommandRunsPendingOutcomeDelivery returns up to limit finished runs
-	// whose finished_at >= finishedSince and either outcome_delivered_at IS NULL
-	// or (when staleClaimBefore is non-zero) outcome_delivered_at <= staleClaimBefore
-	// with outcome_message_id IS NULL, oldest finished_at first (§4.9).
+	// whose finished_at >= finishedSince, outcome_delivered_at IS NULL, and
+	// either outcome_claimed_at IS NULL or (when staleClaimBefore is non-zero)
+	// outcome_claimed_at <= staleClaimBefore, oldest finished_at first (§4.9).
 	ListCommandRunsPendingOutcomeDelivery(ctx context.Context, finishedSince, staleClaimBefore time.Time, limit int) ([]*CommandRun, error)
 
 	// UpdateCommandRunLastPolled updates last_polled_at on an unfinished run.

@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/msgaction"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -2123,4 +2124,367 @@ func TestCommandRunExec_GroupConversationOutcomePrivacyAndRetry(t *testing.T) {
 	okSpoofSenderID, err := f.srv.revalidateHeldMessageSender(ctx, &spoofSenderIDRow, f.asker)
 	require.NoError(t, err)
 	assert.False(t, okSpoofSenderID, "system:hub command-response with non-system:hub SenderID must fail revalidation")
+}
+
+// TestCommandRunExec_D1a_CrashAfterRecordMessageRecoveredBySweeper verifies
+// that a crash between RecordCommandRunOutcomeMessage and dispatchActionResponse
+// (leaving outcome_claimed_at stale, outcome_message_id set, and
+// outcome_delivered_at nil) is reclaimed and delivered by sweepCommandRuns
+// using the already-persisted message without creating a duplicate.
+func TestCommandRunExec_D1a_CrashAfterRecordMessageRecoveredBySweeper(t *testing.T) {
+	f := newCmdRunExecFixture(t, nil)
+	ctx := context.Background()
+
+	disp := &failingThenOKDispatcher{}
+	f.srv.SetDispatcher(disp)
+
+	req, run := f.createApprovedRun(t, "d1a-crash-after-record", "echo d1a", "", 30)
+	finAt := time.Now().UTC().Add(-5 * time.Minute)
+	won, err := f.store.FinishCommandRun(ctx, &store.FinishCommandRunInput{
+		RunID:      run.ID,
+		Status:     store.CommandRunStatusSucceeded,
+		FinishedAt: finAt,
+	})
+	require.NoError(t, err)
+	require.True(t, won)
+
+	// Simulate worker 1 claiming, creating the message, recording outcome_message_id,
+	// and crashing before dispatchActionResponse / CompleteCommandRunOutcomeDelivery.
+	staleClaimAt := time.Now().UTC().Add(-4 * time.Minute).Truncate(time.Microsecond)
+	claimed, err := f.store.ClaimCommandRunOutcomeDelivery(ctx, run.ID, staleClaimAt, time.Time{})
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	persistedMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      req.ProjectID,
+		ConversationID: req.ConversationID,
+		ThreadID:       req.ChatKey,
+		Sender:         "system:hub",
+		SenderID:       "system:hub",
+		Recipient:      "agent:" + f.asker.Slug,
+		RecipientID:    f.asker.ID,
+		Msg:            "persisted before crash",
+		Type:           messages.TypeCommandResponse,
+		DispatchState:  store.MessageDispatchDispatched,
+	}
+	require.NoError(t, f.store.CreateMessage(ctx, persistedMsg))
+	recorded, err := f.store.RecordCommandRunOutcomeMessage(ctx, run.ID, persistedMsg.ID, staleClaimAt)
+	require.NoError(t, err)
+	require.True(t, recorded)
+
+	// Sweeper must reclaim the stale claim, deliver the existing message once, and mark outcome_delivered_at.
+	f.srv.sweepCommandRuns(ctx)
+
+	gotRun, err := f.store.GetCommandRun(ctx, run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, persistedMsg.ID, gotRun.OutcomeMessageID, "sweeper must reuse the persisted outcome_message_id")
+	assert.NotNil(t, gotRun.OutcomeDeliveredAt, "sweeper must set outcome_delivered_at after recovery")
+	assert.Nil(t, gotRun.OutcomeClaimedAt, "outcome_claimed_at must be cleared upon completion")
+	assert.Equal(t, 1, disp.calls, "outcome must be delivered exactly once")
+
+	// Second sweep must not redeliver.
+	f.srv.sweepCommandRuns(ctx)
+	assert.Equal(t, 1, disp.calls)
+}
+
+// TestCommandRunExec_D1b_StalledWorkerFencedFromOverwriteAndDuplicateDelivery
+// verifies that a stalled worker waking past the claim lease after another
+// worker has reclaimed and delivered is fenced at RecordCommandRunOutcomeMessage:
+// it does not overwrite outcome_message_id, does not dispatch a duplicate
+// command-response, and leaves enrichHeldCommandResponse intact for the winning
+// message.
+func TestCommandRunExec_D1b_StalledWorkerFencedFromOverwriteAndDuplicateDelivery(t *testing.T) {
+	f := newCmdRunExecFixture(t, nil)
+	ctx := context.Background()
+
+	scheduledExecSeamMu.Lock()
+	origLease := commandRunOutcomeClaimLease
+	commandRunOutcomeClaimLease = 20 * time.Millisecond
+	scheduledExecSeamMu.Unlock()
+	t.Cleanup(func() {
+		scheduledExecSeamMu.Lock()
+		commandRunOutcomeClaimLease = origLease
+		scheduledExecSeamMu.Unlock()
+	})
+
+	disp := &failingThenOKDispatcher{}
+	f.srv.SetDispatcher(disp)
+
+	req, run := f.createApprovedRun(t, "d1b-stalled-worker", "echo d1b", "", 30)
+	won, err := f.store.FinishCommandRun(ctx, &store.FinishCommandRunInput{
+		RunID:      run.ID,
+		Status:     store.CommandRunStatusSucceeded,
+		FinishedAt: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	require.True(t, won)
+
+	run1, err := f.store.GetCommandRun(ctx, run.ID)
+	require.NoError(t, err)
+	run2 := *run1
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var stalled atomic.Bool
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: fault,
+			OnCreateMessage: func(ctx context.Context, m *store.Message) error {
+				if err := inner.CreateMessage(ctx, m); err != nil {
+					return err
+				}
+				if m.Type == messages.TypeCommandResponse && stalled.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+				return nil
+			},
+		}
+	})
+	fault.Arm()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		f.srv.deliverCommandRunOutcome(ctx, req, run1, nil)
+	}()
+
+	// Wait until worker 1 has claimed and created its message, then let its lease expire.
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for worker 1 to stall after CreateMessage")
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	// Worker 2 reclaims and completes delivery cleanly.
+	f.srv.deliverCommandRunOutcome(ctx, req, &run2, nil)
+	afterWorker2, err := f.store.GetCommandRun(ctx, run.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, afterWorker2.OutcomeMessageID)
+	require.NotNil(t, afterWorker2.OutcomeDeliveredAt)
+	winningMsgID := afterWorker2.OutcomeMessageID
+	assert.Equal(t, 1, disp.calls, "worker 2 should deliver once")
+
+	// Wake stalled worker 1: it must be fenced out without overwriting or redelivering.
+	close(release)
+	wg.Wait()
+
+	afterWorker1, err := f.store.GetCommandRun(ctx, run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, winningMsgID, afterWorker1.OutcomeMessageID, "stalled worker must not overwrite outcome_message_id")
+	assert.Equal(t, 1, disp.calls, "stalled worker must not deliver a duplicate command-response")
+
+	// enrichHeldCommandResponse still resolves the winning message ID.
+	winningMsg, err := f.store.GetMessage(ctx, winningMsgID)
+	require.NoError(t, err)
+	sm := &messages.StructuredMessage{}
+	require.NoError(t, f.srv.enrichHeldCommandResponse(ctx, winningMsg, sm))
+	assert.Equal(t, run.ID, sm.Metadata["command_run_id"])
+}
+
+// TestCommandRunExec_D2_RetriedOutcomeResetsFailedStateForDeliveryAndHold
+// verifies that when a command-response message fails transiently
+// (dispatch_state=failed), the sweeper retry resets dispatch_state back to
+// dispatched so that:
+//  1. MarkMessageDelivered succeeds and transitions the row to delivered.
+//  2. PrepareOrHoldMessage holds the retried message behind an active delivery
+//     hold instead of bypassing it.
+func TestCommandRunExec_D2_RetriedOutcomeResetsFailedStateForDeliveryAndHold(t *testing.T) {
+	t.Run("mark_delivered_succeeds_after_retry", func(t *testing.T) {
+		f := newCmdRunExecFixture(t, nil)
+		ctx := context.Background()
+
+		disp := &failingThenOKDispatcher{failLeft: 1}
+		f.srv.SetDispatcher(disp)
+
+		req, run := f.createApprovedRun(t, "d2-retry-delivered", "echo d2", "", 30)
+		won, err := f.srv.finishCommandRun(ctx, req, run, []string{store.CommandRunStatusQueued}, store.CommandRunStatusSucceeded, "", nil, "")
+		require.NoError(t, err)
+		require.True(t, won)
+
+		afterFailRun, err := f.store.GetCommandRun(ctx, run.ID)
+		require.NoError(t, err)
+		require.NotEmpty(t, afterFailRun.OutcomeMessageID)
+		require.Nil(t, afterFailRun.OutcomeDeliveredAt)
+		failedMsg, err := f.store.GetMessage(ctx, afterFailRun.OutcomeMessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchFailed, failedMsg.DispatchState, "initial transient failure must leave message failed")
+
+		// Sweeper retries: must reset dispatch_state to dispatched before dispatch.
+		f.srv.sweepCommandRuns(ctx)
+
+		retriedRun, err := f.store.GetCommandRun(ctx, run.ID)
+		require.NoError(t, err)
+		assert.NotNil(t, retriedRun.OutcomeDeliveredAt)
+		assert.Equal(t, afterFailRun.OutcomeMessageID, retriedRun.OutcomeMessageID)
+
+		retriedMsg, err := f.store.GetMessage(ctx, retriedRun.OutcomeMessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDispatched, retriedMsg.DispatchState, "retry must reset dispatch_state from failed to dispatched")
+		assert.Nil(t, retriedMsg.DispatchFailureReason)
+
+		// MarkMessageDelivered must now succeed (not update 0 rows on a stuck failed row).
+		delivered, err := f.store.MarkMessageDelivered(ctx, retriedMsg.ID, "")
+		require.NoError(t, err)
+		assert.True(t, delivered, "MarkMessageDelivered must succeed on retried outcome message")
+		finalMsg, err := f.store.GetMessage(ctx, retriedMsg.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDelivered, finalMsg.DispatchState)
+	})
+
+	t.Run("active_delivery_hold_queues_retried_outcome", func(t *testing.T) {
+		f := newCmdRunExecFixture(t, nil)
+		ctx := context.Background()
+
+		// Give f.asker a live RunID and place an active delivery hold before the retry.
+		f.asker.RunID = api.NewUUID()
+		_, err := f.store.SetAgentRunID(ctx, f.asker.ID, f.asker.RunID, nil)
+		require.NoError(t, err)
+
+		disp := &failingThenOKDispatcher{failLeft: 1}
+		f.srv.SetDispatcher(disp)
+
+		req, run := f.createApprovedRun(t, "d2-retry-hold", "echo d2-hold", "", 30)
+		won, err := f.srv.finishCommandRun(ctx, req, run, []string{store.CommandRunStatusQueued}, store.CommandRunStatusSucceeded, "", nil, "")
+		require.NoError(t, err)
+		require.True(t, won)
+
+		afterFailRun, err := f.store.GetCommandRun(ctx, run.ID)
+		require.NoError(t, err)
+		require.NotEmpty(t, afterFailRun.OutcomeMessageID)
+		failedMsg, err := f.store.GetMessage(ctx, afterFailRun.OutcomeMessageID)
+		require.NoError(t, err)
+		require.Equal(t, store.MessageDispatchFailed, failedMsg.DispatchState)
+
+		// Establish an active ready delivery hold on f.asker via a seed message
+		// (non-conduit test dispatchers queue behind ready holds via HoldQueueModeReadyOnly).
+		seedMsg := &store.Message{
+			ID:            api.NewUUID(),
+			ProjectID:     req.ProjectID,
+			Sender:        "user:" + f.owner.Email(),
+			SenderID:      f.owner.ID(),
+			Recipient:     "agent:" + f.asker.Slug,
+			RecipientID:   f.asker.ID,
+			Msg:           "seed hold",
+			Type:          messages.TypeInstruction,
+			DispatchState: store.MessageDispatchDispatched,
+		}
+		require.NoError(t, f.store.CreateMessage(ctx, seedMsg))
+		_, err = f.store.PrepareOrHoldMessage(ctx, f.asker.ID, seedMsg.ID, 50, store.HoldQueueModeAny)
+		require.NoError(t, err)
+		heldSeed, err := f.store.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+			MessageID: seedMsg.ID,
+			AgentID:   f.asker.ID,
+			HoldTTL:   10 * time.Minute,
+			MaxHeld:   50,
+			HoldKind:  store.MessageHoldKindReady,
+		})
+		require.NoError(t, err)
+		require.True(t, heldSeed)
+
+		callsBeforeRetry := disp.calls
+		f.srv.sweepCommandRuns(ctx)
+
+		// Because dispatch_state was reset from failed -> dispatched, PrepareOrHoldMessage
+		// must queue the retried outcome behind the active hold instead of dispatching it.
+		assert.Equal(t, callsBeforeRetry, disp.calls, "retried outcome must be held behind active delivery hold, not dispatched")
+		heldOutcome, err := f.store.GetMessage(ctx, afterFailRun.OutcomeMessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, heldOutcome.DispatchState, "retried outcome must enter awaiting_session")
+		doneRun, err := f.store.GetCommandRun(ctx, run.ID)
+		require.NoError(t, err)
+		assert.NotNil(t, doneRun.OutcomeDeliveredAt)
+	})
+}
+
+// TestCommandRunExec_D3_LivePollerMakesFinalStatusPollPastLease verifies that
+// pollCommandRunOnce(..., pollPastLease=false) still performs one final
+// AgentExecRunStatus poll when run.LeaseUntil has elapsed, preserving the exit
+// code and output of a command that already finished, and falling back to
+// unknown/lease_expired only when the final poll is still non-terminal.
+func TestCommandRunExec_D3_LivePollerMakesFinalStatusPollPastLease(t *testing.T) {
+	t.Run("finished_past_lease_preserves_exit_code_and_output", func(t *testing.T) {
+		cap := &execCapture{
+			answer: func(req *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+				if req.GetPath() == execRoutePath(agentcontrol.RouteExecStatus) {
+					return &conduitv1.RpcResponse{
+						Status: 200,
+						Body:   []byte(`{"state":"finished","outcome":"ok","exit_code":0,"duration_ms":42,"output_bytes":11,"output_status":"captured","output":"done-output"}`),
+					}
+				}
+				return nil
+			},
+		}
+		f := newCmdRunExecFixture(t, cap)
+		ctx := context.Background()
+
+		req, run := f.createApprovedRun(t, "d3-finished-past-lease", "echo done-output", "", 30)
+		now := time.Now().UTC()
+		won, err := f.store.TransitionCommandRunToDispatching(ctx, &store.CommandRunDispatchInput{
+			RunID:        run.ID,
+			LaunchID:     f.launched.RunID,
+			NotAfter:     now.Add(-5 * time.Minute),
+			LeaseUntil:   now.Add(-time.Minute),
+			DispatchedAt: now.Add(-6 * time.Minute),
+		})
+		require.NoError(t, err)
+		require.True(t, won)
+		liveRun, err := f.store.GetCommandRun(ctx, run.ID)
+		require.NoError(t, err)
+
+		done := f.srv.pollCommandRunOnce(ctx, req, liveRun, false)
+		assert.True(t, done)
+		assert.Equal(t, 1, f.capture.count(execRoutePath(agentcontrol.RouteExecStatus)), "live poller must make one final exec-status poll past lease")
+
+		got, err := f.store.GetCommandRun(ctx, run.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.CommandRunStatusSucceeded, got.Status)
+		require.NotNil(t, got.ExitCode)
+		assert.Equal(t, 0, *got.ExitCode)
+		assert.Equal(t, agentcontrol.ExecOutputCaptured, got.OutputStatus)
+		outBytes, err := f.store.GetActionRunOutput(ctx, run.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "done-output", string(outBytes))
+	})
+
+	t.Run("still_running_past_lease_finishes_lease_expired", func(t *testing.T) {
+		cap := &execCapture{
+			answer: func(req *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+				if req.GetPath() == execRoutePath(agentcontrol.RouteExecStatus) {
+					return &conduitv1.RpcResponse{Status: 200, Body: []byte(`{"state":"running"}`)}
+				}
+				return nil
+			},
+		}
+		f := newCmdRunExecFixture(t, cap)
+		ctx := context.Background()
+
+		req, run := f.createApprovedRun(t, "d3-running-past-lease", "sleep 999", "", 30)
+		now := time.Now().UTC()
+		won, err := f.store.TransitionCommandRunToDispatching(ctx, &store.CommandRunDispatchInput{
+			RunID:        run.ID,
+			LaunchID:     f.launched.RunID,
+			NotAfter:     now.Add(-5 * time.Minute),
+			LeaseUntil:   now.Add(-time.Minute),
+			DispatchedAt: now.Add(-6 * time.Minute),
+		})
+		require.NoError(t, err)
+		require.True(t, won)
+		liveRun, err := f.store.GetCommandRun(ctx, run.ID)
+		require.NoError(t, err)
+
+		done := f.srv.pollCommandRunOnce(ctx, req, liveRun, false)
+		assert.True(t, done)
+		assert.Equal(t, 1, f.capture.count(execRoutePath(agentcontrol.RouteExecStatus)), "live poller must still poll once past lease")
+
+		got, err := f.store.GetCommandRun(ctx, run.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.CommandRunStatusUnknown, got.Status)
+		assert.Equal(t, "lease_expired", got.Reason)
+		assert.Equal(t, agentcontrol.ExecOutputLost, got.OutputStatus)
+	})
 }

@@ -294,6 +294,26 @@ func (_u *CommandRunUpdate) ClearFinishedAt() *CommandRunUpdate {
 	return _u
 }
 
+// SetOutcomeClaimedAt sets the "outcome_claimed_at" field.
+func (_u *CommandRunUpdate) SetOutcomeClaimedAt(v time.Time) *CommandRunUpdate {
+	_u.mutation.SetOutcomeClaimedAt(v)
+	return _u
+}
+
+// SetNillableOutcomeClaimedAt sets the "outcome_claimed_at" field if the given value is not nil.
+func (_u *CommandRunUpdate) SetNillableOutcomeClaimedAt(v *time.Time) *CommandRunUpdate {
+	if v != nil {
+		_u.SetOutcomeClaimedAt(*v)
+	}
+	return _u
+}
+
+// ClearOutcomeClaimedAt clears the value of the "outcome_claimed_at" field.
+func (_u *CommandRunUpdate) ClearOutcomeClaimedAt() *CommandRunUpdate {
+	_u.mutation.ClearOutcomeClaimedAt()
+	return _u
+}
+
 // SetOutcomeDeliveredAt sets the "outcome_delivered_at" field.
 func (_u *CommandRunUpdate) SetOutcomeDeliveredAt(v time.Time) *CommandRunUpdate {
 	_u.mutation.SetOutcomeDeliveredAt(v)
@@ -477,6 +497,12 @@ func (_u *CommandRunUpdate) sqlSave(ctx context.Context) (_node int, err error) 
 	}
 	if _u.mutation.FinishedAtCleared() {
 		_spec.ClearField(commandrun.FieldFinishedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.OutcomeClaimedAt(); ok {
+		_spec.SetField(commandrun.FieldOutcomeClaimedAt, field.TypeTime, value)
+	}
+	if _u.mutation.OutcomeClaimedAtCleared() {
+		_spec.ClearField(commandrun.FieldOutcomeClaimedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.OutcomeDeliveredAt(); ok {
 		_spec.SetField(commandrun.FieldOutcomeDeliveredAt, field.TypeTime, value)
@@ -775,6 +801,26 @@ func (_u *CommandRunUpdateOne) ClearFinishedAt() *CommandRunUpdateOne {
 	return _u
 }
 
+// SetOutcomeClaimedAt sets the "outcome_claimed_at" field.
+func (_u *CommandRunUpdateOne) SetOutcomeClaimedAt(v time.Time) *CommandRunUpdateOne {
+	_u.mutation.SetOutcomeClaimedAt(v)
+	return _u
+}
+
+// SetNillableOutcomeClaimedAt sets the "outcome_claimed_at" field if the given value is not nil.
+func (_u *CommandRunUpdateOne) SetNillableOutcomeClaimedAt(v *time.Time) *CommandRunUpdateOne {
+	if v != nil {
+		_u.SetOutcomeClaimedAt(*v)
+	}
+	return _u
+}
+
+// ClearOutcomeClaimedAt clears the value of the "outcome_claimed_at" field.
+func (_u *CommandRunUpdateOne) ClearOutcomeClaimedAt() *CommandRunUpdateOne {
+	_u.mutation.ClearOutcomeClaimedAt()
+	return _u
+}
+
 // SetOutcomeDeliveredAt sets the "outcome_delivered_at" field.
 func (_u *CommandRunUpdateOne) SetOutcomeDeliveredAt(v time.Time) *CommandRunUpdateOne {
 	_u.mutation.SetOutcomeDeliveredAt(v)
@@ -988,6 +1034,12 @@ func (_u *CommandRunUpdateOne) sqlSave(ctx context.Context) (_node *CommandRun, 
 	}
 	if _u.mutation.FinishedAtCleared() {
 		_spec.ClearField(commandrun.FieldFinishedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.OutcomeClaimedAt(); ok {
+		_spec.SetField(commandrun.FieldOutcomeClaimedAt, field.TypeTime, value)
+	}
+	if _u.mutation.OutcomeClaimedAtCleared() {
+		_spec.ClearField(commandrun.FieldOutcomeClaimedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.OutcomeDeliveredAt(); ok {
 		_spec.SetField(commandrun.FieldOutcomeDeliveredAt, field.TypeTime, value)

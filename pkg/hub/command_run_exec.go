@@ -683,8 +683,10 @@ func (s *Server) pollCommandRun(ctx context.Context, req *store.CommandRequest, 
 
 // pollCommandRunOnce polls exec-status once for run and records a terminal
 // outcome when known. When pollPastLease is true (used by the sweeper for
-// past-lease dispatching/running runs), any non-terminal answer after the poll
-// finishes the run as unknown/lease_expired with output_status=lost.
+// past-lease dispatching/running runs) or run.LeaseUntil has elapsed, it still
+// performs one final exec-status poll so a command that already finished is not
+// discarded, and finishes the run as unknown/lease_expired with
+// output_status=lost if the answer is still non-terminal.
 func (s *Server) pollCommandRunOnce(ctx context.Context, req *store.CommandRequest, run *store.CommandRun, pollPastLease bool) bool {
 	record := func(status, reason string, res *agentcontrol.ExecResult, fallbackOutputStatus string) bool {
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
@@ -693,9 +695,7 @@ func (s *Server) pollCommandRunOnce(ctx context.Context, req *store.CommandReque
 		return err == nil
 	}
 
-	if !pollPastLease && !run.LeaseUntil.IsZero() && time.Now().After(run.LeaseUntil) {
-		return record(store.CommandRunStatusUnknown, "lease_expired", nil, agentcontrol.ExecOutputLost)
-	}
+	pastLease := pollPastLease || (!run.LeaseUntil.IsZero() && time.Now().After(run.LeaseUntil))
 
 	captureMode := run.CaptureMode
 	if captureMode == "" {
@@ -721,12 +721,12 @@ func (s *Server) pollCommandRunOnce(ctx context.Context, req *store.CommandReque
 			slog.Warn("Command run: exec-status answer outside schema", "run_id", run.ID, "error", err)
 			return record(store.CommandRunStatusUnknown, "outcome_unknown", nil, agentcontrol.ExecOutputLost)
 		case errors.Is(err, router.ErrNoSession), errors.Is(err, ErrAgentControlNotAdvertised):
-			if pollPastLease {
+			if pastLease {
 				return record(store.CommandRunStatusUnknown, "lease_expired", nil, agentcontrol.ExecOutputLost)
 			}
 			return false
 		default:
-			if pollPastLease {
+			if pastLease {
 				return record(store.CommandRunStatusUnknown, "lease_expired", nil, agentcontrol.ExecOutputLost)
 			}
 			return false
@@ -744,7 +744,7 @@ func (s *Server) pollCommandRunOnce(ctx context.Context, req *store.CommandReque
 			cancel()
 			run.Status = store.CommandRunStatusRunning
 		}
-		if pollPastLease {
+		if pastLease {
 			return record(store.CommandRunStatusUnknown, "lease_expired", nil, agentcontrol.ExecOutputLost)
 		}
 		return false
@@ -791,7 +791,7 @@ func (s *Server) pollCommandRunOnce(ctx context.Context, req *store.CommandReque
 			}
 			return false
 		}
-		if pollPastLease {
+		if pastLease {
 			return record(store.CommandRunStatusUnknown, "lease_expired", nil, agentcontrol.ExecOutputLost)
 		}
 		return false
@@ -967,16 +967,17 @@ func (s *Server) emitCommandRunAudit(ctx context.Context, req *store.CommandRequ
 // deliverCommandRunOutcome sends one command-response message to the asking
 // agent via dispatchActionResponse (design §4.9). Output tail is attached only
 // when run.ShareOutput is true, after best-effort redaction and 4 KiB UTF-8
-// bounding. Deleting the asker makes delivery a no-op (C2). On transient
-// persistence or dispatch failures, outcome_delivered_at is cleared so the
-// sweeper retries for up to 1h.
+// bounding. Deleting the asker makes delivery a no-op (C2). Claim lease
+// (outcome_claimed_at) is separate from completion (outcome_delivered_at), so
+// a crash mid-delivery is reclaimed after commandRunOutcomeClaimLease, and
+// transient failures clear outcome_claimed_at immediately for sweeper retry.
 func (s *Server) deliverCommandRunOutcome(ctx context.Context, req *store.CommandRequest, run *store.CommandRun, capturedOutput []byte) {
 	if req.AgentID == "" {
 		return
 	}
-	deliveredAt := time.Now().UTC().Truncate(time.Microsecond)
-	staleBefore := deliveredAt.Add(-execSeamDuration(&commandRunOutcomeClaimLease))
-	claimed, err := s.store.ClaimCommandRunOutcomeDelivery(ctx, run.ID, deliveredAt, staleBefore)
+	claimedAt := time.Now().UTC().Truncate(time.Microsecond)
+	staleBefore := claimedAt.Add(-execSeamDuration(&commandRunOutcomeClaimLease))
+	claimed, err := s.store.ClaimCommandRunOutcomeDelivery(ctx, run.ID, claimedAt, staleBefore)
 	if err != nil || !claimed {
 		return
 	}
@@ -984,7 +985,32 @@ func (s *Server) deliverCommandRunOutcome(ctx context.Context, req *store.Comman
 	clearClaim := func() {
 		finCtx, cancelFin := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
 		defer cancelFin()
-		_, _ = s.store.ClearCommandRunOutcomeDelivery(finCtx, run.ID, deliveredAt)
+		_, _ = s.store.ClearCommandRunOutcomeDelivery(finCtx, run.ID, claimedAt)
+	}
+	completeClaim := func() bool {
+		finCtx, cancelFin := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
+		defer cancelFin()
+		won, cerr := s.store.CompleteCommandRunOutcomeDelivery(finCtx, run.ID, claimedAt, time.Now().UTC().Truncate(time.Microsecond))
+		if cerr != nil {
+			slog.Warn("Command run: failed to mark outcome delivery complete",
+				"run_id", run.ID, "error", cerr)
+			return false
+		}
+		return won
+	}
+
+	// Re-read the run if our in-memory snapshot has no OutcomeMessageID so we
+	// see any message recorded by a prior crashed or failed attempt before
+	// creating a new message.
+	if run.OutcomeMessageID == "" {
+		if fresh, gerr := s.store.GetCommandRun(ctx, run.ID); gerr == nil && fresh != nil {
+			if fresh.OutcomeDeliveredAt != nil {
+				return
+			}
+			if fresh.OutcomeMessageID != "" {
+				run.OutcomeMessageID = fresh.OutcomeMessageID
+			}
+		}
 	}
 
 	asker, err := s.store.GetAgent(ctx, req.AgentID)
@@ -993,10 +1019,13 @@ func (s *Server) deliverCommandRunOutcome(ctx context.Context, req *store.Comman
 			slog.Warn("Command run: transient error loading asker for outcome delivery; will retry",
 				"run_id", run.ID, "agent_id", req.AgentID, "error", err)
 			clearClaim()
+			return
 		}
+		completeClaim()
 		return
 	}
 	if asker == nil || !asker.DeletedAt.IsZero() {
+		completeClaim()
 		return
 	}
 
@@ -1026,6 +1055,37 @@ func (s *Server) deliverCommandRunOutcome(ctx context.Context, req *store.Comman
 			return
 		}
 		if existing != nil {
+			switch existing.DispatchState {
+			case store.MessageDispatchDelivered, store.MessageDispatchAwaitingSession, store.MessageDispatchPartial:
+				completeClaim()
+				return
+			case store.MessageDispatchDelivering:
+				clearClaim()
+				return
+			case store.MessageDispatchFailed:
+				reset, rerr := s.store.ResetFailedMessageForRetry(ctx, existing.ID)
+				if rerr != nil {
+					slog.Warn("Command run: transient error resetting failed outcome message for retry",
+						"run_id", run.ID, "message_id", existing.ID, "error", rerr)
+					clearClaim()
+					return
+				}
+				if !reset {
+					reloaded, lerr := s.store.GetMessage(ctx, existing.ID)
+					if lerr == nil && reloaded != nil &&
+						(reloaded.DispatchState == store.MessageDispatchDelivered ||
+							reloaded.DispatchState == store.MessageDispatchAwaitingSession ||
+							reloaded.DispatchState == store.MessageDispatchPartial) {
+						completeClaim()
+					} else {
+						clearClaim()
+					}
+					return
+				}
+				existing.DispatchState = store.MessageDispatchDispatched
+				existing.DispatchFailureReason = nil
+				existing.DeliveryOutcome = nil
+			}
 			respMsg = existing
 			if isDM {
 				agentText = existing.Msg
@@ -1053,14 +1113,25 @@ func (s *Server) deliverCommandRunOutcome(ctx context.Context, req *store.Comman
 			return
 		}
 		finCtx, cancelFin := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
-		_ = s.store.RecordCommandRunOutcomeMessage(finCtx, run.ID, respMsg.ID)
+		recorded, rerr := s.store.RecordCommandRunOutcomeMessage(finCtx, run.ID, respMsg.ID, claimedAt)
 		cancelFin()
+		if rerr != nil {
+			slog.Warn("Command run: failed to record outcome message; will retry",
+				"run_id", run.ID, "message_id", respMsg.ID, "error", rerr)
+			clearClaim()
+			return
+		}
+		if !recorded {
+			slog.Warn("Command run: lost outcome delivery claim while recording message; aborting duplicate delivery",
+				"run_id", run.ID, "message_id", respMsg.ID)
+			return
+		}
 		run.OutcomeMessageID = respMsg.ID
 	}
 
 	sm := &messages.StructuredMessage{
 		Version:        messages.Version,
-		Timestamp:      deliveredAt.Format(time.RFC3339),
+		Timestamp:      claimedAt.Format(time.RFC3339),
 		Sender:         respMsg.Sender,
 		SenderID:       respMsg.SenderID,
 		Recipient:      respMsg.Recipient,
@@ -1083,6 +1154,10 @@ func (s *Server) deliverCommandRunOutcome(ctx context.Context, req *store.Comman
 		slog.Warn("Command run: failed to deliver command-response; clearing claim for sweeper retry",
 			"run_id", run.ID, "agent_id", asker.ID, "error", derr)
 		clearClaim()
+		return
+	}
+
+	if !completeClaim() {
 		return
 	}
 

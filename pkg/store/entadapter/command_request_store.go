@@ -1558,33 +1558,31 @@ func (c *CompositeStore) FinishCommandRun(ctx context.Context, in *store.FinishC
 }
 
 // ClaimCommandRunOutcomeDelivery implements store.CommandRequestStore.
-func (c *CompositeStore) ClaimCommandRunOutcomeDelivery(ctx context.Context, runID string, deliveredAt, staleClaimBefore time.Time) (bool, error) {
+func (c *CompositeStore) ClaimCommandRunOutcomeDelivery(ctx context.Context, runID string, claimedAt, staleClaimBefore time.Time) (bool, error) {
 	uid, err := parseUUID(runID)
 	if err != nil {
 		return false, err
 	}
-	ts := deliveredAt.UTC().Truncate(time.Microsecond)
+	ts := claimedAt.UTC().Truncate(time.Microsecond)
 	if ts.IsZero() {
 		ts = time.Now().UTC().Truncate(time.Microsecond)
 	}
-	claimPred := commandrun.OutcomeDeliveredAtIsNil()
+	claimPred := commandrun.OutcomeClaimedAtIsNil()
 	if !staleClaimBefore.IsZero() {
 		staleTS := staleClaimBefore.UTC().Truncate(time.Microsecond)
 		claimPred = commandrun.Or(
-			commandrun.OutcomeDeliveredAtIsNil(),
-			commandrun.And(
-				commandrun.OutcomeDeliveredAtLTE(staleTS),
-				commandrun.OutcomeMessageIDIsNil(),
-			),
+			commandrun.OutcomeClaimedAtIsNil(),
+			commandrun.OutcomeClaimedAtLTE(staleTS),
 		)
 	}
 	n, err := c.client.CommandRun.Update().
 		Where(
 			commandrun.IDEQ(uid),
 			commandrun.FinishedAtNotNil(),
+			commandrun.OutcomeDeliveredAtIsNil(),
 			claimPred,
 		).
-		SetOutcomeDeliveredAt(ts).
+		SetOutcomeClaimedAt(ts).
 		Save(ctx)
 	if err != nil {
 		return false, mapError(err)
@@ -1602,9 +1600,36 @@ func (c *CompositeStore) ClearCommandRunOutcomeDelivery(ctx context.Context, run
 	n, err := c.client.CommandRun.Update().
 		Where(
 			commandrun.IDEQ(uid),
-			commandrun.OutcomeDeliveredAtEQ(ts),
+			commandrun.OutcomeDeliveredAtIsNil(),
+			commandrun.OutcomeClaimedAtEQ(ts),
 		).
-		ClearOutcomeDeliveredAt().
+		ClearOutcomeClaimedAt().
+		Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n == 1, nil
+}
+
+// CompleteCommandRunOutcomeDelivery implements store.CommandRequestStore.
+func (c *CompositeStore) CompleteCommandRunOutcomeDelivery(ctx context.Context, runID string, claimedAt, deliveredAt time.Time) (bool, error) {
+	uid, err := parseUUID(runID)
+	if err != nil {
+		return false, err
+	}
+	claimedTS := claimedAt.UTC().Truncate(time.Microsecond)
+	deliveredTS := deliveredAt.UTC().Truncate(time.Microsecond)
+	if deliveredTS.IsZero() {
+		deliveredTS = time.Now().UTC().Truncate(time.Microsecond)
+	}
+	n, err := c.client.CommandRun.Update().
+		Where(
+			commandrun.IDEQ(uid),
+			commandrun.OutcomeDeliveredAtIsNil(),
+			commandrun.OutcomeClaimedAtEQ(claimedTS),
+		).
+		SetOutcomeDeliveredAt(deliveredTS).
+		ClearOutcomeClaimedAt().
 		Save(ctx)
 	if err != nil {
 		return false, mapError(err)
@@ -1613,20 +1638,29 @@ func (c *CompositeStore) ClearCommandRunOutcomeDelivery(ctx context.Context, run
 }
 
 // RecordCommandRunOutcomeMessage implements store.CommandRequestStore.
-func (c *CompositeStore) RecordCommandRunOutcomeMessage(ctx context.Context, runID, messageID string) error {
+func (c *CompositeStore) RecordCommandRunOutcomeMessage(ctx context.Context, runID, messageID string, claimedAt time.Time) (bool, error) {
 	uid, err := parseUUID(runID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	msgUID, err := parseUUID(messageID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = c.client.CommandRun.Update().
-		Where(commandrun.IDEQ(uid)).
+	claimedTS := claimedAt.UTC().Truncate(time.Microsecond)
+	n, err := c.client.CommandRun.Update().
+		Where(
+			commandrun.IDEQ(uid),
+			commandrun.OutcomeDeliveredAtIsNil(),
+			commandrun.OutcomeClaimedAtEQ(claimedTS),
+			commandrun.OutcomeMessageIDIsNil(),
+		).
 		SetOutcomeMessageID(msgUID).
 		Save(ctx)
-	return mapError(err)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n == 1, nil
 }
 
 // ListExpiredCommandRuns implements store.CommandRequestStore.
@@ -1738,21 +1772,19 @@ func (c *CompositeStore) ClaimCommandRunsForPoll(ctx context.Context, now time.T
 
 // ListCommandRunsPendingOutcomeDelivery implements store.CommandRequestStore.
 func (c *CompositeStore) ListCommandRunsPendingOutcomeDelivery(ctx context.Context, finishedSince, staleClaimBefore time.Time, limit int) ([]*store.CommandRun, error) {
-	claimPred := commandrun.OutcomeDeliveredAtIsNil()
+	claimPred := commandrun.OutcomeClaimedAtIsNil()
 	if !staleClaimBefore.IsZero() {
 		staleTS := staleClaimBefore.UTC().Truncate(time.Microsecond)
 		claimPred = commandrun.Or(
-			commandrun.OutcomeDeliveredAtIsNil(),
-			commandrun.And(
-				commandrun.OutcomeDeliveredAtLTE(staleTS),
-				commandrun.OutcomeMessageIDIsNil(),
-			),
+			commandrun.OutcomeClaimedAtIsNil(),
+			commandrun.OutcomeClaimedAtLTE(staleTS),
 		)
 	}
 	rows, err := c.client.CommandRun.Query().
 		Where(
 			commandrun.FinishedAtNotNil(),
 			commandrun.FinishedAtGTE(finishedSince.UTC().Truncate(time.Microsecond)),
+			commandrun.OutcomeDeliveredAtIsNil(),
 			claimPred,
 		).
 		Order(commandrun.ByFinishedAt(), commandrun.ByID()).
@@ -1963,6 +1995,7 @@ func entCommandRunToStore(e *ent.CommandRun) *store.CommandRun {
 		CreatedAt:          e.CreatedAt,
 		DispatchedAt:       e.DispatchedAt,
 		FinishedAt:         e.FinishedAt,
+		OutcomeClaimedAt:   e.OutcomeClaimedAt,
 		OutcomeDeliveredAt: e.OutcomeDeliveredAt,
 	}
 	if e.OutcomeMessageID != nil {

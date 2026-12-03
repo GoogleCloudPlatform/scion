@@ -2486,6 +2486,13 @@ type BrokerDispatchStore interface {
 	// made the transition; a failure notice is sent only then.
 	FailUndeliveredMessage(ctx context.Context, id string, reason string) (bool, error)
 
+	// ResetFailedMessageForRetry CAS-flips a failed message (with no bound
+	// conduit delivery_id) back to dispatched and clears dispatch_failure_reason
+	// and delivery_outcome so a retried action-response delivery can be
+	// confirmed via MarkMessageDelivered or queued behind an active delivery
+	// hold via PrepareOrHoldMessage. Returns true when the row transitioned.
+	ResetFailedMessageForRetry(ctx context.Context, id string) (bool, error)
+
 	// BindMessageDelivery binds the rows messageIDs, all addressed to agent
 	// recipientID, to one deliver-message flush deliveryID in one
 	// transaction (design v2.22 §2.6): every row in a bindable state moves
