@@ -513,8 +513,7 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 	// agent-recorded System One triggers, verify authority in the same tx as
 	// CreateScheduledExecRun so revocation rolls back with zero effect.
 	var createRunErr error
-	if isTrigger && req.Event != nil && req.Event.Trigger != nil && req.Event.Trigger.HasSystemOne &&
-		(attr.InitiatorPrincipalKind == store.DelegationPrincipalAgent || attr.InitiatorCredentialKind == store.InitiatorCredentialKindAgent) {
+	if isTrigger && (attr.InitiatorPrincipalKind == store.DelegationPrincipalAgent || attr.InitiatorCredentialKind == store.InitiatorCredentialKindAgent) {
 		createRunErr = s.store.WithTx(ctx, func(tx store.Store) error {
 			refused, rErr := s.recheckActionSystemOneAuthority(ctx, tx, req)
 			if rErr != nil {

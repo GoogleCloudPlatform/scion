@@ -711,6 +711,16 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 						cancelRetry()
 						cancelDetached()
 					}
+					// Q2 addendum (ptone/scion#10466, R-A): every wake must be followed by
+					// a live, uncached M1/D2 authority re-check before persisting, holding,
+					// or retrying the send.
+					if refused, rErr := s.recheckActionSystemOneAuthority(newCtx, nil, req); rErr != nil {
+						cleanup()
+						return nil, nil, rErr
+					} else if refused {
+						cleanup()
+						return nil, nil, errActionRecordedAuthorityRefused
+					}
 					if stillInit {
 						if holdMsgID == "" && !DispatchedEventUsesPhaseANoRow(req) {
 							var persistErr error
@@ -743,6 +753,16 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		})
 	}
 	if err := fireDispatchErr; err != nil {
+		if errors.Is(err, errActionRecordedAuthorityRefused) {
+			if storeMsg != nil {
+				_ = s.markFailed(retryCtx, storeMsg.ID, trigger.ErrFireRecordedAuthorityRefused)
+			}
+			return hubfire.FireOutcome{
+				Status:        hubfire.FireStatusRefused,
+				Error:         trigger.ErrFireRecordedAuthorityRefused,
+				TargetAgentID: agent.ID,
+			}, nil
+		}
 		var wakeRefused *errAutoWakeRefused
 		if errors.As(err, &wakeRefused) && wakeRefused.dmErr != nil {
 			if storeMsg != nil {
