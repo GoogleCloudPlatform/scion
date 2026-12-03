@@ -79,6 +79,8 @@ type TriggerFire struct {
 	DeferredAt *time.Time `json:"deferred_at,omitempty"`
 	// StartedAt holds the value of the "started_at" field.
 	StartedAt time.Time `json:"started_at,omitempty"`
+	// DeliveryStartedAt holds the value of the "delivery_started_at" field.
+	DeliveryStartedAt *time.Time `json:"delivery_started_at,omitempty"`
 	// FinishedAt holds the value of the "finished_at" field.
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	// Created holds the value of the "created" field.
@@ -122,7 +124,7 @@ func (*TriggerFire) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case triggerfire.FieldInitiatorPrincipalKind, triggerfire.FieldInitiatorPrincipalID, triggerfire.FieldInitiatorCredentialKind, triggerfire.FieldInitiatorCredentialID, triggerfire.FieldInitiatorCredentialSnapshot, triggerfire.FieldSubject, triggerfire.FieldActionType, triggerfire.FieldStatus, triggerfire.FieldRateDecision, triggerfire.FieldError, triggerfire.FieldResultRef, triggerfire.FieldMatchedThrough, triggerfire.FieldDecidedDialect, triggerfire.FieldRuleTrace, triggerfire.FieldExecutorKind, triggerfire.FieldExecutorID:
 			values[i] = new(sql.NullString)
-		case triggerfire.FieldWaitUntil, triggerfire.FieldLeaseUntil, triggerfire.FieldNotBefore, triggerfire.FieldDeferredAt, triggerfire.FieldStartedAt, triggerfire.FieldFinishedAt, triggerfire.FieldCreated:
+		case triggerfire.FieldWaitUntil, triggerfire.FieldLeaseUntil, triggerfire.FieldNotBefore, triggerfire.FieldDeferredAt, triggerfire.FieldStartedAt, triggerfire.FieldDeliveryStartedAt, triggerfire.FieldFinishedAt, triggerfire.FieldCreated:
 			values[i] = new(sql.NullTime)
 		case triggerfire.FieldID, triggerfire.FieldProjectID, triggerfire.FieldTriggerID, triggerfire.FieldEventID:
 			values[i] = new(uuid.UUID)
@@ -338,6 +340,13 @@ func (_m *TriggerFire) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.StartedAt = value.Time
 			}
+		case triggerfire.FieldDeliveryStartedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field delivery_started_at", values[i])
+			} else if value.Valid {
+				_m.DeliveryStartedAt = new(time.Time)
+				*_m.DeliveryStartedAt = value.Time
+			}
 		case triggerfire.FieldFinishedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field finished_at", values[i])
@@ -503,6 +512,11 @@ func (_m *TriggerFire) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("started_at=")
 	builder.WriteString(_m.StartedAt.Format(time.ANSIC))
+	builder.WriteString(", ")
+	if v := _m.DeliveryStartedAt; v != nil {
+		builder.WriteString("delivery_started_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	if v := _m.FinishedAt; v != nil {
 		builder.WriteString("finished_at=")

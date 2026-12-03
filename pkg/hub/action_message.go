@@ -49,6 +49,8 @@ type messageAction struct {
 	srv *Server
 }
 
+func (*messageAction) OwnsBeforeDelivery() bool { return true }
+
 type messageAuthorized struct {
 	payload      MessageEventPayload
 	agent        *store.Agent
@@ -553,6 +555,18 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	structuredMsg, err := buildMessageActionMessage(agent, payload, req, templatedVars...)
 	if err != nil {
 		return hubfire.FireOutcome{}, err
+	}
+
+	// Commit the pre-delivery marker strictly after template rendering, wake,
+	// and offline/FireStatusWaiting checks, and strictly before the first
+	// irreversible delivery effect (store.Message persistence or dispatch).
+	// On CAS failure/error, abort with content-free FireStatusLeaseLost.
+	if req.BeforeDelivery != nil {
+		if bdErr := req.BeforeDelivery(ctx); bdErr != nil {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusLeaseLost,
+			}, nil
+		}
 	}
 
 	// A wake fire may have spent the handler's deadline on the resume

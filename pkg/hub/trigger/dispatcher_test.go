@@ -592,10 +592,19 @@ func (m *memTriggerStore) FinishPendingTriggerFire(_ context.Context, id, status
 	return true, nil
 }
 func (m *memTriggerStore) FinishTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
+	return m.finishTriggerFire(id, status, resultRef, targetAgentID, errMsg, finishedAt, nil)
+}
+func (m *memTriggerStore) FinishClaimedTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error) {
+	return m.finishTriggerFire(id, status, resultRef, targetAgentID, errMsg, finishedAt, &expectedAttempts)
+}
+func (m *memTriggerStore) finishTriggerFire(id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts *int) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
 	if !ok || f.Status != store.TriggerFireStatusFiring {
+		return false, nil
+	}
+	if expectedAttempts != nil && f.Attempts != *expectedAttempts {
 		return false, nil
 	}
 	f.Status = status
@@ -633,6 +642,7 @@ func (m *memTriggerStore) ParkTriggerFireWaiting(_ context.Context, id, projectI
 		return false, false, nil
 	}
 	f.Status = store.TriggerFireStatusWaiting
+	f.DeliveryStartedAt = nil
 	f.TargetAgentID = targetAgentID
 	wu := waitUntil.UTC()
 	f.WaitUntil = &wu
@@ -665,10 +675,11 @@ func (m *memTriggerStore) ClaimWaitingTriggerFire(_ context.Context, id string, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
-	if !ok || f.Status != store.TriggerFireStatusWaiting {
+	if !ok || f.Status != store.TriggerFireStatusWaiting || f.DeliveryStartedAt != nil {
 		return false, nil
 	}
 	f.Status = store.TriggerFireStatusFiring
+	f.ExecutorKind = store.TriggerFireExecutorKindTriggerRetryDrainer
 	f.LeaseUntil = leaseUntil.UTC()
 	f.FinishedAt = nil
 	if attempts > 0 {
@@ -676,14 +687,29 @@ func (m *memTriggerStore) ClaimWaitingTriggerFire(_ context.Context, id string, 
 	}
 	return true, nil
 }
-func (m *memTriggerStore) ReturnFiringTriggerFireToWaiting(_ context.Context, id string, errMsg string) (bool, error) {
+func (m *memTriggerStore) StartTriggerFireDelivery(_ context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
 	if !ok || f.Status != store.TriggerFireStatusFiring {
 		return false, nil
 	}
+	now = now.UTC().Truncate(time.Microsecond)
+	if !f.LeaseUntil.After(now) || f.Attempts != expectedAttempts || f.DeliveryStartedAt != nil {
+		return false, nil
+	}
+	f.DeliveryStartedAt = &now
+	return true, nil
+}
+func (m *memTriggerStore) ReturnFiringTriggerFireToWaiting(_ context.Context, id string, expectedAttempts int, errMsg string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, ok := m.byFireID[id]
+	if !ok || f.Status != store.TriggerFireStatusFiring || f.Attempts != expectedAttempts {
+		return false, nil
+	}
 	f.Status = store.TriggerFireStatusWaiting
+	f.DeliveryStartedAt = nil
 	f.FinishedAt = nil
 	f.Error = errMsg
 	return true, nil
@@ -791,16 +817,32 @@ func (m *memTriggerStore) AgentHasFiredTriggerForEvent(context.Context, string, 
 func (m *memTriggerStore) EventHasTriggerFireForResultRef(context.Context, string, string) (bool, error) {
 	return false, nil
 }
-func (m *memTriggerStore) ReapExpiredTriggerFires(_ context.Context, now time.Time, limit int) (int, error) {
+func (m *memTriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Time, limit int) (int, error) {
+	return m.ReapExpiredTriggerFiresWithOptions(ctx, now, limit, store.ReapTriggerFiresOptions{})
+}
+func (m *memTriggerStore) ReapExpiredTriggerFiresWithOptions(_ context.Context, now time.Time, limit int, opts store.ReapTriggerFiresOptions) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	reaped := 0
 	for _, f := range m.byFireID {
 		if f.Status == store.TriggerFireStatusFiring && !f.LeaseUntil.After(now.UTC()) {
-			f.Status = store.TriggerFireStatusFailed
-			f.Error = "hub restarted during fire"
-			fin := now.UTC()
-			f.FinishedAt = &fin
+			if opts.ReclaimUndelivered && f.ExecutorKind == store.TriggerFireExecutorKindTriggerRetryDrainer && f.DeliveryStartedAt == nil {
+				if f.WaitUntil != nil && !f.WaitUntil.UTC().After(now.UTC()) {
+					f.Status = store.TriggerFireStatusExpired
+					f.Error = "offline queue expired"
+					fin := now.UTC()
+					f.FinishedAt = &fin
+				} else {
+					f.Status = store.TriggerFireStatusWaiting
+					f.Error = "reclaimed: delivery never started"
+					f.FinishedAt = nil
+				}
+			} else {
+				f.Status = store.TriggerFireStatusFailed
+				f.Error = "hub restarted during fire"
+				fin := now.UTC()
+				f.FinishedAt = &fin
+			}
 			reaped++
 			if limit > 0 && reaped >= limit {
 				break

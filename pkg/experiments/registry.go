@@ -730,6 +730,12 @@ const Triggers = "hub.triggers"
 // decision card for users holding trigger.create in the project.
 const RuleProposals = "hub.rule_proposals"
 
+// TriggerFireReclaim enables pre-delivery marker reclaim of expired-lease
+// offline-retry trigger fires (ptone/scion#10607). Server-layer only, default
+// off; flip on only after all Hub replicas are upgraded, and disable before
+// downgrading any Hub replica.
+const TriggerFireReclaim = "hub.trigger_fire_reclaim"
+
 // MessagePolicies gates project-scoped message admission policies
 // (ptone/scion#8047): /api/v1/projects/{id}/message-policies[/{policyId}[/test|/decisions]],
 // scion message-policy create|update|list|get|delete|test|decisions, and the outbound
@@ -1662,6 +1668,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#7961",
 		Owner:       "triggers",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        TriggerFireReclaim,
+		Title:       "Trigger fire pre-delivery reclaim",
+		Description: "Reclaims expired-lease offline-retry trigger fires back to waiting when delivery_started_at is unset (or transitions TTL-elapsed ones to expired) instead of marking them failed. Server-layer only, default off, and requires hub.triggers. Enable only after all Hub replicas are upgraded to a version carrying this flag, and disable before downgrading any Hub replica.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10607",
+		Owner:       "triggers",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        MessagePolicies,

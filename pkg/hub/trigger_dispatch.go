@@ -967,7 +967,8 @@ func (s *Server) runTriggerMaintenance(ctx context.Context) {
 	}
 	runAt := time.Now().UTC()
 	res, err := trigger.RunMaintenanceWithStorage(ctx, s.store, s.GetStorage(), runAt, trigger.MaintenanceOptions{
-		Logger: logging.Subsystem("hub.triggers"),
+		Logger:       logging.Subsystem("hub.triggers"),
+		ReclaimFires: s.experimentEnabled(experiments.TriggerFireReclaim),
 	})
 	serverTriggerMetrics{srv: s}.RecordReaperRun(res.FiresReaped, runAt, err)
 	if res.ClaimsReleased > 0 {

@@ -483,6 +483,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.JiraIntegration:                      testAdminPolicyDeny,
 	experiments.Triggers:                             testAdminPolicyDeny,
 	experiments.RuleProposals:                        testAdminPolicyDeny,
+	experiments.TriggerFireReclaim:                   testAdminPolicyDeny,
 	experiments.MessagePolicies:                      testAdminPolicyDeny,
 	experiments.EffectivePermissions:                 testAdminPolicyDeny,
 	experiments.AdminManagedBrokers:                  testAdminPolicyDeny,

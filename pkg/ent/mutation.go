@@ -142051,6 +142051,7 @@ type TriggerFireMutation struct {
 	not_before                    *time.Time
 	deferred_at                   *time.Time
 	started_at                    *time.Time
+	delivery_started_at           *time.Time
 	finished_at                   *time.Time
 	created                       *time.Time
 	clearedFields                 map[string]struct{}
@@ -143535,6 +143536,55 @@ func (m *TriggerFireMutation) ResetStartedAt() {
 	m.started_at = nil
 }
 
+// SetDeliveryStartedAt sets the "delivery_started_at" field.
+func (m *TriggerFireMutation) SetDeliveryStartedAt(t time.Time) {
+	m.delivery_started_at = &t
+}
+
+// DeliveryStartedAt returns the value of the "delivery_started_at" field in the mutation.
+func (m *TriggerFireMutation) DeliveryStartedAt() (r time.Time, exists bool) {
+	v := m.delivery_started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeliveryStartedAt returns the old "delivery_started_at" field's value of the TriggerFire entity.
+// If the TriggerFire object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerFireMutation) OldDeliveryStartedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeliveryStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeliveryStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeliveryStartedAt: %w", err)
+	}
+	return oldValue.DeliveryStartedAt, nil
+}
+
+// ClearDeliveryStartedAt clears the value of the "delivery_started_at" field.
+func (m *TriggerFireMutation) ClearDeliveryStartedAt() {
+	m.delivery_started_at = nil
+	m.clearedFields[triggerfire.FieldDeliveryStartedAt] = struct{}{}
+}
+
+// DeliveryStartedAtCleared returns if the "delivery_started_at" field was cleared in this mutation.
+func (m *TriggerFireMutation) DeliveryStartedAtCleared() bool {
+	_, ok := m.clearedFields[triggerfire.FieldDeliveryStartedAt]
+	return ok
+}
+
+// ResetDeliveryStartedAt resets all changes to the "delivery_started_at" field.
+func (m *TriggerFireMutation) ResetDeliveryStartedAt() {
+	m.delivery_started_at = nil
+	delete(m.clearedFields, triggerfire.FieldDeliveryStartedAt)
+}
+
 // SetFinishedAt sets the "finished_at" field.
 func (m *TriggerFireMutation) SetFinishedAt(t time.Time) {
 	m.finished_at = &t
@@ -143693,7 +143743,7 @@ func (m *TriggerFireMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerFireMutation) Fields() []string {
-	fields := make([]string, 0, 32)
+	fields := make([]string, 0, 33)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, triggerfire.FieldInitiatorPrincipalKind)
 	}
@@ -143784,6 +143834,9 @@ func (m *TriggerFireMutation) Fields() []string {
 	if m.started_at != nil {
 		fields = append(fields, triggerfire.FieldStartedAt)
 	}
+	if m.delivery_started_at != nil {
+		fields = append(fields, triggerfire.FieldDeliveryStartedAt)
+	}
 	if m.finished_at != nil {
 		fields = append(fields, triggerfire.FieldFinishedAt)
 	}
@@ -143858,6 +143911,8 @@ func (m *TriggerFireMutation) Field(name string) (ent.Value, bool) {
 		return m.DeferredAt()
 	case triggerfire.FieldStartedAt:
 		return m.StartedAt()
+	case triggerfire.FieldDeliveryStartedAt:
+		return m.DeliveryStartedAt()
 	case triggerfire.FieldFinishedAt:
 		return m.FinishedAt()
 	case triggerfire.FieldCreated:
@@ -143931,6 +143986,8 @@ func (m *TriggerFireMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldDeferredAt(ctx)
 	case triggerfire.FieldStartedAt:
 		return m.OldStartedAt(ctx)
+	case triggerfire.FieldDeliveryStartedAt:
+		return m.OldDeliveryStartedAt(ctx)
 	case triggerfire.FieldFinishedAt:
 		return m.OldFinishedAt(ctx)
 	case triggerfire.FieldCreated:
@@ -144154,6 +144211,13 @@ func (m *TriggerFireMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetStartedAt(v)
 		return nil
+	case triggerfire.FieldDeliveryStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeliveryStartedAt(v)
+		return nil
 	case triggerfire.FieldFinishedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -144297,6 +144361,9 @@ func (m *TriggerFireMutation) ClearedFields() []string {
 	if m.FieldCleared(triggerfire.FieldDeferredAt) {
 		fields = append(fields, triggerfire.FieldDeferredAt)
 	}
+	if m.FieldCleared(triggerfire.FieldDeliveryStartedAt) {
+		fields = append(fields, triggerfire.FieldDeliveryStartedAt)
+	}
 	if m.FieldCleared(triggerfire.FieldFinishedAt) {
 		fields = append(fields, triggerfire.FieldFinishedAt)
 	}
@@ -144361,6 +144428,9 @@ func (m *TriggerFireMutation) ClearField(name string) error {
 		return nil
 	case triggerfire.FieldDeferredAt:
 		m.ClearDeferredAt()
+		return nil
+	case triggerfire.FieldDeliveryStartedAt:
+		m.ClearDeliveryStartedAt()
 		return nil
 	case triggerfire.FieldFinishedAt:
 		m.ClearFinishedAt()
@@ -144462,6 +144532,9 @@ func (m *TriggerFireMutation) ResetField(name string) error {
 		return nil
 	case triggerfire.FieldStartedAt:
 		m.ResetStartedAt()
+		return nil
+	case triggerfire.FieldDeliveryStartedAt:
+		m.ResetDeliveryStartedAt()
 		return nil
 	case triggerfire.FieldFinishedAt:
 		m.ResetFinishedAt()

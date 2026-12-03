@@ -137,7 +137,7 @@ func TestReapExpiredTriggerFires_ABARaceSkipsFreshlyLeasedFire(t *testing.T) {
 	// Simulate an ABA transition (firing -> waiting -> firing with a fresh
 	// 10-minute lease) occurring between the reaper's SELECT and CAS UPDATE.
 	ts.beforeReapUpdateHook = func(hctx context.Context, fireID uuid.UUID) {
-		returned, rErr := cs.ReturnFiringTriggerFireToWaiting(hctx, fireID.String(), "target not running")
+		returned, rErr := cs.ReturnFiringTriggerFireToWaiting(hctx, fireID.String(), 0, "target not running")
 		require.NoError(t, rErr)
 		require.True(t, returned)
 		reclaimed, cErr := cs.ClaimWaitingTriggerFire(hctx, fireID.String(), 2, freshLease)
@@ -371,7 +371,7 @@ func TestReapExpiredTriggerFires_ABARaceSkipsFreshlyLeasedBoundFire(t *testing.T
 	freshLease := reapNow.Add(10 * time.Minute)
 
 	ts.beforeReapUpdateHook = func(hctx context.Context, fireID uuid.UUID) {
-		returned, rErr := cs.ReturnFiringTriggerFireToWaiting(hctx, fireID.String(), "re-leased")
+		returned, rErr := cs.ReturnFiringTriggerFireToWaiting(hctx, fireID.String(), 0, "re-leased")
 		require.NoError(t, rErr)
 		require.True(t, returned)
 		reclaimed, cErr := cs.ClaimWaitingTriggerFire(hctx, fireID.String(), 2, freshLease)

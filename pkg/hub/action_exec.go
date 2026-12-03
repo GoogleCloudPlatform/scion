@@ -505,6 +505,7 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 	}
 	if isTrigger {
 		run.FireID = fireID
+		run.ExpectedFireAttempts = req.FireAttempts
 	} else {
 		run.EventID = fireID
 	}

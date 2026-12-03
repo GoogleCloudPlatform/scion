@@ -178,6 +178,16 @@ func (s *orderingTriggerStore) FinishTriggerFire(ctx context.Context, fireID, st
 	return finished, err
 }
 
+func (s *orderingTriggerStore) FinishClaimedTriggerFire(ctx context.Context, fireID, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error) {
+	finished, err := s.memTriggerStore.FinishClaimedTriggerFire(ctx, fireID, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts)
+	if err == nil && finished {
+		s.mu.Lock()
+		*s.events = append(*s.events, "FinishTriggerFire")
+		s.mu.Unlock()
+	}
+	return finished, err
+}
+
 type orderingFireAuditSink struct {
 	mu      *sync.Mutex
 	events  *[]string

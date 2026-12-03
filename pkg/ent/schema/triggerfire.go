@@ -102,6 +102,9 @@ func (TriggerFire) Fields() []ent.Field {
 			Nillable(),
 		field.Time("started_at").
 			Immutable(),
+		field.Time("delivery_started_at").
+			Optional().
+			Nillable(),
 		field.Time("finished_at").
 			Optional().
 			Nillable(),

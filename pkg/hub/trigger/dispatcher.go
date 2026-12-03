@@ -1152,6 +1152,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				}
 			}
 
+			fireAttempts := fire.Attempts
 			tracker := newTriggerFireTracker(ctx, d.core)
 			req := hubfire.FireRequest{
 				ProjectID: tr.ProjectID,
@@ -1185,9 +1186,11 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					Kind: ExecutorKindTriggerDrainer,
 					ID:   ExecutorIDPrefixTriggerEvent + ev.ID,
 				},
-				FireAt:   ev.ReceivedAt,
-				Attempts: item.Attempts,
-				Tracked:  tracker,
+				FireAt:         ev.ReceivedAt,
+				Attempts:       item.Attempts,
+				Tracked:        tracker,
+				FireAttempts:   &fireAttempts,
+				BeforeDelivery: d.beforeDeliveryGate(fire.ID, fire.Attempts),
 			}
 
 			fireCtx, cancelFire := context.WithTimeout(ctx, d.perFireTimeout)
@@ -1294,6 +1297,12 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			}
 			cancelFire()
 
+			if out.Status == hubfire.FireStatusLeaseLost {
+				// Pre-delivery marker CAS affected 0 rows (lease lost or row
+				// moved): do nothing further to the row or counters.
+				continue
+			}
+
 			statusStr := normalizeFireStatus(out.Status, out.Error)
 			finishedAt := d.now().UTC()
 
@@ -1344,7 +1353,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				finishErr error
 			)
 			tracker.record(func() {
-				finished, finishErr = d.store.FinishTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt)
+				finished, finishErr = d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt, fire.Attempts)
 			})
 			if finishErr != nil {
 				cancelWrite()
@@ -1969,6 +1978,9 @@ type MaintenanceOptions struct {
 	// Set to a negative duration in tests to sweep immediately without a grace window.
 	OrphanMinAge time.Duration
 	Logger       *slog.Logger
+	// ReclaimFires enables pre-delivery marker reclaim of expired-lease
+	// retry-drainer firing rows (gated by hub.trigger_fire_reclaim, ptone/scion#10607).
+	ReclaimFires bool
 }
 
 // RunMaintenance executes the hourly trigger maintenance pass without object
@@ -2003,7 +2015,17 @@ func RunMaintenanceWithStorage(ctx context.Context, ts store.TriggerStore, stor 
 	}
 
 	var errs []error
-	reaped, err := ts.ReapExpiredTriggerFires(ctx, now, DefaultReapBatchLimit)
+	var (
+		reaped int
+		err    error
+	)
+	if opts.ReclaimFires {
+		reaped, err = ts.ReapExpiredTriggerFiresWithOptions(ctx, now, DefaultReapBatchLimit, store.ReapTriggerFiresOptions{
+			ReclaimUndelivered: true,
+		})
+	} else {
+		reaped, err = ts.ReapExpiredTriggerFires(ctx, now, DefaultReapBatchLimit)
+	}
 	out.FiresReaped = reaped
 	if err != nil {
 		errs = append(errs, fmt.Errorf("reap expired trigger fires: %w", err))
