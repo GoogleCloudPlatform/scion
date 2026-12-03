@@ -633,7 +633,7 @@ func (s *Server) canIssueTestAdmin(ctx context.Context, userID, permission strin
 	if err != nil || !k.isHuman() {
 		return fmt.Errorf("%w: not a human user", errTestAdminIssuerNotLive)
 	}
-	if u.Status != store.UserStatusActive || u.Role != store.UserRoleAdmin {
+	if !userAccountActive(u) || u.Role != store.UserRoleAdmin {
 		return fmt.Errorf("%w: user is not an active admin", errTestAdminIssuerNotLive)
 	}
 	if !s.authzService.IsSystemAdmin(ctx, userID) {
@@ -691,7 +691,7 @@ func (s *Server) recheckTestAdminDelegationGrantor(ctx context.Context, tx store
 	if err != nil {
 		return err
 	}
-	if u.Status != store.UserStatusActive || u.Role != store.UserRoleAdmin || isReservedTestIdentityEmail(u.Email) {
+	if !userAccountActive(u) || u.Role != store.UserRoleAdmin || isReservedTestIdentityEmail(u.Email) {
 		return fmt.Errorf("%w: grantor is not an active admin", errTestAdminIssuerNotLive)
 	}
 	if !az.IsSystemAdmin(ctx, grantorID) {

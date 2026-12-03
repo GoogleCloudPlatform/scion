@@ -373,7 +373,7 @@ func (s *Server) handleIssueTestIdentityWebCode(w http.ResponseWriter, r *http.R
 			map[string]interface{}{"reason": testIdentityReasonExpired})
 		return
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		writeError(w, http.StatusConflict, ErrCodeConflict, "test identity is not active", nil)
 		return
 	}
@@ -863,7 +863,7 @@ func (ws *WebServer) fixtureSessionValid(r *http.Request, session *sessions.Sess
 		return "", "expiry_mismatch"
 	case !ws.testIdentityKindAdmitted(row):
 		return "", "kind_not_admitted"
-	case row.Status != store.UserStatusActive:
+	case !userAccountActive(row):
 		return "", "identity_not_active"
 	}
 	if reason := testFixtureRejection(row, ws.testIdentitiesEnabled(), now); reason != "" {
@@ -1219,7 +1219,7 @@ func (ws *WebServer) handleTestIdentityRedeem(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "internal error", nil)
 		return
 	}
-	if err != nil || !ws.testIdentityKindAdmitted(row) || row.Status != store.UserStatusActive ||
+	if err != nil || !ws.testIdentityKindAdmitted(row) || !userAccountActive(row) ||
 		testFixtureRejection(row, ws.testIdentitiesEnabled(), now) != "" {
 		ws.auditTestIdentityRedeemRefusal(r, clientIP, "identity_not_admitted", prefix, code.UserID, assertionEmail)
 		writeRedeemInvalid(w)

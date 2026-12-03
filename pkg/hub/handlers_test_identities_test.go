@@ -1016,3 +1016,26 @@ func TestTestIdentity_StoreRefusesEmailIntoReservedDomain(t *testing.T) {
 	u.Email = "mover@" + store.TestFixtureEmailDomain
 	assert.ErrorIs(t, s.UpdateUser(ctx, u), store.ErrTestFixtureKindRefused)
 }
+
+func TestTestIdentity_TokenReissueRejectsInactive(t *testing.T) {
+	srv, s := newTestIdentityServer(t, true)
+	ctx := context.Background()
+	_, issuerTok := tiIssuer(t, srv, s, "ti-reissue-inactive-issuer")
+
+	resp := tiIssue(t, srv, issuerTok, map[string]string{"role": "member", "purpose": "reissue-inactive"})
+	id := resp.Identity.ID
+
+	// Positive control: active identity can re-issue a token.
+	rec := tiPost(t, srv, issuerTok, "/api/v1/test-identities/"+id+"/token", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Suspended identity is refused with 409 Conflict.
+	u, err := s.GetUser(ctx, id)
+	require.NoError(t, err)
+	u.Status = store.UserStatusSuspended
+	require.NoError(t, s.UpdateUser(ctx, u))
+
+	rec = tiPost(t, srv, issuerTok, "/api/v1/test-identities/"+id+"/token", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "test identity is not active")
+}

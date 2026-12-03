@@ -729,7 +729,7 @@ func (a *workloadIssuerAuthenticator) liveHumanGrantor(ctx context.Context, d *s
 		return nil, refuse403("delegation grantor could not be read")
 	case u.Kind != store.UserKindHuman:
 		return nil, refuse403("delegation grantor is not a human user")
-	case u.Status != store.UserStatusActive:
+	case !userAccountActive(u):
 		return nil, refuse403("delegation grantor is not active")
 	case isReservedTestIdentityEmail(u.Email):
 		return nil, refuse403("delegation grantor is in the reserved test identity domain")
