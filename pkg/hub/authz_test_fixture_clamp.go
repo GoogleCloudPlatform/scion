@@ -173,18 +173,17 @@ type TestAdminTierHooks struct {
 // testFixtureClampCacheMax bounds the kind cache; it is reset when full.
 const testFixtureClampCacheMax = 10000
 
-// wrapAuthzStoreWithTestFixtureClamp wraps s with the clamp and a new cache.
-// A nil store is returned unchanged.
-func wrapAuthzStoreWithTestFixtureClamp(s store.Store) store.Store {
-	return wrapAuthzStoreWithTestFixtureClampWired(s, TestAdminTierHooks{}, nil, nil)
-}
-
 // wrapAuthzStoreWithTestFixtureClampWired wraps s with the clamp and a new
 // cache configured at construction with tier, policyDenied, and callers. A nil
-// store is returned unchanged.
+// store is returned unchanged. A nil callers on a non-nil store is a
+// programming error (the view-as-member clamp could not read its marker) and
+// panics rather than building a clamp that skips it.
 func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHooks, policyDenied func(ctx context.Context, userID, class, subject string), callers hubdeps.Callers) store.Store {
 	if s == nil {
 		return nil
+	}
+	if callers == nil {
+		panic("hub: test fixture clamp requires a Callers seam")
 	}
 	return &testFixtureGrantClamp{
 		Store: s,
@@ -604,7 +603,9 @@ func (c *testFixtureGrantClamp) hubMemberRoleDefID(ctx context.Context) string {
 // authority.
 func (c *testFixtureGrantClamp) clampViewAsMember(ctx context.Context, principals []store.PrincipalRef, bindings []*store.RoleBinding) []*store.RoleBinding {
 	if c.callers == nil {
-		return bindings
+		// Unreachable through the constructor; grant nothing rather than skip
+		// the clamp.
+		return nil
 	}
 	uid, ok := c.callers.ViewAsMember(ctx)
 	if !ok || !containsUserPrincipal(principals, uid) {

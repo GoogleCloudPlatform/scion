@@ -533,7 +533,15 @@ type authzWiring struct {
 // newAuthzServiceWithSeams creates an AuthzService wired with seams and w.
 // Maps 1:1 to authz.New at A3-p4. In non-test code, hub's newAuthzServiceWith
 // is its sole caller (enforced by the C1 guard in authz_seams_guard_test.go).
+//
+// All four seams are required: a partial bundle would silently drop a
+// restriction (the view-as-member clamp, the visitor pre-check) instead of
+// failing closed, so it is a programming error and panics. hubSeams() is
+// always complete.
 func newAuthzServiceWithSeams(s store.Store, logger *slog.Logger, seams authzSeams, w authzWiring) *AuthzService {
+	if seams.Classifier == nil || seams.Attestor == nil || seams.Callers == nil || seams.Identities == nil {
+		panic("hub: newAuthzServiceWithSeams requires all four seams (Classifier, Attestor, Callers, Identities)")
+	}
 	svc := &AuthzService{
 		// Every role-binding read of the authorization service goes
 		// through the test-identity grant clamp (authz_test_fixture_clamp.go).

@@ -111,6 +111,11 @@ func (a *AuthzService) CanDelegate(ctx context.Context, actor Identity, grant Gr
 	}
 	// A visitor (a federated account) manages no resource, so it
 	// delegates nothing.
+	// Without a classifier the visitor kind cannot be read, so the check
+	// fails closed instead of being skipped.
+	if a == nil || a.cls == nil {
+		return Decision{Allowed: false, Reason: "unrecognized principal kind"}
+	}
 	if a.principalContext(actor).Kind == PrincipalKindVisitor {
 		return Decision{Allowed: false, Reason: "visitor cannot delegate"}
 	}

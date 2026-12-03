@@ -369,3 +369,9 @@ func TestTestIdentity_NotCountedAsSurvivingSuperAdmin(t *testing.T) {
 	bindSuper(realAdmin.ID)
 	assert.NoError(t, srv.checkLastSuperAdminTx(ctx, s, DevUserID, superRD))
 }
+
+// wrapAuthzStoreWithTestFixtureClamp wraps s with the clamp, the default
+// (hub) Callers seam and no tier or policy hooks. Tests only.
+func wrapAuthzStoreWithTestFixtureClamp(s store.Store) store.Store {
+	return wrapAuthzStoreWithTestFixtureClampWired(s, TestAdminTierHooks{}, nil, baseDeps{})
+}
