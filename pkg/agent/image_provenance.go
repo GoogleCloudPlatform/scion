@@ -263,6 +263,18 @@ func logImageProvenanceError(agentName string, err error) {
 	}
 }
 
+// ProvisionedProfileInDir returns the settings profile recorded in the image
+// provenance record in agentDir (a broker-side agent dir). ok is false when
+// there is no record; a record that exists but is unusable is an
+// *ImageProvenanceError.
+func ProvisionedProfileInDir(agentDir string) (profile string, ok bool, err error) {
+	p, err := readImageProvenance(agentDir)
+	if err != nil || p == nil {
+		return "", false, err
+	}
+	return p.Profile, true, nil
+}
+
 // ProvisionedTemplate returns the template and template content hash
 // recorded in the image provenance record in agentDir (a broker-side agent
 // dir). ok is false when there is no record; a record that exists but is

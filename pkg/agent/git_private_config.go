@@ -16,9 +16,7 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,7 +42,7 @@ var tmpConfigClose = func(f *os.File) error { return f.Close() }
 // git reads; the Apple container runtime reads the repository config
 // directly, so there they are refused.
 func bindsPrivateGitConfig(runtimeName string) bool {
-	return runtimeName == "docker" || runtimeName == "podman"
+	return util.RuntimeBindsPrivateGitConfig(runtimeName)
 }
 
 // seedCheckedPrivateGitConfig checks every repository config layer the agent's
@@ -75,33 +73,10 @@ func seedCheckedPrivateGitConfigStrip(ctx context.Context, repoRoot, workspace, 
 	if agentDir == "" {
 		return "", nil, fmt.Errorf("seed private git config: empty agent dir")
 	}
-	gitDir := filepath.Join(repoRoot, ".git")
-	// The repository's .git must be a real directory: every path the checks
-	// below derive from it then matches the one git walks.
-	if fi, err := os.Lstat(gitDir); err != nil || !fi.IsDir() {
-		return "", nil, fmt.Errorf("seed private git config: the repository's .git must be a real directory, not a symlink or gitfile (%s)", gitDir)
-	}
-	adminName, ok := util.TrustedWorktreeAdminName(gitDir, workspace)
-	if !ok && workspace != "" {
-		// Without a resolved admin name, the workspace's .git may only be absent
-		// (no own worktree layer) or a real directory (the main checkout).
-		fi, err := os.Lstat(filepath.Join(workspace, ".git"))
-		if (err != nil && !errors.Is(err, fs.ErrNotExist)) || (err == nil && !fi.IsDir()) {
-			return "", nil, fmt.Errorf("seed private git config: cannot resolve the broker-recorded worktree admin directory for workspace %q against %q; refusing to seed the repository config", workspace, gitDir)
-		}
-	}
-	if err := util.CheckSeedRepoConfigLayers(ctx, gitDir, adminName, stripNeverCarry); err != nil {
+	if err := util.CheckAgentStartGitConfig(ctx, repoRoot, workspace, stripNeverCarry); err != nil {
 		return "", nil, fmt.Errorf("seed private git config: %w", err)
 	}
-	// Only after the layers pass: the submodule check runs git against them.
-	wt := workspace
-	if wt == "" {
-		wt = repoRoot
-	}
-	if err := util.CheckSeedSubmodules(ctx, gitDir, wt, adminName); err != nil {
-		return "", nil, fmt.Errorf("seed private git config: %w", err)
-	}
-	return seedPrivateGitConfigStrip(filepath.Join(gitDir, "config"), agentDir, branch, stripNeverCarry)
+	return seedPrivateGitConfigStrip(filepath.Join(repoRoot, ".git", "config"), agentDir, branch, stripNeverCarry)
 }
 
 // seedPrivateGitConfig writes a per-agent private copy of the repository's
