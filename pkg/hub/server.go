@@ -4853,8 +4853,6 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	}
 
 	srv.oidcHandlers = NewOIDCHandlers(oidcDeps{srv})
-	srv.pricingProvider = hubpricing.NewProvider(srv.store)
-	srv.pricingHandlers = hubpricing.NewHandlers(pricingDeps{srv})
 
 	srv.registerFireActions()
 	srv.registerRoutes()

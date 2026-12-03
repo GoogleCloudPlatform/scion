@@ -261,9 +261,10 @@ func TestProvider_StoreReadErrorKeepsCachedResolverAndColdStartReturnsUnavailabl
 	assert.Equal(t, pricingpkg.CostSourceUnpriced, pricedCold.CostSource)
 	assert.Equal(t, UnpricedReasonUnavailable, pricedCold.UnpricedReason)
 
-	// 2. After store recovers, coldProv loads normally; a subsequent transient store
+	// 2. After store recovers and cold backoff elapses, coldProv loads normally; a subsequent transient store
 	//    error after TTL keeps serving the last good resolver without advancing lastChecked.
 	flaky.setErr(nil)
+	advance(3 * time.Second)
 	rGood, revGood, errGood := coldProv.Current(ctx)
 	require.NoError(t, errGood)
 	require.NotNil(t, rGood)
@@ -305,4 +306,199 @@ func TestProvider_StoreReadErrorKeepsCachedResolverAndColdStartReturnsUnavailabl
 	require.NoError(t, errDetached)
 	require.NotNil(t, rDetached)
 	assert.Equal(t, int64(1), revDetached)
+}
+
+type tornReadStore struct {
+	store.PricingConfigStore
+	once    sync.Once
+	onFirst func(ctx context.Context) error
+}
+
+func (s *tornReadStore) ListPricingOverrides(ctx context.Context) ([]*store.PricingOverride, error) {
+	rows, err := s.PricingConfigStore.ListPricingOverrides(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var hookErr error
+	s.once.Do(func() {
+		if s.onFirst != nil {
+			hookErr = s.onFirst(ctx)
+		}
+	})
+	if hookErr != nil {
+		return nil, hookErr
+	}
+	return rows, nil
+}
+
+func TestProvider_TornReadInterleavingRetriesAndNeverReturnsConfigInvalid(t *testing.T) {
+	ctx := context.Background()
+	base := newTestCompositeStore(t)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	// Simulate another replica committing override + alias targeting it right
+	// between ListPricingOverrides and ListPricingAliases on the first read.
+	torn := &tornReadStore{
+		PricingConfigStore: base,
+		onFirst: func(ctx context.Context) error {
+			if _, err := base.CreatePricingOverride(ctx, &store.PricingOverride{
+				ModelKey:      "custom-torn-x",
+				Provider:      "custom",
+				ServiceTier:   pricingpkg.ServiceTierDefault,
+				EffectiveFrom: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+				InputPer1M:    "1",
+				OutputPer1M:   "2",
+				Priority:      100,
+				PricingSource: pricingpkg.PricingSourceOverride,
+			}); err != nil {
+				return err
+			}
+			_, err := base.CreatePricingAlias(ctx, &store.PricingAlias{
+				Alias:    "torn-x-fast",
+				ModelKey: "custom-torn-x",
+			})
+			return err
+		},
+	}
+
+	prov := NewProvider(torn, WithClock(func() time.Time { return now }))
+
+	res, rev, err := prov.Current(ctx)
+	require.NoError(t, err, "torn read must retry and never return ErrConfigInvalid")
+	require.NotNil(t, res)
+	assert.Equal(t, int64(2), rev)
+
+	// Both catalog models and the newly committed alias price cleanly.
+	priced, _, priceErr := prov.PriceUsage(ctx, pricingpkg.UsageInput{
+		Model:   "claude-sonnet-4-6",
+		EventTS: now,
+		Calls:   1,
+		Input:   int64Ptr(1_000_000),
+	})
+	require.NoError(t, priceErr)
+	assert.Equal(t, pricingpkg.CostSourceCatalog, priced.CostSource)
+
+	lookup := res.Lookup(pricingpkg.LookupRequest{Model: "torn-x-fast", At: now})
+	assert.Equal(t, pricingpkg.LookupStatusMatched, lookup.Status)
+	assert.Equal(t, "custom-torn-x", lookup.CanonicalModel)
+}
+
+type blockingPricingStore struct {
+	store.PricingConfigStore
+	mu         sync.Mutex
+	blockNext  bool
+	entered    chan struct{}
+	release    chan struct{}
+	revCalls   int
+	failRevErr error
+}
+
+func (b *blockingPricingStore) GetPricingConfigRevision(ctx context.Context) (int64, error) {
+	b.mu.Lock()
+	b.revCalls++
+	block := b.blockNext
+	if block {
+		b.blockNext = false
+	}
+	failErr := b.failRevErr
+	b.mu.Unlock()
+
+	if block {
+		close(b.entered)
+		<-b.release
+	}
+	if failErr != nil {
+		return 0, failErr
+	}
+	return b.PricingConfigStore.GetPricingConfigRevision(ctx)
+}
+
+func TestProvider_FreshCacheReaderNotBlockedByStuckRefreshAndColdStartBackoff(t *testing.T) {
+	ctx := context.Background()
+	base := newTestCompositeStore(t)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	// Part A: fresh-cache reader must not block while Refresh is stuck in store I/O.
+	blocking := &blockingPricingStore{
+		PricingConfigStore: base,
+		entered:            make(chan struct{}),
+		release:            make(chan struct{}),
+	}
+	prov := NewProvider(blocking, WithClock(clock), WithRefreshInterval(30*time.Second))
+
+	r0, rev0, err := prov.Current(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, r0)
+	assert.Equal(t, int64(0), rev0)
+
+	blocking.mu.Lock()
+	blocking.blockNext = true
+	blocking.mu.Unlock()
+
+	refreshDone := make(chan error, 1)
+	go func() {
+		_, _, rErr := prov.Refresh(ctx)
+		refreshDone <- rErr
+	}()
+
+	<-blocking.entered
+
+	// Fresh-cache Current() must return immediately while Refresh is blocked in store.
+	readDone := make(chan struct{})
+	var rFast *pricingpkg.Resolver
+	var fastErr error
+	go func() {
+		rFast, _, fastErr = prov.Current(ctx)
+		close(readDone)
+	}()
+
+	select {
+	case <-readDone:
+		require.NoError(t, fastErr)
+		assert.Same(t, r0, rFast)
+	case <-time.After(1 * time.Second):
+		close(blocking.release)
+		t.Fatal("fresh-cache Current() blocked on in-flight Refresh store I/O")
+	}
+
+	close(blocking.release)
+	require.NoError(t, <-refreshDone)
+
+	// Part B: cold-start failure applies backoff so repeated calls do not hammer the store.
+	coldStore := &blockingPricingStore{
+		PricingConfigStore: base,
+		failRevErr:         errors.New("db down"),
+	}
+	coldProv := NewProvider(coldStore, WithClock(clock), WithColdBackoff(2*time.Second))
+
+	_, _, err1 := coldProv.Current(ctx)
+	require.ErrorIs(t, err1, ErrPricingUnavailable)
+	_, _, err2 := coldProv.Current(ctx)
+	require.ErrorIs(t, err2, ErrPricingUnavailable)
+
+	coldStore.mu.Lock()
+	callsDuringBackoff := coldStore.revCalls
+	coldStore.mu.Unlock()
+	assert.Equal(t, 1, callsDuringBackoff, "second cold-start call within backoff must not hit store")
+
+	advance(3 * time.Second)
+	_, _, err3 := coldProv.Current(ctx)
+	require.ErrorIs(t, err3, ErrPricingUnavailable)
+
+	coldStore.mu.Lock()
+	callsAfterBackoff := coldStore.revCalls
+	coldStore.mu.Unlock()
+	assert.Equal(t, 2, callsAfterBackoff, "call after backoff elapsed should retry store")
 }

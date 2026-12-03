@@ -580,3 +580,149 @@ func TestHandlers_RateCanonicalizationLengthCapAndWholeSecondWindows(t *testing.
 	assert.Equal(t, "4", updated.InputPer1M)
 	assert.Equal(t, "0.025", updated.OutputPer1M)
 }
+
+func TestHandlers_RepairInvalidStoredConfigViaDeleteAndPreserveValidDeleteGuard(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("two colliding aliases repairable via sequential deletes", func(t *testing.T) {
+		h, deps := newTestPricingHandlers(t)
+
+		al1, err := deps.st.CreatePricingAlias(ctx, &store.PricingAlias{
+			Alias:    "claude-sonnet-4-6",
+			ModelKey: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		al2, err := deps.st.CreatePricingAlias(ctx, &store.PricingAlias{
+			Alias:    "opus",
+			ModelKey: "gpt-5.4",
+		})
+		require.NoError(t, err)
+
+		_, _, err = deps.prov.Refresh(ctx)
+		require.ErrorIs(t, err, ErrConfigInvalid)
+
+		// Creating another invalid row while broken is still rejected.
+		postBad := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", AliasRequest{
+			Alias:    "new-valid-alias",
+			ModelKey: "claude-sonnet-4-6",
+		}, nil)
+		assert.Equal(t, http.StatusBadRequest, postBad.Code)
+
+		// First delete is accepted under the repair rule (CAS still required).
+		etag1 := `"` + revisionString(al1.UpdatedAt) + `"`
+		assert.Equal(t, http.StatusPreconditionRequired,
+			doPricingReq(t, h.HandleAliasByID, http.MethodDelete, "/api/v1/admin/pricing/aliases/"+al1.ID, nil, nil).Code)
+		assert.Equal(t, http.StatusNoContent,
+			doPricingReq(t, h.HandleAliasByID, http.MethodDelete, "/api/v1/admin/pricing/aliases/"+al1.ID, nil, map[string]string{"If-Match": etag1}).Code)
+
+		// Still invalid until the second colliding alias is removed.
+		_, _, err = deps.prov.Current(ctx)
+		require.ErrorIs(t, err, ErrConfigInvalid)
+
+		// Second delete succeeds and restores a valid resolver.
+		etag2 := `"` + revisionString(al2.UpdatedAt) + `"`
+		assert.Equal(t, http.StatusNoContent,
+			doPricingReq(t, h.HandleAliasByID, http.MethodDelete, "/api/v1/admin/pricing/aliases/"+al2.ID, nil, map[string]string{"If-Match": etag2}).Code)
+
+		res, _, err := deps.prov.Current(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+	})
+
+	t.Run("alias targeting override on unpriceable model repairable via deletes", func(t *testing.T) {
+		h, deps := newTestPricingHandlers(t)
+
+		ov, err := deps.st.CreatePricingOverride(ctx, &store.PricingOverride{
+			ModelKey:      "opus",
+			Provider:      "anthropic",
+			ServiceTier:   pricingpkg.ServiceTierDefault,
+			EffectiveFrom: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+			InputPer1M:    "1",
+			OutputPer1M:   "2",
+			Priority:      100,
+			PricingSource: pricingpkg.PricingSourceOverride,
+		})
+		require.NoError(t, err)
+		al, err := deps.st.CreatePricingAlias(ctx, &store.PricingAlias{
+			Alias:    "my-opus-alias",
+			ModelKey: "opus",
+		})
+		require.NoError(t, err)
+
+		_, _, err = deps.prov.Refresh(ctx)
+		require.ErrorIs(t, err, ErrConfigInvalid)
+
+		// Deleting the override first is accepted under the repair rule, then deleting the alias restores validity.
+		ovETag := `"` + revisionString(ov.UpdatedAt) + `"`
+		assert.Equal(t, http.StatusNoContent,
+			doPricingReq(t, h.HandleOverrideByID, http.MethodDelete, "/api/v1/admin/pricing/overrides/"+ov.ID, nil, map[string]string{"If-Match": ovETag}).Code)
+
+		_, _, err = deps.prov.Current(ctx)
+		require.ErrorIs(t, err, ErrConfigInvalid)
+
+		alETag := `"` + revisionString(al.UpdatedAt) + `"`
+		assert.Equal(t, http.StatusNoContent,
+			doPricingReq(t, h.HandleAliasByID, http.MethodDelete, "/api/v1/admin/pricing/aliases/"+al.ID, nil, map[string]string{"If-Match": alETag}).Code)
+
+		res, _, err := deps.prov.Current(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+	})
+
+	t.Run("delete against valid config that would invalidate it is still rejected", func(t *testing.T) {
+		h, deps := newTestPricingHandlers(t)
+
+		ovRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+			ModelKey:      "custom-valid-repair-boundary",
+			Provider:      "custom",
+			EffectiveFrom: "2026-12-01T00:00:00Z",
+			InputPer1M:    "1",
+			OutputPer1M:   "2",
+		}, nil)
+		require.Equal(t, http.StatusCreated, ovRec.Code)
+		ovETag := ovRec.Header().Get("ETag")
+		var ov store.PricingOverride
+		require.NoError(t, json.Unmarshal(ovRec.Body.Bytes(), &ov))
+
+		alRec := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", AliasRequest{
+			Alias:    "valid-boundary-alias",
+			ModelKey: "custom-valid-repair-boundary",
+		}, nil)
+		require.Equal(t, http.StatusCreated, alRec.Code)
+
+		delRec := doPricingReq(t, h.HandleOverrideByID, http.MethodDelete, "/api/v1/admin/pricing/overrides/"+ov.ID, nil, map[string]string{"If-Match": ovETag})
+		assert.Equal(t, http.StatusBadRequest, delRec.Code)
+
+		stillThere, err := deps.st.GetPricingOverride(ctx, ov.ID)
+		require.NoError(t, err)
+		assert.Equal(t, ov.ID, stillThere.ID)
+	})
+}
+
+func TestHandlers_RejectsNormalisedFormShadowAliases(t *testing.T) {
+	h, deps := newTestPricingHandlers(t)
+
+	for _, alias := range []string{
+		"anthropic/claude-sonnet-4-6",
+		"claude-sonnet-4-6[1m]",
+		"anthropic/claude-sonnet-4-6[1m]",
+		"anthropic/opus",
+	} {
+		rec := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", AliasRequest{
+			Alias:    alias,
+			ModelKey: "gpt-5.4",
+		}, nil)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "alias %q should be rejected, body=%s", alias, rec.Body.String())
+	}
+
+	aliases, err := deps.st.ListPricingAliases(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, aliases)
+
+	// A genuinely new name is still accepted.
+	okRec := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", AliasRequest{
+		Alias:    "internal-fast",
+		ModelKey: "claude-sonnet-4-6",
+	}, nil)
+	assert.Equal(t, http.StatusCreated, okRec.Code)
+}

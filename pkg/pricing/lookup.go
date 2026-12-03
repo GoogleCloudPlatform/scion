@@ -251,6 +251,23 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 		if _, targetIsSnapAlias := allSnapshotAliases[nv]; targetIsSnapAlias {
 			return nil, fmt.Errorf("pricing: alias %q targets snapshot alias %q (alias chains are forbidden)", k, v)
 		}
+		// Shadow check over snapshot normalisation forms (provider-prefix and
+		// suffix stripping): reject any alias key whose normalised form in any
+		// snapshot resolves to a real model_key, an unpriceable entry, or a
+		// snapshot alias.
+		for i := range compiled {
+			for _, form := range normalisedAliasForms(&compiled[i], nk) {
+				if _, isUnpriceable := allUnpriceable[form]; isUnpriceable {
+					return nil, fmt.Errorf("pricing: alias %q normalizes to unpriceable model %q", k, form)
+				}
+				if _, isRealModel := allKnownModels[form]; isRealModel {
+					return nil, fmt.Errorf("pricing: alias %q normalizes to existing model_key %q", k, form)
+				}
+				if _, isSnapAlias := allSnapshotAliases[form]; isSnapAlias {
+					return nil, fmt.Errorf("pricing: alias %q normalizes to snapshot alias %q", k, form)
+				}
+			}
+		}
 		// Operator-alias chains are impossible by construction: every alias
 		// target must exist in allKnownModels, and no alias key may appear in
 		// allKnownModels.
@@ -549,6 +566,29 @@ func (r *Resolver) resolveModelIn(snap *compiledSnapshot, raw string, rows map[s
 	}
 
 	return "", LookupStatusNotFound
+}
+
+// normalisedAliasForms returns the stripped candidate forms produced by snap's
+// suffix and first-party provider-prefix normalisation rules (excluding norm
+// itself, which is checked directly).
+func normalisedAliasForms(snap *compiledSnapshot, norm string) []string {
+	var forms []string
+	for _, suf := range snap.stripSuffixes {
+		if stripped, ok := strings.CutSuffix(norm, suf); ok && stripped != "" {
+			forms = append(forms, stripped)
+		}
+	}
+	for _, p := range snap.stripPrefixes {
+		if after, ok := strings.CutPrefix(norm, p); ok && after != "" {
+			forms = append(forms, after)
+			for _, suf := range snap.stripSuffixes {
+				if stripped, hasSuf := strings.CutSuffix(after, suf); hasSuf && stripped != "" {
+					forms = append(forms, stripped)
+				}
+			}
+		}
+	}
+	return forms
 }
 
 func (r *Resolver) tryResolveExact(snap *compiledSnapshot, name string, rows map[string][]compiledRow) (string, LookupStatus, bool) {

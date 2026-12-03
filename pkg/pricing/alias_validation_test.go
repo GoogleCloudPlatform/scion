@@ -164,6 +164,37 @@ func TestWithAliases_ValidationRules(t *testing.T) {
 			aliases: map[string]string{"my-alias": ""},
 			wantSub: "invalid override alias",
 		},
+		{
+			name:    "normalised form shadows real model via provider prefix",
+			aliases: map[string]string{"anthropic/model-a": "model-b"},
+			wantSub: "normalizes to existing model_key",
+		},
+		{
+			name:    "normalised form shadows real model via suffix",
+			aliases: map[string]string{"model-a[1m]": "model-b"},
+			wantSub: "normalizes to existing model_key",
+		},
+		{
+			name:    "normalised form shadows real model via prefix and suffix",
+			aliases: map[string]string{"anthropic/model-a[1m]": "model-b"},
+			wantSub: "normalizes to existing model_key",
+		},
+		{
+			name:      "normalised form shadows override model via provider prefix",
+			overrides: []PriceRow{overrideRow},
+			aliases:   map[string]string{"anthropic/custom-model": "model-a"},
+			wantSub:   "normalizes to existing model_key",
+		},
+		{
+			name:    "normalised form shadows unpriceable model via provider prefix",
+			aliases: map[string]string{"anthropic/opus": "model-a"},
+			wantSub: "normalizes to unpriceable model",
+		},
+		{
+			name:    "normalised form shadows snapshot alias via provider prefix",
+			aliases: map[string]string{"anthropic/snap-alias": "model-b"},
+			wantSub: "normalizes to snapshot alias",
+		},
 	}
 
 	for _, tc := range rejectCases {

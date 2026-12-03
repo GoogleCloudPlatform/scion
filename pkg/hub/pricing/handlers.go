@@ -15,6 +15,7 @@
 package pricing
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -327,6 +328,48 @@ func (h *Handlers) getOverride(w http.ResponseWriter, r *http.Request, id string
 	apierr.WriteJSON(w, http.StatusOK, ov)
 }
 
+// mutationPlan describes one candidate pricing configuration change produced
+// from a locked, consistent ConfigSnapshot inside Handlers.mutate.
+type mutationPlan struct {
+	isDelete           bool
+	candidateOverrides []*store.PricingOverride
+	candidateAliases   []*store.PricingAlias
+	write              func(tx store.Store) error
+}
+
+// mutate is the single write choke point for all override and alias mutations:
+// lock -> consistent snapshot read -> build candidate -> validate (applying the
+// repair rule for deletes against an already-invalid stored set) -> write +
+// revision bump -> provider refresh.
+func (h *Handlers) mutate(
+	ctx context.Context,
+	build func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error),
+) (rev int64, validationErr error, err error) {
+	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockPricingConfig(ctx); err != nil {
+			return err
+		}
+		snap, err := LoadConfigSnapshot(ctx, tx)
+		if err != nil {
+			return err
+		}
+		plan, err := build(tx, snap)
+		if err != nil {
+			return err
+		}
+		if err := validateCandidateWithRepairRule(snap.Overrides, snap.Aliases, plan.candidateOverrides, plan.candidateAliases, plan.isDelete); err != nil {
+			validationErr = err
+			return err
+		}
+		return plan.write(tx)
+	})
+	if validationErr != nil || txErr != nil {
+		return 0, validationErr, txErr
+	}
+	_, rev, _ = h.d.Provider().Refresh(ctx)
+	return rev, nil, nil
+}
+
 func (h *Handlers) createOverride(w http.ResponseWriter, r *http.Request, caller CallerIdentity) {
 	var req OverrideRequest
 	if !apierr.DecodeJSON(w, r, &req) {
@@ -340,29 +383,19 @@ func (h *Handlers) createOverride(w http.ResponseWriter, r *http.Request, caller
 
 	ctx := r.Context()
 	var created *store.PricingOverride
-	var validationErr error
-	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockPricingConfig(ctx); err != nil {
-			return err
-		}
-		existingOverrides, err := tx.ListPricingOverrides(ctx)
-		if err != nil {
-			return err
-		}
-		existingAliases, err := tx.ListPricingAliases(ctx)
-		if err != nil {
-			return err
-		}
-		allOverrides := make([]*store.PricingOverride, 0, len(existingOverrides)+1)
-		allOverrides = append(allOverrides, existingOverrides...)
+	rev, validationErr, txErr := h.mutate(ctx, func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
+		allOverrides := make([]*store.PricingOverride, 0, len(snap.Overrides)+1)
+		allOverrides = append(allOverrides, snap.Overrides...)
 		allOverrides = append(allOverrides, candidate)
-
-		if err := validateCandidateConfig(allOverrides, existingAliases); err != nil {
-			validationErr = err
-			return err
-		}
-		created, err = tx.CreatePricingOverride(ctx, candidate)
-		return err
+		return mutationPlan{
+			candidateOverrides: allOverrides,
+			candidateAliases:   snap.Aliases,
+			write: func(tx store.Store) error {
+				var err error
+				created, err = tx.CreatePricingOverride(ctx, candidate)
+				return err
+			},
+		}, nil
 	})
 	if validationErr != nil {
 		apierr.ValidationError(w, validationErr.Error(), nil)
@@ -373,7 +406,6 @@ func (h *Handlers) createOverride(w http.ResponseWriter, r *http.Request, caller
 		return
 	}
 
-	_, rev, _ := h.d.Provider().Refresh(ctx)
 	slog.Info("pricing override created",
 		"override_id", created.ID,
 		"model_key", created.ModelKey,
@@ -404,42 +436,31 @@ func (h *Handlers) updateOverride(w http.ResponseWriter, r *http.Request, id str
 
 	ctx := r.Context()
 	var updated *store.PricingOverride
-	var validationErr error
-	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockPricingConfig(ctx); err != nil {
-			return err
-		}
+	rev, validationErr, txErr := h.mutate(ctx, func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
 		existing, err := tx.GetPricingOverride(ctx, id)
 		if err != nil {
-			return err
+			return mutationPlan{}, err
 		}
 		if !timestampsMatchMicro(existing.UpdatedAt, expectedUpdatedAt) {
-			return store.ErrRevisionConflict
+			return mutationPlan{}, store.ErrRevisionConflict
 		}
-
-		existingOverrides, err := tx.ListPricingOverrides(ctx)
-		if err != nil {
-			return err
-		}
-		existingAliases, err := tx.ListPricingAliases(ctx)
-		if err != nil {
-			return err
-		}
-		allOverrides := make([]*store.PricingOverride, 0, len(existingOverrides))
-		for _, ov := range existingOverrides {
+		allOverrides := make([]*store.PricingOverride, 0, len(snap.Overrides))
+		for _, ov := range snap.Overrides {
 			if ov.ID == id {
 				allOverrides = append(allOverrides, candidate)
 			} else {
 				allOverrides = append(allOverrides, ov)
 			}
 		}
-
-		if err := validateCandidateConfig(allOverrides, existingAliases); err != nil {
-			validationErr = err
-			return err
-		}
-		updated, err = tx.UpdatePricingOverrideIfMatch(ctx, candidate, expectedUpdatedAt)
-		return err
+		return mutationPlan{
+			candidateOverrides: allOverrides,
+			candidateAliases:   snap.Aliases,
+			write: func(tx store.Store) error {
+				var err error
+				updated, err = tx.UpdatePricingOverrideIfMatch(ctx, candidate, expectedUpdatedAt)
+				return err
+			},
+		}, nil
 	})
 	if validationErr != nil {
 		apierr.ValidationError(w, validationErr.Error(), nil)
@@ -450,7 +471,6 @@ func (h *Handlers) updateOverride(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 
-	_, rev, _ := h.d.Provider().Refresh(ctx)
 	slog.Info("pricing override updated",
 		"override_id", updated.ID,
 		"model_key", updated.ModelKey,
@@ -470,41 +490,30 @@ func (h *Handlers) deleteOverride(w http.ResponseWriter, r *http.Request, id str
 	}
 
 	ctx := r.Context()
-	var validationErr error
 	var deletedModelKey string
-	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockPricingConfig(ctx); err != nil {
-			return err
-		}
+	rev, validationErr, txErr := h.mutate(ctx, func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
 		existing, err := tx.GetPricingOverride(ctx, id)
 		if err != nil {
-			return err
+			return mutationPlan{}, err
 		}
 		if !timestampsMatchMicro(existing.UpdatedAt, expectedUpdatedAt) {
-			return store.ErrRevisionConflict
+			return mutationPlan{}, store.ErrRevisionConflict
 		}
 		deletedModelKey = existing.ModelKey
-
-		existingOverrides, err := tx.ListPricingOverrides(ctx)
-		if err != nil {
-			return err
-		}
-		existingAliases, err := tx.ListPricingAliases(ctx)
-		if err != nil {
-			return err
-		}
-		remaining := make([]*store.PricingOverride, 0, len(existingOverrides))
-		for _, ov := range existingOverrides {
+		remaining := make([]*store.PricingOverride, 0, len(snap.Overrides))
+		for _, ov := range snap.Overrides {
 			if ov.ID != id {
 				remaining = append(remaining, ov)
 			}
 		}
-
-		if err := validateCandidateConfig(remaining, existingAliases); err != nil {
-			validationErr = err
-			return err
-		}
-		return tx.DeletePricingOverrideIfMatch(ctx, id, expectedUpdatedAt)
+		return mutationPlan{
+			isDelete:           true,
+			candidateOverrides: remaining,
+			candidateAliases:   snap.Aliases,
+			write: func(tx store.Store) error {
+				return tx.DeletePricingOverrideIfMatch(ctx, id, expectedUpdatedAt)
+			},
+		}, nil
 	})
 	if validationErr != nil {
 		apierr.ValidationError(w, validationErr.Error(), nil)
@@ -515,7 +524,6 @@ func (h *Handlers) deleteOverride(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 
-	_, rev, _ := h.d.Provider().Refresh(ctx)
 	slog.Info("pricing override deleted",
 		"override_id", id,
 		"model_key", deletedModelKey,
@@ -579,34 +587,24 @@ func (h *Handlers) createAlias(w http.ResponseWriter, r *http.Request, caller Ca
 
 	ctx := r.Context()
 	var created *store.PricingAlias
-	var validationErr error
-	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockPricingConfig(ctx); err != nil {
-			return err
-		}
-		existingOverrides, err := tx.ListPricingOverrides(ctx)
-		if err != nil {
-			return err
-		}
-		existingAliases, err := tx.ListPricingAliases(ctx)
-		if err != nil {
-			return err
-		}
-		for _, al := range existingAliases {
+	rev, validationErr, txErr := h.mutate(ctx, func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
+		for _, al := range snap.Aliases {
 			if al.Alias == candidate.Alias {
-				return store.ErrAlreadyExists
+				return mutationPlan{}, store.ErrAlreadyExists
 			}
 		}
-		allAliases := make([]*store.PricingAlias, 0, len(existingAliases)+1)
-		allAliases = append(allAliases, existingAliases...)
+		allAliases := make([]*store.PricingAlias, 0, len(snap.Aliases)+1)
+		allAliases = append(allAliases, snap.Aliases...)
 		allAliases = append(allAliases, candidate)
-
-		if err := validateCandidateConfig(existingOverrides, allAliases); err != nil {
-			validationErr = err
-			return err
-		}
-		created, err = tx.CreatePricingAlias(ctx, candidate)
-		return err
+		return mutationPlan{
+			candidateOverrides: snap.Overrides,
+			candidateAliases:   allAliases,
+			write: func(tx store.Store) error {
+				var err error
+				created, err = tx.CreatePricingAlias(ctx, candidate)
+				return err
+			},
+		}, nil
 	})
 	if validationErr != nil {
 		apierr.ValidationError(w, validationErr.Error(), nil)
@@ -621,7 +619,6 @@ func (h *Handlers) createAlias(w http.ResponseWriter, r *http.Request, caller Ca
 		return
 	}
 
-	_, rev, _ := h.d.Provider().Refresh(ctx)
 	slog.Info("pricing alias created",
 		"alias_id", created.ID,
 		"alias", created.Alias,
@@ -651,45 +648,34 @@ func (h *Handlers) updateAlias(w http.ResponseWriter, r *http.Request, id string
 
 	ctx := r.Context()
 	var updated *store.PricingAlias
-	var validationErr error
-	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockPricingConfig(ctx); err != nil {
-			return err
-		}
+	rev, validationErr, txErr := h.mutate(ctx, func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
 		existing, err := tx.GetPricingAlias(ctx, id)
 		if err != nil {
-			return err
+			return mutationPlan{}, err
 		}
 		if !timestampsMatchMicro(existing.UpdatedAt, expectedUpdatedAt) {
-			return store.ErrRevisionConflict
+			return mutationPlan{}, store.ErrRevisionConflict
 		}
-
-		existingOverrides, err := tx.ListPricingOverrides(ctx)
-		if err != nil {
-			return err
-		}
-		existingAliases, err := tx.ListPricingAliases(ctx)
-		if err != nil {
-			return err
-		}
-		allAliases := make([]*store.PricingAlias, 0, len(existingAliases))
-		for _, al := range existingAliases {
+		allAliases := make([]*store.PricingAlias, 0, len(snap.Aliases))
+		for _, al := range snap.Aliases {
 			if al.ID == id {
 				allAliases = append(allAliases, candidate)
 			} else {
 				if al.Alias == candidate.Alias {
-					return store.ErrAlreadyExists
+					return mutationPlan{}, store.ErrAlreadyExists
 				}
 				allAliases = append(allAliases, al)
 			}
 		}
-
-		if err := validateCandidateConfig(existingOverrides, allAliases); err != nil {
-			validationErr = err
-			return err
-		}
-		updated, err = tx.UpdatePricingAliasIfMatch(ctx, candidate, expectedUpdatedAt)
-		return err
+		return mutationPlan{
+			candidateOverrides: snap.Overrides,
+			candidateAliases:   allAliases,
+			write: func(tx store.Store) error {
+				var err error
+				updated, err = tx.UpdatePricingAliasIfMatch(ctx, candidate, expectedUpdatedAt)
+				return err
+			},
+		}, nil
 	})
 	if validationErr != nil {
 		apierr.ValidationError(w, validationErr.Error(), nil)
@@ -704,7 +690,6 @@ func (h *Handlers) updateAlias(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 
-	_, rev, _ := h.d.Provider().Refresh(ctx)
 	slog.Info("pricing alias updated",
 		"alias_id", updated.ID,
 		"alias", updated.Alias,
@@ -723,41 +708,30 @@ func (h *Handlers) deleteAlias(w http.ResponseWriter, r *http.Request, id string
 	}
 
 	ctx := r.Context()
-	var validationErr error
 	var deletedAlias string
-	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockPricingConfig(ctx); err != nil {
-			return err
-		}
+	rev, validationErr, txErr := h.mutate(ctx, func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
 		existing, err := tx.GetPricingAlias(ctx, id)
 		if err != nil {
-			return err
+			return mutationPlan{}, err
 		}
 		if !timestampsMatchMicro(existing.UpdatedAt, expectedUpdatedAt) {
-			return store.ErrRevisionConflict
+			return mutationPlan{}, store.ErrRevisionConflict
 		}
 		deletedAlias = existing.Alias
-
-		existingOverrides, err := tx.ListPricingOverrides(ctx)
-		if err != nil {
-			return err
-		}
-		existingAliases, err := tx.ListPricingAliases(ctx)
-		if err != nil {
-			return err
-		}
-		remaining := make([]*store.PricingAlias, 0, len(existingAliases))
-		for _, al := range existingAliases {
+		remaining := make([]*store.PricingAlias, 0, len(snap.Aliases))
+		for _, al := range snap.Aliases {
 			if al.ID != id {
 				remaining = append(remaining, al)
 			}
 		}
-
-		if err := validateCandidateConfig(existingOverrides, remaining); err != nil {
-			validationErr = err
-			return err
-		}
-		return tx.DeletePricingAliasIfMatch(ctx, id, expectedUpdatedAt)
+		return mutationPlan{
+			isDelete:           true,
+			candidateOverrides: snap.Overrides,
+			candidateAliases:   remaining,
+			write: func(tx store.Store) error {
+				return tx.DeletePricingAliasIfMatch(ctx, id, expectedUpdatedAt)
+			},
+		}, nil
 	})
 	if validationErr != nil {
 		apierr.ValidationError(w, validationErr.Error(), nil)
@@ -768,7 +742,6 @@ func (h *Handlers) deleteAlias(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 
-	_, rev, _ := h.d.Provider().Refresh(ctx)
 	slog.Info("pricing alias deleted",
 		"alias_id", id,
 		"alias", deletedAlias,
@@ -1062,6 +1035,27 @@ func canonicalizeOptionalDecimalField(field string, raw *string, allowZero bool)
 		return nil, err
 	}
 	return &canon, nil
+}
+
+func validateCandidateWithRepairRule(
+	currentOverrides []*store.PricingOverride,
+	currentAliases []*store.PricingAlias,
+	candidateOverrides []*store.PricingOverride,
+	candidateAliases []*store.PricingAlias,
+	isDelete bool,
+) error {
+	candErr := validateCandidateConfig(candidateOverrides, candidateAliases)
+	if candErr == nil {
+		return nil
+	}
+	// Repair rule: when the currently stored config is already invalid, allow
+	// DELETEs (still CAS-guarded) so operators can remove broken rows one at a
+	// time until the config validates again. Creates, updates, and deletes
+	// against a valid config remain strictly fail-closed.
+	if isDelete && validateCandidateConfig(currentOverrides, currentAliases) != nil {
+		return nil
+	}
+	return candErr
 }
 
 func validateCandidateConfig(overrides []*store.PricingOverride, aliases []*store.PricingAlias) error {
