@@ -29,7 +29,7 @@ import type { ProjectGitHubInfo } from '../../../shared/types.js';
 import { resetProjectGitHubRequestsForTests } from '../../../client/project-github.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../../utils/feature-flags.js';
 import './github-entry-points.js';
-import type { ScionGithubEntryPoints } from './github-entry-points.js';
+import { formatInstallationLabel, type ScionGithubEntryPoints } from './github-entry-points.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -123,7 +123,7 @@ describe('scion-github-entry-points', () => {
     expect(el.shadowRoot?.querySelector('[data-testid="github-entry-points"]')).toBeNull();
   });
 
-  it('renders bound GitHub App installation, repo, basis, status, and manage link', async () => {
+  it('renders bound GitHub App installation, basis, status, and accessible manage link without duplicating repo or app slug', async () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
     const fetchSpy = vi.fn().mockResolvedValue(jsonResponse(makeGitHubInfo()));
     vi.stubGlobal('fetch', fetchSpy);
@@ -143,12 +143,8 @@ describe('scion-github-entry-points', () => {
     expect(
       el.shadowRoot?.querySelector('[data-testid="github-entry-point-installation"]')?.textContent
     ).toContain('acme (#42)');
-    expect(
-      el.shadowRoot?.querySelector('[data-testid="github-entry-point-app"]')?.textContent
-    ).toContain('@scion-bot');
-    expect(
-      el.shadowRoot?.querySelector('[data-testid="github-entry-point-repo"]')?.textContent
-    ).toContain('acme/api');
+    expect(el.shadowRoot?.querySelector('[data-testid="github-entry-point-app"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="github-entry-point-repo"]')).toBeNull();
     expect(
       el.shadowRoot?.querySelector('[data-testid="github-entry-point-basis"]')?.textContent
     ).toContain('Admin binding');
@@ -161,6 +157,18 @@ describe('scion-github-entry-points', () => {
       '[data-testid="github-entry-point-manage-link"]'
     ) as HTMLAnchorElement | null;
     expect(link?.getAttribute('href')).toBe('/projects/proj-1/github');
+    expect(link?.getAttribute('aria-label')).toBe('Manage GitHub App');
+    const arrow = link?.querySelector('span[aria-hidden="true"]');
+    expect(arrow?.textContent).toBe('→');
+  });
+
+  it('never renders "Installation #null" when installation_id is null', () => {
+    expect(formatInstallationLabel(true, 'acme', null)).toBe('acme');
+    expect(formatInstallationLabel(true, '', null)).toBe('Connected');
+    expect(formatInstallationLabel(true, '  ', undefined)).toBe('Connected');
+    expect(formatInstallationLabel(true, 'acme', 42)).toBe('acme (#42)');
+    expect(formatInstallationLabel(true, '', 42)).toBe('Installation #42');
+    expect(formatInstallationLabel(false, 'acme', null)).toBe('Not connected');
   });
 
   it('renders disconnected and unauthorized states with appropriate status badge and reason', async () => {

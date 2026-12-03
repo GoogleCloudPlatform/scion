@@ -60,6 +60,21 @@ function formatAssociationBasis(basis: ProjectGitHubInfo['association']['basis']
   }
 }
 
+export function formatInstallationLabel(
+  connected: boolean,
+  accountLogin: string,
+  installationId: number | null | undefined
+): string {
+  if (!connected) {
+    return 'Not connected';
+  }
+  const login = accountLogin.trim();
+  if (installationId != null) {
+    return login ? `${login} (#${installationId})` : `Installation #${installationId}`;
+  }
+  return login || 'Connected';
+}
+
 function statusBadgeVariant(
   dotClass: GitHubAssociationDisplay['dotClass']
 ): 'success' | 'warning' | 'danger' | 'neutral' {
@@ -144,12 +159,6 @@ export class ScionGithubEntryPoints extends LitElement {
         color: var(--scion-text-muted);
       }
 
-      .entry-mono {
-        font-family: var(--scion-font-mono);
-        font-size: 0.75rem;
-        color: var(--scion-text-muted);
-      }
-
       .badge-row {
         display: flex;
         flex-wrap: wrap;
@@ -220,10 +229,11 @@ export class ScionGithubEntryPoints extends LitElement {
     const connected = isProjectGitHubConnected(info);
     const assoc = resolveGitHubAssociationDisplay(info);
     const basisLabel = formatAssociationBasis(info.association.basis);
-    const repo =
-      info.remote?.owner && info.remote?.repo ? `${info.remote.owner}/${info.remote.repo}` : '';
-    const installationId = info.association.installation_id;
-    const accountLogin = info.association.account_login;
+    const installationLabel = formatInstallationLabel(
+      connected,
+      info.association.account_login ?? '',
+      info.association.installation_id
+    );
     const githubPageHref = `/projects/${encodeURIComponent(this.projectId)}/github`;
 
     return html`
@@ -240,7 +250,6 @@ export class ScionGithubEntryPoints extends LitElement {
             <thead>
               <tr>
                 <th>Installation</th>
-                <th>Repository</th>
                 <th>Association</th>
                 <th>Status</th>
                 <th>Actions</th>
@@ -249,33 +258,9 @@ export class ScionGithubEntryPoints extends LitElement {
             <tbody>
               <tr data-testid="github-entry-point-row">
                 <td>
-                  <div class="meta-stack">
-                    ${connected
-                      ? html`
-                          <span class="entry-name" data-testid="github-entry-point-installation">
-                            ${accountLogin
-                              ? `${accountLogin} (#${installationId})`
-                              : `Installation #${installationId}`}
-                          </span>
-                        `
-                      : html`
-                          <span class="entry-name" data-testid="github-entry-point-installation">
-                            Not connected
-                          </span>
-                        `}
-                    ${info.app?.slug
-                      ? html`<span class="entry-mono" data-testid="github-entry-point-app"
-                          >@${info.app.slug}</span
-                        >`
-                      : nothing}
-                  </div>
-                </td>
-                <td>
-                  ${repo
-                    ? html`<span class="entry-mono" data-testid="github-entry-point-repo"
-                        >${repo}</span
-                      >`
-                    : html`<span class="entry-detail">—</span>`}
+                  <span class="entry-name" data-testid="github-entry-point-installation">
+                    ${installationLabel}
+                  </span>
                 </td>
                 <td>
                   <div class="meta-stack">
@@ -307,9 +292,10 @@ export class ScionGithubEntryPoints extends LitElement {
                   <a
                     class="manage-link"
                     href=${githubPageHref}
+                    aria-label="Manage GitHub App"
                     data-testid="github-entry-point-manage-link"
                   >
-                    Manage →
+                    Manage <span aria-hidden="true">→</span>
                   </a>
                 </td>
               </tr>
