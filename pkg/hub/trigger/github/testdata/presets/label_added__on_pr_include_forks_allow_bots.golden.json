@@ -20,7 +20,8 @@
       "allow_bots": true,
       "include_forks": true,
       "label": "agent:review",
-      "on": "pull_request"
+      "on": "pull_request",
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

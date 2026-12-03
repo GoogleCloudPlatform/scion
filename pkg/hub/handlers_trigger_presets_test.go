@@ -242,6 +242,49 @@ func TestTriggerPresets_Routes(t *testing.T) {
 	assert.Empty(t, compOut.SuggestedAction.Branch)
 	assert.Equal(t, "installation", compOut.SuggestedAction.GitHubToken)
 
+	// github.command with subject_mode=reuse compiles to reuse and round-trips through Match.Form.
+	cmdReuse, err := hc.TriggerPresets().Compile(ctx, &hubclient.CompileTriggerPresetRequest{
+		Preset: "github.command",
+		Fields: map[string]any{
+			"command":      "fix",
+			"subject_mode": store.TriggerSubjectModeReuse,
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerSubjectModeReuse, cmdReuse.Subject.Mode)
+	assert.Equal(t, store.TriggerSubjectModeReuse, cmdReuse.Form.Fields["subject_mode"])
+
+	cmdReuseRoundTrip, err := hc.TriggerPresets().Compile(ctx, &hubclient.CompileTriggerPresetRequest{
+		Preset: cmdReuse.Form.Preset,
+		Fields: cmdReuse.Form.Fields,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerSubjectModeReuse, cmdReuseRoundTrip.Subject.Mode)
+	assert.Equal(t, store.TriggerSubjectModeReuse, cmdReuseRoundTrip.Form.Fields["subject_mode"])
+
+	// Invalid subject_mode returns 400 content-free validation error.
+	badSubjectModeBody, err := json.Marshal(map[string]any{
+		"preset": "github.command",
+		"fields": map[string]any{
+			"command":      "fix",
+			"subject_mode": "evil_subject_mode_marker",
+		},
+	})
+	require.NoError(t, err)
+	rr = doAsMember(http.MethodPost, "/api/v1/trigger-presets/compile", badSubjectModeBody)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	assert.NotContains(t, rr.Body.String(), "evil_subject_mode_marker")
+	var badSubjectModeEnv ErrorResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &badSubjectModeEnv))
+	assert.Equal(t, ErrCodeValidationError, badSubjectModeEnv.Error.Code)
+	badSubjectFields, ok := badSubjectModeEnv.Error.Details["fields"].([]any)
+	require.True(t, ok, "expected error.details.fields array: %s", rr.Body.String())
+	require.Len(t, badSubjectFields, 1)
+	badSubjectFieldMap, ok := badSubjectFields[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "subject_mode", badSubjectFieldMap["field"])
+	assert.Equal(t, "invalid_value", badSubjectFieldMap["code"])
+
 	_, err = hc.TriggerPresets().Compile(ctx, &hubclient.CompileTriggerPresetRequest{
 		Preset: "github.command",
 		Fields: map[string]any{"command": "BAD"},

@@ -29,7 +29,8 @@
         "default"
       ],
       "include_drafts": false,
-      "include_forks": false
+      "include_forks": false,
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

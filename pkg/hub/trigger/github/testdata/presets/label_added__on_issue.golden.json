@@ -20,7 +20,8 @@
       "allow_bots": false,
       "include_forks": false,
       "label": "good first issue",
-      "on": "issue"
+      "on": "issue",
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

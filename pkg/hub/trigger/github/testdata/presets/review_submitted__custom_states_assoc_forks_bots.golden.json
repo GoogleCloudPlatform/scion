@@ -26,7 +26,8 @@
       "states": [
         "approved",
         "commented"
-      ]
+      ],
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

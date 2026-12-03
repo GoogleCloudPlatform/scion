@@ -27,7 +27,8 @@
         "include_forks": false,
         "states": [
           "changes_requested"
-        ]
+        ],
+        "subject_mode": "new"
       }
     }
   },
