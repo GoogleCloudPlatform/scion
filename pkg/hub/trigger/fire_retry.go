@@ -424,6 +424,7 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 	}
 
 	if out.Status == hubfire.FireStatusLeaseLost {
+		d.recordFireMetric(act.Type, hubfire.FireStatusLeaseLost.String(), "")
 		return d.retryResultAfterFencedOutcome(ctx, fire.ID, finishedAt, nextAttempts, item.Attempts, "trigger: fire lease lost")
 	}
 
@@ -483,6 +484,28 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 	}
 
 	statusStr := normalizeFireStatus(out.Status, out.Error)
+	if out.Detached {
+		writeCtx, cancelWrite := storeWriteContext(ctx)
+		d.recordFireMetric(act.Type, statusStr, out.Error)
+		if d.fireAudit != nil {
+			d.fireAudit.RecordFire(writeCtx, FireAuditRecord{
+				ProjectID:      tr.ProjectID,
+				TriggerID:      tr.ID,
+				EventID:        ev.ID,
+				FireID:         fire.ID,
+				ActionIndex:    fire.ActionIndex,
+				ActionType:     act.Type,
+				Status:         statusStr,
+				MatchedThrough: fire.MatchedThrough,
+				DecidedDialect: fire.DecidedDialect,
+			})
+		}
+		if out.AfterRecord != nil {
+			out.AfterRecord(writeCtx)
+		}
+		cancelWrite()
+		return durablequeue.Result{Done: true}
+	}
 	if fErr := d.finishFiringRetryFire(ctx, fire, nextAttempts, statusStr, out.ResultRef, targetID, out.Error, finishedAt, out.AfterRecord); fErr != nil {
 		return durablequeue.Result{Err: errors.New("trigger: finish waiting fire failed")}
 	}

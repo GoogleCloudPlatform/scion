@@ -1299,7 +1299,10 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 
 			if out.Status == hubfire.FireStatusLeaseLost {
 				// Pre-delivery marker CAS affected 0 rows (lease lost or row
-				// moved): do nothing further to the row or counters.
+				// moved), or detached exec admission saw event closed: do
+				// nothing further to the row, fireCount, or fireAudit; record
+				// lease_lost metric (ptone/scion#10607, ptone/scion#10778).
+				d.recordFireMetric(act.Type, hubfire.FireStatusLeaseLost.String(), "")
 				continue
 			}
 

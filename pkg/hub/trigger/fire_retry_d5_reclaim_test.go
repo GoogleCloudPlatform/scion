@@ -744,3 +744,228 @@ func TestHandleFireRetryItem_PriorDeliveryDetectedFailsTerminallyNeverRedelivers
 	assert.Contains(t, logBuf.String(), fire.ID)
 	assert.Contains(t, logBuf.String(), tr.ID)
 }
+
+type recordedFireMetric struct {
+	actionType string
+	status     string
+	skipReason string
+}
+
+type spyDispatcherMetrics struct {
+	mu      sync.Mutex
+	records []recordedFireMetric
+}
+
+func (m *spyDispatcherMetrics) RecordTriggerFire(actionType, status, skipReason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records = append(m.records, recordedFireMetric{actionType: actionType, status: status, skipReason: skipReason})
+}
+
+type spyFireAuditSink struct {
+	mu      sync.Mutex
+	records []trigger.FireAuditRecord
+}
+
+func (s *spyFireAuditSink) RecordFire(_ context.Context, rec trigger.FireAuditRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, rec)
+}
+
+// TestDetachedAndLeaseLostBookkeeping_DispatcherAndRetryDrainer pins t3
+// (ptone/scion#10778):
+//   - On FireStatusLeaseLost (both first-pass dispatcher and retry drainer):
+//     no row write, no fireCount++, no fireAudit.RecordFire, and metric is
+//     recorded with status "lease_lost".
+//   - On Detached: true with non-fired status (failed/skipped) in both
+//     first-pass dispatcher and retry drainer: no row overwrite, fireCount++
+//     only on real fired, metric and audit mirror the true status.
+func TestDetachedAndLeaseLostBookkeeping_DispatcherAndRetryDrainer(t *testing.T) {
+	ctx := context.Background()
+
+	seedFirstPass := func(t *testing.T, cs *entadapter.CompositeStore, projID, epID string, now time.Time) (*store.Trigger, *store.TriggerEvent, string) {
+		t.Helper()
+		targetID := uuid.NewString()
+		tr := &store.Trigger{
+			ID:             uuid.NewString(),
+			ProjectID:      projID,
+			Name:           "det-trig-" + uuid.NewString()[:8],
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       epID,
+			MatchTypes:     []string{"webhook.received"},
+			ActionType:     store.TriggerActionExec,
+			ActionPayload:  `{"agentId":"` + targetID + `","command":["echo","ok"]}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         store.TriggerStatusActive,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		require.NoError(t, cs.CreateTrigger(ctx, tr))
+		ev := &store.TriggerEvent{
+			ID:         uuid.NewString(),
+			ProjectID:  projID,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   epID,
+			Type:       "webhook.received",
+			Subject:    "s-det",
+			DedupKey:   "det-" + uuid.NewString()[:8],
+			Status:     store.TriggerEventStatusPending,
+			OccurredAt: now,
+			ReceivedAt: now,
+			CreatedAt:  now,
+		}
+		require.NoError(t, cs.CreateTriggerEvent(ctx, ev))
+		return tr, ev, targetID
+	}
+
+	t.Run("first-pass FireStatusLeaseLost records lease_lost metric, 0 audit, 0 fireCount", func(t *testing.T) {
+		cs, projID, epID := setupRealFireRetryStore(t)
+		t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		_, ev, _ := seedFirstPass(t, cs, projID, epID, t0)
+
+		metrics := &spyDispatcherMetrics{}
+		audit := &spyFireAuditSink{}
+		core := &fakeRetryCore{
+			fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+				return hubfire.FireOutcome{Status: hubfire.FireStatusLeaseLost, Detached: true}
+			},
+		}
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:      core,
+			Store:     cs,
+			Metrics:   metrics,
+			FireAudit: audit,
+			Now:       func() time.Time { return t0 },
+		})
+		require.NoError(t, err)
+
+		raw, _ := json.Marshal(trigger.EventQueuePayload{Version: 1, EventID: ev.ID})
+		res := disp.HandleItem(ctx, durablequeue.Item{Seq: 1, Kind: trigger.EventQueueKind, DedupKey: ev.ID, ProjectID: projID, Payload: raw}, nil)
+		assert.True(t, res.Done)
+		assert.NoError(t, res.Err)
+
+		gotEv, err := cs.GetTriggerEvent(ctx, ev.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 0, gotEv.FireCount, "LeaseLost must not increment event fire_count")
+		assert.Empty(t, audit.records, "LeaseLost must not emit fire audit record")
+		require.Len(t, metrics.records, 1, "LeaseLost must record lease_lost metric")
+		assert.Equal(t, hubfire.FireStatusLeaseLost.String(), metrics.records[0].status)
+	})
+
+	t.Run("first-pass Detached failed/skipped mirrors true status and does not increment fireCount", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status hubfire.FireStatus
+			want   string
+		}{
+			{name: "failed", status: hubfire.FireStatusFailed, want: store.TriggerFireStatusFailed},
+			{name: "skipped", status: hubfire.FireStatusSkipped, want: store.TriggerFireStatusSkipped},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cs, projID, epID := setupRealFireRetryStore(t)
+				t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+				_, ev, _ := seedFirstPass(t, cs, projID, epID, t0)
+
+				metrics := &spyDispatcherMetrics{}
+				audit := &spyFireAuditSink{}
+				core := &fakeRetryCore{
+					fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+						return hubfire.FireOutcome{Status: tc.status, Error: "recorded reason", Detached: true}
+					},
+				}
+				disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+					Core:      core,
+					Store:     cs,
+					Metrics:   metrics,
+					FireAudit: audit,
+					Now:       func() time.Time { return t0 },
+				})
+				require.NoError(t, err)
+
+				raw, _ := json.Marshal(trigger.EventQueuePayload{Version: 1, EventID: ev.ID})
+				res := disp.HandleItem(ctx, durablequeue.Item{Seq: 1, Kind: trigger.EventQueueKind, DedupKey: ev.ID, ProjectID: projID, Payload: raw}, nil)
+				assert.True(t, res.Done)
+				assert.NoError(t, res.Err)
+
+				gotEv, err := cs.GetTriggerEvent(ctx, ev.ID)
+				require.NoError(t, err)
+				assert.Equal(t, 0, gotEv.FireCount, "Detached non-fired outcome must not increment fire_count")
+				require.Len(t, metrics.records, 1)
+				assert.Equal(t, tc.want, metrics.records[0].status)
+				require.Len(t, audit.records, 1)
+				assert.Equal(t, tc.want, audit.records[0].Status)
+			})
+		}
+	})
+
+	t.Run("retry drainer FireStatusLeaseLost records lease_lost metric and 0 audit", func(t *testing.T) {
+		cs, projID, epID := setupRealFireRetryStore(t)
+		t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		_, _, fire, _ := seedWaitingRetryFire(t, cs, projID, epID, t0, t0.Add(time.Hour))
+
+		metrics := &spyDispatcherMetrics{}
+		audit := &spyFireAuditSink{}
+		core := &fakeRetryCore{
+			fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+				return hubfire.FireOutcome{Status: hubfire.FireStatusLeaseLost, Detached: true}
+			},
+		}
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:      core,
+			Store:     cs,
+			Metrics:   metrics,
+			FireAudit: audit,
+			Now:       func() time.Time { return t0 },
+		})
+		require.NoError(t, err)
+
+		payloadBytes, _ := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+		res := disp.HandleFireRetryItem(ctx, durablequeue.Item{Seq: 1, Kind: trigger.FireRetryQueueKind, DedupKey: trigger.FireRetryDedupPrefix + fire.ID, Payload: payloadBytes, Attempts: 1}, nil)
+		assert.False(t, res.Done)
+		assert.Empty(t, audit.records, "retry LeaseLost must not emit fire audit record")
+		require.Len(t, metrics.records, 1, "retry LeaseLost must record lease_lost metric")
+		assert.Equal(t, hubfire.FireStatusLeaseLost.String(), metrics.records[0].status)
+	})
+
+	t.Run("retry drainer Detached non-fired mirrors true status without overwriting fire row", func(t *testing.T) {
+		cs, projID, epID := setupRealFireRetryStore(t)
+		t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		tr, _, fire, _ := seedWaitingRetryFire(t, cs, projID, epID, t0, t0.Add(time.Hour))
+
+		metrics := &spyDispatcherMetrics{}
+		audit := &spyFireAuditSink{}
+		core := &fakeRetryCore{
+			fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+				return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "abandoned", Detached: true}
+			},
+		}
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:      core,
+			Store:     cs,
+			Metrics:   metrics,
+			FireAudit: audit,
+			Now:       func() time.Time { return t0 },
+		})
+		require.NoError(t, err)
+
+		payloadBytes, _ := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+		res := disp.HandleFireRetryItem(ctx, durablequeue.Item{Seq: 1, Kind: trigger.FireRetryQueueKind, DedupKey: trigger.FireRetryDedupPrefix + fire.ID, Payload: payloadBytes, Attempts: 1}, nil)
+		assert.True(t, res.Done)
+		assert.NoError(t, res.Err)
+
+		got, err := cs.GetTriggerFire(ctx, fire.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerFireStatusFiring, got.Status, "Detached outcome must not call FinishClaimedTriggerFire to overwrite row")
+
+		gotTr, err := cs.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 0, gotTr.FireCount, "Detached retry outcome owns its own counter flush")
+
+		require.Len(t, metrics.records, 1)
+		assert.Equal(t, store.TriggerFireStatusFailed, metrics.records[0].status)
+		require.Len(t, audit.records, 1)
+		assert.Equal(t, store.TriggerFireStatusFailed, audit.records[0].Status)
+	})
+}
