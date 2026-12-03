@@ -17,11 +17,10 @@
 // Pure AuthzService test fixtures and helpers split out of
 // authz_sqlite_helpers_test.go (Wave A A3-p0c, design §3.5).
 //
-// This file has no direct *Server, testServer, or hub-owned identity type
-// references. It still reaches testServer indirectly through authzTestSetup
-// (and setupDelegationCeilingTest) and reaches agentIdentityWrapper indirectly
-// through dcAgentIdentity; those indirections are swapped for authz.New(...)
-// and hubtestutil.OpenMigratedTestStore per D5=C at A3-p2 or the move.
+// Converted per D5=C (A3-p2b / p0c Optional 1): opens a real migrated SQLite
+// store via hubtestutil.OpenMigratedTestStore and builds AuthzService via
+// newAuthzServiceWithSeams with real hubSeams() (no testServer, no fake
+// classifier).
 package hub
 
 import (
@@ -38,17 +37,42 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// pureAuthzTestSetupWithDevLocal opens a fresh migrated SQLite store via
+// hubtestutil.OpenMigratedTestStore and constructs a real AuthzService through
+// newAuthzServiceWithSeams with real hubSeams() and a live DevLocalAuthority
+// toggle (D5=C). It deletes the delegation-edge backfill marker to match
+// testServer's pre-backfill fixture semantics.
+func pureAuthzTestSetupWithDevLocal(t testing.TB) (*AuthzService, store.Store, func(bool)) {
+	t.Helper()
+	s, err := hubtestutil.OpenMigratedTestStore(t)
+	require.NoError(t, err)
+	_ = s.DeleteHubSetting(context.Background(), "migration_delegation_edge_backfill_v1")
+	var devLocal atomic.Bool
+	a := newAuthzServiceWithSeams(s, slog.Default(), hubSeams(), authzWiring{
+		DevLocalAuthority: devLocal.Load,
+	})
+	return a, s, devLocal.Store
+}
+
+func pureAuthzTestSetup(t testing.TB) (*AuthzService, store.Store) {
+	t.Helper()
+	a, s, _ := pureAuthzTestSetupWithDevLocal(t)
+	return a, s
+}
 
 // projectSA builds a project-scoped service account resource in the given
 // project. Project-scoped is what gives it a project parent, which is what the
@@ -83,7 +107,7 @@ func activeUserPrincipal(id string) PrincipalContext {
 // setupCanDelegateTest creates a test AuthzService with role definitions seeded.
 func setupCanDelegateTest(t *testing.T) (*AuthzService, store.Store) {
 	t.Helper()
-	authz, s := authzTestSetup(t)
+	authz, s := pureAuthzTestSetup(t)
 	return authz, s
 }
 
@@ -276,7 +300,7 @@ type ceilingFixture struct {
 
 func newCeilingFixture(t *testing.T, name string) ceilingFixture {
 	t.Helper()
-	_, s := authzTestSetup(t)
+	_, s := pureAuthzTestSetup(t)
 	f := ceilingFixture{store: s, projectID: tid("ec-proj-" + name), userID: tid("ec-user-" + name)}
 	createDCProject(t, s, f.projectID, "ec-"+name)
 	createDCUser(t, s, f.userID, "ec-"+name+"@test.com", f.projectID, store.ProjectRoleOwner)
@@ -394,7 +418,7 @@ type goldenFixture struct {
 
 func newGoldenFixture(t *testing.T) *goldenFixture {
 	t.Helper()
-	authz, s, setDevLocal := authzTestSetupWithDevLocal(t)
+	authz, s, setDevLocal := pureAuthzTestSetupWithDevLocal(t)
 	ctx := context.Background()
 
 	f := &goldenFixture{
@@ -602,7 +626,7 @@ func seedRoleUser(t *testing.T, s store.Store, id, roleName string, hubMember bo
 
 func newParentCeilingFixture(t *testing.T, name string) parentCeilingFixture {
 	t.Helper()
-	authz, s := setupDelegationCeilingTest(t)
+	authz, s := pureAuthzTestSetup(t)
 	f := parentCeilingFixture{
 		authz:     authz,
 		store:     s,
@@ -1150,7 +1174,7 @@ func newA1Fixture(t *testing.T, s store.Store, name string) *a1Fixture {
 		delegatorID: delegatorID,
 		agentID:     agentID,
 		targetID:    targetID,
-		agent:       dcAgentIdentity(agentID, projectID, AgentRoleFull),
+		agent:       hubSeams().Identities.AgentToken(agentID, projectID, nil, ScopesForRole(AgentRoleFull)),
 		resource:    Resource{Type: "agent", ID: targetID, ParentType: "project", ParentID: projectID, OwnerID: delegatorID},
 	}
 }
@@ -1720,7 +1744,7 @@ func (f parentCeilingFixture) chain(t *testing.T, ids ...string) {
 }
 
 func (f parentCeilingFixture) agent(id string) AgentIdentity {
-	return dcAgentIdentity(id, f.projectID, AgentRoleFull)
+	return f.authz.ids.AgentToken(id, f.projectID, nil, ScopesForRole(AgentRoleFull))
 }
 
 func (f parentCeilingFixture) projectRead(t *testing.T, id string) Decision {
