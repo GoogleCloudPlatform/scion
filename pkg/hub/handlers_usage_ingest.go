@@ -823,7 +823,7 @@ type eventCostClassification struct {
 // 4-tier pricing precedence. Keeping this in one function allows switching
 // cleanly if the reported-cost policy changes (e.g. max(reported, catalog)).
 func budgetChargeNanos(c eventCostClassification) int64 {
-	if !c.Metered || c.CostSource == string(pricing.CostSourceUnpriced) || c.CostUSDNanos == nil || *c.CostUSDNanos <= 0 {
+	if c.CostSource == "" || c.CostSource == string(pricing.CostSourceUnpriced) || c.CostUSDNanos == nil || *c.CostUSDNanos <= 0 {
 		return 0
 	}
 	return *c.CostUSDNanos

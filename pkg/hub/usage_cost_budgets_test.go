@@ -746,27 +746,22 @@ func TestUSDBudgets_BudgetChargeNanosChokePoint(t *testing.T) {
 	neg := int64(-5)
 
 	assert.Equal(t, int64(42_000_000), budgetChargeNanos(eventCostClassification{
-		Metered:      true,
 		CostSource:   string(pricing.CostSourceCatalog),
 		CostUSDNanos: &pos,
 	}))
 	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
-		Metered:      true,
 		CostSource:   string(pricing.CostSourceUnpriced),
 		CostUSDNanos: &pos,
 	}))
 	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
-		Metered:      false,
-		CostSource:   string(pricing.CostSourceCatalog),
+		CostSource:   "",
 		CostUSDNanos: &pos,
 	}))
 	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
-		Metered:      true,
 		CostSource:   string(pricing.CostSourceCatalog),
 		CostUSDNanos: &zero,
 	}))
 	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
-		Metered:      true,
 		CostSource:   string(pricing.CostSourceCatalog),
 		CostUSDNanos: &neg,
 	}))
