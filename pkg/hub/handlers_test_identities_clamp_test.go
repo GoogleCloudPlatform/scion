@@ -157,7 +157,7 @@ func TestTestIdentity_AuthzStoreIsClamped(t *testing.T) {
 	srv, _ := testServer(t)
 	_, ok := srv.authzService.Store().(*testFixtureGrantClamp)
 	assert.True(t, ok)
-	_, ok = srv.authzFor(&testFixtureGrantClamp{}).store.(*testFixtureGrantClamp)
+	_, ok = srv.authzFor(&testFixtureGrantClamp{}).Store().(*testFixtureGrantClamp)
 	assert.True(t, ok, "a transaction-bound authorization service is clamped too")
 	assert.Nil(t, NewAuthzService(nil, nil).store)
 }
@@ -256,7 +256,7 @@ func TestTestIdentity_ClampCachesShared(t *testing.T) {
 	require.False(t, tx.IsHubAdmin(ctx, fixture.ID))
 	assert.Equal(t, roleReads, counting.roleByIDs, "the shared role-class cache avoids a second read")
 	srvTx := srv.authzFor(&countingKindStore{Store: s})
-	assert.Same(t, srv.authzService.Store().(*testFixtureGrantClamp).cache, srvTx.Store().(*testFixtureGrantClamp).cache)
+	assert.Same(t, srv.authzService.Store().(*testFixtureGrantClamp).Cache(), srvTx.Store().(*testFixtureGrantClamp).Cache())
 
 	// A failed role lookup drops the test identity's bindings and is
 	// retried later, not cached.
@@ -265,7 +265,7 @@ func TestTestIdentity_ClampCachesShared(t *testing.T) {
 	assert.False(t, fx.IsHubAdmin(ctx, fixture.ID))
 	assert.True(t, fx.IsHubAdmin(ctx, human.ID), "control: a failed role lookup leaves an ordinary user's grants unclamped")
 	c := fx.Store().(*testFixtureGrantClamp)
-	assert.Empty(t, c.cache.roleAllowed, "a failed lookup is not cached")
+	assert.Zero(t, c.Cache().RoleAllowedCount(), "a failed lookup is not cached")
 	failing.mu.Lock()
 	failing.failRoles = false
 	failing.mu.Unlock()
@@ -336,8 +336,7 @@ func TestTestIdentity_ClampNoRoleReadForNonFixtures(t *testing.T) {
 	_, err = clamped.ListRoleBindingsForPrincipals(ctx, []store.PrincipalRef{{Type: store.RoleBindingPrincipalUser, ID: missing}, {Type: store.RoleBindingPrincipalGroup, ID: group.ID}}, nil, nil)
 	require.NoError(t, err)
 	c := clamped.(*testFixtureGrantClamp)
-	_, cached := c.cache.fixture[missing]
-	assert.False(t, cached)
+	assert.False(t, c.Cache().HasFixture(missing))
 	_ = srv
 }
 

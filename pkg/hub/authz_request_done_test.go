@@ -142,19 +142,15 @@ const requestDoneSummaryMsg = "authorization checks stopped after the request co
 
 // requestDoneNoteCount reads the note's count under its lock.
 func requestDoneNoteCount(n *authzStoppedNote) int {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.count
+	return n.Count()
 }
 
 // requestDoneNoteField reads the note's first site or class under its lock.
 func requestDoneNoteField(n *authzStoppedNote, field string) string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	if field == "site" {
-		return n.firstSite
+		return n.FirstSite()
 	}
-	return n.class
+	return n.Class()
 }
 
 // requestDoneCounts is the shared read counter for a request-end fixture,

@@ -176,7 +176,7 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 				require.Error(t, err, "scope %q", c.ScopeType)
 				assert.True(t, isProjectAccessLookupFault(err))
 				assert.False(t, adm.Admitted)
-				_, cached := memo.get(projectAdmissionCacheKey{principalKind: PrincipalKindFederatedUser, principalID: fed.ID(), projectID: f.projectID, permissionID: "agent.attach", class: ProjectTargetClass{ResourceType: "agent"}})
+				_, cached := memo.get(newProjectAdmissionCacheKey(PrincipalKindFederatedUser, fed.ID(), f.projectID, "agent.attach", ProjectTargetClass{ResourceType: "agent"}))
 				assert.False(t, cached, "a fault is never memoized")
 			}
 		})

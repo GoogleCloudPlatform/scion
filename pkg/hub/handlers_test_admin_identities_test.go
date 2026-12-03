@@ -985,7 +985,7 @@ func TestTestAdmin_SiblingClamp(t *testing.T) {
 	assert.Equal(t, hb, got)
 
 	// An unreadable kind fails closed.
-	errClamp := &testFixtureGrantClamp{Store: newKindErrStore(s), cache: &testFixtureClampCache{}, callers: baseDeps{}}
+	errClamp := wrapStoreForTestFixtureClamp(newKindErrStore(s), authzWiring{}, baseDeps{}).(*testFixtureGrantClamp)
 	_, err = errClamp.clampTestAdmin(ctx, []store.PrincipalRef{hp}, hb)
 	require.Error(t, err)
 

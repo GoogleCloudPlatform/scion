@@ -58,6 +58,35 @@ type testFixtureGrantClamp struct {
 	callers hubdeps.Callers
 }
 
+// Cache returns the shared testFixtureClampCache for this clamp wrapper.
+func (c *testFixtureGrantClamp) Cache() *testFixtureClampCache {
+	if c == nil {
+		return nil
+	}
+	return c.cache
+}
+
+// RoleAllowedCount returns the number of cached role-class entries.
+func (c *testFixtureClampCache) RoleAllowedCount() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.roleAllowed)
+}
+
+// HasFixture reports whether userID is cached in the fixture-kind map.
+func (c *testFixtureClampCache) HasFixture(userID string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.fixture[userID]
+	return ok
+}
+
 // Cross-request authz-result cache audit (ptone/scion#8648, design §4.2.3):
 // View-as-member clamps bindings per request via ctx, so no cross-request cache
 // may store authorization results or binding lists keyed only by user ID.
