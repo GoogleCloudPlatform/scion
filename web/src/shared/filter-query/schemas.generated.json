@@ -486,5 +486,134 @@
       }
     ],
     "textHelp": "Matches agent name or slug"
+  },
+  {
+    "view": "trigger_events",
+    "keys": [
+      {
+        "name": "status",
+        "help": "Event processing status",
+        "kind": "enum",
+        "exec": "server",
+        "enum": [
+          "pending",
+          "processed",
+          "failed"
+        ],
+        "multiValued": false
+      },
+      {
+        "name": "type",
+        "help": "Event type (loaded page)",
+        "kind": "string",
+        "exec": "client",
+        "multiValued": false
+      },
+      {
+        "name": "source",
+        "help": "Source kind (queries ?source=) or webhook endpoint name/ID (queries ?sourceId=)",
+        "kind": "string",
+        "exec": "server",
+        "multiValued": false
+      },
+      {
+        "name": "subject",
+        "help": "Event subject (loaded page)",
+        "kind": "string",
+        "exec": "client",
+        "multiValued": false
+      },
+      {
+        "name": "since",
+        "help": "Received within time window",
+        "kind": "enum",
+        "exec": "server",
+        "enum": [
+          "1h",
+          "24h",
+          "7d"
+        ],
+        "multiValued": false
+      },
+      {
+        "name": "is",
+        "help": "Match state (is:matched or -is:matched, loaded page)",
+        "kind": "flag_set",
+        "exec": "client",
+        "enum": [
+          "matched"
+        ],
+        "multiValued": false
+      }
+    ],
+    "textHelp": "Matches event type, subject, source, or ID"
+  },
+  {
+    "view": "trigger_fires",
+    "keys": [
+      {
+        "name": "status",
+        "help": "Trigger fire status",
+        "kind": "enum",
+        "exec": "server",
+        "enum": [
+          "fired",
+          "waiting",
+          "coalescing",
+          "deferred",
+          "firing",
+          "failed",
+          "refused",
+          "skipped",
+          "expired"
+        ],
+        "multiValued": false
+      },
+      {
+        "name": "rule",
+        "help": "Trigger rule name or ID",
+        "kind": "ref",
+        "exec": "server",
+        "multiValued": false
+      },
+      {
+        "name": "event",
+        "help": "Trigger event ID",
+        "kind": "ref",
+        "exec": "server",
+        "multiValued": false
+      },
+      {
+        "name": "source",
+        "help": "Event source kind or ID (loaded page)",
+        "kind": "string",
+        "exec": "client",
+        "multiValued": false
+      },
+      {
+        "name": "since",
+        "help": "Started within time window",
+        "kind": "enum",
+        "exec": "server",
+        "enum": [
+          "1h",
+          "24h",
+          "7d"
+        ],
+        "multiValued": false
+      },
+      {
+        "name": "dialect",
+        "help": "Decided match dialect (loaded page)",
+        "kind": "enum",
+        "exec": "client",
+        "enum": [
+          "cel",
+          "system_one"
+        ],
+        "multiValued": false
+      }
+    ],
+    "textHelp": "Matches rule name, event ID, status, outcome, dialect, error, or result"
   }
 ]

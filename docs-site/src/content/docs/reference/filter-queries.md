@@ -121,3 +121,29 @@ Text search matches agent **name** or **slug** (case-insensitive substring). Non
 | `template` | string | template name | client | `template:developer` | Agent template name |
 | `harness` | string | harness config name | client | `harness:antigravity` | Harness config name |
 | `mode` | enum | `hub`, `project`, `tree`, `direct`, `owner`, `none`, `can_message`, `cannot_message` | client | `mode:direct`, `mode:can_message` | Messaging mode or messageability |
+
+### `trigger_events` (Project Triggers Events tab)
+
+Text search matches event **type**, **subject**, **source**, or **ID** (case-insensitive substring on the loaded page). Server-class keys (`status`, `source`, `since`) map onto existing `GET /api/v1/projects/:id/trigger-events` parameters when expressed as a single positive term; multi-value OR, negation, client-class keys (`type`, `subject`, `is`), and free text filter the loaded page.
+
+| Key | Kind | Values | Execution | Example | Description |
+| --- | --- | --- | --- | --- | --- |
+| `status` | enum | `pending`, `processed`, `failed` | server | `status:failed`, `status:pending,failed` | Event processing status |
+| `type` | string | event type (case-insensitive) | client | `type:webhook.received` | Event type (loaded page) |
+| `source` | string | source kind (`webhook`, registered source kinds) or webhook endpoint name/ID | server | `source:webhook`, `source:ci-deploys` | Source kind (queries `?source=`) or webhook endpoint name/ID (queries `?sourceId=`) |
+| `subject` | string | event subject (case-insensitive) | client | `subject:webhook:ep-1` | Event subject (loaded page) |
+| `since` | enum | `1h`, `24h`, `7d` | server | `since:24h` | Received within time window |
+| `is` | flag_set | `matched` | client | `is:matched`, `-is:matched` | Match state (`is:matched` or `-is:matched`, loaded page) |
+
+### `trigger_fires` (Project Triggers History tab)
+
+Text search matches **rule name**, **event ID**, **status**, **exec outcome**, **decided dialect**, **matched-through**, **error**, or **result reference** (case-insensitive substring on the loaded page). Server-class keys (`status`, `rule`, `event`, `since`) map onto existing `GET /api/v1/projects/:id/trigger-fires` parameters (`status`, `triggerId`, `eventId`, `since`) when expressed as a single positive term that resolves cleanly; unresolvable references, multi-value OR, negation, client-class keys (`source`, `dialect`), and free text filter the loaded page.
+
+| Key | Kind | Values | Execution | Example | Description |
+| --- | --- | --- | --- | --- | --- |
+| `status` | enum | `fired`, `waiting`, `coalescing`, `deferred`, `firing`, `failed`, `refused`, `skipped`, `expired` | server | `status:failed`, `status:waiting,deferred` | Trigger fire status |
+| `rule` | ref | trigger rule name or UUID | server | `rule:deploy-bot` | Trigger rule name or ID |
+| `event` | ref | trigger event UUID (or prefix on loaded page) | server | `event:00000000-0000-0000-0000-000000000001` | Trigger event ID |
+| `source` | string | source kind or source ID (case-insensitive) | client | `source:webhook` | Event source kind or ID (loaded page) |
+| `since` | enum | `1h`, `24h`, `7d` | server | `since:24h` | Started within time window |
+| `dialect` | enum | `cel`, `system_one` | client | `dialect:cel` | Decided match dialect (loaded page) |
