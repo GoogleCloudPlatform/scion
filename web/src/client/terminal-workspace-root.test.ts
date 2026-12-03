@@ -13,7 +13,12 @@ import {
   type MockInstance,
 } from 'vitest';
 import type { TerminalWorkspaceRoot } from './terminal-workspace-root.js';
-import { TerminalSessionRegistry, type TerminalSession } from './terminal-sessions.js';
+import {
+  OUTPUT_ACTIVITY_THROTTLE_MS,
+  TerminalSessionRegistry,
+  type TerminalSession,
+  type TerminalSessionState,
+} from './terminal-sessions.js';
 import type { Agent } from '../shared/types.js';
 import { _appFrameRefCountForTests } from '../components/shared/app-frame.js';
 import {
@@ -141,12 +146,14 @@ afterEach(() => {
 });
 
 let WorkspaceRoot: typeof TerminalWorkspaceRoot;
+let RAIL_SORT_STORAGE_KEY: string;
 
 beforeAll(async () => {
   // Ensure custom element is registered
   await import('../components/terminal/terminal-pane.js');
   const mod = await import('./terminal-workspace-root.js');
   WorkspaceRoot = mod.TerminalWorkspaceRoot;
+  RAIL_SORT_STORAGE_KEY = mod.TERMINAL_RAIL_SORT_STORAGE_KEY;
 });
 
 function getPaneHost(root: TerminalWorkspaceRoot): HTMLElement {
@@ -4987,6 +4994,7 @@ describe('published terminal workspace snapshot (ptone/scion#8284)', () => {
   afterEach(() => {
     root.dispose();
     root.element.remove();
+    localStorage.removeItem(RAIL_SORT_STORAGE_KEY);
     resetTerminalWorkspaceEventsForTests();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -5085,5 +5093,511 @@ describe('published terminal workspace snapshot (ptone/scion#8284)', () => {
     await flush();
 
     expect(root.layoutManager.getVisibleSlots()).toEqual([sessionA.state.key, sessionB.state.key]);
+  });
+});
+
+describe('terminal rail sort (ptone/scion#1703)', () => {
+  let root: TerminalWorkspaceRoot;
+  let reg: TerminalSessionRegistry;
+  let socketsByAgent: Map<string, { open(): void; sendData(text: string): void }>;
+  let eventSources: Array<{
+    url: string;
+    open(): void;
+    sendStatus(agentId: string, data: Record<string, unknown>): void;
+  }>;
+
+  function railNames(target: TerminalWorkspaceRoot = root): string[] {
+    return Array.from(
+      target.element.querySelectorAll('.terminal-rail-list .terminal-agent-name')
+    ).map((el) => el.textContent?.trim() ?? '');
+  }
+
+  function selectSort(
+    mode: 'added' | 'alpha' | 'activity',
+    target: TerminalWorkspaceRoot = root
+  ): void {
+    const menu = target.element.querySelector('.terminal-sort-menu')!;
+    const item = menu.querySelector(`sl-menu-item[value="${mode}"]`)!;
+    menu.dispatchEvent(new CustomEvent('sl-select', { detail: { item } }));
+  }
+
+  function checkedSort(target: TerminalWorkspaceRoot = root): string | null {
+    const item = target.element.querySelector('.terminal-sort-menu sl-menu-item[checked]');
+    return item?.getAttribute('value') ?? null;
+  }
+
+  beforeEach(() => {
+    localStorage.removeItem(RAIL_SORT_STORAGE_KEY);
+    resetTerminalWorkspaceEventsForTests();
+    socketsByAgent = new Map();
+    eventSources = [];
+
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+
+    const metadataByAgent: Record<
+      string,
+      { id: string; name: string; lastActivityEvent?: string; lastSeen?: string }
+    > = {
+      [AGENT_A]: {
+        id: AGENT_A,
+        name: 'zeta-agent',
+        lastActivityEvent: '2026-11-19T10:00:00Z',
+        lastSeen: '2026-11-19T10:05:00Z',
+      },
+      [AGENT_B]: {
+        id: AGENT_B,
+        name: 'alpha-agent',
+        lastActivityEvent: '2026-11-19T12:00:00Z',
+      },
+      [AGENT_C]: {
+        id: AGENT_C,
+        name: 'middle-agent',
+        lastActivityEvent: '2026-11-19T12:00:00.500Z',
+      },
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const id =
+          [AGENT_A, AGENT_B, AGENT_C].find((agent) => String(url).includes(agent)) ?? AGENT_A;
+        return Promise.resolve(
+          new Response(JSON.stringify({ ...metadataByAgent[id], phase: 'running' }), {
+            status: 200,
+          })
+        );
+      })
+    );
+
+    vi.stubGlobal(
+      'WebSocket',
+      class {
+        static OPEN = 1;
+        readyState = 0;
+        onopen: (() => void) | null = null;
+        onclose: ((ev: { code: number; reason?: string }) => void) | null = null;
+        onerror: (() => void) | null = null;
+        onmessage: ((ev: { data: string }) => void) | null = null;
+        send = vi.fn();
+        close = vi.fn(() => {
+          this.readyState = 3;
+        });
+        constructor(url: string) {
+          const id = [AGENT_A, AGENT_B, AGENT_C].find((agent) => url.includes(agent)) ?? AGENT_A;
+          socketsByAgent.set(id, {
+            open: () => {
+              this.readyState = 1;
+              this.onopen?.();
+            },
+            sendData: (text: string) => {
+              this.onmessage?.({
+                data: JSON.stringify({ type: 'data', data: btoa(text) }),
+              });
+            },
+          });
+        }
+      }
+    );
+
+    vi.stubGlobal(
+      'EventSource',
+      class extends EventTarget {
+        static OPEN = 1;
+        static CONNECTING = 0;
+        readyState = 0;
+        onopen: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        close = vi.fn(() => {
+          this.readyState = 2;
+        });
+        constructor(url: string) {
+          super();
+          eventSources.push({
+            url,
+            open: () => {
+              this.readyState = 1;
+              this.onopen?.();
+            },
+            sendStatus: (agentId: string, data: Record<string, unknown>) => {
+              this.dispatchEvent(
+                new MessageEvent('update', {
+                  data: JSON.stringify({ subject: `agent.${agentId}.status`, data }),
+                })
+              );
+            },
+          });
+        }
+      }
+    );
+
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
+    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'sort-1703' });
+    root = new WorkspaceRoot();
+    document.body.append(root.element);
+    root.show(true);
+  });
+
+  afterEach(() => {
+    root.dispose();
+    root.element.remove();
+    localStorage.removeItem(RAIL_SORT_STORAGE_KEY);
+    resetTerminalWorkspaceEventsForTests();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('sorts rail DOM across added, alphabetical, and activity modes without disturbing pane slots', async () => {
+    const sessionA = root.create(reg, AGENT_A);
+    root.withAutoSelectSuspended(() => root.create(reg, AGENT_B, { deferConnect: true }));
+    root.withAutoSelectSuspended(() => root.create(reg, AGENT_C, { deferConnect: true }));
+    await flush();
+    for (const es of eventSources) es.open();
+    await vi.waitFor(() => {
+      expect(railNames()).toEqual(['zeta-agent', 'alpha-agent', 'middle-agent']);
+    });
+
+    const slotsBefore = [...root.layoutManager.getVisibleSlots()];
+    expect(slotsBefore).toEqual([sessionA.state.key]);
+
+    // Alphabetical
+    selectSort('alpha');
+    expect(railNames()).toEqual(['alpha-agent', 'middle-agent', 'zeta-agent']);
+    expect(root.layoutManager.getVisibleSlots()).toEqual(slotsBefore);
+
+    // Last activity (handles mixed-precision ISO: .500Z > Z, and lastSeen fallback)
+    selectSort('activity');
+    expect(railNames()).toEqual(['middle-agent', 'alpha-agent', 'zeta-agent']);
+    expect(root.layoutManager.getVisibleSlots()).toEqual(slotsBefore);
+
+    // Added order restores insertion chronology
+    selectSort('added');
+    expect(railNames()).toEqual(['zeta-agent', 'alpha-agent', 'middle-agent']);
+    expect(root.layoutManager.getVisibleSlots()).toEqual(slotsBefore);
+  });
+
+  it('breaks activity ties deterministically by agent name', async () => {
+    root.create(reg, AGENT_A, { deferConnect: true });
+    root.withAutoSelectSuspended(() => root.create(reg, AGENT_B, { deferConnect: true }));
+    root.withAutoSelectSuspended(() => root.create(reg, AGENT_C, { deferConnect: true }));
+    const tiedTs = '2026-11-19T15:00:00Z';
+    reg.metadata.seed(AGENT_A, {
+      id: AGENT_A,
+      name: 'zeta-agent',
+      lastActivityEvent: tiedTs,
+      phase: 'running',
+    } as Agent);
+    reg.metadata.seed(AGENT_B, {
+      id: AGENT_B,
+      name: 'alpha-agent',
+      lastActivityEvent: tiedTs,
+      phase: 'running',
+    } as Agent);
+    reg.metadata.seed(AGENT_C, {
+      id: AGENT_C,
+      name: 'middle-agent',
+      lastActivityEvent: tiedTs,
+      phase: 'running',
+    } as Agent);
+    await flush();
+
+    selectSort('activity');
+    expect(railNames()).toEqual(['alpha-agent', 'middle-agent', 'zeta-agent']);
+  });
+
+  it('re-sorts live when an agent status SSE event carries a newer lastActivityEvent', async () => {
+    root.create(reg, AGENT_A);
+    root.withAutoSelectSuspended(() => root.create(reg, AGENT_B, { deferConnect: true }));
+    root.withAutoSelectSuspended(() => root.create(reg, AGENT_C, { deferConnect: true }));
+    await flush();
+    for (const es of eventSources) es.open();
+    await vi.waitFor(() => {
+      expect(railNames()).toEqual(['zeta-agent', 'alpha-agent', 'middle-agent']);
+    });
+
+    selectSort('activity');
+    expect(railNames()).toEqual(['middle-agent', 'alpha-agent', 'zeta-agent']);
+
+    // Live SSE update advances zeta-agent past middle-agent and alpha-agent.
+    const metadataSource = eventSources.find((es) => es.url.includes(AGENT_A))!;
+    metadataSource.sendStatus(AGENT_A, {
+      phase: 'running',
+      activity: 'executing',
+      lastActivityEvent: '2026-11-19T18:00:00Z',
+    });
+    await vi.waitFor(() => {
+      expect(railNames()).toEqual(['zeta-agent', 'middle-agent', 'alpha-agent']);
+    });
+  });
+
+  it('re-sorts live on PTY output and throttles rapid burst output', async () => {
+    root.layoutManager.setLayout('two-columns');
+    const sessionA = root.create(reg, AGENT_A);
+    const sessionB = root.create(reg, AGENT_B);
+    root.withAutoSelectSuspended(() => root.create(reg, AGENT_C, { deferConnect: true }));
+    await Promise.all([sessionA.connect(), sessionB.connect()]);
+    for (const es of eventSources) es.open();
+    await vi.waitFor(() => {
+      expect(railNames()).toEqual(['zeta-agent', 'alpha-agent', 'middle-agent']);
+      expect(socketsByAgent.has(AGENT_A)).toBe(true);
+      expect(socketsByAgent.has(AGENT_B)).toBe(true);
+    });
+
+    selectSort('activity');
+    expect(railNames()).toEqual(['middle-agent', 'alpha-agent', 'zeta-agent']);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-19T16:00:00.000Z'));
+
+    // Leading-edge PTY output on zeta-agent moves it to the top immediately.
+    const sockA = socketsByAgent.get(AGENT_A)!;
+    const sockB = socketsByAgent.get(AGENT_B)!;
+    sockA.open();
+    sockA.sendData('hello\n');
+    await flush();
+    expect(railNames()).toEqual(['zeta-agent', 'middle-agent', 'alpha-agent']);
+
+    // 200ms later, alpha-agent produces output -> moves ahead of zeta-agent.
+    vi.advanceTimersByTime(200);
+    sockB.open();
+    sockB.sendData('world\n');
+    await flush();
+    expect(railNames()).toEqual(['alpha-agent', 'zeta-agent', 'middle-agent']);
+
+    // 100ms later (still within zeta-agent's throttle window), zeta-agent bursts output.
+    // Because zeta-agent's update is throttled, it does NOT immediately jump above alpha-agent.
+    vi.advanceTimersByTime(100);
+    sockA.sendData('burst-1\n');
+    vi.advanceTimersByTime(100);
+    sockA.sendData('burst-2\n');
+    await flush();
+    expect(railNames()).toEqual(['alpha-agent', 'zeta-agent', 'middle-agent']);
+
+    // Once zeta-agent's throttle window expires, its trailing output timestamp (t+400ms > t+200ms)
+    // publishes and reorders zeta-agent to the top.
+    vi.advanceTimersByTime(OUTPUT_ACTIVITY_THROTTLE_MS);
+    await flush();
+    expect(railNames()).toEqual(['zeta-agent', 'alpha-agent', 'middle-agent']);
+  });
+
+  it('skips rail DOM rebuilds on output-only state changes when sort mode is not activity', async () => {
+    root.layoutManager.setLayout('two-columns');
+    const sessionA = root.create(reg, AGENT_A);
+    const sessionB = root.create(reg, AGENT_B);
+    await Promise.all([sessionA.connect(), sessionB.connect()]);
+    for (const es of eventSources) es.open();
+    await vi.waitFor(() => {
+      expect(railNames()).toEqual(['zeta-agent', 'alpha-agent']);
+      expect(socketsByAgent.has(AGENT_A)).toBe(true);
+      const items = Array.from(
+        root.element.querySelectorAll('.terminal-rail-list .terminal-rail-item')
+      );
+      expect(items.every((el) => el.getAttribute('data-availability') === 'ready')).toBe(true);
+    });
+
+    const sockA = socketsByAgent.get(AGENT_A)!;
+    sockA.open();
+    // Initial empty probe moves sessionA to 'connected' (a connection change, which refreshes).
+    sockA.sendData('');
+    await flush();
+
+    // Default 'added' mode: output-only updates must not detach/recreate rail DOM nodes.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-19T19:00:00.000Z'));
+    const itemBeforeAdded = root.element.querySelector('.terminal-rail-list .terminal-rail-item');
+    expect(itemBeforeAdded).not.toBeNull();
+
+    sockA.sendData('streaming output\n');
+    await flush();
+    expect(sessionA.state.lastOutputAt).toBe(Date.parse('2026-11-19T19:00:00.000Z'));
+    expect(root.element.querySelector('.terminal-rail-list .terminal-rail-item')).toBe(
+      itemBeforeAdded
+    );
+
+    // 'alpha' mode: output-only updates still skip rail DOM rebuilds.
+    selectSort('alpha');
+    const itemBeforeAlpha = root.element.querySelector('.terminal-rail-list .terminal-rail-item');
+    vi.advanceTimersByTime(OUTPUT_ACTIVITY_THROTTLE_MS);
+    sockA.sendData('more streaming output\n');
+    await flush();
+    expect(sessionA.state.lastOutputAt).toBe(Date.parse('2026-11-19T19:00:01.000Z'));
+    expect(root.element.querySelector('.terminal-rail-list .terminal-rail-item')).toBe(
+      itemBeforeAlpha
+    );
+
+    // Switching to 'activity' immediately reflects the recorded lastOutputAt.
+    selectSort('activity');
+    expect(railNames()).toEqual(['zeta-agent', 'alpha-agent']);
+  });
+
+  it('refreshes the rail when another field, an added field, or a removed field changes alongside lastOutputAt', async () => {
+    const sessionListeners: Array<(state: TerminalSessionState) => void> = [];
+    const wrapped = new WeakSet<TerminalSession>();
+    const origRegSubscribe = reg.subscribe.bind(reg);
+    vi.spyOn(reg, 'subscribe').mockImplementation((listener) =>
+      origRegSubscribe((sessions) => {
+        for (const session of sessions) {
+          if (!wrapped.has(session)) {
+            wrapped.add(session);
+            const origSessionSubscribe = session.subscribe.bind(session);
+            vi.spyOn(session, 'subscribe').mockImplementation((stateListener) => {
+              sessionListeners.push(stateListener);
+              return origSessionSubscribe(stateListener);
+            });
+          }
+        }
+        listener(sessions);
+      })
+    );
+
+    const sessionA = root.create(reg, AGENT_A);
+    await sessionA.connect();
+    for (const es of eventSources) es.open();
+    await vi.waitFor(() => {
+      expect(railNames()).toEqual(['zeta-agent']);
+      expect(socketsByAgent.has(AGENT_A)).toBe(true);
+      const item = root.element.querySelector('.terminal-rail-list .terminal-rail-item');
+      expect(item?.getAttribute('data-availability')).toBe('ready');
+    });
+
+    const sockA = socketsByAgent.get(AGENT_A)!;
+    sockA.open();
+    sockA.sendData('');
+    await flush();
+
+    expect(sessionListeners.length).toBeGreaterThan(0);
+    const emitState = (next: TerminalSessionState): void => {
+      for (const listener of sessionListeners) listener(next);
+    };
+    const baseState: TerminalSessionState = { ...sessionA.state };
+
+    // 1. Baseline: lastOutputAt-only change skips rail DOM rebuild in default 'added' mode.
+    const itemBeforeOutputOnly = root.element.querySelector(
+      '.terminal-rail-list .terminal-rail-item'
+    );
+    expect(itemBeforeOutputOnly).not.toBeNull();
+    const outputOnlyState: TerminalSessionState = {
+      ...baseState,
+      lastOutputAt: Date.parse('2026-11-19T19:00:00.000Z'),
+    };
+    emitState(outputOnlyState);
+    await flush();
+    expect(root.element.querySelector('.terminal-rail-list .terminal-rail-item')).toBe(
+      itemBeforeOutputOnly
+    );
+
+    // 2. Existing field changing alongside lastOutputAt triggers a rail refresh.
+    const withChangedField: TerminalSessionState = {
+      ...outputOnlyState,
+      lastOutputAt: Date.parse('2026-11-19T19:00:01.000Z'),
+      lastSize: { cols: 120, rows: 40 },
+    };
+    emitState(withChangedField);
+    await flush();
+    const itemAfterFieldChange = root.element.querySelector(
+      '.terminal-rail-list .terminal-rail-item'
+    );
+    expect(itemAfterFieldChange).not.toBeNull();
+    expect(itemAfterFieldChange).not.toBe(itemBeforeOutputOnly);
+
+    // 3. Added/unknown own field on next alongside lastOutputAt triggers a rail refresh.
+    const withAddedField = {
+      ...withChangedField,
+      lastOutputAt: Date.parse('2026-11-19T19:00:02.000Z'),
+      futureField: 'added',
+    } as TerminalSessionState & { futureField?: string };
+    emitState(withAddedField);
+    await flush();
+    const itemAfterAddedField = root.element.querySelector(
+      '.terminal-rail-list .terminal-rail-item'
+    );
+    expect(itemAfterAddedField).not.toBeNull();
+    expect(itemAfterAddedField).not.toBe(itemAfterFieldChange);
+
+    // 4. Removed own field from prev alongside lastOutputAt triggers a rail refresh.
+    const { futureField: _removed, ...withoutFutureField } = withAddedField;
+    void _removed;
+    const withRemovedField: TerminalSessionState = {
+      ...withoutFutureField,
+      lastOutputAt: Date.parse('2026-11-19T19:00:03.000Z'),
+    };
+    emitState(withRemovedField);
+    await flush();
+    const itemAfterRemovedField = root.element.querySelector(
+      '.terminal-rail-list .terminal-rail-item'
+    );
+    expect(itemAfterRemovedField).not.toBeNull();
+    expect(itemAfterRemovedField).not.toBe(itemAfterAddedField);
+
+    // 5. Subsequent lastOutputAt-only change skips rail DOM rebuild again.
+    emitState({
+      ...withRemovedField,
+      lastOutputAt: Date.parse('2026-11-19T19:00:04.000Z'),
+    });
+    await flush();
+    expect(root.element.querySelector('.terminal-rail-list .terminal-rail-item')).toBe(
+      itemAfterRemovedField
+    );
+  });
+
+  it('persists sort mode to localStorage and restores it on mount', async () => {
+    expect(checkedSort()).toBe('added');
+    expect(localStorage.getItem(RAIL_SORT_STORAGE_KEY)).toBeNull();
+
+    selectSort('activity');
+    expect(localStorage.getItem(RAIL_SORT_STORAGE_KEY)).toBe('activity');
+    expect(checkedSort()).toBe('activity');
+
+    // A freshly mounted workspace root restores 'activity' and checks the matching menu item.
+    const restored = new WorkspaceRoot();
+    document.body.append(restored.element);
+    restored.show(true);
+    try {
+      expect(checkedSort(restored)).toBe('activity');
+      restored.create(reg, AGENT_A, { deferConnect: true });
+      restored.withAutoSelectSuspended(() => restored.create(reg, AGENT_B, { deferConnect: true }));
+      restored.withAutoSelectSuspended(() => restored.create(reg, AGENT_C, { deferConnect: true }));
+      reg.metadata.seed(AGENT_A, {
+        id: AGENT_A,
+        name: 'zeta-agent',
+        lastActivityEvent: '2026-11-19T10:00:00Z',
+        phase: 'running',
+      } as Agent);
+      reg.metadata.seed(AGENT_B, {
+        id: AGENT_B,
+        name: 'alpha-agent',
+        lastActivityEvent: '2026-11-19T12:00:00Z',
+        phase: 'running',
+      } as Agent);
+      reg.metadata.seed(AGENT_C, {
+        id: AGENT_C,
+        name: 'middle-agent',
+        lastActivityEvent: '2026-11-19T14:00:00Z',
+        phase: 'running',
+      } as Agent);
+      await flush();
+      expect(railNames(restored)).toEqual(['middle-agent', 'alpha-agent', 'zeta-agent']);
+
+      // Selecting the default 'added' clears localStorage.
+      selectSort('added', restored);
+      expect(localStorage.getItem(RAIL_SORT_STORAGE_KEY)).toBeNull();
+      expect(checkedSort(restored)).toBe('added');
+    } finally {
+      restored.dispose();
+      restored.element.remove();
+    }
+
+    // Invalid stored values fall back safely to 'added'.
+    localStorage.setItem(RAIL_SORT_STORAGE_KEY, 'bogus');
+    const fallback = new WorkspaceRoot();
+    try {
+      expect(checkedSort(fallback)).toBe('added');
+    } finally {
+      fallback.dispose();
+    }
   });
 });

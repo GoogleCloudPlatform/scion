@@ -400,3 +400,38 @@ it.each(['fetch', 'body'])(
     expect(metadata.get(id(1))?.availability).toBe('ready');
   }
 );
+
+it('patches lastActivityEvent live from agent status SSE events (ptone/scion#1703)', async () => {
+  const gate = deferred<Response>();
+  fetcher.mockReturnValueOnce(gate.promise);
+  metadata.retain(id(1));
+  await flush();
+  const source = Source.instances[0];
+  source.open();
+  await flush();
+
+  // Buffered status event received while snapshot is in flight overlays the snapshot.
+  source.update(1, 'status', {
+    activity: 'executing',
+    lastActivityEvent: '2026-11-19T12:00:00Z',
+  });
+  gate.resolve(json({ ...agent(1), lastActivityEvent: '2026-11-19T10:00:00Z' }));
+  await flush();
+  expect(metadata.get(id(1))?.agent?.lastActivityEvent).toBe('2026-11-19T12:00:00Z');
+
+  // Subsequent live status SSE events publish updated lastActivityEvent immediately.
+  const observed: Array<string | undefined> = [];
+  const unsub = metadata.subscribe(id(1), (m) => observed.push(m.agent?.lastActivityEvent));
+  source.update(1, 'status', {
+    activity: 'waiting_for_input',
+    lastActivityEvent: '2026-11-19T12:05:30Z',
+  });
+  expect(metadata.get(id(1))?.agent?.lastActivityEvent).toBe('2026-11-19T12:05:30Z');
+  expect(observed).toEqual(['2026-11-19T12:00:00Z', '2026-11-19T12:05:30Z']);
+
+  // A status SSE event omitting lastActivityEvent preserves the stored timestamp.
+  source.update(1, 'status', { activity: 'idle' });
+  expect(metadata.get(id(1))?.agent?.activity).toBe('idle');
+  expect(metadata.get(id(1))?.agent?.lastActivityEvent).toBe('2026-11-19T12:05:30Z');
+  unsub();
+});

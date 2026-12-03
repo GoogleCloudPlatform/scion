@@ -106,7 +106,22 @@ export interface TerminalSessionState {
    * meaningful while reconnectFailed is true.
    */
   readonly reconnectFailedManual: boolean;
+  /**
+   * Epoch milliseconds of the most recent PTY `data` frame received on this
+   * session (throttled via OUTPUT_ACTIVITY_THROTTLE_MS), or `null` if no PTY
+   * output has been observed yet.
+   */
+  readonly lastOutputAt: number | null;
 }
+
+/**
+ * Minimum interval between published `lastOutputAt` state updates while a
+ * terminal is streaming output. Leading-edge updates fire immediately so the
+ * rail reacts promptly when a quiet terminal wakes up; rapid bursts emit at
+ * most one trailing update after the window so heavy output does not thrash
+ * subscribers or DOM re-sorting.
+ */
+export const OUTPUT_ACTIVITY_THROTTLE_MS = 1000;
 
 /** One renderer per session. It continues parsing bytes even when hidden. */
 export interface TerminalResources {
@@ -442,6 +457,10 @@ class Session implements TerminalSession {
   private heartbeatCapable = false;
   private lastInboundAt = 0;
 
+  /** Throttled PTY output activity timestamp tracking. */
+  private pendingOutputAt: number | null = null;
+  private outputThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(
     key: string,
     agentId: string,
@@ -463,6 +482,7 @@ class Session implements TerminalSession {
       lastSize: null,
       reconnectFailed: false,
       reconnectFailedManual: false,
+      lastOutputAt: null,
     };
   }
 
@@ -882,6 +902,7 @@ class Session implements TerminalSession {
           if (message.type === 'data' && typeof message.data === 'string') {
             if (!this.attemptReachedOpen) confirmAttemptLive();
             resources.write(Uint8Array.from(atob(message.data), (c) => c.charCodeAt(0)));
+            if (message.data.length > 0) this.noteOutputActivity(Date.now());
           }
         } catch (error) {
           console.warn('[Terminal] Failed to parse WebSocket message:', error);
@@ -1127,6 +1148,7 @@ class Session implements TerminalSession {
     attempt(() => this.clearConnectGuard());
     attempt(() => this.clearBackgroundResetTimer());
     attempt(() => this.clearReconnectDelayTimer());
+    attempt(() => this.clearOutputThrottleTimer());
     attempt(() => this.releaseSocket());
     attempt(() => this.releaseResources());
     attempt(() => this.remove());
@@ -1151,6 +1173,35 @@ class Session implements TerminalSession {
     const resources = this.resources;
     this.resources = null;
     resources?.dispose();
+  }
+
+  private clearOutputThrottleTimer(): void {
+    if (this.outputThrottleTimer !== null) {
+      clearTimeout(this.outputThrottleTimer);
+      this.outputThrottleTimer = null;
+    }
+    this.pendingOutputAt = null;
+  }
+
+  private noteOutputActivity(now: number): void {
+    if (this.state.connection === 'closed') return;
+    const last = this.snapshot.lastOutputAt;
+    if (last === null || now - last >= OUTPUT_ACTIVITY_THROTTLE_MS) {
+      this.clearOutputThrottleTimer();
+      this.update({ lastOutputAt: now });
+      return;
+    }
+    this.pendingOutputAt = now;
+    if (this.outputThrottleTimer !== null) return;
+    const delay = Math.max(0, OUTPUT_ACTIVITY_THROTTLE_MS - (now - last));
+    this.outputThrottleTimer = setTimeout(() => {
+      this.outputThrottleTimer = null;
+      const pending = this.pendingOutputAt;
+      this.pendingOutputAt = null;
+      if (pending !== null && this.state.connection !== 'closed') {
+        this.update({ lastOutputAt: pending });
+      }
+    }, delay);
   }
 }
 

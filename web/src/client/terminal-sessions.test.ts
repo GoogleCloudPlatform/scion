@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  OUTPUT_ACTIVITY_THROTTLE_MS,
   TerminalSessionRegistry,
   type TerminalResourceInitializer,
   type TerminalSessionState,
@@ -653,4 +654,63 @@ describe('connect timeouts', () => {
       expect(FakeSocket.instances).toHaveLength(1);
     }
   );
+});
+
+describe('output activity tracking', () => {
+  it('tracks lastOutputAt on non-empty PTY data frames with leading/trailing throttling', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-19T12:00:00.000Z'));
+    const f = fixture();
+    const session = f.registry.open(agentId, f.initialize);
+    expect(session.state.lastOutputAt).toBeNull();
+    await session.connect();
+    const socket = FakeSocket.instances[0];
+    socket.open();
+
+    // Empty probe frame confirms connection without recording output activity.
+    socket.data([]);
+    expect(session.state.connection).toBe('connected');
+    expect(session.state.lastOutputAt).toBeNull();
+
+    const outputEvents: Array<number | null> = [];
+    const unsub = session.subscribe((s) => outputEvents.push(s.lastOutputAt));
+    outputEvents.length = 0;
+
+    // Leading edge: first non-empty output publishes immediately.
+    const t0 = Date.now();
+    socket.data([65]);
+    expect(session.state.lastOutputAt).toBe(t0);
+    expect(outputEvents).toEqual([t0]);
+
+    // Rapid burst within throttle window does not immediately republish.
+    vi.advanceTimersByTime(200);
+    socket.data([66]);
+    vi.advanceTimersByTime(300);
+    const tBurstEnd = Date.now();
+    socket.data([67]);
+    expect(session.state.lastOutputAt).toBe(t0);
+    expect(outputEvents).toEqual([t0]);
+
+    // Trailing edge fires once at the end of the throttle window with latest burst timestamp.
+    vi.advanceTimersByTime(OUTPUT_ACTIVITY_THROTTLE_MS - 500);
+    expect(session.state.lastOutputAt).toBe(tBurstEnd);
+    expect(outputEvents).toEqual([t0, tBurstEnd]);
+
+    // After a quiet period >= OUTPUT_ACTIVITY_THROTTLE_MS, next output publishes immediately again.
+    vi.advanceTimersByTime(OUTPUT_ACTIVITY_THROTTLE_MS);
+    const tAfterQuiet = Date.now();
+    socket.data([68]);
+    expect(session.state.lastOutputAt).toBe(tAfterQuiet);
+    expect(outputEvents).toEqual([t0, tBurstEnd, tAfterQuiet]);
+
+    // Closing the session cancels any pending trailing throttle update.
+    vi.advanceTimersByTime(100);
+    socket.data([69]);
+    session.close('explicit');
+    const afterCloseCount = outputEvents.length;
+    vi.advanceTimersByTime(OUTPUT_ACTIVITY_THROTTLE_MS * 2);
+    expect(outputEvents).toHaveLength(afterCloseCount);
+    unsub();
+    vi.useRealTimers();
+  });
 });
