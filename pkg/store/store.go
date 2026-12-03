@@ -4363,9 +4363,11 @@ type MessageStore interface {
 	// ListConversationFeed returns messages in a conversation with
 	// conversation_seq strictly greater than q.AfterSeq, up to the current
 	// conversation head, filtered by q.Filter in SQL and ordered ascending by
-	// conversation_seq. Reaction-notice dispatch rows and fanout_copy=true
-	// duplicates are excluded while sole-copy mentions (fanout_copy=false)
-	// remain visible.
+	// conversation_seq. Reaction-notice dispatch rows are excluded across all
+	// filters. Fan-out duplicates (fanout_copy=true) are excluded for others
+	// and all filters, while addressed retains them (since the group primary
+	// is addressed to the conversation rather than the mentioned agent) and
+	// sole-copy mentions (fanout_copy=false) remain visible across all filters.
 	ListConversationFeed(ctx context.Context, q ConversationFeedQuery) (ConversationFeedPage, error)
 }
 

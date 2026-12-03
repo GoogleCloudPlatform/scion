@@ -132,14 +132,11 @@ func (s *fakeStore) ListConversationFeed(_ context.Context, q store.Conversation
 		if m.ConversationSeq <= q.AfterSeq || m.ConversationSeq > head {
 			continue
 		}
-		if m.FanoutCopy {
-			continue
-		}
 		isSelf := q.PrincipalKind != "" && q.PrincipalID != "" &&
 			m.SenderID == q.PrincipalID && strings.HasPrefix(m.Sender, q.PrincipalKind+":")
 		switch q.Filter {
 		case store.ConversationFeedFilterOthers, "":
-			if isSelf {
+			if m.FanoutCopy || isSelf {
 				continue
 			}
 		case store.ConversationFeedFilterAddressed:
@@ -150,6 +147,9 @@ func (s *fakeStore) ListConversationFeed(_ context.Context, q store.Conversation
 				continue
 			}
 		case store.ConversationFeedFilterAll:
+			if m.FanoutCopy {
+				continue
+			}
 		}
 		matched = append(matched, m)
 	}

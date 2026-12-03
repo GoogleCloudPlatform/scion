@@ -1814,6 +1814,21 @@ func TestConversationWatch_ExcludesFanoutCopies_RealProducers(t *testing.T) {
 		assert.Equal(t, allRes.Events[0].EventID, othersRes.Events[0].EventID)
 		assert.Equal(t, allRes.Events[1].EventID, othersRes.Events[1].EventID)
 
+		// Watch with filter=addressed returns both fan-out copies addressed to
+		// bystander (the @mention copy and the default-agent wake copy), because
+		// the group primaries are addressed to the conversation, not to bystander.
+		addrRes := watchConv(t, srv, bctx, groupConv.ID, "?start=beginning&filter=addressed&wait=0")
+		require.Len(t, addrRes.Events, 2)
+		assert.False(t, addrRes.Truncated)
+		assert.False(t, addrRes.HasMore)
+		assert.Equal(t, "hello group @"+bystander.Slug, addrRes.Events[0].Data.Msg)
+		assert.Equal(t, "group status update for default agent", addrRes.Events[1].Data.Msg)
+		for i, ev := range addrRes.Events {
+			assert.Equal(t, messages.TypeMention, ev.Data.Type)
+			assert.Equal(t, "agent:"+bystander.Slug, ev.Data.Recipient)
+			assert.NotEqual(t, allRes.Events[i].Data.ID, ev.Data.ID)
+		}
+
 		// Parity check: /messages returns the exact same 2 message IDs (in DESC order).
 		msgReq := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+groupConv.ID+"/messages", nil).WithContext(bctx)
 		msgRR := httptest.NewRecorder()

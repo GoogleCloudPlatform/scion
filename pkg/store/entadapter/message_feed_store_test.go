@@ -600,14 +600,14 @@ func TestListConversationFeed_ExcludesFanoutCopies(t *testing.T) {
 
 	// seq 1: primary group message
 	m1 := addMsg("chat", "group:g", conv.ID, "primary-1", false)
-	// seq 2: fan-out copy addressed to agentID (must be hidden)
-	_ = addMsg(messages.TypeMention, "agent:bot", agentID, "primary-1", true)
-	// seq 3: sole-copy mention addressed to agentID (FanoutCopy=false, must stay visible)
+	// seq 2: fan-out copy addressed to agentID (hidden under all/others, visible under addressed)
+	m2 := addMsg(messages.TypeMention, "agent:bot", agentID, "primary-1", true)
+	// seq 3: sole-copy mention addressed to agentID (FanoutCopy=false, visible under all filters)
 	m3 := addMsg(messages.TypeMention, "agent:bot", agentID, "sole-mention", false)
 	// seq 4: second primary group message
 	m4 := addMsg("chat", "group:g", conv.ID, "primary-2", false)
-	// seq 5: trailing fan-out copy addressed to agentID (must be hidden, ScannedTo advances to 5)
-	_ = addMsg(messages.TypeMention, "agent:bot", agentID, "primary-2", true)
+	// seq 5: trailing fan-out copy addressed to agentID (hidden under all/others with ScannedTo=5, visible under addressed)
+	m5 := addMsg(messages.TypeMention, "agent:bot", agentID, "primary-2", true)
 
 	ids := func(msgs []store.Message) []string {
 		out := make([]string, len(msgs))
@@ -644,7 +644,9 @@ func TestListConversationFeed_ExcludesFanoutCopies(t *testing.T) {
 	assert.Equal(t, int64(5), othersPage.ScannedTo)
 	assert.False(t, othersPage.Truncated)
 
-	// FilterAddressed returns sole-copy mention m3, NOT fanout copies seq 2 / seq 5.
+	// FilterAddressed keeps fan-out copies addressed to agentID (m2, m5) alongside
+	// sole-copy mention m3, because the group primaries are addressed to the
+	// conversation rather than to agentID.
 	addrPage, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
 		ConversationID: conv.ID,
 		AfterSeq:       0,
@@ -653,7 +655,7 @@ func TestListConversationFeed_ExcludesFanoutCopies(t *testing.T) {
 		PrincipalID:    agentID,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{m3.ID}, ids(addrPage.Messages))
+	assert.Equal(t, []string{m2.ID, m3.ID, m5.ID}, ids(addrPage.Messages))
 	assert.Equal(t, int64(5), addrPage.ScannedTo)
 	assert.False(t, addrPage.Truncated)
 
