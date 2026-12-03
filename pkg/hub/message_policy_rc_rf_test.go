@@ -255,7 +255,6 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 			surface:       store.MessagePolicySurfaceAgentToUser,
 			projectID:     proj.ID,
 			senderID:      sender.ID,
-			senderKind:    "agent",
 			recipientID:   alice.ID,
 			recipientKind: "user",
 			msgBody:       "hello nil-chain guard",
@@ -281,7 +280,7 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		OnFailed:  store.MessagePolicyOutcomeReject,
 	}
-	rows1 := srv1.evaluateMatchedPoliciesAcrossUnits(ctx, []matchedPolicyUnits{{policy: nilReject, unitIdxs: []int{0}}}, []policyEvalUnit{unit})
+	rows1 := srv1.evaluateMatchedPoliciesAcrossUnits(ctx, []matchedPolicyUnits{{policy: nilReject, unitIdxs: []int{0}}}, []policyEvalUnit{unit}, proj.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeEnforce)
 	require.Len(t, rows1, 1)
 	assert.Equal(t, messagepolicy.ClassFailed, rows1[0].classification.Class)
 	assert.Equal(t, messagepolicy.ReasonChainUnsupported, rows1[0].classification.Reason)
@@ -298,7 +297,7 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		OnFailed:  store.MessagePolicyOutcomeAdmit,
 	}
-	rows2 := srv1.evaluateMatchedPoliciesAcrossUnits(ctx, []matchedPolicyUnits{{policy: nilAdmit, unitIdxs: []int{0}}}, []policyEvalUnit{unit})
+	rows2 := srv1.evaluateMatchedPoliciesAcrossUnits(ctx, []matchedPolicyUnits{{policy: nilAdmit, unitIdxs: []int{0}}}, []policyEvalUnit{unit}, proj.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeEnforce)
 	require.Len(t, rows2, 1)
 	assert.Equal(t, messagepolicy.ClassFailed, rows2[0].classification.Class)
 	assert.Equal(t, messagepolicy.ReasonChainUnsupported, rows2[0].classification.Reason)
