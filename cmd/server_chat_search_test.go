@@ -20,6 +20,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log"
 	"log/slog"
 	"testing"
 	"time"
@@ -103,11 +104,75 @@ type channelSlogHandler struct {
 
 func (h *channelSlogHandler) Enabled(context.Context, slog.Level) bool { return true }
 func (h *channelSlogHandler) Handle(_ context.Context, r slog.Record) error {
-	h.records <- r.Clone()
+	select {
+	case h.records <- r.Clone():
+	default:
+	}
 	return nil
 }
 func (h *channelSlogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *channelSlogHandler) WithGroup(string) slog.Handler      { return h }
+
+// installChannelSlogHandler installs a non-blocking channelSlogHandler as the
+// default slog logger and restores slog.Default() as well as the standard log
+// package output and flags on cleanup. Go's slog.SetDefault redirects log's
+// default output to a *slog.handlerWriter when a non-default handler is set,
+// and does not revert log's output when restoring the initial *defaultHandler.
+func installChannelSlogHandler(t *testing.T) *channelSlogHandler {
+	t.Helper()
+	handler := &channelSlogHandler{records: make(chan slog.Record, 16)}
+	prevOut, prevFlags, origLogger := log.Writer(), log.Flags(), slog.Default()
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() {
+		slog.SetDefault(origLogger)
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+	return handler
+}
+
+func TestInstallChannelSlogHandler_RestoresLogOutput(t *testing.T) {
+	origOut := log.Writer()
+	origFlags := log.Flags()
+
+	var retired *channelSlogHandler
+	t.Run("install_and_cleanup", func(t *testing.T) {
+		retired = installChannelSlogHandler(t)
+	})
+
+	require.Equal(t, origOut, log.Writer(), "cleanup must restore standard log output")
+	require.Equal(t, origFlags, log.Flags(), "cleanup must restore standard log flags")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 5 {
+			slog.Info("post-cleanup slog check")
+			log.Print("post-cleanup log check")
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("logging after handler cleanup deadlocked")
+	}
+	require.Empty(t, retired.records, "post-cleanup logs must not reach the retired handler")
+
+	overflowDone := make(chan struct{})
+	go func() {
+		defer close(overflowDone)
+		for range 32 {
+			_ = retired.Handle(context.Background(), slog.NewRecord(time.Now(), slog.LevelInfo, "overflow", 0))
+		}
+	}()
+
+	select {
+	case <-overflowDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("channelSlogHandler.Handle blocked when buffer was full")
+	}
+}
 
 func TestStartChatSearchTrigramIndexBuilder_RecoversPanic(t *testing.T) {
 	origFn := ensureChatSearchTrigramIndexFn
@@ -116,30 +181,33 @@ func TestStartChatSearchTrigramIndexBuilder_RecoversPanic(t *testing.T) {
 	}
 	t.Cleanup(func() { ensureChatSearchTrigramIndexFn = origFn })
 
-	handler := &channelSlogHandler{records: make(chan slog.Record, 1)}
-	origLogger := slog.Default()
-	slog.SetDefault(slog.New(handler))
-	t.Cleanup(func() { slog.SetDefault(origLogger) })
+	handler := installChannelSlogHandler(t)
 
 	cfg := &config.GlobalConfig{}
 	cfg.Database.Driver = "postgres"
 	startChatSearchTrigramIndexBuilder(context.Background(), cfg, new(sql.DB))
 
-	select {
-	case rec := <-handler.records:
-		assert.Equal(t, slog.LevelError, rec.Level)
-		attrs := map[string]string{}
-		rec.Attrs(func(a slog.Attr) bool {
-			attrs[a.Key] = a.Value.String()
-			return true
-		})
-		assert.Equal(t, "string", attrs["panic_type"])
-		assert.NotContains(t, rec.Message, "secret-dsn-payload")
-		for _, v := range attrs {
-			assert.NotContains(t, v, "secret-dsn-payload")
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case rec := <-handler.records:
+			if rec.Level != slog.LevelError {
+				continue
+			}
+			attrs := map[string]string{}
+			rec.Attrs(func(a slog.Attr) bool {
+				attrs[a.Key] = a.Value.String()
+				return true
+			})
+			assert.Equal(t, "string", attrs["panic_type"])
+			assert.NotContains(t, rec.Message, "secret-dsn-payload")
+			for _, v := range attrs {
+				assert.NotContains(t, v, "secret-dsn-payload")
+			}
+			return
+		case <-deadline:
+			t.Fatal("timed out waiting for recovered panic log")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for recovered panic log")
 	}
 }
 
