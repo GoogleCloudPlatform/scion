@@ -417,11 +417,11 @@ The `hub-admin` role is at revision 16 (and `super-admin` is at revision 17). Re
 
 ### Track 2 Raw Trajectory Read Access (`project.trajectory.read`)
 
-`project.trajectory.read` gates listing and downloading unredacted Track 2 raw agent trajectory segments (`GET /api/v1/agents/{id}/trajectory/segments` and `GET /api/v1/agents/{id}/trajectory/segments/{segmentId}/download`) when the `tokenomics.trajectory_capture` [experiment](/scion/reference/experiments/) is enabled.
+`project.trajectory.read` gates listing and downloading unredacted Track 2 raw agent trajectory segments (`GET /api/v1/agents/{id}/trajectory/segments` and `GET /api/v1/agents/{id}/trajectory/segments/{segmentId}/download`) and converted ATIF sessions (`GET /api/v1/agents/{id}/trajectory/runs`, `GET /api/v1/agents/{id}/trajectory/runs/{runId}/sessions` and `GET /api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/download`, used by [`scion trajectory`](/scion/reference/cli/#scion-trajectory)) when the `tokenomics.trajectory_capture` [experiment](/scion/reference/experiments/) is enabled.
 
 - **Built-in roles:** granted to `project-owner` (revision 19), `project-admin` (revision 17), `hub-admin` (revision 21), and `super-admin` (revision 22). Never bundled into `agent.read`, `project-member`, `project-viewer`, or `project-visitor`.
-- **Mandatory read audit:** every segment download issues a short-lived signed GET URL (5 minutes) and synchronously records a `trajectory_segment_read` audit row before the URL is returned.
-- **Sign-in only:** `project.trajectory.read` has no user access token (UAT) selector in P5; UATs are refused (`403`).
+- **Mandatory read audit:** every segment download issues a short-lived signed GET URL (5 minutes) and synchronously records a `trajectory_segment_read` audit row before the URL is returned. A converted ATIF session download does the same, recording a `trajectory_atif_read` audit row.
+- **Credentials:** an interactive login session, or a user access token (UAT) that carries the `project_trajectory:read` scope. Agent tokens are refused (`403`).
 
 ### Track 2 Trajectory Custody-Hold Force Delete (`project.trajectory.force_delete`)
 

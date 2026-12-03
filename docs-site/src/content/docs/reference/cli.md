@@ -884,6 +884,24 @@ scion usage budgets override <budget-id> --until 2h --reason "release crunch"
 scion usage budgets override <budget-id> --clear --project my-proj
 ```
 
+### `scion trajectory`
+
+Lists an agent's Track 2 trajectory runs and exports converted sessions in ATIF (Agent Trajectory Interchange Format) through the Hub's trajectory read API. Requires the `tokenomics.trajectory_capture` [experiment](/scion/reference/experiments/) on the Hub and the `project.trajectory.read` permission on the agent's project (held by project owners and admins and by hub admins), using an interactive login or a user access token that carries the `project_trajectory:read` scope (see [Track 2 Raw Trajectory Read Access](/scion/hosted/ha/permissions/#track-2-raw-trajectory-read-access-projecttrajectoryread)). Not available in agent mode: the Hub refuses agent tokens on every trajectory read route. Available on Windows.
+
+The `<agent>` argument is an agent UUID, or an agent name resolved in the current project (or the one named by `--project`).
+
+- `list <agent>`: Lists the agent's runs with harness, conversion status (`converted`, `parse_failed`, `pending`, `no_converter` or `unknown`), parser version, inventory sequence, segment count, raw size and last commit time. With `--run`, lists the converted sessions in that run's latest complete session index instead (session ID, step count, normalize status, parse error count, whether it has ATIF, whether it is a subagent session, and native path), with the run's failure reason when conversion failed.
+    - `--run <run-id>`: List the converted sessions of this run.
+    - `--limit <n>`: Maximum number of items to return (the Hub caps runs at 100 per page).
+    - `--cursor <cursor>`: Continue from the `Next cursor` of a previous listing.
+    - `--format <text|json>`: Output format (default `text`).
+- `export <agent> --run <run-id>`: Downloads converted ATIF sessions through short-lived signed URLs; the Hub records each download in its audit log. With `--session`, exports one session to `<session-id>.atif.json` (or `.atif.json.gz` for a gzip-encoded payload) in the current directory. Without `--session`, exports every session of the run that has ATIF into the directory `trajectory-<run-id>`, skipping zero-step sessions without ATIF; the run must be `converted`, and the export stops with an error if the run's conversion changes while it is paging through sessions. Files are written with owner-only permissions (owner-only access control lists on Windows), and duplicate file names, including names that differ only in case, get a numeric suffix. Prints one line per exported file, or a JSON summary with `--format json`.
+    - `--run <run-id>`: Run to export (required).
+    - `--session <session-id>`: Export only this session.
+    - `-o, --out <path>`: Output file with `--session` (`-` writes to stdout, which cannot be combined with `--format json`), or output directory for a whole run.
+    - `--gunzip`: Decompress gzip-encoded ATIF payloads while exporting.
+    - `--format <text|json>`: Summary output format (default `text`).
+
 ### `scion logs`
 
 Displays the logs of an agent.
@@ -1568,7 +1586,7 @@ full lifecycle.
 - `show <name>`: Show config details (local path/image, or Hub ID, image status, and source URL).
 - `install <source>`: Install a config from a GitHub URL, local path, rclone URI, or archive. The name is `--name`, else the config's `name` field, else its `harness` field, else the source directory name. Flags: `--name` (override derived name), `--force` (overwrite an existing config with the same name in the target scope, locally or on the Hub; without it install refuses), `--global` (install globally / register at global scope on the Hub; default is the current project).
 - `update [name]`: Re-import (refresh) a config from its stored source URL. Flags: `--url <url>` (override/set the stored source URL for one config), `--all` (re-import every config that has a stored source URL). `--url` and `--all` are mutually exclusive; requires a Hub connection.
-- `sync <name>` (alias `push`): Upload a local config to the Hub (changed files only), creating it or updating the same-named config in the target scope. Target scope is the current project by default, or global with `--scope global` or the root `--global` flag; the output shows the scope used. Flags: `--name` (publish under a different Hub name), `--scope <project|global>` (target Hub scope; with `global`, it links and looks up no project, so it works outside a project, and inside a project it can publish a project-local config to the global Hub scope; `--global` with `--scope project` is rejected).
+- `sync <name-or-path>` (alias `push`): Upload a local config to the Hub (changed files only), creating it or updating the same-named config in the target scope. The argument is a harness-config name, looked up in the project and global `harness-configs` directories, or a directory path: `.`, `..`, an absolute path, or one containing a path separator (such as `./my-claude`). A path is validated (`config.yaml` and the usual harness-config rules) and synced as is, and the Hub name defaults to `config.yaml`'s `name` field or the directory's base name; if no usable name can be derived, set one with `--name`. Target scope is the current project by default, or global with `--scope global` or the root `--global` flag; the output shows the scope used. Flags: `--name` (publish under a different Hub name), `--scope <project|global>` (target Hub scope; with `global`, it links and looks up no project, so it works outside a project, and inside a project it can publish a project-local config to the global Hub scope; `--global` with `--scope project` is rejected). See [Managing Harness-Configs](/scion/reference/harness-settings/#managing-harness-configs).
 - `pull <name>`: Download a config from the Hub. Flags: `--to <path>` (destination; defaults to the global dir).
 - `reset <name>`: Restore a config to the binary's embedded defaults.
 - `upgrade [name]`: Add missing support files and metadata to the local copy without clobbering user values. Flags: `--dry-run`, `--activate-script`, `--force` (overwrite every file that ships in the embedded defaults, discarding local edits to them; files you added are kept). With no name, upgrades all configs in the global directory. It does not change the Hub's copy or existing agents; see [Changing a harness config affects new agents only](/scion/reference/harness-settings/#changing-a-harness-config-affects-new-agents-only).
