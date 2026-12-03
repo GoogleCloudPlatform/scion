@@ -982,6 +982,54 @@ func filterSciontoolMetrics(metrics []*metricpb.ResourceMetrics) []*metricpb.Res
 	return out
 }
 
+// isGeminiCLINativeMetricResource reports whether res is a native metric
+// resource emitted by Gemini CLI itself (service.name="gemini-cli") inside a
+// gemini-cli agent container (authoritative scion.harness="gemini-cli").
+//
+// Unlike Claude Code and Codex, @google/gemini-cli's OpenTelemetry SDK
+// unconditionally wires a PeriodicExportingMetricReader into NodeSDK whenever
+// OTLP telemetry is enabled, ignoring OTEL_METRICS_EXPORTER=none. Its native
+// metric batches carry Node.js resource attributes (host.*, process.*,
+// service.version, session.id) outside the Cloud Monitoring allowlist.
+// Canonical usage (gen_ai.api.calls and scion.usage.tokens) is derived from
+// Gemini CLI's OTLP log events under service.name="sciontool", so filtering
+// Gemini CLI's native metric batches on GCP avoids periodic InvalidArgument
+// rejections without losing usage or hook metrics. Generic OTLP forwarding is
+// unchanged.
+func isGeminiCLINativeMetricResource(res *resourcepb.Resource) bool {
+	if res == nil {
+		return false
+	}
+	sawServiceName := false
+	sawHarness := false
+	for _, kv := range res.GetAttributes() {
+		switch kv.GetKey() {
+		case "service.name":
+			if kv.GetValue().GetStringValue() != "gemini-cli" {
+				return false
+			}
+			sawServiceName = true
+		case "scion.harness":
+			if kv.GetValue().GetStringValue() != "gemini-cli" {
+				return false
+			}
+			sawHarness = true
+		}
+	}
+	return sawServiceName && sawHarness
+}
+
+func filterGeminiCLINativeMetrics(metrics []*metricpb.ResourceMetrics) []*metricpb.ResourceMetrics {
+	out := make([]*metricpb.ResourceMetrics, 0, len(metrics))
+	for _, rm := range metrics {
+		if isGeminiCLINativeMetricResource(rm.GetResource()) {
+			continue
+		}
+		out = append(out, rm)
+	}
+	return out
+}
+
 func filterSciontoolLogs(logs []*logspb.ResourceLogs) []*logspb.ResourceLogs {
 	out := make([]*logspb.ResourceLogs, 0, len(logs))
 	for _, rl := range logs {
@@ -1190,6 +1238,18 @@ func (p *Pipeline) handleMetrics(ctx context.Context, resourceMetrics []*metricp
 		// forwarded as-is alongside the canonical counters the deriver just
 		// emitted over loopback.
 		processed = stripMatchedUsageMetrics(processed, matchedUsageMetrics)
+	}
+	if p.config.IsGCP() {
+		// Gemini CLI's NodeSDK has no working native-metrics opt-out and sends
+		// non-allowlisted resource attributes (host.*, process.*,
+		// service.version, session.id) every export interval; drop only its
+		// native metric batches on GCP while preserving sciontool metrics,
+		// generic OTLP forwarding, and admission rejection for other producers.
+		before := countMetricPoints(processed)
+		processed = filterGeminiCLINativeMetrics(processed)
+		if dropped := before - countMetricPoints(processed); dropped > 0 {
+			p.metricDiagnostics.filtered.Add(int64(dropped))
+		}
 	}
 	if p.nativeMeteringOnly.Load() {
 		before := countMetricPoints(processed)
