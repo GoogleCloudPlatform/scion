@@ -363,6 +363,158 @@ func TestResolveRunAttribution_V1AndV2AndConflicts(t *testing.T) {
 			t.Fatalf("Conflicts = %d, want 0 for v1->v2 mixed run", attr2.Conflicts)
 		}
 	})
+
+	t.Run("fill-once digest fields treat nil->set as late fill without conflict", func(t *testing.T) {
+		var mEarly, mAfterEcho, mLaterSame SegmentManifest
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"run_id": "run-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"template": "dev",
+			"native_relative_path": ".claude/projects/-workspace/s1.jsonl",
+			"generation": 0,
+			"byte_start": 0,
+			"byte_end": 50,
+			"committed_at": "2026-11-28T10:00:00Z"
+		}`), &mEarly); err != nil {
+			t.Fatalf("unmarshal mEarly: %v", err)
+		}
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"run_id": "run-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"harness_config_digest": "sha256:hc-1",
+			"template": "dev",
+			"template_digest": "sha256:tpl-1",
+			"native_relative_path": ".claude/projects/-workspace/s1.jsonl",
+			"generation": 0,
+			"byte_start": 50,
+			"byte_end": 100,
+			"committed_at": "2026-11-28T10:01:00Z"
+		}`), &mAfterEcho); err != nil {
+			t.Fatalf("unmarshal mAfterEcho: %v", err)
+		}
+		if err := json.Unmarshal([]byte(`{
+			"schema_version": "2",
+			"hub_id": "hub-1",
+			"project_id": "proj-1",
+			"agent_id": "agent-1",
+			"run_id": "run-1",
+			"harness": "claude",
+			"harness_config": "claude-default",
+			"harness_config_digest": "sha256:hc-1",
+			"template": "dev",
+			"template_digest": "sha256:tpl-1",
+			"native_relative_path": ".claude/projects/-workspace/s1.jsonl",
+			"generation": 0,
+			"byte_start": 100,
+			"byte_end": 150,
+			"committed_at": "2026-11-28T10:02:00Z"
+		}`), &mLaterSame); err != nil {
+			t.Fatalf("unmarshal mLaterSame: %v", err)
+		}
+
+		// Pass unsorted; committed_at order is mEarly (nil) -> mAfterEcho (set) -> mLaterSame (same).
+		attr, err := ResolveRunAttribution([]SegmentManifest{mLaterSame, mAfterEcho, mEarly})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution: %v", err)
+		}
+		if attr.TemplateDigest == nil || *attr.TemplateDigest != "sha256:tpl-1" {
+			t.Fatalf("TemplateDigest = %v, want sha256:tpl-1", attr.TemplateDigest)
+		}
+		if attr.HarnessConfigDigest == nil || *attr.HarnessConfigDigest != "sha256:hc-1" {
+			t.Fatalf("HarnessConfigDigest = %v, want sha256:hc-1", attr.HarnessConfigDigest)
+		}
+		if attr.Conflicts != 0 {
+			t.Fatalf("Conflicts = %d, want 0 for nil->set late fill", attr.Conflicts)
+		}
+
+		// Partial late fill: template_digest set on first, harness_config_digest filled later.
+		mPartialEarly := mEarly
+		tpl1 := "sha256:tpl-1"
+		mPartialEarly.TemplateDigest = &tpl1
+		attrPartial, err := ResolveRunAttribution([]SegmentManifest{mPartialEarly, mAfterEcho})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution partial: %v", err)
+		}
+		if attrPartial.TemplateDigest == nil || *attrPartial.TemplateDigest != "sha256:tpl-1" {
+			t.Fatalf("partial TemplateDigest = %v, want sha256:tpl-1", attrPartial.TemplateDigest)
+		}
+		if attrPartial.HarnessConfigDigest == nil || *attrPartial.HarnessConfigDigest != "sha256:hc-1" {
+			t.Fatalf("partial HarnessConfigDigest = %v, want sha256:hc-1", attrPartial.HarnessConfigDigest)
+		}
+		if attrPartial.Conflicts != 0 {
+			t.Fatalf("partial Conflicts = %d, want 0", attrPartial.Conflicts)
+		}
+
+		// Disagreeing non-nil digest after late fill: first non-nil wins and conflict is counted.
+		mLaterDiff := mLaterSame
+		tpl2 := "sha256:tpl-2"
+		hc2 := "sha256:hc-2"
+		mLaterDiff.TemplateDigest = &tpl2
+		mLaterDiff.HarnessConfigDigest = &hc2
+		attrDiff, err := ResolveRunAttribution([]SegmentManifest{mEarly, mAfterEcho, mLaterDiff})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution diff after late fill: %v", err)
+		}
+		if attrDiff.TemplateDigest == nil || *attrDiff.TemplateDigest != "sha256:tpl-1" {
+			t.Fatalf("diff TemplateDigest = %v, want sha256:tpl-1 (first non-nil)", attrDiff.TemplateDigest)
+		}
+		if attrDiff.HarnessConfigDigest == nil || *attrDiff.HarnessConfigDigest != "sha256:hc-1" {
+			t.Fatalf("diff HarnessConfigDigest = %v, want sha256:hc-1 (first non-nil)", attrDiff.HarnessConfigDigest)
+		}
+		if attrDiff.Conflicts != 2 {
+			t.Fatalf("diff Conflicts = %d, want 2", attrDiff.Conflicts)
+		}
+
+		// Nil candidate after a set value is ignored (no conflict), keeping first non-nil.
+		mLaterNil := mLaterSame
+		mLaterNil.TemplateDigest = nil
+		mLaterNil.HarnessConfigDigest = nil
+		attrNil, err := ResolveRunAttribution([]SegmentManifest{mEarly, mAfterEcho, mLaterNil})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution set->nil: %v", err)
+		}
+		if attrNil.TemplateDigest == nil || *attrNil.TemplateDigest != "sha256:tpl-1" {
+			t.Fatalf("set->nil TemplateDigest = %v, want sha256:tpl-1", attrNil.TemplateDigest)
+		}
+		if attrNil.HarnessConfigDigest == nil || *attrNil.HarnessConfigDigest != "sha256:hc-1" {
+			t.Fatalf("set->nil HarnessConfigDigest = %v, want sha256:hc-1", attrNil.HarnessConfigDigest)
+		}
+		if attrNil.Conflicts != 0 {
+			t.Fatalf("set->nil Conflicts = %d, want 0", attrNil.Conflicts)
+		}
+
+		// Same-second committed_at tie where post-echo segment sorts before pre-echo
+		// segment by native_relative_path (set-then-nil): adopts non-nil with 0 conflicts.
+		mTiePostEcho := mAfterEcho
+		mTiePostEcho.CommittedAt = "2026-11-28T10:00:00Z"
+		mTiePostEcho.NativeRelativePath = ".claude/projects/-workspace/a.jsonl"
+		mTiePreEcho := mEarly
+		mTiePreEcho.CommittedAt = "2026-11-28T10:00:00Z"
+		mTiePreEcho.NativeRelativePath = ".claude/projects/-workspace/b.jsonl"
+		attrTie, err := ResolveRunAttribution([]SegmentManifest{mTiePreEcho, mTiePostEcho})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution same-second tie: %v", err)
+		}
+		if attrTie.TemplateDigest == nil || *attrTie.TemplateDigest != "sha256:tpl-1" {
+			t.Fatalf("same-second tie TemplateDigest = %v, want sha256:tpl-1", attrTie.TemplateDigest)
+		}
+		if attrTie.HarnessConfigDigest == nil || *attrTie.HarnessConfigDigest != "sha256:hc-1" {
+			t.Fatalf("same-second tie HarnessConfigDigest = %v, want sha256:hc-1", attrTie.HarnessConfigDigest)
+		}
+		if attrTie.Conflicts != 0 {
+			t.Fatalf("same-second tie Conflicts = %d, want 0", attrTie.Conflicts)
+		}
+	})
 }
 
 func TestGzipDeterministic(t *testing.T) {

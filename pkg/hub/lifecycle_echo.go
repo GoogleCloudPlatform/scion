@@ -130,8 +130,10 @@ func recordEffectiveEcho(ctx context.Context, w effectiveConfigWriter, filler ru
 //
 // Ordering note: trajectory segment manifests stamp run_attribution digests as
 // they stand at segments:commit time. Segments committed before a late or
-// replayed broker echo lands may therefore carry null digests until L1
-// aggregation supports nil->set late fills.
+// replayed broker echo lands carry null digests on disk; L1 aggregation ignores
+// nil on these fill-once digest fields across v2+ manifests (first non-nil
+// value wins without counting an attribution conflict; only disagreeing
+// non-nil values conflict).
 func fillRunAttributionDigestsFromEcho(ctx context.Context, filler runAttributionDigestFiller, counters telemetryemit.LifecycleCounters, log *slog.Logger,
 	path, agentID, runID string, eff store.AgentEffectiveConfig) {
 	if filler == nil || runID == "" {
