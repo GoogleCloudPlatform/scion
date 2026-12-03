@@ -475,7 +475,7 @@ func TestResolveRunAttribution_V1AndV2AndConflicts(t *testing.T) {
 			t.Fatalf("diff Conflicts = %d, want 2", attrDiff.Conflicts)
 		}
 
-		// Set -> nil regression after late fill still counts as conflict.
+		// Nil candidate after a set value is ignored (no conflict), keeping first non-nil.
 		mLaterNil := mLaterSame
 		mLaterNil.TemplateDigest = nil
 		mLaterNil.HarnessConfigDigest = nil
@@ -489,8 +489,30 @@ func TestResolveRunAttribution_V1AndV2AndConflicts(t *testing.T) {
 		if attrNil.HarnessConfigDigest == nil || *attrNil.HarnessConfigDigest != "sha256:hc-1" {
 			t.Fatalf("set->nil HarnessConfigDigest = %v, want sha256:hc-1", attrNil.HarnessConfigDigest)
 		}
-		if attrNil.Conflicts != 2 {
-			t.Fatalf("set->nil Conflicts = %d, want 2", attrNil.Conflicts)
+		if attrNil.Conflicts != 0 {
+			t.Fatalf("set->nil Conflicts = %d, want 0", attrNil.Conflicts)
+		}
+
+		// Same-second committed_at tie where post-echo segment sorts before pre-echo
+		// segment by native_relative_path (set-then-nil): adopts non-nil with 0 conflicts.
+		mTiePostEcho := mAfterEcho
+		mTiePostEcho.CommittedAt = "2026-11-28T10:00:00Z"
+		mTiePostEcho.NativeRelativePath = ".claude/projects/-workspace/a.jsonl"
+		mTiePreEcho := mEarly
+		mTiePreEcho.CommittedAt = "2026-11-28T10:00:00Z"
+		mTiePreEcho.NativeRelativePath = ".claude/projects/-workspace/b.jsonl"
+		attrTie, err := ResolveRunAttribution([]SegmentManifest{mTiePreEcho, mTiePostEcho})
+		if err != nil {
+			t.Fatalf("ResolveRunAttribution same-second tie: %v", err)
+		}
+		if attrTie.TemplateDigest == nil || *attrTie.TemplateDigest != "sha256:tpl-1" {
+			t.Fatalf("same-second tie TemplateDigest = %v, want sha256:tpl-1", attrTie.TemplateDigest)
+		}
+		if attrTie.HarnessConfigDigest == nil || *attrTie.HarnessConfigDigest != "sha256:hc-1" {
+			t.Fatalf("same-second tie HarnessConfigDigest = %v, want sha256:hc-1", attrTie.HarnessConfigDigest)
+		}
+		if attrTie.Conflicts != 0 {
+			t.Fatalf("same-second tie Conflicts = %d, want 0", attrTie.Conflicts)
 		}
 	})
 }

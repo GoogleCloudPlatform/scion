@@ -189,12 +189,11 @@ type RunAttribution struct {
 // ResolveRunAttribution resolves attribution dimensions from the earliest
 // manifest in manifests (ordered by committed_at, tie-broken by
 // (native_relative_path, generation, byte_start)). Fill-once digest fields
-// (template_digest and harness_config_digest) treat nil -> set across v2+
-// manifests as a late fill, preferring the first non-nil value without
-// counting a conflict; disagreeing non-nil values or set -> nil regressions
-// count as conflicts. Disagreements between the earliest manifest and
-// subsequent manifests on other fields are counted in Conflicts; v1 manifests
-// set Incomplete = true.
+// (template_digest and harness_config_digest) ignore nil across v2+ manifests,
+// preferring the first non-nil value without counting a conflict; only
+// disagreeing non-nil values count as conflicts. Disagreements between the
+// earliest manifest and subsequent manifests on other fields are counted in
+// Conflicts; v1 manifests set Incomplete = true.
 func ResolveRunAttribution(manifests []SegmentManifest) (RunAttribution, error) {
 	if len(manifests) == 0 {
 		return RunAttribution{}, errors.New("cannot resolve attribution from empty manifest list")
@@ -365,15 +364,17 @@ func stringPtrEqual(a, b *string) bool {
 }
 
 // mergeFillOnceDigest resolves a fill-once digest field across v2+ manifests
-// in committed_at order. A nil -> set transition is treated as a late fill
-// (adopting the first non-nil value with no conflict), while a disagreeing
-// non-nil value or a set -> nil regression is reported as a conflict.
+// in committed_at order. Nil candidates are ignored (a pre-echo and post-echo
+// segment committed in the same second can sort set-then-nil by
+// native_relative_path), adopting the first non-nil value with no conflict;
+// only two different non-nil values conflict.
 func mergeFillOnceDigest(dst **string, candidate *string) (conflict bool) {
-	if *dst == nil {
-		if candidate != nil {
-			*dst = cloneStringPtr(candidate)
-		}
+	if candidate == nil {
 		return false
 	}
-	return candidate == nil || *candidate != **dst
+	if *dst == nil {
+		*dst = cloneStringPtr(candidate)
+		return false
+	}
+	return *candidate != **dst
 }
