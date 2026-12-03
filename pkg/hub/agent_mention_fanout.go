@@ -137,6 +137,13 @@ type agentMentionFanoutInput struct {
 	// mention metadata as "mention_of".
 	ParentMessageID string
 
+	// PrimaryPersisted is true only when the caller has synchronously
+	// persisted the parent/primary row in ParentConv.ConversationID on this
+	// same code path. When false (unknown, async, or failed primary persist),
+	// deliverAgentMentionCopy leaves FanoutCopy=false so the copy fails open
+	// and stays visible in conversation listings (ptone/scion#8303).
+	PrimaryPersisted bool
+
 	// ParentAttachments are the attachments stored as artifacts bound to
 	// the parent message (ptone/scion#4596). Each copy delivers them into
 	// its target's home, and the target is recorded as an addressee of
@@ -543,6 +550,7 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 		// deliverAgentMentionCopy may set copyIntent; ExecuteAgentDM uses
 		// copyIntent alone as the mode discriminator.
 		copyIntent:               true,
+		copyFanoutCopy:           registerAfter && in.PrimaryPersisted,
 		copyAdmission:            in.CopyAdmission,
 		copyBoundAttachmentCount: len(in.ParentAttachments) + len(in.ParentInlineAttachments),
 		copyParentMessageID:      in.ParentMessageID,

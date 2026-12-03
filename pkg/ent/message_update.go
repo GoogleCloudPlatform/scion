@@ -469,6 +469,20 @@ func (_u *MessageUpdate) SetNillableChatV2Origin(v *bool) *MessageUpdate {
 	return _u
 }
 
+// SetFanoutCopy sets the "fanout_copy" field.
+func (_u *MessageUpdate) SetFanoutCopy(v bool) *MessageUpdate {
+	_u.mutation.SetFanoutCopy(v)
+	return _u
+}
+
+// SetNillableFanoutCopy sets the "fanout_copy" field if the given value is not nil.
+func (_u *MessageUpdate) SetNillableFanoutCopy(v *bool) *MessageUpdate {
+	if v != nil {
+		_u.SetFanoutCopy(*v)
+	}
+	return _u
+}
+
 // SetChannel sets the "channel" field.
 func (_u *MessageUpdate) SetChannel(v string) *MessageUpdate {
 	_u.mutation.SetChannel(v)
@@ -769,6 +783,9 @@ func (_u *MessageUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.ChatV2Origin(); ok {
 		_spec.SetField(message.FieldChatV2Origin, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.FanoutCopy(); ok {
+		_spec.SetField(message.FieldFanoutCopy, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Channel(); ok {
 		_spec.SetField(message.FieldChannel, field.TypeString, value)
@@ -1272,6 +1289,20 @@ func (_u *MessageUpdateOne) SetNillableChatV2Origin(v *bool) *MessageUpdateOne {
 	return _u
 }
 
+// SetFanoutCopy sets the "fanout_copy" field.
+func (_u *MessageUpdateOne) SetFanoutCopy(v bool) *MessageUpdateOne {
+	_u.mutation.SetFanoutCopy(v)
+	return _u
+}
+
+// SetNillableFanoutCopy sets the "fanout_copy" field if the given value is not nil.
+func (_u *MessageUpdateOne) SetNillableFanoutCopy(v *bool) *MessageUpdateOne {
+	if v != nil {
+		_u.SetFanoutCopy(*v)
+	}
+	return _u
+}
+
 // SetChannel sets the "channel" field.
 func (_u *MessageUpdateOne) SetChannel(v string) *MessageUpdateOne {
 	_u.mutation.SetChannel(v)
@@ -1602,6 +1633,9 @@ func (_u *MessageUpdateOne) sqlSave(ctx context.Context) (_node *Message, err er
 	}
 	if value, ok := _u.mutation.ChatV2Origin(); ok {
 		_spec.SetField(message.FieldChatV2Origin, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.FanoutCopy(); ok {
+		_spec.SetField(message.FieldFanoutCopy, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Channel(); ok {
 		_spec.SetField(message.FieldChannel, field.TypeString, value)

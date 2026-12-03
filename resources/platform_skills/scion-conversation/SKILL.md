@@ -56,7 +56,9 @@ at 60 runes:
 - Pass `--json` (or `--format json`) to read full JSON payloads (`list`
   returns `conversations[]`, `total`, and `truncated`; `messages` and
   `catch-up` return `items[]` with `id`, `sender`, `msg`, and `createdAt`).
-  Pass `--all` on `list` to return all conversations without the default limit.
+  Pass `--limit <n>` or `--all` on `list`, `messages`, or `catch-up` to expand
+  or remove the default page limit (a stderr notice reports when output is
+  truncated).
 - `get-message <conv-ref> <message-id>` requires the **full 36-character message
   UUID** (8-character prefixes return HTTP 404). Pass `--body` to write exact
   raw message bytes to stdout with no added text (for `> file` redirection or

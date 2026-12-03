@@ -195,6 +195,7 @@ type AgentDMInput struct {
 	// copyIntent is the sole mode discriminator: set to true ONLY by
 	// deliverAgentMentionCopy (enforced by TestCopyIntent_ASTGuard).
 	copyIntent                bool
+	copyFanoutCopy            bool
 	copyAdmission             *derivedAdmission
 	copyBoundAttachmentCount  int
 	copyParentMessageID       string
@@ -702,6 +703,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		GroupID:        input.GroupID,
 		CreatedAt:      now,
 		DispatchState:  initialDispatchState,
+		FanoutCopy:     input.copyFanoutCopy,
 	}
 
 	// 7a. Stamp server-derived provenance (#1690).

@@ -133,6 +133,7 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		NotReachedAt:          timePtrUTC(e.NotReachedAt),
 		ScheduledEventID:      derefString(e.ScheduledEventID),
 		ChatV2Origin:          e.ChatV2Origin,
+		FanoutCopy:            e.FanoutCopy,
 	}
 }
 
@@ -249,7 +250,8 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 			SetRead(msg.Read).
 			SetAgentID(msg.AgentID).
 			SetGroupID(msg.GroupID).
-			SetChatV2Origin(msg.ChatV2Origin)
+			SetChatV2Origin(msg.ChatV2Origin).
+			SetFanoutCopy(msg.FanoutCopy)
 
 		if msg.Channel != "" {
 			create.SetChannel(msg.Channel)
@@ -656,6 +658,9 @@ func (s *MessageStore) ListMessages(ctx context.Context, filter store.MessageFil
 	}
 	if len(filter.ExcludeTypes) > 0 {
 		query.Where(message.TypeNotIn(filter.ExcludeTypes...))
+	}
+	if filter.ExcludeFanoutCopies {
+		query.Where(message.FanoutCopyEQ(false))
 	}
 	if filter.Channel != "" {
 		query.Where(message.ChannelEQ(filter.Channel))

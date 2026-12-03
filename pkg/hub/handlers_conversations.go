@@ -576,7 +576,12 @@ func (s *Server) handleConvListMessages(w http.ResponseWriter, r *http.Request, 
 	q := r.URL.Query()
 	filter := store.MessageFilter{
 		ConversationID: id,
-		ExcludeTypes:   []string{messages.TypeReactionNotice},
+		// Exclude mention fan-out copies that share a conversation with their
+		// primary (ptone/scion#8303) and reaction-notice dispatch rows from
+		// conversation history listings, while keeping sole-copy TypeMention
+		// rows (DM fallbacks, deferred mentions, shell-primary posts) visible.
+		ExcludeTypes:        []string{messages.TypeReactionNotice},
+		ExcludeFanoutCopies: true,
 	}
 
 	if before := q.Get("before"); before != "" {

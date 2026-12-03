@@ -171,3 +171,77 @@ func TestDecisionOtherColumns_AdditiveUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, legacyAns.OtherText)
 }
+
+// TestMessageFanoutCopyColumn_AdditiveUpgradeAndDowngradeCompat pins that
+// AutoMigrate adds messages.fanout_copy (ptone/scion#8303) as an additive
+// DEFAULT false column: pre-upgrade rows read back with FanoutCopy=false, new
+// rows round-trip FanoutCopy=true, and an older binary omitting fanout_copy in
+// INSERT and SELECT statements can still write (defaulting to false) and read
+// rows written by the new binary without error.
+func TestMessageFanoutCopyColumn_AdditiveUpgradeAndDowngradeCompat(t *testing.T) {
+	client := newTestClient(t)
+	driver, ok := SQLDriver(client.Driver())
+	require.True(t, ok)
+	db := driver.DB()
+	ctx := context.Background()
+
+	// Simulate a database created before fanout_copy existed.
+	_, err := db.ExecContext(ctx, "ALTER TABLE messages DROP COLUMN fanout_copy")
+	require.NoError(t, err)
+
+	legacyID, projectID := uuid.New(), uuid.New()
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO messages (id, project_id, sender, sender_id, recipient, recipient_id, msg, type, urgent, broadcasted, read, agent_id, group_id, dispatch_state, created)
+		 VALUES (?, ?, 'agent:a', 'a', 'agent:b', 'b', 'legacy mention', 'mention', false, false, false, 'b', '', 'dispatched', CURRENT_TIMESTAMP)`,
+		legacyID, projectID)
+	require.NoError(t, err)
+
+	require.NoError(t, AutoMigrate(ctx, client))
+
+	legacy, err := client.Message.Get(ctx, legacyID)
+	require.NoError(t, err)
+	require.Equal(t, "legacy mention", legacy.Msg)
+	require.False(t, legacy.FanoutCopy)
+
+	// New binary writes a fanout_copy=true row and reads it back.
+	fanout, err := client.Message.Create().
+		SetProjectID(projectID).
+		SetSender("agent:a").
+		SetRecipient("agent:c").
+		SetMsg("group mention copy").
+		SetType("mention").
+		SetFanoutCopy(true).
+		Save(ctx)
+	require.NoError(t, err)
+	gotFanout, err := client.Message.Get(ctx, fanout.ID)
+	require.NoError(t, err)
+	require.True(t, gotFanout.FanoutCopy)
+
+	// Simulate an older binary running against the upgraded schema:
+	// (1) INSERT omitting fanout_copy succeeds and defaults to false.
+	oldBinID := uuid.New()
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO messages (id, project_id, sender, sender_id, recipient, recipient_id, msg, type, urgent, broadcasted, read, agent_id, group_id, dispatch_state, created)
+		 VALUES (?, ?, 'agent:a', 'a', 'agent:b', 'b', 'from old binary', 'instruction', false, false, false, 'b', '', 'dispatched', CURRENT_TIMESTAMP)`,
+		oldBinID, projectID)
+	require.NoError(t, err)
+	gotOldBin, err := client.Message.Get(ctx, oldBinID)
+	require.NoError(t, err)
+	require.False(t, gotOldBin.FanoutCopy)
+
+	// (2) Explicit-column SELECT omitting fanout_copy reads both fanout_copy=false
+	// and fanout_copy=true rows cleanly.
+	for _, want := range []struct {
+		id  uuid.UUID
+		msg string
+	}{
+		{legacyID, "legacy mention"},
+		{fanout.ID, "group mention copy"},
+		{oldBinID, "from old binary"},
+	} {
+		var msg string
+		err = db.QueryRowContext(ctx, `SELECT msg FROM messages WHERE id = ?`, want.id).Scan(&msg)
+		require.NoError(t, err)
+		require.Equal(t, want.msg, msg)
+	}
+}

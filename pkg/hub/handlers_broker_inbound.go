@@ -473,6 +473,9 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Stamp the effectiveConv — the same value the envelope carried.
+	// Legacy /broker/inbound handles one recipient per request and cannot
+	// prove a same-conversation primary row exists, so leave FanoutCopy false
+	// (fail open; ptone/scion#8303). Routed inbound dedupes group copies.
 	if effectiveConv != nil {
 		storeMsg.ConversationID = effectiveConv.ConversationID
 	}

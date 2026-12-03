@@ -2629,6 +2629,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			}
 			mentionPersisted := true
 			mentionStoreMsg.ChatV2Origin = true
+			mentionStoreMsg.FanoutCopy = mentionStoreMsg.ConversationID != "" && mentionStoreMsg.ConversationID == storeMsg.ConversationID
 			if err := s.store.CreateMessage(ctx, mentionStoreMsg); err != nil {
 				s.messageLog.Error("Failed to persist mention message", "slug", mentionAgent.Slug, "error", err)
 				mentionPersisted = false

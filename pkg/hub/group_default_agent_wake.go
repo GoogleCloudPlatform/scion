@@ -72,6 +72,10 @@ type groupDefaultWakeInput struct {
 	HumanMembers []chatMemberEntry
 	// ParentMessageID is the persisted post's ID.
 	ParentMessageID string
+	// PrimaryPersisted is true only when the caller has synchronously
+	// persisted the parent group post in Conv.ConversationID on this same
+	// code path (ptone/scion#8303).
+	PrimaryPersisted bool
 	// ParentAttachments are the attachments stored as artifacts bound to
 	// the post (ptone/scion#4596), delivered with the copy.
 	ParentAttachments []AttachmentRef
@@ -212,6 +216,7 @@ func (s *Server) wakeGroupDefaultAgent(ctx context.Context, in groupDefaultWakeI
 		ParentConv:              parent,
 		ParentConvVerified:      true,
 		ParentMessageID:         in.ParentMessageID,
+		PrimaryPersisted:        in.PrimaryPersisted,
 		ParentAttachments:       in.ParentAttachments,
 		ParentInlineAttachments: in.ParentInlineAttachments,
 		Channel:                 in.Channel,

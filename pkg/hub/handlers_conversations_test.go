@@ -20,13 +20,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -522,6 +529,1164 @@ func TestConvListMessages_WithPagination(t *testing.T) {
 	var result store.ListResult[store.Message]
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
 	require.Len(t, result.Items, 2)
+}
+
+func TestConvListMessages_ExcludesMentionFanout(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	project, agent, conv := setupConvTestData(t, s)
+	addConvParticipant(t, s, conv.ID, "agent", agent.ID)
+
+	user := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        "member",
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, user))
+	userID := user.ID
+	grantUserProjectAccess(t, s, userID, project.ID)
+	addConvParticipant(t, s, conv.ID, "user", userID)
+
+	bystanderID := api.NewUUID()
+	base := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	primary1 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "Post 1 @bystander",
+		Type:           messages.TypeInstruction,
+		ConversationID: conv.ID,
+		CreatedAt:      base,
+	}
+	mention1 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        bystanderID,
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:bystander",
+		RecipientID:    bystanderID,
+		Msg:            "Post 1 @bystander",
+		Type:           messages.TypeMention,
+		FanoutCopy:     true,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(10 * time.Millisecond),
+	}
+	primary2 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "agent:" + agent.Slug,
+		SenderID:       agent.ID,
+		Recipient:      "conv:" + conv.ID,
+		RecipientID:    conv.ID,
+		Msg:            "Post 2 @bystander",
+		Type:           messages.TypeInstruction,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(time.Second),
+	}
+	mention2a := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        bystanderID,
+		Sender:         "agent:" + agent.Slug,
+		SenderID:       agent.ID,
+		Recipient:      "agent:bystander",
+		RecipientID:    bystanderID,
+		Msg:            "Post 2 @bystander",
+		Type:           messages.TypeMention,
+		FanoutCopy:     true,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(time.Second + 10*time.Millisecond),
+	}
+	mention2b := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "agent:" + agent.Slug,
+		SenderID:       agent.ID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "Post 2 @bystander",
+		Type:           messages.TypeMention,
+		FanoutCopy:     true,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(time.Second + 20*time.Millisecond),
+	}
+	primary3 := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "Post 3 reply",
+		Type:           messages.TypeReply,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(2 * time.Second),
+	}
+	reactionNotice := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "reaction notice",
+		Type:           messages.TypeReactionNotice,
+		ConversationID: conv.ID,
+		CreatedAt:      base.Add(3 * time.Second),
+	}
+	for _, m := range []*store.Message{primary1, mention1, primary2, mention2a, mention2b, primary3, reactionNotice} {
+		require.NoError(t, s.CreateMessage(ctx, m))
+	}
+
+	wantOrder := []string{primary3.ID, primary2.ID, primary1.ID}
+	agentCtx := projectReaderAgentContext(t, s, agent.ID, project.ID)
+	humanCtx := contextWithIdentity(ctx, NewAuthenticatedUser(userID, "alice@example.com", "Alice", "member", "web"))
+
+	t.Run("agent_caller", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages", nil).WithContext(agentCtx)
+		rr := httptest.NewRecorder()
+		srv.handleConvListMessages(rr, req, conv.ID)
+
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+		var result store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+		require.Equal(t, 3, result.TotalCount)
+		require.Len(t, result.Items, 3)
+		gotIDs := []string{result.Items[0].ID, result.Items[1].ID, result.Items[2].ID}
+		require.Equal(t, wantOrder, gotIDs)
+	})
+
+	t.Run("human_caller", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages", nil).WithContext(humanCtx)
+		rr := httptest.NewRecorder()
+		srv.handleConvListMessages(rr, req, conv.ID)
+
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+		var result store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+		require.Equal(t, 3, result.TotalCount)
+		require.Len(t, result.Items, 3)
+		gotIDs := []string{result.Items[0].ID, result.Items[1].ID, result.Items[2].ID}
+		require.Equal(t, wantOrder, gotIDs)
+	})
+
+	t.Run("pagination_and_total_count", func(t *testing.T) {
+		req1 := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages?limit=2", nil).WithContext(agentCtx)
+		rr1 := httptest.NewRecorder()
+		srv.handleConvListMessages(rr1, req1, conv.ID)
+
+		require.Equal(t, http.StatusOK, rr1.Code, "body: %s", rr1.Body.String())
+		var page1 store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr1.Body.Bytes(), &page1))
+		require.Equal(t, 3, page1.TotalCount)
+		require.Len(t, page1.Items, 2)
+		require.NotEmpty(t, page1.NextCursor)
+
+		req2 := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages?limit=2&cursor="+page1.NextCursor, nil).WithContext(agentCtx)
+		rr2 := httptest.NewRecorder()
+		srv.handleConvListMessages(rr2, req2, conv.ID)
+
+		require.Equal(t, http.StatusOK, rr2.Code, "body: %s", rr2.Body.String())
+		var page2 store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr2.Body.Bytes(), &page2))
+		require.Equal(t, 3, page2.TotalCount)
+		require.Len(t, page2.Items, 1)
+		require.Empty(t, page2.NextCursor)
+
+		gotIDs := []string{page1.Items[0].ID, page1.Items[1].ID, page2.Items[0].ID}
+		require.Equal(t, wantOrder, gotIDs)
+	})
+}
+
+func TestGetConversationMessage_MentionRowStillReadableByID(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	project, agent, conv := setupConvTestData(t, s)
+	addConvParticipant(t, s, conv.ID, "agent", agent.ID)
+	grantAgentProjectAccess(t, s, agent.ID, project.ID)
+
+	mentionMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		AgentID:        agent.ID,
+		Sender:         "user:alice@example.com",
+		SenderID:       api.NewUUID(),
+		Recipient:      "agent:" + agent.Slug,
+		RecipientID:    agent.ID,
+		Msg:            "Mentioned copy",
+		Type:           messages.TypeMention,
+		FanoutCopy:     true,
+		ConversationID: conv.ID,
+		CreatedAt:      time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC),
+	}
+	require.NoError(t, s.CreateMessage(ctx, mentionMsg))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages/"+mentionMsg.ID, nil)
+	req = req.WithContext(agentContextWithScopes(agent.ID, project.ID, []AgentTokenScope{ScopeProjectRead}))
+	rr := httptest.NewRecorder()
+	srv.handleConversationRoutes(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+	var result store.Message
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+	require.Equal(t, mentionMsg.ID, result.ID)
+	require.Equal(t, messages.TypeMention, result.Type)
+	require.Equal(t, mentionMsg.Msg, result.Msg)
+}
+
+func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
+	listConv := func(t *testing.T, srv *Server, ctx context.Context, convID string, query string) store.ListResult[store.Message] {
+		t.Helper()
+		url := "/api/v1/conversations/" + convID + "/messages"
+		if query != "" {
+			url += "?" + query
+		}
+		req := httptest.NewRequest(http.MethodGet, url, nil).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		srv.handleConvListMessages(rr, req, convID)
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+		var res store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &res))
+		return res
+	}
+
+	t.Run("dm_fallback_mention_visible", func(t *testing.T) {
+		srv, s, project, sender, target, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		results := srv.fanOutAgentMentions(ctx, agentMentionFanoutInput{
+			Sender:          sender,
+			SenderIdent:     GetAgentIdentityFromContext(agentCtx(ctx, sender)),
+			Primary:         target,
+			Msg:             "please review @" + bystander.Slug,
+			Type:            messages.TypeInstruction,
+			ParentMessageID: api.NewUUID(),
+		})
+		require.Len(t, results, 1)
+		require.Equal(t, "delivered", results[0].Status)
+
+		got := dispatchesTo(dispatcher, bystander.ID)
+		require.Len(t, got, 1)
+		convID := got[0].StructuredMessage.ConversationID
+		require.NotEmpty(t, convID)
+
+		conv, err := s.GetConversation(ctx, convID)
+		require.NoError(t, err)
+		require.Equal(t, "direct", conv.Kind)
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		res := listConv(t, srv, bctx, convID, "")
+		require.Equal(t, 1, res.TotalCount)
+		require.Len(t, res.Items, 1)
+		require.Equal(t, messages.TypeMention, res.Items[0].Type)
+		require.Contains(t, res.Items[0].Msg, "please review")
+	})
+
+	t.Run("dm_fallback_deferred_reincarnating_target", func(t *testing.T) {
+		srv, s, project, sender, target, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		bystander.ReincarnationState = store.ReincarnationStateStopping
+		require.NoError(t, s.UpdateAgent(ctx, bystander))
+
+		results := srv.fanOutAgentMentions(ctx, agentMentionFanoutInput{
+			Sender:          sender,
+			SenderIdent:     GetAgentIdentityFromContext(agentCtx(ctx, sender)),
+			Primary:         target,
+			Msg:             "deferred catch-up for @" + bystander.Slug,
+			Type:            messages.TypeInstruction,
+			ParentMessageID: api.NewUUID(),
+		})
+		require.Len(t, results, 1)
+		require.Equal(t, "delivered", results[0].Status)
+		require.Empty(t, dispatchesTo(dispatcher, bystander.ID), "reincarnating target must not be dispatched")
+
+		dmConv, err := messaging.ResolveOrCreateDMConversation(ctx, s, s, srv.messageLog, "agent", sender.ID, "agent", bystander.ID)
+		require.NoError(t, err)
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		res := listConv(t, srv, bctx, dmConv.ConversationID, "")
+		require.Equal(t, 1, res.TotalCount)
+		require.Len(t, res.Items, 1)
+		require.Equal(t, messages.TypeMention, res.Items[0].Type)
+		require.Equal(t, store.MessageDispatchDeferred, res.Items[0].DispatchState)
+		require.Contains(t, res.Items[0].Msg, "deferred catch-up")
+	})
+
+	t.Run("group_fanout_excluded_with_stable_count_and_cursors", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, _ := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		user := &store.User{
+			ID:          api.NewUUID(),
+			Email:       "reader@example.com",
+			DisplayName: "Reader",
+			Role:        "member",
+			Status:      "active",
+		}
+		require.NoError(t, s.CreateUser(ctx, user))
+		grantUserProjectAccess(t, s, user.ID, project.ID)
+
+		groupConv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "native:topic:" + project.ID,
+			ProjectID:   &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+		addConvParticipant(t, s, groupConv.ID, "user", user.ID)
+
+		parentConvRes := &messaging.ConversationResult{
+			ConversationID: groupConv.ID,
+			Surface:        groupConv.Surface,
+			Kind:           groupConv.Kind,
+			ExternalRef:    groupConv.ExternalRef,
+		}
+
+		base := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+		primary1 := &store.Message{
+			ID:             api.NewUUID(),
+			ProjectID:      project.ID,
+			AgentID:        sender.ID,
+			Sender:         "agent:" + sender.Slug,
+			SenderID:       sender.ID,
+			Recipient:      "conv:" + groupConv.ID,
+			RecipientID:    groupConv.ID,
+			Msg:            "group post 1 @" + bystander.Slug,
+			Type:           messages.TypeInstruction,
+			ConversationID: groupConv.ID,
+			CreatedAt:      base,
+		}
+		require.NoError(t, s.CreateMessage(ctx, primary1))
+		res1 := srv.fanOutAgentMentions(ctx, agentMentionFanoutInput{
+			Sender:             sender,
+			SenderIdent:        GetAgentIdentityFromContext(agentCtx(ctx, sender)),
+			Msg:                primary1.Msg,
+			Type:               messages.TypeInstruction,
+			ParentMessageID:    primary1.ID,
+			PrimaryPersisted:   true,
+			ParentConv:         parentConvRes,
+			ParentConvVerified: true,
+		})
+		require.Len(t, res1, 1)
+		require.Equal(t, "delivered", res1[0].Status)
+
+		primary2 := &store.Message{
+			ID:             api.NewUUID(),
+			ProjectID:      project.ID,
+			AgentID:        sender.ID,
+			Sender:         "agent:" + sender.Slug,
+			SenderID:       sender.ID,
+			Recipient:      "conv:" + groupConv.ID,
+			RecipientID:    groupConv.ID,
+			Msg:            "group post 2 @" + bystander.Slug,
+			Type:           messages.TypeInstruction,
+			ConversationID: groupConv.ID,
+			CreatedAt:      base.Add(time.Second),
+		}
+		require.NoError(t, s.CreateMessage(ctx, primary2))
+		res2 := srv.fanOutAgentMentions(ctx, agentMentionFanoutInput{
+			Sender:             sender,
+			SenderIdent:        GetAgentIdentityFromContext(agentCtx(ctx, sender)),
+			Msg:                primary2.Msg,
+			Type:               messages.TypeInstruction,
+			ParentMessageID:    primary2.ID,
+			PrimaryPersisted:   true,
+			ParentConv:         parentConvRes,
+			ParentConvVerified: true,
+		})
+		require.Len(t, res2, 1)
+		require.Equal(t, "delivered", res2[0].Status)
+
+		// Verify raw store has 4 rows (2 primaries + 2 fan-out copies).
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: groupConv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 4, raw.TotalCount)
+
+		// Agent caller sees only the 2 primaries, with stable cursor paging.
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		p1 := listConv(t, srv, bctx, groupConv.ID, "limit=1")
+		require.Equal(t, 2, p1.TotalCount)
+		require.Len(t, p1.Items, 1)
+		require.Equal(t, primary2.ID, p1.Items[0].ID)
+		require.NotEmpty(t, p1.NextCursor)
+
+		p2 := listConv(t, srv, bctx, groupConv.ID, "limit=1&cursor="+p1.NextCursor)
+		require.Equal(t, 2, p2.TotalCount)
+		require.Len(t, p2.Items, 1)
+		require.Equal(t, primary1.ID, p2.Items[0].ID)
+		require.Empty(t, p2.NextCursor)
+
+		// Human caller sees the same 2 primaries.
+		hctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "web"))
+		hres := listConv(t, srv, hctx, groupConv.ID, "")
+		require.Equal(t, 2, hres.TotalCount)
+		require.Len(t, hres.Items, 2)
+		require.Equal(t, []string{primary2.ID, primary1.ID}, []string{hres.Items[0].ID, hres.Items[1].ID})
+	})
+
+	setupWebChatFixtures := func(t *testing.T) (*Server, store.Store, *store.Project, *store.Agent, *store.Agent, *store.Agent, UserIdentity) {
+		t.Helper()
+		srv, s := testServer(t)
+		ctx := context.Background()
+		seedRoleDefinitions(ctx, s)
+		srv.SetDispatcher(&recordingDispatcher{})
+
+		project := &store.Project{ID: api.NewUUID(), Slug: "chat-8303", Name: "chat-8303"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		shell := &store.Agent{
+			ID:            api.NewUUID(),
+			Slug:          "ops-shell",
+			Name:          "ops-shell",
+			ProjectID:     project.ID,
+			Phase:         string(state.PhaseRunning),
+			HarnessConfig: config.ShellHarnessConfigName,
+		}
+		agentA := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "chat-agent-a",
+			Name:      "chat-agent-a",
+			ProjectID: project.ID,
+			Phase:     string(state.PhaseRunning),
+		}
+		agentB := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "chat-agent-b",
+			Name:      "chat-agent-b",
+			ProjectID: project.ID,
+			Phase:     string(state.PhaseRunning),
+		}
+		for _, a := range []*store.Agent{shell, agentA, agentB} {
+			require.NoError(t, s.CreateAgent(ctx, a))
+		}
+
+		userID := api.NewUUID()
+		owner := NewAuthenticatedUser(userID, "owner@test.com", "Owner", "member", "web")
+		require.NoError(t, s.CreateUser(ctx, &store.User{ID: userID, Email: "owner@test.com", DisplayName: "Owner"}))
+		ensureHubMembership(ctx, s, userID)
+		srv.seedProjectCreatorMembership(ctx, project)
+		require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, project.ID, userID))
+		return srv, s, project, shell, agentA, agentB, owner
+	}
+
+	t.Run("shell_primary_group_post_listed_once", func(t *testing.T) {
+		srv, s, project, shell, agentA, agentB, owner := setupWebChatFixtures(t)
+		ctx := context.Background()
+		octx := contextWithIdentity(ctx, owner)
+		base := time.Date(2026, 6, 15, 13, 0, 0, 0, time.UTC)
+
+		// Single non-shell agent after shell primary: [shell, agentA]
+		rr1 := httptest.NewRecorder()
+		msgID1 := writeChatSendOutcome(rr1)(srv.sendAgentRouted(octx, "topic:"+project.ID, project.ID, owner,
+			"hello @ops-shell @chat-agent-a", "owner@test.com", []*store.Agent{shell, agentA}, nil, nil, nil, base, "", nil, chatSendOptions{}))
+		require.NotEmpty(t, msgID1, "send1 failed: %d %s", rr1.Code, rr1.Body.String())
+
+		// Multiple non-shell agents after shell primary: [shell, agentA, agentB]
+		rr2 := httptest.NewRecorder()
+		msgID2 := writeChatSendOutcome(rr2)(srv.sendAgentRouted(octx, "topic:"+project.ID, project.ID, owner,
+			"hello @ops-shell @chat-agent-a @chat-agent-b", "owner@test.com", []*store.Agent{shell, agentA, agentB}, nil, nil, nil, base.Add(time.Second), "", nil, chatSendOptions{}))
+		require.NotEmpty(t, msgID2, "send2 failed: %d %s", rr2.Code, rr2.Body.String())
+
+		row1, err := s.GetMessage(ctx, msgID1)
+		require.NoError(t, err)
+		require.Equal(t, messages.TypeMention, row1.Type)
+		require.False(t, row1.FanoutCopy)
+		require.NotEmpty(t, row1.ConversationID)
+
+		// Raw store has 3 rows: promoted primary1 + promoted primary2 + fan-out copy for agentB.
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: row1.ConversationID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 3, raw.TotalCount)
+
+		// Human caller sees each post exactly once (2 items, not 0 and not 3).
+		hres := listConv(t, srv, octx, row1.ConversationID, "")
+		require.Equal(t, 2, hres.TotalCount)
+		require.Len(t, hres.Items, 2)
+		require.Equal(t, []string{msgID2, msgID1}, []string{hres.Items[0].ID, hres.Items[1].ID})
+
+		// Agent caller sees the same 2 posts.
+		actx := projectReaderAgentContext(t, s, agentA.ID, project.ID)
+		ares := listConv(t, srv, actx, row1.ConversationID, "")
+		require.Equal(t, 2, ares.TotalCount)
+		require.Len(t, ares.Items, 2)
+		require.Equal(t, []string{msgID2, msgID1}, []string{ares.Items[0].ID, ares.Items[1].ID})
+	})
+
+	t.Run("web_user_agent_dm_with_other_agent_mention_listed_once", func(t *testing.T) {
+		srv, s, project, _, agentA, agentB, owner := setupWebChatFixtures(t)
+		ctx := context.Background()
+		octx := contextWithIdentity(ctx, owner)
+		dmKey, err := messages.DMConversationKey("user", owner.ID(), "agent", agentA.ID)
+		require.NoError(t, err)
+
+		rr := httptest.NewRecorder()
+		msgID := writeChatSendOutcome(rr)(srv.sendAgentRouted(octx, dmKey, project.ID, owner,
+			"hey @chat-agent-a looping in @chat-agent-b", "owner@test.com", []*store.Agent{agentA, agentB}, nil, nil, nil, time.Now(), "", nil, chatSendOptions{}))
+		require.NotEmpty(t, msgID, "send failed: %d %s", rr.Code, rr.Body.String())
+
+		primary, err := s.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		require.NotEmpty(t, primary.ConversationID)
+		require.False(t, primary.FanoutCopy)
+
+		// Raw store has 2 rows in the DM conversation (primary + agentB mention copy).
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: primary.ConversationID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 2, raw.TotalCount)
+
+		// Human caller sees the message once.
+		hres := listConv(t, srv, octx, primary.ConversationID, "")
+		require.Equal(t, 1, hres.TotalCount)
+		require.Len(t, hres.Items, 1)
+		require.Equal(t, msgID, hres.Items[0].ID)
+
+		// Primary agent caller sees the message once.
+		actx := projectReaderAgentContext(t, s, agentA.ID, project.ID)
+		ares := listConv(t, srv, actx, primary.ConversationID, "")
+		require.Equal(t, 1, ares.TotalCount)
+		require.Len(t, ares.Items, 1)
+		require.Equal(t, msgID, ares.Items[0].ID)
+	})
+
+	t.Run("group_fanout_unpersisted_primary_stays_visible", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, _ := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		groupConv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "native:topic:unpersisted-" + project.ID,
+			ProjectID:   &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		parentConvRes := &messaging.ConversationResult{
+			ConversationID: groupConv.ID,
+			Surface:        groupConv.Surface,
+			Kind:           groupConv.Kind,
+			ExternalRef:    groupConv.ExternalRef,
+		}
+
+		// Primary was NOT persisted (PrimaryPersisted=false): the mention copy
+		// must fail open (FanoutCopy=false) so it stays visible.
+		res := srv.fanOutAgentMentions(ctx, agentMentionFanoutInput{
+			Sender:             sender,
+			SenderIdent:        GetAgentIdentityFromContext(agentCtx(ctx, sender)),
+			Msg:                "unpersisted primary @" + bystander.Slug,
+			Type:               messages.TypeInstruction,
+			ParentMessageID:    api.NewUUID(),
+			PrimaryPersisted:   false,
+			ParentConv:         parentConvRes,
+			ParentConvVerified: true,
+		})
+		require.Len(t, res, 1)
+		require.Equal(t, "delivered", res[0].Status)
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		got := listConv(t, srv, bctx, groupConv.ID, "")
+		require.Equal(t, 1, got.TotalCount)
+		require.Len(t, got.Items, 1)
+		require.False(t, got.Items[0].FanoutCopy)
+		require.Equal(t, messages.TypeMention, got.Items[0].Type)
+	})
+
+	t.Run("outbound_broker_group_mention_and_default_wake_listed_once", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+		wireWebBrokerForMentionTests(t, srv, s, project.ID, dispatcher)
+
+		groupConv := &store.Conversation{
+			ID:             api.NewUUID(),
+			Surface:        "native",
+			Kind:           "group",
+			ExternalRef:    "",
+			ProjectID:      &project.ID,
+			DefaultAgentID: &bystander.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		postOutbound := func(bodyText string) {
+			t.Helper()
+			payload, err := json.Marshal(OutboundMessageRequest{
+				ConversationRef: "conv:" + groupConv.ID,
+				Msg:             bodyText,
+				Type:            messages.TypeInstruction,
+			})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+sender.ID+"/outbound-message", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(agentCtx(ctx, sender))
+			rr := httptest.NewRecorder()
+			srv.handleAgentOutboundMessage(rr, req, sender.ID)
+			require.Equal(t, http.StatusOK, rr.Code, "outbound failed: %s", rr.Body.String())
+		}
+
+		// Post 1: explicit @mention on deliveryUserBroker (persisted synchronously
+		// via storeOutboundBeforeBroker before copy fan-out).
+		postOutbound("hello group @" + bystander.Slug)
+
+		// Post 2: no @mention, triggers wakeGroupDefaultAgent.
+		postOutbound("group status update for default agent")
+
+		// Raw store has 4 rows: 2 primaries + 1 mention copy + 1 default-agent copy.
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: groupConv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 4, raw.TotalCount)
+
+		// Listing sees only the 2 primaries.
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		got := listConv(t, srv, bctx, groupConv.ID, "")
+		require.Equal(t, 2, got.TotalCount)
+		require.Len(t, got.Items, 2)
+		for _, item := range got.Items {
+			require.False(t, item.FanoutCopy)
+		}
+	})
+
+	t.Run("outbound_broker_primary_persist_failure_writes_no_orphan_copy", func(t *testing.T) {
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnCreateMessage: func(_ context.Context, _ *store.Message) error {
+					return errors.New("injected primary write failure")
+				},
+			}
+		})
+		ctx := context.Background()
+		seedRoleDefinitions(ctx, s)
+		dispatcher := &recordingDispatcher{}
+		srv.SetDispatcher(dispatcher)
+
+		project := &store.Project{ID: api.NewUUID(), Slug: "outbound-fail-8303", Name: "outbound-fail-8303"}
+		require.NoError(t, s.CreateProject(ctx, project))
+		sender := &store.Agent{ID: api.NewUUID(), Slug: "out-sender", Name: "out-sender", ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1}
+		bystander := &store.Agent{ID: api.NewUUID(), Slug: "out-bystander", Name: "out-bystander", ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1}
+		require.NoError(t, s.CreateAgent(ctx, sender))
+		require.NoError(t, s.CreateAgent(ctx, bystander))
+		wireWebBrokerForMentionTests(t, srv, s, project.ID, dispatcher)
+
+		groupConv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "",
+			ProjectID:   &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		fault.Arm()
+		payload, err := json.Marshal(OutboundMessageRequest{
+			ConversationRef: "conv:" + groupConv.ID,
+			Msg:             "should fail @" + bystander.Slug,
+			Type:            messages.TypeInstruction,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+sender.ID+"/outbound-message", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(agentCtx(ctx, sender))
+		rr := httptest.NewRecorder()
+		srv.handleAgentOutboundMessage(rr, req, sender.ID)
+		require.Equal(t, http.StatusInternalServerError, rr.Code)
+		require.Contains(t, rr.Body.String(), "Failed to persist message")
+
+		// Neither primary nor orphaned fan-out copy should exist.
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: groupConv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 0, raw.TotalCount)
+	})
+
+	t.Run("web_send_agent_routed_empty_key_separate_dm_visible", func(t *testing.T) {
+		srv, s, project, _, agentA, agentB, owner := setupWebChatFixtures(t)
+		ctx := context.Background()
+		octx := contextWithIdentity(ctx, owner)
+
+		// With key == "", sendAgentRouted resolves separate user<->agent DM
+		// conversations for the primary (agentA) and the mention (agentB).
+		// The mention copy lands in a different conversation from the primary,
+		// so FanoutCopy must remain false and the copy must stay listed.
+		rr := httptest.NewRecorder()
+		msgID := writeChatSendOutcome(rr)(srv.sendAgentRouted(octx, "", project.ID, owner,
+			"direct ping @chat-agent-a and @chat-agent-b", "owner@test.com", []*store.Agent{agentA, agentB}, nil, nil, nil, time.Now(), "", nil, chatSendOptions{}))
+		require.NotEmpty(t, msgID, "send failed: %d %s", rr.Code, rr.Body.String())
+
+		primary, err := s.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		require.NotEmpty(t, primary.ConversationID)
+
+		dmB, err := messaging.ResolveOrCreateDMConversation(ctx, s, s, srv.messageLog, "user", owner.ID(), "agent", agentB.ID)
+		require.NoError(t, err)
+		require.NotEqual(t, primary.ConversationID, dmB.ConversationID)
+
+		bctx := projectReaderAgentContext(t, s, agentB.ID, project.ID)
+		bres := listConv(t, srv, bctx, dmB.ConversationID, "")
+		require.Equal(t, 1, bres.TotalCount)
+		require.Len(t, bres.Items, 1)
+		require.Equal(t, messages.TypeMention, bres.Items[0].Type)
+		require.False(t, bres.Items[0].FanoutCopy)
+	})
+
+	t.Run("broker_inbound_legacy_mention_without_primary_visible", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		seedRoleDefinitions(ctx, s)
+
+		user := &store.User{ID: api.NewUUID(), Email: "legacy-in@example.com", DisplayName: "Legacy", Role: store.UserRoleMember, Status: "active", Created: time.Now()}
+		require.NoError(t, s.CreateUser(ctx, user))
+		ensureHubMembership(ctx, s, user.ID)
+		project := &store.Project{ID: api.NewUUID(), Slug: "legacy-in-8303", Name: "legacy-in-8303", OwnerID: user.ID, CreatedBy: user.ID, Created: time.Now(), Updated: time.Now()}
+		require.NoError(t, s.CreateProject(ctx, project))
+		srv.seedProjectCreatorMembership(ctx, project)
+		require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, project.ID, user.ID))
+
+		mk := func(slug string) *store.Agent {
+			a := &store.Agent{ID: api.NewUUID(), Slug: slug, Name: slug, ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1, Created: time.Now(), Updated: time.Now()}
+			require.NoError(t, s.CreateAgent(ctx, a))
+			return a
+		}
+		primary := mk("legacy-primary")
+		mentioned := mk("legacy-mentioned")
+
+		disp := &def135Dispatcher{}
+		srv.SetDispatcher(disp)
+
+		postLegacy := func(surface, extRef string, agent *store.Agent, typ string) int {
+			var msg *messages.StructuredMessage
+			if typ == messages.TypeMention {
+				msg = messages.NewMention("user:"+user.Email, "agent:"+agent.Slug, "hello @legacy-mentioned see this", "agent:"+primary.Slug)
+			} else {
+				msg = &messages.StructuredMessage{Version: messages.Version, Sender: "user:" + user.Email, Recipient: "agent:" + agent.Slug, Msg: "hello @legacy-mentioned see this", Type: typ}
+			}
+			msg.Timestamp = time.Now().UTC().Format(time.RFC3339)
+			msg.Channel = surface
+			payload := inboundMessageRequest{
+				Topic:       "scion.project." + project.ID + ".agent." + agent.Slug + ".messages",
+				Surface:     surface,
+				ExternalRef: extRef,
+				LegacyRef:   extRef,
+				Message:     msg,
+			}
+			body, err := json.Marshal(payload)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, surface)))
+			rec := httptest.NewRecorder()
+			srv.mux.ServeHTTP(rec, req)
+			return rec.Code
+		}
+
+		// Case (a): Discord primary dispatch fails (502), mention succeeds (200).
+		disp.returnErr = errors.New("runtime unreachable")
+		require.NotEqual(t, http.StatusOK, postLegacy("discord", "123456789012345678", primary, messages.TypeInstruction))
+		disp.returnErr = nil
+		require.Equal(t, http.StatusOK, postLegacy("discord", "123456789012345678", mentioned, messages.TypeMention))
+
+		// Case (b): Telegram forum topic with no default agent (body-mention-only).
+		require.Equal(t, http.StatusOK, postLegacy("telegram", "tg-chat:999:topic:42", mentioned, messages.TypeMention))
+
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: project.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, raw.Items, 2)
+
+		uctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "cli"))
+		for _, row := range raw.Items {
+			require.False(t, row.FanoutCopy, "legacy /broker/inbound must fail open (surface=%s)", row.Channel)
+			res := listConv(t, srv, uctx, row.ConversationID, "")
+			require.Equal(t, 1, res.TotalCount)
+			require.Len(t, res.Items, 1)
+			require.Equal(t, row.ID, res.Items[0].ID)
+		}
+	})
+
+	t.Run("broker_inbound_routed_group_secondary_excluded_stable_count", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		seedRoleDefinitions(ctx, s)
+		srv.SetDispatcher(&recordingDispatcher{})
+
+		user := &store.User{ID: api.NewUUID(), Email: "routed-grp@example.com", DisplayName: "RoutedGrp", Role: store.UserRoleMember, Status: "active", Created: time.Now()}
+		require.NoError(t, s.CreateUser(ctx, user))
+		ensureHubMembership(ctx, s, user.ID)
+		project := &store.Project{ID: api.NewUUID(), Slug: "routed-grp-8303", Name: "routed-grp-8303", OwnerID: user.ID, CreatedBy: user.ID, Created: time.Now(), Updated: time.Now()}
+		require.NoError(t, s.CreateProject(ctx, project))
+		srv.seedProjectCreatorMembership(ctx, project)
+		require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, project.ID, user.ID))
+
+		primary := &store.Agent{ID: api.NewUUID(), Slug: "routed-primary", Name: "routed-primary", ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1}
+		secondary := &store.Agent{ID: api.NewUUID(), Slug: "routed-secondary", Name: "routed-secondary", ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1}
+		require.NoError(t, s.CreateAgent(ctx, primary))
+		require.NoError(t, s.CreateAgent(ctx, secondary))
+
+		payload, err := json.Marshal(routedInboundRequest{
+			ProjectID:    project.ID,
+			DefaultAgent: primary.Slug,
+			Surface:      "discord",
+			ExternalRef:  "223456789012345678",
+			LegacyRef:    "223456789012345678",
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "discord",
+				Sender:    "user:" + user.Email,
+				SenderID:  user.ID,
+				Msg:       "check this @routed-secondary",
+				Type:      messages.TypeInstruction,
+			},
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "discord")))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+		var routedResp routedInboundResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &routedResp))
+		require.True(t, routedResp.Delivered)
+		require.Len(t, routedResp.Results, 2)
+
+		primaryRow, err := s.GetMessage(ctx, routedResp.Results[0].MessageID)
+		require.NoError(t, err)
+		secondaryRow, err := s.GetMessage(ctx, routedResp.Results[1].MessageID)
+		require.NoError(t, err)
+		require.Equal(t, primaryRow.ConversationID, secondaryRow.ConversationID)
+		require.False(t, primaryRow.FanoutCopy)
+		require.True(t, secondaryRow.FanoutCopy)
+
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: primaryRow.ConversationID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 2, raw.TotalCount)
+
+		uctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "cli"))
+		got := listConv(t, srv, uctx, primaryRow.ConversationID, "")
+		require.Equal(t, 1, got.TotalCount)
+		require.Len(t, got.Items, 1)
+		require.Equal(t, primaryRow.ID, got.Items[0].ID)
+	})
+
+	t.Run("broker_inbound_routed_phase5_dm_secondary_visible", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		seedRoleDefinitions(ctx, s)
+		srv.SetDispatcher(&recordingDispatcher{})
+
+		user := &store.User{ID: api.NewUUID(), Email: "routed-dm@example.com", DisplayName: "RoutedDM", Role: store.UserRoleMember, Status: "active", Created: time.Now()}
+		require.NoError(t, s.CreateUser(ctx, user))
+		ensureHubMembership(ctx, s, user.ID)
+		project := &store.Project{ID: api.NewUUID(), Slug: "routed-dm-8303", Name: "routed-dm-8303", OwnerID: user.ID, CreatedBy: user.ID, Created: time.Now(), Updated: time.Now()}
+		require.NoError(t, s.CreateProject(ctx, project))
+		srv.seedProjectCreatorMembership(ctx, project)
+		require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, project.ID, user.ID))
+
+		primary := &store.Agent{ID: api.NewUUID(), Slug: "dm-primary", Name: "dm-primary", ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1}
+		secondary := &store.Agent{ID: api.NewUUID(), Slug: "dm-secondary", Name: "dm-secondary", ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1}
+		require.NoError(t, s.CreateAgent(ctx, primary))
+		require.NoError(t, s.CreateAgent(ctx, secondary))
+
+		// Surface set with empty ExternalRef -> Phase-5 DM resolution puts
+		// primary and secondary in distinct user<->agent DM conversations.
+		payload, err := json.Marshal(routedInboundRequest{
+			ProjectID:    project.ID,
+			DefaultAgent: primary.Slug,
+			Surface:      "slack",
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + user.Email,
+				SenderID:  user.ID,
+				Msg:       "ping @dm-secondary",
+				Type:      messages.TypeInstruction,
+			},
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "slack")))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+		var routedResp routedInboundResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &routedResp))
+		require.True(t, routedResp.Delivered)
+		require.Len(t, routedResp.Results, 2)
+
+		primaryRow, err := s.GetMessage(ctx, routedResp.Results[0].MessageID)
+		require.NoError(t, err)
+		secondaryRow, err := s.GetMessage(ctx, routedResp.Results[1].MessageID)
+		require.NoError(t, err)
+		require.NotEqual(t, primaryRow.ConversationID, secondaryRow.ConversationID)
+		require.False(t, secondaryRow.FanoutCopy)
+
+		uctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "cli"))
+		got := listConv(t, srv, uctx, secondaryRow.ConversationID, "")
+		require.Equal(t, 1, got.TotalCount)
+		require.Len(t, got.Items, 1)
+		require.Equal(t, secondaryRow.ID, got.Items[0].ID)
+	})
+
+	t.Run("broker_inbound_routed_primary_persist_failure_secondary_visible", func(t *testing.T) {
+		var createCalls atomic.Int32
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnCreateMessage: func(ctx context.Context, msg *store.Message) error {
+					// Fail only the primary's CreateMessage (first call); let
+					// the secondary's CreateMessage succeed.
+					if createCalls.Add(1) == 1 {
+						return errors.New("injected primary persist failure")
+					}
+					return inner.CreateMessage(ctx, msg)
+				},
+			}
+		})
+		ctx := context.Background()
+		seedRoleDefinitions(ctx, s)
+		srv.SetDispatcher(&recordingDispatcher{})
+
+		user := &store.User{ID: api.NewUUID(), Email: "routed-fail@example.com", DisplayName: "RoutedFail", Role: store.UserRoleMember, Status: "active", Created: time.Now()}
+		require.NoError(t, s.CreateUser(ctx, user))
+		ensureHubMembership(ctx, s, user.ID)
+		project := &store.Project{ID: api.NewUUID(), Slug: "routed-fail-8303", Name: "routed-fail-8303", OwnerID: user.ID, CreatedBy: user.ID, Created: time.Now(), Updated: time.Now()}
+		require.NoError(t, s.CreateProject(ctx, project))
+		srv.seedProjectCreatorMembership(ctx, project)
+		require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, project.ID, user.ID))
+
+		primary := &store.Agent{ID: api.NewUUID(), Slug: "rf-primary", Name: "rf-primary", ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1}
+		secondary := &store.Agent{ID: api.NewUUID(), Slug: "rf-secondary", Name: "rf-secondary", ProjectID: project.ID, Phase: string(state.PhaseRunning), MessageMode: store.MessageModeProject, StateVersion: 1}
+		require.NoError(t, s.CreateAgent(ctx, primary))
+		require.NoError(t, s.CreateAgent(ctx, secondary))
+
+		fault.Arm()
+		payload, err := json.Marshal(routedInboundRequest{
+			ProjectID:    project.ID,
+			DefaultAgent: primary.Slug,
+			Surface:      "discord",
+			ExternalRef:  "323456789012345678",
+			LegacyRef:    "323456789012345678",
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "discord",
+				Sender:    "user:" + user.Email,
+				SenderID:  user.ID,
+				Msg:       "persist warn @rf-secondary",
+				Type:      messages.TypeInstruction,
+			},
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "discord")))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+		var routedResp routedInboundResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &routedResp))
+		require.True(t, routedResp.Delivered)
+		require.Len(t, routedResp.Results, 2)
+		require.NotEmpty(t, routedResp.Results[0].PersistenceWarning, "primary should have PersistenceWarning")
+		require.Empty(t, routedResp.Results[1].PersistenceWarning, "secondary should persist")
+
+		secondaryRow, err := s.GetMessage(ctx, routedResp.Results[1].MessageID)
+		require.NoError(t, err)
+		require.False(t, secondaryRow.FanoutCopy, "secondary must fail open when primary persist failed")
+
+		uctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "cli"))
+		got := listConv(t, srv, uctx, secondaryRow.ConversationID, "")
+		require.Equal(t, 1, got.TotalCount)
+		require.Len(t, got.Items, 1)
+		require.Equal(t, secondaryRow.ID, got.Items[0].ID)
+	})
+
+	t.Run("persisted_primary_dm_fallback_copy_visible", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		groupConv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "native:topic:r3a-" + project.ID,
+			ProjectID:   &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+
+		primary := &store.Message{
+			ID:             api.NewUUID(),
+			ProjectID:      project.ID,
+			AgentID:        sender.ID,
+			Sender:         "agent:" + sender.Slug,
+			SenderID:       sender.ID,
+			Recipient:      "conv:" + groupConv.ID,
+			RecipientID:    groupConv.ID,
+			Msg:            "persisted primary dm fallback @" + bystander.Slug,
+			Type:           messages.TypeInstruction,
+			ConversationID: groupConv.ID,
+			CreatedAt:      time.Now(),
+		}
+		require.NoError(t, s.CreateMessage(ctx, primary))
+
+		// Primary IS persisted in a group conversation (PrimaryPersisted=true),
+		// but the parent group is not eligible for an in-group copy
+		// (ParentConvVerified=false; in production also a cross-project group or
+		// a failed groupConversationBelongsToProject lookup, which fails closed
+		// to a DM). The copy lands in the sender<->bystander DM where it is the
+		// only row, so registerAfter is false and it must stay listed.
+		res := srv.fanOutAgentMentions(ctx, agentMentionFanoutInput{
+			Sender:           sender,
+			SenderIdent:      GetAgentIdentityFromContext(agentCtx(ctx, sender)),
+			Msg:              primary.Msg,
+			Type:             messages.TypeInstruction,
+			ParentMessageID:  primary.ID,
+			PrimaryPersisted: true,
+			ParentConv: &messaging.ConversationResult{
+				ConversationID: groupConv.ID,
+				Surface:        groupConv.Surface,
+				Kind:           groupConv.Kind,
+				ExternalRef:    groupConv.ExternalRef,
+			},
+			ParentConvVerified: false,
+		})
+		require.Len(t, res, 1)
+		require.Equal(t, "delivered", res[0].Status)
+
+		got := dispatchesTo(dispatcher, bystander.ID)
+		require.Len(t, got, 1)
+		convID := got[0].StructuredMessage.ConversationID
+		require.NotEqual(t, groupConv.ID, convID)
+
+		conv, err := s.GetConversation(ctx, convID)
+		require.NoError(t, err)
+		require.Equal(t, "direct", conv.Kind)
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		lr := listConv(t, srv, bctx, convID, "")
+		require.Len(t, lr.Items, 1, "the DM copy is the only row in %s; it must be listed (total=%d)", convID, lr.TotalCount)
+		require.Equal(t, 1, lr.TotalCount)
+	})
+
+	t.Run("agent_group_post_mention_listed_once", func(t *testing.T) {
+		srv, s, project, sender, target, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		groupConv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "native:topic:r3b-" + project.ID,
+			ProjectID:   &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", target.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		sm := &messages.StructuredMessage{
+			Version:        messages.Version,
+			Timestamp:      time.Now().UTC().Format(time.RFC3339),
+			Type:           messages.TypeInstruction,
+			Sender:         "agent:" + sender.Slug,
+			SenderID:       sender.ID,
+			Recipient:      "agent:" + target.Slug,
+			RecipientID:    target.ID,
+			Msg:            "agent group post @" + bystander.Slug,
+			ConversationID: groupConv.ID,
+		}
+		body, err := json.Marshal(MessageRequest{StructuredMessage: sm})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(agentCtx(req.Context(), sender))
+		rr := httptest.NewRecorder()
+		srv.handleAgentMessage(rr, req, target.ID)
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+
+		require.Len(t, dispatchesTo(dispatcher, bystander.ID), 1)
+
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: groupConv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 2, raw.TotalCount, "primary + copy in the group")
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		res := listConv(t, srv, bctx, groupConv.ID, "")
+		require.Equal(t, 1, res.TotalCount)
+		require.Len(t, res.Items, 1)
+		require.NotEqual(t, messages.TypeMention, res.Items[0].Type)
+	})
+
+	t.Run("outbound_direct_group_mention_listed_once", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		if old := srv.GetMessageBrokerProxy(); old != nil {
+			old.Stop()
+			srv.SetMessageBrokerProxy(nil)
+		}
+
+		groupConv := &store.Conversation{
+			ID:        api.NewUUID(),
+			Surface:   "native",
+			Kind:      "group",
+			ProjectID: &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		payload, err := json.Marshal(OutboundMessageRequest{
+			ConversationRef: "conv:" + groupConv.ID,
+			Msg:             "outbound direct hello @" + bystander.Slug,
+			Type:            messages.TypeInstruction,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+sender.ID+"/outbound-message", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(agentCtx(ctx, sender))
+		rr := httptest.NewRecorder()
+		srv.handleAgentOutboundMessage(rr, req, sender.ID)
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+
+		require.Len(t, dispatchesTo(dispatcher, bystander.ID), 1)
+
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: groupConv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 2, raw.TotalCount)
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		res := listConv(t, srv, bctx, groupConv.ID, "")
+		require.Equal(t, 1, res.TotalCount)
+		require.Len(t, res.Items, 1)
+	})
 }
 
 func TestCreateConversation_HappyPath(t *testing.T) {

@@ -1837,13 +1837,27 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// record to the message log ("user message delivered via broker").
 	recordLogged := false
 	persistedMessageID := storeMsg.ID
+	// primaryPersisted is true only when this handler synchronously persisted
+	// storeMsg into result.ConvResult.ConversationID; fan-out copies use it to
+	// decide whether they may stamp FanoutCopy=true (ptone/scion#8303).
+	primaryPersisted := false
+	primaryInParentConv := func() bool {
+		return storeMsg.ConversationID != "" && result.ConvResult != nil && storeMsg.ConversationID == result.ConvResult.ConversationID
+	}
 
 	// Dispatch based on delivery path.
 	switch result.DeliveryPath {
 	case deliveryUserBroker:
 		// Broker path: PublishUserMessage handles persistence and SSE.
 		if bp := s.GetMessageBrokerProxy(); bp != nil {
-			if len(artifactAttachments) > 0 || decisionSend != nil || secretRequestSend != nil || commandRequestSend != nil {
+			// Group posts with same-conversation copy fan-out (verified group
+			// @mentions or default-agent wake) persist synchronously before
+			// broker publish so the primary row is proven persisted before
+			// copies stamp FanoutCopy=true (ptone/scion#8303).
+			hasGroupCopyFanout := (result.ConvResult != nil && result.ConvResult.Kind == "group" && result.Asserted &&
+				resolvedMentions != nil && len(resolvedMentions.AuthorizedOrdered) > 0) ||
+				(isGroupPost && resolvedDefaultWake != nil && resolvedDefaultWake.Target != nil && resolvedDefaultWake.Target.Agent != nil)
+			if len(artifactAttachments) > 0 || decisionSend != nil || secretRequestSend != nil || commandRequestSend != nil || hasGroupCopyFanout {
 				// A decision prompt is stored with its decisions by this
 				// handler, so it takes the same stored-first path.
 				// Decision D2 (ptone/scion#4596): a message that carries
@@ -1855,6 +1869,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 				if !stored {
 					return
 				}
+				primaryPersisted = primaryInParentConv()
 				recordLogged = logged
 				break
 			}
@@ -1929,6 +1944,8 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 					s.messageLog.Error("Failed to persist outbound message after broker publish",
 						"agent_id", agent.ID, "recipient_id", result.RecipientID,
 						"project_id", agent.ProjectID, "error", err)
+				} else {
+					primaryPersisted = primaryInParentConv()
 				}
 			}
 			s.messageLog.Info("Outbound message dispatched through broker",
@@ -1948,6 +1965,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 				"Failed to persist message", nil)
 			return
 		}
+		primaryPersisted = primaryInParentConv()
 		cr := s.currentChannelRegistry()
 		delete(structuredMsg.Metadata, attachmentsMetadataKey) // strip internal transport key
 		if cr != nil && cr.Len() > 0 {
@@ -1981,6 +1999,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			ParentConv:              result.ConvResult,
 			ParentConvVerified:      result.Asserted,
 			ParentMessageID:         storeMsg.ID,
+			PrimaryPersisted:        primaryPersisted,
 			ParentAttachments:       boundAttachments,
 			ParentInlineAttachments: req.Attachments,
 			Channel:                 result.Channel,
@@ -2007,6 +2026,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			AddressedToHuman:        s.isGroupPostAddressedToHuman(ctx, &req, result, humanMembers),
 			HumanMembers:            humanMembers,
 			ParentMessageID:         storeMsg.ID,
+			PrimaryPersisted:        primaryPersisted,
 			ParentAttachments:       boundAttachments,
 			ParentInlineAttachments: req.Attachments,
 			Channel:                 result.Channel,
@@ -3690,6 +3710,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				ParentConv:              groupConv,
 				ParentConvVerified:      groupConvIsExistingReference,
 				ParentMessageID:         dmResult.MessageID,
+				PrimaryPersisted:        groupConv != nil && storeMsg.ConversationID != "" && storeMsg.ConversationID == groupConv.ConversationID && dmResult.MessageID != "",
 				ParentAttachments:       dmResult.BoundAttachments,
 				ParentInlineAttachments: structuredMsg.Attachments,
 				Channel:                 structuredMsg.Channel,
