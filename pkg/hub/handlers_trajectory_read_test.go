@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -759,4 +760,59 @@ func TestRequireUserTrajectoryReadAuth_CredentialKinds(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTrajectoryRead_ExcludesUnrecoverableSegments(t *testing.T) {
+	srv, s, stor, projA, agentA, tokA := setupTrajectorySegmentFixture(t)
+	ctx := context.Background()
+
+	goodID, _, _ := commitSampleTrajectorySegment(t, srv, agentA.ID, tokA,
+		".claude/projects/-workspace/good.jsonl", 0, 0, []byte(`{"good":true}`+"\n"))
+	badID, _, _ := commitSampleTrajectorySegment(t, srv, agentA.ID, tokA,
+		".claude/projects/-workspace/bad.jsonl", 0, 0, []byte(`{"bad":true}`+"\n"))
+
+	// Delete both the raw object and manifest for badID, reset its state to ""
+	// via a fresh committed row (or mark unrecoverable via sweeper after deleting object).
+	badSeg, err := s.GetTrajectorySegment(ctx, badID)
+	require.NoError(t, err)
+	require.NoError(t, stor.Delete(ctx, badSeg.ObjectPath))
+	require.NoError(t, stor.Delete(ctx, badSeg.ManifestPath))
+
+	// Simulate committed row with manifest_state="" and missing object, then run sweeper.
+	dbProvider, ok := s.(interface{ DB() *sql.DB })
+	require.True(t, ok, "test store must expose DB()")
+	_, err = dbProvider.DB().ExecContext(ctx, `UPDATE trajectory_segments SET manifest_state = '' WHERE id = ?`, badID)
+	require.NoError(t, err)
+
+	futureNow := time.Now().UTC().Add(30 * time.Minute)
+	srv.trajectoryClock = func() time.Time { return futureNow }
+	stats := srv.trajectoryManifestRepairSweeper().RunTick(ctx)
+	assert.Equal(t, 1, stats.Unrecoverable)
+
+	updatedBad, err := s.GetTrajectorySegment(ctx, badID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TrajectoryManifestStateUnrecoverable, updatedBad.ManifestState)
+
+	adminA := createTrajectoryTestUserWithRole(t, s, "unrec-read-admin@example.com", store.ProjectRoleAdmin, store.RoleScopeProject, projA.ID)
+	adminTok := trajectoryUserSessionToken(t, srv, adminA)
+
+	// 1. Segment list excludes the unrecoverable segment.
+	listRec := doTrajectoryUserGet(t, srv, telemetrycontract.TrajectorySegmentsListAgentPath(agentA.ID), adminTok)
+	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+	var listResp telemetrycontract.TrajectorySegmentsListResponse
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Segments, 1)
+	assert.Equal(t, goodID, listResp.Segments[0].SegmentID)
+
+	// 2. Run aggregates exclude the unrecoverable segment.
+	runsRec := doTrajectoryUserGet(t, srv, telemetrycontract.TrajectoryRunsListAgentPath(agentA.ID), adminTok)
+	require.Equal(t, http.StatusOK, runsRec.Code, runsRec.Body.String())
+	var runsResp telemetrycontract.TrajectoryRunsListResponse
+	require.NoError(t, json.Unmarshal(runsRec.Body.Bytes(), &runsResp))
+	require.Len(t, runsResp.Runs, 1)
+	assert.Equal(t, int64(1), runsResp.Runs[0].SegmentCount)
+
+	// 3. Download handler returns 404 for the unrecoverable segment.
+	dlRec := doTrajectoryUserGet(t, srv, telemetrycontract.TrajectorySegmentDownloadAgentPath(agentA.ID, badID), adminTok)
+	assert.Equal(t, http.StatusNotFound, dlRec.Code, dlRec.Body.String())
 }

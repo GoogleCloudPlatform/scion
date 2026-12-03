@@ -92,6 +92,7 @@ func entTrajectorySegmentToStore(row *ent.TrajectorySegment) *store.TrajectorySe
 		UploadSource:       row.UploadSource,
 		ObjectPath:         row.ObjectPath,
 		ManifestPath:       row.ManifestPath,
+		ManifestState:      row.ManifestState,
 		Status:             row.Status,
 		NormalizeStatus:    row.NormalizeStatus,
 		CreatedAt:          row.CreatedAt.UTC(),
@@ -247,6 +248,7 @@ func (s *TrajectorySegmentStore) prepareTrajectorySegmentLocked(ctx context.Cont
 			trajectorysegment.FieldUploadSource,
 			trajectorysegment.FieldObjectPath,
 			trajectorysegment.FieldManifestPath,
+			trajectorysegment.FieldManifestState,
 			trajectorysegment.FieldStatus,
 			trajectorysegment.FieldNormalizeStatus,
 			trajectorysegment.FieldCreatedAt,
@@ -277,6 +279,7 @@ func (s *TrajectorySegmentStore) prepareTrajectorySegmentLocked(ctx context.Cont
 			uploadSource,
 			seg.ObjectPath,
 			"",
+			store.TrajectoryManifestStateNone,
 			status,
 			normStatus,
 			now,
@@ -313,6 +316,7 @@ func (s *TrajectorySegmentStore) prepareTrajectorySegmentLocked(ctx context.Cont
 		out.CreatedAt = now
 		out.PrepareExpiresAt = expiresAt
 		out.ManifestPath = ""
+		out.ManifestState = store.TrajectoryManifestStateNone
 		out.CommittedAt = nil
 		return &out, nil
 	}
@@ -491,6 +495,7 @@ func (s *TrajectorySegmentStore) CommitTrajectorySegment(ctx context.Context, se
 	n, err := upd.
 		SetStatus(telemetrycontract.TrajectorySegmentStatusCommitted).
 		SetManifestPath(manifestPath).
+		SetManifestState(store.TrajectoryManifestStateUnknown).
 		SetCommittedAt(committedAt).
 		Save(ctx)
 	if err != nil {
@@ -672,6 +677,7 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectorySegments(ctx context.Con
 		Where(
 			trajectorysegment.AgentIDEQ(filter.AgentID),
 			trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusCommitted),
+			trajectorysegment.ManifestStateNEQ(store.TrajectoryManifestStateUnrecoverable),
 		)
 	if filter.ProjectID != "" {
 		q = q.Where(trajectorysegment.ProjectIDEQ(filter.ProjectID))
@@ -739,6 +745,7 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectoryRuns(ctx context.Context
 		Where(entsql.And(
 			entsql.EQ(trajectorysegment.FieldAgentID, agentID),
 			entsql.EQ(trajectorysegment.FieldStatus, telemetrycontract.TrajectorySegmentStatusCommitted),
+			entsql.NEQ(trajectorysegment.FieldManifestState, store.TrajectoryManifestStateUnrecoverable),
 		)).
 		GroupBy(trajectorysegment.FieldRunID).
 		OrderBy(entsql.Asc(trajectorysegment.FieldRunID)).
@@ -787,4 +794,179 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectoryRuns(ctx context.Context
 		out = out[:limit]
 	}
 	return out, hasMore, nil
+}
+
+// ListTrajectorySegmentsForManifestRepair implements store.TrajectorySegmentStore.
+// Returns candidates matching:
+//
+//	(status='committed' AND manifest_state IN ('','none'))
+//	OR (status='pending' AND manifest_state='')
+//
+// ordered by id ASC with keyset pagination (id > afterID).
+func (s *TrajectorySegmentStore) ListTrajectorySegmentsForManifestRepair(ctx context.Context, afterID string, limit int) ([]*store.TrajectorySegment, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	q := s.client.TrajectorySegment.Query().
+		Where(
+			trajectorysegment.Or(
+				trajectorysegment.And(
+					trajectorysegment.ManifestStateIn(
+						store.TrajectoryManifestStateUnknown,
+						store.TrajectoryManifestStateNone,
+					),
+					trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusCommitted),
+				),
+				trajectorysegment.And(
+					trajectorysegment.ManifestStateEQ(store.TrajectoryManifestStateUnknown),
+					trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusPending),
+				),
+			),
+		)
+	if afterID != "" {
+		q = q.Where(trajectorysegment.IDGT(afterID))
+	}
+	rows, err := q.
+		Order(ent.Asc(trajectorysegment.FieldID)).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.TrajectorySegment, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, entTrajectorySegmentToStore(row))
+	}
+	return out, nil
+}
+
+// MarkTrajectorySegmentManifestState implements store.TrajectorySegmentStore.
+func (s *TrajectorySegmentStore) MarkTrajectorySegmentManifestState(ctx context.Context, segmentID, expectedStatus, newState string) (bool, error) {
+	if segmentID == "" {
+		return false, fmt.Errorf("%w: segment_id is required", store.ErrInvalidInput)
+	}
+	upd := s.client.TrajectorySegment.Update().
+		Where(trajectorysegment.IDEQ(segmentID))
+
+	switch expectedStatus {
+	case telemetrycontract.TrajectorySegmentStatusCommitted:
+		switch newState {
+		case store.TrajectoryManifestStateWritten:
+			upd = upd.Where(
+				trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusCommitted),
+				trajectorysegment.ManifestStateNEQ(store.TrajectoryManifestStateUnrecoverable),
+			)
+		case store.TrajectoryManifestStateUnrecoverable:
+			upd = upd.Where(
+				trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusCommitted),
+				trajectorysegment.ManifestStateIn(
+					store.TrajectoryManifestStateUnknown,
+					store.TrajectoryManifestStateNone,
+				),
+			)
+		default:
+			return false, fmt.Errorf("%w: invalid manifest_state %q for committed segment", store.ErrInvalidInput, newState)
+		}
+	case telemetrycontract.TrajectorySegmentStatusPending:
+		switch newState {
+		case store.TrajectoryManifestStateNone, store.TrajectoryManifestStateUnrecoverable:
+			upd = upd.Where(
+				trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusPending),
+				trajectorysegment.ManifestStateEQ(store.TrajectoryManifestStateUnknown),
+			)
+		default:
+			return false, fmt.Errorf("%w: invalid manifest_state %q for pending segment", store.ErrInvalidInput, newState)
+		}
+	default:
+		return false, fmt.Errorf("%w: invalid expected status %q", store.ErrInvalidInput, expectedStatus)
+	}
+
+	n, err := upd.SetManifestState(newState).Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n > 0, nil
+}
+
+// ReconcileTrajectorySegmentToManifest implements store.TrajectorySegmentStore.
+func (s *TrajectorySegmentStore) ReconcileTrajectorySegmentToManifest(
+	ctx context.Context,
+	segmentID string,
+	expect store.TrajectorySegmentCommitExpectation,
+	reconcile store.TrajectorySegmentManifestReconcile,
+) (bool, error) {
+	if segmentID == "" {
+		return false, fmt.Errorf("%w: segment_id is required", store.ErrInvalidInput)
+	}
+	if reconcile.CompressedSize <= 0 || reconcile.RawSHA256 == "" || reconcile.CompressedSHA256 == "" || reconcile.ManifestPath == "" {
+		return false, fmt.Errorf("%w: manifest content fields and manifest_path are required", store.ErrInvalidInput)
+	}
+	committedAt := reconcile.CommittedAt
+	if committedAt.IsZero() {
+		committedAt = time.Now()
+	}
+	committedAt = committedAt.UTC().Truncate(time.Microsecond)
+
+	upd := s.client.TrajectorySegment.Update().
+		Where(
+			trajectorysegment.IDEQ(segmentID),
+			trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusPending),
+			trajectorysegment.ManifestStateEQ(store.TrajectoryManifestStateUnknown),
+			trajectorysegment.ByteEndEQ(expect.ByteEnd),
+			trajectorysegment.RawSha256EQ(expect.RawSHA256),
+			trajectorysegment.CompressedSizeEQ(expect.CompressedSize),
+			trajectorysegment.CompressedSha256EQ(expect.CompressedSHA256),
+			trajectorysegment.IncompleteTailEQ(expect.IncompleteTail),
+			trajectorysegment.SessionIDEQ(expect.SessionID),
+		)
+	if expect.ArtifactSize != nil {
+		upd.Where(trajectorysegment.ArtifactSizeEQ(*expect.ArtifactSize))
+	} else {
+		upd.Where(trajectorysegment.ArtifactSizeIsNil())
+	}
+	if expect.ArtifactSHA256 != "" {
+		upd.Where(trajectorysegment.ArtifactSha256EQ(expect.ArtifactSHA256))
+	} else {
+		upd.Where(trajectorysegment.ArtifactSha256IsNil())
+	}
+	if expect.SnapshotMethod != "" {
+		upd.Where(trajectorysegment.SnapshotMethodEQ(expect.SnapshotMethod))
+	} else {
+		upd.Where(trajectorysegment.SnapshotMethodIsNil())
+	}
+
+	upd = upd.
+		SetByteEnd(reconcile.ByteEnd).
+		SetRawSha256(reconcile.RawSHA256).
+		SetCompressedSize(reconcile.CompressedSize).
+		SetChargedBytes(reconcile.ChargedBytes).
+		SetCompressedSha256(reconcile.CompressedSHA256).
+		SetIncompleteTail(reconcile.IncompleteTail).
+		SetSessionID(reconcile.SessionID).
+		SetStatus(telemetrycontract.TrajectorySegmentStatusCommitted).
+		SetCommittedAt(committedAt).
+		SetManifestPath(reconcile.ManifestPath).
+		SetManifestState(store.TrajectoryManifestStateWritten)
+
+	if reconcile.ArtifactSize != nil {
+		upd.SetArtifactSize(*reconcile.ArtifactSize)
+	} else {
+		upd.ClearArtifactSize()
+	}
+	if reconcile.ArtifactSHA256 != "" {
+		upd.SetArtifactSha256(reconcile.ArtifactSHA256)
+	} else {
+		upd.ClearArtifactSha256()
+	}
+	if reconcile.SnapshotMethod != "" {
+		upd.SetSnapshotMethod(reconcile.SnapshotMethod)
+	} else {
+		upd.ClearSnapshotMethod()
+	}
+
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n > 0, nil
 }

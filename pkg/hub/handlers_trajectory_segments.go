@@ -15,8 +15,6 @@
 package hub
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -38,6 +36,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -66,8 +65,6 @@ const (
 var (
 	errTrajectoryUploadSizeMismatch = errors.New("uploaded size does not match expected compressed_size")
 	errTrajectoryUploadHashMismatch = errors.New("uploaded compressed_sha256 does not match prepared segment")
-	errTrajectoryObjectNotFound     = errors.New("segment object not found")
-	errTrajectoryObjectConflict     = errors.New("segment object content mismatch")
 )
 
 func (s *Server) maxTrajectorySegmentRawBytes() int64 {
@@ -1246,17 +1243,6 @@ func (v *trajectoryVerifyingReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-type trajectoryCountingReader struct {
-	r io.Reader
-	n *int64
-}
-
-func (c *trajectoryCountingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	*c.n += int64(n)
-	return n, err
-}
-
 func storageObjectMatchesHash(ctx context.Context, stor storage.Storage, objectPath string, expectedSize int64, expectedSHA256 string) (bool, error) {
 	rc, _, err := stor.Download(ctx, objectPath)
 	if err != nil {
@@ -1375,8 +1361,8 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := s.verifyStoredTrajectorySegment(ctx, stor, seg); err != nil {
-		if errors.Is(err, errTrajectoryObjectConflict) {
+	if err := trajectoryrepair.VerifyStoredSegment(ctx, stor, seg); err != nil {
+		if errors.Is(err, trajectoryrepair.ErrObjectConflict) {
 			writeError(w, http.StatusConflict, telemetrycontract.TrajectoryErrObjectConflict,
 				err.Error(), nil)
 			return
@@ -1416,9 +1402,9 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if manifestExists {
-		existingCommittedAt, verr := verifyExistingTrajectoryManifest(ctx, stor, manifestPath, seg, attr)
+		existingCommittedAt, verr := trajectoryrepair.VerifyExistingManifest(ctx, stor, manifestPath, seg, attr)
 		if verr != nil {
-			if errors.Is(verr, errTrajectoryObjectConflict) {
+			if errors.Is(verr, trajectoryrepair.ErrObjectConflict) {
 				writeError(w, http.StatusConflict, telemetrycontract.TrajectoryErrObjectConflict,
 					"existing trajectory manifest mismatch: "+verr.Error(), nil)
 				return
@@ -1468,9 +1454,18 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 		if committed.CommittedAt != nil && !committed.CommittedAt.IsZero() {
 			manifestCommittedAt = committed.CommittedAt.UTC().Truncate(time.Microsecond)
 		}
-		if err := uploadTrajectorySegmentManifest(ctx, stor, manifestPath, committed, attr, agent, manifestCommittedAt); err != nil {
+		if err := trajectoryrepair.UploadManifest(ctx, stor, manifestPath, committed, attr, agent, manifestCommittedAt); err != nil {
 			writeTrajectoryManifestError(ctx, w, id, committed.ID, err)
 			return
+		}
+	}
+
+	if committed.ManifestState != store.TrajectoryManifestStateWritten {
+		if _, merr := s.store.MarkTrajectorySegmentManifestState(
+			ctx, committed.ID, telemetrycontract.TrajectorySegmentStatusCommitted, store.TrajectoryManifestStateWritten,
+		); merr != nil {
+			slog.WarnContext(ctx, "trajectory segment commit: failed to mark manifest_state=written",
+				"agent_id", id, "segment_id", committed.ID, "error", merr)
 		}
 	}
 
@@ -1482,7 +1477,7 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 }
 
 func writeTrajectoryManifestError(ctx context.Context, w http.ResponseWriter, agentID, segmentID string, err error) {
-	if errors.Is(err, errTrajectoryObjectConflict) {
+	if errors.Is(err, trajectoryrepair.ErrObjectConflict) {
 		writeError(w, http.StatusConflict, telemetrycontract.TrajectoryErrObjectConflict, err.Error(), nil)
 		return
 	}
@@ -1509,202 +1504,36 @@ func (s *Server) ensureTrajectorySegmentManifest(
 	if err != nil {
 		return fmt.Errorf("check trajectory segment manifest: %w", err)
 	}
-	if exists {
-		return nil
-	}
-	if agent == nil {
-		agent, err = s.store.GetAgent(ctx, seg.AgentID)
-		if err != nil {
+	if !exists {
+		if agent == nil {
+			agent, err = s.store.GetAgent(ctx, seg.AgentID)
+			if err != nil {
+				return err
+			}
+		}
+		if attr == nil {
+			attr, err = s.resolveTrajectoryRunAttribution(ctx, agent, seg.RunID)
+			if err != nil {
+				return err
+			}
+		}
+		committedAt := time.Now().UTC().Truncate(time.Microsecond)
+		if seg.CommittedAt != nil && !seg.CommittedAt.IsZero() {
+			committedAt = seg.CommittedAt.UTC().Truncate(time.Microsecond)
+		}
+		if err := trajectoryrepair.UploadManifest(ctx, stor, manifestPath, seg, attr, agent, committedAt); err != nil {
 			return err
 		}
 	}
-	if attr == nil {
-		attr, err = s.resolveTrajectoryRunAttribution(ctx, agent, seg.RunID)
-		if err != nil {
-			return err
+	if seg.ManifestState != store.TrajectoryManifestStateWritten {
+		if _, merr := s.store.MarkTrajectorySegmentManifestState(
+			ctx, seg.ID, telemetrycontract.TrajectorySegmentStatusCommitted, store.TrajectoryManifestStateWritten,
+		); merr != nil {
+			slog.WarnContext(ctx, "trajectory segment ensure: failed to mark manifest_state=written",
+				"agent_id", seg.AgentID, "segment_id", seg.ID, "error", merr)
 		}
-	}
-	committedAt := time.Now().UTC().Truncate(time.Microsecond)
-	if seg.CommittedAt != nil && !seg.CommittedAt.IsZero() {
-		committedAt = seg.CommittedAt.UTC().Truncate(time.Microsecond)
-	}
-	return uploadTrajectorySegmentManifest(ctx, stor, manifestPath, seg, attr, agent, committedAt)
-}
-
-func uploadTrajectorySegmentManifest(
-	ctx context.Context,
-	stor storage.Storage,
-	manifestPath string,
-	seg *store.TrajectorySegment,
-	attr *store.RunAttribution,
-	agent *store.Agent,
-	committedAt time.Time,
-) error {
-	manifestBytes, err := buildTrajectorySegmentManifestJSON(seg, attr, agent, committedAt)
-	if err != nil {
-		return fmt.Errorf("build trajectory segment manifest: %w", err)
-	}
-	zero := int64(0)
-	_, err = stor.Upload(ctx, manifestPath, bytes.NewReader(manifestBytes), storage.UploadOptions{
-		ContentType:       "application/json",
-		IfGenerationMatch: &zero,
-	})
-	if errors.Is(err, storage.ErrPreconditionFailed) {
-		_, verr := verifyExistingTrajectoryManifest(ctx, stor, manifestPath, seg, attr)
-		if verr != nil {
-			return fmt.Errorf("existing trajectory manifest mismatch: %w", verr)
-		}
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("write trajectory segment manifest: %w", err)
 	}
 	return nil
-}
-
-func (s *Server) verifyStoredTrajectorySegment(ctx context.Context, stor storage.Storage, seg *store.TrajectorySegment) error {
-	obj, err := stor.GetObject(ctx, seg.ObjectPath)
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return fmt.Errorf("%w", errTrajectoryObjectNotFound)
-		}
-		return fmt.Errorf("failed to stat segment object: %w", err)
-	}
-	if obj.Size != seg.CompressedSize {
-		return fmt.Errorf("%w: segment object size %d does not match expected %d", errTrajectoryObjectConflict, obj.Size, seg.CompressedSize)
-	}
-
-	rc, _, err := stor.Download(ctx, seg.ObjectPath)
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return fmt.Errorf("%w", errTrajectoryObjectNotFound)
-		}
-		return fmt.Errorf("failed to download segment object: %w", err)
-	}
-	defer func() { _ = rc.Close() }()
-
-	compHash := sha256.New()
-	var compLen int64
-	compReader := &trajectoryCountingReader{
-		r: io.TeeReader(io.LimitReader(rc, seg.CompressedSize+1), compHash),
-		n: &compLen,
-	}
-
-	gz, err := gzip.NewReader(compReader)
-	if err != nil {
-		return fmt.Errorf("%w: invalid gzip content: %w", errTrajectoryObjectConflict, err)
-	}
-	defer func() { _ = gz.Close() }()
-
-	expectedRawLen := seg.ByteEnd - seg.ByteStart
-	rawHash := sha256.New()
-	rawLen, err := io.Copy(rawHash, io.LimitReader(gz, expectedRawLen+1))
-	if err != nil {
-		return fmt.Errorf("%w: failed to decompress gzip content: %w", errTrajectoryObjectConflict, err)
-	}
-	if rawLen != expectedRawLen {
-		return fmt.Errorf("%w: decompressed raw length %d does not match expected %d", errTrajectoryObjectConflict, rawLen, expectedRawLen)
-	}
-	if err := gz.Close(); err != nil {
-		return fmt.Errorf("%w: corrupt gzip trailer: %w", errTrajectoryObjectConflict, err)
-	}
-	// Drain any remaining compressed bytes (up to the +1 limit) so compLen and
-	// compHash cover the entire stored object without buffering it in memory.
-	if _, err := io.Copy(io.Discard, compReader); err != nil {
-		return fmt.Errorf("failed to read segment object: %w", err)
-	}
-	if compLen != seg.CompressedSize {
-		return fmt.Errorf("%w: segment object byte length %d does not match expected %d", errTrajectoryObjectConflict, compLen, seg.CompressedSize)
-	}
-	if hex.EncodeToString(compHash.Sum(nil)) != seg.CompressedSHA256 {
-		return fmt.Errorf("%w: compressed_sha256 mismatch", errTrajectoryObjectConflict)
-	}
-	if hex.EncodeToString(rawHash.Sum(nil)) != seg.RawSHA256 {
-		return fmt.Errorf("%w: raw_sha256 mismatch", errTrajectoryObjectConflict)
-	}
-	return nil
-}
-
-// buildTrajectorySegmentManifestJSON serializes the Hub-authored manifest for
-// seg and stamps manifest_digest as the lowercase hex SHA-256 of the JSON
-// encoding with "manifest_digest":"" present (verifiers must blank the field,
-// not omit it). Both the object path and the manifest use seg.Harness as the
-// single canonical harness source.
-func buildTrajectorySegmentManifestJSON(seg *store.TrajectorySegment, attr *store.RunAttribution, agent *store.Agent, committedAt time.Time) ([]byte, error) {
-	uploadSource := seg.UploadSource
-	if uploadSource == "" {
-		uploadSource = telemetrycontract.TrajectoryUploadSourceAgent
-	}
-	agentSlug := attr.AgentSlug
-	if agentSlug == "" && agent != nil {
-		agentSlug = agent.Slug
-	}
-	var parentAgentID string
-	if agent != nil && len(agent.Ancestry) > 1 {
-		parentAgentID = agent.Ancestry[len(agent.Ancestry)-1]
-	}
-	var harnessConfigDigest string
-	if attr.HarnessConfigDigest != nil {
-		harnessConfigDigest = *attr.HarnessConfigDigest
-	}
-	var templateDigest string
-	if attr.TemplateDigest != nil {
-		templateDigest = *attr.TemplateDigest
-	}
-	var harnessVersion string
-	if attr.HarnessBuild != nil {
-		harnessVersion = *attr.HarnessBuild
-	}
-	var labelsAtLaunch map[string]string
-	if len(attr.LabelsAtLaunch) > 0 {
-		labelsAtLaunch = make(map[string]string, len(attr.LabelsAtLaunch))
-		for k, v := range attr.LabelsAtLaunch {
-			labelsAtLaunch[k] = v
-		}
-	}
-	m := telemetrycontract.TrajectorySegmentManifest{
-		SchemaVersion:       telemetrycontract.TrajectoryManifestSchemaVersion,
-		HubID:               seg.HubID,
-		OriginHubID:         seg.OriginHubID,
-		ProjectID:           attr.ProjectID,
-		AgentID:             attr.AgentID,
-		AgentSlug:           agentSlug,
-		ParentAgentID:       parentAgentID,
-		RunID:               attr.RunID,
-		LaunchID:            attr.LaunchID,
-		Harness:             seg.Harness,
-		HarnessConfig:       attr.HarnessConfig,
-		HarnessConfigDigest: harnessConfigDigest,
-		HarnessVersion:      harnessVersion,
-		Template:            attr.Template,
-		TemplateDigest:      templateDigest,
-		LabelsAtLaunch:      labelsAtLaunch,
-		BillingUserID:       copyUsageStringPtr(attr.BillingUserID),
-		NativeRelativePath:  seg.NativeRelativePath,
-		ArtifactKind:        seg.ArtifactKind,
-		Generation:          seg.Generation,
-		ByteStart:           seg.ByteStart,
-		ByteEnd:             seg.ByteEnd,
-		RawSHA256:           seg.RawSHA256,
-		CompressedSize:      seg.CompressedSize,
-		CompressedSHA256:    seg.CompressedSHA256,
-		ContentEncoding:     telemetrycontract.TrajectoryContentEncodingGzip,
-		IncompleteTail:      seg.IncompleteTail,
-		SessionID:           seg.SessionID,
-		ArtifactSize:        copyOptionalInt64(seg.ArtifactSize),
-		ArtifactSHA256:      seg.ArtifactSHA256,
-		SnapshotMethod:      seg.SnapshotMethod,
-		UploadSource:        uploadSource,
-		ObjectPath:          seg.ObjectPath,
-		CommittedAt:         committedAt.UTC().Format(time.RFC3339),
-	}
-	canonical, err := json.Marshal(m)
-	if err != nil {
-		return nil, err
-	}
-	digest := sha256.Sum256(canonical)
-	m.ManifestDigest = hex.EncodeToString(digest[:])
-	return json.Marshal(m)
 }
 
 func copyOptionalInt64(v *int64) *int64 {
@@ -1723,50 +1552,4 @@ func equalOptionalInt64(a, b *int64) bool {
 		return false
 	}
 	return *a == *b
-}
-
-func verifyExistingTrajectoryManifest(ctx context.Context, stor storage.Storage, manifestPath string, seg *store.TrajectorySegment, attr *store.RunAttribution) (time.Time, error) {
-	rc, _, err := stor.Download(ctx, manifestPath)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("download existing manifest: %w", err)
-	}
-	defer func() { _ = rc.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(rc, trajectorySegmentRequestMaxBody+1))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read existing manifest: %w", err)
-	}
-	if len(data) > trajectorySegmentRequestMaxBody {
-		return time.Time{}, fmt.Errorf("%w: existing manifest exceeds maximum size", errTrajectoryObjectConflict)
-	}
-	var m telemetrycontract.TrajectorySegmentManifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return time.Time{}, fmt.Errorf("%w: parse existing manifest: %w", errTrajectoryObjectConflict, err)
-	}
-	if m.ProjectID != attr.ProjectID ||
-		m.AgentID != attr.AgentID ||
-		m.RunID != attr.RunID ||
-		m.Harness != seg.Harness ||
-		m.NativeRelativePath != seg.NativeRelativePath ||
-		m.ArtifactKind != seg.ArtifactKind ||
-		m.Generation != seg.Generation ||
-		m.ByteStart != seg.ByteStart ||
-		m.ByteEnd != seg.ByteEnd ||
-		m.RawSHA256 != seg.RawSHA256 ||
-		m.CompressedSize != seg.CompressedSize ||
-		m.CompressedSHA256 != seg.CompressedSHA256 ||
-		m.IncompleteTail != seg.IncompleteTail ||
-		m.SessionID != seg.SessionID ||
-		!equalOptionalInt64(m.ArtifactSize, seg.ArtifactSize) ||
-		m.ArtifactSHA256 != seg.ArtifactSHA256 ||
-		m.SnapshotMethod != seg.SnapshotMethod ||
-		m.ObjectPath != seg.ObjectPath {
-		return time.Time{}, fmt.Errorf("%w: existing manifest identity or hashes do not match segment", errTrajectoryObjectConflict)
-	}
-	if m.CommittedAt != "" {
-		if ts, err := time.Parse(time.RFC3339, m.CommittedAt); err == nil {
-			return ts.UTC().Truncate(time.Microsecond), nil
-		}
-	}
-	return time.Time{}, nil
 }

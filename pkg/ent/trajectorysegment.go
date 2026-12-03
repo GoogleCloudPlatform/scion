@@ -63,6 +63,8 @@ type TrajectorySegment struct {
 	ObjectPath string `json:"object_path,omitempty"`
 	// ManifestPath holds the value of the "manifest_path" field.
 	ManifestPath string `json:"manifest_path,omitempty"`
+	// ManifestState holds the value of the "manifest_state" field.
+	ManifestState string `json:"manifest_state,omitempty"`
 	// Status holds the value of the "status" field.
 	Status string `json:"status,omitempty"`
 	// NormalizeStatus holds the value of the "normalize_status" field.
@@ -85,7 +87,7 @@ func (*TrajectorySegment) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case trajectorysegment.FieldGeneration, trajectorysegment.FieldByteStart, trajectorysegment.FieldByteEnd, trajectorysegment.FieldCompressedSize, trajectorysegment.FieldChargedBytes, trajectorysegment.FieldArtifactSize:
 			values[i] = new(sql.NullInt64)
-		case trajectorysegment.FieldID, trajectorysegment.FieldHubID, trajectorysegment.FieldOriginHubID, trajectorysegment.FieldProjectID, trajectorysegment.FieldAgentID, trajectorysegment.FieldRunID, trajectorysegment.FieldHarness, trajectorysegment.FieldNativeRelativePath, trajectorysegment.FieldArtifactKind, trajectorysegment.FieldRawSha256, trajectorysegment.FieldCompressedSha256, trajectorysegment.FieldSessionID, trajectorysegment.FieldArtifactSha256, trajectorysegment.FieldSnapshotMethod, trajectorysegment.FieldUploadSource, trajectorysegment.FieldObjectPath, trajectorysegment.FieldManifestPath, trajectorysegment.FieldStatus, trajectorysegment.FieldNormalizeStatus:
+		case trajectorysegment.FieldID, trajectorysegment.FieldHubID, trajectorysegment.FieldOriginHubID, trajectorysegment.FieldProjectID, trajectorysegment.FieldAgentID, trajectorysegment.FieldRunID, trajectorysegment.FieldHarness, trajectorysegment.FieldNativeRelativePath, trajectorysegment.FieldArtifactKind, trajectorysegment.FieldRawSha256, trajectorysegment.FieldCompressedSha256, trajectorysegment.FieldSessionID, trajectorysegment.FieldArtifactSha256, trajectorysegment.FieldSnapshotMethod, trajectorysegment.FieldUploadSource, trajectorysegment.FieldObjectPath, trajectorysegment.FieldManifestPath, trajectorysegment.FieldManifestState, trajectorysegment.FieldStatus, trajectorysegment.FieldNormalizeStatus:
 			values[i] = new(sql.NullString)
 		case trajectorysegment.FieldCreatedAt, trajectorysegment.FieldCommittedAt, trajectorysegment.FieldPrepareExpiresAt:
 			values[i] = new(sql.NullTime)
@@ -251,6 +253,12 @@ func (_m *TrajectorySegment) assignValues(columns []string, values []any) error 
 			} else if value.Valid {
 				_m.ManifestPath = value.String
 			}
+		case trajectorysegment.FieldManifestState:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field manifest_state", values[i])
+			} else if value.Valid {
+				_m.ManifestState = value.String
+			}
 		case trajectorysegment.FieldStatus:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field status", values[i])
@@ -392,6 +400,9 @@ func (_m *TrajectorySegment) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("manifest_path=")
 	builder.WriteString(_m.ManifestPath)
+	builder.WriteString(", ")
+	builder.WriteString("manifest_state=")
+	builder.WriteString(_m.ManifestState)
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(_m.Status)

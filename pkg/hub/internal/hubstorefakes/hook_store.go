@@ -72,6 +72,8 @@ type HookStore struct {
 	OnDeleteJiraServiceAccount                         func(ctx context.Context, id string) error
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
+	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
+	OnTryAdvisoryLockObject                            func(ctx context.Context, classID store.AdvisoryLockKey, objID int32) (bool, func() error, error)
 	OnUpdateJiraServiceAccount                         func(ctx context.Context, sa *store.JiraServiceAccount, expectedUpdated time.Time) error
 	OnEnsureParticipant                                func(ctx context.Context, p *store.ConversationParticipant) error
 	OnFinalizeAgentDeletion                            func(ctx context.Context, id string, pred store.DeletionPredicate, mode store.DeletionFinalizeMode, set store.DeletionFields, hook store.DeletionFinalizeHook) (int, error)
@@ -138,6 +140,7 @@ type HookStore struct {
 	OnListRoleBindingsForPrincipal                     func(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error)
 	OnListRoleBindingsForPrincipals                    func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error)
 	OnListRuntimeBrokers                               func(ctx context.Context, filter store.RuntimeBrokerFilter, opts store.ListOptions) (*store.ListResult[store.RuntimeBroker], error)
+	OnListTrajectorySegmentsForManifestRepair          func(ctx context.Context, afterID string, limit int) ([]*store.TrajectorySegment, error)
 	OnListTriggers                                     func(ctx context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error)
 	OnListUserDeletionAgentsForAgent                   func(ctx context.Context, agentID string) ([]store.UserDeletionAgent, error)
 	OnListUsers                                        func(ctx context.Context, filter store.UserFilter, opts store.ListOptions) (*store.ListResult[store.User], error)
@@ -1055,4 +1058,31 @@ func (h *HookStore) TryAdvanceAgentReincarnation(ctx context.Context, r *store.A
 		return h.OnTryAdvanceAgentReincarnation(ctx, r, expectState, olderThan)
 	}
 	return h.Store.TryAdvanceAgentReincarnation(ctx, r, expectState, olderThan)
+}
+
+func (h *HookStore) ListTrajectorySegmentsForManifestRepair(ctx context.Context, afterID string, limit int) ([]*store.TrajectorySegment, error) {
+	if h.OnListTrajectorySegmentsForManifestRepair != nil && h.Fault.Active() {
+		return h.OnListTrajectorySegmentsForManifestRepair(ctx, afterID, limit)
+	}
+	return h.Store.ListTrajectorySegmentsForManifestRepair(ctx, afterID, limit)
+}
+
+func (h *HookStore) TryAdvisoryLock(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
+	if h.OnTryAdvisoryLock != nil && h.Fault.Active() {
+		return h.OnTryAdvisoryLock(ctx, key)
+	}
+	if locker, ok := h.Store.(store.AdvisoryLocker); ok {
+		return locker.TryAdvisoryLock(ctx, key)
+	}
+	return true, func() error { return nil }, nil
+}
+
+func (h *HookStore) TryAdvisoryLockObject(ctx context.Context, classID store.AdvisoryLockKey, objID int32) (bool, func() error, error) {
+	if h.OnTryAdvisoryLockObject != nil && h.Fault.Active() {
+		return h.OnTryAdvisoryLockObject(ctx, classID, objID)
+	}
+	if locker, ok := h.Store.(store.AdvisoryLocker); ok {
+		return locker.TryAdvisoryLockObject(ctx, classID, objID)
+	}
+	return true, func() error { return nil }, nil
 }

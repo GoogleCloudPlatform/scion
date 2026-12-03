@@ -21,6 +21,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -2311,6 +2313,7 @@ func TestTrajectorySegments_CommitManifestBackfillOnRetry(t *testing.T) {
 			row, err := s.GetTrajectorySegment(ctx, prep.SegmentID)
 			require.NoError(t, err)
 			require.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, row.Status)
+			assert.Equal(t, store.TrajectoryManifestStateWritten, row.ManifestState)
 			manifestPath := row.ManifestPath
 
 			// Remove the manifest to simulate a crash/error right after DB CAS.
@@ -2346,4 +2349,196 @@ func TestTrajectorySegments_CommitManifestBackfillOnRetry(t *testing.T) {
 			assert.Equal(t, row.CommittedAt.UTC().Format(time.RFC3339), manifest.CommittedAt)
 		})
 	}
+}
+
+func TestTrajectorySegments_ManifestRepairEndToEnd(t *testing.T) {
+	srv, s, stor, _, agent, tok := setupTrajectorySegmentFixture(t)
+	ctx := context.Background()
+
+	baseNow := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	currentNow := baseNow
+	srv.trajectoryClock = func() time.Time { return currentNow }
+
+	raw := []byte("{\"type\":\"assistant\",\"text\":\"repair-e2e\"}\n")
+	comp, rawSHA, compSHA := gzipAndHash(t, raw)
+
+	prepReq := telemetrycontract.TrajectorySegmentPrepareRequest{
+		Harness:            "claude",
+		NativeRelativePath: ".claude/projects/-workspace/repair-e2e.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            int64(len(raw)),
+		RawSHA256:          rawSHA,
+		CompressedSize:     int64(len(comp)),
+		CompressedSHA256:   compSHA,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+		SessionID:          "sess-repair",
+	}
+
+	prepRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, prepReq)
+	require.Equal(t, http.StatusOK, prepRec.Code, prepRec.Body.String())
+	var prep telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(prepRec.Body.Bytes(), &prep))
+
+	// Prepare stamps manifest_state="none".
+	prepRow, err := s.GetTrajectorySegment(ctx, prep.SegmentID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TrajectoryManifestStateNone, prepRow.ManifestState)
+
+	putRec := doTrajectoryAgentPut(t, srv, prep.Upload.URL, tok, comp, prep.Upload.Headers)
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	commitRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), tok,
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prep.SegmentID})
+	require.Equal(t, http.StatusOK, commitRec.Code, commitRec.Body.String())
+
+	row, err := s.GetTrajectorySegment(ctx, prep.SegmentID)
+	require.NoError(t, err)
+	require.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, row.Status)
+	assert.Equal(t, store.TrajectoryManifestStateWritten, row.ManifestState)
+
+	// Simulate a crash after DB CAS: delete manifest, reset manifest_state to "", and hard-delete agent.
+	require.NoError(t, stor.Delete(ctx, row.ManifestPath))
+	require.NoError(t, s.DeleteAgent(ctx, agent.ID))
+	// Reset manifest_state via CommitTrajectorySegment? No, use a second segment committed directly in store
+	// so we test the real store commit state ("") + purged agent + sweeper repair without raw SQL.
+	raw2 := []byte("{\"type\":\"assistant\",\"text\":\"repair-e2e-2\"}\n")
+	comp2, rawSHA2, compSHA2 := gzipAndHash(t, raw2)
+	objPath2 := telemetrycontract.TrajectoryRawObjectPath(row.HubID, row.ProjectID, row.AgentID, row.RunID,
+		row.Harness, ".claude/projects/-workspace/repair-e2e-2.jsonl", 0, 0)
+	manifestPath2 := telemetrycontract.TrajectoryRawManifestPath(objPath2)
+	_, err = stor.Upload(ctx, objPath2, bytes.NewReader(comp2), storage.UploadOptions{ContentType: "application/gzip"})
+	require.NoError(t, err)
+	seg2, err := s.PrepareTrajectorySegment(ctx, &store.TrajectorySegment{
+		HubID:              row.HubID,
+		OriginHubID:        row.OriginHubID,
+		ProjectID:          row.ProjectID,
+		AgentID:            row.AgentID,
+		RunID:              row.RunID,
+		Harness:            row.Harness,
+		NativeRelativePath: ".claude/projects/-workspace/repair-e2e-2.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            int64(len(raw2)),
+		RawSHA256:          rawSHA2,
+		CompressedSize:     int64(len(comp2)),
+		CompressedSHA256:   compSHA2,
+		ObjectPath:         objPath2,
+		CreatedAt:          baseNow,
+		PrepareExpiresAt:   baseNow.Add(15 * time.Minute),
+	})
+	require.NoError(t, err)
+	commitAt2 := baseNow.Add(time.Minute)
+	_, err = s.CommitTrajectorySegment(ctx, seg2.ID, manifestPath2, commitAt2, store.TrajectorySegmentCommitExpectation{
+		ByteEnd:          seg2.ByteEnd,
+		RawSHA256:        seg2.RawSHA256,
+		CompressedSize:   seg2.CompressedSize,
+		CompressedSHA256: seg2.CompressedSHA256,
+	})
+	require.NoError(t, err)
+
+	// Advance clock past the 15-minute grace period and run one sweep tick.
+	currentNow = commitAt2.Add(20 * time.Minute)
+	stats := srv.trajectoryManifestRepairSweeper().RunTick(ctx)
+	assert.Equal(t, 1, stats.Rebuilt)
+
+	repaired, err := s.GetTrajectorySegment(ctx, seg2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TrajectoryManifestStateWritten, repaired.ManifestState)
+
+	rc, _, err := stor.Download(ctx, manifestPath2)
+	require.NoError(t, err)
+	defer func() { _ = rc.Close() }()
+	var manifest telemetrycontract.TrajectorySegmentManifest
+	require.NoError(t, json.NewDecoder(rc).Decode(&manifest))
+	assert.Equal(t, rawSHA2, manifest.RawSHA256)
+	assert.Equal(t, commitAt2.UTC().Format(time.RFC3339), manifest.CommittedAt)
+	assert.Empty(t, manifest.ParentAgentID)
+}
+
+func TestTrajectorySegments_LegacyPendingReconcileAndRetry200(t *testing.T) {
+	srv, s, stor, _, agent, tok := setupTrajectorySegmentFixture(t)
+	ctx := context.Background()
+
+	raw := []byte("{\"type\":\"assistant\",\"text\":\"legacy-reconcile\"}\n")
+	comp, rawSHA, compSHA := gzipAndHash(t, raw)
+
+	prepReq := telemetrycontract.TrajectorySegmentPrepareRequest{
+		Harness:            "claude",
+		NativeRelativePath: ".claude/projects/-workspace/legacy-reconcile.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            int64(len(raw)),
+		RawSHA256:          rawSHA,
+		CompressedSize:     int64(len(comp)),
+		CompressedSHA256:   compSHA,
+		ContentEncoding:    telemetrycontract.TrajectoryContentEncodingGzip,
+		IncompleteTail:     false,
+		SessionID:          "sess-legacy",
+	}
+
+	// Prepare and upload the raw object.
+	prepRec := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, prepReq)
+	require.Equal(t, http.StatusOK, prepRec.Code, prepRec.Body.String())
+	var prep telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(prepRec.Body.Bytes(), &prep))
+
+	putRec := doTrajectoryAgentPut(t, srv, prep.Upload.URL, tok, comp, prep.Upload.Headers)
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	// Reproduce pre-#6413 legacy orphan state:
+	// 1. Write manifest M with original content (incomplete_tail=false) while DB row is still pending.
+	// 2. Refresh pending DB row with incomplete_tail=true and mark manifest_state="" (pre-migration row).
+	segOrig, err := s.GetTrajectorySegment(ctx, prep.SegmentID)
+	require.NoError(t, err)
+	attr, err := s.GetRunAttribution(ctx, segOrig.RunID)
+	require.NoError(t, err)
+	manifestPath := telemetrycontract.TrajectoryRawManifestPath(segOrig.ObjectPath)
+	manifestCommittedAt := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	require.NoError(t, trajectoryrepair.UploadManifest(ctx, stor, manifestPath, segOrig, attr, agent, manifestCommittedAt))
+
+	refreshed := *segOrig
+	refreshed.ID = ""
+	refreshed.IncompleteTail = true
+	_, err = s.PrepareTrajectorySegment(ctx, &refreshed)
+	require.NoError(t, err)
+
+	// Simulate pre-migration manifest_state="" on the pending row.
+	dbProvider, ok := s.(interface{ DB() *sql.DB })
+	require.True(t, ok, "test store must expose DB()")
+	_, err = dbProvider.DB().ExecContext(ctx, `UPDATE trajectory_segments SET manifest_state = '' WHERE id = ?`, segOrig.ID)
+	require.NoError(t, err)
+
+	// Sweep reconciles the legacy pending row onto M.
+	stats := srv.trajectoryManifestRepairSweeper().RunTick(ctx)
+	assert.Equal(t, 1, stats.Reconciled)
+
+	reconciled, err := s.GetTrajectorySegment(ctx, segOrig.ID)
+	require.NoError(t, err)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, reconciled.Status)
+	assert.Equal(t, store.TrajectoryManifestStateWritten, reconciled.ManifestState)
+	assert.False(t, reconciled.IncompleteTail)
+	assert.Equal(t, manifestPath, reconciled.ManifestPath)
+	require.NotNil(t, reconciled.CommittedAt)
+	assert.Equal(t, manifestCommittedAt.UTC().Format(time.RFC3339), reconciled.CommittedAt.UTC().Format(time.RFC3339))
+
+	// A retried commit returns 200.
+	retryCommit := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitAgentPath(agent.ID), tok,
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: prep.SegmentID})
+	require.Equal(t, http.StatusOK, retryCommit.Code, retryCommit.Body.String())
+
+	// A retried prepare with M's content returns 200 committed.
+	retryPrep := doTrajectoryAgentJSON(t, srv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, prepReq)
+	require.Equal(t, http.StatusOK, retryPrep.Code, retryPrep.Body.String())
+	var rePrepResp telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(retryPrep.Body.Bytes(), &rePrepResp))
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStateCommitted, rePrepResp.State)
 }

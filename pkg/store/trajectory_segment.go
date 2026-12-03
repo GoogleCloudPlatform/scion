@@ -35,6 +35,14 @@ var ErrTrajectorySegmentModified = errors.New("trajectory segment modified befor
 // (agent_id, run_id, harness, native_relative_path, generation).
 var ErrTrajectoryGenerationMismatch = errors.New("trajectory generation metadata mismatch")
 
+// TrajectorySegmentManifestState values for trajectory_segments.manifest_state.
+const (
+	TrajectoryManifestStateUnknown       = ""
+	TrajectoryManifestStateNone          = "none"
+	TrajectoryManifestStateWritten       = "written"
+	TrajectoryManifestStateUnrecoverable = "unrecoverable"
+)
+
 // TrajectorySegmentCommitExpectation binds CommitTrajectorySegment to the
 // exact verified snapshot so a concurrent pending refresh cannot cause a row
 // to be committed with unverified hashes, byte range, or manifest metadata.
@@ -48,6 +56,24 @@ type TrajectorySegmentCommitExpectation struct {
 	ArtifactSize     *int64
 	ArtifactSHA256   string
 	SnapshotMethod   string
+}
+
+// TrajectorySegmentManifestReconcile holds the manifest-derived fields applied
+// by ReconcileTrajectorySegmentToManifest when converging a legacy pending row
+// onto an immutable pre-existing manifest.
+type TrajectorySegmentManifestReconcile struct {
+	ByteEnd          int64
+	RawSHA256        string
+	CompressedSize   int64
+	ChargedBytes     int64
+	CompressedSHA256 string
+	IncompleteTail   bool
+	SessionID        string
+	ArtifactSize     *int64
+	ArtifactSHA256   string
+	SnapshotMethod   string
+	ManifestPath     string
+	CommittedAt      time.Time
 }
 
 // TrajectorySegmentIdentity is the unique natural key of a raw trajectory
@@ -87,6 +113,7 @@ type TrajectorySegment struct {
 	UploadSource       string     `json:"uploadSource,omitempty"`
 	ObjectPath         string     `json:"objectPath"`
 	ManifestPath       string     `json:"manifestPath,omitempty"`
+	ManifestState      string     `json:"manifestState,omitempty"`
 	Status             string     `json:"status"`
 	NormalizeStatus    string     `json:"normalizeStatus"`
 	CreatedAt          time.Time  `json:"createdAt"`
@@ -166,6 +193,31 @@ type TrajectorySegmentStore interface {
 	// starting strictly after afterRunID when non-empty, along with hasMore
 	// indicating whether additional runs exist beyond limit.
 	ListCommittedTrajectoryRuns(ctx context.Context, projectID, agentID, afterRunID string, limit int) ([]*TrajectoryRunAggregate, bool, error)
+
+	// ListTrajectorySegmentsForManifestRepair returns a page of segments that
+	// need manifest verification or repair:
+	//   (status='committed' AND manifest_state IN ('','none'))
+	//   OR (status='pending' AND manifest_state='')
+	// ordered by id ASC with keyset pagination (id > afterID).
+	ListTrajectorySegmentsForManifestRepair(ctx context.Context, afterID string, limit int) ([]*TrajectorySegment, error)
+
+	// MarkTrajectorySegmentManifestState conditionally updates manifest_state
+	// on segmentID according to the writer precedence rules:
+	//   - expectedStatus="committed", newState="written":
+	//       WHERE id=? AND status='committed' AND manifest_state<>'unrecoverable'
+	//   - expectedStatus="committed", newState="unrecoverable":
+	//       WHERE id=? AND status='committed' AND manifest_state IN ('','none')
+	//   - expectedStatus="pending", newState IN ("none","unrecoverable"):
+	//       WHERE id=? AND status='pending' AND manifest_state=''
+	// Returns true if a row was updated.
+	MarkTrajectorySegmentManifestState(ctx context.Context, segmentID, expectedStatus, newState string) (bool, error)
+
+	// ReconcileTrajectorySegmentToManifest atomically converges a legacy
+	// pending row (manifest_state='') onto an immutable manifest already in
+	// storage, guarded by WHERE id=? AND status='pending' AND manifest_state=''
+	// AND <content fields equal expect>. Returns true if the CAS succeeded, or
+	// false if a concurrent refresh or commit modified the row first.
+	ReconcileTrajectorySegmentToManifest(ctx context.Context, segmentID string, expect TrajectorySegmentCommitExpectation, reconcile TrajectorySegmentManifestReconcile) (bool, error)
 }
 
 // TrajectoryRunAggregate holds per-run summary aggregates over committed raw

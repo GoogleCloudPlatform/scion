@@ -4663,6 +4663,7 @@ var (
 		{Name: "upload_source", Type: field.TypeString, Default: "agent"},
 		{Name: "object_path", Type: field.TypeString},
 		{Name: "manifest_path", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "manifest_state", Type: field.TypeString, Default: ""},
 		{Name: "status", Type: field.TypeString, Default: "pending"},
 		{Name: "normalize_status", Type: field.TypeString, Default: "pending"},
 		{Name: "created_at", Type: field.TypeTime},
@@ -4688,7 +4689,12 @@ var (
 			{
 				Name:    "trajectorysegment_agent_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{TrajectorySegmentsColumns[4], TrajectorySegmentsColumns[26]},
+				Columns: []*schema.Column{TrajectorySegmentsColumns[4], TrajectorySegmentsColumns[27]},
+			},
+			{
+				Name:    "trajectorysegment_manifest_state_status_id",
+				Unique:  false,
+				Columns: []*schema.Column{TrajectorySegmentsColumns[24], TrajectorySegmentsColumns[25], TrajectorySegmentsColumns[0]},
 			},
 		},
 	}

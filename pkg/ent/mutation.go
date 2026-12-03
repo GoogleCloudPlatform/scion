@@ -137675,6 +137675,7 @@ type TrajectorySegmentMutation struct {
 	upload_source        *string
 	object_path          *string
 	manifest_path        *string
+	manifest_state       *string
 	status               *string
 	normalize_status     *string
 	created_at           *time.Time
@@ -138817,6 +138818,42 @@ func (m *TrajectorySegmentMutation) ResetManifestPath() {
 	delete(m.clearedFields, trajectorysegment.FieldManifestPath)
 }
 
+// SetManifestState sets the "manifest_state" field.
+func (m *TrajectorySegmentMutation) SetManifestState(s string) {
+	m.manifest_state = &s
+}
+
+// ManifestState returns the value of the "manifest_state" field in the mutation.
+func (m *TrajectorySegmentMutation) ManifestState() (r string, exists bool) {
+	v := m.manifest_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManifestState returns the old "manifest_state" field's value of the TrajectorySegment entity.
+// If the TrajectorySegment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TrajectorySegmentMutation) OldManifestState(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManifestState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManifestState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManifestState: %w", err)
+	}
+	return oldValue.ManifestState, nil
+}
+
+// ResetManifestState resets all changes to the "manifest_state" field.
+func (m *TrajectorySegmentMutation) ResetManifestState() {
+	m.manifest_state = nil
+}
+
 // SetStatus sets the "status" field.
 func (m *TrajectorySegmentMutation) SetStatus(s string) {
 	m.status = &s
@@ -139044,7 +139081,7 @@ func (m *TrajectorySegmentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TrajectorySegmentMutation) Fields() []string {
-	fields := make([]string, 0, 28)
+	fields := make([]string, 0, 29)
 	if m.hub_id != nil {
 		fields = append(fields, trajectorysegment.FieldHubID)
 	}
@@ -139113,6 +139150,9 @@ func (m *TrajectorySegmentMutation) Fields() []string {
 	}
 	if m.manifest_path != nil {
 		fields = append(fields, trajectorysegment.FieldManifestPath)
+	}
+	if m.manifest_state != nil {
+		fields = append(fields, trajectorysegment.FieldManifestState)
 	}
 	if m.status != nil {
 		fields = append(fields, trajectorysegment.FieldStatus)
@@ -139183,6 +139223,8 @@ func (m *TrajectorySegmentMutation) Field(name string) (ent.Value, bool) {
 		return m.ObjectPath()
 	case trajectorysegment.FieldManifestPath:
 		return m.ManifestPath()
+	case trajectorysegment.FieldManifestState:
+		return m.ManifestState()
 	case trajectorysegment.FieldStatus:
 		return m.Status()
 	case trajectorysegment.FieldNormalizeStatus:
@@ -139248,6 +139290,8 @@ func (m *TrajectorySegmentMutation) OldField(ctx context.Context, name string) (
 		return m.OldObjectPath(ctx)
 	case trajectorysegment.FieldManifestPath:
 		return m.OldManifestPath(ctx)
+	case trajectorysegment.FieldManifestState:
+		return m.OldManifestState(ctx)
 	case trajectorysegment.FieldStatus:
 		return m.OldStatus(ctx)
 	case trajectorysegment.FieldNormalizeStatus:
@@ -139427,6 +139471,13 @@ func (m *TrajectorySegmentMutation) SetField(name string, value ent.Value) error
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetManifestPath(v)
+		return nil
+	case trajectorysegment.FieldManifestState:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManifestState(v)
 		return nil
 	case trajectorysegment.FieldStatus:
 		v, ok := value.(string)
@@ -139700,6 +139751,9 @@ func (m *TrajectorySegmentMutation) ResetField(name string) error {
 		return nil
 	case trajectorysegment.FieldManifestPath:
 		m.ResetManifestPath()
+		return nil
+	case trajectorysegment.FieldManifestState:
+		m.ResetManifestState()
 		return nil
 	case trajectorysegment.FieldStatus:
 		m.ResetStatus()
