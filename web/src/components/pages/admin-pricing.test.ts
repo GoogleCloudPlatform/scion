@@ -582,7 +582,10 @@ describe('scion-page-admin-pricing', () => {
         });
       },
       onQuote: (init) => {
-        capturedQuoteBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        capturedQuoteBody = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
+          string,
+          unknown
+        >;
         return jsonResponse({
           pricing_revision: 4,
           cost_source: 'override',
