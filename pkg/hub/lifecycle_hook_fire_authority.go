@@ -145,7 +145,7 @@ func (s *Server) authorizeHookFire(ctx context.Context, hook *store.LifecycleHoo
 	}
 
 	// 3. The writer is live.
-	if user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		return hookFireDeny(HookFireWriterInactive, "hook writer is not active (status "+user.Status+")")
 	}
 	if testFixtureRejection(user, s.testIdentities.enabled, s.testIdentities.clock()) != "" {

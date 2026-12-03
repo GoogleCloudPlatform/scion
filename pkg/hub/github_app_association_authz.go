@@ -266,7 +266,7 @@ func (s *Server) githubBindingUserIsAdmin(ctx context.Context, userID string) (b
 	if err != nil {
 		return false, err
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		return false, nil
 	}
 	if s.authzService == nil {
@@ -662,7 +662,7 @@ func (s *Server) AuthorizeGitHubTokenSourceProject(ctx context.Context, agent *s
 	if err != nil || source == nil {
 		return fmt.Errorf("%w: agent has no authoritative source user: %v", errGitHubTokenSourceDenied, err)
 	}
-	if source.Status != store.UserStatusActive {
+	if !userAccountActive(source) {
 		return fmt.Errorf("%w: source user %s is not active", errGitHubTokenSourceDenied, source.ID)
 	}
 	identity := NewAuthenticatedUser(source.ID, source.Email, source.DisplayName, source.Role, "")

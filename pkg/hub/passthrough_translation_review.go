@@ -261,7 +261,7 @@ func (s *Server) reviewTranslatedAgent(ctx context.Context, a *store.Agent) tran
 		en.Outcome, en.Reason = translationReviewFail, "the principal is not a user"
 		return en
 	}
-	if user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		// Possibly temporary (for example suspended): left for an operator.
 		en.Outcome, en.Reason = translationReviewError, "the principal's account is "+user.Status
 		return en

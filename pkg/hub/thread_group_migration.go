@@ -438,7 +438,7 @@ func (s *Server) tgmAllowedGroups(ctx context.Context, userID string, groups map
 	case err != nil:
 		slog.WarnContext(ctx, "thread group migration: user lookup failed; the user is retried next pass", tgmLogAttrs(tgmErr("get_user", err))...)
 		return nil, tgmUserDeferred
-	case u.Status != store.UserStatusActive:
+	case !userAccountActive(u):
 		for _, list := range groups {
 			st.skip(tgmSkipInactiveUser, len(list))
 		}

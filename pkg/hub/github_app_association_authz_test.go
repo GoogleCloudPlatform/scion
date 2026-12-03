@@ -1442,14 +1442,15 @@ func TestAuthorizeGitHubTokenSourceProject_AgentCreateOnSource(t *testing.T) {
 
 	agent := &store.Agent{ID: tid("src-gate-agent"), ProjectID: ownProject.ID}
 	for _, tc := range []struct {
-		name  string
-		user  *store.User
-		allow bool
+		name       string
+		user       *store.User
+		allow      bool
+		wantSubstr string
 	}{
-		{"creator on source allowed", creator, true},
-		{"reader on source denied", reader, false},
-		{"agent.create on own project only denied", ownOnly, false},
-		{"inactive user denied", inactive, false},
+		{"creator on source allowed", creator, true, ""},
+		{"reader on source denied", reader, false, "may not create agents"},
+		{"agent.create on own project only denied", ownOnly, false, "may not create agents"},
+		{"inactive user denied", inactive, false, "is not active"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv.authzService.sourceResolver = stubSourceResolver{user: tc.user}
@@ -1459,6 +1460,9 @@ func TestAuthorizeGitHubTokenSourceProject_AgentCreateOnSource(t *testing.T) {
 				assert.NoError(t, err)
 			} else {
 				assert.ErrorIs(t, err, errGitHubTokenSourceDenied)
+				if tc.wantSubstr != "" {
+					assert.ErrorContains(t, err, tc.wantSubstr)
+				}
 			}
 		})
 	}

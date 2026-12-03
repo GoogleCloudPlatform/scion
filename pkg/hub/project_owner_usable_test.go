@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -646,6 +647,37 @@ func TestTransferOwnership_GetUserFaultIs500(t *testing.T) {
 			assert.Equal(t, http.StatusInternalServerError, denial.HTTPStatus, denial.Reason)
 			assert.Equal(t, "internal_error", denial.DenialCode)
 			assert.Contains(t, denial.Reason, errInjectedGetUser.Error())
+			assert.Equal(t, []string{f.ownerBinding.ID}, ownerBindingIDs(t, f.s, f.projectID), "nothing may change")
+		})
+	}
+}
+
+// TestTransferOwnership_InactiveTargetDeniedBeforeTx pins the pre-transaction
+// userAccountActive check in TransferOwnership: an inactive target user is
+// refused with 400 principal_ineligible before entering WithTx.
+func TestTransferOwnership_InactiveTargetDeniedBeforeTx(t *testing.T) {
+	for _, status := range []string{store.UserStatusSuspended, store.UserStatusInvited} {
+		t.Run(status, func(t *testing.T) {
+			f := setupUsableOwnerFixture(t)
+			target := newUserWithStatus(t, f.s, tid(t.Name()+"-target"), status)
+			withTxCalled := false
+			rec := &hubstorefakes.HookStore{
+				Store: f.s,
+				OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+					withTxCalled = true
+					return f.s.WithTx(ctx, fn)
+				},
+			}
+			svc := NewProjectMembershipService(rec, NewAuthzService(f.s, nil), nil)
+
+			_, denial := svc.TransferOwnership(mmrServiceCtx(f.owner.ID, f.owner.Email), MembershipRequest{
+				Op: MembershipOpTransfer, ProjectID: f.projectID,
+				Actor: mmrServiceIdentity(f.owner.ID, f.owner.Email), NewOwnerID: target.ID,
+			})
+			require.NotNil(t, denial)
+			assert.Equal(t, http.StatusBadRequest, denial.HTTPStatus, denial.Reason)
+			assert.Equal(t, ErrCodePrincipalIneligible, denial.DenialCode)
+			assert.False(t, withTxCalled, "pre-check should refuse inactive target before entering WithTx")
 			assert.Equal(t, []string{f.ownerBinding.ID}, ownerBindingIDs(t, f.s, f.projectID), "nothing may change")
 		})
 	}

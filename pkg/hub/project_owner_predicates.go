@@ -83,7 +83,7 @@ func userIsActive(ctx context.Context, s store.Store, userID string) (bool, erro
 		}
 		return false, fmt.Errorf("look up user %s: %w", userID, err)
 	}
-	return u != nil && u.Status == store.UserStatusActive, nil
+	return userAccountActive(u), nil
 }
 
 // projectHasUsableOwner reports whether projectID, read through s (which may
