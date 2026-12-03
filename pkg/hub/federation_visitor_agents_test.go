@@ -752,9 +752,9 @@ func TestVisitorAgents_MessageableFilterDeniesOnError(t *testing.T) {
 	})
 	// The messaging decision reads role bindings through the authorization
 	// service's store as well.
-	origAuthzStore := f.srv.authzService.store
-	f.srv.authzService.store = faulty
-	t.Cleanup(func() { f.srv.authzService.store = origAuthzStore })
+	origAuthzStore := f.srv.authzService.Store()
+	f.srv.setTestAuthzStore(faulty)
+	t.Cleanup(func() { f.srv.authzService.Store() = origAuthzStore })
 
 	get := func(path string) ListVisitorAgentsResponse {
 		t.Helper()
@@ -931,9 +931,9 @@ func TestVisitorAgents_MessageableFilterMemoizesAuthzInputs(t *testing.T) {
 			},
 		}
 	})
-	origAuthzStore := f.srv.authzService.store
-	f.srv.authzService.store = hook
-	t.Cleanup(func() { f.srv.authzService.store = origAuthzStore })
+	origAuthzStore := f.srv.authzService.Store()
+	f.srv.setTestAuthzStore(hook)
+	t.Cleanup(func() { f.srv.authzService.Store() = origAuthzStore })
 
 	_, alice := f.visitor(t, "sub-alice-memo", "alice-memo@corp.example")
 
@@ -1020,9 +1020,9 @@ func TestVisitorDMs_BatchesAgentReadsAndMemoizesAuthzInputs(t *testing.T) {
 			},
 		}
 	})
-	origAuthzStore := f.srv.authzService.store
-	f.srv.authzService.store = hook
-	t.Cleanup(func() { f.srv.authzService.store = origAuthzStore })
+	origAuthzStore := f.srv.authzService.Store()
+	f.srv.setTestAuthzStore(hook)
+	t.Cleanup(func() { f.srv.authzService.Store() = origAuthzStore })
 
 	_, alice := f.visitor(t, "sub-alice-dm-batch", "alice-dm-batch@corp.example")
 	_, emptyVisitor := f.visitor(t, "sub-empty-dm-batch", "empty-dm-batch@corp.example")

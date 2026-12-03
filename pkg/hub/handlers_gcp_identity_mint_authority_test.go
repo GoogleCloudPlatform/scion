@@ -365,14 +365,14 @@ func (s *mintAuthorityFaultStore) GetUser(ctx context.Context, id string) (*stor
 func TestAgentGCPToken_AuthorityLookupErrorDenies(t *testing.T) {
 	t.Run("assignment lookup", func(t *testing.T) {
 		f := newGCPMintFixture(t, "authority-fault-assign")
-		f.Server.authzService.store = &mintAuthorityFaultStore{Store: f.Store, assignments: true}
+		f.Server.setTestAuthzStore(&mintAuthorityFaultStore{Store: f.Store, assignments: true})
 		assertMintRefusedWithCause(t, f, DenyCauseCeilingError)
 	})
 	t.Run("source lookup", func(t *testing.T) {
 		f := newGCPMintFixture(t, "authority-fault-source")
 		assigner := f.addAssigner(t, "authority-fault-source")
 		f.recordAssignment(t, assigner, nil)
-		f.Server.authzService.store = &mintAuthorityFaultStore{Store: f.Store, userID: assigner}
+		f.Server.setTestAuthzStore(&mintAuthorityFaultStore{Store: f.Store, userID: assigner})
 		assertMintRefusedWithCause(t, f, DenyCauseCeilingError)
 	})
 }

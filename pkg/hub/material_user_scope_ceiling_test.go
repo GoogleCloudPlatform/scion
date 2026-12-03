@@ -354,8 +354,8 @@ func TestAgentSecretRead_UnrecordedChainRefused(t *testing.T) {
 					EffectCeiling:       store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
 				}
 			}
-			f.Server.authzService.store = uscEdgesStore{Store: f.Server.authzService.store, agentID: f.AgentID,
-				edges: []*store.DelegationEdge{edge(tid("usc-dup-1")), edge(tid("usc-dup-2"))}}
+			f.Server.setTestAuthzStore(uscEdgesStore{Store: f.Server.authzService.Store(), agentID: f.AgentID,
+				edges: []*store.DelegationEdge{edge(tid("usc-dup-1")), edge(tid("usc-dup-2"))}})
 		}},
 	}
 	// The edge override stands in for the authorization store only, so that
@@ -718,8 +718,8 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 		for i := 0; i < n; i++ {
 			f.shareUserSecret(t, f.UserID, "USCW_KEY_"+string(rune('A'+i)), f.UserID)
 		}
-		counter := newUSPStore(f.Server.authzService.store)
-		f.Server.authzService.store = counter.asStore()
+		counter := newUSPStore(f.Server.authzService.Store())
+		f.Server.setTestAuthzStore(counter.asStore())
 		code, keys := f.listKeys(t, f.AgentID, f.Token, scope)
 		require.Equal(t, http.StatusOK, code)
 		userKeys := 0
@@ -744,9 +744,9 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 	})
 	t.Run("constraint load failure lists no user key", func(t *testing.T) {
 		f := newUserScopeCeilingFixture(t, "uscw-fault", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
-		fault := newUSPStore(f.Server.authzService.store)
+		fault := newUSPStore(f.Server.authzService.Store())
 		fault.failConstraints = true
-		f.Server.authzService.store = fault.asStore()
+		f.Server.setTestAuthzStore(fault.asStore())
 		code, keys := f.listKeys(t, f.AgentID, f.Token, store.ScopeUser)
 		assert.Equal(t, http.StatusInternalServerError, code)
 		assert.Empty(t, keys)
@@ -756,9 +756,9 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 		// the request-scoped load reads the table, then builds the terminal
 		// user's closure, so the fault lands there and nowhere earlier.
 		f := newUserScopeCeilingFixture(t, "uscw-closure-fault", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
-		counter := newUSPStore(f.Server.authzService.store)
+		counter := newUSPStore(f.Server.authzService.Store())
 		counter.failGroupsAfterConstraints = true
-		f.Server.authzService.store = counter.asStore()
+		f.Server.setTestAuthzStore(counter.asStore())
 		code, keys := f.listKeys(t, f.AgentID, f.Token, store.ScopeUser)
 		assert.Equal(t, http.StatusInternalServerError, code)
 		assert.Empty(t, keys)

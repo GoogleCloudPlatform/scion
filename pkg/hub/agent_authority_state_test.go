@@ -509,7 +509,7 @@ func TestAgentAuthority_ListQueryCount(t *testing.T) {
 		return &authorityCountingStore{Store: inner, fault: fs}
 	})
 	// The authority state reads through the authorization service's store.
-	srv.authzService.store = counting
+	srv.setTestAuthzStore(counting)
 	f := newAuthorityHTTPFixture(t, srv, s)
 
 	parent := f.agent(t, "qc-parent")

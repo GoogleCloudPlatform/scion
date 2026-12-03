@@ -167,6 +167,17 @@ type ownerChainMemo struct {
 	userChains map[string]userSecretChain
 }
 
+// Verdict returns the memoized owner-chain verdict for agentID, if present.
+func (m *ownerChainMemo) Verdict(agentID string) (ownerChainVerdict, bool) {
+	if m == nil {
+		return ownerChainVerdict{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.verdicts[agentID]
+	return v, ok
+}
+
 // withOwnerChainMemo returns ctx with a verdict memo for one dispatch, or
 // ctx itself when it already carries one (a nested dispatch call).
 func withOwnerChainMemo(ctx context.Context) context.Context {

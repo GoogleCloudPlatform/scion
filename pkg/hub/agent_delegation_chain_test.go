@@ -86,7 +86,7 @@ func (c *adtDecisionCapture) assertDelegatedDeny(t *testing.T, code string) {
 func (f *adtFixture) captureDecisions(t *testing.T) *adtDecisionCapture {
 	t.Helper()
 	c := &adtDecisionCapture{}
-	prev := f.srv.authzService.decisionAuditEmitter
+	prev := f.srv.authzService.DecisionAuditEmitter()
 	f.srv.authzService.SetDecisionAuditEmitter(c)
 	t.Cleanup(func() { f.srv.authzService.SetDecisionAuditEmitter(prev) })
 	return c

@@ -557,7 +557,7 @@ func TestMintDevAuthOverrideDefaultsOff(t *testing.T) {
 	a := f.agent(t, "mint-default", AgentRoleNone)
 
 	svc := NewAuthzService(f.store, slog.Default())
-	assert.False(t, svc.mintDevAuthOverride)
+	assert.False(t, svc.MintDevAuthOverride())
 	assert.Empty(t, svc.mintCandidateScopes(a), "NewAuthzService")
 	assert.Empty(t, (&AuthzService{}).mintCandidateScopes(a), "bare AuthzService")
 }
@@ -579,7 +579,7 @@ func TestNewWiresMintDevAuthOverrideFromDevAuthToken(t *testing.T) {
 
 			srv, err := newTestHubServer(t, ServerConfig{DevAuthToken: tc.token}, s)
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, srv.authzService.mintDevAuthOverride)
+			assert.Equal(t, tc.want, srv.authzService.MintDevAuthOverride())
 
 			a := &store.Agent{ID: tid("wiring-agent"), AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(AgentRoleNone)}}
 			if tc.want {

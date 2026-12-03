@@ -1044,7 +1044,7 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (0) admin tier on, every user read failing: the account-status gate's
 	// users-row read is the first user read in decide, and it refuses
 	// before step 0c.
-	unread := NewAuthzService(newKindErrStore(s), srv.authzService.logger)
+	unread := NewAuthzService(newKindErrStore(s), srv.authzService.Logger())
 	setAuthzTestAdminTier(unread, func(string) bool { return true }, time.Now)
 	d = unread.Decide(ctx, req)
 	t.Logf("(0) user row unreadable, tier on: allowed=%v denied_by=%q reason=%q deny_cause=%q", d.Allowed, d.DeniedBy, d.Reason, d.DenyCause)
@@ -1056,7 +1056,7 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (i) admin tier on, cold cache: the status gate's users-row read
 	// succeeds and the step 0c kind read after it fails.
 	laterOn := &a3LaterReadFaultStore{Store: s}
-	on := NewAuthzService(laterOn, srv.authzService.logger)
+	on := NewAuthzService(laterOn, srv.authzService.Logger())
 	setAuthzTestAdminTier(on, func(string) bool { return true }, time.Now)
 	laterOn.budget(1)
 	d = on.Decide(ctx, req)
@@ -1069,7 +1069,7 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (ii) admin tier off (step 0c skipped), cold cache: the status gate's
 	// read succeeds and only the clamp's kind read can refuse.
 	laterOff := &a3LaterReadFaultStore{Store: s}
-	off := NewAuthzService(laterOff, srv.authzService.logger)
+	off := NewAuthzService(laterOff, srv.authzService.Logger())
 	laterOff.budget(1)
 	d = off.Decide(ctx, req)
 	t.Logf("(ii) tier off: allowed=%v denied_by=%q reason=%q deny_cause=%q", d.Allowed, d.DeniedBy, d.Reason, d.DenyCause)
@@ -1084,7 +1084,7 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// the same cache (as the row block does) turns the clamp's read into a
 	// cache hit; the status gate's users-row read is the only store read.
 	laterWarm := &a3LaterReadFaultStore{Store: s}
-	warm := NewAuthzService(laterWarm, srv.authzService.logger)
+	warm := NewAuthzService(laterWarm, srv.authzService.Logger())
 	k, err := kindForPrincipalVia(ctx, s, warm.kindCache(), human.ID)
 	require.NoError(t, err)
 	require.True(t, k.isHuman())

@@ -273,7 +273,7 @@ func TestGCSLink_SAUse_AccessConstraintFailuresDeny(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGCSFixture(t)
 			fault := &storeFaultSwitch{}
-			f.srv.authzService.store = tc.faulty(f.srv.authzService.store, fault)
+			f.srv.setTestAuthzStore(tc.faulty(f.srv.authzService.Store(), fault))
 			sc := newGCSUseScenario(t, f, "use-ac-fault")
 			control := sc.useDecision(t, f)
 			require.True(t, control.Allowed, "control: cause=%q reason=%q", control.DenyCause, control.Reason)
@@ -410,7 +410,7 @@ func TestGCSLink_SAUse_DecisionAlwaysAudited(t *testing.T) {
 	f := newGCSFixture(t)
 	f.srv.authzService.DecisionAuditSampleRate = 0
 	em := &recordingDecisionAuditEmitter{}
-	prev := f.srv.authzService.decisionAuditEmitter
+	prev := f.srv.authzService.DecisionAuditEmitter()
 	f.srv.authzService.SetDecisionAuditEmitter(em)
 	t.Cleanup(func() { f.srv.authzService.SetDecisionAuditEmitter(prev) })
 	sc := newGCSUseScenario(t, f, "use-audit")

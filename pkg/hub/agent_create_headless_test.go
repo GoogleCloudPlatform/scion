@@ -317,7 +317,7 @@ func TestHeadlessCreate_UserAndProgenySecrets(t *testing.T) {
 	f := newSchedFire(t, "hc-secrets")
 	// Disable test-server dev-auth full-role override so role caps (e.g.
 	// AgentRoleBaseline) mint their real production scopes.
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	client := installHeadlessGatherDispatcher(t, f)
 
 	ownerUser := hubMemberUser(t, f.store, "hc-secrets-owner")

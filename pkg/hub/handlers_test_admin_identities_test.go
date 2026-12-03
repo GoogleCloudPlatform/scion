@@ -727,7 +727,7 @@ func TestTestAdmin_KindDiscipline(t *testing.T) {
 	}, func(string) bool { return true }, &store.User{ID: adminID}, store.UserRoleMember, time.Now())
 	require.Error(t, err, "the row block fails closed on a kind read error")
 	assert.Empty(t, reason)
-	errAuthz := NewAuthzService(newKindErrStore(s), srv.authzService.logger)
+	errAuthz := NewAuthzService(newKindErrStore(s), srv.authzService.Logger())
 	d := errAuthz.CanDelegate(ctx, NewAuthenticatedUser(super.ID, super.Email, "s", store.UserRoleAdmin, "web"),
 		GrantDescriptor{Type: GrantTypeRoleBinding, ScopeType: store.RoleScopeProject, ScopeID: "p", GranteeType: store.RoleBindingPrincipalUser, GranteeID: adminID})
 	assert.False(t, d.Allowed, "CanDelegate denies when the grantee's kind cannot be read")
@@ -958,7 +958,7 @@ func TestTestAdmin_SiblingClamp(t *testing.T) {
 	project := &store.RoleBinding{ID: generateID(), PrincipalType: user.Type, PrincipalID: id, ScopeType: store.RoleScopeProject, ScopeID: "p"}
 	all := []*store.RoleBinding{issuance, noExpiry, outlives, short, groupSys, project}
 
-	c := srv.authzService.store.(*testFixtureGrantClamp)
+	c := srv.authzService.Store().(*testFixtureGrantClamp)
 	got, err := c.clampTestAdmin(ctx, []store.PrincipalRef{user, group}, all)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []*store.RoleBinding{issuance, short, groupSys, project}, got,

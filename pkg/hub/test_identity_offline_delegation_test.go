@@ -953,7 +953,7 @@ func TestDecide_AccountStatusGate_OfflineGrantorRowStillChecked(t *testing.T) {
 func TestDecide_AccountStatusGate_OfflineGrantorLookupFaultDenies(t *testing.T) {
 	e := newDLEnv(t)
 	d := e.offline(t, 0)
-	e.srv.authzService.store = dlUserReadFaultStore{Store: e.srv.authzService.store}
+	e.srv.setTestAuthzStore(dlUserReadFaultStore{Store: e.srv.authzService.Store()})
 
 	ctx, identity := dlOfflineCtx(t, d, true)
 	dec := dlDecide(e, ctx, identity, permissionTestIdentityIssue)

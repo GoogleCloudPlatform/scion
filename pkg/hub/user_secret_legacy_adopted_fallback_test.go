@@ -248,7 +248,7 @@ func newLAFFixture(t *testing.T, name string) *lafFixture {
 	sdShareOwnerSecrets(t, base.Server.secretBackend, base.UserID)
 	// Model production: the test server's dev-auth mint override raises
 	// every agent token to the full role's scopes.
-	base.Server.authzService.mintDevAuthOverride = false
+	base.Server.setTestMintDevAuthOverride(false)
 	return &lafFixture{sdFixture: &sdFixture{userScopeCeilingFixture: base, disp: sdDispatcher(base.Server, base.Store)}}
 }
 

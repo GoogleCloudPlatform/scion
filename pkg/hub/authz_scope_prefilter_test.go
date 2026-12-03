@@ -509,7 +509,7 @@ func TestAuthzScopePrefilter_ParityMatrix(t *testing.T) {
 	})
 
 	t.Run("test_hub_admin_enabled_disabled_expired", func(t *testing.T) {
-		clamp, ok := srv.authzService.store.(*testFixtureGrantClamp)
+		clamp, ok := srv.authzService.Store().(*testFixtureGrantClamp)
 		require.True(t, ok, "expected testFixtureGrantClamp wrapping authz store")
 
 		origAdminTier := clamp.cache.adminTier

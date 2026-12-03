@@ -1431,10 +1431,10 @@ func (w *gateAAuthzFaultStore) arm(userID, first, rest string) {
 // cleanup.
 func gateAInstallAuthzFault(t *testing.T, srv *Server) *gateAAuthzFaultStore {
 	t.Helper()
-	inner := srv.authzService.store
+	inner := srv.authzService.Store()
 	w := &gateAAuthzFaultStore{Store: inner}
-	srv.authzService.store = w
-	t.Cleanup(func() { srv.authzService.store = inner })
+	srv.setTestAuthzStore(w)
+	t.Cleanup(func() { srv.authzService.Store() = inner })
 	return w
 }
 

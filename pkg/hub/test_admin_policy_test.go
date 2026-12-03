@@ -1992,7 +1992,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 				{ID: "syn-mix-2", RoleDefinitionID: projCommentRD.ID, PrincipalType: store.RoleBindingPrincipalGroup, PrincipalID: gProjComment.ID, ScopeType: store.RoleScopeSystem, ScopeID: ""},
 			},
 		} {
-			synAuthz := NewAuthzService(&failingGroupDelegationStore{Store: s, overrideBindings: bindings}, srv.authzService.logger)
+			synAuthz := NewAuthzService(&failingGroupDelegationStore{Store: s, overrideBindings: bindings}, srv.authzService.Logger())
 			setAuthzTestAdminTier(synAuthz, func(string) bool { return true }, time.Now)
 			refusal := synAuthz.refuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
 				Type:    GrantTypeGroupMembership,
@@ -2010,7 +2010,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 			"GetRoleDefinition error":             {Store: s, failRoleDef: true},
 			"GetRoleDefinition nil":               {Store: s, nilRoleDef: true},
 		} {
-			faultAuthz := NewAuthzService(fs, srv.authzService.logger)
+			faultAuthz := NewAuthzService(fs, srv.authzService.Logger())
 			setAuthzTestAdminTier(faultAuthz, func(string) bool { return true }, time.Now)
 			refusal := faultAuthz.refuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
 				Type:    GrantTypeGroupMembership,

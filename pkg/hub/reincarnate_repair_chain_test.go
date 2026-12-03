@@ -482,7 +482,7 @@ func TestReincarnateByOwnerReclaimsChainUnderDevLocalHop(t *testing.T) {
 		}
 		ownerChainVerdictObserver.Store(&observe)
 		t.Cleanup(func() { ownerChainVerdictObserver.Store(nil) })
-		f.srv.authzService.store = &ownerVerdictFaultStore{Store: f.s, failID: f.target.ID, armed: &armed, fired: &fired}
+		f.srv.setTestAuthzStore(&ownerVerdictFaultStore{Store: f.s, failID: f.target.ID, armed: &armed, fired: &fired})
 
 		for _, dryRun := range []bool{true, false} {
 			armed.Store(false)
@@ -566,10 +566,10 @@ func unknownKindAncestor(seedParent func(t *testing.T, f *repairFixture) *store.
 	return func(t *testing.T, f *repairFixture) {
 		parent := seedParent(t, f)
 		seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
-		f.srv.authzService.store = &edgeRewriteStore{Store: f.s, delegateID: parent.ID, rewrite: func(e *store.DelegationEdge) {
+		f.srv.setTestAuthzStore(&edgeRewriteStore{Store: f.s, delegateID: parent.ID, rewrite: func(e *store.DelegationEdge) {
 			e.Kind = store.EffectCeilingKind("mystery")
 			e.ProvenanceVersion = version
-		}}
+		}})
 	}
 }
 
@@ -684,8 +684,8 @@ func TestChainEffectCeilingWalkUnknownKindDevLocalFault(t *testing.T) {
 	unknownKindAncestor(func(t *testing.T, f *repairFixture) *store.Agent {
 		return f.devLocalRootedAgent(t, "walk-unknown-fault", store.EffectCeilingPrincipal)
 	}, 99)(t, f)
-	rewrite := f.srv.authzService.store
-	f.srv.authzService.store = &devUserReadErrStore{Store: rewrite}
+	rewrite := f.srv.authzService.Store()
+	f.srv.setTestAuthzStore(&devUserReadErrStore{Store: rewrite})
 	f.srv.setDevLocalAuthorityEnabled(true)
 
 	_, _, err := f.srv.authzService.chainEffectCeilingWalk(context.Background(), mustGetAgent(t, f.s, f.target.ID))
@@ -852,7 +852,7 @@ func TestReincarnateByUserChainLookupFault503(t *testing.T) {
 	f := newRepairFixture(t)
 	old := seedUnrecordedEdge(t, f.s, store.DelegationPrincipalUser, f.userID, f.target)
 	target := mustGetAgent(t, f.s, f.target.ID)
-	f.srv.authzService.store = &targetEdgeReadErrStore{Store: f.s, failID: f.target.ID}
+	f.srv.setTestAuthzStore(&targetEdgeReadErrStore{Store: f.s, failID: f.target.ID})
 	for _, dryRun := range []bool{true, false} {
 		rec := httptest.NewRecorder()
 		body := ReincarnateAgentRequest{Handoff: "h", DryRun: dryRun}

@@ -1453,8 +1453,7 @@ func TestAuthorizeGitHubTokenSourceProject_AgentCreateOnSource(t *testing.T) {
 		{"inactive user denied", inactive, false, "is not active"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv.authzService.sourceResolver = stubSourceResolver{user: tc.user}
-			t.Cleanup(func() { srv.authzService.sourceResolver = nil })
+			seedTestDelegationEdge(t, st, tid("gh-src-edge-"+tc.name), tc.user.ID, agent.ID, agent.ProjectID)
 			err := srv.AuthorizeGitHubTokenSourceProject(ctx, agent, source)
 			if tc.allow {
 				assert.NoError(t, err)
@@ -1571,8 +1570,7 @@ func TestGitHubTokenRefresh_ResolvesSourceLikeCreate(t *testing.T) {
 		return rec.Code, refreshToken, env["GITHUB_TOKEN"], len(after) - len(before)
 	}
 	useSourceUser := func(t *testing.T, u *store.User) {
-		srv.authzService.sourceResolver = stubSourceResolver{user: u}
-		t.Cleanup(func() { srv.authzService.sourceResolver = nil })
+		seedTestDelegationEdge(t, st, tid("gh-src-use-"+t.Name()), u.ID, agent.ID, agent.ProjectID)
 	}
 
 	t.Run("source user without agent create on the source", func(t *testing.T) {

@@ -195,10 +195,10 @@ func TestAgentListReadRule_DecisionErrorDropsTheRow(t *testing.T) {
 	// successful load, which the remaining rows reuse).
 	failing := &failingBindingsStore{Store: f.store, failOn: map[int]bool{1: true}}
 	f.srv.store = failing
-	f.srv.authzService.store = failing
+	f.srv.setTestAuthzStore(failing)
 	defer func() {
 		f.srv.store = f.store
-		f.srv.authzService.store = f.store
+		f.srv.setTestAuthzStore(f.store)
 	}()
 
 	ctx := contextWithIdentity(context.Background(), NewAuthenticatedUser(f.caller.ID, f.caller.Email, f.caller.DisplayName, f.caller.Role, "test"))

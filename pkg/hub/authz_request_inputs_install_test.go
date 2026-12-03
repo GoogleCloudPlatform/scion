@@ -1296,9 +1296,9 @@ func TestMemoInstall_ListEndpointsLoadInputsOncePerRequest(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/N=%d", ep.name, n), func(t *testing.T) {
 				counts := func(masked bool) (map[string]int, int) {
 					mstore := newMemoTestStore(f.store)
-					orig := f.srv.authzService.store
-					f.srv.authzService.store = mstore
-					defer func() { f.srv.authzService.store = orig }()
+					orig := f.srv.authzService.Store()
+					f.srv.setTestAuthzStore(mstore)
+					defer func() { f.srv.authzService.Store() = orig }()
 					r := runListRequest(t, f.srv, ep.path, auth, masked)
 					require.Equal(t, http.StatusOK, r.status, r.body)
 					return mstore.snapshotCounts(), len(r.audits)
@@ -1324,9 +1324,9 @@ func TestMemoInstall_ListEndpointsLoadInputsOncePerRequest(t *testing.T) {
 			tok := f.srv.generateRecordedAgentToken(t, selfID, f.project.ID, ScopesForRole(AgentRoleFull), []string{f.owner.ID})
 			counts := func(masked bool) (map[string]int, int) {
 				mstore := newMemoTestStore(f.store)
-				orig := f.srv.authzService.store
-				f.srv.authzService.store = mstore
-				defer func() { f.srv.authzService.store = orig }()
+				orig := f.srv.authzService.Store()
+				f.srv.setTestAuthzStore(mstore)
+				defer func() { f.srv.authzService.Store() = orig }()
 				r := runListRequest(t, f.srv, f.listPath(""), agentListAuth(tok), masked)
 				require.Equal(t, http.StatusOK, r.status, r.body)
 				return mstore.snapshotCounts(), len(r.audits)

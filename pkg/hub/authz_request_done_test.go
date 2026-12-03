@@ -339,11 +339,11 @@ func newRequestDoneFixture(t *testing.T, name string) (*msFixture, *requestDoneS
 	srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, fs *storeFaultSwitch) *requestDoneStore {
 		return &requestDoneStore{Store: inner, fault: fs, counter: counter}
 	})
-	srv.authzService.store = &requestDoneStore{
-		Store:   srv.authzService.store,
+	srv.setTestAuthzStore(&requestDoneStore{
+		Store:   srv.authzService.Store(),
 		fault:   fault,
 		counter: counter,
-	}
+	})
 	return newMSFixtureOn(t, name, srv, s), wrapped, fault
 }
 
@@ -358,7 +358,7 @@ func TestAuthzRequestDone_FixtureCountsAuthzServiceStoreReads(t *testing.T) {
 	user := NewAuthenticatedUser(f.userID, f.userID+"@test.com", "User", "member", "web")
 	_ = f.srv.authzService.CheckAccess(context.Background(), user, agentResource(f.agentA), ActionRead)
 
-	assert.Positive(t, rs.total(), "reads through srv.authzService.store must be counted")
+	assert.Positive(t, rs.total(), "reads through srv.authzService.Store() must be counted")
 	assert.Positive(t, rs.countOf("GetEffectiveGroups")+rs.countOf("ListRoleBindingsForPrincipals"),
 		"authzService principal/binding reads must be reflected in rs counts")
 }

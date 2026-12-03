@@ -235,7 +235,7 @@ func (s *getUserCountingStore) GetUser(ctx context.Context, id string) (*store.U
 func TestDecide_AccountStatusGate_LookupFaultDenies(t *testing.T) {
 	srv, s, alice, _, project := setupDemoPolicyTest(t)
 	counting := &getUserCountingStore{Store: s}
-	srv.authzService.store = counting
+	srv.setTestAuthzStore(counting)
 	ident := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, string(ClientTypeWeb))
 
 	d := decidePerm(srv.authzService, ident, projectResource(project), ActionRead, "project.read", false)
@@ -255,7 +255,7 @@ func TestDecide_AccountStatusGate_LookupFaultDenies(t *testing.T) {
 func TestDecide_AccountStatusGate_UsesInputMemo(t *testing.T) {
 	srv, s, alice, _, project := setupDemoPolicyTest(t)
 	counting := &getUserCountingStore{Store: s}
-	srv.authzService.store = counting
+	srv.setTestAuthzStore(counting)
 	ident := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, string(ClientTypeWeb))
 	req := AuthzRequest{
 		Principal:  principalContextForIdentity(ident),

@@ -1926,7 +1926,7 @@ func newReissueFixture(t *testing.T, name string, topRole string) *reissueFixtur
 	setBackfillCompleted(t, f.store)
 	// The test server enables dev auth, which raises every mint to the
 	// full role; the re-issue is tested against production minting.
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	if topRole != store.ProjectRoleOwner {
 		// Replace the owner with a user holding topRole.
 		userID := tid(name + "-top")
@@ -1954,7 +1954,7 @@ func newReissueMintFixture(t *testing.T, name string) (*mintFixture, *reissueFau
 		return newReissueFaultStore(inner, fault)
 	})
 	faults.sw = sw
-	srv.authzService.store = faults.asStore()
+	srv.setTestAuthzStore(faults.asStore())
 	project := setupProjectWithBroker(t, s, name, name)
 	client := &mintBrokerClient{mockRuntimeBrokerClient: &mockRuntimeBrokerClient{}}
 	disp := NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default())
@@ -2016,7 +2016,7 @@ func newUserReissueFixture(t *testing.T, name string) *reissueFixture {
 	t.Helper()
 	f, faults := newReissueMintFixture(t, name)
 	setBackfillCompleted(t, f.store)
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	return &reissueFixture{
 		mintFixture: f,
 		faults:      faults,

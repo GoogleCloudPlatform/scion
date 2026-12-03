@@ -147,10 +147,10 @@ func TestAgentCreateDeliverIDs_NonDeliverControl(t *testing.T) {
 		fs.getDelegationEdgesForDelegateHook = func(int) { labels = append(labels, edgeReadCaller()) }
 		st := fs.asStore()
 		f.srv.store = st
-		f.srv.authzService.store = st
+		f.srv.setTestAuthzStore(st)
 		t.Cleanup(func() {
 			f.srv.store = fs.Store
-			f.srv.authzService.store = fs.Store
+			f.srv.setTestAuthzStore(fs.Store)
 		})
 
 		// Dry run: label each edge read of a successful create.

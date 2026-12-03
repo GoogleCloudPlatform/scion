@@ -317,7 +317,7 @@ func TestOwnerMaterialChain_EmptyOwnerUnchanged(t *testing.T) {
 func TestOwnerMaterialChain_StoreFaultWithholds(t *testing.T) {
 	f := newOMCFixture(t, "omc-fault-count")
 	id, _ := f.direct(t, "fault-count", true)
-	f.Server.authzService.store = omcEdgeFaultStore{Store: f.Server.authzService.store}
+	f.Server.setTestAuthzStore(omcEdgeFaultStore{Store: f.Server.authzService.Store()})
 	m := &omcMetrics{}
 	f.Server.SetOwnerMaterialChainMetrics(m)
 	_, none := omcPrivateRows(omcStartDelivery(t, f.disp, f.Store, id))
@@ -334,7 +334,7 @@ func TestOwnerMaterialChain_NoAncestryStoreFaultWithholdsShared(t *testing.T) {
 	f := newOMCFixture(t, "omc-noanc-fault")
 	id := omcAgentWith(t, f, "noanc-fault", nil, f.UserID)
 	f.recordEdge(t, store.DelegationPrincipalUser, f.UserID, id, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
-	f.Server.authzService.store = omcEdgeFaultStore{Store: f.Server.authzService.store}
+	f.Server.setTestAuthzStore(omcEdgeFaultStore{Store: f.Server.authzService.Store()})
 	m := &omcMetrics{}
 	f.Server.SetOwnerMaterialChainMetrics(m)
 	got := omcStartDelivery(t, f.disp, f.Store, id)
@@ -357,7 +357,7 @@ func TestOwnerMaterialChain_AmbiguousOwnEdges(t *testing.T) {
 	id, _ := f.direct(t, "ambig-own", false)
 	agent, err := f.Store.GetAgent(ctx, id)
 	require.NoError(t, err)
-	override := omcEdgesOverrideStore{Store: f.Server.authzService.store, agentID: id, edges: omcTwoEdges(f, f.UserID, id, "omc-ambig-own")}
+	override := omcEdgesOverrideStore{Store: f.Server.authzService.Store(), agentID: id, edges: omcTwoEdges(f, f.UserID, id, "omc-ambig-own")}
 
 	// The standing gate's chain check refuses the start.
 	_, err = f.Server.resolveChainRoot(ctx, override, agent, true)
@@ -368,7 +368,7 @@ func TestOwnerMaterialChain_AmbiguousOwnEdges(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, refusal.HTTPStatus)
 
 	// The rule and the read-only reports.
-	f.Server.authzService.store = override
+	f.Server.setTestAuthzStore(override)
 	m := &omcMetrics{}
 	f.Server.SetOwnerMaterialChainMetrics(m)
 	privateSecret, privateEnv, _ := omcCreateDelivery(t, f, id)

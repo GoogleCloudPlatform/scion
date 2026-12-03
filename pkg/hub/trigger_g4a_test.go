@@ -432,7 +432,7 @@ func TestTriggerG4a_Reuse_TerminalSoftDeletedAndCreateFailure(t *testing.T) {
 func TestTriggerG4a_Reuse_AuthoringRequiresWakeAuthority(t *testing.T) {
 	ctx := context.Background()
 	f := newTriggerDispatchAgentFixture(t, "s3-g4a-wake-auth")
-	f.sched.srv.authzService.mintDevAuthOverride = false
+	f.sched.srv.setTestMintDevAuthOverride(false)
 	owner := &store.User{
 		ID:          uuid.NewString(),
 		Email:       "wake-auth-owner@example.com",
@@ -589,7 +589,7 @@ func TestTriggerG4a_Reuse_AuthoringRequiresWakeAuthority(t *testing.T) {
 func TestTriggerG4a_Reuse_NonDispatchDoesNotRequireLifecycle(t *testing.T) {
 	ctx := context.Background()
 	f := newTriggerDispatchAgentFixture(t, "s3-g4a-reuse-nondispatch")
-	f.sched.srv.authzService.mintDevAuthOverride = false
+	f.sched.srv.setTestMintDevAuthOverride(false)
 	owner := &store.User{
 		ID:          uuid.NewString(),
 		Email:       "reuse-nondisp-owner@example.com",
@@ -675,7 +675,7 @@ func TestTriggerG4a_Reuse_NonDispatchDoesNotRequireLifecycle(t *testing.T) {
 func TestTriggerG4a_Reuse_DispatchRequiresMessageAuthority(t *testing.T) {
 	ctx := context.Background()
 	f := newTriggerDispatchAgentFixture(t, "s3-g4a-reuse-msg-auth")
-	f.sched.srv.authzService.mintDevAuthOverride = false
+	f.sched.srv.setTestMintDevAuthOverride(false)
 	owner := &store.User{
 		ID:          uuid.NewString(),
 		Email:       "reuse-msg-owner@example.com",

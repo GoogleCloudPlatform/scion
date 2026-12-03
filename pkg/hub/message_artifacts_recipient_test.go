@@ -590,8 +590,8 @@ func TestArtifactRecipientWarning_ChainWalkFailureIsSilent(t *testing.T) {
 
 	fst := &materialFailingStore{Store: s}
 	st := fst.asStore()
-	srv.store, srv.authzService.store = st, st
-	t.Cleanup(func() { srv.store, srv.authzService.store = s, s })
+	srv.store, srv.authzService.Store() = st, st
+	t.Cleanup(func() { srv.store, srv.authzService.Store() = s, s })
 
 	// Healthy run: find the first delegation edge read made by the
 	// recipient's chain walk.

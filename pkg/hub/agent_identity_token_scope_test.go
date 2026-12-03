@@ -223,7 +223,7 @@ func TestAgentIdentityToken_OptInEndToEnd(t *testing.T) {
 
 	t.Run("opt-in on: role none gets no token scope", func(t *testing.T) {
 		srv := testOIDCServerWithAgentIdentityTokens(t, true)
-		srv.authzService.mintDevAuthOverride = false
+		srv.setTestMintDevAuthOverride(false)
 		f := newMSFixtureOn(t, "idtok-e2e-none", srv, srv.store)
 		f.agentA.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleNone)}
 		require.NoError(t, f.s.UpdateAgent(context.Background(), f.agentA))

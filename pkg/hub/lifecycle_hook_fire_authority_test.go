@@ -391,9 +391,9 @@ func TestHookFire_DevRowKeepsOldEmail_OldEmailHook_Mints(t *testing.T) {
 func TestHookFire_WriterDecisionIndeterminate_Refused(t *testing.T) {
 	f := newFireFixture(t)
 	h := f.hook(t, f.writer.Email)
-	orig := f.srv.authzService.store
-	f.srv.authzService.store = &failingRoleBindingStore{Store: orig}
-	t.Cleanup(func() { f.srv.authzService.store = orig })
+	orig := f.srv.authzService.Store()
+	f.srv.setTestAuthzStore(&failingRoleBindingStore{Store: orig})
+	t.Cleanup(func() { f.srv.authzService.Store() = orig })
 
 	writer := NewAuthenticatedUser(f.writer.ID, f.writer.Email, f.writer.DisplayName, f.writer.Role, "")
 	d := f.srv.authzService.Decide(maskAuthzInputs(context.Background()), AuthzRequest{

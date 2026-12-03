@@ -254,7 +254,7 @@ func TestArtifactHostAuthorizeImpliesPermits(t *testing.T) {
 func TestArtifactHostServesGenuinelyMintedAgentToken(t *testing.T) {
 	ctx := context.Background()
 	f := newUATCreateFixture(t, "artifact-real-token")
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	host := newArtifactHost(f.srv)
 
 	mintedIdentity := func(name string, selectors ...string) (*store.Agent, context.Context) {

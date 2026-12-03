@@ -1658,12 +1658,12 @@ func TestHubDelivery_AgentCreatedChain(t *testing.T) {
 	t.Run("uat_parent_deliver_intrinsic", func(t *testing.T) {
 		f := newChainFixture(t, "hd-acc-uat")
 		withDeliveryCredentialKinds(t, CredentialKindHubDelivery)
-		authz := f.srv.authzService
 		// A's token carries agent:create through the dev-auth mint
 		// override (a role below full mints as full, filtered by the
 		// chain ceiling), which the workstation server applies; set it
 		// here so the row does not depend on the test server's default.
-		authz.mintDevAuthOverride = true
+		f.srv.setTestMintDevAuthOverride(true)
+		authz := f.srv.authzService
 		f.setProjectAnnotation(t, projectSettingDefaultAgentRole, string(AgentRoleFull))
 		rec := f.create(t, f.uat(t, minimalSelectors(t)...), CreateAgentRequest{Name: "hd-acc-uat-a"})
 		a, aEdge := f.createdAgent(t, rec, "hd-acc-uat-a")

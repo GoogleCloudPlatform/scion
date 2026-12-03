@@ -846,7 +846,7 @@ func TestUATIntrinsic_NotUnlocked(t *testing.T) {
 	ctx := context.Background()
 	agent.AppliedConfig.AgentRole = string(AgentRoleFull)
 	require.NoError(t, f.store.UpdateAgent(ctx, agent))
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	scopes, err := f.srv.authzService.ceilingFilteredAgentScopes(ctx, agent, f.srv.authzService.mintCandidateScopes(agent))
 	require.NoError(t, err)
 	assert.NotContains(t, scopes, ScopeProjectSecretRead, "check 4 still refuses the runtime read and list")

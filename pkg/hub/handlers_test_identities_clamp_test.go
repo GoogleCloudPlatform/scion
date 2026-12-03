@@ -155,7 +155,7 @@ func TestTestIdentity_MessageAuthzHonoursCap(t *testing.T) {
 // The authorization service always reads bindings through the clamp.
 func TestTestIdentity_AuthzStoreIsClamped(t *testing.T) {
 	srv, _ := testServer(t)
-	_, ok := srv.authzService.store.(*testFixtureGrantClamp)
+	_, ok := srv.authzService.Store().(*testFixtureGrantClamp)
 	assert.True(t, ok)
 	_, ok = srv.authzFor(&testFixtureGrantClamp{}).store.(*testFixtureGrantClamp)
 	assert.True(t, ok, "a transaction-bound authorization service is clamped too")
@@ -172,7 +172,7 @@ func TestTestIdentity_ClampFailsClosedOnKindLookupError(t *testing.T) {
 	require.NoError(t, s.CreateUser(ctx, human))
 	tiAddToGroup(t, s, group.ID, human.ID, store.GroupMemberRoleMember)
 
-	authz := NewAuthzService(newKindErrStore(s), srv.authzService.logger)
+	authz := NewAuthzService(newKindErrStore(s), srv.authzService.Logger())
 	groups, err := s.GetEffectiveGroups(ctx, human.ID)
 	require.NoError(t, err)
 	principals := []store.PrincipalRef{{Type: store.RoleBindingPrincipalUser, ID: human.ID}}
@@ -236,14 +236,14 @@ func TestTestIdentity_ClampCachesShared(t *testing.T) {
 	tiAddToGroup(t, s, group.ID, fixture.ID, store.GroupMemberRoleMember)
 
 	counting := &countingKindStore{Store: s}
-	main := NewAuthzService(counting, srv.authzService.logger)
+	main := NewAuthzService(counting, srv.authzService.Logger())
 	require.True(t, main.IsHubAdmin(ctx, human.ID))
 	require.Equal(t, 1, counting.getUser, "a system binding loads the kind once")
 	assert.Equal(t, 0, counting.roleByIDs, "an ordinary principal causes no role-definition read")
 
 	// A transaction-bound service (as Server.authzFor builds) shares the cache.
-	tx := NewAuthzService(counting, srv.authzService.logger)
-	shareTestFixtureClampCache(tx.store, main.store)
+	tx := NewAuthzService(counting, srv.authzService.Logger())
+	shareTestFixtureClampCache(tx.Store(), main.Store())
 	require.True(t, tx.IsHubAdmin(ctx, human.ID))
 	assert.Equal(t, 1, counting.getUser, "the shared cache avoids a second kind read")
 
@@ -256,15 +256,15 @@ func TestTestIdentity_ClampCachesShared(t *testing.T) {
 	require.False(t, tx.IsHubAdmin(ctx, fixture.ID))
 	assert.Equal(t, roleReads, counting.roleByIDs, "the shared role-class cache avoids a second read")
 	srvTx := srv.authzFor(&countingKindStore{Store: s})
-	assert.Same(t, srv.authzService.store.(*testFixtureGrantClamp).cache, srvTx.store.(*testFixtureGrantClamp).cache)
+	assert.Same(t, srv.authzService.Store().(*testFixtureGrantClamp).cache, srvTx.Store().(*testFixtureGrantClamp).cache)
 
 	// A failed role lookup drops the test identity's bindings and is
 	// retried later, not cached.
 	failing := &countingKindStore{Store: s, failRoles: true}
-	fx := NewAuthzService(failing, srv.authzService.logger)
+	fx := NewAuthzService(failing, srv.authzService.Logger())
 	assert.False(t, fx.IsHubAdmin(ctx, fixture.ID))
 	assert.True(t, fx.IsHubAdmin(ctx, human.ID), "control: a failed role lookup leaves an ordinary user's grants unclamped")
-	c := fx.store.(*testFixtureGrantClamp)
+	c := fx.Store().(*testFixtureGrantClamp)
 	assert.Empty(t, c.cache.roleAllowed, "a failed lookup is not cached")
 	failing.mu.Lock()
 	failing.failRoles = false

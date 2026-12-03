@@ -673,6 +673,47 @@ func (a *AuthzService) SetDecisionAuditEmitter(emitter DecisionAuditEmitter) {
 	a.decisionAuditEmitter = emitter
 }
 
+// DecisionAuditEmitter returns the configured decision audit emitter, if any.
+func (a *AuthzService) DecisionAuditEmitter() DecisionAuditEmitter {
+	if a == nil {
+		return nil
+	}
+	return a.decisionAuditEmitter
+}
+
+// Store returns the backing store configured on a (including any test-fixture
+// grant clamp wrapper).
+func (a *AuthzService) Store() store.Store {
+	if a == nil {
+		return nil
+	}
+	return a.store
+}
+
+// Logger returns the logger configured on a.
+func (a *AuthzService) Logger() *slog.Logger {
+	if a == nil {
+		return nil
+	}
+	return a.logger
+}
+
+// Wiring returns a copy of the construction-time authzWiring configured on a.
+func (a *AuthzService) Wiring() authzWiring {
+	if a == nil {
+		return authzWiring{}
+	}
+	return a.wiring
+}
+
+// MintDevAuthOverride reports whether dev-auth mint scope override is enabled.
+func (a *AuthzService) MintDevAuthOverride() bool {
+	if a == nil {
+		return false
+	}
+	return a.mintDevAuthOverride
+}
+
 // withStore returns an AuthzService bound to tx (typically a transactional
 // store inside WithTx) constructed through newAuthzServiceWithSeams using the
 // receiver's own seams and original authzWiring, sharing the wired
