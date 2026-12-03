@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -315,6 +316,12 @@ func copyBrokerEcho(dst, src *store.AgentAppliedConfig, includeImage bool) {
 	}
 	if includeImage && src.Image != "" {
 		dst.Image = src.Image
+	}
+	// Callers pass a freshly built dst whose GatheredAsNeededKeys starts nil,
+	// so leaving dst untouched when src is empty preserves that nil for a new
+	// generation that needs no gathered keys.
+	if len(src.GatheredAsNeededKeys) > 0 {
+		dst.GatheredAsNeededKeys = maps.Clone(src.GatheredAsNeededKeys)
 	}
 }
 

@@ -16,6 +16,9 @@ package hub
 
 import (
 	"context"
+	"maps"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // reprovisionGatheredEnv carries into the start that follows a reincarnation's
@@ -59,6 +62,27 @@ func reprovisionGatheredEnvFrom(ctx context.Context) *reprovisionGatheredEnv {
 	return h
 }
 
+// buildGatheredEnvKeys maps each stored key name (canonical or broker-accepted
+// alternative) for the resolved as_needed env keys to its canonical key name.
+// Values are never kept.
+func buildGatheredEnvKeys(resolved map[string]string, alternatives map[string][]string) map[string]string {
+	if len(resolved) == 0 {
+		return nil
+	}
+	keys := make(map[string]string, len(resolved))
+	for canonical := range resolved {
+		keys[canonical] = canonical
+	}
+	for canonical := range resolved {
+		for _, alt := range alternatives[canonical] {
+			if _, taken := keys[alt]; !taken {
+				keys[alt] = canonical
+			}
+		}
+	}
+	return keys
+}
+
 // recordReprovisionGatheredEnv records in ctx's holder, if it has one, the
 // names of resolved (the as_needed env a gather resolved, keyed by canonical
 // key), each with the alternative names the broker accepts for it. Values are
@@ -68,17 +92,71 @@ func recordReprovisionGatheredEnv(ctx context.Context, resolved map[string]strin
 	if h == nil || len(resolved) == 0 {
 		return
 	}
-	h.keys = make(map[string]string, len(resolved))
-	for canonical := range resolved {
-		h.keys[canonical] = canonical
+	h.keys = buildGatheredEnvKeys(resolved, alternatives)
+}
+
+// mergeAgentGatheredAsNeededKeys merges keys (stored key name -> canonical key
+// name) into agent.AppliedConfig.GatheredAsNeededKeys so later plain resumes
+// re-admit the same create-time gathered as_needed set (ptone/scion#10706).
+// Canonical self-mappings take precedence over alternative mappings.
+func mergeAgentGatheredAsNeededKeys(agent *store.Agent, keys map[string]string) {
+	if agent == nil || len(keys) == 0 {
+		return
 	}
-	for canonical := range resolved {
-		for _, alt := range alternatives[canonical] {
-			if _, taken := h.keys[alt]; !taken {
-				h.keys[alt] = canonical
-			}
+	if agent.AppliedConfig == nil {
+		agent.AppliedConfig = &store.AgentAppliedConfig{}
+	}
+	if agent.AppliedConfig.GatheredAsNeededKeys == nil {
+		agent.AppliedConfig.GatheredAsNeededKeys = make(map[string]string, len(keys))
+	}
+	for storedKey, canonical := range keys {
+		if existing, taken := agent.AppliedConfig.GatheredAsNeededKeys[storedKey]; taken && existing == storedKey && canonical != storedKey {
+			continue
 		}
+		agent.AppliedConfig.GatheredAsNeededKeys[storedKey] = canonical
 	}
+}
+
+// setAgentGatheredAsNeededKeys replaces agent.AppliedConfig.GatheredAsNeededKeys
+// with a copy of keys (or nil when empty). Used by reincarnation reprovisions
+// and moves so keys admitted for a previous harness do not carry over.
+func setAgentGatheredAsNeededKeys(agent *store.Agent, keys map[string]string) {
+	if agent == nil {
+		return
+	}
+	if len(keys) == 0 {
+		if agent.AppliedConfig != nil {
+			agent.AppliedConfig.GatheredAsNeededKeys = nil
+		}
+		return
+	}
+	if agent.AppliedConfig == nil {
+		agent.AppliedConfig = &store.AgentAppliedConfig{}
+	}
+	agent.AppliedConfig.GatheredAsNeededKeys = maps.Clone(keys)
+}
+
+// agentGatheredAsNeededKeys returns a copy of agent's persisted gathered
+// as_needed key mapping, or nil when none is recorded.
+func agentGatheredAsNeededKeys(agent *store.Agent) map[string]string {
+	if agent == nil || agent.AppliedConfig == nil || len(agent.AppliedConfig.GatheredAsNeededKeys) == 0 {
+		return nil
+	}
+	return maps.Clone(agent.AppliedConfig.GatheredAsNeededKeys)
+}
+
+// gatheredEnvForStart returns the gathered as_needed key names to admit during
+// buildStartEnv: a reincarnation's in-context holder takes precedence (it holds
+// the freshly gathered set for the new generation), falling back to the names
+// persisted on agent.AppliedConfig from create or a prior reincarnation.
+func gatheredEnvForStart(ctx context.Context, agent *store.Agent) *reprovisionGatheredEnv {
+	if h := reprovisionGatheredEnvFrom(ctx); h != nil {
+		return h
+	}
+	if agent != nil && agent.AppliedConfig != nil && len(agent.AppliedConfig.GatheredAsNeededKeys) > 0 {
+		return &reprovisionGatheredEnv{keys: agent.AppliedConfig.GatheredAsNeededKeys}
+	}
+	return nil
 }
 
 // canonicalKey returns the key the broker asked for when name is one of the

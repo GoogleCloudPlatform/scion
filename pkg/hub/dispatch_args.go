@@ -216,6 +216,11 @@ type FinalizeEnvResult struct {
 	// the compensating delete of a run that landed after a delete won
 	// (ptone/scion#3456). The requester adds them to its own collector.
 	Warnings []string `json:"warnings,omitempty"`
+	// GatheredAsNeededKeys carries the key names (never values) of as_needed
+	// env vars and environment secrets admitted by the owner's second pass
+	// (ptone/scion#10706), so the requesting node persists them on
+	// AppliedConfig.
+	GatheredAsNeededKeys map[string]string `json:"gatheredAsNeededKeys,omitempty"`
 }
 
 // CreateWithGatherResult is serialized into broker_dispatch.result by the owner.
@@ -226,6 +231,10 @@ type CreateWithGatherResult struct {
 	Launch *LaunchAccepted `json:"launch,omitempty"`
 	// Warnings are the owner's dispatch warnings (see FinalizeEnvResult).
 	Warnings []string `json:"warnings,omitempty"`
+	// GatheredAsNeededKeys carries the key names (never values) of as_needed
+	// env vars and environment secrets admitted by the owner's create gather
+	// (ptone/scion#10706).
+	GatheredAsNeededKeys map[string]string `json:"gatheredAsNeededKeys,omitempty"`
 }
 
 // LifecycleDispatchResult is serialized into broker_dispatch.result by the

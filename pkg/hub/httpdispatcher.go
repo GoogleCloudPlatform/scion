@@ -2783,6 +2783,9 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 	// a holder in ctx, while standalone DispatchAgentProvision has no holder
 	// and stays a no-op.
 	recordReprovisionGatheredEnv(ctx, gatheredAsNeeded, gatheredAlternatives)
+	if reprovision || reprovisionGatheredEnvFrom(ctx) != nil {
+		setAgentGatheredAsNeededKeys(agent, buildGatheredEnvKeys(gatheredAsNeeded, gatheredAlternatives))
+	}
 
 	// Merge resolved storage env vars back into AppliedConfig so they are
 	// visible in the advanced config form. Exclude internal SCION_* vars
@@ -2954,10 +2957,15 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreateWithGather(ctx context.Context,
 			}
 		}
 		if len(asNeededEnv) > 0 || tzNeeded {
+			gatheredKeys := buildGatheredEnvKeys(asNeededEnv, envReqs.Alternatives)
 			finalized, err := d.finalizeEnv(ctx, agent, asNeededEnv, tzNeeded)
 			if err == nil {
 				// All needs satisfied by as_needed entries. finalized carries
 				// Launch when that send was accepted for asynchronous launch.
+				// Persist the admitted key names (never values) on AppliedConfig
+				// so later plain resumes re-supply the same gathered set
+				// (ptone/scion#10706).
+				mergeAgentGatheredAsNeededKeys(agent, gatheredKeys)
 				return finalized, nil
 			}
 			var stillMissing *ErrEnvStillMissing
@@ -3000,6 +3008,7 @@ func (d *HTTPAgentDispatcher) deferredCreateWithGather(ctx context.Context, agen
 	// The owner's warnings (ptone/scion#3456), e.g. the outcome of the
 	// compensating delete of a run that landed after a delete won.
 	addDispatchWarnings(ctx, cr.Warnings...)
+	mergeAgentGatheredAsNeededKeys(agent, cr.GatheredAsNeededKeys)
 	if cr.Launch != nil {
 		return &CreateDispatchResult{Launch: cr.Launch}, nil
 	}
@@ -3219,12 +3228,14 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 			}
 			if launch2 != nil {
 				d.applyAcceptedLaunchResponse(ctx, agent, resp2)
+				mergeAgentGatheredAsNeededKeys(agent, buildGatheredEnvKeys(asNeededEnv, envReqs.Alternatives))
 				return &CreateDispatchResult{Launch: launch2}, nil
 			}
 			if resp2 != nil {
 				d.applyBrokerResponse(ctx, agent, resp2)
 				d.settleLandedRun(ctx, agent, runID, recorded, resp2)
 			}
+			mergeAgentGatheredAsNeededKeys(agent, buildGatheredEnvKeys(asNeededEnv, envReqs.Alternatives))
 			return nil, nil
 		}
 		return nil, &ErrEnvStillMissing{Requirements: envReqs}
@@ -3256,6 +3267,7 @@ func (d *HTTPAgentDispatcher) deferredFinalizeEnv(ctx context.Context, agent *st
 		return nil, fmt.Errorf("unmarshal finalize_env result: %w", err)
 	}
 	addDispatchWarnings(ctx, fr.Warnings...) // the owner's (ptone/scion#3456)
+	mergeAgentGatheredAsNeededKeys(agent, fr.GatheredAsNeededKeys)
 	if fr.Launch != nil {
 		return &CreateDispatchResult{Launch: fr.Launch}, nil
 	}
@@ -4037,10 +4049,11 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	// A read error (not an absence) fails the start/restart here, like a
 	// secret resolution error below: before any token is minted and before
 	// anything reaches the broker. Only the fixed message leaves the hub.
-	// After a reincarnation's reprovision or move provision, the as_needed
-	// names its gather resolved are admitted too, through the same selector
-	// (reprovisionGatheredEnv).
-	gathered := reprovisionGatheredEnvFrom(ctx)
+	// After a reincarnation's reprovision or move provision, or on a plain
+	// start/resume/restart of an agent whose create/reincarnation gather
+	// admitted as_needed keys, those names are admitted through the same
+	// delivery selector (reprovisionGatheredEnv, ptone/scion#10706).
+	gathered := gatheredEnvForStart(ctx, agent)
 	envFromStorage, envFromStoragePlain, err := d.selectDeliveryEnvWith(ctx, sel, agent, credNames, gathered)
 	if err != nil {
 		d.log.WarnContext(ctx, caller+": failed to read stored env settings; agent not "+startedVerb,

@@ -642,6 +642,17 @@ type AgentAppliedConfig struct {
 	// (falls back to a heuristic reconstruction at reincarnate time).
 	CreateInputs *AgentCreateInputs `json:"createInputs,omitempty"`
 
+	// GatheredAsNeededKeys records the key names (never values) of as_needed
+	// env vars and environment secrets admitted by the agent's create or
+	// reincarnation two-pass env-gather (ptone/scion#10706). Each entry maps a
+	// stored key name (canonical or broker-accepted alternative) to the
+	// canonical key name the broker asked for, matching reprovisionGatheredEnv.
+	// Plain starts, resumes and restarts re-resolve those names live from Hub
+	// storage through delivery authorization, without widening admission to
+	// unrelated as_needed items. Replaced on reincarnation/reprovision. Never
+	// emitted in API responses (MarshalJSON clears it unconditionally).
+	GatheredAsNeededKeys map[string]string `json:"gatheredAsNeededKeys,omitempty"`
+
 	// envResponseVisible gates whether MarshalJSON includes Env. It defaults
 	// to false (unexported, zero value), which is the "never emit Env by
 	// default" choke point: any code path that serializes an
@@ -739,6 +750,7 @@ func (ac *AgentAppliedConfig) ResponseView(canAttach bool) *AgentAppliedConfig {
 	}
 	view := *ac
 	view.envResponseVisible = canAttach
+	view.GatheredAsNeededKeys = nil
 	view.InlineConfig = redactInlineConfigForResponse(ac.InlineConfig, canAttach)
 	view.CreateInputs = redactCreateInputsForResponse(ac.CreateInputs, canAttach)
 	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation {
@@ -911,6 +923,7 @@ func redactTelemetryForResponse(cfg *api.TelemetryConfig, canAttach bool) *api.T
 func (ac AgentAppliedConfig) MarshalJSON() ([]byte, error) {
 	type Alias AgentAppliedConfig
 	out := Alias(ac)
+	out.GatheredAsNeededKeys = nil
 	if !ac.envResponseVisible {
 		out.Env = nil
 	} else if len(out.Env) > 0 {
