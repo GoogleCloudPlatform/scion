@@ -301,23 +301,34 @@ Migrate with zero downtime in this order:
    rules with no name collision and no interruption to live traffic or health
    checks.
 2. **Apply each existing `configurations/hub-gke` root** (keeping the default
-   `create_health_check_firewall = false`). The plan will show
-   `module.hub_lb.google_compute_firewall.health_check` being destroyed; because
+   `create_health_check_firewall = false`). A plan-time lookup
+   (`data.http.shared_health_check`) verifies that
+   `<shared_prefix>-allow-lb-hc` exists, is enabled, and allows `hub_port`
+   before planning any change — so running `hub-gke` (manually or via daily CD)
+   before `shared-infra` fails closed at plan time instead of destroying the
+   live per-hub rule. Once `shared-infra` is applied, the plan shows
+   `module.hub_lb.google_compute_firewall.health_check[0]` will be destroyed
+   (moved from `module.hub_lb.google_compute_firewall.health_check`); because
    `<shared_prefix>-allow-lb-hc` is already active, health checks are never
    blocked.
 
 **If you must apply a hub before `shared-infra` can be applied:** temporarily
-set `create_health_check_firewall = true` in that hub's `.tfvars` file. A
-`moved` block inside `modules/hub-lb` moves the existing state address to
-`google_compute_firewall.health_check[0]` in place with no destroy-then-create.
-Remove `create_health_check_firewall = true` once `shared-infra` has been
-applied and re-apply the hub to delete the redundant per-hub rule.
+set `create_health_check_firewall = true` in that hub's `.tfvars` file. This
+skips the shared-rule lookup, and a `moved` block inside `modules/hub-lb` moves
+the existing state address to `google_compute_firewall.health_check[0]` in
+place with no destroy-then-create. Remove `create_health_check_firewall = true`
+once `shared-infra` has been applied and re-apply the hub to delete the
+redundant per-hub rule.
 
 If you ever need to stop managing a per-hub rule in `hub-gke` without deleting
 it in GCP, run:
 
 ```bash
+# Before the moved block has been applied:
 terraform state rm module.hub_lb.google_compute_firewall.health_check
+
+# If the hub was already applied with create_health_check_firewall = true:
+terraform state rm 'module.hub_lb.google_compute_firewall.health_check[0]'
 ```
 
 (After `shared-infra` is applied, letting `hub-gke` destroy the redundant

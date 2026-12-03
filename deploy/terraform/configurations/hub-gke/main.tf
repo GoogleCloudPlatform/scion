@@ -187,6 +187,41 @@ module "hub_lb" {
   transport_sa_email   = module.hub_identity.transport_sa_email
 }
 
+# Fail closed at plan time if shared-infra has not yet created the shared
+# health-check firewall rule (or if it is disabled or omits local.hub_port).
+# This prevents manual applies and the automated daily CD pipeline from
+# destroying a live per-hub rule before the shared rule exists. Uses the GCE
+# REST API directly because hashicorp/google v8.4 has no google_compute_firewall
+# data source; requires only compute.firewalls.get, already granted by
+# roles/compute.networkViewer and roles/compute.securityAdmin.
+data "http" "shared_health_check" {
+  count = var.create_health_check_firewall ? 0 : 1
+
+  url = "https://compute.googleapis.com/compute/v1/projects/${var.project_id}/global/firewalls/${var.shared_prefix}-allow-lb-hc"
+  request_headers = {
+    Authorization = "Bearer ${data.google_client_config.me.access_token}"
+    Accept        = "application/json"
+  }
+
+  lifecycle {
+    postcondition {
+      condition = (
+        self.status_code == 200 &&
+        !coalesce(try(jsondecode(self.response_body).disabled, false), false) &&
+        contains(
+          flatten([
+            for a in try(jsondecode(self.response_body).allowed, []) :
+            try(a.ports, [])
+            if lower(try(a.IPProtocol, "")) == "tcp"
+          ]),
+          tostring(local.hub_port),
+        )
+      )
+      error_message = "shared health-check firewall rule \"${var.shared_prefix}-allow-lb-hc\" must exist, be enabled, and allow tcp/${local.hub_port} before hub-gke can omit its per-hub rule (HTTP ${coalesce(self.status_code, 0)}). Apply configurations/shared-infra first (or temporarily set create_health_check_firewall = true); see configurations/hub-gke/README.md, \"Health-check firewall\"."
+    }
+  }
+}
+
 module "hub_gke" {
   source = "../../modules/hub-gke"
 

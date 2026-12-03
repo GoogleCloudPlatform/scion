@@ -13,6 +13,7 @@
 mock_provider "google" {}
 mock_provider "kubernetes" {}
 mock_provider "helm" {}
+mock_provider "http" {}
 mock_provider "random" {}
 mock_provider "tls" {}
 
@@ -138,6 +139,14 @@ override_data {
   }
 }
 
+override_data {
+  target = data.http.shared_health_check[0]
+  values = {
+    status_code   = 200
+    response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8080\"]}]}"
+  }
+}
+
 run "fresh_gke_hub_plans_clean" {
   command = plan
 
@@ -186,10 +195,19 @@ run "fresh_gke_hub_plans_clean" {
   }
 
   # Shared-infra owns the health-check firewall rule by default; hub-gke does
-  # not create a per-hub duplicate unless opted into.
+  # not create a per-hub duplicate unless opted into, and verifies the shared
+  # rule exists at plan time before omitting its own.
   assert {
     condition     = module.hub_lb.firewall_destination_ranges == null
     error_message = "per-hub health-check firewall must be off by default (shared-infra owns <prefix>-allow-lb-hc)."
+  }
+
+  assert {
+    condition = (
+      length(data.http.shared_health_check) == 1 &&
+      data.http.shared_health_check[0].url == "https://compute.googleapis.com/compute/v1/projects/tfha-test-project/global/firewalls/tfha-allow-lb-hc"
+    )
+    error_message = "hub-gke must look up <shared_prefix>-allow-lb-hc at plan time when create_health_check_firewall is false."
   }
 
   # The hub release.
@@ -842,4 +860,51 @@ run "per_hub_firewall_opt_in" {
     condition     = module.hub_lb.firewall_destination_ranges == toset(["10.64.0.0/14"])
     error_message = "create_health_check_firewall = true must wire the cluster's pod range to the per-hub firewall rule."
   }
+
+  assert {
+    condition     = length(data.http.shared_health_check) == 0
+    error_message = "create_health_check_firewall = true must skip the shared-infra firewall lookup."
+  }
+}
+
+run "shared_health_check_missing_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 404
+      response_body = ""
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
+}
+
+run "shared_health_check_disabled_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":true,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8080\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
+}
+
+run "shared_health_check_wrong_port_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"9090\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
 }

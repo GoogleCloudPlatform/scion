@@ -109,7 +109,9 @@ variable "gke_hub_health_check_ports" {
   nullable    = false
 
   validation {
-    condition     = length(var.gke_hub_health_check_ports) > 0 && alltrue([for p in var.gke_hub_health_check_ports : p >= 1 && p <= 65535 && floor(p) == p])
+    condition = length(var.gke_hub_health_check_ports) > 0 && alltrue([
+      for p in var.gke_hub_health_check_ports : p == null ? false : (p >= 1 && p <= 65535 && floor(p) == p)
+    ])
     error_message = "gke_hub_health_check_ports must contain at least one integer TCP port between 1 and 65535."
   }
 }

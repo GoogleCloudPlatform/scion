@@ -101,15 +101,24 @@ resource "google_compute_firewall" "gke_hub_health_check" {
 
   source_ranges = local.gke_hub_health_check_source_ranges
   # Valid on INGRESS: https://docs.cloud.google.com/firewall/docs/firewalls ("Destinations for ingress rules").
-  # compact() avoids a null element in mock-provider plan tests where
-  # Autopilot's computed ip_allocation_policy block is empty; on real
-  # clusters pod_cidr is always a non-empty CIDR (known after apply on first
-  # create).
-  destination_ranges = compact([module.gke_autopilot.pod_cidr])
+  destination_ranges = [module.gke_autopilot.pod_cidr]
 
   allow {
     protocol = "tcp"
     ports    = sort([for p in distinct(var.gke_hub_health_check_ports) : tostring(p)])
+  }
+
+  # Fail closed if the cluster pod CIDR is null, empty, or 0.0.0.0/N: an
+  # INGRESS rule with empty destination_ranges matches every VM and alias IP
+  # in the VPC. Deferred to apply on a fresh cluster (when pod_cidr is unknown).
+  lifecycle {
+    precondition {
+      condition = module.gke_autopilot.pod_cidr == null ? false : (
+        can(cidrhost(module.gke_autopilot.pod_cidr, 0)) &&
+        !startswith(module.gke_autopilot.pod_cidr, "0.0.0.0/")
+      )
+      error_message = "gke_hub_health_check: cluster pod CIDR must be a non-empty IPv4 CIDR (not 0.0.0.0/N); refusing to create an ingress firewall rule without a pod-range destination."
+    }
   }
 }
 
