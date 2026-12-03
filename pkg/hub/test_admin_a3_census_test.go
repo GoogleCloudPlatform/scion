@@ -36,7 +36,11 @@ import (
 //
 //   - a composite literal of AgentTokenGrant or AgentTokenClaims (also
 //     package-qualified) that sets Scopes;
-//   - any assignment to a field named Scopes, whatever the receiver.
+//   - any assignment to a field named Scopes, whatever the receiver;
+//   - a call to the AgentToken seam (agentTokenIdentity or .AgentToken with
+//     four arguments, the last being the scopes): the literal lives in the
+//     hub factory, so the calling function is the site that decides the
+//     scopes.
 //
 // Each must call ceilingFilteredAgentScopes (which applies the test-admin
 // clamp) or clampTestAdminRootedScopes (an actual call; a comment does not
@@ -51,6 +55,8 @@ var agentScopeCensusExempt = map[string]string{
 	"agenttoken.go:SignAgentToken":                     "copies grant.Scopes; every AgentTokenGrant with scopes is built by AuthorizeAgentToken (pinned below); the empty-grant fallback agent:status:update is allowed (TestTestAdminA3_ScopeCensus)",
 	"conduit_relay_admit.go:writeRelayAdmission":       "relay admission claims of a USER principal: copies a scoped user credential's own scopes (only a user access token reaches relay admission: relayUserAuthTypes admits no workload delegation), never an agent token's (the agent branch copies only the credential ID); every later relay operation rebuilds the user and is decided with the test-admin policy applied to that user, so the agent clamp is not the control here (pinned by TestTestAdminA3_RelayUserIdentityIgnoresClaimScopes)",
 	"agent_scope_reissue.go:planAgentDelegatorReissue": "scopes from AuthorizeAgentToken (parentGrant)",
+	"deps_base.go:AgentToken":                          "hubdeps.AgentIdentities.AgentToken factory: builds the claims literal from the caller's scopes and decides none itself; each caller is its own census site below (an agentTokenIdentity/AgentToken call is a scope site in the calling function), and the callers are pinned by the C1 guard (authz_seams_guard_test.go)",
+	"authz.go:agentTokenIdentity":                      "nil-safe forwarder to hubdeps.AgentIdentities.AgentToken: passes the caller's scopes through unchanged; the calling function is the census site",
 	"authz_delivery_census.go:launchDeliveryUATFacts":  "read-only census identity for the user secret parent ceiling, built exactly as startSecretResolveOpts builds its owner-path identity (stored role scopes); never signed, and the ceiling evaluation it feeds reads no scope",
 	"httpdispatcher.go:startSecretResolveOpts":         "dispatch-time secret resolution identity (resolveSecrets and resolveAsNeededForKeys), never signed; unchanged by A3 by decision (ti-adm-em 11:41Z): dispatch-time project-scope injection stays under A2's membership rule (provenance-root membership, SystemAuthorityProof)",
 }
@@ -103,8 +109,15 @@ func agentScopeSitesInFile(rel string, src []byte) ([]agentScopeSite, error) {
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.CallExpr:
-				if name := a3CallName(x); name == "ceilingFilteredAgentScopes" || name == "clampTestAdminRootedScopes" {
+				switch name := a3CallName(x); name {
+				case "ceilingFilteredAgentScopes", "clampTestAdminRootedScopes":
 					clamped = true
+				case "agentTokenIdentity", "AgentToken":
+					// hubdeps.AgentIdentities.AgentToken(subject, project,
+					// ancestry, scopes): the call carries a scope list.
+					if len(x.Args) == 4 {
+						site = true
+					}
 				}
 			case *ast.CompositeLit:
 				if t := a3TypeName(x.Type); t == "AgentTokenGrant" || t == "AgentTokenClaims" {
@@ -222,6 +235,9 @@ func TestTestAdminA3_AgentMintCensus_Detects(t *testing.T) {
 		"copy then assign":         {body: "c := *claims\n\tc.Scopes = extra"},
 		"assign on any receiver":   {body: `tok.Scopes = append(tok.Scopes, ScopeProjectSecretRead)`},
 		"comment does not clamp":   {body: "// ceilingFilteredAgentScopes(ctx, a, s) runs elsewhere\n\t_ = &AgentTokenClaims{Scopes: s}"},
+		"agentTokenIdentity call":  {body: `_ = a.agentTokenIdentity(id, p, anc, s)`},
+		"AgentToken seam call":     {body: `_ = a.ids.AgentToken(id, p, anc, s)`},
+		"call clamped":             {body: "s, _ := a.ceilingFilteredAgentScopes(ctx, ag, s)\n\t_ = a.agentTokenIdentity(id, p, anc, s)", clamped: true},
 		"really clamped":           {body: "s, _ := a.clampTestAdminRootedScopes(ctx, ag, s)\n\t_ = &AgentTokenClaims{Scopes: s}", clamped: true},
 	}
 	for name, tc := range cases {

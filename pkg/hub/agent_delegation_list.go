@@ -127,7 +127,7 @@ type listFilterCollector struct {
 	// passed, otherwise the code every item is denied with.
 	itemChecked bool
 	itemCode    string
-	itemState   *delegatedRequestState
+	itemState   *DelegatedRequestState
 
 	decided   map[string]listItemOutcome
 	allowed   int

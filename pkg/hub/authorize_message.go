@@ -139,7 +139,7 @@ func checkEffectiveMembership(ctx context.Context, st store.Store, authz *AuthzS
 		return EffectiveMembershipResult{Err: fmt.Errorf("list direct bindings for user %s: %w", userID, err)}
 	}
 	// Unclamped read: apply the test identity clamps (fail closed).
-	if directBindings, err = clampBindingsForUser(ctx, st, authz, userID, directBindings); err != nil {
+	if directBindings, err = hubClampBindingsForUser(ctx, st, authz, userID, directBindings); err != nil {
 		return EffectiveMembershipResult{Err: fmt.Errorf("test identity clamp for user %s: %w", userID, err)}
 	}
 
@@ -186,7 +186,7 @@ func checkEffectiveMembership(ctx context.Context, st store.Store, authz *AuthzS
 		if err != nil {
 			return EffectiveMembershipResult{Err: fmt.Errorf("list group bindings: %w", err)}
 		}
-		if groupBindings, err = clampBindingsForUser(ctx, st, authz, userID, groupBindings); err != nil {
+		if groupBindings, err = hubClampBindingsForUser(ctx, st, authz, userID, groupBindings); err != nil {
 			return EffectiveMembershipResult{Err: fmt.Errorf("test identity clamp for user %s: %w", userID, err)}
 		}
 		for _, rb := range groupBindings {
@@ -429,8 +429,8 @@ func (s *Server) delegatedActorAgent(ctx context.Context, sender Identity) *stor
 	if !ok || d == nil {
 		return nil
 	}
-	if st := delegatedStateFromContext(ctx); st != nil && st.identity == d && st.agent != nil && st.agent.ID == d.ID() {
-		return st.agent
+	if st := delegatedStateFromContext(ctx); st != nil && st.Identity() == d && st.Agent() != nil && st.Agent().ID == d.ID() {
+		return st.Agent()
 	}
 	agent, err := s.store.GetAgent(ctx, d.ID())
 	if err != nil || agent == nil || agent.ID != d.ID() {

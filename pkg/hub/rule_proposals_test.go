@@ -1618,6 +1618,13 @@ func TestAuthzService_WithStorePreservesWiringAndFields(t *testing.T) {
 	assert.True(t, cloned.mintIdentityTokenScope)
 	assert.True(t, cloned.saIAMCheckMode != nil && cloned.saIAMCheckMode() == "enforce")
 	assert.Equal(t, 0.42, cloned.DecisionAuditSampleRate)
+	// The seams ride along from the receiver: a tx-bound service decides like
+	// the service it was derived from, never with hub defaults or none.
+	assert.True(t, cloned.SeamsConfigured(), "withStore must preserve all four seams")
+	assert.Equal(t, base.cls, cloned.cls)
+	assert.Equal(t, base.att, cloned.att)
+	assert.Equal(t, base.callers, cloned.callers)
+	assert.Equal(t, base.ids, cloned.ids)
 	require.NotNil(t, cloned.wiring.TestAdminDenied)
 	cloned.wiring.TestAdminDenied(context.Background(), "u", "c", "s")
 	assert.True(t, deniedCalled, "withStore must preserve wired TestAdminDenied hook")
@@ -1636,6 +1643,10 @@ func TestAuthzService_WithStorePreservesWiringAndFields(t *testing.T) {
 		"saIAMCheckMode":         "from wiring",
 		"agentDelegation":        "from wiring",
 		"progenyAdapters":        "registered by newAuthzServiceWith",
+		"cls":                    "receiver's seam, passed to newAuthzServiceWithSeams",
+		"att":                    "receiver's seam, passed to newAuthzServiceWithSeams",
+		"callers":                "receiver's seam, passed to newAuthzServiceWithSeams",
+		"ids":                    "receiver's seam, passed to newAuthzServiceWithSeams",
 		// Copied post-construction:
 		"decisionAuditEmitter":    "copied by withStore",
 		"DecisionAuditSampleRate": "copied by withStore",

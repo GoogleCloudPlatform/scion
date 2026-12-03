@@ -308,7 +308,7 @@ func TestSenderAgentProject_CoversDelegatedSenders(t *testing.T) {
 	f := newADTFixture(t, "adt-sender-project")
 	cred := f.delegated(t, f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "agent:read").ID)
 	st := adtLoadedState(t, f, cred.Token)
-	withState := contextWithDelegatedState(contextWithIdentity(context.Background(), st.identity), st)
+	withState := ContextWithDelegatedState(contextWithIdentity(context.Background(), st.identity), st)
 
 	got, ok := senderAgentProject(withState)
 	assert.True(t, ok)
@@ -601,7 +601,7 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 	b, err := f.store.GetAgent(context.Background(), f.agentB.ID)
 	require.NoError(t, err)
 	ctx := withStandingMemo(contextWithDelegatedTarget(
-		contextWithDelegatedAdmission(contextWithDelegatedState(context.Background(), st), entry),
+		ContextWithDelegatedAdmission(ContextWithDelegatedState(context.Background(), st), entry),
 		delegatedRouteTarget{Type: "agent", ID: b.ID}))
 
 	decisions.reset()
@@ -646,7 +646,7 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
 	rctx := withStandingMemo(contextWithDelegatedTarget(
-		contextWithDelegatedAdmission(contextWithDelegatedState(context.Background(), st), readEntry),
+		ContextWithDelegatedAdmission(ContextWithDelegatedState(context.Background(), st), readEntry),
 		delegatedRouteTarget{Type: "agent", ID: b.ID}))
 	allowed, _, _ = f.srv.authorizeAgentMessage(rctx, st.identity, b, false)
 	assert.False(t, allowed)

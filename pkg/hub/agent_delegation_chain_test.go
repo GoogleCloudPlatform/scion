@@ -822,11 +822,11 @@ func TestAgentDelegation_PermissionUnresolvedDenies(t *testing.T) {
 	require.NoError(t, err)
 	ac, err := f.store.GetAgentCredentialByID(ctx, row.ExchangeAgentCredentialID)
 	require.NoError(t, err)
-	st := &delegatedRequestState{
-		identity: newDelegatedAgentIdentity(row, grant), credential: row, grant: grant,
+	st := &DelegatedRequestState{
+		identity: NewDelegatedAgentIdentity(row, grant), credential: row, grant: grant,
 		issuer: issuer, agent: agent, exchangeCred: ac, issuerPC: issuerPrincipal(issuer), memo: &ProjectAdmissionCache{},
 	}
-	dctx := withStandingMemo(contextWithDelegatedAdmission(contextWithDelegatedState(ctx, st), agentDelegationAdmittedRoutes[0]))
+	dctx := withStandingMemo(ContextWithDelegatedAdmission(ContextWithDelegatedState(ctx, st), agentDelegationAdmittedRoutes[0]))
 	target := agentResource(f.agentB)
 
 	d := f.srv.authzService.Decide(dctx, AuthzRequest{Principal: PrincipalContext{Identity: st.identity}, Resource: target, Action: Action("no_such_action")})

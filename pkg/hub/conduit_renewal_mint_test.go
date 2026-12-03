@@ -525,7 +525,7 @@ func TestConduitScopeForFailsClosed(t *testing.T) {
 		"wrapper hiding a scoped identity": opaqueIdentity{scoped},
 		"wrapper hiding a plain user":      opaqueIdentity{f.user},
 		"agent identity":                   newAgentIdentityFromStore(f.agent),
-		"delegated agent identity (boundary and ceiling, no scopes)": newDelegatedAgentIdentity(
+		"delegated agent identity (boundary and ceiling, no scopes)": NewDelegatedAgentIdentity(
 			&store.AgentDelegatedCredential{ID: "cred-1", AgentID: f.agent.ID},
 			&store.AgentDelegationGrant{ID: "grant-1", AgentID: f.agent.ID, AgentProjectID: f.agent.ProjectID}),
 		"scoped user with no scopes": NewScopedUserIdentity(f.user, f.agent.ProjectID, nil),

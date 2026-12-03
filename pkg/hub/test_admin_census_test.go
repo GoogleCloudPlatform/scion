@@ -57,7 +57,7 @@ const (
 // censusVerifiers maps the verified classes to the identifiers the
 // function must reference.
 var censusVerifiers = map[string][]string{
-	censusClamped:                {"clampBindingsForUser", "clampTestIdentityBindings", "ClampTestIdentityBindings"},
+	censusClamped:                {"clampBindingsForUser", "hubClampBindingsForUser", "clampTestIdentityBindings", "hubClampTestIdentityBindings", "ClampTestIdentityBindings"},
 	censusExcludesTestIdentities: {"IsHumanKind", "reconcileSkipsUser"},
 }
 
@@ -402,7 +402,7 @@ type censusFuncSite struct {
 
 // clampCalls is the number of test identity clamp calls in the function.
 func (c *censusFuncSite) clampCalls() int {
-	return c.calls["clampBindingsForUser"] + c.calls["clampTestIdentityBindings"] + c.calls["ClampTestIdentityBindings"]
+	return c.calls["clampBindingsForUser"] + c.calls["hubClampBindingsForUser"] + c.calls["clampTestIdentityBindings"] + c.calls["hubClampTestIdentityBindings"] + c.calls["ClampTestIdentityBindings"]
 }
 
 // activationFiltered reports whether the function applies the activation

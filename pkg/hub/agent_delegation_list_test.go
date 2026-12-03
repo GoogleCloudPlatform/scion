@@ -492,7 +492,7 @@ func TestAgentDelegatedAgentList_SealedCursorPagingAndReplay(t *testing.T) {
 	require.NoError(t, err)
 	grantRow, err := w.store.GetAgentDelegationGrant(ctx, grant.ID)
 	require.NoError(t, err)
-	identity := newDelegatedAgentIdentity(credRow, grantRow)
+	identity := NewDelegatedAgentIdentity(credRow, grantRow)
 	binding := scopedCursorBinding("agents", store.AgentFilter{AuthorizedProjectIDs: sortedIDs(w.proj.ID, w.other.ID)}, identity)
 	inner, err := w.srv.listCursorSealer.Open(first.NextCursor, binding)
 	require.NoError(t, err, "the cursor opens under its own binding")
@@ -639,8 +639,8 @@ func TestAgentDelegationDecide_ItemPermissionOnTheListRouteDenies(t *testing.T) 
 	require.NoError(t, err)
 	ac, err := w.store.GetAgentCredentialByID(ctx, row.ExchangeAgentCredentialID)
 	require.NoError(t, err)
-	st := &delegatedRequestState{
-		identity: newDelegatedAgentIdentity(row, grant), credential: row, grant: grant,
+	st := &DelegatedRequestState{
+		identity: NewDelegatedAgentIdentity(row, grant), credential: row, grant: grant,
 		issuer: issuer, agent: agent, exchangeCred: ac, issuerPC: issuerPrincipal(issuer), memo: &ProjectAdmissionCache{},
 	}
 	listEntry, ok := agentDelegationAdmissionFor(http.MethodGet, agentsCollectionRouteID)
@@ -649,7 +649,7 @@ func TestAgentDelegationDecide_ItemPermissionOnTheListRouteDenies(t *testing.T) 
 	require.True(t, ok)
 	req := AuthzRequest{Principal: PrincipalContext{Identity: st.identity}, Resource: agentResource(w.agentB), Action: ActionRead, Permission: "agent.read"}
 
-	listCtx := withStandingMemo(contextWithDelegatedAdmission(contextWithDelegatedState(ctx, st), listEntry))
+	listCtx := withStandingMemo(ContextWithDelegatedAdmission(ContextWithDelegatedState(ctx, st), listEntry))
 	d := w.srv.authzService.Decide(listCtx, req)
 	assert.False(t, d.Allowed)
 	require.NotNil(t, d.AgentDelegation)
@@ -657,7 +657,7 @@ func TestAgentDelegationDecide_ItemPermissionOnTheListRouteDenies(t *testing.T) 
 	assert.Equal(t, DeniedByAgentDelegation, d.DeniedBy)
 
 	// Control: the same state and request admitted for the agent read route is allowed.
-	readCtx := withStandingMemo(contextWithDelegatedAdmission(contextWithDelegatedState(ctx, st), readEntry))
+	readCtx := withStandingMemo(ContextWithDelegatedAdmission(ContextWithDelegatedState(ctx, st), readEntry))
 	d = w.srv.authzService.Decide(readCtx, req)
 	assert.True(t, d.Allowed, d.Reason)
 }
@@ -698,7 +698,7 @@ func TestListFilterFlush_PanicRecordsIncompleteOnce(t *testing.T) {
 // project parent, or outside the scope, drops.
 func TestListFilterCollector_AdmissionRules(t *testing.T) {
 	id := adtTestIdentity("agent-x", "project-x")
-	s := &Server{authzService: &AuthzService{}}
+	s := &Server{authzService: NewAuthzService(nil, nil)}
 
 	c := newListFilterCollector("agent.read")
 	ctx := contextWithListFilterCollector(context.Background(), c)
@@ -731,7 +731,7 @@ func TestListFilterCollector_AdmissionRules(t *testing.T) {
 func TestListDelegated_AlwaysUsesThePerItemScan(t *testing.T) {
 	sealer, err := newListCursorSealer(make([]byte, 32))
 	require.NoError(t, err)
-	s := &Server{authzService: &AuthzService{}, listCursorSealer: sealer}
+	s := &Server{authzService: NewAuthzService(nil, nil), listCursorSealer: sealer}
 	id := adtTestIdentity("agent-x", "project-x")
 	fetches := 0
 	_, err = listDelegated(context.Background(), s, id, "", 10, "binding",
@@ -759,8 +759,8 @@ func TestAgentDelegationPermissionChecks_ItemFilterOnlyOnItemPath(t *testing.T) 
 
 	id := adtTestIdentity("agent-x", "project-x")
 	id.ceiling.PermissionIDs = []string{"agent.list", "agent.read"}
-	st := &delegatedRequestState{identity: id, grant: &store.AgentDelegationGrant{CeilingPermissionIDs: []string{"agent.list", "agent.read"}}}
-	a := &AuthzService{}
+	st := &DelegatedRequestState{identity: id, grant: &store.AgentDelegationGrant{CeilingPermissionIDs: []string{"agent.list", "agent.read"}}}
+	a := NewAuthzService(nil, nil)
 	a.agentDelegation.Policy = func() (opsettings.AgentDelegationPolicySettings, error) {
 		return opsettings.AgentDelegationPolicySettings{}, nil
 	}
@@ -799,7 +799,7 @@ func TestAgentsCollectionRoute_ResolvesOnlyTheExactPath(t *testing.T) {
 // TestResolveListScopesForPrincipal_UserOnly: the issuer list scope is
 // resolved only for a user principal.
 func TestResolveListScopesForPrincipal_UserOnly(t *testing.T) {
-	a := &AuthzService{}
+	a := NewAuthzService(nil, nil)
 	for _, pc := range []PrincipalContext{
 		{},
 		principalContextForIdentity(adtTestIdentity("agent-x", "project-x")),

@@ -14,7 +14,11 @@
 
 package hub
 
-import "time"
+import (
+	"context"
+	"log/slog"
+	"time"
+)
 
 // setDevLocalAuthorityEnabled updates the server's dev-local authority flag
 // for hub tests. Production code sets Server.devLocalAuthority once in
@@ -35,4 +39,26 @@ func setAuthzTestAdminTier(svc *AuthzService, enabled func(kind string) bool, no
 	c.adminTier = enabled
 	c.now = now
 	c.mu.Unlock()
+}
+
+// Test-only hub seam wrappers for unit tests that call internal authz helpers
+// directly without an *AuthzService instance.
+func agentScopeRestriction(agent AgentIdentity, resource Resource) Restriction {
+	return agentScopeRestrictionWith(agent, resource, baseDeps{})
+}
+
+func suppliedCredentialCompatible(ctx context.Context, principal PrincipalContext, derived, supplied CredentialContext) bool {
+	return suppliedCredentialCompatibleWith(ctx, baseDeps{}, principal, derived, supplied)
+}
+
+func brokerOnBehalfOfAuthorizes(ctx context.Context, principal PrincipalContext, supplied CredentialContext) bool {
+	return brokerOnBehalfOfAuthorizesWith(ctx, baseDeps{}, principal, supplied)
+}
+
+func relationshipStageAncestryAttested(principal PrincipalContext, permissionID string) bool {
+	return relationshipStageAncestryAttestedWith(baseDeps{}, principal, permissionID)
+}
+
+func noteAuthzStopped(ctx context.Context, logger *slog.Logger, site string, err error, attrs ...any) bool {
+	return noteAuthzStoppedWith(ctx, baseDeps{}, logger, site, err, attrs...)
 }

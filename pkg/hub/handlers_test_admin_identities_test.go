@@ -985,12 +985,12 @@ func TestTestAdmin_SiblingClamp(t *testing.T) {
 	assert.Equal(t, hb, got)
 
 	// An unreadable kind fails closed.
-	errClamp := &testFixtureGrantClamp{Store: newKindErrStore(s), cache: &testFixtureClampCache{}}
+	errClamp := &testFixtureGrantClamp{Store: newKindErrStore(s), cache: &testFixtureClampCache{}, callers: baseDeps{}}
 	_, err = errClamp.clampTestAdmin(ctx, []store.PrincipalRef{hp}, hb)
 	require.Error(t, err)
 
 	// Outside the authorization service: unwired means off.
-	got, err = clampTestIdentityBindings(ctx, s, nil, []store.PrincipalRef{user}, []*store.RoleBinding{issuance})
+	got, err = hubClampTestIdentityBindings(ctx, s, nil, []store.PrincipalRef{user}, []*store.RoleBinding{issuance})
 	require.NoError(t, err)
 	assert.Empty(t, got, "no admin tier wiring: the admin kind has no authority")
 	got, err = clampTestIdentityBindings(ctx, s, srv.authzService, []store.PrincipalRef{user}, []*store.RoleBinding{issuance})

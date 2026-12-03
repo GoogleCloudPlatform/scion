@@ -30,6 +30,8 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 )
 
 // authzStoppedNote counts the authorization checks of one request that
@@ -126,26 +128,26 @@ func requestDoneClass(ctx context.Context) string {
 	return "canceled"
 }
 
-// logAuthzCheckFault logs the failure err of the check at site: at DEBUG,
+// logAuthzCheckFaultWith logs the failure err of the check at site: at DEBUG,
 // counted on the request's note, when the request ending stopped it
 // (authzStoppedByRequestEnd); otherwise as the WARN warnMsg with attrs and
 // the error. The caller denies either way.
-func logAuthzCheckFault(ctx context.Context, logger *slog.Logger, site, warnMsg string, err error, attrs ...any) {
+func logAuthzCheckFaultWith(ctx context.Context, callers hubdeps.Callers, logger *slog.Logger, site, warnMsg string, err error, attrs ...any) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if authzStoppedByRequestEnd(ctx, err) && noteAuthzStopped(ctx, logger, site, err, attrs...) {
+	if authzStoppedByRequestEnd(ctx, err) && noteAuthzStoppedWith(ctx, callers, logger, site, err, attrs...) {
 		return
 	}
 	logger.WarnContext(ctx, warnMsg, append(attrs, "error", err)...)
 }
 
-// noteAuthzStopped records one check at site that stopped because the
+// noteAuthzStoppedWith records one check at site that stopped because the
 // request context ended, and logs it at DEBUG. It reports false, logging
 // nothing, when the request's summary has already been written: the
 // caller then logs its WARN, so no stopped check goes unreported. The
 // caller still denies.
-func noteAuthzStopped(ctx context.Context, logger *slog.Logger, site string, err error, attrs ...any) bool {
+func noteAuthzStoppedWith(ctx context.Context, callers hubdeps.Callers, logger *slog.Logger, site string, err error, attrs ...any) bool {
 	class := requestDoneClass(ctx)
 	if n := authzStoppedNoteFrom(ctx); n != nil {
 		n.mu.Lock()
@@ -156,7 +158,9 @@ func noteAuthzStopped(ctx context.Context, logger *slog.Logger, site string, err
 		if n.count == 0 {
 			n.firstSite = site
 			n.class = class
-			n.route = routeFromContext(ctx)
+			if callers != nil {
+				n.route = callers.Route(ctx)
+			}
 		}
 		n.count++
 		n.mu.Unlock()

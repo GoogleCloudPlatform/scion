@@ -47,6 +47,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -99,10 +100,10 @@ func relationshipRejectKeepsKernelReason(kind string) bool {
 	return kind == RelationshipRejectPolicy || kind == RelationshipRejectFact
 }
 
-// relationshipAncestryAttested is the single check every ancestry-derived
-// relationship uses for hub attestation.
-func relationshipAncestryAttested(principal PrincipalContext) bool {
-	return AncestryIsHubAttested(principal.Identity)
+// relationshipAncestryAttestedWith is the single check every ancestry-derived
+// relationship uses for hub attestation. A nil att fails closed.
+func relationshipAncestryAttestedWith(att hubdeps.Attestor, principal PrincipalContext) bool {
+	return att != nil && att.AncestryIsHubAttested(principal.Identity)
 }
 
 // RelationshipSource identifies the record a relationship derives from.
@@ -429,7 +430,7 @@ func (a *AuthzService) runRelationshipStages(
 	// every principal except hubDeliveryIdentity, for which it reads
 	// attestation from the stored-agent evidence, scoped to the three
 	// deliver permissions (ptone/scion#2228 part 2).
-	if c.usesAncestry && !relationshipStageAncestryAttested(principal, permissionID) {
+	if c.usesAncestry && !relationshipStageAncestryAttestedWith(a.att, principal, permissionID) {
 		reject(RelationshipRejectUntrustedAncestry, "ancestry is not hub-attested")
 		return nil, false, false
 	}
@@ -1040,7 +1041,7 @@ func (p ProgenyPredicate) Matches(src SharingSource) bool {
 // point read (see the comment in SourceActive).
 func (a *AuthzService) ProgenyListPredicate(ctx context.Context, principal PrincipalContext, kind string) ProgenyPredicate {
 	none := ProgenyPredicate{Kind: kind}
-	if !isAgentPrincipal(principal.Kind) || !relationshipAncestryAttested(principal) {
+	if !isAgentPrincipal(principal.Kind) || !relationshipAncestryAttestedWith(a.att, principal) {
 		return none
 	}
 	agent, ok := principal.Identity.(AgentIdentity)

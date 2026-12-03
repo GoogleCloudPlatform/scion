@@ -154,7 +154,7 @@ func issuerControlsAgent(agent *store.Agent, userID string) bool {
 // actor state (.design/agent-delegation.md §11.2 steps 1-5c) against the
 // rows the middleware loaded. It returns "" when every check passes and the
 // agent delegation code of the first failure otherwise.
-func (a *AuthzService) delegatedChainCode(ctx context.Context, st *delegatedRequestState) string {
+func (a *AuthzService) delegatedChainCode(ctx context.Context, st *DelegatedRequestState) string {
 	h := a.agentDelegation
 	now := h.Now()
 	c, g := st.credential, st.grant
@@ -330,14 +330,14 @@ func (a *AuthzService) agentDelegationDeny(request AuthzRequest, identity *Deleg
 		AlwaysAudit:     true,
 		AgentDelegation: buildAgentDelegationAttribution(identity, code),
 	}
-	return decorateDecision(d, request, principalContextForIdentity(request.Principal.Identity),
-		credentialContextForIdentity(request.Principal.Identity), auditPermissionID(request))
+	return decorateDecision(d, request, a.principalContext(request.Principal.Identity),
+		a.credentialContext(request.Principal.Identity), auditPermissionID(request))
 }
 
 // agentDelegationAllow is the decorated allow decision for request, with
 // the issuer-authority evaluation eval (nil when the decision has no
 // single target, as for a list scope).
-func (a *AuthzService) agentDelegationAllow(request AuthzRequest, identity *DelegatedAgentIdentity, st *delegatedRequestState, eval *BearerEvaluation) Decision {
+func (a *AuthzService) agentDelegationAllow(request AuthzRequest, identity *DelegatedAgentIdentity, st *DelegatedRequestState, eval *BearerEvaluation) Decision {
 	at := buildAgentDelegationAttribution(identity, "")
 	if eval != nil {
 		at.TargetScope = eval.TargetScope
@@ -350,8 +350,8 @@ func (a *AuthzService) agentDelegationAllow(request AuthzRequest, identity *Dele
 		AlwaysAudit:     true,
 		AgentDelegation: at,
 	}
-	return decorateDecision(d, request, principalContextForIdentity(request.Principal.Identity),
-		credentialContextForIdentity(request.Principal.Identity), auditPermissionID(request))
+	return decorateDecision(d, request, a.principalContext(request.Principal.Identity),
+		a.credentialContext(request.Principal.Identity), auditPermissionID(request))
 }
 
 // agentDelegationRouteChecks runs §11.2 steps 0-6 for identity: the
@@ -360,7 +360,7 @@ func (a *AuthzService) agentDelegationAllow(request AuthzRequest, identity *Dele
 // catalog admission of the operation. It returns the request state, the
 // operation and the entry, and "" when every check passes; otherwise the
 // agent delegation code of the first failure.
-func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity *DelegatedAgentIdentity) (*delegatedRequestState, authzop.OperationSpec, agentDelegationAdmission, string) {
+func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity *DelegatedAgentIdentity) (*DelegatedRequestState, authzop.OperationSpec, agentDelegationAdmission, string) {
 	var (
 		spec  authzop.OperationSpec
 		entry agentDelegationAdmission
@@ -408,7 +408,7 @@ func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity 
 // credential ceiling and the grant's ceiling hold it; and the hub
 // agent-delegation policy holds it for the grant's boundary kind. It
 // returns "" or the agent delegation code of the first failure.
-func (a *AuthzService) agentDelegationPermissionChecks(identity *DelegatedAgentIdentity, st *delegatedRequestState, spec authzop.OperationSpec, entry agentDelegationAdmission, permissionID string, itemFilter bool) string {
+func (a *AuthzService) agentDelegationPermissionChecks(identity *DelegatedAgentIdentity, st *DelegatedRequestState, spec authzop.OperationSpec, entry agentDelegationAdmission, permissionID string, itemFilter bool) string {
 	// 7a. The operation's primary permission, a listed secondary check, or
 	// the item filter on the item-filter path only.
 	switch {
@@ -446,7 +446,7 @@ func (a *AuthzService) agentDelegationPermissionChecks(identity *DelegatedAgentI
 // grant's boundary with the credential's ceiling. It returns the
 // evaluation and "" on allow, or the agent delegation code of the deny
 // stage.
-func (a *AuthzService) agentDelegationTargetCheck(ctx context.Context, identity *DelegatedAgentIdentity, st *delegatedRequestState, permissionID string, target Resource, evidence TargetScopeEvidence) (*BearerEvaluation, string) {
+func (a *AuthzService) agentDelegationTargetCheck(ctx context.Context, identity *DelegatedAgentIdentity, st *DelegatedRequestState, permissionID string, target Resource, evidence TargetScopeEvidence) (*BearerEvaluation, string) {
 	eval := a.EvaluateBearerCeiling(ctx, st.issuerPC, identity.Boundary(), identity.Ceiling(), permissionID, target,
 		BearerOptions{Evidence: evidence, Memo: st.memo})
 	if !eval.Decision.Allowed {

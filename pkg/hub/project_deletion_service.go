@@ -475,7 +475,7 @@ func (svc *ProjectDeletionService) checkDeletionGovernanceFromStore(ctx context.
 		}
 	}
 	// Unclamped read (the tx store): apply the test identity clamps.
-	if bindings, err = clampBindingsForUser(ctx, tx, svc.authz, actorID, bindings); err != nil {
+	if bindings, err = hubClampBindingsForUser(ctx, tx, svc.authz, actorID, bindings); err != nil {
 		return ProjectDeleteDecision{
 			Allowed:    false,
 			DenialCode: ErrCodeProjectDeleteForbidden,

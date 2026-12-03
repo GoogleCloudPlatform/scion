@@ -16,6 +16,8 @@ package hub
 
 import (
 	"fmt"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 )
 
 // ScopeTypeRelationship is the scope type used in provenance output for
@@ -78,7 +80,11 @@ type RelationshipGrantResult struct {
 //   - resourceType: the resource type (secret, envvar, skill_injection)
 //   - creatorID: the user ID that created the resource
 //   - allowProgeny: whether the resource has AllowProgeny enabled
-func EvaluateProgenyGrant(
+//
+// EvaluateProgenyGrantWith is the seam-backed core of EvaluateProgenyGrant.
+// A nil att fails closed (ancestry is not hub-attested).
+func EvaluateProgenyGrantWith(
+	att hubdeps.Attestor,
 	agent AgentIdentity,
 	relType RelationshipType,
 	resourceID string,
@@ -87,7 +93,7 @@ func EvaluateProgenyGrant(
 	allowProgeny bool,
 ) RelationshipGrantResult {
 	// Gate 1: Hub-attested ancestry.
-	if !AncestryIsHubAttested(agent) {
+	if att == nil || !att.AncestryIsHubAttested(agent) {
 		return denyRelationship(relType,
 			"ancestry is not hub-attested (federated agent)")
 	}

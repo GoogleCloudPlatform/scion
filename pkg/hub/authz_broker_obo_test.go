@@ -164,7 +164,7 @@ func TestBrokerOnBehalfOf_PlainUserWithBrokerCredentialNoMarkerDenies(t *testing
 	ctx := contextWithIdentity(context.Background(), user)
 	ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindBroker, ID: tid("obo-no-marker-broker"), Type: "broker"})
 
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	decision := authz.Decide(ctx, AuthzRequestFromContext(ctx, Resource{Type: "agent", ID: tid("obo-no-marker-target")}, ActionRead))
 
 	assert.False(t, decision.Allowed)
@@ -196,7 +196,7 @@ func TestBrokerOnBehalfOf_BrokerIdentityWithNoMarkerDenies(t *testing.T) {
 	ctx = contextWithBrokerIdentity(ctx, broker)
 	ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindBroker, ID: broker.ID(), Type: "broker"})
 
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	decision := authz.Decide(ctx, AuthzRequestFromContext(ctx, Resource{Type: "agent", ID: tid("obo-no-marker-only-target")}, ActionRead))
 
 	assert.False(t, decision.Allowed)
@@ -217,7 +217,7 @@ func TestBrokerOnBehalfOf_NonBrokerTypeIdentityDenies(t *testing.T) {
 	ctx = contextWithBrokerOnBehalfOf(ctx, BrokerOnBehalfOf{Broker: fakeBroker, BrokerID: fakeBroker.ID()})
 	ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindBroker, ID: fakeBroker.ID(), Type: "broker"})
 
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	decision := authz.Decide(ctx, AuthzRequestFromContext(ctx, Resource{Type: "agent", ID: tid("obo-wrong-type-target")}, ActionRead))
 
 	assert.False(t, decision.Allowed)
@@ -241,7 +241,7 @@ func TestBrokerOnBehalfOf_SuppliedTypeMismatchDenies(t *testing.T) {
 	request := AuthzRequestFromContext(ctx, Resource{Type: "agent", ID: tid("obo-supplied-type-target")}, ActionRead)
 	request.Credential = CredentialContext{Kind: CredentialKindBroker, ID: broker.ID(), Type: "user"}
 
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	decision := authz.Decide(ctx, request)
 
 	assert.False(t, decision.Allowed)
@@ -266,7 +266,7 @@ func TestBrokerOnBehalfOf_DifferentPrincipalDenies(t *testing.T) {
 	ctx = contextWithBrokerOnBehalfOf(ctx, BrokerOnBehalfOf{Broker: broker, BrokerID: broker.ID()})
 	ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindBroker, ID: broker.ID(), Type: "broker"})
 
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	request := AuthzRequest{
 		Principal:  PrincipalContext{Identity: otherUser},
 		Credential: GetCredentialContextFromContext(ctx),
@@ -325,7 +325,7 @@ func TestBrokerOnBehalfOf_MarkerMismatchDenies(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := tc.ctxBuilder()
-			authz := &AuthzService{}
+			authz := NewAuthzService(nil, nil)
 			decision := authz.Decide(ctx, AuthzRequestFromContext(ctx, Resource{Type: "agent", ID: tid("obo-mismatch-target")}, ActionRead))
 			assert.False(t, decision.Allowed)
 			assert.Equal(t, "credential kind does not match identity", decision.Reason)

@@ -110,10 +110,12 @@ func (a *AuthzService) preloadUserAuthzInputs(ctx context.Context, users map[str
 		if cache == nil {
 			cache = &testFixtureClampCache{}
 		}
-		clamp = &testFixtureGrantClamp{Store: rawStore, cache: cache}
+		// Keep the server clamp's Callers seam: without it the view-as-member
+		// clamp could not read its marker and would grant nothing.
+		clamp = &testFixtureGrantClamp{Store: rawStore, cache: cache, callers: c.callers}
 	} else {
 		rawStore = a.store
-		clamp = &testFixtureGrantClamp{Store: rawStore, cache: &testFixtureClampCache{}}
+		clamp = &testFixtureGrantClamp{Store: rawStore, cache: &testFixtureClampCache{}, callers: a.callers}
 	}
 
 	// 1. Batch effective groups for all valid users.

@@ -203,7 +203,7 @@ func (a *AuthzService) checkDelegationCeiling(
 		scopeID = resourceProjectID
 	}
 
-	attested := req.Principal.Identity != nil && AncestryIsHubAttested(req.Principal.Identity)
+	attested := req.Principal.Identity != nil && a.attested(req.Principal.Identity)
 	// A status read of a descendant (authz_launcher_read.go) is decided
 	// here, once, from the authenticated principal and the handler's
 	// stored target; it is never derived from a hop of the walk.

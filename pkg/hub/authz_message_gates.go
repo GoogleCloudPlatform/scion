@@ -33,7 +33,7 @@ func (a *AuthzService) messageAncestorProjectAccess(ctx context.Context, sender 
 	if _, scoped := sender.(*ScopedUserIdentity); scoped {
 		return true, false
 	}
-	principal := principalContextForIdentity(sender)
+	principal := a.principalContext(sender)
 	if principal.Kind != PrincipalKindUser && principal.Kind != PrincipalKindDev {
 		return false, false
 	}
@@ -41,7 +41,7 @@ func (a *AuthzService) messageAncestorProjectAccess(ctx context.Context, sender 
 	if err != nil {
 		if isProjectAccessLookupFault(err) {
 			if a.logger != nil {
-				logAuthzCheckFault(ctx, a.logger, "message_ancestry_project_access",
+				a.logCheckFault(ctx, "message_ancestry_project_access",
 					"message ancestry project access check failed (fail-closed)", err,
 					"project_id", projectID)
 			}
@@ -65,7 +65,7 @@ func (a *AuthzService) uatMessageGate(ctx context.Context, scoped *ScopedUserIde
 	if scoped == nil {
 		return &Decision{Allowed: false, Reason: bearerReasonProjectAccessDenied}
 	}
-	principal := principalContextForIdentity(scoped)
+	principal := a.principalContext(scoped)
 	in, _ := bearerGateInputsFor(principal, CredentialContext{})
 	return a.evaluateBearerGate(ctx, principal, in, target, TargetScopeEvidence{}, ActionMessage, "agent.message", nil, nil)
 }

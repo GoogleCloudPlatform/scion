@@ -127,14 +127,14 @@ func (a *AuthzService) materialAssociationCandidate(principal PrincipalContext, 
 //     items.
 func (a *AuthzService) materialAssociationFact(ctx context.Context, h *hubDeliveryIdentity, rule RelationshipRuleID, resource Resource) (bool, string) {
 	// A1.
-	if h == nil || h.evidence == nil || h.evidence.agent == nil {
+	if h == nil || isNilIdentity(h.evidence) || h.evidenceAgent == nil {
 		return false, "delivery credential has no stored-agent evidence"
 	}
 	if h.deliveryBoundAgentID == "" || h.deliveryBoundAgentID != h.agentID {
 		return false, "delivery credential is bound to a different agent"
 	}
-	agent := h.evidence.agent
-	if agent.ID != h.agentID {
+	agent := h.evidenceAgent
+	if agent.ID != h.agentID || h.evidence.ID() != h.agentID {
 		return false, "delivery credential is bound to a different agent"
 	}
 	item := resource.DeliveryItem()

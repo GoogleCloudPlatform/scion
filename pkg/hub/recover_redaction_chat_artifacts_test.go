@@ -462,7 +462,7 @@ func TestRecoverRedaction_ChatMemberFanOutAsync(t *testing.T) {
 				store:        st,
 				messageLog:   logger,
 				webChatStore: &chatArtifactsPanicWebChatStore{},
-				authzService: &AuthzService{},
+				authzService: NewAuthzService(nil, nil),
 			}
 			msg := &store.Message{
 				ID:             "msg-1",

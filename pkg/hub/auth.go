@@ -169,7 +169,7 @@ type AuthConfig struct {
 	// errDelegatedCredentialUnavailable when the credential's status could
 	// not be determined and any other error to refuse the credential. Nil
 	// refuses every delegated credential.
-	DelegatedAgentAuth func(ctx context.Context, token string) (*delegatedRequestState, error)
+	DelegatedAgentAuth func(ctx context.Context, token string) (*DelegatedRequestState, error)
 	// ResolveFederatedVisitor maps a verified federated identity (person user
 	// or registered workload) to the VisitorIdentity of its linked active
 	// federated account (Server.resolveFederatedVisitor). It returns (nil, nil)
@@ -722,7 +722,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 					return
 				}
 				state, err := cfg.DelegatedAgentAuth(ctx, token)
-				if err == nil && (state == nil || state.identity == nil) {
+				if err == nil && (state == nil || state.Identity() == nil) {
 					err = errDelegatedCredentialRefused
 				}
 				if err != nil {
@@ -738,11 +738,11 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				}
 				// The identity is set before its credential context, with the
 				// same pointer, so the credential binds the identity.
-				ctx = contextWithIdentity(ctx, state.identity)
-				ctx = contextWithCredentialContext(ctx, credentialContextForIdentity(state.identity))
+				ctx = contextWithIdentity(ctx, state.Identity())
+				ctx = contextWithCredentialContext(ctx, credentialContextForIdentity(state.Identity()))
 				ctx = contextWithAuthType(ctx, AuthTypeAgentDelegation)
 				ctx = withStandingMemo(ctx)
-				ctx = contextWithDelegatedState(ctx, state)
+				ctx = ContextWithDelegatedState(ctx, state)
 
 			case tokenTypeSCIM:
 				// SCIM bearer tokens (scion_scim_*) are strictly isolated to

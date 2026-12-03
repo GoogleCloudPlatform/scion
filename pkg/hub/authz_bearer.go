@@ -359,8 +359,8 @@ func (a *AuthzService) EvaluateBearerCeiling(
 	opts BearerOptions,
 ) BearerEvaluation {
 	if isNilIdentity(user.Identity) ||
-		principalContextForIdentity(user.Identity).Kind != PrincipalKindUser ||
-		credentialContextForIdentity(user.Identity).Kind != CredentialKindInteractive {
+		a.principalContext(user.Identity).Kind != PrincipalKindUser ||
+		a.credentialContext(user.Identity).Kind != CredentialKindInteractive {
 		return BearerEvaluation{
 			Decision: Decision{Allowed: false, Reason: bearerReasonUnsupportedPrincipal},
 			Stage:    BearerStageError,

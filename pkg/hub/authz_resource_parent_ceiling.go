@@ -20,8 +20,6 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/go-jose/go-jose/v4/jwt"
-
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -343,8 +341,8 @@ func (a *AuthzService) EvaluateServiceAccountParentCeiling(ctx context.Context, 
 	// records the one decision for gcp_service_account.use.
 	evalCtx := maskAuthzInputs(ctx)
 	decision := a.decideRequest(evalCtx, AuthzRequest{
-		Principal:  principalContextForIdentity(source),
-		Credential: credentialContextForIdentity(source),
+		Principal:  a.principalContext(source),
+		Credential: a.credentialContext(source),
 		Resource:   gcpServiceAccountResource(sa),
 		Action:     ActionAssign,
 	})
@@ -410,12 +408,11 @@ func (a *AuthzService) parentCeilingSourceIdentity(ctx context.Context, row stor
 		}
 		ancestry := make([]string, len(src.Ancestry))
 		copy(ancestry, src.Ancestry)
-		return &agentIdentityWrapper{&AgentTokenClaims{
-			Claims:    jwt.Claims{Subject: src.ID},
-			ProjectID: src.ProjectID,
-			Scopes:    scopes,
-			Ancestry:  ancestry,
-		}}, "", ""
+		ident := a.agentTokenIdentity(src.ID, src.ProjectID, ancestry, scopes)
+		if isNilIdentity(ident) {
+			return nil, DenyCauseCeilingError, "agent identity seam not configured"
+		}
+		return ident, "", ""
 	}
 	return nil, DenyCauseCeilingOrphaned, "recorded source is inconsistent"
 }
@@ -597,7 +594,7 @@ func (a *AuthzService) parentCeilingMissingEdge(ctx context.Context, agent Agent
 		return true, DenyCauseCeilingUnrecorded,
 			fmt.Sprintf("no delegation edge for agent:%s: %s requires a recorded delegation", delegateID, permissionID), false
 	}
-	if depth == 0 && AncestryIsHubAttested(agent) && !a.backfillCompleted(ctx) {
+	if depth == 0 && a.attested(agent) && !a.backfillCompleted(ctx) {
 		return false, "", "", false
 	}
 	return true, "", fmt.Sprintf("no delegation edge for agent:%s (no delegated authority)", delegateID), false
@@ -626,11 +623,14 @@ func (a *AuthzService) decideStoredAgentServiceAccountUse(ctx context.Context, a
 	if a == nil || agent == nil || sa == nil {
 		return Decision{Allowed: false, Reason: "invalid stored-agent use request", DeniedBy: DeniedByDelegationCeiling, DenyCause: DenyCauseCeilingError}
 	}
-	ident := &storedAgentIdentity{agent: agent}
+	ident := a.storedAgent(agent)
+	if isNilIdentity(ident) {
+		return Decision{Allowed: false, Reason: "agent identity seam not configured", DeniedBy: DeniedByDelegationCeiling, DenyCause: DenyCauseCeilingError}
+	}
 	// No agent credential was presented, so the request names none; the
 	// audit record shows the agent as principal with no credential.
 	request := AuthzRequest{
-		Principal:   principalContextForIdentity(ident),
+		Principal:   a.principalContext(ident),
 		Resource:    gcpServiceAccountResource(sa),
 		Action:      ActionUse,
 		Permission:  permissions.PermissionGCPServiceAccountUse,
@@ -1000,7 +1000,7 @@ func (a *AuthzService) userSecretChainVerdict(ctx context.Context, principal Age
 	ctx = maskAuthzInputs(ctx)
 
 	// S1
-	if !AncestryIsHubAttested(principal) {
+	if !a.attested(principal) {
 		secretParentStep(explain, "not_attested", "principal ancestry is not hub-attested")
 		return chain.deny(DenyCauseCeilingSourceNotAllowed, "principal ancestry is not hub-attested")
 	}

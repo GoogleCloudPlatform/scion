@@ -48,9 +48,9 @@ func delegatedMessageRequestRefusal(req *MessageRequest) string {
 // loaded agent row, falling back to the agent ID.
 func (s *Server) delegatedSenderAddress(ctx context.Context, d *DelegatedAgentIdentity) (sender, senderID string) {
 	slug := d.ID()
-	if st := delegatedStateFromContext(ctx); st != nil && st.identity == d && st.agent != nil &&
-		st.agent.ID == d.ID() && st.agent.Slug != "" {
-		slug = st.agent.Slug
+	if st := delegatedStateFromContext(ctx); st != nil && st.Identity() == d && st.Agent() != nil &&
+		st.Agent().ID == d.ID() && st.Agent().Slug != "" {
+		slug = st.Agent().Slug
 	}
 	return "agent:" + slug, d.ID()
 }
@@ -59,9 +59,9 @@ func (s *Server) delegatedSenderAddress(ctx context.Context, d *DelegatedAgentId
 // delegated send, stamped as the stored message's SenderProjectID: the
 // request's loaded agent row, falling back to the identity's agent project.
 func delegatedSenderProjectID(ctx context.Context, d *DelegatedAgentIdentity) string {
-	if st := delegatedStateFromContext(ctx); st != nil && st.identity == d && st.agent != nil &&
-		st.agent.ID == d.ID() && st.agent.ProjectID != "" {
-		return st.agent.ProjectID
+	if st := delegatedStateFromContext(ctx); st != nil && st.Identity() == d && st.Agent() != nil &&
+		st.Agent().ID == d.ID() && st.Agent().ProjectID != "" {
+		return st.Agent().ProjectID
 	}
 	return d.AgentProjectID()
 }

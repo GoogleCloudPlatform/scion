@@ -207,7 +207,7 @@ func TestDelegatedProjectAgentList_ScopeAndBinding(t *testing.T) {
 	require.NoError(t, err)
 	grantRow, err := w.store.GetAgentDelegationGrant(ctx, grant.ID)
 	require.NoError(t, err)
-	identity := newDelegatedAgentIdentity(credRow, grantRow)
+	identity := NewDelegatedAgentIdentity(credRow, grantRow)
 	filter, ok := projectAgentListFilter(httptest.NewRecorder(), url.Values{"limit": {"2"}}, w.proj.ID)
 	require.True(t, ok)
 	_, err = w.srv.listCursorSealer.Open(page.NextCursor, scopedCursorBinding(sortSuffix("project-agents:"+w.proj.ID, "", ""), filter, identity))

@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -53,7 +54,8 @@ import (
 // a role-definition read, so request-level memo counts are unaffected.
 type testFixtureGrantClamp struct {
 	store.Store
-	cache *testFixtureClampCache
+	cache   *testFixtureClampCache
+	callers hubdeps.Callers
 }
 
 // Cross-request authz-result cache audit (ptone/scion#8648, design §4.2.3):
@@ -171,18 +173,17 @@ type TestAdminTierHooks struct {
 // testFixtureClampCacheMax bounds the kind cache; it is reset when full.
 const testFixtureClampCacheMax = 10000
 
-// wrapAuthzStoreWithTestFixtureClamp wraps s with the clamp and a new cache.
-// A nil store is returned unchanged.
-func wrapAuthzStoreWithTestFixtureClamp(s store.Store) store.Store {
-	return wrapAuthzStoreWithTestFixtureClampWired(s, TestAdminTierHooks{}, nil)
-}
-
 // wrapAuthzStoreWithTestFixtureClampWired wraps s with the clamp and a new
-// cache configured at construction with tier and policyDenied. A nil store is
-// returned unchanged.
-func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHooks, policyDenied func(ctx context.Context, userID, class, subject string)) store.Store {
+// cache configured at construction with tier, policyDenied, and callers. A nil
+// store is returned unchanged. A nil callers on a non-nil store is a
+// programming error (the view-as-member clamp could not read its marker) and
+// panics rather than building a clamp that skips it.
+func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHooks, policyDenied func(ctx context.Context, userID, class, subject string), callers hubdeps.Callers) store.Store {
 	if s == nil {
 		return nil
+	}
+	if callers == nil {
+		panic("hub: test fixture clamp requires a Callers seam")
 	}
 	return &testFixtureGrantClamp{
 		Store: s,
@@ -191,6 +192,7 @@ func wrapAuthzStoreWithTestFixtureClampWired(s store.Store, tier TestAdminTierHo
 			now:          tier.Now,
 			policyDenied: policyDenied,
 		},
+		callers: callers,
 	}
 }
 
@@ -600,7 +602,12 @@ func (c *testFixtureGrantClamp) hubMemberRoleDefID(ctx context.Context) string {
 // a strict subset of the dropped admin roles, this never exceeds real
 // authority.
 func (c *testFixtureGrantClamp) clampViewAsMember(ctx context.Context, principals []store.PrincipalRef, bindings []*store.RoleBinding) []*store.RoleBinding {
-	uid, ok := viewAsMemberUserFromContext(ctx)
+	if c.callers == nil {
+		// Unreachable through the constructor; grant nothing rather than skip
+		// the clamp.
+		return nil
+	}
+	uid, ok := c.callers.ViewAsMember(ctx)
 	if !ok || !containsUserPrincipal(principals, uid) {
 		return bindings
 	}
@@ -694,13 +701,27 @@ func (c *testFixtureGrantClamp) ListRoleBindingsForPrincipal(ctx context.Context
 // otherwise). principals must be the list the bindings were read for. A
 // kind-read error is returned.
 func clampTestIdentityBindings(ctx context.Context, st store.Store, authz *AuthzService, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
+	// The view-as-member marker is read through the service's own Callers
+	// seam. A nil authz or a service without the seam grants nothing (the
+	// clamp fails closed); a hub caller with no service passes its Callers
+	// explicitly through clampTestIdentityBindingsWith.
+	var callers hubdeps.Callers
+	if authz != nil {
+		callers = authz.callers
+	}
+	return clampTestIdentityBindingsWith(ctx, st, callers, authz, principals, bindings)
+}
+
+// clampTestIdentityBindingsWith is clampTestIdentityBindings with the Callers
+// seam supplied by the caller. A nil callers grants nothing.
+func clampTestIdentityBindingsWith(ctx context.Context, st store.Store, callers hubdeps.Callers, authz *AuthzService, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
 	cache := &testFixtureClampCache{}
 	if src := authz.kindCache(); src != nil {
 		src.mu.Lock()
 		cache.adminTier, cache.now = src.adminTier, src.now
 		src.mu.Unlock()
 	}
-	c := &testFixtureGrantClamp{Store: st, cache: cache}
+	c := &testFixtureGrantClamp{Store: st, cache: cache, callers: callers}
 	if memo := authzInputMemoFromContext(ctx); memo != nil && ctx.Err() == nil {
 		return c.clampAllWith(ctx, principals, bindings, func(ctx context.Context, userID string) (principalKind, error) {
 			u, err := memo.getUser(ctx, st, userID)

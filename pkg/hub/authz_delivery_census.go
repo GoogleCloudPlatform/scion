@@ -45,8 +45,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/go-jose/go-jose/v4/jwt"
-
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -454,7 +452,7 @@ func (a *AuthzService) runtimeReadCensusRow(ctx context.Context, ag *store.Agent
 	if ag == nil || !ag.DeletedAt.IsZero() || len(ag.Ancestry) == 0 {
 		return RuntimeReadCensusRow{}, false
 	}
-	chain := a.userSecretChainVerdict(ctx, &storedAgentIdentity{agent: ag}, nil)
+	chain := a.userSecretChainVerdict(ctx, a.storedAgent(ag), nil)
 	if chain.decision.Allowed || !chain.unrecorded {
 		return RuntimeReadCensusRow{}, false
 	}
@@ -587,12 +585,7 @@ func (a *AuthzService) launchDeliveryUATFacts(ctx context.Context, ag *store.Age
 		facts.OwnerSharedError = "owner secret lookup failed"
 		return facts
 	}
-	ident := &agentIdentityWrapper{AgentTokenClaims: &AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: ag.ID},
-		ProjectID: ag.ProjectID,
-		Ancestry:  ag.Ancestry,
-		Scopes:    append(ScopesForRole(stored), additional...),
-	}}
+	ident := a.agentTokenIdentity(ag.ID, ag.ProjectID, ag.Ancestry, append(ScopesForRole(stored), additional...))
 	for i := range rows {
 		r := &rows[i]
 		if r.Scope != store.ScopeUser || r.ScopeID != ag.OwnerID || !r.AllowProgeny || !secret.DeliverableType(r.SecretType) {

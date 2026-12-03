@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -70,7 +71,11 @@ type hubDeliveryIdentity struct {
 	// evidence is the stored-agent-backed AgentIdentity used as the fact
 	// source for stage-2 ancestry attestation and the progeny candidate,
 	// instead of this type's own (always non-attested) identity.
-	evidence *storedAgentIdentity
+	// evidenceAgent holds the same stored *store.Agent row for
+	// materialAssociationFact without inspecting the hub-owned concrete type
+	// behind evidence.
+	evidence      AgentIdentity
+	evidenceAgent *store.Agent
 	// admission, when set, memoizes the step-10 admission walk per
 	// permission for the life of this credential (hubDeliveryAdmission).
 	// It is hub-internal state, not request data. Only launch selection
@@ -176,13 +181,18 @@ func (a *AuthzService) newHubDeliveryIdentity(ctx context.Context, agentID strin
 	if len(agent.Ancestry) > 0 {
 		originUserID = agent.Ancestry[0]
 	}
+	evidence := a.storedAgent(agent)
+	if isNilIdentity(evidence) {
+		return nil, fmt.Errorf("hub delivery identity for agent %s: agent identity seam not configured", agentID)
+	}
 	return &hubDeliveryIdentity{
 		agentID:              agent.ID,
 		deliveryProjectID:    agent.ProjectID,
 		deliveryAncestry:     append([]string(nil), agent.Ancestry...),
 		deliveryOriginUserID: originUserID,
 		deliveryBoundAgentID: agent.ID,
-		evidence:             &storedAgentIdentity{agent: agent},
+		evidence:             evidence,
+		evidenceAgent:        agent,
 	}, nil
 }
 
@@ -827,15 +837,15 @@ func (a *AuthzService) hubDeliverySourceHolds(ctx context.Context, h *hubDeliver
 // non-deliver relationship grant (Step 0b already denies a non-deliver
 // permission in Decide; this guard keeps the rule true for a direct
 // runRelationshipStages call as well).
-func relationshipStageAncestryAttested(principal PrincipalContext, permissionID string) bool {
+func relationshipStageAncestryAttestedWith(att hubdeps.Attestor, principal PrincipalContext, permissionID string) bool {
 	if h, ok := principal.Identity.(*hubDeliveryIdentity); ok {
-		if h == nil || h.evidence == nil {
+		if h == nil || isNilIdentity(h.evidence) {
 			return false
 		}
 		if _, deliver := hubDeliveryPermissionIDs[permissionID]; !deliver {
 			return false
 		}
-		return AncestryIsHubAttested(h.evidence)
+		return att != nil && att.AncestryIsHubAttested(h.evidence)
 	}
-	return relationshipAncestryAttested(principal)
+	return relationshipAncestryAttestedWith(att, principal)
 }

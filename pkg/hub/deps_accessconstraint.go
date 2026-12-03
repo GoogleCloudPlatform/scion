@@ -48,7 +48,7 @@ func (d authzPermissionSource) LoadAllAccessConstraints(ctx context.Context) ([]
 }
 
 func (d authzPermissionSource) ClampTestIdentityBindings(ctx context.Context, st store.Store, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
-	return clampTestIdentityBindings(ctx, st, d.authz, principals, bindings)
+	return hubClampTestIdentityBindings(ctx, st, d.authz, principals, bindings)
 }
 
 func (d authzPermissionSource) RejectInvitedHubRoleBinding(ctx context.Context, st store.Store, rb *store.RoleBinding) error {
@@ -88,6 +88,21 @@ func accessConstraintAuditCredential(ctx context.Context) (*auditevent.Credentia
 // never count as constraint admins).
 func checkUserRemovalAdminLockout(ctx context.Context, st store.Store, now time.Time, userID string, action userRemovalAction) error {
 	return CheckUserRemovalAdminLockout(ctx, st, now, userID, action, func(ctx context.Context, st store.Store, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
-		return clampTestIdentityBindings(ctx, st, nil, principals, bindings)
+		return clampTestIdentityBindingsWith(ctx, st, baseDeps{}, nil, principals, bindings)
 	})
+}
+
+// hubClampTestIdentityBindings is clampTestIdentityBindings for hub callers:
+// the view-as-member marker is always read through hub's own Callers
+// (baseDeps), explicitly, so the clamp applies whether or not authz is wired
+// (authz may be nil in tests that disable it). The authz-side function
+// instead fails closed when it has no Callers seam.
+func hubClampTestIdentityBindings(ctx context.Context, st store.Store, authz *AuthzService, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
+	return clampTestIdentityBindingsWith(ctx, st, baseDeps{}, authz, principals, bindings)
+}
+
+// hubClampBindingsForUser is clampBindingsForUser for hub callers; see
+// hubClampTestIdentityBindings.
+func hubClampBindingsForUser(ctx context.Context, st store.Store, authz *AuthzService, userID string, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
+	return hubClampTestIdentityBindings(ctx, st, authz, []store.PrincipalRef{{Type: store.RoleBindingPrincipalUser, ID: userID}}, bindings)
 }

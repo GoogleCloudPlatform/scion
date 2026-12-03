@@ -564,7 +564,7 @@ func activeGroupProjectBindingGroups(ctx context.Context, st store.Store, authz 
 	if err != nil {
 		return nil, fmt.Errorf("group bindings of the caller: %w", err)
 	}
-	if bindings, err = clampBindingsForUser(ctx, st, authz, userID, bindings); err != nil {
+	if bindings, err = hubClampBindingsForUser(ctx, st, authz, userID, bindings); err != nil {
 		return nil, fmt.Errorf("clamp group bindings of the caller: %w", err)
 	}
 	seen := map[string]bool{}

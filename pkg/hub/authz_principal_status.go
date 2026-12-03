@@ -79,7 +79,7 @@ func (a *AuthzService) principalStatusGate(ctx context.Context, principal Princi
 	// for a failed one. logAuthzCheckFault keeps the WARN unless the
 	// request itself ended.
 	if err := ctx.Err(); err != nil {
-		logAuthzCheckFault(ctx, a.logger, "principal_status", principalStatusWarnMsg, err, "principal_id", principal.ID)
+		a.logCheckFault(ctx, "principal_status", principalStatusWarnMsg, err, "principal_id", principal.ID)
 		return principalStatusLookupReason, DenyCauseResolutionError
 	}
 	user, err := a.userForStatusGate(ctx, principal.ID)
@@ -88,7 +88,7 @@ func (a *AuthzService) principalStatusGate(ctx context.Context, principal Princi
 	}
 	if gateErr := activeUserPredicate(principal, user, err); gateErr != nil {
 		if isProjectAccessLookupFault(gateErr) {
-			logAuthzCheckFault(ctx, a.logger, "principal_status", principalStatusWarnMsg, err, "principal_id", principal.ID)
+			a.logCheckFault(ctx, "principal_status", principalStatusWarnMsg, err, "principal_id", principal.ID)
 			return principalStatusLookupReason, DenyCauseResolutionError
 		}
 		return principalNotActiveReason, ""
