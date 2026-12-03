@@ -624,7 +624,10 @@ func (s *Server) dispatchRoutedRecipient(
 	}
 	if effectiveConv != nil {
 		storeMsg.ConversationID = effectiveConv.ConversationID
-		storeMsg.FanoutCopy = !params.isPrimary && effectiveConv.ConversationID != "" && effectiveConv.ConversationID == params.primaryPersistedConversation
+		if !params.isPrimary && effectiveConv.ConversationID != "" && effectiveConv.ConversationID == params.primaryPersistedConversation {
+			storeMsg.FanoutCopy = true
+			storeMsg.FanoutPrimaryID = params.primaryMessageID
+		}
 	}
 	persisted := false
 	var persistErr error

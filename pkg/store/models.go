@@ -4138,6 +4138,12 @@ type Message struct {
 	// Internal store field only — never serialized.
 	FanoutCopy bool `json:"-"`
 
+	// FanoutPrimaryID links a FanoutCopy=true row to its primary message ID so
+	// retention purges can promote a surviving copy (and reparent remaining
+	// siblings) instead of stranding hidden copies (ptone/scion#10862).
+	// Internal store field only — never serialized.
+	FanoutPrimaryID string `json:"-"`
+
 	// ConversationSeq is the commit-ordered per-conversation sequence number
 	// allocated in CreateMessage (ptone/scion#8136). Internal store field only;
 	// API responses expose opaque cursors instead.

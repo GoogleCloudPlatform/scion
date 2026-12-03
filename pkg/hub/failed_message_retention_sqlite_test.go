@@ -17,13 +17,20 @@
 package hub
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -256,4 +263,188 @@ func TestAdminMessaging_FailedMessageRetentionDaysAuthz(t *testing.T) {
 	rec = doRequestAsUser(t, srv, admin, http.MethodPut, path, body)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, 2, srv.GetOperationalSettings().FailedMessageRetentionDays())
+}
+
+type failForAgentDispatcher struct {
+	*recordingDispatcher
+	failAgentID string
+	failErr     error
+}
+
+func (d *failForAgentDispatcher) DispatchAgentMessage(ctx context.Context, agent *store.Agent, message string, interrupt bool, structuredMsg *messages.StructuredMessage) error {
+	if agent != nil && agent.ID == d.failAgentID {
+		return d.failErr
+	}
+	return d.recordingDispatcher.DispatchAgentMessage(ctx, agent, message, interrupt, structuredMsg)
+}
+
+// TestFailedMessageRetention_GroupMentionFanoutPromotesSurvivingCopySQLite
+// exercises the real chat-v2 group mention fan-out producer (sendAgentRouted):
+// primary dispatch fails while two mentioned fan-out copies succeed, then the
+// failed-message retention purge deletes the aged failed primary. Exactly one
+// surviving copy is promoted so both the conversation messages listing and the
+// watch feed (others and all) still show the message once, while addressed
+// continues to deliver each copy to its recipient (ptone/scion#10862).
+func TestFailedMessageRetention_GroupMentionFanoutPromotesSurvivingCopySQLite(t *testing.T) {
+	f := newChatRetentionHubFixture(t)
+	setChatRetentionSettings(t, f.srv, false, `{"sweep":{"chunk_size":25,"pause_ms":0}}`)
+
+	agentPrimary := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "fanout-primary",
+		Name:      "fanout-primary",
+		ProjectID: f.project.ID,
+		Phase:     string(state.PhaseRunning),
+	}
+	agentB := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "fanout-copy-b",
+		Name:      "fanout-copy-b",
+		ProjectID: f.project.ID,
+		Phase:     string(state.PhaseRunning),
+	}
+	agentC := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "fanout-copy-c",
+		Name:      "fanout-copy-c",
+		ProjectID: f.project.ID,
+		Phase:     string(state.PhaseRunning),
+	}
+	for _, a := range []*store.Agent{agentPrimary, agentB, agentC} {
+		require.NoError(t, f.s.CreateAgent(f.ctx, a))
+	}
+
+	f.srv.SetDispatcher(&failForAgentDispatcher{
+		recordingDispatcher: &recordingDispatcher{},
+		failAgentID:         agentPrimary.ID,
+		failErr:             errors.New("broker unreachable for primary"),
+	})
+
+	owner := NewAuthenticatedUser(f.alice.ID, f.alice.Email, f.alice.DisplayName, "member", "web")
+	octx := contextWithIdentity(f.ctx, owner)
+	old := time.Now().UTC().Add(-8 * 24 * time.Hour).Truncate(time.Second)
+
+	rr := httptest.NewRecorder()
+	primaryID := writeChatSendOutcome(rr)(f.srv.sendAgentRouted(
+		octx,
+		"topic:"+f.project.ID,
+		f.project.ID,
+		owner,
+		"please check @fanout-primary @fanout-copy-b @fanout-copy-c",
+		f.alice.Email,
+		[]*store.Agent{agentPrimary, agentB, agentC},
+		nil, nil, nil,
+		old, "", nil, chatSendOptions{},
+	))
+	require.NotEmpty(t, primaryID, "send failed: %d %s", rr.Code, rr.Body.String())
+
+	primaryRow, err := f.s.GetMessage(f.ctx, primaryID)
+	require.NoError(t, err)
+	require.Equal(t, store.MessageDispatchFailed, primaryRow.DispatchState)
+	require.False(t, primaryRow.FanoutCopy)
+	require.NotEmpty(t, primaryRow.ConversationID)
+	convID := primaryRow.ConversationID
+
+	// Verify raw rows before purge: 1 failed primary + 2 dispatched fan-out copies linked to primaryID.
+	rawBefore, err := f.s.ListMessages(f.ctx, store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Equal(t, 3, rawBefore.TotalCount)
+	var copyB, copyC store.Message
+	for _, m := range rawBefore.Items {
+		switch m.RecipientID {
+		case agentB.ID:
+			copyB = m
+		case agentC.ID:
+			copyC = m
+		}
+	}
+	require.NotEmpty(t, copyB.ID)
+	require.NotEmpty(t, copyC.ID)
+	require.True(t, copyB.FanoutCopy)
+	require.Equal(t, primaryID, copyB.FanoutPrimaryID)
+	require.Equal(t, store.MessageDispatchDispatched, copyB.DispatchState)
+	require.True(t, copyC.FanoutCopy)
+	require.Equal(t, primaryID, copyC.FanoutPrimaryID)
+	require.Equal(t, store.MessageDispatchDispatched, copyC.DispatchState)
+
+	// Pre-purge visibility: conversation listing and watch feeds (others, all) show the primary once.
+	listConv := func(convID string) store.ListResult[store.Message] {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+convID+"/messages", nil).WithContext(octx)
+		rec := httptest.NewRecorder()
+		f.srv.handleConvListMessages(rec, req, convID)
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var res store.ListResult[store.Message]
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+		return res
+	}
+
+	listBefore := listConv(convID)
+	require.Equal(t, 1, listBefore.TotalCount)
+	require.Len(t, listBefore.Items, 1)
+	require.Equal(t, primaryID, listBefore.Items[0].ID)
+
+	for _, filter := range []store.ConversationFeedFilter{store.ConversationFeedFilterOthers, store.ConversationFeedFilterAll} {
+		page, err := f.s.ListConversationFeed(f.ctx, store.ConversationFeedQuery{
+			ConversationID: convID,
+			Filter:         filter,
+			PrincipalKind:  "agent",
+			PrincipalID:    "observer",
+			Limit:          10,
+		})
+		require.NoError(t, err)
+		require.Len(t, page.Messages, 1, "pre-purge feed filter=%s", filter)
+		require.Equal(t, primaryID, page.Messages[0].ID, "pre-purge feed filter=%s", filter)
+	}
+
+	// Run the failed-message retention purge.
+	f.srv.failedMessageRetentionHandler()(f.ctx)
+
+	// Primary is purged; both copies survive; copyB is promoted and copyC is reparented to copyB.
+	assert.False(t, f.exists(primaryID), "aged failed primary must be purged")
+	assert.True(t, f.exists(copyB.ID), "dispatched copy B must survive")
+	assert.True(t, f.exists(copyC.ID), "dispatched copy C must survive")
+	assert.Equal(t, chatRetentionNoOrphans(), chatRetentionOrphans(t, f.db))
+
+	gotB, err := f.s.GetMessage(f.ctx, copyB.ID)
+	require.NoError(t, err)
+	assert.False(t, gotB.FanoutCopy, "first surviving copy must be unstamped on primary purge")
+	assert.Empty(t, gotB.FanoutPrimaryID)
+
+	gotC, err := f.s.GetMessage(f.ctx, copyC.ID)
+	require.NoError(t, err)
+	assert.True(t, gotC.FanoutCopy, "second surviving copy must stay hidden to prevent duplicates")
+	assert.Equal(t, copyB.ID, gotC.FanoutPrimaryID, "second surviving copy must be reparented to promoted copy")
+
+	// Post-purge conversation messages listing shows the message once (promoted copyB).
+	listAfter := listConv(convID)
+	assert.Equal(t, 1, listAfter.TotalCount)
+	require.Len(t, listAfter.Items, 1)
+	assert.Equal(t, copyB.ID, listAfter.Items[0].ID)
+
+	// Post-purge watch feed (others and all) shows the message once (promoted copyB).
+	for _, filter := range []store.ConversationFeedFilter{store.ConversationFeedFilterOthers, store.ConversationFeedFilterAll} {
+		page, err := f.s.ListConversationFeed(f.ctx, store.ConversationFeedQuery{
+			ConversationID: convID,
+			Filter:         filter,
+			PrincipalKind:  "agent",
+			PrincipalID:    "observer",
+			Limit:          10,
+		})
+		require.NoError(t, err)
+		require.Len(t, page.Messages, 1, "post-purge feed filter=%s", filter)
+		assert.Equal(t, copyB.ID, page.Messages[0].ID, "post-purge feed filter=%s", filter)
+	}
+
+	// Addressed feed for agentC still delivers copyC.
+	addrC, err := f.s.ListConversationFeed(f.ctx, store.ConversationFeedQuery{
+		ConversationID: convID,
+		Filter:         store.ConversationFeedFilterAddressed,
+		PrincipalKind:  "agent",
+		PrincipalID:    agentC.ID,
+		Limit:          10,
+	})
+	require.NoError(t, err)
+	require.Len(t, addrC.Messages, 1)
+	assert.Equal(t, copyC.ID, addrC.Messages[0].ID)
 }

@@ -143,6 +143,14 @@ func (Message) Fields() []ent.Field {
 		// duplicates while keeping sole-copy mention rows visible (ptone/scion#8303).
 		field.Bool("fanout_copy").
 			Default(false),
+		// fanout_primary_id links a fanout_copy=true row to its primary message
+		// ID so retention purges can promote a surviving copy (and reparent any
+		// remaining siblings) instead of leaving copies stranded and hidden when
+		// the primary is purged (ptone/scion#10862). Nullable: non-copy rows and
+		// pre-upgrade rows leave it NULL.
+		field.UUID("fanout_primary_id", uuid.UUID{}).
+			Optional().
+			Nillable(),
 		// channel identifies the integration that originated or targets
 		// this message (e.g. "web", "discord", "telegram").
 		field.String("channel").
@@ -311,6 +319,12 @@ func (Message) Indexes() []ent.Index {
 		// filter and the order, so it cannot serve that ORDER BY without
 		// sorting the whole thread.
 		index.Fields("thread_id", "created", "id"),
+		// Lookup fan-out copies of purged primaries in chat retention without
+		// scanning the messages table (ptone/scion#10862). Partial on non-NULL
+		// so only fan-out copies enter the index.
+		index.Fields("fanout_primary_id").
+			StorageKey("message_fanout_primary_id").
+			Annotations(entsql.IndexWhere("fanout_primary_id IS NOT NULL")),
 	}
 }
 

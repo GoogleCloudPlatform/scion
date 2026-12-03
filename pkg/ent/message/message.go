@@ -66,6 +66,8 @@ const (
 	FieldChatV2Origin = "chat_v2_origin"
 	// FieldFanoutCopy holds the string denoting the fanout_copy field in the database.
 	FieldFanoutCopy = "fanout_copy"
+	// FieldFanoutPrimaryID holds the string denoting the fanout_primary_id field in the database.
+	FieldFanoutPrimaryID = "fanout_primary_id"
 	// FieldChannel holds the string denoting the channel field in the database.
 	FieldChannel = "channel"
 	// FieldThreadID holds the string denoting the thread_id field in the database.
@@ -119,6 +121,7 @@ var Columns = []string{
 	FieldNotReachedAt,
 	FieldChatV2Origin,
 	FieldFanoutCopy,
+	FieldFanoutPrimaryID,
 	FieldChannel,
 	FieldThreadID,
 	FieldConversationID,
@@ -318,6 +321,11 @@ func ByChatV2Origin(opts ...sql.OrderTermOption) OrderOption {
 // ByFanoutCopy orders the results by the fanout_copy field.
 func ByFanoutCopy(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldFanoutCopy, opts...).ToFunc()
+}
+
+// ByFanoutPrimaryID orders the results by the fanout_primary_id field.
+func ByFanoutPrimaryID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldFanoutPrimaryID, opts...).ToFunc()
 }
 
 // ByChannel orders the results by the channel field.

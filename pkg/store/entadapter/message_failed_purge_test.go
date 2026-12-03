@@ -197,3 +197,122 @@ func TestChatRetentionStore_SelectFailedMessagesNonPositiveBounds(t *testing.T) 
 		assert.False(t, got.Exhausted, "%v", b)
 	}
 }
+
+// TestMessageFanoutPrimaryIDIndex_AutoMigrate pins that AutoMigrate creates
+// the partial index on fanout_primary_id (WHERE fanout_primary_id IS NOT NULL)
+// used by promoteOrphanedFanoutCopies (ptone/scion#10862), on both SQLite and
+// Postgres.
+func TestMessageFanoutPrimaryIDIndex_AutoMigrate(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	const idxName = "message_fanout_primary_id"
+
+	check := func(t *testing.T) {
+		t.Helper()
+		require.Equal(t, []string{"fanout_primary_id"}, messageIndexColumns(t, client, idxName))
+		def := messageIndexDefinition(t, client, idxName)
+		assert.Contains(t, def, "fanout_primary_id", "index must be partial on fanout_primary_id: %s", def)
+		assert.Contains(t, strings.ToUpper(def), "IS NOT NULL", "index must be partial on non-NULL values: %s", def)
+	}
+	check(t)
+
+	require.NoError(t, client.Driver().Exec(ctx, "DROP INDEX "+idxName, []any{}, nil))
+	require.Empty(t, messageIndexColumns(t, client, idxName))
+	require.NoError(t, entc.AutoMigrate(ctx, client))
+	check(t)
+}
+
+// TestChatRetentionStore_PurgeFailedPromotesSurvivingFanoutCopy verifies that
+// purging a FAILED primary promotes exactly one surviving fan-out copy to
+// visible (fanout_copy=false, fanout_primary_id=NULL) and reparents remaining
+// siblings so neither conversation listings nor watch feeds (others/all) lose
+// the message or emit duplicates (ptone/scion#10862). Runs on SQLite and
+// Postgres.
+func TestChatRetentionStore_PurgeFailedPromotesSurvivingFanoutCopy(t *testing.T) {
+	f := newChatRetentionFixture(t)
+	ms := NewMessageStore(f.client)
+	project := uuid.New()
+	convID := f.conversation(time.Time{})
+	old := time.Now().UTC().Add(-10 * 24 * time.Hour).Truncate(time.Microsecond)
+
+	createMsg := func(recipient, recipientID, msgType, state string, fanoutCopy bool, primaryID string) *store.Message {
+		m := &store.Message{
+			ID:              uuid.NewString(),
+			ProjectID:       project.String(),
+			Sender:          "user:alice",
+			SenderID:        "user-alice",
+			Recipient:       recipient,
+			RecipientID:     recipientID,
+			Msg:             "deploy @a @b @c",
+			Type:            msgType,
+			Channel:         "web",
+			ConversationID:  convID,
+			DispatchState:   state,
+			FanoutCopy:      fanoutCopy,
+			FanoutPrimaryID: primaryID,
+			CreatedAt:       old,
+		}
+		require.NoError(t, ms.CreateMessage(f.ctx, m))
+		return m
+	}
+
+	// Primary fails; copyB fails too (not yet purged); copyC succeeds.
+	// Promotion should prefer non-failed copyC over failed copyB!
+	primary := createMsg("agent:a", "agent-a", "instruction", store.MessageDispatchFailed, false, "")
+	copyB := createMsg("agent:b", "agent-b", "mention", store.MessageDispatchFailed, true, primary.ID)
+	copyC := createMsg("agent:c", "agent-c", "mention", store.MessageDispatchDispatched, true, primary.ID)
+
+	// Purge only the failed primary.
+	res, err := f.st.PurgeFailedMessages(f.ctx, []string{primary.ID}, map[string]string{primary.ID: project.String()})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), res.Total().Failed)
+
+	// copyC (non-failed) is promoted; copyB (failed) stays fanout_copy=true and is reparented to copyC.
+	gotC, err := ms.GetMessage(f.ctx, copyC.ID)
+	require.NoError(t, err)
+	assert.False(t, gotC.FanoutCopy, "surviving non-failed copy must be promoted")
+	assert.Empty(t, gotC.FanoutPrimaryID, "promoted copy must clear fanout_primary_id")
+
+	gotB, err := ms.GetMessage(f.ctx, copyB.ID)
+	require.NoError(t, err)
+	assert.True(t, gotB.FanoutCopy, "remaining sibling must stay fanout_copy=true")
+	assert.Equal(t, copyC.ID, gotB.FanoutPrimaryID, "remaining sibling must be reparented to promoted copy")
+
+	// Conversation listing (ExcludeFanoutCopies) and watch feeds (others, all) show exactly copyC.
+	listed, err := ms.ListMessages(f.ctx, store.MessageFilter{
+		ConversationID:      convID,
+		ExcludeFanoutCopies: true,
+	}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, listed.Items, 1)
+	assert.Equal(t, copyC.ID, listed.Items[0].ID)
+
+	for _, filter := range []store.ConversationFeedFilter{store.ConversationFeedFilterOthers, store.ConversationFeedFilterAll} {
+		feed, err := ms.ListConversationFeed(f.ctx, store.ConversationFeedQuery{
+			ConversationID: convID,
+			Filter:         filter,
+			PrincipalKind:  "agent",
+			PrincipalID:    "observer",
+			Limit:          10,
+		})
+		require.NoError(t, err)
+		require.Len(t, feed.Messages, 1, "filter=%s", filter)
+		assert.Equal(t, copyC.ID, feed.Messages[0].ID, "filter=%s", filter)
+	}
+
+	// Cascading purge: if copyC is later purged, reparented copyB is promoted.
+	_, err = f.st.PurgeFailedMessages(f.ctx, []string{copyC.ID}, nil)
+	require.NoError(t, err)
+	gotB, err = ms.GetMessage(f.ctx, copyB.ID)
+	require.NoError(t, err)
+	assert.False(t, gotB.FanoutCopy, "reparented sibling must be promoted when its new primary is purged")
+	assert.Empty(t, gotB.FanoutPrimaryID)
+
+	// Purging primary and its sole copy together deletes both cleanly with no promotion error.
+	p2 := createMsg("agent:a", "agent-a", "instruction", store.MessageDispatchFailed, false, "")
+	c2 := createMsg("agent:b", "agent-b", "mention", store.MessageDispatchFailed, true, p2.ID)
+	res2, err := f.st.PurgeFailedMessages(f.ctx, []string{p2.ID, c2.ID}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), res2.Total().Failed)
+	assert.Equal(t, 0, f.count(f.q(`SELECT COUNT(*) FROM messages WHERE id IN (?, ?)`), p2.ID, c2.ID))
+}
