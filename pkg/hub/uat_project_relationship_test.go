@@ -237,6 +237,47 @@ func TestProjectUAT_AttachDeniedForOtherMembersAgents(t *testing.T) {
 	}
 }
 
+// TestProjectUAT_AttachBindingAuthorizedForOtherMembersAgent confirms that
+// while the built-in project roles restrict agent:attach UATs to the holder's
+// own agents and their descendants (TestProjectUAT_AttachDeniedForOtherMembersAgents),
+// authorization is binding-based: a system-scope super-admin binding or a
+// custom project role granting agent.attach also authorizes an agent:attach
+// UAT against another member's agent (ptone/scion#2741).
+func TestProjectUAT_AttachBindingAuthorizedForOtherMembersAgent(t *testing.T) {
+	srv, s := testServer(t)
+	projectID := tid("uatp-binding-attach-project")
+	ownerID := tid("uatp-binding-attach-owner")
+	otherID := tid("uatp-binding-attach-other")
+	createRS1Project(t, s, projectID, ownerID)
+	uatpMember(t, s, projectID, otherID)
+	otherAgent := uatpAgent(t, s, projectID, otherID, t.Name(), otherID)
+
+	t.Run("super-admin system binding attaches to another member's agent", func(t *testing.T) {
+		superAdminID := tid("uatp-binding-attach-superadmin")
+		createTestUserWithRole(t, s, superAdminID, superAdminID+"@test.com", "admin", store.SystemRoleSuperAdmin)
+
+		uatKey, _, err := srv.uatService.CreateToken(rs4MintContext(superAdminID), superAdminID, "superadmin-attach-other",
+			projectID, []string{"agent:attach"}, nil)
+		require.NoError(t, err, "super-admin should be able to mint agent:attach UAT")
+
+		rec := doRequestWithUAT(t, srv, uatKey, http.MethodGet, "/api/v1/agents/"+otherAgent.ID+"/pty", nil)
+		assertAuthorizedPTY(t, rec, "super-admin system binding should authorize agent:attach UAT on another member's agent: %s", rec.Body.String())
+	})
+
+	t.Run("custom project role granting agent.attach attaches to another member's agent", func(t *testing.T) {
+		customUserID := tid("uatp-binding-attach-custom")
+		uatpMember(t, s, projectID, customUserID)
+		grantPermissionViaRoleBinding(t, s, customUserID, "agent.attach", store.RoleScopeProject, projectID)
+
+		uatKey, _, err := srv.uatService.CreateToken(rs4MintContext(customUserID), customUserID, "custom-attach-other",
+			projectID, []string{"agent:attach"}, nil)
+		require.NoError(t, err, "user with custom project role granting agent.attach should be able to mint agent:attach UAT")
+
+		rec := doRequestWithUAT(t, srv, uatKey, http.MethodGet, "/api/v1/agents/"+otherAgent.ID+"/pty", nil)
+		assertAuthorizedPTY(t, rec, "custom project role granting agent.attach should authorize agent:attach UAT on another member's agent: %s", rec.Body.String())
+	})
+}
+
 // TestProjectUAT_OwnerAdminPortAccessOnMembersAgent pins use-time behaviour
 // of owner and admin user access tokens on another member's agent. The
 // project-owner and project-admin roles carry agent.port_access within the

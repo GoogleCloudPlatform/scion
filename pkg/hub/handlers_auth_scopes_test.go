@@ -518,7 +518,7 @@ func TestAuthScopes_ProjectEligibilityForMember(t *testing.T) {
 		assert.Empty(t, entry.Eligibility.Reason)
 		assert.NotEmpty(t, entry.Eligibility.Note)
 	}
-	assert.Equal(t, "checked on each target: your own agents and their descendants",
+	assert.Equal(t, "checked on each target: with built-in project roles, your own agents and their descendants (or any agent where a binding grants agent.attach)",
 		byID["agent:attach"].Eligibility.Note)
 	assert.Contains(t, byID["agent:port_access"].Eligibility.Note,
 		"plus agents in projects where your role grants agent.port_access",
