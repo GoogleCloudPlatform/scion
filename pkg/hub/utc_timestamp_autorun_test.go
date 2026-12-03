@@ -24,10 +24,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/stretchr/testify/assert"
@@ -725,4 +727,141 @@ func TestUTCTimestampAutoRun_CanonicalCheckKeyClear(t *testing.T) {
 	assert.Equal(t, "system:hub-start", op.StartedBy)
 	assert.False(t, entadapter.AutoRunIncompleteSet(op.Metadata))
 	assert.Empty(t, normSnapshots(t, path))
+}
+
+// TestUTCTimestampAutoRun_ConcurrentStartupClaimsOnlyOneRuns checks that two
+// hubs starting together and reading pending before either writes cannot both
+// run utc-timestamp-normalize: only the hub that wins the atomic claim runs,
+// and the other skips.
+func TestUTCTimestampAutoRun_ConcurrentStartupClaimsOnlyOneRuns(t *testing.T) {
+	_, s, db, _ := newFileNormServer(t)
+	ctx := context.Background()
+	id := seedNormMsg(t, s, db, "concurrent-start", "2026-10-01 13:00:00 +0900 JST")
+
+	var barrierMu sync.Mutex
+	arrived := 0
+	release := make(chan struct{})
+	var barrierTimedOut atomic.Bool
+	hooked := &dialectStore{
+		Store: &hubstorefakes.HookStore{
+			Store: s,
+			OnGetMaintenanceOperation: func(callCtx context.Context, key string) (*store.MaintenanceOperation, error) {
+				op, err := s.GetMaintenanceOperation(callCtx, key)
+				if err == nil && key == entadapter.UTCTimestampNormalizeKey {
+					barrierMu.Lock()
+					arrived++
+					if arrived == 2 {
+						close(release)
+					}
+					barrierMu.Unlock()
+					select {
+					case <-release:
+					case <-time.After(5 * time.Second):
+						barrierTimedOut.Store(true)
+					}
+				}
+				return op, err
+			},
+		},
+		db:      db,
+		dialect: "sqlite3",
+	}
+
+	var snapshotCalls atomic.Int32
+	oneDone := make(chan struct{})
+	var closeOneDone sync.Once
+	secondEntered := make(chan struct{})
+	var closeSecond sync.Once
+	origSnap := timestampSnapshot
+	setVar(t, &timestampSnapshot, func(ctx context.Context, db *sql.DB, label string, now time.Time) (entadapter.SQLiteSnapshot, error) {
+		n := snapshotCalls.Add(1)
+		if n == 1 {
+			// Keep the first claimant in running state until the peer either
+			// skips (oneDone) or also enters snapshot (secondEntered).
+			select {
+			case <-oneDone:
+			case <-secondEntered:
+			case <-time.After(5 * time.Second):
+			}
+		} else {
+			closeSecond.Do(func() { close(secondEntered) })
+		}
+		return origSnap(ctx, db, label, now)
+	})
+
+	logs := syncSlog(t)
+	srv1 := &Server{store: hooked}
+	srv2 := &Server{store: hooked}
+	var outcomes [2]autoRunOutcome
+	var wg sync.WaitGroup
+	for i, srv := range []*Server{srv1, srv2} {
+		wg.Add(1)
+		go func(idx int, hubSrv *Server) {
+			defer wg.Done()
+			defer closeOneDone.Do(func() { close(oneDone) })
+			outcomes[idx], _ = hubSrv.checkAndNormalizeTimestamps(ctx)
+		}(i, srv)
+	}
+	wg.Wait()
+
+	assert.False(t, barrierTimedOut.Load(), "barrier timed out waiting for both hubs to read the operation")
+	assert.Equal(t, int32(1), snapshotCalls.Load(), "only one hub may claim and run normalization")
+	assert.ElementsMatch(t, []autoRunOutcome{autoRunDone, autoRunSkipped}, outcomes[:])
+	assert.Contains(t, logs.String(), "run of the operation is in progress")
+	assert.Contains(t, logs.String(), "stored timestamps normalized at hub start")
+	assert.NotContains(t, logs.String(), "level=ERROR")
+	assert.Equal(t, "2026-10-01 04:00:00 +0000 UTC", msgCreated(t, db, id))
+	op := normOp(t, s)
+	assert.Equal(t, store.MaintenanceStatusCompleted, op.Status)
+	assert.False(t, normIncomplete(t, s))
+}
+
+// TestUTCTimestampAutoRun_LosesRaceToConcurrentClaim checks that if another
+// caller claims utc-timestamp-normalize between autoNormalizeTimestamps's
+// read and its claim, the auto-run skips without overwriting the winner's
+// claim or running normalization.
+func TestUTCTimestampAutoRun_LosesRaceToConcurrentClaim(t *testing.T) {
+	_, s, db, path := newFileNormServer(t)
+	ctx := context.Background()
+	const legacy = "2026-10-01 13:00:00 +0900 JST"
+	id := seedNormMsg(t, s, db, "admin-race", legacy)
+
+	var snapshotCalls atomic.Int32
+	origSnap := timestampSnapshot
+	setVar(t, &timestampSnapshot, func(ctx context.Context, db *sql.DB, label string, now time.Time) (entadapter.SQLiteSnapshot, error) {
+		snapshotCalls.Add(1)
+		return origSnap(ctx, db, label, now)
+	})
+
+	var claimed atomic.Bool
+	var claimErr error
+	hooked := &dialectStore{
+		Store: &hubstorefakes.HookStore{
+			Store: s,
+			OnGetMaintenanceOperation: func(callCtx context.Context, key string) (*store.MaintenanceOperation, error) {
+				op, err := s.GetMaintenanceOperation(callCtx, key)
+				if err == nil && key == entadapter.UTCTimestampNormalizeKey && claimed.CompareAndSwap(false, true) {
+					claimErr = s.ClaimMaintenanceOperationRunning(callCtx, key, "admin@example.com", timestampNow(), true)
+				}
+				return op, err
+			},
+		},
+		db:      db,
+		dialect: "sqlite3",
+	}
+	logs := captureSlog(t)
+	out, _ := (&Server{store: hooked}).checkAndNormalizeTimestamps(ctx)
+
+	require.True(t, claimed.Load(), "interleaved claim should have fired")
+	require.NoError(t, claimErr)
+	assert.Equal(t, autoRunSkipped, out)
+	assert.Zero(t, snapshotCalls.Load(), "losing auto-run must not start a snapshot or rewrite")
+	assert.Contains(t, logs.String(), "run of the operation is in progress")
+	assert.NotContains(t, logs.String(), "level=ERROR")
+	assert.Equal(t, legacy, msgCreated(t, db, id))
+	assert.Empty(t, normSnapshots(t, path))
+	op := normOp(t, s)
+	assert.Equal(t, store.MaintenanceStatusRunning, op.Status)
+	assert.Equal(t, "admin@example.com", op.StartedBy)
+	assert.False(t, entadapter.AutoRunIncompleteSet(op.Metadata))
 }
