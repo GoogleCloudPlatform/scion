@@ -176,9 +176,17 @@ func TestUsageExportRecordFromStore_MapsAllFieldsAndNormalizes(t *testing.T) {
 // TestUsageExportRecordV1_MatchesEntUsageEventColumns guards against schema
 // drift between the Ent usage_events table and UsageExportRecordV1.
 func TestUsageExportRecordV1_MatchesEntUsageEventColumns(t *testing.T) {
+	notExportedCols := map[string]bool{
+		"id": true,
+		// Hub-computed prospective cost columns are not exported; BigQuery prices independently via usage_priced and is authoritative.
+		"cost_usd_nanos":       true,
+		"cost_source":          true,
+		"cost_unpriced_reason": true,
+		"pricing_revision":     true,
+	}
 	var wantCols []string
 	for _, col := range usageevent.Columns {
-		if col == "id" {
+		if notExportedCols[col] {
 			continue
 		}
 		wantCols = append(wantCols, col)
