@@ -1551,9 +1551,11 @@ func TestStandalone_ShutdownDrainsInFlightWaitForMessages(t *testing.T) {
 
 	baseGoroutines := runtime.NumGoroutine()
 
+	hubTransport := fakeHub.Client().Transport.(*http.Transport).Clone()
+	hubTransport.DisableKeepAlives = true
 	backendOpts := BackendOptions{
 		HubBaseURL:           fakeHub.URL,
-		Transport:            fakeHub.Client().Transport,
+		Transport:            hubTransport,
 		DisableTransportAuth: false,
 	}
 	var drainCtxUsed atomic.Bool
