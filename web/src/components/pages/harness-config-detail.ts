@@ -48,6 +48,8 @@ import { HarnessConfigFileEditorDataSource } from '../shared/file-editor.js';
 import type { FileEditorDataSource, ScionFileEditor } from '../shared/file-editor.js';
 import '../shared/hash-display.js';
 import { showToast } from '../../utils/toast.js';
+import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
+import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { addLeaveGuard, navigateTo } from '../../client/navigation.js';
 import { describeSourceUrl } from '../../shared/source-url.js';
 
@@ -102,6 +104,7 @@ interface ImageBuildRun {
 @customElement('scion-page-harness-config-detail')
 export class ScionPageHarnessConfigDetail extends LitElement {
   readonly _dialogKeyboard = new DialogKeyboardController(this);
+  readonly _zone = new DisplayZoneController(this);
   @property({ type: Object })
   pageData: PageData | null = null;
 
@@ -226,6 +229,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
     }
     .resource-meta-row {
       display: flex;
+      flex-wrap: wrap;
       gap: 1rem;
       margin-top: 0.5rem;
       font-size: 0.75rem;
@@ -739,6 +743,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
         <div slot="meta" class="resource-meta-row">
           <span>Scope: ${hc.scope}</span>
           <span>Status: ${hc.status}</span>
+          ${this.renderUpdated(hc.updated)}
           ${hc.contentHash
             ? html`<span class="hash-meta"
                 >Hash:
@@ -791,6 +796,16 @@ export class ScionPageHarnessConfigDetail extends LitElement {
           : nothing}
       </scion-detail-header>
     `;
+  }
+
+  private renderUpdated(updated: string | undefined): unknown {
+    if (!updated) return nothing;
+    const date = new Date(updated);
+    if (Number.isNaN(date.getTime()) || date.getUTCFullYear() < 2000) return nothing;
+    const absolute = formatInstantWithZone(updated);
+    return html`<span class="updated-meta" title=${absolute}
+      >Updated: ${formatRelative(updated)}</span
+    >`;
   }
 
   private renderSourceUrl(sourceUrl: string | undefined): unknown {
