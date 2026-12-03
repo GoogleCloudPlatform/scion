@@ -33,6 +33,7 @@ import (
 const (
 	errCodePreconditionRequired = "precondition_required"
 	unpricedReasonCostOverflow  = "cost_overflow"
+	maxDecimalFieldLen          = 64
 )
 
 // Handlers serves the Hub admin pricing endpoints under /api/v1/admin/pricing/*.
@@ -341,6 +342,9 @@ func (h *Handlers) createOverride(w http.ResponseWriter, r *http.Request, caller
 	var created *store.PricingOverride
 	var validationErr error
 	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockPricingConfig(ctx); err != nil {
+			return err
+		}
 		existingOverrides, err := tx.ListPricingOverrides(ctx)
 		if err != nil {
 			return err
@@ -402,6 +406,9 @@ func (h *Handlers) updateOverride(w http.ResponseWriter, r *http.Request, id str
 	var updated *store.PricingOverride
 	var validationErr error
 	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockPricingConfig(ctx); err != nil {
+			return err
+		}
 		existing, err := tx.GetPricingOverride(ctx, id)
 		if err != nil {
 			return err
@@ -466,6 +473,9 @@ func (h *Handlers) deleteOverride(w http.ResponseWriter, r *http.Request, id str
 	var validationErr error
 	var deletedModelKey string
 	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockPricingConfig(ctx); err != nil {
+			return err
+		}
 		existing, err := tx.GetPricingOverride(ctx, id)
 		if err != nil {
 			return err
@@ -571,6 +581,9 @@ func (h *Handlers) createAlias(w http.ResponseWriter, r *http.Request, caller Ca
 	var created *store.PricingAlias
 	var validationErr error
 	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockPricingConfig(ctx); err != nil {
+			return err
+		}
 		existingOverrides, err := tx.ListPricingOverrides(ctx)
 		if err != nil {
 			return err
@@ -640,6 +653,9 @@ func (h *Handlers) updateAlias(w http.ResponseWriter, r *http.Request, id string
 	var updated *store.PricingAlias
 	var validationErr error
 	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockPricingConfig(ctx); err != nil {
+			return err
+		}
 		existing, err := tx.GetPricingAlias(ctx, id)
 		if err != nil {
 			return err
@@ -710,6 +726,9 @@ func (h *Handlers) deleteAlias(w http.ResponseWriter, r *http.Request, id string
 	var validationErr error
 	var deletedAlias string
 	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockPricingConfig(ctx); err != nil {
+			return err
+		}
 		existing, err := tx.GetPricingAlias(ctx, id)
 		if err != nil {
 			return err
@@ -800,9 +819,13 @@ func (h *Handlers) getCatalog(w http.ResponseWriter, r *http.Request) {
 			resp.ConfigError = provErr.Error()
 		}
 		if model != "" {
+			reason := UnpricedReasonConfigInvalid
+			if errors.Is(provErr, ErrPricingUnavailable) {
+				reason = UnpricedReasonUnavailable
+			}
 			resp.Resolution = &CatalogResolution{
 				Status: string(pricingpkg.CostSourceUnpriced),
-				Reason: UnpricedReasonConfigInvalid,
+				Reason: reason,
 			}
 		}
 		apierr.WriteJSON(w, http.StatusOK, resp)
@@ -930,11 +953,17 @@ func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.Pricing
 	if err != nil {
 		return nil, fmt.Errorf("invalid effective_from %q: %w", req.EffectiveFrom, err)
 	}
+	if effFrom.Truncate(time.Second) != effFrom {
+		return nil, fmt.Errorf("effective_from %q must be whole-second RFC3339 without fractional seconds", req.EffectiveFrom)
+	}
 	var effTo *time.Time
 	if req.EffectiveTo != nil {
 		parsedTo, err := time.Parse(time.RFC3339, *req.EffectiveTo)
 		if err != nil {
 			return nil, fmt.Errorf("invalid effective_to %q: %w", *req.EffectiveTo, err)
+		}
+		if parsedTo.Truncate(time.Second) != parsedTo {
+			return nil, fmt.Errorf("effective_to %q must be whole-second RFC3339 without fractional seconds", *req.EffectiveTo)
 		}
 		t := parsedTo.UTC()
 		effTo = &t
@@ -955,6 +984,31 @@ func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.Pricing
 		return nil, fmt.Errorf("pricing_source must be %q", pricingpkg.PricingSourceOverride)
 	}
 
+	inputPer1M, err := canonicalizeDecimalField("input_per_1m", req.InputPer1M, true)
+	if err != nil {
+		return nil, err
+	}
+	outputPer1M, err := canonicalizeDecimalField("output_per_1m", req.OutputPer1M, true)
+	if err != nil {
+		return nil, err
+	}
+	cacheRead, err := canonicalizeOptionalDecimalField("cache_read_per_1m", req.CacheReadPer1M, true)
+	if err != nil {
+		return nil, err
+	}
+	cacheWrite5m, err := canonicalizeOptionalDecimalField("cache_write_5m_per_1m", req.CacheWrite5mPer1M, true)
+	if err != nil {
+		return nil, err
+	}
+	cacheWrite1h, err := canonicalizeOptionalDecimalField("cache_write_1h_per_1m", req.CacheWrite1hPer1M, true)
+	if err != nil {
+		return nil, err
+	}
+	speedMultiplier, err := canonicalizeOptionalDecimalField("speed_multiplier", req.SpeedMultiplier, false)
+	if err != nil {
+		return nil, err
+	}
+
 	return &store.PricingOverride{
 		ModelKey:                   req.ModelKey,
 		Provider:                   req.Provider,
@@ -962,17 +1016,52 @@ func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.Pricing
 		ContextTierThresholdTokens: req.ContextTierThresholdTokens,
 		EffectiveFrom:              effFrom.UTC(),
 		EffectiveTo:                effTo,
-		InputPer1M:                 req.InputPer1M,
-		OutputPer1M:                req.OutputPer1M,
-		CacheReadPer1M:             req.CacheReadPer1M,
-		CacheWrite5mPer1M:          req.CacheWrite5mPer1M,
-		CacheWrite1hPer1M:          req.CacheWrite1hPer1M,
-		SpeedMultiplier:            req.SpeedMultiplier,
+		InputPer1M:                 inputPer1M,
+		OutputPer1M:                outputPer1M,
+		CacheReadPer1M:             cacheRead,
+		CacheWrite5mPer1M:          cacheWrite5m,
+		CacheWrite1hPer1M:          cacheWrite1h,
+		SpeedMultiplier:            speedMultiplier,
 		Priority:                   priority,
 		PricingSource:              pricingSource,
 		Notes:                      strings.TrimSpace(req.Notes),
 		CreatedBy:                  createdBy,
 	}, nil
+}
+
+func canonicalizeDecimalField(field, raw string, allowZero bool) (string, error) {
+	if len(raw) > maxDecimalFieldLen {
+		return "", fmt.Errorf("%s exceeds maximum length of %d bytes", field, maxDecimalFieldLen)
+	}
+	r, err := pricingpkg.ParseDecimal(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s: %w", field, err)
+	}
+	if allowZero {
+		if r.Sign() < 0 {
+			return "", fmt.Errorf("negative %s rate %q", field, raw)
+		}
+	} else {
+		if r.Sign() <= 0 {
+			return "", fmt.Errorf("%s %q must be > 0", field, raw)
+		}
+	}
+	canon, err := pricingpkg.FormatExactDecimal(r)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s: %w", field, err)
+	}
+	return canon, nil
+}
+
+func canonicalizeOptionalDecimalField(field string, raw *string, allowZero bool) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	canon, err := canonicalizeDecimalField(field, *raw, allowZero)
+	if err != nil {
+		return nil, err
+	}
+	return &canon, nil
 }
 
 func validateCandidateConfig(overrides []*store.PricingOverride, aliases []*store.PricingAlias) error {

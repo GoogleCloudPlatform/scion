@@ -16,8 +16,11 @@ package entadapter
 
 import (
 	"context"
-	"errors"
+	"database/sql"
+	"fmt"
 	"time"
+
+	"entgo.io/ent/dialect"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
@@ -31,11 +34,30 @@ const pricingConfigRevisionKey = "default"
 // PricingConfigStore implements store.PricingConfigStore using Ent ORM.
 type PricingConfigStore struct {
 	client *ent.Client
+	inTx   bool
 }
 
 // NewPricingConfigStore creates a new Ent-backed PricingConfigStore.
 func NewPricingConfigStore(client *ent.Client) *PricingConfigStore {
 	return &PricingConfigStore{client: client}
+}
+
+// LockPricingConfig takes the transaction-scoped pricing configuration
+// advisory lock on PostgreSQL so concurrent writers serialize before reading
+// and validating the full override and alias set. SQLite serializes write
+// transactions on its single-writer pool, so once inside WithTx it is a no-op.
+func (s *PricingConfigStore) LockPricingConfig(ctx context.Context) error {
+	if !s.inTx {
+		return fmt.Errorf("%w: LockPricingConfig must be called inside WithTx", store.ErrInvalidInput)
+	}
+	if s.client.Driver().Dialect() != dialect.Postgres {
+		return nil
+	}
+	var res sql.Result
+	if err := s.client.Driver().Exec(ctx, "SELECT pg_advisory_xact_lock($1)", []any{int64(store.LockPricingConfig)}, &res); err != nil {
+		return fmt.Errorf("lock pricing config: %w", err)
+	}
+	return nil
 }
 
 func cloneOptionalString(p *string) *string {
@@ -105,36 +127,24 @@ func (s *PricingConfigStore) GetPricingConfigRevision(ctx context.Context) (int6
 // BumpPricingConfigRevision implements store.PricingConfigStore.
 func (s *PricingConfigStore) BumpPricingConfigRevision(ctx context.Context) (int64, error) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	n, err := s.client.PricingConfigRevision.Update().
+	// Use CreateBulk with DoNothing so a skipped insert (the common case once
+	// the default row exists) does not fail with sql.ErrNoRows on RETURNING.
+	if err := s.client.PricingConfigRevision.CreateBulk(
+		s.client.PricingConfigRevision.Create().
+			SetID(pricingConfigRevisionKey).
+			SetRevision(0).
+			SetUpdatedAt(now),
+	).OnConflictColumns(pricingconfigrevision.FieldID).
+		DoNothing().
+		Exec(ctx); err != nil {
+		return 0, mapError(err)
+	}
+	if _, err := s.client.PricingConfigRevision.Update().
 		Where(pricingconfigrevision.IDEQ(pricingConfigRevisionKey)).
 		AddRevision(1).
 		SetUpdatedAt(now).
-		Save(ctx)
-	if err != nil {
+		Save(ctx); err != nil {
 		return 0, mapError(err)
-	}
-	if n == 0 {
-		created, createErr := s.client.PricingConfigRevision.Create().
-			SetID(pricingConfigRevisionKey).
-			SetRevision(1).
-			SetUpdatedAt(now).
-			Save(ctx)
-		if createErr != nil {
-			if errors.Is(mapError(createErr), store.ErrAlreadyExists) {
-				// Concurrent initializer raced; retry the atomic increment.
-				if _, retryErr := s.client.PricingConfigRevision.Update().
-					Where(pricingconfigrevision.IDEQ(pricingConfigRevisionKey)).
-					AddRevision(1).
-					SetUpdatedAt(now).
-					Save(ctx); retryErr != nil {
-					return 0, mapError(retryErr)
-				}
-			} else {
-				return 0, mapError(createErr)
-			}
-		} else {
-			return created.Revision, nil
-		}
 	}
 	row, err := s.client.PricingConfigRevision.Get(ctx, pricingConfigRevisionKey)
 	if err != nil {

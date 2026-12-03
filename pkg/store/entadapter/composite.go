@@ -332,6 +332,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.UploadSessionStore.inTx = true
 	txStore.HubSettingStore.inTx = true
 	txStore.JiraServiceAccountStore.inTx = true
+	txStore.PricingConfigStore.inTx = true
 	return txStore
 }
 

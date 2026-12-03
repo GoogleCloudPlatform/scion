@@ -66,21 +66,28 @@ func (d pricingDeps) RequirePricingWrite(w http.ResponseWriter, r *http.Request)
 	}, true
 }
 
+func (s *Server) ensurePricingInitialized() {
+	s.pricingOnce.Do(func() {
+		if s.pricingProvider == nil {
+			s.pricingProvider = hubpricing.NewProvider(s.store)
+		}
+		if s.pricingHandlers == nil {
+			s.pricingHandlers = hubpricing.NewHandlers(pricingDeps{s})
+		}
+	})
+}
+
 // PricingProvider returns the server's cached runtime pricing Resolver provider.
 // Downstream Hub subsystems (such as usage ingest pricing) call
 // s.PricingProvider().Current(ctx) to obtain the active (*pricing.Resolver, revision, error).
 func (s *Server) PricingProvider() *hubpricing.Provider {
-	if s.pricingProvider != nil {
-		return s.pricingProvider
-	}
-	return hubpricing.NewProvider(s.store)
+	s.ensurePricingInitialized()
+	return s.pricingProvider
 }
 
 func (s *Server) pricingArea() *hubpricing.Handlers {
-	if s.pricingHandlers != nil {
-		return s.pricingHandlers
-	}
-	return hubpricing.NewHandlers(pricingDeps{s})
+	s.ensurePricingInitialized()
+	return s.pricingHandlers
 }
 
 func (s *Server) handleAdminPricingOverrides(w http.ResponseWriter, r *http.Request) {

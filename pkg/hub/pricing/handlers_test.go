@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -452,6 +453,15 @@ func TestHandlers_CatalogAndQuoteOverrideCatalogUnpricedAndInvalidConfig(t *test
 	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listResp))
 	assert.Contains(t, listResp.ConfigError, UnpricedReasonConfigInvalid)
 
+	catBadRec := doPricingReq(t, h.HandleCatalog, http.MethodGet, "/api/v1/admin/pricing/catalog?model=claude-sonnet-4-6&at="+at, nil, nil)
+	require.Equal(t, http.StatusOK, catBadRec.Code)
+	var catBad CatalogResponse
+	require.NoError(t, json.Unmarshal(catBadRec.Body.Bytes(), &catBad))
+	assert.Contains(t, catBad.ConfigError, UnpricedReasonConfigInvalid)
+	require.NotNil(t, catBad.Resolution)
+	assert.Equal(t, string(pricingpkg.CostSourceUnpriced), catBad.Resolution.Status)
+	assert.Equal(t, UnpricedReasonConfigInvalid, catBad.Resolution.Reason)
+
 	qBadRec := doPricingReq(t, h.HandleQuote, http.MethodPost, "/api/v1/admin/pricing/quote", QuoteRequest{
 		Model:       "claude-sonnet-4-6",
 		At:          at,
@@ -464,4 +474,109 @@ func TestHandlers_CatalogAndQuoteOverrideCatalogUnpricedAndInvalidConfig(t *test
 	assert.Equal(t, UnpricedReasonConfigInvalid, qBad.UnpricedReason)
 	assert.Contains(t, qBad.ConfigError, UnpricedReasonConfigInvalid)
 	assert.Nil(t, qBad.CostUSDNanos)
+}
+
+func TestHandlers_RateCanonicalizationLengthCapAndWholeSecondWindows(t *testing.T) {
+	h, deps := newTestPricingHandlers(t)
+
+	// 10,000-digit rate must be rejected with 400 and persist nothing.
+	hugeRate := strings.Repeat("9", 10_000)
+	hugeRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+		ModelKey:      "claude-sonnet-4-6",
+		Provider:      "anthropic",
+		EffectiveFrom: "2026-12-01T00:00:00Z",
+		InputPer1M:    hugeRate,
+		OutputPer1M:   "10",
+	}, nil)
+	assert.Equal(t, http.StatusBadRequest, hugeRec.Code)
+
+	// Sub-second effective_from or effective_to must be rejected with 400 and persist nothing.
+	subSecFromRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+		ModelKey:      "claude-sonnet-4-6",
+		Provider:      "anthropic",
+		EffectiveFrom: "2026-12-01T00:00:00.700Z",
+		InputPer1M:    "2.5",
+		OutputPer1M:   "10",
+	}, nil)
+	assert.Equal(t, http.StatusBadRequest, subSecFromRec.Code)
+
+	subSecToRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+		ModelKey:      "claude-sonnet-4-6",
+		Provider:      "anthropic",
+		EffectiveFrom: "2026-12-01T00:00:00Z",
+		EffectiveTo:   strPtr("2026-12-02T00:00:00.250Z"),
+		InputPer1M:    "2.5",
+		OutputPer1M:   "10",
+	}, nil)
+	assert.Equal(t, http.StatusBadRequest, subSecToRec.Code)
+
+	listEmpty, err := deps.st.ListPricingOverrides(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, listEmpty)
+
+	// POST with non-canonical decimal representations stores and returns canonical decimals.
+	createRec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+		ModelKey:          "claude-sonnet-4-6",
+		Provider:          "anthropic",
+		EffectiveFrom:     "2026-12-01T00:00:00Z",
+		InputPer1M:        "+0002.50e0",
+		OutputPer1M:       "1e-3",
+		CacheReadPer1M:    strPtr("0.250000"),
+		CacheWrite5mPer1M: strPtr("3.12500"),
+		CacheWrite1hPer1M: strPtr("+5.000"),
+		SpeedMultiplier:   strPtr("001.500e0"),
+	}, nil)
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	etag := createRec.Header().Get("ETag")
+
+	var created store.PricingOverride
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	assert.Equal(t, "2.5", created.InputPer1M)
+	assert.Equal(t, "0.001", created.OutputPer1M)
+	require.NotNil(t, created.CacheReadPer1M)
+	assert.Equal(t, "0.25", *created.CacheReadPer1M)
+	require.NotNil(t, created.CacheWrite5mPer1M)
+	assert.Equal(t, "3.125", *created.CacheWrite5mPer1M)
+	require.NotNil(t, created.CacheWrite1hPer1M)
+	assert.Equal(t, "5", *created.CacheWrite1hPer1M)
+	require.NotNil(t, created.SpeedMultiplier)
+	assert.Equal(t, "1.5", *created.SpeedMultiplier)
+
+	// Verify stored row itself is canonical.
+	stored, err := deps.st.GetPricingOverride(context.Background(), created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "2.5", stored.InputPer1M)
+	assert.Equal(t, "0.001", stored.OutputPer1M)
+
+	// PUT rejects oversized rate and sub-second window, and canonicalizes valid rates.
+	putHuge := doPricingReq(t, h.HandleOverrideByID, http.MethodPut, "/api/v1/admin/pricing/overrides/"+created.ID, OverrideRequest{
+		ModelKey:      "claude-sonnet-4-6",
+		Provider:      "anthropic",
+		EffectiveFrom: "2026-12-01T00:00:00Z",
+		InputPer1M:    hugeRate,
+		OutputPer1M:   "10",
+	}, map[string]string{"If-Match": etag})
+	assert.Equal(t, http.StatusBadRequest, putHuge.Code)
+
+	putSubSec := doPricingReq(t, h.HandleOverrideByID, http.MethodPut, "/api/v1/admin/pricing/overrides/"+created.ID, OverrideRequest{
+		ModelKey:      "claude-sonnet-4-6",
+		Provider:      "anthropic",
+		EffectiveFrom: "2026-12-01T00:00:00.500Z",
+		InputPer1M:    "2.5",
+		OutputPer1M:   "10",
+	}, map[string]string{"If-Match": etag})
+	assert.Equal(t, http.StatusBadRequest, putSubSec.Code)
+
+	putCanon := doPricingReq(t, h.HandleOverrideByID, http.MethodPut, "/api/v1/admin/pricing/overrides/"+created.ID, OverrideRequest{
+		ModelKey:      "claude-sonnet-4-6",
+		Provider:      "anthropic",
+		EffectiveFrom: "2026-12-01T00:00:00Z",
+		InputPer1M:    "+004.000",
+		OutputPer1M:   "2.5e-2",
+	}, map[string]string{"If-Match": etag})
+	require.Equal(t, http.StatusOK, putCanon.Code, putCanon.Body.String())
+	var updated store.PricingOverride
+	require.NoError(t, json.Unmarshal(putCanon.Body.Bytes(), &updated))
+	assert.Equal(t, "4", updated.InputPer1M)
+	assert.Equal(t, "0.025", updated.OutputPer1M)
 }

@@ -32,14 +32,27 @@ const (
 	// provider fails closed and never falls back to catalog-only pricing.
 	UnpricedReasonConfigInvalid = "pricing_config_invalid"
 
+	// UnpricedReasonUnavailable is the UnpricedReason returned when the
+	// provider has never successfully loaded a resolver and the store is
+	// unreachable.
+	UnpricedReasonUnavailable = "pricing_unavailable"
+
 	// DefaultRefreshInterval bounds how often the provider polls the store's
 	// pricing_config_revisions counter to detect mutations from other replicas.
 	DefaultRefreshInterval = 30 * time.Second
+
+	// defaultRefreshTimeout bounds store reads during a detached refresh so a
+	// single cancelled caller request cannot abort the refresh for other waiters.
+	defaultRefreshTimeout = 5 * time.Second
 )
 
 // ErrConfigInvalid is wrapped in errors returned by Provider.Current when the
 // stored overrides/aliases fail pricing.NewResolver validation.
 var ErrConfigInvalid = errors.New(UnpricedReasonConfigInvalid)
+
+// ErrPricingUnavailable is wrapped in errors returned by Provider.Current when
+// no resolver has ever been loaded and the store read fails.
+var ErrPricingUnavailable = errors.New(UnpricedReasonUnavailable)
 
 // ResolverProvider is the read-only interface consumed by Hub subsystems (such
 // as usage ingest pricing) to obtain the active compiled pricing Resolver and
@@ -147,10 +160,18 @@ func (p *Provider) Refresh(ctx context.Context) (*pricingpkg.Resolver, int64, er
 }
 
 func (p *Provider) syncLocked(ctx context.Context, now time.Time, force bool) (*pricingpkg.Resolver, int64, error) {
-	rev, err := p.store.GetPricingConfigRevision(ctx)
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultRefreshTimeout)
+	defer cancel()
+
+	rev, err := p.store.GetPricingConfigRevision(refreshCtx)
 	if err != nil {
-		slog.Error("pricing provider: failed to read pricing config revision", "error", err)
-		return nil, p.revision, fmt.Errorf("pricing provider: read revision: %w", err)
+		if p.loaded {
+			slog.Warn("pricing provider: failed to read pricing config revision; keeping cached state",
+				"revision", p.revision, "error", err)
+			return p.resolver, p.revision, p.configErr
+		}
+		slog.Error("pricing provider: failed to read initial pricing config revision", "error", err)
+		return nil, 0, fmt.Errorf("%w: read revision: %v", ErrPricingUnavailable, err)
 	}
 
 	if !force && p.loaded && rev == p.revision {
@@ -158,15 +179,25 @@ func (p *Provider) syncLocked(ctx context.Context, now time.Time, force bool) (*
 		return p.resolver, p.revision, p.configErr
 	}
 
-	overrides, err := p.store.ListPricingOverrides(ctx)
+	overrides, err := p.store.ListPricingOverrides(refreshCtx)
 	if err != nil {
-		slog.Error("pricing provider: failed to list pricing overrides", "revision", rev, "error", err)
-		return nil, rev, fmt.Errorf("pricing provider: list overrides: %w", err)
+		if p.loaded {
+			slog.Warn("pricing provider: failed to list pricing overrides; keeping cached state",
+				"revision", p.revision, "target_revision", rev, "error", err)
+			return p.resolver, p.revision, p.configErr
+		}
+		slog.Error("pricing provider: failed to list initial pricing overrides", "revision", rev, "error", err)
+		return nil, 0, fmt.Errorf("%w: list overrides: %v", ErrPricingUnavailable, err)
 	}
-	aliases, err := p.store.ListPricingAliases(ctx)
+	aliases, err := p.store.ListPricingAliases(refreshCtx)
 	if err != nil {
-		slog.Error("pricing provider: failed to list pricing aliases", "revision", rev, "error", err)
-		return nil, rev, fmt.Errorf("pricing provider: list aliases: %w", err)
+		if p.loaded {
+			slog.Warn("pricing provider: failed to list pricing aliases; keeping cached state",
+				"revision", p.revision, "target_revision", rev, "error", err)
+			return p.resolver, p.revision, p.configErr
+		}
+		slog.Error("pricing provider: failed to list initial pricing aliases", "revision", rev, "error", err)
+		return nil, 0, fmt.Errorf("%w: list aliases: %v", ErrPricingUnavailable, err)
 	}
 
 	rows := OverridesToPriceRows(overrides)
@@ -198,15 +229,20 @@ func (p *Provider) syncLocked(ctx context.Context, now time.Time, force bool) (*
 }
 
 // PriceUsage prices one UsageInput using the current resolver. When the
-// provider has no valid resolver (config invalid or store read error), it
-// returns an unpriced PricedUsage with UnpricedReason = "pricing_config_invalid"
-// and never falls back to catalog-only pricing.
+// provider has no valid resolver, it returns an unpriced PricedUsage with
+// UnpricedReason = "pricing_config_invalid" (invalid stored config) or
+// "pricing_unavailable" (store unreachable on cold start) and never falls back
+// to catalog-only pricing.
 func (p *Provider) PriceUsage(ctx context.Context, in pricingpkg.UsageInput) (pricingpkg.PricedUsage, int64, error) {
 	res, rev, err := p.Current(ctx)
 	if err != nil || res == nil {
+		reason := UnpricedReasonConfigInvalid
+		if errors.Is(err, ErrPricingUnavailable) {
+			reason = UnpricedReasonUnavailable
+		}
 		return pricingpkg.PricedUsage{
 			CostSource:     pricingpkg.CostSourceUnpriced,
-			UnpricedReason: UnpricedReasonConfigInvalid,
+			UnpricedReason: reason,
 		}, rev, err
 	}
 	return res.Price(in), rev, nil

@@ -251,12 +251,10 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 		if _, targetIsSnapAlias := allSnapshotAliases[nv]; targetIsSnapAlias {
 			return nil, fmt.Errorf("pricing: alias %q targets snapshot alias %q (alias chains are forbidden)", k, v)
 		}
+		// Operator-alias chains are impossible by construction: every alias
+		// target must exist in allKnownModels, and no alias key may appear in
+		// allKnownModels.
 		extraAliases[nk] = nv
-	}
-	for k, v := range extraAliases {
-		if _, targetIsAlias := extraAliases[v]; targetIsAlias {
-			return nil, fmt.Errorf("pricing: alias %q targets alias %q (alias chains are forbidden)", k, v)
-		}
 	}
 
 	return &Resolver{

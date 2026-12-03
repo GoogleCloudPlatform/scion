@@ -3024,6 +3024,7 @@ type Server struct {
 	// pricingProvider caches the compiled pricing.Resolver built from embedded
 	// snapshots plus Hub DB overrides and aliases; pricingHandlers serves the
 	// /api/v1/admin/pricing/* endpoints (ptone/scion#9266).
+	pricingOnce     sync.Once
 	pricingProvider *hubpricing.Provider
 	pricingHandlers *hubpricing.Handlers
 

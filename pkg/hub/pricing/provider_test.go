@@ -202,3 +202,107 @@ func TestProvider_InvalidStoredRowFailsClosedNoCatalogFallback(t *testing.T) {
 	assert.Equal(t, pricingpkg.CostSourceCatalog, pricedOK.CostSource)
 	assert.NotNil(t, pricedOK.TotalCostUSD)
 }
+
+type flakyPricingStore struct {
+	store.PricingConfigStore
+	mu      sync.Mutex
+	failErr error
+}
+
+func (f *flakyPricingStore) setErr(err error) {
+	f.mu.Lock()
+	f.failErr = err
+	f.mu.Unlock()
+}
+
+func (f *flakyPricingStore) GetPricingConfigRevision(ctx context.Context) (int64, error) {
+	f.mu.Lock()
+	err := f.failErr
+	f.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	return f.PricingConfigStore.GetPricingConfigRevision(ctx)
+}
+
+func TestProvider_StoreReadErrorKeepsCachedResolverAndColdStartReturnsUnavailable(t *testing.T) {
+	ctx := context.Background()
+	base := newTestCompositeStore(t)
+	flaky := &flakyPricingStore{PricingConfigStore: base}
+
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	// 1. Cold-start store error returns ErrPricingUnavailable (not ErrConfigInvalid).
+	flaky.setErr(errors.New("db connection refused"))
+	coldProv := NewProvider(flaky, WithClock(clock))
+	rCold, _, errCold := coldProv.Current(ctx)
+	require.Error(t, errCold)
+	assert.True(t, errors.Is(errCold, ErrPricingUnavailable))
+	assert.False(t, errors.Is(errCold, ErrConfigInvalid))
+	assert.Nil(t, rCold)
+
+	pricedCold, _, _ := coldProv.PriceUsage(ctx, pricingpkg.UsageInput{
+		Model:   "claude-sonnet-4-6",
+		EventTS: now,
+		Calls:   1,
+		Input:   int64Ptr(1_000_000),
+	})
+	assert.Equal(t, pricingpkg.CostSourceUnpriced, pricedCold.CostSource)
+	assert.Equal(t, UnpricedReasonUnavailable, pricedCold.UnpricedReason)
+
+	// 2. After store recovers, coldProv loads normally; a subsequent transient store
+	//    error after TTL keeps serving the last good resolver without advancing lastChecked.
+	flaky.setErr(nil)
+	rGood, revGood, errGood := coldProv.Current(ctx)
+	require.NoError(t, errGood)
+	require.NotNil(t, rGood)
+	assert.Equal(t, int64(0), revGood)
+
+	// Insert an override in DB while store reads fail for the provider.
+	_, err := base.CreatePricingOverride(ctx, &store.PricingOverride{
+		ModelKey:      "claude-sonnet-4-6",
+		Provider:      "anthropic",
+		ServiceTier:   pricingpkg.ServiceTierDefault,
+		EffectiveFrom: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		InputPer1M:    "1.25",
+		OutputPer1M:   "6.25",
+		Priority:      100,
+		PricingSource: pricingpkg.PricingSourceOverride,
+	})
+	require.NoError(t, err)
+
+	flaky.setErr(errors.New("transient db blip"))
+	advance(35 * time.Second)
+	rKept, revKept, errKept := coldProv.Current(ctx)
+	require.NoError(t, errKept)
+	assert.Same(t, rGood, rKept)
+	assert.Equal(t, int64(0), revKept)
+
+	// Because lastChecked was not advanced on error, recovery is picked up immediately
+	// on the next Current() without waiting another 30s.
+	flaky.setErr(nil)
+	rRecovered, revRecovered, errRecovered := coldProv.Current(ctx)
+	require.NoError(t, errRecovered)
+	assert.Equal(t, int64(1), revRecovered)
+	assert.NotSame(t, rGood, rRecovered)
+
+	// 3. A cancelled caller context does not abort the detached refresh.
+	advance(35 * time.Second)
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	rDetached, revDetached, errDetached := coldProv.Current(cancelledCtx)
+	require.NoError(t, errDetached)
+	require.NotNil(t, rDetached)
+	assert.Equal(t, int64(1), revDetached)
+}

@@ -56,6 +56,14 @@ type PricingAlias struct {
 // PricingConfigStore manages Hub pricing overrides, aliases, and the monotonic
 // configuration revision counter (ptone/scion#9266).
 type PricingConfigStore interface {
+	// LockPricingConfig serializes pricing configuration writers at the start
+	// of a mutating WithTx block before reading and validating the full
+	// candidate set. Must be called inside WithTx (returns ErrInvalidInput
+	// otherwise). On PostgreSQL it acquires transaction-scoped
+	// LockPricingConfig; on SQLite it is a no-op because SQLite serializes
+	// write transactions on its single-writer pool.
+	LockPricingConfig(ctx context.Context) error
+
 	// GetPricingConfigRevision returns the current monotonic pricing config
 	// revision (0 when no mutations have occurred yet).
 	GetPricingConfigRevision(ctx context.Context) (int64, error)
