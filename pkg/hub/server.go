@@ -69,6 +69,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecyclehooks"
@@ -2461,6 +2462,7 @@ type Server struct {
 	trajectoryDownloadURLExpiry     time.Duration
 	trajectoryClock                 func() time.Time
 	trajectoryCommitAfterVerifyHook func(context.Context, *store.TrajectorySegment)
+	trajectoryRepairSweeper         *trajectoryrepair.Sweeper
 
 	// chatSpacesBatch sets the GET /chat/spaces rollup batch sizes; the
 	// zero value uses the defaults (handlers_chat_v2.go).
@@ -8205,6 +8207,7 @@ func (s *Server) registerSchedulerHandlers() {
 	s.registerPendingSecretExpiry(s.scheduler)
 	s.registerSecretRequestExpiry(s.scheduler)
 	s.registerRuleProposalExpiry(s.scheduler)
+	s.registerTrajectoryManifestRepair(s.scheduler)
 	// Not a singleton: this instance can only self-heal the providers of
 	// brokers it personally holds a live local control-channel socket for
 	// (see brokerProviderSelfHealHandler), so every instance must run it.

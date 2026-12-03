@@ -4602,20 +4602,24 @@ func init() {
 	trajectorysegmentDescManifestPath := trajectorysegmentFields[23].Descriptor()
 	// trajectorysegment.DefaultManifestPath holds the default value on creation for the manifest_path field.
 	trajectorysegment.DefaultManifestPath = trajectorysegmentDescManifestPath.Default.(string)
+	// trajectorysegmentDescManifestState is the schema descriptor for manifest_state field.
+	trajectorysegmentDescManifestState := trajectorysegmentFields[24].Descriptor()
+	// trajectorysegment.DefaultManifestState holds the default value on creation for the manifest_state field.
+	trajectorysegment.DefaultManifestState = trajectorysegmentDescManifestState.Default.(string)
 	// trajectorysegmentDescStatus is the schema descriptor for status field.
-	trajectorysegmentDescStatus := trajectorysegmentFields[24].Descriptor()
+	trajectorysegmentDescStatus := trajectorysegmentFields[25].Descriptor()
 	// trajectorysegment.DefaultStatus holds the default value on creation for the status field.
 	trajectorysegment.DefaultStatus = trajectorysegmentDescStatus.Default.(string)
 	// trajectorysegment.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	trajectorysegment.StatusValidator = trajectorysegmentDescStatus.Validators[0].(func(string) error)
 	// trajectorysegmentDescNormalizeStatus is the schema descriptor for normalize_status field.
-	trajectorysegmentDescNormalizeStatus := trajectorysegmentFields[25].Descriptor()
+	trajectorysegmentDescNormalizeStatus := trajectorysegmentFields[26].Descriptor()
 	// trajectorysegment.DefaultNormalizeStatus holds the default value on creation for the normalize_status field.
 	trajectorysegment.DefaultNormalizeStatus = trajectorysegmentDescNormalizeStatus.Default.(string)
 	// trajectorysegment.NormalizeStatusValidator is a validator for the "normalize_status" field. It is called by the builders before save.
 	trajectorysegment.NormalizeStatusValidator = trajectorysegmentDescNormalizeStatus.Validators[0].(func(string) error)
 	// trajectorysegmentDescCreatedAt is the schema descriptor for created_at field.
-	trajectorysegmentDescCreatedAt := trajectorysegmentFields[26].Descriptor()
+	trajectorysegmentDescCreatedAt := trajectorysegmentFields[27].Descriptor()
 	// trajectorysegment.DefaultCreatedAt holds the default value on creation for the created_at field.
 	trajectorysegment.DefaultCreatedAt = trajectorysegmentDescCreatedAt.Default.(func() time.Time)
 	// trajectorysegmentDescID is the schema descriptor for id field.

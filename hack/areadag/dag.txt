@@ -36,6 +36,7 @@ leaf        internal/principal      # imports permissions
 leaf        jiraapp
 leaf        permissions             # imported by internal/principal
 leaf        rebuildpreflight        # imported by maintenance
+leaf        trajectoryrepair
 leaf        trigger/github          # imports trigger/source
 leaf        trigger/jira            # imports trigger/source
 leaf        trigger/source          # imports hubfire

@@ -274,6 +274,20 @@ func (_u *TrajectorySegmentUpdate) ClearManifestPath() *TrajectorySegmentUpdate 
 	return _u
 }
 
+// SetManifestState sets the "manifest_state" field.
+func (_u *TrajectorySegmentUpdate) SetManifestState(v string) *TrajectorySegmentUpdate {
+	_u.mutation.SetManifestState(v)
+	return _u
+}
+
+// SetNillableManifestState sets the "manifest_state" field if the given value is not nil.
+func (_u *TrajectorySegmentUpdate) SetNillableManifestState(v *string) *TrajectorySegmentUpdate {
+	if v != nil {
+		_u.SetManifestState(*v)
+	}
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *TrajectorySegmentUpdate) SetStatus(v string) *TrajectorySegmentUpdate {
 	_u.mutation.SetStatus(v)
@@ -493,6 +507,9 @@ func (_u *TrajectorySegmentUpdate) sqlSave(ctx context.Context) (_node int, err 
 	}
 	if _u.mutation.ManifestPathCleared() {
 		_spec.ClearField(trajectorysegment.FieldManifestPath, field.TypeString)
+	}
+	if value, ok := _u.mutation.ManifestState(); ok {
+		_spec.SetField(trajectorysegment.FieldManifestState, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(trajectorysegment.FieldStatus, field.TypeString, value)
@@ -775,6 +792,20 @@ func (_u *TrajectorySegmentUpdateOne) ClearManifestPath() *TrajectorySegmentUpda
 	return _u
 }
 
+// SetManifestState sets the "manifest_state" field.
+func (_u *TrajectorySegmentUpdateOne) SetManifestState(v string) *TrajectorySegmentUpdateOne {
+	_u.mutation.SetManifestState(v)
+	return _u
+}
+
+// SetNillableManifestState sets the "manifest_state" field if the given value is not nil.
+func (_u *TrajectorySegmentUpdateOne) SetNillableManifestState(v *string) *TrajectorySegmentUpdateOne {
+	if v != nil {
+		_u.SetManifestState(*v)
+	}
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *TrajectorySegmentUpdateOne) SetStatus(v string) *TrajectorySegmentUpdateOne {
 	_u.mutation.SetStatus(v)
@@ -1024,6 +1055,9 @@ func (_u *TrajectorySegmentUpdateOne) sqlSave(ctx context.Context) (_node *Traje
 	}
 	if _u.mutation.ManifestPathCleared() {
 		_spec.ClearField(trajectorysegment.FieldManifestPath, field.TypeString)
+	}
+	if value, ok := _u.mutation.ManifestState(); ok {
+		_spec.SetField(trajectorysegment.FieldManifestState, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(trajectorysegment.FieldStatus, field.TypeString, value)

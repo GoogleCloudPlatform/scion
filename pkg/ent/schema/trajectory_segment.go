@@ -102,6 +102,8 @@ func (TrajectorySegment) Fields() []ent.Field {
 		field.String("manifest_path").
 			Optional().
 			Default(""),
+		field.String("manifest_state").
+			Default(""),
 		field.String("status").
 			NotEmpty().
 			Default("pending"),
@@ -125,6 +127,7 @@ func (TrajectorySegment) Indexes() []ent.Index {
 			Unique(),
 		index.Fields("project_id", "agent_id", "run_id"),
 		index.Fields("agent_id", "created_at"),
+		index.Fields("manifest_state", "status", "id"),
 	}
 }
 

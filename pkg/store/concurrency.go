@@ -397,6 +397,12 @@ const (
 	// resolver validation and writes never race under READ COMMITTED.
 	LockPricingConfig AdvisoryLockKey = 0x5C10003F
 
+	// LockTrajectoryManifestRepair guards the periodic trajectory segment
+	// manifest repair sweeper ("trajectory-manifest-repair", ptone/scion#10808),
+	// ensuring at most one replica per tick repairs missing manifests and
+	// reconciles legacy pending rows.
+	LockTrajectoryManifestRepair AdvisoryLockKey = 0x5C100040
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

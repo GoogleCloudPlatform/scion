@@ -233,6 +233,20 @@ func (_c *TrajectorySegmentCreate) SetNillableManifestPath(v *string) *Trajector
 	return _c
 }
 
+// SetManifestState sets the "manifest_state" field.
+func (_c *TrajectorySegmentCreate) SetManifestState(v string) *TrajectorySegmentCreate {
+	_c.mutation.SetManifestState(v)
+	return _c
+}
+
+// SetNillableManifestState sets the "manifest_state" field if the given value is not nil.
+func (_c *TrajectorySegmentCreate) SetNillableManifestState(v *string) *TrajectorySegmentCreate {
+	if v != nil {
+		_c.SetManifestState(*v)
+	}
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *TrajectorySegmentCreate) SetStatus(v string) *TrajectorySegmentCreate {
 	_c.mutation.SetStatus(v)
@@ -359,6 +373,10 @@ func (_c *TrajectorySegmentCreate) defaults() {
 	if _, ok := _c.mutation.ManifestPath(); !ok {
 		v := trajectorysegment.DefaultManifestPath
 		_c.mutation.SetManifestPath(v)
+	}
+	if _, ok := _c.mutation.ManifestState(); !ok {
+		v := trajectorysegment.DefaultManifestState
+		_c.mutation.SetManifestState(v)
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := trajectorysegment.DefaultStatus
@@ -506,6 +524,9 @@ func (_c *TrajectorySegmentCreate) check() error {
 		if err := trajectorysegment.ObjectPathValidator(v); err != nil {
 			return &ValidationError{Name: "object_path", err: fmt.Errorf(`ent: validator failed for field "TrajectorySegment.object_path": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.ManifestState(); !ok {
+		return &ValidationError{Name: "manifest_state", err: errors.New(`ent: missing required field "TrajectorySegment.manifest_state"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "TrajectorySegment.status"`)}
@@ -661,6 +682,10 @@ func (_c *TrajectorySegmentCreate) createSpec() (*TrajectorySegment, *sqlgraph.C
 	if value, ok := _c.mutation.ManifestPath(); ok {
 		_spec.SetField(trajectorysegment.FieldManifestPath, field.TypeString, value)
 		_node.ManifestPath = value
+	}
+	if value, ok := _c.mutation.ManifestState(); ok {
+		_spec.SetField(trajectorysegment.FieldManifestState, field.TypeString, value)
+		_node.ManifestState = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(trajectorysegment.FieldStatus, field.TypeString, value)
@@ -947,6 +972,18 @@ func (u *TrajectorySegmentUpsert) UpdateManifestPath() *TrajectorySegmentUpsert 
 // ClearManifestPath clears the value of the "manifest_path" field.
 func (u *TrajectorySegmentUpsert) ClearManifestPath() *TrajectorySegmentUpsert {
 	u.SetNull(trajectorysegment.FieldManifestPath)
+	return u
+}
+
+// SetManifestState sets the "manifest_state" field.
+func (u *TrajectorySegmentUpsert) SetManifestState(v string) *TrajectorySegmentUpsert {
+	u.Set(trajectorysegment.FieldManifestState, v)
+	return u
+}
+
+// UpdateManifestState sets the "manifest_state" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsert) UpdateManifestState() *TrajectorySegmentUpsert {
+	u.SetExcluded(trajectorysegment.FieldManifestState)
 	return u
 }
 
@@ -1334,6 +1371,20 @@ func (u *TrajectorySegmentUpsertOne) UpdateManifestPath() *TrajectorySegmentUpse
 func (u *TrajectorySegmentUpsertOne) ClearManifestPath() *TrajectorySegmentUpsertOne {
 	return u.Update(func(s *TrajectorySegmentUpsert) {
 		s.ClearManifestPath()
+	})
+}
+
+// SetManifestState sets the "manifest_state" field.
+func (u *TrajectorySegmentUpsertOne) SetManifestState(v string) *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.SetManifestState(v)
+	})
+}
+
+// UpdateManifestState sets the "manifest_state" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsertOne) UpdateManifestState() *TrajectorySegmentUpsertOne {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.UpdateManifestState()
 	})
 }
 
@@ -1897,6 +1948,20 @@ func (u *TrajectorySegmentUpsertBulk) UpdateManifestPath() *TrajectorySegmentUps
 func (u *TrajectorySegmentUpsertBulk) ClearManifestPath() *TrajectorySegmentUpsertBulk {
 	return u.Update(func(s *TrajectorySegmentUpsert) {
 		s.ClearManifestPath()
+	})
+}
+
+// SetManifestState sets the "manifest_state" field.
+func (u *TrajectorySegmentUpsertBulk) SetManifestState(v string) *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.SetManifestState(v)
+	})
+}
+
+// UpdateManifestState sets the "manifest_state" field to the value that was provided on create.
+func (u *TrajectorySegmentUpsertBulk) UpdateManifestState() *TrajectorySegmentUpsertBulk {
+	return u.Update(func(s *TrajectorySegmentUpsert) {
+		s.UpdateManifestState()
 	})
 }
 

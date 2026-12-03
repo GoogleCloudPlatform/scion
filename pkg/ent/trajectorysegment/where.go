@@ -179,6 +179,11 @@ func ManifestPath(v string) predicate.TrajectorySegment {
 	return predicate.TrajectorySegment(sql.FieldEQ(FieldManifestPath, v))
 }
 
+// ManifestState applies equality check predicate on the "manifest_state" field. It's identical to ManifestStateEQ.
+func ManifestState(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEQ(FieldManifestState, v))
+}
+
 // Status applies equality check predicate on the "status" field. It's identical to StatusEQ.
 func Status(v string) predicate.TrajectorySegment {
 	return predicate.TrajectorySegment(sql.FieldEQ(FieldStatus, v))
@@ -1552,6 +1557,71 @@ func ManifestPathEqualFold(v string) predicate.TrajectorySegment {
 // ManifestPathContainsFold applies the ContainsFold predicate on the "manifest_path" field.
 func ManifestPathContainsFold(v string) predicate.TrajectorySegment {
 	return predicate.TrajectorySegment(sql.FieldContainsFold(FieldManifestPath, v))
+}
+
+// ManifestStateEQ applies the EQ predicate on the "manifest_state" field.
+func ManifestStateEQ(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEQ(FieldManifestState, v))
+}
+
+// ManifestStateNEQ applies the NEQ predicate on the "manifest_state" field.
+func ManifestStateNEQ(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNEQ(FieldManifestState, v))
+}
+
+// ManifestStateIn applies the In predicate on the "manifest_state" field.
+func ManifestStateIn(vs ...string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldIn(FieldManifestState, vs...))
+}
+
+// ManifestStateNotIn applies the NotIn predicate on the "manifest_state" field.
+func ManifestStateNotIn(vs ...string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldNotIn(FieldManifestState, vs...))
+}
+
+// ManifestStateGT applies the GT predicate on the "manifest_state" field.
+func ManifestStateGT(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldGT(FieldManifestState, v))
+}
+
+// ManifestStateGTE applies the GTE predicate on the "manifest_state" field.
+func ManifestStateGTE(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldGTE(FieldManifestState, v))
+}
+
+// ManifestStateLT applies the LT predicate on the "manifest_state" field.
+func ManifestStateLT(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldLT(FieldManifestState, v))
+}
+
+// ManifestStateLTE applies the LTE predicate on the "manifest_state" field.
+func ManifestStateLTE(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldLTE(FieldManifestState, v))
+}
+
+// ManifestStateContains applies the Contains predicate on the "manifest_state" field.
+func ManifestStateContains(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldContains(FieldManifestState, v))
+}
+
+// ManifestStateHasPrefix applies the HasPrefix predicate on the "manifest_state" field.
+func ManifestStateHasPrefix(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldHasPrefix(FieldManifestState, v))
+}
+
+// ManifestStateHasSuffix applies the HasSuffix predicate on the "manifest_state" field.
+func ManifestStateHasSuffix(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldHasSuffix(FieldManifestState, v))
+}
+
+// ManifestStateEqualFold applies the EqualFold predicate on the "manifest_state" field.
+func ManifestStateEqualFold(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldEqualFold(FieldManifestState, v))
+}
+
+// ManifestStateContainsFold applies the ContainsFold predicate on the "manifest_state" field.
+func ManifestStateContainsFold(v string) predicate.TrajectorySegment {
+	return predicate.TrajectorySegment(sql.FieldContainsFold(FieldManifestState, v))
 }
 
 // StatusEQ applies the EQ predicate on the "status" field.

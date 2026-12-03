@@ -59,6 +59,8 @@ const (
 	FieldObjectPath = "object_path"
 	// FieldManifestPath holds the string denoting the manifest_path field in the database.
 	FieldManifestPath = "manifest_path"
+	// FieldManifestState holds the string denoting the manifest_state field in the database.
+	FieldManifestState = "manifest_state"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldNormalizeStatus holds the string denoting the normalize_status field in the database.
@@ -99,6 +101,7 @@ var Columns = []string{
 	FieldUploadSource,
 	FieldObjectPath,
 	FieldManifestPath,
+	FieldManifestState,
 	FieldStatus,
 	FieldNormalizeStatus,
 	FieldCreatedAt,
@@ -161,6 +164,8 @@ var (
 	ObjectPathValidator func(string) error
 	// DefaultManifestPath holds the default value on creation for the "manifest_path" field.
 	DefaultManifestPath string
+	// DefaultManifestState holds the default value on creation for the "manifest_state" field.
+	DefaultManifestState string
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
 	// StatusValidator is a validator for the "status" field. It is called by the builders before save.
@@ -296,6 +301,11 @@ func ByObjectPath(opts ...sql.OrderTermOption) OrderOption {
 // ByManifestPath orders the results by the manifest_path field.
 func ByManifestPath(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldManifestPath, opts...).ToFunc()
+}
+
+// ByManifestState orders the results by the manifest_state field.
+func ByManifestState(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldManifestState, opts...).ToFunc()
 }
 
 // ByStatus orders the results by the status field.
