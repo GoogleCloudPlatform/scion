@@ -81,6 +81,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
@@ -616,6 +619,24 @@ var EntityTables = []EntityTable{
 		Table:   policybinding.Table,
 		PK:      policybinding.FieldID,
 		Columns: policybinding.Columns,
+	},
+	{
+		Client:  "PricingAlias",
+		Table:   pricingalias.Table,
+		PK:      pricingalias.FieldID,
+		Columns: pricingalias.Columns,
+	},
+	{
+		Client:  "PricingConfigRevision",
+		Table:   pricingconfigrevision.Table,
+		PK:      pricingconfigrevision.FieldID,
+		Columns: pricingconfigrevision.Columns,
+	},
+	{
+		Client:  "PricingOverride",
+		Table:   pricingoverride.Table,
+		PK:      pricingoverride.FieldID,
+		Columns: pricingoverride.Columns,
 	},
 	{
 		Client:  "Project",

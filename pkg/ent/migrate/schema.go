@@ -3214,6 +3214,86 @@ var (
 			},
 		},
 	}
+	// PricingAliasesColumns holds the columns for the "pricing_aliases" table.
+	PricingAliasesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "alias", Type: field.TypeString, Unique: true},
+		{Name: "model_key", Type: field.TypeString},
+		{Name: "notes", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "created_by", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// PricingAliasesTable holds the schema information for the "pricing_aliases" table.
+	PricingAliasesTable = &schema.Table{
+		Name:       "pricing_aliases",
+		Columns:    PricingAliasesColumns,
+		PrimaryKey: []*schema.Column{PricingAliasesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "pricing_aliases_model_key",
+				Unique:  false,
+				Columns: []*schema.Column{PricingAliasesColumns[2]},
+			},
+			{
+				Name:    "pricing_aliases_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{PricingAliasesColumns[6]},
+			},
+		},
+	}
+	// PricingConfigRevisionsColumns holds the columns for the "pricing_config_revisions" table.
+	PricingConfigRevisionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString},
+		{Name: "revision", Type: field.TypeInt64, Default: 0},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// PricingConfigRevisionsTable holds the schema information for the "pricing_config_revisions" table.
+	PricingConfigRevisionsTable = &schema.Table{
+		Name:       "pricing_config_revisions",
+		Columns:    PricingConfigRevisionsColumns,
+		PrimaryKey: []*schema.Column{PricingConfigRevisionsColumns[0]},
+	}
+	// PricingOverridesColumns holds the columns for the "pricing_overrides" table.
+	PricingOverridesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "model_key", Type: field.TypeString},
+		{Name: "provider", Type: field.TypeString},
+		{Name: "service_tier", Type: field.TypeString, Default: "default"},
+		{Name: "context_tier_threshold_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "effective_from", Type: field.TypeTime},
+		{Name: "effective_to", Type: field.TypeTime, Nullable: true},
+		{Name: "input_per_1m", Type: field.TypeString},
+		{Name: "output_per_1m", Type: field.TypeString},
+		{Name: "cache_read_per_1m", Type: field.TypeString, Nullable: true},
+		{Name: "cache_write_5m_per_1m", Type: field.TypeString, Nullable: true},
+		{Name: "cache_write_1h_per_1m", Type: field.TypeString, Nullable: true},
+		{Name: "speed_multiplier", Type: field.TypeString, Nullable: true},
+		{Name: "priority", Type: field.TypeInt, Default: 100},
+		{Name: "pricing_source", Type: field.TypeString, Default: "operator_override"},
+		{Name: "notes", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "created_by", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// PricingOverridesTable holds the schema information for the "pricing_overrides" table.
+	PricingOverridesTable = &schema.Table{
+		Name:       "pricing_overrides",
+		Columns:    PricingOverridesColumns,
+		PrimaryKey: []*schema.Column{PricingOverridesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "pricing_overrides_lookup",
+				Unique:  false,
+				Columns: []*schema.Column{PricingOverridesColumns[1], PricingOverridesColumns[3], PricingOverridesColumns[4], PricingOverridesColumns[13]},
+			},
+			{
+				Name:    "pricing_overrides_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{PricingOverridesColumns[18]},
+			},
+		},
+	}
 	// ProjectsColumns holds the columns for the "projects" table.
 	ProjectsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -5703,6 +5783,9 @@ var (
 		NotificationSubscriptionsTable,
 		PendingSecretsTable,
 		PolicyBindingsTable,
+		PricingAliasesTable,
+		PricingConfigRevisionsTable,
+		PricingOverridesTable,
 		ProjectsTable,
 		ProjectContributorsTable,
 		ProjectGitSSHKeysTable,
@@ -5964,6 +6047,15 @@ func init() {
 	PolicyBindingsTable.ForeignKeys[1].RefTable = UsersTable
 	PolicyBindingsTable.ForeignKeys[2].RefTable = GroupsTable
 	PolicyBindingsTable.ForeignKeys[3].RefTable = AgentsTable
+	PricingAliasesTable.Annotation = &entsql.Annotation{
+		Table: "pricing_aliases",
+	}
+	PricingConfigRevisionsTable.Annotation = &entsql.Annotation{
+		Table: "pricing_config_revisions",
+	}
+	PricingOverridesTable.Annotation = &entsql.Annotation{
+		Table: "pricing_overrides",
+	}
 	ProjectsTable.Annotation = &entsql.Annotation{
 		Table: "projects",
 	}

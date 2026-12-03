@@ -10,10 +10,12 @@ import (
 
 var (
 	bigOneMillion = big.NewRat(1_000_000, 1)
+	bigOneBillion = big.NewInt(1_000_000_000)
 	bigTen        = big.NewInt(10)
 	bigTwo        = big.NewInt(2)
 	bigFive       = big.NewInt(5)
 	bigZero       = big.NewInt(0)
+	bigOne        = big.NewInt(1)
 
 	// strictDecimalPattern accepts only plain base-10 decimals with optional
 	// bounded scientific exponent (rejecting hex floats, underscores, slashes,
@@ -156,4 +158,46 @@ func formatDecimalFixed(r *big.Rat, scale int, trimTrailingZeros bool) string {
 		b.WriteString(fracPart)
 	}
 	return b.String()
+}
+
+// RatToNanos converts a non-negative USD rational into integer nano-USD
+// (1e-9 USD) using round-half-up. It returns (0, false) when r is nil,
+// negative, or overflows int64 after rounding.
+func RatToNanos(r *big.Rat) (int64, bool) {
+	if r == nil || r.Sign() < 0 {
+		return 0, false
+	}
+	if r.Sign() == 0 {
+		return 0, true
+	}
+
+	scaledNum := new(big.Int).Mul(r.Num(), bigOneBillion)
+	denom := r.Denom()
+
+	var q, rem big.Int
+	q.QuoRem(scaledNum, denom, &rem)
+
+	// Round half-up: if 2*rem >= denom, increment q.
+	twiceRem := new(big.Int).Lsh(&rem, 1)
+	if twiceRem.Cmp(denom) >= 0 {
+		q.Add(&q, bigOne)
+	}
+	if !q.IsInt64() {
+		return 0, false
+	}
+	return q.Int64(), true
+}
+
+// NanosToMicros converts integer nano-USD (1e-9 USD) to integer micro-USD
+// (1e-6 USD) using round-half-up (half away from zero for negative inputs).
+func NanosToMicros(nanos int64) int64 {
+	q := nanos / 1000
+	rem := nanos % 1000
+	if rem >= 500 {
+		return q + 1
+	}
+	if rem <= -500 {
+		return q - 1
+	}
+	return q
 }

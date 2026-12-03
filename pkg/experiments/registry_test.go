@@ -1195,3 +1195,24 @@ func TestTokenomicsCloudLoggingUsageForwarderExperimentRegistered(t *testing.T) 
 		t.Fatalf("unexpected registration for %s: %+v", TokenomicsCloudLoggingUsageForwarder, e)
 	}
 }
+
+// TestTokenomicsPricingExperimentRegistered pins tokenomics.pricing
+// (ptone/scion#9266): server+web layers, alpha, default off, owned by tokenomics.
+func TestTokenomicsPricingExperimentRegistered(t *testing.T) {
+	if TokenomicsPricing != "tokenomics.pricing" {
+		t.Fatalf("frozen name changed: got %q, want %q", TokenomicsPricing, "tokenomics.pricing")
+	}
+	e, ok := Default().Lookup(TokenomicsPricing)
+	if !ok {
+		t.Fatalf("%s is not registered", TokenomicsPricing)
+	}
+	if e.Default {
+		t.Fatalf("%s must default to off", TokenomicsPricing)
+	}
+	if len(e.Layers) != 2 || !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
+		t.Fatalf("%s must have both LayerServer and LayerWeb, got %v", TokenomicsPricing, e.Layers)
+	}
+	if e.Stage != StageAlpha || e.Issue != "ptone/scion#9266" || e.Owner != "tokenomics" {
+		t.Fatalf("unexpected registration for %s: %+v", TokenomicsPricing, e)
+	}
+}

@@ -137,6 +137,7 @@ type CompositeStore struct {
 	*RuleProposalStore
 	*AgentSuspendScreenStore
 	*UsageLedgerStore
+	*PricingConfigStore
 	*TrajectorySegmentStore
 	*TrajectoryHarvestStore
 	*UploadSessionStore
@@ -331,6 +332,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.UploadSessionStore.inTx = true
 	txStore.HubSettingStore.inTx = true
 	txStore.JiraServiceAccountStore.inTx = true
+	txStore.PricingConfigStore.inTx = true
 	return txStore
 }
 
@@ -394,6 +396,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		RuleProposalStore:           NewRuleProposalStore(client),
 		AgentSuspendScreenStore:     NewAgentSuspendScreenStore(client),
 		UsageLedgerStore:            usageLedgerStore,
+		PricingConfigStore:          NewPricingConfigStore(client),
 		TrajectorySegmentStore:      NewTrajectorySegmentStore(client),
 		TrajectoryHarvestStore:      NewTrajectoryHarvestStore(client),
 		UploadSessionStore:          NewUploadSessionStore(client),

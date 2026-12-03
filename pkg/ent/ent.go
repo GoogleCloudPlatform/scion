@@ -90,6 +90,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
@@ -282,6 +285,9 @@ func checkColumn(t, c string) error {
 			notificationsubscription.Table:      notificationsubscription.ValidColumn,
 			pendingsecret.Table:                 pendingsecret.ValidColumn,
 			policybinding.Table:                 policybinding.ValidColumn,
+			pricingalias.Table:                  pricingalias.ValidColumn,
+			pricingconfigrevision.Table:         pricingconfigrevision.ValidColumn,
+			pricingoverride.Table:               pricingoverride.ValidColumn,
 			project.Table:                       project.ValidColumn,
 			projectcontributor.Table:            projectcontributor.ValidColumn,
 			projectgitsshkey.Table:              projectgitsshkey.ValidColumn,

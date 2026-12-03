@@ -391,6 +391,12 @@ const (
 	// per tick transitions overdue pending proposals to expired.
 	LockRuleProposalExpiry AdvisoryLockKey = 0x5C10003E
 
+	// LockPricingConfig serializes Hub pricing override and alias mutations
+	// (PricingConfigStore.LockPricingConfig, ptone/scion#9266) across replicas
+	// via a transaction-scoped pg_advisory_xact_lock on PostgreSQL so full-set
+	// resolver validation and writes never race under READ COMMITTED.
+	LockPricingConfig AdvisoryLockKey = 0x5C10003F
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

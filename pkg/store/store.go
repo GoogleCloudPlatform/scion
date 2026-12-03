@@ -653,6 +653,9 @@ type Store interface {
 	// Tokenomics Track 1 operational usage ledger (ptone/scion#9233)
 	UsageLedgerStore
 
+	// Tokenomics Hub pricing overrides and aliases (ptone/scion#9266)
+	PricingConfigStore
+
 	// Tokenomics Track 2 raw trajectory segments (ptone/scion#9250)
 	TrajectorySegmentStore
 

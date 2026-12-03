@@ -83,6 +83,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
@@ -3109,6 +3112,110 @@ func init() {
 	policybindingDescID := policybindingFields[0].Descriptor()
 	// policybinding.DefaultID holds the default value on creation for the id field.
 	policybinding.DefaultID = policybindingDescID.Default.(func() uuid.UUID)
+	pricingaliasFields := schema.PricingAlias{}.Fields()
+	_ = pricingaliasFields
+	// pricingaliasDescAlias is the schema descriptor for alias field.
+	pricingaliasDescAlias := pricingaliasFields[1].Descriptor()
+	// pricingalias.AliasValidator is a validator for the "alias" field. It is called by the builders before save.
+	pricingalias.AliasValidator = pricingaliasDescAlias.Validators[0].(func(string) error)
+	// pricingaliasDescModelKey is the schema descriptor for model_key field.
+	pricingaliasDescModelKey := pricingaliasFields[2].Descriptor()
+	// pricingalias.ModelKeyValidator is a validator for the "model_key" field. It is called by the builders before save.
+	pricingalias.ModelKeyValidator = pricingaliasDescModelKey.Validators[0].(func(string) error)
+	// pricingaliasDescNotes is the schema descriptor for notes field.
+	pricingaliasDescNotes := pricingaliasFields[3].Descriptor()
+	// pricingalias.DefaultNotes holds the default value on creation for the notes field.
+	pricingalias.DefaultNotes = pricingaliasDescNotes.Default.(string)
+	// pricingaliasDescCreatedBy is the schema descriptor for created_by field.
+	pricingaliasDescCreatedBy := pricingaliasFields[4].Descriptor()
+	// pricingalias.DefaultCreatedBy holds the default value on creation for the created_by field.
+	pricingalias.DefaultCreatedBy = pricingaliasDescCreatedBy.Default.(string)
+	// pricingaliasDescCreatedAt is the schema descriptor for created_at field.
+	pricingaliasDescCreatedAt := pricingaliasFields[5].Descriptor()
+	// pricingalias.DefaultCreatedAt holds the default value on creation for the created_at field.
+	pricingalias.DefaultCreatedAt = pricingaliasDescCreatedAt.Default.(func() time.Time)
+	// pricingaliasDescUpdatedAt is the schema descriptor for updated_at field.
+	pricingaliasDescUpdatedAt := pricingaliasFields[6].Descriptor()
+	// pricingalias.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	pricingalias.DefaultUpdatedAt = pricingaliasDescUpdatedAt.Default.(func() time.Time)
+	// pricingalias.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	pricingalias.UpdateDefaultUpdatedAt = pricingaliasDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// pricingaliasDescID is the schema descriptor for id field.
+	pricingaliasDescID := pricingaliasFields[0].Descriptor()
+	// pricingalias.DefaultID holds the default value on creation for the id field.
+	pricingalias.DefaultID = pricingaliasDescID.Default.(func() uuid.UUID)
+	pricingconfigrevisionFields := schema.PricingConfigRevision{}.Fields()
+	_ = pricingconfigrevisionFields
+	// pricingconfigrevisionDescRevision is the schema descriptor for revision field.
+	pricingconfigrevisionDescRevision := pricingconfigrevisionFields[1].Descriptor()
+	// pricingconfigrevision.DefaultRevision holds the default value on creation for the revision field.
+	pricingconfigrevision.DefaultRevision = pricingconfigrevisionDescRevision.Default.(int64)
+	// pricingconfigrevisionDescUpdatedAt is the schema descriptor for updated_at field.
+	pricingconfigrevisionDescUpdatedAt := pricingconfigrevisionFields[2].Descriptor()
+	// pricingconfigrevision.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	pricingconfigrevision.DefaultUpdatedAt = pricingconfigrevisionDescUpdatedAt.Default.(func() time.Time)
+	// pricingconfigrevision.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	pricingconfigrevision.UpdateDefaultUpdatedAt = pricingconfigrevisionDescUpdatedAt.UpdateDefault.(func() time.Time)
+	pricingoverrideFields := schema.PricingOverride{}.Fields()
+	_ = pricingoverrideFields
+	// pricingoverrideDescModelKey is the schema descriptor for model_key field.
+	pricingoverrideDescModelKey := pricingoverrideFields[1].Descriptor()
+	// pricingoverride.ModelKeyValidator is a validator for the "model_key" field. It is called by the builders before save.
+	pricingoverride.ModelKeyValidator = pricingoverrideDescModelKey.Validators[0].(func(string) error)
+	// pricingoverrideDescProvider is the schema descriptor for provider field.
+	pricingoverrideDescProvider := pricingoverrideFields[2].Descriptor()
+	// pricingoverride.ProviderValidator is a validator for the "provider" field. It is called by the builders before save.
+	pricingoverride.ProviderValidator = pricingoverrideDescProvider.Validators[0].(func(string) error)
+	// pricingoverrideDescServiceTier is the schema descriptor for service_tier field.
+	pricingoverrideDescServiceTier := pricingoverrideFields[3].Descriptor()
+	// pricingoverride.DefaultServiceTier holds the default value on creation for the service_tier field.
+	pricingoverride.DefaultServiceTier = pricingoverrideDescServiceTier.Default.(string)
+	// pricingoverride.ServiceTierValidator is a validator for the "service_tier" field. It is called by the builders before save.
+	pricingoverride.ServiceTierValidator = pricingoverrideDescServiceTier.Validators[0].(func(string) error)
+	// pricingoverrideDescContextTierThresholdTokens is the schema descriptor for context_tier_threshold_tokens field.
+	pricingoverrideDescContextTierThresholdTokens := pricingoverrideFields[4].Descriptor()
+	// pricingoverride.DefaultContextTierThresholdTokens holds the default value on creation for the context_tier_threshold_tokens field.
+	pricingoverride.DefaultContextTierThresholdTokens = pricingoverrideDescContextTierThresholdTokens.Default.(int64)
+	// pricingoverrideDescInputPer1m is the schema descriptor for input_per_1m field.
+	pricingoverrideDescInputPer1m := pricingoverrideFields[7].Descriptor()
+	// pricingoverride.InputPer1mValidator is a validator for the "input_per_1m" field. It is called by the builders before save.
+	pricingoverride.InputPer1mValidator = pricingoverrideDescInputPer1m.Validators[0].(func(string) error)
+	// pricingoverrideDescOutputPer1m is the schema descriptor for output_per_1m field.
+	pricingoverrideDescOutputPer1m := pricingoverrideFields[8].Descriptor()
+	// pricingoverride.OutputPer1mValidator is a validator for the "output_per_1m" field. It is called by the builders before save.
+	pricingoverride.OutputPer1mValidator = pricingoverrideDescOutputPer1m.Validators[0].(func(string) error)
+	// pricingoverrideDescPriority is the schema descriptor for priority field.
+	pricingoverrideDescPriority := pricingoverrideFields[13].Descriptor()
+	// pricingoverride.DefaultPriority holds the default value on creation for the priority field.
+	pricingoverride.DefaultPriority = pricingoverrideDescPriority.Default.(int)
+	// pricingoverrideDescPricingSource is the schema descriptor for pricing_source field.
+	pricingoverrideDescPricingSource := pricingoverrideFields[14].Descriptor()
+	// pricingoverride.DefaultPricingSource holds the default value on creation for the pricing_source field.
+	pricingoverride.DefaultPricingSource = pricingoverrideDescPricingSource.Default.(string)
+	// pricingoverride.PricingSourceValidator is a validator for the "pricing_source" field. It is called by the builders before save.
+	pricingoverride.PricingSourceValidator = pricingoverrideDescPricingSource.Validators[0].(func(string) error)
+	// pricingoverrideDescNotes is the schema descriptor for notes field.
+	pricingoverrideDescNotes := pricingoverrideFields[15].Descriptor()
+	// pricingoverride.DefaultNotes holds the default value on creation for the notes field.
+	pricingoverride.DefaultNotes = pricingoverrideDescNotes.Default.(string)
+	// pricingoverrideDescCreatedBy is the schema descriptor for created_by field.
+	pricingoverrideDescCreatedBy := pricingoverrideFields[16].Descriptor()
+	// pricingoverride.DefaultCreatedBy holds the default value on creation for the created_by field.
+	pricingoverride.DefaultCreatedBy = pricingoverrideDescCreatedBy.Default.(string)
+	// pricingoverrideDescCreatedAt is the schema descriptor for created_at field.
+	pricingoverrideDescCreatedAt := pricingoverrideFields[17].Descriptor()
+	// pricingoverride.DefaultCreatedAt holds the default value on creation for the created_at field.
+	pricingoverride.DefaultCreatedAt = pricingoverrideDescCreatedAt.Default.(func() time.Time)
+	// pricingoverrideDescUpdatedAt is the schema descriptor for updated_at field.
+	pricingoverrideDescUpdatedAt := pricingoverrideFields[18].Descriptor()
+	// pricingoverride.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	pricingoverride.DefaultUpdatedAt = pricingoverrideDescUpdatedAt.Default.(func() time.Time)
+	// pricingoverride.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	pricingoverride.UpdateDefaultUpdatedAt = pricingoverrideDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// pricingoverrideDescID is the schema descriptor for id field.
+	pricingoverrideDescID := pricingoverrideFields[0].Descriptor()
+	// pricingoverride.DefaultID holds the default value on creation for the id field.
+	pricingoverride.DefaultID = pricingoverrideDescID.Default.(func() uuid.UUID)
 	projectFields := schema.Project{}.Fields()
 	_ = projectFields
 	// projectDescName is the schema descriptor for name field.

@@ -168,6 +168,12 @@ type Tx struct {
 	PendingSecret *PendingSecretClient
 	// PolicyBinding is the client for interacting with the PolicyBinding builders.
 	PolicyBinding *PolicyBindingClient
+	// PricingAlias is the client for interacting with the PricingAlias builders.
+	PricingAlias *PricingAliasClient
+	// PricingConfigRevision is the client for interacting with the PricingConfigRevision builders.
+	PricingConfigRevision *PricingConfigRevisionClient
+	// PricingOverride is the client for interacting with the PricingOverride builders.
+	PricingOverride *PricingOverrideClient
 	// Project is the client for interacting with the Project builders.
 	Project *ProjectClient
 	// ProjectContributor is the client for interacting with the ProjectContributor builders.
@@ -485,6 +491,9 @@ func (tx *Tx) init() {
 	tx.NotificationSubscription = NewNotificationSubscriptionClient(tx.config)
 	tx.PendingSecret = NewPendingSecretClient(tx.config)
 	tx.PolicyBinding = NewPolicyBindingClient(tx.config)
+	tx.PricingAlias = NewPricingAliasClient(tx.config)
+	tx.PricingConfigRevision = NewPricingConfigRevisionClient(tx.config)
+	tx.PricingOverride = NewPricingOverrideClient(tx.config)
 	tx.Project = NewProjectClient(tx.config)
 	tx.ProjectContributor = NewProjectContributorClient(tx.config)
 	tx.ProjectGitSSHKey = NewProjectGitSSHKeyClient(tx.config)

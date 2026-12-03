@@ -1858,5 +1858,46 @@ func Spec() []TableFixture {
 				"final_state": "open", "updated_at": baseTime,
 			},
 		}},
+		{Table: "pricing_overrides", Rows: []row{
+			{
+				"id":                            "c6000000-0000-0000-0000-000000000001",
+				"model_key":                     "claude-sonnet-4-6",
+				"provider":                      "anthropic",
+				"service_tier":                  "default",
+				"context_tier_threshold_tokens": int64(0),
+				"effective_from":                baseTime,
+				"effective_to":                  nil,
+				"input_per_1m":                  "2.5",
+				"output_per_1m":                 "12.5",
+				"cache_read_per_1m":             nil,
+				"cache_write_5m_per_1m":         nil,
+				"cache_write_1h_per_1m":         nil,
+				"speed_multiplier":              nil,
+				"priority":                      100,
+				"pricing_source":                "operator_override",
+				"notes":                         "fixture override",
+				"created_by":                    userID,
+				"created_at":                    baseTime,
+				"updated_at":                    baseTime,
+			},
+		}},
+		{Table: "pricing_aliases", Rows: []row{
+			{
+				"id":         "c7000000-0000-0000-0000-000000000001",
+				"alias":      "fixture-sonnet-alias",
+				"model_key":  "claude-sonnet-4-6",
+				"notes":      "fixture alias",
+				"created_by": userID,
+				"created_at": baseTime,
+				"updated_at": baseTime,
+			},
+		}},
+		{Table: "pricing_config_revisions", Rows: []row{
+			{
+				"id":         "default",
+				"revision":   int64(1),
+				"updated_at": baseTime,
+			},
+		}},
 	}
 }

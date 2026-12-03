@@ -503,6 +503,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.TokenomicsTrajectoryCapture:          testAdminPolicyDeny,
 	experiments.TokenomicsAnalyticsExport:            testAdminPolicyDeny,
 	experiments.TokenomicsCloudLoggingUsageForwarder: testAdminPolicyDeny,
+	experiments.TokenomicsPricing:                    testAdminPolicyDeny,
 	experiments.AgentPolicyLimitCeilings:             testAdminPolicyDeny,
 	experiments.AgentPolicyTelemetryEnforcement:      testAdminPolicyDeny,
 	experiments.AgentPolicyDurationBackstop:          testAdminPolicyDeny,

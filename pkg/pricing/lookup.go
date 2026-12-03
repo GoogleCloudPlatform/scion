@@ -68,7 +68,11 @@ func WithOverrides(rows []PriceRow) ResolverOption {
 	}
 }
 
-// WithAliases adds or overrides model aliases (alias -> canonical model_key).
+// WithAliases adds operator model aliases (alias -> canonical model_key).
+// Operator aliases must be lowercase and trimmed, must target a known model_key
+// (from snapshots or overrides), must not form alias chains, and must not shadow
+// a real model_key, an unpriceable_models entry, or an existing snapshot alias
+// with a different target.
 func WithAliases(aliases map[string]string) ResolverOption {
 	return func(cfg *resolverConfig) {
 		if cfg.aliases == nil {
@@ -149,6 +153,7 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 	compiled := make([]compiledSnapshot, len(snapshots))
 	allKnownModels := make(map[string]struct{})
 	allUnpriceable := make(map[string]struct{})
+	allSnapshotAliases := make(map[string]map[string]struct{})
 
 	for i, s := range snapshots {
 		effAt, err := s.EffectiveAt()
@@ -174,7 +179,15 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 			allKnownModels[row.ModelKey] = struct{}{}
 		}
 		for k, v := range s.ModelAliases {
-			cs.aliases[normalizeModelKey(k)] = normalizeModelKey(v)
+			nk := normalizeModelKey(k)
+			nv := normalizeModelKey(v)
+			cs.aliases[nk] = nv
+			targets, ok := allSnapshotAliases[nk]
+			if !ok {
+				targets = make(map[string]struct{}, 1)
+				allSnapshotAliases[nk] = targets
+			}
+			targets[nv] = struct{}{}
 		}
 		for _, m := range s.UnpriceableModels {
 			nm := normalizeModelKey(m)
@@ -210,9 +223,54 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 		if nk == "" || nv == "" {
 			return nil, fmt.Errorf("pricing: invalid override alias %q -> %q", k, v)
 		}
+		if k != nk {
+			return nil, fmt.Errorf("pricing: alias %q must be lowercase and trimmed (%q)", k, nk)
+		}
+		if v != nv {
+			return nil, fmt.Errorf("pricing: alias %q target %q must be lowercase and trimmed (%q)", k, v, nv)
+		}
+		if nk == nv {
+			return nil, fmt.Errorf("pricing: alias %q is a self-alias", k)
+		}
+		if _, isUnpriceable := allUnpriceable[nk]; isUnpriceable {
+			return nil, fmt.Errorf("pricing: alias %q conflicts with unpriceable_models", k)
+		}
+		if _, isRealModel := allKnownModels[nk]; isRealModel {
+			return nil, fmt.Errorf("pricing: alias %q shadows existing model_key", k)
+		}
+		if snapTargets, isSnapAlias := allSnapshotAliases[nk]; isSnapAlias {
+			for snapTarget := range snapTargets {
+				if snapTarget != nv {
+					return nil, fmt.Errorf("pricing: alias %q conflicts with snapshot alias targeting %q", k, snapTarget)
+				}
+			}
+		}
 		if _, exists := allKnownModels[nv]; !exists {
 			return nil, fmt.Errorf("pricing: override alias %q targets unknown model_key %q", k, v)
 		}
+		if _, targetIsSnapAlias := allSnapshotAliases[nv]; targetIsSnapAlias {
+			return nil, fmt.Errorf("pricing: alias %q targets snapshot alias %q (alias chains are forbidden)", k, v)
+		}
+		// Shadow check over snapshot normalisation forms (provider-prefix and
+		// suffix stripping): reject any alias key whose normalised form in any
+		// snapshot resolves to a real model_key, an unpriceable entry, or a
+		// snapshot alias.
+		for i := range compiled {
+			for _, form := range normalisedAliasForms(&compiled[i], nk) {
+				if _, isUnpriceable := allUnpriceable[form]; isUnpriceable {
+					return nil, fmt.Errorf("pricing: alias %q normalizes to unpriceable model %q", k, form)
+				}
+				if _, isRealModel := allKnownModels[form]; isRealModel {
+					return nil, fmt.Errorf("pricing: alias %q normalizes to existing model_key %q", k, form)
+				}
+				if _, isSnapAlias := allSnapshotAliases[form]; isSnapAlias {
+					return nil, fmt.Errorf("pricing: alias %q normalizes to snapshot alias %q", k, form)
+				}
+			}
+		}
+		// Operator-alias chains are impossible by construction: every alias
+		// target must exist in allKnownModels, and no alias key may appear in
+		// allKnownModels.
 		extraAliases[nk] = nv
 	}
 
@@ -221,6 +279,34 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 		overridesByModel: overridesByModel,
 		extraAliases:     extraAliases,
 	}, nil
+}
+
+// ValidateConfig validates a complete candidate set of operator overrides and
+// aliases against the embedded default snapshots using the full NewResolver
+// validation rules (row fields, unpriceable conflicts, effective-date overlaps,
+// and alias shadowing/chain/target checks).
+func ValidateConfig(overrides []PriceRow, aliases map[string]string) error {
+	_, err := NewDefaultResolver(WithOverrides(overrides), WithAliases(aliases))
+	return err
+}
+
+// SnapshotDates returns the ordered YYYY-MM-DD effective dates of all snapshots
+// loaded into the resolver.
+func (r *Resolver) SnapshotDates() []string {
+	dates := make([]string, len(r.snapshots))
+	for i := range r.snapshots {
+		dates[i] = r.snapshots[i].effectiveDate
+	}
+	return dates
+}
+
+// ActiveSnapshotDate returns the YYYY-MM-DD effective date of the snapshot
+// active at timestamp at.
+func (r *Resolver) ActiveSnapshotDate(at time.Time) string {
+	if len(r.snapshots) == 0 {
+		return ""
+	}
+	return r.snapshots[r.activeSnapshotIndex(at)].effectiveDate
 }
 
 // Lookup resolves req.Model at req.At, checking operator overrides first and
@@ -480,6 +566,29 @@ func (r *Resolver) resolveModelIn(snap *compiledSnapshot, raw string, rows map[s
 	}
 
 	return "", LookupStatusNotFound
+}
+
+// normalisedAliasForms returns the stripped candidate forms produced by snap's
+// suffix and first-party provider-prefix normalisation rules (excluding norm
+// itself, which is checked directly).
+func normalisedAliasForms(snap *compiledSnapshot, norm string) []string {
+	var forms []string
+	for _, suf := range snap.stripSuffixes {
+		if stripped, ok := strings.CutSuffix(norm, suf); ok && stripped != "" {
+			forms = append(forms, stripped)
+		}
+	}
+	for _, p := range snap.stripPrefixes {
+		if after, ok := strings.CutPrefix(norm, p); ok && after != "" {
+			forms = append(forms, after)
+			for _, suf := range snap.stripSuffixes {
+				if stripped, hasSuf := strings.CutSuffix(after, suf); hasSuf && stripped != "" {
+					forms = append(forms, stripped)
+				}
+			}
+		}
+	}
+	return forms
 }
 
 func (r *Resolver) tryResolveExact(snap *compiledSnapshot, name string, rows map[string][]compiledRow) (string, LookupStatus, bool) {

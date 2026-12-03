@@ -120,6 +120,8 @@ type idFixtures struct {
 	projectVisitorRule      string
 	projectVisitorRuleUpd   string
 	federatedWorkload       string
+	pricingOverride         string
+	pricingAlias            string
 	projectMemberRoleID     string
 	allowListEmail          string
 	maintenanceOpKey        string
@@ -798,6 +800,27 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 		require.NoError(t, err)
 		f.federatedWorkload = wl.ID
 	}
+	{
+		ov, err := s.CreatePricingOverride(ctx, &store.PricingOverride{
+			ModelKey:      "claude-sonnet-4-6",
+			Provider:      "anthropic",
+			ServiceTier:   "default",
+			EffectiveFrom: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+			InputPer1M:    "2.5",
+			OutputPer1M:   "12.5",
+			Priority:      100,
+			PricingSource: "operator_override",
+		})
+		require.NoError(t, err)
+		f.pricingOverride = ov.ID
+
+		al, err := s.CreatePricingAlias(ctx, &store.PricingAlias{
+			Alias:    "li-pricing-alias",
+			ModelKey: "claude-sonnet-4-6",
+		})
+		require.NoError(t, err)
+		f.pricingAlias = al.ID
+	}
 
 	// Maintenance operations and migrations are seeded once, by key, during
 	// Migrate() (SeedMaintenanceOperations) — they are a fixed built-in
@@ -927,6 +950,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.Triggers || e.Name == experiments.TokenomicsUsageLedger ||
 			e.Name == experiments.TokenomicsTokenBudgets ||
 			e.Name == experiments.TokenomicsTrajectoryCapture ||
+			e.Name == experiments.TokenomicsPricing ||
 			e.Name == experiments.AccessConstraints ||
 			e.Name == experiments.JiraIntegration ||
 			e.Name == experiments.ProjectTemplateBundles {
@@ -1618,6 +1642,8 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/admin/invites/{id}/revoke":      {"id": f.invite},
 		"/api/v1/admin/allow-list/{email}":       {"email": f.allowListEmail},
 		"/api/v1/admin/federated-workloads/{id}": {"id": f.federatedWorkload},
+		"/api/v1/admin/pricing/overrides/{id}":   {"id": f.pricingOverride},
+		"/api/v1/admin/pricing/aliases/{id}":     {"id": f.pricingAlias},
 
 		// --- env var family ---
 		"/api/v1/env/{key}":            {"key": f.envVarKey},
