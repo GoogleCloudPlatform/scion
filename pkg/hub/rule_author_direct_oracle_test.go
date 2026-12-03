@@ -1278,6 +1278,94 @@ func TestRuleAuthorDirect_Oracle_WakeGatedByAuthority(t *testing.T) {
 		assert.Equal(t, 0, delivered, "post-wake revocation must deliver zero messages")
 	})
 
+	t.Run("presend_recheck_runs_before_delivery_marker_after_wake", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		target := newSuspendedTarget(t, f, "midwake-bd")
+		ag, agIdent, bindingID := f.newAuthoringAgent(t, "wake-mid-bd", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		wakeDisp := &wakeCountingOracleDispatcher{
+			recordingDispatcher: f.msgDisp,
+			onStart: func(sCtx context.Context, woken *store.Agent) {
+				// Target wakes cleanly while holder's binding is revoked AFTER
+				// the pre-wake check and BEFORE the pre-send check + BeforeDelivery.
+				_ = f.store.UpdateAgentStatus(sCtx, woken.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityIdle),
+				})
+				woken.Phase = string(state.PhaseRunning)
+				woken.Activity = string(state.ActivityIdle)
+				woken.SuspendReason = ""
+				if f.srv.events != nil {
+					f.srv.events.PublishAgentStatus(sCtx, woken)
+				}
+				_ = f.store.DeleteRoleBinding(sCtx, bindingID)
+			},
+		}
+		f.srv.SetDispatcher(wakeDisp)
+		var bdCalls atomic.Int32
+
+		msgPayload, err := json.Marshal(map[string]any{
+			"agentId": target.ID,
+			"message": "wake then revoke before marker",
+			"wake":    true,
+		})
+		require.NoError(t, err)
+
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionMessage,
+			Payload:    string(msgPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Subject:    "wake-mid-bd",
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "wake-mid-bd-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: time.Now().UTC(),
+			BeforeDelivery: func(context.Context) error {
+				bdCalls.Add(1)
+				return nil
+			},
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		assert.Equal(t, int32(1), wakeDisp.startCalls.Load(), "pre-wake check passed, so wake ran")
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status, "post-wake/pre-send revocation must refuse (err=%q)", out.Error)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+		assert.Equal(t, int32(0), bdCalls.Load(), "BeforeDelivery marker must NOT be written when pre-send re-check refuses")
+		f.msgDisp.mu.Lock()
+		delivered := len(f.msgDisp.calls)
+		f.msgDisp.mu.Unlock()
+		assert.Equal(t, 0, delivered, "post-wake revocation must deliver zero messages")
+	})
+
 	t.Run("idle_suspend_auto_wake_revoked_during_wake", func(t *testing.T) {
 		f := setupRuleAuthorDirectOracleFixture(t)
 		ctx := context.Background()
@@ -2512,4 +2600,21 @@ func TestRuleAuthorDirect_Oracle_AuthorityBeforeDeliveryMarker(t *testing.T) {
 		require.NoError(t, lErr)
 		assert.Empty(t, runs)
 	})
+}
+
+// TestRuleAuthorDirect_Oracle_TriggerUsesPhaseANoRowStructuralPin pins sec I-1:
+// trigger-kind fires currently use Phase A no-row delivery (storeMsg == nil,
+// holdMsgID == ""), which is why the auto-wake hook's persist/hold-ordering
+// mutant (m3) and markFailed(storeMsg) mutant (m6) are strictly equivalent on
+// DefinitionKindTrigger today. If a future change enables store.Message row
+// persistence/holds for trigger fires, this pin fails loudly so dedicated
+// non-equivalent m3/m6 tests are added alongside that change.
+func TestRuleAuthorDirect_Oracle_TriggerUsesPhaseANoRowStructuralPin(t *testing.T) {
+	req := hubfire.FireRequest{
+		Authority: hubfire.RecordedAuthority{
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+		},
+	}
+	assert.True(t, DispatchedEventUsesPhaseANoRow(req),
+		"DefinitionKindTrigger fires must use Phase A no-row; if flipping to persisted rows, add m3/m6 tests covering stillInit holds and markFailed(storeMsg)")
 }
