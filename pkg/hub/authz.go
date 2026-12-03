@@ -676,7 +676,12 @@ func (a *AuthzService) withStore(tx store.Store) *AuthzService {
 	if a == nil {
 		return nil
 	}
-	svc := newAuthzServiceWith(tx, a.logger, a.wiring)
+	// The receiver's own seams ride along (never hub's defaults): a tx-bound
+	// service decides exactly like the service it was derived from (a receiver
+	// without all four seams is a programming error and panics in the
+	// constructor, as for any partial bundle). Maps to
+	// authz.New(tx, logger, seams, wiring) at A3-p4.
+	svc := newAuthzServiceWithSeams(tx, a.logger, authzSeams{Classifier: a.cls, Attestor: a.att, Callers: a.callers, Identities: a.ids}, a.wiring)
 	shareTestFixtureClampCache(svc.store, a.store)
 	svc.decisionAuditEmitter = a.decisionAuditEmitter
 	svc.DecisionAuditSampleRate = a.DecisionAuditSampleRate

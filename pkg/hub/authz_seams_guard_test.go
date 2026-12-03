@@ -40,6 +40,10 @@ type seamCallerSite struct {
 // (sec-review-3 C1).
 var authzSeamsConstructorAllowed = []seamCallerSite{
 	{file: "pkg/hub/deps_base.go", fn: "newAuthzServiceWith"},
+	// withStore derives a tx-bound service from an existing one, handing the
+	// receiver's own (already complete) seams back to the constructor; it never
+	// supplies hub's.
+	{file: "pkg/hub/authz.go", fn: "(*AuthzService).withStore"},
 }
 
 // authzAgentIdentitiesCallSites pins every non-test call/reference to
