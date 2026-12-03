@@ -36,6 +36,10 @@ const (
 )
 
 // Handlers serves the Hub admin pricing endpoints under /api/v1/admin/pricing/*.
+//
+// Prospective-only semantics: override and alias edits apply prospectively to
+// usage ingested after the save (and to live catalog/quote previews); stored
+// usage_events keep the cost computed at ingest time and are not repriced.
 type Handlers struct {
 	d Deps
 }

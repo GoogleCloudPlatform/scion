@@ -74,6 +74,9 @@ func WithClock(now func() time.Time) ProviderOption {
 // monotonic revision counter at most once per refreshInterval (default 30s)
 // and immediately on local writes via Refresh.
 //
+// Prospective-only semantics: override and alias edits take effect for usage
+// ingested after the save; previously ingested usage events are not repriced.
+//
 // Fail-closed invariant: if rebuilding the resolver from stored rows fails
 // (e.g. a corrupted row in the database), the provider stores a nil resolver
 // and returns ErrConfigInvalid until the configuration is repaired. It never
