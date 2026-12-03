@@ -2927,9 +2927,17 @@ func TestHoldA2_Round2_O1_SlowPassRenewsLeaseBlockingReplicaB(t *testing.T) {
 
 type rv3CountingHoldStore struct {
 	store.Store
-	claims          atomic.Int64
-	acquires        atomic.Int64
-	failAgentExpiry atomic.Bool
+	claims             atomic.Int64
+	acquires           atomic.Int64
+	failAgentExpiry    atomic.Bool
+	onGetMessagesByIDs func(ids []string)
+}
+
+func (s *rv3CountingHoldStore) GetMessagesByIDs(ctx context.Context, ids []string) (map[string]*store.Message, error) {
+	if s.onGetMessagesByIDs != nil {
+		s.onGetMessagesByIDs(ids)
+	}
+	return s.Store.GetMessagesByIDs(ctx, ids)
 }
 
 func (s *rv3CountingHoldStore) ClaimHeldMessages(ctx context.Context, agentID string, limit int, holdKinds ...string) ([]store.Message, error) {
@@ -3985,11 +3993,16 @@ func TestMessageHold_E2E_RedriveKindSelectionIsolation(t *testing.T) {
 		require.True(t, heldReady)
 
 		// No Conduit session connected; agent accepts input → redrive claims only ready.
+		// Because D6 waits for the partial batch to settle before returning, mReady is
+		// handed to the broker, hits no_session, and is re-held as a session hold,
+		// while mSess is never dispatched.
 		f.srv.redriveAgentHeldMessagesOnce(ctx, f.launched.ID)
 
+		assert.Equal(t, 1, f.disp.dispatchCount(f.launched.Slug), "only the ready row must be dispatched when no Conduit session is connected")
 		gotReady, err := f.store.GetMessage(ctx, mReady.ID)
 		require.NoError(t, err)
-		assert.Equal(t, store.MessageDispatchDispatched, gotReady.DispatchState, "ready row must be dispatched when agent accepts input")
+		assert.Equal(t, store.MessageDispatchAwaitingSession, gotReady.DispatchState, "ready row dispatched without a Conduit session must settle back to awaiting_session")
+		assert.Equal(t, store.MessageHoldKindSession, gotReady.HoldKind, "re-held row must now wait on Conduit session instead of ready")
 
 		gotSess, err := f.store.GetMessage(ctx, mSess.ID)
 		require.NoError(t, err)
@@ -4038,15 +4051,154 @@ func TestMessageHold_E2E_RedriveKindSelectionIsolation(t *testing.T) {
 		require.True(t, heldReady)
 
 		// Conduit session connected, agent still initializing → redrive claims only session.
+		// With D6, redrive waits until mSess leaves 'dispatched' (bound to 'delivering'
+		// or 'delivered') before returning, while mReady stays awaiting_session (ready).
 		f.srv.redriveAgentHeldMessagesOnce(ctx, f.launched.ID)
 
+		assert.Equal(t, 1, f.disp.dispatchCount(f.launched.Slug), "only the session row must be dispatched while agent is still initializing")
 		gotSess, err := f.store.GetMessage(ctx, mSess.ID)
 		require.NoError(t, err)
-		assert.Equal(t, store.MessageDispatchDispatched, gotSess.DispatchState, "session row must be dispatched when Conduit session is connected")
+		assert.Contains(t, []string{store.MessageDispatchDelivering, store.MessageDispatchDelivered}, gotSess.DispatchState,
+			"session row must be bound/delivered when Conduit session is connected")
+		f.waitMessageState(t, mSess.ID, store.MessageDispatchDelivered)
 
 		gotReady, err := f.store.GetMessage(ctx, mReady.ID)
 		require.NoError(t, err)
 		assert.Equal(t, store.MessageDispatchAwaitingSession, gotReady.DispatchState, "ready row must stay held while agent is still initializing")
 		assert.Equal(t, store.MessageHoldKindReady, gotReady.HoldKind)
 	})
+}
+
+// TestMessageHold_E2E_PartialFinalBatchSettlesBeforeMarkerDeleted verifies D6
+// (ptone/scion#10724): redriveAgentHeldMessagesOnce must wait for a partial
+// final batch (< 64 rows) to leave dispatch_state='dispatched' before releasing
+// the redrive lease and deleting agent_delivery_holds, so a concurrent live
+// send queues behind the marker and cannot overtake the held batch.
+func TestMessageHold_E2E_PartialFinalBatchSettlesBeforeMarkerDeleted(t *testing.T) {
+	f := newHoldE2EFixture(t)
+	ctx := context.Background()
+
+	probe := installAdmissionHoldProbe(t, f.srv, f.launched.ID)
+	f.connectDeliverSessionAndWaitIdle(t, f.public.URL, probe)
+
+	// Seed a partial final batch (3 rows < messageHoldClaimBatchSize=64).
+	const partialCount = 3
+	heldIDs := make([]string, 0, partialCount)
+	for i := 0; i < partialCount; i++ {
+		m := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "partial-held-"+string(rune('0'+i)), time.Now().Add(10*time.Minute))
+		heldIDs = append(heldIDs, m.ID)
+	}
+
+	// Signal when waitForBatchBoundOrSettled polls GetMessagesByIDs for the partial batch.
+	settlePollSeen := make(chan struct{})
+	var settlePollOnce sync.Once
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *rv3CountingHoldStore {
+		return &rv3CountingHoldStore{
+			Store: inner,
+			onGetMessagesByIDs: func(ids []string) {
+				if len(ids) > 0 {
+					settlePollOnce.Do(func() { close(settlePollSeen) })
+				}
+			},
+		}
+	})
+
+	// Pause the first /deliver call (the partial batch) before it binds rows to
+	// 'delivering', so the partial batch stays in dispatch_state='dispatched'
+	// until releasePartialBatch is closed.
+	partialBatchBlocked := make(chan struct{})
+	releasePartialBatch := make(chan struct{})
+	var blockOnce sync.Once
+	f.disp.mu.Lock()
+	f.disp.beforeDeliver = func(req *agentcontrol.DeliverRequest) {
+		blockOnce.Do(func() {
+			close(partialBatchBlocked)
+			<-releasePartialBatch
+		})
+	}
+	f.disp.mu.Unlock()
+	t.Cleanup(func() {
+		select {
+		case <-releasePartialBatch:
+		default:
+			close(releasePartialBatch)
+		}
+	})
+
+	redriveDone := make(chan struct{})
+	go func() {
+		defer close(redriveDone)
+		f.srv.redriveAgentHeldMessagesOnce(ctx, f.launched.ID)
+	}()
+
+	// Wait deterministically for the partial batch to enter /deliver (still 'dispatched').
+	select {
+	case <-partialBatchBlocked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for partial batch to reach /deliver")
+	}
+
+	// Redrive must enter waitForBatchBoundOrSettled instead of returning early
+	// and deleting the hold marker while the partial batch is still 'dispatched'.
+	select {
+	case <-settlePollSeen:
+	case <-redriveDone:
+		t.Fatal("D6: redriveAgentHeldMessagesOnce returned and released hold marker before partial final batch settled")
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for redrive to poll partial batch settlement")
+	}
+
+	// Hold marker must still be present while the partial batch is unsettled.
+	hasMarker, err := f.store.HasAgentDeliveryHold(ctx, f.launched.ID)
+	require.NoError(t, err)
+	require.True(t, hasMarker, "hold marker must remain while partial final batch is unsettled")
+
+	// Send a concurrent live message through the Hub HTTP send path while the
+	// partial batch is still blocked in 'dispatched'. It must queue behind the
+	// marker (awaiting_session) rather than dispatching immediately and overtaking.
+	rawBody, err := json.Marshal(map[string]any{"message": "live-after-partial"})
+	require.NoError(t, err)
+	httpReq, err := http.NewRequest(http.MethodPost, f.public.URL+"/api/v1/agents/"+f.launched.ID+"/message", bytes.NewReader(rawBody))
+	require.NoError(t, err)
+	httpReq.Header.Set("Authorization", "Bearer "+f.userToken)
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpResp, err := http.DefaultClient.Do(httpReq)
+	require.NoError(t, err)
+	var sendResp struct {
+		MessageID string `json:"message_id"`
+	}
+	require.NoError(t, json.NewDecoder(httpResp.Body).Decode(&sendResp))
+	_ = httpResp.Body.Close()
+	require.Equal(t, http.StatusOK, httpResp.StatusCode)
+	require.NotEmpty(t, sendResp.MessageID)
+
+	gotLive, err := f.store.GetMessage(ctx, sendResp.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotLive.DispatchState,
+		"live send arriving while partial final batch is unsettled must queue behind hold marker")
+	assert.Equal(t, partialCount, f.disp.dispatchCount(f.launched.Slug),
+		"live send must not dispatch to broker before partial final batch settles")
+
+	// Release the partial batch so it binds and delivers, allowing redrive to
+	// finish and schedule the follow-up pass for the queued live send.
+	close(releasePartialBatch)
+
+	select {
+	case <-redriveDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for redriveAgentHeldMessagesOnce to finish after partial batch settled")
+	}
+
+	for _, id := range append(slices.Clone(heldIDs), sendResp.MessageID) {
+		f.waitMessageState(t, id, store.MessageDispatchDelivered)
+	}
+
+	deliveries := f.disp.deliveries()
+	var deliveredOrder []string
+	for _, d := range deliveries {
+		deliveredOrder = append(deliveredOrder, d.MessageIDs...)
+	}
+	wantOrder := append(slices.Clone(heldIDs), sendResp.MessageID)
+	assert.Equal(t, wantOrder, deliveredOrder,
+		"held messages from partial final batch must be delivered strictly before concurrent live send")
 }

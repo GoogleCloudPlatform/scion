@@ -2640,7 +2640,7 @@ type MessageHoldStore interface {
 
 	// RenewAgentRedriveLease extends an active re-drive lease owned by ownerID
 	// for ttl on the database clock. Returns (false, nil) when the marker no
-	// longer exists or claim_owner no longer matches ownerID.
+	// longer exists, the lease has expired, or claim_owner no longer matches ownerID.
 	RenewAgentRedriveLease(ctx context.Context, agentID, ownerID string, ttl time.Duration) (bool, error)
 
 	// ReleaseAgentRedriveLease clears claim_owner and claim_until when owned by

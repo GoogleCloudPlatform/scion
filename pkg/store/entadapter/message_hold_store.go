@@ -431,53 +431,56 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 					if msgRow.HoldUntil != nil {
 						holdUntil = *msgRow.HoldUntil
 					}
-					hasReadyHold, rErr := c.Message.Query().
-						Where(
-							messageDispatchAwaitingSessionLiteral(),
-							message.RecipientIDEQ(agentID),
-							message.HoldKindEQ(store.MessageHoldKindReady),
-						).
-						Exist(ctx)
-					if rErr != nil {
-						return mapError(rErr)
-					}
-					shouldQueue := !readyOnly || hasReadyHold || (heldCount == 0 && markerLeaseActive(marker, now))
-					if shouldQueue {
-						targetHoldKind := store.MessageHoldKindSession
-						if readyOnly || hasReadyHold {
-							targetHoldKind = store.MessageHoldKindReady
-						}
-						upd := c.Message.Update().
+					if holdUntil.After(now) {
+						hasReadyHold, rErr := c.Message.Query().
 							Where(
-								message.IDEQ(msgUID),
+								messageDispatchAwaitingSessionLiteral(),
 								message.RecipientIDEQ(agentID),
-								message.DispatchStateIn(store.MessageDispatchPending, store.MessageDispatchDispatched),
-								message.DeliveryIDIsNil(),
+								message.HoldKindEQ(store.MessageHoldKindReady),
 							).
-							SetDispatchState(store.MessageDispatchAwaitingSession).
-							SetHoldUntil(holdUntil).
-							ClearDispatchedAt()
-						if targetHoldKind != store.MessageHoldKindSession {
-							upd = upd.SetHoldKind(targetHoldKind)
-						} else {
-							upd = upd.ClearHoldKind()
+							Exist(ctx)
+						if rErr != nil {
+							return mapError(rErr)
 						}
-						upd = setOrClearHoldLaunchID(upd, launchID)
-						n, err := upd.Save(ctx)
-						if err != nil {
-							return mapError(err)
-						}
-						if n == 1 {
-							if err := c.AgentDeliveryHold.UpdateOneID(agentID).
-								SetHeldCount(heldCount + 1).
-								Exec(ctx); err != nil {
+						shouldQueue := !readyOnly || hasReadyHold || (heldCount == 0 && markerLeaseActive(marker, now))
+						if shouldQueue {
+							targetHoldKind := store.MessageHoldKindSession
+							if readyOnly || hasReadyHold {
+								targetHoldKind = store.MessageHoldKindReady
+							}
+							upd := c.Message.Update().
+								Where(
+									message.IDEQ(msgUID),
+									message.RecipientIDEQ(agentID),
+									message.DispatchStateIn(store.MessageDispatchPending, store.MessageDispatchDispatched),
+									message.DeliveryIDIsNil(),
+									message.Or(message.HoldUntilIsNil(), message.HoldUntilGT(now)),
+								).
+								SetDispatchState(store.MessageDispatchAwaitingSession).
+								SetHoldUntil(holdUntil).
+								ClearDispatchedAt()
+							if targetHoldKind != store.MessageHoldKindSession {
+								upd = upd.SetHoldKind(targetHoldKind)
+							} else {
+								upd = upd.ClearHoldKind()
+							}
+							upd = setOrClearHoldLaunchID(upd, launchID)
+							n, err := upd.Save(ctx)
+							if err != nil {
 								return mapError(err)
 							}
-							hu := holdUntil.UTC()
-							out.Held = true
-							out.HoldUntil = &hu
-							out.HoldKind = targetHoldKind
-							return nil
+							if n == 1 {
+								if err := c.AgentDeliveryHold.UpdateOneID(agentID).
+									SetHeldCount(heldCount + 1).
+									Exec(ctx); err != nil {
+									return mapError(err)
+								}
+								hu := holdUntil.UTC()
+								out.Held = true
+								out.HoldUntil = &hu
+								out.HoldKind = targetHoldKind
+								return nil
+							}
 						}
 					}
 				}
@@ -485,9 +488,16 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 		}
 
 		// Not held: stamp hold_launch_id so any later broker-reported hold can
-		// compare against the run_id captured at send time (R2).
+		// compare against the run_id captured at send time (R2). Guard on
+		// pending/dispatched with no delivery_id so an already-held or
+		// already-bound row never has its original hold_launch_id overwritten.
 		upd := c.Message.Update().
-			Where(message.IDEQ(msgUID), message.RecipientIDEQ(agentID))
+			Where(
+				message.IDEQ(msgUID),
+				message.RecipientIDEQ(agentID),
+				message.DispatchStateIn(store.MessageDispatchPending, store.MessageDispatchDispatched),
+				message.DeliveryIDIsNil(),
+			)
 		upd = setOrClearHoldLaunchID(upd, launchID)
 		if _, err := upd.Save(ctx); err != nil {
 			return mapError(err)
@@ -801,7 +811,7 @@ func (s *BrokerDispatchStore) RenewAgentRedriveLease(ctx context.Context, agentI
 		if err != nil {
 			return err
 		}
-		if marker == nil || marker.ClaimOwner != ownerID {
+		if !markerLeaseActive(marker, now) || marker.ClaimOwner != ownerID {
 			return nil
 		}
 		until := now.Add(ttl)

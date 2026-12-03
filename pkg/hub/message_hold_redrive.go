@@ -833,6 +833,31 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 	var pendingSettleIDs []string
 	webMentionCache := newHeldWebMentionCache()
 
+	flushPendingSettle := func() (reheld, leaseLost bool) {
+		if len(pendingSettleIDs) == 0 {
+			return false, false
+		}
+		if !renewLease() {
+			return false, true
+		}
+		renewIfDue := func() bool {
+			if time.Since(lastLeaseRenew) < leaseTTL/2 {
+				return true
+			}
+			return renewLease()
+		}
+		reheldDuringFlush, lost := s.waitForBatchBoundOrSettled(ctx, pendingSettleIDs, leaseTTL, renewIfDue)
+		if lost {
+			return false, true
+		}
+		if reheldDuringFlush {
+			reheldOnTransient = true
+			return true, false
+		}
+		pendingSettleIDs = pendingSettleIDs[:0]
+		return false, false
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return
@@ -847,6 +872,15 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 			return
 		}
 		if len(claimed) == 0 {
+			// Wait for any partial final batch (< 64 rows) to leave 'dispatched'
+			// before releasing the redrive lease and deleting the hold marker, so
+			// concurrent live sends cannot bypass the marker and overtake it.
+			if len(pendingSettleIDs) > 0 {
+				reheldDuringFlush, leaseLost := flushPendingSettle()
+				if leaseLost || reheldDuringFlush {
+					return
+				}
+			}
 			s.expirePastDeadlineHeldMessagesForAgent(ctx, agentID)
 			return
 		}
@@ -901,24 +935,10 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		// again before claiming the next batch so batches arrive strictly in
 		// order without lease lapse (AC A2-3b, REQ-2, O-1).
 		if len(pendingSettleIDs) >= messageHoldClaimBatchSize || (len(pendingSettleIDs) > 0 && len(claimed) == claimLimit) {
-			if !renewLease() {
+			reheldDuringFlush, leaseLost := flushPendingSettle()
+			if leaseLost || reheldDuringFlush {
 				return
 			}
-			renewIfDue := func() bool {
-				if time.Since(lastLeaseRenew) < leaseTTL/2 {
-					return true
-				}
-				return renewLease()
-			}
-			reheldDuringFlush, leaseLost := s.waitForBatchBoundOrSettled(ctx, pendingSettleIDs, leaseTTL, renewIfDue)
-			if leaseLost {
-				return
-			}
-			if reheldDuringFlush {
-				reheldOnTransient = true
-				return
-			}
-			pendingSettleIDs = pendingSettleIDs[:0]
 			if !renewLease() {
 				return
 			}
