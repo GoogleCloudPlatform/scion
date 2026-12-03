@@ -285,6 +285,33 @@ func (s *Server) linkMoveTargetProvider(ctx context.Context, mv *reincarnationMo
 	return nil
 }
 
+type rollbackMoveOutcome int
+
+const (
+	// rollbackMoveRestored means rollbackMove restored the live agent's source
+	// broker assignment, runtime, run ID, workspace placement, and (when
+	// releasedSourceReservation is true) broker reservation.
+	rollbackMoveRestored rollbackMoveOutcome = iota
+	// rollbackMoveSoftDeleted means the agent was soft-deleted while the move
+	// was in flight; failMoveAndRollBack should pass moveRestore to
+	// writeFailedAgentWithMoveRestore so FailSoftDeletedAgentReincarnation
+	// restores the source broker, runtime, placement, run ID, and config
+	// atomically.
+	rollbackMoveSoftDeleted
+	// rollbackMoveAssignmentFailed means rollbackMove could not restore the
+	// live agent's broker assignment and intentionally kept the target run ID
+	// and reservation with the target. failMoveAndRollBack must not pass
+	// moveRestore to writeFailedAgentWithMoveRestore, so the failed-state
+	// write does not overwrite RuntimeBrokerID without restoring RunID or the
+	// reservation (N2-3 / N3-1).
+	rollbackMoveAssignmentFailed
+	// rollbackMoveFenceLost means the reincarnation ownership fence was lost
+	// (e.g. a newer reincarnation claimed the agent while target cleanup ran)
+	// and the caller must abort without writing the failed agent row or
+	// touching reservations.
+	rollbackMoveFenceLost
+)
+
 // rollbackMove undoes a move that failed after the agent was assigned to
 // the target broker and before it definitely started there, leaving the
 // agent on the source as it was: a best-effort delete of whatever the
@@ -297,22 +324,18 @@ func (s *Server) linkMoveTargetProvider(ctx context.Context, mv *reincarnationMo
 // only once that assignment is restored, the broker reservation moved back.
 // The caller runs it only after winning the record's CAS to failed, then
 // writes the failed agent with the previous applied config.
-// rollbackMove returns true when the reincarnation ownership fence was lost
-// (e.g. a newer reincarnation claimed the agent while target cleanup ran) and
-// the caller must abort without writing the failed agent row or touching
-// reservations.
-func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agentID, reincarnationID string, mv *reincarnationMove, src *store.Agent, targetUntouched bool) bool {
+func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agentID, reincarnationID string, mv *reincarnationMove, src *store.Agent, targetUntouched bool) rollbackMoveOutcome {
 	fence := reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateFailed)
 	cur, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
 		s.agentLifecycleLog.Error("move rollback: failed to load agent; it may be left assigned to the target broker",
 			"agent_id", agentID, "target_broker_id", mv.TargetBrokerID, "error", err)
-		return false
+		return rollbackMoveAssignmentFailed
 	}
 	if err := fence.check(ctx, s.store, cur); errors.Is(err, errReincarnationFenceLost) {
 		s.agentLifecycleLog.Warn("move rollback: lost ownership fence before target cleanup; aborting rollback",
 			"agent_id", agentID, "reincarnation_id", reincarnationID, "target_broker_id", mv.TargetBrokerID)
-		return true
+		return rollbackMoveFenceLost
 	}
 	if targetUntouched {
 		s.agentLifecycleLog.Info("move rollback: the target broker created nothing for the agent; nothing to remove there",
@@ -329,10 +352,10 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 	if !cur.DeletedAt.IsZero() {
 		// The agent was soft-deleted while the move was in flight: UpdateAgent
 		// intentionally refuses soft-deleted rows (ErrNotFound). Let
-		// writeFailedAgent restore the source broker, runtime, placement, run
-		// ID, and config atomically via FailSoftDeletedAgentReincarnation
-		// (ptone/scion#10732).
-		return false
+		// writeFailedAgentWithMoveRestore restore the source broker, runtime,
+		// placement, run ID, and config atomically via
+		// FailSoftDeletedAgentReincarnation (ptone/scion#10732).
+		return rollbackMoveSoftDeleted
 	}
 	srcID, srcRuntime := mv.SourceBrokerID, src.Runtime
 	if _, err := s.updateReincarnationStep(ctx, agentID, reincarnationStepUpdate{
@@ -344,11 +367,16 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 		if errors.Is(err, errReincarnationFenceLost) {
 			s.agentLifecycleLog.Warn("move rollback: lost ownership fence after target cleanup; aborting rollback without modifying agent",
 				"agent_id", agentID, "reincarnation_id", reincarnationID, "source_broker_id", mv.SourceBrokerID)
-			return true
+			return rollbackMoveFenceLost
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			// The agent was soft-deleted between GetAgent and UpdateAgent;
+			// hand off to writeFailedAgentWithMoveRestore's soft-deleted path.
+			return rollbackMoveSoftDeleted
 		}
 		s.agentLifecycleLog.Error("move rollback: failed to restore the agent to the source broker; the reservation stays on the target",
 			"agent_id", agentID, "source_broker_id", mv.SourceBrokerID, "error", err)
-		return false
+		return rollbackMoveAssignmentFailed
 	}
 	// The target's start may have recorded its own run; revert to the
 	// source's (unless a newer run was recorded since), so later deletes and
@@ -378,7 +406,7 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 	if mv.releasedSourceReservation {
 		s.ensureBrokerReservationOn(ctx, cur, mv.SourceBrokerID)
 	}
-	return false
+	return rollbackMoveRestored
 }
 
 // ensureBrokerReservationOn moves agent a's existing max_agents_per_broker

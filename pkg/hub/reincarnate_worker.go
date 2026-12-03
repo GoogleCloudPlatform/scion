@@ -1677,11 +1677,12 @@ func (s *Server) failMoveAndRollBack(ctx context.Context, md agentMoveDispatcher
 			"agent_id", agentID, "reincarnation_id", reincarnationID, "error", err)
 		return
 	}
-	if s.rollbackMove(ctx, md, agentID, reincarnationID, move, srcAgent, targetUntouched) {
+	outcome := s.rollbackMove(ctx, md, agentID, reincarnationID, move, srcAgent, targetUntouched)
+	if outcome == rollbackMoveFenceLost {
 		return
 	}
 	var moveRestore *store.MoveRestore
-	if move != nil && srcAgent != nil {
+	if outcome == rollbackMoveSoftDeleted && move != nil && srcAgent != nil {
 		srcRuntime := srcAgent.Runtime
 		moveRestore = &store.MoveRestore{
 			RuntimeBrokerID:    move.SourceBrokerID,
