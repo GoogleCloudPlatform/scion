@@ -46,7 +46,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { expect, request, test } from '@playwright/test';
+import { expect, request, test, type Page } from '@playwright/test';
 
 import { assertTestIdentity, redeemTestIdentity } from '../harness/auth.js';
 import { keepHubState, readHubState } from '../harness/hub.js';
@@ -62,6 +62,11 @@ import {
 } from '../artifacts-access/journey-lib.js';
 import {
   SELECTORS as AA,
+  accessCreateLinkButton,
+  accessDialog,
+  accessLinkRows,
+  accessRevokeButtons,
+  anyCreateLinkButton,
   anyPageHeading,
   artifactsRow,
   artifactsRowAccess,
@@ -70,8 +75,10 @@ import {
   historyPublishedBy,
   historyRow,
   historyEditButton,
+  manageAccessButton,
   notFoundHeading,
   ownerMeta,
+  shareCloseButton,
   tab,
   uploadVersionButton,
 } from '../artifacts-access/selectors.js';
@@ -119,6 +126,7 @@ import {
 
 const ENTRY = 'r1b-agent.md';
 const REVIEW_MARK = '{>>R1-B review comment<<}';
+const MANAGE_ACCESS_EXPERIMENT = 'web.artifact_manage_access';
 const LAUNCH_TIMEOUT = parseTimeoutMs(
   process.env.E2E_LAUNCH_TIMEOUT_MS,
   300_000,
@@ -464,6 +472,17 @@ async function expectSameAsMissing(key: IdentityKey, step: string, rec: RowRecor
   expect.soft(row, `${key}: no /artifacts row`).toBeNull();
 }
 
+/** Waits until the page applied the hub's experiment map with web.artifact_manage_access on. */
+async function flagApplied(page: Page): Promise<void> {
+  await page.waitForFunction(
+    (name) =>
+      (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__?.[
+        name
+      ] === true,
+    MANAGE_ACCESS_EXPERIMENT
+  );
+}
+
 /** The grants as powner (a steward may list them): subject and permission. */
 async function grantsAsPowner(
   rec: RowRecord
@@ -756,9 +775,15 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
       await row('R1B-P5', async (r) => {
         const res = await api('aowner', 'GET', '/api/v1/artifacts?mine=1', undefined, r);
         r.ui.experimentAfterEnable = l.experimentAfterEnable;
+        r.ui.manageAccessAfterEnable = l.manageAccessAfterEnable;
         expect.soft(res.status, 'GET /api/v1/artifacts as aowner').toBe(200);
+        expect
+          .soft(l.manageAccessAfterEnable.enabled, 'web.artifact_manage_access enabled')
+          .toBe(true);
         const page = await pageOf('aowner');
         await page.goto('/', { waitUntil: 'domcontentloaded' });
+        await flagApplied(page);
+        r.ui.manageAccessFlagApplied = true;
         r.ui.navArtifacts = await page
           .locator(AA.navArtifacts)
           .filter({ visible: true })
@@ -1012,8 +1037,8 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
       const snap = await snapshot('aowner', 'R1B-02', { history: true });
       r.ui.snapshot = snap;
       expectControls(snap, {
-        visible: ['Retention…', 'Delete…', 'Download'],
-        hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Move…'],
+        visible: ['Manage access', 'Delete…', 'Download'],
+        hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Retention…', 'Move…'],
         uploadVersion: false,
       });
       expect.soft(snap.historyEdit, 'History Edit hidden').toBe(false);
@@ -1045,8 +1070,8 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
       const snap = await snapshot('powner', 'R1B-03', { history: true });
       r.ui.snapshot = snap;
       expectControls(snap, {
-        visible: ['Retention…', 'Delete…', 'Download'],
-        hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Move…'],
+        visible: ['Manage access', 'Delete…', 'Download'],
+        hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Retention…', 'Move…'],
         uploadVersion: false,
       });
       await expectOwnerLabel('powner', await expectedOwnerLabel('powner', r), r);
@@ -1063,7 +1088,15 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
       r.ui.snapshot = snap;
       expectControls(snap, {
         visible: ['Delete…', 'Download'],
-        hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Retention…', 'Move…'],
+        hidden: [
+          'Edit',
+          'Review',
+          'Manage access',
+          'Share',
+          'Grant review access',
+          'Retention…',
+          'Move…',
+        ],
         uploadVersion: false,
       });
       await expectOwnerLabel('padmin', await expectedOwnerLabel('padmin', r), r);
@@ -1093,6 +1126,7 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
         hidden: [
           'Edit',
           'Review',
+          'Manage access',
           'Share',
           'Grant review access',
           'Retention…',
@@ -1172,8 +1206,8 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
     });
 
     // ---- Review access on an agent-owned artifact ------------------------
-    // Graded on the API: the page has no Grant review access dialog
-    // (ptone/scion#5145), and web.artifact_manage_access is off here.
+    // Graded on the API: R1B-08a/08b grade the hub's steward vs project-admin
+    // grant rules directly; R1B-10a/10b grade the Manage access dialog.
     await row('R1B-08a', async (r) => {
       const member = who('member');
       await snapshot('aowner', 'R1B-08a');
@@ -1227,7 +1261,15 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
       r.ui.snapshotBefore = snap;
       expectControls(snap, {
         visible: ['Review', 'Download'],
-        hidden: ['Edit', 'Share', 'Grant review access', 'Retention…', 'Delete…', 'Move…'],
+        hidden: [
+          'Edit',
+          'Manage access',
+          'Share',
+          'Grant review access',
+          'Retention…',
+          'Delete…',
+          'Move…',
+        ],
         uploadVersion: false,
       });
       const before = await caps('member', r, 'memberBefore');
@@ -1297,8 +1339,8 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
         const snap = await snapshot(key, `R1B-10 (${key})`, { history: true });
         r.ui[`${key}Snapshot`] = snap;
         expectControls(snap, {
-          visible: ['Retention…', 'Delete…', 'Download'],
-          hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Move…'],
+          visible: ['Manage access', 'Delete…', 'Download'],
+          hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Retention…', 'Move…'],
           uploadVersion: false,
         });
         expect.soft(snap.historyEdit, `${key}: History Edit hidden`).toBe(false);
@@ -1312,6 +1354,217 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
       r.ui.expiresAtBefore = suite.expiresAtBefore;
       suite.grantsAfterReview = await grantsAsPowner(r);
       r.ui.grants = suite.grantsAfterReview;
+    });
+
+    // ---- Steward Manage access: Create link (ptone/scion#7237) -----------
+    // With web.artifact_manage_access on, stewards (aowner as delegating user,
+    // powner as home-project owner) open Manage access, create a link that
+    // opens signed out, and revoke it. Non-stewards (member, padmin) see no
+    // Manage access button and no Create link, and their POST /links is 403.
+    await row('R1B-10a', async (r) => {
+      const id = artifactId();
+      const linksPath = `/api/v1/artifacts/${id}/links`;
+      const stewards: Record<string, unknown> = {};
+      for (const [key, wantAuthority] of [
+        ['aowner', 'delegator'],
+        ['powner', 'project_owner'],
+      ] as const) {
+        const snap = await snapshot(key, `R1B-10a (${key})`);
+        const page = await pageOf(key);
+        await flagApplied(page);
+        const c = await caps(key, r, `${key}Manage`);
+        expect.soft(c.canManage, `${key}: canManage`).toBe(false);
+        expect.soft(c.canShare, `${key}: canShare`).toBe(true);
+        expect.soft(c.shareAuthority, `${key}: shareAuthority`).toBe(wantAuthority);
+
+        const button = manageAccessButton(page);
+        await expect(button, `${key}: Manage access shown`).toBeVisible();
+        await button.click();
+        const dialog = accessDialog(page);
+        await expect(dialog, `${key}: Manage access dialog open`).toBeVisible();
+        const dialogLabel = await dialog.getAttribute('label');
+        expect.soft(dialogLabel, `${key}: dialog label`).toBe(`Manage access: “${ARTIFACT_TITLE}”`);
+        const create = accessCreateLinkButton(page);
+        await expect(create, `${key}: Create link shown`).toBeVisible();
+        // Positive anchor: the link list loaded empty before creating.
+        await expect(
+          page.locator(AA.accessLinksSection).getByText('No active links.', { exact: true }),
+          `${key}: no active links before create`
+        ).toBeVisible();
+
+        const createdRes = page.waitForResponse(
+          (q) => q.request().method() === 'POST' && new URL(q.url()).pathname === linksPath
+        );
+        await create.click();
+        const res = await createdRes;
+        // The body carries the share token: never read it into the evidence.
+        r.api.push({
+          as: key,
+          method: 'POST',
+          path: linksPath,
+          status: res.status(),
+          code: null,
+        });
+        expect(res.status(), `${key}: POST /links from the dialog`).toBe(201);
+        const shown = page.locator(AA.accessCreatedLink);
+        await expect(shown, `${key}: created link shown`).toBeVisible();
+        // Keep the share URL in memory only; never write tokens into evidence.
+        const linkUrl = await shown.evaluate((el) => String((el as HTMLInputElement).value));
+        const tokenMatch = /\/api\/v1\/artifacts\/shared\/([^/\s]+)$/.exec(linkUrl);
+        const createdLinkForm = tokenMatch !== null;
+        expect.soft(createdLinkForm, `${key}: created link has share-link form`).toBe(true);
+        await expect.soft(accessLinkRows(page), `${key}: one active link listed`).toHaveCount(1);
+
+        // Open the created link signed out in a fresh anonymous context.
+        const anon = await request.newContext({ baseURL: l.baseURL });
+        let signedOut: Record<string, unknown>;
+        try {
+          const authBefore = await anon.get('/api/v1/auth/me', { maxRedirects: 0 });
+          const authBeforeStatus = authBefore.status();
+          await authBefore.dispose();
+
+          const sharedRes = await anon.get(linkUrl, { maxRedirects: 0 });
+          const sharedStatus = sharedRes.status();
+          const location = sharedRes.headers().location ?? '';
+          await sharedRes.dispose();
+
+          const locationIsView =
+            location.startsWith('/api/v1/artifacts/view/') && location.endsWith(`/${ENTRY}`);
+          const locationHidesToken = tokenMatch ? !location.includes(tokenMatch[1]) : false;
+
+          let viewStatus: number | null = null;
+          let bodyHasTitle = false;
+          if (location) {
+            const viewRes = await anon.get(location, { maxRedirects: 0 });
+            viewStatus = viewRes.status();
+            const text = await viewRes.text();
+            bodyHasTitle = text.includes(`# ${ARTIFACT_TITLE}`);
+            await viewRes.dispose();
+          }
+
+          const authAfter = await anon.get('/api/v1/auth/me', { maxRedirects: 0 });
+          const authAfterStatus = authAfter.status();
+          await authAfter.dispose();
+
+          signedOut = {
+            authBeforeStatus,
+            sharedStatus,
+            locationIsView,
+            locationHidesToken,
+            viewStatus,
+            bodyHasTitle,
+            authAfterStatus,
+          };
+          expect.soft(authBeforeStatus, `${key}: anonymous context signed out`).toBe(401);
+          expect.soft(sharedStatus, `${key}: shared link redirects (303)`).toBe(303);
+          expect.soft(locationIsView, `${key}: redirect targets view route for entry`).toBe(true);
+          expect.soft(locationHidesToken, `${key}: redirect hides share token`).toBe(true);
+          expect.soft(viewStatus, `${key}: signed-out view returns 200`).toBe(200);
+          expect.soft(bodyHasTitle, `${key}: signed-out view contains artifact title`).toBe(true);
+          expect.soft(authAfterStatus, `${key}: still signed out after view`).toBe(401);
+        } finally {
+          await anon.dispose();
+        }
+
+        // Reopen to verify the created link is shown once and remains listed.
+        await shareCloseButton(page).click();
+        await expect(dialog, `${key}: dialog closed`).toBeHidden();
+        await button.click();
+        await expect(dialog, `${key}: dialog reopened`).toBeVisible();
+        await expect(accessLinkRows(page), `${key}: link listed after reopen`).toHaveCount(1);
+        const createdShownAfterReopen = await page.locator(AA.accessCreatedLink).count();
+        expect.soft(createdShownAfterReopen, `${key}: created link shown only once`).toBe(0);
+
+        // Revoke so the artifact holds no live link for later rows.
+        const revokedRes = page.waitForResponse(
+          (q) =>
+            q.request().method() === 'DELETE' &&
+            new URL(q.url()).pathname.startsWith(`${linksPath}/`)
+        );
+        await accessRevokeButtons(page).first().click();
+        const revoked = await revokedRes;
+        r.api.push({
+          as: key,
+          method: 'DELETE',
+          path: `${linksPath}/{linkId}`,
+          status: revoked.status(),
+          code: null,
+        });
+        expect.soft(revoked.status(), `${key}: DELETE /links/{linkId}`).toBe(204);
+        await expect
+          .soft(accessLinkRows(page), `${key}: no active link after Revoke`)
+          .toHaveCount(0);
+        const list = await api(key, 'GET', linksPath, undefined, r);
+        const live = ((list.body ?? {}) as { links?: unknown[] }).links ?? null;
+        const linksAfterRevoke = live === null ? null : live.length;
+        expect.soft(linksAfterRevoke, `${key}: GET /links after Revoke`).toBe(0);
+
+        // Confirm the revoked link no longer opens signed out.
+        const anonAfter = await request.newContext({ baseURL: l.baseURL });
+        let revokedSharedStatus: number | null;
+        try {
+          const check = await anonAfter.get(linkUrl, { maxRedirects: 0 });
+          revokedSharedStatus = check.status();
+          await check.dispose();
+        } finally {
+          await anonAfter.dispose();
+        }
+        expect.soft(revokedSharedStatus, `${key}: revoked link returns 404 signed out`).toBe(404);
+
+        await shareCloseButton(page).click();
+        await expect(dialog, `${key}: dialog closed after revoke`).toBeHidden();
+
+        stewards[key] = {
+          snapshot: snap,
+          dialogLabel,
+          createdLinkForm,
+          signedOut,
+          createdShownAfterReopen,
+          linksAfterRevoke,
+          revokedSharedStatus,
+        };
+      }
+      r.ui.stewards = stewards;
+    });
+
+    await row('R1B-10b', async (r) => {
+      const id = artifactId();
+      const linksPath = `/api/v1/artifacts/${id}/links`;
+      const seen: Record<string, unknown> = {};
+      for (const key of ['member', 'padmin'] as const) {
+        const snap = await snapshot(key, `R1B-10b (${key})`);
+        const page = await pageOf(key);
+        await flagApplied(page);
+        const c = await caps(key, r, `${key}Manage`);
+        const probe = await api(key, 'POST', linksPath, { ttlHours: 24 }, r);
+        const view = {
+          headerRendered: snap.headerRendered,
+          visible: snap.visible,
+          manageAccess: await manageAccessButton(page).count(),
+          accessDialogs: await page.locator(AA.accessDialogHost).count(),
+          createLink: await anyCreateLinkButton(page).count(),
+          flags: {
+            canManage: c.canManage,
+            canShare: c.canShare,
+          },
+          postLinks: { status: probe.status, code: probe.code },
+        };
+        seen[key] = view;
+        expect.soft(view.headerRendered, `${key}: header rendered`).toBe(true);
+        expect.soft(view.manageAccess, `${key}: no Manage access button`).toBe(0);
+        expect.soft(view.accessDialogs, `${key}: no Manage access dialog mounted`).toBe(0);
+        expect.soft(view.createLink, `${key}: no Create link anywhere`).toBe(0);
+        expect.soft(snap.hidden, `${key}: Share hidden`).toContain('Share');
+        expect.soft(snap.hidden, `${key}: Retention… hidden`).toContain('Retention…');
+        expect
+          .soft(view.flags, `${key}: no share flags`)
+          .toEqual({ canManage: false, canShare: false });
+        expect.soft(view.postLinks, `${key}: POST /links refused`).toEqual({
+          status: 403,
+          code: 'forbidden',
+        });
+      }
+      r.ui.seen = seen;
     });
 
     // ---- The agent is deleted ---------------------------------------------
@@ -1450,8 +1703,8 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
         const powner = await snapshot('powner', 'R1B-16 (powner)', { history: true });
         r.ui.powner = powner;
         expectControls(powner, {
-          visible: ['Retention…', 'Delete…', 'Download'],
-          hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Move…'],
+          visible: ['Manage access', 'Delete…', 'Download'],
+          hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Retention…', 'Move…'],
           uploadVersion: false,
         });
         expect.soft(powner.historyEdit, 'powner: History Edit hidden').toBe(false);
@@ -1463,7 +1716,15 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
         r.ui.padmin = padmin;
         expectControls(padmin, {
           visible: ['Delete…', 'Download'],
-          hidden: ['Edit', 'Review', 'Share', 'Grant review access', 'Retention…', 'Move…'],
+          hidden: [
+            'Edit',
+            'Review',
+            'Manage access',
+            'Share',
+            'Grant review access',
+            'Retention…',
+            'Move…',
+          ],
           uploadVersion: false,
         });
         expect.soft(padmin.historyEdit, 'padmin: History Edit hidden').toBe(false);
@@ -1474,7 +1735,15 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
         r.ui.member = member;
         expectControls(member, {
           visible: ['Review'],
-          hidden: ['Edit', 'Share', 'Grant review access', 'Retention…', 'Delete…', 'Move…'],
+          hidden: [
+            'Edit',
+            'Manage access',
+            'Share',
+            'Grant review access',
+            'Retention…',
+            'Delete…',
+            'Move…',
+          ],
         });
         const mc = await caps('member', r);
         expect.soft(mc.canReview, 'member canReview').toBe(true);
@@ -1643,8 +1912,8 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
     // Identities and the experiment: no issuer credential exists after the
     // restart, so they end with the throwaway hub at teardown.
     cleanup.identities =
-      'local hub: no issuer credential after the restart; the identities and the hub.artifacts ' +
-      'override end when the global teardown discards the hub (after this evidence is written)';
+      'local hub: no issuer credential after the restart; the identities and the hub.artifacts / ' +
+      'web.artifact_manage_access overrides end when the global teardown discards the hub (after this evidence is written)';
     // Scheduled, not done: the global teardown runs after this evidence is written, and keeps the
     // hub's temp dir (database included) when E2E_KEEP_HUB_STATE=1.
     cleanup.keepHubState = keepHubState();

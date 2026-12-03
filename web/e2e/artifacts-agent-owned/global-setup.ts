@@ -59,6 +59,7 @@ import {
 } from './state.js';
 
 const EXPERIMENT = 'hub.artifacts';
+const MANAGE_ACCESS_EXPERIMENT = 'web.artifact_manage_access';
 
 /** Placeholder registry when none is given; nothing is pulled from it. */
 const PLACEHOLDER_REGISTRY = 'registry.invalid/scion-e2e';
@@ -123,19 +124,20 @@ async function bearerRequest(
 }
 
 /**
- * Reads hub.artifacts back from the admin experiments API (startHub has
+ * Reads a named experiment back from the admin experiments API (startHub has
  * already turned it on and checked it): the value the suite records.
  */
-async function readArtifactsExperiment(
+async function readExperiment(
   baseURL: string,
-  devToken: string
+  devToken: string,
+  name: string
 ): Promise<{ enabled: boolean | null; override: boolean | null }> {
   const res = await bearerRequest(baseURL, devToken, 'GET', '/api/v1/admin/experiments');
   if (res.status !== 200) throw new Error(`GET /api/v1/admin/experiments answered ${res.status}`);
   const listing = JSON.parse(res.text) as {
     experiments: Array<{ name: string; enabled: boolean; override: boolean | null }>;
   };
-  const entry = listing.experiments.find((e) => e.name === EXPERIMENT);
+  const entry = listing.experiments.find((e) => e.name === name);
   return { enabled: entry?.enabled ?? null, override: entry?.override ?? null };
 }
 
@@ -189,17 +191,26 @@ async function setUp(suiteStateFile: string): Promise<void> {
       SCION_IMAGE_REGISTRY: imageRegistry,
     },
     // Set explicitly, whatever the registry default, and read back by
-    // startHub: async create for the journey, and the artifact service.
-    experiments: ['hub.async_agent_launch', EXPERIMENT],
+    // startHub: async create for the journey, the artifact service, and the
+    // Manage access dialog (ptone/scion#7237).
+    experiments: ['hub.async_agent_launch', EXPERIMENT, MANAGE_ACCESS_EXPERIMENT],
   });
   if (!hub.hubId) throw new Error('startHub returned no hub id (testIdentities is required)');
   // The only copy of the issuer credential this suite keeps; it lives in
   // this function's memory and is dropped with it.
   const devToken = hub.devToken;
 
-  const experimentAfterEnable = await readArtifactsExperiment(hub.baseURL, devToken);
+  const experimentAfterEnable = await readExperiment(hub.baseURL, devToken, EXPERIMENT);
   if (experimentAfterEnable.enabled !== true) {
     throw new Error(`${EXPERIMENT} is not on after enabling it`);
+  }
+  const manageAccessAfterEnable = await readExperiment(
+    hub.baseURL,
+    devToken,
+    MANAGE_ACCESS_EXPERIMENT
+  );
+  if (manageAccessAfterEnable.enabled !== true) {
+    throw new Error(`${MANAGE_ACCESS_EXPERIMENT} is not on after enabling it`);
   }
 
   // Identities last, so their 5-minute web-login codes are as fresh as
@@ -261,6 +272,7 @@ async function setUp(suiteStateFile: string): Promise<void> {
     agentImage,
     pinnedAgentImage: process.env.E2E_AGENT_IMAGE || null,
     experimentAfterEnable,
+    manageAccessAfterEnable,
     identities,
     p2,
   });

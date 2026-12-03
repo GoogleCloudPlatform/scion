@@ -88,6 +88,8 @@ export interface LocalSuiteState {
   pinnedAgentImage: string | null;
   /** hub.artifacts as the admin experiments API reported it after enabling, before the restart. */
   experimentAfterEnable: { enabled: boolean | null; override: boolean | null };
+  /** web.artifact_manage_access as the admin experiments API reported it after enabling, before the restart. */
+  manageAccessAfterEnable: { enabled: boolean | null; override: boolean | null };
   identities: Record<IdentityKey, IssuedIdentity>;
   /** P2 read back after the restart, by global setup (the only holder of the old dev token). */
   p2: {

@@ -29,11 +29,12 @@ function exact(label: string): RegExp {
 
 /**
  * Every header control this journey grades (artifact-detail.ts renderHeader):
- * the access journey's five plus Retention…, Move… and Delete….
+ * the access journey's five plus Manage access, Retention…, Move… and Delete….
  */
 export const AO_HEADER_CONTROLS = [
   'Edit',
   'Review',
+  'Manage access',
   'Share',
   'Grant review access',
   'Retention…',

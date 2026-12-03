@@ -102,7 +102,7 @@ test('parsePublish reads the exit status and the reference, not the typed format
   expect(parsePublish(`${typed}\nR1B-PUBLISH-EXIT=1\nError: forbidden\n`).exit).toBe(1);
 });
 
-/** The spec's row list (R1B-journey-spec rev 4 sections 3 and 5), pinned as a literal: 27 ids. */
+/** The spec's row list (R1B-journey-spec rev 4 sections 3 and 5, plus ptone/scion#7237), pinned as a literal: 29 ids. */
 const SPEC_ROW_IDS = [
   'R1B-P1',
   'R1B-P2',
@@ -123,6 +123,8 @@ const SPEC_ROW_IDS = [
   'R1B-08b',
   'R1B-09',
   'R1B-10',
+  'R1B-10a',
+  'R1B-10b',
   'R1B-11',
   'R1B-12',
   'R1B-13',
@@ -134,7 +136,7 @@ const SPEC_ROW_IDS = [
 ];
 
 test('the row table is exactly the spec rows, and the row map covers each once', () => {
-  expect(SPEC_ROW_IDS).toHaveLength(27);
+  expect(SPEC_ROW_IDS).toHaveLength(29);
   expect(ROW_IDS).toEqual(SPEC_ROW_IDS);
   expect(Object.keys(ORACLE_ROW_MAP)).toEqual(SPEC_ROW_IDS);
   for (const id of SPEC_ROW_IDS) {
@@ -164,10 +166,12 @@ test('the row table is exactly the spec rows, and the row map covers each once',
     );
   }
   expect(ROWS['R1B-12'].graded).toBe(false);
-  expect(AGENT_ROW_IDS).toHaveLength(20);
+  expect(AGENT_ROW_IDS).toHaveLength(22);
   expect(AGENT_ROW_IDS).not.toContain('R1B-17');
   expect(AGENT_ROW_IDS).not.toContain('R1B-P1');
   expect(AGENT_ROW_IDS).toContain('R1B-P8');
+  expect(AGENT_ROW_IDS).toContain('R1B-10a');
+  expect(AGENT_ROW_IDS).toContain('R1B-10b');
   expect(noRuntimeReason('E2E_LAUNCH_CAPABLE=0')).toBe(
     'NOT RUN: no container runtime in this lane (E2E_LAUNCH_CAPABLE=0)'
   );
