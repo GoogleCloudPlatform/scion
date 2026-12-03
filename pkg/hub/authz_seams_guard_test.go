@@ -104,6 +104,14 @@ func TestAuthzSeamsGuard_C1(t *testing.T) {
 			))
 		}
 	}
+	for _, key := range []string{
+		"hubSeams@pkg/hub/deps_base.go",
+		"seamWrite@" + c1SeamFieldWriteAllowed.file + ":" + c1SeamFieldWriteAllowed.fn,
+	} {
+		if observed[key] == 0 {
+			violations = append(violations, "expected the guard to observe "+key+", found 0")
+		}
+	}
 	for sym, sites := range authzAgentIdentitiesCallSites {
 		for _, site := range sites {
 			key := sym + "@" + site.file + ":" + site.fn
@@ -124,7 +132,10 @@ func TestAuthzSeamsGuard_C1(t *testing.T) {
 	t.Run("self_test", func(t *testing.T) {
 		validBase := map[string]string{
 			"pkg/hub/authz.go": `package hub
-func newAuthzServiceWithSeams() {}
+func newAuthzServiceWithSeams() {
+	svc := &AuthzService{cls: x, att: x, callers: x, ids: x}
+	svc.cls = x
+}
 func (a *AuthzService) storedAgent() { _ = a.ids.StoredAgent(nil) }
 func (a *AuthzService) agentTokenIdentity() { _ = a.ids.AgentToken("", "", nil, nil) }
 `,
@@ -137,6 +148,9 @@ func (baseDeps) EffectSource(id any) (int, string) { return 0, "" }
 func (baseDeps) StoredAgent(a any) any { return nil }
 func (baseDeps) AgentToken(s, p string, a, sc any) any { return nil }
 func newAuthzServiceWith() { newAuthzServiceWithSeams() }
+func hubSeams() authzSeams {
+	return authzSeams{Classifier: baseDeps{}, Attestor: baseDeps{}, Callers: baseDeps{}, Identities: baseDeps{}}
+}
 `,
 			"pkg/hub/internal/hubtest/hubtest.go": `package hubtest
 type FakeAttestor struct{}
@@ -287,6 +301,172 @@ var leaked = hubdeps.AgentIdentities.AgentToken
 				wantErr: true,
 			},
 			{
+				name: "b_embedded_cross_package_classifier_with_override_outside_hub",
+				files: withOverlay(map[string]string{
+					"pkg/other/wrap_cls.go": `package other
+import "x/pkg/hub/internal/hubdeps"
+type wrapClassifier struct{ hubdeps.IdentityClassifier }
+func (wrapClassifier) EffectSource(id any) (int, string) { return 1, "dev" }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_embedded_cross_package_classifier_with_override_inside_hub",
+				files: withOverlay(map[string]string{
+					"pkg/hub/dev_everywhere.go": `package hub
+import "x/pkg/hub/internal/hubdeps"
+type devEverywhere struct{ hubdeps.IdentityClassifier }
+func (devEverywhere) EffectSource(id any) (int, string) { return 1, "dev" }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_embedded_cross_package_agent_identities_inside_hub",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_ids.go": `package hub
+import "x/pkg/hub/internal/hubdeps"
+type rogueIDs struct{ hubdeps.AgentIdentities }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_embedded_hubtest_fake_attestor_outside_allowlist",
+				files: withOverlay(map[string]string{
+					"pkg/other/wrap_att.go": `package other
+import "x/pkg/hub/internal/hubtest"
+type wrapAtt struct{ *hubtest.FakeAttestor }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_embedded_same_package_interface_with_override",
+				files: withOverlay(map[string]string{
+					"pkg/other/iface_embed.go": `package other
+type classifier interface {
+	Contexts(id any) (any, any, bool)
+	LegacyPreSplitAgentJWT(id any) bool
+	EffectSource(id any) (int, string)
+}
+type wrap struct{ classifier }
+func (wrap) EffectSource(id any) (int, string) { return 1, "dev" }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_same_package_interface_embedding_a_seam_interface",
+				files: withOverlay(map[string]string{
+					"pkg/other/iface_embed2.go": `package other
+import "x/pkg/hub/internal/hubdeps"
+type classifier interface{ hubdeps.IdentityClassifier }
+type wrap struct{ classifier }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "a_authzservice_literal_sets_seam_outside_constructor",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_lit.go": `package hub
+func rogue() *AuthzService { return &AuthzService{cls: nil} }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "a_seam_field_assignment_on_local_authz_service",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_assign.go": `package hub
+func rogue() {
+	svc := NewAuthzService(nil, nil)
+	svc.att = nil
+}
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "a_seam_field_assignment_on_receiver",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_assign.go": `package hub
+func (a *AuthzService) rogue() { a.ids = nil }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "a_seam_field_assignment_through_server_authz_field",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_assign.go": `package hub
+func (s *Server) rogue() { s.authz.callers = nil }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "valid_unrelated_struct_with_ids_field_assignment_passes",
+				files: withOverlay(map[string]string{
+					"pkg/hub/params.go": `package hub
+type listParams struct{ ids []string }
+func (p *listParams) set(ids []string) { p.ids = ids }
+`,
+				}),
+				wantErr: false,
+			},
+			{
+				name: "c_method_value_via_local_alias_of_ids",
+				files: withOverlay(map[string]string{
+					"pkg/hub/authz_other.go": `package hub
+func (a *AuthzService) sneaky() {
+	m := a.ids
+	f := m.StoredAgent
+	_ = f
+}
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "c_method_value_via_typed_local_var",
+				files: withOverlay(map[string]string{
+					"pkg/hub/authz_other.go": `package hub
+func sneaky() {
+	var m hubdeps.AgentIdentities = baseDeps{}
+	f := m.AgentToken
+	_ = f
+}
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "c_method_value_via_alias_param",
+				files: withOverlay(map[string]string{
+					"pkg/hub/authz_other.go": `package hub
+func sneaky(m hubdeps.AgentIdentities) { _ = m.StoredAgent }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_hubseams_literal_field_not_basedeps",
+				files: withOverlay(map[string]string{
+					"pkg/hub/deps_base.go": strings.Replace(validBase["pkg/hub/deps_base.go"], "Classifier: baseDeps{}", "Classifier: other{}", 1),
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_hubseams_literal_missing_field",
+				files: withOverlay(map[string]string{
+					"pkg/hub/deps_base.go": strings.Replace(validBase["pkg/hub/deps_base.go"], ", Identities: baseDeps{}", "", 1),
+				}),
+				wantErr: true,
+			},
+			{
 				name: "d_delivery_census_imports_internal_authz",
 				files: withOverlay(map[string]string{
 					"hack/delivery-census/main.go": `package main
@@ -332,17 +512,51 @@ type pkgTypeInventory struct {
 	methods map[string]map[string]bool // typeName -> methodName -> true
 	embeds  map[string][]string        // typeName -> same-pkg embedded type names
 	declAt  map[string]string          // typeName -> repo-relative file
+	// ifaceMethods records the explicitly declared method names of every
+	// same-package interface type, so a struct that embeds the interface
+	// (the idiomatic decorator form) is credited with those methods.
+	ifaceMethods map[string][]string
 }
+
+// c1SeamInterfaceMethods maps the name of each guarded seam interface (or its
+// sanctioned test double) to the methods an embedding struct inherits from it.
+// Embedded SelectorExpr fields are resolved by selector name only (the AST scan
+// has no type information), e.g. hubdeps.IdentityClassifier or
+// hubtest.FakeAttestor. That makes the check conservative: an unrelated
+// package type with the same name would be flagged, never missed.
+var c1SeamInterfaceMethods = map[string][]string{
+	"IdentityClassifier": {"Contexts", "LegacyPreSplitAgentJWT", "EffectSource"},
+	"AgentIdentities":    {"StoredAgent", "AgentToken"},
+	"Attestor":           {"AncestryIsHubAttested"},
+	"FakeAttestor":       {"AncestryIsHubAttested"},
+}
+
+// c1SeamFieldNames are the AuthzService fields that carry the injected seams.
+// They may be written only inside newAuthzServiceWithSeams.
+var c1SeamFieldNames = map[string]bool{"cls": true, "att": true, "callers": true, "ids": true}
 
 func (inv *pkgTypeInventory) hasMethod(typeName, method string, visited map[string]bool) bool {
 	if inv.methods[typeName][method] {
 		return true
+	}
+	for _, m := range inv.ifaceMethods[typeName] {
+		if m == method {
+			return true
+		}
 	}
 	if visited[typeName] {
 		return false
 	}
 	visited[typeName] = true
 	for _, emb := range inv.embeds[typeName] {
+		if sel, ok := strings.CutPrefix(emb, "sel:"); ok {
+			for _, m := range c1SeamInterfaceMethods[sel] {
+				if m == method {
+					return true
+				}
+			}
+			continue
+		}
 		if inv.hasMethod(emb, method, visited) {
 			return true
 		}
@@ -373,6 +587,8 @@ func scanTreeForAuthzSeamsC1(root string) ([]string, map[string]int, int, error)
 			methods: make(map[string]map[string]bool),
 			embeds:  make(map[string][]string),
 			declAt:  make(map[string]string),
+
+			ifaceMethods: make(map[string][]string),
 		}
 		byPkg[dir] = inv
 		return inv
@@ -476,7 +692,20 @@ func scanTreeForAuthzSeamsC1(root string) ([]string, map[string]int, int, error)
 							continue
 						}
 						declIdents[ts.Name] = true
-						if _, isIface := ts.Type.(*ast.InterfaceType); isIface {
+						if it, isIface := ts.Type.(*ast.InterfaceType); isIface {
+							if it.Methods != nil {
+								for _, m := range it.Methods.List {
+									if len(m.Names) > 0 {
+										for _, n := range m.Names {
+											inv.ifaceMethods[ts.Name.Name] = append(inv.ifaceMethods[ts.Name.Name], n.Name)
+										}
+										continue
+									}
+									if emb := c1EmbeddedName(m.Type); emb != "" {
+										inv.embeds[ts.Name.Name] = append(inv.embeds[ts.Name.Name], emb)
+									}
+								}
+							}
 							continue
 						}
 						inv.declAt[ts.Name.Name] = displayPath
@@ -485,13 +714,19 @@ func scanTreeForAuthzSeamsC1(root string) ([]string, map[string]int, int, error)
 								if len(field.Names) != 0 {
 									continue
 								}
-								if emb := c1ExprTypeName(field.Type); emb != "" {
+								if emb := c1EmbeddedName(field.Type); emb != "" {
 									inv.embeds[ts.Name.Name] = append(inv.embeds[ts.Name.Name], emb)
 								}
 							}
 						}
 					}
 				}
+			}
+
+			idsAliases, authzVars := c1LocalAliases(decl)
+			if fd, ok := decl.(*ast.FuncDecl); ok && displayPath == "pkg/hub/deps_base.go" && fd.Recv == nil && fd.Name.Name == "hubSeams" {
+				observed["hubSeams@"+displayPath]++
+				violations = append(violations, c1CheckHubSeamsLiteral(fset, displayPath, fd)...)
 			}
 
 			seenSelIdents := make(map[*ast.Ident]bool)
@@ -511,17 +746,43 @@ func scanTreeForAuthzSeamsC1(root string) ([]string, map[string]int, int, error)
 			})
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch node := n.(type) {
+				case *ast.CompositeLit:
+					if c1ExprTypeName(node.Type) == "AuthzService" {
+						for _, elt := range node.Elts {
+							name := ""
+							if kv, ok := elt.(*ast.KeyValueExpr); ok {
+								if k, ok := kv.Key.(*ast.Ident); ok && c1SeamFieldNames[k.Name] {
+									name = k.Name
+								}
+							} else {
+								name = "(positional)"
+							}
+							if name != "" {
+								c1CheckSeamWrite(fset, displayPath, enclosing, node.Pos(), "AuthzService literal sets "+name, &violations, observed)
+							}
+						}
+					}
+				case *ast.AssignStmt:
+					for _, lhs := range node.Lhs {
+						sel, ok := lhs.(*ast.SelectorExpr)
+						if !ok || sel.Sel == nil || !c1SeamFieldNames[sel.Sel.Name] {
+							continue
+						}
+						if c1LooksLikeAuthzService(sel.X, authzVars) {
+							c1CheckSeamWrite(fset, displayPath, enclosing, sel.Pos(), "assignment to AuthzService seam field "+sel.Sel.Name, &violations, observed)
+						}
+					}
 				case *ast.SelectorExpr:
 					if node.Sel == nil {
 						return true
 					}
 					seenSelIdents[node.Sel] = true
-					checkC1Ref(fset, displayPath, enclosing, node.Sel, node, calledIdents[node.Sel], &violations, observed)
+					checkC1Ref(fset, displayPath, enclosing, node.Sel, node, calledIdents[node.Sel], idsAliases, &violations, observed)
 				case *ast.Ident:
 					if declIdents[node] || seenSelIdents[node] {
 						return true
 					}
-					checkC1Ref(fset, displayPath, enclosing, node, nil, calledIdents[node], &violations, observed)
+					checkC1Ref(fset, displayPath, enclosing, node, nil, calledIdents[node], idsAliases, &violations, observed)
 				}
 				return true
 			})
@@ -604,6 +865,7 @@ func checkC1Ref(
 	ident *ast.Ident,
 	sel *ast.SelectorExpr,
 	isCall bool,
+	idsAliases map[string]bool,
 	violations *[]string,
 	observed map[string]int,
 ) {
@@ -643,7 +905,7 @@ func checkC1Ref(
 	// (*.AgentToken(...)) and seam method expressions/values
 	// (AgentIdentities.AgentToken, baseDeps.AgentToken, *.ids.AgentToken).
 	if ident.Name == "StoredAgent" || ident.Name == "AgentToken" {
-		if !isCall && !isAgentIdentitiesSeamSelector(sel) {
+		if !isCall && !isAgentIdentitiesSeamSelector(sel, idsAliases) {
 			return
 		}
 	}
@@ -664,13 +926,13 @@ func checkC1Ref(
 	))
 }
 
-func isAgentIdentitiesSeamSelector(sel *ast.SelectorExpr) bool {
+func isAgentIdentitiesSeamSelector(sel *ast.SelectorExpr, idsAliases map[string]bool) bool {
 	if sel == nil {
 		return false
 	}
 	switch x := sel.X.(type) {
 	case *ast.Ident:
-		return x.Name == "AgentIdentities" || x.Name == "baseDeps" || x.Name == "ids"
+		return x.Name == "AgentIdentities" || x.Name == "baseDeps" || x.Name == "ids" || idsAliases[x.Name]
 	case *ast.SelectorExpr:
 		if x.Sel == nil {
 			return false
@@ -678,6 +940,23 @@ func isAgentIdentitiesSeamSelector(sel *ast.SelectorExpr) bool {
 		return x.Sel.Name == "AgentIdentities" || x.Sel.Name == "Identities" || x.Sel.Name == "ids"
 	default:
 		return false
+	}
+}
+
+// c1EmbeddedName names an embedded field or embedded interface element: the
+// bare type name for a same-package type, or "sel:<Name>" for a qualified
+// pkg.Name type.
+func c1EmbeddedName(expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.StarExpr:
+		return c1EmbeddedName(t.X)
+	case *ast.SelectorExpr:
+		if t.Sel != nil {
+			return "sel:" + t.Sel.Name
+		}
+		return ""
+	default:
+		return c1ExprTypeName(expr)
 	}
 }
 
@@ -735,4 +1014,217 @@ func c1FindRepoRoot(t *testing.T) string {
 		}
 		dir = parent
 	}
+}
+
+// c1SeamFieldWriteAllowed is the only (file, function) allowed to set the
+// AuthzService seam fields (sec-review-3 C1; design §3.6: seams are immutable
+// after construction).
+var c1SeamFieldWriteAllowed = seamCallerSite{file: "pkg/hub/authz.go", fn: "newAuthzServiceWithSeams"}
+
+func c1CheckSeamWrite(fset *token.FileSet, displayPath, enclosing string, pos token.Pos, what string, violations *[]string, observed map[string]int) {
+	if displayPath == c1SeamFieldWriteAllowed.file && enclosing == c1SeamFieldWriteAllowed.fn {
+		observed["seamWrite@"+displayPath+":"+enclosing]++
+		return
+	}
+	where := enclosing
+	if where == "" {
+		where = "package-level declaration"
+	}
+	*violations = append(*violations, fmt.Sprintf(
+		"%s:%d: C1(a) %s in %s (seam fields are set only by pkg/hub/authz.go:newAuthzServiceWithSeams)",
+		displayPath, fset.Position(pos).Line, what, where,
+	))
+}
+
+// c1LooksLikeAuthzService approximates "this expression is an *AuthzService"
+// without type information: a local known to hold one, or a selector whose
+// field name mentions authz (s.authz, s.authzSvc, ...). Seam field names such
+// as ids/callers are common on unrelated structs, so a bare name match would
+// be noisy.
+func c1LooksLikeAuthzService(x ast.Expr, authzVars map[string]bool) bool {
+	switch t := x.(type) {
+	case *ast.Ident:
+		return authzVars[t.Name]
+	case *ast.ParenExpr:
+		return c1LooksLikeAuthzService(t.X, authzVars)
+	case *ast.StarExpr:
+		return c1LooksLikeAuthzService(t.X, authzVars)
+	case *ast.SelectorExpr:
+		return t.Sel != nil && strings.Contains(strings.ToLower(t.Sel.Name), "authz")
+	case *ast.CallExpr:
+		return c1IsAuthzServiceSource(t, authzVars)
+	}
+	return false
+}
+
+func c1TypeIs(expr ast.Expr, names ...string) bool {
+	if expr == nil {
+		return false
+	}
+	var got string
+	switch t := expr.(type) {
+	case *ast.SelectorExpr:
+		if t.Sel != nil {
+			got = t.Sel.Name
+		}
+	default:
+		got = c1ExprTypeName(expr)
+	}
+	for _, n := range names {
+		if got == n {
+			return true
+		}
+	}
+	return false
+}
+
+func c1IsAuthzServiceSource(e ast.Expr, authzVars map[string]bool) bool {
+	switch t := e.(type) {
+	case *ast.UnaryExpr:
+		return c1IsAuthzServiceSource(t.X, authzVars)
+	case *ast.CompositeLit:
+		return c1ExprTypeName(t.Type) == "AuthzService"
+	case *ast.Ident:
+		return authzVars[t.Name]
+	case *ast.CallExpr:
+		name := ""
+		switch f := t.Fun.(type) {
+		case *ast.Ident:
+			name = f.Name
+		case *ast.SelectorExpr:
+			if f.Sel != nil {
+				name = f.Sel.Name
+			}
+		}
+		switch name {
+		case "NewAuthzService", "newAuthzServiceWith", "newAuthzServiceWithSeams", "authzFor":
+			return true
+		}
+	}
+	return false
+}
+
+// c1LocalAliases finds, per top-level declaration, the local names that hold a
+// hubdeps.AgentIdentities value (declared with that type, baseDeps, or assigned
+// from .ids / .Identities / baseDeps{}), so a method value taken through the
+// alias (m := a.ids; f := m.StoredAgent) is attributed to the seam. It also
+// finds the locals that hold an *AuthzService, for the seam-write check.
+func c1LocalAliases(decl ast.Decl) (idsAliases, authzVars map[string]bool) {
+	idsAliases = map[string]bool{}
+	authzVars = map[string]bool{}
+
+	isIDsSource := func(e ast.Expr) bool {
+		switch t := e.(type) {
+		case *ast.SelectorExpr:
+			return t.Sel != nil && (t.Sel.Name == "ids" || t.Sel.Name == "Identities")
+		case *ast.CompositeLit:
+			return c1TypeIs(t.Type, "baseDeps", "AgentIdentities")
+		case *ast.Ident:
+			return idsAliases[t.Name]
+		}
+		return false
+	}
+	addFields := func(fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		for _, f := range fl.List {
+			for _, n := range f.Names {
+				if c1TypeIs(f.Type, "AgentIdentities", "baseDeps") {
+					idsAliases[n.Name] = true
+				}
+				if c1TypeIs(f.Type, "AuthzService") {
+					authzVars[n.Name] = true
+				}
+			}
+		}
+	}
+	// Two passes so a chain of copies (m := a.ids; n := m) resolves.
+	for pass := 0; pass < 2; pass++ {
+		ast.Inspect(decl, func(n ast.Node) bool {
+			switch t := n.(type) {
+			case *ast.FuncDecl:
+				addFields(t.Recv)
+				addFields(t.Type.Params)
+			case *ast.FuncLit:
+				addFields(t.Type.Params)
+			case *ast.AssignStmt:
+				if len(t.Lhs) != len(t.Rhs) {
+					return true
+				}
+				for i, lhs := range t.Lhs {
+					id, ok := lhs.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					if isIDsSource(t.Rhs[i]) {
+						idsAliases[id.Name] = true
+					}
+					if c1IsAuthzServiceSource(t.Rhs[i], authzVars) {
+						authzVars[id.Name] = true
+					}
+				}
+			case *ast.ValueSpec:
+				for i, id := range t.Names {
+					if c1TypeIs(t.Type, "AgentIdentities", "baseDeps") {
+						idsAliases[id.Name] = true
+					}
+					if c1TypeIs(t.Type, "AuthzService") {
+						authzVars[id.Name] = true
+					}
+					if i < len(t.Values) {
+						if isIDsSource(t.Values[i]) {
+							idsAliases[id.Name] = true
+						}
+						if c1IsAuthzServiceSource(t.Values[i], authzVars) {
+							authzVars[id.Name] = true
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	return idsAliases, authzVars
+}
+
+// c1CheckHubSeamsLiteral pins the production injection point: hubSeams() must
+// return exactly one authzSeams literal whose four fields are each the
+// stateless baseDeps{} adapter, so no other implementer can be injected.
+func c1CheckHubSeamsLiteral(fset *token.FileSet, displayPath string, fd *ast.FuncDecl) []string {
+	var out []string
+	want := map[string]bool{"Classifier": true, "Attestor": true, "Callers": true, "Identities": true}
+	lits := 0
+	ast.Inspect(fd, func(n ast.Node) bool {
+		cl, ok := n.(*ast.CompositeLit)
+		if !ok || c1ExprTypeName(cl.Type) != "authzSeams" {
+			return true
+		}
+		lits++
+		got := map[string]bool{}
+		for _, elt := range cl.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				out = append(out, fmt.Sprintf("%s:%d: C1(b) hubSeams() literal must use keyed fields", displayPath, fset.Position(elt.Pos()).Line))
+				continue
+			}
+			key, _ := kv.Key.(*ast.Ident)
+			val, isLit := kv.Value.(*ast.CompositeLit)
+			if key == nil || !want[key.Name] || !isLit || c1ExprTypeName(val.Type) != "baseDeps" || len(val.Elts) != 0 {
+				out = append(out, fmt.Sprintf("%s:%d: C1(b) hubSeams() field must be exactly baseDeps{}", displayPath, fset.Position(kv.Pos()).Line))
+				continue
+			}
+			got[key.Name] = true
+		}
+		for k := range want {
+			if !got[k] {
+				out = append(out, fmt.Sprintf("%s:%d: C1(b) hubSeams() literal does not set %s to baseDeps{}", displayPath, fset.Position(cl.Pos()).Line, k))
+			}
+		}
+		return true
+	})
+	if lits != 1 {
+		out = append(out, fmt.Sprintf("%s: C1(b) hubSeams() must contain exactly one authzSeams literal, found %d", displayPath, lits))
+	}
+	return out
 }
