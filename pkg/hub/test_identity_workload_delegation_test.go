@@ -727,7 +727,7 @@ func TestWorkloadDelegation_ScopeIsACeilingOnly(t *testing.T) {
 	assert.False(t, IsUnscopedLocalPlatformAdmin(scoped))
 	assert.Equal(t, CredentialKindWorkloadDelegation, auth.credential.Kind)
 	assert.Equal(t, d.ID, auth.credential.ID)
-	assert.Equal(t, d.ID, auth.state.delegation.ID)
+	assert.Equal(t, d.ID, auth.state.Delegation().ID)
 }
 
 // --- AC X2-5 / advisor (b): route confinement, no user row, no resolver -----

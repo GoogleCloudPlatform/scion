@@ -473,13 +473,13 @@ func TestOfflineGrantorGate_HubAdminScope(t *testing.T) {
 	facts, refusal := oadGateAuthenticator(TestModeAdmin).offlineGrantorGate(ctx, st, oadGateDelegation(markerAt))
 	require.Nil(t, refusal)
 	assert.True(t, facts.AdminScope())
-	assert.Equal(t, TestModeAdmin, facts.level)
+	assert.Equal(t, string(TestModeAdmin), facts.Level())
 
 	// The member scope still passes at member level, and is not marked as
 	// the admin scope.
 	facts, refusal = oadGateAuthenticator(TestModeMember).offlineGrantorGate(ctx, st, dlGateDelegation(markerAt))
 	require.Nil(t, refusal)
-	assert.False(t, facts.adminScope)
+	assert.False(t, facts.AdminScope())
 
 	type gateCase struct {
 		a      func(*workloadIssuerAuthenticator)

@@ -195,6 +195,16 @@ func (c *ListFilterCollector) record(id string, outcome listItemOutcome) {
 	}
 }
 
+// Dropped reports the number of items dropped by admission so far.
+func (c *ListFilterCollector) Dropped() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dropped
+}
+
 // summary returns the aggregated record's list-filter block and whether
 // the record is due: the list arm ran and no record was written yet. It
 // marks the collector flushed.

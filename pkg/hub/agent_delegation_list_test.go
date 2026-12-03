@@ -705,7 +705,7 @@ func TestListFilterCollector_AdmissionRules(t *testing.T) {
 	allowed, err := s.delegatedListItemRead(ctx, id, []Resource{{Type: "agent", ID: "a1", ParentType: "project", ParentID: "p1"}})
 	require.NoError(t, err)
 	assert.Equal(t, []bool{false}, allowed)
-	assert.Equal(t, 1, c.dropped, "no list admission: the item drops")
+	assert.Equal(t, 1, c.Dropped(), "no list admission: the item drops")
 
 	require.NoError(t, c.setDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListExplicit, ProjectIDs: []string{"p1"}}))
 	assert.ErrorIs(t, c.setDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListAllProjects}), errDelegatedListAdmissionSet)

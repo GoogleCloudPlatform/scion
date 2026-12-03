@@ -224,7 +224,7 @@ type fixtureCleanupScope struct {
 // delegation state (fail closed).
 func (s *Server) cleanupScopeFor(ctx context.Context, caller UserIdentity) (fixtureCleanupScope, bool) {
 	if st := workloadDelegationCaller(ctx); st != nil {
-		return fixtureCleanupScope{name: fixtureCleanupScopeDelegation, issuerID: st.delegation.GrantorID, delegationID: st.delegation.ID}, true
+		return fixtureCleanupScope{name: fixtureCleanupScopeDelegation, issuerID: st.Delegation().GrantorID, delegationID: st.Delegation().ID}, true
 	}
 	if GetCredentialContextFromContext(ctx).Kind == CredentialKindWorkloadDelegation {
 		return fixtureCleanupScope{}, false

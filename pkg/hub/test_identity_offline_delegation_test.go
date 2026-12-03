@@ -462,8 +462,8 @@ func TestOfflineGrantorGate_Unit(t *testing.T) {
 
 	facts, refusal := dlGateAuthenticator(TestModeMember).offlineGrantorGate(ctx, st, dlGateDelegation(markerAt))
 	require.Nil(t, refusal)
-	assert.Equal(t, x2HubID, facts.hubID)
-	assert.Equal(t, TestModeMember, facts.level)
+	assert.Equal(t, x2HubID, facts.HubID())
+	assert.Equal(t, string(TestModeMember), facts.Level())
 
 	cases := map[string]struct {
 		a   func() *workloadIssuerAuthenticator
