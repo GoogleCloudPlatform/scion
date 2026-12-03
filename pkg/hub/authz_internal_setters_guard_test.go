@@ -124,6 +124,17 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 	},
 }
 
+// authzDelegatedLiteralAllowed pins every non-empty composite literal of the
+// moved delegated-request types to its constructor (audit L4). The types'
+// fields are unexported, so only code in the declaring package can write such
+// a literal; this keeps "any pkg/hub file" from forging populated delegated
+// state, and after A3-p4 leaves only the constructors. An empty literal
+// carries no data and is not pinned.
+var authzDelegatedLiteralAllowed = map[string]authzSetterCaller{
+	"DelegatedRequestState":  {file: "pkg/hub/authz_delegated_identity.go", fn: "NewDelegatedRequestState"},
+	"DelegatedAgentIdentity": {file: "pkg/hub/authz_delegated_identity.go", fn: "NewDelegatedAgentIdentity"},
+}
+
 // TestAuthzInternalSetters_PinnedToCallers enforces that security-sensitive
 // authz setters (WithUserSecretChain, setDevLocalAuthorityForCensus,
 // LaunchDeliveryCensus, withDryRunPreview, and dryRunPreviewContextKey) are
@@ -161,6 +172,15 @@ func TestAuthzInternalSetters_PinnedToCallers(t *testing.T) {
 					setter, caller.file, caller.fn,
 				))
 			}
+		}
+	}
+
+	for typeName, caller := range authzDelegatedLiteralAllowed {
+		if observed["literal:"+typeName+"@"+caller.file+":"+caller.fn] == 0 {
+			violations = append(violations, fmt.Sprintf(
+				"expected a %s composite literal in %s (%s), found 0 (update guard if the constructor moved or was renamed)",
+				typeName, caller.file, caller.fn,
+			))
 		}
 	}
 
@@ -430,6 +450,42 @@ func run() { _ = hub.NewDelegatedAgentIdentity(nil, nil) }
 				wantErr: true,
 			},
 			{
+				name: "delegated_state_literal_outside_constructor",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = &DelegatedRequestState{identity: x} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "delegated_identity_literal_outside_constructor",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = &DelegatedAgentIdentity{agentID: "x"} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "delegated_identity_literal_in_other_authz_function",
+				files: map[string]string{
+					"pkg/hub/authz_delegated_identity.go": `package hub
+func helper() { _ = DelegatedAgentIdentity{agentID: "x"} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "delegated_state_empty_literal_is_not_pinned",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func zero() { _ = &DelegatedRequestState{} }
+`,
+				},
+				wantErr: false,
+			},
+			{
 				name: "unauthorized_new_delegated_request_state",
 				files: map[string]string{
 					"pkg/hub/other_handler.go": `package hub
@@ -591,6 +647,22 @@ func scanFileForAuthzInternalSetters(filename, displayPath string) ([]string, ma
 
 		ast.Inspect(decl, func(n ast.Node) bool {
 			switch node := n.(type) {
+			case *ast.CompositeLit:
+				typeName := authzLiteralTypeName(node.Type)
+				if allowed, pinned := authzDelegatedLiteralAllowed[typeName]; pinned && len(node.Elts) > 0 {
+					if displayPath == allowed.file && enclosing == allowed.fn {
+						observed["literal:"+typeName+"@"+allowed.file+":"+allowed.fn]++
+					} else {
+						where := "package-level declaration"
+						if enclosing != "" {
+							where = enclosing
+						}
+						violations = append(violations, fmt.Sprintf(
+							"%s:%d: composite literal of %s in %s (only %s may build it)",
+							displayPath, fset.Position(node.Pos()).Line, typeName, where, allowed.fn,
+						))
+					}
+				}
 			case *ast.SelectorExpr:
 				if node.Sel == nil {
 					return true
@@ -607,6 +679,20 @@ func scanFileForAuthzInternalSetters(filename, displayPath string) ([]string, ma
 		})
 	}
 	return violations, observed, nil
+}
+
+// authzLiteralTypeName returns the type name of a composite literal type (T,
+// pkg.T, *T).
+func authzLiteralTypeName(e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		return x.Sel.Name
+	case *ast.StarExpr:
+		return authzLiteralTypeName(x.X)
+	}
+	return ""
 }
 
 func checkAuthzSetterRef(
