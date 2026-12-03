@@ -110,6 +110,23 @@ func applyUsageEventAfterCursor(q *ent.UsageEventQuery, after *store.UsageExport
 		// Include the redundant sargable lower bound received_at >= afterTS
 		// so PostgreSQL can seek directly into the (received_at, event_id)
 		// index instead of scanning from the oldest retained row.
+		if after.HubID != "" {
+			return q.Where(
+				usageevent.ReceivedAtGTE(afterTS),
+				usageevent.Or(
+					usageevent.ReceivedAtGT(afterTS),
+					usageevent.And(
+						usageevent.ReceivedAtEQ(afterTS),
+						usageevent.EventIDGT(after.EventID),
+					),
+					usageevent.And(
+						usageevent.ReceivedAtEQ(afterTS),
+						usageevent.EventIDEQ(after.EventID),
+						usageevent.HubIDGT(after.HubID),
+					),
+				),
+			)
+		}
 		return q.Where(
 			usageevent.ReceivedAtGTE(afterTS),
 			usageevent.Or(
@@ -146,7 +163,11 @@ func (s *UsageLedgerStore) TrimUsageEventsBeforeAge(ctx context.Context, after *
 		return nil, 0, nil
 	}
 	rows, err := base.
-		Order(usageevent.ByReceivedAt(entsql.OrderDesc()), usageevent.ByEventID(entsql.OrderDesc())).
+		Order(
+			usageevent.ByReceivedAt(entsql.OrderDesc()),
+			usageevent.ByEventID(entsql.OrderDesc()),
+			usageevent.ByHubID(entsql.OrderDesc()),
+		).
 		Limit(1).
 		All(ctx)
 	if err != nil {
@@ -158,6 +179,7 @@ func (s *UsageLedgerStore) TrimUsageEventsBeforeAge(ctx context.Context, after *
 	return &store.UsageExportCursor{
 		ReceivedAt: rows[0].ReceivedAt.UTC(),
 		EventID:    rows[0].EventID,
+		HubID:      rows[0].HubID,
 	}, int64(count), nil
 }
 
@@ -186,7 +208,11 @@ func (s *UsageLedgerStore) TrimUsageEventsExcessRows(ctx context.Context, after 
 	}
 	excess := count - maxBacklogRows
 	rows, err := base.
-		Order(usageevent.ByReceivedAt(entsql.OrderAsc()), usageevent.ByEventID(entsql.OrderAsc())).
+		Order(
+			usageevent.ByReceivedAt(entsql.OrderAsc()),
+			usageevent.ByEventID(entsql.OrderAsc()),
+			usageevent.ByHubID(entsql.OrderAsc()),
+		).
 		Offset(excess - 1).
 		Limit(1).
 		All(ctx)
@@ -199,5 +225,6 @@ func (s *UsageLedgerStore) TrimUsageEventsExcessRows(ctx context.Context, after 
 	return &store.UsageExportCursor{
 		ReceivedAt: rows[0].ReceivedAt.UTC(),
 		EventID:    rows[0].EventID,
+		HubID:      rows[0].HubID,
 	}, int64(excess), nil
 }

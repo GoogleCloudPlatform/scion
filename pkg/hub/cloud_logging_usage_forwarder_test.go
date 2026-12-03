@@ -671,3 +671,21 @@ func TestUsageRetention_MinCursorEmptyEventIDOrdersAfterRowsAtSameTimestamp(t *t
 	require.Len(t, rem, 1)
 	assert.Equal(t, "z", rem[0].EventID)
 }
+
+func TestUsageExportCursorBefore_HubIDTieBreaker(t *testing.T) {
+	ts := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
+	cHub1 := &store.UsageExportCursor{ReceivedAt: ts, EventID: "x", HubID: "hub-1"}
+	cHub2 := &store.UsageExportCursor{ReceivedAt: ts, EventID: "x", HubID: "hub-2"}
+	cLegacy := &store.UsageExportCursor{ReceivedAt: ts, EventID: "x"}
+	cTSOnly := &store.UsageExportCursor{ReceivedAt: ts}
+
+	// Strictly ordered: (T, x, hub-1) < (T, x, hub-2) < (T, x, "") < (T, "", "").
+	ordered := []*store.UsageExportCursor{cHub1, cHub2, cLegacy, cTSOnly}
+	for i := range ordered {
+		assert.False(t, usageExportCursorBefore(ordered[i], ordered[i]), "irreflexive at %d", i)
+		for j := i + 1; j < len(ordered); j++ {
+			assert.True(t, usageExportCursorBefore(ordered[i], ordered[j]), "expected %d < %d", i, j)
+			assert.False(t, usageExportCursorBefore(ordered[j], ordered[i]), "expected !(%d < %d)", j, i)
+		}
+	}
+}

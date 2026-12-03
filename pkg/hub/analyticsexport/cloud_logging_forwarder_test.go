@@ -826,3 +826,69 @@ func TestCloudLoggingUsageForwarder_BudgetExpiryDuringFetchIsNotAStoreFailure(t 
 	require.NoError(t, reader.Collect(context.Background(), &rm))
 	assert.Zero(t, sumCounterValue(rm, MetricCloudLoggingFailuresTotal, map[string]string{"reason": CLFailureReasonFetch}))
 }
+
+func TestCloudLoggingUsageForwarder_SameEventIDDifferentHub(t *testing.T) {
+	ctx := context.Background()
+	cs, projectID, agentID, runID := newTestForwarderStore(t)
+
+	ts := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Minute)
+	in := int64(100)
+	// Seed two rows from different hubs sharing (received_at, event_id).
+	for _, hubID := range []string{"hub-2", "hub-1"} {
+		_, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+			AgentID: agentID,
+			Events: []*store.UsageEvent{
+				{
+					HubID:         hubID,
+					EventID:       "evt-shared-clfwd",
+					RunID:         runID,
+					ProjectID:     projectID,
+					AgentID:       agentID,
+					Harness:       "claude",
+					Model:         "claude-sonnet-4-6",
+					ModelSource:   telemetrycontract.ModelSourceEvent,
+					UsageSource:   telemetrycontract.UsageSourceNative,
+					Status:        telemetrycontract.StatusSuccess,
+					Calls:         1,
+					Input:         &in,
+					TokenStatus:   telemetrycontract.TokenStatusReported,
+					EventTS:       ts.Add(-time.Second),
+					ReceivedAt:    ts,
+					ProducerEpoch: "ep-" + hubID,
+					ProducerSeq:   1,
+				},
+			},
+		})
+		require.NoError(t, err)
+	}
+
+	primeForwarderCursor(t, cs, time.Hour)
+	sink := &fakeCloudLoggingSink{}
+	fwd, err := NewCloudLoggingUsageForwarder("hub-1", cs, sink)
+	require.NoError(t, err)
+
+	// Force batch size 1 so the boundary falls between hub-1 and hub-2.
+	cfg := CloudLoggingForwarderConfig{
+		BatchSize:         1,
+		MaxBatchesPerTick: 1,
+		LagWindow:         time.Minute,
+	}
+
+	rep1 := fwd.RunTick(ctx, cfg)
+	require.NoError(t, rep1.Err)
+	assert.Equal(t, int64(1), rep1.Forwarded)
+	cur1, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur1)
+	assert.Equal(t, "evt-shared-clfwd", cur1.EventID)
+	assert.Equal(t, "hub-1", cur1.HubID)
+
+	rep2 := fwd.RunTick(ctx, cfg)
+	require.NoError(t, rep2.Err)
+	assert.Equal(t, int64(1), rep2.Forwarded)
+	cur2, err := fwd.UsageExportCursor(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cur2)
+	assert.Equal(t, "evt-shared-clfwd", cur2.EventID)
+	assert.Equal(t, "hub-2", cur2.HubID)
+}

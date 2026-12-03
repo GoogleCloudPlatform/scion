@@ -104,30 +104,16 @@ func (s *UsageLedgerStore) ListUsageEventsForExport(ctx context.Context, after *
 	if limit <= 0 {
 		return nil, fmt.Errorf("%w: limit must be positive, got %d", store.ErrInvalidInput, limit)
 	}
-	q := s.client.UsageEvent.Query().
-		Where(usageevent.ReceivedAtLTE(receivedBefore.UTC()))
-	if after != nil {
-		afterTS := after.ReceivedAt.UTC()
-		if after.EventID != "" {
-			// Include the redundant sargable lower bound received_at >= afterTS
-			// so PostgreSQL can seek directly into the (received_at, event_id)
-			// index instead of scanning from the oldest retained row.
-			q = q.Where(
-				usageevent.ReceivedAtGTE(afterTS),
-				usageevent.Or(
-					usageevent.ReceivedAtGT(afterTS),
-					usageevent.And(
-						usageevent.ReceivedAtEQ(afterTS),
-						usageevent.EventIDGT(after.EventID),
-					),
-				),
-			)
-		} else {
-			q = q.Where(usageevent.ReceivedAtGT(afterTS))
-		}
-	}
+	q := applyUsageEventAfterCursor(
+		s.client.UsageEvent.Query().Where(usageevent.ReceivedAtLTE(receivedBefore.UTC())),
+		after,
+	)
 	rows, err := q.
-		Order(usageevent.ByReceivedAt(entsql.OrderAsc()), usageevent.ByEventID(entsql.OrderAsc())).
+		Order(
+			usageevent.ByReceivedAt(entsql.OrderAsc()),
+			usageevent.ByEventID(entsql.OrderAsc()),
+			usageevent.ByHubID(entsql.OrderAsc()),
+		).
 		Limit(limit).
 		All(ctx)
 	if err != nil {
@@ -142,29 +128,13 @@ func (s *UsageLedgerStore) ListUsageEventsForExport(ctx context.Context, after *
 
 // OldestUnexportedUsageEventReceivedAt implements store.UsageAnalyticsExportStore.OldestUnexportedUsageEventReceivedAt.
 func (s *UsageLedgerStore) OldestUnexportedUsageEventReceivedAt(ctx context.Context, after *store.UsageExportCursor) (*time.Time, error) {
-	q := s.client.UsageEvent.Query()
-	if after != nil {
-		afterTS := after.ReceivedAt.UTC()
-		if after.EventID != "" {
-			// Include the redundant sargable lower bound received_at >= afterTS
-			// so PostgreSQL can seek directly into the (received_at, event_id)
-			// index instead of scanning from the oldest retained row.
-			q = q.Where(
-				usageevent.ReceivedAtGTE(afterTS),
-				usageevent.Or(
-					usageevent.ReceivedAtGT(afterTS),
-					usageevent.And(
-						usageevent.ReceivedAtEQ(afterTS),
-						usageevent.EventIDGT(after.EventID),
-					),
-				),
-			)
-		} else {
-			q = q.Where(usageevent.ReceivedAtGT(afterTS))
-		}
-	}
+	q := applyUsageEventAfterCursor(s.client.UsageEvent.Query(), after)
 	rows, err := q.
-		Order(usageevent.ByReceivedAt(entsql.OrderAsc()), usageevent.ByEventID(entsql.OrderAsc())).
+		Order(
+			usageevent.ByReceivedAt(entsql.OrderAsc()),
+			usageevent.ByEventID(entsql.OrderAsc()),
+			usageevent.ByHubID(entsql.OrderAsc()),
+		).
 		Limit(1).
 		All(ctx)
 	if err != nil {

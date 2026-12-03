@@ -179,6 +179,10 @@ func (s *Server) reconcileUsageLedgerMode(ctx context.Context, async bool) {
 
 	rt := &s.usageLedger
 	rt.mu.Lock()
+	if rt.stopped {
+		rt.mu.Unlock()
+		return
+	}
 	if !s.experimentEnabled(experiments.TokenomicsUsageLedger) {
 		if rt.enabled {
 			rt.gen++
@@ -295,7 +299,7 @@ func (s *Server) prepareBackfillLocked(ctx context.Context, uls usageLedgerHookS
 		}
 
 		switch {
-		case !rt.enabled:
+		case rt.stopped || !rt.enabled:
 			// Experiment was disabled or Hub is shutting down; stop cleanly.
 		case rt.gen != myGen:
 			// An OFF -> ON transition happened while this run was unwinding.
@@ -319,7 +323,7 @@ func (s *Server) prepareBackfillLocked(ctx context.Context, uls usageLedgerHookS
 			retryGen := rt.gen
 			rt.retryTimer = time.AfterFunc(delay, func() {
 				rt.mu.Lock()
-				stillRelevant := rt.enabled && rt.gen == retryGen && !rt.backfillSucceeded
+				stillRelevant := !rt.stopped && rt.enabled && rt.gen == retryGen && !rt.backfillSucceeded
 				rt.mu.Unlock()
 				if stillRelevant {
 					s.reconcileUsageLedgerAsync(context.Background())
@@ -375,7 +379,7 @@ func (s *Server) prepareLegacyCatchupLocked(ctx context.Context, uls usageLedger
 		}
 
 		switch {
-		case !rt.enabled:
+		case rt.stopped || !rt.enabled:
 			// Experiment disabled or Hub shutting down.
 		case rt.gen != myGen:
 			// An OFF -> ON transition occurred while unwinding; start a fresh
@@ -395,7 +399,7 @@ func (s *Server) prepareLegacyCatchupLocked(ctx context.Context, uls usageLedger
 			rt.legacyTimer = time.AfterFunc(periodicDelay, func() {
 				rt.mu.Lock()
 				var triggered func()
-				if rt.enabled && rt.gen == periodicGen && !rt.legacyRunning {
+				if !rt.stopped && rt.enabled && rt.gen == periodicGen && !rt.legacyRunning {
 					triggered = s.prepareLegacyCatchupLocked(context.Background(), uls)
 				}
 				rt.mu.Unlock()
@@ -412,7 +416,7 @@ func (s *Server) prepareLegacyCatchupLocked(ctx context.Context, uls usageLedger
 			rt.legacyTimer = time.AfterFunc(delay, func() {
 				rt.mu.Lock()
 				var triggered func()
-				if rt.enabled && rt.gen == retryGen && !rt.legacyRunning {
+				if !rt.stopped && rt.enabled && rt.gen == retryGen && !rt.legacyRunning {
 					triggered = s.prepareLegacyCatchupLocked(context.Background(), uls)
 				}
 				rt.mu.Unlock()

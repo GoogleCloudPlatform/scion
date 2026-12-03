@@ -145,6 +145,22 @@ func (s *UsageLedgerStore) SweepUsageEventsBatch(ctx context.Context, cutoff tim
 		args  []any
 	)
 	switch {
+	case exportCursor != nil && exportCursor.EventID != "" && exportCursor.HubID != "":
+		cursorTS := exportCursor.ReceivedAt.UTC()
+		query = `
+DELETE FROM usage_events
+WHERE id IN (
+	SELECT id FROM usage_events
+	WHERE event_ts < ?
+	  AND (
+		received_at < ?
+		OR (received_at = ? AND event_id < ?)
+		OR (received_at = ? AND event_id = ? AND hub_id <= ?)
+	  )
+	ORDER BY event_ts ASC
+	LIMIT ?
+)`
+		args = []any{cutoffUTC, cursorTS, cursorTS, exportCursor.EventID, cursorTS, exportCursor.EventID, exportCursor.HubID, batchSize}
 	case exportCursor != nil && exportCursor.EventID != "":
 		cursorTS := exportCursor.ReceivedAt.UTC()
 		query = `

@@ -268,14 +268,27 @@ func usageExportCursorBefore(a, b *store.UsageExportCursor) bool {
 	// Ordering it first would let min-of-cursors pick it over a real cursor
 	// (T, "x") and delete rows after "x" that another exporter has not shipped.
 	switch {
-	case a.EventID == b.EventID:
+	case a.EventID == "" && b.EventID == "":
 		return false
 	case a.EventID == "":
 		return false
 	case b.EventID == "":
 		return true
+	case a.EventID != b.EventID:
+		return a.EventID < b.EventID
 	}
-	return a.EventID < b.EventID
+	// Same ReceivedAt and same non-empty EventID: compare HubID. An empty HubID
+	// (legacy persisted cursor) means all hubs at (ReceivedAt, EventID), so it
+	// sorts AFTER every concrete HubID.
+	switch {
+	case a.HubID == b.HubID:
+		return false
+	case a.HubID == "":
+		return false
+	case b.HubID == "":
+		return true
+	}
+	return a.HubID < b.HubID
 }
 
 func (sw *UsageRetentionSweeper) registerDefaultTargets(st store.UsageRetentionStore) {
