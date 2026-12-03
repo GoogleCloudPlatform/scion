@@ -146,6 +146,44 @@ describe('coalescedRefresh', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
+  it('does not re-arm the quiet timer when cancel() is called synchronously inside fn', () => {
+    const r = coalescedRefresh(
+      () => {
+        r.cancel();
+      },
+      { waitMs: 500, maxWaitMs: 2000, leading: true }
+    );
+
+    r.schedule();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Trailing (onQuiet) path.
+    const trailing = coalescedRefresh(
+      () => {
+        trailing.cancel();
+      },
+      { waitMs: 500, maxWaitMs: 2000, leading: false }
+    );
+    trailing.schedule();
+    vi.advanceTimersByTime(500);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Max-wait (onMaxWait) path while quietTimer is still armed.
+    const maxWait = coalescedRefresh(
+      () => {
+        maxWait.cancel();
+      },
+      { waitMs: 500, maxWaitMs: 1000, leading: false }
+    );
+    maxWait.schedule();
+    vi.advanceTimersByTime(400);
+    maxWait.schedule();
+    vi.advanceTimersByTime(400);
+    maxWait.schedule();
+    vi.advanceTimersByTime(200);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('flush runs a queued call at once', () => {
     const fn = vi.fn();
     const r = coalescedRefresh(fn, { waitMs: 500, maxWaitMs: 2000, leading: false });

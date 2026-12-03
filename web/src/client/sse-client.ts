@@ -346,9 +346,7 @@ export class SSEClient extends EventTarget {
       }
       if (reason === 'session_mode') {
         if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-          this.pendingSessionModeReload = false;
-          es.close();
-          this.eventSource = null;
+          this.disconnect();
           this.reloadPage();
           return;
         }
@@ -510,6 +508,8 @@ export class SSEClient extends EventTarget {
       return;
     }
 
+    // Restart the backoff from the shortest delay.
+    this.reconnectAttempts = 0;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -614,8 +614,6 @@ export class SSEClient extends EventTarget {
         this.connectionOpen = false;
         this.dispatchEvent(new CustomEvent('disconnected'));
       }
-      // Restart the backoff from the shortest delay.
-      this.reconnectAttempts = 0;
       this.reconnectNow();
     }
   }
@@ -704,8 +702,7 @@ export class SSEClient extends EventTarget {
       if (document.visibilityState === 'visible') {
         this.clearHiddenClose();
         if (this.pendingSessionModeReload) {
-          this.pendingSessionModeReload = false;
-          this.closeEventSource();
+          this.disconnect();
           this.reloadPage();
           return;
         }
@@ -722,8 +719,7 @@ export class SSEClient extends EventTarget {
     this.onPageShow = (event: PageTransitionEvent): void => {
       if (event.persisted) {
         if (this.pendingSessionModeReload) {
-          this.pendingSessionModeReload = false;
-          this.closeEventSource();
+          this.disconnect();
           this.reloadPage();
           return;
         }

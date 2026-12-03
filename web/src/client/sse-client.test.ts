@@ -194,6 +194,41 @@ describe('SSEClient visibility handling', () => {
     client.disconnect();
   });
 
+  it('preserves reconnect backoff when the tab becomes visible while a handshake is connecting', async () => {
+    const client = connectAndOpen();
+    try {
+      latest().simulateDrop();
+
+      // First retry after 1s full-jitter delay, then fail 4 handshakes (2s, 4s, 8s, 16s)
+      // so the 6th EventSource is CONNECTING with attempt count 5 (next backoff: 30s).
+      vi.advanceTimersByTime(1_000);
+      for (const ms of [2_000, 4_000, 8_000, 16_000]) {
+        await failHandshake();
+        vi.advanceTimersByTime(ms);
+      }
+      const attemptsBefore = client.reconnectAttemptCount;
+      const countBefore = FakeEventSource.instances.length;
+      expect(attemptsBefore).toBe(5);
+      expect(latest().readyState).toBe(FakeEventSource.CONNECTING);
+
+      setVisibility('hidden');
+      setVisibility('visible');
+
+      // In-flight handshake stays in place and backoff counter is not zeroed.
+      expect(FakeEventSource.instances).toHaveLength(countBefore);
+      expect(client.reconnectAttemptCount).toBe(attemptsBefore);
+
+      // When the in-flight handshake fails, the next retry uses the preserved 30s backoff.
+      await failHandshake();
+      vi.advanceTimersByTime(29_999);
+      expect(FakeEventSource.instances).toHaveLength(countBefore);
+      vi.advanceTimersByTime(1);
+      expect(FakeEventSource.instances).toHaveLength(countBefore + 1);
+    } finally {
+      client.disconnect();
+    }
+  });
+
   it('does not reconnect while the connection is open', () => {
     const client = connectAndOpen();
     setVisibility('visible');
@@ -433,6 +468,83 @@ describe('SSEClient connection events', () => {
     setVisibility('visible');
     expect(reloadPage).toHaveBeenCalledTimes(1);
     client.disconnect();
+  });
+
+  it('clears staleness and reconnect timers on session_mode reload', () => {
+    // Visible tab with an active stale-check interval.
+    const reloadVisible = vi.fn();
+    const visibleClient = new SSEClient('/events', {
+      reloadPage: reloadVisible,
+      hiddenCloseEnabled: (): boolean => false,
+    });
+    try {
+      visibleClient.connect(['agent.>']);
+      latest().simulateOpen();
+      latest().dispatchEvent(new MessageEvent('heartbeat', { data: String(Date.now()) }));
+      expect(vi.getTimerCount()).toBe(1);
+
+      latest().dispatchEvent(
+        new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
+      );
+      expect(reloadVisible).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      visibleClient.disconnect();
+    }
+
+    // Deferred hidden -> visible reload before the reconnect timer fires.
+    FakeEventSource.instances = [];
+    const reloadHidden = vi.fn();
+    const hiddenClient = new SSEClient('/events', {
+      reloadPage: reloadHidden,
+      hiddenCloseEnabled: (): boolean => false,
+    });
+    try {
+      hiddenClient.connect(['agent.>']);
+      latest().simulateOpen();
+      setVisibility('hidden');
+      latest().dispatchEvent(
+        new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
+      );
+      expect(reloadHidden).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(500);
+      setVisibility('visible');
+      expect(reloadHidden).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      vi.advanceTimersByTime(5_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+    } finally {
+      hiddenClient.disconnect();
+    }
+
+    // Deferred bfcache pageshow reload before the reconnect timer fires.
+    FakeEventSource.instances = [];
+    const reloadBfcache = vi.fn();
+    const bfcacheClient = new SSEClient('/events', {
+      reloadPage: reloadBfcache,
+      hiddenCloseEnabled: (): boolean => false,
+    });
+    try {
+      bfcacheClient.connect(['agent.>']);
+      latest().simulateOpen();
+      setVisibility('hidden');
+      latest().dispatchEvent(
+        new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
+      );
+      expect(reloadBfcache).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(500);
+      window.dispatchEvent(pageShow(true));
+      expect(reloadBfcache).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      vi.advanceTimersByTime(5_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+    } finally {
+      bfcacheClient.disconnect();
+    }
   });
 
   it('never reloads on a plain reconnect (empty or {} data) even after becoming visible', () => {
