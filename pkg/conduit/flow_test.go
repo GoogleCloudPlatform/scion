@@ -504,3 +504,56 @@ func TestRecvBufferLimitBoundsSessionMemory(t *testing.T) {
 		t.Fatalf("buffered %d beyond RecvBufferLimit+SessionWindow %d", peak, bound)
 	}
 }
+
+// TestReadAccountsConsumedBeforeStreamWindow verifies that (*stream).Read
+// decrements receive buffering (and session flow-control buffering) before
+// queuing a StreamWindow update to the peer. Otherwise a preemption between
+// sending StreamWindow and calling consumed allows the peer's next window of
+// data to arrive and double-count in RecvBufferedBytes / PeakRecvBufferedBytes.
+func TestReadAccountsConsumedBeforeStreamWindow(t *testing.T) {
+	accepted := make(chan Stream, 4)
+	p := newPair(t, Config{}, Config{StreamHandler: acceptAll(accepted)})
+
+	st, err := p.dialer.OpenStream(context.Background(), tcpOpen())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := recvStream(t, accepted)
+
+	if _, err := st.Write(make([]byte, DefaultStreamWindow)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "stream window buffered", func() bool {
+		return p.relay.Stats().RecvBufferedBytes == DefaultStreamWindow
+	})
+
+	var sawWindow atomic.Bool
+	var bufferedAtWindow atomic.Int64
+	var recvBufFCAtWindow atomic.Int64
+	hook := func(f *conduitv1.Frame) {
+		w := f.GetStreamWindow()
+		if w == nil || w.GetStreamId() != target.ID() {
+			return
+		}
+		bufferedAtWindow.Store(p.relay.Stats().RecvBufferedBytes)
+		p.relay.fcMu.Lock()
+		recvBufFCAtWindow.Store(p.relay.recvBufFC)
+		p.relay.fcMu.Unlock()
+		sawWindow.Store(true)
+	}
+	p.relay.onSendInternal.Store(&hook)
+
+	got, err := io.ReadFull(target, make([]byte, DefaultStreamWindow))
+	if err != nil || got != DefaultStreamWindow {
+		t.Fatalf("read %d, %v", got, err)
+	}
+	if !sawWindow.Load() {
+		t.Fatal("expected StreamWindow update after reading full stream window")
+	}
+	if b := bufferedAtWindow.Load(); b != 0 {
+		t.Fatalf("RecvBufferedBytes=%d when StreamWindow was queued; want 0", b)
+	}
+	if fc := recvBufFCAtWindow.Load(); fc != 0 {
+		t.Fatalf("recvBufFC=%d when StreamWindow was queued; want 0", fc)
+	}
+}
