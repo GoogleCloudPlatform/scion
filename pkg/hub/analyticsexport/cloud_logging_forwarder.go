@@ -690,11 +690,6 @@ const (
 	rowTransientFail        // transient or blocked sink failure
 )
 
-type clSinkFailure struct {
-	class  string
-	reason string
-}
-
 type clRowResult struct {
 	state       int
 	payload     []byte
@@ -705,7 +700,6 @@ type clRowResult struct {
 	logBytes    int
 	err         error
 	skipFromErr bool // the skip came from a sink error (already counted as a failure)
-	sinkFails   []clSinkFailure
 }
 
 func emitRetryBackoff(base time.Duration, retryIndex int) time.Duration {
@@ -803,12 +797,12 @@ func (f *CloudLoggingUsageForwarder) forwardBatch(ctx context.Context, events []
 	}
 	wg.Wait()
 
-	// Record every non-permanent sink failure that happened (including
-	// transient failures that subsequently recovered on retry), then walk the
+	// Record every row that ended in a transient or blocked failure (rows that
+	// recovered on in-tick retry are not counted as failed), then walk the
 	// contiguous committed prefix.
 	for i := range results {
-		for _, sf := range results[i].sinkFails {
-			f.metrics.RecordFailure(ctx, sf.class, sf.reason)
+		if results[i].state == rowTransientFail {
+			f.metrics.RecordFailure(ctx, results[i].failClass, results[i].failReason)
 		}
 	}
 	for i, ev := range events {
@@ -887,6 +881,8 @@ func (f *CloudLoggingUsageForwarder) emitRowWithRetry(
 		if emitErr == nil {
 			res.state = rowForwarded
 			res.err = nil
+			res.failClass = ""
+			res.failReason = ""
 			return
 		}
 		if ctx.Err() != nil {
@@ -912,10 +908,9 @@ func (f *CloudLoggingUsageForwarder) emitRowWithRetry(
 			return
 		}
 
-		res.sinkFails = append(res.sinkFails, clSinkFailure{class: class.String(), reason: reason})
 		res.state = rowTransientFail
 
-		if class == telemetryemit.ClassBlocked {
+		if class == telemetryemit.ClassBlocked || reason == telemetryemit.ReasonCircuitOpen {
 			stopBatch()
 			return
 		}
