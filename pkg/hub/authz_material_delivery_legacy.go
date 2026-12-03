@@ -96,6 +96,30 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+// MaterialPurpose identifies why material selection is running. Runtime
+// material reads use only the runtime-read purpose; launch-delivery purposes
+// follow below.
+type MaterialPurpose string
+
+// Launch-delivery purposes (material_delivery.go). Each is authorized under
+// the internal delivery credential (hubDeliveryIdentity), never under an
+// agent token.
+const (
+	// PurposeDispatch is the material assembled for an agent start
+	// (buildStartEnv at the start mint site).
+	PurposeDispatch MaterialPurpose = "dispatch"
+	// PurposeRestart is the material assembled for an agent restart
+	// (buildStartEnv at the restart mint site).
+	PurposeRestart MaterialPurpose = "restart"
+	// PurposeAvailabilityProbe asks whether a key would be delivered,
+	// without ever reading a value (the hub-side auth credential probe).
+	PurposeAvailabilityProbe MaterialPurpose = "availability_probe"
+	// PurposeProvisionCredential is the project-scope secrets the broker
+	// uses as GitHub credentials to fetch the agent's gh:// skills
+	// (resolveProvisionCredentials); never placed in the container.
+	PurposeProvisionCredential MaterialPurpose = "provision_credential"
+)
+
 // Fallback cohorts (see the file comment).
 const (
 	legacyDeliveryCohortNoEdge          = "legacy_no_edge"

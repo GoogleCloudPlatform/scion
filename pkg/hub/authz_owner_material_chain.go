@@ -417,12 +417,17 @@ type OTelOwnerMaterialChainMetrics struct {
 	total metric.Int64Counter
 }
 
+// ReasonChainUnrecorded: a user-scope read by an agent whose delegation
+// chain has no recorded provenance (it cannot be fully evaluated).
+// Re-delegating the agent records the chain.
+const ReasonChainUnrecorded = "chain_unrecorded"
+
 // NewOTelOwnerMaterialChainMetrics creates the counter.
 func NewOTelOwnerMaterialChainMetrics(mp metric.MeterProvider) (*OTelOwnerMaterialChainMetrics, error) {
 	if mp == nil {
 		return nil, errors.New("otel owner material chain metrics: nil MeterProvider")
 	}
-	c, err := mp.Meter(instrumentationScope).Int64Counter("scion.hub.user_material.owner_chain",
+	c, err := mp.Meter(authzInstrumentationScope).Int64Counter("scion.hub.user_material.owner_chain",
 		metric.WithUnit("{evaluation}"),
 		metric.WithDescription("start-time evaluations of an owner's unshared user-scope row that withheld it, per site"))
 	if err != nil {

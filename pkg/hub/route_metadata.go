@@ -53,6 +53,41 @@ const (
 	AgentStandingExempt AgentStandingPolicy = "exempt"
 )
 
+// Route bearer target values (RouteMetadata.BearerTarget).
+const (
+	// routeBearerTargetNone keeps the route guard target {Type, ID: "hub"}.
+	routeBearerTargetNone = ""
+	// routeBearerTargetHubInstance makes the route guard check the
+	// instance-level hub target hubScopedResource(Resource, "hub").
+	routeBearerTargetHubInstance = "hub_instance"
+	// routeBearerTargetHubCollection makes the route guard check a
+	// collection-level request at the hub scope, with
+	// hubCollectionEvidence(Permission).
+	routeBearerTargetHubCollection = "hub_collection"
+)
+
+// routeGuardTarget returns the target and evidence the hub-admin route
+// guard checks for a route that declares a Permission. A route opts in to a
+// hub-level target through BearerTarget; without it the guard checks
+// {Type: Resource, ID: "hub"}, which resolves to the hub scope only for the
+// "hub" resource type. An unknown BearerTarget value returns ok=false, and
+// the guard refuses the request as misconfigured.
+func routeGuardTarget(meta RouteMetadata) (Resource, TargetScopeEvidence, bool) {
+	switch meta.BearerTarget {
+	case routeBearerTargetNone:
+		return Resource{Type: meta.Resource, ID: "hub"}, TargetScopeEvidence{}, true
+	case routeBearerTargetHubInstance:
+		r := hubScopedResource(meta.Resource, "hub")
+		r.ScopeKind = globalCatalogScopeKind(meta.Resource)
+		return r, TargetScopeEvidence{}, true
+	case routeBearerTargetHubCollection:
+		r := Resource{Type: meta.Resource, ScopeKind: globalCatalogScopeKind(meta.Resource)}
+		return r, hubCollectionEvidence(meta.Permission), true
+	default:
+		return Resource{}, TargetScopeEvidence{}, false
+	}
+}
+
 // RouteMetadata describes the authorization requirements for a single route.
 type RouteMetadata struct {
 	// Pattern is the HTTP method+path registered on the mux (e.g., "GET /api/v1/agents").

@@ -21,34 +21,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// MaterialPurpose identifies why material selection is running. Runtime
-// material reads use only the runtime-read purpose; later changes add
-// launch-delivery purposes.
-type MaterialPurpose string
-
 // PurposeRuntimeRead is the only purpose runtime material reads exercise: an
 // agent asking for a value by key at runtime (the bulk fetch endpoint, the
 // by-key get endpoint, and the agent secret list).
 const PurposeRuntimeRead MaterialPurpose = "runtime_read"
-
-// Launch-delivery purposes (material_delivery.go). Each is authorized under
-// the internal delivery credential (hubDeliveryIdentity), never under an
-// agent token.
-const (
-	// PurposeDispatch is the material assembled for an agent start
-	// (buildStartEnv at the start mint site).
-	PurposeDispatch MaterialPurpose = "dispatch"
-	// PurposeRestart is the material assembled for an agent restart
-	// (buildStartEnv at the restart mint site).
-	PurposeRestart MaterialPurpose = "restart"
-	// PurposeAvailabilityProbe asks whether a key would be delivered,
-	// without ever reading a value (the hub-side auth credential probe).
-	PurposeAvailabilityProbe MaterialPurpose = "availability_probe"
-	// PurposeProvisionCredential is the project-scope secrets the broker
-	// uses as GitHub credentials to fetch the agent's gh:// skills
-	// (resolveProvisionCredentials); never placed in the container.
-	PurposeProvisionCredential MaterialPurpose = "provision_credential"
-)
 
 // MaterialKind identifies the kind of material a candidate represents.
 // Declared here because later changes add further kinds; runtime material
@@ -157,10 +133,6 @@ const (
 	ReasonCapabilityRequired   = "capability_required"
 	ReasonIdentityNotLocal     = "identity_not_local"
 	ReasonInvalidScope         = "invalid_scope"
-	// ReasonChainUnrecorded: a user-scope read by an agent whose delegation
-	// chain has no recorded provenance (it cannot be fully evaluated).
-	// Re-delegating the agent records the chain.
-	ReasonChainUnrecorded = "chain_unrecorded"
 	// ReasonGitHubTokenInstallationOnly: the requesting agent (descendants
 	// inherit the preference at create time) has GitHubTokenPreference ==
 	// "installation", so user/project GITHUB_TOKEN and GH_* alias secrets are

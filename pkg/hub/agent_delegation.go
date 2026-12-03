@@ -29,7 +29,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -48,9 +47,8 @@ const (
 	// bits from crypto/rand.
 	delegatedCredentialRandomBytes = 32
 
-	// agentDelegationCreatePermission and agentDelegationExchangePermission
-	// are the permissions of the issuance and exchange operations.
-	agentDelegationCreatePermission   = "agent.delegation.create"
+	// agentDelegationExchangePermission is the permission of the exchange
+	// operation. agentDelegationCreatePermission lives in authz_pure_helpers.go.
 	agentDelegationExchangePermission = "agent.delegation.exchange"
 
 	// Grant and credential lifetimes (decided by ptone, 2026-09-30).
@@ -121,14 +119,6 @@ func (s *Server) agentDelegationPolicyNarrowing() (opsettings.AgentDelegationPol
 		return opsettings.AgentDelegationPolicySettings{}, nil
 	}
 	return ops.AgentDelegationPolicy()
-}
-
-// agentDelegableUnder reports whether permissionID may be delegated under a
-// grant of boundary kind kind: it is in the code-owned policy
-// (permissions.AgentDelegableRegistry) and the hub setting does not remove
-// it. The setting can only remove (.design/agent-delegation.md §10, §13).
-func agentDelegableUnder(narrowing opsettings.AgentDelegationPolicySettings, permissionID string, kind permissions.BoundaryKind) bool {
-	return permissions.AgentDelegable(permissionID, kind) && !narrowing.Removes(string(kind), permissionID)
 }
 
 // agentDelegationAudience is this hub's delegated-credential audience:

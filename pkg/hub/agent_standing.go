@@ -36,11 +36,6 @@ import (
 // asks agentStanding before it acts; any absent value or failed lookup
 // refuses.
 
-// errAgentNotInStanding is the policy refusal returned by agentStanding. The
-// specific reason is carried by *standingDenial for audit and logs only;
-// callers map every refusal to the same response for their audience.
-var errAgentNotInStanding = errors.New("agent is not in good standing")
-
 // Standing reason codes. They appear in logs and audit records only, never
 // in a response body.
 const (

@@ -56,12 +56,17 @@ type OTelUATIntrinsicMetrics struct {
 	total metric.Int64Counter
 }
 
+// authzInstrumentationScope preserves the exact OTel instrumentation scope
+// literal ("github.com/GoogleCloudPlatform/scion/pkg/hub") after authz moves
+// to pkg/hub/internal/authz (design §4.1 item 2, C6).
+const authzInstrumentationScope = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+
 // NewOTelUATIntrinsicMetrics creates the counter.
 func NewOTelUATIntrinsicMetrics(mp metric.MeterProvider) (*OTelUATIntrinsicMetrics, error) {
 	if mp == nil {
 		return nil, fmt.Errorf("otel uat intrinsic metrics: nil MeterProvider")
 	}
-	c, err := mp.Meter(instrumentationScope).Int64Counter(MetricUATIntrinsic,
+	c, err := mp.Meter(authzInstrumentationScope).Int64Counter(MetricUATIntrinsic,
 		metric.WithUnit("{use}"),
 		metric.WithDescription("Decisions that allowed an agent-only permission only through the intrinsic set "+
 			"of a delegation hop recorded from a user access token, by permission and path."))

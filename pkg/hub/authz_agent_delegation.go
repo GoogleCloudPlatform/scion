@@ -199,7 +199,7 @@ func (a *AuthzService) delegatedChainCode(ctx context.Context, st *DelegatedRequ
 	// A test identity never holds delegation: this path does not run the
 	// JWT row block that applies a test identity's expiry and feature
 	// switch, so it refuses test identities outright.
-	if !st.issuer.IsHumanKind() || isReservedTestIdentityEmail(st.issuer.Email) {
+	if !st.issuer.IsHumanKind() || store.IsReservedTestIdentityEmail(st.issuer.Email) {
 		return agentDelegationCodeIssuerTestIdentity
 	}
 	// 5. The actor agent: standing, not suspended, same project and
@@ -215,7 +215,7 @@ func (a *AuthzService) delegatedChainCode(ctx context.Context, st *DelegatedRequ
 		return agentDelegationCodeLookupError
 	}
 	if isAgentPhaseSuspended(agent) || agent.ProjectID != g.AgentProjectID ||
-		agent.Generation != g.AgentGeneration || reincarnationInFlight(agent) {
+		agent.Generation != g.AgentGeneration || store.ReincarnationInFlight(agent.ReincarnationState) {
 		return agentDelegationCodeGrantAgentChanged
 	}
 	// 5a. The issuer still controls the agent (stored row only).

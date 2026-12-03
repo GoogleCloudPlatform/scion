@@ -339,17 +339,6 @@ type PermissionCompareResult struct {
 	Both []string `json:"both"`
 }
 
-// isKnownPermission returns true if the given ID matches a canonical
-// permission in the permissions registry.
-func isKnownPermission(id string) bool {
-	for _, p := range permissions.Registry {
-		if p.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // canonicalizeExplainPermission resolves a canonical permission ID from
 // the (resourceType, action) pair supplied by an explain API caller.
 //

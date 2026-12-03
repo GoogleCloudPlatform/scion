@@ -159,7 +159,7 @@ func NewOTelLegacyAdoptedFallbackMetrics(mp metric.MeterProvider) (*OTelLegacyAd
 	if mp == nil {
 		return nil, fmt.Errorf("otel legacy adopted fallback metrics: nil MeterProvider")
 	}
-	c, err := mp.Meter(instrumentationScope).Int64Counter("scion.hub.user_secret.legacy_adopted_fallback",
+	c, err := mp.Meter(authzInstrumentationScope).Int64Counter("scion.hub.user_secret.legacy_adopted_fallback",
 		metric.WithUnit("{use}"))
 	if err != nil {
 		return nil, fmt.Errorf("creating user_secret.legacy_adopted_fallback counter: %w", err)

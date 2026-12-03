@@ -16,7 +16,9 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"math/rand"
+	"sort"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -147,4 +149,102 @@ func buildDecisionAuditRecordWith(ctx context.Context, callers hubdeps.Callers, 
 	}
 
 	return record
+}
+
+// CredentialDecorationFromContext returns the descriptive credential
+// decoration recorded on the request's CredentialContext, if any. It always
+// returns a deep copy (see clone) so callers cannot mutate shared state.
+func CredentialDecorationFromContext(ctx context.Context) (CredentialDecoration, bool) {
+	cc := GetCredentialContextFromContext(ctx)
+	if cc.Decoration == nil {
+		return CredentialDecoration{}, false
+	}
+	return cc.Decoration.Clone(), true
+}
+
+// maxAuditLabelsBytes is the plan's bound on the serialized credential_labels
+// JSON column on both mutation_audit_records and decision_audit_records.
+const maxAuditLabelsBytes = 1024
+
+// auditLabelsTruncatedMarker is the fixed key added whenever any source
+// label was dropped because of the entry-count cap, the byte cap, or a
+// post-sanitization key collision. Because it starts with "_", it is never
+// accepted as a user-supplied label key by validateUATLabels, so it cannot
+// collide with a valid label.
+const auditLabelsTruncatedMarker = "_truncated"
+
+// boundedLabelsJSON serializes credential decoration labels into a
+// deterministic, bounded JSON object for audit storage (E.2). Every key and
+// value is sanitized defensively even when labels came from a validated UAT
+// row, so a malformed or unvalidated row can never leak control characters
+// or unbounded text into an audit column.
+//
+// The result is capped at uatMaxLabelCount entries (sorted by key, so the
+// selection is deterministic) and at maxAuditLabelsBytes total — JSON
+// escaping (e.g. a literal `<` becomes the six-byte escape sequence
+// `\u003c`) can widen sanitized content past the per-field
+// caps' sum, so the byte cap is a real path, not a defensive no-op. If
+// entries are dropped by either cap, auditLabelsTruncatedMarker is set,
+// so the output is always valid, bounded, unambiguously-marked JSON.
+func boundedLabelsJSON(labels map[string]string) string {
+	if len(labels) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	countTruncated := len(keys) > uatMaxLabelCount
+	if countTruncated {
+		keys = keys[:uatMaxLabelCount]
+	}
+
+	build := func(keys []string, truncated bool) (string, bool) {
+		out := make(map[string]string, len(keys)+1)
+		for _, k := range keys {
+			renderKey := k
+			if !isValidLabelKeyShape(k) {
+				renderKey = sanitizeForLog(k, uatMaxLabelKeyBytes)
+			}
+			// A source key must never be able to render as the marker key:
+			// that would let issuer-supplied content spoof a truncation
+			// state that did not occur.
+			if renderKey == auditLabelsTruncatedMarker {
+				renderKey = renderKey + "_key"
+			}
+			// Two distinct source keys can sanitize or get renamed to the
+			// same renderKey (for example two differently-invalid keys that
+			// both sanitize to the same replacement string, or a legacy key
+			// literally named "_truncated" colliding with another key
+			// already renamed to "_truncated_key"). Overwriting silently
+			// would lose one entry with no sign it happened, so a collision
+			// is treated as a dropped entry instead.
+			if _, exists := out[renderKey]; exists {
+				truncated = true
+				continue
+			}
+			out[renderKey] = sanitizeForLog(labels[k], uatMaxLabelValueBytes)
+		}
+		if truncated {
+			out[auditLabelsTruncatedMarker] = "true"
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return "", false
+		}
+		return string(b), len(b) <= maxAuditLabelsBytes
+	}
+
+	if out, ok := build(keys, countTruncated); ok {
+		return out
+	}
+	for len(keys) > 0 {
+		keys = keys[:len(keys)-1]
+		if out, ok := build(keys, true); ok {
+			return out
+		}
+	}
+	out, _ := build(nil, true)
+	return out
 }
