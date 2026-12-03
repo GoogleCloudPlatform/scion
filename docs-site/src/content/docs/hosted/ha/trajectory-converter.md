@@ -80,9 +80,9 @@ If a quiet agent later commits additional segments, the run's `inventory_seq` (c
 
 ## Attribution Digests Ordering
 
-`template_digest` and `harness_config_digest` on `run_attribution` are filled once from the Runtime Broker's effective-configuration echo (on the synchronous dispatch answer or the async launch report). Each trajectory segment manifest stamps the `run_attribution` digests present when `segments:commit` runs, and L1 conversion stamps `usage_records` and ATIF metadata from the earliest manifest for the run.
+`template_digest` and `harness_config_digest` on `run_attribution` are filled once from the Runtime Broker's effective-configuration echo (on the synchronous dispatch answer or the async launch report). Each trajectory segment manifest stamps the `run_attribution` digests present when `segments:commit` runs.
 
-If a container commits its first trajectory segment before the Runtime Broker echo lands (for example, on a slow async launch report or a resent report recovering a lost echo), early segment manifests and the resulting `usage_records` may carry `null` for `template_digest` and `harness_config_digest` even though `run_attribution` is filled later. Later manifests committed after the echo lands will also be reported as attribution conflicts during conversion until L1 late-fill handling is added.
+If a container commits its first trajectory segment before the Runtime Broker echo lands (for example, on a slow async launch report or a resent report recovering a lost echo), early segment manifests carry `null` for `template_digest` and `harness_config_digest`. During L1 conversion, `nil -> set` transitions on these fill-once digest fields across v2+ manifests are treated as a late fill: L1 stamps the first non-nil digest value (in `committed_at` order) onto `usage_records` and ATIF metadata with no `attribution_conflict`, while disagreeing non-nil values or `set -> nil` regressions still count as conflicts. If every segment for a run commits before the echo lands, `usage_records` and ATIF metadata carry `null` digests.
 
 ## Manual Reconvert and Backfill
 

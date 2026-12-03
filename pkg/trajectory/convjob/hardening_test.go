@@ -867,6 +867,144 @@ func TestConvertJob_HarnessVersionFromFirstNonEmptyInSnapshotOrder(t *testing.T)
 	}
 }
 
+// TestConvertJob_LateFillDigestsBeforeAndAfterEcho verifies that when a run's
+// first segment commits before the broker's effective-config echo lands (nil
+// template_digest and harness_config_digest) and a later segment commits after
+// the echo lands (both digests set), L1 conversion adopts the first non-nil
+// digests onto usage_records and ATIF metadata with zero attribution conflicts.
+func TestConvertJob_LateFillDigestsBeforeAndAfterEcho(t *testing.T) {
+	const (
+		hubID     = "hub-digest-echo"
+		tplDigest = "sha256:tpl-after-echo"
+		hcDigest  = "sha256:hc-after-echo"
+	)
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	recStore := &recordingStorage{Storage: loc}
+	tCommit := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	relPath := ".claude/projects/-workspace/s1.jsonl"
+	seg1Raw := []byte(`{"kind":"user","text":"hi"}` + "\n")
+	seg2Raw := []byte(`{"kind":"assistant","req_id":"r1","msg_id":"m1","ts":"2026-11-26T09:59:00Z","input":10,"output":5,"cache_read":0,"text":"ok"}` + "\n")
+
+	// Segment 1 (earliest, before broker echo): v2 manifest without digests.
+	obj1 := writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a1", runID: "run-echo",
+		harness: "claude", relPath: relPath, generation: 0, byteStart: 0,
+		raw: seg1Raw, committedAt: tCommit, v2: true, omitManif: true,
+	})
+	sum1Raw := sha256.Sum256(seg1Raw)
+	man1, _ := json.Marshal(map[string]any{
+		"schema_version": "2", "hub_id": hubID, "project_id": "p1", "agent_id": "a1", "run_id": "run-echo",
+		"harness": "claude", "harness_config": "claude-default", "template": "dev",
+		"native_relative_path": relPath, "generation": 0,
+		"byte_start": 0, "byte_end": int64(len(seg1Raw)), "raw_sha256": hex.EncodeToString(sum1Raw[:]),
+		"object_path": obj1, "committed_at": tCommit.Format(time.RFC3339Nano),
+	})
+	zero := int64(0)
+	man1Path := telemetrycontract.TrajectoryRawManifestPath(obj1)
+	if _, err := loc.Upload(context.Background(), man1Path, bytes.NewReader(man1), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
+		t.Fatalf("upload man1: %v", err)
+	}
+	chtimesLocalObject(t, loc, man1Path, tCommit)
+
+	// Segment 2 (later, after broker echo): v2 manifest with both digests populated.
+	obj2 := writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "p1", agentID: "a1", runID: "run-echo",
+		harness: "claude", relPath: relPath, generation: 0, byteStart: int64(len(seg1Raw)),
+		raw: seg2Raw, committedAt: tCommit.Add(time.Minute), v2: true, omitManif: true,
+	})
+	sum2Raw := sha256.Sum256(seg2Raw)
+	man2, _ := json.Marshal(map[string]any{
+		"schema_version": "2", "hub_id": hubID, "project_id": "p1", "agent_id": "a1", "run_id": "run-echo",
+		"harness": "claude", "harness_config": "claude-default", "harness_config_digest": hcDigest,
+		"template": "dev", "template_digest": tplDigest,
+		"native_relative_path": relPath, "generation": 0,
+		"byte_start": int64(len(seg1Raw)), "byte_end": int64(len(seg1Raw) + len(seg2Raw)), "raw_sha256": hex.EncodeToString(sum2Raw[:]),
+		"object_path": obj2, "committed_at": tCommit.Add(time.Minute).Format(time.RFC3339Nano),
+	})
+	man2Path := telemetrycontract.TrajectoryRawManifestPath(obj2)
+	if _, err := loc.Upload(context.Background(), man2Path, bytes.NewReader(man2), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
+		t.Fatalf("upload man2: %v", err)
+	}
+	chtimesLocalObject(t, loc, man2Path, tCommit.Add(time.Minute))
+
+	sum, err := Run(context.Background(), Options{
+		Storage:          recStore,
+		HubID:            hubID,
+		BaseURI:          "file://" + rootDir,
+		Settle:           time.Hour,
+		SettleSet:        true,
+		Now:              func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:         &fakeClaudeExecutor{},
+		ConverterCommand: func(h, pv string) ([]string, error) { return []string{"/fake"}, nil },
+	})
+	if err != nil || sum.ConvertedRuns != 1 {
+		t.Fatalf("Run failed: sum=%+v err=%v", sum, err)
+	}
+	if sum.Runs[0].AttributionConflicts != 0 {
+		t.Fatalf("AttributionConflicts = %d, want 0", sum.Runs[0].AttributionConflicts)
+	}
+
+	var usagePath, atifPath, markerPath string
+	for _, p := range recStore.order() {
+		switch {
+		case strings.Contains(p, "/analytics/v1/usage_records/"):
+			usagePath = p
+		case strings.HasSuffix(p, ".atif.json.gz"):
+			atifPath = p
+		case strings.HasSuffix(p, "/sessions.pclaude-1.s2.json"):
+			markerPath = p
+		}
+	}
+	if usagePath == "" || atifPath == "" || markerPath == "" {
+		t.Fatalf("missing expected outputs: usage=%q atif=%q marker=%q", usagePath, atifPath, markerPath)
+	}
+
+	var marker l1.SessionIndex
+	if err := json.Unmarshal(readAllObject(t, loc, markerPath), &marker); err != nil {
+		t.Fatalf("unmarshal marker: %v", err)
+	}
+	if marker.AttributionConflicts != 0 || marker.AttributionIncomplete {
+		t.Fatalf("marker conflicts=%d incomplete=%v, want 0/false", marker.AttributionConflicts, marker.AttributionIncomplete)
+	}
+
+	usageRaw := gunzipBytes(t, readAllObject(t, loc, usagePath))
+	usageLines := bytes.Split(bytes.TrimSpace(usageRaw), []byte("\n"))
+	if len(usageLines) != 1 {
+		t.Fatalf("expected 1 usage_record row, got %d", len(usageLines))
+	}
+	var uRow map[string]any
+	if err := json.Unmarshal(usageLines[0], &uRow); err != nil {
+		t.Fatalf("unmarshal usage_record: %v", err)
+	}
+	if uRow["template_digest"] != tplDigest {
+		t.Errorf("usage_record template_digest = %v, want %q", uRow["template_digest"], tplDigest)
+	}
+	if uRow["harness_config_digest"] != hcDigest {
+		t.Errorf("usage_record harness_config_digest = %v, want %q", uRow["harness_config_digest"], hcDigest)
+	}
+
+	var atifDoc struct {
+		Agent struct {
+			Extra struct {
+				Scion map[string]any `json:"scion"`
+			} `json:"extra"`
+		} `json:"agent"`
+	}
+	if err := json.Unmarshal(gunzipBytes(t, readAllObject(t, loc, atifPath)), &atifDoc); err != nil {
+		t.Fatalf("unmarshal ATIF: %v", err)
+	}
+	if atifDoc.Agent.Extra.Scion["template_digest"] != tplDigest {
+		t.Errorf("ATIF template_digest = %v, want %q", atifDoc.Agent.Extra.Scion["template_digest"], tplDigest)
+	}
+	if atifDoc.Agent.Extra.Scion["harness_config_digest"] != hcDigest {
+		t.Errorf("ATIF harness_config_digest = %v, want %q", atifDoc.Agent.Extra.Scion["harness_config_digest"], hcDigest)
+	}
+}
+
 type funcExecutor struct {
 	fn func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error)
 }
