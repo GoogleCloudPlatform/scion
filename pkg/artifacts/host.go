@@ -346,7 +346,8 @@ type ReviewRequestNotifier interface {
 
 	// RequestClosed best-effort acknowledges the reviewer's unacknowledged
 	// ARTIFACT_REVIEW_REQUESTED notifications for artifactID when a request
-	// is closed (withdrawn, expired, or fulfilled).
+	// is closed (withdrawn, expired, fulfilled, or when the artifact is
+	// deleted or swept on expiry).
 	RequestClosed(ctx context.Context, artifactID, reviewerUserID string)
 }
 

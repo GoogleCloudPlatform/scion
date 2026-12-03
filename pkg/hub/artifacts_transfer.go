@@ -96,7 +96,7 @@ func (h *artifactHost) ControlsAgent(ctx context.Context, agentID string) bool {
 //  1. live row (exists, DeletedAt.IsZero())
 //  2. same project (agent.ProjectID == homeScope)
 //  3. caller controls agent (issuerControlsAgent)
-//  4. good standing (agentStanding == nil) and no reincarnation in flight
+//  4. good standing (agentStanding == nil), not being deleted, and no reincarnation in flight
 //  5. non-empty DelegatingUser(agent.ID) (becomes new sponsor_ref)
 func (h *artifactHost) eligibleTransferTarget(ctx context.Context, userID, homeScope string, agent *store.Agent) (sponsor string, ok bool, reason string, err error) {
 	if agent == nil || !agent.DeletedAt.IsZero() {
@@ -108,7 +108,7 @@ func (h *artifactHost) eligibleTransferTarget(ctx context.Context, userID, homeS
 	if !issuerControlsAgent(agent, userID) {
 		return "", false, artifacts.TargetReasonNotControlled, nil
 	}
-	if reincarnationInFlight(agent) {
+	if agent.DeletionState != store.DeletionStateNone || reincarnationInFlight(agent) {
 		return "", false, artifacts.TargetReasonStanding, nil
 	}
 	if stErr := h.server.agentStanding(ctx, agent.ID); stErr != nil {

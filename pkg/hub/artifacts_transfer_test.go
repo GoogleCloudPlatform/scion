@@ -364,3 +364,78 @@ func TestArtifactTransferNoticeHygiene(t *testing.T) {
 	assert.NotContains(t, fallbackMsg, "private-delegator@example.com")
 	assert.NotContains(t, fallbackMsg, emptyNameUser.ID)
 }
+
+// TestArtifactTransfer_ExcludesDeletingAgent verifies that an agent whose
+// DeletionState is non-empty (e.g. DeletionStateDeleting while broker/workspace
+// teardown runs and DeletedAt is still zero) is excluded from GET
+// /transfer-targets and rejected by POST /transfer with 403 target_ineligible.
+func TestArtifactTransfer_ExcludesDeletingAgent(t *testing.T) {
+	f := newReviewGrantFixture(t)
+	st, blobs := enableArtifactsForTest(t, f.srv)
+	ctx := context.Background()
+
+	setArtifactsTransferExperiment(t, f.srv, true)
+
+	deletingID := tid("tr-deleting-target")
+	createDCAgent(t, f.s, deletingID, f.home, f.delegator, AgentRoleFull)
+	deletingAgent, err := f.s.GetAgent(ctx, deletingID)
+	require.NoError(t, err)
+	deletingAgent.Phase = string(state.PhaseRunning)
+	require.NoError(t, f.s.UpdateAgent(ctx, deletingAgent))
+	require.NoError(t, f.s.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType:       store.DelegationPrincipalUser,
+		DelegatorID:         f.delegator,
+		DelegateType:        store.DelegationPrincipalAgent,
+		DelegateID:          deletingID,
+		ScopeType:           store.RoleScopeProject,
+		ScopeID:             f.home,
+		Role:                string(AgentRoleFull),
+		Active:              true,
+		AuthorityProvenance: recordedProv(store.DelegationPrincipalUser, f.delegator, store.SourceCredentialSession),
+		EffectCeiling:       store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+	}))
+
+	deletingState := store.DeletionStateDeleting
+	n, err := f.s.UpdateAgentDeletion(ctx, deletingID,
+		store.DeletionPredicate{States: []string{store.DeletionStateNone}},
+		store.DeletionFields{State: &deletingState})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	artID := reviewGrantArtifact(t, f, st, blobs)
+	_, err = st.SetAgentSponsor(ctx, f.agent.ID, f.delegator)
+	require.NoError(t, err)
+
+	delegStoreUser, err := f.s.GetUser(ctx, f.delegator)
+	require.NoError(t, err)
+	cliJWT, _, _, err := f.srv.userTokenService.GenerateTokenPair(
+		delegStoreUser.ID, delegStoreUser.Email, delegStoreUser.DisplayName, delegStoreUser.Role, ClientTypeCLI)
+	require.NoError(t, err)
+
+	// 1. GET /transfer-targets omits the deleting agent.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+artID+"/transfer-targets", nil)
+	getReq.Header.Set("Authorization", "Bearer "+cliJWT)
+	getRec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(getRec, getReq)
+	require.Equal(t, http.StatusOK, getRec.Code, "GET transfer-targets: %s", getRec.Body.String())
+
+	var targetsResp artifacts.TransferTargetsResponse
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &targetsResp))
+	for _, c := range targetsResp.Agents {
+		assert.NotEqual(t, deletingID, c.ID, "deleting agent must not be listed in transfer targets")
+	}
+
+	// 2. POST /transfer refuses the deleting agent with 403 target_ineligible.
+	body := fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, deletingID, f.agent.ID)
+	postReq := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+artID+"/transfer", bytes.NewReader([]byte(body)))
+	postReq.Header.Set("Authorization", "Bearer "+cliJWT)
+	postReq.Header.Set("Content-Type", "application/json")
+	postRec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(postRec, postReq)
+	require.Equal(t, http.StatusForbidden, postRec.Code, "POST transfer: %s", postRec.Body.String())
+	assert.Contains(t, postRec.Body.String(), "target_ineligible")
+
+	art, err := st.GetArtifact(ctx, artID)
+	require.NoError(t, err)
+	assert.Equal(t, f.agent.ID, art.OwnerRef, "artifact owner must remain unchanged")
+}

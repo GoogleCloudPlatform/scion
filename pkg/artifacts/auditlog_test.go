@@ -569,7 +569,7 @@ func TestMaintenanceLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.take(t)
-	n, err := SweepExpired(ctx, f.store, time.Now(), 10, l)
+	n, err := SweepExpired(ctx, f.store, nil, time.Now(), 10, l)
 	if err != nil || n != 1 {
 		t.Fatalf("SweepExpired = %d, %v", n, err)
 	}
@@ -582,7 +582,7 @@ func TestMaintenanceLog(t *testing.T) {
 		logKeyPrincipalID: AuthorityRetention, logKeyAuthority: AuthorityRetention,
 	})
 	checkEntry(t, "retention pass", entries[1], "INFO", map[string]any{logKeyAction: logActionRetentionPass, logKeyCount: 1.0})
-	if n, _ := SweepExpired(ctx, f.store, time.Now(), 10, l); n != 0 {
+	if n, _ := SweepExpired(ctx, f.store, nil, time.Now(), 10, l); n != 0 {
 		t.Fatalf("second sweep = %d", n)
 	}
 	if entries, raw := c.take(t); len(entries) != 0 {
@@ -860,8 +860,8 @@ func TestDecisionLogGrantRemovalReadOnlyWhenWritten(t *testing.T) {
 // partway would.
 type sweepFailStore struct{ Store }
 
-func (sweepFailStore) SweepExpired(context.Context, time.Time, int) ([]ArtifactRef, error) {
-	return []ArtifactRef{{ID: "a-swept", ScopeRef: "project-1"}}, errStoreDown
+func (sweepFailStore) SweepExpired(context.Context, time.Time, int) ([]SweptArtifact, error) {
+	return []SweptArtifact{{ArtifactRef: ArtifactRef{ID: "a-swept", ScopeRef: "project-1"}}}, errStoreDown
 }
 
 // TestMaintenanceLogSweepFailure: a sweep that fails partway logs what it
@@ -870,7 +870,7 @@ func TestMaintenanceLogSweepFailure(t *testing.T) {
 	f := newFixture(t, false)
 	c := &logCapture{}
 	l := slog.New(slog.NewJSONHandler(c, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	n, err := SweepExpired(context.Background(), sweepFailStore{f.store}, time.Now(), 10, l)
+	n, err := SweepExpired(context.Background(), sweepFailStore{f.store}, nil, time.Now(), 10, l)
 	if n != 1 || err == nil {
 		t.Fatalf("SweepExpired = %d, %v; want 1 and the error", n, err)
 	}
@@ -903,7 +903,7 @@ func TestDecisionLogVersionsThroughGrants(t *testing.T) {
 // sweepFailFirstStore fails before deleting anything.
 type sweepFailFirstStore struct{ Store }
 
-func (sweepFailFirstStore) SweepExpired(context.Context, time.Time, int) ([]ArtifactRef, error) {
+func (sweepFailFirstStore) SweepExpired(context.Context, time.Time, int) ([]SweptArtifact, error) {
 	return nil, errStoreDown
 }
 
@@ -913,7 +913,7 @@ func TestMaintenanceLogSweepFailsFirst(t *testing.T) {
 	f := newFixture(t, false)
 	c := &logCapture{}
 	l := slog.New(slog.NewJSONHandler(c, nil))
-	if n, err := SweepExpired(context.Background(), sweepFailFirstStore{f.store}, time.Now(), 10, l); n != 0 || err == nil {
+	if n, err := SweepExpired(context.Background(), sweepFailFirstStore{f.store}, nil, time.Now(), 10, l); n != 0 || err == nil {
 		t.Fatalf("SweepExpired = %d, %v; want 0 and the error", n, err)
 	}
 	entries, _ := c.take(t)

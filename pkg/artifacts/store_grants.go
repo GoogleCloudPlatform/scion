@@ -508,40 +508,41 @@ func (s *sqlStore) moveArtifact(ctx context.Context, tx *sql.Tx, artifactID stri
 }
 
 // SweepExpired implements Store.
-func (s *sqlStore) SweepExpired(ctx context.Context, now time.Time, limit int) ([]ArtifactRef, error) {
+func (s *sqlStore) SweepExpired(ctx context.Context, now time.Time, limit int) ([]SweptArtifact, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
 	at := s.timeArg(now)
-	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT id, scope_ref FROM artifact
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT id, scope_ref, owner_kind, owner_ref FROM artifact
 		WHERE deleted_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?
 		ORDER BY expires_at LIMIT `+strconv.Itoa(limit)), at)
 	if err != nil {
 		return nil, fmt.Errorf("artifacts: find expired: %w", err)
 	}
-	var found []ArtifactRef
+	var found []SweptArtifact
 	for rows.Next() {
-		var ref ArtifactRef
-		if err := rows.Scan(&ref.ID, &ref.ScopeRef); err != nil {
+		var item SweptArtifact
+		if err := rows.Scan(&item.ID, &item.ScopeRef, &item.OwnerKind, &item.OwnerRef); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("artifacts: scan expired: %w", err)
 		}
-		found = append(found, ref)
+		found = append(found, item)
 	}
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("artifacts: find expired: %w", err)
 	}
-	var swept []ArtifactRef
-	for _, ref := range found {
-		_, err := s.DeleteArtifact(ctx, ref.ID, DeleteOptions{Actor: &retentionActor, ExpiredAt: &now, Now: now})
+	var swept []SweptArtifact
+	for _, item := range found {
+		delRes, err := s.DeleteArtifact(ctx, item.ID, DeleteOptions{Actor: &retentionActor, ExpiredAt: &now, Now: now})
 		switch {
 		case errors.Is(err, ErrNotFound):
 			// Deleted meanwhile, or its expiry moved since it was found.
 		case err != nil:
 			return swept, err
 		default:
-			swept = append(swept, ref)
+			item.DeleteResult = delRes
+			swept = append(swept, item)
 		}
 	}
 	return swept, nil
