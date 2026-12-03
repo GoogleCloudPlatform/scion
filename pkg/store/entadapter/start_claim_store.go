@@ -448,6 +448,9 @@ func (s *AgentStore) ConvertUnconfirmedToStop(ctx context.Context, agentID, clai
 	}
 	var claim store.StartClaim
 	err := s.withLockedAgent(ctx, agentID, func(ctx context.Context, c *ent.Client, row *ent.Agent, now time.Time) (bool, error) {
+		if row.DeletedAt != nil || store.DeletionHoldsRow(row.DeletionState, row.DeletionLeaseAt, time.Now()) {
+			return false, store.ErrDeleteInProgress
+		}
 		if !holdsClaim(row, claimID) || launchActive(row) ||
 			row.StartClaimState != string(store.StartClaimUnconfirmed) ||
 			(row.IdleSuspendClaimUntil != nil && now.Before(*row.IdleSuspendClaimUntil)) {

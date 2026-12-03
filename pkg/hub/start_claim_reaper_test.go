@@ -400,3 +400,65 @@ func TestStartClaimReaper_StopHoldsAStopClaim(t *testing.T) {
 	got := getAgent(t, f.s, a.ID)
 	assert.Equal(t, store.StartClaimStop, got.StartClaimKind)
 }
+
+// An unconfirmed StartClaimStop must NOT be released as "agent reported running"
+// while the container is still running; it stays held until a fresh complete
+// inventory shows the container gone (ptone/scion#10723 D1).
+func TestStartClaimReaper_UnconfirmedStopClaimNotReleasedWhileRunning(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, ctx context.Context, f *reconcileFixture, a *store.Agent) store.StartClaim
+	}{
+		{
+			name: "from ClaimAgentStop",
+			setup: func(t *testing.T, ctx context.Context, f *reconcileFixture, a *store.Agent) store.StartClaim {
+				at, err := f.s.SetRunIntent(ctx, a.ID, store.RunIntentStopped)
+				require.NoError(t, err)
+				c, err := f.s.ClaimAgentStop(ctx, a.ID, "hub-x", at, time.Minute)
+				require.NoError(t, err)
+				held, err := f.s.MarkStartUnconfirmed(ctx, a.ID, c.ID, "hub-x", time.Hour)
+				require.NoError(t, err)
+				require.True(t, held)
+				return c
+			},
+		},
+		{
+			name: "from ConvertUnconfirmedToStop",
+			setup: func(t *testing.T, ctx context.Context, f *reconcileFixture, a *store.Agent) store.StartClaim {
+				orig := unconfirmedClaim(t, f, a, store.StartClaimUser, time.Hour)
+				stop, err := f.s.ConvertUnconfirmedToStop(ctx, a.ID, orig.ID, "reaper", time.Minute)
+				require.NoError(t, err)
+				held, err := f.s.MarkStartUnconfirmed(ctx, a.ID, stop.ID, "reaper", time.Hour)
+				require.NoError(t, err)
+				require.True(t, held)
+				return stop
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, a := newClaimFixture(t)
+			noObservationLag(t)
+			ctx := context.Background()
+
+			stopClaim := tc.setup(t, ctx, f, a)
+
+			// Agent reports running after the stop claim became unconfirmed,
+			// and a fresh complete inventory still lists its container running.
+			require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running", Heartbeat: true}))
+			f.heartbeat(completeInventory(), a.Slug)
+			f.srv.reapStartClaims(ctx)
+
+			got := getAgent(t, f.s, a.ID)
+			assert.Equal(t, stopClaim.ID, got.StartClaimID, "unconfirmed stop claim must stay held while container is running")
+			assert.Equal(t, store.StartClaimStop, got.StartClaimKind)
+			assert.Equal(t, store.StartClaimUnconfirmed, got.StartClaimState)
+
+			// Once a fresh complete inventory shows the container gone, the stop claim is released.
+			f.heartbeat(completeInventory())
+			f.srv.reapStartClaims(ctx)
+			assert.Empty(t, getAgent(t, f.s, a.ID).StartClaimID, "unconfirmed stop claim is released once container is gone")
+		})
+	}
+}

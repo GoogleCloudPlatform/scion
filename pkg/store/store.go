@@ -1439,7 +1439,9 @@ type AgentStore interface {
 	// live stop-kind claim owned by owner, with a lease of ttl, when the agent
 	// has no active launch. It is taken before the hub stops a container an
 	// unconfirmed start left running, so no start can claim the agent while
-	// that stop is applied. ErrClaimPredicate when the claim changed.
+	// that stop is applied. Returns ErrDeleteInProgress when the row is
+	// soft-deleted or delete-held (DeletionHoldsRow), and ErrClaimPredicate
+	// when the claim changed.
 	ConvertUnconfirmedToStop(ctx context.Context, agentID, claimID, owner string, ttl time.Duration) (StartClaim, error)
 
 	// ReleaseUnconfirmedStart clears claimID when it is unconfirmed and the
