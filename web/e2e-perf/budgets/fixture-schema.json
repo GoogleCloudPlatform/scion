@@ -73,6 +73,7 @@
         "experiments.lifecycle.idle_suspend:boolean",
         "experiments.lifecycle.never_suspend:boolean",
         "experiments.scm.multi_provider:boolean",
+        "experiments.tokenomics.pricing:boolean",
         "experiments.tokenomics.token_budgets:boolean",
         "experiments.tokenomics.trajectory_capture:boolean",
         "experiments.tokenomics.usage_ledger:boolean",

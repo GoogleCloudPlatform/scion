@@ -830,6 +830,11 @@ const TokenomicsAnalyticsExport = "tokenomics.analytics_export"
 // Server-only; default off; requires Cloud Logging to be configured.
 const TokenomicsCloudLoggingUsageForwarder = "tokenomics.cloud_logging_usage_forwarder"
 
+// TokenomicsPricing gates Hub pricing configuration (admin overrides, aliases,
+// catalog lookup, and quote endpoints), cost computation at ingest, and USD
+// cost estimate fields in usage APIs and Web UI (ptone/scion#9266). Default off.
+const TokenomicsPricing = "tokenomics.pricing"
+
 // AccessConstraints gates the access constraints management API and Web UI
 // (ptone/scion#9080). Server layer: while off, /api/v1/admin/access-constraints*
 // and /api/v1/admin/access-constraint-previews* answer 404. Stored access
@@ -942,6 +947,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#9262",
 		Owner:       "tokenomics",
 		ReviewBy:    "2027-06-02",
+	},
+	{
+		Name:        TokenomicsPricing,
+		Title:       "Tokenomics pricing",
+		Description: "Enables Hub pricing configuration (admin overrides, aliases, catalog lookup, and quote APIs), cost estimation at usage ingest, and USD cost estimate fields in usage APIs and Web UI.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#9266",
+		Owner:       "tokenomics",
+		ReviewBy:    "2027-06-03",
 	},
 	{
 		Name:        TemplateDriftWarning,
