@@ -17,6 +17,7 @@
 package attache2e_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -40,6 +41,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/knadh/koanf/v2"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/term"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -54,6 +56,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/wsclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 )
 
@@ -87,11 +90,12 @@ var dbSeq atomic.Int64
 // loopback proxy the test can cut), and one agent whose runtime is a real
 // tmux server reached through a fake runtime command.
 type fixture struct {
-	hubURL   string
-	agentID  string
-	brokerID string
-	ccMgr    *hub.ControlChannelManager
-	proxy    *cutProxy
+	hubURL     string
+	hubHandler http.Handler
+	agentID    string
+	brokerID   string
+	ccMgr      *hub.ControlChannelManager
+	proxy      *cutProxy
 
 	tmuxBin string
 	// socket is the current subtest's tmux socket (newSession).
@@ -204,6 +208,130 @@ func TestAttachEndToEnd(t *testing.T) {
 		require.Empty(t, out, "no tmux client may attach to a stopped agent")
 	})
 
+	t.Run("PathPrefixedEndpoint", func(t *testing.T) {
+		f.newSession(t)
+
+		const prefix = "/scion"
+		var (
+			pathsMu       sync.Mutex
+			preflightHits []string
+			upgradeHits   []string
+		)
+		// Only requests under /scion/ reach the hub; unprefixed /api/v1/...
+		// requests return 404 from this mux.
+		mux := http.NewServeMux()
+		mux.Handle(prefix+"/", http.StripPrefix(prefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			pathsMu.Lock()
+			if websocket.IsWebSocketUpgrade(r) {
+				upgradeHits = append(upgradeHits, prefix+r.URL.Path)
+			} else {
+				preflightHits = append(preflightHits, prefix+r.URL.Path)
+			}
+			pathsMu.Unlock()
+			f.hubHandler.ServeHTTP(w, r)
+		})))
+		prefixedTS := httptest.NewServer(mux)
+		t.Cleanup(prefixedTS.Close)
+
+		run := startPTYClientRun(t, wsclient.PTYClientConfig{
+			Endpoint: prefixedTS.URL + prefix,
+			Token:    devToken,
+			Slug:     f.agentID,
+			Cols:     80,
+			Rows:     24,
+		}, false)
+
+		f.requireClientSize(t, "80x24")
+
+		marker := "prefixed-" + uuid.NewString()[:8]
+		_, err := io.WriteString(run.stdinW, marker+"\r")
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			return strings.Contains(run.stdout.String(), marker)
+		}, stepTimeout, 20*time.Millisecond, "the typed text should echo back through the path-prefixed hub")
+		require.Eventually(t, func() bool {
+			out, err := f.tmux("capture-pane", "-p", "-t", "scion")
+			return err == nil && strings.Count(out, marker) >= 2
+		}, stepTimeout, 20*time.Millisecond, "cat should print the line received through the path-prefixed hub")
+
+		// Close stdin (EOF) to detach cleanly.
+		require.NoError(t, run.closeStdinAndWait(t))
+
+		wantPath := fmt.Sprintf("%s/api/v1/agents/%s/pty", prefix, f.agentID)
+		pathsMu.Lock()
+		defer pathsMu.Unlock()
+		require.Contains(t, preflightHits, wantPath, "preflight must preserve the hub path prefix")
+		require.Contains(t, upgradeHits, wantPath, "WebSocket dial must preserve the hub path prefix")
+
+		require.Eventually(t, func() bool {
+			out, err := f.tmux("list-clients", "-t", "scion")
+			return err == nil && out == ""
+		}, stepTimeout, 20*time.Millisecond, "the tmux client should detach after stdin EOF")
+		_, err = f.tmux("has-session", "-t", "scion")
+		require.NoError(t, err, "detaching from a prefixed attach must not end the agent's session")
+	})
+
+	t.Run("NonTTYAttach", func(t *testing.T) {
+		t.Run("PipeRoundTripAndEOFDetach", func(t *testing.T) {
+			f.newSession(t)
+			run := startPTYClientRun(t, wsclient.PTYClientConfig{
+				Endpoint: f.hubURL,
+				Token:    devToken,
+				Slug:     f.agentID,
+				Cols:     80,
+				Rows:     24,
+			}, false)
+
+			f.requireClientSize(t, "80x24")
+
+			marker := "nontty-" + uuid.NewString()[:8]
+			_, err := io.WriteString(run.stdinW, marker+"\r")
+			require.NoError(t, err)
+			require.Eventually(t, func() bool {
+				return strings.Contains(run.stdout.String(), marker)
+			}, stepTimeout, 20*time.Millisecond, "non-TTY stdin should round-trip through the real hub and broker")
+			require.Eventually(t, func() bool {
+				out, err := f.tmux("capture-pane", "-p", "-t", "scion")
+				return err == nil && strings.Count(out, marker) >= 2
+			}, stepTimeout, 20*time.Millisecond, "cat should print the line sent from non-TTY stdin")
+
+			require.NoError(t, run.closeStdinAndWait(t))
+			// Non-TTY attach never puts stdin into raw mode, so restore must not
+			// emit alternate-screen reset sequences.
+			require.NotContains(t, run.stdout.String(), "\x1b[?1049l",
+				"non-TTY attach must not emit terminal reset sequences on exit")
+
+			require.Eventually(t, func() bool {
+				out, err := f.tmux("list-clients", "-t", "scion")
+				return err == nil && out == ""
+			}, stepTimeout, 20*time.Millisecond, "the tmux client should detach after non-TTY stdin EOF")
+			_, err = f.tmux("has-session", "-t", "scion")
+			require.NoError(t, err, "non-TTY EOF detach must not end the agent's session")
+		})
+
+		t.Run("ImmediateEOF", func(t *testing.T) {
+			f.newSession(t)
+			run := startPTYClientRun(t, wsclient.PTYClientConfig{
+				Endpoint: f.hubURL,
+				Token:    devToken,
+				Slug:     f.agentID,
+				Cols:     80,
+				Rows:     24,
+			}, true)
+
+			require.NoError(t, run.closeStdinAndWait(t))
+			require.NotContains(t, run.stdout.String(), "\x1b[?1049l",
+				"non-TTY immediate EOF must not emit terminal reset sequences")
+
+			require.Eventually(t, func() bool {
+				out, err := f.tmux("list-clients", "-t", "scion")
+				return err == nil && out == ""
+			}, stepTimeout, 20*time.Millisecond, "no tmux client should remain after immediate EOF")
+			_, err := f.tmux("has-session", "-t", "scion")
+			require.NoError(t, err, "immediate non-TTY EOF must not end the agent's session")
+		})
+	})
+
 	// Last: it drops the broker's control channel.
 	t.Run("BrokerDrop", func(t *testing.T) {
 		f.newSession(t)
@@ -271,7 +399,8 @@ func newFixture(t *testing.T) *fixture {
 	srv.SetOperationalSettings(ops)
 	f.ccMgr = srv.GetControlChannelManager()
 
-	hubTS := httptest.NewServer(srv.Handler())
+	f.hubHandler = srv.Handler()
+	hubTS := httptest.NewServer(f.hubHandler)
 	t.Cleanup(hubTS.Close)
 	f.hubURL = hubTS.URL
 	f.proxy = newCutProxy(t, hubTS.Listener.Addr().String())
@@ -539,6 +668,151 @@ func closeQuietly(conn *websocket.Conn) {
 	if conn != nil {
 		_ = conn.Close()
 	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// ptyClientRun drives a real wsclient.PTYClient against the in-process hub
+// using non-TTY pipes for stdin and stdout.
+type ptyClientRun struct {
+	client     *wsclient.PTYClient
+	stdinR     *os.File
+	stdinW     *os.File
+	stdoutR    *os.File
+	stdoutW    *os.File
+	origStdout *os.File
+	stdout     *lockedBuffer
+	runDone    chan error
+	copyDone   chan struct{}
+
+	finishOnce sync.Once
+	runErr     error
+}
+
+// startPTYClientRun constructs a real wsclient.PTYClient bound to a non-TTY
+// stdin pipe, runs Preflight and Connect, and starts Run in a goroutine with
+// os.Stdout redirected to a pipe. If closeStdinBeforeRun is true, the stdin
+// pipe is closed before Run starts so the first read returns io.EOF.
+func startPTYClientRun(t *testing.T, cfg wsclient.PTYClientConfig, closeStdinBeforeRun bool) *ptyClientRun {
+	t.Helper()
+
+	stdinR, stdinW, err := os.Pipe()
+	require.NoError(t, err)
+	stdoutR, stdoutW, err := os.Pipe()
+	require.NoError(t, err)
+	require.False(t, term.IsTerminal(int(stdinR.Fd())), "pipe stdin must not be a TTY")
+	require.False(t, term.IsTerminal(int(stdoutW.Fd())), "pipe stdout must not be a TTY")
+
+	// NewPTYClient captures os.Stdin and its fd once; restore os.Stdin
+	// immediately before starting any goroutines.
+	origStdin := os.Stdin
+	os.Stdin = stdinR
+	client := wsclient.NewPTYClient(cfg)
+	os.Stdin = origStdin
+
+	ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
+	defer cancel()
+	if err := client.Preflight(ctx); err != nil {
+		_ = stdinW.Close()
+		_ = stdinR.Close()
+		_ = stdoutW.Close()
+		_ = stdoutR.Close()
+		require.NoError(t, err, "PTY preflight failed")
+	}
+	if err := client.Connect(context.Background()); err != nil {
+		_ = stdinW.Close()
+		_ = stdinR.Close()
+		_ = stdoutW.Close()
+		_ = stdoutR.Close()
+		require.NoError(t, err, "PTY connect failed")
+	}
+
+	if closeStdinBeforeRun {
+		require.NoError(t, stdinW.Close())
+	}
+
+	buf := &lockedBuffer{}
+	copyDone := make(chan struct{})
+	go func() {
+		defer close(copyDone)
+		_, _ = io.Copy(buf, stdoutR)
+	}()
+
+	origStdout := os.Stdout
+	os.Stdout = stdoutW
+
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- client.Run()
+	}()
+
+	r := &ptyClientRun{
+		client:     client,
+		stdinR:     stdinR,
+		stdinW:     stdinW,
+		stdoutR:    stdoutR,
+		stdoutW:    stdoutW,
+		origStdout: origStdout,
+		stdout:     buf,
+		runDone:    runDone,
+		copyDone:   copyDone,
+	}
+	t.Cleanup(func() {
+		r.finish(true)
+	})
+	return r
+}
+
+// closeStdinAndWait closes the stdin pipe to trigger a clean EOF detach,
+// waits for Run to return, restores os.Stdout, and returns Run's error.
+func (r *ptyClientRun) closeStdinAndWait(t *testing.T) error {
+	t.Helper()
+	r.finish(false)
+	return r.runErr
+}
+
+func (r *ptyClientRun) finish(forceClose bool) {
+	r.finishOnce.Do(func() {
+		_ = r.stdinW.Close()
+		if forceClose {
+			_ = r.client.Close()
+		}
+		select {
+		case err := <-r.runDone:
+			r.runErr = err
+		case <-time.After(stepTimeout):
+			_ = r.client.Close()
+			select {
+			case err := <-r.runDone:
+				r.runErr = err
+			case <-time.After(stepTimeout):
+				r.runErr = errors.New("timed out waiting for PTYClient.Run to exit")
+			}
+		}
+		// Run() joins its websocket reader goroutine before returning, so
+		// os.Stdout has no remaining concurrent writers here.
+		os.Stdout = r.origStdout
+		_ = r.stdoutW.Close()
+		<-r.copyDone
+		_ = r.stdinR.Close()
+		_ = r.stdoutR.Close()
+		_ = r.client.Close()
+	})
 }
 
 // shortTempDir is a fresh directory directly under the system temp dir.
