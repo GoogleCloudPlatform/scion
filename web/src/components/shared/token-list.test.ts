@@ -236,7 +236,7 @@ describe('scion-token-list — project eligibility (ptone/scion#2122)', () => {
 
   it('describes port_access reach through roles that grant it in its relationship badge', () => {
     expect(relationshipBadgeText('agent:attach')).toBe(
-      'Own agents & descendants — checked per agent'
+      'Own agents & descendants (with built-in project roles; bindings granting agent.attach also apply) — checked per agent'
     );
     expect(relationshipBadgeText('agent:port_access')).toBe(
       'Own agents & descendants, or any agent in the project if your role grants port access — checked per agent'

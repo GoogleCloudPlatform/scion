@@ -53,7 +53,7 @@ permissions). Available scopes:
 | `agent:lifecycle` | Start, stop, suspend, restart, restore, and reincarnate agents |
 | `agent:delete` | Delete agents |
 | `agent:message` | Send messages to agents |
-| `agent:attach` | Attach to agent sessions (terminal, exec, env, reset-auth) — your own agents and their descendants |
+| `agent:attach` | Attach to agent sessions (terminal, exec, env, reset-auth) — with the built-in project roles, your own agents and their descendants; also any agent where a binding grants `agent.attach` (such as a system-scope `super-admin` binding or a custom project role granting `agent.attach`) |
 | `agent:port_access` | Access agent forwarded ports — your own agents and their descendants, plus agents in projects where your role grants `agent.port_access` (project owners and admins). Registering, deleting or clearing an agent's exposed ports also needs `agent.port_access` at hub level for the token's holder |
 | `agent:update` | Update an agent's metadata and configuration, report its status, and sync its workspace |
 | `agent:stop_all` | Stop all agents of a project (any boundary that contains it), or of the whole hub (hub-bound tokens only) |
@@ -268,7 +268,7 @@ authority on the specific target, every time the token is used.
 This matters most for `agent:attach` and `agent:port_access`: you may select either scope for a
 project before you have created a single agent in it. The token gains no access from selection
 alone — each later attach or port request is independently checked against the specific agent.
-An attach request succeeds only for your own agents and their descendants. A port request also
+With the built-in project roles, an attach request succeeds only for your own agents and their descendants; other bindings that grant `agent.attach` (such as a system-scope `super-admin` binding or a custom project role granting `agent.attach`) also authorize it. A port request also
 succeeds for any agent in a project where your role grants `agent.port_access`, which the
 built-in `project-owner` and `project-admin` roles do. Losing project access (for example,
 being removed from the project) makes every request against that project fail immediately, even

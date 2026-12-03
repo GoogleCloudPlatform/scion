@@ -2298,7 +2298,7 @@ func scopeEligibilityNote(permissionID string, kind permissions.MintEligibilityK
 	if permissionID == "agent.port_access" {
 		return "checked on each target: your own agents and their descendants, plus agents in projects where your role grants agent.port_access (project owners and admins)"
 	}
-	return "checked on each target: your own agents and their descendants"
+	return "checked on each target: with built-in project roles, your own agents and their descendants (or any agent where a binding grants agent.attach)"
 }
 
 // dedupStrings returns ss with duplicates removed, order preserved.

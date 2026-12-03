@@ -189,7 +189,7 @@ export function relationshipBadgeText(scope: string): string {
   if (scope === 'agent:port_access') {
     return 'Own agents & descendants, or any agent in the project if your role grants port access — checked per agent';
   }
-  return 'Own agents & descendants — checked per agent';
+  return 'Own agents & descendants (with built-in project roles; bindings granting agent.attach also apply) — checked per agent';
 }
 
 /**
