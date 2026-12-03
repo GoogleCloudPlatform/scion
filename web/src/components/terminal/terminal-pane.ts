@@ -3357,6 +3357,7 @@ export class ScionTerminalPane extends LitElement {
           <div class="spinner"></div>
           <p>Connecting to agent...</p>
         </div>
+        ${this.renderHelpDialog()}
       `;
     }
 
@@ -3456,6 +3457,7 @@ export class ScionTerminalPane extends LitElement {
                     `}
               `}
         </div>
+        ${this.renderHelpDialog()}
       `;
     }
 
@@ -3561,6 +3563,7 @@ export class ScionTerminalPane extends LitElement {
             data-testid="terminal-help-btn"
             title="Terminal help"
             aria-label="Terminal help"
+            aria-haspopup="dialog"
             @click=${() => {
               this.helpDialogOpen = true;
             }}
@@ -3741,8 +3744,7 @@ export class ScionTerminalPane extends LitElement {
             <li>
               <span class="help-keys"><kbd>Ctrl+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></span>
               <span
-                >Switch between Dashboard, Chat, and Terminals views (<kbd>Cmd</kbd> on
-                macOS).</span
+                >Switch between Console, Chat, and Terminals views (<kbd>Cmd</kbd> on macOS).</span
               >
             </li>
             <li>
@@ -3786,7 +3788,10 @@ export class ScionTerminalPane extends LitElement {
             </li>
             <li>
               <span class="help-keys"><kbd>Ctrl+C</kbd> / <kbd>Cmd+C</kbd></span>
-              <span>Copy selected text, or send interrupt (SIGINT) when nothing is selected.</span>
+              <span
+                >Copy selected text (<kbd>Ctrl+C</kbd> sends interrupt / SIGINT when nothing is
+                selected).</span
+              >
             </li>
             <li>
               <span class="help-keys"><kbd>Ctrl+V</kbd> / <kbd>Cmd+V</kbd></span>

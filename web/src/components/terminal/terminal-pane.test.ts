@@ -3262,6 +3262,7 @@ describe('Terminal help overlay (ptone/scion#383)', () => {
     const btn = helpButton();
     expect(btn).not.toBeNull();
     expect(btn?.getAttribute('aria-label')).toBe('Terminal help');
+    expect(btn?.getAttribute('aria-haspopup')).toBe('dialog');
     expect(btn?.querySelector('sl-icon')?.getAttribute('name')).toBe('question-circle');
     expect(helpDialog()).toBeNull();
   });
@@ -3288,6 +3289,8 @@ describe('Terminal help overlay (ptone/scion#383)', () => {
       expect(text).toContain('Ctrl+B A');
       expect(text).toContain('Ctrl+B S');
       expect(text).toContain('Ctrl+1');
+      expect(text).toContain('Console, Chat, and Terminals');
+      expect(text).not.toContain('Dashboard');
       // Text selection & tmux copy-mode
       expect(text).toContain('Shift');
       expect(text).toContain('copy-mode');
@@ -3348,5 +3351,66 @@ describe('Terminal help overlay (ptone/scion#383)', () => {
     menu!.dispatchEvent(new CustomEvent('sl-select', { detail: { item: { value: 'help' } } }));
     await page.updateComplete;
     expect(helpDialog()).not.toBeNull();
+  });
+
+  it('renders and closes the help dialog from phone-chrome overflow in the loading branch', async () => {
+    await mountConnected();
+    const internal = page as unknown as { loading: boolean; phoneChrome: boolean };
+    internal.phoneChrome = true;
+    internal.loading = true;
+    await page.updateComplete;
+
+    const menu = page.shadowRoot?.querySelector('sl-dropdown.toolbar-overflow sl-menu') ?? null;
+    expect(menu).not.toBeNull();
+    expect(menu!.querySelector('sl-menu-item[value="help"]')).not.toBeNull();
+
+    menu!.dispatchEvent(new CustomEvent('sl-select', { detail: { item: { value: 'help' } } }));
+    await page.updateComplete;
+    expect(helpDialog()).not.toBeNull();
+
+    helpDialog()!
+      .querySelector<HTMLElement>('sl-button[slot="footer"]')!
+      .dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+    await page.updateComplete;
+    expect(helpDialog()).toBeNull();
+  });
+
+  it('renders and closes the help dialog from phone-chrome overflow in the error branch', async () => {
+    await mountConnected();
+    const internal = page as unknown as {
+      phoneChrome: boolean;
+      terminal: unknown;
+      error: string | null;
+    };
+    const realTerminal = internal.terminal;
+    Object.defineProperty(page, 'session', {
+      configurable: true,
+      get: () => ({ state: { agentId, error: 'Agent stopped' } }),
+    });
+    try {
+      internal.phoneChrome = true;
+      internal.terminal = null;
+      internal.error = 'Agent stopped';
+      page.requestUpdate();
+      await page.updateComplete;
+
+      expect(page.shadowRoot?.querySelector('.error-state')).not.toBeNull();
+      const menu = page.shadowRoot?.querySelector('sl-dropdown.toolbar-overflow sl-menu') ?? null;
+      expect(menu).not.toBeNull();
+      expect(menu!.querySelector('sl-menu-item[value="help"]')).not.toBeNull();
+
+      menu!.dispatchEvent(new CustomEvent('sl-select', { detail: { item: { value: 'help' } } }));
+      await page.updateComplete;
+      expect(helpDialog()).not.toBeNull();
+
+      helpDialog()!
+        .querySelector<HTMLElement>('sl-button[slot="footer"]')!
+        .dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+      await page.updateComplete;
+      expect(helpDialog()).toBeNull();
+    } finally {
+      internal.terminal = realTerminal;
+      delete (page as unknown as { session?: unknown }).session;
+    }
   });
 });
