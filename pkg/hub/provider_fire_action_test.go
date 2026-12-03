@@ -317,11 +317,14 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	ctx := context.Background()
 	creatorCtx := f.userAuth(t, f.sched.creator)
 
+	var appFetchCount atomic.Int32
+	var tokenMintCount atomic.Int32
 	var commentReqStarted atomic.Bool
 	var commentCtxCanceled atomic.Bool
 	unblockSlow := make(chan struct{})
 	slowMux := http.NewServeMux()
 	slowMux.HandleFunc("/app", func(w http.ResponseWriter, r *http.Request) {
+		appFetchCount.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":          778899,
 			"slug":        "scion-bot",
@@ -331,6 +334,7 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	})
 	slowMux.HandleFunc("/app/installations/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			tokenMintCount.Add(1)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"token":       "ghs_slow_ack_tok",
@@ -374,6 +378,22 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	require.NoError(t, f.sched.store.UpdateProject(ctx, projReload))
 	setAdminBinding(t, f.sched.store, projReload, *projReload.GitHubInstallationID, util.NormalizeGitRemote(remote), admin.ID)
 	f.sched.srv.invalidateGitHubAssociation(proj.ID)
+
+	// Pre-warm the lazy GitHub App identity (GET /app) and installation token
+	// cache before tightening ackCommentTimeout so the 150ms budget exercises
+	// only the slow comment POST path and cannot flake under CI CPU load
+	// (ptone/scion#10461).
+	warmTarget, err := githubTargetFromStoredProject(projReload)
+	require.NoError(t, err)
+	_, err = f.sched.srv.GitHubSourceIdentityMinter().Mint(ctx, warmTarget, source.CredentialScope{
+		Permissions: map[string]string{
+			"issues":   "write",
+			"metadata": "read",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), appFetchCount.Load(), "expected pre-warm to populate GitHub App identity cache")
+	require.Equal(t, int32(1), tokenMintCount.Load(), "expected pre-warm to populate installation token cache")
 
 	// Set a tight ack timeout so the test proves the AfterRecord bound quickly.
 	f.sched.srv.triggers.mu.Lock()
@@ -463,6 +483,8 @@ func TestDispatchAgentAckComment_SlowGitHubTimesOutWithoutStarvingAuditNotifyOrS
 	elapsed := time.Since(start)
 	require.True(t, res.Done, "err=%v", res.Err)
 	assert.Less(t, elapsed, 5*time.Second, "slow GitHub ack must be bounded by ackCommentTimeout")
+	assert.Equal(t, int32(1), appFetchCount.Load(), "expected ack path to hit cached GitHub App identity without extra GET /app")
+	assert.Equal(t, int32(1), tokenMintCount.Load(), "expected ack path to hit cached installation token without extra mint")
 	assert.True(t, commentReqStarted.Load(), "expected ack POST request to be attempted")
 	assert.Eventually(t, commentCtxCanceled.Load, 2*time.Second, 10*time.Millisecond, "expected ack POST context to be canceled by timeout")
 
