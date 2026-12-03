@@ -1280,37 +1280,31 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/admin/pricing/overrides", RouteID: "admin.pricing.overrides",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.read", Resource: "hub", Action: "read",
-		BearerTarget: "hub_instance",
 	},
 	"/api/v1/admin/pricing/overrides/": {
 		Pattern: "/api/v1/admin/pricing/overrides/", RouteID: "admin.pricing.overrides.byId",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.read", Resource: "hub", Action: "read",
-		BearerTarget: "hub_instance",
 	},
 	"/api/v1/admin/pricing/aliases": {
 		Pattern: "/api/v1/admin/pricing/aliases", RouteID: "admin.pricing.aliases",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.read", Resource: "hub", Action: "read",
-		BearerTarget: "hub_instance",
 	},
 	"/api/v1/admin/pricing/aliases/": {
 		Pattern: "/api/v1/admin/pricing/aliases/", RouteID: "admin.pricing.aliases.byId",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.read", Resource: "hub", Action: "read",
-		BearerTarget: "hub_instance",
 	},
 	"/api/v1/admin/pricing/catalog": {
 		Pattern: "/api/v1/admin/pricing/catalog", RouteID: "admin.pricing.catalog",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.read", Resource: "hub", Action: "read",
-		BearerTarget: "hub_instance",
 	},
 	"/api/v1/admin/pricing/quote": {
 		Pattern: "/api/v1/admin/pricing/quote", RouteID: "admin.pricing.quote",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.read", Resource: "hub", Action: "read",
-		BearerTarget: "hub_instance",
 	},
 
 	// -------------------------------------------------------------------------
