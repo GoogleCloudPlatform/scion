@@ -3245,3 +3245,172 @@ describe('touch key bar', () => {
     }
   });
 });
+
+describe('Terminal help overlay (ptone/scion#383)', () => {
+  function helpButton(): HTMLButtonElement | null {
+    return (
+      page.shadowRoot?.querySelector<HTMLButtonElement>('[data-testid="terminal-help-btn"]') ?? null
+    );
+  }
+
+  function helpDialog(): HTMLElement | null {
+    return page.shadowRoot?.querySelector<HTMLElement>('sl-dialog.terminal-help-dialog') ?? null;
+  }
+
+  it('renders a help button in the toolbar and keeps the dialog closed initially', async () => {
+    await mountConnected();
+    const btn = helpButton();
+    expect(btn).not.toBeNull();
+    expect(btn?.getAttribute('aria-label')).toBe('Terminal help');
+    expect(btn?.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(btn?.querySelector('sl-icon')?.getAttribute('name')).toBe('question-circle');
+    expect(helpDialog()).toBeNull();
+  });
+
+  it('opens the help dialog on button click, dispatches dialog-open event, and renders accurate help content', async () => {
+    await mountConnected();
+    const events: Event[] = [];
+    const onOpen = (e: Event) => events.push(e);
+    document.addEventListener(TERMINAL_PANE_DIALOG_OPEN_EVENT, onOpen);
+    try {
+      helpButton()!.click();
+      await page.updateComplete;
+
+      const dialog = helpDialog();
+      expect(dialog).not.toBeNull();
+      expect(dialog?.hasAttribute('open')).toBe(true);
+      expect(dialog?.getAttribute('label')).toBe('Terminal Help');
+      expect(events).toHaveLength(1);
+
+      const text = dialog?.textContent ?? '';
+      // Switching views & windows
+      expect(text).toContain('Agent');
+      expect(text).toContain('Shell');
+      expect(text).toContain('Ctrl+B A');
+      expect(text).toContain('Ctrl+B S');
+      expect(text).toContain('Ctrl+1');
+      expect(text).toContain('Console, Chat, and Terminals');
+      expect(text).not.toContain('Dashboard');
+      // Text selection & tmux copy-mode
+      expect(text).toContain('Shift');
+      expect(text).toContain('copy-mode');
+      expect(text).toContain('Ctrl+B [');
+      expect(text).toContain('Ctrl+B m');
+      // Keyboard shortcuts
+      expect(text).toContain('Shift+Enter');
+      expect(text).toContain('Ctrl+Shift+C');
+      expect(text).toContain('Ctrl+Shift+V');
+      expect(text).toContain('Ctrl+K');
+    } finally {
+      document.removeEventListener(TERMINAL_PANE_DIALOG_OPEN_EVENT, onOpen);
+    }
+  });
+
+  it('closes the help dialog via the footer Close button and returns focus to the terminal', async () => {
+    await mountConnected();
+    helpButton()!.click();
+    await page.updateComplete;
+    expect(helpDialog()).not.toBeNull();
+
+    const latestTerm = terminal.instances.at(-1)!;
+    latestTerm.focus.mockClear();
+
+    const closeBtn = helpDialog()!.querySelector<HTMLElement>('sl-button[slot="footer"]');
+    expect(closeBtn).not.toBeNull();
+    closeBtn!.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+    await page.updateComplete;
+
+    expect(helpDialog()).toBeNull();
+    expect(latestTerm.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes on sl-request-close from the dialog itself and ignores bubbled child events', async () => {
+    await mountConnected();
+    helpButton()!.click();
+    await page.updateComplete;
+    const dialog = helpDialog()!;
+    expect(dialog).not.toBeNull();
+
+    // Bubbled event from a nested element must be ignored.
+    const child = dialog.querySelector('h3')!;
+    child.dispatchEvent(new CustomEvent('sl-request-close', { bubbles: true, composed: true }));
+    await page.updateComplete;
+    expect(helpDialog()).not.toBeNull();
+
+    // Event directly on the dialog closes it.
+    dialog.dispatchEvent(new CustomEvent('sl-request-close', { bubbles: true, composed: true }));
+    await page.updateComplete;
+    expect(helpDialog()).toBeNull();
+  });
+
+  it('opens the help dialog from the toolbar overflow menu', async () => {
+    await mountConnected();
+    const menu = page.shadowRoot?.querySelector('sl-dropdown.toolbar-overflow sl-menu');
+    expect(menu?.querySelector('sl-menu-item[value="help"]')).not.toBeNull();
+
+    menu!.dispatchEvent(new CustomEvent('sl-select', { detail: { item: { value: 'help' } } }));
+    await page.updateComplete;
+    expect(helpDialog()).not.toBeNull();
+  });
+
+  it('renders and closes the help dialog from phone-chrome overflow in the loading branch', async () => {
+    await mountConnected();
+    const internal = page as unknown as { loading: boolean; phoneChrome: boolean };
+    internal.phoneChrome = true;
+    internal.loading = true;
+    await page.updateComplete;
+
+    const menu = page.shadowRoot?.querySelector('sl-dropdown.toolbar-overflow sl-menu') ?? null;
+    expect(menu).not.toBeNull();
+    expect(menu!.querySelector('sl-menu-item[value="help"]')).not.toBeNull();
+
+    menu!.dispatchEvent(new CustomEvent('sl-select', { detail: { item: { value: 'help' } } }));
+    await page.updateComplete;
+    expect(helpDialog()).not.toBeNull();
+
+    helpDialog()!
+      .querySelector<HTMLElement>('sl-button[slot="footer"]')!
+      .dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+    await page.updateComplete;
+    expect(helpDialog()).toBeNull();
+  });
+
+  it('renders and closes the help dialog from phone-chrome overflow in the error branch', async () => {
+    await mountConnected();
+    const internal = page as unknown as {
+      phoneChrome: boolean;
+      terminal: unknown;
+      error: string | null;
+    };
+    const realTerminal = internal.terminal;
+    Object.defineProperty(page, 'session', {
+      configurable: true,
+      get: () => ({ state: { agentId, error: 'Agent stopped' } }),
+    });
+    try {
+      internal.phoneChrome = true;
+      internal.terminal = null;
+      internal.error = 'Agent stopped';
+      page.requestUpdate();
+      await page.updateComplete;
+
+      expect(page.shadowRoot?.querySelector('.error-state')).not.toBeNull();
+      const menu = page.shadowRoot?.querySelector('sl-dropdown.toolbar-overflow sl-menu') ?? null;
+      expect(menu).not.toBeNull();
+      expect(menu!.querySelector('sl-menu-item[value="help"]')).not.toBeNull();
+
+      menu!.dispatchEvent(new CustomEvent('sl-select', { detail: { item: { value: 'help' } } }));
+      await page.updateComplete;
+      expect(helpDialog()).not.toBeNull();
+
+      helpDialog()!
+        .querySelector<HTMLElement>('sl-button[slot="footer"]')!
+        .dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+      await page.updateComplete;
+      expect(helpDialog()).toBeNull();
+    } finally {
+      internal.terminal = realTerminal;
+      delete (page as unknown as { session?: unknown }).session;
+    }
+  });
+});

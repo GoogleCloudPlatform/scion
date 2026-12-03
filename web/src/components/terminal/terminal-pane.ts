@@ -300,6 +300,9 @@ export class ScionTerminalPane extends LitElement {
   @state()
   private captureAuthScopeDialogOpen = false;
 
+  @state()
+  private helpDialogOpen = false;
+
   /** Remembers the scope chosen in the scope dialog so force-update reuses it. */
   @state()
   private captureAuthSelectedScope: CaptureAuthScope = 'project';
@@ -758,6 +761,72 @@ export class ScionTerminalPane extends LitElement {
     sl-dialog {
       --sl-panel-background-color: var(--scion-surface-raised, #ffffff);
       --sl-panel-border-color: var(--scion-border, #e2e8f0);
+    }
+
+    .terminal-help-dialog {
+      --width: 34rem;
+    }
+
+    .help-section {
+      margin-bottom: 1rem;
+    }
+
+    .help-section:last-child {
+      margin-bottom: 0;
+    }
+
+    .help-section h3 {
+      margin: 0 0 0.375rem;
+      font-size: var(--scion-font-size-sm, 0.875rem);
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .help-section p {
+      margin: 0 0 0.375rem;
+      font-size: var(--scion-font-size-sm, 0.875rem);
+      line-height: 1.5;
+      color: var(--scion-text-secondary);
+    }
+
+    .help-section p:last-child {
+      margin-bottom: 0;
+    }
+
+    .help-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      font-size: var(--scion-font-size-sm, 0.875rem);
+      color: var(--scion-text-secondary);
+    }
+
+    .help-list li {
+      display: flex;
+      align-items: baseline;
+      gap: 0.5rem;
+      line-height: 1.45;
+    }
+
+    .help-keys {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      white-space: nowrap;
+    }
+
+    .terminal-help-dialog kbd {
+      font-family: var(--scion-font-mono);
+      font-size: var(--scion-font-size-xs, 0.75rem);
+      padding: 0.1rem 0.35rem;
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      color: var(--scion-text);
     }
 
     .terminal-wrapper {
@@ -1336,15 +1405,20 @@ export class ScionTerminalPane extends LitElement {
   }
 
   /**
-   * Announces each capture-auth dialog as it opens, with
+   * Announces each pane dialog as it opens, with
    * TERMINAL_PANE_DIALOG_OPEN_EVENT. The dialogs render already open, so
    * they fire no `sl-show` a surface outside the pane could observe.
    */
   protected override updated(changed: PropertyValues): void {
     super.updated(changed);
-    const opened = (key: 'captureAuthConflicts' | 'captureAuthScopeDialogOpen'): boolean =>
-      changed.has(key) && !changed.get(key) && Boolean(this[key]);
-    if (opened('captureAuthConflicts') || opened('captureAuthScopeDialogOpen')) {
+    const opened = (
+      key: 'captureAuthConflicts' | 'captureAuthScopeDialogOpen' | 'helpDialogOpen'
+    ): boolean => changed.has(key) && !changed.get(key) && Boolean(this[key]);
+    if (
+      opened('captureAuthConflicts') ||
+      opened('captureAuthScopeDialogOpen') ||
+      opened('helpDialogOpen')
+    ) {
       this.dispatchEvent(
         new CustomEvent(TERMINAL_PANE_DIALOG_OPEN_EVENT, { bubbles: true, composed: true })
       );
@@ -3166,6 +3240,8 @@ export class ScionTerminalPane extends LitElement {
       if (!this.captureAuthLoading) void this.openCaptureAuthScopeDialog();
     } else if (value === 'reconnect') {
       if (!this.reconnectDisabled) this.handleReconnect();
+    } else if (value === 'help') {
+      this.helpDialogOpen = true;
     } else if (value.startsWith('port:')) {
       const port = value.slice('port:'.length);
       window.open(
@@ -3250,6 +3326,10 @@ export class ScionTerminalPane extends LitElement {
                 ${this.attempting ? 'Reconnecting...' : 'Reconnect'}
               </sl-menu-item>`
             : nothing}
+          <sl-menu-item value="help">
+            <sl-icon slot="prefix" name="question-circle" aria-hidden="true"></sl-icon>
+            Terminal help
+          </sl-menu-item>
         </sl-menu>
       </sl-dropdown>
     `;
@@ -3277,6 +3357,7 @@ export class ScionTerminalPane extends LitElement {
           <div class="spinner"></div>
           <p>Connecting to agent...</p>
         </div>
+        ${this.renderHelpDialog()}
       `;
     }
 
@@ -3376,6 +3457,7 @@ export class ScionTerminalPane extends LitElement {
                     `}
               `}
         </div>
+        ${this.renderHelpDialog()}
       `;
     }
 
@@ -3475,6 +3557,19 @@ export class ScionTerminalPane extends LitElement {
                 </button>
               `
             : ''}
+          <button
+            type="button"
+            class="pane-action-btn"
+            data-testid="terminal-help-btn"
+            title="Terminal help"
+            aria-label="Terminal help"
+            aria-haspopup="dialog"
+            @click=${() => {
+              this.helpDialogOpen = true;
+            }}
+          >
+            <sl-icon name="question-circle" aria-hidden="true"></sl-icon>
+          </button>
           ${this.renderToolbarOverflow()}
         </div>
       </div>
@@ -3615,7 +3710,104 @@ export class ScionTerminalPane extends LitElement {
         </div>
       </div>
       ${this.renderKeyBar()} ${this.renderCaptureAuthConflictDialog()}
-      ${this.renderCaptureAuthScopeDialog()}
+      ${this.renderCaptureAuthScopeDialog()} ${this.renderHelpDialog()}
+    `;
+  }
+
+  private closeHelpDialog(): void {
+    this.helpDialogOpen = false;
+    this.terminal?.focus();
+  }
+
+  private renderHelpDialog() {
+    if (!this.helpDialogOpen) return nothing;
+    return html`
+      <sl-dialog
+        class="terminal-help-dialog"
+        label="Terminal Help"
+        open
+        @sl-request-close=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.closeHelpDialog();
+        }}
+      >
+        <section class="help-section">
+          <h3>Switching views &amp; windows</h3>
+          <ul class="help-list">
+            <li>
+              <span class="help-keys"><kbd>Ctrl+B A</kbd> / <kbd>Ctrl+B S</kbd></span>
+              <span
+                >Switch between the <strong>Agent</strong> tmux window (running harness) and the
+                <strong>Shell</strong> window (or use the toolbar toggle).</span
+              >
+            </li>
+            <li>
+              <span class="help-keys"><kbd>Ctrl+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></span>
+              <span
+                >Switch between Console, Chat, and Terminals views (<kbd>Cmd</kbd> on macOS).</span
+              >
+            </li>
+            <li>
+              <span class="help-keys"><kbd>Ctrl+K</kbd> / <kbd>Cmd+K</kbd></span>
+              <span
+                >Open the Jump to agent palette (<kbd>Cmd+K</kbd> works from inside a pane on macOS;
+                <kbd>Ctrl+K</kbd> works when focus is outside a pane).</span
+              >
+            </li>
+          </ul>
+        </section>
+
+        <section class="help-section">
+          <h3>Text selection &amp; tmux copy-mode</h3>
+          <p>
+            tmux runs with mouse mode enabled so scrolling and pane clicks work natively. Hold
+            <kbd>Shift</kbd> while dragging (or <kbd>Option</kbd> on macOS) to bypass tmux mouse
+            reporting and select text in the browser.
+          </p>
+          <ul class="help-list">
+            <li>
+              <span class="help-keys"><kbd>Ctrl+B [</kbd></span>
+              <span
+                >Enter tmux copy-mode to scroll through terminal history (press <kbd>q</kbd> or
+                <kbd>Esc</kbd> to exit).</span
+              >
+            </li>
+            <li>
+              <span class="help-keys"><kbd>Ctrl+B m</kbd> / <kbd>Ctrl+B M</kbd></span>
+              <span>Turn tmux mouse mode off or back on for plain drag selection.</span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="help-section">
+          <h3>Keyboard shortcuts</h3>
+          <ul class="help-list">
+            <li>
+              <span class="help-keys"><kbd>Shift+Enter</kbd></span>
+              <span>Insert a newline in agent CLIs without submitting.</span>
+            </li>
+            <li>
+              <span class="help-keys"><kbd>Ctrl+C</kbd> / <kbd>Cmd+C</kbd></span>
+              <span
+                >Copy selected text (<kbd>Ctrl+C</kbd> sends interrupt / SIGINT when nothing is
+                selected).</span
+              >
+            </li>
+            <li>
+              <span class="help-keys"><kbd>Ctrl+V</kbd> / <kbd>Cmd+V</kbd></span>
+              <span>Paste from clipboard into the terminal.</span>
+            </li>
+            <li>
+              <span class="help-keys"><kbd>Ctrl+Shift+C</kbd> / <kbd>Ctrl+Shift+V</kbd></span>
+              <span>Always copy selection / always paste.</span>
+            </li>
+          </ul>
+        </section>
+
+        <sl-button slot="footer" variant="primary" @click=${() => this.closeHelpDialog()}>
+          Close
+        </sl-button>
+      </sl-dialog>
     `;
   }
 
