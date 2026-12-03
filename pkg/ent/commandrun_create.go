@@ -310,6 +310,20 @@ func (_c *CommandRunCreate) SetNillableFinishedAt(v *time.Time) *CommandRunCreat
 	return _c
 }
 
+// SetOutcomeClaimedAt sets the "outcome_claimed_at" field.
+func (_c *CommandRunCreate) SetOutcomeClaimedAt(v time.Time) *CommandRunCreate {
+	_c.mutation.SetOutcomeClaimedAt(v)
+	return _c
+}
+
+// SetNillableOutcomeClaimedAt sets the "outcome_claimed_at" field if the given value is not nil.
+func (_c *CommandRunCreate) SetNillableOutcomeClaimedAt(v *time.Time) *CommandRunCreate {
+	if v != nil {
+		_c.SetOutcomeClaimedAt(*v)
+	}
+	return _c
+}
+
 // SetOutcomeDeliveredAt sets the "outcome_delivered_at" field.
 func (_c *CommandRunCreate) SetOutcomeDeliveredAt(v time.Time) *CommandRunCreate {
 	_c.mutation.SetOutcomeDeliveredAt(v)
@@ -668,6 +682,10 @@ func (_c *CommandRunCreate) createSpec() (*CommandRun, *sqlgraph.CreateSpec) {
 		_spec.SetField(commandrun.FieldFinishedAt, field.TypeTime, value)
 		_node.FinishedAt = &value
 	}
+	if value, ok := _c.mutation.OutcomeClaimedAt(); ok {
+		_spec.SetField(commandrun.FieldOutcomeClaimedAt, field.TypeTime, value)
+		_node.OutcomeClaimedAt = &value
+	}
 	if value, ok := _c.mutation.OutcomeDeliveredAt(); ok {
 		_spec.SetField(commandrun.FieldOutcomeDeliveredAt, field.TypeTime, value)
 		_node.OutcomeDeliveredAt = &value
@@ -959,6 +977,24 @@ func (u *CommandRunUpsert) UpdateFinishedAt() *CommandRunUpsert {
 // ClearFinishedAt clears the value of the "finished_at" field.
 func (u *CommandRunUpsert) ClearFinishedAt() *CommandRunUpsert {
 	u.SetNull(commandrun.FieldFinishedAt)
+	return u
+}
+
+// SetOutcomeClaimedAt sets the "outcome_claimed_at" field.
+func (u *CommandRunUpsert) SetOutcomeClaimedAt(v time.Time) *CommandRunUpsert {
+	u.Set(commandrun.FieldOutcomeClaimedAt, v)
+	return u
+}
+
+// UpdateOutcomeClaimedAt sets the "outcome_claimed_at" field to the value that was provided on create.
+func (u *CommandRunUpsert) UpdateOutcomeClaimedAt() *CommandRunUpsert {
+	u.SetExcluded(commandrun.FieldOutcomeClaimedAt)
+	return u
+}
+
+// ClearOutcomeClaimedAt clears the value of the "outcome_claimed_at" field.
+func (u *CommandRunUpsert) ClearOutcomeClaimedAt() *CommandRunUpsert {
+	u.SetNull(commandrun.FieldOutcomeClaimedAt)
 	return u
 }
 
@@ -1349,6 +1385,27 @@ func (u *CommandRunUpsertOne) UpdateFinishedAt() *CommandRunUpsertOne {
 func (u *CommandRunUpsertOne) ClearFinishedAt() *CommandRunUpsertOne {
 	return u.Update(func(s *CommandRunUpsert) {
 		s.ClearFinishedAt()
+	})
+}
+
+// SetOutcomeClaimedAt sets the "outcome_claimed_at" field.
+func (u *CommandRunUpsertOne) SetOutcomeClaimedAt(v time.Time) *CommandRunUpsertOne {
+	return u.Update(func(s *CommandRunUpsert) {
+		s.SetOutcomeClaimedAt(v)
+	})
+}
+
+// UpdateOutcomeClaimedAt sets the "outcome_claimed_at" field to the value that was provided on create.
+func (u *CommandRunUpsertOne) UpdateOutcomeClaimedAt() *CommandRunUpsertOne {
+	return u.Update(func(s *CommandRunUpsert) {
+		s.UpdateOutcomeClaimedAt()
+	})
+}
+
+// ClearOutcomeClaimedAt clears the value of the "outcome_claimed_at" field.
+func (u *CommandRunUpsertOne) ClearOutcomeClaimedAt() *CommandRunUpsertOne {
+	return u.Update(func(s *CommandRunUpsert) {
+		s.ClearOutcomeClaimedAt()
 	})
 }
 
@@ -1912,6 +1969,27 @@ func (u *CommandRunUpsertBulk) UpdateFinishedAt() *CommandRunUpsertBulk {
 func (u *CommandRunUpsertBulk) ClearFinishedAt() *CommandRunUpsertBulk {
 	return u.Update(func(s *CommandRunUpsert) {
 		s.ClearFinishedAt()
+	})
+}
+
+// SetOutcomeClaimedAt sets the "outcome_claimed_at" field.
+func (u *CommandRunUpsertBulk) SetOutcomeClaimedAt(v time.Time) *CommandRunUpsertBulk {
+	return u.Update(func(s *CommandRunUpsert) {
+		s.SetOutcomeClaimedAt(v)
+	})
+}
+
+// UpdateOutcomeClaimedAt sets the "outcome_claimed_at" field to the value that was provided on create.
+func (u *CommandRunUpsertBulk) UpdateOutcomeClaimedAt() *CommandRunUpsertBulk {
+	return u.Update(func(s *CommandRunUpsert) {
+		s.UpdateOutcomeClaimedAt()
+	})
+}
+
+// ClearOutcomeClaimedAt clears the value of the "outcome_claimed_at" field.
+func (u *CommandRunUpsertBulk) ClearOutcomeClaimedAt() *CommandRunUpsertBulk {
+	return u.Update(func(s *CommandRunUpsert) {
+		s.ClearOutcomeClaimedAt()
 	})
 }
 

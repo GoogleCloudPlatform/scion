@@ -39060,6 +39060,7 @@ type CommandRunMutation struct {
 	created_at           *time.Time
 	dispatched_at        *time.Time
 	finished_at          *time.Time
+	outcome_claimed_at   *time.Time
 	outcome_delivered_at *time.Time
 	outcome_message_id   *uuid.UUID
 	clearedFields        map[string]struct{}
@@ -40279,6 +40280,55 @@ func (m *CommandRunMutation) ResetFinishedAt() {
 	delete(m.clearedFields, commandrun.FieldFinishedAt)
 }
 
+// SetOutcomeClaimedAt sets the "outcome_claimed_at" field.
+func (m *CommandRunMutation) SetOutcomeClaimedAt(t time.Time) {
+	m.outcome_claimed_at = &t
+}
+
+// OutcomeClaimedAt returns the value of the "outcome_claimed_at" field in the mutation.
+func (m *CommandRunMutation) OutcomeClaimedAt() (r time.Time, exists bool) {
+	v := m.outcome_claimed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutcomeClaimedAt returns the old "outcome_claimed_at" field's value of the CommandRun entity.
+// If the CommandRun object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CommandRunMutation) OldOutcomeClaimedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutcomeClaimedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutcomeClaimedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutcomeClaimedAt: %w", err)
+	}
+	return oldValue.OutcomeClaimedAt, nil
+}
+
+// ClearOutcomeClaimedAt clears the value of the "outcome_claimed_at" field.
+func (m *CommandRunMutation) ClearOutcomeClaimedAt() {
+	m.outcome_claimed_at = nil
+	m.clearedFields[commandrun.FieldOutcomeClaimedAt] = struct{}{}
+}
+
+// OutcomeClaimedAtCleared returns if the "outcome_claimed_at" field was cleared in this mutation.
+func (m *CommandRunMutation) OutcomeClaimedAtCleared() bool {
+	_, ok := m.clearedFields[commandrun.FieldOutcomeClaimedAt]
+	return ok
+}
+
+// ResetOutcomeClaimedAt resets all changes to the "outcome_claimed_at" field.
+func (m *CommandRunMutation) ResetOutcomeClaimedAt() {
+	m.outcome_claimed_at = nil
+	delete(m.clearedFields, commandrun.FieldOutcomeClaimedAt)
+}
+
 // SetOutcomeDeliveredAt sets the "outcome_delivered_at" field.
 func (m *CommandRunMutation) SetOutcomeDeliveredAt(t time.Time) {
 	m.outcome_delivered_at = &t
@@ -40411,7 +40461,7 @@ func (m *CommandRunMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CommandRunMutation) Fields() []string {
-	fields := make([]string, 0, 27)
+	fields := make([]string, 0, 28)
 	if m.request_id != nil {
 		fields = append(fields, commandrun.FieldRequestID)
 	}
@@ -40487,6 +40537,9 @@ func (m *CommandRunMutation) Fields() []string {
 	if m.finished_at != nil {
 		fields = append(fields, commandrun.FieldFinishedAt)
 	}
+	if m.outcome_claimed_at != nil {
+		fields = append(fields, commandrun.FieldOutcomeClaimedAt)
+	}
 	if m.outcome_delivered_at != nil {
 		fields = append(fields, commandrun.FieldOutcomeDeliveredAt)
 	}
@@ -40551,6 +40604,8 @@ func (m *CommandRunMutation) Field(name string) (ent.Value, bool) {
 		return m.DispatchedAt()
 	case commandrun.FieldFinishedAt:
 		return m.FinishedAt()
+	case commandrun.FieldOutcomeClaimedAt:
+		return m.OutcomeClaimedAt()
 	case commandrun.FieldOutcomeDeliveredAt:
 		return m.OutcomeDeliveredAt()
 	case commandrun.FieldOutcomeMessageID:
@@ -40614,6 +40669,8 @@ func (m *CommandRunMutation) OldField(ctx context.Context, name string) (ent.Val
 		return m.OldDispatchedAt(ctx)
 	case commandrun.FieldFinishedAt:
 		return m.OldFinishedAt(ctx)
+	case commandrun.FieldOutcomeClaimedAt:
+		return m.OldOutcomeClaimedAt(ctx)
 	case commandrun.FieldOutcomeDeliveredAt:
 		return m.OldOutcomeDeliveredAt(ctx)
 	case commandrun.FieldOutcomeMessageID:
@@ -40802,6 +40859,13 @@ func (m *CommandRunMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetFinishedAt(v)
 		return nil
+	case commandrun.FieldOutcomeClaimedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutcomeClaimedAt(v)
+		return nil
 	case commandrun.FieldOutcomeDeliveredAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -40933,6 +40997,9 @@ func (m *CommandRunMutation) ClearedFields() []string {
 	if m.FieldCleared(commandrun.FieldFinishedAt) {
 		fields = append(fields, commandrun.FieldFinishedAt)
 	}
+	if m.FieldCleared(commandrun.FieldOutcomeClaimedAt) {
+		fields = append(fields, commandrun.FieldOutcomeClaimedAt)
+	}
 	if m.FieldCleared(commandrun.FieldOutcomeDeliveredAt) {
 		fields = append(fields, commandrun.FieldOutcomeDeliveredAt)
 	}
@@ -40976,6 +41043,9 @@ func (m *CommandRunMutation) ClearField(name string) error {
 		return nil
 	case commandrun.FieldFinishedAt:
 		m.ClearFinishedAt()
+		return nil
+	case commandrun.FieldOutcomeClaimedAt:
+		m.ClearOutcomeClaimedAt()
 		return nil
 	case commandrun.FieldOutcomeDeliveredAt:
 		m.ClearOutcomeDeliveredAt()
@@ -41065,6 +41135,9 @@ func (m *CommandRunMutation) ResetField(name string) error {
 		return nil
 	case commandrun.FieldFinishedAt:
 		m.ResetFinishedAt()
+		return nil
+	case commandrun.FieldOutcomeClaimedAt:
+		m.ResetOutcomeClaimedAt()
 		return nil
 	case commandrun.FieldOutcomeDeliveredAt:
 		m.ResetOutcomeDeliveredAt()

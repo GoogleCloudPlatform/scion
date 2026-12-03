@@ -68,6 +68,8 @@ type CommandRun struct {
 	DispatchedAt *time.Time `json:"dispatched_at,omitempty"`
 	// FinishedAt holds the value of the "finished_at" field.
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	// OutcomeClaimedAt holds the value of the "outcome_claimed_at" field.
+	OutcomeClaimedAt *time.Time `json:"outcome_claimed_at,omitempty"`
 	// OutcomeDeliveredAt holds the value of the "outcome_delivered_at" field.
 	OutcomeDeliveredAt *time.Time `json:"outcome_delivered_at,omitempty"`
 	// OutcomeMessageID holds the value of the "outcome_message_id" field.
@@ -88,7 +90,7 @@ func (*CommandRun) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case commandrun.FieldCommandSha256, commandrun.FieldApproverUserID, commandrun.FieldLaunchID, commandrun.FieldStatus, commandrun.FieldReason, commandrun.FieldWake, commandrun.FieldCaptureMode, commandrun.FieldWorkdir, commandrun.FieldOutputStatus:
 			values[i] = new(sql.NullString)
-		case commandrun.FieldNotAfter, commandrun.FieldLeaseUntil, commandrun.FieldLastPolledAt, commandrun.FieldPollClaimedAt, commandrun.FieldCreatedAt, commandrun.FieldDispatchedAt, commandrun.FieldFinishedAt, commandrun.FieldOutcomeDeliveredAt:
+		case commandrun.FieldNotAfter, commandrun.FieldLeaseUntil, commandrun.FieldLastPolledAt, commandrun.FieldPollClaimedAt, commandrun.FieldCreatedAt, commandrun.FieldDispatchedAt, commandrun.FieldFinishedAt, commandrun.FieldOutcomeClaimedAt, commandrun.FieldOutcomeDeliveredAt:
 			values[i] = new(sql.NullTime)
 		case commandrun.FieldID, commandrun.FieldRequestID, commandrun.FieldExecAgentID, commandrun.FieldExecProjectID:
 			values[i] = new(uuid.UUID)
@@ -271,6 +273,13 @@ func (_m *CommandRun) assignValues(columns []string, values []any) error {
 				_m.FinishedAt = new(time.Time)
 				*_m.FinishedAt = value.Time
 			}
+		case commandrun.FieldOutcomeClaimedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field outcome_claimed_at", values[i])
+			} else if value.Valid {
+				_m.OutcomeClaimedAt = new(time.Time)
+				*_m.OutcomeClaimedAt = value.Time
+			}
 		case commandrun.FieldOutcomeDeliveredAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field outcome_delivered_at", values[i])
@@ -409,6 +418,11 @@ func (_m *CommandRun) String() string {
 	builder.WriteString(", ")
 	if v := _m.FinishedAt; v != nil {
 		builder.WriteString("finished_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.OutcomeClaimedAt; v != nil {
+		builder.WriteString("outcome_claimed_at=")
 		builder.WriteString(v.Format(time.ANSIC))
 	}
 	builder.WriteString(", ")

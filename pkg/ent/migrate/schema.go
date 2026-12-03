@@ -1279,6 +1279,7 @@ var (
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "dispatched_at", Type: field.TypeTime, Nullable: true},
 		{Name: "finished_at", Type: field.TypeTime, Nullable: true},
+		{Name: "outcome_claimed_at", Type: field.TypeTime, Nullable: true},
 		{Name: "outcome_delivered_at", Type: field.TypeTime, Nullable: true},
 		{Name: "outcome_message_id", Type: field.TypeUUID, Nullable: true},
 	}
@@ -1306,7 +1307,7 @@ var (
 			{
 				Name:    "commandrun_finished_at_outcome_delivered_at",
 				Unique:  false,
-				Columns: []*schema.Column{CommandRunsColumns[25], CommandRunsColumns[26]},
+				Columns: []*schema.Column{CommandRunsColumns[25], CommandRunsColumns[27]},
 			},
 		},
 	}

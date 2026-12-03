@@ -170,6 +170,11 @@ func FinishedAt(v time.Time) predicate.CommandRun {
 	return predicate.CommandRun(sql.FieldEQ(FieldFinishedAt, v))
 }
 
+// OutcomeClaimedAt applies equality check predicate on the "outcome_claimed_at" field. It's identical to OutcomeClaimedAtEQ.
+func OutcomeClaimedAt(v time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldEQ(FieldOutcomeClaimedAt, v))
+}
+
 // OutcomeDeliveredAt applies equality check predicate on the "outcome_delivered_at" field. It's identical to OutcomeDeliveredAtEQ.
 func OutcomeDeliveredAt(v time.Time) predicate.CommandRun {
 	return predicate.CommandRun(sql.FieldEQ(FieldOutcomeDeliveredAt, v))
@@ -1363,6 +1368,56 @@ func FinishedAtIsNil() predicate.CommandRun {
 // FinishedAtNotNil applies the NotNil predicate on the "finished_at" field.
 func FinishedAtNotNil() predicate.CommandRun {
 	return predicate.CommandRun(sql.FieldNotNull(FieldFinishedAt))
+}
+
+// OutcomeClaimedAtEQ applies the EQ predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtEQ(v time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldEQ(FieldOutcomeClaimedAt, v))
+}
+
+// OutcomeClaimedAtNEQ applies the NEQ predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtNEQ(v time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldNEQ(FieldOutcomeClaimedAt, v))
+}
+
+// OutcomeClaimedAtIn applies the In predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtIn(vs ...time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldIn(FieldOutcomeClaimedAt, vs...))
+}
+
+// OutcomeClaimedAtNotIn applies the NotIn predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtNotIn(vs ...time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldNotIn(FieldOutcomeClaimedAt, vs...))
+}
+
+// OutcomeClaimedAtGT applies the GT predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtGT(v time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldGT(FieldOutcomeClaimedAt, v))
+}
+
+// OutcomeClaimedAtGTE applies the GTE predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtGTE(v time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldGTE(FieldOutcomeClaimedAt, v))
+}
+
+// OutcomeClaimedAtLT applies the LT predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtLT(v time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldLT(FieldOutcomeClaimedAt, v))
+}
+
+// OutcomeClaimedAtLTE applies the LTE predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtLTE(v time.Time) predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldLTE(FieldOutcomeClaimedAt, v))
+}
+
+// OutcomeClaimedAtIsNil applies the IsNil predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtIsNil() predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldIsNull(FieldOutcomeClaimedAt))
+}
+
+// OutcomeClaimedAtNotNil applies the NotNil predicate on the "outcome_claimed_at" field.
+func OutcomeClaimedAtNotNil() predicate.CommandRun {
+	return predicate.CommandRun(sql.FieldNotNull(FieldOutcomeClaimedAt))
 }
 
 // OutcomeDeliveredAtEQ applies the EQ predicate on the "outcome_delivered_at" field.

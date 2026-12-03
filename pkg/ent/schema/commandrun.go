@@ -115,6 +115,9 @@ func (CommandRun) Fields() []ent.Field {
 		field.Time("finished_at").
 			Optional().
 			Nillable(),
+		field.Time("outcome_claimed_at").
+			Optional().
+			Nillable(),
 		field.Time("outcome_delivered_at").
 			Optional().
 			Nillable(),

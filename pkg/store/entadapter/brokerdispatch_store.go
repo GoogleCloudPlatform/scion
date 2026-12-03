@@ -398,6 +398,28 @@ func (s *BrokerDispatchStore) FailUndeliveredMessage(ctx context.Context, id str
 	})
 }
 
+// ResetFailedMessageForRetry implements store.BrokerDispatchStore.
+func (s *BrokerDispatchStore) ResetFailedMessageForRetry(ctx context.Context, id string) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, err
+	}
+	affected, err := s.client.Message.Update().
+		Where(
+			message.IDEQ(uid),
+			message.DispatchStateEQ(store.MessageDispatchFailed),
+			message.DeliveryIDIsNil(),
+		).
+		SetDispatchState(store.MessageDispatchDispatched).
+		ClearDispatchFailureReason().
+		ClearDeliveryOutcome().
+		Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return affected == 1, nil
+}
+
 // failMessage moves row id to failed with reason, from any state in from
 // (nil: any state but failed and delivered), and reports whether it did.
 // It locks, reads, decides, and updates in one transaction (SELECT ... FOR
