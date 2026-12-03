@@ -235,6 +235,7 @@ export default defineConfig({
 								{ label: 'Managed Agents', slug: 'hosted/single-node/managed-agents' },
 								{ label: 'Skill Registry & Federation', slug: 'hosted/single-node/skill-registry' },
 								{ label: 'Multi-Broker Setup', slug: 'hosted/ha/multi-broker' },
+								{ label: 'Shared Project Storage', slug: 'hosted/ha/shared-project-storage' },
 								{ label: 'Identity & Access (RBAC)', slug: 'hosted/ha/permissions' },
 								{ label: 'Federated Workloads (Experimental)', slug: 'hosted/single-node/federated-workloads' },
 								{ label: 'Proxy Auth (IAP)', slug: 'hosted/ha/auth-proxy-iap' },

@@ -145,7 +145,7 @@ func (s *GCSStorage) GenerateSignedURL(ctx context.Context, objectPath string, o
 	// Generate the signed URL
 	signed, err := s.bucket.SignedURL(objectPath, signOpts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate signed URL: %w", err)
+		return nil, wrapGCSSignURLError(err)
 	}
 
 	result := &SignedURL{
@@ -706,6 +706,24 @@ func isNotExist(err error) bool {
 func isGCSPreconditionFailed(err error) bool {
 	var apiErr *googleapi.Error
 	return errors.As(err, &apiErr) && apiErr.Code == http.StatusPreconditionFailed
+}
+
+// wrapGCSSignURLError formats a GCS signed-URL error with an actionable hint
+// when IAM SignBlob fails due to a missing GCE VM access scope or missing
+// iam.serviceAccounts.signBlob permission.
+func wrapGCSSignURLError(err error) error {
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(msg, "ACCESS_TOKEN_SCOPE_INSUFFICIENT") ||
+		strings.Contains(lower, "insufficient authentication scopes"):
+		return fmt.Errorf("failed to generate signed URL (VM access scope lacks IAM credentials; on GCE VMs without a key file, grant the cloud-platform or https://www.googleapis.com/auth/iam scope): %w", err)
+	case strings.Contains(msg, "iam.serviceAccounts.signBlob") ||
+		(strings.Contains(lower, "signblob") && strings.Contains(msg, "PERMISSION_DENIED")):
+		return fmt.Errorf("failed to generate signed URL (Hub service account lacks iam.serviceAccounts.signBlob on itself; grant a custom role with iam.serviceAccounts.signBlob or roles/iam.serviceAccountTokenCreator on the service account to itself): %w", err)
+	default:
+		return fmt.Errorf("failed to generate signed URL: %w", err)
+	}
 }
 
 // Ensure GCSStorage implements Storage and Composer interfaces.
