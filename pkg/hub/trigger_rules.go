@@ -725,9 +725,9 @@ func makeSystemOneAuthorityFailure(elemNum int) triggerElementFailure {
 	}
 }
 
-func (s *Server) authorizeNewOrChangedTriggerMatchElement(ctx context.Context, projectID string, elemNum int, elem store.TriggerMatchRule, isAgent, isPatch bool) *triggerElementFailure {
+func (s *Server) authorizeNewOrChangedTriggerMatchElement(ctx context.Context, projectID string, elemNum int, elem store.TriggerMatchRule, isAgent bool) *triggerElementFailure {
 	if isAgent && elem.Dialect == triggerDialectSystemOne && !s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
-		if isPatch && s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") {
+		if s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") {
 			f := makeSystemOneAuthorityFailure(elemNum)
 			return &f
 		}
@@ -970,7 +970,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 		// resume, where unchanged is nil), enforce T2 authoring hooks (D2 agent
 		// carve-out on system_one, and D1 allowlist via compileCtx below).
 		if !isUnchanged {
-			if authzFailure := s.authorizeNewOrChangedTriggerMatchElement(ctx, projectID, elemNum, elem, isAgent, opts.allowStoredAdmissionSkip); authzFailure != nil {
+			if authzFailure := s.authorizeNewOrChangedTriggerMatchElement(ctx, projectID, elemNum, elem, isAgent); authzFailure != nil {
 				failures = append(failures, *authzFailure)
 				agentFailedElems[elemNum] = true
 				continue

@@ -1707,3 +1707,233 @@ func TestRuleAuthorDirect_Oracle_MissingEventTriggerRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestRuleAuthorDirect_Oracle_VerbMatrixDeletePauseResume pins ADDENDUM 2 (L-3
+// ruling, §7.7 addendum 3):
+//   - holder + trigger.delete => direct delete;
+//   - holder + trigger.update => direct pause and resume (resume runs full D1
+//     re-admission as the agent and requires trigger.create when re-attributing
+//     an S1-bearing trigger, else 400 invalid_rule system_one_authority);
+//   - holder lacking the verb permission => PROPOSAL (202, submission needs
+//     only read access), not 403;
+//   - non-holder => proposal for all four verbs (unchanged); self-message
+//     carve-out unchanged.
+func TestRuleAuthorDirect_Oracle_VerbMatrixDeletePauseResume(t *testing.T) {
+	insertAgentTrigger := func(t *testing.T, f *ruleAuthorDirectOracleFixture, name string, agIdent AgentIdentity, epID string, withS1 bool, paused bool) string {
+		t.Helper()
+		ctx := context.Background()
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+		rules := []store.TriggerMatchRule{
+			{Dialect: "cel", Expr: `event.type == "webhook.received"`},
+		}
+		if withS1 {
+			rules = append(rules, store.TriggerMatchRule{Dialect: "system_one", Expr: oracleSystemOneAllowedExpr})
+		}
+		tr := f.insertTrigger(t, name, store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    agIdent.ID(),
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+		}, ceiling, rules, f.targetAgent.ID)
+		tr.SourceID = epID
+		if paused {
+			tr.Status = store.TriggerStatusPaused
+		}
+		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{SourceID: true, Status: true}, tr.AuthorizationRevision, true, nil))
+		return tr.ID
+	}
+
+	assertPendingProposalCount := func(t *testing.T, f *ruleAuthorDirectOracleFixture, want int) {
+		t.Helper()
+		res, err := f.store.ListRuleProposals(context.Background(), store.RuleProposalFilter{
+			ProjectID: f.projectID,
+		}, store.ListOptions{})
+		require.NoError(t, err)
+		assert.Len(t, res.Items, want)
+	}
+
+	t.Run("holder_with_trigger_delete_direct_deletes", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		_, agIdent, _ := f.newAuthoringAgent(t, "l3-holder-del", []string{"trigger.read", "trigger.delete", "rule.author_direct"})
+		ep := f.createEndpointAs(t, agIdent, "ep-l3-del")
+		trID := insertAgentTrigger(t, f, "l3-del", agIdent, ep.ID, false, false)
+
+		rec := f.doRequest(t, agIdent, http.MethodDelete, fmt.Sprintf("/api/v1/projects/%s/triggers/%s", f.projectID, trID), nil)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		_, err := f.store.GetTrigger(context.Background(), trID)
+		assert.ErrorIs(t, err, store.ErrNotFound, "direct delete must remove trigger")
+		assertPendingProposalCount(t, f, 0)
+	})
+
+	t.Run("holder_with_trigger_update_direct_pause_and_resume_cel", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		ag, agIdent, _ := f.newAuthoringAgent(t, "l3-holder-upd", []string{"trigger.read", "trigger.update", "rule.author_direct"})
+		ep := f.createEndpointAs(t, agIdent, "ep-l3-upd")
+		trID := insertAgentTrigger(t, f, "l3-cel-pr", agIdent, ep.ID, false, false)
+
+		pauseRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/pause", f.projectID, trID), nil)
+		require.Equal(t, http.StatusOK, pauseRec.Code, pauseRec.Body.String())
+		tr, err := f.store.GetTrigger(context.Background(), trID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, tr.Status)
+
+		resumeRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/resume", f.projectID, trID), nil)
+		require.Equal(t, http.StatusOK, resumeRec.Code, resumeRec.Body.String())
+		tr, err = f.store.GetTrigger(context.Background(), trID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusActive, tr.Status)
+		assert.Equal(t, store.DelegationPrincipalAgent, tr.InitiatorPrincipalKind)
+		assert.Equal(t, ag.ID, tr.InitiatorPrincipalID)
+		assertPendingProposalCount(t, f, 0)
+	})
+
+	t.Run("holder_resume_s1_without_trigger_create_400_system_one_authority", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		_, agIdent, _ := f.newAuthoringAgent(t, "l3-holder-s1-nocreate", []string{"trigger.read", "trigger.update", "rule.author_direct"})
+		ep := f.createEndpointAs(t, agIdent, "ep-l3-s1-nocreate")
+		trID := insertAgentTrigger(t, f, "l3-s1-nocreate", agIdent, ep.ID, true, false)
+
+		// Holder with trigger.update can pause directly.
+		pauseRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/pause", f.projectID, trID), nil)
+		require.Equal(t, http.StatusOK, pauseRec.Code, pauseRec.Body.String())
+
+		// Resuming an S1-bearing trigger re-attributes it and requires trigger.create => 400 system_one_authority.
+		resumeRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/resume", f.projectID, trID), nil)
+		require.Equal(t, http.StatusBadRequest, resumeRec.Code, resumeRec.Body.String())
+		var errResp struct {
+			Error struct {
+				Code    string `json:"code"`
+				Details struct {
+					Elements []struct {
+						Category string `json:"category"`
+					} `json:"elements"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(resumeRec.Body.Bytes(), &errResp))
+		assert.Equal(t, "invalid_rule", errResp.Error.Code)
+		require.NotEmpty(t, errResp.Error.Details.Elements)
+		assert.Equal(t, triggerCategorySystemOneAuthority, errResp.Error.Details.Elements[0].Category)
+
+		tr, err := f.store.GetTrigger(context.Background(), trID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, tr.Status, "refused resume must leave trigger paused")
+		assertPendingProposalCount(t, f, 0)
+	})
+
+	t.Run("holder_resume_s1_with_trigger_create_runs_d1_and_reattributes", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		ag, agIdent, _ := f.newAuthoringAgent(t, "l3-holder-s1-create", []string{"trigger.read", "trigger.update", "trigger.create", "rule.author_direct"})
+		ep := f.createEndpointAs(t, agIdent, "ep-l3-s1-create")
+		trID := insertAgentTrigger(t, f, "l3-s1-create", agIdent, ep.ID, true, false)
+
+		pauseRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/pause", f.projectID, trID), nil)
+		require.Equal(t, http.StatusOK, pauseRec.Code, pauseRec.Body.String())
+
+		// Remove the S1 instance from the project allowlist while paused -> D1 re-admission must refuse resume.
+		_, _, err := f.store.SetProjectSystemOneInstances(ctx, f.projectID, nil)
+		require.NoError(t, err)
+		d1RefusedRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/resume", f.projectID, trID), nil)
+		require.Equal(t, http.StatusBadRequest, d1RefusedRec.Code, "D1 must refuse resume when S1 instance is not allowlisted: %s", d1RefusedRec.Body.String())
+		tr, err := f.store.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, tr.Status)
+
+		// Restore allowlist -> resume succeeds with D1 re-admission and re-attributes to the agent.
+		_, _, err = f.store.SetProjectSystemOneInstances(ctx, f.projectID, []string{"hub-judge-allowed"})
+		require.NoError(t, err)
+		resumeRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/resume", f.projectID, trID), nil)
+		require.Equal(t, http.StatusOK, resumeRec.Code, resumeRec.Body.String())
+		tr, err = f.store.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusActive, tr.Status)
+		assert.Equal(t, store.DelegationPrincipalAgent, tr.InitiatorPrincipalKind)
+		assert.Equal(t, ag.ID, tr.InitiatorPrincipalID)
+		assertPendingProposalCount(t, f, 0)
+	})
+
+	t.Run("holder_lacking_verb_permission_submits_proposal_not_403", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		// Holder with read + rule.author_direct only (no create/update/delete).
+		_, agIdent, _ := f.newAuthoringAgent(t, "l3-holder-readonly", []string{"trigger.read", "rule.author_direct"})
+		ep := f.createEndpointAs(t, agIdent, "ep-l3-noverb")
+		activeID := insertAgentTrigger(t, f, "l3-noverb-active", agIdent, ep.ID, false, false)
+		pausedID := insertAgentTrigger(t, f, "l3-noverb-paused", agIdent, ep.ID, false, true)
+
+		createRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers", f.projectID), CreateTriggerRequest{
+			Name:   "l3-prop-create",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.targetAgent.ID, Message: "hi"},
+		})
+		assert.Equal(t, http.StatusAccepted, createRec.Code, "create without trigger.create must propose, not 403: %s", createRec.Body.String())
+
+		patchRec := f.doRequest(t, agIdent, http.MethodPatch, fmt.Sprintf("/api/v1/projects/%s/triggers/%s", f.projectID, activeID), map[string]any{
+			"description": "proposed edit",
+		})
+		assert.Equal(t, http.StatusAccepted, patchRec.Code, "patch without trigger.update must propose, not 403: %s", patchRec.Body.String())
+
+		pauseRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/pause", f.projectID, activeID), nil)
+		assert.Equal(t, http.StatusAccepted, pauseRec.Code, "pause without trigger.update must propose, not 403: %s", pauseRec.Body.String())
+
+		resumeRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/resume", f.projectID, pausedID), nil)
+		assert.Equal(t, http.StatusAccepted, resumeRec.Code, "resume without trigger.update must propose, not 403: %s", resumeRec.Body.String())
+
+		delRec := f.doRequest(t, agIdent, http.MethodDelete, fmt.Sprintf("/api/v1/projects/%s/triggers/%s", f.projectID, activeID), nil)
+		assert.Equal(t, http.StatusAccepted, delRec.Code, "delete without trigger.delete must propose, not 403: %s", delRec.Body.String())
+
+		assertPendingProposalCount(t, f, 5)
+	})
+
+	t.Run("non_holder_all_verbs_propose_and_self_message_carveout_unchanged", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		// Non-holder with all verb permissions (no rule.author_direct).
+		ag, agIdent, _ := f.newAuthoringAgent(t, "l3-nonholder", []string{"trigger.read", "trigger.create", "trigger.update", "trigger.delete"})
+		ep := f.createEndpointAs(t, agIdent, "ep-l3-nh")
+		activeID := insertAgentTrigger(t, f, "l3-nonholder-active", agIdent, ep.ID, false, false)
+		pausedID := insertAgentTrigger(t, f, "l3-nonholder-paused", agIdent, ep.ID, false, true)
+
+		createRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers", f.projectID), CreateTriggerRequest{
+			Name:   "l3-nh-create",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.targetAgent.ID, Message: "hi"},
+		})
+		assert.Equal(t, http.StatusAccepted, createRec.Code, createRec.Body.String())
+
+		patchRec := f.doRequest(t, agIdent, http.MethodPatch, fmt.Sprintf("/api/v1/projects/%s/triggers/%s", f.projectID, activeID), map[string]any{
+			"description": "nh edit",
+		})
+		assert.Equal(t, http.StatusAccepted, patchRec.Code, patchRec.Body.String())
+
+		pauseRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/pause", f.projectID, activeID), nil)
+		assert.Equal(t, http.StatusAccepted, pauseRec.Code, pauseRec.Body.String())
+
+		resumeRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers/%s/resume", f.projectID, pausedID), nil)
+		assert.Equal(t, http.StatusAccepted, resumeRec.Code, resumeRec.Body.String())
+
+		delRec := f.doRequest(t, agIdent, http.MethodDelete, fmt.Sprintf("/api/v1/projects/%s/triggers/%s", f.projectID, activeID), nil)
+		assert.Equal(t, http.StatusAccepted, delRec.Code, delRec.Body.String())
+
+		assertPendingProposalCount(t, f, 5)
+
+		// Self-message carve-out remains direct for non-holders.
+		selfRec := f.doRequest(t, agIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers", f.projectID), CreateTriggerRequest{
+			Name:   "l3-nh-self-msg",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: ag.ID, Message: "ping self"},
+		})
+		assert.Equal(t, http.StatusCreated, selfRec.Code, "self-message carve-out must remain direct for non-holder: %s", selfRec.Body.String())
+		assertPendingProposalCount(t, f, 5)
+	})
+}
