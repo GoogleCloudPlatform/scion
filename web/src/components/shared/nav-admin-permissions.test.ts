@@ -156,6 +156,7 @@ describe('sidebar Admin sub-groups, Directory, and Management', () => {
         id: 'access',
         title: 'Access & Identity',
         links: [
+          '/admin/access-settings',
           '/admin/users',
           '/admin/groups',
           '/admin/roles',
@@ -197,6 +198,7 @@ describe('sidebar Admin sub-groups, Directory, and Management', () => {
 
     const groups = adminGroups(el);
     expect(groups[0].links).toEqual([
+      '/admin/access-settings',
       '/admin/users',
       '/admin/groups',
       '/admin/roles',

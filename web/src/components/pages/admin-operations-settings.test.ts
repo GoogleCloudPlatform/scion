@@ -17,14 +17,10 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import type { ScionPageAdminOperationsSettings } from './admin-operations-settings.js';
 import type { ScionPageAdminServerConfig } from './admin-server-config.js';
-import {
-  SERVER_CONFIG_LAYOUT,
-  filterPayloadToScope,
-  type ServerConfigScope,
-} from './admin-server-config.js';
+import { SERVER_CONFIG_LAYOUT, type ServerConfigScope } from './admin-server-config.js';
 import { clearAdminStatus } from '../../client/admin-status.js';
 import { stateManager } from '../../client/state.js';
-import { payloadLeaves } from '../../shared/settings-dirty.js';
+import { filterPayloadToScope, payloadLeaves } from '../../shared/settings-dirty.js';
 import { sectionPathsFromSchema } from '../../shared/settings-save-errors.js';
 import { NAV_PERMISSION_MAP, ROUTE_PERMISSION_MAP } from '../../lib/admin-permissions.js';
 
@@ -44,10 +40,20 @@ const SCHEMA_RESPONSE = {
         'server.hub.start_create_unconfirmed_hold',
       ],
     },
+    access: {
+      koanf_paths: [
+        'server.hub.admin_emails',
+        'server.auth.user_access_mode',
+        'server.auth.default_user_role',
+        'server.auth.authorized_domains',
+      ],
+    },
     endpoints: {
       koanf_paths: [
         'server.hub.public_url',
-        'server.hub.admin_emails',
+        'server.hub.hub_name',
+        'server.hub.content_url',
+        'server.hub.content_url_allow_same_site',
         'image_registry',
         'server.hub.monitoring_dashboard_url',
       ],
@@ -276,6 +282,38 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       }
     }
 
+    const expectedConfigurationSections = [
+      'general.core',
+      'general.agent_defaults',
+      'general.agent_limits',
+      'general.project_defaults',
+      'general.quotas',
+      'hub.api_server',
+      'hub.uploads',
+      'hub.artifacts',
+      'hub.native_chat',
+      'hub.message_broker',
+      'broker.config',
+      'broker.instances',
+      'data.database',
+      'data.storage',
+      'data.secrets',
+      'runtimes_profiles.runtimes',
+      'runtimes_profiles.profiles',
+      'runtimes_profiles.harness_configs',
+    ];
+    const expectedAccessSections = [
+      'auth.access',
+      'auth.admin_emails',
+      'auth.oauth',
+      'auth.dev',
+      'auth.federation_link',
+      'general.agent_secrets',
+      'hub.cross_project_messaging',
+      'general.broker_policy',
+      'gcp.iam',
+      'gcp.quota',
+    ];
     const expectedOperationsSections = [
       'hub.lifecycle',
       'hub.chat_retention',
@@ -285,13 +323,13 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       'hub.observability',
       'experiments',
     ];
-    for (const id of expectedOperationsSections) {
-      expect(seen.get(id), `section ${id} must belong to operations`).toBe('operations');
-    }
-    const operationsIds = [...seen.entries()]
-      .filter(([, s]) => s === 'operations')
-      .map(([id]) => id);
-    expect(operationsIds).toEqual(expectedOperationsSections);
+
+    const idsForScope = (scope: ServerConfigScope) =>
+      [...seen.entries()].filter(([, s]) => s === scope).map(([id]) => id);
+
+    expect(idsForScope('configuration')).toEqual(expectedConfigurationSections);
+    expect(idsForScope('access')).toEqual(expectedAccessSections);
+    expect(idsForScope('operations')).toEqual(expectedOperationsSections);
   });
 
   it('registers Operations Settings permissions in NAV_PERMISSION_MAP and ROUTE_PERMISSION_MAP', () => {
@@ -724,6 +762,47 @@ describe('scion-page-admin-operations-settings', () => {
     expect((storedTelemetry.cloud as Record<string, unknown>).endpoint).toBe('otel.internal:4317');
   });
 
+  it('DB-mode shared telemetry section save filters out the other page keys and sends only telemetry expected_revisions', async () => {
+    let opsSent: Record<string, unknown> | null = null;
+    const ops = await mountOps(makeConfig(), {
+      onPut: (body) => {
+        opsSent = body;
+        return { status: 200, body: { config: makeConfig(), reload: { applied: true } } };
+      },
+    });
+    (ops as unknown as { telemetryCloudEndpoint: string }).telemetryCloudEndpoint =
+      'otel-filtered.internal:4317';
+    await (ops as unknown as { handleSave(): Promise<void> }).handleSave();
+
+    expect(opsSent).not.toBeNull();
+    expect(opsSent!.expected_revisions).toEqual({ telemetry: 3 });
+    const opsTelemetry = opsSent!.telemetry as Record<string, unknown>;
+    expect(opsTelemetry).toHaveProperty('cloud');
+    expect((opsTelemetry.cloud as Record<string, unknown>).endpoint).toBe(
+      'otel-filtered.internal:4317'
+    );
+    expect(opsTelemetry).not.toHaveProperty('enabled');
+    expect(opsTelemetry).not.toHaveProperty('enforced');
+    expect(opsTelemetry).not.toHaveProperty('trajectory');
+
+    let scSent: Record<string, unknown> | null = null;
+    const sc = await mountServerConfig(makeConfig(), {
+      onPut: (body) => {
+        scSent = body;
+        return { status: 200, body: { config: makeConfig(), reload: { applied: true } } };
+      },
+    });
+    (sc as unknown as { telemetryEnabled: boolean | null }).telemetryEnabled = false;
+    await (sc as unknown as { handleSave(): Promise<void> }).handleSave();
+
+    expect(scSent).not.toBeNull();
+    expect(scSent!.expected_revisions).toEqual({ telemetry: 3 });
+    const scTelemetry = scSent!.telemetry as Record<string, unknown>;
+    expect(scTelemetry.enabled).toBe(false);
+    expect(scTelemetry).not.toHaveProperty('cloud');
+    expect(scTelemetry).not.toHaveProperty('hub');
+  });
+
   it('O2: strips Layer-0 keys on DB-mode save when layer0_editable is true', async () => {
     let sentBody: Record<string, unknown> | null = null;
     const workstationCfg = makeConfig({ settings_tier: 'db', layer0_editable: true });
@@ -931,8 +1010,6 @@ describe('scion-page-admin-operations-settings', () => {
       tabs.flatMap((tab) => tab.sections.flatMap((sec) => sec.payloadKeys))
     );
     const matchesAnyScope = (leafPath: string): boolean =>
-      leafPath === 'telemetry.local' ||
-      leafPath.startsWith('telemetry.local.') ||
       allScopeKeys.some((k) => leafPath === k || leafPath.startsWith(`${k}.`));
 
     const fullConfig = makeConfig({

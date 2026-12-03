@@ -371,7 +371,7 @@ The Hub does not refuse share links on its own origin when `content_url` is set:
 
 By default, every Hub member holds `broker.create` and can register a Runtime Broker, attach it to projects they can update, and run agents on it. Deployments that need to restrict workloads to approved infrastructure can enable the hub-level **`broker_policy.admin_managed_only`** setting (`SCION_SERVER_BROKERPOLICY_ADMINMANAGEDONLY`, default `false`), gated by the `hub.admin_managed_brokers` [experiment](/scion/reference/experiments/).
 
-Enforcement is active only when **both** `hub.admin_managed_brokers` and `broker_policy.admin_managed_only` are enabled. When either is off, Runtime Broker behavior is unchanged; if `broker_policy.admin_managed_only` is stored as `true` while the experiment is off, the Hub logs a startup warning and **Admin > Server Config** displays a warning banner. Changing the `broker_policy` section requires an interactive session or dev credential — user access tokens are refused.
+Enforcement is active only when **both** `hub.admin_managed_brokers` and `broker_policy.admin_managed_only` are enabled. When either is off, Runtime Broker behavior is unchanged; if `broker_policy.admin_managed_only` is stored as `true` while the experiment is off, the Hub logs a startup warning and **Admin > Access Settings > Agent & Broker Access** displays a warning banner. Changing the `broker_policy` section requires an interactive session or dev credential — user access tokens are refused.
 
 ### 7.1 What qualifies as admin-managed
 
@@ -423,6 +423,6 @@ Every policy refusal returns HTTP `403` with code `broker_policy_admin_managed_o
 
 1. Enable the `hub.admin_managed_brokers` experiment (**Admin → Operations Settings → Experiments** or `scion hub experiments enable hub.admin_managed_brokers`).
 2. Review existing Runtime Brokers in the web UI or via `scion hub brokers` and approve the ones that should remain usable (`scion runtime-broker update <broker> --admin-managed=true` or the **Approve** action in the Brokers view). Embedded and auto-provide Runtime Brokers are already eligible.
-3. Enable `broker_policy.admin_managed_only` (**Admin → Server Config → Runtime Broker Policy**, `PUT /api/v1/admin/server-config`, `settings.yaml`, or `SCION_SERVER_BROKERPOLICY_ADMINMANAGEDONLY=true`). Changes apply live on all replicas.
+3. Enable `broker_policy.admin_managed_only` (**Admin → Access Settings → Agent & Broker Access → Runtime Broker Policy**, `PUT /api/v1/admin/server-config`, `settings.yaml`, or `SCION_SERVER_BROKERPOLICY_ADMINMANAGEDONLY=true`). Changes apply live on all replicas.
 
 Approve or migrate Runtime Brokers in step 2 **before** turning the policy on in step 3: once the policy is active, suspended agents on unapproved Runtime Brokers will not wake. To roll back, turn `broker_policy.admin_managed_only` (or `hub.admin_managed_brokers`) off; stored `adminManaged` approvals are preserved.

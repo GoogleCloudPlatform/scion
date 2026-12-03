@@ -379,7 +379,7 @@ Credential capture supports scoping captured credentials to either the **project
     ```
 
 **Hub admins can restrict this to user scope only.** If the "Restrict agent-written secrets to
-profile scope" setting is on (Admin > Server Config, `agent_secrets.user_scope_only`), the hub
+profile scope" setting is on (Admin > Access Settings > Agent & Broker Access, `agent_secrets.user_scope_only`), the hub
 rejects any project-scope write an agent attempts — capture included — with a 403, whatever
 harness, flag, or `--force` is used. In the Web UI, the Project option in the Capture Auth dialog
 is disabled with an explanation and Profile is preselected while the setting is on; retrying a

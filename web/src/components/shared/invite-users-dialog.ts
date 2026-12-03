@@ -1082,7 +1082,7 @@ export class ScionInviteUsersDialog extends LitElement {
         ${this.renderProjectsSection()}
 
         <p class="invite-role-hint">
-          Role is assigned at first sign-in using the hub default (Admin &gt; Server Config).
+          Role is assigned at first sign-in using the hub default (Admin &gt; Access Settings).
         </p>
 
         ${capErr

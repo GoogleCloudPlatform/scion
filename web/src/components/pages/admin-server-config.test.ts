@@ -14,6 +14,7 @@ import {
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import { stateManager } from '../../client/state.js';
 import type { ScionPageAdminServerConfig } from './admin-server-config.js';
+import './admin-access-settings.js';
 import './admin-operations-settings.js';
 import {
   isLayer0Key,
@@ -334,6 +335,24 @@ async function createComponent(
   return el;
 }
 
+async function createAccessComponent(
+  fetchHandler: (url: string | URL | Request, init?: RequestInit) => Promise<Response>,
+  pageData?: PageData
+) {
+  vi.stubGlobal('fetch', vi.fn(fetchHandler));
+  const el = document.createElement('scion-page-admin-access-settings') as InstanceType<
+    typeof ScionPageAdminServerConfig
+  >;
+  if (pageData) {
+    el.pageData = pageData;
+  }
+  document.body.appendChild(el);
+  await el.updateComplete;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await el.updateComplete;
+  return el;
+}
+
 async function createOperationsComponent(
   fetchHandler: (url: string | URL | Request, init?: RequestInit) => Promise<Response>,
   pageData?: PageData
@@ -540,8 +559,8 @@ describe('scion-page-admin-server-config', () => {
       const config = makeBaseConfig({ settings_tier: 'db' });
       element = await createComponent(createFetchHandler(config));
 
-      const adminEmailsInput = query(element, 'sl-input[value="admin@example.com"]');
-      expect(adminEmailsInput).not.toBeNull();
+      const publicUrlInput = query(element, 'sl-input[value="https://hub.example.com"]');
+      expect(publicUrlInput).not.toBeNull();
     });
 
     it('PUT payload in DB mode includes only Layer-1 keys', async () => {
@@ -572,7 +591,7 @@ describe('scion-page-admin-server-config', () => {
 
       // Layer-1 keys should be present
       expect(hub).toBeDefined();
-      expect(hub!.admin_emails).toBeDefined();
+      expect(hub!.public_url).toBeDefined();
 
       // Layer-0 keys must be absent from the payload
       expect(server?.mode).toBeUndefined();
@@ -808,10 +827,11 @@ describe('scion-page-admin-server-config', () => {
 
     async function capturePut(
       config: Record<string, unknown>,
-      mutate: (el: any) => void
+      mutate: (el: any) => void,
+      mount: typeof createComponent = createComponent
     ): Promise<Record<string, unknown>> {
       let captured: Record<string, unknown> | null = null;
-      element = await createComponent(
+      element = await mount(
         createFetchHandler(config, {
           putHandler: (body) => {
             captured = body;
@@ -940,18 +960,28 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('clearing authorized_domains and public_url sends [] and ""', async () => {
-      const payload = await capturePut(
+      const cfgPayload = await capturePut(
         makeBaseConfig({ settings_tier: 'db', layer0_editable: true }),
         (el) => {
-          el.authAuthorizedDomains = '';
           el.hubPublicUrl = '';
         }
       );
-      const server = payload.server as Record<string, Record<string, unknown>>;
-      expect(server.auth.authorized_domains).toEqual([]);
-      expect(server.hub.public_url).toBe('');
+      const cfgServer = cfgPayload.server as Record<string, Record<string, unknown>>;
+      expect(cfgServer.hub.public_url).toBe('');
       // The unchanged Layer-0 port is not sent.
-      expect(server.hub).not.toHaveProperty('port');
+      expect(cfgServer.hub).not.toHaveProperty('port');
+
+      element?.remove();
+      element = null;
+      const accessPayload = await capturePut(
+        makeBaseConfig({ settings_tier: 'db', layer0_editable: true }),
+        (el) => {
+          el.authAuthorizedDomains = '';
+        },
+        createAccessComponent
+      );
+      const accessServer = accessPayload.server as Record<string, Record<string, unknown>>;
+      expect(accessServer.auth.authorized_domains).toEqual([]);
     });
 
     it('cleared and switched-off Layer-0 fields are sent explicitly', async () => {
@@ -1007,9 +1037,13 @@ describe('scion-page-admin-server-config', () => {
     it('a hosted save sends a changed gcp_iam key in the Layer-1 payload', async () => {
       const base = makeBaseConfig({ settings_tier: 'db' }) as any;
       base.server.hub.gcp_iam_check_mode = 'enforce';
-      const payload = await capturePut(base, (el) => {
-        el.hubGcpIamDenyUnknownPolicy = 'fail-closed';
-      });
+      const payload = await capturePut(
+        base,
+        (el) => {
+          el.hubGcpIamDenyUnknownPolicy = 'fail-closed';
+        },
+        createAccessComponent
+      );
       const hub = (payload.server as Record<string, Record<string, unknown>>).hub;
       expect(hub.gcp_iam_deny_unknown_policy).toBe('fail-closed');
       expect(hub).not.toHaveProperty('gcp_iam_check_mode');
@@ -1021,7 +1055,7 @@ describe('scion-page-admin-server-config', () => {
         env_overrides: ['server.hub.gcp_iam_check_mode'],
       }) as any;
       base.server.hub.gcp_iam_check_mode = 'enforce';
-      element = await createComponent(createFetchHandler(base));
+      element = await createAccessComponent(createFetchHandler(base));
       const label = queryAll(element, 'label').find(
         (l) => l.textContent?.trim() === 'IAM Check Mode'
       );
@@ -1035,7 +1069,7 @@ describe('scion-page-admin-server-config', () => {
       base.server.hub.gcp_iam_check_mode = 'enforce';
       const schema = JSON.parse(JSON.stringify(SCHEMA_RESPONSE));
       delete schema.sections.gcp_iam;
-      element = await createComponent(createFetchHandler(base, { schemaResponse: schema }));
+      element = await createAccessComponent(createFetchHandler(base, { schemaResponse: schema }));
       const labels = queryAll(element, 'label').filter((l) =>
         ['IAM Check Mode', 'Deny Policy Fallback'].includes(l.textContent?.trim() ?? '')
       );
@@ -1295,18 +1329,14 @@ describe('scion-page-admin-server-config', () => {
         default_resources: null,
         auto_expose_ports: { enabled: false },
         quotas: { enforce_broker_quotas: false },
-        agent_secrets: { user_scope_only: false },
       });
       const server = payload.server as Record<string, Record<string, unknown>>;
       expect(server.hub).toMatchObject({
         public_url: '',
-        admin_emails: [],
       });
-      expect(server.auth).toMatchObject({
-        user_access_mode: '',
-        default_user_role: '',
-        authorized_domains: [],
-      });
+      expect(payload).not.toHaveProperty('agent_secrets');
+      expect(server.hub).not.toHaveProperty('admin_emails');
+      expect(server).not.toHaveProperty('auth');
     });
   });
 
@@ -1418,7 +1448,7 @@ describe('scion-page-admin-server-config', () => {
       const hub = server?.hub as Record<string, unknown> | undefined;
 
       expect(hub?.port).toBeUndefined();
-      expect(hub?.admin_emails).toBeDefined();
+      expect(hub?.public_url).toBeDefined();
     });
 
     it('non-env-overridden fields remain editable in file mode', async () => {
@@ -1428,8 +1458,8 @@ describe('scion-page-admin-server-config', () => {
       });
       element = await createComponent(createFetchHandler(config));
 
-      const adminInput = query(element, 'sl-input[value="admin@example.com"]');
-      expect(adminInput).not.toBeNull();
+      const publicUrlInput = query(element, 'sl-input[value="https://hub.example.com"]');
+      expect(publicUrlInput).not.toBeNull();
     });
 
     it('file mode PUT payload includes Layer-0 keys when no env overrides', async () => {
@@ -1989,8 +2019,8 @@ describe('scion-page-admin-server-config', () => {
       const config = makeBaseConfig({ settings_tier: 'db' });
       element = await createComponent(createFetchHandler(config, { schemaResponse: null }));
 
-      const adminInput = query(element, 'sl-input[value="admin@example.com"]');
-      expect(adminInput).not.toBeNull();
+      const publicUrlInput = query(element, 'sl-input[value="https://hub.example.com"]');
+      expect(publicUrlInput).not.toBeNull();
 
       const badges = queryAll(element, '.read-only-badge');
       expect(badges.length).toBeGreaterThan(0);
@@ -2408,7 +2438,7 @@ describe('scion-page-admin-server-config', () => {
       expect(telemetry).not.toHaveProperty('local');
     });
 
-    it('buildFilePayload echoes the stored telemetry.local unchanged', async () => {
+    it('buildFilePayload omits telemetry.local even when stored', async () => {
       element = await createComponent(createFetchHandler(withLocal('file')));
       const el = element as any;
       // A telemetry edit, so the save sends telemetry: an untouched file save
@@ -2416,7 +2446,7 @@ describe('scion-page-admin-server-config', () => {
       el.telemetryHubReportInterval = '30s';
       const telemetry = el.buildFilePayload().telemetry as Record<string, unknown>;
       expect(telemetry).toHaveProperty('hub');
-      expect(telemetry.local).toEqual(storedLocal);
+      expect(telemetry).not.toHaveProperty('local');
     });
 
     it('buildFilePayload sends no telemetry.local when none is stored', async () => {
@@ -2521,8 +2551,8 @@ describe('scion-page-admin-server-config', () => {
   });
 
   describe('Cross-project messaging section', () => {
-    it('renders cross-project messaging section in hub server tab', async () => {
-      element = await createComponent(
+    it('renders cross-project messaging section in agent & broker access tab', async () => {
+      element = await createAccessComponent(
         createFetchHandler(makeBaseConfig(), {
           messagingResponse: {
             cross_project_messaging_enabled: false,
@@ -2536,7 +2566,7 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('calls the messaging API on connect', async () => {
-      element = await createComponent(
+      element = await createAccessComponent(
         createFetchHandler(makeBaseConfig(), {
           messagingResponse: {
             cross_project_messaging_enabled: true,
@@ -2552,7 +2582,7 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('shows the revision number', async () => {
-      element = await createComponent(
+      element = await createAccessComponent(
         createFetchHandler(makeBaseConfig(), {
           messagingResponse: {
             cross_project_messaging_enabled: false,
@@ -2567,7 +2597,7 @@ describe('scion-page-admin-server-config', () => {
 
     it('sends CAS revision on save', async () => {
       let capturedPayload: Record<string, unknown> | null = null;
-      element = await createComponent(
+      element = await createAccessComponent(
         createFetchHandler(makeBaseConfig(), {
           messagingResponse: {
             cross_project_messaging_enabled: false,
@@ -2598,7 +2628,7 @@ describe('scion-page-admin-server-config', () => {
 
     it('handles 409 conflict by reloading', async () => {
       let putCallCount = 0;
-      element = await createComponent(
+      element = await createAccessComponent(
         createFetchHandler(makeBaseConfig(), {
           messagingResponse: {
             cross_project_messaging_enabled: false,
@@ -2635,7 +2665,7 @@ describe('scion-page-admin-server-config', () => {
     }
 
     it('renders the final explanation of the setting', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createAccessComponent(createFetchHandler(makeBaseConfig()));
 
       const text = helpText(element);
       expect(text).toContain('Default role for new users.');
@@ -2660,13 +2690,13 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('links to Admin > Users', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createAccessComponent(createFetchHandler(makeBaseConfig()));
 
       expect(query(element, '.default-user-role-help a[href="/admin/users"]')).not.toBeNull();
     });
 
     it('no longer shows the old one-line hint', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createAccessComponent(createFetchHandler(makeBaseConfig()));
 
       expect(shadowText(element)).not.toContain(
         'Role assigned to new users who are not in the admin emails list.'
@@ -2694,7 +2724,7 @@ describe('scion-page-admin-server-config', () => {
           { id: 'r-1', name: 'contractor', description: 'Limited system access' },
         ],
       });
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       const values = defaultRoleOptions(element).map((o) => o.getAttribute('value'));
       expect(values).toEqual(['member', 'viewer']);
@@ -2714,7 +2744,7 @@ describe('scion-page-admin-server-config', () => {
         ],
       });
       let capturedPayload: Record<string, unknown> | null = null;
-      element = await createComponent(
+      element = await createAccessComponent(
         createFetchHandler(config, {
           putHandler: (body) => {
             capturedPayload = body;
@@ -2783,7 +2813,7 @@ describe('scion-page-admin-server-config', () => {
             'Configured default_user_role "deleted-role" was not found as a system-scope role; falling back to "member".',
         },
       };
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       const alert = query(element, 'sl-alert.default-user-role-warning');
       expect(alert).not.toBeNull();
@@ -2818,7 +2848,7 @@ describe('scion-page-admin-server-config', () => {
             'Configured default_user_role "contractor" requires experiment hub.custom_default_user_role; falling back to "member".',
         },
       };
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       const alert = query(element, 'sl-alert.default-user-role-warning');
       expect(alert).not.toBeNull();
@@ -2854,7 +2884,7 @@ describe('scion-page-admin-server-config', () => {
         ],
       });
       let capturedPayload: Record<string, unknown> | null = null;
-      element = await createComponent(
+      element = await createAccessComponent(
         createFetchHandler(config, {
           putHandler: (body) => {
             capturedPayload = body;
@@ -2914,7 +2944,7 @@ describe('scion-page-admin-server-config', () => {
           },
         ],
       });
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       expect(defaultRoleOptions(element).map((o) => o.getAttribute('value'))).toEqual([
         'member',
@@ -2944,7 +2974,7 @@ describe('scion-page-admin-server-config', () => {
           },
         ],
       };
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       const writerOptions = defaultRoleOptions(element).filter(
         (o) => o.getAttribute('value') === 'catalog-writer'
@@ -2989,7 +3019,7 @@ describe('scion-page-admin-server-config', () => {
         return baseHandler(input, init);
       });
 
-      element = await createComponent(fetchMock);
+      element = await createAccessComponent(fetchMock);
       expect(serverConfigCalls).toBe(1);
       expect(defaultRoleOptions(element).map((o) => o.getAttribute('value'))).toEqual([
         'member',
@@ -3027,7 +3057,7 @@ describe('scion-page-admin-server-config', () => {
     }
 
     it('shows the card with its explanatory hint', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createAccessComponent(createFetchHandler(makeBaseConfig()));
 
       expect(shadowText(element)).toContain('Agent Secrets');
       expect(shadowText(element)).toContain(
@@ -3037,7 +3067,7 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('switch loads unchecked when agent_secrets is absent', async () => {
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createAccessComponent(createFetchHandler(makeBaseConfig()));
 
       const sw = agentSecretsSwitch(element);
       expect(sw).not.toBeUndefined();
@@ -3046,7 +3076,7 @@ describe('scion-page-admin-server-config', () => {
 
     it('switch loads checked when agent_secrets.user_scope_only is true', async () => {
       const config = makeBaseConfig({ agent_secrets: { user_scope_only: true } });
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       const sw = agentSecretsSwitch(element);
       expect(sw).not.toBeUndefined();
@@ -3067,7 +3097,7 @@ describe('scion-page-admin-server-config', () => {
           agent_secrets: { user_scope_only: true },
         });
 
-        element = await createComponent(
+        element = await createAccessComponent(
           createFetchHandler(config, {
             putHandler: (body) => {
               capturedPayload = body;
@@ -3102,7 +3132,7 @@ describe('scion-page-admin-server-config', () => {
         agent_secrets: { user_scope_only: true },
         env_overrides: ['agent_secrets.user_scope_only'],
       });
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       const badges = queryAll(element, '.read-only-badge');
       const badgeTexts = badges.map((b) => b.textContent ?? '');
@@ -3129,7 +3159,7 @@ describe('scion-page-admin-server-config', () => {
 
     it('hides section when experiment is off and setting is absent or false', async () => {
       setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, false);
-      element = await createComponent(createFetchHandler(makeBaseConfig()));
+      element = await createAccessComponent(createFetchHandler(makeBaseConfig()));
 
       expect(brokerPolicySwitch(element)).toBeUndefined();
       expect(query(element, '[data-broker-policy-mismatch]')).toBeNull();
@@ -3138,7 +3168,7 @@ describe('scion-page-admin-server-config', () => {
     it('shows mismatch banner when experiment is off and stored value is true', async () => {
       setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, false);
       const config = makeBaseConfig({ broker_policy: { admin_managed_only: true } });
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       expect(brokerPolicySwitch(element)).toBeUndefined();
       const banner = query(element, '[data-broker-policy-mismatch]');
@@ -3155,7 +3185,7 @@ describe('scion-page-admin-server-config', () => {
           settings_tier: settingsTier,
           broker_policy: { admin_managed_only: true },
         });
-        element = await createComponent(
+        element = await createAccessComponent(
           createFetchHandler(config, {
             putHandler: (body) => {
               capturedPayload = body;
@@ -3199,7 +3229,7 @@ describe('scion-page-admin-server-config', () => {
         broker_policy: { admin_managed_only: true },
         env_overrides: ['broker_policy.admin_managed_only'],
       });
-      element = await createComponent(createFetchHandler(config));
+      element = await createAccessComponent(createFetchHandler(config));
 
       const badges = queryAll(element, '.read-only-badge');
       const badgeTexts = badges.map((b) => b.textContent ?? '');
@@ -3245,7 +3275,7 @@ describe('scion-page-admin-server-config', () => {
 
     it('badges the GCP IAM check mode and deny policy fields on a hosted DB hub', async () => {
       // gcp_iam is Layer-1, so the selects stay editable and carry the env badge.
-      element = await createComponent(
+      element = await createAccessComponent(
         createFetchHandler(makeBaseConfig({ settings_tier: 'db', env_overrides: gcpIamEnv }))
       );
       const panel = query(element, 'sl-tab-panel[name="gcp-identity"]');
@@ -3256,7 +3286,7 @@ describe('scion-page-admin-server-config', () => {
     });
 
     it('shows the GCP IAM fields as env-pinned on a file-tier hub', async () => {
-      element = await createComponent(
+      element = await createAccessComponent(
         createFetchHandler(makeBaseConfig({ env_overrides: gcpIamEnv }))
       );
       const panel = query(element, 'sl-tab-panel[name="gcp-identity"]');
@@ -5569,7 +5599,7 @@ describe('scion-page-admin-server-config', () => {
                 { key: 'default_template', source: 'seed_env' },
                 { key: 'default_harness_config', source: 'yaml' },
               ],
-              access: [{ key: 'server.hub.admin_emails', source: 'default' }],
+              endpoints: [{ key: 'server.hub.public_url', source: 'default' }],
             },
           })
         )
@@ -5849,12 +5879,6 @@ describe('scion-page-admin-server-config', () => {
         server: {
           hub: {
             public_url: 'https://hub.example.com',
-            admin_emails: ['admin@example.com'],
-          },
-          auth: {
-            user_access_mode: 'open',
-            default_user_role: 'member',
-            authorized_domains: [],
           },
         },
       };
@@ -6428,7 +6452,7 @@ describe('scion-page-admin-server-config', () => {
       const { shown } = await checkClearedSave(makeFullConfig({ settings_tier: 'db' }), 'layer1');
       // Hosted shows only registry keys as editable.
       expect(shown.filter((k) => owningSection(k) === '')).toEqual([]);
-      expect(shown.length).toBeGreaterThan(30);
+      expect(shown.length).toBeGreaterThan(20);
     });
 
     it('workstation save: every shown field is sent when cleared, and every key is a registry, Layer-0 or settings.yaml key', async () => {
@@ -7224,7 +7248,7 @@ describe('env values in effect (env_values)', () => {
   }
 
   it('shows the environment value in effect as the primary value, the saved one as not in effect', async () => {
-    element = await createComponent(
+    element = await createAccessComponent(
       createFetchHandler(
         dbConfig({
           env_overrides: ['server.auth.authorized_domains'],
@@ -7257,7 +7281,7 @@ describe('env values in effect (env_values)', () => {
   });
 
   it('says when the saved value wins over the environment value', async () => {
-    element = await createComponent(
+    element = await createAccessComponent(
       createFetchHandler(
         dbConfig({
           env_overrides: ['server.hub.admin_emails'],
@@ -7279,7 +7303,7 @@ describe('env values in effect (env_values)', () => {
   });
 
   it('a masked entry (no in-effect state) keeps the plain badge and shows nothing raw', async () => {
-    element = await createComponent(
+    element = await createAccessComponent(
       createFetchHandler(
         dbConfig({
           env_overrides: ['server.auth.authorized_domains'],
@@ -7339,21 +7363,21 @@ describe('env values in effect (env_values)', () => {
   });
 
   it('never labels a default or an equal value as saved', async () => {
-    element = await createComponent(
-      createFetchHandler(
-        dbConfig({
-          env_overrides: ['server.hub.port', 'server.auth.authorized_domains'],
-          layer0_editable: false,
-          env_values: {
-            'server.hub.port': { value: 9090, in_effect: true },
-            'server.auth.authorized_domains': { value: ['saved.example'], in_effect: true },
-          },
-        })
-      )
-    );
+    const cfg = dbConfig({
+      env_overrides: ['server.hub.port', 'server.auth.authorized_domains'],
+      layer0_editable: false,
+      env_values: {
+        'server.hub.port': { value: 9090, in_effect: true },
+        'server.auth.authorized_domains': { value: ['saved.example'], in_effect: true },
+      },
+    });
+    element = await createComponent(createFetchHandler(cfg));
     const port = fieldByLabel(element, 'Port');
     expect(port.querySelector('.env-value-primary')?.textContent?.trim()).toBe('9090');
     expect(port.querySelector('.env-value-saved')).toBeNull();
+
+    element.remove();
+    element = await createAccessComponent(createFetchHandler(cfg));
     const domains = fieldByLabel(element, 'Authorized Domains');
     expect(domains.querySelector('.env-value-in-effect')).not.toBeNull();
     expect(domains.querySelector('.env-value-saved-label')).toBeNull();
@@ -7382,7 +7406,7 @@ describe('env values in effect (env_values)', () => {
   });
 
   it('a value a saved setting wins with is not labelled as merely configured', async () => {
-    element = await createComponent(
+    element = await createAccessComponent(
       createFetchHandler(
         dbConfig({
           env_overrides: ['server.hub.admin_emails'],
@@ -7419,7 +7443,7 @@ describe('env values in effect (env_values)', () => {
   });
 
   it('without env_values the field renders as before', async () => {
-    element = await createComponent(
+    element = await createAccessComponent(
       createFetchHandler(dbConfig({ env_overrides: ['server.auth.authorized_domains'] }))
     );
     const field = fieldByLabel(element, 'Authorized Domains');

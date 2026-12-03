@@ -212,7 +212,7 @@ export function accessConstraintsEnabled(): boolean {
 
 /**
  * Admin-managed Runtime Brokers only (hub.admin_managed_brokers): shows the
- * Runtime Broker Policy section in Admin > Server Config. Presentation only:
+ * Runtime Broker Policy section in Admin > Access Settings > Agent & Broker Access. Presentation only:
  * the hub enforces broker_policy.admin_managed_only and experiment gating on
  * save and at runtime. Default OFF.
  */

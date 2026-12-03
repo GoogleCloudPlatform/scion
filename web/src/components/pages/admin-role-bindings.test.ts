@@ -735,7 +735,7 @@ describe('scion-page-admin-role-bindings replace dialog', () => {
 
     const link = el.shadowRoot?.querySelector('.managed-binding-link') as HTMLAnchorElement | null;
     expect(link).not.toBeNull();
-    expect(link?.getAttribute('href')).toBe('/admin/server-config');
+    expect(link?.getAttribute('href')).toBe('/admin/access-settings');
 
     expect(el.shadowRoot?.querySelector('sl-icon-button[label="Replace role"]')).toBeNull();
     expect(el.shadowRoot?.querySelector('sl-icon-button[label="Delete binding"]')).toBeNull();
