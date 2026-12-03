@@ -626,7 +626,10 @@ export class StateManager extends EventTarget {
    */
   private generation = 0;
 
-  /** Whether a `disconnected` has been seen since the last `connected` in this generation (§7). */
+  /**
+   * Whether a live stream was disconnected (or torn down for a user-subject
+   * switch) since the last `connected` in this generation (§7).
+   */
   private sawDisconnectThisGeneration = false;
 
   /**
@@ -736,6 +739,12 @@ export class StateManager extends EventTarget {
         // `sseClient.connect()` tears the previous connection down without a
         // `disconnected` event, so `connectedGeneration` must be reset by hand
         // (same as `setScope`) so `sseConnected()` waits for the new stream.
+        // If a stream was already live in this generation, also mark a
+        // disconnect so the replacement stream's `connected` event emits
+        // `agents-resync` and consumers catch up on events missed in the gap.
+        if (this.connectedGeneration === this.generation) {
+          this.sawDisconnectThisGeneration = true;
+        }
         this.connectedGeneration = null;
         this.sseClient.connect(subjects);
       }
