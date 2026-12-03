@@ -32,7 +32,7 @@ import type {
   UsageCostSummary,
   UsageMeasurementStatus,
 } from '../shared/types.js';
-import { formatInteger, formatNumber } from './format-number.js';
+import { formatNumber } from './format-number.js';
 
 export const UNKNOWN_VALUE_DISPLAY = '—';
 
@@ -301,7 +301,7 @@ export function formatUsdMicros(
   const cents = (abs + 5_000n) / 10_000n;
   const dollars = cents / 100n;
   const remCents = cents % 100n;
-  return `${sign}$${formatInteger(dollars)}.${remCents.toString().padStart(2, '0')}${satSuffix}`;
+  return `${sign}$${formatNumber(dollars)}.${remCents.toString().padStart(2, '0')}${satSuffix}`;
 }
 
 /**
