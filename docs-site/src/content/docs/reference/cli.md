@@ -937,6 +937,24 @@ Lists all agents and their status.
     - `--descendants`, `--ancestors`, and `--lineage` are mutually exclusive with each other. All of the above combine with `--phase`/`--activity`/`--template`/`--label` using AND.
     - Without `--all`, every Hub-mode filter above (including `--descendants`/`--ancestors`/`--lineage`) is scoped to the **current project** — a reference agent's ancestors/descendants/lineage in a different project will not appear. From a human shell, `--all` searches across every project you can see. **When authenticated with an agent token, `--all` cannot be combined with `--descendants`/`--ancestors`/`--lineage`**: an agent token can only list agents in its own project, so the command fails with a clear error instead of silently returning nothing. This is keyed on the credential actually in use, not on CLI mode — running inside an agent container while authenticated as a user (OAuth login, or dev auth against a localhost Hub) is not affected.
 
+### `scion show`
+
+Shows detailed status, configuration, capabilities, and metadata for a single agent.
+
+**Usage:** `scion show <agent> [flags]`
+
+- **Flags:**
+    - `--json`: Output in JSON format (equivalent to `--format json`).
+
+**Displayed fields.** Human-readable key/value output includes:
+- Identity and scope: agent slug/name, ID, and project.
+- Lifecycle state: `Phase` (with exit reason, suspend reason, or provisioned-only status), `Exit Code`, `Suspend Policy`, `Deletion` hold/error state, `Activity` (including prior activity when stalled), `Message` (launch or harness error details), and container status.
+- Template and harness: `Template`, `Harness Config`, `Harness` (resolved harness type), `Resume` (`yes`, `no (<reason>)`, `partial (<reason>)`, or `unknown` from `harnessCapabilities`), `Model`, `Image`, and `Generation`.
+- Runtime and security: `Broker`, `Runtime`, `Profile`, `Authority` (human CLI mode only; shows cause and principal when `orphaned` or `revoked`), and `GCP Identity` (metadata mode and assigned service account display name or email).
+- Metadata: sorted `Labels` (or `(none)`), `Task` summary, and `Created`, `Updated`, and `Last Activity` timestamps.
+
+With `--format json` or `--json`, `scion show` prints the enriched single-agent JSON object (the same schema as an entry in `scion list --format json`, including `resolvedHarness`, `harnessCapabilities`, `gcpIdentity`, and in human mode `authority`).
+
 ### `scion delete` (or `rm`)
 
 Deletes an agent, removing its container, home directory, and worktree.
