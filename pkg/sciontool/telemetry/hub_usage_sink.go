@@ -18,9 +18,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -442,12 +444,20 @@ func (s *HubUsageSink) logBudgetNotice(n *telemetrycontract.UsageBudgetNotice) {
 	if n == nil {
 		return
 	}
-	key := n.State + "|" + n.Limit + "|" + n.ScopeKind + "|" + n.WindowEnd + "|" + n.TokenAction
+	key := n.State + "|" + n.Limit + "|" + n.Unit + "|" + n.ScopeKind + "|" + n.WindowEnd + "|" + n.TokenAction
 	if prev := s.lastBudgetNotice.Load(); prev != nil && *prev == key {
 		return
 	}
 	s.lastBudgetNotice.Store(&key)
-	log.Warn("Hub usage sink: token budget %s (%s, scope=%s, %d/%d tokens, resets %s, action=%s)",
+	log.Warn("%s", formatBudgetNoticeLogMessage(n))
+}
+
+func formatBudgetNoticeLogMessage(n *telemetrycontract.UsageBudgetNotice) string {
+	if n.Unit == "usd_micros" {
+		return fmt.Sprintf("Hub usage sink: estimated cost budget %s (%s, scope=%s, %s/%s est., resets %s, action=%s)",
+			n.State, n.Limit, n.ScopeKind, pricing.FormatUSDMicros(n.Consumed), pricing.FormatUSDMicros(n.Max), n.WindowEnd, n.TokenAction)
+	}
+	return fmt.Sprintf("Hub usage sink: token budget %s (%s, scope=%s, %d/%d tokens, resets %s, action=%s)",
 		n.State, n.Limit, n.ScopeKind, n.Consumed, n.Max, n.WindowEnd, n.TokenAction)
 }
 

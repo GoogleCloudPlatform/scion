@@ -39,6 +39,7 @@ type GroupBudgetMemberView struct {
 	Events             int64  `json:"events"`
 	CostUSDMicros      *int64 `json:"cost_usd_micros,omitempty"`
 	CostUnpricedEvents int64  `json:"cost_unpriced_events,omitempty"`
+	UnmeteredEvents    int64  `json:"unmetered_events,omitempty"`
 }
 
 // GroupBudgetItem describes one active pooled-group usage budget window
@@ -328,7 +329,8 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 				if info.spec.Unit == store.LimitUnitUSDMicros {
 					micros := pricing.NanosToMicros(rm.CostUSDNanos)
 					mv.CostUSDMicros = &micros
-					mv.CostUnpricedEvents = rm.CostUnpricedEvents + rm.UnmeteredEvents
+					mv.CostUnpricedEvents = rm.CostUnpricedEvents
+					mv.UnmeteredEvents = rm.UnmeteredEvents
 				}
 				if u := lookupUser(rm.UserID); u != nil {
 					mv.Email = u.Email

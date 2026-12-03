@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
@@ -655,77 +656,14 @@ func formatCostCell(cost *hubclient.UsageCostSummary, hasCostPartial, hasCostUnp
 		return usageUnknownCell
 	}
 	if cost.CostUSDMicros != nil {
-		return formatUSDMicros(*cost.CostUSDMicros)
+		return pricing.FormatUSDMicros(*cost.CostUSDMicros)
 	}
 	if cost.CostPricedSubtotalUSDMicros > 0 {
 		*hasCostPartial = true
-		return formatUSDMicros(cost.CostPricedSubtotalUSDMicros) + "*"
+		return pricing.FormatUSDMicros(cost.CostPricedSubtotalUSDMicros) + "*"
 	}
 	*hasCostUnpriced = true
 	return usageUnknownCell
-}
-
-// formatUSDMicros formats integer micro-USD (1e-6 USD) as a USD currency string
-// using pure integer arithmetic (no floating-point accumulation):
-//   - 0 -> "$0.00"
-//   - 0 < |v| < $0.00005 -> "<$0.0001" (or "-<$0.0001")
-//   - $0.00005 <= |v| < $0.01 (after rounding) -> 4 decimal places (e.g. "$0.0012")
-//   - >= $0.01 -> 2 decimal places with comma-grouped dollars (e.g. "$1,234.56")
-func formatUSDMicros(micros int64) string {
-	if micros == 0 {
-		return "$0.00"
-	}
-	neg := micros < 0
-	var abs uint64
-	if neg {
-		if micros == math.MinInt64 {
-			abs = 1 << 63
-		} else {
-			abs = uint64(-micros)
-		}
-	} else {
-		abs = uint64(micros)
-	}
-	prefix := ""
-	if neg {
-		prefix = "-"
-	}
-	if abs < 10_000 {
-		tenThousandths := (abs + 50) / 100
-		if tenThousandths == 0 {
-			return prefix + "<$0.0001"
-		}
-		if tenThousandths >= 100 {
-			return prefix + "$0.01"
-		}
-		return fmt.Sprintf("%s$0.%04d", prefix, tenThousandths)
-	}
-	cents := abs / 10_000
-	if abs%10_000 >= 5_000 {
-		cents++
-	}
-	dollars := cents / 100
-	remCents := cents % 100
-	return fmt.Sprintf("%s$%s.%02d", prefix, formatCommaUint(dollars), remCents)
-}
-
-func formatCommaUint(n uint64) string {
-	s := strconv.FormatUint(n, 10)
-	if len(s) <= 3 {
-		return s
-	}
-	var b strings.Builder
-	rem := len(s) % 3
-	if rem > 0 {
-		b.WriteString(s[:rem])
-	}
-	for i := rem; i < len(s); i += 3 {
-		if b.Len() > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(s[i : i+3])
-	}
-	return b.String()
 }
 
 func writeUsageFootnotes(out io.Writer, hasPartial, hasCostPartial, hasCostUnpriced, hasSaturated, truncated bool) {

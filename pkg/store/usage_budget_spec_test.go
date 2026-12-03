@@ -70,6 +70,9 @@ func TestUsageBudgetLimitSpecTable(t *testing.T) {
 	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, false), 2)
 	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, true), 4)
 	assert.False(t, IsUsageBudgetResourceType("agent"))
+	assert.False(t, UsageBudgetResourceRequiresPricing(LimitResourceTypeLLMTokens))
+	assert.True(t, UsageBudgetResourceRequiresPricing(LimitResourceTypeLLMCost))
+	assert.False(t, UsageBudgetResourceRequiresPricing("agent"))
 	assert.Equal(t, "", UsageBudgetLimitUnit("nonexistent"))
 }
 

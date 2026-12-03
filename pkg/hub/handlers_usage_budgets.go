@@ -33,21 +33,24 @@ import (
 // estimated USD cost) for the active UTC day or month window. JSON field names
 // use snake_case to match the Track 1 usage read APIs.
 type UsageBudgetEntry struct {
-	ID                 string     `json:"id,omitempty"`
-	LimitDefinitionID  string     `json:"limit_definition_id"`
-	LimitName          string     `json:"limit_name"`
-	Unit               string     `json:"unit"`
-	ScopeKind          string     `json:"scope_kind"`
-	ScopeID            string     `json:"scope_id"`
-	ProjectScopeID     string     `json:"project_scope_id,omitempty"`
-	WindowStartUTC     time.Time  `json:"window_start_utc"`
-	WindowEndUTC       time.Time  `json:"window_end_utc"`
-	Cap                *int64     `json:"cap"`
-	TokenAction        string     `json:"token_action"`
-	Consumed           int64      `json:"consumed"`
-	Coverage           string     `json:"coverage,omitempty"`
-	UnpricedEvents     int64      `json:"unpriced_events,omitempty"`
-	UnpricedTokens     int64      `json:"unpriced_tokens,omitempty"`
+	ID                string    `json:"id,omitempty"`
+	LimitDefinitionID string    `json:"limit_definition_id"`
+	LimitName         string    `json:"limit_name"`
+	Unit              string    `json:"unit"`
+	ScopeKind         string    `json:"scope_kind"`
+	ScopeID           string    `json:"scope_id"`
+	ProjectScopeID    string    `json:"project_scope_id,omitempty"`
+	WindowStartUTC    time.Time `json:"window_start_utc"`
+	WindowEndUTC      time.Time `json:"window_end_utc"`
+	Cap               *int64    `json:"cap"`
+	TokenAction       string    `json:"token_action"`
+	Consumed          int64     `json:"consumed"`
+	Coverage          string    `json:"coverage,omitempty"`
+	UnpricedEvents    int64     `json:"unpriced_events,omitempty"`
+	UnpricedTokens    int64     `json:"unpriced_tokens,omitempty"`
+	// UnmeteredEvents is a lower-bound indicator of events in the window
+	// written without cost metering (exact for post-migration rows; a lower
+	// bound on merged pre-migration scope-counter buckets).
 	UnmeteredEvents    int64      `json:"unmetered_events,omitempty"`
 	Saturated          bool       `json:"saturated,omitempty"`
 	State              string     `json:"state"`

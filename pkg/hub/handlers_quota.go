@@ -398,15 +398,10 @@ func (s *Server) listLimitDefinitions(w http.ResponseWriter, r *http.Request) {
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	tokenBudgetsOn := s.experimentEnabled(experiments.TokenomicsTokenBudgets)
-	costBudgetsOn := tokenBudgetsOn && s.experimentEnabled(experiments.TokenomicsPricing)
-	if !costBudgetsOn {
+	if !s.experimentEnabled(experiments.TokenomicsTokenBudgets) || !s.experimentEnabled(experiments.TokenomicsPricing) {
 		filtered := make([]*store.LimitDefinition, 0, len(defs))
 		for _, def := range defs {
-			if def.ResourceType == store.LimitResourceTypeLLMTokens && !tokenBudgetsOn {
-				continue
-			}
-			if def.ResourceType == store.LimitResourceTypeLLMCost && !costBudgetsOn {
+			if !s.usageBudgetResourceVisible(def.ResourceType) {
 				continue
 			}
 			filtered = append(filtered, def)
@@ -939,7 +934,8 @@ func (s *Server) deleteEntitlement(w http.ResponseWriter, r *http.Request, id st
 }
 
 // validatePooledGroupBindingShape enforces the required binding shape for
-// pooled group token limits (llm_tokens_per_group_day|_month, §4.4):
+// pooled group usage budget limits (llm_tokens_per_group_* and
+// llm_cost_usd_per_group_*, §4.4):
 //   - subject_type == "group" with a non-empty subject_id referencing an
 //     existing explicit user group (rejecting project_agents groups)
 //   - scope_type in {"system", "project"} with empty scope_id for "system" and
@@ -989,14 +985,9 @@ func (s *Server) getUsageSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokenBudgetsOn := s.experimentEnabled(experiments.TokenomicsTokenBudgets)
-	costBudgetsOn := tokenBudgetsOn && s.experimentEnabled(experiments.TokenomicsPricing)
 	entries := make([]usageSummaryEntry, 0, len(defs))
 	for _, def := range defs {
-		if def.ResourceType == store.LimitResourceTypeLLMTokens && !tokenBudgetsOn {
-			continue
-		}
-		if def.ResourceType == store.LimitResourceTypeLLMCost && !costBudgetsOn {
+		if !s.usageBudgetResourceVisible(def.ResourceType) {
 			continue
 		}
 		// max_agents_per_broker reservations are stored at
@@ -1406,6 +1397,23 @@ func (s *Server) requireWritePermissionForQuota(w http.ResponseWriter, r *http.R
 // Non-empty values are accepted only for usage budget resource types
 // ("llm_tokens" and "llm_cost") and must be one of pause_new, suspend_and_pause,
 // or notify_only.
+// usageBudgetResourceVisible reports whether a LimitDefinition with
+// resourceType should be exposed in admin limit lists and usage summaries.
+// Non-budget resource types are always visible; usage budget resource types
+// follow the spec table's experiment requirements.
+func (s *Server) usageBudgetResourceVisible(resourceType string) bool {
+	if !store.IsUsageBudgetResourceType(resourceType) {
+		return true
+	}
+	if !s.experimentEnabled(experiments.TokenomicsTokenBudgets) {
+		return false
+	}
+	if store.UsageBudgetResourceRequiresPricing(resourceType) && !s.experimentEnabled(experiments.TokenomicsPricing) {
+		return false
+	}
+	return true
+}
+
 func normalizeAndValidateTokenAction(raw *string, resourceType string) (*string, error) {
 	if raw == nil {
 		return nil, nil

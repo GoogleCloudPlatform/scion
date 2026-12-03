@@ -40,14 +40,15 @@ const (
 // budget LimitDefinition name to its resource type, unit, scope shape, window,
 // and daily counter column (Tokenomics P9.2b, contract C4).
 type UsageBudgetLimitSpec struct {
-	Name          string
-	ResourceType  string
-	Unit          string
-	ScopeKind     string
-	WindowKind    UsageBudgetWindowKind
-	CounterColumn UsageBudgetCounterMetric
-	PooledGroup   bool
-	Description   string
+	Name            string
+	ResourceType    string
+	Unit            string
+	ScopeKind       string
+	WindowKind      UsageBudgetWindowKind
+	CounterColumn   UsageBudgetCounterMetric
+	PooledGroup     bool
+	RequiresPricing bool
+	Description     string
 }
 
 var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
@@ -129,78 +130,86 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 
 	// Estimated USD cost budgets (resource_type = "llm_cost", unit = "usd_micros").
 	{
-		Name:          LimitLLMCostUSDPerProjectDay,
-		ResourceType:  LimitResourceTypeLLMCost,
-		Unit:          LimitUnitUSDMicros,
-		ScopeKind:     UsageScopeKindProject,
-		WindowKind:    UsageBudgetWindowDay,
-		CounterColumn: UsageBudgetCounterCost,
-		Description:   "Maximum estimated LLM cost (in micro-USD) per project per UTC day (0 = unlimited)",
+		Name:            LimitLLMCostUSDPerProjectDay,
+		ResourceType:    LimitResourceTypeLLMCost,
+		Unit:            LimitUnitUSDMicros,
+		ScopeKind:       UsageScopeKindProject,
+		WindowKind:      UsageBudgetWindowDay,
+		CounterColumn:   UsageBudgetCounterCost,
+		RequiresPricing: true,
+		Description:     "Maximum estimated LLM cost (in micro-USD) per project per UTC day (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMCostUSDPerProjectMonth,
-		ResourceType:  LimitResourceTypeLLMCost,
-		Unit:          LimitUnitUSDMicros,
-		ScopeKind:     UsageScopeKindProject,
-		WindowKind:    UsageBudgetWindowMonth,
-		CounterColumn: UsageBudgetCounterCost,
-		Description:   "Maximum estimated LLM cost (in micro-USD) per project per UTC calendar month (0 = unlimited)",
+		Name:            LimitLLMCostUSDPerProjectMonth,
+		ResourceType:    LimitResourceTypeLLMCost,
+		Unit:            LimitUnitUSDMicros,
+		ScopeKind:       UsageScopeKindProject,
+		WindowKind:      UsageBudgetWindowMonth,
+		CounterColumn:   UsageBudgetCounterCost,
+		RequiresPricing: true,
+		Description:     "Maximum estimated LLM cost (in micro-USD) per project per UTC calendar month (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMCostUSDPerUserDay,
-		ResourceType:  LimitResourceTypeLLMCost,
-		Unit:          LimitUnitUSDMicros,
-		ScopeKind:     UsageScopeKindUser,
-		WindowKind:    UsageBudgetWindowDay,
-		CounterColumn: UsageBudgetCounterCost,
-		Description:   "Maximum estimated LLM cost (in micro-USD) per user per UTC day across all projects (0 = unlimited)",
+		Name:            LimitLLMCostUSDPerUserDay,
+		ResourceType:    LimitResourceTypeLLMCost,
+		Unit:            LimitUnitUSDMicros,
+		ScopeKind:       UsageScopeKindUser,
+		WindowKind:      UsageBudgetWindowDay,
+		CounterColumn:   UsageBudgetCounterCost,
+		RequiresPricing: true,
+		Description:     "Maximum estimated LLM cost (in micro-USD) per user per UTC day across all projects (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMCostUSDPerUserMonth,
-		ResourceType:  LimitResourceTypeLLMCost,
-		Unit:          LimitUnitUSDMicros,
-		ScopeKind:     UsageScopeKindUser,
-		WindowKind:    UsageBudgetWindowMonth,
-		CounterColumn: UsageBudgetCounterCost,
-		Description:   "Maximum estimated LLM cost (in micro-USD) per user per UTC calendar month across all projects (0 = unlimited)",
+		Name:            LimitLLMCostUSDPerUserMonth,
+		ResourceType:    LimitResourceTypeLLMCost,
+		Unit:            LimitUnitUSDMicros,
+		ScopeKind:       UsageScopeKindUser,
+		WindowKind:      UsageBudgetWindowMonth,
+		CounterColumn:   UsageBudgetCounterCost,
+		RequiresPricing: true,
+		Description:     "Maximum estimated LLM cost (in micro-USD) per user per UTC calendar month across all projects (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMCostUSDPerUserProjectDay,
-		ResourceType:  LimitResourceTypeLLMCost,
-		Unit:          LimitUnitUSDMicros,
-		ScopeKind:     UsageScopeKindUserProject,
-		WindowKind:    UsageBudgetWindowDay,
-		CounterColumn: UsageBudgetCounterCost,
-		Description:   "Maximum estimated LLM cost (in micro-USD) per user within a project per UTC day (0 = unlimited)",
+		Name:            LimitLLMCostUSDPerUserProjectDay,
+		ResourceType:    LimitResourceTypeLLMCost,
+		Unit:            LimitUnitUSDMicros,
+		ScopeKind:       UsageScopeKindUserProject,
+		WindowKind:      UsageBudgetWindowDay,
+		CounterColumn:   UsageBudgetCounterCost,
+		RequiresPricing: true,
+		Description:     "Maximum estimated LLM cost (in micro-USD) per user within a project per UTC day (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMCostUSDPerUserProjectMonth,
-		ResourceType:  LimitResourceTypeLLMCost,
-		Unit:          LimitUnitUSDMicros,
-		ScopeKind:     UsageScopeKindUserProject,
-		WindowKind:    UsageBudgetWindowMonth,
-		CounterColumn: UsageBudgetCounterCost,
-		Description:   "Maximum estimated LLM cost (in micro-USD) per user within a project per UTC calendar month (0 = unlimited)",
+		Name:            LimitLLMCostUSDPerUserProjectMonth,
+		ResourceType:    LimitResourceTypeLLMCost,
+		Unit:            LimitUnitUSDMicros,
+		ScopeKind:       UsageScopeKindUserProject,
+		WindowKind:      UsageBudgetWindowMonth,
+		CounterColumn:   UsageBudgetCounterCost,
+		RequiresPricing: true,
+		Description:     "Maximum estimated LLM cost (in micro-USD) per user within a project per UTC calendar month (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMCostUSDPerGroupDay,
-		ResourceType:  LimitResourceTypeLLMCost,
-		Unit:          LimitUnitUSDMicros,
-		ScopeKind:     UsageScopeKindGroup,
-		WindowKind:    UsageBudgetWindowDay,
-		CounterColumn: UsageBudgetCounterCost,
-		PooledGroup:   true,
-		Description:   "Maximum pooled estimated LLM cost (in micro-USD) across all effective members of a group per UTC day (0 = unlimited)",
+		Name:            LimitLLMCostUSDPerGroupDay,
+		ResourceType:    LimitResourceTypeLLMCost,
+		Unit:            LimitUnitUSDMicros,
+		ScopeKind:       UsageScopeKindGroup,
+		WindowKind:      UsageBudgetWindowDay,
+		CounterColumn:   UsageBudgetCounterCost,
+		PooledGroup:     true,
+		RequiresPricing: true,
+		Description:     "Maximum pooled estimated LLM cost (in micro-USD) across all effective members of a group per UTC day (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMCostUSDPerGroupMonth,
-		ResourceType:  LimitResourceTypeLLMCost,
-		Unit:          LimitUnitUSDMicros,
-		ScopeKind:     UsageScopeKindGroup,
-		WindowKind:    UsageBudgetWindowMonth,
-		CounterColumn: UsageBudgetCounterCost,
-		PooledGroup:   true,
-		Description:   "Maximum pooled estimated LLM cost (in micro-USD) across all effective members of a group per UTC calendar month (0 = unlimited)",
+		Name:            LimitLLMCostUSDPerGroupMonth,
+		ResourceType:    LimitResourceTypeLLMCost,
+		Unit:            LimitUnitUSDMicros,
+		ScopeKind:       UsageScopeKindGroup,
+		WindowKind:      UsageBudgetWindowMonth,
+		CounterColumn:   UsageBudgetCounterCost,
+		PooledGroup:     true,
+		RequiresPricing: true,
+		Description:     "Maximum pooled estimated LLM cost (in micro-USD) across all effective members of a group per UTC calendar month (0 = unlimited)",
 	},
 }
 
@@ -230,7 +239,23 @@ func UsageBudgetLimitSpecByName(name string) (UsageBudgetLimitSpec, bool) {
 // IsUsageBudgetResourceType reports whether resourceType is a usage budget
 // resource type governed by the spec table ("llm_tokens" or "llm_cost").
 func IsUsageBudgetResourceType(resourceType string) bool {
-	return resourceType == LimitResourceTypeLLMTokens || resourceType == LimitResourceTypeLLMCost
+	for _, spec := range usageBudgetLimitSpecs {
+		if spec.ResourceType == resourceType {
+			return true
+		}
+	}
+	return false
+}
+
+// UsageBudgetResourceRequiresPricing reports whether a usage budget resource
+// type requires the tokenomics.pricing experiment to be enabled.
+func UsageBudgetResourceRequiresPricing(resourceType string) bool {
+	for _, spec := range usageBudgetLimitSpecs {
+		if spec.ResourceType == resourceType {
+			return spec.RequiresPricing
+		}
+	}
+	return false
 }
 
 // IsPooledGroupBudgetLimit reports whether name is a pooled user-group usage
@@ -271,7 +296,7 @@ func UsageBudgetLimitSpecsByScope(scopeKind string, includeCost bool) []UsageBud
 		if spec.ScopeKind != scopeKind {
 			continue
 		}
-		if spec.ResourceType == LimitResourceTypeLLMCost && !includeCost {
+		if spec.RequiresPricing && !includeCost {
 			continue
 		}
 		out = append(out, spec)

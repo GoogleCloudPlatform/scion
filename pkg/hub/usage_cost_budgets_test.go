@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -286,10 +287,15 @@ func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
 			assert.Equal(t, store.UsageBudgetStateExhausted, c.NewState)
 			assert.Equal(t, int64(1_250_000), c.Consumed)
 
-			// Verify notification copy formats USD.
+			// Verify notification copy and suspend notice copy format USD.
 			notifMsg := formatBudgetThresholdNotificationMessage(c, 100, nil, nil)
 			assert.Contains(t, notifMsg, "Estimated cost budget exhausted")
 			assert.Contains(t, notifMsg, "$1.25/$1.00 est.")
+
+			suspendMsg := formatBudgetSuspendNoticeMessage(c, defaultBudgetSuspendGrace)
+			assert.Contains(t, suspendMsg, "Estimated cost budget exhausted")
+			assert.Contains(t, suspendMsg, "$1.25/$1.00 est.")
+			assert.NotContains(t, suspendMsg, "tokens")
 
 			// Verify admission refuses with 429 budget_exhausted + unit: usd_micros.
 			agent := &store.Agent{
@@ -867,6 +873,7 @@ func TestUSDBudgets_BudgetChargeNanosChokePoint(t *testing.T) {
 	cases := []struct {
 		name              string
 		res               *pricing.Resolver
+		resolveErr        error
 		ev                *store.UsageEvent
 		wantDisplaySource string
 		wantChargeNanos   int64
@@ -1020,6 +1027,23 @@ func TestUSDBudgets_BudgetChargeNanosChokePoint(t *testing.T) {
 			wantUnpriced:      true,
 		},
 		{
+			name:       "resolver unavailable with valid reported USD charges reported AND counts unpriced",
+			res:        nil,
+			resolveErr: hubpricing.ErrPricingUnavailable,
+			ev: &store.UsageEvent{
+				Model:                "claude-sonnet-4-5",
+				EventTS:              eventTS,
+				Calls:                1,
+				Input:                &in1M,
+				TokenStatus:          telemetrycontract.TokenStatusReported,
+				ReportedCostMicros:   &reportedOnlyMicros,
+				ReportedCostCurrency: &usd,
+			},
+			wantDisplaySource: string(pricing.CostSourceUnpriced),
+			wantChargeNanos:   reportedOnlyMicros * 1000,
+			wantUnpriced:      true,
+		},
+		{
 			name: "anomalous event always charges 0",
 			res:  baseRes,
 			ev: &store.UsageEvent{
@@ -1040,9 +1064,9 @@ func TestUSDBudgets_BudgetChargeNanosChokePoint(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := classifyEventCost(tc.ev, tc.res, nil)
+			c := classifyEventCost(tc.ev, tc.res, tc.resolveErr)
 			assert.Equal(t, tc.wantDisplaySource, c.CostSource)
-			assert.Equal(t, tc.wantChargeNanos, budgetChargeNanos(tc.ev, c, tc.res, nil))
+			assert.Equal(t, tc.wantChargeNanos, budgetChargeNanos(tc.ev, c, tc.res, tc.resolveErr))
 			assert.Equal(t, tc.wantUnpriced, budgetCostCountsAsUnpriced(tc.ev, c))
 		})
 	}
@@ -1121,7 +1145,11 @@ func TestUSDBudgets_IngestVsSeedParity(t *testing.T) {
 		in1, out1 := int64(1000), int64(500)
 		in2, out2 := int64(200), int64(100)
 		in3 := int64(400)
-		repMicros := int64(750_000) // $0.75 reported USD
+		inCatGtRep, outZero := int64(1_000_000), int64(0)
+		inUnpricedRep := int64(300)
+		repMicros := int64(750_000)         // $0.75 reported USD (reported > catalog)
+		lowRepMicros := int64(1_000)        // $0.001 reported USD (catalog > reported)
+		unpricedRepMicros := int64(250_000) // $0.25 reported USD on unmeasured-tokens event
 		usd := "USD"
 		repSrc := "provider"
 		anomIn := int64(60_000_000)
@@ -1141,6 +1169,22 @@ func TestUSDBudgets_IngestVsSeedParity(t *testing.T) {
 				Input: &in2, Output: &out2, TokenStatus: telemetrycontract.TokenStatusReported,
 				ReportedCostMicros: &repMicros, ReportedCostCurrency: &usd, ReportedCostSource: &repSrc,
 				EventTS: evTS.Add(time.Second), ReceivedAt: evTS.Add(time.Second), ChargedGroupIDs: chargedGroups,
+			},
+			{
+				HubID: "hub-1", EventID: prefix + "-cat-gt-rep", RunID: runID, ProjectID: proj.ID, AgentID: agentID,
+				BillingUserID: &userID, Harness: "claude", Model: "claude-sonnet-4-5", ModelSource: "native",
+				UsageSource: store.UsageSourceNative, Status: telemetrycontract.StatusSuccess, Calls: 1,
+				Input: &inCatGtRep, Output: &outZero, TokenStatus: telemetrycontract.TokenStatusReported,
+				ReportedCostMicros: &lowRepMicros, ReportedCostCurrency: &usd, ReportedCostSource: &repSrc,
+				EventTS: evTS.Add(5 * time.Second), ReceivedAt: evTS.Add(5 * time.Second), ChargedGroupIDs: chargedGroups,
+			},
+			{
+				HubID: "hub-1", EventID: prefix + "-unpriced-rep", RunID: runID, ProjectID: proj.ID, AgentID: agentID,
+				BillingUserID: &userID, Harness: "claude", Model: "claude-sonnet-4-5", ModelSource: "native",
+				UsageSource: store.UsageSourceNative, Status: telemetrycontract.StatusSuccess, Calls: 1,
+				Input: &inUnpricedRep, TokenStatus: telemetrycontract.TokenStatusPartial,
+				ReportedCostMicros: &unpricedRepMicros, ReportedCostCurrency: &usd, ReportedCostSource: &repSrc,
+				EventTS: evTS.Add(6 * time.Second), ReceivedAt: evTS.Add(6 * time.Second), ChargedGroupIDs: chargedGroups,
 			},
 			{
 				HubID: "hub-1", EventID: prefix + "-unpriced", RunID: runID, ProjectID: proj.ID, AgentID: agentID,
@@ -1206,17 +1250,21 @@ func TestUSDBudgets_IngestVsSeedParity(t *testing.T) {
 
 	// Both paths must agree on every counter field and reflect budgetChargeNanos.
 	assert.Greater(t, sumA.CostUSDNanos, int64(0))
-	assert.Equal(t, int64(2), sumA.CostUnpricedEvents)
-	assert.Equal(t, int64(400), sumA.CostUnpricedTokens)
+	assert.Equal(t, int64(3), sumA.CostUnpricedEvents)
+	assert.Equal(t, int64(700), sumA.CostUnpricedTokens)
 	assert.Equal(t, int64(1), sumA.UnmeteredEvents)
 	assert.Equal(t, sumA, sumB, "ingest-charged and episode-seeded group rollups must be identical")
 
-	var expectedCharge int64
+	var expectedCharge, displayCostSum int64
 	for _, ev := range meteredB {
 		if !ev.Anomalous && ev.BudgetChargeNanos != nil && *ev.BudgetChargeNanos > 0 {
 			expectedCharge += *ev.BudgetChargeNanos
 		}
+		if !ev.Anomalous && ev.CostUSDNanos != nil && *ev.CostUSDNanos > 0 {
+			displayCostSum += *ev.CostUSDNanos
+		}
 	}
+	assert.Greater(t, expectedCharge, displayCostSum, "fixture must exercise divergence between budget_charge_nanos and cost_usd_nanos")
 	assert.Equal(t, expectedCharge, sumB.CostUSDNanos, "seeded group cost must match persisted budgetChargeNanos")
 
 	// Member breakdown must also match between ingest-charged groupA and seeded groupB.
@@ -1229,6 +1277,8 @@ func TestUSDBudgets_IngestVsSeedParity(t *testing.T) {
 	require.Len(t, bdA, 1)
 	require.Len(t, bdB, 1)
 	assert.Equal(t, bdA[0].TokensSummable, bdB[0].TokensSummable)
+	assert.Equal(t, expectedCharge, bdA[0].CostUSDNanos, "ingest-charged member breakdown must match persisted budgetChargeNanos")
+	assert.Equal(t, expectedCharge, bdB[0].CostUSDNanos, "seeded member breakdown must match persisted budgetChargeNanos")
 	assert.Equal(t, bdA[0].CostUSDNanos, bdB[0].CostUSDNanos)
 	assert.Equal(t, bdA[0].CostUnpricedEvents, bdB[0].CostUnpricedEvents)
 	assert.Equal(t, bdA[0].CostUnpricedTokens, bdB[0].CostUnpricedTokens)

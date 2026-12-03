@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/spf13/cobra"
 )
 
@@ -538,8 +539,8 @@ func writeGroupUsageBudgetsTable(out io.Writer, resp *hubclient.GroupUsageBudget
 				for _, m := range b.Members {
 					costCell := usageUnknownCell
 					if m.CostUSDMicros != nil {
-						costCell = formatUSDMicros(*m.CostUSDMicros)
-						if m.CostUnpricedEvents > 0 {
+						costCell = pricing.FormatUSDMicros(*m.CostUSDMicros)
+						if m.CostUnpricedEvents > 0 || m.UnmeteredEvents > 0 {
 							costCell += "*"
 						}
 					}
@@ -667,14 +668,14 @@ func formatBudgetWindow(start, end time.Time) string {
 func formatBudgetConsumedCap(consumed int64, capPtr *int64, unit, coverage string) string {
 	var consumedStr, capStr string
 	if unit == "usd_micros" {
-		consumedStr = formatUSDMicros(consumed)
+		consumedStr = pricing.FormatUSDMicros(consumed)
 		if coverage == "partial" {
 			consumedStr += "*"
 		}
 		if capPtr == nil || *capPtr <= 0 {
 			capStr = "unlimited"
 		} else {
-			capStr = formatUSDMicros(*capPtr)
+			capStr = pricing.FormatUSDMicros(*capPtr)
 		}
 		return fmt.Sprintf("%s / %s", consumedStr, capStr)
 	}

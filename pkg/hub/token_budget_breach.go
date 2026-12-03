@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
@@ -769,7 +770,7 @@ func formatBudgetThresholdNotificationMessage(
 		if isCost {
 			msg = fmt.Sprintf(
 				"Estimated cost budget exhausted (100%%): %s for %s reached %s/%s est. (action: %s, resets %s)",
-				crossing.LimitName, scopeLabel, formatBudgetUSDMicros(crossing.Consumed), formatBudgetUSDMicros(crossing.Cap),
+				crossing.LimitName, scopeLabel, pricing.FormatUSDMicros(crossing.Consumed), pricing.FormatUSDMicros(crossing.Cap),
 				crossing.TokenAction, crossing.WindowEndUTC.UTC().Format(time.RFC3339),
 			)
 		} else {
@@ -789,7 +790,7 @@ func formatBudgetThresholdNotificationMessage(
 		if isCost {
 			msg = fmt.Sprintf(
 				"Estimated cost budget warning (%d%%): %s for %s reached %s/%s est. (resets %s)",
-				thresholdPct, crossing.LimitName, scopeLabel, formatBudgetUSDMicros(crossing.Consumed), formatBudgetUSDMicros(crossing.Cap),
+				thresholdPct, crossing.LimitName, scopeLabel, pricing.FormatUSDMicros(crossing.Consumed), pricing.FormatUSDMicros(crossing.Cap),
 				crossing.WindowEndUTC.UTC().Format(time.RFC3339),
 			)
 		} else {
@@ -928,6 +929,19 @@ func (h *BudgetBreachHandler) enqueueSuspendSweep(
 // sendSuspendNotices dispatches best-effort running-agent grace-period notices
 // concurrently with bounded parallelism and per-agent short timeouts AFTER all
 // durable suspend items and user notifications have already been written (R1).
+func formatBudgetSuspendNoticeMessage(crossing BudgetThresholdCrossing, gracePeriod time.Duration) string {
+	if crossing.Unit == store.LimitUnitUSDMicros {
+		return fmt.Sprintf(
+			"Estimated cost budget exhausted (%s: %s/%s est.). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
+			crossing.LimitName, pricing.FormatUSDMicros(crossing.Consumed), pricing.FormatUSDMicros(crossing.Cap), gracePeriod.Truncate(time.Second),
+		)
+	}
+	return fmt.Sprintf(
+		"Token budget exhausted (%s: %d/%d tokens). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
+		crossing.LimitName, crossing.Consumed, crossing.Cap, gracePeriod.Truncate(time.Second),
+	)
+}
+
 func (h *BudgetBreachHandler) sendSuspendNotices(
 	baseCtx context.Context,
 	crossing BudgetThresholdCrossing,
@@ -941,18 +955,7 @@ func (h *BudgetBreachHandler) sendSuspendNotices(
 	if timeout <= 0 {
 		timeout = budgetNoticeDispatchTimeout
 	}
-	var noticeMsg string
-	if crossing.Unit == store.LimitUnitUSDMicros {
-		noticeMsg = fmt.Sprintf(
-			"Estimated cost budget exhausted (%s: %s/%s est.). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
-			crossing.LimitName, formatBudgetUSDMicros(crossing.Consumed), formatBudgetUSDMicros(crossing.Cap), h.gracePeriod.Truncate(time.Second),
-		)
-	} else {
-		noticeMsg = fmt.Sprintf(
-			"Token budget exhausted (%s: %d/%d tokens). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
-			crossing.LimitName, crossing.Consumed, crossing.Cap, h.gracePeriod.Truncate(time.Second),
-		)
-	}
+	noticeMsg := formatBudgetSuspendNoticeMessage(crossing, h.gracePeriod)
 
 	sem := make(chan struct{}, budgetNoticeConcurrency)
 	var wg sync.WaitGroup

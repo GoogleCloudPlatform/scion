@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -187,7 +188,7 @@ func (s *Server) checkTokenBudgetAdmissionOpts(ctx context.Context, agent *store
 		var msg string
 		if unit == store.LimitUnitUSDMicros {
 			msg = fmt.Sprintf("the estimated cost budget has been exhausted (%s: %s of %s est. used)",
-				status.LimitName, formatBudgetUSDMicros(status.Consumed), formatBudgetUSDMicros(status.Cap))
+				status.LimitName, pricing.FormatUSDMicros(status.Consumed), pricing.FormatUSDMicros(status.Cap))
 		} else {
 			msg = fmt.Sprintf("the token budget has been exhausted (%s: %d of %d tokens used)",
 				status.LimitName, status.Consumed, status.Cap)
@@ -227,8 +228,9 @@ func (s *Server) checkTokenBudgetAdmissionOpts(ctx context.Context, agent *store
 	}
 	// D-unpriced (Tokenomics P9.2b, contract C4): when project
 	// usage.unmeasured_policy=deny, refuse new launches in scope of an active
-	// blocking USD cost budget whose current window has unpriced or unmetered
-	// usage, reusing the existing budget_unmeasured typed failure semantics.
+	// blocking USD cost budget whose current window has unpriced metered events
+	// (cost_unpriced_events > 0), reusing the existing budget_unmeasured typed
+	// failure semantics. Unmetered rows alone do not trigger deny.
 	if status.HasUnpricedCostBudget {
 		return &TokenBudgetAdmissionError{
 			HTTPStatus: http.StatusForbidden,

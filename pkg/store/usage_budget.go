@@ -132,8 +132,11 @@ type UsageBudgetCounterSum struct {
 	CostUSDNanos       int64
 	CostUnpricedEvents int64
 	CostUnpricedTokens int64
-	UnmeteredEvents    int64
-	Saturated          bool
+	// UnmeteredEvents is a lower-bound indicator of events written without cost
+	// metering (exact for post-migration rows; a lower bound on merged
+	// pre-migration usage_scope_counters_daily buckets).
+	UnmeteredEvents int64
+	Saturated       bool
 }
 
 // HasUnpricedOrUnmeteredCost reports whether any event in the window was

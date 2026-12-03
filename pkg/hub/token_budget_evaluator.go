@@ -32,10 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"math/bits"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -103,8 +100,10 @@ type BudgetExhaustionStatus struct {
 	TokenAction    string
 
 	// Populated when an active blocking (action-matching, non-overridden, cap > 0)
-	// USD cost budget has unpriced or unmetered usage in its current window.
-	// Used by admission under project usage.unmeasured_policy = deny (D-unpriced).
+	// USD cost budget has unpriced metered events (cost_unpriced_events > 0) in
+	// its current window. Used by admission under project
+	// usage.unmeasured_policy = deny (D-unpriced); unmetered rows alone do not
+	// set this flag.
 	HasUnpricedCostBudget bool
 	UnpricedLimitName     string
 	UnpricedScopeKind     string
@@ -231,69 +230,6 @@ func budgetConsumedFromSum(counterColumn store.UsageBudgetCounterMetric, sum sto
 	default:
 		return sum.TokensSummable
 	}
-}
-
-// formatBudgetUSDMicros formats integer micro-USD (1e-6 USD) as a USD currency
-// string using pure integer arithmetic (no floating-point accumulation):
-//   - 0 -> "$0.00"
-//   - 0 < |v| < $0.00005 -> "<$0.0001" (or "-<$0.0001")
-//   - $0.00005 <= |v| < $0.01 (after rounding) -> 4 decimal places (e.g. "$0.0012")
-//   - >= $0.01 -> 2 decimal places with comma-grouped dollars (e.g. "$1,234.56")
-func formatBudgetUSDMicros(micros int64) string {
-	if micros == 0 {
-		return "$0.00"
-	}
-	neg := micros < 0
-	var abs uint64
-	if neg {
-		if micros == math.MinInt64 {
-			abs = 1 << 63
-		} else {
-			abs = uint64(-micros)
-		}
-	} else {
-		abs = uint64(micros)
-	}
-	prefix := ""
-	if neg {
-		prefix = "-"
-	}
-	if abs < 10_000 {
-		tenThousandths := (abs + 50) / 100
-		if tenThousandths == 0 {
-			return prefix + "<$0.0001"
-		}
-		if tenThousandths >= 100 {
-			return prefix + "$0.01"
-		}
-		return fmt.Sprintf("%s$0.%04d", prefix, tenThousandths)
-	}
-	cents := abs / 10_000
-	if abs%10_000 >= 5_000 {
-		cents++
-	}
-	dollars := cents / 100
-	remCents := cents % 100
-	return fmt.Sprintf("%s$%s.%02d", prefix, formatBudgetCommaUint(dollars), remCents)
-}
-
-func formatBudgetCommaUint(n uint64) string {
-	s := strconv.FormatUint(n, 10)
-	if len(s) <= 3 {
-		return s
-	}
-	var b strings.Builder
-	rem := len(s) % 3
-	if rem > 0 {
-		b.WriteString(s[:rem])
-	}
-	for i := rem; i < len(s); i += 3 {
-		if b.Len() > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(s[i : i+3])
-	}
-	return b.String()
 }
 
 func (e *TokenBudgetEvaluator) now() time.Time {
