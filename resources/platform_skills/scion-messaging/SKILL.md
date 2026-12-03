@@ -369,7 +369,9 @@ repeat rather than acting on it again. Pass `--full` or `--json` to
 for deduplication, since the default table omits IDs. In text output, rows
 addressed to you that are still in flight are marked
 `(pending delivery to <recipient>)`; expect those messages to arrive in your
-session, and do not act on them twice. In `--json` output, check `dispatchState`
+session, and do not act on them twice. In a group conversation a message that
+@mentions you is listed once, as the original post, without this note; the
+mention you then receive repeats that post. In `--json` output, check `dispatchState`
 rather than `deliveryStatus` alone: only `pending`, `dispatched`, `delivering`,
 and `awaiting_session` are in flight — `deferred` rows also map to
 `"deliveryStatus": "accepted"` but are never dispatched and must be read from

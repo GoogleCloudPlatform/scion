@@ -1526,6 +1526,167 @@ func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
 		require.Len(t, got.Items, 1)
 		require.Equal(t, secondaryRow.ID, got.Items[0].ID)
 	})
+
+	t.Run("persisted_primary_dm_fallback_copy_visible", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		groupConv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "native:topic:r3a-" + project.ID,
+			ProjectID:   &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+
+		primary := &store.Message{
+			ID:             api.NewUUID(),
+			ProjectID:      project.ID,
+			AgentID:        sender.ID,
+			Sender:         "agent:" + sender.Slug,
+			SenderID:       sender.ID,
+			Recipient:      "conv:" + groupConv.ID,
+			RecipientID:    groupConv.ID,
+			Msg:            "persisted primary dm fallback @" + bystander.Slug,
+			Type:           messages.TypeInstruction,
+			ConversationID: groupConv.ID,
+			CreatedAt:      time.Now(),
+		}
+		require.NoError(t, s.CreateMessage(ctx, primary))
+
+		// Primary IS persisted in a group conversation (PrimaryPersisted=true),
+		// but the parent group is not eligible for an in-group copy
+		// (ParentConvVerified=false; in production also a cross-project group or
+		// a failed groupConversationBelongsToProject lookup, which fails closed
+		// to a DM). The copy lands in the sender<->bystander DM where it is the
+		// only row, so registerAfter is false and it must stay listed.
+		res := srv.fanOutAgentMentions(ctx, agentMentionFanoutInput{
+			Sender:           sender,
+			SenderIdent:      GetAgentIdentityFromContext(agentCtx(ctx, sender)),
+			Msg:              primary.Msg,
+			Type:             messages.TypeInstruction,
+			ParentMessageID:  primary.ID,
+			PrimaryPersisted: true,
+			ParentConv: &messaging.ConversationResult{
+				ConversationID: groupConv.ID,
+				Surface:        groupConv.Surface,
+				Kind:           groupConv.Kind,
+				ExternalRef:    groupConv.ExternalRef,
+			},
+			ParentConvVerified: false,
+		})
+		require.Len(t, res, 1)
+		require.Equal(t, "delivered", res[0].Status)
+
+		got := dispatchesTo(dispatcher, bystander.ID)
+		require.Len(t, got, 1)
+		convID := got[0].StructuredMessage.ConversationID
+		require.NotEqual(t, groupConv.ID, convID)
+
+		conv, err := s.GetConversation(ctx, convID)
+		require.NoError(t, err)
+		require.Equal(t, "direct", conv.Kind)
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		lr := listConv(t, srv, bctx, convID, "")
+		require.Len(t, lr.Items, 1, "the DM copy is the only row in %s; it must be listed (total=%d)", convID, lr.TotalCount)
+		require.Equal(t, 1, lr.TotalCount)
+	})
+
+	t.Run("agent_group_post_mention_listed_once", func(t *testing.T) {
+		srv, s, project, sender, target, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		groupConv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "native:topic:r3b-" + project.ID,
+			ProjectID:   &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", target.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		sm := &messages.StructuredMessage{
+			Version:        messages.Version,
+			Timestamp:      time.Now().UTC().Format(time.RFC3339),
+			Type:           messages.TypeInstruction,
+			Sender:         "agent:" + sender.Slug,
+			SenderID:       sender.ID,
+			Recipient:      "agent:" + target.Slug,
+			RecipientID:    target.ID,
+			Msg:            "agent group post @" + bystander.Slug,
+			ConversationID: groupConv.ID,
+		}
+		body, err := json.Marshal(MessageRequest{StructuredMessage: sm})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(agentCtx(req.Context(), sender))
+		rr := httptest.NewRecorder()
+		srv.handleAgentMessage(rr, req, target.ID)
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+
+		require.Len(t, dispatchesTo(dispatcher, bystander.ID), 1)
+
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: groupConv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 2, raw.TotalCount, "primary + copy in the group")
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		res := listConv(t, srv, bctx, groupConv.ID, "")
+		require.Equal(t, 1, res.TotalCount)
+		require.Len(t, res.Items, 1)
+		require.NotEqual(t, messages.TypeMention, res.Items[0].Type)
+	})
+
+	t.Run("outbound_direct_group_mention_listed_once", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		if old := srv.GetMessageBrokerProxy(); old != nil {
+			old.Stop()
+			srv.SetMessageBrokerProxy(nil)
+		}
+
+		groupConv := &store.Conversation{
+			ID:        api.NewUUID(),
+			Surface:   "native",
+			Kind:      "group",
+			ProjectID: &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		payload, err := json.Marshal(OutboundMessageRequest{
+			ConversationRef: "conv:" + groupConv.ID,
+			Msg:             "outbound direct hello @" + bystander.Slug,
+			Type:            messages.TypeInstruction,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+sender.ID+"/outbound-message", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(agentCtx(ctx, sender))
+		rr := httptest.NewRecorder()
+		srv.handleAgentOutboundMessage(rr, req, sender.ID)
+		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+
+		require.Len(t, dispatchesTo(dispatcher, bystander.ID), 1)
+
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: groupConv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 2, raw.TotalCount)
+
+		bctx := projectReaderAgentContext(t, s, bystander.ID, project.ID)
+		res := listConv(t, srv, bctx, groupConv.ID, "")
+		require.Equal(t, 1, res.TotalCount)
+		require.Len(t, res.Items, 1)
+	})
 }
 
 func TestCreateConversation_HappyPath(t *testing.T) {
