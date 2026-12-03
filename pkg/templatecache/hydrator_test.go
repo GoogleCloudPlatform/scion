@@ -133,6 +133,7 @@ func (m *mockHubClient) GCPServiceAccounts() hubclient.GCPServiceAccountService 
 func (m *mockHubClient) Messages() hubclient.MessageService                           { return nil }
 func (m *mockHubClient) Messaging() hubclient.MessagingService                        { return nil }
 func (m *mockHubClient) AdminSettings() hubclient.AdminSettingsService                { return nil }
+func (m *mockHubClient) Pricing() hubclient.PricingService                            { return nil }
 func (m *mockHubClient) SystemOne() hubclient.SystemOneService                        { return nil }
 func (m *mockHubClient) GitHubApp() hubclient.GitHubAppService                        { return nil }
 func (m *mockHubClient) Jira() hubclient.JiraService                                  { return nil }

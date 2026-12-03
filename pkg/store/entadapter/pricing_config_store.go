@@ -536,13 +536,6 @@ func (s *PricingConfigStore) ReplacePricingConfig(ctx context.Context, overrides
 				SetCreatedBy(ov.CreatedBy).
 				SetCreatedAt(now).
 				SetUpdatedAt(now)
-			if ov.ID != "" {
-				uid, err := parseUUID(ov.ID)
-				if err != nil {
-					return 0, err
-				}
-				b.SetID(uid)
-			}
 			builders = append(builders, b)
 		}
 		if err := s.client.PricingOverride.CreateBulk(builders...).Exec(ctx); err != nil {
@@ -565,13 +558,6 @@ func (s *PricingConfigStore) ReplacePricingConfig(ctx context.Context, overrides
 				SetCreatedBy(al.CreatedBy).
 				SetCreatedAt(now).
 				SetUpdatedAt(now)
-			if al.ID != "" {
-				uid, err := parseUUID(al.ID)
-				if err != nil {
-					return 0, err
-				}
-				b.SetID(uid)
-			}
 			builders = append(builders, b)
 		}
 		if err := s.client.PricingAlias.CreateBulk(builders...).Exec(ctx); err != nil {
