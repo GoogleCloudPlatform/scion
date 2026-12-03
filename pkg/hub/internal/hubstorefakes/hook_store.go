@@ -162,6 +162,8 @@ type HookStore struct {
 	OnUpdateAgentDeletion                              func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
 	OnUpdateAgentStatus                                func(ctx context.Context, id string, status store.AgentStatusUpdate) error
 	OnUpdateMaintenanceRun                             func(ctx context.Context, run *store.MaintenanceOperationRun) error
+	OnFinishMaintenanceRun                             func(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error
+	OnFinishMaintenanceOperation                       func(ctx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error
 	OnUpdateNotificationState                          func(ctx context.Context, id, message, resourceID string, acknowledged bool) error
 	OnUpdateNotificationStateIfAcknowledged            func(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error
 	OnUpdateRuntimeBroker                              func(ctx context.Context, broker *store.RuntimeBroker) error
@@ -1011,6 +1013,20 @@ func (h *HookStore) UpdateMaintenanceRun(ctx context.Context, run *store.Mainten
 		return h.OnUpdateMaintenanceRun(ctx, run)
 	}
 	return h.Store.UpdateMaintenanceRun(ctx, run)
+}
+
+func (h *HookStore) FinishMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {
+	if h.OnFinishMaintenanceRun != nil && h.Fault.Active() {
+		return h.OnFinishMaintenanceRun(ctx, run, ownerInstanceID)
+	}
+	return h.Store.FinishMaintenanceRun(ctx, run, ownerInstanceID)
+}
+
+func (h *HookStore) FinishMaintenanceOperation(ctx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error {
+	if h.OnFinishMaintenanceOperation != nil && h.Fault.Active() {
+		return h.OnFinishMaintenanceOperation(ctx, op, ownerInstanceID)
+	}
+	return h.Store.FinishMaintenanceOperation(ctx, op, ownerInstanceID)
 }
 
 func (h *HookStore) UpsertHubSetting(ctx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error) {

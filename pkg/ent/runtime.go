@@ -2551,12 +2551,16 @@ func init() {
 	maintenanceoperationDescStatus := maintenanceoperationFields[5].Descriptor()
 	// maintenanceoperation.DefaultStatus holds the default value on creation for the status field.
 	maintenanceoperation.DefaultStatus = maintenanceoperationDescStatus.Default.(string)
+	// maintenanceoperationDescClaimedByInstance is the schema descriptor for claimed_by_instance field.
+	maintenanceoperationDescClaimedByInstance := maintenanceoperationFields[9].Descriptor()
+	// maintenanceoperation.DefaultClaimedByInstance holds the default value on creation for the claimed_by_instance field.
+	maintenanceoperation.DefaultClaimedByInstance = maintenanceoperationDescClaimedByInstance.Default.(string)
 	// maintenanceoperationDescMetadata is the schema descriptor for metadata field.
-	maintenanceoperationDescMetadata := maintenanceoperationFields[10].Descriptor()
+	maintenanceoperationDescMetadata := maintenanceoperationFields[11].Descriptor()
 	// maintenanceoperation.DefaultMetadata holds the default value on creation for the metadata field.
 	maintenanceoperation.DefaultMetadata = maintenanceoperationDescMetadata.Default.(string)
 	// maintenanceoperationDescCreated is the schema descriptor for created field.
-	maintenanceoperationDescCreated := maintenanceoperationFields[11].Descriptor()
+	maintenanceoperationDescCreated := maintenanceoperationFields[12].Descriptor()
 	// maintenanceoperation.DefaultCreated holds the default value on creation for the created field.
 	maintenanceoperation.DefaultCreated = maintenanceoperationDescCreated.Default.(func() time.Time)
 	// maintenanceoperationDescID is the schema descriptor for id field.
@@ -2577,8 +2581,12 @@ func init() {
 	maintenanceoperationrunDescStartedAt := maintenanceoperationrunFields[3].Descriptor()
 	// maintenanceoperationrun.DefaultStartedAt holds the default value on creation for the started_at field.
 	maintenanceoperationrun.DefaultStartedAt = maintenanceoperationrunDescStartedAt.Default.(func() time.Time)
+	// maintenanceoperationrunDescClaimedByInstance is the schema descriptor for claimed_by_instance field.
+	maintenanceoperationrunDescClaimedByInstance := maintenanceoperationrunFields[6].Descriptor()
+	// maintenanceoperationrun.DefaultClaimedByInstance holds the default value on creation for the claimed_by_instance field.
+	maintenanceoperationrun.DefaultClaimedByInstance = maintenanceoperationrunDescClaimedByInstance.Default.(string)
 	// maintenanceoperationrunDescLog is the schema descriptor for log field.
-	maintenanceoperationrunDescLog := maintenanceoperationrunFields[7].Descriptor()
+	maintenanceoperationrunDescLog := maintenanceoperationrunFields[8].Descriptor()
 	// maintenanceoperationrun.DefaultLog holds the default value on creation for the log field.
 	maintenanceoperationrun.DefaultLog = maintenanceoperationrunDescLog.Default.(string)
 	// maintenanceoperationrunDescID is the schema descriptor for id field.

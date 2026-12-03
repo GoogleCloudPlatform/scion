@@ -192,11 +192,12 @@ func (s *Server) autoApplyUpdateBeforeLaunch(ctx context.Context, channel, targe
 	}
 
 	run := &store.MaintenanceOperationRun{
-		ID:           api.NewUUID(),
-		OperationKey: "update-binary",
-		Status:       store.MaintenanceStatusRunning,
-		StartedAt:    time.Now(),
-		StartedBy:    autoUpdateStartedBy,
+		ID:                api.NewUUID(),
+		OperationKey:      "update-binary",
+		Status:            store.MaintenanceStatusRunning,
+		StartedAt:         time.Now(),
+		StartedBy:         autoUpdateStartedBy,
+		ClaimedByInstance: s.InstanceID(),
 	}
 	if blocking, err := s.createExclusiveMaintenanceRun(ctx, run); errors.Is(err, errHubRestartPending) {
 		log.Info("Hub restart in progress, skipping auto update")
@@ -221,8 +222,12 @@ func (s *Server) autoApplyUpdateBeforeLaunch(ctx context.Context, channel, targe
 			}
 			cleanupCtx, cleanupCancel := maintenanceCleanupContext(ctx)
 			defer cleanupCancel()
-			if uerr := s.store.UpdateMaintenanceRun(cleanupCtx, run); uerr != nil {
-				log.Error("Failed to mark aborted auto-update run as failed", "run_id", run.ID, "error", uerr)
+			if uerr := s.store.FinishMaintenanceRun(cleanupCtx, run, run.ClaimedByInstance); uerr != nil {
+				if errors.Is(uerr, store.ErrVersionConflict) {
+					log.Warn("Auto-update run claim was reclaimed; outcome not recorded", "run_id", run.ID, "status", run.Status)
+				} else {
+					log.Error("Failed to mark aborted auto-update run as failed", "run_id", run.ID, "error", uerr)
+				}
 			}
 			return "", AutoUpdateOutcomeSkippedError
 		}

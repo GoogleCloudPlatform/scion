@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"sync"
@@ -167,6 +168,9 @@ func (s *Server) createExclusiveMaintenanceRun(ctx context.Context, run *store.M
 	blocking, err := s.maintenanceGroupInFlight(ctx, run.OperationKey)
 	if err != nil || blocking != nil {
 		return blocking, err
+	}
+	if run.ClaimedByInstance == "" {
+		run.ClaimedByInstance = s.InstanceID()
 	}
 	return nil, s.store.CreateMaintenanceRun(ctx, run)
 }
@@ -329,6 +333,7 @@ func (s *Server) launchMaintenanceRun(run *store.MaintenanceOperationRun, execut
 func (s *Server) launchMaintenanceRunWithBuf(run *store.MaintenanceOperationRun, executor MaintenanceExecutor, params map[string]string, buf *runLogBuffer) {
 	log := s.maintenanceLog
 	key, runID := run.OperationKey, run.ID
+	ownerID := run.ClaimedByInstance
 	if buf == nil {
 		buf = &runLogBuffer{}
 	}
@@ -370,8 +375,12 @@ func (s *Server) launchMaintenanceRunWithBuf(run *store.MaintenanceOperationRun,
 				}
 				run.Result = encode(result)
 				cleanup(func(ctx context.Context) {
-					if err := s.store.UpdateMaintenanceRun(ctx, run); err != nil {
-						log.Error("Failed to update run record after panic", maintenanceLogAttrs(key, "run_id", runID, "error", err)...)
+					if err := s.store.FinishMaintenanceRun(ctx, run, ownerID); err != nil {
+						if errors.Is(err, store.ErrVersionConflict) {
+							log.Warn("Operation claim was reclaimed; outcome not recorded", maintenanceLogAttrs(key, "run_id", runID, "status", run.Status)...)
+						} else {
+							log.Error("Failed to update run record after panic", maintenanceLogAttrs(key, "run_id", runID, "error", err)...)
+						}
 					}
 					// A panic in or after the before-restart hook may leave
 					// a pending update naming this failed run; nothing
@@ -438,8 +447,12 @@ func (s *Server) launchMaintenanceRunWithBuf(run *store.MaintenanceOperationRun,
 		}
 
 		cleanup(func(ctx context.Context) {
-			if err := s.store.UpdateMaintenanceRun(ctx, run); err != nil {
-				log.Error("Failed to update run record", maintenanceLogAttrs(key, "run_id", runID, "error", err)...)
+			if err := s.store.FinishMaintenanceRun(ctx, run, ownerID); err != nil {
+				if errors.Is(err, store.ErrVersionConflict) {
+					log.Warn("Operation claim was reclaimed; outcome not recorded", maintenanceLogAttrs(key, "run_id", runID, "status", run.Status)...)
+				} else {
+					log.Error("Failed to update run record", maintenanceLogAttrs(key, "run_id", runID, "error", err)...)
+				}
 			}
 		})
 	}()
@@ -544,4 +557,36 @@ func (b *runLogBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// maintenanceClaimReaperHandler returns the recurring singleton scheduler
+// callback that reaps stalled maintenance operations and runs whose owning hub
+// instance is no longer live.
+func (s *Server) maintenanceClaimReaperHandler() func(ctx context.Context) {
+	return func(ctx context.Context) {
+		s.reapStaleMaintenanceClaims(ctx)
+	}
+}
+
+// reapStaleMaintenanceClaims sweeps running maintenance operations and runs,
+// aborting those whose owning hub instance is no longer live (missing,
+// stopped, or stale past hubInstanceStaleAfter) while skipping claims owned by
+// live hub instances. Called at server startup and by the periodic
+// maintenance-claim-reaper singleton.
+func (s *Server) reapStaleMaintenanceClaims(ctx context.Context) {
+	res, err := s.store.AbortRunningMaintenanceOps(ctx, s.InstanceID(), hubInstanceStaleAfter)
+	if err != nil {
+		slog.Warn("Failed to abort stalled maintenance operations", "error", err)
+		return
+	}
+	if res.Runs > 0 || res.Migrations > 0 {
+		slog.Info("Aborted stalled maintenance operations",
+			"runs", res.Runs, "migrations", res.Migrations)
+	}
+	if res.SkippedRuns > 0 || res.SkippedMigrations > 0 {
+		slog.Info("Skipped running maintenance operations owned by live hub instances",
+			"skipped_runs", res.SkippedRuns,
+			"skipped_migrations", res.SkippedMigrations,
+			"live_owners", res.LiveOwners)
+	}
 }

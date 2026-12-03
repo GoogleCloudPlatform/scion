@@ -4584,15 +4584,12 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		slog.Warn("Failed to reconcile the pending update", "error", err)
 	}
 
-	// Abort any maintenance operations/migrations left in "running" state from
-	// a previous server instance that was restarted mid-operation. Runs left
+	// Abort any maintenance operations/migrations left in "running" state whose
+	// owning hub instance is no longer live (stopped, stale, or missing from
+	// hub_instances). Claims owned by a live hub instance are skipped so a
+	// rolling restart never resets another live hub's work. Runs left
 	// "restarting" are not touched; reconcilePendingUpdate settles them.
-	if runs, migrations, err := s.AbortRunningMaintenanceOps(ctx); err != nil {
-		slog.Warn("Failed to abort stalled maintenance operations", "error", err)
-	} else if runs > 0 || migrations > 0 {
-		slog.Info("Aborted stalled maintenance operations from previous run",
-			"runs", runs, "migrations", migrations)
-	}
+	srv.reapStaleMaintenanceClaims(ctx)
 
 	// Same shape, for `scion reincarnate` (design §3.7): a reincarnation
 	// record and its agent's reincarnation_state left non-terminal past the
@@ -8298,6 +8295,7 @@ func (s *Server) registerSchedulerHandlers() {
 	s.scheduler.RegisterRecurringSingleton("broker-quota-reconcile", 60, store.LockBrokerQuotaReconcile, s.reconcileQuotaReservations)
 	s.scheduler.RegisterRecurringSingleton("reincarnation-sweep", 5, store.LockReincarnationSweep, s.reincarnationSweepHandler())
 	s.scheduler.RegisterRecurringSingleton("start-claim-reaper", 1, store.LockStartClaimReaper, s.startClaimReaperHandler())
+	s.scheduler.RegisterRecurringSingleton("maintenance-claim-reaper", 1, store.LockMaintenanceClaimReaper, s.maintenanceClaimReaperHandler())
 	// Resumable upload session expiry and staging cleanup (ptone/scion#8654 §3.7):
 	// runs every minute regardless of hub.large_uploads state so in-flight
 	// sessions still drain if the experiment is turned off.

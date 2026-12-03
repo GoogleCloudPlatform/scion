@@ -75381,24 +75381,25 @@ func (m *LimitDefinitionMutation) ResetEdge(name string) error {
 // MaintenanceOperationMutation represents an operation that mutates the MaintenanceOperation nodes in the graph.
 type MaintenanceOperationMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *uuid.UUID
-	key           *string
-	title         *string
-	description   *string
-	category      *string
-	status        *string
-	started_at    *time.Time
-	completed_at  *time.Time
-	started_by    *string
-	result        *string
-	metadata      *string
-	created       *time.Time
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*MaintenanceOperation, error)
-	predicates    []predicate.MaintenanceOperation
+	op                  Op
+	typ                 string
+	id                  *uuid.UUID
+	key                 *string
+	title               *string
+	description         *string
+	category            *string
+	status              *string
+	started_at          *time.Time
+	completed_at        *time.Time
+	started_by          *string
+	claimed_by_instance *string
+	result              *string
+	metadata            *string
+	created             *time.Time
+	clearedFields       map[string]struct{}
+	done                bool
+	oldValue            func(context.Context) (*MaintenanceOperation, error)
+	predicates          []predicate.MaintenanceOperation
 }
 
 var _ ent.Mutation = (*MaintenanceOperationMutation)(nil)
@@ -75832,6 +75833,42 @@ func (m *MaintenanceOperationMutation) ResetStartedBy() {
 	delete(m.clearedFields, maintenanceoperation.FieldStartedBy)
 }
 
+// SetClaimedByInstance sets the "claimed_by_instance" field.
+func (m *MaintenanceOperationMutation) SetClaimedByInstance(s string) {
+	m.claimed_by_instance = &s
+}
+
+// ClaimedByInstance returns the value of the "claimed_by_instance" field in the mutation.
+func (m *MaintenanceOperationMutation) ClaimedByInstance() (r string, exists bool) {
+	v := m.claimed_by_instance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaimedByInstance returns the old "claimed_by_instance" field's value of the MaintenanceOperation entity.
+// If the MaintenanceOperation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MaintenanceOperationMutation) OldClaimedByInstance(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaimedByInstance is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaimedByInstance requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaimedByInstance: %w", err)
+	}
+	return oldValue.ClaimedByInstance, nil
+}
+
+// ResetClaimedByInstance resets all changes to the "claimed_by_instance" field.
+func (m *MaintenanceOperationMutation) ResetClaimedByInstance() {
+	m.claimed_by_instance = nil
+}
+
 // SetResult sets the "result" field.
 func (m *MaintenanceOperationMutation) SetResult(s string) {
 	m.result = &s
@@ -75987,7 +76024,7 @@ func (m *MaintenanceOperationMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MaintenanceOperationMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 12)
 	if m.key != nil {
 		fields = append(fields, maintenanceoperation.FieldKey)
 	}
@@ -76011,6 +76048,9 @@ func (m *MaintenanceOperationMutation) Fields() []string {
 	}
 	if m.started_by != nil {
 		fields = append(fields, maintenanceoperation.FieldStartedBy)
+	}
+	if m.claimed_by_instance != nil {
+		fields = append(fields, maintenanceoperation.FieldClaimedByInstance)
 	}
 	if m.result != nil {
 		fields = append(fields, maintenanceoperation.FieldResult)
@@ -76045,6 +76085,8 @@ func (m *MaintenanceOperationMutation) Field(name string) (ent.Value, bool) {
 		return m.CompletedAt()
 	case maintenanceoperation.FieldStartedBy:
 		return m.StartedBy()
+	case maintenanceoperation.FieldClaimedByInstance:
+		return m.ClaimedByInstance()
 	case maintenanceoperation.FieldResult:
 		return m.Result()
 	case maintenanceoperation.FieldMetadata:
@@ -76076,6 +76118,8 @@ func (m *MaintenanceOperationMutation) OldField(ctx context.Context, name string
 		return m.OldCompletedAt(ctx)
 	case maintenanceoperation.FieldStartedBy:
 		return m.OldStartedBy(ctx)
+	case maintenanceoperation.FieldClaimedByInstance:
+		return m.OldClaimedByInstance(ctx)
 	case maintenanceoperation.FieldResult:
 		return m.OldResult(ctx)
 	case maintenanceoperation.FieldMetadata:
@@ -76146,6 +76190,13 @@ func (m *MaintenanceOperationMutation) SetField(name string, value ent.Value) er
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetStartedBy(v)
+		return nil
+	case maintenanceoperation.FieldClaimedByInstance:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaimedByInstance(v)
 		return nil
 	case maintenanceoperation.FieldResult:
 		v, ok := value.(string)
@@ -76268,6 +76319,9 @@ func (m *MaintenanceOperationMutation) ResetField(name string) error {
 	case maintenanceoperation.FieldStartedBy:
 		m.ResetStartedBy()
 		return nil
+	case maintenanceoperation.FieldClaimedByInstance:
+		m.ResetClaimedByInstance()
+		return nil
 	case maintenanceoperation.FieldResult:
 		m.ResetResult()
 		return nil
@@ -76332,20 +76386,21 @@ func (m *MaintenanceOperationMutation) ResetEdge(name string) error {
 // MaintenanceOperationRunMutation represents an operation that mutates the MaintenanceOperationRun nodes in the graph.
 type MaintenanceOperationRunMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *uuid.UUID
-	operation_key *string
-	status        *string
-	started_at    *time.Time
-	completed_at  *time.Time
-	started_by    *string
-	result        *string
-	log           *string
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*MaintenanceOperationRun, error)
-	predicates    []predicate.MaintenanceOperationRun
+	op                  Op
+	typ                 string
+	id                  *uuid.UUID
+	operation_key       *string
+	status              *string
+	started_at          *time.Time
+	completed_at        *time.Time
+	started_by          *string
+	claimed_by_instance *string
+	result              *string
+	log                 *string
+	clearedFields       map[string]struct{}
+	done                bool
+	oldValue            func(context.Context) (*MaintenanceOperationRun, error)
+	predicates          []predicate.MaintenanceOperationRun
 }
 
 var _ ent.Mutation = (*MaintenanceOperationRunMutation)(nil)
@@ -76658,6 +76713,42 @@ func (m *MaintenanceOperationRunMutation) ResetStartedBy() {
 	delete(m.clearedFields, maintenanceoperationrun.FieldStartedBy)
 }
 
+// SetClaimedByInstance sets the "claimed_by_instance" field.
+func (m *MaintenanceOperationRunMutation) SetClaimedByInstance(s string) {
+	m.claimed_by_instance = &s
+}
+
+// ClaimedByInstance returns the value of the "claimed_by_instance" field in the mutation.
+func (m *MaintenanceOperationRunMutation) ClaimedByInstance() (r string, exists bool) {
+	v := m.claimed_by_instance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaimedByInstance returns the old "claimed_by_instance" field's value of the MaintenanceOperationRun entity.
+// If the MaintenanceOperationRun object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MaintenanceOperationRunMutation) OldClaimedByInstance(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaimedByInstance is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaimedByInstance requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaimedByInstance: %w", err)
+	}
+	return oldValue.ClaimedByInstance, nil
+}
+
+// ResetClaimedByInstance resets all changes to the "claimed_by_instance" field.
+func (m *MaintenanceOperationRunMutation) ResetClaimedByInstance() {
+	m.claimed_by_instance = nil
+}
+
 // SetResult sets the "result" field.
 func (m *MaintenanceOperationRunMutation) SetResult(s string) {
 	m.result = &s
@@ -76777,7 +76868,7 @@ func (m *MaintenanceOperationRunMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MaintenanceOperationRunMutation) Fields() []string {
-	fields := make([]string, 0, 7)
+	fields := make([]string, 0, 8)
 	if m.operation_key != nil {
 		fields = append(fields, maintenanceoperationrun.FieldOperationKey)
 	}
@@ -76792,6 +76883,9 @@ func (m *MaintenanceOperationRunMutation) Fields() []string {
 	}
 	if m.started_by != nil {
 		fields = append(fields, maintenanceoperationrun.FieldStartedBy)
+	}
+	if m.claimed_by_instance != nil {
+		fields = append(fields, maintenanceoperationrun.FieldClaimedByInstance)
 	}
 	if m.result != nil {
 		fields = append(fields, maintenanceoperationrun.FieldResult)
@@ -76817,6 +76911,8 @@ func (m *MaintenanceOperationRunMutation) Field(name string) (ent.Value, bool) {
 		return m.CompletedAt()
 	case maintenanceoperationrun.FieldStartedBy:
 		return m.StartedBy()
+	case maintenanceoperationrun.FieldClaimedByInstance:
+		return m.ClaimedByInstance()
 	case maintenanceoperationrun.FieldResult:
 		return m.Result()
 	case maintenanceoperationrun.FieldLog:
@@ -76840,6 +76936,8 @@ func (m *MaintenanceOperationRunMutation) OldField(ctx context.Context, name str
 		return m.OldCompletedAt(ctx)
 	case maintenanceoperationrun.FieldStartedBy:
 		return m.OldStartedBy(ctx)
+	case maintenanceoperationrun.FieldClaimedByInstance:
+		return m.OldClaimedByInstance(ctx)
 	case maintenanceoperationrun.FieldResult:
 		return m.OldResult(ctx)
 	case maintenanceoperationrun.FieldLog:
@@ -76887,6 +76985,13 @@ func (m *MaintenanceOperationRunMutation) SetField(name string, value ent.Value)
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetStartedBy(v)
+		return nil
+	case maintenanceoperationrun.FieldClaimedByInstance:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaimedByInstance(v)
 		return nil
 	case maintenanceoperationrun.FieldResult:
 		v, ok := value.(string)
@@ -76986,6 +77091,9 @@ func (m *MaintenanceOperationRunMutation) ResetField(name string) error {
 		return nil
 	case maintenanceoperationrun.FieldStartedBy:
 		m.ResetStartedBy()
+		return nil
+	case maintenanceoperationrun.FieldClaimedByInstance:
+		m.ResetClaimedByInstance()
 		return nil
 	case maintenanceoperationrun.FieldResult:
 		m.ResetResult()

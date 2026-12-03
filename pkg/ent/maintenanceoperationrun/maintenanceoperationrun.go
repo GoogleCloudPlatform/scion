@@ -24,6 +24,8 @@ const (
 	FieldCompletedAt = "completed_at"
 	// FieldStartedBy holds the string denoting the started_by field in the database.
 	FieldStartedBy = "started_by"
+	// FieldClaimedByInstance holds the string denoting the claimed_by_instance field in the database.
+	FieldClaimedByInstance = "claimed_by_instance"
 	// FieldResult holds the string denoting the result field in the database.
 	FieldResult = "result"
 	// FieldLog holds the string denoting the log field in the database.
@@ -40,6 +42,7 @@ var Columns = []string{
 	FieldStartedAt,
 	FieldCompletedAt,
 	FieldStartedBy,
+	FieldClaimedByInstance,
 	FieldResult,
 	FieldLog,
 }
@@ -61,6 +64,8 @@ var (
 	DefaultStatus string
 	// DefaultStartedAt holds the default value on creation for the "started_at" field.
 	DefaultStartedAt func() time.Time
+	// DefaultClaimedByInstance holds the default value on creation for the "claimed_by_instance" field.
+	DefaultClaimedByInstance string
 	// DefaultLog holds the default value on creation for the "log" field.
 	DefaultLog string
 	// DefaultID holds the default value on creation for the "id" field.
@@ -98,6 +103,11 @@ func ByCompletedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByStartedBy orders the results by the started_by field.
 func ByStartedBy(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStartedBy, opts...).ToFunc()
+}
+
+// ByClaimedByInstance orders the results by the claimed_by_instance field.
+func ByClaimedByInstance(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldClaimedByInstance, opts...).ToFunc()
 }
 
 // ByResult orders the results by the result field.

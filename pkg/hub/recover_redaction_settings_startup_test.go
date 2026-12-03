@@ -508,7 +508,7 @@ func TestRecoverRedaction_PanicRunResult(t *testing.T) {
 			done := make(chan struct{})
 			var savedRun *store.MaintenanceOperationRun
 			st := &hubstorefakes.HookStore{
-				OnUpdateMaintenanceRun: func(_ context.Context, r *store.MaintenanceOperationRun) error {
+				OnFinishMaintenanceRun: func(_ context.Context, r *store.MaintenanceOperationRun, _ string) error {
 					cp := *r
 					savedRun = &cp
 					close(done)

@@ -30,6 +30,8 @@ const (
 	FieldCompletedAt = "completed_at"
 	// FieldStartedBy holds the string denoting the started_by field in the database.
 	FieldStartedBy = "started_by"
+	// FieldClaimedByInstance holds the string denoting the claimed_by_instance field in the database.
+	FieldClaimedByInstance = "claimed_by_instance"
 	// FieldResult holds the string denoting the result field in the database.
 	FieldResult = "result"
 	// FieldMetadata holds the string denoting the metadata field in the database.
@@ -51,6 +53,7 @@ var Columns = []string{
 	FieldStartedAt,
 	FieldCompletedAt,
 	FieldStartedBy,
+	FieldClaimedByInstance,
 	FieldResult,
 	FieldMetadata,
 	FieldCreated,
@@ -77,6 +80,8 @@ var (
 	CategoryValidator func(string) error
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
+	// DefaultClaimedByInstance holds the default value on creation for the "claimed_by_instance" field.
+	DefaultClaimedByInstance string
 	// DefaultMetadata holds the default value on creation for the "metadata" field.
 	DefaultMetadata string
 	// DefaultCreated holds the default value on creation for the "created" field.
@@ -131,6 +136,11 @@ func ByCompletedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByStartedBy orders the results by the started_by field.
 func ByStartedBy(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStartedBy, opts...).ToFunc()
+}
+
+// ByClaimedByInstance orders the results by the claimed_by_instance field.
+func ByClaimedByInstance(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldClaimedByInstance, opts...).ToFunc()
 }
 
 // ByResult orders the results by the result field.

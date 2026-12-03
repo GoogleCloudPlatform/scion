@@ -22,6 +22,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
+// DefaultHubInstanceStaleAfter is the default liveness window for
+// hub_instances rows (3 × 15 s heartbeat ticks).
+const DefaultHubInstanceStaleAfter = 45 * time.Second
+
 // HubInstance is one hub process's row in the hub-instance registry (table
 // hub_instances, health dashboard F3 design §5.1). Each hub replica writes
 // only its own row; the health summary lists them all.

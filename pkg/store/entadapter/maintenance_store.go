@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 
 	entsql "entgo.io/ent/dialect/sql"
@@ -252,31 +253,33 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 
 func entMaintenanceOpToStore(e *ent.MaintenanceOperation) *store.MaintenanceOperation {
 	return &store.MaintenanceOperation{
-		ID:          e.ID.String(),
-		Key:         e.Key,
-		Title:       e.Title,
-		Description: e.Description,
-		Category:    e.Category,
-		Status:      e.Status,
-		CreatedAt:   e.Created,
-		StartedAt:   e.StartedAt,
-		CompletedAt: e.CompletedAt,
-		StartedBy:   e.StartedBy,
-		Result:      e.Result,
-		Metadata:    e.Metadata,
+		ID:                e.ID.String(),
+		Key:               e.Key,
+		Title:             e.Title,
+		Description:       e.Description,
+		Category:          e.Category,
+		Status:            e.Status,
+		CreatedAt:         e.Created,
+		StartedAt:         e.StartedAt,
+		CompletedAt:       e.CompletedAt,
+		StartedBy:         e.StartedBy,
+		ClaimedByInstance: e.ClaimedByInstance,
+		Result:            e.Result,
+		Metadata:          e.Metadata,
 	}
 }
 
 func entMaintenanceRunToStore(e *ent.MaintenanceOperationRun) *store.MaintenanceOperationRun {
 	return &store.MaintenanceOperationRun{
-		ID:           e.ID.String(),
-		OperationKey: e.OperationKey,
-		Status:       e.Status,
-		StartedAt:    e.StartedAt,
-		CompletedAt:  e.CompletedAt,
-		StartedBy:    e.StartedBy,
-		Result:       e.Result,
-		Log:          e.Log,
+		ID:                e.ID.String(),
+		OperationKey:      e.OperationKey,
+		Status:            e.Status,
+		StartedAt:         e.StartedAt,
+		CompletedAt:       e.CompletedAt,
+		StartedBy:         e.StartedBy,
+		ClaimedByInstance: e.ClaimedByInstance,
+		Result:            e.Result,
+		Log:               e.Log,
 	}
 }
 
@@ -411,6 +414,7 @@ func (s *MaintenanceStore) UpdateMaintenanceOperation(ctx context.Context, op *s
 		Where(maintenanceoperation.KeyEQ(op.Key)).
 		SetStatus(op.Status).
 		SetStartedBy(op.StartedBy).
+		SetClaimedByInstance(op.ClaimedByInstance).
 		SetResult(op.Result).
 		SetMetadata(op.Metadata)
 
@@ -437,8 +441,9 @@ func (s *MaintenanceStore) UpdateMaintenanceOperation(ctx context.Context, op *s
 
 // ClaimMaintenanceOperationRunning atomically transitions a maintenance
 // operation to "running" only if it is not already "running" (and, when
-// allowCompleted is false, not already "completed").
-func (s *MaintenanceStore) ClaimMaintenanceOperationRunning(ctx context.Context, key, startedBy string, startedAt time.Time, allowCompleted bool) error {
+// allowCompleted is false, not already "completed"), recording instanceID as
+// the claiming hub instance.
+func (s *MaintenanceStore) ClaimMaintenanceOperationRunning(ctx context.Context, key, startedBy, instanceID string, startedAt time.Time, allowCompleted bool) error {
 	update := s.client.MaintenanceOperation.Update().
 		Where(
 			maintenanceoperation.KeyEQ(key),
@@ -451,6 +456,7 @@ func (s *MaintenanceStore) ClaimMaintenanceOperationRunning(ctx context.Context,
 	n, err := update.
 		SetStatus(store.MaintenanceStatusRunning).
 		SetStartedBy(startedBy).
+		SetClaimedByInstance(instanceID).
 		SetStartedAt(startedAt).
 		Save(ctx)
 	if err != nil {
@@ -459,6 +465,52 @@ func (s *MaintenanceStore) ClaimMaintenanceOperationRunning(ctx context.Context,
 	if n == 0 {
 		exists, existsErr := s.client.MaintenanceOperation.Query().
 			Where(maintenanceoperation.KeyEQ(key)).
+			Exist(ctx)
+		if existsErr != nil {
+			return mapError(existsErr)
+		}
+		if !exists {
+			return store.ErrNotFound
+		}
+		return store.ErrVersionConflict
+	}
+	return nil
+}
+
+// FinishMaintenanceOperation conditionally records the terminal outcome of a
+// running maintenance operation only if it is still "running" and owned by
+// ownerInstanceID, clearing claimed_by_instance.
+func (s *MaintenanceStore) FinishMaintenanceOperation(ctx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error {
+	update := s.client.MaintenanceOperation.Update().
+		Where(
+			maintenanceoperation.KeyEQ(op.Key),
+			maintenanceoperation.StatusEQ(store.MaintenanceStatusRunning),
+			maintenanceoperation.ClaimedByInstanceEQ(ownerInstanceID),
+		).
+		SetStatus(op.Status).
+		SetStartedBy(op.StartedBy).
+		SetClaimedByInstance("").
+		SetResult(op.Result).
+		SetMetadata(op.Metadata)
+
+	if op.StartedAt != nil {
+		update.SetStartedAt(*op.StartedAt)
+	} else {
+		update.ClearStartedAt()
+	}
+	if op.CompletedAt != nil {
+		update.SetCompletedAt(*op.CompletedAt)
+	} else {
+		update.ClearCompletedAt()
+	}
+
+	n, err := update.Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if n == 0 {
+		exists, existsErr := s.client.MaintenanceOperation.Query().
+			Where(maintenanceoperation.KeyEQ(op.Key)).
 			Exist(ctx)
 		if existsErr != nil {
 			return mapError(existsErr)
@@ -497,6 +549,9 @@ func (s *MaintenanceStore) CreateMaintenanceRun(ctx context.Context, run *store.
 	}
 	if run.StartedBy != "" {
 		create.SetStartedBy(run.StartedBy)
+	}
+	if run.ClaimedByInstance != "" {
+		create.SetClaimedByInstance(run.ClaimedByInstance)
 	}
 	if run.Result != "" {
 		create.SetResult(run.Result)
@@ -543,6 +598,51 @@ func (s *MaintenanceStore) UpdateMaintenanceRun(ctx context.Context, run *store.
 	return nil
 }
 
+// FinishMaintenanceRun conditionally records the terminal outcome of a running
+// maintenance run only if it is still "running" and owned by ownerInstanceID,
+// clearing claimed_by_instance.
+func (s *MaintenanceStore) FinishMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {
+	uid, err := parseUUID(run.ID)
+	if err != nil {
+		return err
+	}
+
+	update := s.client.MaintenanceOperationRun.Update().
+		Where(
+			maintenanceoperationrun.IDEQ(uid),
+			maintenanceoperationrun.StatusEQ(store.MaintenanceStatusRunning),
+			maintenanceoperationrun.ClaimedByInstanceEQ(ownerInstanceID),
+		).
+		SetStatus(run.Status).
+		SetClaimedByInstance("").
+		SetResult(run.Result).
+		SetLog(run.Log)
+
+	if run.CompletedAt != nil {
+		update.SetCompletedAt(*run.CompletedAt)
+	} else {
+		update.ClearCompletedAt()
+	}
+
+	n, err := update.Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if n == 0 {
+		exists, existsErr := s.client.MaintenanceOperationRun.Query().
+			Where(maintenanceoperationrun.IDEQ(uid)).
+			Exist(ctx)
+		if existsErr != nil {
+			return mapError(existsErr)
+		}
+		if !exists {
+			return store.ErrNotFound
+		}
+		return store.ErrVersionConflict
+	}
+	return nil
+}
+
 // GetMaintenanceRun returns a single run by ID.
 func (s *MaintenanceStore) GetMaintenanceRun(ctx context.Context, id string) (*store.MaintenanceOperationRun, error) {
 	uid, err := parseGetID(id)
@@ -577,10 +677,50 @@ func (s *MaintenanceStore) ListMaintenanceRuns(ctx context.Context, operationKey
 	return runs, nil
 }
 
-// AbortRunningMaintenanceOps transitions any "running" operation runs to
+// liveHubInstanceSet computes the set of live hub instance IDs from the rows
+// returned by ListHubInstances at store clock now, and reports whether any
+// instance other than selfID is live. An instance is live iff stopped_at is
+// null and now - last_seen <= staleAfter.
+func liveHubInstanceSet(rows []store.HubInstance, now time.Time, selfID string, staleAfter time.Duration) (map[string]struct{}, bool) {
+	live := make(map[string]struct{}, len(rows))
+	otherLive := false
+	for _, r := range rows {
+		if r.StoppedAt == nil && now.Sub(r.LastSeen) <= staleAfter {
+			live[r.ID] = struct{}{}
+			if r.ID != selfID {
+				otherLive = true
+			}
+		}
+	}
+	return live, otherLive
+}
+
+// maintenanceOwnerLive reports whether ownerID is live according to the
+// hub_instances snapshot. Empty ownerID (legacy row written by an older
+// binary) is treated as live while another hub instance is live, protecting
+// mixed-version rolling restarts while preserving single-hub recovery.
+func maintenanceOwnerLive(ownerID string, liveOwners map[string]struct{}, otherLive bool) bool {
+	if ownerID == "" {
+		return otherLive
+	}
+	_, ok := liveOwners[ownerID]
+	return ok
+}
+
+// AbortRunningMaintenanceOps transitions stalled "running" operation runs to
 // "failed" and resets stalled "running" migrations back to "pending" so they
-// can be retried. Called at server startup to clean up operations interrupted
-// by a restart.
+// can be retried, skipping rows whose claiming hub instance is still live
+// according to hub_instances (stopped_at IS NULL and now - last_seen <=
+// staleAfter on the store clock). Called at server startup and by the periodic
+// maintenance-claim-reaper singleton.
+//
+// Each update is conditional on the claimed_by_instance value read (so a fresh
+// claim made in between is never reset) and clears claimed_by_instance.
+//
+// Residual risk (accepted): a hub declared stale while its executor is still
+// running can lead to a second run; FinishMaintenanceOperation /
+// FinishMaintenanceRun fencing stops the first run's outcome from overwriting
+// the second's, and migrations are expected to be idempotent.
 //
 // A run whose Result is a JSON object keeps its keys (what the run recorded
 // before the restart, for example a checkpoint) and gains "error" (the
@@ -588,74 +728,140 @@ func (s *MaintenanceStore) ListMaintenanceRuns(ctx context.Context, operationKey
 // abort text alone. Each run is updated on its own, only while it is still
 // running and its Result is the one read, so a Result written in between is
 // never overwritten: the run is then read again and updated once more if it
-// is still running (a run that changes again is left for the next start, with
+// is still running (a run that changes again is left for the next sweep, with
 // a warning). The returned run count is the number of those updates
 // that matched.
-func (s *MaintenanceStore) AbortRunningMaintenanceOps(ctx context.Context) (int64, int64, error) {
-	now := time.Now()
+func (s *MaintenanceStore) AbortRunningMaintenanceOps(ctx context.Context, selfID string, staleAfter time.Duration) (store.MaintenanceAbortResult, error) {
+	if staleAfter <= 0 {
+		staleAfter = store.DefaultHubInstanceStaleAfter
+	}
 
-	running, err := s.client.MaintenanceOperationRun.Query().
+	instances, storeNow, err := NewHubInstanceStore(s.client).ListHubInstances(ctx, staleAfter)
+	if err != nil {
+		return store.MaintenanceAbortResult{}, err
+	}
+	liveOwners, otherLive := liveHubInstanceSet(instances, storeNow, selfID, staleAfter)
+	skippedOwnerSet := make(map[string]struct{})
+	recordSkippedOwner := func(owner string) {
+		if owner == "" {
+			skippedOwnerSet["(legacy)"] = struct{}{}
+			return
+		}
+		skippedOwnerSet[owner] = struct{}{}
+	}
+
+	var res store.MaintenanceAbortResult
+
+	runningRuns, err := s.client.MaintenanceOperationRun.Query().
 		Where(maintenanceoperationrun.StatusEQ(store.MaintenanceStatusRunning)).
-		Select(maintenanceoperationrun.FieldID, maintenanceoperationrun.FieldResult).
+		Select(
+			maintenanceoperationrun.FieldID,
+			maintenanceoperationrun.FieldResult,
+			maintenanceoperationrun.FieldClaimedByInstance,
+		).
 		All(ctx)
 	if err != nil {
-		return 0, 0, err
+		return res, err
 	}
-	var runs int64
-	for _, r := range running {
-		n, err := s.abortRunningRun(ctx, r.ID, r.Result, now)
+	for _, r := range runningRuns {
+		if maintenanceOwnerLive(r.ClaimedByInstance, liveOwners, otherLive) {
+			res.SkippedRuns++
+			recordSkippedOwner(r.ClaimedByInstance)
+			continue
+		}
+		n, err := s.abortRunningRun(ctx, r.ID, r.Result, r.ClaimedByInstance, storeNow)
 		if err != nil {
-			return runs, 0, err
+			return res, err
 		}
 		if n == 0 {
-			// The run finished, or its Result changed, after it was read.
+			// The run finished, its owner changed, or its Result changed after it was read.
 			cur, err := s.client.MaintenanceOperationRun.Query().
 				Where(
 					maintenanceoperationrun.IDEQ(r.ID),
 					maintenanceoperationrun.StatusEQ(store.MaintenanceStatusRunning),
 				).
-				Select(maintenanceoperationrun.FieldID, maintenanceoperationrun.FieldResult).
+				Select(
+					maintenanceoperationrun.FieldID,
+					maintenanceoperationrun.FieldResult,
+					maintenanceoperationrun.FieldClaimedByInstance,
+				).
 				Only(ctx)
 			switch {
 			case ent.IsNotFound(err):
 				// No longer running: nothing to abort.
 			case err != nil:
-				return runs, 0, err
+				return res, err
+			case maintenanceOwnerLive(cur.ClaimedByInstance, liveOwners, otherLive):
+				res.SkippedRuns++
+				recordSkippedOwner(cur.ClaimedByInstance)
 			default:
-				if n, err = s.abortRunningRun(ctx, cur.ID, cur.Result, now); err != nil {
-					return runs, 0, err
+				if n, err = s.abortRunningRun(ctx, cur.ID, cur.Result, cur.ClaimedByInstance, storeNow); err != nil {
+					return res, err
 				}
 				if n == 0 {
 					// Changed again after the re-read: left running for the
-					// next start to abort.
-					slog.Warn("maintenance run changed while being aborted; left for the next start", "run_id", r.ID.String())
+					// next sweep to abort.
+					slog.Warn("maintenance run changed while being aborted; left for the next sweep", "run_id", r.ID.String())
 				}
 			}
 		}
-		runs += int64(n)
+		res.Runs += int64(n)
 	}
 
-	migrations, err := s.client.MaintenanceOperation.Update().
+	runningMigrations, err := s.client.MaintenanceOperation.Query().
 		Where(
 			maintenanceoperation.StatusEQ(store.MaintenanceStatusRunning),
 			maintenanceoperation.CategoryEQ(store.MaintenanceCategoryMigration),
 		).
-		SetStatus(store.MaintenanceStatusPending).
-		ClearStartedAt().
-		ClearCompletedAt().
-		SetResult(abortResult).
-		Save(ctx)
+		Select(
+			maintenanceoperation.FieldID,
+			maintenanceoperation.FieldKey,
+			maintenanceoperation.FieldClaimedByInstance,
+		).
+		All(ctx)
 	if err != nil {
-		return runs, 0, err
+		return res, err
+	}
+	for _, m := range runningMigrations {
+		if maintenanceOwnerLive(m.ClaimedByInstance, liveOwners, otherLive) {
+			res.SkippedMigrations++
+			recordSkippedOwner(m.ClaimedByInstance)
+			continue
+		}
+		n, err := s.client.MaintenanceOperation.Update().
+			Where(
+				maintenanceoperation.KeyEQ(m.Key),
+				maintenanceoperation.StatusEQ(store.MaintenanceStatusRunning),
+				maintenanceoperation.ClaimedByInstanceEQ(m.ClaimedByInstance),
+			).
+			SetStatus(store.MaintenanceStatusPending).
+			ClearStartedAt().
+			ClearCompletedAt().
+			SetResult(abortResult).
+			SetClaimedByInstance("").
+			Save(ctx)
+		if err != nil {
+			return res, err
+		}
+		res.Migrations += int64(n)
 	}
 
-	return runs, int64(migrations), nil
+	if len(skippedOwnerSet) > 0 {
+		res.LiveOwners = make([]string, 0, len(skippedOwnerSet))
+		for owner := range skippedOwnerSet {
+			res.LiveOwners = append(res.LiveOwners, owner)
+		}
+		sort.Strings(res.LiveOwners)
+	}
+
+	return res, nil
 }
 
 // abortRunningRun marks run id failed with the abort Result built from
-// result, only while the run is still running and its Result is still
-// result. It returns the number of rows updated (0 or 1).
-func (s *MaintenanceStore) abortRunningRun(ctx context.Context, id uuid.UUID, result string, now time.Time) (int, error) {
+// result, only while the run is still running, still owned by owner, and its
+// Result is still result. It clears claimed_by_instance and returns the number
+// of rows updated (0 or 1).
+func (s *MaintenanceStore) abortRunningRun(ctx context.Context, id uuid.UUID, result, owner string, now time.Time) (int, error) {
 	resultIs := maintenanceoperationrun.ResultEQ(result)
 	if result == "" {
 		// An unset Result reads as "" whether the column is NULL or empty.
@@ -665,11 +871,13 @@ func (s *MaintenanceStore) abortRunningRun(ctx context.Context, id uuid.UUID, re
 		Where(
 			maintenanceoperationrun.IDEQ(id),
 			maintenanceoperationrun.StatusEQ(store.MaintenanceStatusRunning),
+			maintenanceoperationrun.ClaimedByInstanceEQ(owner),
 			resultIs,
 		).
 		SetStatus(store.MaintenanceStatusFailed).
 		SetCompletedAt(now).
 		SetResult(abortedRunResult(result)).
+		SetClaimedByInstance("").
 		Save(ctx)
 }
 

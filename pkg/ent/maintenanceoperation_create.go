@@ -112,6 +112,20 @@ func (_c *MaintenanceOperationCreate) SetNillableStartedBy(v *string) *Maintenan
 	return _c
 }
 
+// SetClaimedByInstance sets the "claimed_by_instance" field.
+func (_c *MaintenanceOperationCreate) SetClaimedByInstance(v string) *MaintenanceOperationCreate {
+	_c.mutation.SetClaimedByInstance(v)
+	return _c
+}
+
+// SetNillableClaimedByInstance sets the "claimed_by_instance" field if the given value is not nil.
+func (_c *MaintenanceOperationCreate) SetNillableClaimedByInstance(v *string) *MaintenanceOperationCreate {
+	if v != nil {
+		_c.SetClaimedByInstance(*v)
+	}
+	return _c
+}
+
 // SetResult sets the "result" field.
 func (_c *MaintenanceOperationCreate) SetResult(v string) *MaintenanceOperationCreate {
 	_c.mutation.SetResult(v)
@@ -211,6 +225,10 @@ func (_c *MaintenanceOperationCreate) defaults() {
 		v := maintenanceoperation.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
+	if _, ok := _c.mutation.ClaimedByInstance(); !ok {
+		v := maintenanceoperation.DefaultClaimedByInstance
+		_c.mutation.SetClaimedByInstance(v)
+	}
 	if _, ok := _c.mutation.Metadata(); !ok {
 		v := maintenanceoperation.DefaultMetadata
 		_c.mutation.SetMetadata(v)
@@ -256,6 +274,9 @@ func (_c *MaintenanceOperationCreate) check() error {
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "MaintenanceOperation.status"`)}
+	}
+	if _, ok := _c.mutation.ClaimedByInstance(); !ok {
+		return &ValidationError{Name: "claimed_by_instance", err: errors.New(`ent: missing required field "MaintenanceOperation.claimed_by_instance"`)}
 	}
 	if _, ok := _c.mutation.Metadata(); !ok {
 		return &ValidationError{Name: "metadata", err: errors.New(`ent: missing required field "MaintenanceOperation.metadata"`)}
@@ -330,6 +351,10 @@ func (_c *MaintenanceOperationCreate) createSpec() (*MaintenanceOperation, *sqlg
 	if value, ok := _c.mutation.StartedBy(); ok {
 		_spec.SetField(maintenanceoperation.FieldStartedBy, field.TypeString, value)
 		_node.StartedBy = value
+	}
+	if value, ok := _c.mutation.ClaimedByInstance(); ok {
+		_spec.SetField(maintenanceoperation.FieldClaimedByInstance, field.TypeString, value)
+		_node.ClaimedByInstance = value
 	}
 	if value, ok := _c.mutation.Result(); ok {
 		_spec.SetField(maintenanceoperation.FieldResult, field.TypeString, value)
@@ -506,6 +531,18 @@ func (u *MaintenanceOperationUpsert) UpdateStartedBy() *MaintenanceOperationUpse
 // ClearStartedBy clears the value of the "started_by" field.
 func (u *MaintenanceOperationUpsert) ClearStartedBy() *MaintenanceOperationUpsert {
 	u.SetNull(maintenanceoperation.FieldStartedBy)
+	return u
+}
+
+// SetClaimedByInstance sets the "claimed_by_instance" field.
+func (u *MaintenanceOperationUpsert) SetClaimedByInstance(v string) *MaintenanceOperationUpsert {
+	u.Set(maintenanceoperation.FieldClaimedByInstance, v)
+	return u
+}
+
+// UpdateClaimedByInstance sets the "claimed_by_instance" field to the value that was provided on create.
+func (u *MaintenanceOperationUpsert) UpdateClaimedByInstance() *MaintenanceOperationUpsert {
+	u.SetExcluded(maintenanceoperation.FieldClaimedByInstance)
 	return u
 }
 
@@ -720,6 +757,20 @@ func (u *MaintenanceOperationUpsertOne) UpdateStartedBy() *MaintenanceOperationU
 func (u *MaintenanceOperationUpsertOne) ClearStartedBy() *MaintenanceOperationUpsertOne {
 	return u.Update(func(s *MaintenanceOperationUpsert) {
 		s.ClearStartedBy()
+	})
+}
+
+// SetClaimedByInstance sets the "claimed_by_instance" field.
+func (u *MaintenanceOperationUpsertOne) SetClaimedByInstance(v string) *MaintenanceOperationUpsertOne {
+	return u.Update(func(s *MaintenanceOperationUpsert) {
+		s.SetClaimedByInstance(v)
+	})
+}
+
+// UpdateClaimedByInstance sets the "claimed_by_instance" field to the value that was provided on create.
+func (u *MaintenanceOperationUpsertOne) UpdateClaimedByInstance() *MaintenanceOperationUpsertOne {
+	return u.Update(func(s *MaintenanceOperationUpsert) {
+		s.UpdateClaimedByInstance()
 	})
 }
 
@@ -1106,6 +1157,20 @@ func (u *MaintenanceOperationUpsertBulk) UpdateStartedBy() *MaintenanceOperation
 func (u *MaintenanceOperationUpsertBulk) ClearStartedBy() *MaintenanceOperationUpsertBulk {
 	return u.Update(func(s *MaintenanceOperationUpsert) {
 		s.ClearStartedBy()
+	})
+}
+
+// SetClaimedByInstance sets the "claimed_by_instance" field.
+func (u *MaintenanceOperationUpsertBulk) SetClaimedByInstance(v string) *MaintenanceOperationUpsertBulk {
+	return u.Update(func(s *MaintenanceOperationUpsert) {
+		s.SetClaimedByInstance(v)
+	})
+}
+
+// UpdateClaimedByInstance sets the "claimed_by_instance" field to the value that was provided on create.
+func (u *MaintenanceOperationUpsertBulk) UpdateClaimedByInstance() *MaintenanceOperationUpsertBulk {
+	return u.Update(func(s *MaintenanceOperationUpsert) {
+		s.UpdateClaimedByInstance()
 	})
 }
 

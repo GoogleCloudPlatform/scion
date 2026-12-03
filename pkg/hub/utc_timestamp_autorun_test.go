@@ -841,7 +841,7 @@ func TestUTCTimestampAutoRun_LosesRaceToConcurrentClaim(t *testing.T) {
 			OnGetMaintenanceOperation: func(callCtx context.Context, key string) (*store.MaintenanceOperation, error) {
 				op, err := s.GetMaintenanceOperation(callCtx, key)
 				if err == nil && key == entadapter.UTCTimestampNormalizeKey && claimed.CompareAndSwap(false, true) {
-					claimErr = s.ClaimMaintenanceOperationRunning(callCtx, key, "admin@example.com", timestampNow(), true)
+					claimErr = s.ClaimMaintenanceOperationRunning(callCtx, key, "admin@example.com", "other-hub", timestampNow(), true)
 				}
 				return op, err
 			},
