@@ -136,6 +136,9 @@ func bad() any { return hubSeams() }
 			{
 				name: "base_deps_in_hub_adapter_file_passes",
 				files: map[string]string{
+					"pkg/hub/authz_clean.go": `package hub
+func clean(id Identity) bool { return id != nil }
+`,
 					"pkg/hub/deps_accessconstraint.go": `package hub
 func ok() any { return baseDeps{} }
 `,
