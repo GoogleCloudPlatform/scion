@@ -28,6 +28,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import type {
@@ -150,6 +151,7 @@ function parseOptionalNonNegInt(raw: string): number | undefined {
 @customElement('scion-page-admin-pricing')
 export class ScionPageAdminPricing extends LitElement {
   readonly _zone = new DisplayZoneController(this);
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
 
   @state() private enabled = tokenomicsPricingEnabled();
   @state() private activeTab: 'overrides' | 'aliases' | 'preview' = 'overrides';
@@ -228,6 +230,8 @@ export class ScionPageAdminPricing extends LitElement {
   };
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }
