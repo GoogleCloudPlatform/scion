@@ -427,3 +427,76 @@ func TestLifecycleGoldenPerTransition(t *testing.T) {
 		t.Errorf("activity_changed with previous_activity golden mismatch:\n got %s\nwant %s", got, wantWithPrev)
 	}
 }
+
+func TestIsWellFormedLifecycleTransition(t *testing.T) {
+	for _, tr := range allTransitions {
+		if !IsWellFormedLifecycleTransition(tr) {
+			t.Errorf("known transition %q rejected as malformed", tr)
+		}
+	}
+	for _, ok := range []string{"a", "paused", "phase_2_ready", strings.Repeat("a", maxTransitionNameLen)} {
+		if !IsWellFormedLifecycleTransition(ok) {
+			t.Errorf("IsWellFormedLifecycleTransition(%q) = false, want true", ok)
+		}
+	}
+	for _, bad := range []string{"", "Paused", "bad transition", "bad-transition", "bad.transition", "1bad", "_bad", "bad\n", strings.Repeat("a", maxTransitionNameLen+1)} {
+		if IsWellFormedLifecycleTransition(bad) {
+			t.Errorf("IsWellFormedLifecycleTransition(%q) = true, want false", bad)
+		}
+	}
+}
+
+func TestValidateLifecyclePayloadForwardCompat(t *testing.T) {
+	const baseEnv = `"schema_version":1,"event_type":"agent.lifecycle","event_id":"6f1c0000-0000-4000-8000-000000000001",` +
+		`"producer_namespace":"scion-hub/hub-a","event_ts":"2026-10-22T00:00:00.000001Z","observed_ts":"2026-10-22T00:00:00.000002Z",` +
+		`"hub_id":"hub-a","project_id":"p1","agent_id":"a1","incarnation_id":"1","producer_build":"v9.9.9-future"`
+
+	// Every known transition passes.
+	for _, tr := range allTransitions {
+		data, err := Marshal(minimalLifecycleEvent(tr))
+		if err != nil {
+			t.Fatalf("%s: Marshal: %v", tr, err)
+		}
+		if err := ValidateLifecyclePayload(data); err != nil {
+			t.Errorf("%s: ValidateLifecyclePayload: %v", tr, err)
+		}
+	}
+
+	// Unknown well-formed transitions pass (including unknown fields and optional metadata/cause).
+	for _, p := range []string{
+		`{` + baseEnv + `,"transition":"future_transition","transition_revision":1,"metadata_revision":1,"extra":"ok"}`,
+		`{` + baseEnv + `,"transition":"paused_v2","transition_revision":2,"metadata_revision":1,"cause":"quota","metadata":{"labels":[]}}`,
+	} {
+		if err := ValidateLifecyclePayload([]byte(p)); err != nil {
+			t.Errorf("ValidateLifecyclePayload(%s) failed: %v", p, err)
+		}
+	}
+
+	// Malformed envelopes, malformed transitions, invalid revisions, invalid UTF-8, and invalid known transitions fail.
+	badCases := []struct {
+		name string
+		data []byte
+	}{
+		{"invalid UTF-8", []byte("{" + baseEnv + `,"transition":"future_transition","transition_revision":1,"metadata_revision":1,"extra":"` + "\xff" + `"}`)},
+		{"not JSON", []byte("{not json")},
+		{"JSON array", []byte("[]")},
+		{"null", []byte("null")},
+		{"empty transition", []byte(`{` + baseEnv + `,"transition":"","transition_revision":1,"metadata_revision":1}`)},
+		{"uppercase transition", []byte(`{` + baseEnv + `,"transition":"Future","transition_revision":1,"metadata_revision":1}`)},
+		{"hyphen transition", []byte(`{` + baseEnv + `,"transition":"future-transition","transition_revision":1,"metadata_revision":1}`)},
+		{"wrong event_type", []byte(`{"schema_version":1,"event_type":"agent.usage","event_id":"6f1c0000-0000-4000-8000-000000000001","producer_namespace":"scion-hub/hub-a","event_ts":"2026-10-22T00:00:00.000001Z","observed_ts":"2026-10-22T00:00:00.000002Z","transition":"future_transition","transition_revision":1,"metadata_revision":1}`)},
+		{"bad envelope timestamp", []byte(`{"schema_version":1,"event_type":"agent.lifecycle","event_id":"6f1c0000-0000-4000-8000-000000000001","producer_namespace":"scion-hub/hub-a","event_ts":"not-a-ts","observed_ts":"2026-10-22T00:00:00.000002Z","transition":"future_transition","transition_revision":1,"metadata_revision":1}`)},
+		{"zero transition_revision", []byte(`{` + baseEnv + `,"transition":"future_transition","transition_revision":0,"metadata_revision":1}`)},
+		{"zero metadata_revision", []byte(`{` + baseEnv + `,"transition":"future_transition","transition_revision":1,"metadata_revision":0}`)},
+		{"unsorted labels on unknown transition", []byte(`{` + baseEnv + `,"transition":"future_transition","transition_revision":1,"metadata_revision":1,"metadata":{"labels":[{"key":"b","value":""},{"key":"a","value":""}]}}`)},
+		{"float number on unknown transition", []byte(`{` + baseEnv + `,"transition":"future_transition","transition_revision":1,"metadata_revision":1,"n":1.5}`)},
+		{"known transition missing required field", []byte(`{` + baseEnv + `,"transition":"stopped","transition_revision":1,"metadata_revision":1}`)},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateLifecyclePayload(tc.data); err == nil {
+				t.Fatalf("ValidateLifecyclePayload accepted %s", tc.name)
+			}
+		})
+	}
+}

@@ -231,6 +231,149 @@ func TestDrainerRevalidationFailureIsPermanent(t *testing.T) {
 	}
 }
 
+func TestDrainerForwardCompatUnknownWellFormedTransition(t *testing.T) {
+	const baseEnv = `"schema_version":1,"event_type":"agent.lifecycle","event_id":"6f1c0000-0000-4000-8000-000000000099",` +
+		`"producer_namespace":"scion-hub/hub-a","event_ts":"2026-10-22T00:00:00.000001Z","observed_ts":"2026-10-22T00:00:00.000002Z",` +
+		`"hub_id":"hub-a","project_id":"p1","agent_id":"a1","incarnation_id":"1","producer_build":"v9.9.9-future"`
+
+	accepted := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "unknown well-formed transition with extra field",
+			payload: `{` + baseEnv + `,"transition":"future_transition","transition_revision":1,"metadata_revision":1,"future_field":"v1"}`,
+		},
+		{
+			name:    "unknown well-formed transition with metadata and cause",
+			payload: `{` + baseEnv + `,"transition":"paused_v2","transition_revision":2,"metadata_revision":1,"cause":"quota","metadata":{"labels":[]}}`,
+		},
+	}
+	for _, tc := range accepted {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			h := newDrainHarness(t)
+			want := []byte(tc.payload)
+			h.db.stateMu.Lock()
+			h.db.outbox = map[int64]store.LifecycleOutboxRow{
+				1: {
+					Seq:                1,
+					EventID:            "6f1c0000-0000-4000-8000-000000000099",
+					AgentID:            "a1",
+					TransitionRevision: 1,
+					Payload:            append([]byte(nil), want...),
+					CreatedAt:          h.clock.Now(),
+					NextAttemptAt:      h.clock.Now(),
+				},
+			}
+			h.db.stateMu.Unlock()
+
+			res := h.drain(h.drainer("r1"))
+			if res.Delivered != 1 || res.Failed != 0 || res.Remaining != 0 {
+				t.Fatalf("unexpected drain result: %+v", res)
+			}
+			got := h.sink.Delivered()
+			if len(got) != 1 || !bytes.Equal(got[0], want) {
+				t.Fatalf("delivered payload mismatch:\n got %s\nwant %s", got, want)
+			}
+			if len(h.db.rows()) != 0 {
+				t.Fatalf("delivered row was not deleted: %+v", h.db.rows())
+			}
+		})
+	}
+
+	rejected := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "empty transition",
+			payload: `{` + baseEnv + `,"transition":"","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "uppercase transition",
+			payload: `{` + baseEnv + `,"transition":"FutureTransition","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "transition with space",
+			payload: `{` + baseEnv + `,"transition":"bad transition","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "transition with hyphen",
+			payload: `{` + baseEnv + `,"transition":"bad-transition","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "transition starting with digit",
+			payload: `{` + baseEnv + `,"transition":"1bad","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "transition starting with underscore",
+			payload: `{` + baseEnv + `,"transition":"_bad","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "overlong transition",
+			payload: `{` + baseEnv + `,"transition":"` + strings.Repeat("a", 65) + `","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "non-string transition",
+			payload: `{` + baseEnv + `,"transition":42,"transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "malformed envelope missing event_id",
+			payload: `{"schema_version":1,"event_type":"agent.lifecycle","producer_namespace":"scion-hub/hub-a","event_ts":"2026-10-22T00:00:00.000001Z","observed_ts":"2026-10-22T00:00:00.000002Z","transition":"future_transition","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "wrong event_type with unknown transition",
+			payload: `{"schema_version":1,"event_type":"agent.usage","event_id":"6f1c0000-0000-4000-8000-000000000099","producer_namespace":"scion-hub/hub-a","event_ts":"2026-10-22T00:00:00.000001Z","observed_ts":"2026-10-22T00:00:00.000002Z","transition":"future_transition","transition_revision":1,"metadata_revision":1}`,
+		},
+		{
+			name:    "zero transition_revision with unknown transition",
+			payload: `{` + baseEnv + `,"transition":"future_transition","transition_revision":0,"metadata_revision":1}`,
+		},
+		{
+			name:    "zero metadata_revision with unknown transition",
+			payload: `{` + baseEnv + `,"transition":"future_transition","transition_revision":1,"metadata_revision":0}`,
+		},
+		{
+			name:    "non-integer number with unknown transition",
+			payload: `{` + baseEnv + `,"transition":"future_transition","transition_revision":1,"metadata_revision":1,"future_num":1.5}`,
+		},
+		{
+			name:    "known transition still enforces contract rules",
+			payload: `{` + baseEnv + `,"transition":"stopped","transition_revision":1,"metadata_revision":1}`,
+		},
+	}
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			h := newDrainHarness(t)
+			h.db.stateMu.Lock()
+			h.db.outbox = map[int64]store.LifecycleOutboxRow{
+				1: {
+					Seq:                1,
+					EventID:            "6f1c0000-0000-4000-8000-000000000099",
+					AgentID:            "a1",
+					TransitionRevision: 1,
+					Payload:            []byte(tc.payload),
+					CreatedAt:          h.clock.Now(),
+					NextAttemptAt:      h.clock.Now(),
+				},
+			}
+			h.db.stateMu.Unlock()
+
+			res := h.drain(h.drainer("r1"))
+			if res.Delivered != 0 || res.Failed != 1 {
+				t.Fatalf("expected permanent failure, got %+v", res)
+			}
+			rows := h.db.rows()
+			if len(rows) != 1 || rows[0].PermanentFailures != 1 {
+				t.Fatalf("expected PermanentFailures=1, got %+v", rows)
+			}
+			if len(h.sink.Delivered()) != 0 {
+				t.Fatalf("malformed payload reached sink: %s", h.sink.Delivered())
+			}
+		})
+	}
+}
+
 // TestDrainerBlockedSinkKeepsRows: PermissionDenied/Unauthenticated block
 // the sink without poisoning: claiming stops, rows keep their attempt
 // counts, probes back off, and a success unblocks.
