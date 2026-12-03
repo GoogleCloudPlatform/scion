@@ -1789,7 +1789,7 @@ func (s *reassembleMemStorage) Download(_ context.Context, objectPath string) (i
 // per-run DefaultTrajectoryMaxRunRawBytes budget and starve healthy fallback
 // generations.
 func TestReassembleSegments_DiscardedCorruptGenerationDoesNotLeakRunCap(t *testing.T) {
-	const segLen = telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes           // 16 MiB
+	const segLen = telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes            // 16 MiB
 	const numSegs = int(telemetrycontract.DefaultTrajectoryMaxRunRawBytes / segLen) // 128 * 16 MiB = 2 GiB
 
 	zeroChunk := make([]byte, segLen)
