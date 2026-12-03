@@ -4379,6 +4379,13 @@ type MaintenanceStore interface {
 	// UpdateMaintenanceOperation updates an operation's status and result fields.
 	UpdateMaintenanceOperation(ctx context.Context, op *MaintenanceOperation) error
 
+	// ClaimMaintenanceOperationRunning atomically transitions a maintenance
+	// operation to "running", recording startedBy and startedAt, only if its
+	// current status is not "running" (and, when allowCompleted is false, not
+	// "completed"). Returns ErrVersionConflict if the operation exists in a
+	// status that precludes starting, or ErrNotFound if key does not exist.
+	ClaimMaintenanceOperationRunning(ctx context.Context, key, startedBy string, startedAt time.Time, allowCompleted bool) error
+
 	// CreateMaintenanceRun inserts a new run record.
 	CreateMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun) error
 

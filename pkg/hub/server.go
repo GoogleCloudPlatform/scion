@@ -8809,6 +8809,11 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 			s.ctxCancel()
 		}
 
+		// Stop any pending HA integration update pollers and timeout timers.
+		if s.updateTracker != nil {
+			s.updateTracker.StopAll()
+		}
+
 		// Let a scheduled chat message being delivered finish (bounded)
 		// while the stores and event publisher are still open.
 		s.stopScheduledSendSweeper(ctx)

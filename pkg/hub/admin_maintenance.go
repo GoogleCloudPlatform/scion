@@ -201,16 +201,34 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 		return
 	}
 
-	// Mark the migration as running.
+	// Mark the migration as running atomically so concurrent requests cannot
+	// both pass the status checks above and launch duplicate migration runs.
 	now := time.Now()
-	op.Status = store.MaintenanceStatusRunning
-	op.StartedAt = &now
-	op.StartedBy = user.Email()
-	if err := s.store.UpdateMaintenanceOperation(ctx, op); err != nil {
+	allowRerunCompleted := rerunnableMigrations[key] && params["dryRun"] != "true"
+	if err := s.store.ClaimMaintenanceOperationRunning(ctx, key, user.Email(), now, allowRerunCompleted); err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			msg := "Migration is already running"
+			if cur, gerr := s.store.GetMaintenanceOperation(ctx, key); gerr == nil && cur.Status == store.MaintenanceStatusCompleted {
+				if params["dryRun"] == "true" && rerunnableMigrations[key] {
+					msg = "Migration already completed; a re-run is idempotent, so run it without dryRun"
+				} else {
+					msg = "Migration already completed"
+				}
+			}
+			writeError(w, http.StatusConflict, ErrCodeConflict, msg, nil)
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Migration not found", nil)
+			return
+		}
 		log.Error("Failed to update migration status", maintenanceLogAttrs(key, "error", err)...)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to update migration status", nil)
 		return
 	}
+	op.Status = store.MaintenanceStatusRunning
+	op.StartedAt = &now
+	op.StartedBy = user.Email()
 
 	log.Info("Migration started", maintenanceLogAttrs(key, "user", user.Email())...)
 

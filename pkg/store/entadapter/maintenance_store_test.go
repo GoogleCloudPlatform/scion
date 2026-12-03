@@ -642,3 +642,79 @@ func TestSeedMaintenanceOperations_CurrentSecretMigrationNotReopened(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, store.MaintenanceStatusCompleted, op.Status)
 }
+
+func TestClaimMaintenanceOperationRunning(t *testing.T) {
+	s := newTestMaintenanceStore(t)
+	ctx := context.Background()
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+
+	const key = "applied-config-env-cleanup"
+	t1 := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Missing key returns ErrNotFound.
+	err := s.ClaimMaintenanceOperationRunning(ctx, "no-such-op", "admin@example.com", t1, false)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Claiming a pending operation succeeds.
+	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, key, "admin@example.com", t1, false))
+	got, err := s.GetMaintenanceOperation(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, store.MaintenanceStatusRunning, got.Status)
+	assert.Equal(t, "admin@example.com", got.StartedBy)
+	require.NotNil(t, got.StartedAt)
+
+	// Claiming while already running returns ErrVersionConflict.
+	err = s.ClaimMaintenanceOperationRunning(ctx, key, "other@example.com", t1.Add(time.Second), false)
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+	err = s.ClaimMaintenanceOperationRunning(ctx, key, "other@example.com", t1.Add(time.Second), true)
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	// Mark completed: allowCompleted=false rejects, allowCompleted=true succeeds.
+	got.Status = store.MaintenanceStatusCompleted
+	require.NoError(t, s.UpdateMaintenanceOperation(ctx, got))
+
+	err = s.ClaimMaintenanceOperationRunning(ctx, key, "admin@example.com", t1.Add(2*time.Second), false)
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, key, "rerun@example.com", t1.Add(3*time.Second), true))
+	got, err = s.GetMaintenanceOperation(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, store.MaintenanceStatusRunning, got.Status)
+	assert.Equal(t, "rerun@example.com", got.StartedBy)
+}
+
+func TestClaimMaintenanceOperationRunning_ConcurrentOnlyOneWins(t *testing.T) {
+	s := newTestMaintenanceStore(t)
+	ctx := context.Background()
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+
+	const key = "applied-config-env-cleanup"
+	const workers = 6
+	start := make(chan struct{})
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			errs[idx] = s.ClaimMaintenanceOperationRunning(ctx, key, "admin@example.com", time.Now().UTC(), false)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var wins, conflicts int
+	for _, err := range errs {
+		switch err {
+		case nil:
+			wins++
+		case store.ErrVersionConflict:
+			conflicts++
+		default:
+			t.Errorf("unexpected error from concurrent claim: %v", err)
+		}
+	}
+	assert.Equal(t, 1, wins, "exactly one concurrent claim should win")
+	assert.Equal(t, workers-1, conflicts, "all other concurrent claims should fail with ErrVersionConflict")
+}

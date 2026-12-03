@@ -47,12 +47,45 @@ type pendingUpdateEntry struct {
 // fast-path hint to trigger an immediate poll.
 type pendingUpdateTracker struct {
 	mu      sync.Mutex
+	stopped bool
 	pending map[string]*pendingUpdateEntry // integration name -> entry
 }
 
 func newPendingUpdateTracker() *pendingUpdateTracker {
 	return &pendingUpdateTracker{
 		pending: make(map[string]*pendingUpdateEntry),
+	}
+}
+
+// remove cancels, stops the timer for, and deletes the pending entry for
+// integrationName if its updateID matches. Safe to call on a nil receiver.
+func (t *pendingUpdateTracker) remove(integrationName, updateID string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.pending[integrationName]; ok && e.updateID == updateID {
+		e.cancel()
+		e.timer.Stop()
+		delete(t.pending, integrationName)
+	}
+}
+
+// StopAll cancels all active polling goroutines, stops all timeout timers,
+// clears the pending map, and prevents new tracking entries from being added.
+// Safe to call multiple times or on a nil receiver.
+func (t *pendingUpdateTracker) StopAll() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stopped = true
+	for name, e := range t.pending {
+		e.cancel()
+		e.timer.Stop()
+		delete(t.pending, name)
 	}
 }
 
@@ -67,13 +100,21 @@ func (s *Server) startUpdateTracking(integrationName, updateID, preUpdateVersion
 	s.updateTracker.mu.Lock()
 	defer s.updateTracker.mu.Unlock()
 
+	if s.updateTracker.stopped {
+		return
+	}
+
 	// Cancel any existing tracking for this integration.
 	if existing, ok := s.updateTracker.pending[integrationName]; ok {
 		existing.cancel()
 		existing.timer.Stop()
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	parentCtx := s.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 
 	timer := time.AfterFunc(defaultUpdateTimeout, func() {
 		s.handleUpdateTimeout(integrationName, updateID)
@@ -186,22 +227,18 @@ func (s *Server) checkUpdateCompletion(integrationName, updateID, preUpdateVersi
 			"integration", integrationName, "id", updateID, "error", err)
 		return
 	}
-	if affected == 0 {
-		return
+	if affected > 0 {
+		slog.Info("Update completed — version changed",
+			"integration", integrationName, "old_version", preUpdateVersion,
+			"new_version", newVersion)
+	} else {
+		slog.Debug("Update already finalized; stopping tracker",
+			"integration", integrationName, "id", updateID)
 	}
 
-	slog.Info("Update completed — version changed",
-		"integration", integrationName, "old_version", preUpdateVersion,
-		"new_version", newVersion)
-
-	// Clean up tracker entry only if updateID matches.
-	s.updateTracker.mu.Lock()
-	if e, ok := s.updateTracker.pending[integrationName]; ok && e.updateID == updateID {
-		e.cancel()
-		e.timer.Stop()
-		delete(s.updateTracker.pending, integrationName)
-	}
-	s.updateTracker.mu.Unlock()
+	// Clean up tracker entry only if updateID matches, whether this call
+	// finalized the row or another replica/timeout already did.
+	s.updateTracker.remove(integrationName, updateID)
 }
 
 // handleUpdateTimeout marks an update as failed due to timeout.
@@ -351,12 +388,20 @@ func (s *Server) rearmUpdateTracking(integrationName, updateID, preUpdateVersion
 	s.updateTracker.mu.Lock()
 	defer s.updateTracker.mu.Unlock()
 
+	if s.updateTracker.stopped {
+		return
+	}
+
 	if existing, ok := s.updateTracker.pending[integrationName]; ok {
 		existing.cancel()
 		existing.timer.Stop()
 	}
 
-	ctx, cancelFn := context.WithCancel(context.Background())
+	parentCtx := s.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancelFn := context.WithCancel(parentCtx)
 
 	timer := time.AfterFunc(timeout, func() {
 		s.handleUpdateTimeout(integrationName, updateID)

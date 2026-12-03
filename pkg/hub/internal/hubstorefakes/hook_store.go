@@ -95,6 +95,7 @@ type HookStore struct {
 	OnGetGroupMembers                            func(ctx context.Context, groupID string) ([]store.GroupMember, error)
 	OnGetGroupMembership                         func(ctx context.Context, groupID, memberType, memberID string) (*store.GroupMember, error)
 	OnGetHubSetting                              func(ctx context.Context, section string) (*store.HubSetting, error)
+	OnGetMaintenanceOperation                    func(ctx context.Context, key string) (*store.MaintenanceOperation, error)
 	OnGetLimitDefinitionByName                   func(ctx context.Context, name string) (*store.LimitDefinition, error)
 	OnGetMessage                                 func(ctx context.Context, id string) (*store.Message, error)
 	OnGetNotification                            func(ctx context.Context, id string) (*store.Notification, error)
@@ -974,6 +975,13 @@ func (h *HookStore) ListHubSettings(ctx context.Context) ([]store.HubSetting, er
 		return h.OnListHubSettings(ctx)
 	}
 	return h.Store.ListHubSettings(ctx)
+}
+
+func (h *HookStore) GetMaintenanceOperation(ctx context.Context, key string) (*store.MaintenanceOperation, error) {
+	if h.OnGetMaintenanceOperation != nil && h.Fault.Active() {
+		return h.OnGetMaintenanceOperation(ctx, key)
+	}
+	return h.Store.GetMaintenanceOperation(ctx, key)
 }
 
 func (h *HookStore) UpdateMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun) error {
