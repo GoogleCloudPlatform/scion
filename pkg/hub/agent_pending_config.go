@@ -323,41 +323,39 @@ func (s *Server) holdAgentConfigPatch(ctx context.Context, agent *store.Agent, p
 	// changed: the keys this save changes from the next-run value (base);
 	// only they are stored and reported.
 	changed, _ := configEditDisposition(p.raw, cmp, base, nil, nil, nil)
-	// Also treat a model edit between aliases sharing a base model (e.g.
-	// antigravity xl -> large) as changed when the alias size or alias
-	// thinking level differs, and treat an explicit thinking_level equal to
-	// the default-ladder value as changed when it overrides a non-explicit
-	// alias thinking level (ptone/scion#10674).
-	var baseModelSize string
-	var baseModelThinkingLevel *int
-	var baseTLExplicit bool
+	// Evaluate post-PATCH alias/thinking-level delta using the same shared
+	// helper as applyAgentConfigPatch (ptone/scion#10674).
+	var baseState aliasPatchState
 	if agent.AppliedConfig != nil {
-		baseModelSize = agent.AppliedConfig.ModelSize
-		baseModelThinkingLevel = agent.AppliedConfig.ModelThinkingLevel
-		baseTLExplicit = thinkingLevelExplicit(agent.AppliedConfig)
+		baseState = aliasPatchState{
+			modelSize:          agent.AppliedConfig.ModelSize,
+			modelThinkingLevel: agent.AppliedConfig.ModelThinkingLevel,
+			thinkingLevel:      agent.AppliedConfig.ThinkingLevel,
+			thinkingExplicit:   thinkingLevelExplicit(agent.AppliedConfig),
+		}
 	}
 	if !agent.PendingConfig.IsEmpty() {
 		pend := pendingConfigPatch(agent.PendingConfig)
 		if pend.cfg.Model != "" {
-			baseModelSize = config.ModelSizeAlias(pend.cfg.Model)
-			baseModelThinkingLevel = s.resolveModelAliasWithLevelForAgent(ctx, agent, pend.cfg.Model).ThinkingLevel
+			baseState.modelSize = config.ModelSizeAlias(pend.cfg.Model)
+			baseState.modelThinkingLevel = s.resolveModelAliasWithLevelForAgent(ctx, agent, pend.cfg.Model).ThinkingLevel
 		}
 		if pend.present["thinking_level"] {
-			baseTLExplicit = pend.cfg.ThinkingLevel != nil
+			baseState.thinkingLevel = pend.cfg.ThinkingLevel
+			baseState.thinkingExplicit = pend.cfg.ThinkingLevel != nil
 		}
 	}
+	aliasDelta := evalAliasPatchDelta(
+		baseState,
+		p.cfg.Model != "", reqModelSize, reqModelThinkingLevel,
+		p.present["thinking_level"], p.cfg.ThinkingLevel,
+	)
 	changedAdded := false
-	if p.cfg.Model != "" && (reqModelSize != baseModelSize || !thinkingLevelEqual(reqModelThinkingLevel, baseModelThinkingLevel)) &&
-		!slices.Contains(changed, agentConfigKeyPrefix+"model") {
+	if aliasDelta.modelAliasChanged && !slices.Contains(changed, agentConfigKeyPrefix+"model") {
 		changed = append(changed, agentConfigKeyPrefix+"model")
 		changedAdded = true
 	}
-	afterModelThinkingLevel := baseModelThinkingLevel
-	if p.cfg.Model != "" {
-		afterModelThinkingLevel = reqModelThinkingLevel
-	}
-	if p.present["thinking_level"] && p.cfg.ThinkingLevel != nil && afterModelThinkingLevel != nil && !baseTLExplicit &&
-		!slices.Contains(changed, agentConfigKeyPrefix+"thinking_level") {
+	if aliasDelta.thinkingLevelOverridesAlias && !slices.Contains(changed, agentConfigKeyPrefix+"thinking_level") {
 		changed = append(changed, agentConfigKeyPrefix+"thinking_level")
 		changedAdded = true
 	}

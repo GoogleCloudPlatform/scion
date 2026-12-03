@@ -609,6 +609,19 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	if stripEnvPatchTZ(&ep, cfg) {
 		res.warnings = append(res.warnings, configEnvTZIgnoredWarning)
 	}
+	// Compute post-PATCH alias/thinking-level delta before recordExplicitEdits
+	// mutates agent.AppliedConfig.CreateInputs (shared by live and held paths).
+	aliasDelta := evalAliasPatchDelta(
+		aliasPatchState{
+			modelSize:          old.ModelSize,
+			modelThinkingLevel: old.ModelThinkingLevel,
+			thinkingLevel:      old.ThinkingLevel,
+			thinkingExplicit:   thinkingLevelExplicit(&old),
+		},
+		cfg.Model != "", modelSize, modelThinkingLevel,
+		p.present["thinking_level"], cfg.ThinkingLevel,
+	)
+
 	// canAttachEnv is the same attach-equivalent-access gate the GET
 	// response's Env redaction uses (ResponseView). A caller who fails
 	// it never saw the live Env to begin with -- see recordExplicitEdits'
@@ -616,7 +629,7 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	// (removedConfigEntries, nextClearedFields).
 	if agent.AppliedConfig.CreateInputs != nil {
 		recordExplicitEdits(agent.AppliedConfig.CreateInputs, &old, cfg, p.present, ep,
-			dispatchImageRegistry(s.GetDispatcher(), agent), canAttachEnv)
+			dispatchImageRegistry(s.GetDispatcher(), agent), canAttachEnv, aliasDelta.thinkingLevelBecomesExplicit)
 	}
 
 	if cfg.Image != "" {
@@ -714,19 +727,10 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	// A model PATCH between aliases that share a base model ID (e.g.
 	// antigravity xl -> large) changes ModelSize / ModelThinkingLevel even
 	// though resolved Model is unchanged; report config.model as applied.
-	if cfg.Model != "" && (modelSize != old.ModelSize || !thinkingLevelEqual(modelThinkingLevel, old.ModelThinkingLevel)) &&
+	if aliasDelta.modelAliasChanged &&
 		!slices.Contains(res.applied, agentConfigKeyPrefix+"model") &&
 		!slices.Contains(res.heldForReincarnate, agentConfigKeyPrefix+"model") {
 		res.applied = append(res.applied, agentConfigKeyPrefix+"model")
-		sort.Strings(res.applied)
-	}
-	// An explicit thinking_level PATCH equal to the default-ladder value still
-	// overrides an active alias thinking level (ptone/scion#10674); report
-	// config.thinking_level as applied.
-	if p.present["thinking_level"] && cfg.ThinkingLevel != nil && old.ModelThinkingLevel != nil && !thinkingLevelExplicit(&old) &&
-		!slices.Contains(res.applied, agentConfigKeyPrefix+"thinking_level") &&
-		!slices.Contains(res.heldForReincarnate, agentConfigKeyPrefix+"thinking_level") {
-		res.applied = append(res.applied, agentConfigKeyPrefix+"thinking_level")
 		sort.Strings(res.applied)
 	}
 	return res, nil

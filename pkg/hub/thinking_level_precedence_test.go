@@ -957,3 +957,274 @@ func TestHeldPatch_ModelAliasSameBaseModel(t *testing.T) {
 		})
 	}
 }
+
+// TestPatchAgent_AliasThinkingLevelMatrix exercises the full PATCH matrix
+// across both live (stopped) and held (running with hub.agent_edit_held on)
+// paths: model-only, level-only, and combined model+level PATCH; alias->alias,
+// concrete->alias, and alias->concrete transitions; level equal to ladder (50),
+// different from ladder (25), null, and omitted. Includes the R1b regression
+// case: concrete-model agent with ladder 50 receiving a single PATCH
+// {model: "xl", thinking_level: 50} must dispatch 50, not 75.
+func TestPatchAgent_AliasThinkingLevelMatrix(t *testing.T) {
+	ctx := context.Background()
+	intPtr := func(v int) *int { return &v }
+
+	type matrixCase struct {
+		name            string
+		initialModel    string
+		initialExplicit *int // optional explicit thinking_level at create
+		patchBody       string
+		wantModel       string
+		wantSize        string
+		wantMTL         *int
+		wantExplicitTL  *int // expected CreateInputs.ThinkingLevel after apply/fold
+		wantDispatched  string
+	}
+
+	cases := []matrixCase{
+		// R1b exact case: concrete -> alias + explicit level equal to ladder (50)
+		{
+			name:           "R1b_concrete_to_alias_with_level_equal_to_ladder",
+			initialModel:   "gemini-4-neon",
+			patchBody:      `{"config":{"model":"xl","thinking_level":50}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "extra-large",
+			wantMTL:        intPtr(75),
+			wantExplicitTL: intPtr(50),
+			wantDispatched: "50",
+		},
+		// concrete -> alias + explicit level different from ladder (25)
+		{
+			name:           "concrete_to_alias_with_level_not_equal_to_ladder",
+			initialModel:   "gemini-4-neon",
+			patchBody:      `{"config":{"model":"xl","thinking_level":25}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "extra-large",
+			wantMTL:        intPtr(75),
+			wantExplicitTL: intPtr(25),
+			wantDispatched: "25",
+		},
+		// concrete -> alias (model-only) -> alias level 75 beats ladder 50
+		{
+			name:           "concrete_to_alias_model_only",
+			initialModel:   "gemini-4-neon",
+			patchBody:      `{"config":{"model":"xl"}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "extra-large",
+			wantMTL:        intPtr(75),
+			wantExplicitTL: nil,
+			wantDispatched: "75",
+		},
+		// concrete -> alias + null level -> alias level 75
+		{
+			name:            "concrete_to_alias_with_null_level_clears_explicit",
+			initialModel:    "gemini-4-neon",
+			initialExplicit: intPtr(25),
+			patchBody:       `{"config":{"model":"xl","thinking_level":null}}`,
+			wantModel:       "gemini-4-neon",
+			wantSize:        "extra-large",
+			wantMTL:         intPtr(75),
+			wantExplicitTL:  nil,
+			wantDispatched:  "75",
+		},
+		// alias -> alias (model-only, same base model) -> new alias level 50
+		{
+			name:           "alias_to_alias_same_base_model_only",
+			initialModel:   "xl",
+			patchBody:      `{"config":{"model":"large"}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "large",
+			wantMTL:        intPtr(50),
+			wantExplicitTL: nil,
+			wantDispatched: "50",
+		},
+		// alias -> alias + explicit level equal to ladder (50) -> explicit 50
+		{
+			name:           "alias_to_alias_with_level_equal_to_ladder",
+			initialModel:   "small",
+			patchBody:      `{"config":{"model":"xl","thinking_level":50}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "extra-large",
+			wantMTL:        intPtr(75),
+			wantExplicitTL: intPtr(50),
+			wantDispatched: "50",
+		},
+		// alias -> alias + explicit level different from ladder (25) -> explicit 25
+		{
+			name:           "alias_to_alias_with_level_not_equal_to_ladder",
+			initialModel:   "xl",
+			patchBody:      `{"config":{"model":"large","thinking_level":25}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "large",
+			wantMTL:        intPtr(50),
+			wantExplicitTL: intPtr(25),
+			wantDispatched: "25",
+		},
+		// alias -> concrete (model-only) -> clears alias level, falls back to ladder 50
+		{
+			name:           "alias_to_concrete_model_only",
+			initialModel:   "xl",
+			patchBody:      `{"config":{"model":"gemini-4-neon"}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "",
+			wantMTL:        nil,
+			wantExplicitTL: nil,
+			wantDispatched: "50",
+		},
+		// alias -> concrete + level equal to ladder (50) -> no alias level, ladder 50 stays non-explicit
+		{
+			name:           "alias_to_concrete_with_level_equal_to_ladder",
+			initialModel:   "xl",
+			patchBody:      `{"config":{"model":"gemini-4-neon","thinking_level":50}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "",
+			wantMTL:        nil,
+			wantExplicitTL: nil,
+			wantDispatched: "50",
+		},
+		// alias -> concrete + level different from ladder (25) -> explicit 25
+		{
+			name:           "alias_to_concrete_with_level_not_equal_to_ladder",
+			initialModel:   "xl",
+			patchBody:      `{"config":{"model":"gemini-4-neon","thinking_level":25}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "",
+			wantMTL:        nil,
+			wantExplicitTL: intPtr(25),
+			wantDispatched: "25",
+		},
+		// alias -> concrete + null level -> no alias level, no thinking level
+		{
+			name:            "alias_to_concrete_with_null_level",
+			initialModel:    "xl",
+			initialExplicit: intPtr(25),
+			patchBody:       `{"config":{"model":"gemini-4-neon","thinking_level":null}}`,
+			wantModel:       "gemini-4-neon",
+			wantSize:        "",
+			wantMTL:         nil,
+			wantExplicitTL:  nil,
+			wantDispatched:  "",
+		},
+		// level-only equal to ladder (50) on alias agent -> explicit 50 beats alias 75
+		{
+			name:           "level_only_equal_to_ladder_on_alias",
+			initialModel:   "xl",
+			patchBody:      `{"config":{"thinking_level":50}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "extra-large",
+			wantMTL:        intPtr(75),
+			wantExplicitTL: intPtr(50),
+			wantDispatched: "50",
+		},
+		// level-only not equal to ladder (25) on alias agent -> explicit 25
+		{
+			name:           "level_only_not_equal_to_ladder_on_alias",
+			initialModel:   "xl",
+			patchBody:      `{"config":{"thinking_level":25}}`,
+			wantModel:      "gemini-4-neon",
+			wantSize:       "extra-large",
+			wantMTL:        intPtr(75),
+			wantExplicitTL: intPtr(25),
+			wantDispatched: "25",
+		},
+		// level-only null on explicit alias agent -> returns to alias level 75
+		{
+			name:            "level_only_null_returns_to_alias",
+			initialModel:    "xl",
+			initialExplicit: intPtr(25),
+			patchBody:       `{"config":{"thinking_level":null}}`,
+			wantModel:       "gemini-4-neon",
+			wantSize:        "extra-large",
+			wantMTL:         intPtr(75),
+			wantExplicitTL:  nil,
+			wantDispatched:  "75",
+		},
+	}
+
+	for _, mode := range []string{"live", "held"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					srv, s, project, mockClient := setupThinkingLevelDispatch(t)
+					if mode == "held" {
+						setHeldEditsExperiment(t, srv, true)
+					}
+					setProjectAnnotations(t, s, project, map[string]string{
+						projectSettingDefaultThinkingLevel: "50",
+					})
+
+					createCfg := &api.ScionConfig{Model: tc.initialModel}
+					if tc.initialExplicit != nil {
+						v := *tc.initialExplicit
+						createCfg.ThinkingLevel = &v
+					}
+					rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+						Name:          "agy-m-" + mode,
+						ProjectID:     project.ID,
+						HarnessConfig: "antigravity",
+						Task:          "do something",
+						Config:        createCfg,
+					})
+					require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+					var resp CreateAgentResponse
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+					ag, err := s.GetAgent(ctx, resp.Agent.ID)
+					require.NoError(t, err)
+					if mode == "live" {
+						ag.Phase = string(state.PhaseStopped)
+					} else {
+						ag.Phase = string(state.PhaseRunning)
+						// Advertise ClearedFields so held thinking_level: null clears
+						// fold at start instead of waiting for reincarnation.
+						setBrokerCapabilities(t, s, ag.RuntimeBrokerID, &store.BrokerCapabilities{ClearedFields: true})
+					}
+					require.NoError(t, s.UpdateAgent(ctx, ag))
+
+					// Inject stateVersion into held PATCH body when needed.
+					var bodyMap map[string]interface{}
+					require.NoError(t, json.Unmarshal([]byte(tc.patchBody), &bodyMap))
+					if mode == "held" {
+						bodyMap["stateVersion"] = ag.StateVersion
+					}
+					bodyBytes, err := json.Marshal(bodyMap)
+					require.NoError(t, err)
+
+					pRec := doRequestRaw(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, bodyBytes, "application/json")
+					require.Equal(t, http.StatusOK, pRec.Code, "body: %s", pRec.Body.String())
+
+					if mode == "held" {
+						pendingLifecycleWarnings(t, srv, ag.ID, "stop")
+						pendingLifecycleWarnings(t, srv, ag.ID, "start")
+					} else {
+						updated, err := s.GetAgent(ctx, ag.ID)
+						require.NoError(t, err)
+						require.NoError(t, srv.dispatcher.DispatchAgentStart(ctx, updated, "", false))
+					}
+
+					after, err := s.GetAgent(ctx, ag.ID)
+					require.NoError(t, err)
+					assert.Equal(t, tc.wantModel, after.AppliedConfig.Model)
+					assert.Equal(t, tc.wantSize, after.AppliedConfig.ModelSize)
+					if tc.wantMTL == nil {
+						assert.Nil(t, after.AppliedConfig.ModelThinkingLevel)
+					} else {
+						require.NotNil(t, after.AppliedConfig.ModelThinkingLevel)
+						assert.Equal(t, *tc.wantMTL, *after.AppliedConfig.ModelThinkingLevel)
+					}
+					if tc.wantExplicitTL == nil {
+						assert.Nil(t, after.AppliedConfig.CreateInputs.ThinkingLevel)
+					} else {
+						require.NotNil(t, after.AppliedConfig.CreateInputs.ThinkingLevel)
+						assert.Equal(t, *tc.wantExplicitTL, *after.AppliedConfig.CreateInputs.ThinkingLevel)
+					}
+					if tc.wantDispatched == "" {
+						assert.NotContains(t, mockClient.lastResolvedEnv, "SCION_THINKING_LEVEL")
+					} else {
+						assert.Equal(t, tc.wantDispatched, mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"])
+					}
+				})
+			}
+		})
+	}
+}
