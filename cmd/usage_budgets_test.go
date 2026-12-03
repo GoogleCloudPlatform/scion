@@ -583,3 +583,134 @@ func TestUsageBudgetsCLI_ErrorFormatting(t *testing.T) {
 	precondFail := &apiclient.APIError{StatusCode: http.StatusPreconditionFailed, Code: "revision_conflict", Message: "mismatch"}
 	assert.Contains(t, formatUsageBudgetAPIError(precondFail, true, true).Error(), "412 Precondition Failed")
 }
+
+func TestUsageBudgetsCLI_USDMicrosDisplayAndJSONPassthrough(t *testing.T) {
+	t.Setenv("SCION_CLI_MODE", "human")
+	asOf := time.Now().UTC().Truncate(time.Minute)
+	dayStart := asOf.Truncate(24 * time.Hour)
+	dayEnd := dayStart.Add(24 * time.Hour)
+	tokenCap := int64(100_000)
+	costCap := int64(10_000_000) // $10.00
+	memberCost := int64(1_250_000)
+
+	t.Run("mixed token and USD budgets with partial coverage footnote", func(t *testing.T) {
+		svc := &stubUsageService{
+			budgetsResp: &hubclient.UsageBudgetsResponse{
+				Scope: hubclient.UsageScopeRef{Kind: "project", ID: "proj-usd"},
+				AsOf:  asOf,
+				Budgets: []hubclient.UsageBudgetEntry{
+					{
+						ID:             "b-tok",
+						LimitName:      "llm_tokens_per_project_day",
+						Unit:           "tokens",
+						ScopeKind:      "project",
+						ScopeID:        "proj-usd",
+						WindowStartUTC: dayStart,
+						WindowEndUTC:   dayEnd,
+						Cap:            &tokenCap,
+						Consumed:       25_000,
+						State:          "ok",
+						TokenAction:    "pause_new",
+					},
+					{
+						ID:             "b-usd",
+						LimitName:      "llm_cost_usd_per_project_day",
+						Unit:           "usd_micros",
+						ScopeKind:      "project",
+						ScopeID:        "proj-usd",
+						WindowStartUTC: dayStart,
+						WindowEndUTC:   dayEnd,
+						Cap:            &costCap,
+						Consumed:       2_500_000, // $2.50
+						Coverage:       "partial",
+						UnpricedEvents: 2,
+						State:          "ok",
+						TokenAction:    "pause_new",
+					},
+				},
+			},
+		}
+		withUsageTestTarget(t, svc, "proj-usd")
+
+		cmd := newUsageCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"budgets"})
+		require.NoError(t, cmd.Execute())
+
+		got := out.String()
+		assert.Contains(t, got, "25,000 / 100,000")
+		assert.Contains(t, got, "$2.50* / $10.00")
+		assert.Contains(t, got, "* partial: estimated cost reflects priced events only")
+		assert.Contains(t, got, "Note: USD cost budgets use estimated costs.")
+	})
+
+	t.Run("group USD budget shows COST (est.) member column", func(t *testing.T) {
+		svc := &stubUsageService{
+			groupBudgetsResp: &hubclient.GroupUsageBudgetsResponse{
+				Scope:       hubclient.UsageScopeRef{Kind: "group", ID: "grp-usd"},
+				GroupName:   "platform",
+				NonAdditive: true,
+				AsOf:        asOf,
+				Budgets: []hubclient.GroupBudgetItem{
+					{
+						ID:             "gb-usd",
+						LimitName:      "llm_cost_usd_per_group_month",
+						Unit:           "usd_micros",
+						ScopeKind:      "group",
+						ScopeID:        "grp-usd",
+						WindowStartUTC: dayStart,
+						WindowEndUTC:   dayEnd,
+						Cap:            &costCap,
+						Consumed:       1_250_000,
+						Coverage:       "measured",
+						State:          "ok",
+						TokenAction:    "pause_new",
+						NonAdditive:    true,
+						Members: []hubclient.GroupBudgetMemberView{
+							{
+								UserID:         "u1",
+								DisplayName:    "Alice",
+								TokensSummable: 50_000,
+								Calls:          3,
+								Events:         3,
+								CostUSDMicros:  &memberCost,
+							},
+						},
+					},
+				},
+			},
+		}
+		withUsageTestTarget(t, svc, "")
+
+		cmd := newUsageCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"budgets", "--group", "platform"})
+		require.NoError(t, cmd.Execute())
+
+		got := out.String()
+		assert.Contains(t, got, "$1.25 / $10.00")
+		assert.Contains(t, got, "COST (est.)")
+		assert.Contains(t, got, "Alice")
+	})
+
+	t.Run("--json passes raw hub payload verbatim", func(t *testing.T) {
+		raw := json.RawMessage(`{"scope":{"kind":"project","id":"proj-usd"},"budgets":[{"limit_name":"llm_cost_usd_per_project_day","unit":"usd_micros","consumed":123456,"coverage":"partial","unpriced_events":1}]}`)
+		svc := &stubUsageService{
+			budgetsResp: &hubclient.UsageBudgetsResponse{
+				Scope: hubclient.UsageScopeRef{Kind: "project", ID: "proj-usd"},
+				Raw:   raw,
+			},
+		}
+		withUsageTestTarget(t, svc, "proj-usd")
+
+		cmd := newUsageCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"budgets", "--json"})
+		require.NoError(t, cmd.Execute())
+
+		assert.JSONEq(t, string(raw), out.String())
+	})
+}

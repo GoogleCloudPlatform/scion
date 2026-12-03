@@ -420,11 +420,10 @@ func countsAcrossSubjects(limitName string) bool {
 	return limitName == store.LimitMaxAgentsPerProject
 }
 
-// pooledGroupLimit reports whether limitName is a pooled user-group token
-// budget limit (Tokenomics P3.3, §4.4).
+// pooledGroupLimit reports whether limitName is a pooled user-group usage
+// budget limit (Tokenomics P3.3, P9.2b, §4.4).
 func pooledGroupLimit(limitName string) bool {
-	return limitName == store.LimitLLMTokensPerGroupDay ||
-		limitName == store.LimitLLMTokensPerGroupMonth
+	return store.IsPooledGroupBudgetLimit(limitName)
 }
 
 // countActive is Reserve's count of active reservations: the scope-wide

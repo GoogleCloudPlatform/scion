@@ -398,10 +398,15 @@ func (s *Server) listLimitDefinitions(w http.ResponseWriter, r *http.Request) {
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if !s.experimentEnabled(experiments.TokenomicsTokenBudgets) {
+	tokenBudgetsOn := s.experimentEnabled(experiments.TokenomicsTokenBudgets)
+	costBudgetsOn := tokenBudgetsOn && s.experimentEnabled(experiments.TokenomicsPricing)
+	if !costBudgetsOn {
 		filtered := make([]*store.LimitDefinition, 0, len(defs))
 		for _, def := range defs {
-			if def.ResourceType == store.LimitResourceTypeLLMTokens {
+			if def.ResourceType == store.LimitResourceTypeLLMTokens && !tokenBudgetsOn {
+				continue
+			}
+			if def.ResourceType == store.LimitResourceTypeLLMCost && !costBudgetsOn {
 				continue
 			}
 			filtered = append(filtered, def)
@@ -492,7 +497,7 @@ func (s *Server) updateLimitDefinition(w http.ResponseWriter, r *http.Request, i
 
 	writeJSON(w, http.StatusOK, updated)
 
-	if updated.ResourceType == store.LimitResourceTypeLLMTokens && updated.DefaultValue != prevDefaultValue {
+	if store.IsUsageBudgetResourceType(updated.ResourceType) && updated.DefaultValue != prevDefaultValue {
 		if eval := s.TokenBudgetEvaluator(); eval != nil {
 			eval.ScheduleReevaluateAfterLimitDefaultChange(r.Context(), updated)
 		}
@@ -573,7 +578,7 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 		BadRequest(w, err.Error())
 		return
 	}
-	if limitDef.ResourceType == store.LimitResourceTypeLLMTokens &&
+	if store.IsUsageBudgetResourceType(limitDef.ResourceType) &&
 		req.SubjectType == store.EntitlementSubjectSystemDefault &&
 		req.SubjectID != "" {
 		BadRequest(w, "subject_id must be empty when subject_type is system_default")
@@ -640,7 +645,7 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 	setEntitlementETag(w, created)
 	writeJSON(w, http.StatusCreated, created)
 
-	if limitDef.ResourceType == store.LimitResourceTypeLLMTokens {
+	if store.IsUsageBudgetResourceType(limitDef.ResourceType) {
 		if eval := s.TokenBudgetEvaluator(); eval != nil {
 			eval.ScheduleReevaluateAfterEntitlementChange(r.Context(), limitDef, created)
 		}
@@ -798,7 +803,7 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 		BadRequest(w, err.Error())
 		return
 	}
-	if limitDef.ResourceType == store.LimitResourceTypeLLMTokens &&
+	if store.IsUsageBudgetResourceType(limitDef.ResourceType) &&
 		req.SubjectType == store.EntitlementSubjectSystemDefault &&
 		req.SubjectID != "" {
 		BadRequest(w, "subject_id must be empty when subject_type is system_default")
@@ -869,7 +874,7 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 	setEntitlementETag(w, updated)
 	writeJSON(w, http.StatusOK, updated)
 
-	if limitDef.ResourceType == store.LimitResourceTypeLLMTokens {
+	if store.IsUsageBudgetResourceType(limitDef.ResourceType) {
 		if eval := s.TokenBudgetEvaluator(); eval != nil {
 			if prev.SubjectType != updated.SubjectType ||
 				prev.SubjectID != updated.SubjectID ||
@@ -926,7 +931,7 @@ func (s *Server) deleteEntitlement(w http.ResponseWriter, r *http.Request, id st
 
 	w.WriteHeader(http.StatusNoContent)
 
-	if limitDef != nil && existing != nil && limitDef.ResourceType == store.LimitResourceTypeLLMTokens {
+	if limitDef != nil && existing != nil && store.IsUsageBudgetResourceType(limitDef.ResourceType) {
 		if eval := s.TokenBudgetEvaluator(); eval != nil {
 			eval.ScheduleReevaluateAfterEntitlementChange(r.Context(), limitDef, existing)
 		}
@@ -985,9 +990,13 @@ func (s *Server) getUsageSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tokenBudgetsOn := s.experimentEnabled(experiments.TokenomicsTokenBudgets)
+	costBudgetsOn := tokenBudgetsOn && s.experimentEnabled(experiments.TokenomicsPricing)
 	entries := make([]usageSummaryEntry, 0, len(defs))
 	for _, def := range defs {
 		if def.ResourceType == store.LimitResourceTypeLLMTokens && !tokenBudgetsOn {
+			continue
+		}
+		if def.ResourceType == store.LimitResourceTypeLLMCost && !costBudgetsOn {
 			continue
 		}
 		// max_agents_per_broker reservations are stored at
@@ -1312,7 +1321,7 @@ func (s *Server) getMyUsage(w http.ResponseWriter, r *http.Request) {
 		// admin view), the correct fix here is to omit the row from a user's
 		// own usage entirely rather than reporting a broker-wide count under
 		// "my usage". ptone/scion#2313.
-		if def.Name == store.LimitMaxAgentsPerBroker || def.ResourceType == store.LimitResourceTypeLLMTokens {
+		if def.Name == store.LimitMaxAgentsPerBroker || store.IsUsageBudgetResourceType(def.ResourceType) {
 			continue
 		}
 
@@ -1392,10 +1401,11 @@ func (s *Server) requireWritePermissionForQuota(w http.ResponseWriter, r *http.R
 }
 
 // normalizeAndValidateTokenAction trims and validates an optional token_action
-// field on entitlement binding create/update requests (Tokenomics D4).
+// field on entitlement binding create/update requests (Tokenomics D4, P9.2b).
 // Empty or nil returns (nil, nil) which defaults to pause_new at evaluation time.
-// Non-empty values are accepted only for resource_type == "llm_tokens" and must
-// be one of pause_new, suspend_and_pause, or notify_only.
+// Non-empty values are accepted only for usage budget resource types
+// ("llm_tokens" and "llm_cost") and must be one of pause_new, suspend_and_pause,
+// or notify_only.
 func normalizeAndValidateTokenAction(raw *string, resourceType string) (*string, error) {
 	if raw == nil {
 		return nil, nil
@@ -1404,8 +1414,8 @@ func normalizeAndValidateTokenAction(raw *string, resourceType string) (*string,
 	if v == "" {
 		return nil, nil
 	}
-	if resourceType != store.LimitResourceTypeLLMTokens {
-		return nil, fmt.Errorf("token_action is only valid for %s limits", store.LimitResourceTypeLLMTokens)
+	if !store.IsUsageBudgetResourceType(resourceType) {
+		return nil, fmt.Errorf("token_action is only valid for %s or %s limits", store.LimitResourceTypeLLMTokens, store.LimitResourceTypeLLMCost)
 	}
 	if !store.ValidTokenAction(v) {
 		return nil, fmt.Errorf("invalid token_action %q: must be %s, %s, or %s",

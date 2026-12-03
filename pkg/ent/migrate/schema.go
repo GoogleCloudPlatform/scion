@@ -5235,6 +5235,10 @@ var (
 		{Name: "cache_write", Type: field.TypeInt64, Default: 0},
 		{Name: "calls", Type: field.TypeInt64, Default: 0},
 		{Name: "events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_usd_nanos", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_metered_events", Type: field.TypeInt64, Default: 0},
 	}
 	// UsageGroupRollupsDailyTable holds the schema information for the "usage_group_rollups_daily" table.
 	UsageGroupRollupsDailyTable = &schema.Table{
@@ -5442,6 +5446,13 @@ var (
 		{Name: "tokens_summable", Type: field.TypeInt64, Default: 0},
 		{Name: "calls", Type: field.TypeInt64, Default: 0},
 		{Name: "unmeasured_calls", Type: field.TypeInt64, Default: 0},
+		{Name: "events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_usd_nanos", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_metered_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_metered_calls", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_metered_tokens", Type: field.TypeInt64, Default: 0},
 	}
 	// UsageScopeCountersDailyTable holds the schema information for the "usage_scope_counters_daily" table.
 	UsageScopeCountersDailyTable = &schema.Table{

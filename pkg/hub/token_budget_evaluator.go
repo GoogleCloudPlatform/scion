@@ -32,13 +32,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/bits"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -61,6 +65,7 @@ type BudgetThresholdCrossing struct {
 	StateID        string
 	LimitName      string
 	LimitDefID     string
+	Unit           string // "tokens" | "usd_micros"
 	ScopeKind      string // "project" | "user" | "user_project" | "group"
 	ScopeID        string
 	ProjectScopeID string
@@ -82,11 +87,12 @@ type BudgetThresholdCrossing struct {
 type BudgetThresholdHook func(ctx context.Context, crossing BudgetThresholdCrossing)
 
 // BudgetExhaustionStatus is returned by IsScopeExhaustedForAction (Seam 2 for
-// P3.2 admission gate).
+// P3.2 admission gate; extended in P9.2b for unit and D-unpriced cost budgets).
 type BudgetExhaustionStatus struct {
 	Exhausted      bool
 	HasActiveCap   bool
 	LimitName      string
+	Unit           string
 	ScopeKind      string
 	ScopeID        string
 	ProjectScopeID string
@@ -95,6 +101,17 @@ type BudgetExhaustionStatus struct {
 	WindowStartUTC time.Time
 	WindowEndUTC   time.Time
 	TokenAction    string
+
+	// Populated when an active blocking (action-matching, non-overridden, cap > 0)
+	// USD cost budget has unpriced or unmetered usage in its current window.
+	// Used by admission under project usage.unmeasured_policy = deny (D-unpriced).
+	HasUnpricedCostBudget bool
+	UnpricedLimitName     string
+	UnpricedScopeKind     string
+	UnpricedScopeID       string
+	UnpricedEvents        int64
+	UnpricedTokens        int64
+	UnmeteredEvents       int64
 }
 
 // BudgetNoticeStatus describes the highest-severity active warn/exhausted
@@ -103,6 +120,7 @@ type BudgetExhaustionStatus struct {
 type BudgetNoticeStatus struct {
 	State       string
 	LimitName   string
+	Unit        string
 	ScopeKind   string
 	Consumed    int64
 	Cap         int64
@@ -110,17 +128,18 @@ type BudgetNoticeStatus struct {
 	TokenAction string
 }
 
-// TokenBudgetEvaluator evaluates raw-token consumption from
-// usage_scope_counters_daily against configured llm_tokens LimitDefinitions
-// and persists monotonic state transitions in usage_budget_state using
-// optimistic CAS on state_version (Tokenomics P3.1, D3/D4).
+// TokenBudgetEvaluator evaluates raw-token and estimated USD cost consumption
+// from usage_scope_counters_daily and usage_group_rollups_daily against
+// configured usage budget LimitDefinitions and persists monotonic state
+// transitions in usage_budget_state using optimistic CAS on state_version.
 type TokenBudgetEvaluator struct {
-	store        store.Store
-	quota        *QuotaService
-	pooledGroups *PooledGroupResolver
-	logger       *slog.Logger
-	enabledFn    func() bool
-	nowFn        func() time.Time
+	store            store.Store
+	quota            *QuotaService
+	pooledGroups     *PooledGroupResolver
+	logger           *slog.Logger
+	enabledFn        func() bool
+	pricingEnabledFn func() bool
+	nowFn            func() time.Time
 
 	hookMu        sync.RWMutex
 	thresholdHook BudgetThresholdHook
@@ -185,6 +204,96 @@ func (e *TokenBudgetEvaluator) enabled() bool {
 		return true
 	}
 	return e.enabledFn()
+}
+
+func (e *TokenBudgetEvaluator) pricingEnabled() bool {
+	if !e.enabled() {
+		return false
+	}
+	if e.pricingEnabledFn == nil {
+		return true
+	}
+	return e.pricingEnabledFn()
+}
+
+// SetPricingEnabledFunc configures the predicate controlling whether USD cost
+// budgets (resource_type = "llm_cost") are evaluated alongside token budgets.
+func (e *TokenBudgetEvaluator) SetPricingEnabledFunc(fn func() bool) {
+	if e != nil {
+		e.pricingEnabledFn = fn
+	}
+}
+
+func budgetConsumedFromSum(counterColumn store.UsageBudgetCounterMetric, sum store.UsageBudgetCounterSum) int64 {
+	switch counterColumn {
+	case store.UsageBudgetCounterCost:
+		return pricing.NanosToMicros(sum.CostUSDNanos)
+	default:
+		return sum.TokensSummable
+	}
+}
+
+// formatBudgetUSDMicros formats integer micro-USD (1e-6 USD) as a USD currency
+// string using pure integer arithmetic (no floating-point accumulation):
+//   - 0 -> "$0.00"
+//   - 0 < |v| < $0.00005 -> "<$0.0001" (or "-<$0.0001")
+//   - $0.00005 <= |v| < $0.01 (after rounding) -> 4 decimal places (e.g. "$0.0012")
+//   - >= $0.01 -> 2 decimal places with comma-grouped dollars (e.g. "$1,234.56")
+func formatBudgetUSDMicros(micros int64) string {
+	if micros == 0 {
+		return "$0.00"
+	}
+	neg := micros < 0
+	var abs uint64
+	if neg {
+		if micros == math.MinInt64 {
+			abs = 1 << 63
+		} else {
+			abs = uint64(-micros)
+		}
+	} else {
+		abs = uint64(micros)
+	}
+	prefix := ""
+	if neg {
+		prefix = "-"
+	}
+	if abs < 10_000 {
+		tenThousandths := (abs + 50) / 100
+		if tenThousandths == 0 {
+			return prefix + "<$0.0001"
+		}
+		if tenThousandths >= 100 {
+			return prefix + "$0.01"
+		}
+		return fmt.Sprintf("%s$0.%04d", prefix, tenThousandths)
+	}
+	cents := abs / 10_000
+	if abs%10_000 >= 5_000 {
+		cents++
+	}
+	dollars := cents / 100
+	remCents := cents % 100
+	return fmt.Sprintf("%s$%s.%02d", prefix, formatBudgetCommaUint(dollars), remCents)
+}
+
+func formatBudgetCommaUint(n uint64) string {
+	s := strconv.FormatUint(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+	}
+	for i := rem; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
 }
 
 func (e *TokenBudgetEvaluator) now() time.Time {
@@ -349,6 +458,9 @@ func budgetCrossedThresholdBits(
 
 type budgetEvalSpec struct {
 	limitName      string
+	resourceType   string
+	unit           string
+	counterColumn  store.UsageBudgetCounterMetric
 	scopeKind      string
 	scopeID        string
 	projectScopeID string
@@ -409,6 +521,7 @@ func (e *TokenBudgetEvaluator) EvaluateIngestedEventsWithNotice(ctx context.Cont
 		specs = append(specs, spec)
 	}
 
+	includeCost := e.pricingEnabled()
 	for _, ev := range inserted {
 		if ev == nil || ev.ProjectID == "" {
 			continue
@@ -419,7 +532,7 @@ func (e *TokenBudgetEvaluator) EvaluateIngestedEventsWithNotice(ctx context.Cont
 		if ev.BillingUserID != nil {
 			billingUserID = *ev.BillingUserID
 		}
-		for _, spec := range applicableTokenBudgetSpecs(ev.ProjectID, billingUserID, ev.ChargedGroupIDs, dayStart, dayEnd, monthStart, monthEnd) {
+		for _, spec := range applicableTokenBudgetSpecs(ev.ProjectID, billingUserID, ev.ChargedGroupIDs, dayStart, dayEnd, monthStart, monthEnd, includeCost) {
 			addIfOpen(spec)
 		}
 	}
@@ -427,7 +540,7 @@ func (e *TokenBudgetEvaluator) EvaluateIngestedEventsWithNotice(ctx context.Cont
 	evalCache := newTokenLimitEvalCache(e.quota)
 	var bestNotice *BudgetNoticeStatus
 	for _, spec := range specs {
-		st, action, err := e.evaluateSpec(ctx, spec, evalCache)
+		st, action, _, err := e.evaluateSpecWithSum(ctx, spec, evalCache)
 		if err != nil {
 			e.recordEvalError()
 			e.logger.Warn("token budget evaluation failed",
@@ -448,6 +561,7 @@ func (e *TokenBudgetEvaluator) EvaluateIngestedEventsWithNotice(ctx context.Cont
 		bestNotice = pickHigherBudgetNotice(bestNotice, &BudgetNoticeStatus{
 			State:       st.State,
 			LimitName:   spec.limitName,
+			Unit:        spec.unit,
 			ScopeKind:   spec.scopeKind,
 			Consumed:    st.ConsumedAtEval,
 			Cap:         st.CapAtEval,
@@ -504,7 +618,7 @@ func (e *TokenBudgetEvaluator) HighestActiveBudgetNotice(ctx context.Context, pr
 				"billing_user_id", billingUserID, "error", err)
 		}
 	}
-	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, dayStart, dayEnd, monthStart, monthEnd)
+	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, dayStart, dayEnd, monthStart, monthEnd, e.pricingEnabled())
 
 	type scopeQuery struct {
 		scopeKind      string
@@ -577,6 +691,11 @@ func (e *TokenBudgetEvaluator) HighestActiveBudgetNotice(ctx context.Context, pr
 	}
 	if def, err := e.store.GetLimitDefinition(ctx, bestRow.LimitDefinitionID); err == nil && def != nil {
 		bestNotice.LimitName = def.Name
+		if limitSpec, ok := store.UsageBudgetLimitSpecByName(def.Name); ok {
+			bestNotice.Unit = limitSpec.Unit
+		} else {
+			bestNotice.Unit = def.Unit
+		}
 		var action string
 		var rerr error
 		if bestQuery.scopeKind == store.UsageScopeKindGroup {
@@ -598,121 +717,82 @@ func (e *TokenBudgetEvaluator) HighestActiveBudgetNotice(ctx context.Context, pr
 	return bestNotice
 }
 
-func applicableTokenBudgetSpecs(projectID, billingUserID string, groupIDs []string, dayStart, dayEnd, monthStart, monthEnd time.Time) []budgetEvalSpec {
-	specs := []budgetEvalSpec{
-		{
-			limitName:      store.LimitLLMTokensPerProjectDay,
-			scopeKind:      store.UsageScopeKindProject,
-			scopeID:        projectID,
-			counterScopeID: projectID,
-			bindingScope:   store.QuotaScopeProject,
-			bindingScopeID: projectID,
-			windowStartUTC: dayStart,
-			windowEndUTC:   dayEnd,
-		},
-		{
-			limitName:      store.LimitLLMTokensPerProjectMonth,
-			scopeKind:      store.UsageScopeKindProject,
-			scopeID:        projectID,
-			counterScopeID: projectID,
-			bindingScope:   store.QuotaScopeProject,
-			bindingScopeID: projectID,
-			windowStartUTC: monthStart,
-			windowEndUTC:   monthEnd,
-		},
+func windowBoundsForSpec(kind store.UsageBudgetWindowKind, dayStart, dayEnd, monthStart, monthEnd time.Time) (time.Time, time.Time) {
+	if kind == store.UsageBudgetWindowMonth {
+		return monthStart, monthEnd
 	}
+	return dayStart, dayEnd
+}
+
+func budgetSpecsForScope(
+	scopeKind, scopeID, projectScopeID string,
+	dayStart, dayEnd, monthStart, monthEnd time.Time,
+	includeCost bool,
+) []budgetEvalSpec {
+	limitSpecs := store.UsageBudgetLimitSpecsByScope(scopeKind, includeCost)
+	out := make([]budgetEvalSpec, 0, len(limitSpecs))
+	for _, ls := range limitSpecs {
+		winStart, winEnd := windowBoundsForSpec(ls.WindowKind, dayStart, dayEnd, monthStart, monthEnd)
+		spec := budgetEvalSpec{
+			limitName:      ls.Name,
+			resourceType:   ls.ResourceType,
+			unit:           ls.Unit,
+			counterColumn:  ls.CounterColumn,
+			scopeKind:      scopeKind,
+			scopeID:        scopeID,
+			projectScopeID: projectScopeID,
+			windowStartUTC: winStart,
+			windowEndUTC:   winEnd,
+		}
+		switch scopeKind {
+		case store.UsageScopeKindProject:
+			spec.counterScopeID = scopeID
+			spec.bindingScope = store.QuotaScopeProject
+			spec.bindingScopeID = scopeID
+		case store.UsageScopeKindUser:
+			spec.counterScopeID = scopeID
+			spec.bindingSubject = scopeID
+			spec.bindingScope = store.QuotaScopeSystem
+			spec.bindingScopeID = ""
+		case store.UsageScopeKindUserProject:
+			spec.counterScopeID = scopeID + ":" + projectScopeID
+			spec.bindingSubject = scopeID
+			spec.bindingScope = store.QuotaScopeProject
+			spec.bindingScopeID = projectScopeID
+		case store.UsageScopeKindGroup:
+			if projectScopeID != "" {
+				spec.bindingScope = store.QuotaScopeProject
+				spec.bindingScopeID = projectScopeID
+			} else {
+				spec.bindingScope = store.QuotaScopeSystem
+				spec.bindingScopeID = ""
+			}
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
+func applicableTokenBudgetSpecs(projectID, billingUserID string, groupIDs []string, dayStart, dayEnd, monthStart, monthEnd time.Time, includeCost bool) []budgetEvalSpec {
+	specs := budgetSpecsForScope(store.UsageScopeKindProject, projectID, "", dayStart, dayEnd, monthStart, monthEnd, includeCost)
 	if billingUserID != "" {
-		upCounterID := billingUserID + ":" + projectID
-		specs = append(specs,
-			budgetEvalSpec{
-				limitName:      store.LimitLLMTokensPerUserDay,
-				scopeKind:      store.UsageScopeKindUser,
-				scopeID:        billingUserID,
-				counterScopeID: billingUserID,
-				bindingSubject: billingUserID,
-				bindingScope:   store.QuotaScopeSystem,
-				bindingScopeID: "",
-				windowStartUTC: dayStart,
-				windowEndUTC:   dayEnd,
-			},
-			budgetEvalSpec{
-				limitName:      store.LimitLLMTokensPerUserMonth,
-				scopeKind:      store.UsageScopeKindUser,
-				scopeID:        billingUserID,
-				counterScopeID: billingUserID,
-				bindingSubject: billingUserID,
-				bindingScope:   store.QuotaScopeSystem,
-				bindingScopeID: "",
-				windowStartUTC: monthStart,
-				windowEndUTC:   monthEnd,
-			},
-			budgetEvalSpec{
-				limitName:      store.LimitLLMTokensPerUserProjectDay,
-				scopeKind:      store.UsageScopeKindUserProject,
-				scopeID:        billingUserID,
-				projectScopeID: projectID,
-				counterScopeID: upCounterID,
-				bindingSubject: billingUserID,
-				bindingScope:   store.QuotaScopeProject,
-				bindingScopeID: projectID,
-				windowStartUTC: dayStart,
-				windowEndUTC:   dayEnd,
-			},
-			budgetEvalSpec{
-				limitName:      store.LimitLLMTokensPerUserProjectMonth,
-				scopeKind:      store.UsageScopeKindUserProject,
-				scopeID:        billingUserID,
-				projectScopeID: projectID,
-				counterScopeID: upCounterID,
-				bindingSubject: billingUserID,
-				bindingScope:   store.QuotaScopeProject,
-				bindingScopeID: projectID,
-				windowStartUTC: monthStart,
-				windowEndUTC:   monthEnd,
-			},
-		)
+		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindUser, billingUserID, "", dayStart, dayEnd, monthStart, monthEnd, includeCost)...)
+		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindUserProject, billingUserID, projectID, dayStart, dayEnd, monthStart, monthEnd, includeCost)...)
 	}
-	// Pooled user-group scopes (Tokenomics P3.3, §4.4): system-wide and
+	// Pooled user-group scopes (Tokenomics P3.3, P9.2b, §4.4): system-wide and
 	// project-scoped day/month pools for each charged/effective group.
 	for _, gid := range groupIDs {
 		if gid == "" {
 			continue
 		}
-		specs = append(specs, groupTokenBudgetSpecs(gid, "", dayStart, dayEnd, monthStart, monthEnd)...)
-		specs = append(specs, groupTokenBudgetSpecs(gid, projectID, dayStart, dayEnd, monthStart, monthEnd)...)
+		specs = append(specs, groupTokenBudgetSpecs(gid, "", dayStart, dayEnd, monthStart, monthEnd, includeCost)...)
+		specs = append(specs, groupTokenBudgetSpecs(gid, projectID, dayStart, dayEnd, monthStart, monthEnd, includeCost)...)
 	}
 	return specs
 }
 
-func groupTokenBudgetSpecs(groupID, projectScopeID string, dayStart, dayEnd, monthStart, monthEnd time.Time) []budgetEvalSpec {
-	bindingScope := store.QuotaScopeSystem
-	bindingScopeID := ""
-	if projectScopeID != "" {
-		bindingScope = store.QuotaScopeProject
-		bindingScopeID = projectScopeID
-	}
-	return []budgetEvalSpec{
-		{
-			limitName:      store.LimitLLMTokensPerGroupDay,
-			scopeKind:      store.UsageScopeKindGroup,
-			scopeID:        groupID,
-			projectScopeID: projectScopeID,
-			bindingScope:   bindingScope,
-			bindingScopeID: bindingScopeID,
-			windowStartUTC: dayStart,
-			windowEndUTC:   dayEnd,
-		},
-		{
-			limitName:      store.LimitLLMTokensPerGroupMonth,
-			scopeKind:      store.UsageScopeKindGroup,
-			scopeID:        groupID,
-			projectScopeID: projectScopeID,
-			bindingScope:   bindingScope,
-			bindingScopeID: bindingScopeID,
-			windowStartUTC: monthStart,
-			windowEndUTC:   monthEnd,
-		},
-	}
+func groupTokenBudgetSpecs(groupID, projectScopeID string, dayStart, dayEnd, monthStart, monthEnd time.Time, includeCost bool) []budgetEvalSpec {
+	return budgetSpecsForScope(store.UsageScopeKindGroup, groupID, projectScopeID, dayStart, dayEnd, monthStart, monthEnd, includeCost)
 }
 
 // EvaluateGroupScope evaluates the active UTC day and month pooled-group
@@ -730,7 +810,7 @@ func (e *TokenBudgetEvaluator) EvaluateGroupScope(ctx context.Context, groupID, 
 	}
 	dayStart, dayEnd := utcDayWindow(now)
 	monthStart, monthEnd := utcMonthWindow(now)
-	specs := groupTokenBudgetSpecs(groupID, projectScopeID, dayStart, dayEnd, monthStart, monthEnd)
+	specs := groupTokenBudgetSpecs(groupID, projectScopeID, dayStart, dayEnd, monthStart, monthEnd, e.pricingEnabled())
 	evalCache := newTokenLimitEvalCache(e.quota)
 	for _, spec := range specs {
 		if _, _, err := e.evaluateSpec(ctx, spec, evalCache); err != nil {
@@ -791,12 +871,12 @@ func (e *TokenBudgetEvaluator) IsScopeExhaustedForAction(
 			return nil, fmt.Errorf("resolve pooled groups for admission check: %w", err)
 		}
 	}
-	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, dayStart, dayEnd, monthStart, monthEnd)
+	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, dayStart, dayEnd, monthStart, monthEnd, e.pricingEnabled())
 
 	evalCache := newTokenLimitEvalCache(e.quota)
-	hasActiveCap := false
+	out := &BudgetExhaustionStatus{Exhausted: false}
 	for _, spec := range specs {
-		st, action, err := e.evaluateSpec(ctx, spec, evalCache)
+		st, action, sum, err := e.evaluateSpecWithSum(ctx, spec, evalCache)
 		if err != nil {
 			return nil, err
 		}
@@ -810,27 +890,36 @@ func (e *TokenBudgetEvaluator) IsScopeExhaustedForAction(
 			continue
 		}
 		// Only blocking (action-matching), non-overridden, >0 caps count as an
-		// active cap for usage.unmeasured_policy=deny (D9).
-		hasActiveCap = true
-		if st.State != store.UsageBudgetStateExhausted {
-			continue
+		// active cap for usage.unmeasured_policy=deny (D9, D-unpriced).
+		out.HasActiveCap = true
+		if st.State == store.UsageBudgetStateExhausted {
+			return &BudgetExhaustionStatus{
+				Exhausted:      true,
+				HasActiveCap:   true,
+				LimitName:      spec.limitName,
+				Unit:           spec.unit,
+				ScopeKind:      spec.scopeKind,
+				ScopeID:        spec.scopeID,
+				ProjectScopeID: spec.projectScopeID,
+				Consumed:       st.ConsumedAtEval,
+				Cap:            st.CapAtEval,
+				WindowStartUTC: st.WindowStartUTC,
+				WindowEndUTC:   st.WindowEndUTC,
+				TokenAction:    action,
+			}, nil
 		}
-		return &BudgetExhaustionStatus{
-			Exhausted:      true,
-			HasActiveCap:   true,
-			LimitName:      spec.limitName,
-			ScopeKind:      spec.scopeKind,
-			ScopeID:        spec.scopeID,
-			ProjectScopeID: spec.projectScopeID,
-			Consumed:       st.ConsumedAtEval,
-			Cap:            st.CapAtEval,
-			WindowStartUTC: st.WindowStartUTC,
-			WindowEndUTC:   st.WindowEndUTC,
-			TokenAction:    action,
-		}, nil
+		if !out.HasUnpricedCostBudget && spec.counterColumn == store.UsageBudgetCounterCost && sum.HasUnpricedOrUnmeteredCost() {
+			out.HasUnpricedCostBudget = true
+			out.UnpricedLimitName = spec.limitName
+			out.UnpricedScopeKind = spec.scopeKind
+			out.UnpricedScopeID = spec.scopeID
+			out.UnpricedEvents = sum.CostUnpricedEvents
+			out.UnpricedTokens = sum.CostUnpricedTokens
+			out.UnmeteredEvents = sum.UnmeteredEvents
+		}
 	}
 
-	return &BudgetExhaustionStatus{Exhausted: false, HasActiveCap: hasActiveCap}, nil
+	return out, nil
 }
 
 // evaluateSpec evaluates a single (limit, scope, window) tuple and persists
@@ -841,12 +930,21 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 	spec budgetEvalSpec,
 	evalCache *tokenLimitEvalCache,
 ) (*store.UsageBudgetState, string, error) {
+	st, action, _, err := e.evaluateSpecWithSum(ctx, spec, evalCache)
+	return st, action, err
+}
+
+func (e *TokenBudgetEvaluator) evaluateSpecWithSum(
+	ctx context.Context,
+	spec budgetEvalSpec,
+	evalCache *tokenLimitEvalCache,
+) (*store.UsageBudgetState, string, store.UsageBudgetCounterSum, error) {
 	def, err := evalCache.lookupLimitDef(ctx, spec.limitName)
 	if err != nil {
-		return nil, "", err
+		return nil, "", store.UsageBudgetCounterSum{}, err
 	}
 	if def == nil {
-		return nil, "", nil
+		return nil, "", store.UsageBudgetCounterSum{}, nil
 	}
 
 	// Per the structural fresh-cap writer rule, evalCache may ONLY be used to
@@ -866,10 +964,10 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 			)
 		}
 		if err != nil {
-			return nil, "", fmt.Errorf("resolve effective token limit %q: %w", spec.limitName, err)
+			return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("resolve effective token limit %q: %w", spec.limitName, err)
 		}
 		if cachedCap <= 0 {
-			return nil, cachedAction, nil
+			return nil, cachedAction, store.UsageBudgetCounterSum{}, nil
 		}
 	}
 
@@ -884,7 +982,7 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 	for attempt := 0; attempt < maxBudgetEvalCASRetries; attempt++ {
 		existing, err := e.store.GetUsageBudgetState(ctx, key)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, "", fmt.Errorf("get usage budget state: %w", err)
+			return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("get usage budget state: %w", err)
 		}
 
 		// Always resolve the effective cap FRESH (uncached) AFTER reading the
@@ -903,26 +1001,27 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 			)
 		}
 		if err != nil {
-			return nil, "", fmt.Errorf("resolve effective token limit %q: %w", spec.limitName, err)
+			return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("resolve effective token limit %q: %w", spec.limitName, err)
 		}
-		// Cap <= 0 means unlimited for llm_tokens limits; no state row is created (D3).
+		// Cap <= 0 means unlimited for usage budget limits; no state row is created (D3).
 		if capVal <= 0 {
-			return nil, action, nil
+			return nil, action, store.UsageBudgetCounterSum{}, nil
 		}
 
-		var consumed int64
+		var sum store.UsageBudgetCounterSum
 		if spec.scopeKind == store.UsageScopeKindGroup {
-			consumed, err = e.store.SumUsageGroupRollupTokens(
+			sum, err = e.store.SumUsageGroupRollupWindow(
 				ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
 			)
 		} else {
-			consumed, err = e.store.SumUsageScopeCounterTokens(
+			sum, err = e.store.SumUsageScopeCounterWindow(
 				ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
 			)
 		}
 		if err != nil {
-			return nil, "", fmt.Errorf("sum scope counter tokens: %w", err)
+			return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("sum scope counter window: %w", err)
 		}
+		consumed := budgetConsumedFromSum(spec.counterColumn, sum)
 		computedState := computeBudgetState(consumed, capVal)
 
 		if existing == nil {
@@ -943,7 +1042,7 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 					// Another concurrent evaluator inserted first; retry via CAS.
 					continue
 				}
-				return nil, "", fmt.Errorf("create usage budget state: %w", createErr)
+				return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("create usage budget state: %w", createErr)
 			}
 			// Fire threshold hook strictly after successful create (outside any tx).
 			if crossed := budgetCrossedThresholdBits("", 0, 0, computedState, created.ConsumedAtEval, created.CapAtEval, false); crossed != 0 {
@@ -951,6 +1050,7 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 					StateID:        created.ID,
 					LimitName:      spec.limitName,
 					LimitDefID:     def.ID,
+					Unit:           spec.unit,
 					ScopeKind:      spec.scopeKind,
 					ScopeID:        spec.scopeID,
 					ProjectScopeID: spec.projectScopeID,
@@ -965,7 +1065,7 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 					StateVersion:   created.StateVersion,
 				})
 			}
-			return created, action, nil
+			return created, action, sum, nil
 		}
 
 		// Monotonic within window: evaluator never moves state downward (D4).
@@ -985,7 +1085,7 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 		}
 
 		if nextState == existing.State && nextConsumed == existing.ConsumedAtEval && capVal == existing.CapAtEval {
-			return existing, action, nil
+			return existing, action, sum, nil
 		}
 
 		candidate := *existing
@@ -998,7 +1098,7 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 			if errors.Is(swapErr, store.ErrBudgetStateConflict) {
 				continue
 			}
-			return nil, "", fmt.Errorf("cas usage budget state: %w", swapErr)
+			return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("cas usage budget state: %w", swapErr)
 		}
 
 		// Fire threshold hook strictly after successful CAS and only on an
@@ -1008,6 +1108,7 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 				StateID:        swapped.ID,
 				LimitName:      spec.limitName,
 				LimitDefID:     def.ID,
+				Unit:           spec.unit,
 				ScopeKind:      spec.scopeKind,
 				ScopeID:        spec.scopeID,
 				ProjectScopeID: spec.projectScopeID,
@@ -1022,10 +1123,10 @@ func (e *TokenBudgetEvaluator) evaluateSpec(
 				StateVersion:   swapped.StateVersion,
 			})
 		}
-		return swapped, action, nil
+		return swapped, action, sum, nil
 	}
 
-	return nil, "", fmt.Errorf("usage budget state CAS retries exhausted for %s (%s/%s)",
+	return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("usage budget state CAS retries exhausted for %s (%s/%s)",
 		spec.limitName, spec.scopeKind, spec.scopeID)
 }
 
@@ -1057,6 +1158,9 @@ func (s *Server) TokenBudgetEvaluator() *TokenBudgetEvaluator {
 					s.experimentEnabled(experiments.TokenomicsTokenBudgets)
 			},
 		)
+		eval.SetPricingEnabledFunc(func() bool {
+			return s.experimentEnabled(experiments.TokenomicsPricing)
+		})
 		eval.SetPooledGroupResolver(s.pooledGroupResolver)
 		if s.budgetBreachHandler == nil {
 			var q durablequeue.Queue
@@ -1079,9 +1183,10 @@ func (s *Server) SetBudgetThresholdHook(hook BudgetThresholdHook) {
 	}
 }
 
-// reconcileTokenBudgets idempotently seeds the six raw-token LimitDefinitions
-// when tokenomics.token_budgets is enabled. Called at Hub startup and on live
-// settings ApplySnapshot (D5).
+// reconcileTokenBudgets idempotently seeds the raw-token LimitDefinitions when
+// tokenomics.token_budgets is enabled, and the estimated USD cost
+// LimitDefinitions when tokenomics.pricing is also enabled. Called at Hub
+// startup and on live settings ApplySnapshot (D5, C0/C4).
 func (s *Server) reconcileTokenBudgets(ctx context.Context) {
 	if s == nil || s.store == nil {
 		return
@@ -1090,5 +1195,8 @@ func (s *Server) reconcileTokenBudgets(ctx context.Context) {
 		return
 	}
 	seedTokenBudgetLimitDefinitions(ctx, s.store)
+	if s.experimentEnabled(experiments.TokenomicsPricing) {
+		seedCostBudgetLimitDefinitions(ctx, s.store)
+	}
 	s.startGroupBudgetSeedDrainer(ctx)
 }

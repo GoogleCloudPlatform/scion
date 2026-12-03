@@ -174,6 +174,90 @@ func (_u *UsageGroupRollupDailyUpdate) AddEvents(v int64) *UsageGroupRollupDaily
 	return _u
 }
 
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_u *UsageGroupRollupDailyUpdate) SetCostUsdNanos(v int64) *UsageGroupRollupDailyUpdate {
+	_u.mutation.ResetCostUsdNanos()
+	_u.mutation.SetCostUsdNanos(v)
+	return _u
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_u *UsageGroupRollupDailyUpdate) SetNillableCostUsdNanos(v *int64) *UsageGroupRollupDailyUpdate {
+	if v != nil {
+		_u.SetCostUsdNanos(*v)
+	}
+	return _u
+}
+
+// AddCostUsdNanos adds value to the "cost_usd_nanos" field.
+func (_u *UsageGroupRollupDailyUpdate) AddCostUsdNanos(v int64) *UsageGroupRollupDailyUpdate {
+	_u.mutation.AddCostUsdNanos(v)
+	return _u
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (_u *UsageGroupRollupDailyUpdate) SetCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpdate {
+	_u.mutation.ResetCostUnpricedEvents()
+	_u.mutation.SetCostUnpricedEvents(v)
+	return _u
+}
+
+// SetNillableCostUnpricedEvents sets the "cost_unpriced_events" field if the given value is not nil.
+func (_u *UsageGroupRollupDailyUpdate) SetNillableCostUnpricedEvents(v *int64) *UsageGroupRollupDailyUpdate {
+	if v != nil {
+		_u.SetCostUnpricedEvents(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedEvents adds value to the "cost_unpriced_events" field.
+func (_u *UsageGroupRollupDailyUpdate) AddCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpdate {
+	_u.mutation.AddCostUnpricedEvents(v)
+	return _u
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (_u *UsageGroupRollupDailyUpdate) SetCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpdate {
+	_u.mutation.ResetCostUnpricedTokens()
+	_u.mutation.SetCostUnpricedTokens(v)
+	return _u
+}
+
+// SetNillableCostUnpricedTokens sets the "cost_unpriced_tokens" field if the given value is not nil.
+func (_u *UsageGroupRollupDailyUpdate) SetNillableCostUnpricedTokens(v *int64) *UsageGroupRollupDailyUpdate {
+	if v != nil {
+		_u.SetCostUnpricedTokens(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedTokens adds value to the "cost_unpriced_tokens" field.
+func (_u *UsageGroupRollupDailyUpdate) AddCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpdate {
+	_u.mutation.AddCostUnpricedTokens(v)
+	return _u
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_u *UsageGroupRollupDailyUpdate) SetCostMeteredEvents(v int64) *UsageGroupRollupDailyUpdate {
+	_u.mutation.ResetCostMeteredEvents()
+	_u.mutation.SetCostMeteredEvents(v)
+	return _u
+}
+
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_u *UsageGroupRollupDailyUpdate) SetNillableCostMeteredEvents(v *int64) *UsageGroupRollupDailyUpdate {
+	if v != nil {
+		_u.SetCostMeteredEvents(*v)
+	}
+	return _u
+}
+
+// AddCostMeteredEvents adds value to the "cost_metered_events" field.
+func (_u *UsageGroupRollupDailyUpdate) AddCostMeteredEvents(v int64) *UsageGroupRollupDailyUpdate {
+	_u.mutation.AddCostMeteredEvents(v)
+	return _u
+}
+
 // Mutation returns the UsageGroupRollupDailyMutation object of the builder.
 func (_u *UsageGroupRollupDailyUpdate) Mutation() *UsageGroupRollupDailyMutation {
 	return _u.mutation
@@ -256,6 +340,30 @@ func (_u *UsageGroupRollupDailyUpdate) sqlSave(ctx context.Context) (_node int, 
 	}
 	if value, ok := _u.mutation.AddedEvents(); ok {
 		_spec.AddField(usagegrouprollupdaily.FieldEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUsdNanos(); ok {
+		_spec.AddField(usagegrouprollupdaily.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedEvents(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedEvents(); ok {
+		_spec.AddField(usagegrouprollupdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedTokens(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedTokens(); ok {
+		_spec.AddField(usagegrouprollupdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostMeteredEvents(); ok {
+		_spec.AddField(usagegrouprollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -424,6 +532,90 @@ func (_u *UsageGroupRollupDailyUpdateOne) AddEvents(v int64) *UsageGroupRollupDa
 	return _u
 }
 
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_u *UsageGroupRollupDailyUpdateOne) SetCostUsdNanos(v int64) *UsageGroupRollupDailyUpdateOne {
+	_u.mutation.ResetCostUsdNanos()
+	_u.mutation.SetCostUsdNanos(v)
+	return _u
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_u *UsageGroupRollupDailyUpdateOne) SetNillableCostUsdNanos(v *int64) *UsageGroupRollupDailyUpdateOne {
+	if v != nil {
+		_u.SetCostUsdNanos(*v)
+	}
+	return _u
+}
+
+// AddCostUsdNanos adds value to the "cost_usd_nanos" field.
+func (_u *UsageGroupRollupDailyUpdateOne) AddCostUsdNanos(v int64) *UsageGroupRollupDailyUpdateOne {
+	_u.mutation.AddCostUsdNanos(v)
+	return _u
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (_u *UsageGroupRollupDailyUpdateOne) SetCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpdateOne {
+	_u.mutation.ResetCostUnpricedEvents()
+	_u.mutation.SetCostUnpricedEvents(v)
+	return _u
+}
+
+// SetNillableCostUnpricedEvents sets the "cost_unpriced_events" field if the given value is not nil.
+func (_u *UsageGroupRollupDailyUpdateOne) SetNillableCostUnpricedEvents(v *int64) *UsageGroupRollupDailyUpdateOne {
+	if v != nil {
+		_u.SetCostUnpricedEvents(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedEvents adds value to the "cost_unpriced_events" field.
+func (_u *UsageGroupRollupDailyUpdateOne) AddCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpdateOne {
+	_u.mutation.AddCostUnpricedEvents(v)
+	return _u
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (_u *UsageGroupRollupDailyUpdateOne) SetCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpdateOne {
+	_u.mutation.ResetCostUnpricedTokens()
+	_u.mutation.SetCostUnpricedTokens(v)
+	return _u
+}
+
+// SetNillableCostUnpricedTokens sets the "cost_unpriced_tokens" field if the given value is not nil.
+func (_u *UsageGroupRollupDailyUpdateOne) SetNillableCostUnpricedTokens(v *int64) *UsageGroupRollupDailyUpdateOne {
+	if v != nil {
+		_u.SetCostUnpricedTokens(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedTokens adds value to the "cost_unpriced_tokens" field.
+func (_u *UsageGroupRollupDailyUpdateOne) AddCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpdateOne {
+	_u.mutation.AddCostUnpricedTokens(v)
+	return _u
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_u *UsageGroupRollupDailyUpdateOne) SetCostMeteredEvents(v int64) *UsageGroupRollupDailyUpdateOne {
+	_u.mutation.ResetCostMeteredEvents()
+	_u.mutation.SetCostMeteredEvents(v)
+	return _u
+}
+
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_u *UsageGroupRollupDailyUpdateOne) SetNillableCostMeteredEvents(v *int64) *UsageGroupRollupDailyUpdateOne {
+	if v != nil {
+		_u.SetCostMeteredEvents(*v)
+	}
+	return _u
+}
+
+// AddCostMeteredEvents adds value to the "cost_metered_events" field.
+func (_u *UsageGroupRollupDailyUpdateOne) AddCostMeteredEvents(v int64) *UsageGroupRollupDailyUpdateOne {
+	_u.mutation.AddCostMeteredEvents(v)
+	return _u
+}
+
 // Mutation returns the UsageGroupRollupDailyMutation object of the builder.
 func (_u *UsageGroupRollupDailyUpdateOne) Mutation() *UsageGroupRollupDailyMutation {
 	return _u.mutation
@@ -536,6 +728,30 @@ func (_u *UsageGroupRollupDailyUpdateOne) sqlSave(ctx context.Context) (_node *U
 	}
 	if value, ok := _u.mutation.AddedEvents(); ok {
 		_spec.AddField(usagegrouprollupdaily.FieldEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUsdNanos(); ok {
+		_spec.AddField(usagegrouprollupdaily.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedEvents(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedEvents(); ok {
+		_spec.AddField(usagegrouprollupdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedTokens(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedTokens(); ok {
+		_spec.AddField(usagegrouprollupdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostMeteredEvents(); ok {
+		_spec.AddField(usagegrouprollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
 	}
 	_node = &UsageGroupRollupDaily{config: _u.config}
 	_spec.Assign = _node.assignValues

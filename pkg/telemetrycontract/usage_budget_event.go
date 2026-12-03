@@ -28,6 +28,7 @@ type UsageBudgetEvent struct {
 	StateID        string `json:"state_id,omitempty"`
 	LimitName      string `json:"limit_name"`
 	LimitDefID     string `json:"limit_def_id,omitempty"`
+	Unit           string `json:"unit,omitempty"`
 	ScopeKind      string `json:"scope_kind"`
 	ScopeID        string `json:"scope_id"`
 	ProjectScopeID string `json:"project_scope_id,omitempty"`

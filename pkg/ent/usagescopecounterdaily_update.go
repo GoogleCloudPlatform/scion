@@ -90,6 +90,153 @@ func (_u *UsageScopeCounterDailyUpdate) AddUnmeasuredCalls(v int64) *UsageScopeC
 	return _u
 }
 
+// SetEvents sets the "events" field.
+func (_u *UsageScopeCounterDailyUpdate) SetEvents(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.ResetEvents()
+	_u.mutation.SetEvents(v)
+	return _u
+}
+
+// SetNillableEvents sets the "events" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdate) SetNillableEvents(v *int64) *UsageScopeCounterDailyUpdate {
+	if v != nil {
+		_u.SetEvents(*v)
+	}
+	return _u
+}
+
+// AddEvents adds value to the "events" field.
+func (_u *UsageScopeCounterDailyUpdate) AddEvents(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.AddEvents(v)
+	return _u
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_u *UsageScopeCounterDailyUpdate) SetCostUsdNanos(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.ResetCostUsdNanos()
+	_u.mutation.SetCostUsdNanos(v)
+	return _u
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdate) SetNillableCostUsdNanos(v *int64) *UsageScopeCounterDailyUpdate {
+	if v != nil {
+		_u.SetCostUsdNanos(*v)
+	}
+	return _u
+}
+
+// AddCostUsdNanos adds value to the "cost_usd_nanos" field.
+func (_u *UsageScopeCounterDailyUpdate) AddCostUsdNanos(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.AddCostUsdNanos(v)
+	return _u
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (_u *UsageScopeCounterDailyUpdate) SetCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.ResetCostUnpricedEvents()
+	_u.mutation.SetCostUnpricedEvents(v)
+	return _u
+}
+
+// SetNillableCostUnpricedEvents sets the "cost_unpriced_events" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdate) SetNillableCostUnpricedEvents(v *int64) *UsageScopeCounterDailyUpdate {
+	if v != nil {
+		_u.SetCostUnpricedEvents(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedEvents adds value to the "cost_unpriced_events" field.
+func (_u *UsageScopeCounterDailyUpdate) AddCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.AddCostUnpricedEvents(v)
+	return _u
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (_u *UsageScopeCounterDailyUpdate) SetCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.ResetCostUnpricedTokens()
+	_u.mutation.SetCostUnpricedTokens(v)
+	return _u
+}
+
+// SetNillableCostUnpricedTokens sets the "cost_unpriced_tokens" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdate) SetNillableCostUnpricedTokens(v *int64) *UsageScopeCounterDailyUpdate {
+	if v != nil {
+		_u.SetCostUnpricedTokens(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedTokens adds value to the "cost_unpriced_tokens" field.
+func (_u *UsageScopeCounterDailyUpdate) AddCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.AddCostUnpricedTokens(v)
+	return _u
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_u *UsageScopeCounterDailyUpdate) SetCostMeteredEvents(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.ResetCostMeteredEvents()
+	_u.mutation.SetCostMeteredEvents(v)
+	return _u
+}
+
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdate) SetNillableCostMeteredEvents(v *int64) *UsageScopeCounterDailyUpdate {
+	if v != nil {
+		_u.SetCostMeteredEvents(*v)
+	}
+	return _u
+}
+
+// AddCostMeteredEvents adds value to the "cost_metered_events" field.
+func (_u *UsageScopeCounterDailyUpdate) AddCostMeteredEvents(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.AddCostMeteredEvents(v)
+	return _u
+}
+
+// SetCostMeteredCalls sets the "cost_metered_calls" field.
+func (_u *UsageScopeCounterDailyUpdate) SetCostMeteredCalls(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.ResetCostMeteredCalls()
+	_u.mutation.SetCostMeteredCalls(v)
+	return _u
+}
+
+// SetNillableCostMeteredCalls sets the "cost_metered_calls" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdate) SetNillableCostMeteredCalls(v *int64) *UsageScopeCounterDailyUpdate {
+	if v != nil {
+		_u.SetCostMeteredCalls(*v)
+	}
+	return _u
+}
+
+// AddCostMeteredCalls adds value to the "cost_metered_calls" field.
+func (_u *UsageScopeCounterDailyUpdate) AddCostMeteredCalls(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.AddCostMeteredCalls(v)
+	return _u
+}
+
+// SetCostMeteredTokens sets the "cost_metered_tokens" field.
+func (_u *UsageScopeCounterDailyUpdate) SetCostMeteredTokens(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.ResetCostMeteredTokens()
+	_u.mutation.SetCostMeteredTokens(v)
+	return _u
+}
+
+// SetNillableCostMeteredTokens sets the "cost_metered_tokens" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdate) SetNillableCostMeteredTokens(v *int64) *UsageScopeCounterDailyUpdate {
+	if v != nil {
+		_u.SetCostMeteredTokens(*v)
+	}
+	return _u
+}
+
+// AddCostMeteredTokens adds value to the "cost_metered_tokens" field.
+func (_u *UsageScopeCounterDailyUpdate) AddCostMeteredTokens(v int64) *UsageScopeCounterDailyUpdate {
+	_u.mutation.AddCostMeteredTokens(v)
+	return _u
+}
+
 // Mutation returns the UsageScopeCounterDailyMutation object of the builder.
 func (_u *UsageScopeCounterDailyUpdate) Mutation() *UsageScopeCounterDailyMutation {
 	return _u.mutation
@@ -148,6 +295,48 @@ func (_u *UsageScopeCounterDailyUpdate) sqlSave(ctx context.Context) (_node int,
 	}
 	if value, ok := _u.mutation.AddedUnmeasuredCalls(); ok {
 		_spec.AddField(usagescopecounterdaily.FieldUnmeasuredCalls, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.Events(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedEvents(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUsdNanos(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedEvents(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedEvents(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedTokens(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedTokens(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostMeteredEvents(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostMeteredEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostMeteredCalls(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredCalls, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostMeteredCalls(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostMeteredCalls, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostMeteredTokens(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostMeteredTokens(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostMeteredTokens, field.TypeInt64, value)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -229,6 +418,153 @@ func (_u *UsageScopeCounterDailyUpdateOne) SetNillableUnmeasuredCalls(v *int64) 
 // AddUnmeasuredCalls adds value to the "unmeasured_calls" field.
 func (_u *UsageScopeCounterDailyUpdateOne) AddUnmeasuredCalls(v int64) *UsageScopeCounterDailyUpdateOne {
 	_u.mutation.AddUnmeasuredCalls(v)
+	return _u
+}
+
+// SetEvents sets the "events" field.
+func (_u *UsageScopeCounterDailyUpdateOne) SetEvents(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.ResetEvents()
+	_u.mutation.SetEvents(v)
+	return _u
+}
+
+// SetNillableEvents sets the "events" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdateOne) SetNillableEvents(v *int64) *UsageScopeCounterDailyUpdateOne {
+	if v != nil {
+		_u.SetEvents(*v)
+	}
+	return _u
+}
+
+// AddEvents adds value to the "events" field.
+func (_u *UsageScopeCounterDailyUpdateOne) AddEvents(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.AddEvents(v)
+	return _u
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_u *UsageScopeCounterDailyUpdateOne) SetCostUsdNanos(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.ResetCostUsdNanos()
+	_u.mutation.SetCostUsdNanos(v)
+	return _u
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdateOne) SetNillableCostUsdNanos(v *int64) *UsageScopeCounterDailyUpdateOne {
+	if v != nil {
+		_u.SetCostUsdNanos(*v)
+	}
+	return _u
+}
+
+// AddCostUsdNanos adds value to the "cost_usd_nanos" field.
+func (_u *UsageScopeCounterDailyUpdateOne) AddCostUsdNanos(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.AddCostUsdNanos(v)
+	return _u
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (_u *UsageScopeCounterDailyUpdateOne) SetCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.ResetCostUnpricedEvents()
+	_u.mutation.SetCostUnpricedEvents(v)
+	return _u
+}
+
+// SetNillableCostUnpricedEvents sets the "cost_unpriced_events" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdateOne) SetNillableCostUnpricedEvents(v *int64) *UsageScopeCounterDailyUpdateOne {
+	if v != nil {
+		_u.SetCostUnpricedEvents(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedEvents adds value to the "cost_unpriced_events" field.
+func (_u *UsageScopeCounterDailyUpdateOne) AddCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.AddCostUnpricedEvents(v)
+	return _u
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (_u *UsageScopeCounterDailyUpdateOne) SetCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.ResetCostUnpricedTokens()
+	_u.mutation.SetCostUnpricedTokens(v)
+	return _u
+}
+
+// SetNillableCostUnpricedTokens sets the "cost_unpriced_tokens" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdateOne) SetNillableCostUnpricedTokens(v *int64) *UsageScopeCounterDailyUpdateOne {
+	if v != nil {
+		_u.SetCostUnpricedTokens(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedTokens adds value to the "cost_unpriced_tokens" field.
+func (_u *UsageScopeCounterDailyUpdateOne) AddCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.AddCostUnpricedTokens(v)
+	return _u
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_u *UsageScopeCounterDailyUpdateOne) SetCostMeteredEvents(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.ResetCostMeteredEvents()
+	_u.mutation.SetCostMeteredEvents(v)
+	return _u
+}
+
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdateOne) SetNillableCostMeteredEvents(v *int64) *UsageScopeCounterDailyUpdateOne {
+	if v != nil {
+		_u.SetCostMeteredEvents(*v)
+	}
+	return _u
+}
+
+// AddCostMeteredEvents adds value to the "cost_metered_events" field.
+func (_u *UsageScopeCounterDailyUpdateOne) AddCostMeteredEvents(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.AddCostMeteredEvents(v)
+	return _u
+}
+
+// SetCostMeteredCalls sets the "cost_metered_calls" field.
+func (_u *UsageScopeCounterDailyUpdateOne) SetCostMeteredCalls(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.ResetCostMeteredCalls()
+	_u.mutation.SetCostMeteredCalls(v)
+	return _u
+}
+
+// SetNillableCostMeteredCalls sets the "cost_metered_calls" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdateOne) SetNillableCostMeteredCalls(v *int64) *UsageScopeCounterDailyUpdateOne {
+	if v != nil {
+		_u.SetCostMeteredCalls(*v)
+	}
+	return _u
+}
+
+// AddCostMeteredCalls adds value to the "cost_metered_calls" field.
+func (_u *UsageScopeCounterDailyUpdateOne) AddCostMeteredCalls(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.AddCostMeteredCalls(v)
+	return _u
+}
+
+// SetCostMeteredTokens sets the "cost_metered_tokens" field.
+func (_u *UsageScopeCounterDailyUpdateOne) SetCostMeteredTokens(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.ResetCostMeteredTokens()
+	_u.mutation.SetCostMeteredTokens(v)
+	return _u
+}
+
+// SetNillableCostMeteredTokens sets the "cost_metered_tokens" field if the given value is not nil.
+func (_u *UsageScopeCounterDailyUpdateOne) SetNillableCostMeteredTokens(v *int64) *UsageScopeCounterDailyUpdateOne {
+	if v != nil {
+		_u.SetCostMeteredTokens(*v)
+	}
+	return _u
+}
+
+// AddCostMeteredTokens adds value to the "cost_metered_tokens" field.
+func (_u *UsageScopeCounterDailyUpdateOne) AddCostMeteredTokens(v int64) *UsageScopeCounterDailyUpdateOne {
+	_u.mutation.AddCostMeteredTokens(v)
 	return _u
 }
 
@@ -320,6 +656,48 @@ func (_u *UsageScopeCounterDailyUpdateOne) sqlSave(ctx context.Context) (_node *
 	}
 	if value, ok := _u.mutation.AddedUnmeasuredCalls(); ok {
 		_spec.AddField(usagescopecounterdaily.FieldUnmeasuredCalls, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.Events(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedEvents(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUsdNanos(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedEvents(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedEvents(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedTokens(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedTokens(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostMeteredEvents(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostMeteredEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostMeteredCalls(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredCalls, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostMeteredCalls(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostMeteredCalls, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostMeteredTokens(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostMeteredTokens(); ok {
+		_spec.AddField(usagescopecounterdaily.FieldCostMeteredTokens, field.TypeInt64, value)
 	}
 	_node = &UsageScopeCounterDaily{config: _u.config}
 	_spec.Assign = _node.assignValues

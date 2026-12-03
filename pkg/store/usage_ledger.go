@@ -330,6 +330,11 @@ type UsageEvent struct {
 	// signal into rollup aggregation without persisting a separate column or
 	// matching reason strings in the store.
 	CostPricingMalformed bool `json:"-"`
+
+	// BudgetChargeNanos carries the nano-USD amount computed by the Hub's
+	// single budgetChargeNanos(classification) choke point into daily budget
+	// counter increments without persisting a separate column.
+	BudgetChargeNanos *int64 `json:"-"`
 }
 
 // UsageRollupDaily is one row in usage_rollups_daily. BillingUserID uses ""
@@ -379,13 +384,20 @@ type UsageRollupHourly = UsageRollupDaily
 // exact quota accounting. For ScopeKind == "user_project", ScopeID is
 // "<user_id>:<project_id>".
 type UsageScopeCounterDaily struct {
-	ID              string    `json:"id,omitempty"`
-	ScopeKind       string    `json:"scopeKind"`
-	ScopeID         string    `json:"scopeId"`
-	DayUTC          time.Time `json:"dayUtc"`
-	TokensSummable  int64     `json:"tokensSummable"`
-	Calls           int64     `json:"calls"`
-	UnmeasuredCalls int64     `json:"unmeasuredCalls"`
+	ID                 string    `json:"id,omitempty"`
+	ScopeKind          string    `json:"scopeKind"`
+	ScopeID            string    `json:"scopeId"`
+	DayUTC             time.Time `json:"dayUtc"`
+	TokensSummable     int64     `json:"tokensSummable"`
+	Calls              int64     `json:"calls"`
+	UnmeasuredCalls    int64     `json:"unmeasuredCalls"`
+	Events             int64     `json:"events"`
+	CostUSDNanos       int64     `json:"costUsdNanos"`
+	CostUnpricedEvents int64     `json:"costUnpricedEvents"`
+	CostUnpricedTokens int64     `json:"costUnpricedTokens"`
+	CostMeteredEvents  int64     `json:"costMeteredEvents"`
+	CostMeteredCalls   int64     `json:"costMeteredCalls"`
+	CostMeteredTokens  int64     `json:"costMeteredTokens"`
 }
 
 // MeterHealth tracks per-run producer liveness, sequence continuity, and

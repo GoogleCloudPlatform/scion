@@ -337,11 +337,12 @@ func buildUsageSummaryQuery(opts *UsageQueryOptions) url.Values {
 	return q
 }
 
-// UsageBudgetEntry mirrors hub.UsageBudgetEntry for active raw-token budgets.
+// UsageBudgetEntry mirrors hub.UsageBudgetEntry for active usage budgets.
 type UsageBudgetEntry struct {
 	ID                 string     `json:"id,omitempty"`
 	LimitDefinitionID  string     `json:"limit_definition_id"`
 	LimitName          string     `json:"limit_name"`
+	Unit               string     `json:"unit"`
 	ScopeKind          string     `json:"scope_kind"`
 	ScopeID            string     `json:"scope_id"`
 	ProjectScopeID     string     `json:"project_scope_id,omitempty"`
@@ -350,6 +351,11 @@ type UsageBudgetEntry struct {
 	Cap                *int64     `json:"cap"`
 	TokenAction        string     `json:"token_action"`
 	Consumed           int64      `json:"consumed"`
+	Coverage           string     `json:"coverage,omitempty"`
+	UnpricedEvents     int64      `json:"unpriced_events,omitempty"`
+	UnpricedTokens     int64      `json:"unpriced_tokens,omitempty"`
+	UnmeteredEvents    int64      `json:"unmetered_events,omitempty"`
+	Saturated          bool       `json:"saturated,omitempty"`
 	State              string     `json:"state"`
 	ThresholdsNotified int64      `json:"thresholds_notified"`
 	OverrideUntil      *time.Time `json:"override_until"`
@@ -373,19 +379,22 @@ type UsageBudgetsResponse struct {
 
 // GroupBudgetMemberView mirrors hub.GroupBudgetMemberView for pooled-group member breakdown.
 type GroupBudgetMemberView struct {
-	UserID         string `json:"user_id"`
-	Email          string `json:"email,omitempty"`
-	DisplayName    string `json:"display_name,omitempty"`
-	TokensSummable int64  `json:"tokens_summable"`
-	Calls          int64  `json:"calls"`
-	Events         int64  `json:"events"`
+	UserID             string `json:"user_id"`
+	Email              string `json:"email,omitempty"`
+	DisplayName        string `json:"display_name,omitempty"`
+	TokensSummable     int64  `json:"tokens_summable"`
+	Calls              int64  `json:"calls"`
+	Events             int64  `json:"events"`
+	CostUSDMicros      *int64 `json:"cost_usd_micros,omitempty"`
+	CostUnpricedEvents int64  `json:"cost_unpriced_events,omitempty"`
 }
 
-// GroupBudgetItem mirrors hub.GroupBudgetItem for pooled-group raw-token budgets.
+// GroupBudgetItem mirrors hub.GroupBudgetItem for pooled-group usage budgets.
 type GroupBudgetItem struct {
 	ID                 string                  `json:"id,omitempty"`
 	LimitDefinitionID  string                  `json:"limit_definition_id"`
 	LimitName          string                  `json:"limit_name"`
+	Unit               string                  `json:"unit"`
 	ScopeKind          string                  `json:"scope_kind"`
 	ScopeID            string                  `json:"scope_id"`
 	ProjectScopeID     string                  `json:"project_scope_id,omitempty"`
@@ -394,6 +403,11 @@ type GroupBudgetItem struct {
 	Cap                *int64                  `json:"cap"`
 	TokenAction        string                  `json:"token_action"`
 	Consumed           int64                   `json:"consumed"`
+	Coverage           string                  `json:"coverage,omitempty"`
+	UnpricedEvents     int64                   `json:"unpriced_events,omitempty"`
+	UnpricedTokens     int64                   `json:"unpriced_tokens,omitempty"`
+	UnmeteredEvents    int64                   `json:"unmetered_events,omitempty"`
+	Saturated          bool                    `json:"saturated,omitempty"`
 	State              string                  `json:"state"`
 	ThresholdsNotified int64                   `json:"thresholds_notified"`
 	OverrideUntil      *time.Time              `json:"override_until"`

@@ -1130,10 +1130,17 @@ type scopeCounterKey struct {
 }
 
 type scopeCounterAgg struct {
-	key             scopeCounterKey
-	tokensSummable  int64
-	calls           int64
-	unmeasuredCalls int64
+	key                scopeCounterKey
+	tokensSummable     int64
+	calls              int64
+	unmeasuredCalls    int64
+	events             int64
+	costUSDNanos       int64
+	costUnpricedEvents int64
+	costUnpricedTokens int64
+	costMeteredEvents  int64
+	costMeteredCalls   int64
+	costMeteredTokens  int64
 }
 
 // isHooksCallsOnlyEvent reports whether ev is a calls-only hook event
@@ -1181,7 +1188,7 @@ func upsertScopeCountersDailyTx(
 	companionTokenMetered func(*store.UsageEvent) bool,
 ) error {
 	aggs := make(map[scopeCounterKey]*scopeCounterAgg, len(events)*3)
-	addScope := func(kind, id string, dayUTC time.Time, tokens, calls, unmeasured int64) {
+	addScope := func(kind, id string, dayUTC time.Time, tokens, calls, unmeasured, costNanos, unpricedEvents, unpricedTokens, meteredEvents, meteredCalls, meteredTokens int64) {
 		k := scopeCounterKey{scopeKind: kind, scopeID: id, dayUTC: dayUTC}
 		agg, ok := aggs[k]
 		if !ok {
@@ -1191,14 +1198,22 @@ func upsertScopeCountersDailyTx(
 		agg.tokensSummable = saturatingAddInt64(agg.tokensSummable, tokens)
 		agg.calls = saturatingAddInt64(agg.calls, calls)
 		agg.unmeasuredCalls = saturatingAddInt64(agg.unmeasuredCalls, unmeasured)
+		agg.events = saturatingAddInt64(agg.events, 1)
+		agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, costNanos)
+		agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, unpricedEvents)
+		agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, unpricedTokens)
+		agg.costMeteredEvents = saturatingAddInt64(agg.costMeteredEvents, meteredEvents)
+		agg.costMeteredCalls = saturatingAddInt64(agg.costMeteredCalls, meteredCalls)
+		agg.costMeteredTokens = saturatingAddInt64(agg.costMeteredTokens, meteredTokens)
 	}
 
 	for _, ev := range events {
 		dayUTC := utcDayStart(ev.EventTS.UTC())
 		// Anomalous events (>50M summable tokens) are stored and rolled up in
-		// usage_rollups_daily for visibility, but their tokens_summable are
-		// excluded from usage_scope_counters_daily so P3 automatic hard quota
-		// enforcement is never tripped by a single corrupt spike (§4.1 item 3).
+		// usage_rollups_daily for visibility, but their tokens_summable and
+		// cost_usd_nanos are excluded from usage_scope_counters_daily so
+		// automatic hard quota enforcement is never tripped by a single corrupt
+		// spike (§4.1 item 3).
 		var tokens int64
 		if !ev.Anomalous {
 			if ev.Input != nil {
@@ -1222,14 +1237,32 @@ func upsertScopeCountersDailyTx(
 			}
 		}
 
+		var costNanos, unpricedEvents, unpricedTokens, meteredEvents, meteredCalls, meteredTokens int64
+		if ev.CostSource != nil && *ev.CostSource != "" {
+			meteredEvents = 1
+			meteredCalls = ev.Calls
+			meteredTokens = tokens
+			if *ev.CostSource != "unpriced" {
+				costNanos = store.BudgetChargeNanosFromEvent(ev)
+			} else {
+				summable, overflow := usageEventSummableTokens(ev)
+				if usageEventCountsAsUnpriced(ev, summable, overflow) {
+					unpricedEvents = 1
+					if !ev.Anomalous && summable > 0 {
+						unpricedTokens = summable
+					}
+				}
+			}
+		}
+
 		// Project scope is always updated.
-		addScope(store.UsageScopeKindProject, ev.ProjectID, dayUTC, tokens, ev.Calls, unmeasured)
+		addScope(store.UsageScopeKindProject, ev.ProjectID, dayUTC, tokens, ev.Calls, unmeasured, costNanos, unpricedEvents, unpricedTokens, meteredEvents, meteredCalls, meteredTokens)
 
 		// User and user_project scopes are updated only when billing_user_id is non-NULL (§3.2).
 		if ev.BillingUserID != nil && *ev.BillingUserID != "" {
 			uid := *ev.BillingUserID
-			addScope(store.UsageScopeKindUser, uid, dayUTC, tokens, ev.Calls, unmeasured)
-			addScope(store.UsageScopeKindUserProject, uid+":"+ev.ProjectID, dayUTC, tokens, ev.Calls, unmeasured)
+			addScope(store.UsageScopeKindUser, uid, dayUTC, tokens, ev.Calls, unmeasured, costNanos, unpricedEvents, unpricedTokens, meteredEvents, meteredCalls, meteredTokens)
+			addScope(store.UsageScopeKindUserProject, uid+":"+ev.ProjectID, dayUTC, tokens, ev.Calls, unmeasured, costNanos, unpricedEvents, unpricedTokens, meteredEvents, meteredCalls, meteredTokens)
 		}
 	}
 
@@ -1249,15 +1282,43 @@ func upsertScopeCountersDailyTx(
 		return a.dayUTC.Before(b.dayUTC)
 	})
 
-	upsertSQL := usageRebindSQL(dialectName, `
+	satAdd := func(col string) string {
+		return fmt.Sprintf(
+			"%s = CASE WHEN EXCLUDED.%s > 9223372036854775807 - usage_scope_counters_daily.%s THEN 9223372036854775807 ELSE usage_scope_counters_daily.%s + EXCLUDED.%s END",
+			col, col, col, col, col,
+		)
+	}
+
+	upsertSQL := usageRebindSQL(dialectName, fmt.Sprintf(`
 INSERT INTO usage_scope_counters_daily (
-	id, scope_kind, scope_id, day_utc, tokens_summable, calls, unmeasured_calls
-) VALUES (?, ?, ?, ?, ?, ?, ?)
+	id, scope_kind, scope_id, day_utc,
+	tokens_summable, calls, unmeasured_calls,
+	events, cost_usd_nanos, cost_unpriced_events, cost_unpriced_tokens,
+	cost_metered_events, cost_metered_calls, cost_metered_tokens
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (scope_kind, scope_id, day_utc)
 DO UPDATE SET
-	tokens_summable = CASE WHEN EXCLUDED.tokens_summable > 9223372036854775807 - usage_scope_counters_daily.tokens_summable THEN 9223372036854775807 ELSE usage_scope_counters_daily.tokens_summable + EXCLUDED.tokens_summable END,
-	calls = CASE WHEN EXCLUDED.calls > 9223372036854775807 - usage_scope_counters_daily.calls THEN 9223372036854775807 ELSE usage_scope_counters_daily.calls + EXCLUDED.calls END,
-	unmeasured_calls = CASE WHEN EXCLUDED.unmeasured_calls > 9223372036854775807 - usage_scope_counters_daily.unmeasured_calls THEN 9223372036854775807 ELSE usage_scope_counters_daily.unmeasured_calls + EXCLUDED.unmeasured_calls END`)
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s`,
+		satAdd("tokens_summable"),
+		satAdd("calls"),
+		satAdd("unmeasured_calls"),
+		satAdd("events"),
+		satAdd("cost_usd_nanos"),
+		satAdd("cost_unpriced_events"),
+		satAdd("cost_unpriced_tokens"),
+		satAdd("cost_metered_events"),
+		satAdd("cost_metered_calls"),
+		satAdd("cost_metered_tokens"),
+	))
 
 	for _, agg := range ordered {
 		var res sql.Result
@@ -1269,6 +1330,13 @@ DO UPDATE SET
 			agg.tokensSummable,
 			agg.calls,
 			agg.unmeasuredCalls,
+			agg.events,
+			agg.costUSDNanos,
+			agg.costUnpricedEvents,
+			agg.costUnpricedTokens,
+			agg.costMeteredEvents,
+			agg.costMeteredCalls,
+			agg.costMeteredTokens,
 		}
 		if err := drv.Exec(ctx, upsertSQL, args, &res); err != nil {
 			return mapError(err)
@@ -1284,14 +1352,18 @@ type groupRollupKey struct {
 }
 
 type groupRollupAgg struct {
-	key            groupRollupKey
-	tokensSummable int64
-	input          int64
-	output         int64
-	cacheRead      int64
-	cacheWrite     int64
-	calls          int64
-	events         int64
+	key                groupRollupKey
+	tokensSummable     int64
+	input              int64
+	output             int64
+	cacheRead          int64
+	cacheWrite         int64
+	calls              int64
+	events             int64
+	costUSDNanos       int64
+	costUnpricedEvents int64
+	costUnpricedTokens int64
+	costMeteredEvents  int64
 }
 
 // upsertGroupRollupsDailyTx updates usage_group_rollups_daily (origin='ingest')
@@ -1310,7 +1382,7 @@ type groupRollupAgg struct {
 // identically to usage_scope_counters_daily.
 func upsertGroupRollupsDailyTx(ctx context.Context, drv dialect.Driver, dialectName string, events []*store.UsageEvent) error {
 	aggs := make(map[groupRollupKey]*groupRollupAgg)
-	addBucket := func(dayUTC time.Time, groupID, projectScopeID string, tokens, in, out, cacheRead, cacheWrite, calls int64) {
+	addBucket := func(dayUTC time.Time, groupID, projectScopeID string, tokens, in, out, cacheRead, cacheWrite, calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents int64) {
 		k := groupRollupKey{
 			dayUTC:         dayUTC,
 			groupID:        groupID,
@@ -1328,6 +1400,10 @@ func upsertGroupRollupsDailyTx(ctx context.Context, drv dialect.Driver, dialectN
 		agg.cacheWrite = saturatingAddInt64(agg.cacheWrite, cacheWrite)
 		agg.calls = saturatingAddInt64(agg.calls, calls)
 		agg.events = saturatingAddInt64(agg.events, 1)
+		agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, costNanos)
+		agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, unpricedEvents)
+		agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, unpricedTokens)
+		agg.costMeteredEvents = saturatingAddInt64(agg.costMeteredEvents, meteredEvents)
 	}
 
 	for _, ev := range events {
@@ -1355,6 +1431,22 @@ func upsertGroupRollupsDailyTx(ctx context.Context, drv dialect.Driver, dialectN
 			}
 		}
 
+		var costNanos, unpricedEvents, unpricedTokens, meteredEvents int64
+		if ev.CostSource != nil && *ev.CostSource != "" {
+			meteredEvents = 1
+			if *ev.CostSource != "unpriced" {
+				costNanos = store.BudgetChargeNanosFromEvent(ev)
+			} else {
+				summable, overflow := usageEventSummableTokens(ev)
+				if usageEventCountsAsUnpriced(ev, summable, overflow) {
+					unpricedEvents = 1
+					if !ev.Anomalous && summable > 0 {
+						unpricedTokens = summable
+					}
+				}
+			}
+		}
+
 		seenGroup := make(map[string]struct{}, len(ev.ChargedGroupIDs))
 		for _, gid := range ev.ChargedGroupIDs {
 			if gid == "" {
@@ -1364,9 +1456,9 @@ func upsertGroupRollupsDailyTx(ctx context.Context, drv dialect.Driver, dialectN
 				continue
 			}
 			seenGroup[gid] = struct{}{}
-			addBucket(dayUTC, gid, "", tokens, inTok, outTok, crTok, cwTok, ev.Calls)
+			addBucket(dayUTC, gid, "", tokens, inTok, outTok, crTok, cwTok, ev.Calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents)
 			if ev.ProjectID != "" {
-				addBucket(dayUTC, gid, ev.ProjectID, tokens, inTok, outTok, crTok, cwTok, ev.Calls)
+				addBucket(dayUTC, gid, ev.ProjectID, tokens, inTok, outTok, crTok, cwTok, ev.Calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents)
 			}
 		}
 	}
@@ -1401,10 +1493,15 @@ func upsertGroupRollupsDailyTx(ctx context.Context, drv dialect.Driver, dialectN
 	upsertSQL := usageRebindSQL(dialectName, fmt.Sprintf(`
 INSERT INTO usage_group_rollups_daily (
 	id, day_utc, group_id, project_scope_id, origin,
-	tokens_summable, input, output, cache_read, cache_write, calls, events
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	tokens_summable, input, output, cache_read, cache_write, calls, events,
+	cost_usd_nanos, cost_unpriced_events, cost_unpriced_tokens, cost_metered_events
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (day_utc, group_id, project_scope_id, origin)
 DO UPDATE SET
+	%s,
+	%s,
+	%s,
+	%s,
 	%s,
 	%s,
 	%s,
@@ -1419,6 +1516,10 @@ DO UPDATE SET
 		satAdd("cache_write"),
 		satAdd("calls"),
 		satAdd("events"),
+		satAdd("cost_usd_nanos"),
+		satAdd("cost_unpriced_events"),
+		satAdd("cost_unpriced_tokens"),
+		satAdd("cost_metered_events"),
 	))
 
 	for _, agg := range ordered {
@@ -1436,6 +1537,10 @@ DO UPDATE SET
 			agg.cacheWrite,
 			agg.calls,
 			agg.events,
+			agg.costUSDNanos,
+			agg.costUnpricedEvents,
+			agg.costUnpricedTokens,
+			agg.costMeteredEvents,
 		}
 		if err := drv.Exec(ctx, upsertSQL, args, &res); err != nil {
 			return mapError(err)

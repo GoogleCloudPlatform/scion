@@ -2283,27 +2283,23 @@ func seedLimitDefinitions(ctx context.Context, s store.Store) {
 
 // seedTokenBudgetLimitDefinitions idempotently seeds the eight raw-token budget
 // limit definitions (six non-group + two pooled user-group limits; Tokenomics
-// P3.1/P3.3, §4.4). All default to 0 (unlimited). Invoked when
-// tokenomics.token_budgets is enabled (at startup and on live OFF->ON toggle
-// via ApplySnapshot) so Hubs with the experiment off see no schema/list
-// changes (D5).
+// P3.1/P3.3, §4.4) from the canonical spec table. All default to 0 (unlimited).
+// Invoked when tokenomics.token_budgets is enabled (at startup and on live
+// OFF->ON toggle via ApplySnapshot) so Hubs with the experiment off see no
+// schema/list changes (D5).
 func seedTokenBudgetLimitDefinitions(ctx context.Context, s store.Store) {
-	tokenLimits := []struct {
-		name        string
-		description string
-	}{
-		{store.LimitLLMTokensPerProjectDay, "Maximum LLM tokens per project per UTC day (0 = unlimited)"},
-		{store.LimitLLMTokensPerProjectMonth, "Maximum LLM tokens per project per UTC calendar month (0 = unlimited)"},
-		{store.LimitLLMTokensPerUserDay, "Maximum LLM tokens per user per UTC day across all projects (0 = unlimited)"},
-		{store.LimitLLMTokensPerUserMonth, "Maximum LLM tokens per user per UTC calendar month across all projects (0 = unlimited)"},
-		{store.LimitLLMTokensPerUserProjectDay, "Maximum LLM tokens per user within a project per UTC day (0 = unlimited)"},
-		{store.LimitLLMTokensPerUserProjectMonth, "Maximum LLM tokens per user within a project per UTC calendar month (0 = unlimited)"},
-		{store.LimitLLMTokensPerGroupDay, "Maximum pooled LLM tokens across all effective members of a group per UTC day (0 = unlimited)"},
-		{store.LimitLLMTokensPerGroupMonth, "Maximum pooled LLM tokens across all effective members of a group per UTC calendar month (0 = unlimited)"},
+	for _, spec := range store.UsageBudgetLimitSpecsByResourceType(store.LimitResourceTypeLLMTokens) {
+		seedLimitDefinition(ctx, s, spec.Name, spec.ResourceType, spec.Unit, spec.Description, 0)
 	}
+}
 
-	for _, lim := range tokenLimits {
-		seedLimitDefinition(ctx, s, lim.name, store.LimitResourceTypeLLMTokens, store.LimitUnitTokens, lim.description, 0)
+// seedCostBudgetLimitDefinitions idempotently seeds the eight estimated USD
+// cost budget limit definitions (Tokenomics P9.2b, contract C4) from the
+// canonical spec table. All default to 0 (unlimited). Invoked when both
+// tokenomics.token_budgets and tokenomics.pricing are enabled.
+func seedCostBudgetLimitDefinitions(ctx context.Context, s store.Store) {
+	for _, spec := range store.UsageBudgetLimitSpecsByResourceType(store.LimitResourceTypeLLMCost) {
+		seedLimitDefinition(ctx, s, spec.Name, spec.ResourceType, spec.Unit, spec.Description, 0)
 	}
 }
 

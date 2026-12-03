@@ -613,6 +613,7 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 				budgetNotice = &telemetrycontract.UsageBudgetNotice{
 					State:       noticeStatus.State,
 					Limit:       noticeStatus.LimitName,
+					Unit:        noticeStatus.Unit,
 					ScopeKind:   noticeStatus.ScopeKind,
 					Consumed:    noticeStatus.Consumed,
 					Max:         noticeStatus.Cap,
@@ -815,6 +816,19 @@ type eventCostClassification struct {
 	Malformed      bool
 }
 
+// budgetChargeNanos is the single choke point returning the nano-USD amount
+// charged to USD budgets for one classified usage event (Tokenomics P9.2b).
+//
+// Default policy: charge the stored per-event CostUSDNanos resolved under the
+// 4-tier pricing precedence. Keeping this in one function allows switching
+// cleanly if the reported-cost policy changes (e.g. max(reported, catalog)).
+func budgetChargeNanos(c eventCostClassification) int64 {
+	if !c.Metered || c.CostSource == string(pricing.CostSourceUnpriced) || c.CostUSDNanos == nil || *c.CostUSDNanos <= 0 {
+		return 0
+	}
+	return *c.CostUSDNanos
+}
+
 // priceUsageBatch resolves the Hub's pricing provider once for the entire
 // ingest batch and classifies each validated event through classifyEventCost.
 // When provider is nil, events are left unmetered (nil CostSource).
@@ -846,6 +860,8 @@ func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, 
 		}
 		ev.PricingRevision = copyUsageInt64Ptr(revPtr)
 		ev.CostPricingMalformed = c.Malformed
+		charge := budgetChargeNanos(c)
+		ev.BudgetChargeNanos = &charge
 	}
 }
 

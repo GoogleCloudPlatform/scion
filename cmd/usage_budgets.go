@@ -477,10 +477,19 @@ func writeUsageBudgetsTable(out io.Writer, resp *hubclient.UsageBudgetsResponse)
 
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "ID\tLIMIT\tSCOPE\tWINDOW\tCONSUMED / CAP\tPERCENT\tSTATE\tACTION\tOVERRIDE UNTIL")
+	hasPartialCost := false
+	hasCostBudget := false
 	for _, b := range resp.Budgets {
-		writeBudgetEntryRow(tw, b.ID, b.LimitName, b.ScopeKind, b.ScopeID, b.ProjectScopeID, b.WindowStartUTC, b.WindowEndUTC, b.Consumed, b.Cap, b.State, b.TokenAction, b.OverrideUntil)
+		if b.Unit == "usd_micros" {
+			hasCostBudget = true
+			if b.Coverage == "partial" {
+				hasPartialCost = true
+			}
+		}
+		writeBudgetEntryRow(tw, b.ID, b.LimitName, b.Unit, b.ScopeKind, b.ScopeID, b.ProjectScopeID, b.WindowStartUTC, b.WindowEndUTC, b.Consumed, b.Cap, b.Coverage, b.State, b.TokenAction, b.OverrideUntil)
 	}
 	_ = tw.Flush()
+	writeBudgetCostFootnotes(out, hasCostBudget, hasPartialCost)
 }
 
 func writeGroupUsageBudgetsTable(out io.Writer, resp *hubclient.GroupUsageBudgetsResponse) {
@@ -499,13 +508,21 @@ func writeGroupUsageBudgetsTable(out io.Writer, resp *hubclient.GroupUsageBudget
 	_, _ = fmt.Fprintf(out, "As of:   %s\n", clitime.Format(resp.AsOf, clitime.Minute))
 	_, _ = fmt.Fprintln(out)
 
+	hasPartialCost := false
+	hasCostBudget := false
 	if len(resp.Budgets) == 0 {
 		_, _ = fmt.Fprintln(out, "No active token budgets.")
 	} else {
 		tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(tw, "ID\tLIMIT\tSCOPE\tWINDOW\tCONSUMED / CAP\tPERCENT\tSTATE\tACTION\tOVERRIDE UNTIL")
 		for _, b := range resp.Budgets {
-			writeBudgetEntryRow(tw, b.ID, b.LimitName, b.ScopeKind, b.ScopeID, b.ProjectScopeID, b.WindowStartUTC, b.WindowEndUTC, b.Consumed, b.Cap, b.State, b.TokenAction, b.OverrideUntil)
+			if b.Unit == "usd_micros" {
+				hasCostBudget = true
+				if b.Coverage == "partial" {
+					hasPartialCost = true
+				}
+			}
+			writeBudgetEntryRow(tw, b.ID, b.LimitName, b.Unit, b.ScopeKind, b.ScopeID, b.ProjectScopeID, b.WindowStartUTC, b.WindowEndUTC, b.Consumed, b.Cap, b.Coverage, b.State, b.TokenAction, b.OverrideUntil)
 		}
 		_ = tw.Flush()
 
@@ -516,22 +533,56 @@ func writeGroupUsageBudgetsTable(out io.Writer, resp *hubclient.GroupUsageBudget
 			_, _ = fmt.Fprintln(out)
 			_, _ = fmt.Fprintf(out, "Members (%s, %s):\n", b.LimitName, formatBudgetScope(b.ScopeKind, b.ScopeID, b.ProjectScopeID))
 			mtw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(mtw, "MEMBER\tTOKENS\tCALLS\tEVENTS")
-			for _, m := range b.Members {
-				_, _ = fmt.Fprintf(mtw, "%s\t%s\t%s\t%s\n",
-					formatGroupBudgetMember(m),
-					formatCommaInt(m.TokensSummable),
-					formatCommaInt(m.Calls),
-					formatCommaInt(m.Events),
-				)
+			if b.Unit == "usd_micros" {
+				_, _ = fmt.Fprintln(mtw, "MEMBER\tCOST (est.)\tTOKENS\tCALLS\tEVENTS")
+				for _, m := range b.Members {
+					costCell := usageUnknownCell
+					if m.CostUSDMicros != nil {
+						costCell = formatUSDMicros(*m.CostUSDMicros)
+						if m.CostUnpricedEvents > 0 {
+							costCell += "*"
+						}
+					}
+					_, _ = fmt.Fprintf(mtw, "%s\t%s\t%s\t%s\t%s\n",
+						formatGroupBudgetMember(m),
+						costCell,
+						formatCommaInt(m.TokensSummable),
+						formatCommaInt(m.Calls),
+						formatCommaInt(m.Events),
+					)
+				}
+			} else {
+				_, _ = fmt.Fprintln(mtw, "MEMBER\tTOKENS\tCALLS\tEVENTS")
+				for _, m := range b.Members {
+					_, _ = fmt.Fprintf(mtw, "%s\t%s\t%s\t%s\n",
+						formatGroupBudgetMember(m),
+						formatCommaInt(m.TokensSummable),
+						formatCommaInt(m.Calls),
+						formatCommaInt(m.Events),
+					)
+				}
 			}
 			_ = mtw.Flush()
 		}
 	}
 
+	writeBudgetCostFootnotes(out, hasCostBudget, hasPartialCost)
 	if resp.NonAdditive {
 		_, _ = fmt.Fprintln(out)
 		_, _ = fmt.Fprintln(out, "Note: pooled group budgets are non-additive across overlapping groups; spend by members in multiple budgeted groups is charged in full to each group.")
+	}
+}
+
+func writeBudgetCostFootnotes(out io.Writer, hasCostBudget, hasPartialCost bool) {
+	if !hasCostBudget && !hasPartialCost {
+		return
+	}
+	_, _ = fmt.Fprintln(out)
+	if hasPartialCost {
+		_, _ = fmt.Fprintln(out, "* partial: estimated cost reflects priced events only; some events in the window were unpriced or unmetered")
+	}
+	if hasCostBudget {
+		_, _ = fmt.Fprintln(out, "Note: USD cost budgets use estimated costs.")
 	}
 }
 
@@ -547,17 +598,17 @@ func writeUsageBudgetOverrideResult(out io.Writer, entry *hubclient.UsageBudgetE
 		_, _ = fmt.Fprintf(out, "Updated budget %s (%s).\n", entry.ID, entry.LimitName)
 	}
 	_, _ = fmt.Fprintf(out, "State:         %s\n", formatBudgetText(entry.State))
-	_, _ = fmt.Fprintf(out, "Consumed/Cap:  %s\n", formatBudgetConsumedCap(entry.Consumed, entry.Cap))
+	_, _ = fmt.Fprintf(out, "Consumed/Cap:  %s\n", formatBudgetConsumedCap(entry.Consumed, entry.Cap, entry.Unit, entry.Coverage))
 	_, _ = fmt.Fprintf(out, "State version: %d\n", entry.StateVersion)
 }
 
 func writeBudgetEntryRow(
 	tw *tabwriter.Writer,
-	id, limitName, scopeKind, scopeID, projectScopeID string,
+	id, limitName, unit, scopeKind, scopeID, projectScopeID string,
 	winStart, winEnd time.Time,
 	consumed int64,
 	capPtr *int64,
-	state, action string,
+	coverage, state, action string,
 	overrideUntil *time.Time,
 ) {
 	overrideCell := usageUnknownCell
@@ -569,7 +620,7 @@ func writeBudgetEntryRow(
 		formatBudgetText(limitName),
 		formatBudgetScope(scopeKind, scopeID, projectScopeID),
 		formatBudgetWindow(winStart, winEnd),
-		formatBudgetConsumedCap(consumed, capPtr),
+		formatBudgetConsumedCap(consumed, capPtr, unit, coverage),
 		formatBudgetPercent(consumed, capPtr),
 		formatBudgetText(state),
 		formatBudgetText(action),
@@ -613,7 +664,20 @@ func formatBudgetWindow(start, end time.Time) string {
 	return fmt.Sprintf("%s .. %s", clitime.Format(start, clitime.Minute), clitime.Format(end, clitime.Minute))
 }
 
-func formatBudgetConsumedCap(consumed int64, capPtr *int64) string {
+func formatBudgetConsumedCap(consumed int64, capPtr *int64, unit, coverage string) string {
+	var consumedStr, capStr string
+	if unit == "usd_micros" {
+		consumedStr = formatUSDMicros(consumed)
+		if coverage == "partial" {
+			consumedStr += "*"
+		}
+		if capPtr == nil || *capPtr <= 0 {
+			capStr = "unlimited"
+		} else {
+			capStr = formatUSDMicros(*capPtr)
+		}
+		return fmt.Sprintf("%s / %s", consumedStr, capStr)
+	}
 	if capPtr == nil || *capPtr <= 0 {
 		return fmt.Sprintf("%s / unlimited", formatCommaInt(consumed))
 	}

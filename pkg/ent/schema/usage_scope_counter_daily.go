@@ -50,6 +50,20 @@ func (UsageScopeCounterDaily) Fields() []ent.Field {
 			Default(0),
 		field.Int64("unmeasured_calls").
 			Default(0),
+		field.Int64("events").
+			Default(0),
+		field.Int64("cost_usd_nanos").
+			Default(0),
+		field.Int64("cost_unpriced_events").
+			Default(0),
+		field.Int64("cost_unpriced_tokens").
+			Default(0),
+		field.Int64("cost_metered_events").
+			Default(0),
+		field.Int64("cost_metered_calls").
+			Default(0),
+		field.Int64("cost_metered_tokens").
+			Default(0),
 	}
 }
 

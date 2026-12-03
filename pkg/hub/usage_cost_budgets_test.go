@@ -1,0 +1,748 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+)
+
+func setCostBudgetExperimentsForTest(t *testing.T, srv *Server, ledgerOn, budgetsOn, pricingOn bool) {
+	t.Helper()
+	var defs []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		switch e.Name {
+		case experiments.TokenomicsUsageLedger:
+			e.Default = ledgerOn
+		case experiments.TokenomicsTokenBudgets:
+			e.Default = budgetsOn
+		case experiments.TokenomicsPricing:
+			e.Default = pricingOn
+		}
+		defs = append(defs, e)
+	}
+	reg, err := experiments.NewRegistry(defs, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+	if budgetsOn {
+		srv.reconcileTokenBudgets(context.Background())
+	}
+}
+
+func TestUSDBudgets_SpecTableAndSeedingParity(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+
+	// With token_budgets ON and pricing OFF: only the 8 llm_tokens defs are seeded.
+	setCostBudgetExperimentsForTest(t, srv, true, true, false)
+
+	defsOff, err := st.ListLimitDefinitions(ctx)
+	require.NoError(t, err)
+	seededOff := make(map[string]*store.LimitDefinition)
+	for _, d := range defsOff {
+		if store.IsUsageBudgetResourceType(d.ResourceType) {
+			seededOff[d.Name] = d
+		}
+	}
+	require.Len(t, seededOff, 8)
+	for _, spec := range store.UsageBudgetLimitSpecsByResourceType(store.LimitResourceTypeLLMTokens) {
+		d, ok := seededOff[spec.Name]
+		require.True(t, ok, "expected token spec %q to be seeded", spec.Name)
+		assert.Equal(t, spec.ResourceType, d.ResourceType)
+		assert.Equal(t, spec.Unit, d.Unit)
+	}
+
+	// Enable tokenomics.pricing and reconcile: all 16 specs (8 token + 8 cost) are seeded.
+	setCostBudgetExperimentsForTest(t, srv, true, true, true)
+
+	defsOn, err := st.ListLimitDefinitions(ctx)
+	require.NoError(t, err)
+	seededOn := make(map[string]*store.LimitDefinition)
+	for _, d := range defsOn {
+		if store.IsUsageBudgetResourceType(d.ResourceType) {
+			seededOn[d.Name] = d
+		}
+	}
+
+	allSpecs := store.AllUsageBudgetLimitSpecs()
+	require.Len(t, seededOn, len(allSpecs), "every seeded usage budget limit must be in the spec table and vice versa")
+	for _, spec := range allSpecs {
+		d, ok := seededOn[spec.Name]
+		require.True(t, ok, "spec table entry %q was not seeded", spec.Name)
+		assert.Equal(t, spec.ResourceType, d.ResourceType)
+		assert.Equal(t, spec.Unit, d.Unit)
+	}
+	for name := range seededOn {
+		_, ok := store.UsageBudgetLimitSpecByName(name)
+		require.True(t, ok, "seeded usage budget limit %q is missing from spec table", name)
+	}
+
+	// Disabling pricing hides llm_cost from GET /api/v1/admin/limits.
+	setCostBudgetExperimentsForTest(t, srv, true, true, false)
+	admin := &store.User{
+		ID:          uuid.New().String(),
+		Email:       "admin-seed-parity@example.com",
+		DisplayName: "Admin",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+	}
+	require.NoError(t, st.CreateUser(ctx, admin))
+	rec := doUserJSONRequest(t, srv, http.MethodGet, "/api/v1/admin/limits", admin, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listResp listLimitDefinitionsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	for _, d := range listResp.Items {
+		assert.NotEqual(t, store.LimitResourceTypeLLMCost, d.ResourceType, "llm_cost limits must be hidden when tokenomics.pricing is off")
+	}
+}
+
+func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Hour)
+	if now.Hour() == 0 {
+		now = now.Add(time.Hour)
+	}
+
+	costSpecs := store.UsageBudgetLimitSpecsByResourceType(store.LimitResourceTypeLLMCost)
+	require.Len(t, costSpecs, 8)
+
+	for _, spec := range costSpecs {
+		t.Run(spec.Name, func(t *testing.T) {
+			srv, st := testServer(t)
+			setCostBudgetExperimentsForTest(t, srv, true, true, true)
+			eval := srv.TokenBudgetEvaluator()
+			eval.nowFn = func() time.Time { return now }
+
+			user := &store.User{
+				ID:          uuid.New().String(),
+				Email:       "u-" + spec.Name + "@example.com",
+				DisplayName: "User",
+				Role:        store.UserRoleMember,
+				Status:      "active",
+			}
+			require.NoError(t, st.CreateUser(ctx, user))
+
+			proj := &store.Project{
+				ID:      uuid.New().String(),
+				Name:    "proj-" + spec.Name,
+				Slug:    "proj-" + uuid.NewString()[:8],
+				OwnerID: user.ID,
+			}
+			require.NoError(t, st.CreateProject(ctx, proj))
+
+			var grpID string
+			var chargedGroups []string
+			if spec.PooledGroup {
+				grp := &store.Group{
+					ID:        uuid.New().String(),
+					Name:      "grp-" + spec.Name,
+					Slug:      "grp-" + uuid.NewString()[:8],
+					GroupType: store.GroupTypeExplicit,
+				}
+				require.NoError(t, st.CreateGroup(ctx, grp))
+				require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{
+					GroupID:    grp.ID,
+					MemberType: store.GroupMemberTypeUser,
+					MemberID:   user.ID,
+					Role:       store.GroupMemberRoleMember,
+				}))
+				grpID = grp.ID
+				chargedGroups = []string{grp.ID}
+			}
+
+			def, err := st.GetLimitDefinitionByName(ctx, spec.Name)
+			require.NoError(t, err)
+
+			// Cap = $1.00 = 1_000_000 usd_micros.
+			capMicros := int64(1_000_000)
+			action := store.TokenActionPauseNew
+			binding := &store.EntitlementBinding{
+				LimitDefinitionID: def.ID,
+				Value:             capMicros,
+				TokenAction:       &action,
+			}
+			switch spec.ScopeKind {
+			case store.UsageScopeKindProject:
+				binding.SubjectType = store.EntitlementSubjectSystemDefault
+				binding.ScopeType = store.QuotaScopeProject
+				binding.ScopeID = proj.ID
+			case store.UsageScopeKindUser:
+				binding.SubjectType = store.EntitlementSubjectUser
+				binding.SubjectID = user.ID
+				binding.ScopeType = store.QuotaScopeSystem
+			case store.UsageScopeKindUserProject:
+				binding.SubjectType = store.EntitlementSubjectUser
+				binding.SubjectID = user.ID
+				binding.ScopeType = store.QuotaScopeProject
+				binding.ScopeID = proj.ID
+			case store.UsageScopeKindGroup:
+				binding.SubjectType = store.EntitlementSubjectGroup
+				binding.SubjectID = grpID
+				binding.ScopeType = store.QuotaScopeSystem
+			}
+			_, err = st.CreateEntitlementBinding(ctx, binding)
+			require.NoError(t, err)
+			srv.InvalidatePooledGroupCacheAll()
+
+			// Capture threshold crossings via hook.
+			var mu sync.Mutex
+			var crossings []BudgetThresholdCrossing
+			eval.SetThresholdHook(func(_ context.Context, c BudgetThresholdCrossing) {
+				mu.Lock()
+				crossings = append(crossings, c)
+				mu.Unlock()
+			})
+
+			runID := "run-" + uuid.NewString()
+			agentID := uuid.New().String()
+			_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+				RunID:         runID,
+				ProjectID:     proj.ID,
+				AgentID:       agentID,
+				BillingUserID: &user.ID,
+				Harness:       "claude",
+				CreatedAt:     now.Add(-time.Minute),
+			})
+			require.NoError(t, err)
+
+			// Ingest $1.25 (1_250_000_000 nanos -> 1_250_000 micros > 1_000_000 cap),
+			// with small token count (100 tokens) so tokens != nanos is proven.
+			catSrc := string(pricing.CostSourceCatalog)
+			nanos := int64(1_250_000_000)
+			inTok := int64(100)
+			res, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+				AgentID: agentID,
+				Events: []*store.UsageEvent{
+					{
+						HubID:           "hub-1",
+						EventID:         "ev-" + uuid.NewString(),
+						RunID:           runID,
+						ProjectID:       proj.ID,
+						AgentID:         agentID,
+						BillingUserID:   &user.ID,
+						Harness:         "claude",
+						Model:           "claude-sonnet-4-5",
+						ModelSource:     "native",
+						UsageSource:     store.UsageSourceNative,
+						Status:          telemetrycontract.StatusSuccess,
+						Calls:           1,
+						Input:           &inTok,
+						TokenStatus:     telemetrycontract.TokenStatusReported,
+						EventTS:         now,
+						ReceivedAt:      now,
+						ChargedGroupIDs: chargedGroups,
+						CostSource:      &catSrc,
+						CostUSDNanos:    &nanos,
+					},
+				},
+			})
+			require.NoError(t, err)
+
+			notice := eval.EvaluateIngestedEventsWithNotice(ctx, res.InsertedEvents)
+			require.NotNil(t, notice)
+			assert.Equal(t, store.UsageBudgetStateExhausted, notice.State)
+			assert.Equal(t, spec.Name, notice.LimitName)
+			assert.Equal(t, store.LimitUnitUSDMicros, notice.Unit)
+			assert.Equal(t, int64(1_250_000), notice.Consumed)
+
+			mu.Lock()
+			require.Len(t, crossings, 1)
+			c := crossings[0]
+			mu.Unlock()
+			assert.Equal(t, spec.Name, c.LimitName)
+			assert.Equal(t, store.LimitUnitUSDMicros, c.Unit)
+			assert.Equal(t, store.UsageBudgetStateExhausted, c.NewState)
+			assert.Equal(t, int64(1_250_000), c.Consumed)
+
+			// Verify notification copy formats USD.
+			notifMsg := formatBudgetThresholdNotificationMessage(c, 100, nil, nil)
+			assert.Contains(t, notifMsg, "Estimated cost budget exhausted")
+			assert.Contains(t, notifMsg, "$1.25/$1.00 est.")
+
+			// Verify admission refuses with 429 budget_exhausted + unit: usd_micros.
+			agent := &store.Agent{
+				ID:            agentID,
+				ProjectID:     proj.ID,
+				OwnerID:       user.ID,
+				HarnessConfig: "claude",
+			}
+			admErr := srv.checkTokenBudgetAdmission(ctx, agent, proj)
+			var budgetErr *TokenBudgetAdmissionError
+			require.ErrorAs(t, admErr, &budgetErr)
+			assert.Equal(t, http.StatusTooManyRequests, budgetErr.HTTPStatus)
+			assert.Equal(t, api.LaunchCodeBudgetExhausted, budgetErr.Code)
+			assert.Equal(t, store.LimitUnitUSDMicros, budgetErr.Details["unit"])
+			assert.Equal(t, spec.Name, budgetErr.Details["limit"])
+			assert.Equal(t, int64(1_250_000), budgetErr.Details["consumed"])
+			assert.Contains(t, budgetErr.Message, "$1.25 of $1.00 est.")
+		})
+	}
+}
+
+func TestUSDBudgets_MixedTokenAndUSDBudgetsOnOneScope(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setCostBudgetExperimentsForTest(t, srv, true, true, true)
+	now := time.Now().UTC().Truncate(time.Hour)
+	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
+
+	owner := &store.User{
+		ID:          uuid.New().String(),
+		Email:       "mixed-owner@example.com",
+		DisplayName: "Mixed Owner",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+	}
+	require.NoError(t, st.CreateUser(ctx, owner))
+	proj := &store.Project{
+		ID:      uuid.New().String(),
+		Name:    "mixed-proj",
+		Slug:    "mixed-proj-" + uuid.NewString()[:8],
+		OwnerID: owner.ID,
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	tokDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerProjectDay)
+	require.NoError(t, err)
+	costDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMCostUSDPerProjectDay)
+	require.NoError(t, err)
+
+	// Token cap is huge (1_000_000 tokens); cost cap is $2.00 (2_000_000 micros).
+	_, err = st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: tokDef.ID,
+		SubjectType:       store.EntitlementSubjectSystemDefault,
+		ScopeType:         store.QuotaScopeProject,
+		ScopeID:           proj.ID,
+		Value:             1_000_000,
+	})
+	require.NoError(t, err)
+	_, err = st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: costDef.ID,
+		SubjectType:       store.EntitlementSubjectSystemDefault,
+		ScopeType:         store.QuotaScopeProject,
+		ScopeID:           proj.ID,
+		Value:             2_000_000,
+	})
+	require.NoError(t, err)
+
+	runID := "run-mixed-" + uuid.NewString()
+	agentID := uuid.New().String()
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		ProjectID:     proj.ID,
+		AgentID:       agentID,
+		BillingUserID: &owner.ID,
+		Harness:       "claude",
+		CreatedAt:     now,
+	})
+	require.NoError(t, err)
+
+	catSrc := string(pricing.CostSourceCatalog)
+	nanos := int64(2_500_000_000) // $2.50 > $2.00 cap
+	inTok := int64(500)           // 500 << 1_000_000 token cap
+	res, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		Events: []*store.UsageEvent{
+			{
+				HubID:         "hub-1",
+				EventID:       "ev-mixed-1",
+				RunID:         runID,
+				ProjectID:     proj.ID,
+				AgentID:       agentID,
+				BillingUserID: &owner.ID,
+				Harness:       "claude",
+				Model:         "claude-sonnet-4-5",
+				ModelSource:   "native",
+				UsageSource:   store.UsageSourceNative,
+				Status:        telemetrycontract.StatusSuccess,
+				Calls:         1,
+				Input:         &inTok,
+				TokenStatus:   telemetrycontract.TokenStatusReported,
+				EventTS:       now,
+				ReceivedAt:    now,
+				CostSource:    &catSrc,
+				CostUSDNanos:  &nanos,
+			},
+		},
+	})
+	require.NoError(t, err)
+	srv.TokenBudgetEvaluator().EvaluateIngestedEvents(ctx, res.InsertedEvents)
+
+	rec := doUserJSONRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/usage/budgets", owner, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp UsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+	byName := make(map[string]UsageBudgetEntry, len(resp.Budgets))
+	for _, b := range resp.Budgets {
+		byName[b.LimitName] = b
+	}
+
+	tokEntry := byName[store.LimitLLMTokensPerProjectDay]
+	assert.Equal(t, store.LimitUnitTokens, tokEntry.Unit)
+	assert.Equal(t, int64(500), tokEntry.Consumed)
+	assert.Equal(t, store.UsageBudgetStateOK, tokEntry.State)
+
+	costEntry := byName[store.LimitLLMCostUSDPerProjectDay]
+	assert.Equal(t, store.LimitUnitUSDMicros, costEntry.Unit)
+	assert.Equal(t, int64(2_500_000), costEntry.Consumed)
+	assert.Equal(t, store.UsageBudgetStateExhausted, costEntry.State)
+	assert.Equal(t, MeasurementStatusMeasured, costEntry.Coverage)
+}
+
+func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setCostBudgetExperimentsForTest(t, srv, true, true, true)
+	now := time.Now().UTC().Truncate(time.Hour)
+	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
+
+	owner := &store.User{
+		ID:          uuid.New().String(),
+		Email:       "unpriced-owner@example.com",
+		DisplayName: "Unpriced Owner",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+	}
+	require.NoError(t, st.CreateUser(ctx, owner))
+	proj := &store.Project{
+		ID:          uuid.New().String(),
+		Name:        "unpriced-proj",
+		Slug:        "unpriced-proj-" + uuid.NewString()[:8],
+		OwnerID:     owner.ID,
+		Annotations: map[string]string{},
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	costDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMCostUSDPerProjectDay)
+	require.NoError(t, err)
+
+	// Tiny hard cap = 1 micro-USD ($0.000001). Unpriced events must NEVER trip it.
+	actionPause := store.TokenActionPauseNew
+	binding, err := st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: costDef.ID,
+		SubjectType:       store.EntitlementSubjectSystemDefault,
+		ScopeType:         store.QuotaScopeProject,
+		ScopeID:           proj.ID,
+		Value:             1,
+		TokenAction:       &actionPause,
+	})
+	require.NoError(t, err)
+
+	runID := "run-unpriced-" + uuid.NewString()
+	agentID := uuid.New().String()
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		ProjectID:     proj.ID,
+		AgentID:       agentID,
+		BillingUserID: &owner.ID,
+		Harness:       "claude",
+		CreatedAt:     now,
+	})
+	require.NoError(t, err)
+
+	unpricedSrc := string(pricing.CostSourceUnpriced)
+	reason := "model_not_found"
+	inTok, outTok := int64(1000), int64(500)
+	res, err := st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		Events: []*store.UsageEvent{
+			{
+				HubID:              "hub-1",
+				EventID:            "ev-unpriced-only",
+				RunID:              runID,
+				ProjectID:          proj.ID,
+				AgentID:            agentID,
+				BillingUserID:      &owner.ID,
+				Harness:            "claude",
+				Model:              "unpriced-model-xyz",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &inTok,
+				Output:             &outTok,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            now,
+				ReceivedAt:         now,
+				CostSource:         &unpricedSrc,
+				CostUnpricedReason: &reason,
+			},
+		},
+	})
+	require.NoError(t, err)
+	srv.TokenBudgetEvaluator().EvaluateIngestedEvents(ctx, res.InsertedEvents)
+
+	// Budget read API reports consumed=0, state=ok (NOT exhausted), coverage=partial with unpriced counts.
+	rec := doUserJSONRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/usage/budgets", owner, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp UsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	var costEntry *UsageBudgetEntry
+	for i := range resp.Budgets {
+		if resp.Budgets[i].LimitName == store.LimitLLMCostUSDPerProjectDay {
+			costEntry = &resp.Budgets[i]
+			break
+		}
+	}
+	require.NotNil(t, costEntry)
+	assert.Equal(t, store.LimitUnitUSDMicros, costEntry.Unit)
+	assert.Equal(t, int64(0), costEntry.Consumed)
+	assert.Equal(t, store.UsageBudgetStateOK, costEntry.State, "unpriced usage must never trip a USD hard limit by itself")
+	assert.Equal(t, MeasurementStatusPartial, costEntry.Coverage)
+	assert.Equal(t, int64(1), costEntry.UnpricedEvents)
+	assert.Equal(t, int64(1500), costEntry.UnpricedTokens)
+
+	// Measured harness agent.
+	agent := &store.Agent{
+		ID:            agentID,
+		ProjectID:     proj.ID,
+		OwnerID:       owner.ID,
+		HarnessConfig: "claude",
+	}
+
+	// Default policy (allow): admission succeeds despite unpriced usage.
+	require.NoError(t, srv.checkTokenBudgetAdmission(ctx, agent, proj))
+
+	// With usage.unmeasured_policy = deny: admission refuses with 403 budget_unmeasured.
+	proj.Annotations[projectSettingUsageUnmeasuredPolicy] = UsageUnmeasuredPolicyDeny
+	require.NoError(t, st.UpdateProject(ctx, proj))
+
+	admErr := srv.checkTokenBudgetAdmission(ctx, agent, proj)
+	var budgetErr *TokenBudgetAdmissionError
+	require.ErrorAs(t, admErr, &budgetErr)
+	assert.Equal(t, http.StatusForbidden, budgetErr.HTTPStatus)
+	assert.Equal(t, api.LaunchCodeBudgetUnmeasured, budgetErr.Code)
+	assert.Equal(t, store.LimitUnitUSDMicros, budgetErr.Details["unit"])
+	assert.Equal(t, store.LimitLLMCostUSDPerProjectDay, budgetErr.Details["limit"])
+	assert.Equal(t, int64(1), budgetErr.Details["unpricedEvents"])
+	assert.Equal(t, int64(1500), budgetErr.Details["unpricedTokens"])
+
+	// Switching the USD budget to notify_only means no blocking cap applies -> allowed.
+	notifyOnly := store.TokenActionNotifyOnly
+	binding.TokenAction = &notifyOnly
+	_, err = st.UpdateEntitlementBinding(ctx, binding)
+	require.NoError(t, err)
+	require.NoError(t, srv.checkTokenBudgetAdmission(ctx, agent, proj))
+}
+
+func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setCostBudgetExperimentsForTest(t, srv, true, true, true)
+	now := time.Now().UTC().Truncate(time.Second)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	evTS := monthStart.Add(time.Hour)
+	if !evTS.Before(now) {
+		evTS = now.Add(-time.Minute)
+	}
+	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
+
+	admin := &store.User{
+		ID:          uuid.New().String(),
+		Email:       "grp-cost-admin@example.com",
+		DisplayName: "Group Cost Admin",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+	}
+	require.NoError(t, st.CreateUser(ctx, admin))
+
+	grp := &store.Group{
+		ID:        uuid.New().String(),
+		Name:      "Platform USD Pool",
+		Slug:      "platform-usd-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, st.CreateGroup(ctx, grp))
+	require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID:    grp.ID,
+		MemberType: store.GroupMemberTypeUser,
+		MemberID:   admin.ID,
+		Role:       store.GroupMemberRoleOwner,
+	}))
+
+	proj := &store.Project{
+		ID:      uuid.New().String(),
+		Name:    "grp-cost-proj",
+		Slug:    "grp-cost-proj-" + uuid.NewString()[:8],
+		OwnerID: admin.ID,
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	runID := "run-grp-cost-" + uuid.NewString()
+	_, err := st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		ProjectID:     proj.ID,
+		AgentID:       "agent-grp-cost",
+		BillingUserID: &admin.ID,
+		Harness:       "claude",
+		CreatedAt:     evTS,
+	})
+	require.NoError(t, err)
+
+	// Ingest pre-activation priced + unpriced events.
+	catSrc := string(pricing.CostSourceCatalog)
+	unpricedSrc := string(pricing.CostSourceUnpriced)
+	reason := "model_not_found"
+	nanos := int64(4_000_000_000) // $4.00
+	inTok := int64(1000)
+	_, err = st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: "agent-grp-cost",
+		Events: []*store.UsageEvent{
+			{
+				HubID:         "hub-1",
+				EventID:       "ev-grp-priced",
+				RunID:         runID,
+				ProjectID:     proj.ID,
+				AgentID:       "agent-grp-cost",
+				BillingUserID: &admin.ID,
+				Harness:       "claude",
+				Model:         "claude-sonnet-4-5",
+				ModelSource:   "native",
+				UsageSource:   store.UsageSourceNative,
+				Status:        telemetrycontract.StatusSuccess,
+				Calls:         1,
+				Input:         &inTok,
+				TokenStatus:   telemetrycontract.TokenStatusReported,
+				EventTS:       evTS,
+				ReceivedAt:    evTS,
+				CostSource:    &catSrc,
+				CostUSDNanos:  &nanos,
+			},
+			{
+				HubID:              "hub-1",
+				EventID:            "ev-grp-unpriced",
+				RunID:              runID,
+				ProjectID:          proj.ID,
+				AgentID:            "agent-grp-cost",
+				BillingUserID:      &admin.ID,
+				Harness:            "claude",
+				Model:              "unknown-model",
+				ModelSource:        "native",
+				UsageSource:        store.UsageSourceNative,
+				Status:             telemetrycontract.StatusSuccess,
+				Calls:              1,
+				Input:              &inTok,
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				EventTS:            evTS.Add(time.Second),
+				ReceivedAt:         evTS.Add(time.Second),
+				CostSource:         &unpricedSrc,
+				CostUnpricedReason: &reason,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// Create llm_cost_usd_per_group_month binding via admin API, verifying token_action validation.
+	costDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMCostUSDPerGroupMonth)
+	require.NoError(t, err)
+
+	// Invalid token_action must be rejected (400).
+	badRec := doUserJSONRequest(t, srv, http.MethodPost, "/api/v1/admin/limits/"+costDef.ID+"/entitlements", admin, map[string]any{
+		"subject_type": store.EntitlementSubjectGroup,
+		"subject_id":   grp.ID,
+		"scope_type":   store.QuotaScopeSystem,
+		"value":        10_000_000,
+		"token_action": "bogus_action",
+	}, nil)
+	assert.Equal(t, http.StatusBadRequest, badRec.Code)
+
+	// Valid token_action on llm_cost succeeds (201) and opens charging episode.
+	goodRec := doUserJSONRequest(t, srv, http.MethodPost, "/api/v1/admin/limits/"+costDef.ID+"/entitlements", admin, map[string]any{
+		"subject_type": store.EntitlementSubjectGroup,
+		"subject_id":   grp.ID,
+		"scope_type":   store.QuotaScopeSystem,
+		"value":        10_000_000, // $10.00
+		"token_action": store.TokenActionSuspendAndPause,
+	}, nil)
+	require.Equal(t, http.StatusCreated, goodRec.Code)
+
+	// Execute the opened episode seed pass.
+	ep, err := st.GetOpenUsageGroupChargingEpisode(ctx, grp.ID)
+	require.NoError(t, err)
+	seeder := srv.GroupBudgetSeeder()
+	seeder.nowFn = func() time.Time { return ep.CutoffAt.Add(time.Second) }
+	require.NoError(t, seeder.RunSeed(ctx, GroupBudgetSeedPayload{
+		EpisodeID:   ep.ID,
+		GroupID:     grp.ID,
+		IsFinalPass: true,
+	}))
+
+	// Read group budgets API.
+	getRec := doUserJSONRequest(t, srv, http.MethodGet, "/api/v1/groups/"+grp.ID+"/usage/budgets", admin, nil, nil)
+	require.Equal(t, http.StatusOK, getRec.Code)
+	var grpResp GroupUsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &grpResp))
+	require.Len(t, grpResp.Budgets, 1)
+	b := grpResp.Budgets[0]
+	assert.Equal(t, store.LimitLLMCostUSDPerGroupMonth, b.LimitName)
+	assert.Equal(t, store.LimitUnitUSDMicros, b.Unit)
+	assert.Equal(t, int64(4_000_000), b.Consumed)
+	assert.Equal(t, MeasurementStatusPartial, b.Coverage)
+	assert.Equal(t, int64(1), b.UnpricedEvents)
+	assert.Equal(t, int64(1000), b.UnpricedTokens)
+	require.Len(t, b.Members, 1)
+	require.NotNil(t, b.Members[0].CostUSDMicros)
+	assert.Equal(t, int64(4_000_000), *b.Members[0].CostUSDMicros)
+	assert.Equal(t, int64(1), b.Members[0].CostUnpricedEvents)
+}
+
+func TestUSDBudgets_BudgetChargeNanosChokePoint(t *testing.T) {
+	pos := int64(42_000_000)
+	zero := int64(0)
+	neg := int64(-5)
+
+	assert.Equal(t, int64(42_000_000), budgetChargeNanos(eventCostClassification{
+		Metered:      true,
+		CostSource:   string(pricing.CostSourceCatalog),
+		CostUSDNanos: &pos,
+	}))
+	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
+		Metered:      true,
+		CostSource:   string(pricing.CostSourceUnpriced),
+		CostUSDNanos: &pos,
+	}))
+	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
+		Metered:      false,
+		CostSource:   string(pricing.CostSourceCatalog),
+		CostUSDNanos: &pos,
+	}))
+	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
+		Metered:      true,
+		CostSource:   string(pricing.CostSourceCatalog),
+		CostUSDNanos: &zero,
+	}))
+	assert.Equal(t, int64(0), budgetChargeNanos(eventCostClassification{
+		Metered:      true,
+		CostSource:   string(pricing.CostSourceCatalog),
+		CostUSDNanos: &neg,
+	}))
+}

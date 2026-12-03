@@ -34,6 +34,14 @@ const (
 	FieldCalls = "calls"
 	// FieldEvents holds the string denoting the events field in the database.
 	FieldEvents = "events"
+	// FieldCostUsdNanos holds the string denoting the cost_usd_nanos field in the database.
+	FieldCostUsdNanos = "cost_usd_nanos"
+	// FieldCostUnpricedEvents holds the string denoting the cost_unpriced_events field in the database.
+	FieldCostUnpricedEvents = "cost_unpriced_events"
+	// FieldCostUnpricedTokens holds the string denoting the cost_unpriced_tokens field in the database.
+	FieldCostUnpricedTokens = "cost_unpriced_tokens"
+	// FieldCostMeteredEvents holds the string denoting the cost_metered_events field in the database.
+	FieldCostMeteredEvents = "cost_metered_events"
 	// Table holds the table name of the usagegrouprollupdaily in the database.
 	Table = "usage_group_rollups_daily"
 )
@@ -52,6 +60,10 @@ var Columns = []string{
 	FieldCacheWrite,
 	FieldCalls,
 	FieldEvents,
+	FieldCostUsdNanos,
+	FieldCostUnpricedEvents,
+	FieldCostUnpricedTokens,
+	FieldCostMeteredEvents,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -85,6 +97,14 @@ var (
 	DefaultCalls int64
 	// DefaultEvents holds the default value on creation for the "events" field.
 	DefaultEvents int64
+	// DefaultCostUsdNanos holds the default value on creation for the "cost_usd_nanos" field.
+	DefaultCostUsdNanos int64
+	// DefaultCostUnpricedEvents holds the default value on creation for the "cost_unpriced_events" field.
+	DefaultCostUnpricedEvents int64
+	// DefaultCostUnpricedTokens holds the default value on creation for the "cost_unpriced_tokens" field.
+	DefaultCostUnpricedTokens int64
+	// DefaultCostMeteredEvents holds the default value on creation for the "cost_metered_events" field.
+	DefaultCostMeteredEvents int64
 	// DefaultID holds the default value on creation for the "id" field.
 	DefaultID func() uuid.UUID
 )
@@ -150,4 +170,24 @@ func ByCalls(opts ...sql.OrderTermOption) OrderOption {
 // ByEvents orders the results by the events field.
 func ByEvents(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldEvents, opts...).ToFunc()
+}
+
+// ByCostUsdNanos orders the results by the cost_usd_nanos field.
+func ByCostUsdNanos(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostUsdNanos, opts...).ToFunc()
+}
+
+// ByCostUnpricedEvents orders the results by the cost_unpriced_events field.
+func ByCostUnpricedEvents(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostUnpricedEvents, opts...).ToFunc()
+}
+
+// ByCostUnpricedTokens orders the results by the cost_unpriced_tokens field.
+func ByCostUnpricedTokens(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostUnpricedTokens, opts...).ToFunc()
+}
+
+// ByCostMeteredEvents orders the results by the cost_metered_events field.
+func ByCostMeteredEvents(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostMeteredEvents, opts...).ToFunc()
 }

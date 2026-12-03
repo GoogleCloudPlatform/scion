@@ -39,8 +39,16 @@ type UsageGroupRollupDaily struct {
 	// Calls holds the value of the "calls" field.
 	Calls int64 `json:"calls,omitempty"`
 	// Events holds the value of the "events" field.
-	Events       int64 `json:"events,omitempty"`
-	selectValues sql.SelectValues
+	Events int64 `json:"events,omitempty"`
+	// CostUsdNanos holds the value of the "cost_usd_nanos" field.
+	CostUsdNanos int64 `json:"cost_usd_nanos,omitempty"`
+	// CostUnpricedEvents holds the value of the "cost_unpriced_events" field.
+	CostUnpricedEvents int64 `json:"cost_unpriced_events,omitempty"`
+	// CostUnpricedTokens holds the value of the "cost_unpriced_tokens" field.
+	CostUnpricedTokens int64 `json:"cost_unpriced_tokens,omitempty"`
+	// CostMeteredEvents holds the value of the "cost_metered_events" field.
+	CostMeteredEvents int64 `json:"cost_metered_events,omitempty"`
+	selectValues      sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -48,7 +56,7 @@ func (*UsageGroupRollupDaily) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case usagegrouprollupdaily.FieldTokensSummable, usagegrouprollupdaily.FieldInput, usagegrouprollupdaily.FieldOutput, usagegrouprollupdaily.FieldCacheRead, usagegrouprollupdaily.FieldCacheWrite, usagegrouprollupdaily.FieldCalls, usagegrouprollupdaily.FieldEvents:
+		case usagegrouprollupdaily.FieldTokensSummable, usagegrouprollupdaily.FieldInput, usagegrouprollupdaily.FieldOutput, usagegrouprollupdaily.FieldCacheRead, usagegrouprollupdaily.FieldCacheWrite, usagegrouprollupdaily.FieldCalls, usagegrouprollupdaily.FieldEvents, usagegrouprollupdaily.FieldCostUsdNanos, usagegrouprollupdaily.FieldCostUnpricedEvents, usagegrouprollupdaily.FieldCostUnpricedTokens, usagegrouprollupdaily.FieldCostMeteredEvents:
 			values[i] = new(sql.NullInt64)
 		case usagegrouprollupdaily.FieldGroupID, usagegrouprollupdaily.FieldProjectScopeID, usagegrouprollupdaily.FieldOrigin:
 			values[i] = new(sql.NullString)
@@ -143,6 +151,30 @@ func (_m *UsageGroupRollupDaily) assignValues(columns []string, values []any) er
 			} else if value.Valid {
 				_m.Events = value.Int64
 			}
+		case usagegrouprollupdaily.FieldCostUsdNanos:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_usd_nanos", values[i])
+			} else if value.Valid {
+				_m.CostUsdNanos = value.Int64
+			}
+		case usagegrouprollupdaily.FieldCostUnpricedEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_unpriced_events", values[i])
+			} else if value.Valid {
+				_m.CostUnpricedEvents = value.Int64
+			}
+		case usagegrouprollupdaily.FieldCostUnpricedTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_unpriced_tokens", values[i])
+			} else if value.Valid {
+				_m.CostUnpricedTokens = value.Int64
+			}
+		case usagegrouprollupdaily.FieldCostMeteredEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_metered_events", values[i])
+			} else if value.Valid {
+				_m.CostMeteredEvents = value.Int64
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -211,6 +243,18 @@ func (_m *UsageGroupRollupDaily) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("events=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Events))
+	builder.WriteString(", ")
+	builder.WriteString("cost_usd_nanos=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUsdNanos))
+	builder.WriteString(", ")
+	builder.WriteString("cost_unpriced_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUnpricedEvents))
+	builder.WriteString(", ")
+	builder.WriteString("cost_unpriced_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUnpricedTokens))
+	builder.WriteString(", ")
+	builder.WriteString("cost_metered_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostMeteredEvents))
 	builder.WriteByte(')')
 	return builder.String()
 }

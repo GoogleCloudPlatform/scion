@@ -17,6 +17,7 @@ package entadapter
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"time"
 
@@ -64,17 +65,111 @@ func entUsageBudgetStateToStore(row *ent.UsageBudgetState) *store.UsageBudgetSta
 	}
 }
 
+func saturatingAddWithFlag(a, b int64, saturated *bool) int64 {
+	if b <= 0 {
+		return a
+	}
+	if a >= math.MaxInt64-b {
+		if saturated != nil {
+			*saturated = true
+		}
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func accumulateScopeCounterRow(dst *store.UsageBudgetCounterSum, r *ent.UsageScopeCounterDaily) {
+	if r == nil {
+		return
+	}
+	if r.TokensSummable > 0 {
+		if r.TokensSummable == math.MaxInt64 {
+			dst.Saturated = true
+		}
+		dst.TokensSummable = saturatingAddWithFlag(dst.TokensSummable, r.TokensSummable, &dst.Saturated)
+	}
+	if r.CostUsdNanos > 0 {
+		if r.CostUsdNanos == math.MaxInt64 {
+			dst.Saturated = true
+		}
+		dst.CostUSDNanos = saturatingAddWithFlag(dst.CostUSDNanos, r.CostUsdNanos, &dst.Saturated)
+	}
+	if r.CostUnpricedEvents > 0 {
+		dst.CostUnpricedEvents = saturatingAddWithFlag(dst.CostUnpricedEvents, r.CostUnpricedEvents, &dst.Saturated)
+	}
+	if r.CostUnpricedTokens > 0 {
+		dst.CostUnpricedTokens = saturatingAddWithFlag(dst.CostUnpricedTokens, r.CostUnpricedTokens, &dst.Saturated)
+	}
+	// Detect unmetered events on both post-migration rows (events > cost_metered_events)
+	// and pre-migration rows where events/cost_metered_* default to 0 while
+	// calls or tokens_summable are non-zero (even after newer metered events
+	// merge into the same day bucket).
+	var unmetered int64
+	if r.Events > r.CostMeteredEvents {
+		unmetered = r.Events - r.CostMeteredEvents
+	}
+	if r.Calls > r.CostMeteredCalls {
+		diff := r.Calls - r.CostMeteredCalls
+		if diff > unmetered {
+			unmetered = diff
+		}
+	}
+	if unmetered == 0 && r.TokensSummable > r.CostMeteredTokens {
+		unmetered = 1
+	}
+	if unmetered > 0 {
+		dst.UnmeteredEvents = saturatingAddWithFlag(dst.UnmeteredEvents, unmetered, &dst.Saturated)
+	}
+}
+
+func accumulateGroupRollupRow(dst *store.UsageBudgetCounterSum, r *ent.UsageGroupRollupDaily) {
+	if r == nil {
+		return
+	}
+	if r.TokensSummable > 0 {
+		if r.TokensSummable == math.MaxInt64 {
+			dst.Saturated = true
+		}
+		dst.TokensSummable = saturatingAddWithFlag(dst.TokensSummable, r.TokensSummable, &dst.Saturated)
+	}
+	if r.CostUsdNanos > 0 {
+		if r.CostUsdNanos == math.MaxInt64 {
+			dst.Saturated = true
+		}
+		dst.CostUSDNanos = saturatingAddWithFlag(dst.CostUSDNanos, r.CostUsdNanos, &dst.Saturated)
+	}
+	if r.CostUnpricedEvents > 0 {
+		dst.CostUnpricedEvents = saturatingAddWithFlag(dst.CostUnpricedEvents, r.CostUnpricedEvents, &dst.Saturated)
+	}
+	if r.CostUnpricedTokens > 0 {
+		dst.CostUnpricedTokens = saturatingAddWithFlag(dst.CostUnpricedTokens, r.CostUnpricedTokens, &dst.Saturated)
+	}
+	if r.Events > r.CostMeteredEvents {
+		dst.UnmeteredEvents = saturatingAddWithFlag(dst.UnmeteredEvents, r.Events-r.CostMeteredEvents, &dst.Saturated)
+	}
+}
+
 // SumUsageScopeCounterTokens implements store.UsageBudgetStore.SumUsageScopeCounterTokens.
-// Scans at most 31 daily counter rows for a calendar month window and sums
-// tokens_summable with int64 saturation so SQLite and Postgres behave identically.
 func (s *UsageLedgerStore) SumUsageScopeCounterTokens(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error) {
+	sum, err := s.SumUsageScopeCounterWindow(ctx, scopeKind, counterScopeID, fromDayUTC, toDayUTC)
+	if err != nil {
+		return 0, err
+	}
+	return sum.TokensSummable, nil
+}
+
+// SumUsageScopeCounterWindow implements store.UsageBudgetStore.SumUsageScopeCounterWindow.
+// Scans at most 31 daily counter rows for a calendar month window and sums
+// token and USD cost counters with int64 saturation so SQLite and Postgres
+// behave identically.
+func (s *UsageLedgerStore) SumUsageScopeCounterWindow(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (store.UsageBudgetCounterSum, error) {
 	if scopeKind == "" || counterScopeID == "" {
-		return 0, fmt.Errorf("%w: scope_kind and scope_id are required", store.ErrInvalidInput)
+		return store.UsageBudgetCounterSum{}, fmt.Errorf("%w: scope_kind and scope_id are required", store.ErrInvalidInput)
 	}
 	fromUTC := utcDayStart(fromDayUTC)
 	toUTC := utcDayStart(toDayUTC)
 	if !toUTC.After(fromUTC) {
-		return 0, nil
+		return store.UsageBudgetCounterSum{}, nil
 	}
 
 	rows, err := s.client.UsageScopeCounterDaily.Query().
@@ -86,30 +181,37 @@ func (s *UsageLedgerStore) SumUsageScopeCounterTokens(ctx context.Context, scope
 		).
 		All(ctx)
 	if err != nil {
-		return 0, mapError(err)
+		return store.UsageBudgetCounterSum{}, mapError(err)
 	}
 
-	var total int64
+	var sum store.UsageBudgetCounterSum
 	for _, r := range rows {
-		if r.TokensSummable > 0 {
-			total = saturatingAddInt64(total, r.TokensSummable)
-		}
+		accumulateScopeCounterRow(&sum, r)
 	}
-	return total, nil
+	return sum, nil
 }
 
 // SumUsageGroupRollupTokens implements store.UsageBudgetStore.SumUsageGroupRollupTokens.
-// Scans at most 62 daily rows (31 days x 2 origins: "ingest" and "seed") for a
-// calendar month window and sums tokens_summable with int64 saturation so
-// SQLite and Postgres behave identically.
 func (s *UsageLedgerStore) SumUsageGroupRollupTokens(ctx context.Context, groupID, projectScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error) {
+	sum, err := s.SumUsageGroupRollupWindow(ctx, groupID, projectScopeID, fromDayUTC, toDayUTC)
+	if err != nil {
+		return 0, err
+	}
+	return sum.TokensSummable, nil
+}
+
+// SumUsageGroupRollupWindow implements store.UsageBudgetStore.SumUsageGroupRollupWindow.
+// Scans at most 62 daily rows (31 days x 2 origins: "ingest" and "seed") for a
+// calendar month window and sums token and USD cost counters with int64
+// saturation so SQLite and Postgres behave identically.
+func (s *UsageLedgerStore) SumUsageGroupRollupWindow(ctx context.Context, groupID, projectScopeID string, fromDayUTC, toDayUTC time.Time) (store.UsageBudgetCounterSum, error) {
 	if groupID == "" {
-		return 0, fmt.Errorf("%w: group_id is required", store.ErrInvalidInput)
+		return store.UsageBudgetCounterSum{}, fmt.Errorf("%w: group_id is required", store.ErrInvalidInput)
 	}
 	fromUTC := utcDayStart(fromDayUTC)
 	toUTC := utcDayStart(toDayUTC)
 	if !toUTC.After(fromUTC) {
-		return 0, nil
+		return store.UsageBudgetCounterSum{}, nil
 	}
 
 	rows, err := s.client.UsageGroupRollupDaily.Query().
@@ -121,29 +223,40 @@ func (s *UsageLedgerStore) SumUsageGroupRollupTokens(ctx context.Context, groupI
 		).
 		All(ctx)
 	if err != nil {
-		return 0, mapError(err)
+		return store.UsageBudgetCounterSum{}, mapError(err)
 	}
 
-	var total int64
+	var sum store.UsageBudgetCounterSum
 	for _, r := range rows {
-		if r.TokensSummable > 0 {
-			total = saturatingAddInt64(total, r.TokensSummable)
-		}
+		accumulateGroupRollupRow(&sum, r)
 	}
-	return total, nil
+	return sum, nil
 }
 
 // SumUsageScopeCounterTokensByPrefix implements store.UsageBudgetStore.SumUsageScopeCounterTokensByPrefix.
+func (s *UsageLedgerStore) SumUsageScopeCounterTokensByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]int64, error) {
+	sums, err := s.SumUsageScopeCounterWindowByPrefix(ctx, scopeKind, scopeIDPrefix, fromDayUTC, toDayUTC)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(sums))
+	for k, v := range sums {
+		out[k] = v.TokensSummable
+	}
+	return out, nil
+}
+
+// SumUsageScopeCounterWindowByPrefix implements store.UsageBudgetStore.SumUsageScopeCounterWindowByPrefix.
 // Queries all usage_scope_counters_daily rows matching (scopeKind, scopeIDPrefix%)
 // over [fromDayUTC, toDayUTC) in one query and returns per-scope saturating sums.
-func (s *UsageLedgerStore) SumUsageScopeCounterTokensByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]int64, error) {
+func (s *UsageLedgerStore) SumUsageScopeCounterWindowByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]store.UsageBudgetCounterSum, error) {
 	if scopeKind == "" || scopeIDPrefix == "" {
 		return nil, fmt.Errorf("%w: scope_kind and scope_id prefix are required", store.ErrInvalidInput)
 	}
 	fromUTC := utcDayStart(fromDayUTC)
 	toUTC := utcDayStart(toDayUTC)
 	if !toUTC.After(fromUTC) {
-		return map[string]int64{}, nil
+		return map[string]store.UsageBudgetCounterSum{}, nil
 	}
 
 	rows, err := s.client.UsageScopeCounterDaily.Query().
@@ -158,13 +271,11 @@ func (s *UsageLedgerStore) SumUsageScopeCounterTokensByPrefix(ctx context.Contex
 		return nil, mapError(err)
 	}
 
-	out := make(map[string]int64)
+	out := make(map[string]store.UsageBudgetCounterSum)
 	for _, r := range rows {
-		if r.TokensSummable > 0 {
-			out[r.ScopeID] = saturatingAddInt64(out[r.ScopeID], r.TokensSummable)
-		} else if _, exists := out[r.ScopeID]; !exists {
-			out[r.ScopeID] = 0
-		}
+		sum := out[r.ScopeID]
+		accumulateScopeCounterRow(&sum, r)
+		out[r.ScopeID] = sum
 	}
 	return out, nil
 }

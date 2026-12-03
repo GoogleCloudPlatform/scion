@@ -37,15 +37,19 @@ import (
 const usageGroupEpisodeTTLCoverDelay = 2 * time.Minute
 
 type usageGroupSeedRow struct {
-	dayUTC         time.Time
-	projectScopeID string
-	tokensSummable int64
-	input          int64
-	output         int64
-	cacheRead      int64
-	cacheWrite     int64
-	calls          int64
-	events         int64
+	dayUTC             time.Time
+	projectScopeID     string
+	tokensSummable     int64
+	input              int64
+	output             int64
+	cacheRead          int64
+	cacheWrite         int64
+	calls              int64
+	events             int64
+	costUSDNanos       int64
+	costUnpricedEvents int64
+	costUnpricedTokens int64
+	costMeteredEvents  int64
 }
 
 func groupEpisodeSeedOrigin(episodeID string) string {
@@ -155,6 +159,10 @@ func computeUnchargedGroupEpisodeRollupSeedWithDriver(
 	sumCW := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 ELSE COALESCE(cache_write, 0) END")
 	sumCalls := sqlBigIntSumExpr(dialectName, "COALESCE(calls, 0)")
 	cntEvents := "COUNT(*)"
+	sumCostNanos := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN cost_source IS NOT NULL AND cost_source <> '' AND cost_source <> 'unpriced' AND COALESCE(cost_usd_nanos, 0) > 0 THEN COALESCE(cost_usd_nanos, 0) ELSE 0 END")
+	sumCostUnpricedEv := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source = 'unpriced' AND (COALESCE(calls, 0) <> 0 OR COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) > 0 OR token_status = 'malformed' OR cost_unpriced_reason IN ('cost_overflow', 'unmeasured_tokens', 'negative_calls', 'negative_tokens', 'token_count_overflow', 'inconsistent_cache_write')) THEN 1 ELSE 0 END")
+	sumCostUnpricedTok := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source = 'unpriced' AND NOT anomalous AND (COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)) > 0 THEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) ELSE 0 END")
+	sumCostMeteredEv := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source IS NOT NULL AND cost_source <> '' THEN 1 ELSE 0 END")
 
 	membersJSON, err := json.Marshal(memberUserIDs)
 	if err != nil {
@@ -177,7 +185,11 @@ SELECT
 	%s AS cr_sum,
 	%s AS cw_sum,
 	%s AS calls_sum,
-	%s AS events_cnt
+	%s AS events_cnt,
+	%s AS cost_nanos_sum,
+	%s AS cost_unpriced_ev_sum,
+	%s AS cost_unpriced_tok_sum,
+	%s AS cost_metered_ev_sum
 FROM usage_events
 WHERE event_ts >= ? AND event_ts < ?
   AND received_at <= ?
@@ -186,6 +198,7 @@ WHERE event_ts >= ? AND event_ts < ?
 GROUP BY %s, COALESCE(project_id, '')
 ORDER BY day_str ASC, proj_id ASC`,
 		dayExpr, sumTok, sumIn, sumOut, sumCR, sumCW, sumCalls, cntEvents,
+		sumCostNanos, sumCostUnpricedEv, sumCostUnpricedTok, sumCostMeteredEv,
 		memberClause, notChargedClause, dayExpr,
 	)
 	query = usageRebindSQL(dialectName, query)
@@ -203,7 +216,7 @@ ORDER BY day_str ASC, proj_id ASC`,
 	byKey := make(map[rowKey]*usageGroupSeedRow)
 	projectSet := make(map[string]struct{})
 
-	addAgg := func(dayUTC time.Time, projID string, tok, in, out, cr, cw, calls, evCnt int64) {
+	addAgg := func(dayUTC time.Time, projID string, tok, in, out, cr, cw, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv int64) {
 		k := rowKey{dayUTC: dayUTC, projID: projID}
 		r, ok := byKey[k]
 		if !ok {
@@ -217,12 +230,16 @@ ORDER BY day_str ASC, proj_id ASC`,
 		r.cacheWrite = saturatingAddInt64(r.cacheWrite, cw)
 		r.calls = saturatingAddInt64(r.calls, calls)
 		r.events = saturatingAddInt64(r.events, evCnt)
+		r.costUSDNanos = saturatingAddInt64(r.costUSDNanos, costNanos)
+		r.costUnpricedEvents = saturatingAddInt64(r.costUnpricedEvents, costUnpricedEv)
+		r.costUnpricedTokens = saturatingAddInt64(r.costUnpricedTokens, costUnpricedTok)
+		r.costMeteredEvents = saturatingAddInt64(r.costMeteredEvents, costMeteredEv)
 	}
 
 	for rows.Next() {
 		var dayStr, projID string
-		var tok, in, out, cr, cw, calls, evCnt int64
-		if err := rows.Scan(&dayStr, &projID, &tok, &in, &out, &cr, &cw, &calls, &evCnt); err != nil {
+		var tok, in, out, cr, cw, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv int64
+		if err := rows.Scan(&dayStr, &projID, &tok, &in, &out, &cr, &cw, &calls, &evCnt, &costNanos, &costUnpricedEv, &costUnpricedTok, &costMeteredEv); err != nil {
 			return nil, nil, fmt.Errorf("scan uncharged group episode seed: %w", err)
 		}
 		dayUTC, err := time.Parse("2006-01-02", dayStr)
@@ -232,9 +249,9 @@ ORDER BY day_str ASC, proj_id ASC`,
 		dayUTC = dayUTC.UTC()
 		// Mirror ingest: write BOTH system (project_scope_id="") and project
 		// (project_scope_id=<event project>) rows for every uncharged event.
-		addAgg(dayUTC, "", tok, in, out, cr, cw, calls, evCnt)
+		addAgg(dayUTC, "", tok, in, out, cr, cw, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv)
 		if projID != "" {
-			addAgg(dayUTC, projID, tok, in, out, cr, cw, calls, evCnt)
+			addAgg(dayUTC, projID, tok, in, out, cr, cw, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv)
 			projectSet[projID] = struct{}{}
 		}
 	}
@@ -286,9 +303,9 @@ WHERE group_id = ?
 
 	insSQL := usageRebindSQL(dialectName, `
 INSERT INTO usage_group_rollups_daily
-	(id, day_utc, group_id, project_scope_id, origin, tokens_summable, input, output, cache_read, cache_write, calls, events)
+	(id, day_utc, group_id, project_scope_id, origin, tokens_summable, input, output, cache_read, cache_write, calls, events, cost_usd_nanos, cost_unpriced_events, cost_unpriced_tokens, cost_metered_events)
 VALUES
-	(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	for _, r := range rows {
 		if err := drv.Exec(ctx, insSQL, []any{
 			uuid.New().String(),
@@ -303,6 +320,10 @@ VALUES
 			r.cacheWrite,
 			r.calls,
 			r.events,
+			r.costUSDNanos,
+			r.costUnpricedEvents,
+			r.costUnpricedTokens,
+			r.costMeteredEvents,
 		}, nil); err != nil {
 			return fmt.Errorf("insert episode seed rollup %s (%s): %w", r.dayUTC.UTC().Format("2006-01-02"), r.projectScopeID, err)
 		}
@@ -443,12 +464,9 @@ func (s *UsageLedgerStore) CloseUsageGroupChargingEpisodeIfInactive(
 		return nil, false, fmt.Errorf("acquire group episode lock: %w", err)
 	}
 
-	// Check whether groupID still has ANY active pooled binding (day or month, any scope).
+	// Check whether groupID still has ANY active pooled binding (day or month, any scope, tokens or cost).
 	defs, err := txClient.LimitDefinition.Query().
-		Where(limitdefinition.NameIn(
-			store.LimitLLMTokensPerGroupDay,
-			store.LimitLLMTokensPerGroupMonth,
-		)).
+		Where(limitdefinition.NameIn(store.PooledGroupBudgetLimitNames()...)).
 		All(ctx)
 	if err != nil {
 		return nil, false, mapError(err)
@@ -768,6 +786,10 @@ func (s *UsageLedgerStore) QueryGroupMemberUsageBreakdown(
 
 	sumTok := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 ELSE COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) END")
 	sumCalls := sqlBigIntSumExpr(dialectName, "COALESCE(calls, 0)")
+	sumCostNanos := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN cost_source IS NOT NULL AND cost_source <> '' AND cost_source <> 'unpriced' AND COALESCE(cost_usd_nanos, 0) > 0 THEN COALESCE(cost_usd_nanos, 0) ELSE 0 END")
+	sumCostUnpricedEv := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source = 'unpriced' AND (COALESCE(calls, 0) <> 0 OR COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) > 0 OR token_status = 'malformed' OR cost_unpriced_reason IN ('cost_overflow', 'unmeasured_tokens', 'negative_calls', 'negative_tokens', 'token_count_overflow', 'inconsistent_cache_write')) THEN 1 ELSE 0 END")
+	sumCostUnpricedTok := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source = 'unpriced' AND NOT anomalous AND (COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)) > 0 THEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) ELSE 0 END")
+	sumCostMeteredEv := sqlBigIntSumExpr(dialectName, "CASE WHEN cost_source IS NOT NULL AND cost_source <> '' THEN 1 ELSE 0 END")
 
 	var whereParts []string
 	args := make([]any, 0, 16)
@@ -835,12 +857,16 @@ SELECT
 	COALESCE(billing_user_id, '') AS uid,
 	%s AS tok_sum,
 	%s AS calls_sum,
-	COUNT(*) AS events_cnt
+	COUNT(*) AS events_cnt,
+	%s AS cost_nanos_sum,
+	%s AS cost_unpriced_ev_sum,
+	%s AS cost_unpriced_tok_sum,
+	%s AS cost_metered_ev_sum
 FROM usage_events
 WHERE %s
 GROUP BY COALESCE(billing_user_id, '')
 ORDER BY tok_sum DESC, uid ASC`,
-		sumTok, sumCalls, strings.Join(whereParts, " AND "),
+		sumTok, sumCalls, sumCostNanos, sumCostUnpricedEv, sumCostUnpricedTok, sumCostMeteredEv, strings.Join(whereParts, " AND "),
 	)
 	query = usageRebindSQL(dialectName, query)
 
@@ -853,18 +879,26 @@ ORDER BY tok_sum DESC, uid ASC`,
 	out := make([]store.UsageGroupMemberBreakdown, 0)
 	for rows.Next() {
 		var uid string
-		var tok, calls, evCnt int64
-		if err := rows.Scan(&uid, &tok, &calls, &evCnt); err != nil {
+		var tok, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv int64
+		if err := rows.Scan(&uid, &tok, &calls, &evCnt, &costNanos, &costUnpricedEv, &costUnpricedTok, &costMeteredEv); err != nil {
 			return nil, fmt.Errorf("scan group member usage breakdown: %w", err)
 		}
 		if uid == "" {
 			continue
 		}
+		var unmetered int64
+		if evCnt > costMeteredEv {
+			unmetered = evCnt - costMeteredEv
+		}
 		out = append(out, store.UsageGroupMemberBreakdown{
-			UserID:         uid,
-			TokensSummable: tok,
-			Calls:          calls,
-			Events:         evCnt,
+			UserID:             uid,
+			TokensSummable:     tok,
+			Calls:              calls,
+			Events:             evCnt,
+			CostUSDNanos:       costNanos,
+			CostUnpricedEvents: costUnpricedEv,
+			CostUnpricedTokens: costUnpricedTok,
+			UnmeteredEvents:    unmetered,
 		})
 	}
 	if err := rows.Err(); err != nil {

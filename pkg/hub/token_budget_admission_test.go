@@ -1361,6 +1361,13 @@ func (f *transientBudgetCounterStore) SumUsageScopeCounterTokens(ctx context.Con
 	return f.Store.SumUsageScopeCounterTokens(ctx, scopeKind, scopeID, start, end)
 }
 
+func (f *transientBudgetCounterStore) SumUsageScopeCounterWindow(ctx context.Context, scopeKind, scopeID string, start, end time.Time) (store.UsageBudgetCounterSum, error) {
+	if f.armed.Load() {
+		return store.UsageBudgetCounterSum{}, errors.New("transient budget store blip")
+	}
+	return f.Store.SumUsageScopeCounterWindow(ctx, scopeKind, scopeID, start, end)
+}
+
 func TestTokenBudgetAdmission_ReincarnateWorkerTransientErrorDoesNotStrand(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC)

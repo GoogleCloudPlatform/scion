@@ -157067,31 +157067,39 @@ func (m *UsageGroupBudgetSeedMutation) ResetEdge(name string) error {
 // UsageGroupRollupDailyMutation represents an operation that mutates the UsageGroupRollupDaily nodes in the graph.
 type UsageGroupRollupDailyMutation struct {
 	config
-	op                 Op
-	typ                string
-	id                 *uuid.UUID
-	day_utc            *time.Time
-	group_id           *string
-	project_scope_id   *string
-	origin             *string
-	tokens_summable    *int64
-	addtokens_summable *int64
-	input              *int64
-	addinput           *int64
-	output             *int64
-	addoutput          *int64
-	cache_read         *int64
-	addcache_read      *int64
-	cache_write        *int64
-	addcache_write     *int64
-	calls              *int64
-	addcalls           *int64
-	events             *int64
-	addevents          *int64
-	clearedFields      map[string]struct{}
-	done               bool
-	oldValue           func(context.Context) (*UsageGroupRollupDaily, error)
-	predicates         []predicate.UsageGroupRollupDaily
+	op                      Op
+	typ                     string
+	id                      *uuid.UUID
+	day_utc                 *time.Time
+	group_id                *string
+	project_scope_id        *string
+	origin                  *string
+	tokens_summable         *int64
+	addtokens_summable      *int64
+	input                   *int64
+	addinput                *int64
+	output                  *int64
+	addoutput               *int64
+	cache_read              *int64
+	addcache_read           *int64
+	cache_write             *int64
+	addcache_write          *int64
+	calls                   *int64
+	addcalls                *int64
+	events                  *int64
+	addevents               *int64
+	cost_usd_nanos          *int64
+	addcost_usd_nanos       *int64
+	cost_unpriced_events    *int64
+	addcost_unpriced_events *int64
+	cost_unpriced_tokens    *int64
+	addcost_unpriced_tokens *int64
+	cost_metered_events     *int64
+	addcost_metered_events  *int64
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*UsageGroupRollupDaily, error)
+	predicates              []predicate.UsageGroupRollupDaily
 }
 
 var _ ent.Mutation = (*UsageGroupRollupDailyMutation)(nil)
@@ -157734,6 +157742,230 @@ func (m *UsageGroupRollupDailyMutation) ResetEvents() {
 	m.addevents = nil
 }
 
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (m *UsageGroupRollupDailyMutation) SetCostUsdNanos(i int64) {
+	m.cost_usd_nanos = &i
+	m.addcost_usd_nanos = nil
+}
+
+// CostUsdNanos returns the value of the "cost_usd_nanos" field in the mutation.
+func (m *UsageGroupRollupDailyMutation) CostUsdNanos() (r int64, exists bool) {
+	v := m.cost_usd_nanos
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUsdNanos returns the old "cost_usd_nanos" field's value of the UsageGroupRollupDaily entity.
+// If the UsageGroupRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupRollupDailyMutation) OldCostUsdNanos(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUsdNanos is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUsdNanos requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUsdNanos: %w", err)
+	}
+	return oldValue.CostUsdNanos, nil
+}
+
+// AddCostUsdNanos adds i to the "cost_usd_nanos" field.
+func (m *UsageGroupRollupDailyMutation) AddCostUsdNanos(i int64) {
+	if m.addcost_usd_nanos != nil {
+		*m.addcost_usd_nanos += i
+	} else {
+		m.addcost_usd_nanos = &i
+	}
+}
+
+// AddedCostUsdNanos returns the value that was added to the "cost_usd_nanos" field in this mutation.
+func (m *UsageGroupRollupDailyMutation) AddedCostUsdNanos() (r int64, exists bool) {
+	v := m.addcost_usd_nanos
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUsdNanos resets all changes to the "cost_usd_nanos" field.
+func (m *UsageGroupRollupDailyMutation) ResetCostUsdNanos() {
+	m.cost_usd_nanos = nil
+	m.addcost_usd_nanos = nil
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (m *UsageGroupRollupDailyMutation) SetCostUnpricedEvents(i int64) {
+	m.cost_unpriced_events = &i
+	m.addcost_unpriced_events = nil
+}
+
+// CostUnpricedEvents returns the value of the "cost_unpriced_events" field in the mutation.
+func (m *UsageGroupRollupDailyMutation) CostUnpricedEvents() (r int64, exists bool) {
+	v := m.cost_unpriced_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUnpricedEvents returns the old "cost_unpriced_events" field's value of the UsageGroupRollupDaily entity.
+// If the UsageGroupRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupRollupDailyMutation) OldCostUnpricedEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUnpricedEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUnpricedEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUnpricedEvents: %w", err)
+	}
+	return oldValue.CostUnpricedEvents, nil
+}
+
+// AddCostUnpricedEvents adds i to the "cost_unpriced_events" field.
+func (m *UsageGroupRollupDailyMutation) AddCostUnpricedEvents(i int64) {
+	if m.addcost_unpriced_events != nil {
+		*m.addcost_unpriced_events += i
+	} else {
+		m.addcost_unpriced_events = &i
+	}
+}
+
+// AddedCostUnpricedEvents returns the value that was added to the "cost_unpriced_events" field in this mutation.
+func (m *UsageGroupRollupDailyMutation) AddedCostUnpricedEvents() (r int64, exists bool) {
+	v := m.addcost_unpriced_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUnpricedEvents resets all changes to the "cost_unpriced_events" field.
+func (m *UsageGroupRollupDailyMutation) ResetCostUnpricedEvents() {
+	m.cost_unpriced_events = nil
+	m.addcost_unpriced_events = nil
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (m *UsageGroupRollupDailyMutation) SetCostUnpricedTokens(i int64) {
+	m.cost_unpriced_tokens = &i
+	m.addcost_unpriced_tokens = nil
+}
+
+// CostUnpricedTokens returns the value of the "cost_unpriced_tokens" field in the mutation.
+func (m *UsageGroupRollupDailyMutation) CostUnpricedTokens() (r int64, exists bool) {
+	v := m.cost_unpriced_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUnpricedTokens returns the old "cost_unpriced_tokens" field's value of the UsageGroupRollupDaily entity.
+// If the UsageGroupRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupRollupDailyMutation) OldCostUnpricedTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUnpricedTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUnpricedTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUnpricedTokens: %w", err)
+	}
+	return oldValue.CostUnpricedTokens, nil
+}
+
+// AddCostUnpricedTokens adds i to the "cost_unpriced_tokens" field.
+func (m *UsageGroupRollupDailyMutation) AddCostUnpricedTokens(i int64) {
+	if m.addcost_unpriced_tokens != nil {
+		*m.addcost_unpriced_tokens += i
+	} else {
+		m.addcost_unpriced_tokens = &i
+	}
+}
+
+// AddedCostUnpricedTokens returns the value that was added to the "cost_unpriced_tokens" field in this mutation.
+func (m *UsageGroupRollupDailyMutation) AddedCostUnpricedTokens() (r int64, exists bool) {
+	v := m.addcost_unpriced_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUnpricedTokens resets all changes to the "cost_unpriced_tokens" field.
+func (m *UsageGroupRollupDailyMutation) ResetCostUnpricedTokens() {
+	m.cost_unpriced_tokens = nil
+	m.addcost_unpriced_tokens = nil
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (m *UsageGroupRollupDailyMutation) SetCostMeteredEvents(i int64) {
+	m.cost_metered_events = &i
+	m.addcost_metered_events = nil
+}
+
+// CostMeteredEvents returns the value of the "cost_metered_events" field in the mutation.
+func (m *UsageGroupRollupDailyMutation) CostMeteredEvents() (r int64, exists bool) {
+	v := m.cost_metered_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostMeteredEvents returns the old "cost_metered_events" field's value of the UsageGroupRollupDaily entity.
+// If the UsageGroupRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupRollupDailyMutation) OldCostMeteredEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostMeteredEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostMeteredEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostMeteredEvents: %w", err)
+	}
+	return oldValue.CostMeteredEvents, nil
+}
+
+// AddCostMeteredEvents adds i to the "cost_metered_events" field.
+func (m *UsageGroupRollupDailyMutation) AddCostMeteredEvents(i int64) {
+	if m.addcost_metered_events != nil {
+		*m.addcost_metered_events += i
+	} else {
+		m.addcost_metered_events = &i
+	}
+}
+
+// AddedCostMeteredEvents returns the value that was added to the "cost_metered_events" field in this mutation.
+func (m *UsageGroupRollupDailyMutation) AddedCostMeteredEvents() (r int64, exists bool) {
+	v := m.addcost_metered_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostMeteredEvents resets all changes to the "cost_metered_events" field.
+func (m *UsageGroupRollupDailyMutation) ResetCostMeteredEvents() {
+	m.cost_metered_events = nil
+	m.addcost_metered_events = nil
+}
+
 // Where appends a list predicates to the UsageGroupRollupDailyMutation builder.
 func (m *UsageGroupRollupDailyMutation) Where(ps ...predicate.UsageGroupRollupDaily) {
 	m.predicates = append(m.predicates, ps...)
@@ -157768,7 +158000,7 @@ func (m *UsageGroupRollupDailyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageGroupRollupDailyMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 15)
 	if m.day_utc != nil {
 		fields = append(fields, usagegrouprollupdaily.FieldDayUtc)
 	}
@@ -157802,6 +158034,18 @@ func (m *UsageGroupRollupDailyMutation) Fields() []string {
 	if m.events != nil {
 		fields = append(fields, usagegrouprollupdaily.FieldEvents)
 	}
+	if m.cost_usd_nanos != nil {
+		fields = append(fields, usagegrouprollupdaily.FieldCostUsdNanos)
+	}
+	if m.cost_unpriced_events != nil {
+		fields = append(fields, usagegrouprollupdaily.FieldCostUnpricedEvents)
+	}
+	if m.cost_unpriced_tokens != nil {
+		fields = append(fields, usagegrouprollupdaily.FieldCostUnpricedTokens)
+	}
+	if m.cost_metered_events != nil {
+		fields = append(fields, usagegrouprollupdaily.FieldCostMeteredEvents)
+	}
 	return fields
 }
 
@@ -157832,6 +158076,14 @@ func (m *UsageGroupRollupDailyMutation) Field(name string) (ent.Value, bool) {
 		return m.Calls()
 	case usagegrouprollupdaily.FieldEvents:
 		return m.Events()
+	case usagegrouprollupdaily.FieldCostUsdNanos:
+		return m.CostUsdNanos()
+	case usagegrouprollupdaily.FieldCostUnpricedEvents:
+		return m.CostUnpricedEvents()
+	case usagegrouprollupdaily.FieldCostUnpricedTokens:
+		return m.CostUnpricedTokens()
+	case usagegrouprollupdaily.FieldCostMeteredEvents:
+		return m.CostMeteredEvents()
 	}
 	return nil, false
 }
@@ -157863,6 +158115,14 @@ func (m *UsageGroupRollupDailyMutation) OldField(ctx context.Context, name strin
 		return m.OldCalls(ctx)
 	case usagegrouprollupdaily.FieldEvents:
 		return m.OldEvents(ctx)
+	case usagegrouprollupdaily.FieldCostUsdNanos:
+		return m.OldCostUsdNanos(ctx)
+	case usagegrouprollupdaily.FieldCostUnpricedEvents:
+		return m.OldCostUnpricedEvents(ctx)
+	case usagegrouprollupdaily.FieldCostUnpricedTokens:
+		return m.OldCostUnpricedTokens(ctx)
+	case usagegrouprollupdaily.FieldCostMeteredEvents:
+		return m.OldCostMeteredEvents(ctx)
 	}
 	return nil, fmt.Errorf("unknown UsageGroupRollupDaily field %s", name)
 }
@@ -157949,6 +158209,34 @@ func (m *UsageGroupRollupDailyMutation) SetField(name string, value ent.Value) e
 		}
 		m.SetEvents(v)
 		return nil
+	case usagegrouprollupdaily.FieldCostUsdNanos:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUsdNanos(v)
+		return nil
+	case usagegrouprollupdaily.FieldCostUnpricedEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUnpricedEvents(v)
+		return nil
+	case usagegrouprollupdaily.FieldCostUnpricedTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUnpricedTokens(v)
+		return nil
+	case usagegrouprollupdaily.FieldCostMeteredEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostMeteredEvents(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageGroupRollupDaily field %s", name)
 }
@@ -157978,6 +158266,18 @@ func (m *UsageGroupRollupDailyMutation) AddedFields() []string {
 	if m.addevents != nil {
 		fields = append(fields, usagegrouprollupdaily.FieldEvents)
 	}
+	if m.addcost_usd_nanos != nil {
+		fields = append(fields, usagegrouprollupdaily.FieldCostUsdNanos)
+	}
+	if m.addcost_unpriced_events != nil {
+		fields = append(fields, usagegrouprollupdaily.FieldCostUnpricedEvents)
+	}
+	if m.addcost_unpriced_tokens != nil {
+		fields = append(fields, usagegrouprollupdaily.FieldCostUnpricedTokens)
+	}
+	if m.addcost_metered_events != nil {
+		fields = append(fields, usagegrouprollupdaily.FieldCostMeteredEvents)
+	}
 	return fields
 }
 
@@ -158000,6 +158300,14 @@ func (m *UsageGroupRollupDailyMutation) AddedField(name string) (ent.Value, bool
 		return m.AddedCalls()
 	case usagegrouprollupdaily.FieldEvents:
 		return m.AddedEvents()
+	case usagegrouprollupdaily.FieldCostUsdNanos:
+		return m.AddedCostUsdNanos()
+	case usagegrouprollupdaily.FieldCostUnpricedEvents:
+		return m.AddedCostUnpricedEvents()
+	case usagegrouprollupdaily.FieldCostUnpricedTokens:
+		return m.AddedCostUnpricedTokens()
+	case usagegrouprollupdaily.FieldCostMeteredEvents:
+		return m.AddedCostMeteredEvents()
 	}
 	return nil, false
 }
@@ -158057,6 +158365,34 @@ func (m *UsageGroupRollupDailyMutation) AddField(name string, value ent.Value) e
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddEvents(v)
+		return nil
+	case usagegrouprollupdaily.FieldCostUsdNanos:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUsdNanos(v)
+		return nil
+	case usagegrouprollupdaily.FieldCostUnpricedEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUnpricedEvents(v)
+		return nil
+	case usagegrouprollupdaily.FieldCostUnpricedTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUnpricedTokens(v)
+		return nil
+	case usagegrouprollupdaily.FieldCostMeteredEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostMeteredEvents(v)
 		return nil
 	}
 	return fmt.Errorf("unknown UsageGroupRollupDaily numeric field %s", name)
@@ -158117,6 +158453,18 @@ func (m *UsageGroupRollupDailyMutation) ResetField(name string) error {
 		return nil
 	case usagegrouprollupdaily.FieldEvents:
 		m.ResetEvents()
+		return nil
+	case usagegrouprollupdaily.FieldCostUsdNanos:
+		m.ResetCostUsdNanos()
+		return nil
+	case usagegrouprollupdaily.FieldCostUnpricedEvents:
+		m.ResetCostUnpricedEvents()
+		return nil
+	case usagegrouprollupdaily.FieldCostUnpricedTokens:
+		m.ResetCostUnpricedTokens()
+		return nil
+	case usagegrouprollupdaily.FieldCostMeteredEvents:
+		m.ResetCostMeteredEvents()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageGroupRollupDaily field %s", name)
@@ -164705,22 +165053,36 @@ func (m *UsageRollupHourlyMutation) ResetEdge(name string) error {
 // UsageScopeCounterDailyMutation represents an operation that mutates the UsageScopeCounterDaily nodes in the graph.
 type UsageScopeCounterDailyMutation struct {
 	config
-	op                  Op
-	typ                 string
-	id                  *uuid.UUID
-	scope_kind          *string
-	scope_id            *string
-	day_utc             *time.Time
-	tokens_summable     *int64
-	addtokens_summable  *int64
-	calls               *int64
-	addcalls            *int64
-	unmeasured_calls    *int64
-	addunmeasured_calls *int64
-	clearedFields       map[string]struct{}
-	done                bool
-	oldValue            func(context.Context) (*UsageScopeCounterDaily, error)
-	predicates          []predicate.UsageScopeCounterDaily
+	op                      Op
+	typ                     string
+	id                      *uuid.UUID
+	scope_kind              *string
+	scope_id                *string
+	day_utc                 *time.Time
+	tokens_summable         *int64
+	addtokens_summable      *int64
+	calls                   *int64
+	addcalls                *int64
+	unmeasured_calls        *int64
+	addunmeasured_calls     *int64
+	events                  *int64
+	addevents               *int64
+	cost_usd_nanos          *int64
+	addcost_usd_nanos       *int64
+	cost_unpriced_events    *int64
+	addcost_unpriced_events *int64
+	cost_unpriced_tokens    *int64
+	addcost_unpriced_tokens *int64
+	cost_metered_events     *int64
+	addcost_metered_events  *int64
+	cost_metered_calls      *int64
+	addcost_metered_calls   *int64
+	cost_metered_tokens     *int64
+	addcost_metered_tokens  *int64
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*UsageScopeCounterDaily, error)
+	predicates              []predicate.UsageScopeCounterDaily
 }
 
 var _ ent.Mutation = (*UsageScopeCounterDailyMutation)(nil)
@@ -165103,6 +165465,398 @@ func (m *UsageScopeCounterDailyMutation) ResetUnmeasuredCalls() {
 	m.addunmeasured_calls = nil
 }
 
+// SetEvents sets the "events" field.
+func (m *UsageScopeCounterDailyMutation) SetEvents(i int64) {
+	m.events = &i
+	m.addevents = nil
+}
+
+// Events returns the value of the "events" field in the mutation.
+func (m *UsageScopeCounterDailyMutation) Events() (r int64, exists bool) {
+	v := m.events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEvents returns the old "events" field's value of the UsageScopeCounterDaily entity.
+// If the UsageScopeCounterDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageScopeCounterDailyMutation) OldEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEvents: %w", err)
+	}
+	return oldValue.Events, nil
+}
+
+// AddEvents adds i to the "events" field.
+func (m *UsageScopeCounterDailyMutation) AddEvents(i int64) {
+	if m.addevents != nil {
+		*m.addevents += i
+	} else {
+		m.addevents = &i
+	}
+}
+
+// AddedEvents returns the value that was added to the "events" field in this mutation.
+func (m *UsageScopeCounterDailyMutation) AddedEvents() (r int64, exists bool) {
+	v := m.addevents
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetEvents resets all changes to the "events" field.
+func (m *UsageScopeCounterDailyMutation) ResetEvents() {
+	m.events = nil
+	m.addevents = nil
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (m *UsageScopeCounterDailyMutation) SetCostUsdNanos(i int64) {
+	m.cost_usd_nanos = &i
+	m.addcost_usd_nanos = nil
+}
+
+// CostUsdNanos returns the value of the "cost_usd_nanos" field in the mutation.
+func (m *UsageScopeCounterDailyMutation) CostUsdNanos() (r int64, exists bool) {
+	v := m.cost_usd_nanos
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUsdNanos returns the old "cost_usd_nanos" field's value of the UsageScopeCounterDaily entity.
+// If the UsageScopeCounterDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageScopeCounterDailyMutation) OldCostUsdNanos(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUsdNanos is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUsdNanos requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUsdNanos: %w", err)
+	}
+	return oldValue.CostUsdNanos, nil
+}
+
+// AddCostUsdNanos adds i to the "cost_usd_nanos" field.
+func (m *UsageScopeCounterDailyMutation) AddCostUsdNanos(i int64) {
+	if m.addcost_usd_nanos != nil {
+		*m.addcost_usd_nanos += i
+	} else {
+		m.addcost_usd_nanos = &i
+	}
+}
+
+// AddedCostUsdNanos returns the value that was added to the "cost_usd_nanos" field in this mutation.
+func (m *UsageScopeCounterDailyMutation) AddedCostUsdNanos() (r int64, exists bool) {
+	v := m.addcost_usd_nanos
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUsdNanos resets all changes to the "cost_usd_nanos" field.
+func (m *UsageScopeCounterDailyMutation) ResetCostUsdNanos() {
+	m.cost_usd_nanos = nil
+	m.addcost_usd_nanos = nil
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (m *UsageScopeCounterDailyMutation) SetCostUnpricedEvents(i int64) {
+	m.cost_unpriced_events = &i
+	m.addcost_unpriced_events = nil
+}
+
+// CostUnpricedEvents returns the value of the "cost_unpriced_events" field in the mutation.
+func (m *UsageScopeCounterDailyMutation) CostUnpricedEvents() (r int64, exists bool) {
+	v := m.cost_unpriced_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUnpricedEvents returns the old "cost_unpriced_events" field's value of the UsageScopeCounterDaily entity.
+// If the UsageScopeCounterDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageScopeCounterDailyMutation) OldCostUnpricedEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUnpricedEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUnpricedEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUnpricedEvents: %w", err)
+	}
+	return oldValue.CostUnpricedEvents, nil
+}
+
+// AddCostUnpricedEvents adds i to the "cost_unpriced_events" field.
+func (m *UsageScopeCounterDailyMutation) AddCostUnpricedEvents(i int64) {
+	if m.addcost_unpriced_events != nil {
+		*m.addcost_unpriced_events += i
+	} else {
+		m.addcost_unpriced_events = &i
+	}
+}
+
+// AddedCostUnpricedEvents returns the value that was added to the "cost_unpriced_events" field in this mutation.
+func (m *UsageScopeCounterDailyMutation) AddedCostUnpricedEvents() (r int64, exists bool) {
+	v := m.addcost_unpriced_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUnpricedEvents resets all changes to the "cost_unpriced_events" field.
+func (m *UsageScopeCounterDailyMutation) ResetCostUnpricedEvents() {
+	m.cost_unpriced_events = nil
+	m.addcost_unpriced_events = nil
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (m *UsageScopeCounterDailyMutation) SetCostUnpricedTokens(i int64) {
+	m.cost_unpriced_tokens = &i
+	m.addcost_unpriced_tokens = nil
+}
+
+// CostUnpricedTokens returns the value of the "cost_unpriced_tokens" field in the mutation.
+func (m *UsageScopeCounterDailyMutation) CostUnpricedTokens() (r int64, exists bool) {
+	v := m.cost_unpriced_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUnpricedTokens returns the old "cost_unpriced_tokens" field's value of the UsageScopeCounterDaily entity.
+// If the UsageScopeCounterDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageScopeCounterDailyMutation) OldCostUnpricedTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUnpricedTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUnpricedTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUnpricedTokens: %w", err)
+	}
+	return oldValue.CostUnpricedTokens, nil
+}
+
+// AddCostUnpricedTokens adds i to the "cost_unpriced_tokens" field.
+func (m *UsageScopeCounterDailyMutation) AddCostUnpricedTokens(i int64) {
+	if m.addcost_unpriced_tokens != nil {
+		*m.addcost_unpriced_tokens += i
+	} else {
+		m.addcost_unpriced_tokens = &i
+	}
+}
+
+// AddedCostUnpricedTokens returns the value that was added to the "cost_unpriced_tokens" field in this mutation.
+func (m *UsageScopeCounterDailyMutation) AddedCostUnpricedTokens() (r int64, exists bool) {
+	v := m.addcost_unpriced_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUnpricedTokens resets all changes to the "cost_unpriced_tokens" field.
+func (m *UsageScopeCounterDailyMutation) ResetCostUnpricedTokens() {
+	m.cost_unpriced_tokens = nil
+	m.addcost_unpriced_tokens = nil
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (m *UsageScopeCounterDailyMutation) SetCostMeteredEvents(i int64) {
+	m.cost_metered_events = &i
+	m.addcost_metered_events = nil
+}
+
+// CostMeteredEvents returns the value of the "cost_metered_events" field in the mutation.
+func (m *UsageScopeCounterDailyMutation) CostMeteredEvents() (r int64, exists bool) {
+	v := m.cost_metered_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostMeteredEvents returns the old "cost_metered_events" field's value of the UsageScopeCounterDaily entity.
+// If the UsageScopeCounterDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageScopeCounterDailyMutation) OldCostMeteredEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostMeteredEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostMeteredEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostMeteredEvents: %w", err)
+	}
+	return oldValue.CostMeteredEvents, nil
+}
+
+// AddCostMeteredEvents adds i to the "cost_metered_events" field.
+func (m *UsageScopeCounterDailyMutation) AddCostMeteredEvents(i int64) {
+	if m.addcost_metered_events != nil {
+		*m.addcost_metered_events += i
+	} else {
+		m.addcost_metered_events = &i
+	}
+}
+
+// AddedCostMeteredEvents returns the value that was added to the "cost_metered_events" field in this mutation.
+func (m *UsageScopeCounterDailyMutation) AddedCostMeteredEvents() (r int64, exists bool) {
+	v := m.addcost_metered_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostMeteredEvents resets all changes to the "cost_metered_events" field.
+func (m *UsageScopeCounterDailyMutation) ResetCostMeteredEvents() {
+	m.cost_metered_events = nil
+	m.addcost_metered_events = nil
+}
+
+// SetCostMeteredCalls sets the "cost_metered_calls" field.
+func (m *UsageScopeCounterDailyMutation) SetCostMeteredCalls(i int64) {
+	m.cost_metered_calls = &i
+	m.addcost_metered_calls = nil
+}
+
+// CostMeteredCalls returns the value of the "cost_metered_calls" field in the mutation.
+func (m *UsageScopeCounterDailyMutation) CostMeteredCalls() (r int64, exists bool) {
+	v := m.cost_metered_calls
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostMeteredCalls returns the old "cost_metered_calls" field's value of the UsageScopeCounterDaily entity.
+// If the UsageScopeCounterDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageScopeCounterDailyMutation) OldCostMeteredCalls(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostMeteredCalls is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostMeteredCalls requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostMeteredCalls: %w", err)
+	}
+	return oldValue.CostMeteredCalls, nil
+}
+
+// AddCostMeteredCalls adds i to the "cost_metered_calls" field.
+func (m *UsageScopeCounterDailyMutation) AddCostMeteredCalls(i int64) {
+	if m.addcost_metered_calls != nil {
+		*m.addcost_metered_calls += i
+	} else {
+		m.addcost_metered_calls = &i
+	}
+}
+
+// AddedCostMeteredCalls returns the value that was added to the "cost_metered_calls" field in this mutation.
+func (m *UsageScopeCounterDailyMutation) AddedCostMeteredCalls() (r int64, exists bool) {
+	v := m.addcost_metered_calls
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostMeteredCalls resets all changes to the "cost_metered_calls" field.
+func (m *UsageScopeCounterDailyMutation) ResetCostMeteredCalls() {
+	m.cost_metered_calls = nil
+	m.addcost_metered_calls = nil
+}
+
+// SetCostMeteredTokens sets the "cost_metered_tokens" field.
+func (m *UsageScopeCounterDailyMutation) SetCostMeteredTokens(i int64) {
+	m.cost_metered_tokens = &i
+	m.addcost_metered_tokens = nil
+}
+
+// CostMeteredTokens returns the value of the "cost_metered_tokens" field in the mutation.
+func (m *UsageScopeCounterDailyMutation) CostMeteredTokens() (r int64, exists bool) {
+	v := m.cost_metered_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostMeteredTokens returns the old "cost_metered_tokens" field's value of the UsageScopeCounterDaily entity.
+// If the UsageScopeCounterDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageScopeCounterDailyMutation) OldCostMeteredTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostMeteredTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostMeteredTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostMeteredTokens: %w", err)
+	}
+	return oldValue.CostMeteredTokens, nil
+}
+
+// AddCostMeteredTokens adds i to the "cost_metered_tokens" field.
+func (m *UsageScopeCounterDailyMutation) AddCostMeteredTokens(i int64) {
+	if m.addcost_metered_tokens != nil {
+		*m.addcost_metered_tokens += i
+	} else {
+		m.addcost_metered_tokens = &i
+	}
+}
+
+// AddedCostMeteredTokens returns the value that was added to the "cost_metered_tokens" field in this mutation.
+func (m *UsageScopeCounterDailyMutation) AddedCostMeteredTokens() (r int64, exists bool) {
+	v := m.addcost_metered_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostMeteredTokens resets all changes to the "cost_metered_tokens" field.
+func (m *UsageScopeCounterDailyMutation) ResetCostMeteredTokens() {
+	m.cost_metered_tokens = nil
+	m.addcost_metered_tokens = nil
+}
+
 // Where appends a list predicates to the UsageScopeCounterDailyMutation builder.
 func (m *UsageScopeCounterDailyMutation) Where(ps ...predicate.UsageScopeCounterDaily) {
 	m.predicates = append(m.predicates, ps...)
@@ -165137,7 +165891,7 @@ func (m *UsageScopeCounterDailyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageScopeCounterDailyMutation) Fields() []string {
-	fields := make([]string, 0, 6)
+	fields := make([]string, 0, 13)
 	if m.scope_kind != nil {
 		fields = append(fields, usagescopecounterdaily.FieldScopeKind)
 	}
@@ -165155,6 +165909,27 @@ func (m *UsageScopeCounterDailyMutation) Fields() []string {
 	}
 	if m.unmeasured_calls != nil {
 		fields = append(fields, usagescopecounterdaily.FieldUnmeasuredCalls)
+	}
+	if m.events != nil {
+		fields = append(fields, usagescopecounterdaily.FieldEvents)
+	}
+	if m.cost_usd_nanos != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostUsdNanos)
+	}
+	if m.cost_unpriced_events != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostUnpricedEvents)
+	}
+	if m.cost_unpriced_tokens != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostUnpricedTokens)
+	}
+	if m.cost_metered_events != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostMeteredEvents)
+	}
+	if m.cost_metered_calls != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostMeteredCalls)
+	}
+	if m.cost_metered_tokens != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostMeteredTokens)
 	}
 	return fields
 }
@@ -165176,6 +165951,20 @@ func (m *UsageScopeCounterDailyMutation) Field(name string) (ent.Value, bool) {
 		return m.Calls()
 	case usagescopecounterdaily.FieldUnmeasuredCalls:
 		return m.UnmeasuredCalls()
+	case usagescopecounterdaily.FieldEvents:
+		return m.Events()
+	case usagescopecounterdaily.FieldCostUsdNanos:
+		return m.CostUsdNanos()
+	case usagescopecounterdaily.FieldCostUnpricedEvents:
+		return m.CostUnpricedEvents()
+	case usagescopecounterdaily.FieldCostUnpricedTokens:
+		return m.CostUnpricedTokens()
+	case usagescopecounterdaily.FieldCostMeteredEvents:
+		return m.CostMeteredEvents()
+	case usagescopecounterdaily.FieldCostMeteredCalls:
+		return m.CostMeteredCalls()
+	case usagescopecounterdaily.FieldCostMeteredTokens:
+		return m.CostMeteredTokens()
 	}
 	return nil, false
 }
@@ -165197,6 +165986,20 @@ func (m *UsageScopeCounterDailyMutation) OldField(ctx context.Context, name stri
 		return m.OldCalls(ctx)
 	case usagescopecounterdaily.FieldUnmeasuredCalls:
 		return m.OldUnmeasuredCalls(ctx)
+	case usagescopecounterdaily.FieldEvents:
+		return m.OldEvents(ctx)
+	case usagescopecounterdaily.FieldCostUsdNanos:
+		return m.OldCostUsdNanos(ctx)
+	case usagescopecounterdaily.FieldCostUnpricedEvents:
+		return m.OldCostUnpricedEvents(ctx)
+	case usagescopecounterdaily.FieldCostUnpricedTokens:
+		return m.OldCostUnpricedTokens(ctx)
+	case usagescopecounterdaily.FieldCostMeteredEvents:
+		return m.OldCostMeteredEvents(ctx)
+	case usagescopecounterdaily.FieldCostMeteredCalls:
+		return m.OldCostMeteredCalls(ctx)
+	case usagescopecounterdaily.FieldCostMeteredTokens:
+		return m.OldCostMeteredTokens(ctx)
 	}
 	return nil, fmt.Errorf("unknown UsageScopeCounterDaily field %s", name)
 }
@@ -165248,6 +166051,55 @@ func (m *UsageScopeCounterDailyMutation) SetField(name string, value ent.Value) 
 		}
 		m.SetUnmeasuredCalls(v)
 		return nil
+	case usagescopecounterdaily.FieldEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEvents(v)
+		return nil
+	case usagescopecounterdaily.FieldCostUsdNanos:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUsdNanos(v)
+		return nil
+	case usagescopecounterdaily.FieldCostUnpricedEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUnpricedEvents(v)
+		return nil
+	case usagescopecounterdaily.FieldCostUnpricedTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUnpricedTokens(v)
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostMeteredEvents(v)
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredCalls:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostMeteredCalls(v)
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostMeteredTokens(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageScopeCounterDaily field %s", name)
 }
@@ -165265,6 +166117,27 @@ func (m *UsageScopeCounterDailyMutation) AddedFields() []string {
 	if m.addunmeasured_calls != nil {
 		fields = append(fields, usagescopecounterdaily.FieldUnmeasuredCalls)
 	}
+	if m.addevents != nil {
+		fields = append(fields, usagescopecounterdaily.FieldEvents)
+	}
+	if m.addcost_usd_nanos != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostUsdNanos)
+	}
+	if m.addcost_unpriced_events != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostUnpricedEvents)
+	}
+	if m.addcost_unpriced_tokens != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostUnpricedTokens)
+	}
+	if m.addcost_metered_events != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostMeteredEvents)
+	}
+	if m.addcost_metered_calls != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostMeteredCalls)
+	}
+	if m.addcost_metered_tokens != nil {
+		fields = append(fields, usagescopecounterdaily.FieldCostMeteredTokens)
+	}
 	return fields
 }
 
@@ -165279,6 +166152,20 @@ func (m *UsageScopeCounterDailyMutation) AddedField(name string) (ent.Value, boo
 		return m.AddedCalls()
 	case usagescopecounterdaily.FieldUnmeasuredCalls:
 		return m.AddedUnmeasuredCalls()
+	case usagescopecounterdaily.FieldEvents:
+		return m.AddedEvents()
+	case usagescopecounterdaily.FieldCostUsdNanos:
+		return m.AddedCostUsdNanos()
+	case usagescopecounterdaily.FieldCostUnpricedEvents:
+		return m.AddedCostUnpricedEvents()
+	case usagescopecounterdaily.FieldCostUnpricedTokens:
+		return m.AddedCostUnpricedTokens()
+	case usagescopecounterdaily.FieldCostMeteredEvents:
+		return m.AddedCostMeteredEvents()
+	case usagescopecounterdaily.FieldCostMeteredCalls:
+		return m.AddedCostMeteredCalls()
+	case usagescopecounterdaily.FieldCostMeteredTokens:
+		return m.AddedCostMeteredTokens()
 	}
 	return nil, false
 }
@@ -165308,6 +166195,55 @@ func (m *UsageScopeCounterDailyMutation) AddField(name string, value ent.Value) 
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddUnmeasuredCalls(v)
+		return nil
+	case usagescopecounterdaily.FieldEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEvents(v)
+		return nil
+	case usagescopecounterdaily.FieldCostUsdNanos:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUsdNanos(v)
+		return nil
+	case usagescopecounterdaily.FieldCostUnpricedEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUnpricedEvents(v)
+		return nil
+	case usagescopecounterdaily.FieldCostUnpricedTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUnpricedTokens(v)
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostMeteredEvents(v)
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredCalls:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostMeteredCalls(v)
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostMeteredTokens(v)
 		return nil
 	}
 	return fmt.Errorf("unknown UsageScopeCounterDaily numeric field %s", name)
@@ -165353,6 +166289,27 @@ func (m *UsageScopeCounterDailyMutation) ResetField(name string) error {
 		return nil
 	case usagescopecounterdaily.FieldUnmeasuredCalls:
 		m.ResetUnmeasuredCalls()
+		return nil
+	case usagescopecounterdaily.FieldEvents:
+		m.ResetEvents()
+		return nil
+	case usagescopecounterdaily.FieldCostUsdNanos:
+		m.ResetCostUsdNanos()
+		return nil
+	case usagescopecounterdaily.FieldCostUnpricedEvents:
+		m.ResetCostUnpricedEvents()
+		return nil
+	case usagescopecounterdaily.FieldCostUnpricedTokens:
+		m.ResetCostUnpricedTokens()
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredEvents:
+		m.ResetCostMeteredEvents()
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredCalls:
+		m.ResetCostMeteredCalls()
+		return nil
+	case usagescopecounterdaily.FieldCostMeteredTokens:
+		m.ResetCostMeteredTokens()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageScopeCounterDaily field %s", name)

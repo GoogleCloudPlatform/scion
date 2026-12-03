@@ -157,7 +157,10 @@ func (e *TokenBudgetEvaluator) ScheduleReevaluateAfterEntitlementChange(
 	def *store.LimitDefinition,
 	binding *store.EntitlementBinding,
 ) {
-	if !e.enabled() || def == nil || binding == nil || def.ResourceType != store.LimitResourceTypeLLMTokens {
+	if !e.enabled() || def == nil || binding == nil || !store.IsUsageBudgetResourceType(def.ResourceType) {
+		return
+	}
+	if def.ResourceType == store.LimitResourceTypeLLMCost && !e.pricingEnabled() {
 		return
 	}
 	defCopy := *def
@@ -185,7 +188,10 @@ func (e *TokenBudgetEvaluator) ScheduleReevaluateAfterLimitDefaultChange(
 	ctx context.Context,
 	def *store.LimitDefinition,
 ) {
-	if !e.enabled() || def == nil || def.ResourceType != store.LimitResourceTypeLLMTokens {
+	if !e.enabled() || def == nil || !store.IsUsageBudgetResourceType(def.ResourceType) {
+		return
+	}
+	if def.ResourceType == store.LimitResourceTypeLLMCost && !e.pricingEnabled() {
 		return
 	}
 	defCopy := *def
@@ -254,20 +260,18 @@ func clearUnmetThresholdBits(notified, consumed, capVal int64) int64 {
 }
 
 // budgetWindowForLimit returns the current open UTC window [start, end) at now
-// for a raw-token LimitDefinition name, or ok=false if the limit name is not a
-// recognized day/month raw-token limit.
+// for a usage budget LimitDefinition name from the canonical spec table, or
+// ok=false if the limit name is not in the table.
 func budgetWindowForLimit(limitName string, now time.Time) (start, end time.Time, ok bool) {
-	switch limitName {
-	case store.LimitLLMTokensPerProjectDay,
-		store.LimitLLMTokensPerUserDay,
-		store.LimitLLMTokensPerUserProjectDay,
-		store.LimitLLMTokensPerGroupDay:
+	spec, found := store.UsageBudgetLimitSpecByName(limitName)
+	if !found {
+		return time.Time{}, time.Time{}, false
+	}
+	switch spec.WindowKind {
+	case store.UsageBudgetWindowDay:
 		s, e := utcDayWindow(now)
 		return s, e, true
-	case store.LimitLLMTokensPerProjectMonth,
-		store.LimitLLMTokensPerUserMonth,
-		store.LimitLLMTokensPerUserProjectMonth,
-		store.LimitLLMTokensPerGroupMonth:
+	case store.UsageBudgetWindowMonth:
 		s, e := utcMonthWindow(now)
 		return s, e, true
 	default:
@@ -281,8 +285,15 @@ func budgetEvalSpecFromRow(def *store.LimitDefinition, row *store.UsageBudgetSta
 	if def == nil || row == nil {
 		return budgetEvalSpec{}, false
 	}
+	limitSpec, ok := store.UsageBudgetLimitSpecByName(def.Name)
+	if !ok {
+		return budgetEvalSpec{}, false
+	}
 	spec := budgetEvalSpec{
 		limitName:      def.Name,
+		resourceType:   limitSpec.ResourceType,
+		unit:           limitSpec.Unit,
+		counterColumn:  limitSpec.CounterColumn,
 		scopeKind:      row.ScopeKind,
 		scopeID:        row.ScopeID,
 		projectScopeID: row.ProjectScopeID,
@@ -324,9 +335,11 @@ type OverrideBudgetResult struct {
 	Before    *store.UsageBudgetState
 	After     *store.UsageBudgetState
 	LimitName string
+	Unit      string
 	Consumed  int64
 	Cap       int64
 	Action    string
+	Sum       store.UsageBudgetCounterSum
 }
 
 // OverrideBudgetState sets or clears override_until on an open usage_budget_state
@@ -401,19 +414,20 @@ func (e *TokenBudgetEvaluator) OverrideBudgetState(
 		return nil, fmt.Errorf("resolve effective token limit: %w", err)
 	}
 
-	var consumed int64
+	var sum store.UsageBudgetCounterSum
 	if spec.scopeKind == store.UsageScopeKindGroup {
-		consumed, err = e.store.SumUsageGroupRollupTokens(
+		sum, err = e.store.SumUsageGroupRollupWindow(
 			ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
 		)
 	} else {
-		consumed, err = e.store.SumUsageScopeCounterTokens(
+		sum, err = e.store.SumUsageScopeCounterWindow(
 			ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
 		)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("sum scope counter tokens: %w", err)
+		return nil, fmt.Errorf("sum scope counter window: %w", err)
 	}
+	consumed := budgetConsumedFromSum(spec.counterColumn, sum)
 
 	var nextState string
 	if nextOverride != nil {
@@ -451,6 +465,7 @@ func (e *TokenBudgetEvaluator) OverrideBudgetState(
 			StateID:        swapped.ID,
 			LimitName:      def.Name,
 			LimitDefID:     def.ID,
+			Unit:           spec.unit,
 			ScopeKind:      swapped.ScopeKind,
 			ScopeID:        swapped.ScopeID,
 			ProjectScopeID: swapped.ProjectScopeID,
@@ -470,9 +485,11 @@ func (e *TokenBudgetEvaluator) OverrideBudgetState(
 		Before:    &beforeCopy,
 		After:     swapped,
 		LimitName: def.Name,
+		Unit:      spec.unit,
 		Consumed:  consumed,
 		Cap:       capVal,
 		Action:    action,
+		Sum:       sum,
 	}, nil
 }
 
@@ -487,12 +504,19 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 	def *store.LimitDefinition,
 	binding *store.EntitlementBinding,
 ) {
-	if !e.enabled() || def == nil || binding == nil || def.ResourceType != store.LimitResourceTypeLLMTokens {
+	if !e.enabled() || def == nil || binding == nil || !store.IsUsageBudgetResourceType(def.ResourceType) {
+		return
+	}
+	if def.ResourceType == store.LimitResourceTypeLLMCost && !e.pricingEnabled() {
 		return
 	}
 	reevalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.getReevalTimeout())
 	defer cancel()
 
+	limitSpec, ok := store.UsageBudgetLimitSpecByName(def.Name)
+	if !ok {
+		return
+	}
 	now := e.now()
 	winStart, winEnd, ok := budgetWindowForLimit(def.Name, now)
 	if !ok {
@@ -506,9 +530,12 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 	case binding.SubjectType == store.EntitlementSubjectSystemDefault &&
 		binding.ScopeType == store.QuotaScopeProject &&
 		binding.ScopeID != "" &&
-		(def.Name == store.LimitLLMTokensPerProjectDay || def.Name == store.LimitLLMTokensPerProjectMonth):
+		limitSpec.ScopeKind == store.UsageScopeKindProject:
 		spec := budgetEvalSpec{
 			limitName:      def.Name,
+			resourceType:   limitSpec.ResourceType,
+			unit:           limitSpec.Unit,
+			counterColumn:  limitSpec.CounterColumn,
 			scopeKind:      store.UsageScopeKindProject,
 			scopeID:        binding.ScopeID,
 			counterScopeID: binding.ScopeID,
@@ -525,9 +552,12 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 
 	case binding.SubjectType == store.EntitlementSubjectUser &&
 		binding.SubjectID != "" &&
-		(def.Name == store.LimitLLMTokensPerUserDay || def.Name == store.LimitLLMTokensPerUserMonth):
+		limitSpec.ScopeKind == store.UsageScopeKindUser:
 		spec := budgetEvalSpec{
 			limitName:      def.Name,
+			resourceType:   limitSpec.ResourceType,
+			unit:           limitSpec.Unit,
+			counterColumn:  limitSpec.CounterColumn,
 			scopeKind:      store.UsageScopeKindUser,
 			scopeID:        binding.SubjectID,
 			counterScopeID: binding.SubjectID,
@@ -547,9 +577,12 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 		binding.SubjectID != "" &&
 		binding.ScopeType == store.QuotaScopeProject &&
 		binding.ScopeID != "" &&
-		(def.Name == store.LimitLLMTokensPerUserProjectDay || def.Name == store.LimitLLMTokensPerUserProjectMonth):
+		limitSpec.ScopeKind == store.UsageScopeKindUserProject:
 		spec := budgetEvalSpec{
 			limitName:      def.Name,
+			resourceType:   limitSpec.ResourceType,
+			unit:           limitSpec.Unit,
+			counterColumn:  limitSpec.CounterColumn,
 			scopeKind:      store.UsageScopeKindUserProject,
 			scopeID:        binding.SubjectID,
 			projectScopeID: binding.ScopeID,
@@ -568,7 +601,7 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 
 	case binding.SubjectType == store.EntitlementSubjectGroup &&
 		binding.SubjectID != "" &&
-		(def.Name == store.LimitLLMTokensPerGroupDay || def.Name == store.LimitLLMTokensPerGroupMonth):
+		limitSpec.PooledGroup:
 		projectScopeID := ""
 		bindingScope := store.QuotaScopeSystem
 		bindingScopeID := ""
@@ -579,6 +612,9 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 		}
 		spec := budgetEvalSpec{
 			limitName:      def.Name,
+			resourceType:   limitSpec.ResourceType,
+			unit:           limitSpec.Unit,
+			counterColumn:  limitSpec.CounterColumn,
 			scopeKind:      store.UsageScopeKindGroup,
 			scopeID:        binding.SubjectID,
 			projectScopeID: projectScopeID,
@@ -610,7 +646,10 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 // bounded timeout and keyset-paginates over every open row for the limit.
 // Scopes with no state row yet are evaluated on their next ingest or admission.
 func (e *TokenBudgetEvaluator) ReevaluateAfterLimitDefaultChange(ctx context.Context, def *store.LimitDefinition) {
-	if !e.enabled() || def == nil || def.ResourceType != store.LimitResourceTypeLLMTokens {
+	if !e.enabled() || def == nil || !store.IsUsageBudgetResourceType(def.ResourceType) {
+		return
+	}
+	if def.ResourceType == store.LimitResourceTypeLLMCost && !e.pricingEnabled() {
 		return
 	}
 	reevalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.getReevalTimeout())
@@ -751,19 +790,20 @@ func (e *TokenBudgetEvaluator) reevaluateSpec(
 			return fmt.Errorf("resolve effective token limit %q: %w", spec.limitName, err)
 		}
 
-		var consumed int64
+		var sum store.UsageBudgetCounterSum
 		if spec.scopeKind == store.UsageScopeKindGroup {
-			consumed, err = e.store.SumUsageGroupRollupTokens(
+			sum, err = e.store.SumUsageGroupRollupWindow(
 				ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
 			)
 		} else {
-			consumed, err = e.store.SumUsageScopeCounterTokens(
+			sum, err = e.store.SumUsageScopeCounterWindow(
 				ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
 			)
 		}
 		if err != nil {
-			return fmt.Errorf("sum scope counter tokens: %w", err)
+			return fmt.Errorf("sum scope counter window: %w", err)
 		}
+		consumed := budgetConsumedFromSum(spec.counterColumn, sum)
 
 		if existing == nil {
 			// No row exists yet. Only create one if a finite cap applies and
@@ -796,6 +836,7 @@ func (e *TokenBudgetEvaluator) reevaluateSpec(
 					StateID:        created.ID,
 					LimitName:      spec.limitName,
 					LimitDefID:     def.ID,
+					Unit:           spec.unit,
 					ScopeKind:      spec.scopeKind,
 					ScopeID:        spec.scopeID,
 					ProjectScopeID: spec.projectScopeID,
@@ -859,6 +900,7 @@ func (e *TokenBudgetEvaluator) reevaluateSpec(
 				StateID:        swapped.ID,
 				LimitName:      spec.limitName,
 				LimitDefID:     def.ID,
+				Unit:           spec.unit,
 				ScopeKind:      spec.scopeKind,
 				ScopeID:        spec.scopeID,
 				ProjectScopeID: spec.projectScopeID,
