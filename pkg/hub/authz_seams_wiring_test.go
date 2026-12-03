@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
@@ -129,9 +130,8 @@ func TestAuthzSeams_PartialSeamsRejected(t *testing.T) {
 // is refused at construction, and a hand-built one (impossible through the
 // constructor) grants nothing instead of returning the bindings unclamped.
 func TestAuthzSeams_TestFixtureClampRequiresCallers(t *testing.T) {
-	type stubStore struct{ store.Store }
 	assert.Panics(t, func() {
-		wrapAuthzStoreWithTestFixtureClampWired(stubStore{}, TestAdminTierHooks{}, nil, nil)
+		wrapAuthzStoreWithTestFixtureClampWired(&hubstorefakes.HookStore{}, TestAdminTierHooks{}, nil, nil)
 	})
 	assert.Nil(t, wrapAuthzStoreWithTestFixtureClampWired(nil, TestAdminTierHooks{}, nil, nil), "a nil store is returned unchanged")
 
