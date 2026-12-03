@@ -72,8 +72,8 @@ function makeFetchRouter(opts?: {
   onCatalog?: (url: string) => Response;
   onQuote?: (init?: RequestInit) => Response;
 }) {
-  let overrides = [...(opts?.overrides ?? [SAMPLE_OVERRIDE])];
-  let aliases = [...(opts?.aliases ?? [SAMPLE_ALIAS])];
+  let overrides = opts?.overrides ?? [SAMPLE_OVERRIDE];
+  let aliases = opts?.aliases ?? [SAMPLE_ALIAS];
   let configError = opts?.configError ?? '';
 
   return vi.fn((input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -275,13 +275,21 @@ describe('scion-page-admin-pricing', () => {
     });
   });
 
-  it('sends If-Match strong ETag on override edit and handles 412 CAS conflict', async () => {
+  it('sends If-Match strong ETag on override edit, handles 412 CAS conflict, and reloads server state', async () => {
     setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
     let capturedIfMatch: string | null = null;
+    const overridesList = [SAMPLE_OVERRIDE];
     const fetchMock = makeFetchRouter({
+      overrides: overridesList,
       onPutOverride: (init) => {
         const hdrs = init?.headers as Record<string, string> | undefined;
         capturedIfMatch = hdrs?.['If-Match'] ?? null;
+        overridesList[0] = {
+          ...SAMPLE_OVERRIDE,
+          input_per_1m: '2.99',
+          notes: 'Updated concurrently by another admin',
+          updated_at: '2026-12-03T18:00:00.000000Z',
+        };
         return jsonResponse({ error: { code: 'revision_conflict', message: 'stale ETag' } }, 412);
       },
     });
@@ -307,13 +315,80 @@ describe('scion-page-admin-pricing', () => {
         '[data-testid="pricing-override-conflict-alert"]'
       );
       expect(conflictAlert?.textContent).toContain('412 Precondition Failed');
+      const row = el.shadowRoot!.querySelector('[data-testid="pricing-override-row"]');
+      expect(row?.textContent).toContain('$2.99');
+      expect(row?.textContent).toContain('Updated concurrently by another admin');
     });
 
+    const overrideListGets = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        url === '/api/v1/admin/pricing/overrides' &&
+        ((init as RequestInit | undefined)?.method ?? 'GET').toUpperCase() === 'GET'
+    );
+    expect(overrideListGets.length).toBeGreaterThanOrEqual(2);
     expect(capturedIfMatch).toBe(`"${SAMPLE_OVERRIDE.updated_at}"`);
     const saveBtn = el.shadowRoot!.querySelector(
       '[data-testid="pricing-override-save-btn"]'
     ) as HTMLElement;
     expect(saveBtn.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('handles 412 CAS conflict on override delete: shows alert, disables confirm, and reloads list', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    let capturedIfMatch: string | null = null;
+    const overridesList = [SAMPLE_OVERRIDE];
+    const fetchMock = makeFetchRouter({
+      overrides: overridesList,
+      onDeleteOverride: (init) => {
+        const hdrs = init?.headers as Record<string, string> | undefined;
+        capturedIfMatch = hdrs?.['If-Match'] ?? null;
+        overridesList[0] = {
+          ...SAMPLE_OVERRIDE,
+          notes: 'Server-refreshed override after delete 412',
+          updated_at: '2026-12-03T18:10:00.000000Z',
+        };
+        return jsonResponse({ error: { code: 'revision_conflict' } }, 412);
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-delete-override-btn"]')
+      ).not.toBeNull();
+    });
+
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-delete-override-btn"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="pricing-confirm-delete-override-btn"]'
+      ) as HTMLElement
+    ).click();
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-delete-override-error"]')?.textContent
+      ).toContain('412 Precondition Failed');
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-override-row"]')?.textContent
+      ).toContain('Server-refreshed override after delete 412');
+    });
+
+    const overrideListGets = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        url === '/api/v1/admin/pricing/overrides' &&
+        ((init as RequestInit | undefined)?.method ?? 'GET').toUpperCase() === 'GET'
+    );
+    expect(overrideListGets.length).toBeGreaterThanOrEqual(2);
+    expect(capturedIfMatch).toBe(`"${SAMPLE_OVERRIDE.updated_at}"`);
+    const confirmBtn = el.shadowRoot!.querySelector(
+      '[data-testid="pricing-confirm-delete-override-btn"]'
+    ) as HTMLElement;
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
   });
 
   it('shows invalid-config banner when config_error is present and allows deletes to repair', async () => {
@@ -360,13 +435,21 @@ describe('scion-page-admin-pricing', () => {
     });
   });
 
-  it('sends If-Match on alias edit and handles 412 CAS conflict', async () => {
+  it('sends If-Match on alias edit, handles 412 CAS conflict, and reloads server state', async () => {
     setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
     let capturedIfMatch: string | null = null;
+    const aliasesList = [SAMPLE_ALIAS];
     const fetchMock = makeFetchRouter({
+      aliases: aliasesList,
       onPutAlias: (init) => {
         const hdrs = init?.headers as Record<string, string> | undefined;
         capturedIfMatch = hdrs?.['If-Match'] ?? null;
+        aliasesList[0] = {
+          ...SAMPLE_ALIAS,
+          model_key: 'claude-opus-4-6',
+          notes: 'Updated alias on server',
+          updated_at: '2026-12-03T18:20:00.000000Z',
+        };
         return jsonResponse({ error: { code: 'revision_conflict' } }, 412);
       },
     });
@@ -385,8 +468,80 @@ describe('scion-page-admin-pricing', () => {
       expect(
         el.shadowRoot!.querySelector('[data-testid="pricing-alias-conflict-alert"]')?.textContent
       ).toContain('412 Precondition Failed');
+      const row = el.shadowRoot!.querySelector('[data-testid="pricing-alias-row"]');
+      expect(row?.textContent).toContain('claude-opus-4-6');
+      expect(row?.textContent).toContain('Updated alias on server');
     });
+
+    const aliasListGets = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        url === '/api/v1/admin/pricing/aliases' &&
+        ((init as RequestInit | undefined)?.method ?? 'GET').toUpperCase() === 'GET'
+    );
+    expect(aliasListGets.length).toBeGreaterThanOrEqual(2);
     expect(capturedIfMatch).toBe(`"${SAMPLE_ALIAS.updated_at}"`);
+    const saveBtn = el.shadowRoot!.querySelector(
+      '[data-testid="pricing-alias-save-btn"]'
+    ) as HTMLElement;
+    expect(saveBtn.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('handles 412 CAS conflict on alias delete: shows alert, disables confirm, and reloads list', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    let capturedIfMatch: string | null = null;
+    const aliasesList = [SAMPLE_ALIAS];
+    const fetchMock = makeFetchRouter({
+      aliases: aliasesList,
+      onDeleteAlias: (init) => {
+        const hdrs = init?.headers as Record<string, string> | undefined;
+        capturedIfMatch = hdrs?.['If-Match'] ?? null;
+        aliasesList[0] = {
+          ...SAMPLE_ALIAS,
+          notes: 'Server-refreshed alias after delete 412',
+          updated_at: '2026-12-03T18:30:00.000000Z',
+        };
+        return jsonResponse({ error: { code: 'revision_conflict' } }, 412);
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-delete-alias-btn"]')
+      ).not.toBeNull();
+    });
+
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-delete-alias-btn"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="pricing-confirm-delete-alias-btn"]'
+      ) as HTMLElement
+    ).click();
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-delete-alias-error"]')?.textContent
+      ).toContain('412 Precondition Failed');
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-alias-row"]')?.textContent
+      ).toContain('Server-refreshed alias after delete 412');
+    });
+
+    const aliasListGets = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        url === '/api/v1/admin/pricing/aliases' &&
+        ((init as RequestInit | undefined)?.method ?? 'GET').toUpperCase() === 'GET'
+    );
+    expect(aliasListGets.length).toBeGreaterThanOrEqual(2);
+    expect(capturedIfMatch).toBe(`"${SAMPLE_ALIAS.updated_at}"`);
+    const confirmBtn = el.shadowRoot!.querySelector(
+      '[data-testid="pricing-confirm-delete-alias-btn"]'
+    ) as HTMLElement;
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
   });
 
   it('runs catalog lookup and quote preview panels with request-body assertions', async () => {
