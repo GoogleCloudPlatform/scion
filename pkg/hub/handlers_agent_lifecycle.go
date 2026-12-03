@@ -1244,6 +1244,9 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 			// stop dispatch: extend this request's
 			// write deadline to cover them (ptone/scion#4178).
 			extendWriteDeadline(ctx, w, s.config.WriteTimeout, stopWriteBudget())
+			// Claim phase=stopping and publish once before broker teardown
+			// (ptone/scion#2880); roll back on a failed dispatch if still stopping.
+			priorPhase, claimedStopping := s.claimStopStopping(ctx, agent, stopRunID)
 			// Warn (never block) when an ephemeral workspace holds work
 			// the stop is about to discard (ptone/scion#3819).
 			s.checkEphemeralWorkspaceBeforeStop(ctx, dispatcher, agent, true)
@@ -1254,6 +1257,9 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 			})
 			s.logStopRunMismatch(agent, "stop", dispatchErr)
 			if dispatchErr != nil {
+				if claimedStopping {
+					s.rollbackStopStopping(ctx, agent.ID, priorPhase, stopRunID)
+				}
 				s.clearWorkspaceAtStop(ctx, agent)
 			}
 		}
@@ -2280,6 +2286,9 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 				// Each agent collects its own warnings, reported on its
 				// result as a single stop reports them on its response.
 				opCtx, agentWarns := withDispatchWarnings(opCtx)
+				// Claim phase=stopping and publish once before broker teardown
+				// (ptone/scion#2880); roll back on a failed dispatch if still stopping.
+				priorPhase, claimedStopping := s.claimStopStopping(opCtx, agent, stopRunID)
 				// As for a single stop: warn about, and record, work in an
 				// ephemeral workspace that the stop discards
 				// (ptone/scion#3819, ptone/scion#4246). The check runs
@@ -2287,6 +2296,9 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 				s.checkEphemeralWorkspaceBeforeStop(opCtx, dispatcher, agent, true)
 				dispatchErr = dispatcher.DispatchAgentStop(opCtx, agent)
 				if dispatchErr != nil {
+					if claimedStopping {
+						s.rollbackStopStopping(ctx, agent.ID, priorPhase, stopRunID)
+					}
 					// The agent may still be running: what the check
 					// found is not the state of a stopped workspace.
 					s.clearWorkspaceAtStop(ctx, agent)

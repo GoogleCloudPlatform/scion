@@ -109,6 +109,10 @@ type reincarnationStepUpdate struct {
 	// write (ptone/scion#10731). A failed fence returns errReincarnationFenceLost
 	// without retrying or writing the agent row.
 	fence *reincarnationStepFence
+	// yieldOnDelete aborts the write inside WithTx with
+	// errReincarnationYieldedToDelete when the row is gone/soft-deleted or
+	// deleteBlocksStart holds (ptone/scion#2881).
+	yieldOnDelete bool
 }
 
 // errReincarnationFenceLost is returned by updateReincarnationStep when its
@@ -116,6 +120,11 @@ type reincarnationStepUpdate struct {
 // completing worker, or a newly claimed reincarnation) has already taken over
 // or resolved the agent's reincarnation state.
 var errReincarnationFenceLost = errors.New("reincarnation ownership fence lost")
+
+// errReincarnationYieldedToDelete is returned by updateReincarnationStep when
+// yieldOnDelete is set and an active delete (deleteBlocksStart) or deletion
+// owns the agent row (ptone/scion#2881).
+var errReincarnationYieldedToDelete = errors.New("reincarnation yielded to active delete")
 
 // reincarnationStepFence guards an agent-row write in updateReincarnationStep
 // against stale workers and stale orphan sweeps (ptone/scion#10731).
@@ -375,7 +384,7 @@ func (s *Server) updateReincarnationStep(ctx context.Context, agentID string, up
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		var agent *store.Agent
 		var err error
-		if upd.txWork == nil && upd.fence == nil {
+		if upd.txWork == nil && upd.fence == nil && !upd.yieldOnDelete {
 			agent, err = writeReincarnationStep(ctx, s.store, agentID, upd)
 		} else {
 			err = s.store.WithTx(ctx, func(tx store.Store) error {
@@ -415,6 +424,18 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 	if upd.fence != nil {
 		if err := upd.fence.check(ctx, st, agent); err != nil {
 			return nil, err
+		}
+	}
+	if upd.yieldOnDelete {
+		if !agent.DeletedAt.IsZero() || agent.DeletionHoldsRow(time.Now()) {
+			return nil, errReincarnationYieldedToDelete
+		}
+		hasDeleteDispatch, derr := st.HasOutstandingBrokerDispatch(ctx, agentID, brokerDispatchOpDelete)
+		if derr != nil {
+			return nil, derr
+		}
+		if hasDeleteDispatch {
+			return nil, errReincarnationYieldedToDelete
 		}
 	}
 	agent.ReincarnationState = upd.reincarnationState
@@ -489,6 +510,49 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 		return nil, err
 	}
 	return agent, nil
+}
+
+// reincarnationYieldsToDelete re-reads the agent row and reports whether an
+// active delete now owns it (deleteBlocksStart, or the row is already
+// soft-deleted / gone). When true, the reincarnation worker aborts cleanly
+// without writing further to the agent or reincarnation record (ptone/scion#2881).
+func (s *Server) reincarnationYieldsToDelete(ctx context.Context, agentID, reincarnationID, step string) bool {
+	row, err := s.store.GetAgent(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.agentLifecycleLog.Info("reincarnation worker: agent deleted before step, yielding",
+				"agent_id", agentID, "reincarnation_id", reincarnationID, "step", step)
+			return true
+		}
+		return false
+	}
+	if !row.DeletedAt.IsZero() {
+		s.agentLifecycleLog.Info("reincarnation worker: agent soft-deleted before step, yielding",
+			"agent_id", agentID, "reincarnation_id", reincarnationID, "step", step)
+		return true
+	}
+	blocked, err := s.deleteBlocksStart(ctx, row)
+	if err != nil {
+		s.agentLifecycleLog.Warn("reincarnation worker: failed to check delete state before step",
+			"agent_id", agentID, "reincarnation_id", reincarnationID, "step", step, "error", err)
+		return false
+	}
+	if blocked {
+		s.agentLifecycleLog.Info("reincarnation worker: delete active before step, yielding",
+			"agent_id", agentID, "reincarnation_id", reincarnationID, "step", step)
+		return true
+	}
+	return false
+}
+
+// publishReincarnationStepStatus publishes a fresh status event for a
+// reincarnation step without mutating the caller's agent snapshot (ptone/scion#2881).
+func (s *Server) publishReincarnationStepStatus(ctx context.Context, agent *store.Agent) {
+	if s.events == nil || agent == nil {
+		return
+	}
+	pub := *agent
+	s.publishAgentStatusFresh(ctx, &pub)
 }
 
 // copyBrokerEcho copies the fields a broker answer writes onto the
@@ -895,6 +959,9 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		s.failAfterReprovision(ctx, dispatcher, agentID, reincarnationID, fromState, errMsg, recovery(fromState))
 	}
 
+	if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateStopping) {
+		return
+	}
 	stoppingNow, ok, err := s.tryAdvanceReincarnation(ctx, reincarnationID, store.AgentReincarnationStatePending, store.AgentReincarnationStateStopping, reincarnationStepMaxAttempts, nil)
 	if err != nil {
 		s.failReincarnation(ctx, agentID, reincarnationID, store.AgentReincarnationStatePending, "failed to advance record to stopping: "+err.Error(), recovery(store.AgentReincarnationStatePending))
@@ -933,8 +1000,14 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		clearExit:          true,
 		now:                stoppingNow,
 		fence:              reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateStopping),
+		yieldOnDelete:      true,
 	}, reincarnationStepMaxAttempts)
 	if err != nil {
+		if errors.Is(err, errReincarnationYieldedToDelete) {
+			s.agentLifecycleLog.Info("reincarnation worker: delete claimed before writing stopping state, yielding",
+				"agent_id", agentID, "reincarnation_id", reincarnationID)
+			return
+		}
 		if errors.Is(err, errReincarnationFenceLost) {
 			s.agentLifecycleLog.Warn("reincarnation worker: lost ownership fence before writing stopping state, aborting",
 				"agent_id", agentID, "reincarnation_id", reincarnationID)
@@ -943,6 +1016,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		s.failReincarnation(ctx, agentID, reincarnationID, store.AgentReincarnationStateStopping, "failed to record stopping state: "+err.Error(), recovery(store.AgentReincarnationStateStopping))
 		return
 	}
+	s.publishReincarnationStepStatus(ctx, agent)
 	if agent.Slug != "" {
 		agentSlug = agent.Slug
 	}
@@ -972,6 +1046,9 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	// ptone/scion#2550) fails here too: the entry holding the name belongs
 	// to another run, which the broker left running.
 	if err := dispatcher.DispatchAgentStop(ctx, agent); err != nil {
+		if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateStopping) {
+			return
+		}
 		s.failReincarnation(ctx, agentID, reincarnationID, store.AgentReincarnationStateStopping, "stop failed: "+err.Error(), recovery(store.AgentReincarnationStateStopping))
 		return
 	}
@@ -1021,6 +1098,10 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		}
 	}
 
+	if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateProvisioning) {
+		releaseCapacityOnExit = false
+		return
+	}
 	provisioningNow, ok, err := s.tryAdvanceReincarnation(ctx, reincarnationID, store.AgentReincarnationStateStopping, store.AgentReincarnationStateProvisioning, reincarnationStepMaxAttempts, nil)
 	if err != nil {
 		s.failReincarnation(ctx, agentID, reincarnationID, store.AgentReincarnationStateStopping, "failed to advance record to provisioning: "+err.Error(), recovery(store.AgentReincarnationStateStopping))
@@ -1067,6 +1148,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		appliedConfig:      fresh,
 		now:                provisioningNow,
 		fence:              reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateProvisioning),
+		yieldOnDelete:      true,
 	}
 	if move != nil {
 		// Assign the agent to the target broker. Its runtime is the
@@ -1076,6 +1158,12 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		provisioningUpd.runtime = &noRuntime
 	}
 	agent, err = s.updateReincarnationStep(ctx, agentID, provisioningUpd, reincarnationStepMaxAttempts)
+	if errors.Is(err, errReincarnationYieldedToDelete) {
+		releaseCapacityOnExit = false
+		s.agentLifecycleLog.Info("reincarnation worker: delete claimed before writing provisioning state, yielding",
+			"agent_id", agentID, "reincarnation_id", reincarnationID)
+		return
+	}
 	if errors.Is(err, errReincarnationFenceLost) {
 		s.agentLifecycleLog.Warn("reincarnation worker: lost ownership fence before writing provisioning state, aborting",
 			"agent_id", agentID, "reincarnation_id", reincarnationID)
@@ -1094,6 +1182,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		s.failReincarnation(ctx, agentID, reincarnationID, store.AgentReincarnationStateProvisioning, "failed to persist new applied config: "+err.Error(), recovery(store.AgentReincarnationStateProvisioning))
 		return
 	}
+	s.publishReincarnationStepStatus(ctx, agent)
 
 	// startCtx is used for this reincarnation's provision/reprovision leg
 	// and its start leg only. For every reincarnation (in-place reprovision,
@@ -1123,6 +1212,10 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 			provErr = md.DispatchAgentProvisionForMove(startCtx, agent, move.expectedNFSWorkspace(), moveMarkerID)
 		}
 		if provErr != nil {
+			if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateProvisioning) {
+				releaseCapacityOnExit = false
+				return
+			}
 			// A fresh-target move (recreate or bundle) removes the target's
 			// files only when the provision may have created them: an error
 			// marked sent that is not the target's own refusal
@@ -1157,6 +1250,10 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	if move != nil {
 		// Provisioned on the target above.
 	} else if err := dispatcher.DispatchAgentReprovision(startCtx, agent, ReprovisionOptions{ResetHome: homeReset, ResetID: reincarnationID}); err != nil {
+		if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateProvisioning) {
+			releaseCapacityOnExit = false
+			return
+		}
 		if homeReset && !reprovisionLeftHomeIntact(err) {
 			// D-b (fail forward): the home may already be gone, so a
 			// re-render of `previous` cannot restore it. The row keeps the
@@ -1198,6 +1295,10 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	// broker's started-but-not-listed fallback, an empty response body, a
 	// deferred start), the qualified image stays too.
 	copyBrokerEcho(fresh, agent.AppliedConfig, false)
+	if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateStarting) {
+		releaseCapacityOnExit = false
+		return
+	}
 	startingNow, ok, err := s.tryAdvanceReincarnation(ctx, reincarnationID, store.AgentReincarnationStateProvisioning, store.AgentReincarnationStateStarting, reincarnationStepMaxAttempts, nil)
 	if err != nil {
 		// Reprovision already succeeded (same handling as the other
@@ -1239,8 +1340,15 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		appliedConfig:      fresh,
 		now:                startingNow,
 		fence:              reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateStarting),
+		yieldOnDelete:      true,
 	}, reincarnationStepMaxAttempts)
 	if err != nil {
+		if errors.Is(err, errReincarnationYieldedToDelete) {
+			releaseCapacityOnExit = false
+			s.agentLifecycleLog.Info("reincarnation worker: delete claimed before writing starting state, yielding",
+				"agent_id", agentID, "reincarnation_id", reincarnationID)
+			return
+		}
 		if errors.Is(err, errReincarnationFenceLost) {
 			s.agentLifecycleLog.Warn("reincarnation worker: lost ownership fence before writing starting state, aborting",
 				"agent_id", agentID, "reincarnation_id", reincarnationID)
@@ -1249,6 +1357,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		failAfterProvision(store.AgentReincarnationStateStarting, "failed to record starting state: "+err.Error())
 		return
 	}
+	s.publishReincarnationStepStatus(ctx, agent)
 	beforeStart := agentStartEchoFields(agent)
 	// Defense-in-depth TOCTOU re-check before launching the new container: the
 	// HTTP handler gate already refuses before stopping when the budget is
@@ -1269,6 +1378,10 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 			"agent_id", agentID, "reincarnation_id", reincarnationID, "error", err)
 	}
 	if err := dispatcher.DispatchAgentStart(startCtx, agent, preamble, false); err != nil {
+		if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateStarting) {
+			releaseCapacityOnExit = false
+			return
+		}
 		errMsg := "start failed: " + dispatchFailureText(err)
 		// A move follows the same rule: on an ambiguous outcome the agent
 		// stays assigned to the target at gen N+1, with its reservation
@@ -1326,6 +1439,9 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	// still bump generation and clear reincarnation_state after the sweep
 	// (or a completing rival) already decided this record's — and the
 	// agent's — fate.
+	if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateCompleted) {
+		return
+	}
 	completedNow, ok, err := s.tryAdvanceReincarnation(ctx, reincarnationID, store.AgentReincarnationStateStarting, store.AgentReincarnationStateCompleted, reincarnationStepMaxAttempts+3, func(rec *store.AgentReincarnation, now time.Time) {
 		rec.CompletedAt = &now
 		rec.NewAppliedConfig = fresh
@@ -1387,7 +1503,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	// writer of Message during the window (for example a message-only
 	// status POST); this write must never clobber a value that is no
 	// longer the one the stopping step set.
-	if _, err := s.updateReincarnationStep(ctx, agentID, reincarnationStepUpdate{
+	completedAgent, err := s.updateReincarnationStep(ctx, agentID, reincarnationStepUpdate{
 		reincarnationState:    store.ReincarnationStateNone,
 		generation:            &toGeneration,
 		appliedConfig:         fresh,
@@ -1396,7 +1512,14 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		startEcho:             startEcho,
 		containerStatusBefore: beforeStart.containerStatus,
 		fence:                 reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateCompleted),
-	}, reincarnationStepMaxAttempts+3); err != nil {
+		yieldOnDelete:         true,
+	}, reincarnationStepMaxAttempts+3)
+	if err != nil {
+		if errors.Is(err, errReincarnationYieldedToDelete) {
+			s.agentLifecycleLog.Info("reincarnation worker: delete claimed before persisting completion, yielding",
+				"agent_id", agentID, "reincarnation_id", reincarnationID, "target_generation", toGeneration)
+			return
+		}
 		if errors.Is(err, errReincarnationFenceLost) {
 			s.agentLifecycleLog.Warn("reincarnation worker: lost ownership fence before persisting completion; skipping agent write",
 				"agent_id", agentID, "reincarnation_id", reincarnationID, "target_generation", toGeneration)
@@ -1408,6 +1531,8 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 			s.agentLifecycleLog.Error("reincarnation worker: agent started on new generation but failed to persist completion",
 				"agent_id", agentID, "reincarnation_id", reincarnationID, "target_generation", toGeneration, "error", err)
 		}
+	} else {
+		s.publishReincarnationStepStatus(ctx, completedAgent)
 	}
 
 	s.agentLifecycleLog.Info("reincarnation completed",

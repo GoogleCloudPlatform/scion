@@ -92,8 +92,15 @@ func (s *Server) touchReincarnation(ctx context.Context, agentID, rid, expectSta
 		now:                touchNow,
 		message:            message,
 		fence:              reincarnationRecordFence(rid, expectState),
+		yieldOnDelete:      true,
 	}
-	if _, err := s.updateReincarnationStep(ctx, agentID, upd, reincarnationStepMaxAttempts); err != nil {
+	touchedAgent, err := s.updateReincarnationStep(ctx, agentID, upd, reincarnationStepMaxAttempts)
+	if err != nil {
+		if errors.Is(err, errReincarnationYieldedToDelete) {
+			s.agentLifecycleLog.Info("move bundle: delete claimed during touch, yielding",
+				"agent_id", agentID, "reincarnation_id", rid, "state", expectState)
+			return false, nil
+		}
 		if errors.Is(err, errReincarnationFenceLost) {
 			s.agentLifecycleLog.Warn("move bundle: lost ownership fence on touch, treating as CAS lost",
 				"agent_id", agentID, "reincarnation_id", rid, "state", expectState)
@@ -101,6 +108,8 @@ func (s *Server) touchReincarnation(ctx context.Context, agentID, rid, expectSta
 		}
 		s.agentLifecycleLog.Warn("move bundle: failed to bump agent reincarnation_updated_at on touch",
 			"agent_id", agentID, "reincarnation_id", rid, "state", expectState, "error", err)
+	} else if message != nil {
+		s.publishReincarnationStepStatus(ctx, touchedAgent)
 	}
 	return true, nil
 }

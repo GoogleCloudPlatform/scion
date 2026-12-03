@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -555,6 +556,74 @@ func (s *Server) publishAgentStatusFresh(ctx context.Context, a *store.Agent) {
 		return
 	}
 	s.events.PublishAgentStatus(ctx, a)
+}
+
+// claimStopStopping CASes an active-phase agent to phase=stopping before broker
+// stop dispatch and publishes the stopping status once (ptone/scion#2880),
+// reusing the delete claim's active-phase rule (deleteClaimStopping). It
+// returns (priorPhase, true) when this stop moved the row to stopping so the
+// caller can roll back on a failed dispatch; otherwise ("", false).
+func (s *Server) claimStopStopping(ctx context.Context, agent *store.Agent, runID string) (string, bool) {
+	if agent == nil || !deleteClaimStopping(agent) {
+		return "", false
+	}
+	priorPhase := agent.Phase
+	err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:   string(state.PhaseStopping),
+		IfPhase: priorPhase,
+		IfRunID: runID,
+	})
+	if err != nil {
+		if !errors.Is(err, store.ErrPhaseMismatch) && !errors.Is(err, store.ErrRunChanged) && !errors.Is(err, store.ErrNotFound) {
+			s.agentLifecycleLog.Warn("failed to record stopping phase before stop dispatch",
+				"agent_id", agent.ID, "prior_phase", priorPhase, "error", err)
+		}
+		return "", false
+	}
+	// Re-read the row before publishing so we never publish a stale phase over
+	// a racing delete, and so we only claim rollback ownership when the row
+	// actually moved to stopping (Guard 0c drops phase writes on a delete-held
+	// or soft-deleted row).
+	fresh, err := s.store.GetAgent(ctx, agent.ID)
+	if err != nil || !fresh.DeletedAt.IsZero() || deletionActive(fresh) || fresh.Phase != string(state.PhaseStopping) {
+		return "", false
+	}
+	if s.events != nil {
+		s.events.PublishAgentStatus(ctx, fresh)
+	}
+	return priorPhase, true
+}
+
+// rollbackStopStopping restores priorPhase after a failed broker stop dispatch
+// when the row is still in phase=stopping on the same run (ptone/scion#2880).
+// A row already settled by a broker report, moved to a newer run, or claimed
+// by a delete is left untouched.
+func (s *Server) rollbackStopStopping(ctx context.Context, agentID, priorPhase, runID string) {
+	if priorPhase == "" {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := s.store.UpdateAgentStatus(rctx, agentID, store.AgentStatusUpdate{
+		Phase:   priorPhase,
+		IfPhase: string(state.PhaseStopping),
+		IfRunID: runID,
+		Restore: true,
+	})
+	if err != nil {
+		if !errors.Is(err, store.ErrPhaseMismatch) && !errors.Is(err, store.ErrRunChanged) && !errors.Is(err, store.ErrNotFound) {
+			s.agentLifecycleLog.Warn("failed to roll back stopping phase after failed stop dispatch",
+				"agent_id", agentID, "prior_phase", priorPhase, "error", err)
+		}
+		return
+	}
+	fresh, err := s.store.GetAgent(rctx, agentID)
+	if err != nil || !fresh.DeletedAt.IsZero() || deletionActive(fresh) || fresh.Phase != priorPhase {
+		return
+	}
+	if s.events != nil {
+		s.events.PublishAgentStatus(rctx, fresh)
+	}
 }
 
 // errQueuedStartAgentDeleted marks a queued start or restart refused
