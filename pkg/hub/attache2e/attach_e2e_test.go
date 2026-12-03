@@ -259,9 +259,9 @@ func TestAttachEndToEnd(t *testing.T) {
 
 		wantPath := fmt.Sprintf("%s/api/v1/agents/%s/pty", prefix, f.agentID)
 		pathsMu.Lock()
+		defer pathsMu.Unlock()
 		require.Contains(t, preflightHits, wantPath, "preflight must preserve the hub path prefix")
 		require.Contains(t, upgradeHits, wantPath, "WebSocket dial must preserve the hub path prefix")
-		pathsMu.Unlock()
 
 		require.Eventually(t, func() bool {
 			out, err := f.tmux("list-clients", "-t", "scion")
