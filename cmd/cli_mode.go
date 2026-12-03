@@ -86,6 +86,7 @@ var agentAllowed = map[string]bool{
 	"message.status":              true,
 	"reincarnate":                 true,
 	"resume":                      true,
+	"show":                        true, // read-only single-agent inspection (ptone/scion#8244)
 	"start":                       true,
 	"stop":                        true,
 	"suspend":                     true,

@@ -44,6 +44,7 @@ const windowsHubTokenPath = "hub" + ".token"
 // product decision.
 var windowsAllowed = map[string]bool{
 	"list":          true,
+	"show":          true, // pure Hub API read, no local writes (ptone/scion#8244)
 	"ssh":           true,
 	"ssh-config":    true,
 	"tunnel":        true,
