@@ -148,6 +148,16 @@ func (f *orphanSweepFakeStorage) List(_ context.Context, opts storage.ListOption
 	sort.Strings(prefixes)
 	sort.Slice(objs, func(i, j int) bool { return objs[i].Name < objs[j].Name })
 
+	if opts.StartOffset != "" {
+		filtered := prefixes[:0]
+		for _, p := range prefixes {
+			if p >= opts.StartOffset {
+				filtered = append(filtered, p)
+			}
+		}
+		prefixes = filtered
+	}
+
 	if !f.ignoreMaxResults && opts.MaxResults > 0 && len(prefixes) > opts.MaxResults {
 		res.NextOffset = prefixes[opts.MaxResults]
 		prefixes = prefixes[:opts.MaxResults]
@@ -464,4 +474,80 @@ func TestMoveBundleOrphanSweep_T10_RunsWithExperimentOffAndWiredToHandler(t *tes
 	n, err := srv.sweepOrphanMoveBundles(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 0, n)
+}
+
+// D6b (ptone/scion#10733): sweepOrphanMoveBundlesAt must paginate stor.List
+// via NextOffset so older expired orphans are still deleted even when 100+
+// live prefixes sort ahead of them, while still bounding deletions per pass.
+func TestMoveBundleOrphanSweep_PaginatesPastLivePrefixes(t *testing.T) {
+	t.Run("reaches expired orphans behind 120 live prefixes", func(t *testing.T) {
+		srv, s, stor := newOrphanSweepTestServer(t)
+		ctx := context.Background()
+		hubID := srv.HubID()
+		now := time.Now().UTC().Truncate(time.Second)
+		oldTime := now.Add(-defaultMoveBundleOrphanGrace - time.Minute)
+
+		// 120 live (non-terminal) prefixes that sort before the expired orphans.
+		const liveCount = 120
+		for i := range liveCount {
+			rid := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+			createReincarnationAt(t, s, rid, store.AgentReincarnationStateStopping, oldTime)
+			stor.seedBundle(t, hubID, rid)
+		}
+
+		// 5 expired terminal orphans sorting after the 120 live prefixes.
+		const orphanCount = 5
+		var orphanRIDs []string
+		for i := range orphanCount {
+			rid := fmt.Sprintf("00000000-0000-4000-8000-%012d", liveCount+i)
+			orphanRIDs = append(orphanRIDs, rid)
+			createReincarnationAt(t, s, rid, store.AgentReincarnationStateCompleted, oldTime)
+			stor.seedBundle(t, hubID, rid)
+		}
+
+		deleted, err := srv.sweepOrphanMoveBundlesAt(ctx, now, defaultMoveBundleOrphanGrace, moveBundleOrphanSweepLimit)
+		require.NoError(t, err)
+		assert.Equal(t, orphanCount, deleted, "must paginate past 120 live prefixes to delete all 5 expired orphans")
+		assert.GreaterOrEqual(t, len(stor.listCalls), 2, "expected paginated List calls")
+		assert.NotEmpty(t, stor.listCalls[1].StartOffset, "second List call must pass StartOffset")
+
+		for _, rid := range orphanRIDs {
+			base, err := storage.MoveBundlePath(hubID, rid)
+			require.NoError(t, err)
+			assert.False(t, stor.hasAnyUnder(storage.DirPrefix(base)), "expected expired orphan %s to be deleted", rid)
+		}
+		for i := range liveCount {
+			rid := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+			base, err := storage.MoveBundlePath(hubID, rid)
+			require.NoError(t, err)
+			assert.True(t, stor.hasAnyUnder(storage.DirPrefix(base)), "expected live prefix %s to remain untouched", rid)
+		}
+	})
+
+	t.Run("bounds deletions per pass across pages", func(t *testing.T) {
+		srv, s, stor := newOrphanSweepTestServer(t)
+		ctx := context.Background()
+		hubID := srv.HubID()
+		now := time.Now().UTC().Truncate(time.Second)
+		oldTime := now.Add(-defaultMoveBundleOrphanGrace - time.Minute)
+
+		// 10 live prefixes followed by 15 orphans, with limit=10.
+		for i := range 10 {
+			rid := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+			createReincarnationAt(t, s, rid, store.AgentReincarnationStatePending, oldTime)
+			stor.seedBundle(t, hubID, rid)
+		}
+		for i := 10; i < 25; i++ {
+			rid := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+			stor.seedBundle(t, hubID, rid)
+		}
+
+		deleted1, err := srv.sweepOrphanMoveBundlesAt(ctx, now, defaultMoveBundleOrphanGrace, 10)
+		require.NoError(t, err)
+		assert.Equal(t, 10, deleted1, "first pass should paginate past live prefixes and delete up to limit=10 orphans")
+
+		deleted2, err := srv.sweepOrphanMoveBundlesAt(ctx, now, defaultMoveBundleOrphanGrace, 10)
+		require.NoError(t, err)
+		assert.Equal(t, 5, deleted2, "second pass should delete the remaining 5 orphans")
+	})
 }

@@ -33,8 +33,8 @@ const (
 	// URL cannot recreate a blob after deletion.
 	defaultMoveBundleOrphanGrace = time.Hour
 
-	// moveBundleOrphanSweepLimit bounds how many <rid>/ prefixes a single
-	// orphan-sweep pass inspects (design §3.7).
+	// moveBundleOrphanSweepLimit bounds how many orphaned <rid>/ prefixes a
+	// single orphan-sweep pass deletes (design §3.7).
 	moveBundleOrphanSweepLimit = 100
 )
 
@@ -58,8 +58,9 @@ func (s *Server) sweepOrphanMoveBundles(ctx context.Context) (int, error) {
 }
 
 // sweepOrphanMoveBundlesAt is the testable core of sweepOrphanMoveBundles.
-// It lists MoveBundlesRoot(hubID) with delimiter "/" and inspects at most
-// limit prefixes per pass. A prefix is deleted only when:
+// It paginates MoveBundlesRoot(hubID) with delimiter "/" via NextOffset until
+// exhausted or limit orphaned prefixes have been deleted. A prefix is deleted
+// only when:
 //   - its <rid> passes storage.MoveBundlePath validation, AND
 //   - the reincarnation record is missing (store.ErrNotFound), OR
 //   - the reincarnation record is terminal (completed/failed) with
@@ -84,76 +85,89 @@ func (s *Server) sweepOrphanMoveBundlesAt(ctx context.Context, now time.Time, gr
 		return 0, nil
 	}
 
-	res, err := stor.List(ctx, storage.ListOptions{
-		Prefix:     rootPrefix,
-		Delimiter:  "/",
-		MaxResults: limit,
-	})
-	if err != nil {
-		return 0, fmt.Errorf("list move-bundle prefixes under %q: %w", rootPrefix, err)
-	}
-	if res == nil || len(res.Prefixes) == 0 {
-		return 0, nil
-	}
-
 	cutoff := now.Add(-grace)
-	processed := 0
 	deleted := 0
+	startOffset := ""
+	seenOffsets := make(map[string]bool)
 
-	for _, entry := range res.Prefixes {
-		if processed >= limit {
-			break
-		}
+	for deleted < limit {
 		if err := ctx.Err(); err != nil {
 			return deleted, err
 		}
-		processed++
 
-		if !strings.HasPrefix(entry, rootPrefix) || !strings.HasSuffix(entry, "/") {
-			s.agentLifecycleLog.Warn("orphan sweep: skipping unexpected move-bundle prefix",
-				"prefix", entry, "root", rootPrefix)
-			continue
-		}
-		rid := strings.TrimSuffix(strings.TrimPrefix(entry, rootPrefix), "/")
-
-		basePath, err := storage.MoveBundlePath(s.HubID(), rid)
+		res, err := stor.List(ctx, storage.ListOptions{
+			Prefix:      rootPrefix,
+			Delimiter:   "/",
+			MaxResults:  limit,
+			StartOffset: startOffset,
+		})
 		if err != nil {
-			s.agentLifecycleLog.Warn("orphan sweep: skipping invalid move-bundle reincarnation ID",
-				"prefix", entry, "reincarnation_id", rid, "error", err)
-			continue
+			return deleted, fmt.Errorf("list move-bundle prefixes under %q: %w", rootPrefix, err)
 		}
-		deletePrefix := storage.DirPrefix(basePath)
-		if deletePrefix == "" || deletePrefix == rootPrefix || !strings.HasPrefix(deletePrefix, rootPrefix) {
-			s.agentLifecycleLog.Warn("orphan sweep: refusing to delete unsafe move-bundle prefix",
-				"prefix", entry, "delete_prefix", deletePrefix, "root", rootPrefix)
-			continue
+		if res == nil {
+			break
 		}
 
-		rec, err := s.store.GetAgentReincarnation(ctx, rid)
-		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				s.agentLifecycleLog.Warn("orphan sweep: failed to look up reincarnation record; skipping prefix",
+		for _, entry := range res.Prefixes {
+			if deleted >= limit {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return deleted, err
+			}
+
+			if !strings.HasPrefix(entry, rootPrefix) || !strings.HasSuffix(entry, "/") {
+				s.agentLifecycleLog.Warn("orphan sweep: skipping unexpected move-bundle prefix",
+					"prefix", entry, "root", rootPrefix)
+				continue
+			}
+			rid := strings.TrimSuffix(strings.TrimPrefix(entry, rootPrefix), "/")
+
+			basePath, err := storage.MoveBundlePath(s.HubID(), rid)
+			if err != nil {
+				s.agentLifecycleLog.Warn("orphan sweep: skipping invalid move-bundle reincarnation ID",
+					"prefix", entry, "reincarnation_id", rid, "error", err)
+				continue
+			}
+			deletePrefix := storage.DirPrefix(basePath)
+			if deletePrefix == "" || deletePrefix == rootPrefix || !strings.HasPrefix(deletePrefix, rootPrefix) {
+				s.agentLifecycleLog.Warn("orphan sweep: refusing to delete unsafe move-bundle prefix",
+					"prefix", entry, "delete_prefix", deletePrefix, "root", rootPrefix)
+				continue
+			}
+
+			rec, err := s.store.GetAgentReincarnation(ctx, rid)
+			if err != nil {
+				if !errors.Is(err, store.ErrNotFound) {
+					s.agentLifecycleLog.Warn("orphan sweep: failed to look up reincarnation record; skipping prefix",
+						"reincarnation_id", rid, "prefix", deletePrefix, "error", err)
+					continue
+				}
+				// Record missing -> eligible for deletion.
+			} else {
+				// Only terminal records (completed or failed) may be swept, and only
+				// after the grace period has elapsed since UpdatedAt.
+				if rec.State != store.AgentReincarnationStateCompleted && rec.State != store.AgentReincarnationStateFailed {
+					continue
+				}
+				if !rec.UpdatedAt.Before(cutoff) {
+					continue
+				}
+			}
+
+			if err := stor.DeletePrefix(ctx, deletePrefix); err != nil {
+				s.agentLifecycleLog.Warn("orphan sweep: failed to delete orphaned move-bundle prefix",
 					"reincarnation_id", rid, "prefix", deletePrefix, "error", err)
 				continue
 			}
-			// Record missing -> eligible for deletion.
-		} else {
-			// Only terminal records (completed or failed) may be swept, and only
-			// after the grace period has elapsed since UpdatedAt.
-			if rec.State != store.AgentReincarnationStateCompleted && rec.State != store.AgentReincarnationStateFailed {
-				continue
-			}
-			if !rec.UpdatedAt.Before(cutoff) {
-				continue
-			}
+			deleted++
 		}
 
-		if err := stor.DeletePrefix(ctx, deletePrefix); err != nil {
-			s.agentLifecycleLog.Warn("orphan sweep: failed to delete orphaned move-bundle prefix",
-				"reincarnation_id", rid, "prefix", deletePrefix, "error", err)
-			continue
+		if deleted >= limit || res.NextOffset == "" || res.NextOffset == startOffset || seenOffsets[res.NextOffset] {
+			break
 		}
-		deleted++
+		seenOffsets[res.NextOffset] = true
+		startOffset = res.NextOffset
 	}
 
 	return deleted, nil

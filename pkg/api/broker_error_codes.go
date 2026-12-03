@@ -173,7 +173,8 @@ const (
 
 	// BrokerErrCodeMoveBundleJobConflict marks a move-bundle export or import
 	// POST refused (409) because a job for a different reincarnation ID is
-	// currently running for the same agent.
+	// currently running for the same agent, or a start/restart refused (409,
+	// with Retry-After) while a move-bundle job is running for that agent.
 	BrokerErrCodeMoveBundleJobConflict = "move_bundle_job_conflict"
 
 	// BrokerErrCodeMoveBundleAlreadyImported marks a move-bundle import POST
