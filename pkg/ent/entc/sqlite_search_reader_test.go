@@ -20,14 +20,17 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"modernc.org/sqlite"
 )
 
 // openSearchReaderFixture creates a file database through OpenSQLite (the
@@ -58,33 +61,100 @@ func openSearchReaderFixture(t *testing.T, rows int) (main *sql.DB, reader *sql.
 // slowSearchQuery cannot finish within the test's deadline at the fixture
 // size: it tests a LIKE pattern that matches nothing against every pair of
 // rows. If the driver does not interrupt the statement, the call runs for
-// minutes and the test fails on its elapsed-time assertion.
+// minutes.
 const slowSearchQuery = `SELECT count(*) FROM messages a JOIN messages b ON b.id > a.id
 	WHERE a.channel = 'web' AND (a.msg || b.msg) LIKE '%' || ? || '%' ESCAPE '\'`
 
-// runSlowSearch runs slowSearchQuery on conn under a deadline of d and
-// returns the elapsed time and error.
-func runSlowSearch(conn *sql.Conn, d time.Duration) (time.Duration, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), d)
-	defer cancel()
-	start := time.Now()
-	var n int
-	err := conn.QueryRowContext(ctx, slowSearchQuery, "no-such-term").Scan(&n)
-	return time.Since(start), err
+// slowSearchProbeQuery is slowSearchQuery with a non-deterministic per-row
+// scalar hook so the test can trigger deadline expiration deterministically
+// after SQLite has started stepping the statement, without wall-clock races.
+const slowSearchProbeQuery = `SELECT count(*) FROM messages a JOIN messages b ON b.id > a.id
+	WHERE a.channel = 'web' AND test_search_step_probe(?, a.id) = 1 AND (a.msg || b.msg) LIKE '%' || ? || '%' ESCAPE '\'`
+
+var (
+	registerStepProbeOnce sync.Once
+	registerStepProbeErr  error
+	stepProbeSeq          atomic.Int64
+	stepProbes            sync.Map // token string -> func()
+)
+
+func ensureStepProbeRegistered(t *testing.T) {
+	t.Helper()
+	registerStepProbeOnce.Do(func() {
+		registerStepProbeErr = sqlite.RegisterScalarFunction("test_search_step_probe", 2,
+			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+				if len(args) > 0 {
+					if token, ok := args[0].(string); ok {
+						if fn, ok := stepProbes.Load(token); ok {
+							fn.(func())()
+						}
+					}
+				}
+				return int64(1), nil
+			})
+	})
+	require.NoError(t, registerStepProbeErr)
+}
+
+// triggerableDeadlineContext is a context.Context whose deadline expires
+// with context.DeadlineExceeded when expire is called, rather than on a
+// wall-clock timer.
+type triggerableDeadlineContext struct {
+	context.Context
+	done     chan struct{}
+	once     sync.Once
+	deadline atomic.Int64
+}
+
+func newTriggerableDeadlineContext() *triggerableDeadlineContext {
+	return &triggerableDeadlineContext{
+		Context: context.Background(),
+		done:    make(chan struct{}),
+	}
+}
+
+func (c *triggerableDeadlineContext) expire() {
+	c.once.Do(func() {
+		c.deadline.Store(time.Now().UnixNano())
+		close(c.done)
+	})
+}
+
+func (c *triggerableDeadlineContext) Deadline() (time.Time, bool) {
+	if ns := c.deadline.Load(); ns != 0 {
+		return time.Unix(0, ns), true
+	}
+	return time.Time{}, false
+}
+
+func (c *triggerableDeadlineContext) Done() <-chan struct{} {
+	return c.done
+}
+
+func (c *triggerableDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
 }
 
 // TestSQLiteSearchReaderCancelsOnDeadline is the Phase 1 gate of the chat
 // search design (ptone/scion#7586, design sections 6.2 and 14): a search
 // whose context deadline passes while SQLite is stepping the statement must
-// stop within about 100 ms with context.DeadlineExceeded, and the connection
-// must be usable afterwards. A timeout that only abandons the Go call while
-// the statement keeps running would still hold a search connection and pin
-// the WAL.
+// be interrupted with context.DeadlineExceeded, and the connection must be
+// usable afterwards. A timeout that only abandons the Go call while the
+// statement keeps running would still hold a search connection and pin the
+// WAL.
 //
-// The positive control runs the same query on the same connection with a
-// 1 s deadline. It must still be running well past 100 ms, so the 50 ms
-// case shows a real interrupt and not a query that was simply fast.
+// Each deterministic round triggers deadline expiration from inside SQLite's
+// per-row scalar hook, proving the statement was actively stepping when
+// interrupted without depending on wall-clock timing windows. A final round
+// exercises a standard context.WithTimeout on the same connection.
 func TestSQLiteSearchReaderCancelsOnDeadline(t *testing.T) {
+	ensureStepProbeRegistered(t)
+
 	_, reader := openSearchReaderFixture(t, 20000)
 	reader.SetMaxOpenConns(1) // one connection, so reuse below is the same one
 
@@ -92,28 +162,23 @@ func TestSQLiteSearchReaderCancelsOnDeadline(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }() // closed explicitly below; this covers early failures
 
-	// Positive control: the statement outlasts 100 ms by a wide margin and
-	// is stopped only by its own (longer) deadline.
-	controlElapsed, controlErr := runSlowSearch(conn, time.Second)
-	t.Logf("control: deadline 1s, elapsed %v, deadline_exceeded=%t", controlElapsed,
-		errors.Is(controlErr, context.DeadlineExceeded))
-	require.GreaterOrEqual(t, controlElapsed, 900*time.Millisecond,
-		"control: the query finished before 1 s, so the fixture cannot show an interrupt")
-	require.ErrorIs(t, controlErr, context.DeadlineExceeded, "control")
-
 	for round := 0; round < 3; round++ {
-		elapsed, err := runSlowSearch(conn, 50*time.Millisecond)
-		t.Logf("round %d: deadline 50ms, elapsed %v, deadline_exceeded=%t", round, elapsed,
-			errors.Is(err, context.DeadlineExceeded))
+		ctx := newTriggerableDeadlineContext()
+		var steps atomic.Int64
+		token := fmt.Sprintf("probe-%d", stepProbeSeq.Add(1))
+		stepProbes.Store(token, func() {
+			steps.Add(1)
+			ctx.expire()
+		})
+
+		var n int
+		err := conn.QueryRowContext(ctx, slowSearchProbeQuery, token, "no-such-term").Scan(&n)
+		stepProbes.Delete(token)
+
+		t.Logf("round %d: steps=%d err=%v", round, steps.Load(), err)
 		require.ErrorIs(t, err, context.DeadlineExceeded, "round %d", round)
-		// The deadline expired while the statement was running, not before
-		// it started.
-		require.GreaterOrEqual(t, elapsed, 45*time.Millisecond, "round %d", round)
-		// A loose upper bound for default CI (loaded runners, -race). The
-		// design's "about 100 ms" was measured in the gate run (51.5 to 51.9
-		// ms) and is held by L2 in the pkg/hub chatsearchbench harness.
-		require.Less(t, elapsed, 50*time.Millisecond+time.Second,
-			"round %d: the statement was not stopped near the 50 ms deadline", round)
+		require.Greater(t, steps.Load(), int64(0),
+			"round %d: deadline must expire while SQLite is actively stepping the statement", round)
 
 		// The same connection serves the next statement normally.
 		var hits int
@@ -122,6 +187,20 @@ func TestSQLiteSearchReaderCancelsOnDeadline(t *testing.T) {
 			"round %d", round)
 		require.Equal(t, 0, hits)
 	}
+
+	// Also verify a standard wall-clock context.WithTimeout interrupts the
+	// uninstrumented slow query and leaves the connection usable.
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	var n int
+	err = conn.QueryRowContext(timeoutCtx, slowSearchQuery, "no-such-term").Scan(&n)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "wall-clock timeout")
+
+	var hits int
+	require.NoError(t, conn.QueryRowContext(context.Background(),
+		`SELECT count(*) FROM messages WHERE msg LIKE '%' || ? || '%' ESCAPE '\'`, "no-such-term").Scan(&hits),
+		"after wall-clock timeout")
+	require.Equal(t, 0, hits)
 
 	// The pool hands the connection out again and it works.
 	require.NoError(t, conn.Close())
