@@ -39,9 +39,23 @@ import (
 const metricFlushInterval = 15 * time.Second
 
 const (
-	metricMaxAttempts = 20
-	metricMaxAge      = 5 * time.Minute
+	metricMaxAttempts        = 20
+	metricMaxAge             = 5 * time.Minute
+	asyncExportQueueCapacity = maxRetainedEntries
+	asyncExportTimeout       = intakeDeadline
 )
+
+type spanExportItem struct {
+	spans []*tracepb.ResourceSpans
+	bytes int
+	count int
+}
+
+type logExportItem struct {
+	logs  []*logspb.ResourceLogs
+	bytes int
+	count int
+}
 
 type metricAdmission struct {
 	bytes, records int
@@ -126,6 +140,13 @@ type Pipeline struct {
 	metricExportCnl                                                context.CancelFunc
 	metricLastFlush                                                time.Time
 	metricFlushWg                                                  sync.WaitGroup
+	asyncExportMu                                                  sync.Mutex
+	asyncExportClosed                                              bool
+	asyncExportQueueCap                                            int // optional override for tests; 0 uses asyncExportQueueCapacity
+	spanExportCh                                                   chan spanExportItem
+	logExportCh                                                    chan logExportItem
+	asyncExportCnl                                                 context.CancelFunc
+	asyncExportWg                                                  sync.WaitGroup
 	budget                                                         admissionBudget
 	spanDiagnostics, metricDiagnostics, logDiagnostics             signalDiagnostics
 	metricDirtyBytes, metricDirtyRecords, metricDirtyEntries       int
@@ -558,6 +579,13 @@ func (p *Pipeline) Start(ctx context.Context) error {
 	p.analytics.schemaDrift = p.schemaDriftDetected
 	p.analytics.start(ctx, gcpExporter)
 
+	// Start asynchronous span and log export workers before opening intake so
+	// loopback callers (including short-lived hook commands bounded by
+	// HookExportTimeout) are never coupled to remote cloud RPC latency.
+	if p.exporter != nil {
+		p.startAsyncExporters()
+	}
+
 	// Create receiver with span and metric handlers
 	p.intakeMu.Lock()
 	p.intakeClosed = false
@@ -569,6 +597,7 @@ func (p *Pipeline) Start(ctx context.Context) error {
 	if err := p.receiver.Start(ctx); err != nil {
 		p.deliveryState.Store("failed")
 		p.logDeliverySnapshot(true)
+		p.drainAsyncExports(ctx)
 		p.analytics.stop(ctx)
 		if p.exporter != nil {
 			_ = p.exporter.Shutdown(ctx)
@@ -781,6 +810,7 @@ func (p *Pipeline) Stop(ctx context.Context) error {
 			}
 		}
 	}
+	p.drainAsyncExports(ctx)
 	p.flushMetricsOnStop(ctx)
 	p.metricStateMu.Lock()
 	residualPending := len(p.metricPending)
@@ -1092,7 +1122,12 @@ func (p *Pipeline) handleSpans(ctx context.Context, resourceSpans []*tracepb.Res
 		p.spanDiagnostics.rejected.Add(int64(spanCount))
 		return err
 	}
-	defer func() { p.budget.release(bytes, spanCount, 1) }()
+	committed := false
+	defer func() {
+		if !committed {
+			p.budget.release(bytes, spanCount, 1)
+		}
+	}()
 	// Clone and transform at the receiver boundary before any destination sees
 	// the batch. The processed value remains immutable across export retries.
 	decision := p.policy.processSpans(resourceSpans)
@@ -1126,45 +1161,68 @@ func (p *Pipeline) handleSpans(ctx context.Context, resourceSpans []*tracepb.Res
 		return err
 	}
 	bytes, spanCount = processedBytes, processedCount
-	p.spanDiagnostics.accepted.Add(int64(spanCount))
 
 	// Forward to cloud exporter if available.
-	// This retry is bounded to four pipeline exporter calls. Underlying SDK
-	// and transport calls may have their own retry policy within the caller's
-	// context; this count is not a network-attempt guarantee.
+	// When the pipeline's async export workers are active, enqueue onto the
+	// bounded span queue and transfer admission-budget ownership so loopback
+	// intake returns promptly without tying remote RPCs to the caller context.
 	if p.exporter != nil {
-		allow, isProbe := p.allowCloudExport("spans")
-		if !allow {
-			p.spanDiagnostics.dropped.Add(int64(spanCount))
-			return nil
-		}
-		p.spanDiagnostics.queued.Add(int64(spanCount))
-		err := retryExport(ctx, p.retryConfig, "spans", p.spanDiagnostics.countedAttempt(func() error {
-			return p.exporter.ExportProtoSpans(ctx, filtered)
-		}))
+		handled, queued, err := p.tryEnqueueSpanExport(spanExportItem{
+			spans: filtered,
+			bytes: bytes,
+			count: spanCount,
+		})
 		if err != nil {
-			p.spanDiagnostics.failed.Add(1)
-			reason, rejected := terminalExportReason(err)
-			if rejected < 0 {
-				rejected = 0
-			}
-			p.spanDiagnostics.terminal(spanCount, reason, rejected)
-			p.recordExportError(ctx, "spans", err)
-			if !p.recordCloudExportOutcome("spans", err, isProbe) {
-				log.Error("Failed to export spans to cloud: %v", err)
-			}
 			return err
 		}
-		p.recordCloudExportOutcome("spans", nil, isProbe)
-		p.spanDiagnostics.success(spanCount)
-		log.Debug("Exported %d spans to cloud", spanCount)
-	} else {
-		p.spanDiagnostics.dropped.Add(int64(spanCount))
-		p.spansDropWarned.Do(func() {
-			log.Error("Received %d spans but cloud exporter is not configured — spans will be dropped. Set SCION_GCP_PROJECT_ID or configure telemetry.cloud", spanCount)
-		})
+		if handled {
+			committed = queued
+			return nil
+		}
+		p.spanDiagnostics.accepted.Add(int64(spanCount))
+		return p.exportSpansBatch(ctx, filtered, spanCount, false)
 	}
 
+	p.spanDiagnostics.accepted.Add(int64(spanCount))
+	p.spanDiagnostics.dropped.Add(int64(spanCount))
+	p.spansDropWarned.Do(func() {
+		log.Error("Received %d spans but cloud exporter is not configured — spans will be dropped. Set SCION_GCP_PROJECT_ID or configure telemetry.cloud", spanCount)
+	})
+
+	return nil
+}
+
+// exportSpansBatch forwards one policy-processed span batch with bounded
+// pipeline retries. Underlying SDK and transport calls may have their own
+// retry policy within ctx; this count is not a network-attempt guarantee.
+func (p *Pipeline) exportSpansBatch(ctx context.Context, filtered []*tracepb.ResourceSpans, spanCount int, alreadyQueued bool) error {
+	allow, isProbe := p.allowCloudExport("spans")
+	if !allow {
+		p.spanDiagnostics.dropped.Add(int64(spanCount))
+		return nil
+	}
+	if !alreadyQueued {
+		p.spanDiagnostics.queued.Add(int64(spanCount))
+	}
+	err := retryExport(ctx, p.retryConfig, "spans", p.spanDiagnostics.countedAttempt(func() error {
+		return p.exporter.ExportProtoSpans(ctx, filtered)
+	}))
+	if err != nil {
+		p.spanDiagnostics.failed.Add(1)
+		reason, rejected := terminalExportReason(err)
+		if rejected < 0 {
+			rejected = 0
+		}
+		p.spanDiagnostics.terminal(spanCount, reason, rejected)
+		p.recordExportError(ctx, "spans", err)
+		if !p.recordCloudExportOutcome("spans", err, isProbe) {
+			log.Error("Failed to export spans to cloud: %v", err)
+		}
+		return err
+	}
+	p.recordCloudExportOutcome("spans", nil, isProbe)
+	p.spanDiagnostics.success(spanCount)
+	log.Debug("Exported %d spans to cloud", spanCount)
 	return nil
 }
 
@@ -1745,7 +1803,12 @@ func (p *Pipeline) handleLogs(ctx context.Context, resourceLogs []*logspb.Resour
 		p.logDiagnostics.rejected.Add(int64(logCount))
 		return err
 	}
-	defer func() { p.budget.release(bytes, logCount, 1) }()
+	committed := false
+	defer func() {
+		if !committed {
+			p.budget.release(bytes, logCount, 1)
+		}
+	}()
 	decision := p.policy.processLogs(resourceLogs)
 	if decision.Reason != "" {
 		p.logDiagnostics.rejected.Add(decision.Rejected)
@@ -1777,42 +1840,217 @@ func (p *Pipeline) handleLogs(ctx context.Context, resourceLogs []*logspb.Resour
 		return err
 	}
 	bytes, logCount = processedBytes, processedCount
-	p.logDiagnostics.accepted.Add(int64(logCount))
 
 	// Forward to cloud exporter if available.
-	// Pipeline-level retry on top of gRPC/SDK transport retry — see
-	// handleSpans for the rationale on intentional double-retry layering.
+	// When the pipeline's async export workers are active, enqueue onto the
+	// bounded log queue and transfer admission-budget ownership so loopback
+	// intake returns promptly without waiting on remote RPCs or logSlot.
 	if p.exporter != nil {
-		allow, isProbe := p.allowCloudExport("logs")
-		if !allow {
-			p.logDiagnostics.dropped.Add(int64(logCount))
-			return nil
-		}
-		p.logDiagnostics.queued.Add(int64(logCount))
-		err := retryExport(ctx, p.retryConfig, "logs", p.logDiagnostics.countedAttempt(func() error {
-			return p.exporter.ExportProtoLogs(ctx, processed)
-		}))
+		handled, queued, err := p.tryEnqueueLogExport(logExportItem{
+			logs:  processed,
+			bytes: bytes,
+			count: logCount,
+		})
 		if err != nil {
-			p.logDiagnostics.failed.Add(1)
-			reason, rejected := terminalExportReason(err)
-			p.logDiagnostics.terminal(logCount, reason, rejected)
-			p.recordExportError(ctx, "logs", err)
-			if !p.recordCloudExportOutcome("logs", err, isProbe) && !p.isAuthStandingDown("logs") {
-				log.Error("Failed to export logs to cloud: %v", err)
-			}
 			return err
 		}
-		p.recordCloudExportOutcome("logs", nil, isProbe)
-		p.logDiagnostics.success(logCount)
-		log.Debug("Exported %d log records to cloud", logCount)
-	} else {
-		p.logDiagnostics.dropped.Add(int64(logCount))
-		p.logsDropWarned.Do(func() {
-			log.Error("Received %d log records but cloud exporter is not configured — logs will be dropped. Set SCION_GCP_PROJECT_ID or configure telemetry.cloud", logCount)
-		})
+		if handled {
+			committed = queued
+			return nil
+		}
+		p.logDiagnostics.accepted.Add(int64(logCount))
+		return p.exportLogsBatch(ctx, processed, logCount, false)
 	}
 
+	p.logDiagnostics.accepted.Add(int64(logCount))
+	p.logDiagnostics.dropped.Add(int64(logCount))
+	p.logsDropWarned.Do(func() {
+		log.Error("Received %d log records but cloud exporter is not configured — logs will be dropped. Set SCION_GCP_PROJECT_ID or configure telemetry.cloud", logCount)
+	})
+
 	return nil
+}
+
+// exportLogsBatch forwards one policy-processed log batch with bounded
+// pipeline retries (see exportSpansBatch for double-retry layering rationale).
+func (p *Pipeline) exportLogsBatch(ctx context.Context, processed []*logspb.ResourceLogs, logCount int, alreadyQueued bool) error {
+	allow, isProbe := p.allowCloudExport("logs")
+	if !allow {
+		p.logDiagnostics.dropped.Add(int64(logCount))
+		return nil
+	}
+	if !alreadyQueued {
+		p.logDiagnostics.queued.Add(int64(logCount))
+	}
+	err := retryExport(ctx, p.retryConfig, "logs", p.logDiagnostics.countedAttempt(func() error {
+		return p.exporter.ExportProtoLogs(ctx, processed)
+	}))
+	if err != nil {
+		p.logDiagnostics.failed.Add(1)
+		reason, rejected := terminalExportReason(err)
+		p.logDiagnostics.terminal(logCount, reason, rejected)
+		p.recordExportError(ctx, "logs", err)
+		if !p.recordCloudExportOutcome("logs", err, isProbe) && !p.isAuthStandingDown("logs") {
+			log.Error("Failed to export logs to cloud: %v", err)
+		}
+		return err
+	}
+	p.recordCloudExportOutcome("logs", nil, isProbe)
+	p.logDiagnostics.success(logCount)
+	log.Debug("Exported %d log records to cloud", logCount)
+	return nil
+}
+
+func (p *Pipeline) asyncQueueCap() int {
+	if p.asyncExportQueueCap > 0 {
+		return p.asyncExportQueueCap
+	}
+	return asyncExportQueueCapacity
+}
+
+func (p *Pipeline) startAsyncExporters() {
+	p.asyncExportMu.Lock()
+	defer p.asyncExportMu.Unlock()
+	if p.spanExportCh != nil || p.logExportCh != nil {
+		return
+	}
+	queueCap := p.asyncQueueCap()
+	spanCh := make(chan spanExportItem, queueCap)
+	logCh := make(chan logExportItem, queueCap)
+	exportCtx, cancel := context.WithCancel(context.Background())
+	p.asyncExportClosed = false
+	p.spanExportCh = spanCh
+	p.logExportCh = logCh
+	p.asyncExportCnl = cancel
+	p.asyncExportWg.Add(2)
+	go p.spanExportLoop(spanCh, exportCtx)
+	go p.logExportLoop(logCh, exportCtx)
+}
+
+func (p *Pipeline) drainAsyncExports(ctx context.Context) {
+	p.asyncExportMu.Lock()
+	p.asyncExportClosed = true
+	spanCh := p.spanExportCh
+	logCh := p.logExportCh
+	cancel := p.asyncExportCnl
+	p.spanExportCh = nil
+	p.logExportCh = nil
+	p.asyncExportCnl = nil
+	if spanCh != nil {
+		close(spanCh)
+	}
+	if logCh != nil {
+		close(logCh)
+	}
+	p.asyncExportMu.Unlock()
+
+	if spanCh == nil && logCh == nil {
+		return
+	}
+	drainDone := make(chan struct{})
+	go func() {
+		p.asyncExportWg.Wait()
+		close(drainDone)
+	}()
+	select {
+	case <-drainDone:
+	case <-ctx.Done():
+		if cancel != nil {
+			cancel()
+		}
+		<-drainDone
+	}
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (p *Pipeline) tryEnqueueSpanExport(item spanExportItem) (handled, committed bool, err error) {
+	p.asyncExportMu.Lock()
+	if p.asyncExportClosed {
+		p.asyncExportMu.Unlock()
+		return true, false, status.Error(codes.Unavailable, "telemetry receiver is stopping")
+	}
+	ch := p.spanExportCh
+	if ch == nil {
+		p.asyncExportMu.Unlock()
+		return false, false, nil
+	}
+	if p.isAuthStandingDown("spans") {
+		p.asyncExportMu.Unlock()
+		p.spanDiagnostics.accepted.Add(int64(item.count))
+		p.spanDiagnostics.dropped.Add(int64(item.count))
+		return true, false, nil
+	}
+	if len(ch) >= cap(ch) {
+		p.asyncExportMu.Unlock()
+		p.spanDiagnostics.rejected.Add(int64(item.count))
+		return true, false, transientOverload("telemetry span export queue full")
+	}
+	p.spanDiagnostics.accepted.Add(int64(item.count))
+	p.spanDiagnostics.queued.Add(int64(item.count))
+	ch <- item
+	p.asyncExportMu.Unlock()
+	return true, true, nil
+}
+
+func (p *Pipeline) tryEnqueueLogExport(item logExportItem) (handled, committed bool, err error) {
+	p.asyncExportMu.Lock()
+	if p.asyncExportClosed {
+		p.asyncExportMu.Unlock()
+		return true, false, status.Error(codes.Unavailable, "telemetry receiver is stopping")
+	}
+	ch := p.logExportCh
+	if ch == nil {
+		p.asyncExportMu.Unlock()
+		return false, false, nil
+	}
+	if p.isAuthStandingDown("logs") {
+		p.asyncExportMu.Unlock()
+		p.logDiagnostics.accepted.Add(int64(item.count))
+		p.logDiagnostics.dropped.Add(int64(item.count))
+		return true, false, nil
+	}
+	if len(ch) >= cap(ch) {
+		p.asyncExportMu.Unlock()
+		p.logDiagnostics.rejected.Add(int64(item.count))
+		return true, false, transientOverload("telemetry log export queue full")
+	}
+	p.logDiagnostics.accepted.Add(int64(item.count))
+	p.logDiagnostics.queued.Add(int64(item.count))
+	ch <- item
+	p.asyncExportMu.Unlock()
+	return true, true, nil
+}
+
+func (p *Pipeline) spanExportLoop(ch <-chan spanExportItem, exportCtx context.Context) {
+	defer p.asyncExportWg.Done()
+	for item := range ch {
+		if exportCtx.Err() != nil {
+			p.spanDiagnostics.terminal(item.count, terminalCanceled, 0)
+			p.budget.release(item.bytes, item.count, 1)
+			continue
+		}
+		batchCtx, cancel := context.WithTimeout(exportCtx, asyncExportTimeout)
+		_ = p.exportSpansBatch(batchCtx, item.spans, item.count, true)
+		cancel()
+		p.budget.release(item.bytes, item.count, 1)
+	}
+}
+
+func (p *Pipeline) logExportLoop(ch <-chan logExportItem, exportCtx context.Context) {
+	defer p.asyncExportWg.Done()
+	for item := range ch {
+		if exportCtx.Err() != nil {
+			p.logDiagnostics.terminal(item.count, terminalCanceled, 0)
+			p.budget.release(item.bytes, item.count, 1)
+			continue
+		}
+		batchCtx, cancel := context.WithTimeout(exportCtx, asyncExportTimeout)
+		_ = p.exportLogsBatch(batchCtx, item.logs, item.count, true)
+		cancel()
+		p.budget.release(item.bytes, item.count, 1)
+	}
 }
 
 // initSelfMetrics creates a minimal MeterProvider for self-monitoring metrics
