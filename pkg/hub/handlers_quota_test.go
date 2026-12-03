@@ -1548,3 +1548,61 @@ func TestQuotaAPI_UpdateEntitlement_EmptySubjectID(t *testing.T) {
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
+
+func TestQuotaAPI_UpdateEntitlement_PersistsSubjectAndScopeAndConflict(t *testing.T) {
+	srv, _ := testServer(t)
+
+	limit := createLimitViaAPI(t, srv, createLimitDefinitionRequest{
+		Name: "ent_move_limit", ResourceType: "agent", Unit: "count", DefaultValue: 5,
+	})
+	binding := createEntitlementViaAPI(t, srv, limit.ID, createEntitlementBindingRequest{
+		SubjectType: store.EntitlementSubjectUser,
+		SubjectID:   "user-1",
+		ScopeType:   store.QuotaScopeSystem,
+		Value:       10,
+	})
+	existingOther := createEntitlementViaAPI(t, srv, limit.ID, createEntitlementBindingRequest{
+		SubjectType: store.EntitlementSubjectUser,
+		SubjectID:   "user-existing",
+		ScopeType:   store.QuotaScopeProject,
+		ScopeID:     "proj-existing",
+		Value:       15,
+	})
+
+	// Move subject and scope; response and subsequent GET must reflect the new tuple.
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/entitlements/"+binding.ID, updateEntitlementBindingRequest{
+		SubjectType: store.EntitlementSubjectGroup,
+		SubjectID:   "group-2",
+		ScopeType:   store.QuotaScopeProject,
+		ScopeID:     "proj-2",
+		Value:       50,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var updated store.EntitlementBinding
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&updated))
+	assert.Equal(t, store.EntitlementSubjectGroup, updated.SubjectType)
+	assert.Equal(t, "group-2", updated.SubjectID)
+	assert.Equal(t, store.QuotaScopeProject, updated.ScopeType)
+	assert.Equal(t, "proj-2", updated.ScopeID)
+	assert.Equal(t, int64(50), updated.Value)
+
+	getRec := doRequest(t, srv, http.MethodGet, "/api/v1/admin/entitlements/"+binding.ID, nil)
+	require.Equal(t, http.StatusOK, getRec.Code)
+	var fetched store.EntitlementBinding
+	require.NoError(t, json.NewDecoder(getRec.Body).Decode(&fetched))
+	assert.Equal(t, store.EntitlementSubjectGroup, fetched.SubjectType)
+	assert.Equal(t, "group-2", fetched.SubjectID)
+	assert.Equal(t, store.QuotaScopeProject, fetched.ScopeType)
+	assert.Equal(t, "proj-2", fetched.ScopeID)
+
+	// Moving onto an existing (limit, subject, scope) tuple must return 409 Conflict.
+	conflictRec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/entitlements/"+binding.ID, updateEntitlementBindingRequest{
+		SubjectType: existingOther.SubjectType,
+		SubjectID:   existingOther.SubjectID,
+		ScopeType:   existingOther.ScopeType,
+		ScopeID:     existingOther.ScopeID,
+		Value:       60,
+	})
+	assert.Equal(t, http.StatusConflict, conflictRec.Code, conflictRec.Body.String())
+}

@@ -427,6 +427,85 @@ func TestQuotaStore_UpdateEntitlementBinding(t *testing.T) {
 	assert.Equal(t, int64(999), updated.Value)
 }
 
+func TestQuotaStore_UpdateEntitlementBinding_PersistsSubjectAndScope(t *testing.T) {
+	qs := newTestQuotaStore(t)
+	ctx := context.Background()
+
+	ld := createTestLimitDef(t, qs, "update_eb_subject_scope_limit")
+	groupA := uuid.NewString()
+	groupB := uuid.NewString()
+	userC := uuid.NewString()
+	proj1 := uuid.NewString()
+	proj2 := uuid.NewString()
+
+	created, err := qs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: ld.ID,
+		SubjectType:       store.EntitlementSubjectGroup,
+		SubjectID:         groupA,
+		ScopeType:         store.QuotaScopeSystem,
+		ScopeID:           "",
+		Value:             1000,
+	})
+	require.NoError(t, err)
+
+	// Unconditional update must persist SubjectType, SubjectID, ScopeType, and ScopeID.
+	created.SubjectID = groupB
+	created.ScopeType = store.QuotaScopeProject
+	created.ScopeID = proj1
+	created.Value = 2000
+
+	updated, err := qs.UpdateEntitlementBinding(ctx, created)
+	require.NoError(t, err)
+	assert.Equal(t, store.EntitlementSubjectGroup, updated.SubjectType)
+	assert.Equal(t, groupB, updated.SubjectID)
+	assert.Equal(t, store.QuotaScopeProject, updated.ScopeType)
+	assert.Equal(t, proj1, updated.ScopeID)
+	assert.Equal(t, int64(2000), updated.Value)
+
+	fetched, err := qs.GetEntitlementBinding(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, groupB, fetched.SubjectID)
+	assert.Equal(t, store.QuotaScopeProject, fetched.ScopeType)
+	assert.Equal(t, proj1, fetched.ScopeID)
+
+	// Conditional (IfMatch) update must also persist SubjectType, SubjectID, ScopeType, and ScopeID.
+	expectedAt := updated.UpdatedAt.UTC().Truncate(time.Microsecond)
+	updated.SubjectType = store.EntitlementSubjectUser
+	updated.SubjectID = userC
+	updated.ScopeType = store.QuotaScopeProject
+	updated.ScopeID = proj2
+	updated.Value = 3000
+
+	updated2, err := qs.UpdateEntitlementBindingIfMatch(ctx, updated, expectedAt)
+	require.NoError(t, err)
+	assert.Equal(t, store.EntitlementSubjectUser, updated2.SubjectType)
+	assert.Equal(t, userC, updated2.SubjectID)
+	assert.Equal(t, store.QuotaScopeProject, updated2.ScopeType)
+	assert.Equal(t, proj2, updated2.ScopeID)
+	assert.Equal(t, int64(3000), updated2.Value)
+
+	// Moving onto an existing (limit, subject, scope) tuple must return ErrAlreadyExists.
+	other, err := qs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: ld.ID,
+		SubjectType:       store.EntitlementSubjectGroup,
+		SubjectID:         groupA,
+		ScopeType:         store.QuotaScopeSystem,
+		ScopeID:           "",
+		Value:             500,
+	})
+	require.NoError(t, err)
+
+	other.SubjectType = store.EntitlementSubjectUser
+	other.SubjectID = userC
+	other.ScopeType = store.QuotaScopeProject
+	other.ScopeID = proj2
+	_, err = qs.UpdateEntitlementBinding(ctx, other)
+	assert.ErrorIs(t, err, store.ErrAlreadyExists)
+
+	_, err = qs.UpdateEntitlementBindingIfMatch(ctx, other, other.UpdatedAt.UTC().Truncate(time.Microsecond))
+	assert.ErrorIs(t, err, store.ErrAlreadyExists)
+}
+
 func TestQuotaStore_DeleteEntitlementBinding(t *testing.T) {
 	qs := newTestQuotaStore(t)
 	ctx := context.Background()

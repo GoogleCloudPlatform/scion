@@ -961,3 +961,43 @@ func TestProjectQuota_ExecAgentNotFoundFreesSlot(t *testing.T) {
 	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, a.ID))
 	assert.False(t, hasProjectRow(t, s, a.ID), "the project slot is freed with the broker slot")
 }
+
+// Project quota backfill uses brokerBackfillHolds, matching broker backfill:
+// a stopped agent with stale ContainerStatus="stop_queued" whose stop is no
+// longer intended (RunIntent=="") is not backfilled, while one whose stop is
+// still intended (RunIntent=="stopped") is backfilled by both passes.
+func TestProjectQuota_ReconcileBackfillMatchesBrokerPolicy(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+
+	broker, project := newQuotaTestBrokerAndProject(t, s, "pq-backfill-policy")
+
+	staleStopQueued := newCreatorAgent(t, s, broker, project, "pq-stale-sq", state.PhaseStopped, tid("user-a"))
+	require.NoError(t, s.UpdateAgentStatus(ctx, staleStopQueued.ID, store.AgentStatusUpdate{
+		ContainerStatus: containerStatusStopQueued,
+	}))
+
+	intendedStopQueued := newCreatorAgent(t, s, broker, project, "pq-intended-sq", state.PhaseStopped, tid("user-a"))
+	require.NoError(t, s.UpdateAgentStatus(ctx, intendedStopQueued.ID, store.AgentStatusUpdate{
+		ContainerStatus: containerStatusStopQueued,
+	}))
+	_, err := s.SetRunIntent(ctx, intendedStopQueued.ID, store.RunIntentStopped)
+	require.NoError(t, err)
+
+	gotStale := getAgent(t, s, staleStopQueued.ID)
+	require.False(t, brokerBackfillHolds(gotStale))
+	gotIntended := getAgent(t, s, intendedStopQueued.ID)
+	require.True(t, brokerBackfillHolds(gotIntended))
+
+	srv.reconcileQuotaReservations(ctx)
+
+	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, staleStopQueued.ID),
+		"broker reconcile must not backfill stale stop_queued without stopped RunIntent")
+	assert.False(t, hasProjectRow(t, s, staleStopQueued.ID),
+		"project reconcile must not backfill stale stop_queued without stopped RunIntent")
+
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, intendedStopQueued.ID),
+		"broker reconcile backfills stop_queued when stop is still intended")
+	assert.True(t, hasProjectRow(t, s, intendedStopQueued.ID),
+		"project reconcile backfills stop_queued when stop is still intended")
+}
