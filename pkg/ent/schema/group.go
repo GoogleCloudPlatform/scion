@@ -22,6 +22,7 @@ import (
 	"entgo.io/ent/schema"
 	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
+	"entgo.io/ent/schema/index"
 	"github.com/google/uuid"
 )
 
@@ -73,6 +74,21 @@ func (Group) Fields() []ent.Field {
 		field.UUID("owner_id", uuid.UUID{}).
 			Optional().
 			Nillable(),
+		// SCIM 2.0 provisioning metadata. scim_external_id is Nillable so
+		// non-SCIM groups store SQL NULL and coexist freely under the UNIQUE
+		// index on both SQLite and Postgres.
+		field.String("scim_external_id").
+			Optional().
+			Nillable(),
+		field.Bool("scim_managed").
+			Default(false),
+	}
+}
+
+// Indexes of the Group.
+func (Group) Indexes() []ent.Index {
+	return []ent.Index{
+		index.Fields("scim_external_id").Unique(),
 	}
 }
 

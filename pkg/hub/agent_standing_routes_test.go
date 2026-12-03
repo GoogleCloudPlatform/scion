@@ -895,6 +895,12 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 			path:   func(*standingCoverageFixture) string { return "/api/v1/test-identities/ti-1/web-login-code" },
 			body:   func(*standingCoverageFixture) any { return map[string]any{} },
 		},
+		"POST /api/v1/admin/scim/tokens": {
+			reason: "super-admin session only (hub.scim.update); refuses agent tokens",
+			method: http.MethodPost,
+			path:   func(*standingCoverageFixture) string { return "/api/v1/admin/scim/tokens" },
+			body:   func(*standingCoverageFixture) any { return map[string]any{"name": "ci"} },
+		},
 	}
 
 	// --- Structural Check 1: every RouteAgentToken route is accounted for ---

@@ -65,6 +65,7 @@
         "experiments.hub.k8s_workload_identity_setup:boolean",
         "experiments.hub.large_uploads:boolean",
         "experiments.hub.message_policies:boolean",
+        "experiments.hub.scim_provisioning:boolean",
         "experiments.hub.system_one:boolean",
         "experiments.hub.triggers:boolean",
         "experiments.hub.user_delete_force_cascade:boolean",

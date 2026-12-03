@@ -202,6 +202,8 @@ type Tx struct {
 	RuntimeBroker *RuntimeBrokerClient
 	// RuntimeOrphan is the client for interacting with the RuntimeOrphan builders.
 	RuntimeOrphan *RuntimeOrphanClient
+	// SCIMToken is the client for interacting with the SCIMToken builders.
+	SCIMToken *SCIMTokenClient
 	// Schedule is the client for interacting with the Schedule builders.
 	Schedule *ScheduleClient
 	// ScheduledEvent is the client for interacting with the ScheduledEvent builders.
@@ -508,6 +510,7 @@ func (tx *Tx) init() {
 	tx.RunAttribution = NewRunAttributionClient(tx.config)
 	tx.RuntimeBroker = NewRuntimeBrokerClient(tx.config)
 	tx.RuntimeOrphan = NewRuntimeOrphanClient(tx.config)
+	tx.SCIMToken = NewSCIMTokenClient(tx.config)
 	tx.Schedule = NewScheduleClient(tx.config)
 	tx.ScheduledEvent = NewScheduledEventClient(tx.config)
 	tx.ScheduledExecPollCursor = NewScheduledExecPollCursorClient(tx.config)

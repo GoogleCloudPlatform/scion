@@ -335,6 +335,19 @@ func init() {
 			New: func() any { return &JiraSettings{} },
 		},
 		{
+			Name: SCIMSectionName,
+			KoanfPaths: []string{
+				"server.scim",
+				"server.scim.enabled",
+				"server.scim.default_role",
+				"server.scim.max_tokens",
+				"server.scim.token_max_expiry_days",
+				"server.scim.rate_limit_per_minute",
+				"server.scim.delete_mode",
+			},
+			New: func() any { return &SCIMSettings{} },
+		},
+		{
 			Name:       "notifications",
 			KoanfPaths: []string{"server.notification_channels"},
 			New:        func() any { return &NotificationsSettings{} },
@@ -805,7 +818,10 @@ func compileSchemas() {
 		"github_app": withoutProperties(schemaObject(getSchemaProperty(root, "server", "github_app")), "private_key", "webhook_secret"),
 		// jira has no secret fields; strip known secret names defensively so
 		// secret material can never surface through opsettings reads or exports.
-		"jira":             withoutProperties(schemaObject(getSchemaProperty(root, "server", "jira")), "webhook_secret", "client_secret", "mcp_api_key", "mcp_read_api_key"),
+		"jira": withoutProperties(schemaObject(getSchemaProperty(root, "server", "jira")), "webhook_secret", "client_secret", "mcp_api_key", "mcp_read_api_key"),
+		// scim has no secret fields; bearer tokens live in scim_tokens. Strip
+		// common secret names defensively so secrets can never surface here.
+		SCIMSectionName:    withoutProperties(schemaObject(getSchemaProperty(root, "server", "scim")), "token", "bearer_token", "api_key", "secret"),
 		"notifications":    buildNotificationsSchema(),
 		"project_defaults": schemaObject(getSchemaProperty(root, "project_defaults")),
 		// runtimes: map-of-objects — keys are runtime names, values are
@@ -1343,6 +1359,13 @@ func validateCrossField(section string, doc json.RawMessage) []config.Validation
 			return nil
 		}
 		return js.Validate()
+	case SCIMSectionName:
+		var ss SCIMSettings
+		if err := json.Unmarshal(doc, &ss); err != nil {
+			// ValidateSchema already reported any JSON or field-type error.
+			return nil
+		}
+		return ss.Validate()
 	default:
 		return nil
 	}

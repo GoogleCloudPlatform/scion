@@ -129,6 +129,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockRuleProposalExpiry,
 		LockPricingConfig,
 		LockTrajectoryManifestRepair,
+		LockSCIMTokenIssuance,
 	}
 
 	seen := make(map[AdvisoryLockKey]bool, len(singletonKeys)+2)
@@ -260,6 +261,7 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockRuleProposalExpiry", LockRuleProposalExpiry},
 		{"LockPricingConfig", LockPricingConfig},
 		{"LockTrajectoryManifestRepair", LockTrajectoryManifestRepair},
+		{"LockSCIMTokenIssuance", LockSCIMTokenIssuance},
 		{"LockPendingSecretOwnerWrite", LockPendingSecretOwnerWrite},
 		{"LockScheduledEventQuota", LockScheduledEventQuota},
 		{"LockScheduledExecOverlap", LockScheduledExecOverlap},

@@ -76,7 +76,7 @@ var testAdminMustDenyPermissions = []string{
 
 // testAdminMustDenyPermissionPrefixes are permission families that are
 // deny as a whole.
-var testAdminMustDenyPermissionPrefixes = []string{"hub.federation.", "hub.github_app.", "hub.jira."}
+var testAdminMustDenyPermissionPrefixes = []string{"hub.federation.", "hub.github_app.", "hub.jira.", "hub.scim."}
 
 // testAdminLegacyRoutePolicy classifies every legacy admin route: each
 // RouteHubAdmin route without a declared permission (the route guard falls
@@ -216,6 +216,7 @@ var testAdminSettingsSectionPolicy = map[string]testAdminPolicy{
 	"endpoints":         testAdminPolicyDeny,
 	"github_app":        testAdminPolicyDeny,
 	"jira":              testAdminPolicyDeny,
+	"scim":              testAdminPolicyDeny,
 	"notifications":     testAdminPolicyDeny,
 	"project_defaults":  testAdminPolicyDeny,
 	"federation":        testAdminPolicyDeny,
@@ -402,6 +403,13 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.jira.mcp_url":                              testAdminPolicyDeny,
 	"server.jira.api_base_url":                         testAdminPolicyDeny,
 	"server.jira.auth_url":                             testAdminPolicyDeny,
+	"server.scim":                                      testAdminPolicyDeny,
+	"server.scim.enabled":                              testAdminPolicyDeny,
+	"server.scim.default_role":                         testAdminPolicyDeny,
+	"server.scim.max_tokens":                           testAdminPolicyDeny,
+	"server.scim.token_max_expiry_days":                testAdminPolicyDeny,
+	"server.scim.rate_limit_per_minute":                testAdminPolicyDeny,
+	"server.scim.delete_mode":                          testAdminPolicyDeny,
 	"server.notification_channels":                     testAdminPolicyDeny,
 	"project_defaults.default_scratchpad":              testAdminPolicyDeny,
 	"server.federation.enabled":                        testAdminPolicyDeny,
@@ -481,6 +489,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.SystemOneBatching:                    testAdminPolicyDeny,
 	experiments.GitHubTriggers:                       testAdminPolicyDeny,
 	experiments.JiraIntegration:                      testAdminPolicyDeny,
+	experiments.SCIMProvisioning:                     testAdminPolicyDeny,
 	experiments.Triggers:                             testAdminPolicyDeny,
 	experiments.RuleProposals:                        testAdminPolicyDeny,
 	experiments.MessagePolicies:                      testAdminPolicyDeny,

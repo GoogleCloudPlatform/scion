@@ -3578,6 +3578,7 @@ func isCompressBypassPath(path string) bool {
 		"/api/v1/agent/",
 		"/api/v1/test-identities",
 		"/api/v1/admin/invites",
+		"/api/v1/admin/scim/tokens",
 		"/api/v1/artifacts/view/",
 		"/api/v1/artifacts/shared/",
 		"/api/v1/portview/",

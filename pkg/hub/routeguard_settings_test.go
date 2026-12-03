@@ -504,6 +504,7 @@ func TestHubPermissionSelectors_MatchApprovedSet(t *testing.T) {
 		"hub.github_app.read":         "hub_github_app:read",
 		"hub.github_app.update":       "hub_github_app:update",
 		"hub.jira.read":               "hub_jira:read",
+		"hub.scim.read":               "hub_scim:read",
 		"hub.allow_list.read":         "hub_allow_list:read",
 		"hub.allow_list.update":       "hub_allow_list:update",
 		"hub.audit.read":              "hub_audit:read",

@@ -111,6 +111,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledexecpollcursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledexecrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/scimtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/secretrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/skill"
@@ -302,6 +303,7 @@ func checkColumn(t, c string) error {
 			runattribution.Table:                runattribution.ValidColumn,
 			runtimebroker.Table:                 runtimebroker.ValidColumn,
 			runtimeorphan.Table:                 runtimeorphan.ValidColumn,
+			scimtoken.Table:                     scimtoken.ValidColumn,
 			schedule.Table:                      schedule.ValidColumn,
 			scheduledevent.Table:                scheduledevent.ValidColumn,
 			scheduledexecpollcursor.Table:       scheduledexecpollcursor.ValidColumn,

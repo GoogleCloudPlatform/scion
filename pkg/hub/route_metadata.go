@@ -1574,6 +1574,45 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 
 	// -------------------------------------------------------------------------
+	// Hub admin: SCIM 2.0 provisioning control plane (GoogleCloudPlatform/scion#6159)
+	// Super-admin only (hub.scim.read / hub.scim.update).
+	// -------------------------------------------------------------------------
+	"GET /api/v1/admin/scim/config": {
+		Pattern: "GET /api/v1/admin/scim/config", RouteID: "admin.scim.config.read",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.scim.read", Resource: "hub", Action: "read",
+	},
+	"PUT /api/v1/admin/scim/config": {
+		Pattern: "PUT /api/v1/admin/scim/config", RouteID: "admin.scim.config.update",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.scim.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"GET /api/v1/admin/scim/tokens": {
+		Pattern: "GET /api/v1/admin/scim/tokens", RouteID: "admin.scim.tokens.list",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.scim.read", Resource: "hub", Action: "read",
+	},
+	"POST /api/v1/admin/scim/tokens": {
+		Pattern: "POST /api/v1/admin/scim/tokens", RouteID: "admin.scim.tokens.create",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.scim.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"POST /api/v1/admin/scim/tokens/{id}/revoke": {
+		Pattern: "POST /api/v1/admin/scim/tokens/{id}/revoke", RouteID: "admin.scim.tokens.revoke",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.scim.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"DELETE /api/v1/admin/scim/tokens/{id}": {
+		Pattern: "DELETE /api/v1/admin/scim/tokens/{id}", RouteID: "admin.scim.tokens.delete",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.scim.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+
+	// -------------------------------------------------------------------------
 	// Hub test identities (ptone/scion#4240): test_identity.issue at hub
 	// scope, admitting a hub-boundary token carrying test_identity:issue.
 	// The handlers return 404 unless the hub runs with

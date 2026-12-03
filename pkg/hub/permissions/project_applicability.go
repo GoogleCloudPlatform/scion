@@ -159,6 +159,7 @@ var ProjectTargetApplicability = map[string]bool{
 	"hub.teams_manifest.read": false, "hub.teams_manifest.update": false,
 	"hub.validate.execute": false, "hub.github_app.read": false, "hub.github_app.update": false,
 	"hub.jira.read": false, "hub.jira.update": false,
+	"hub.scim.read": false, "hub.scim.update": false,
 	"hub.metrics.read": false, "hub.audit.read": false,
 	"hub.env_vars.read": false,
 
@@ -368,6 +369,7 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	"hub.teams_manifest.read": {BoundaryKindHub}, "hub.diagnostics.read": {BoundaryKindHub},
 	"hub.github_app.read": {BoundaryKindHub}, "hub.github_app.update": {BoundaryKindHub},
 	"hub.jira.read":  {BoundaryKindHub},
+	"hub.scim.read":  {BoundaryKindHub},
 	"hub.audit.read": {BoundaryKindHub},
 
 	// quota.* administer hub-wide limits, entitlements and usage, so their
@@ -608,6 +610,7 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	"hub.teams_manifest.read": {TargetClassKindHubResource}, "hub.diagnostics.read": {TargetClassKindHubResource},
 	"hub.github_app.read": {TargetClassKindHubResource}, "hub.github_app.update": {TargetClassKindHubResource},
 	"hub.jira.read":  {TargetClassKindHubResource},
+	"hub.scim.read":  {TargetClassKindHubResource},
 	"hub.audit.read": {TargetClassKindHubResource},
 
 	// quota.* target the hub-wide quota records.

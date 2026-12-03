@@ -385,6 +385,14 @@ var routeAuthzManifest = map[string]string{
 	"DELETE /api/v1/jira/service-accounts/{id}":      "authenticated", // Delete a Hub-pool Jira Atlassian service account
 	"POST /api/v1/jira/service-accounts/{id}/verify": "authenticated", // Verify a Hub-pool Jira Atlassian service account
 
+	// ── SCIM 2.0 provisioning admin control plane (gated by hub.scim_provisioning, super-admin only) ──
+	"GET /api/v1/admin/scim/config":              "authenticated", // Get effective SCIM 2.0 provisioning config
+	"PUT /api/v1/admin/scim/config":              "authenticated", // Update SCIM 2.0 provisioning config (session only)
+	"GET /api/v1/admin/scim/tokens":              "authenticated", // List SCIM 2.0 bearer token metadata
+	"POST /api/v1/admin/scim/tokens":             "authenticated", // Create a SCIM 2.0 bearer token (session only)
+	"POST /api/v1/admin/scim/tokens/{id}/revoke": "authenticated", // Revoke a SCIM 2.0 bearer token (session only)
+	"DELETE /api/v1/admin/scim/tokens/{id}":      "authenticated", // Delete a SCIM 2.0 bearer token (session only)
+
 	// ── Hub test identities (test_identity.issue; 404 unless enabled) ──
 	"POST /api/v1/test-identities":                     "authenticated", // Issue a test identity
 	"GET /api/v1/test-identities":                      "authenticated", // List test identities

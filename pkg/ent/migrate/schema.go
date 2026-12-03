@@ -2117,6 +2117,8 @@ var (
 		{Name: "created", Type: field.TypeTime},
 		{Name: "updated", Type: field.TypeTime},
 		{Name: "created_by", Type: field.TypeString, Nullable: true},
+		{Name: "scim_external_id", Type: field.TypeString, Nullable: true},
+		{Name: "scim_managed", Type: field.TypeBool, Default: false},
 		{Name: "owner_id", Type: field.TypeUUID, Nullable: true},
 	}
 	// GroupsTable holds the schema information for the "groups" table.
@@ -2127,7 +2129,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "groups_users_owned_groups",
-				Columns:    []*schema.Column{GroupsColumns[13]},
+				Columns:    []*schema.Column{GroupsColumns[15]},
 				RefColumns: []*schema.Column{UsersColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
@@ -2142,6 +2144,11 @@ var (
 				Name:    "group_fixture_issuer_id",
 				Unique:  false,
 				Columns: []*schema.Column{GroupsColumns[2]},
+			},
+			{
+				Name:    "group_scim_external_id",
+				Unique:  true,
+				Columns: []*schema.Column{GroupsColumns[13]},
 			},
 		},
 	}
@@ -3839,6 +3846,33 @@ var (
 			},
 		},
 	}
+	// ScimTokensColumns holds the columns for the "scim_tokens" table.
+	ScimTokensColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "name", Type: field.TypeString},
+		{Name: "prefix", Type: field.TypeString},
+		{Name: "key_hash", Type: field.TypeString, Unique: true},
+		{Name: "created_by", Type: field.TypeString, Nullable: true},
+		{Name: "created", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "last_used", Type: field.TypeTime, Nullable: true},
+		{Name: "revoked", Type: field.TypeBool, Default: false},
+		{Name: "revoked_at", Type: field.TypeTime, Nullable: true},
+		{Name: "revoked_by", Type: field.TypeString, Nullable: true},
+	}
+	// ScimTokensTable holds the schema information for the "scim_tokens" table.
+	ScimTokensTable = &schema.Table{
+		Name:       "scim_tokens",
+		Columns:    ScimTokensColumns,
+		PrimaryKey: []*schema.Column{ScimTokensColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "scimtoken_revoked_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{ScimTokensColumns[8], ScimTokensColumns[6]},
+			},
+		},
+	}
 	// SchedulesColumns holds the columns for the "schedules" table.
 	SchedulesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -5450,6 +5484,9 @@ var (
 		{Name: "federated_email", Type: field.TypeString, Nullable: true},
 		{Name: "home_issuer", Type: field.TypeString, Nullable: true},
 		{Name: "issuer_delegation_id", Type: field.TypeString, Nullable: true},
+		{Name: "scim_external_id", Type: field.TypeString, Nullable: true},
+		{Name: "scim_managed", Type: field.TypeBool, Default: false},
+		{Name: "updated", Type: field.TypeTime, Nullable: true},
 	}
 	// UsersTable holds the schema information for the "users" table.
 	UsersTable = &schema.Table{
@@ -5479,6 +5516,14 @@ var (
 				Name:    "user_kind_issuer_delegation_id",
 				Unique:  false,
 				Columns: []*schema.Column{UsersColumns[13], UsersColumns[21]},
+			},
+			{
+				Name:    "user_scim_external_id",
+				Unique:  true,
+				Columns: []*schema.Column{UsersColumns[22]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "kind = 'human'",
+				},
 			},
 		},
 	}
@@ -5820,6 +5865,7 @@ var (
 		RunAttributionTable,
 		RuntimeBrokersTable,
 		RuntimeOrphansTable,
+		ScimTokensTable,
 		SchedulesTable,
 		ScheduledEventsTable,
 		ScheduledExecPollCursorsTable,
@@ -6107,6 +6153,9 @@ func init() {
 	}
 	RuntimeBrokersTable.Annotation = &entsql.Annotation{
 		Table: "runtime_brokers",
+	}
+	ScimTokensTable.Annotation = &entsql.Annotation{
+		Table: "scim_tokens",
 	}
 	SchedulesTable.Annotation = &entsql.Annotation{
 		Table: "schedules",

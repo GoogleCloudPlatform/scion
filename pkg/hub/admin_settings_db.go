@@ -1285,6 +1285,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	if writeTokenRefusedSettingsKeys(w, r.Context(), tokenRefusedServerConfigKeys(rawBody)) {
 		return
 	}
+	// The scim section has its own write path (PUT /api/v1/admin/scim/config).
+	if rejectSCIMSettingsWrite(w, rawBody) {
+		return
+	}
 	// GCP permission-check keys: a sent key must carry a recognised value.
 	if !validateGCPIAMRequest(w, rawBody) {
 		return
@@ -3997,6 +4001,7 @@ var serverConfigTokenSections = map[string]settingsTokenClass{
 	"federation":        settingsTokenRefused,       // trusted external issuers
 	"github_app":        settingsTokenRefused,       // the hub's GitHub App credential
 	"jira":              settingsTokenRefused,       // the hub's Jira Cloud site integration
+	"scim":              settingsTokenRefused,       // written through PUT /api/v1/admin/scim/config
 	"agent_secrets":     settingsTokenRefused,       // which secret scopes agents may write
 	"broker_policy":     settingsTokenRefused,       // which Runtime Brokers may register and run agents
 	"auto_expose_ports": settingsTokenRefused,       // whether agent ports are reachable

@@ -102,6 +102,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledexecpollcursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledexecrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/scimtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/secretrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/skill"
@@ -721,6 +722,12 @@ var EntityTables = []EntityTable{
 		Table:   runtimeorphan.Table,
 		PK:      runtimeorphan.FieldID,
 		Columns: runtimeorphan.Columns,
+	},
+	{
+		Client:  "SCIMToken",
+		Table:   scimtoken.Table,
+		PK:      scimtoken.FieldID,
+		Columns: scimtoken.Columns,
 	},
 	{
 		Client:  "Schedule",

@@ -510,6 +510,9 @@ type Store interface {
 	// User Access Token operations
 	UserAccessTokenStore
 
+	// SCIM 2.0 bearer token operations
+	SCIMTokenStore
+
 	// Forced user deletion tombstones (ptone/scion#2143)
 	UserDeletionStore
 
@@ -2949,6 +2952,11 @@ type UserStore interface {
 	// Returns ErrNotFound if the user doesn't exist.
 	GetUserByEmail(ctx context.Context, email string) (*User, error)
 
+	// GetUserBySCIMExternalID retrieves a human user by their SCIM externalId.
+	// Federated accounts and hub-issued test identities are excluded.
+	// Returns ErrNotFound if no matching human user exists or externalID is empty.
+	GetUserBySCIMExternalID(ctx context.Context, externalID string) (*User, error)
+
 	// UpdateUser updates an existing user.
 	// Returns ErrNotFound if the user doesn't exist, and ErrUserDeleting if
 	// the user's status is UserStatusDeleting or the update would set it
@@ -3404,6 +3412,10 @@ type GroupStore interface {
 	// Returns ErrNotFound if the group doesn't exist.
 	GetGroupBySlug(ctx context.Context, slug string) (*Group, error)
 
+	// GetGroupBySCIMExternalID retrieves a group by its SCIM externalId.
+	// Returns ErrNotFound if no matching group exists or externalID is empty.
+	GetGroupBySCIMExternalID(ctx context.Context, externalID string) (*Group, error)
+
 	// UpdateGroup updates an existing group.
 	// Returns ErrNotFound if the group doesn't exist.
 	UpdateGroup(ctx context.Context, group *Group) error
@@ -3615,6 +3627,52 @@ type UserAccessTokenStore interface {
 	// Must be called inside a transaction (WithTx) before any token count
 	// or mutation. Returns ErrNotFound if the user does not exist.
 	LockUserForTokens(ctx context.Context, userID string) error
+}
+
+// =============================================================================
+// SCIM 2.0 Bearer Tokens
+// =============================================================================
+
+// SCIMTokenStore defines persistence operations for SCIM 2.0 provisioning bearer tokens.
+type SCIMTokenStore interface {
+	// CreateSCIMToken persists a new SCIM bearer token record.
+	// Returns ErrAlreadyExists on duplicate ID or key hash.
+	CreateSCIMToken(ctx context.Context, tok *SCIMToken) error
+
+	// GetSCIMToken retrieves a SCIM bearer token by ID.
+	// Returns ErrNotFound if no token matches id.
+	GetSCIMToken(ctx context.Context, id string) (*SCIMToken, error)
+
+	// GetSCIMTokenByHash retrieves a SCIM bearer token by its SHA-256 hex digest.
+	// Returns ErrNotFound if no token matches keyHash.
+	GetSCIMTokenByHash(ctx context.Context, keyHash string) (*SCIMToken, error)
+
+	// ListSCIMTokens lists SCIM bearer tokens ordered newest first
+	// (created DESC, id DESC) using keyset cursor pagination bounded by
+	// opts.Limit. When includeRevoked is false, revoked tokens are excluded.
+	ListSCIMTokens(ctx context.Context, includeRevoked bool, opts ListOptions) (*ListResult[SCIMToken], error)
+
+	// CountActiveSCIMTokens returns the number of currently active tokens
+	// (not revoked and either non-expiring or expiring strictly after now).
+	// If now is zero, the store falls back to its own clock; callers should
+	// pass their canonical UTC timestamp so token creation, expiry checks, and
+	// active-cap checks use a single clock source.
+	// When invoked inside WithTx on PostgreSQL, it acquires LockSCIMTokenIssuance
+	// so concurrent cap checks and creations serialize across replicas.
+	CountActiveSCIMTokens(ctx context.Context, now time.Time) (int, error)
+
+	// RevokeSCIMToken marks a token as revoked with actor and timestamp
+	// metadata. The update is conditional on the token not being revoked: a
+	// token that is already revoked is left unchanged and reports
+	// revoked=false. Returns ErrNotFound if no token matches id.
+	RevokeSCIMToken(ctx context.Context, id, revokedBy string, revokedAt time.Time) (revoked bool, err error)
+
+	// DeleteSCIMToken permanently removes a SCIM bearer token by ID.
+	// Returns ErrNotFound if no token matches id.
+	DeleteSCIMToken(ctx context.Context, id string) error
+
+	// TouchSCIMTokenLastUsed updates the last_used timestamp of a token.
+	TouchSCIMTokenLastUsed(ctx context.Context, id string, usedAt time.Time) error
 }
 
 // =============================================================================

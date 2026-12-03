@@ -33,7 +33,7 @@ import (
 
 func TestRegistryHasAllSections(t *testing.T) {
 	expected := []string{"access", "lifecycle", "maintenance", "messaging",
-		"telemetry", "agent_defaults", "endpoints", "github_app", "jira", "notifications",
+		"telemetry", "agent_defaults", "endpoints", "github_app", "jira", "scim", "notifications",
 		"project_defaults", "auto_expose_ports", "quotas", "agent_secrets", "broker_policy", "federation", "experiments", "artifacts", "profiling",
 		"agent_delegation_policy", "chat_retention"}
 	for _, name := range expected {

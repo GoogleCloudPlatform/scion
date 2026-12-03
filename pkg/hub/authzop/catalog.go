@@ -156,6 +156,11 @@ var SecurityMutationSymbols = map[string]string{
 	// project leave (ptone/scion#7494).
 	"RevokeUserAccessTokensForUserProject": "revoke-authority",
 
+	// Credential/token mutations — SCIM 2.0 bearer tokens (#6159)
+	"CreateSCIMToken": "mint-credential",
+	"RevokeSCIMToken": "revoke-authority",
+	"DeleteSCIMToken": "revoke-authority",
+
 	// Credential mutations — agent credentials
 	"CreateAgentCredential":         "mint-credential",
 	"RevokeAgentCredential":         "revoke-authority",
@@ -708,6 +713,13 @@ var MutationClassifications = []MutationClassification{
 	// -----------------------------------------------------------------------
 	{File: "pkg/hub/admin_invites.go", Function: "handleAdminInviteDelete", Symbol: "DeleteInviteCode", OperationID: "user.admin.invite"},
 	{File: "pkg/hub/admin_invites.go", Function: "handleAdminInviteRevoke", Symbol: "RevokeInviteCode", OperationID: "user.admin.invite"},
+
+	// -----------------------------------------------------------------------
+	// pkg/hub/handlers_scim_admin.go — super-admin SCIM 2.0 bearer tokens
+	// -----------------------------------------------------------------------
+	{File: "pkg/hub/handlers_scim_admin.go", Function: "handleCreateSCIMToken", Symbol: "CreateSCIMToken", OperationID: "hub.scim.tokens.create"},
+	{File: "pkg/hub/handlers_scim_admin.go", Function: "handleRevokeSCIMToken", Symbol: "RevokeSCIMToken", OperationID: "hub.scim.tokens.revoke"},
+	{File: "pkg/hub/handlers_scim_admin.go", Function: "handleDeleteSCIMToken", Symbol: "DeleteSCIMToken", OperationID: "hub.scim.tokens.delete"},
 
 	// -----------------------------------------------------------------------
 	// pkg/hub/admin_user_invite.go — hub admin: user invite

@@ -105,6 +105,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledexecpollcursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledexecrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/schema"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/scimtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/secretrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/skill"
@@ -2182,6 +2183,10 @@ func init() {
 	group.DefaultUpdated = groupDescUpdated.Default.(func() time.Time)
 	// group.UpdateDefaultUpdated holds the default value on update for the updated field.
 	group.UpdateDefaultUpdated = groupDescUpdated.UpdateDefault.(func() time.Time)
+	// groupDescScimManaged is the schema descriptor for scim_managed field.
+	groupDescScimManaged := groupFields[13].Descriptor()
+	// group.DefaultScimManaged holds the default value on creation for the scim_managed field.
+	group.DefaultScimManaged = groupDescScimManaged.Default.(bool)
 	// groupDescID is the schema descriptor for id field.
 	groupDescID := groupFields[0].Descriptor()
 	// group.DefaultID holds the default value on creation for the id field.
@@ -3738,6 +3743,32 @@ func init() {
 	runtimeorphanDescID := runtimeorphanFields[0].Descriptor()
 	// runtimeorphan.DefaultID holds the default value on creation for the id field.
 	runtimeorphan.DefaultID = runtimeorphanDescID.Default.(func() uuid.UUID)
+	scimtokenFields := schema.SCIMToken{}.Fields()
+	_ = scimtokenFields
+	// scimtokenDescName is the schema descriptor for name field.
+	scimtokenDescName := scimtokenFields[1].Descriptor()
+	// scimtoken.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	scimtoken.NameValidator = scimtokenDescName.Validators[0].(func(string) error)
+	// scimtokenDescPrefix is the schema descriptor for prefix field.
+	scimtokenDescPrefix := scimtokenFields[2].Descriptor()
+	// scimtoken.PrefixValidator is a validator for the "prefix" field. It is called by the builders before save.
+	scimtoken.PrefixValidator = scimtokenDescPrefix.Validators[0].(func(string) error)
+	// scimtokenDescKeyHash is the schema descriptor for key_hash field.
+	scimtokenDescKeyHash := scimtokenFields[3].Descriptor()
+	// scimtoken.KeyHashValidator is a validator for the "key_hash" field. It is called by the builders before save.
+	scimtoken.KeyHashValidator = scimtokenDescKeyHash.Validators[0].(func(string) error)
+	// scimtokenDescCreated is the schema descriptor for created field.
+	scimtokenDescCreated := scimtokenFields[5].Descriptor()
+	// scimtoken.DefaultCreated holds the default value on creation for the created field.
+	scimtoken.DefaultCreated = scimtokenDescCreated.Default.(func() time.Time)
+	// scimtokenDescRevoked is the schema descriptor for revoked field.
+	scimtokenDescRevoked := scimtokenFields[8].Descriptor()
+	// scimtoken.DefaultRevoked holds the default value on creation for the revoked field.
+	scimtoken.DefaultRevoked = scimtokenDescRevoked.Default.(bool)
+	// scimtokenDescID is the schema descriptor for id field.
+	scimtokenDescID := scimtokenFields[0].Descriptor()
+	// scimtoken.DefaultID holds the default value on creation for the id field.
+	scimtoken.DefaultID = scimtokenDescID.Default.(func() uuid.UUID)
 	scheduleMixin := schema.Schedule{}.Mixin()
 	scheduleMixinFields1 := scheduleMixin[1].Fields()
 	_ = scheduleMixinFields1
@@ -5449,6 +5480,10 @@ func init() {
 	userDescSessionGeneration := userFields[12].Descriptor()
 	// user.DefaultSessionGeneration holds the default value on creation for the session_generation field.
 	user.DefaultSessionGeneration = userDescSessionGeneration.Default.(int64)
+	// userDescScimManaged is the schema descriptor for scim_managed field.
+	userDescScimManaged := userFields[23].Descriptor()
+	// user.DefaultScimManaged holds the default value on creation for the scim_managed field.
+	user.DefaultScimManaged = userDescScimManaged.Default.(bool)
 	// userDescID is the schema descriptor for id field.
 	userDescID := userFields[0].Descriptor()
 	// user.DefaultID holds the default value on creation for the id field.

@@ -226,6 +226,60 @@ func (_u *UserUpdate) AddSessionGeneration(v int64) *UserUpdate {
 	return _u
 }
 
+// SetScimExternalID sets the "scim_external_id" field.
+func (_u *UserUpdate) SetScimExternalID(v string) *UserUpdate {
+	_u.mutation.SetScimExternalID(v)
+	return _u
+}
+
+// SetNillableScimExternalID sets the "scim_external_id" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableScimExternalID(v *string) *UserUpdate {
+	if v != nil {
+		_u.SetScimExternalID(*v)
+	}
+	return _u
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (_u *UserUpdate) ClearScimExternalID() *UserUpdate {
+	_u.mutation.ClearScimExternalID()
+	return _u
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (_u *UserUpdate) SetScimManaged(v bool) *UserUpdate {
+	_u.mutation.SetScimManaged(v)
+	return _u
+}
+
+// SetNillableScimManaged sets the "scim_managed" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableScimManaged(v *bool) *UserUpdate {
+	if v != nil {
+		_u.SetScimManaged(*v)
+	}
+	return _u
+}
+
+// SetUpdated sets the "updated" field.
+func (_u *UserUpdate) SetUpdated(v time.Time) *UserUpdate {
+	_u.mutation.SetUpdated(v)
+	return _u
+}
+
+// SetNillableUpdated sets the "updated" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableUpdated(v *time.Time) *UserUpdate {
+	if v != nil {
+		_u.SetUpdated(*v)
+	}
+	return _u
+}
+
+// ClearUpdated clears the value of the "updated" field.
+func (_u *UserUpdate) ClearUpdated() *UserUpdate {
+	_u.mutation.ClearUpdated()
+	return _u
+}
+
 // AddOwnedGroupIDs adds the "owned_groups" edge to the Group entity by IDs.
 func (_u *UserUpdate) AddOwnedGroupIDs(ids ...uuid.UUID) *UserUpdate {
 	_u.mutation.AddOwnedGroupIDs(ids...)
@@ -586,6 +640,21 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.IssuerDelegationIDCleared() {
 		_spec.ClearField(user.FieldIssuerDelegationID, field.TypeString)
+	}
+	if value, ok := _u.mutation.ScimExternalID(); ok {
+		_spec.SetField(user.FieldScimExternalID, field.TypeString, value)
+	}
+	if _u.mutation.ScimExternalIDCleared() {
+		_spec.ClearField(user.FieldScimExternalID, field.TypeString)
+	}
+	if value, ok := _u.mutation.ScimManaged(); ok {
+		_spec.SetField(user.FieldScimManaged, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.Updated(); ok {
+		_spec.SetField(user.FieldUpdated, field.TypeTime, value)
+	}
+	if _u.mutation.UpdatedCleared() {
+		_spec.ClearField(user.FieldUpdated, field.TypeTime)
 	}
 	if _u.mutation.OwnedGroupsCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -1063,6 +1132,60 @@ func (_u *UserUpdateOne) AddSessionGeneration(v int64) *UserUpdateOne {
 	return _u
 }
 
+// SetScimExternalID sets the "scim_external_id" field.
+func (_u *UserUpdateOne) SetScimExternalID(v string) *UserUpdateOne {
+	_u.mutation.SetScimExternalID(v)
+	return _u
+}
+
+// SetNillableScimExternalID sets the "scim_external_id" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableScimExternalID(v *string) *UserUpdateOne {
+	if v != nil {
+		_u.SetScimExternalID(*v)
+	}
+	return _u
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (_u *UserUpdateOne) ClearScimExternalID() *UserUpdateOne {
+	_u.mutation.ClearScimExternalID()
+	return _u
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (_u *UserUpdateOne) SetScimManaged(v bool) *UserUpdateOne {
+	_u.mutation.SetScimManaged(v)
+	return _u
+}
+
+// SetNillableScimManaged sets the "scim_managed" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableScimManaged(v *bool) *UserUpdateOne {
+	if v != nil {
+		_u.SetScimManaged(*v)
+	}
+	return _u
+}
+
+// SetUpdated sets the "updated" field.
+func (_u *UserUpdateOne) SetUpdated(v time.Time) *UserUpdateOne {
+	_u.mutation.SetUpdated(v)
+	return _u
+}
+
+// SetNillableUpdated sets the "updated" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableUpdated(v *time.Time) *UserUpdateOne {
+	if v != nil {
+		_u.SetUpdated(*v)
+	}
+	return _u
+}
+
+// ClearUpdated clears the value of the "updated" field.
+func (_u *UserUpdateOne) ClearUpdated() *UserUpdateOne {
+	_u.mutation.ClearUpdated()
+	return _u
+}
+
 // AddOwnedGroupIDs adds the "owned_groups" edge to the Group entity by IDs.
 func (_u *UserUpdateOne) AddOwnedGroupIDs(ids ...uuid.UUID) *UserUpdateOne {
 	_u.mutation.AddOwnedGroupIDs(ids...)
@@ -1453,6 +1576,21 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	}
 	if _u.mutation.IssuerDelegationIDCleared() {
 		_spec.ClearField(user.FieldIssuerDelegationID, field.TypeString)
+	}
+	if value, ok := _u.mutation.ScimExternalID(); ok {
+		_spec.SetField(user.FieldScimExternalID, field.TypeString, value)
+	}
+	if _u.mutation.ScimExternalIDCleared() {
+		_spec.ClearField(user.FieldScimExternalID, field.TypeString)
+	}
+	if value, ok := _u.mutation.ScimManaged(); ok {
+		_spec.SetField(user.FieldScimManaged, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.Updated(); ok {
+		_spec.SetField(user.FieldUpdated, field.TypeTime, value)
+	}
+	if _u.mutation.UpdatedCleared() {
+		_spec.ClearField(user.FieldUpdated, field.TypeTime)
 	}
 	if _u.mutation.OwnedGroupsCleared() {
 		edge := &sqlgraph.EdgeSpec{

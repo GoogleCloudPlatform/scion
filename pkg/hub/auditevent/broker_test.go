@@ -89,7 +89,7 @@ func TestBrokerCatalogEntriesSnapshot(t *testing.T) {
 		"revoked_or_disabled", "replay", "token_invalid", "token_expired", "refused", "internal", "other"}
 	failureCode := PayloadLeafSchema{Name: "failure_code", Type: PayloadString, MaxBytes: 32, AllowedValues: codes}
 	credentialKind := PayloadLeafSchema{Name: "credential_kind", Type: PayloadString, MaxBytes: 32, AllowedValues: []string{
-		"interactive", "uat", "agent_jwt", "federation", "broker", "dev", "delegated_agent", "workload_delegation", "unrepresentable"}}
+		"interactive", "uat", "agent_jwt", "federation", "broker", "dev", "delegated_agent", "workload_delegation", "scim", "unrepresentable"}}
 	sourceIP := PayloadLeafSchema{Name: "source_ip", Type: PayloadString, MaxBytes: 45}
 	flag := func(name string) PayloadLeafSchema {
 		return PayloadLeafSchema{Name: name, Type: PayloadString, MaxBytes: 4, AllowedValues: []string{"true"}}
@@ -152,7 +152,7 @@ func TestBrokerCatalogEntriesSnapshot(t *testing.T) {
 		RequiredPayloadLeaves:  []PayloadLeafSchema{},
 		OptionalPayloadLeaves:  []PayloadLeafSchema{credentialKind, sourceIP, flag("source_ip_unparsed")},
 		Destinations:           structured,
-	}}, entries[catalogIndex(t, entries, "authorization", "decide")+1:])
+	}}, entries[catalogIndex(t, entries, "broker", "auth_failure"):catalogIndex(t, entries, "broker", "auth_failure")+5])
 
 	gotCodes := make([]string, 0, len(BrokerFailureCodes()))
 	for _, code := range BrokerFailureCodes() {

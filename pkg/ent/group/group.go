@@ -42,6 +42,10 @@ const (
 	FieldCreatedBy = "created_by"
 	// FieldOwnerID holds the string denoting the owner_id field in the database.
 	FieldOwnerID = "owner_id"
+	// FieldScimExternalID holds the string denoting the scim_external_id field in the database.
+	FieldScimExternalID = "scim_external_id"
+	// FieldScimManaged holds the string denoting the scim_managed field in the database.
+	FieldScimManaged = "scim_managed"
 	// EdgeMemberships holds the string denoting the memberships edge name in mutations.
 	EdgeMemberships = "memberships"
 	// EdgeParentGroups holds the string denoting the parent_groups edge name in mutations.
@@ -97,6 +101,8 @@ var Columns = []string{
 	FieldUpdated,
 	FieldCreatedBy,
 	FieldOwnerID,
+	FieldScimExternalID,
+	FieldScimManaged,
 }
 
 var (
@@ -129,6 +135,8 @@ var (
 	DefaultUpdated func() time.Time
 	// UpdateDefaultUpdated holds the default value on update for the "updated" field.
 	UpdateDefaultUpdated func() time.Time
+	// DefaultScimManaged holds the default value on creation for the "scim_managed" field.
+	DefaultScimManaged bool
 	// DefaultID holds the default value on creation for the "id" field.
 	DefaultID func() uuid.UUID
 )
@@ -220,6 +228,16 @@ func ByCreatedBy(opts ...sql.OrderTermOption) OrderOption {
 // ByOwnerID orders the results by the owner_id field.
 func ByOwnerID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOwnerID, opts...).ToFunc()
+}
+
+// ByScimExternalID orders the results by the scim_external_id field.
+func ByScimExternalID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldScimExternalID, opts...).ToFunc()
+}
+
+// ByScimManaged orders the results by the scim_managed field.
+func ByScimManaged(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldScimManaged, opts...).ToFunc()
 }
 
 // ByMembershipsCount orders the results by memberships count.

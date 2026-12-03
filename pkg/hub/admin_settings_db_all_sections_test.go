@@ -243,7 +243,19 @@ var layer1RoundTripExempt = map[string]string{
 		"and changes are audited; covered by gcp_iam_settings_test.go",
 	"server.hub.gcp_iam_deny_unknown_policy": "gcp_iam is built by buildGCPIAMDoc: a sent key must carry a recognised value (validateGCPIAMRequest), so it has no explicit clear, " +
 		"and changes are audited; covered by gcp_iam_settings_test.go",
+
+	// scim: server-config refuses the section (rejectSCIMSettingsWrite).
+	"server.scim":                       scimRoundTripExemption,
+	"server.scim.enabled":               scimRoundTripExemption,
+	"server.scim.default_role":          scimRoundTripExemption,
+	"server.scim.max_tokens":            scimRoundTripExemption,
+	"server.scim.token_max_expiry_days": scimRoundTripExemption,
+	"server.scim.rate_limit_per_minute": scimRoundTripExemption,
+	"server.scim.delete_mode":           scimRoundTripExemption,
 }
+
+const scimRoundTripExemption = "not writable through server-config: written only through PUT /api/v1/admin/scim/config " +
+	"(covered by handlers_scim_admin_test.go)"
 
 // layer1RoundTripNoCompanion lists sample keys that are never sent as the
 // unrelated key of a round trip, because sending them needs state the
@@ -546,18 +558,23 @@ func TestPutServerConfigDB_EndpointURLNeedsAuditStore(t *testing.T) {
 
 // bodyMergedSections lists every section with keys that the server-config
 // PUT writes, except those merged with presence functions of their own,
-// gcp_iam and the map sections.
+// gcp_iam and the map sections. scim has settings.yaml keys but the PUT
+// refuses it (rejectSCIMSettingsWrite).
 func TestBodyMergedSections_CoverWritableSections(t *testing.T) {
 	own := map[string]bool{"github_app": true, "telemetry": true, "agent_defaults": true, gcpIAMSection: true, "project_defaults": true}
+	refused := map[string]bool{opsettings.SCIMSectionName: true}
 	listed := map[string]bool{}
 	for _, s := range bodyMergedSections {
 		listed[s] = true
 	}
 	for _, sec := range opsettings.Registry {
-		if len(sec.KoanfPaths) == 0 || own[sec.Name] || mapSections[sec.Name] {
+		if len(sec.KoanfPaths) == 0 || own[sec.Name] || refused[sec.Name] || mapSections[sec.Name] {
 			continue
 		}
 		assert.True(t, listed[sec.Name], "section %s is written by server-config but not merged on its row", sec.Name)
+	}
+	for name := range refused {
+		assert.False(t, listed[name], "section %s is refused by server-config but merged on its row", name)
 	}
 }
 

@@ -33,11 +33,15 @@ func TestNewRefRejectsEveryUnsafeSerializedField(t *testing.T) {
 	}{
 		{"kind enum", func(in *RefInput) { in.Kind = Kind("SCION_PAT_kind") }, "kind"},
 		{"id secret", func(in *RefInput) { in.ID = "prefix-sCiOn_PaT_id" }, "id"},
+		{"id scim secret", func(in *RefInput) { in.ID = "prefix-sCiOn_ScIm_id" }, "id"},
 		{"name format", func(in *RefInput) { in.Name = "safe\u200bname" }, "name"},
+		{"name scim secret", func(in *RefInput) { in.Name = "scion_scim_canary" }, "name"},
 		{"boundary kind enum", func(in *RefInput) { in.BoundaryKind = BoundaryKind("Bearer canary") }, "boundary_kind"},
 		{"boundary project secret", func(in *RefInput) { in.BoundaryProjectID = "Bearer canary" }, "boundary_project_id"},
 		{"label key secret", func(in *RefInput) { in.Labels = map[string]string{"scion_pat_key": "safe"} }, "labels"},
+		{"label key scim secret", func(in *RefInput) { in.Labels = map[string]string{"scion_scim_key": "safe"} }, "labels"},
 		{"label value secret", func(in *RefInput) { in.Labels = map[string]string{"purpose": "BEARER canary"} }, "labels"},
+		{"label value scim secret", func(in *RefInput) { in.Labels = map[string]string{"purpose": "SCION_SCIM_canary"} }, "labels"},
 	}
 
 	for _, tc := range tests {
@@ -52,7 +56,7 @@ func TestNewRefRejectsEveryUnsafeSerializedField(t *testing.T) {
 			if validationErr.Field != tc.field {
 				t.Fatalf("NewRef() field = %q, want %q", validationErr.Field, tc.field)
 			}
-			if strings.Contains(strings.ToLower(err.Error()), "canary") || strings.Contains(strings.ToLower(err.Error()), "scion_pat") {
+			if strings.Contains(strings.ToLower(err.Error()), "canary") || strings.Contains(strings.ToLower(err.Error()), "scion_pat") || strings.Contains(strings.ToLower(err.Error()), "scion_scim") {
 				t.Fatalf("NewRef() reflected rejected value: %q", err)
 			}
 		})
@@ -177,6 +181,39 @@ func TestNewRefAcceptsDelegatedAgentKind(t *testing.T) {
 	}
 	if ref.Kind() != KindDelegatedAgent {
 		t.Fatalf("NewRef() kind = %q, want %q", ref.Kind(), KindDelegatedAgent)
+	}
+}
+
+func TestNewRefAcceptsSCIMKind(t *testing.T) {
+	t.Parallel()
+
+	ref, err := NewRef(RefInput{Kind: KindSCIM, ID: "scim-token-1", BoundaryKind: BoundaryHub})
+	if err != nil {
+		t.Fatalf("NewRef() rejected the SCIM kind: %v", err)
+	}
+	if ref.Kind() != KindSCIM {
+		t.Fatalf("NewRef() kind = %q, want %q", ref.Kind(), KindSCIM)
+	}
+	if !LooksSecret("scion_scim_abc123") || !LooksSecret("SCION_SCIM_ABC123") {
+		t.Fatal("LooksSecret() must detect scion_scim_ prefix case-insensitively")
+	}
+}
+
+func TestHasUnsafeRune(t *testing.T) {
+	t.Parallel()
+
+	for value, want := range map[string]bool{
+		"okta provisioning": false,
+		"Ünïcode name":      false,
+		"tab\there":         true,
+		"zero\u200bwidth":   true,
+		"bidi\u202eswap":    true,
+		"line\u2028break":   true,
+		"para\u2029break":   true,
+	} {
+		if got := HasUnsafeRune(value); got != want {
+			t.Errorf("HasUnsafeRune(%q) = %v, want %v", value, got, want)
+		}
 	}
 }
 

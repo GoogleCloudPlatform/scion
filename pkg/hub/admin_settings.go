@@ -354,6 +354,13 @@ func (s *Server) handleAdminServerConfigSectionReset(w http.ResponseWriter, r *h
 			"use PUT /api/v1/admin/decision-retention with explicit nulls to reset its fields", nil)
 		return
 	}
+	// Likewise "scim": PUT /api/v1/admin/scim/config is its only write
+	// path (rejectSCIMSettingsWrite).
+	if sectionName == opsettings.SCIMSectionName {
+		writeError(w, http.StatusBadRequest, "validation_failed",
+			"use PUT /api/v1/admin/scim/config", nil)
+		return
+	}
 	// While the test admin tier is on, federation settings are refused on
 	// every write path, resets included (G8).
 	if sectionName == "federation" && s.testAdminTierOn() {
@@ -628,6 +635,10 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// A user access token writes configuration keys only.
 	if writeTokenRefusedSettingsKeys(w, r.Context(), tokenRefusedServerConfigKeys(rawBody)) {
+		return
+	}
+	// The scim section has its own write path (PUT /api/v1/admin/scim/config).
+	if rejectSCIMSettingsWrite(w, rawBody) {
 		return
 	}
 	// server.broker.instances: presence comes from the raw body (the typed

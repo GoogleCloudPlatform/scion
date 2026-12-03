@@ -408,6 +408,12 @@
 - [hub.jira.asa.update](#hubjiraasaupdate) — Update a Hub-pool Jira Atlassian service account name or rotate credentials (interactive session only; 404 when hub.jira_integration is off)
 - [hub.jira.asa.delete](#hubjiraasadelete) — Delete a Hub-pool Jira Atlassian service account and its hub-scoped secrets (interactive session only; 404 when hub.jira_integration is off)
 - [hub.jira.asa.verify](#hubjiraasaverify) — Re-verify a Hub-pool Jira Atlassian service account against Atlassian OAuth, Jira myself, and Rovo MCP (interactive session only; 404 when hub.jira_integration is off)
+- [hub.scim.config.read](#hubscimconfigread) — Read effective SCIM 2.0 provisioning configuration (super-admin only; 404 when hub.scim_provisioning is off)
+- [hub.scim.config.update](#hubscimconfigupdate) — Update SCIM 2.0 provisioning configuration (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
+- [hub.scim.tokens.list](#hubscimtokenslist) — List SCIM 2.0 bearer token metadata without secrets (super-admin only; 404 when hub.scim_provisioning is off)
+- [hub.scim.tokens.create](#hubscimtokenscreate) — Mint a new SCIM 2.0 bearer token returning the plaintext token once (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
+- [hub.scim.tokens.revoke](#hubscimtokensrevoke) — Revoke a SCIM 2.0 bearer token (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
+- [hub.scim.tokens.delete](#hubscimtokensdelete) — Permanently delete a SCIM 2.0 bearer token (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
 - [quota.read](#quotaread) — Read limit definitions, entitlements, and usage. The route guard checks quota.read on the hub-scoped quota target
 - [quota.create](#quotacreate) — Create limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:create
 - [quota.update](#quotaupdate) — Update limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:update
@@ -15536,6 +15542,235 @@
 
 - `pkg/hub:TestJiraASAAPI_MutatingRoutesSessionOnly`
 - `pkg/hub:TestJiraASAAPI_CRUDAndVerify`
+
+---
+
+## hub.scim.config.read
+
+**Domain:** hub
+
+**Description:** Read effective SCIM 2.0 provisioning configuration (super-admin only; 404 when hub.scim_provisioning is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/admin/scim/config` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `hub.scim.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestSCIMAdminAPI_ConfigAndRBAC`
+
+---
+
+## hub.scim.config.update
+
+**Domain:** hub
+
+**Description:** Update SCIM 2.0 provisioning configuration (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/admin/scim/config` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.scim.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestSCIMAdminAPI_ConfigAndRBAC`
+
+---
+
+## hub.scim.tokens.list
+
+**Domain:** hub
+
+**Description:** List SCIM 2.0 bearer token metadata without secrets (super-admin only; 404 when hub.scim_provisioning is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/admin/scim/tokens` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `hub.scim.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestSCIMAdminAPI_TokenLifecycleAndIsolation`
+
+---
+
+## hub.scim.tokens.create
+
+**Domain:** hub
+
+**Description:** Mint a new SCIM 2.0 bearer token returning the plaintext token once (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/admin/scim/tokens` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.scim.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `mint-credential`
+
+### Governance
+
+- **Kind:** peer_superior
+- Only a hub super-admin with an interactive session may mint SCIM 2.0 bearer tokens; active cap and maximum expiry are enforced atomically in WithTx
+
+### Audit
+
+- **Event Type:** `scim_token_create`
+- **Context Fields:** actor_id
+- **After Fields:** id, prefix, expires_at
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestSCIMAdminAPI_TokenLifecycleAndIsolation`
+
+---
+
+## hub.scim.tokens.revoke
+
+**Domain:** hub
+
+**Description:** Revoke a SCIM 2.0 bearer token (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/admin/scim/tokens/{id}/revoke` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.scim.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `revoke-authority`
+
+### Governance
+
+- **Kind:** peer_superior
+- Only a hub super-admin with an interactive session may revoke SCIM 2.0 bearer tokens
+
+### Audit
+
+- **Event Type:** `scim_token_revoke`
+- **Context Fields:** actor_id
+- **Before Fields:** id, prefix, revoked
+- **After Fields:** id, prefix, revoked
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestSCIMAdminAPI_TokenLifecycleAndIsolation`
+
+---
+
+## hub.scim.tokens.delete
+
+**Domain:** hub
+
+**Description:** Permanently delete a SCIM 2.0 bearer token (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/admin/scim/tokens/{id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.scim.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `revoke-authority`
+
+### Governance
+
+- **Kind:** peer_superior
+- Only a hub super-admin with an interactive session may permanently delete SCIM 2.0 bearer tokens
+
+### Audit
+
+- **Event Type:** `scim_token_delete`
+- **Context Fields:** actor_id
+- **Before Fields:** id, prefix, revoked
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestSCIMAdminAPI_TokenLifecycleAndIsolation`
 
 ---
 

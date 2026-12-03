@@ -170,6 +170,15 @@
     "runtimes": [
       "runtimes"
     ],
+    "scim": [
+      "server.scim",
+      "server.scim.enabled",
+      "server.scim.default_role",
+      "server.scim.max_tokens",
+      "server.scim.token_max_expiry_days",
+      "server.scim.rate_limit_per_minute",
+      "server.scim.delete_mode"
+    ],
     "telemetry": [
       "telemetry.enabled",
       "telemetry.cloud",

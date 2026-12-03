@@ -207,6 +207,14 @@ var koanfPathToJSONField = map[string]map[string]string{
 		"server.jira.api_base_url":     "api_base_url",
 		"server.jira.auth_url":         "auth_url",
 	},
+	SCIMSectionName: {
+		"server.scim.enabled":               "enabled",
+		"server.scim.default_role":          "default_role",
+		"server.scim.max_tokens":            "max_tokens",
+		"server.scim.token_max_expiry_days": "token_max_expiry_days",
+		"server.scim.rate_limit_per_minute": "rate_limit_per_minute",
+		"server.scim.delete_mode":           "delete_mode",
+	},
 	"auto_expose_ports": {
 		"auto_expose_ports.enabled": "enabled",
 	},
@@ -301,6 +309,14 @@ var jsonFieldToKoanfPaths = map[string]map[string]string{
 		"mcp_url":          "server.jira.mcp_url",
 		"api_base_url":     "server.jira.api_base_url",
 		"auth_url":         "server.jira.auth_url",
+	},
+	SCIMSectionName: {
+		"enabled":               "server.scim.enabled",
+		"default_role":          "server.scim.default_role",
+		"max_tokens":            "server.scim.max_tokens",
+		"token_max_expiry_days": "server.scim.token_max_expiry_days",
+		"rate_limit_per_minute": "server.scim.rate_limit_per_minute",
+		"delete_mode":           "server.scim.delete_mode",
 	},
 	"auto_expose_ports": {
 		"enabled": "auto_expose_ports.enabled",

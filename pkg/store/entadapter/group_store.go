@@ -178,7 +178,11 @@ func entGroupToStore(g *ent.Group) *store.Group {
 		Created:     g.Created,
 		Updated:     g.Updated,
 		CreatedBy:   g.CreatedBy,
+		SCIMManaged: g.ScimManaged,
 		Fixture:     fixtureProvenanceFromColumns(g.FixtureRootID, g.FixtureIssuerID),
+	}
+	if g.ScimExternalID != nil {
+		sg.SCIMExternalID = *g.ScimExternalID
 	}
 	if g.ProjectID != nil {
 		sg.ProjectID = g.ProjectID.String()
@@ -255,6 +259,11 @@ func (s *GroupStore) CreateGroup(ctx context.Context, g *store.Group) error {
 		}
 		create.SetOwnerID(ownerUID)
 	}
+	g.SCIMExternalID = strings.TrimSpace(g.SCIMExternalID)
+	if g.SCIMExternalID != "" {
+		create.SetScimExternalID(g.SCIMExternalID)
+	}
+	create.SetScimManaged(g.SCIMManaged)
 
 	// ParentID maps to parent_groups edge
 	if g.ParentID != "" {
@@ -319,6 +328,22 @@ func (s *GroupStore) GetGroupBySlug(ctx context.Context, slug string) (*store.Gr
 	return entGroupToStore(g), nil
 }
 
+// GetGroupBySCIMExternalID retrieves a group by its SCIM externalId.
+func (s *GroupStore) GetGroupBySCIMExternalID(ctx context.Context, externalID string) (*store.Group, error) {
+	extID := strings.TrimSpace(externalID)
+	if extID == "" {
+		return nil, store.ErrNotFound
+	}
+	g, err := s.client.Group.Query().
+		Where(group.ScimExternalIDEQ(extID)).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	return entGroupToStore(g), nil
+}
+
 // UpdateGroup updates an existing group.
 func (s *GroupStore) UpdateGroup(ctx context.Context, g *store.Group) error {
 	uid, err := parseUUID(g.ID)
@@ -360,6 +385,13 @@ func (s *GroupStore) UpdateGroup(ctx context.Context, g *store.Group) error {
 	} else {
 		update.ClearProjectID()
 	}
+	g.SCIMExternalID = strings.TrimSpace(g.SCIMExternalID)
+	if g.SCIMExternalID != "" {
+		update.SetScimExternalID(g.SCIMExternalID)
+	} else {
+		update.ClearScimExternalID()
+	}
+	update.SetScimManaged(g.SCIMManaged)
 
 	updated, err := update.Save(ctx)
 	if err != nil {

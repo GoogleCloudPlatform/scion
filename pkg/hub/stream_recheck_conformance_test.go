@@ -170,7 +170,7 @@ func TestStreamRecheck_CoversEveryAdmittedCredentialKind(t *testing.T) {
 	assert.NotNil(t, srv.ptyTokenCredentialCheck(token, agent), "a token PTY session is re-checked")
 	for _, kind := range []CredentialKind{
 		CredentialKindInteractive, CredentialKindAgentJWT, CredentialKindFederation, CredentialKindBroker,
-		CredentialKindDev, CredentialKindDelegatedAgent, CredentialKindHubDelivery,
+		CredentialKindDev, CredentialKindDelegatedAgent, CredentialKindSCIM, CredentialKindHubDelivery,
 	} {
 		ctx := with(kind)
 		ch, stop := streamTokenRecheck(ctx)

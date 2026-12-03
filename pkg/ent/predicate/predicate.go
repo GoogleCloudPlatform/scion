@@ -291,6 +291,9 @@ type RuntimeBroker func(*sql.Selector)
 // RuntimeOrphan is the predicate function for runtimeorphan builders.
 type RuntimeOrphan func(*sql.Selector)
 
+// SCIMToken is the predicate function for scimtoken builders.
+type SCIMToken func(*sql.Selector)
+
 // Schedule is the predicate function for schedule builders.
 type Schedule func(*sql.Selector)
 

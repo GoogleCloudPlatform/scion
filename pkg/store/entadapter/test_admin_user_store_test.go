@@ -111,6 +111,26 @@ func TestCreateUser_RefusesTestAdminRows(t *testing.T) {
 	require.NoError(t, cs.CreateUser(ctx, &store.User{ID: uuid.NewString(), Email: "tl-" + uuid.NewString()[:8] + "@scion-test.invalid"}))
 }
 
+// SCIM identity is human-only: CreateTestAdminUser refuses a SCIM externalId
+// or the managed flag, and writes neither the row nor its binding.
+func TestCreateTestAdminUser_RefusesSCIMFields(t *testing.T) {
+	cs := newFixtureTestStore(t)
+	ctx := context.Background()
+	rd := newTestAdminSystemRole(t, cs, store.SystemRoleHubAdmin)
+	exp := time.Now().Add(time.Hour)
+	for name, set := range map[string]func(*store.User){
+		"external id": func(u *store.User) { u.SCIMExternalID = "ext-admin-1" },
+		"managed":     func(u *store.User) { u.SCIMManaged = true },
+	} {
+		u := newTestAdminUser(store.UserKindTestHubAdmin, uuid.NewString(), exp)
+		set(u)
+		_, err := cs.CreateTestAdminUser(ctx, u, rd.ID)
+		require.ErrorIs(t, err, store.ErrInvalidInput, name)
+		_, err = cs.GetUser(ctx, u.ID)
+		require.ErrorIs(t, err, store.ErrNotFound, name)
+	}
+}
+
 // CreateTestAdminUser writes the row and one system binding that expires
 // with the identity, created by the issuance sentinel.
 func TestCreateTestAdminUser_RowAndBinding(t *testing.T) {

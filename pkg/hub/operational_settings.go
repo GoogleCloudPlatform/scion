@@ -245,6 +245,14 @@ type Layer1Snapshot struct {
 	JiraAPIBaseURL      string
 	JiraAuthURL         string
 
+	// SCIM 2.0 provisioning (non-secret fields only)
+	SCIMEnabled            bool
+	SCIMDefaultRole        string
+	SCIMMaxTokens          int
+	SCIMTokenMaxExpiryDays int
+	SCIMRateLimitPerMinute int
+	SCIMDeleteMode         string
+
 	// Notifications
 	NotificationChannels []config.V1NotificationChannelConfig
 
@@ -1615,6 +1623,37 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 	snap.JiraAPIBaseURL = k.String("server.jira.api_base_url")
 	snap.JiraAuthURL = k.String("server.jira.auth_url")
 
+	// SCIM 2.0 provisioning: resolve through opsettings.SCIMSettings.Effective()
+	// using key presence so an explicit 0 in bootstrap settings.yaml clamps to
+	// the minimum bound (1) identically to scimStoredConfig, rather than
+	// collapsing to the unset compiled default.
+	var scimSettings opsettings.SCIMSettings
+	if k.Exists("server.scim.enabled") {
+		v := k.Bool("server.scim.enabled")
+		scimSettings.Enabled = &v
+	}
+	scimSettings.DefaultRole = k.String("server.scim.default_role")
+	if k.Exists("server.scim.max_tokens") {
+		v := k.Int("server.scim.max_tokens")
+		scimSettings.MaxTokens = &v
+	}
+	if k.Exists("server.scim.token_max_expiry_days") {
+		v := k.Int("server.scim.token_max_expiry_days")
+		scimSettings.TokenMaxExpiryDays = &v
+	}
+	if k.Exists("server.scim.rate_limit_per_minute") {
+		v := k.Int("server.scim.rate_limit_per_minute")
+		scimSettings.RateLimitPerMinute = &v
+	}
+	scimSettings.DeleteMode = k.String("server.scim.delete_mode")
+	scimEff := scimSettings.Effective()
+	snap.SCIMEnabled = scimEff.Enabled
+	snap.SCIMDefaultRole = scimEff.DefaultRole
+	snap.SCIMMaxTokens = scimEff.MaxTokens
+	snap.SCIMTokenMaxExpiryDays = scimEff.TokenMaxExpiryDays
+	snap.SCIMRateLimitPerMinute = scimEff.RateLimitPerMinute
+	snap.SCIMDeleteMode = scimEff.DeleteMode
+
 	// Notifications
 	if k.Exists("server.notification_channels") {
 		raw := k.Get("server.notification_channels")
@@ -1746,6 +1785,14 @@ func BuildLayer1SnapshotFromFile(gc *config.GlobalConfig) Layer1Snapshot {
 	snap.JiraMCPURL = gc.Jira.MCPURL
 	snap.JiraAPIBaseURL = gc.Jira.APIBaseURL
 	snap.JiraAuthURL = gc.Jira.AuthURL
+
+	// SCIM 2.0 provisioning (non-secret)
+	snap.SCIMEnabled = gc.SCIM.Enabled
+	snap.SCIMDefaultRole = gc.SCIM.DefaultRole
+	snap.SCIMMaxTokens = gc.SCIM.MaxTokens
+	snap.SCIMTokenMaxExpiryDays = gc.SCIM.TokenMaxExpiryDays
+	snap.SCIMRateLimitPerMinute = gc.SCIM.RateLimitPerMinute
+	snap.SCIMDeleteMode = gc.SCIM.DeleteMode
 
 	// Project defaults — read from settings.yaml project_defaults section
 	snap.DefaultScratchpad = gc.DefaultScratchpad
@@ -2242,6 +2289,22 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		if s.config.JiraConfig != jiraNext {
 			s.config.JiraConfig = jiraNext
 			applied = append(applied, "jira")
+		}
+	}
+
+	// SCIM 2.0 provisioning config: live-reloaded without restart.
+	scimNext := SCIMServerConfig{
+		Enabled:            snap.SCIMEnabled,
+		DefaultRole:        snap.SCIMDefaultRole,
+		MaxTokens:          snap.SCIMMaxTokens,
+		TokenMaxExpiryDays: snap.SCIMTokenMaxExpiryDays,
+		RateLimitPerMinute: snap.SCIMRateLimitPerMinute,
+		DeleteMode:         snap.SCIMDeleteMode,
+	}
+	if snap.FromOperationalSettings || scimNext != (SCIMServerConfig{}) {
+		if s.config.SCIMConfig != scimNext {
+			s.config.SCIMConfig = scimNext
+			applied = append(applied, "scim")
 		}
 	}
 

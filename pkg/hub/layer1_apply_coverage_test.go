@@ -371,6 +371,15 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 		"server.jira.api_base_url":     {section: "jira", doc: `{"api_base_url":"https://api.example.com"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
 		"server.jira.auth_url":         {section: "jira", doc: `{"auth_url":"https://auth.example.com"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
 
+		// scim
+		"server.scim":                       {section: "scim", doc: `{"enabled":true}`, observe: observeLocked(func(s *Server) any { return s.config.SCIMConfig })},
+		"server.scim.enabled":               {section: "scim", doc: `{"enabled":true}`, observe: observeLocked(func(s *Server) any { return s.config.SCIMConfig })},
+		"server.scim.default_role":          {section: "scim", doc: `{"default_role":"viewer"}`, observe: observeLocked(func(s *Server) any { return s.config.SCIMConfig })},
+		"server.scim.max_tokens":            {section: "scim", doc: `{"max_tokens":25}`, observe: observeLocked(func(s *Server) any { return s.config.SCIMConfig })},
+		"server.scim.token_max_expiry_days": {section: "scim", doc: `{"token_max_expiry_days":180}`, observe: observeLocked(func(s *Server) any { return s.config.SCIMConfig })},
+		"server.scim.rate_limit_per_minute": {section: "scim", doc: `{"rate_limit_per_minute":240}`, observe: observeLocked(func(s *Server) any { return s.config.SCIMConfig })},
+		"server.scim.delete_mode":           {section: "scim", doc: `{"delete_mode":"deactivate"}`, observe: observeLocked(func(s *Server) any { return s.config.SCIMConfig })},
+
 		// notifications
 		"server.notification_channels": {section: "notifications",
 			doc: `{"notification_channels":[{"type":"webhook","params":{"url":"http://127.0.0.1:9/probe"}}]}`,

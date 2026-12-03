@@ -1595,6 +1595,9 @@ type GlobalConfig struct {
 	// Jira Cloud site settings
 	Jira JiraConfig `json:"jira" yaml:"jira" koanf:"jira"`
 
+	// SCIM 2.0 provisioning settings
+	SCIM SCIMConfig `json:"scim" yaml:"scim" koanf:"scim"`
+
 	// Scheduler settings
 	Scheduler SchedulerConfig `json:"scheduler" yaml:"scheduler" koanf:"scheduler"`
 
@@ -1832,6 +1835,16 @@ type JiraConfig struct {
 	MCPURL          string `json:"mcpUrl,omitempty" yaml:"mcpUrl,omitempty" koanf:"mcpUrl"`
 	APIBaseURL      string `json:"apiBaseUrl,omitempty" yaml:"apiBaseUrl,omitempty" koanf:"apiBaseUrl"`
 	AuthURL         string `json:"authUrl,omitempty" yaml:"authUrl,omitempty" koanf:"authUrl"`
+}
+
+// SCIMConfig holds non-secret configuration for the Hub's SCIM 2.0 provisioning surface.
+type SCIMConfig struct {
+	Enabled            bool   `json:"enabled,omitempty" yaml:"enabled,omitempty" koanf:"enabled"`
+	DefaultRole        string `json:"defaultRole,omitempty" yaml:"defaultRole,omitempty" koanf:"defaultRole"`
+	MaxTokens          int    `json:"maxTokens,omitempty" yaml:"maxTokens,omitempty" koanf:"maxTokens"`
+	TokenMaxExpiryDays int    `json:"tokenMaxExpiryDays,omitempty" yaml:"tokenMaxExpiryDays,omitempty" koanf:"tokenMaxExpiryDays"`
+	RateLimitPerMinute int    `json:"rateLimitPerMinute,omitempty" yaml:"rateLimitPerMinute,omitempty" koanf:"rateLimitPerMinute"`
+	DeleteMode         string `json:"deleteMode,omitempty" yaml:"deleteMode,omitempty" koanf:"deleteMode"`
 }
 
 // SecretsConfig holds configuration for the secrets backend.

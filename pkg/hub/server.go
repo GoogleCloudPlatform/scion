@@ -510,6 +510,8 @@ type ServerConfig struct {
 	GitHubAppConfig GitHubAppServerConfig
 	// JiraConfig holds the Jira Cloud site configuration.
 	JiraConfig JiraServerConfig
+	// SCIMConfig holds the SCIM 2.0 provisioning configuration.
+	SCIMConfig SCIMServerConfig
 	// HubID is the unique hub instance ID used for secret namespacing.
 	// If empty, secrets are looked up/stored with an empty scope ID.
 	HubID string
@@ -864,6 +866,18 @@ type JiraServerConfig struct {
 	MCPURL          string
 	APIBaseURL      string
 	AuthURL         string
+}
+
+// SCIMServerConfig holds the non-secret SCIM 2.0 provisioning configuration for
+// the Hub server. Bearer tokens are stored separately as SHA-256 hashes in the
+// scim_tokens table.
+type SCIMServerConfig struct {
+	Enabled            bool
+	DefaultRole        string
+	MaxTokens          int
+	TokenMaxExpiryDays int
+	RateLimitPerMinute int
+	DeleteMode         string
 }
 
 // DefaultServerConfig returns the default server configuration.
@@ -3335,6 +3349,8 @@ type Server struct {
 	// channel so waiters honor context cancellation and bounded timeouts.
 	jiraASALocksMu sync.Mutex
 	jiraASALocks   map[string]chan struct{}
+	// scimNowFn overrides time.Now for SCIM token timestamps (test seam).
+	scimNowFn func() time.Time
 	// githubAppIdentity caches GET /app metadata, subscribed events, and
 	// permissions for GitHub App trigger readiness and mention detection
 	// (github_app_identity.go).
@@ -4361,6 +4377,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// same async writer. They are always on: never gated on the decision
 	// experiment.
 	if err := srv.wireBrokerAuditEnvelopes(); err != nil {
+		return nil, err
+	}
+	if err := srv.wireSCIMAuditEnvelopes(); err != nil {
 		return nil, err
 	}
 	if cfg.PerfTrace {
@@ -9522,6 +9541,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/jira/service-accounts/{id}", s.guarded("PUT /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleUpdateJiraServiceAccount)))
 	s.mux.HandleFunc("DELETE /api/v1/jira/service-accounts/{id}", s.guarded("DELETE /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleDeleteJiraServiceAccount)))
 	s.mux.HandleFunc("POST /api/v1/jira/service-accounts/{id}/verify", s.guarded("POST /api/v1/jira/service-accounts/{id}/verify", s.requireExperiment(experiments.JiraIntegration, s.handleVerifyJiraServiceAccount)))
+
+	// SCIM 2.0 provisioning admin control plane (GoogleCloudPlatform/scion#6159).
+	// Gated behind hub.scim_provisioning; super-admin only (hub.scim.read / hub.scim.update).
+	s.mux.HandleFunc("GET /api/v1/admin/scim/config", s.guarded("GET /api/v1/admin/scim/config", s.requireExperiment(experiments.SCIMProvisioning, s.handleGetSCIMConfig)))
+	s.mux.HandleFunc("PUT /api/v1/admin/scim/config", s.guarded("PUT /api/v1/admin/scim/config", s.requireExperiment(experiments.SCIMProvisioning, s.handleUpdateSCIMConfig)))
+	s.mux.HandleFunc("GET /api/v1/admin/scim/tokens", s.guarded("GET /api/v1/admin/scim/tokens", s.requireExperiment(experiments.SCIMProvisioning, s.handleListSCIMTokens)))
+	s.mux.HandleFunc("POST /api/v1/admin/scim/tokens", s.guarded("POST /api/v1/admin/scim/tokens", s.requireExperiment(experiments.SCIMProvisioning, s.handleCreateSCIMToken)))
+	s.mux.HandleFunc("POST /api/v1/admin/scim/tokens/{id}/revoke", s.guarded("POST /api/v1/admin/scim/tokens/{id}/revoke", s.requireExperiment(experiments.SCIMProvisioning, s.handleRevokeSCIMToken)))
+	s.mux.HandleFunc("DELETE /api/v1/admin/scim/tokens/{id}", s.guarded("DELETE /api/v1/admin/scim/tokens/{id}", s.requireExperiment(experiments.SCIMProvisioning, s.handleDeleteSCIMToken)))
 
 	// Hub test identities (ptone/scion#4240). Always registered; each
 	// handler returns 404 unless --test-mode is member or above.

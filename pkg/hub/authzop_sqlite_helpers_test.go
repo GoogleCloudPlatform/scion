@@ -100,6 +100,8 @@ type idFixtures struct {
 	envVarKey               string
 	uatRevokePost           string
 	uatRevokeDelete         string
+	scimTokenRevoke         string
+	scimTokenDelete         string
 	runtimeBroker           string
 	runtimeBrokerDel        string
 	brokerEnvKey            string
@@ -439,6 +441,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 		envVarKey:            "LI_INVENTORY_TEST_VAR",
 		uatRevokePost:        tid("li-uat-revoke-post"),
 		uatRevokeDelete:      tid("li-uat-revoke-delete"),
+		scimTokenRevoke:      tid("li-scim-token-revoke"),
+		scimTokenDelete:      tid("li-scim-token-delete"),
 		runtimeBroker:        tid("li-broker"),
 		runtimeBrokerDel:     tid("li-broker-del"),
 		brokerEnvKey:         "LI_BROKER_ENV_VAR",
@@ -689,6 +693,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	// method or path correctness.
 	require.NoError(t, s.CreateUserAccessToken(ctx, &store.UserAccessToken{ID: f.uatRevokePost, UserID: DevUserID, Name: "li-uat-revoke-post", Prefix: "li_p", KeyHash: "li-uat-revoke-post-key-hash", ProjectID: f.project, Scopes: []string{"project:read"}, ExpiresAt: &expiry, Created: now}))
 	require.NoError(t, s.CreateUserAccessToken(ctx, &store.UserAccessToken{ID: f.uatRevokeDelete, UserID: DevUserID, Name: "li-uat-revoke-delete", Prefix: "li_d", KeyHash: "li-uat-revoke-delete-key-hash", ProjectID: f.project, Scopes: []string{"project:read"}, ExpiresAt: &expiry, Created: now}))
+	require.NoError(t, s.CreateSCIMToken(ctx, &store.SCIMToken{ID: f.scimTokenRevoke, Name: "li-scim-revoke", Prefix: store.SCIMTokenPrefix + "rev1", KeyHash: "li-scim-revoke-hash", CreatedBy: DevUserID, ExpiresAt: &expiry, Created: now}))
+	require.NoError(t, s.CreateSCIMToken(ctx, &store.SCIMToken{ID: f.scimTokenDelete, Name: "li-scim-delete", Prefix: store.SCIMTokenPrefix + "del1", KeyHash: "li-scim-delete-hash", CreatedBy: DevUserID, ExpiresAt: &expiry, Created: now}))
 
 	require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{ID: f.runtimeBroker, Name: "li-broker", Slug: "li-broker", Status: "offline", ConnectionState: "disconnected"}))
 	// DELETE /runtime-brokers/{id} deregisters the broker, so it takes its
@@ -953,7 +959,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.TokenomicsPricing ||
 			e.Name == experiments.AccessConstraints ||
 			e.Name == experiments.JiraIntegration ||
-			e.Name == experiments.ProjectTemplateBundles {
+			e.Name == experiments.ProjectTemplateBundles ||
+			e.Name == experiments.SCIMProvisioning {
 			e.Default = true
 		}
 		active = append(active, e)
@@ -1644,6 +1651,10 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/admin/federated-workloads/{id}": {"id": f.federatedWorkload},
 		"/api/v1/admin/pricing/overrides/{id}":   {"id": f.pricingOverride},
 		"/api/v1/admin/pricing/aliases/{id}":     {"id": f.pricingAlias},
+
+		// --- SCIM token family ---
+		"/api/v1/admin/scim/tokens/{id}/revoke": {"id": f.scimTokenRevoke},
+		"/api/v1/admin/scim/tokens/{id}":        {"id": f.scimTokenDelete},
 
 		// --- env var family ---
 		"/api/v1/env/{key}":            {"key": f.envVarKey},

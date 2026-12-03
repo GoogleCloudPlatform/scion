@@ -260,6 +260,8 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	"hub.github_app.update":          testAdminPolicyDeny,
 	"hub.jira.read":                  testAdminPolicyDeny,
 	"hub.jira.update":                testAdminPolicyDeny,
+	"hub.scim.read":                  testAdminPolicyDeny,
+	"hub.scim.update":                testAdminPolicyDeny,
 	"hub.metrics.read":               testAdminPolicyAllow,
 	"hub.env_vars.read":              testAdminPolicyDeny,
 	// Explaining other principals' decisions is a read.
