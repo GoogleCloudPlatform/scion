@@ -76,6 +76,7 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"trigger-events":           projectSubRouteTriggers,
 	"trigger-fires":            projectSubRouteTriggers,
 	"webhook-endpoints":        projectSubRouteTriggers,
+	"rule-proposals":           projectSubRouteTriggers,
 	"metrics-summary":          projectSubRouteMetrics,
 	"metrics":                  projectSubRouteMetrics,
 	"pre-start-hooks":          projectSubRoutePreStartHooks,

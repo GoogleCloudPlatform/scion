@@ -217,6 +217,7 @@ var serverConfigNonWritableSections = map[string]string{
 	opsettings.ChatRetentionSectionName:         "written through PUT /api/v1/admin/chat-retention",
 	opsettings.DecisionRetentionSectionName:     "written through PUT /api/v1/admin/decision-retention",
 	opsettings.AgentDelegationPolicySectionName: "DB-only narrowing policy, not writable through PUT /api/v1/admin/server-config",
+	opsettings.RuleProposalsSectionName:         "DB-only rule-proposals policy, not writable through PUT /api/v1/admin/server-config",
 }
 
 // serverConfigNonWritableProperties lists individual section schema properties

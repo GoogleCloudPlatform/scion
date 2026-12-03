@@ -722,6 +722,14 @@ const JiraIntegration = "hub.jira_integration"
 // exposes the flag for UI presentation.
 const Triggers = "hub.triggers"
 
+// RuleProposals gates agent rule proposals and the human approval path
+// (ptone/scion#10465): while off, agent trigger authoring behaves identically
+// to before and /rule-proposals routes answer 404. While on, agent trigger
+// create/update/delete/pause/resume requests outside the CEL-only
+// message-to-self carve-out are stored as pending rule_proposals with a
+// decision card for users holding trigger.create in the project.
+const RuleProposals = "hub.rule_proposals"
+
 // MessagePolicies gates project-scoped message admission policies
 // (ptone/scion#8047): /api/v1/projects/{id}/message-policies[/{policyId}[/test|/decisions]],
 // scion message-policy create|update|list|get|delete|test|decisions, and the outbound
@@ -1808,6 +1816,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#1039",
 		Owner:       "chat-reactions-owner",
 		ReviewBy:    "2027-03-01",
+	},
+	{
+		Name:        RuleProposals,
+		Title:       "Agent rule proposals",
+		Description: "Routes agent-authored trigger mutations outside the CEL-only message-to-self carve-out through pending rule proposals with human approval decision cards (ptone/scion#10465). While off, agent trigger authoring is unchanged and /rule-proposals routes answer 404.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10465",
+		Owner:       "triggers",
+		ReviewBy:    "2027-05-31",
 	},
 }
 

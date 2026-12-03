@@ -4005,10 +4005,11 @@ var serverConfigTokenSections = map[string]settingsTokenClass{
 	"project_defaults":  settingsTokenConfiguration, // see projectDefaultsTokenKeys
 	"artifacts":         settingsTokenConfiguration, // artifact limits
 
-	"agent_delegation_policy":         settingsTokenRefused, // which permissions may be delegated to agents
-	"chat_retention":                  settingsTokenRefused, // written through PUT /api/v1/admin/chat-retention
-	"decision_retention":              settingsTokenRefused, // written through PUT /api/v1/admin/decision-retention
-	opsettings.AgentLimitsSectionName: settingsTokenRefused, // hub-operator run-limit ceilings
+	"agent_delegation_policy":           settingsTokenRefused, // which permissions may be delegated to agents
+	"chat_retention":                    settingsTokenRefused, // written through PUT /api/v1/admin/chat-retention
+	"decision_retention":                settingsTokenRefused, // written through PUT /api/v1/admin/decision-retention
+	opsettings.AgentLimitsSectionName:   settingsTokenRefused, // hub-operator run-limit ceilings
+	opsettings.RuleProposalsSectionName: settingsTokenRefused, // agent rule proposal cap and expiry
 }
 
 // serverConfigTokenKeys classifies each key of a settingsTokenPerKey

@@ -304,6 +304,9 @@ func (s *RuleProposalStore) ListRuleProposals(
 	if filter.DecisionRef != "" {
 		q = q.Where(ruleproposal.DecisionRefEQ(filter.DecisionRef))
 	}
+	if filter.ExpiresBefore != nil {
+		q = q.Where(ruleproposal.ExpiresAtLTE(filter.ExpiresBefore.UTC()))
+	}
 
 	var total int
 	if !opts.SkipTotalCount {

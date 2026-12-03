@@ -413,6 +413,10 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 				p, err := o.AgentDelegationPolicy()
 				return []any{p.Removes("hub", "agent.read"), err == nil}
 			}},
+		opsettings.RuleProposalsSectionName: {section: opsettings.RuleProposalsSectionName, doc: `{"max_pending_per_agent":7,"expiry_ttl":"24h"}`,
+			observe: func(s *Server, _ *OperationalSettings) any {
+				return s.ruleProposalsConfig(context.Background())
+			}},
 		"agent_limits": {section: opsettings.AgentLimitsSectionName, doc: `{"max_turns":50}`,
 			observe: func(_ *Server, o *OperationalSettings) any {
 				return o.AgentLimits()

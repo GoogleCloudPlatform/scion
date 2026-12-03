@@ -80,6 +80,7 @@ func TestSectionHasKoanfPaths(t *testing.T) {
 		"chat_retention":          true,
 		"decision_retention":      true,
 		AgentLimitsSectionName:    true,
+		RuleProposalsSectionName:  true,
 	}
 	for _, sec := range Registry {
 		if dbOnlySections[sec.Name] {

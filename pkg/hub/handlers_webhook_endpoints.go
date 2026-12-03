@@ -88,17 +88,19 @@ type WebhookEndpointRoutingHintsPatch struct {
 // UpdateWebhookEndpointRequest is the request body for PATCH /webhook-endpoints/{id}
 // (Stage 2 §4.4, §7.1, §7.2, §7.3, §7.4).
 type UpdateWebhookEndpointRequest struct {
-	Description         *string                           `json:"description,omitempty"`
-	Status              *string                           `json:"status,omitempty"`
-	BoundAgentID        *string                           `json:"boundAgentId,omitempty"`
-	BoundLifetime       *string                           `json:"boundLifetime,omitempty"`
-	AuthMode            *string                           `json:"auth,omitempty"`
-	AllowProjectAgents  *bool                             `json:"allowProjectAgents,omitempty"`
-	SignatureMode       *string                           `json:"signatureMode,omitempty"`
-	RoutingHints        *WebhookEndpointRoutingHintsPatch `json:"routingHints,omitempty"`
-	MaxBodyBytes        *int                              `json:"maxBodyBytes,omitempty"`
-	RateLimit           *WebhookEndpointRateLimitSpec     `json:"rateLimit,omitempty"`
-	ReplayWindowSeconds *int                              `json:"replayWindowSeconds,omitempty"`
+	Description         *string                            `json:"description,omitempty"`
+	Status              *string                            `json:"status,omitempty"`
+	BoundAgentID        *string                            `json:"boundAgentId,omitempty"`
+	BoundLifetime       *string                            `json:"boundLifetime,omitempty"`
+	AuthMode            *string                            `json:"auth,omitempty"`
+	AllowProjectAgents  *bool                              `json:"allowProjectAgents,omitempty"`
+	SignatureMode       *string                            `json:"signatureMode,omitempty"`
+	RoutingHints        *WebhookEndpointRoutingHintsPatch  `json:"routingHints,omitempty"`
+	MaxBodyBytes        *int                               `json:"maxBodyBytes,omitempty"`
+	RateLimit           *WebhookEndpointRateLimitSpec      `json:"rateLimit,omitempty"`
+	ReplayWindowSeconds *int                               `json:"replayWindowSeconds,omitempty"`
+	DefaultTrigger      *WebhookEndpointDefaultTriggerSpec `json:"defaultTrigger,omitempty"`
+	Trigger             *WebhookEndpointDefaultTriggerSpec `json:"trigger,omitempty"`
 }
 
 // handleWebhookEndpoints routes requests under
@@ -580,6 +582,21 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		if !ok {
 			return
 		}
+		// R1 (ptone/scion#10465, design §7.5): every trigger creator passes
+		// through the single agentAuthoringFlip gate. With hub.rule_proposals
+		// enabled, an agent's defaultTrigger/trigger is refused with 400
+		// validation_error unless it satisfies keep_direct (e.g. non-delegated
+		// message-to-self).
+		if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
+			Verb:              store.RuleProposalVerbCreate,
+			MatchRules:        matchRules,
+			ActionSpecs:       []TriggerActionSpec{actionSpec},
+			RefuseIfNotDirect: true,
+			RefuseField:       "defaultTrigger",
+			RefuseMessage:     "submit the trigger as a proposal via POST /triggers",
+		}) == agentAuthoringFlipHandled {
+			return
+		}
 		subjectDialect, subjectRule, subjectMode, _, ok := s.writeAndValidateTriggerSubject(w, ctx, nil, false)
 		if !ok {
 			return
@@ -862,6 +879,8 @@ func isWebhookEndpointDisableOnlyPatch(req *UpdateWebhookEndpointRequest) bool {
 	}
 	stripped := *req
 	stripped.Status = nil
+	stripped.DefaultTrigger = nil
+	stripped.Trigger = nil
 	return reflect.ValueOf(stripped).IsZero()
 }
 
@@ -896,6 +915,10 @@ func (s *Server) updateWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		if !readTriggerRequestJSON(w, r, &req) {
 			return
 		}
+	}
+	if s.ruleProposalsEnabled() && isRuleProposalAgentCaller(ctx) && (req.DefaultTrigger != nil || req.Trigger != nil) {
+		ValidationError(w, "submit the trigger as a proposal via POST /triggers", map[string]any{"field": "defaultTrigger"})
+		return
 	}
 
 	var (
@@ -1332,7 +1355,7 @@ func (s *Server) deleteWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
 			return lErr
 		}
-		pausedTriggerIDs, _, dErr := tx.DeleteWebhookEndpoint(ctx, projectID, ep.ID)
+		pausedTriggerIDs, _, dErr := s.deleteWebhookEndpointCascadeInTx(ctx, tx, projectID, ep.ID)
 		if dErr != nil {
 			return dErr
 		}
@@ -1353,4 +1376,12 @@ func (s *Server) deleteWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 
 	s.invalidateWebhookEndpointCache(ep.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteWebhookEndpointCascadeInTx deletes a webhook endpoint and performs its
+// fixed system cascade (pausing dependent triggers with status_reason =
+// source_deleted and deleting hub-scoped internal secrets). Takes no principal
+// or request parameter; caller authorization runs in deleteWebhookEndpoint.
+func (s *Server) deleteWebhookEndpointCascadeInTx(ctx context.Context, tx store.Store, projectID, endpointID string) ([]string, []string, error) {
+	return tx.DeleteWebhookEndpoint(ctx, projectID, endpointID)
 }

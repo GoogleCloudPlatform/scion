@@ -226,10 +226,11 @@ var testAdminSettingsSectionPolicy = map[string]testAdminPolicy{
 	"artifacts":         testAdminPolicyDeny,
 	"profiling":         testAdminPolicyDeny,
 
-	"agent_delegation_policy":         testAdminPolicyDeny,
-	"chat_retention":                  testAdminPolicyDeny,
-	"decision_retention":              testAdminPolicyDeny,
-	opsettings.AgentLimitsSectionName: testAdminPolicyDeny,
+	"agent_delegation_policy":           testAdminPolicyDeny,
+	"chat_retention":                    testAdminPolicyDeny,
+	"decision_retention":                testAdminPolicyDeny,
+	opsettings.AgentLimitsSectionName:   testAdminPolicyDeny,
+	opsettings.RuleProposalsSectionName: testAdminPolicyDeny,
 }
 
 // testAdminSettingsKeyPolicy classifies every operational settings key
@@ -481,6 +482,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.GitHubTriggers:                       testAdminPolicyDeny,
 	experiments.JiraIntegration:                      testAdminPolicyDeny,
 	experiments.Triggers:                             testAdminPolicyDeny,
+	experiments.RuleProposals:                        testAdminPolicyDeny,
 	experiments.MessagePolicies:                      testAdminPolicyDeny,
 	experiments.EffectivePermissions:                 testAdminPolicyDeny,
 	experiments.AdminManagedBrokers:                  testAdminPolicyDeny,

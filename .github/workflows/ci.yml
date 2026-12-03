@@ -810,6 +810,31 @@ jobs:
           esac
           exit "$rc"
 
+      - name: Check Trigger Authoring Flip Guard
+        run: |
+          # cli-shared-authoring-design.md §7.5 (ptone/scion#10465): every
+          # CreateTrigger/UpdateTrigger/UpdateTriggerStatus/DeleteTrigger call
+          # site under pkg/hub/... outside allow-listed non-authoring paths must
+          # pass through (*Server).agentAuthoringFlip. Keep directly after
+          # Check Trigger Re-attribution to reuse the warm pkg/hub export cache.
+          set +e
+          ./hack/check-trigger-flip.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=Trigger authoring flip NOT checked::check-trigger-flip --self-test failed (exit $rc) — the guard itself is broken or could not run, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-trigger-flip.sh
+          rc=$?
+          set -e
+          case "$rc" in
+            0) ;;
+            1) echo "::error title=Trigger authoring flip::A trigger write site under pkg/hub/... bypasses (*Server).agentAuthoringFlip (cli-shared-authoring-design.md §7.5). See the step log above." ;;
+            *) echo "::error title=Trigger authoring flip NOT checked::check-trigger-flip could not run (exit $rc) — NOTHING WAS ANALYSED. This is an environment failure, not a statement about the codebase." ;;
+          esac
+          exit "$rc"
+
       - name: Check Dispatch Agent Role Writer Guard
         run: |
           # Keep directly after Check Trigger Re-attribution to reuse the warm

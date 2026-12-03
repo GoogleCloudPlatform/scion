@@ -3678,6 +3678,10 @@ type Server struct {
 	// background drainer state (trigger_dispatch.go).
 	triggers triggerRuntime
 
+	// Test hook invoked right before WithTx inside approveRuleProposalCore
+	// to test approver permission revocation between pre-check and commit.
+	ruleProposalApproveBeforeTxHook func(ctx context.Context)
+
 	// updateCatalog is the hub's release catalog and updateDater the
 	// remembered running-release lookup, each built once on first use
 	// (updateReleaseCatalog, runningReleaseDater).
@@ -8188,6 +8192,7 @@ func (s *Server) registerSchedulerHandlers() {
 	// on every path; this deletes its row and releases its held value.
 	s.registerPendingSecretExpiry(s.scheduler)
 	s.registerSecretRequestExpiry(s.scheduler)
+	s.registerRuleProposalExpiry(s.scheduler)
 	// Not a singleton: this instance can only self-heal the providers of
 	// brokers it personally holds a live local control-channel socket for
 	// (see brokerProviderSelfHealHandler), so every instance must run it.

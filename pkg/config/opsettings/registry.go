@@ -452,6 +452,14 @@ func init() {
 			KoanfPaths: nil,
 			New:        func() any { return &AgentLimitsSettings{} },
 		},
+		{
+			// rule_proposals is durable via DB but has no settings.yaml
+			// representation. Absent DB row = defaults (10 pending, 72h TTL).
+			// Seeding skips this section (KoanfPaths nil).
+			Name:       RuleProposalsSectionName,
+			KoanfPaths: nil,
+			New:        func() any { return &RuleProposalsSettings{} },
+		},
 	}
 
 	ensureIndexes()
@@ -736,6 +744,9 @@ func compileSchemas() {
 		// agent_limits schema is hand-written -- runtime state with no
 		// $defs in settings-v1.schema.json.
 		AgentLimitsSectionName: agentLimitsSchema(),
+		// rule_proposals schema is hand-written -- runtime state with no
+		// $defs in settings-v1.schema.json.
+		RuleProposalsSectionName: ruleProposalsSchema(),
 		"artifacts": {
 			"type": "object",
 			"properties": map[string]interface{}{

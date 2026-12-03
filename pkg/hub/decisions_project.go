@@ -642,6 +642,19 @@ func (s *Server) buildProjectReadableScope(
 		scope.userCanPost[dmKey] = true
 	}
 
+	// 4. Include synthetic project rule-proposals channel for users holding
+	// trigger.create when hub.rule_proposals is enabled (ptone/scion#10465).
+	if s.ruleProposalsEnabled() && s.triggerAccessDecision(ctx, project.ID, ActionCreate, nil).allowed {
+		rpKey := ruleProposalChatKey(project.ID)
+		if !seenKeys[rpKey] {
+			seenKeys[rpKey] = true
+			scope.chatKeys = append(scope.chatKeys, rpKey)
+		}
+		scope.conversationLabel[rpKey] = "Rule proposals"
+		scope.conversationAvailable[rpKey] = true
+		scope.userCanPost[rpKey] = true
+	}
+
 	return scope
 }
 

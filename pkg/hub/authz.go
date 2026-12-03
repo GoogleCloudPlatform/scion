@@ -487,6 +487,11 @@ type AuthzService struct {
 	// Passed at construction via authzWiring. The zero value denies every
 	// delegated request.
 	agentDelegation AgentDelegationHooks
+
+	// wiring retains the original authzWiring passed to newAuthzServiceWith so
+	// withStore(tx) can construct a tx-bound AuthzService through the sole
+	// constructor path without hand-copying wiring fields.
+	wiring authzWiring
 }
 
 // authzWiring carries the security-relevant server configuration and lazy
@@ -517,6 +522,7 @@ func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *Aut
 		mintIdentityTokenScope:  w.MintIdentityTokenScope,
 		saIAMCheckMode:          w.SAIAMCheckMode,
 		agentDelegation:         w.AgentDelegation,
+		wiring:                  w,
 	}
 	// ptone/scion#2128: personal (user-scoped) skills are a progeny sharing
 	// source keyed on the owning user's bucket (see authz_skill_progeny.go).
@@ -541,6 +547,24 @@ func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
 // SetDecisionAuditEmitter configures the decision audit emitter.
 func (a *AuthzService) SetDecisionAuditEmitter(emitter DecisionAuditEmitter) {
 	a.decisionAuditEmitter = emitter
+}
+
+// withStore returns an AuthzService bound to tx (typically a transactional
+// store inside WithTx) constructed through newAuthzServiceWith using the
+// receiver's original authzWiring, sharing the wired test-fixture clamp cache
+// and preserving post-construction runtime configuration without copying
+// synchronization or metric-counter fields.
+func (a *AuthzService) withStore(tx store.Store) *AuthzService {
+	if a == nil {
+		return nil
+	}
+	svc := newAuthzServiceWith(tx, a.logger, a.wiring)
+	shareTestFixtureClampCache(svc.store, a.store)
+	svc.decisionAuditEmitter = a.decisionAuditEmitter
+	svc.DecisionAuditSampleRate = a.DecisionAuditSampleRate
+	svc.legacyDeliveryLog = a.legacyDeliveryLog
+	svc.sourceResolver = a.sourceResolver
+	return svc
 }
 
 // CheckAccess evaluates whether the given identity is allowed to perform

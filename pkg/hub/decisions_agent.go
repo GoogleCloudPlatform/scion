@@ -556,6 +556,22 @@ func (s *Server) handleAgentDecisionInterpreted(w http.ResponseWriter, r *http.R
 			map[string]interface{}{"keys": missingKeys})
 		return
 	}
+	// O-5 (ptone/scion#10465): agents cannot record interpreted answers for
+	// rule-proposal decision cards (would hide the card while leaving the
+	// proposal pending).
+	for _, d := range resolved {
+		ck := d.ChatKey
+		if ck == "" && d.MessageID != "" {
+			if msg, merr := s.store.GetMessage(ctx, d.MessageID); merr == nil && msg != nil {
+				ck = msg.ThreadID
+			}
+		}
+		if _, isRP := isRuleProposalChatKey(ck); isRP {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"agents cannot record interpreted answers for rule-proposal decision cards", nil)
+			return
+		}
+	}
 
 	// Step 3: source message validation (exists, not soft-deleted, & same
 	// conversation -> 400 source_wrong_conversation; user sender -> 400
@@ -1028,6 +1044,26 @@ func (s *Server) handleAgentDecisionWithdraw(w http.ResponseWriter, r *http.Requ
 	}); ferr != nil {
 		ValidationError(w, ferr.Message, map[string]interface{}{"field": ferr.Field})
 		return
+	}
+
+	// O-5 (ptone/scion#10465): agents cannot withdraw rule-proposal decision
+	// cards directly via the decisions API (must withdraw the proposal itself).
+	for _, key := range parsed.Keys {
+		if versions, gerr := s.store.GetAgentDecisionVersions(ctx, agentID, key); gerr == nil {
+			for _, v := range versions {
+				ck := v.ChatKey
+				if ck == "" && v.MessageID != "" {
+					if msg, merr := s.store.GetMessage(ctx, v.MessageID); merr == nil && msg != nil {
+						ck = msg.ThreadID
+					}
+				}
+				if _, isRP := isRuleProposalChatKey(ck); isRP {
+					writeError(w, http.StatusConflict, ErrCodeConflict,
+						"rule-proposal decision cards cannot be withdrawn via the decisions API; withdraw the proposal instead", nil)
+					return
+				}
+			}
+		}
 	}
 
 	res, err := s.store.WithdrawDecisions(ctx, &store.WithdrawDecisionsInput{
