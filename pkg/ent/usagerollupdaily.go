@@ -68,6 +68,18 @@ type UsageRollupDaily struct {
 	ReasoningKnownEvents int64 `json:"reasoning_known_events,omitempty"`
 	// PresenceTrackedEvents holds the value of the "presence_tracked_events" field.
 	PresenceTrackedEvents int64 `json:"presence_tracked_events,omitempty"`
+	// ReportedCostKnownEvents holds the value of the "reported_cost_known_events" field.
+	ReportedCostKnownEvents int64 `json:"reported_cost_known_events,omitempty"`
+	// CostUsdNanos holds the value of the "cost_usd_nanos" field.
+	CostUsdNanos int64 `json:"cost_usd_nanos,omitempty"`
+	// CostPricedEvents holds the value of the "cost_priced_events" field.
+	CostPricedEvents int64 `json:"cost_priced_events,omitempty"`
+	// CostUnpricedEvents holds the value of the "cost_unpriced_events" field.
+	CostUnpricedEvents int64 `json:"cost_unpriced_events,omitempty"`
+	// CostUnpricedTokens holds the value of the "cost_unpriced_tokens" field.
+	CostUnpricedTokens int64 `json:"cost_unpriced_tokens,omitempty"`
+	// CostMeteredEvents holds the value of the "cost_metered_events" field.
+	CostMeteredEvents int64 `json:"cost_metered_events,omitempty"`
 	// FirstEventTs holds the value of the "first_event_ts" field.
 	FirstEventTs time.Time `json:"first_event_ts,omitempty"`
 	// LastEventTs holds the value of the "last_event_ts" field.
@@ -80,7 +92,7 @@ func (*UsageRollupDaily) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case usagerollupdaily.FieldCalls, usagerollupdaily.FieldErrorCalls, usagerollupdaily.FieldInput, usagerollupdaily.FieldOutput, usagerollupdaily.FieldCacheRead, usagerollupdaily.FieldCacheWrite, usagerollupdaily.FieldCacheWrite1h, usagerollupdaily.FieldReasoning, usagerollupdaily.FieldReportedCostMicros, usagerollupdaily.FieldEvents, usagerollupdaily.FieldNullTokenEvents, usagerollupdaily.FieldInputKnownEvents, usagerollupdaily.FieldOutputKnownEvents, usagerollupdaily.FieldCacheReadKnownEvents, usagerollupdaily.FieldCacheWriteKnownEvents, usagerollupdaily.FieldCacheWrite1hKnownEvents, usagerollupdaily.FieldReasoningKnownEvents, usagerollupdaily.FieldPresenceTrackedEvents:
+		case usagerollupdaily.FieldCalls, usagerollupdaily.FieldErrorCalls, usagerollupdaily.FieldInput, usagerollupdaily.FieldOutput, usagerollupdaily.FieldCacheRead, usagerollupdaily.FieldCacheWrite, usagerollupdaily.FieldCacheWrite1h, usagerollupdaily.FieldReasoning, usagerollupdaily.FieldReportedCostMicros, usagerollupdaily.FieldEvents, usagerollupdaily.FieldNullTokenEvents, usagerollupdaily.FieldInputKnownEvents, usagerollupdaily.FieldOutputKnownEvents, usagerollupdaily.FieldCacheReadKnownEvents, usagerollupdaily.FieldCacheWriteKnownEvents, usagerollupdaily.FieldCacheWrite1hKnownEvents, usagerollupdaily.FieldReasoningKnownEvents, usagerollupdaily.FieldPresenceTrackedEvents, usagerollupdaily.FieldReportedCostKnownEvents, usagerollupdaily.FieldCostUsdNanos, usagerollupdaily.FieldCostPricedEvents, usagerollupdaily.FieldCostUnpricedEvents, usagerollupdaily.FieldCostUnpricedTokens, usagerollupdaily.FieldCostMeteredEvents:
 			values[i] = new(sql.NullInt64)
 		case usagerollupdaily.FieldProjectID, usagerollupdaily.FieldBillingUserID, usagerollupdaily.FieldAgentID, usagerollupdaily.FieldHarness, usagerollupdaily.FieldModel, usagerollupdaily.FieldUsageSource:
 			values[i] = new(sql.NullString)
@@ -259,6 +271,42 @@ func (_m *UsageRollupDaily) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.PresenceTrackedEvents = value.Int64
 			}
+		case usagerollupdaily.FieldReportedCostKnownEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field reported_cost_known_events", values[i])
+			} else if value.Valid {
+				_m.ReportedCostKnownEvents = value.Int64
+			}
+		case usagerollupdaily.FieldCostUsdNanos:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_usd_nanos", values[i])
+			} else if value.Valid {
+				_m.CostUsdNanos = value.Int64
+			}
+		case usagerollupdaily.FieldCostPricedEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_priced_events", values[i])
+			} else if value.Valid {
+				_m.CostPricedEvents = value.Int64
+			}
+		case usagerollupdaily.FieldCostUnpricedEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_unpriced_events", values[i])
+			} else if value.Valid {
+				_m.CostUnpricedEvents = value.Int64
+			}
+		case usagerollupdaily.FieldCostUnpricedTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_unpriced_tokens", values[i])
+			} else if value.Valid {
+				_m.CostUnpricedTokens = value.Int64
+			}
+		case usagerollupdaily.FieldCostMeteredEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_metered_events", values[i])
+			} else if value.Valid {
+				_m.CostMeteredEvents = value.Int64
+			}
 		case usagerollupdaily.FieldFirstEventTs:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field first_event_ts", values[i])
@@ -381,6 +429,24 @@ func (_m *UsageRollupDaily) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("presence_tracked_events=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PresenceTrackedEvents))
+	builder.WriteString(", ")
+	builder.WriteString("reported_cost_known_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ReportedCostKnownEvents))
+	builder.WriteString(", ")
+	builder.WriteString("cost_usd_nanos=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUsdNanos))
+	builder.WriteString(", ")
+	builder.WriteString("cost_priced_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostPricedEvents))
+	builder.WriteString(", ")
+	builder.WriteString("cost_unpriced_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUnpricedEvents))
+	builder.WriteString(", ")
+	builder.WriteString("cost_unpriced_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUnpricedTokens))
+	builder.WriteString(", ")
+	builder.WriteString("cost_metered_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostMeteredEvents))
 	builder.WriteString(", ")
 	builder.WriteString("first_event_ts=")
 	builder.WriteString(_m.FirstEventTs.Format(time.ANSIC))

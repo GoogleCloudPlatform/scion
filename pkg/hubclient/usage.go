@@ -121,6 +121,16 @@ type UsageWindow struct {
 	Granularity string    `json:"granularity,omitempty"`
 }
 
+// UsageCostSummary mirrors hub.UsageCostSummary for estimated USD cost fields
+// returned when the Hub's tokenomics.pricing experiment is enabled. Embedded as
+// a pointer so absent cost fields leave UsageCostSummary nil.
+type UsageCostSummary struct {
+	CostUSDMicros               *int64 `json:"cost_usd_micros"`
+	CostPricedSubtotalUSDMicros int64  `json:"cost_priced_subtotal_usd_micros"`
+	CostUnpricedTokens          int64  `json:"cost_unpriced_tokens"`
+	CostUnpricedEvents          int64  `json:"cost_unpriced_events"`
+}
+
 // UsageGroupRow is one grouped aggregation row in UsageSummaryResponse.
 type UsageGroupRow struct {
 	BucketStart     *time.Time  `json:"bucket_start,omitempty"`
@@ -134,18 +144,20 @@ type UsageGroupRow struct {
 	Events          int64       `json:"events"`
 	NullTokenEvents int64       `json:"null_token_events"`
 	Tokens          UsageTokens `json:"tokens"`
+	*UsageCostSummary
 }
 
 // UsageSummaryResponse mirrors hub.UsageSummaryResponse for scoped usage APIs.
 type UsageSummaryResponse struct {
-	Scope             UsageScopeRef   `json:"scope"`
-	Window            UsageWindow     `json:"window"`
-	GroupBy           []string        `json:"group_by,omitempty"`
-	Calls             int64           `json:"calls"`
-	ErrorCalls        int64           `json:"error_calls"`
-	Events            int64           `json:"events"`
-	NullTokenEvents   int64           `json:"null_token_events"`
-	Tokens            UsageTokens     `json:"tokens"`
+	Scope           UsageScopeRef `json:"scope"`
+	Window          UsageWindow   `json:"window"`
+	GroupBy         []string      `json:"group_by,omitempty"`
+	Calls           int64         `json:"calls"`
+	ErrorCalls      int64         `json:"error_calls"`
+	Events          int64         `json:"events"`
+	NullTokenEvents int64         `json:"null_token_events"`
+	Tokens          UsageTokens   `json:"tokens"`
+	*UsageCostSummary
 	Groups            []UsageGroupRow `json:"groups,omitempty"`
 	Truncated         bool            `json:"truncated"`
 	MeasurementStatus string          `json:"measurement_status"`
@@ -168,6 +180,7 @@ type AgentUsageModelBreakdown struct {
 	Events          int64       `json:"events"`
 	NullTokenEvents int64       `json:"null_token_events"`
 	Tokens          UsageTokens `json:"tokens"`
+	*UsageCostSummary
 }
 
 // AgentUsageRunSummary is a compact attribution summary for recent agent runs.
@@ -182,14 +195,15 @@ type AgentUsageRunSummary struct {
 
 // AgentUsageResponse mirrors hub.AgentUsageResponse for GET /api/v1/agents/{id}/usage.
 type AgentUsageResponse struct {
-	AgentID           string                     `json:"agent_id"`
-	ProjectID         string                     `json:"project_id"`
-	Window            UsageWindow                `json:"window"`
-	Calls             int64                      `json:"calls"`
-	ErrorCalls        int64                      `json:"error_calls"`
-	Events            int64                      `json:"events"`
-	NullTokenEvents   int64                      `json:"null_token_events"`
-	Tokens            UsageTokens                `json:"tokens"`
+	AgentID         string      `json:"agent_id"`
+	ProjectID       string      `json:"project_id"`
+	Window          UsageWindow `json:"window"`
+	Calls           int64       `json:"calls"`
+	ErrorCalls      int64       `json:"error_calls"`
+	Events          int64       `json:"events"`
+	NullTokenEvents int64       `json:"null_token_events"`
+	Tokens          UsageTokens `json:"tokens"`
+	*UsageCostSummary
 	ByModel           []AgentUsageModelBreakdown `json:"by_model"`
 	Runs              []AgentUsageRunSummary     `json:"runs,omitempty"`
 	MeasurementStatus string                     `json:"measurement_status"`

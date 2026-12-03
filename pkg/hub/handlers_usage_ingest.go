@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,12 +23,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -549,6 +553,14 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 		}
 	}
 
+	// Price accepted events prospectively at ingest when tokenomics.pricing is
+	// enabled, resolving the provider once for the entire batch. Events ingested
+	// while pricing is off leave cost columns NULL and do not increment
+	// cost_metered_events in rollups.
+	if len(validEvents) > 0 && s.experimentEnabled(experiments.TokenomicsPricing) {
+		priceUsageBatch(ctx, s.PricingProvider(), validEvents)
+	}
+
 	res, err := s.store.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
 		AgentID:     agentID,
 		Events:      validEvents,
@@ -789,4 +801,149 @@ func copyUsageInt64Ptr(v *int64) *int64 {
 	}
 	cp := *v
 	return &cp
+}
+
+// eventCostClassification is the single pure output of classifyEventCost for
+// one Track 1 usage event at ingest.
+type eventCostClassification struct {
+	CostSource     string
+	CostUSDNanos   *int64
+	UnpricedReason string
+	Malformed      bool
+}
+
+// priceUsageBatch resolves the Hub's pricing provider once for the entire
+// ingest batch and classifies each validated event through classifyEventCost.
+// When provider is nil, events are left unmetered (nil CostSource).
+// When the provider has never loaded a resolver (ErrPricingUnavailable),
+// PricingRevision is left nil so it is not mistaken for revision 0.
+func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, events []*store.UsageEvent) {
+	if provider == nil || len(events) == 0 {
+		return
+	}
+	res, rev, err := provider.Current(ctx)
+	var revPtr *int64
+	if err == nil || errors.Is(err, hubpricing.ErrConfigInvalid) {
+		r := rev
+		revPtr = &r
+	}
+	for _, ev := range events {
+		if ev == nil {
+			continue
+		}
+		c := classifyEventCost(ev, res, err)
+		src := c.CostSource
+		ev.CostSource = &src
+		ev.CostUSDNanos = c.CostUSDNanos
+		if c.UnpricedReason != "" {
+			r := c.UnpricedReason
+			ev.CostUnpricedReason = &r
+		} else {
+			ev.CostUnpricedReason = nil
+		}
+		ev.PricingRevision = copyUsageInt64Ptr(revPtr)
+		ev.CostPricingMalformed = c.Malformed
+	}
+}
+
+func isUnmeasuredTokenStatus(tokenStatus string) bool {
+	switch tokenStatus {
+	case telemetrycontract.TokenStatusPartial,
+		telemetrycontract.TokenStatusNotReported,
+		telemetrycontract.TokenStatusUnverified,
+		telemetrycontract.TokenStatusMalformed:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasSummableTokenOverflow(ev *store.UsageEvent) bool {
+	var sum int64
+	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite} {
+		if p == nil || *p <= 0 {
+			continue
+		}
+		if *p > math.MaxInt64-sum {
+			return true
+		}
+		sum += *p
+	}
+	return false
+}
+
+// classifyEventCost is the single pure classification choke point for Track 1
+// ingest pricing. It applies the unmeasured-token rule before any resolver
+// branch, maps resolver/provider errors explicitly, and forwards
+// PricedUsage.Malformed so downstream rollup aggregation never matches reason
+// strings.
+func classifyEventCost(ev *store.UsageEvent, res *pricing.Resolver, resolveErr error) eventCostClassification {
+	if ev == nil {
+		return eventCostClassification{}
+	}
+
+	// Calls with partial, unmeasured, or malformed token counts must never price
+	// as a confident estimate, regardless of whether a resolver is available.
+	if ev.Calls > 0 && isUnmeasuredTokenStatus(ev.TokenStatus) {
+		return eventCostClassification{
+			CostSource:     string(pricing.CostSourceUnpriced),
+			UnpricedReason: "unmeasured_tokens",
+			Malformed:      true,
+		}
+	}
+
+	if resolveErr != nil || res == nil {
+		reason := hubpricing.UnpricedReasonUnavailable
+		if errors.Is(resolveErr, hubpricing.ErrConfigInvalid) {
+			reason = hubpricing.UnpricedReasonConfigInvalid
+		}
+		return eventCostClassification{
+			CostSource:     string(pricing.CostSourceUnpriced),
+			UnpricedReason: reason,
+			Malformed:      hasSummableTokenOverflow(ev) || ev.Calls != 0,
+		}
+	}
+
+	var reportedCurrency string
+	if ev.ReportedCostCurrency != nil {
+		reportedCurrency = *ev.ReportedCostCurrency
+	}
+	in := pricing.UsageInput{
+		Model:                ev.Model,
+		ServiceTier:          pricing.ServiceTierDefault,
+		EventTS:              ev.EventTS,
+		Calls:                ev.Calls,
+		Input:                ev.Input,
+		Output:               ev.Output,
+		CacheRead:            ev.CacheRead,
+		CacheWrite:           ev.CacheWrite,
+		CacheWrite1h:         ev.CacheWrite1h,
+		ContextInputTotal:    nil,
+		ReportedCostMicros:   ev.ReportedCostMicros,
+		ReportedCostCurrency: reportedCurrency,
+	}
+	priced := res.Price(in)
+
+	if priced.CostSource != pricing.CostSourceUnpriced && priced.TotalCostUSD != nil {
+		nanos, ok := pricing.RatToNanos(priced.TotalCostUSD)
+		if ok {
+			return eventCostClassification{
+				CostSource:   string(priced.CostSource),
+				CostUSDNanos: &nanos,
+			}
+		}
+		// Per-event conversion exceeding int64 is treated as malformed
+		// (unpriced, reason cost_overflow).
+		return eventCostClassification{
+			CostSource:     string(pricing.CostSourceUnpriced),
+			UnpricedReason: "cost_overflow",
+			Malformed:      true,
+		}
+	}
+
+	return eventCostClassification{
+		CostSource:     string(pricing.CostSourceUnpriced),
+		UnpricedReason: priced.UnpricedReason,
+		Malformed:      priced.Malformed,
+	}
 }

@@ -607,6 +607,7 @@ func TestScopedUsageRead_SaturatedTotalsAndStoppedNotStale(t *testing.T) {
 			},
 		},
 		nil,
+		false,
 	)
 	require.NotNil(t, resp.Tokens.SummableTokens)
 	assert.Equal(t, int64(math.MaxInt64), *resp.Tokens.SummableTokens)

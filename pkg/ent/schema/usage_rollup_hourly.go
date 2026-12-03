@@ -99,6 +99,19 @@ func (UsageRollupHourly) Fields() []ent.Field {
 			Default(0),
 		field.Int64("presence_tracked_events").
 			Default(0),
+		// Reported cost presence and prospective ingest pricing sums (P9.2a).
+		field.Int64("reported_cost_known_events").
+			Default(0),
+		field.Int64("cost_usd_nanos").
+			Default(0),
+		field.Int64("cost_priced_events").
+			Default(0),
+		field.Int64("cost_unpriced_events").
+			Default(0),
+		field.Int64("cost_unpriced_tokens").
+			Default(0),
+		field.Int64("cost_metered_events").
+			Default(0),
 		field.Time("first_event_ts"),
 		field.Time("last_event_ts"),
 	}

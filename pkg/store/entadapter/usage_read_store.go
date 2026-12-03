@@ -65,6 +65,12 @@ var rollupSumColumns = []string{
 	"cache_write_1h_known_events",
 	"reasoning_known_events",
 	"presence_tracked_events",
+	"reported_cost_known_events",
+	"cost_usd_nanos",
+	"cost_priced_events",
+	"cost_unpriced_events",
+	"cost_unpriced_tokens",
+	"cost_metered_events",
 }
 
 // ListMeterHealthByAgent implements store.UsageLedgerStore.ListMeterHealthByAgent.
@@ -1393,6 +1399,12 @@ func scanUsageRollupTotalsRow(dialectName string, rows *entsql.Rows, prefixDests
 			&dst.CacheWrite1hKnownEvents,
 			&dst.ReasoningKnownEvents,
 			&dst.PresenceTrackedEvents,
+			&dst.ReportedCostKnownEvents,
+			&dst.CostUSDNanos,
+			&dst.CostPricedEvents,
+			&dst.CostUnpricedEvents,
+			&dst.CostUnpricedTokens,
+			&dst.CostMeteredEvents,
 			&sat,
 		)
 		if err := rows.Scan(dests...); err != nil {
@@ -1402,10 +1414,12 @@ func scanUsageRollupTotalsRow(dialectName string, rows *entsql.Rows, prefixDests
 		return nil
 	}
 
-	var hi, lo [18]int64
-	dests := make([]any, 0, len(prefixDests)+36)
+	nCols := len(rollupSumColumns)
+	hi := make([]int64, nCols)
+	lo := make([]int64, nCols)
+	dests := make([]any, 0, len(prefixDests)+nCols*2)
 	dests = append(dests, prefixDests...)
-	for i := 0; i < 18; i++ {
+	for i := 0; i < nCols; i++ {
 		dests = append(dests, &hi[i], &lo[i])
 	}
 	if err := rows.Scan(dests...); err != nil {
@@ -1431,6 +1445,12 @@ func scanUsageRollupTotalsRow(dialectName string, rows *entsql.Rows, prefixDests
 		&dst.CacheWrite1hKnownEvents,
 		&dst.ReasoningKnownEvents,
 		&dst.PresenceTrackedEvents,
+		&dst.ReportedCostKnownEvents,
+		&dst.CostUSDNanos,
+		&dst.CostPricedEvents,
+		&dst.CostUnpricedEvents,
+		&dst.CostUnpricedTokens,
+		&dst.CostMeteredEvents,
 	}
 	saturated := false
 	for i, ptr := range targets {
@@ -1516,6 +1536,12 @@ func entUsageRollupDailyToStore(r *ent.UsageRollupDaily) *store.UsageRollupDaily
 		CacheWrite1hKnownEvents: r.CacheWrite1hKnownEvents,
 		ReasoningKnownEvents:    r.ReasoningKnownEvents,
 		PresenceTrackedEvents:   r.PresenceTrackedEvents,
+		ReportedCostKnownEvents: r.ReportedCostKnownEvents,
+		CostUSDNanos:            r.CostUsdNanos,
+		CostPricedEvents:        r.CostPricedEvents,
+		CostUnpricedEvents:      r.CostUnpricedEvents,
+		CostUnpricedTokens:      r.CostUnpricedTokens,
+		CostMeteredEvents:       r.CostMeteredEvents,
 		FirstEventTS:            r.FirstEventTs.UTC(),
 		LastEventTS:             r.LastEventTs.UTC(),
 	}

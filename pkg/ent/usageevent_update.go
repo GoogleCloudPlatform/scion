@@ -148,6 +148,18 @@ func (_u *UsageEventUpdate) sqlSave(ctx context.Context) (_node int, err error) 
 	if _u.mutation.SourceEventIDCleared() {
 		_spec.ClearField(usageevent.FieldSourceEventID, field.TypeString)
 	}
+	if _u.mutation.CostUsdNanosCleared() {
+		_spec.ClearField(usageevent.FieldCostUsdNanos, field.TypeInt64)
+	}
+	if _u.mutation.CostSourceCleared() {
+		_spec.ClearField(usageevent.FieldCostSource, field.TypeString)
+	}
+	if _u.mutation.CostUnpricedReasonCleared() {
+		_spec.ClearField(usageevent.FieldCostUnpricedReason, field.TypeString)
+	}
+	if _u.mutation.PricingRevisionCleared() {
+		_spec.ClearField(usageevent.FieldPricingRevision, field.TypeInt64)
+	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{usageevent.Label}
@@ -318,6 +330,18 @@ func (_u *UsageEventUpdateOne) sqlSave(ctx context.Context) (_node *UsageEvent, 
 	}
 	if _u.mutation.SourceEventIDCleared() {
 		_spec.ClearField(usageevent.FieldSourceEventID, field.TypeString)
+	}
+	if _u.mutation.CostUsdNanosCleared() {
+		_spec.ClearField(usageevent.FieldCostUsdNanos, field.TypeInt64)
+	}
+	if _u.mutation.CostSourceCleared() {
+		_spec.ClearField(usageevent.FieldCostSource, field.TypeString)
+	}
+	if _u.mutation.CostUnpricedReasonCleared() {
+		_spec.ClearField(usageevent.FieldCostUnpricedReason, field.TypeString)
+	}
+	if _u.mutation.PricingRevisionCleared() {
+		_spec.ClearField(usageevent.FieldPricingRevision, field.TypeInt64)
 	}
 	_node = &UsageEvent{config: _u.config}
 	_spec.Assign = _node.assignValues

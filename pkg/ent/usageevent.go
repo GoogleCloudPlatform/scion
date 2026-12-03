@@ -98,6 +98,14 @@ type UsageEvent struct {
 	SourceOccurrence *int64 `json:"source_occurrence,omitempty"`
 	// SourceEventID holds the value of the "source_event_id" field.
 	SourceEventID *string `json:"source_event_id,omitempty"`
+	// CostUsdNanos holds the value of the "cost_usd_nanos" field.
+	CostUsdNanos *int64 `json:"cost_usd_nanos,omitempty"`
+	// CostSource holds the value of the "cost_source" field.
+	CostSource *string `json:"cost_source,omitempty"`
+	// CostUnpricedReason holds the value of the "cost_unpriced_reason" field.
+	CostUnpricedReason *string `json:"cost_unpriced_reason,omitempty"`
+	// PricingRevision holds the value of the "pricing_revision" field.
+	PricingRevision *int64 `json:"pricing_revision,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the UsageEventQuery when eager-loading is set.
 	Edges        UsageEventEdges `json:"edges"`
@@ -133,9 +141,9 @@ func (*UsageEvent) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case usageevent.FieldAnomalous, usageevent.FieldIdentityAmbiguous:
 			values[i] = new(sql.NullBool)
-		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq, usageevent.FieldSourceOccurrence:
+		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq, usageevent.FieldSourceOccurrence, usageevent.FieldCostUsdNanos, usageevent.FieldPricingRevision:
 			values[i] = new(sql.NullInt64)
-		case usageevent.FieldHubID, usageevent.FieldEventID, usageevent.FieldRunID, usageevent.FieldProjectID, usageevent.FieldAgentID, usageevent.FieldBillingUserID, usageevent.FieldBrokerID, usageevent.FieldHarness, usageevent.FieldModel, usageevent.FieldModelSource, usageevent.FieldUsageSource, usageevent.FieldSourceKind, usageevent.FieldSourceIdentity, usageevent.FieldNativeRequestID, usageevent.FieldSessionIDHash, usageevent.FieldStatus, usageevent.FieldTokenStatus, usageevent.FieldReportedCostCurrency, usageevent.FieldReportedCostSource, usageevent.FieldProducerEpoch, usageevent.FieldRelocatedFromHubID, usageevent.FieldInputDerivation, usageevent.FieldSourceEventID:
+		case usageevent.FieldHubID, usageevent.FieldEventID, usageevent.FieldRunID, usageevent.FieldProjectID, usageevent.FieldAgentID, usageevent.FieldBillingUserID, usageevent.FieldBrokerID, usageevent.FieldHarness, usageevent.FieldModel, usageevent.FieldModelSource, usageevent.FieldUsageSource, usageevent.FieldSourceKind, usageevent.FieldSourceIdentity, usageevent.FieldNativeRequestID, usageevent.FieldSessionIDHash, usageevent.FieldStatus, usageevent.FieldTokenStatus, usageevent.FieldReportedCostCurrency, usageevent.FieldReportedCostSource, usageevent.FieldProducerEpoch, usageevent.FieldRelocatedFromHubID, usageevent.FieldInputDerivation, usageevent.FieldSourceEventID, usageevent.FieldCostSource, usageevent.FieldCostUnpricedReason:
 			values[i] = new(sql.NullString)
 		case usageevent.FieldEventTs, usageevent.FieldReceivedAt:
 			values[i] = new(sql.NullTime)
@@ -417,6 +425,34 @@ func (_m *UsageEvent) assignValues(columns []string, values []any) error {
 				_m.SourceEventID = new(string)
 				*_m.SourceEventID = value.String
 			}
+		case usageevent.FieldCostUsdNanos:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_usd_nanos", values[i])
+			} else if value.Valid {
+				_m.CostUsdNanos = new(int64)
+				*_m.CostUsdNanos = value.Int64
+			}
+		case usageevent.FieldCostSource:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_source", values[i])
+			} else if value.Valid {
+				_m.CostSource = new(string)
+				*_m.CostSource = value.String
+			}
+		case usageevent.FieldCostUnpricedReason:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_unpriced_reason", values[i])
+			} else if value.Valid {
+				_m.CostUnpricedReason = new(string)
+				*_m.CostUnpricedReason = value.String
+			}
+		case usageevent.FieldPricingRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field pricing_revision", values[i])
+			} else if value.Valid {
+				_m.PricingRevision = new(int64)
+				*_m.PricingRevision = value.Int64
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -607,6 +643,26 @@ func (_m *UsageEvent) String() string {
 	if v := _m.SourceEventID; v != nil {
 		builder.WriteString("source_event_id=")
 		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.CostUsdNanos; v != nil {
+		builder.WriteString("cost_usd_nanos=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.CostSource; v != nil {
+		builder.WriteString("cost_source=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.CostUnpricedReason; v != nil {
+		builder.WriteString("cost_unpriced_reason=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.PricingRevision; v != nil {
+		builder.WriteString("pricing_revision=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteByte(')')
 	return builder.String()

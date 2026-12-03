@@ -467,6 +467,62 @@ func (_c *UsageEventCreate) SetNillableSourceEventID(v *string) *UsageEventCreat
 	return _c
 }
 
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_c *UsageEventCreate) SetCostUsdNanos(v int64) *UsageEventCreate {
+	_c.mutation.SetCostUsdNanos(v)
+	return _c
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableCostUsdNanos(v *int64) *UsageEventCreate {
+	if v != nil {
+		_c.SetCostUsdNanos(*v)
+	}
+	return _c
+}
+
+// SetCostSource sets the "cost_source" field.
+func (_c *UsageEventCreate) SetCostSource(v string) *UsageEventCreate {
+	_c.mutation.SetCostSource(v)
+	return _c
+}
+
+// SetNillableCostSource sets the "cost_source" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableCostSource(v *string) *UsageEventCreate {
+	if v != nil {
+		_c.SetCostSource(*v)
+	}
+	return _c
+}
+
+// SetCostUnpricedReason sets the "cost_unpriced_reason" field.
+func (_c *UsageEventCreate) SetCostUnpricedReason(v string) *UsageEventCreate {
+	_c.mutation.SetCostUnpricedReason(v)
+	return _c
+}
+
+// SetNillableCostUnpricedReason sets the "cost_unpriced_reason" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableCostUnpricedReason(v *string) *UsageEventCreate {
+	if v != nil {
+		_c.SetCostUnpricedReason(*v)
+	}
+	return _c
+}
+
+// SetPricingRevision sets the "pricing_revision" field.
+func (_c *UsageEventCreate) SetPricingRevision(v int64) *UsageEventCreate {
+	_c.mutation.SetPricingRevision(v)
+	return _c
+}
+
+// SetNillablePricingRevision sets the "pricing_revision" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillablePricingRevision(v *int64) *UsageEventCreate {
+	if v != nil {
+		_c.SetPricingRevision(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *UsageEventCreate) SetID(v uuid.UUID) *UsageEventCreate {
 	_c.mutation.SetID(v)
@@ -860,6 +916,22 @@ func (_c *UsageEventCreate) createSpec() (*UsageEvent, *sqlgraph.CreateSpec) {
 		_spec.SetField(usageevent.FieldSourceEventID, field.TypeString, value)
 		_node.SourceEventID = &value
 	}
+	if value, ok := _c.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usageevent.FieldCostUsdNanos, field.TypeInt64, value)
+		_node.CostUsdNanos = &value
+	}
+	if value, ok := _c.mutation.CostSource(); ok {
+		_spec.SetField(usageevent.FieldCostSource, field.TypeString, value)
+		_node.CostSource = &value
+	}
+	if value, ok := _c.mutation.CostUnpricedReason(); ok {
+		_spec.SetField(usageevent.FieldCostUnpricedReason, field.TypeString, value)
+		_node.CostUnpricedReason = &value
+	}
+	if value, ok := _c.mutation.PricingRevision(); ok {
+		_spec.SetField(usageevent.FieldPricingRevision, field.TypeInt64, value)
+		_node.PricingRevision = &value
+	}
 	if nodes := _c.mutation.RunAttributionIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -1062,6 +1134,18 @@ func (u *UsageEventUpsertOne) UpdateNewValues() *UsageEventUpsertOne {
 		}
 		if _, exists := u.create.mutation.SourceEventID(); exists {
 			s.SetIgnore(usageevent.FieldSourceEventID)
+		}
+		if _, exists := u.create.mutation.CostUsdNanos(); exists {
+			s.SetIgnore(usageevent.FieldCostUsdNanos)
+		}
+		if _, exists := u.create.mutation.CostSource(); exists {
+			s.SetIgnore(usageevent.FieldCostSource)
+		}
+		if _, exists := u.create.mutation.CostUnpricedReason(); exists {
+			s.SetIgnore(usageevent.FieldCostUnpricedReason)
+		}
+		if _, exists := u.create.mutation.PricingRevision(); exists {
+			s.SetIgnore(usageevent.FieldPricingRevision)
 		}
 	}))
 	return u
@@ -1393,6 +1477,18 @@ func (u *UsageEventUpsertBulk) UpdateNewValues() *UsageEventUpsertBulk {
 			}
 			if _, exists := b.mutation.SourceEventID(); exists {
 				s.SetIgnore(usageevent.FieldSourceEventID)
+			}
+			if _, exists := b.mutation.CostUsdNanos(); exists {
+				s.SetIgnore(usageevent.FieldCostUsdNanos)
+			}
+			if _, exists := b.mutation.CostSource(); exists {
+				s.SetIgnore(usageevent.FieldCostSource)
+			}
+			if _, exists := b.mutation.CostUnpricedReason(); exists {
+				s.SetIgnore(usageevent.FieldCostUnpricedReason)
+			}
+			if _, exists := b.mutation.PricingRevision(); exists {
+				s.SetIgnore(usageevent.FieldPricingRevision)
 			}
 		}
 	}))

@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -78,6 +79,36 @@ type AgentUsageTokens struct {
 	Saturated      bool                           `json:"saturated,omitempty"`
 }
 
+// UsageCostSummary holds estimated USD cost fields returned on usage read APIs
+// when the tokenomics.pricing experiment is enabled (Tokenomics P9.2a, C3).
+// Embedded as a pointer on usage response structs so that when pricing is
+// disabled (nil pointer), all cost fields are omitted from JSON with no null
+// noise; when enabled (non-nil pointer), cost_usd_micros serializes as null
+// whenever any event in the group is unpriced or unmetered (all-or-nothing).
+type UsageCostSummary struct {
+	CostUSDMicros               *int64 `json:"cost_usd_micros"`
+	CostPricedSubtotalUSDMicros int64  `json:"cost_priced_subtotal_usd_micros"`
+	CostUnpricedTokens          int64  `json:"cost_unpriced_tokens"`
+	CostUnpricedEvents          int64  `json:"cost_unpriced_events"`
+}
+
+func resolveUsageCostSummary(events, costUSDNanos, costUnpricedEvents, costMeteredEvents, costUnpricedTokens int64) *UsageCostSummary {
+	subtotalMicros := pricing.NanosToMicros(costUSDNanos)
+	var totalMicros *int64
+	// Unmetered events = events - costMeteredEvents (derived so pre-migration
+	// and older-binary rollup rows with default 0 cost sums read as null).
+	if costUnpricedEvents == 0 && events <= costMeteredEvents {
+		v := subtotalMicros
+		totalMicros = &v
+	}
+	return &UsageCostSummary{
+		CostUSDMicros:               totalMicros,
+		CostPricedSubtotalUSDMicros: subtotalMicros,
+		CostUnpricedTokens:          costUnpricedTokens,
+		CostUnpricedEvents:          costUnpricedEvents,
+	}
+}
+
 // AgentUsageModelBreakdown reports per-model usage totals over the query window.
 type AgentUsageModelBreakdown struct {
 	Model           string           `json:"model"`
@@ -88,6 +119,7 @@ type AgentUsageModelBreakdown struct {
 	Events          int64            `json:"events"`
 	NullTokenEvents int64            `json:"null_token_events"`
 	Tokens          AgentUsageTokens `json:"tokens"`
+	*UsageCostSummary
 }
 
 // AgentUsageRunSummary is a compact attribution summary for recent runs of an agent.
@@ -112,14 +144,15 @@ type AgentUsageWindow struct {
 
 // AgentUsageResponse is returned by GET /api/v1/agents/{id}/usage (§4.6).
 type AgentUsageResponse struct {
-	AgentID           string                     `json:"agent_id"`
-	ProjectID         string                     `json:"project_id"`
-	Window            AgentUsageWindow           `json:"window"`
-	Calls             int64                      `json:"calls"`
-	ErrorCalls        int64                      `json:"error_calls"`
-	Events            int64                      `json:"events"`
-	NullTokenEvents   int64                      `json:"null_token_events"`
-	Tokens            AgentUsageTokens           `json:"tokens"`
+	AgentID         string           `json:"agent_id"`
+	ProjectID       string           `json:"project_id"`
+	Window          AgentUsageWindow `json:"window"`
+	Calls           int64            `json:"calls"`
+	ErrorCalls      int64            `json:"error_calls"`
+	Events          int64            `json:"events"`
+	NullTokenEvents int64            `json:"null_token_events"`
+	Tokens          AgentUsageTokens `json:"tokens"`
+	*UsageCostSummary
 	ByModel           []AgentUsageModelBreakdown `json:"by_model"`
 	Runs              []AgentUsageRunSummary     `json:"runs,omitempty"`
 	MeasurementStatus string                     `json:"measurement_status"`
@@ -206,7 +239,7 @@ func (s *Server) handleAgentUsage(w http.ResponseWriter, r *http.Request, agentI
 		runStartedAt = currentRA.CreatedAt
 	}
 
-	resp := buildAgentUsageResponse(agent, since, until, dbNow, rollups, runs, targetRunID, meterRows, currentRunSources, runStartedAt, usageCap)
+	resp := buildAgentUsageResponse(agent, since, until, dbNow, rollups, runs, targetRunID, meterRows, currentRunSources, runStartedAt, usageCap, s.experimentEnabled(experiments.TokenomicsPricing))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -393,21 +426,26 @@ func presenceFromTotals(t store.UsageRollupTotals) usageBucketPresence {
 }
 
 type modelRollupAgg struct {
-	model           string
-	harness         string
-	usageSource     string
-	calls           int64
-	errorCalls      int64
-	input           int64
-	output          int64
-	cacheRead       int64
-	cacheWrite      int64
-	cacheWrite1h    int64
-	reasoning       int64
-	events          int64
-	nullTokenEvents int64
-	presence        usageBucketPresence
-	saturated       bool
+	model              string
+	harness            string
+	usageSource        string
+	calls              int64
+	errorCalls         int64
+	input              int64
+	output             int64
+	cacheRead          int64
+	cacheWrite         int64
+	cacheWrite1h       int64
+	reasoning          int64
+	events             int64
+	nullTokenEvents    int64
+	costUSDNanos       int64
+	costPricedEvents   int64
+	costUnpricedEvents int64
+	costUnpricedTokens int64
+	costMeteredEvents  int64
+	presence           usageBucketPresence
+	saturated          bool
 }
 
 func buildAgentUsageResponse(
@@ -420,6 +458,7 @@ func buildAgentUsageResponse(
 	currentRunSources store.RunUsageSourceSummary,
 	runStartedAt time.Time,
 	usageCap *api.HarnessUsageCapabilities,
+	pricingEnabled bool,
 ) AgentUsageResponse {
 	type modelKey struct {
 		model       string
@@ -430,17 +469,22 @@ func buildAgentUsageResponse(
 	var totalPresence usageBucketPresence
 	byModelMap := make(map[modelKey]*modelRollupAgg)
 	var (
-		totalCalls           int64
-		totalErrorCalls      int64
-		totalEvents          int64
-		totalNullTokenEvents int64
-		totalInput           int64
-		totalOutput          int64
-		totalCacheRead       int64
-		totalCacheWrite      int64
-		totalCacheWrite1h    int64
-		totalReasoning       int64
-		totalSaturated       bool
+		totalCalls              int64
+		totalErrorCalls         int64
+		totalEvents             int64
+		totalNullTokenEvents    int64
+		totalInput              int64
+		totalOutput             int64
+		totalCacheRead          int64
+		totalCacheWrite         int64
+		totalCacheWrite1h       int64
+		totalReasoning          int64
+		totalCostUSDNanos       int64
+		totalCostPricedEvents   int64
+		totalCostUnpricedEvents int64
+		totalCostUnpricedTokens int64
+		totalCostMeteredEvents  int64
+		totalSaturated          bool
 	)
 
 	addSat := func(dst *int64, delta int64, satFlag *bool) {
@@ -465,6 +509,11 @@ func buildAgentUsageResponse(
 		addSat(&totalCacheWrite, r.CacheWrite, &totalSaturated)
 		addSat(&totalCacheWrite1h, r.CacheWrite1h, &totalSaturated)
 		addSat(&totalReasoning, r.Reasoning, &totalSaturated)
+		addSat(&totalCostUSDNanos, r.CostUSDNanos, &totalSaturated)
+		addSat(&totalCostPricedEvents, r.CostPricedEvents, &totalSaturated)
+		addSat(&totalCostUnpricedEvents, r.CostUnpricedEvents, &totalSaturated)
+		addSat(&totalCostUnpricedTokens, r.CostUnpricedTokens, &totalSaturated)
+		addSat(&totalCostMeteredEvents, r.CostMeteredEvents, &totalSaturated)
 		if totalPresence.addRollup(r) {
 			totalSaturated = true
 		}
@@ -489,6 +538,11 @@ func buildAgentUsageResponse(
 		addSat(&agg.reasoning, r.Reasoning, &agg.saturated)
 		addSat(&agg.events, r.Events, &agg.saturated)
 		addSat(&agg.nullTokenEvents, r.NullTokenEvents, &agg.saturated)
+		addSat(&agg.costUSDNanos, r.CostUSDNanos, &agg.saturated)
+		addSat(&agg.costPricedEvents, r.CostPricedEvents, &agg.saturated)
+		addSat(&agg.costUnpricedEvents, r.CostUnpricedEvents, &agg.saturated)
+		addSat(&agg.costUnpricedTokens, r.CostUnpricedTokens, &agg.saturated)
+		addSat(&agg.costMeteredEvents, r.CostMeteredEvents, &agg.saturated)
 		if agg.presence.addRollup(r) {
 			agg.saturated = true
 		}
@@ -504,15 +558,22 @@ func buildAgentUsageResponse(
 		if agg.saturated {
 			tokens.Saturated = true
 		}
+		var modelCost *UsageCostSummary
+		if pricingEnabled {
+			modelCost = resolveUsageCostSummary(
+				agg.events, agg.costUSDNanos, agg.costUnpricedEvents, agg.costMeteredEvents, agg.costUnpricedTokens,
+			)
+		}
 		byModel = append(byModel, AgentUsageModelBreakdown{
-			Model:           agg.model,
-			Harness:         agg.harness,
-			UsageSource:     agg.usageSource,
-			Calls:           agg.calls,
-			ErrorCalls:      agg.errorCalls,
-			Events:          agg.events,
-			NullTokenEvents: agg.nullTokenEvents,
-			Tokens:          tokens,
+			Model:            agg.model,
+			Harness:          agg.harness,
+			UsageSource:      agg.usageSource,
+			Calls:            agg.calls,
+			ErrorCalls:       agg.errorCalls,
+			Events:           agg.events,
+			NullTokenEvents:  agg.nullTokenEvents,
+			Tokens:           tokens,
+			UsageCostSummary: modelCost,
 		})
 	}
 	sort.SliceStable(byModel, func(i, j int) bool {
@@ -614,6 +675,13 @@ func buildAgentUsageResponse(
 		Usage:              usageCap,
 	})
 
+	var totalCost *UsageCostSummary
+	if pricingEnabled {
+		totalCost = resolveUsageCostSummary(
+			totalEvents, totalCostUSDNanos, totalCostUnpricedEvents, totalCostMeteredEvents, totalCostUnpricedTokens,
+		)
+	}
+
 	return AgentUsageResponse{
 		AgentID:           agent.ID,
 		ProjectID:         agent.ProjectID,
@@ -623,6 +691,7 @@ func buildAgentUsageResponse(
 		Events:            totalEvents,
 		NullTokenEvents:   totalNullTokenEvents,
 		Tokens:            totalTokens,
+		UsageCostSummary:  totalCost,
 		ByModel:           byModel,
 		Runs:              runSummaries,
 		MeasurementStatus: status,

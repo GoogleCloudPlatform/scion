@@ -225,3 +225,95 @@ func TestUsageService_OverrideBudgets(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, http.StatusPreconditionFailed, apiErr.StatusCode)
 }
+
+func TestUsageService_CostSummaryDecodeAndOmit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/projects/proj-off/usage":
+			_, _ = w.Write([]byte(`{
+				"scope":{"kind":"project","id":"proj-off"},
+				"window":{"since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z","granularity":"day"},
+				"calls":1,"error_calls":0,"events":1,"null_token_events":0,
+				"tokens":{"input":100,"output":50,"cache_read":0,"cache_write":0,"cache_write_1h":0,"reasoning":0,"summable_tokens":150},
+				"measurement_status":"measured",
+				"as_of":"2026-12-02T00:00:00Z"
+			}`))
+		case "/api/v1/projects/proj-priced/usage":
+			_, _ = w.Write([]byte(`{
+				"scope":{"kind":"project","id":"proj-priced"},
+				"window":{"since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z","granularity":"day"},
+				"calls":2,"error_calls":0,"events":2,"null_token_events":0,
+				"tokens":{"input":1000,"output":500,"cache_read":0,"cache_write":0,"cache_write_1h":0,"reasoning":0,"summable_tokens":1500},
+				"cost_usd_micros":null,
+				"cost_priced_subtotal_usd_micros":12500,
+				"cost_unpriced_tokens":400,
+				"cost_unpriced_events":1,
+				"groups":[{
+					"model":"claude-sonnet-4-6",
+					"calls":1,"error_calls":0,"events":1,"null_token_events":0,
+					"tokens":{"input":600,"output":500,"cache_read":0,"cache_write":0,"cache_write_1h":0,"reasoning":0,"summable_tokens":1100},
+					"cost_usd_micros":12500,
+					"cost_priced_subtotal_usd_micros":12500,
+					"cost_unpriced_tokens":0,
+					"cost_unpriced_events":0
+				}],
+				"measurement_status":"measured",
+				"as_of":"2026-12-02T00:00:00Z"
+			}`))
+		case "/api/v1/agents/ag-priced/usage":
+			_, _ = w.Write([]byte(`{
+				"agent_id":"ag-priced","project_id":"proj-priced",
+				"window":{"since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z"},
+				"calls":1,"error_calls":0,"events":1,"null_token_events":0,
+				"tokens":{"input":600,"output":500,"cache_read":0,"cache_write":0,"cache_write_1h":0,"reasoning":0,"summable_tokens":1100},
+				"cost_usd_micros":12500,
+				"cost_priced_subtotal_usd_micros":12500,
+				"cost_unpriced_tokens":0,
+				"cost_unpriced_events":0,
+				"by_model":[{
+					"model":"claude-sonnet-4-6","calls":1,"error_calls":0,"events":1,"null_token_events":0,
+					"tokens":{"input":600,"output":500,"cache_read":0,"cache_write":0,"cache_write_1h":0,"reasoning":0,"summable_tokens":1100},
+					"cost_usd_micros":12500,
+					"cost_priced_subtotal_usd_micros":12500,
+					"cost_unpriced_tokens":0,
+					"cost_unpriced_events":0
+				}],
+				"measurement_status":"measured",
+				"as_of":"2026-12-02T00:00:00Z"
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	off, err := c.Usage().GetProject(context.Background(), "proj-off", nil)
+	require.NoError(t, err)
+	assert.Nil(t, off.UsageCostSummary, "omitted cost fields must leave UsageCostSummary nil")
+
+	sum, err := c.Usage().GetProject(context.Background(), "proj-priced", nil)
+	require.NoError(t, err)
+	require.NotNil(t, sum.UsageCostSummary)
+	assert.Nil(t, sum.CostUSDMicros)
+	assert.Equal(t, int64(12500), sum.CostPricedSubtotalUSDMicros)
+	assert.Equal(t, int64(400), sum.CostUnpricedTokens)
+	assert.Equal(t, int64(1), sum.CostUnpricedEvents)
+	require.Len(t, sum.Groups, 1)
+	require.NotNil(t, sum.Groups[0].UsageCostSummary)
+	require.NotNil(t, sum.Groups[0].CostUSDMicros)
+	assert.Equal(t, int64(12500), *sum.Groups[0].CostUSDMicros)
+
+	ag, err := c.Usage().GetAgent(context.Background(), "ag-priced", nil)
+	require.NoError(t, err)
+	require.NotNil(t, ag.UsageCostSummary)
+	require.NotNil(t, ag.CostUSDMicros)
+	assert.Equal(t, int64(12500), *ag.CostUSDMicros)
+	require.Len(t, ag.ByModel, 1)
+	require.NotNil(t, ag.ByModel[0].UsageCostSummary)
+	require.NotNil(t, ag.ByModel[0].CostUSDMicros)
+	assert.Equal(t, int64(12500), *ag.ByModel[0].CostUSDMicros)
+}

@@ -729,3 +729,118 @@ func TestUsageCLI_TimeZoneFormatting(t *testing.T) {
 	assert.Equal(t, "2026-11-27 UTC", formatGroupDimCell("hour", dayRow, "day"))
 	assert.Equal(t, "2026-11-28 08:00 JST", formatGroupDimCell("hour", hourRow, "hour"))
 }
+
+func TestUsageCLI_FormatUSDMicros(t *testing.T) {
+	tests := []struct {
+		micros int64
+		want   string
+	}{
+		{0, "$0.00"},
+		{1, "<$0.0001"},
+		{49, "<$0.0001"},
+		{50, "$0.0001"},
+		{1234, "$0.0012"},
+		{9949, "$0.0099"},
+		{9950, "$0.01"},
+		{10_000, "$0.01"},
+		{1_234_567, "$1.23"},
+		{1_235_000, "$1.24"},
+		{1_234_567_890, "$1,234.57"},
+	}
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, formatUSDMicros(tc.micros), "micros=%d", tc.micros)
+	}
+}
+
+func TestUsageCLI_CostColumnRendering(t *testing.T) {
+	i64 := func(v int64) *int64 { return &v }
+	str := func(v string) *string { return &v }
+	now := time.Now().UTC().Truncate(time.Hour)
+
+	// 1. Pricing OFF (UsageCostSummary == nil) => COST (est.) column must NOT appear.
+	var noCostBuf bytes.Buffer
+	writeScopedUsageTable(&noCostBuf, &hubclient.UsageSummaryResponse{
+		Scope:             hubclient.UsageScopeRef{Kind: "project", ID: "proj-1"},
+		Window:            hubclient.UsageWindow{Since: now, Until: now, Granularity: "day"},
+		Calls:             2,
+		Tokens:            hubclient.UsageTokens{Input: i64(100), Output: i64(50), SummableTokens: i64(150)},
+		MeasurementStatus: "measured",
+	})
+	assert.NotContains(t, noCostBuf.String(), "COST (est.)")
+
+	// 2. Pricing ON with mixed priced + unpriced groups => COST (est.) shown, subtotal gets '*', unknown gets '—'.
+	var costBuf bytes.Buffer
+	writeScopedUsageTable(&costBuf, &hubclient.UsageSummaryResponse{
+		Scope:   hubclient.UsageScopeRef{Kind: "project", ID: "proj-1"},
+		Window:  hubclient.UsageWindow{Since: now, Until: now, Granularity: "day"},
+		GroupBy: []string{"model"},
+		Calls:   3,
+		Tokens:  hubclient.UsageTokens{Input: i64(1000), Output: i64(500), SummableTokens: i64(1500)},
+		UsageCostSummary: &hubclient.UsageCostSummary{
+			CostUSDMicros:               nil,
+			CostPricedSubtotalUSDMicros: 1_250_000, // $1.25*
+			CostUnpricedTokens:          500,
+			CostUnpricedEvents:          1,
+		},
+		Groups: []hubclient.UsageGroupRow{
+			{
+				Model:  str("claude-sonnet-4-6"),
+				Calls:  2,
+				Tokens: hubclient.UsageTokens{Input: i64(700), Output: i64(300), SummableTokens: i64(1000)},
+				UsageCostSummary: &hubclient.UsageCostSummary{
+					CostUSDMicros:               i64(1_250_000),
+					CostPricedSubtotalUSDMicros: 1_250_000,
+				},
+			},
+			{
+				Model:  str("unknown-model"),
+				Calls:  1,
+				Tokens: hubclient.UsageTokens{Input: i64(300), Output: i64(200), SummableTokens: i64(500)},
+				UsageCostSummary: &hubclient.UsageCostSummary{
+					CostUSDMicros:               nil,
+					CostPricedSubtotalUSDMicros: 0,
+					CostUnpricedTokens:          500,
+					CostUnpricedEvents:          1,
+				},
+			},
+		},
+		MeasurementStatus: "measured",
+	})
+	out := costBuf.String()
+	assert.Contains(t, out, "COST (est.)")
+	assert.Contains(t, out, "$1.25*")
+	assert.Contains(t, out, "$1.25")
+	assert.Contains(t, out, usageUnknownCell)
+	assert.Contains(t, out, "* partial: estimated cost reflects priced events only")
+	assert.Contains(t, out, "— cost unavailable: one or more events in this bucket were unpriced or unmetered")
+
+	// 3. Agent usage table with COST (est.) column.
+	var agBuf bytes.Buffer
+	writeAgentUsageTable(&agBuf, &hubclient.AgentUsageResponse{
+		AgentID:   "ag-1",
+		ProjectID: "proj-1",
+		Window:    hubclient.UsageWindow{Since: now, Until: now},
+		Calls:     1,
+		Tokens:    hubclient.UsageTokens{Input: i64(500), Output: i64(200), SummableTokens: i64(700)},
+		UsageCostSummary: &hubclient.UsageCostSummary{
+			CostUSDMicros:               i64(4_500), // $0.0045
+			CostPricedSubtotalUSDMicros: 4_500,
+		},
+		ByModel: []hubclient.AgentUsageModelBreakdown{
+			{
+				Model:   "claude-sonnet-4-6",
+				Harness: "claude",
+				Calls:   1,
+				Tokens:  hubclient.UsageTokens{Input: i64(500), Output: i64(200), SummableTokens: i64(700)},
+				UsageCostSummary: &hubclient.UsageCostSummary{
+					CostUSDMicros:               i64(4_500),
+					CostPricedSubtotalUSDMicros: 4_500,
+				},
+			},
+		},
+		MeasurementStatus: "measured",
+	})
+	agOut := agBuf.String()
+	assert.Contains(t, agOut, "COST (est.)")
+	assert.Contains(t, agOut, "$0.0045")
+}

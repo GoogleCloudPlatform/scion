@@ -63,6 +63,7 @@ type UsageGroupRow struct {
 	Events          int64            `json:"events"`
 	NullTokenEvents int64            `json:"null_token_events"`
 	Tokens          AgentUsageTokens `json:"tokens"`
+	*UsageCostSummary
 }
 
 // UsageSummaryResponse is returned by:
@@ -71,21 +72,22 @@ type UsageGroupRow struct {
 //   - GET /api/v1/me/usage
 //   - GET /api/v1/usage
 type UsageSummaryResponse struct {
-	Scope             UsageScopeRef    `json:"scope"`
-	Window            UsageWindow      `json:"window"`
-	GroupBy           []string         `json:"group_by,omitempty"`
-	Calls             int64            `json:"calls"`
-	ErrorCalls        int64            `json:"error_calls"`
-	Events            int64            `json:"events"`
-	NullTokenEvents   int64            `json:"null_token_events"`
-	Tokens            AgentUsageTokens `json:"tokens"`
-	Groups            []UsageGroupRow  `json:"groups,omitempty"`
-	Truncated         bool             `json:"truncated"`
-	MeasurementStatus string           `json:"measurement_status"`
-	UnmeasuredAgents  int              `json:"unmeasured_agents"`
-	StaleAgents       int              `json:"stale_agents"`
-	AsOf              time.Time        `json:"as_of"`
-	LastReceiptAt     *time.Time       `json:"last_receipt_at"`
+	Scope           UsageScopeRef    `json:"scope"`
+	Window          UsageWindow      `json:"window"`
+	GroupBy         []string         `json:"group_by,omitempty"`
+	Calls           int64            `json:"calls"`
+	ErrorCalls      int64            `json:"error_calls"`
+	Events          int64            `json:"events"`
+	NullTokenEvents int64            `json:"null_token_events"`
+	Tokens          AgentUsageTokens `json:"tokens"`
+	*UsageCostSummary
+	Groups            []UsageGroupRow `json:"groups,omitempty"`
+	Truncated         bool            `json:"truncated"`
+	MeasurementStatus string          `json:"measurement_status"`
+	UnmeasuredAgents  int             `json:"unmeasured_agents"`
+	StaleAgents       int             `json:"stale_agents"`
+	AsOf              time.Time       `json:"as_of"`
+	LastReceiptAt     *time.Time      `json:"last_receipt_at"`
 }
 
 // handleProjectUsage serves GET /api/v1/projects/{id}/usage.
@@ -420,7 +422,7 @@ func (s *Server) serveScopedUsage(w http.ResponseWriter, r *http.Request, scope 
 	}
 
 	capMemo := newUsageCapabilityMemo(ctx, s)
-	resp := buildScopedUsageResponse(scope, win, groupBy, dbNow, rollupRes, cov, capMemo.resolve)
+	resp := buildScopedUsageResponse(scope, win, groupBy, dbNow, rollupRes, cov, capMemo.resolve, s.experimentEnabled(experiments.TokenomicsPricing))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -646,6 +648,7 @@ func buildScopedUsageResponse(
 	rollupRes *store.UsageRollupQueryResult,
 	cov *store.UsageScopeCoverage,
 	resolveCap usageCapabilityLookup,
+	pricingEnabled bool,
 ) UsageSummaryResponse {
 	if rollupRes == nil {
 		rollupRes = &store.UsageRollupQueryResult{}
@@ -684,13 +687,20 @@ func buildScopedUsageResponse(
 			if g.Saturated {
 				gt.Saturated = true
 			}
+			var groupCost *UsageCostSummary
+			if pricingEnabled {
+				groupCost = resolveUsageCostSummary(
+					g.Events, g.CostUSDNanos, g.CostUnpricedEvents, g.CostMeteredEvents, g.CostUnpricedTokens,
+				)
+			}
 			row := UsageGroupRow{
-				BucketStart:     g.BucketStart,
-				Calls:           g.Calls,
-				ErrorCalls:      g.ErrorCalls,
-				Events:          g.Events,
-				NullTokenEvents: g.NullTokenEvents,
-				Tokens:          gt,
+				BucketStart:      g.BucketStart,
+				Calls:            g.Calls,
+				ErrorCalls:       g.ErrorCalls,
+				Events:           g.Events,
+				NullTokenEvents:  g.NullTokenEvents,
+				Tokens:           gt,
+				UsageCostSummary: groupCost,
 			}
 			if grouped[store.UsageGroupByProject] {
 				v := g.ProjectID
@@ -727,6 +737,13 @@ func buildScopedUsageResponse(
 		resolveCap,
 	)
 
+	var totalCost *UsageCostSummary
+	if pricingEnabled {
+		totalCost = resolveUsageCostSummary(
+			t.Events, t.CostUSDNanos, t.CostUnpricedEvents, t.CostMeteredEvents, t.CostUnpricedTokens,
+		)
+	}
+
 	return UsageSummaryResponse{
 		Scope:             scope,
 		Window:            win,
@@ -736,6 +753,7 @@ func buildScopedUsageResponse(
 		Events:            t.Events,
 		NullTokenEvents:   t.NullTokenEvents,
 		Tokens:            totalTokens,
+		UsageCostSummary:  totalCost,
 		Groups:            groups,
 		Truncated:         rollupRes.Truncated,
 		MeasurementStatus: status,
