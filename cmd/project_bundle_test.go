@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -1044,6 +1045,49 @@ func TestRunProjectBundleValidate_EscapesTerminalControlChars(t *testing.T) {
 	} {
 		if !strings.Contains(printed, want) {
 			t.Errorf("expected %q in sanitized validate output, got:\n%s", want, printed)
+		}
+	}
+
+	// Error path: unlisted file whose filename contains ESC, BEL, and C1 (U+009B)
+	// must be escaped in text-mode err.Error() while preserving errors.As(*projectbundle.Error).
+	if runtime.GOOS != "windows" {
+		_, dirPath, _ := writeTestBundleArchiveAndDir(t)
+		evilFilename := "unlisted-\x1b[8m-\x1b]52;c;cHduZWQ=\x07-\u009b2K.txt"
+		if err := os.WriteFile(filepath.Join(dirPath, evilFilename), []byte("bad"), 0o644); err != nil {
+			t.Fatalf("write evil unlisted file: %v", err)
+		}
+
+		var errOut bytes.Buffer
+		err := runProjectBundleValidate(dirPath, false, &errOut)
+		if err == nil {
+			t.Fatal("expected integrity mismatch error for unlisted file")
+		}
+		errMsg := err.Error()
+		for _, forbidden := range []struct {
+			name string
+			raw  string
+		}{
+			{"ESC", "\x1b"},
+			{"BEL", "\x07"},
+			{"C1 CSI (U+009B)", "\u009b"},
+		} {
+			if strings.Contains(errMsg, forbidden.raw) {
+				t.Errorf("error string must not contain raw %s, got: %q", forbidden.name, errMsg)
+			}
+		}
+		for _, want := range []string{
+			projectbundle.ErrCodeIntegrityMismatch,
+			`\x1b[8m`,
+			`\x1b]52;c;cHduZWQ=\x07`,
+			`\x9b2K`,
+		} {
+			if !strings.Contains(errMsg, want) {
+				t.Errorf("expected %q in sanitized error string, got: %q", want, errMsg)
+			}
+		}
+		var bErr *projectbundle.Error
+		if !errors.As(err, &bErr) || bErr.Code != projectbundle.ErrCodeIntegrityMismatch {
+			t.Fatalf("expected Unwrap to preserve *projectbundle.Error with %s, got %v", projectbundle.ErrCodeIntegrityMismatch, err)
 		}
 	}
 }

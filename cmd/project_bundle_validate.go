@@ -172,9 +172,21 @@ func runProjectBundleValidate(target string, jsonOut bool, out io.Writer) error 
 	return nil
 }
 
+type sanitizedError struct {
+	err error
+}
+
+func (e *sanitizedError) Error() string {
+	return safeLine(e.err.Error())
+}
+
+func (e *sanitizedError) Unwrap() error {
+	return e.err
+}
+
 func emitBundleValidateError(out io.Writer, target, source string, jsonOut bool, err error) error {
 	if !jsonOut {
-		return err
+		return &sanitizedError{err: err}
 	}
 	res := bundleValidateResult{
 		Valid:  false,
