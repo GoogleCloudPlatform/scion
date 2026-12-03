@@ -2825,8 +2825,7 @@ const policyTestClaudeVertex = "harness: claude\nimage: scion-claude:test\nuser:
 	"      required_files:\n        - name: gcloud-adc\n          type: file\n          field: GoogleAppCredentials\n" +
 	"          alternative_env_keys: [\"GOOGLE_APPLICATION_CREDENTIALS\"]\n          skipped_when_gcp_service_account_assigned: true\n          required: true\n"
 
-var wantClaudeVertex7Files = []string{
-	"ANTHROPIC_VERTEX_PROJECT_ID", "CLAUDE_CODE_USE_VERTEX", "CLOUD_ML_REGION",
+var wantClaudeVertex4Files = []string{
 	"GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION", "SCION_HARNESS_SELECTED_AUTH",
 }
 
@@ -2865,8 +2864,8 @@ func TestStart_AsNeededSurvivesHarnessConfigRevisionChange(t *testing.T) {
 	})
 	record := filepath.Join(config.ResolveAgentDir(e.scion, "claude-vtx"), config.HarnessSecretsRecordDirName)
 	id1 := readSecretsIdentity(record)
-	if id1 == nil || !reflect.DeepEqual(recordSecretNames(t, record), wantClaudeVertex7Files) {
-		t.Fatalf("initial record = (%+v, %v), want 7 files", id1, recordSecretNames(t, record))
+	if id1 == nil || !reflect.DeepEqual(recordSecretNames(t, record), wantClaudeVertex4Files) {
+		t.Fatalf("initial record = (%+v, %v), want 4 files", id1, recordSecretNames(t, record))
 	}
 
 	writePolicyHC(t, hydrated, policyTestClaudeVertex+"# synced edit\n")
@@ -2886,16 +2885,14 @@ func TestStart_AsNeededSurvivesHarnessConfigRevisionChange(t *testing.T) {
 	if err := json.Unmarshal(candsData, &cands); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"GOOGLE_CLOUD_PROJECT", "ANTHROPIC_VERTEX_PROJECT_ID"} {
-		if cands.EnvSecretFiles[k] != "$HOME/.scion/harness/secrets/"+k {
-			t.Errorf("auth-candidates.json missing %s: %v", k, cands.EnvSecretFiles)
-		}
+	if cands.EnvSecretFiles["GOOGLE_CLOUD_PROJECT"] != "$HOME/.scion/harness/secrets/GOOGLE_CLOUD_PROJECT" {
+		t.Errorf("auth-candidates.json missing GOOGLE_CLOUD_PROJECT: %v", cands.EnvSecretFiles)
 	}
 	if id2 := readSecretsIdentity(record); id2 == nil || id2.Revision == id1.Revision {
 		t.Fatalf("expected updated revision in record identity, got %+v (was %+v)", id2, id1)
 	}
-	if got := recordSecretNames(t, record); !reflect.DeepEqual(got, wantClaudeVertex7Files) {
-		t.Errorf("record files after revision bump = %v, want %v", got, wantClaudeVertex7Files)
+	if got := recordSecretNames(t, record); !reflect.DeepEqual(got, wantClaudeVertex4Files) {
+		t.Errorf("record files after revision bump = %v, want %v", got, wantClaudeVertex4Files)
 	}
 	if strings.Contains(logBuf.String(), "secret-gcp-proj-42") {
 		t.Errorf("secret project value leaked in log: %s", logBuf.String())
@@ -2921,11 +2918,11 @@ func TestStart_RevisionChangeWithStrictRestoreKeepsRecord(t *testing.T) {
 		"GOOGLE_CLOUD_LOCATION": "us-east5", "GOOGLE_CLOUD_REGION": "us-east5",
 	})
 	if afterSnap := snapshotDirBytes(t, record); !reflect.DeepEqual(afterSnap, beforeSnap) {
-		t.Errorf("guard failed to preserve 7-file old-revision record byte-for-byte: got %v", recordSecretNames(t, record))
+		t.Errorf("guard failed to preserve 4-file old-revision record byte-for-byte: got %v", recordSecretNames(t, record))
 	}
 	logOut := logBuf.String()
-	if !strings.Contains(logOut, "ANTHROPIC_VERTEX_PROJECT_ID") || !strings.Contains(logOut, "GOOGLE_CLOUD_PROJECT") {
-		t.Errorf("expected warning naming missing project keys, got: %s", logOut)
+	if !strings.Contains(logOut, "GOOGLE_CLOUD_PROJECT") {
+		t.Errorf("expected warning naming missing project key, got: %s", logOut)
 	}
 	if strings.Contains(logOut, "secret-gcp-proj-42") {
 		t.Errorf("secret project value leaked in warning log: %s", logOut)
@@ -2940,14 +2937,14 @@ func TestStart_OverwrittenRecordHealsWithGatheredEnv(t *testing.T) {
 		"GOOGLE_CLOUD_LOCATION": "us-east5", "GOOGLE_CLOUD_REGION": "us-east5",
 	})
 	record := filepath.Join(config.ResolveAgentDir(e.scion, "claude-heal"), config.HarnessSecretsRecordDirName)
-	if got := len(recordSecretNames(t, record)); got != 5 {
-		t.Fatalf("fixture: expected 5-file partial record, got %d (%v)", got, recordSecretNames(t, record))
+	if got := len(recordSecretNames(t, record)); got != 3 {
+		t.Fatalf("fixture: expected 3-file partial record, got %d (%v)", got, recordSecretNames(t, record))
 	}
 
 	startClaudeVertex(t, mgr, e.scion, "claude-heal", hydrated, "", map[string]string{
 		"GOOGLE_CLOUD_LOCATION": "us-east5", "GOOGLE_CLOUD_REGION": "us-east5", "GOOGLE_CLOUD_PROJECT": "healed-proj",
 	})
-	if got := recordSecretNames(t, record); !reflect.DeepEqual(got, wantClaudeVertex7Files) {
-		t.Errorf("healed record files = %v, want %v", got, wantClaudeVertex7Files)
+	if got := recordSecretNames(t, record); !reflect.DeepEqual(got, wantClaudeVertex4Files) {
+		t.Errorf("healed record files = %v, want %v", got, wantClaudeVertex4Files)
 	}
 }

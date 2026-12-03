@@ -269,7 +269,7 @@ The `gcloud-adc` secret automatically writes the ADC file to the well-known GCP 
 :::
 
 :::tip[Claude Vertex AI Translation]
-For the Claude harness in `vertex-ai` mode, Scion sets `CLAUDE_CODE_USE_VERTEX=1` and translates `GOOGLE_CLOUD_PROJECT` to `ANTHROPIC_VERTEX_PROJECT_ID` and the resolved region (`GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_REGION`, or `CLOUD_ML_REGION`) to `CLOUD_ML_REGION` during container provisioning (including on Cloud Run, where the resolved values override the harness bundle's `${GOOGLE_CLOUD_PROJECT}` and `${GOOGLE_CLOUD_LOCATION}` environment placeholders). This ensures that Claude Code's native Vertex AI client authenticates and operates against the intended project and region without manual environment adjustments.
+For the Claude harness in `vertex-ai` mode, the container-side provisioner sets `CLAUDE_CODE_USE_VERTEX=1` and translates `GOOGLE_CLOUD_PROJECT` to `ANTHROPIC_VERTEX_PROJECT_ID` and the resolved region (`GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_REGION`, or `CLOUD_ML_REGION`) to `CLOUD_ML_REGION` during container provisioning (including on Cloud Run, where Scion forwards the resolved `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, and `GOOGLE_CLOUD_REGION` values to the container). This ensures that Claude Code's native Vertex AI client authenticates and operates against the intended project and region without manual environment adjustments.
 :::
 
 :::tip[Antigravity Vertex AI & ADC]

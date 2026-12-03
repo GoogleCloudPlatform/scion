@@ -795,320 +795,116 @@ func TestContainerScriptHarness_ResolveAuth_NoLocationWhenRegionEmpty(t *testing
 	}
 }
 
-func TestContainerScriptHarness_ResolveAuth_VertexAICredentialTranslation(t *testing.T) {
-	// When the harness is "claude" and auth type is "vertex-ai", ResolveAuth
-	// must translate GCP env vars into Anthropic-specific env vars that Claude
-	// Code requires. This translation is normally done by the Python
-	// provisioner, but when provisioner type is "builtin" (no command), the
-	// Python script never runs and Go must handle it.
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		SelectedType:       "vertex-ai",
-		GoogleCloudProject: "my-project",
-		GoogleCloudRegion:  "us-central1",
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	// Must set Anthropic-specific Vertex AI env vars.
-	if got := resolved.EnvVars["ANTHROPIC_VERTEX_PROJECT_ID"]; got != "my-project" {
-		t.Errorf("ANTHROPIC_VERTEX_PROJECT_ID=%q, want %q", got, "my-project")
-	}
-	if got := resolved.EnvVars["CLOUD_ML_REGION"]; got != "us-central1" {
-		t.Errorf("CLOUD_ML_REGION=%q, want %q", got, "us-central1")
-	}
-	if got := resolved.EnvVars["CLAUDE_CODE_USE_VERTEX"]; got != "1" {
-		t.Errorf("CLAUDE_CODE_USE_VERTEX=%q, want %q", got, "1")
-	}
-
-	// Must also still have the raw GCP env vars.
-	if got := resolved.EnvVars["GOOGLE_CLOUD_PROJECT"]; got != "my-project" {
-		t.Errorf("GOOGLE_CLOUD_PROJECT=%q, want %q", got, "my-project")
-	}
-	if got := resolved.EnvVars["GOOGLE_CLOUD_REGION"]; got != "us-central1" {
-		t.Errorf("GOOGLE_CLOUD_REGION=%q, want %q", got, "us-central1")
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_VertexAIInferredFromProject(t *testing.T) {
-	// When SelectedType is empty but GoogleCloudProject is set, ResolveAuth
-	// should infer vertex-ai and apply the credential translation.
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		GoogleCloudProject: "inferred-project",
-		GoogleCloudRegion:  "europe-west1",
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	if got := resolved.EnvVars["ANTHROPIC_VERTEX_PROJECT_ID"]; got != "inferred-project" {
-		t.Errorf("ANTHROPIC_VERTEX_PROJECT_ID=%q, want %q", got, "inferred-project")
-	}
-	if got := resolved.EnvVars["CLAUDE_CODE_USE_VERTEX"]; got != "1" {
-		t.Errorf("CLAUDE_CODE_USE_VERTEX=%q, want %q", got, "1")
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_ProjectWithoutRegionDoesNotInferVertex(t *testing.T) {
-	// provision.py's vertex-ai method requires a project and a region, so a
-	// project alone with no selected type must not infer Vertex AI
-	// (ptone/scion#4557).
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{GoogleCloudProject: "some-project"})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	for _, k := range []string{"CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"} {
-		if v, ok := resolved.EnvVars[k]; ok {
-			t.Errorf("%s=%q should not be set for a project without a region and no selected type", k, v)
-		}
-	}
-	if got := resolved.EnvVars["GOOGLE_CLOUD_PROJECT"]; got != "some-project" {
-		t.Errorf("GOOGLE_CLOUD_PROJECT=%q, want it still forwarded", got)
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_ProjectAndRegionInferVertexWithTranslations(t *testing.T) {
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		GoogleCloudProject: "inferred-project",
-		GoogleCloudRegion:  "europe-west1",
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	want := map[string]string{
-		"CLAUDE_CODE_USE_VERTEX":      "1",
-		"ANTHROPIC_VERTEX_PROJECT_ID": "inferred-project",
-		"CLOUD_ML_REGION":             "europe-west1",
-		"GOOGLE_CLOUD_REGION":         "europe-west1",
-		"GOOGLE_CLOUD_LOCATION":       "europe-west1",
-	}
-	for k, v := range want {
-		if got := resolved.EnvVars[k]; got != v {
-			t.Errorf("%s=%q, want %q", k, got, v)
-		}
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_VertexRegionFollowsProvisionerPrecedence(t *testing.T) {
-	// provision.py's vertex-ai method accepts GOOGLE_CLOUD_LOCATION, then
-	// GOOGLE_CLOUD_REGION. Either one alone is enough to infer Vertex AI,
-	// and when both are set the location wins for CLOUD_ML_REGION.
-	for _, tc := range []struct {
+func TestContainerScriptHarness_ResolveAuth_NoBuiltinClaudeVertexTranslation(t *testing.T) {
+	// Container-side provisioning (harnesses/claude/provision.py) owns
+	// translating GOOGLE_CLOUD_PROJECT and the Vertex location into
+	// ANTHROPIC_VERTEX_PROJECT_ID / CLOUD_ML_REGION / CLAUDE_CODE_USE_VERTEX
+	// (ptone/scion#4154, ptone/scion#3133). ResolveAuth must forward the
+	// untranslated GCP discovery vars and SCION_HARNESS_SELECTED_AUTH without
+	// synthesising the Anthropic-specific Vertex env vars on the host side.
+	cases := []struct {
 		name string
-		env  map[string]string
-		want string
+		cfg  api.AuthConfig
+		want map[string]string
 	}{
-		{"location only", map[string]string{"GOOGLE_CLOUD_LOCATION": "us-east5"}, "us-east5"},
-		{"region only", map[string]string{"GOOGLE_CLOUD_REGION": "us-central1"}, "us-central1"},
-		{"both", map[string]string{"GOOGLE_CLOUD_LOCATION": "us-east5", "GOOGLE_CLOUD_REGION": "us-central1"}, "us-east5"},
-	} {
+		{
+			name: "explicit vertex-ai with project and region",
+			cfg: api.AuthConfig{
+				SelectedType:       "vertex-ai",
+				GoogleCloudProject: "my-project",
+				GoogleCloudRegion:  "us-central1",
+			},
+			want: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_PROJECT":        "my-project",
+				"GOOGLE_CLOUD_REGION":         "us-central1",
+				"GOOGLE_CLOUD_LOCATION":       "us-central1",
+			},
+		},
+		{
+			name: "unselected with project and region",
+			cfg: api.AuthConfig{
+				GoogleCloudProject: "inferred-project",
+				GoogleCloudRegion:  "europe-west1",
+			},
+			want: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":  "inferred-project",
+				"GOOGLE_CLOUD_REGION":   "europe-west1",
+				"GOOGLE_CLOUD_LOCATION": "europe-west1",
+			},
+		},
+		{
+			name: "explicit vertex-ai without region",
+			cfg: api.AuthConfig{
+				SelectedType:       "vertex-ai",
+				GoogleCloudProject: "some-project",
+			},
+			want: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_PROJECT":        "some-project",
+			},
+		},
+		{
+			name: "explicit vertex-ai with api-key also present",
+			cfg: api.AuthConfig{
+				SelectedType:       "vertex-ai",
+				GoogleCloudProject: "some-project",
+				GoogleCloudRegion:  "us-central1",
+				EnvVars:            map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"},
+			},
+			want: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_PROJECT":        "some-project",
+				"GOOGLE_CLOUD_REGION":         "us-central1",
+				"GOOGLE_CLOUD_LOCATION":       "us-central1",
+				"ANTHROPIC_API_KEY":           "sk-ant-test",
+			},
+		},
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newClaudeHarness(t)
-			resolved, err := h.ResolveAuth(api.AuthConfig{GoogleCloudProject: "p", EnvVars: tc.env})
+			resolved, err := h.ResolveAuth(tc.cfg)
 			if err != nil {
 				t.Fatalf("ResolveAuth: %v", err)
 			}
-			if got := resolved.EnvVars["CLAUDE_CODE_USE_VERTEX"]; got != "1" {
-				t.Errorf("CLAUDE_CODE_USE_VERTEX=%q, want %q", got, "1")
+			for _, forbidden := range []string{"CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"} {
+				if v, ok := resolved.EnvVars[forbidden]; ok {
+					t.Errorf("%s=%q should not be synthesised by ResolveAuth", forbidden, v)
+				}
 			}
-			if got := resolved.EnvVars["CLOUD_ML_REGION"]; got != tc.want {
-				t.Errorf("CLOUD_ML_REGION=%q, want %q", got, tc.want)
+			for k, wantVal := range tc.want {
+				if got := resolved.EnvVars[k]; got != wantVal {
+					t.Errorf("%s=%q, want %q", k, got, wantVal)
+				}
 			}
 		})
 	}
 }
 
-func TestContainerScriptHarness_ResolveAuth_ExplicitVertexWithoutRegionUnchanged(t *testing.T) {
-	// An explicit vertex-ai selection is not blocked by a missing region;
-	// only a warning is logged.
+func TestContainerScriptHarness_ResolveAuth_PreservesExplicitCloudMLRegionEnv(t *testing.T) {
+	// If the caller explicitly provided CLOUD_ML_REGION in auth.EnvVars,
+	// ResolveAuth still forwards it unchanged alongside the GCP discovery vars.
 	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		SelectedType:       "vertex-ai",
-		GoogleCloudProject: "some-project",
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	if got := resolved.EnvVars["CLAUDE_CODE_USE_VERTEX"]; got != "1" {
-		t.Errorf("CLAUDE_CODE_USE_VERTEX=%q, want %q", got, "1")
-	}
-	if got := resolved.EnvVars["ANTHROPIC_VERTEX_PROJECT_ID"]; got != "some-project" {
-		t.Errorf("ANTHROPIC_VERTEX_PROJECT_ID=%q, want %q", got, "some-project")
-	}
-	if got := resolved.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; got != "vertex-ai" {
-		t.Errorf("SCION_HARNESS_SELECTED_AUTH=%q, want %q", got, "vertex-ai")
-	}
-	if v, ok := resolved.EnvVars["CLOUD_ML_REGION"]; ok {
-		t.Errorf("CLOUD_ML_REGION=%q should not be set without a region", v)
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_NoVertexTranslationForNonClaude(t *testing.T) {
-	// Vertex AI credential translation must NOT happen for non-Claude harnesses.
-	h, _ := newTestContainerScriptHarness(t) // harness name is "testharness"
 
 	resolved, err := h.ResolveAuth(api.AuthConfig{
 		SelectedType:       "vertex-ai",
 		GoogleCloudProject: "my-project",
 		GoogleCloudRegion:  "us-central1",
+		EnvVars:            map[string]string{"CLOUD_ML_REGION": "europe-west4"},
 	})
 	if err != nil {
 		t.Fatalf("ResolveAuth: %v", err)
 	}
-
-	// Must NOT set Anthropic-specific vars for non-Claude harness.
-	if _, ok := resolved.EnvVars["ANTHROPIC_VERTEX_PROJECT_ID"]; ok {
-		t.Error("ANTHROPIC_VERTEX_PROJECT_ID should not be set for non-Claude harness")
+	if got := resolved.EnvVars["CLOUD_ML_REGION"]; got != "europe-west4" {
+		t.Errorf("CLOUD_ML_REGION=%q, want %q", got, "europe-west4")
 	}
 	if _, ok := resolved.EnvVars["CLAUDE_CODE_USE_VERTEX"]; ok {
-		t.Error("CLAUDE_CODE_USE_VERTEX should not be set for non-Claude harness")
+		t.Error("CLAUDE_CODE_USE_VERTEX should not be synthesised by ResolveAuth")
 	}
-	if _, ok := resolved.EnvVars["CLOUD_ML_REGION"]; ok {
-		t.Error("CLOUD_ML_REGION should not be set for non-Claude harness")
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_NoVertexTranslationForAPIKey(t *testing.T) {
-	// When auth type is api-key, Vertex AI translation must not happen
-	// even for Claude harness.
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		SelectedType: "api-key",
-		EnvVars:      map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"},
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
 	if _, ok := resolved.EnvVars["ANTHROPIC_VERTEX_PROJECT_ID"]; ok {
-		t.Error("ANTHROPIC_VERTEX_PROJECT_ID should not be set for api-key auth")
-	}
-	if _, ok := resolved.EnvVars["CLAUDE_CODE_USE_VERTEX"]; ok {
-		t.Error("CLAUDE_CODE_USE_VERTEX should not be set for api-key auth")
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_APIKeyWithProjectDoesNotInferVertex(t *testing.T) {
-	// With an Anthropic API key and a GCP project but no selected type, the
-	// API key wins (matching provision.py AUTH order) and Vertex AI must not
-	// be inferred (ptone/scion#2071).
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		GoogleCloudProject: "some-project",
-		GoogleCloudRegion:  "us-central1",
-		EnvVars:            map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"},
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	for _, k := range []string{"CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"} {
-		if v, ok := resolved.EnvVars[k]; ok {
-			t.Errorf("%s=%q should not be set when an API key is present and no type is selected", k, v)
-		}
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_OAuthTokenWithProjectDoesNotInferVertex(t *testing.T) {
-	// oauth-token precedes vertex-ai in provision.py AUTH, so an OAuth token
-	// plus a GCP project with no selected type must not infer Vertex AI.
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		GoogleCloudProject: "some-project",
-		GoogleCloudRegion:  "us-central1",
-		EnvVars:            map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "oauth-test"},
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	for _, k := range []string{"CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"} {
-		if v, ok := resolved.EnvVars[k]; ok {
-			t.Errorf("%s=%q should not be set when an OAuth token is present and no type is selected", k, v)
-		}
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_AuthFileWithProjectDoesNotInferVertex(t *testing.T) {
-	// auth-file precedes vertex-ai in provision.py AUTH, so a Claude auth
-	// file plus a GCP project with no selected type must not infer Vertex AI.
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		GoogleCloudProject: "some-project",
-		GoogleCloudRegion:  "us-central1",
-		Files:              map[string]string{"ClaudeAuthFile": filepath.Join(t.TempDir(), ".credentials.json")},
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	for _, k := range []string{"CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"} {
-		if v, ok := resolved.EnvVars[k]; ok {
-			t.Errorf("%s=%q should not be set when an auth file is present and no type is selected", k, v)
-		}
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_ExplicitVertexWithAPIKey(t *testing.T) {
-	// An explicitly selected vertex-ai type still applies the Vertex
-	// translation even when an Anthropic API key is also present.
-	h := newClaudeHarness(t)
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		SelectedType:       "vertex-ai",
-		GoogleCloudProject: "some-project",
-		GoogleCloudRegion:  "us-central1",
-		EnvVars:            map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"},
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	if got := resolved.EnvVars["CLAUDE_CODE_USE_VERTEX"]; got != "1" {
-		t.Errorf("CLAUDE_CODE_USE_VERTEX=%q, want %q", got, "1")
-	}
-	if got := resolved.EnvVars["ANTHROPIC_VERTEX_PROJECT_ID"]; got != "some-project" {
-		t.Errorf("ANTHROPIC_VERTEX_PROJECT_ID=%q, want %q", got, "some-project")
-	}
-}
-
-func TestContainerScriptHarness_ResolveAuth_NonClaudeAPIKeyWithProjectUnchanged(t *testing.T) {
-	// Non-Claude harnesses never receive the Claude Vertex translation,
-	// with or without a selected type.
-	h, _ := newTestContainerScriptHarness(t) // harness name is "testharness"
-
-	resolved, err := h.ResolveAuth(api.AuthConfig{
-		GoogleCloudProject: "some-project",
-		GoogleCloudRegion:  "us-central1",
-		EnvVars:            map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"},
-	})
-	if err != nil {
-		t.Fatalf("ResolveAuth: %v", err)
-	}
-
-	for _, k := range []string{"CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"} {
-		if _, ok := resolved.EnvVars[k]; ok {
-			t.Errorf("%s should not be set for non-Claude harness", k)
-		}
-	}
-	if got := resolved.EnvVars["GOOGLE_CLOUD_PROJECT"]; got != "some-project" {
-		t.Errorf("GOOGLE_CLOUD_PROJECT=%q, want %q", got, "some-project")
+		t.Error("ANTHROPIC_VERTEX_PROJECT_ID should not be synthesised by ResolveAuth")
 	}
 }
 

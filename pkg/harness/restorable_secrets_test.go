@@ -53,14 +53,19 @@ func TestRestorableSecretName(t *testing.T) {
 
 	h.entry.Harness = "claude"
 	for _, name := range claudeSynth {
-		if !h.RestorableSecretName(name) {
-			t.Errorf("claude RestorableSecretName(%q) = false, want true", name)
+		if h.RestorableSecretName(name) {
+			t.Errorf("claude RestorableSecretName(%q) = true, want false (no builtin Vertex translation)", name)
 		}
 	}
 	h.entry.Auth = nil
-	for _, name := range append(baseSynth, claudeSynth...) {
+	for _, name := range baseSynth {
 		if !h.RestorableSecretName(name) {
 			t.Errorf("Auth==nil claude RestorableSecretName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range claudeSynth {
+		if h.RestorableSecretName(name) {
+			t.Errorf("Auth==nil claude RestorableSecretName(%q) = true, want false", name)
 		}
 	}
 	if h.RestorableSecretName("ANTHROPIC_API_KEY") {

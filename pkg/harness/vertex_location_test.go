@@ -84,7 +84,7 @@ func TestVertexLocationConsistentInContainerEnv(t *testing.T) {
 			h, _ := newTestContainerScriptHarness(t)
 			return h
 		}, []string{"GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION"}},
-		{"claude vertex", newClaudeHarness, []string{"GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION", "CLOUD_ML_REGION"}},
+		{"claude vertex", newClaudeHarness, []string{"GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			warnings := captureVertexLocationWarnings(t)
@@ -102,6 +102,9 @@ func TestVertexLocationConsistentInContainerEnv(t *testing.T) {
 				if got := resolved.EnvVars[k]; got != "us-east5" {
 					t.Errorf("%s = %q, want %q (GOOGLE_CLOUD_LOCATION wins)", k, got, "us-east5")
 				}
+			}
+			if v, ok := resolved.EnvVars["CLOUD_ML_REGION"]; ok {
+				t.Errorf("CLOUD_ML_REGION = %q, want unset (container provisioner owns translation)", v)
 			}
 			if len(*warnings) != 1 {
 				t.Errorf("got %d warnings, want 1: %v", len(*warnings), *warnings)

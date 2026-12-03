@@ -640,19 +640,23 @@ The allowlist covers:
   `egress_allow` themselves; an uncovered host is dropped and logged, never
   added;
 - the harness model API hosts: `api.anthropic.com` and
-  `oauth2.googleapis.com`, hardcoded, plus — only when the agent's resolved
-  env indicates Vertex AI auth (`CLAUDE_CODE_USE_VERTEX`,
-  `ANTHROPIC_VERTEX_PROJECT_ID`, or `CLOUD_ML_REGION`) — the Vertex endpoint
-  for that agent's own configured region (`<region>-aiplatform.googleapis.com`,
-  or the bare `aiplatform.googleapis.com` for an empty or `"global"`
-  region). **These defaults cover the Claude harness's own Vertex AI
-  integration only** (`pkg/harness/container_script_harness.go`'s
-  `c.entry.Harness == "claude"` vertex-ai env translation is the sole
-  wiring) — a different harness with its own model-API host needs the same
-  two-part treatment added for it: a validated, fixed-Google-suffix host
-  via the trusted path, or the tenant-host coverage gate, whichever its
-  trust shape matches. `CLOUD_ML_REGION` is validated as a single DNS
-  label (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`) before being used to build the
+  `oauth2.googleapis.com`, hardcoded, plus — only when
+  `pkg/harness.ResolveVertexAIHost` determines Vertex AI auth is in play from
+  the untranslated harness settings and runtime env
+  (`SCION_HARNESS_SELECTED_AUTH=vertex-ai`, Claude auto-detection from
+  `GOOGLE_CLOUD_PROJECT` + a region with no higher-priority Claude credential,
+  or legacy `CLAUDE_CODE_USE_VERTEX` / `ANTHROPIC_VERTEX_PROJECT_ID` /
+  `CLOUD_ML_REGION`) — the Vertex endpoint for that agent's own configured
+  region (`<region>-aiplatform.googleapis.com`, or the bare
+  `aiplatform.googleapis.com` for an empty or `"global"` region). **These
+  defaults cover the Claude harness's own Vertex AI integration (plus explicit
+  `vertex-ai` selections)** — a different harness with its own model-API host
+  needs the same two-part treatment added for it: a validated,
+  fixed-Google-suffix host via the trusted path, or the tenant-host coverage
+  gate, whichever its trust shape matches. The resolved region
+  (`CLOUD_ML_REGION`, `GOOGLE_CLOUD_LOCATION`, or `GOOGLE_CLOUD_REGION`) is
+  validated as a single DNS label (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`,
+  `len(region)+len("-aiplatform") <= 63`) before being used to build the
   Vertex host; anything else — notably `*`, which would otherwise build a
   wildcard host — fails Run closed with a config error rather than being
   silently skipped or passed through. `ANTHROPIC_VERTEX_BASE_URL` (a model

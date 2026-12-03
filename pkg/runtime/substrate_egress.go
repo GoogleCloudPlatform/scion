@@ -18,12 +18,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 )
@@ -38,7 +39,7 @@ import (
 // project's Google API. The Vertex AI endpoint itself is added separately,
 // by substrateEgressHostnames, derived from the agent's own configured
 // region (see addVertexAIHost) rather than hardcoded here, since the
-// correct host depends on CLOUD_ML_REGION. The configured telemetry
+// correct host depends on the resolved Vertex region. The configured telemetry
 // endpoint host is likewise added as its own rule from the actual env var
 // in play, not assumed from this list — see the telemetry section below.
 var hardcodedModelEgressHosts = []string{
@@ -46,64 +47,45 @@ var hardcodedModelEgressHosts = []string{
 	"oauth2.googleapis.com",
 }
 
-// vertexRegionLabelPattern matches a single valid DNS label (lowercase
-// letters, digits, and interior hyphens only — RFC 1123, not starting or
-// ending with a hyphen). CLOUD_ML_REGION must match this exactly, or
-// addVertexAIHost refuses it: this is the security-load-bearing check for
-// the whole function, not a formatting nicety. A region of "*" fed
-// unchecked into "<region>-aiplatform.googleapis.com" would construct
-// "*-aiplatform.googleapis.com" — a wildcard host, exactly the class of
-// grant hardcodedModelEgressHosts's doc comment explains removing
-// "*.googleapis.com" to avoid. A region containing "." could construct an
-// extra label Google's own regional endpoints never have. Uppercase is
-// refused rather than silently lowercased, since CLOUD_ML_REGION reaching
-// here with the wrong case indicates a misconfiguration worth surfacing,
-// not papering over.
-var vertexRegionLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
-
 // addVertexAIHost adds the Vertex AI regional endpoint host
 // ("<region>-aiplatform.googleapis.com", or the bare "aiplatform.googleapis.com"
-// for the global/unset region) when the resolved env indicates Vertex AI
-// auth is in play (CLAUDE_CODE_USE_VERTEX, set by
-// pkg/harness/container_script_harness.go's vertex-ai translation, or
-// ANTHROPIC_VERTEX_PROJECT_ID/CLOUD_ML_REGION directly, for a harness that
-// sets them without going through that translation). Added via add (not
-// addTenantHost): the region is agent/template-configurable, but once
-// validated against vertexRegionLabelPattern the result always terminates
-// in the fixed ".googleapis.com" suffix — a tenant can only choose which
-// Google-owned regional endpoint is reached, never redirect to
-// infrastructure outside Google's own, so this needs no egress_allow
-// coverage gate, the same trust basis as the other entries in
-// hardcodedModelEgressHosts. An invalid region is a config error, not a
-// silent skip: returning one here must fail Run closed (see its caller),
-// since silently dropping the Vertex host would leave a Vertex-configured
-// agent unable to reach its model API at all, an availability failure
-// that's easier to diagnose as a refused Run than as an opaque egress
-// timeout.
+// for the global/unset region) when harness.ResolveVertexAIHost determines
+// Vertex AI auth is in play from the untranslated harness settings and runtime
+// env (or legacy CLAUDE_CODE_USE_VERTEX/ANTHROPIC_VERTEX_PROJECT_ID/
+// CLOUD_ML_REGION vars). Added via add (not addTenantHost): the region is
+// agent/template-configurable, but once validated by ResolveVertexAIHost and
+// substrate.NormalizeEgressAllowEntry the result always terminates in the
+// fixed ".googleapis.com" suffix — a tenant can only choose which Google-owned
+// regional endpoint is reached, never redirect to infrastructure outside
+// Google's own, so this needs no egress_allow coverage gate, the same trust
+// basis as the other entries in hardcodedModelEgressHosts. An invalid region
+// is a config error, not a silent skip: returning one here must fail Run
+// closed (see its caller), since silently dropping the Vertex host would leave
+// a Vertex-configured agent unable to reach its model API at all, an
+// availability failure that's easier to diagnose as a refused Run than as an
+// opaque egress timeout.
 //
-// This covers ONLY the Claude harness's Vertex AI integration — the sole
-// one substrate currently wires through container_script_harness.go's
-// vertex-ai env translation (substrate-runtime.md §7). A harness with its
-// own model-API host (Vertex-backed or otherwise) needs the same two-part
+// This covers ONLY the Claude harness's Vertex AI integration (plus explicit
+// vertex-ai selections) — see substrate-runtime.md §7. A harness with its own
+// model-API host (Vertex-backed or otherwise) needs the same two-part
 // treatment — a validated, fixed-Google-suffix host via add(), or a tenant
 // host via addTenantHost's coverage gate — added here when that harness is
 // wired for substrate.
-func addVertexAIHost(add func(string), env map[string]string) error {
-	usesVertex := env["CLAUDE_CODE_USE_VERTEX"] != "" ||
-		env["ANTHROPIC_VERTEX_PROJECT_ID"] != "" ||
-		env["CLOUD_ML_REGION"] != ""
-	if !usesVertex {
-		return nil
+func addVertexAIHost(add func(string), cfg RunConfig, env map[string]string) error {
+	var harnessName string
+	if cfg.Harness != nil {
+		harnessName = cfg.Harness.Name()
 	}
-	region := env["CLOUD_ML_REGION"]
-	var host string
-	if region == "" || region == "global" {
-		host = "aiplatform.googleapis.com"
-	} else {
-		if !vertexRegionLabelPattern.MatchString(region) {
-			return fmt.Errorf("CLOUD_ML_REGION %q is not a single valid DNS label; refusing to construct a Vertex AI egress host from it", region)
-		}
-		host = region + "-aiplatform.googleapis.com"
+	var resolvedFiles []api.FileMapping
+	if cfg.ResolvedAuth != nil {
+		resolvedFiles = cfg.ResolvedAuth.Files
+	}
+	host, ok, err := harness.ResolveVertexAIHost(harnessName, env, resolvedFiles)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
 	}
 	normalized, err := substrate.NormalizeEgressAllowEntry(host)
 	if err != nil {
@@ -314,7 +296,7 @@ func substrateEgressHostnames(cfg RunConfig, env map[string]string, sc config.V1
 	for _, h := range hardcodedModelEgressHosts {
 		add(h)
 	}
-	if err := addVertexAIHost(add, env); err != nil {
+	if err := addVertexAIHost(add, cfg, env); err != nil {
 		return nil, err
 	}
 
