@@ -91,6 +91,27 @@ func (s *Server) moveBundleRegistry() *moveBundleJobRegistry {
 	return s.moveBundleJobs.Load()
 }
 
+// moveBundleConflictRetryAfter is the Retry-After value (seconds) returned
+// when a start or restart is refused because a move-bundle job is running.
+const moveBundleConflictRetryAfter = "5"
+
+// refuseIfMoveBundleJobRunning answers 409 move_bundle_job_conflict (with
+// Retry-After) and returns true when a move-bundle export or import job is
+// currently running for (projectID, id), so a container cannot be launched
+// concurrently with tar/upload or extraction (ptone/scion#10733).
+func (s *Server) refuseIfMoveBundleJobRunning(w http.ResponseWriter, op, id, projectID string) bool {
+	reg := s.moveBundleJobs.Load()
+	if reg == nil || !reg.hasRunningForAgent(projectID, id) {
+		return false
+	}
+	s.agentLifecycleLog.Info("Agent "+op+" refused: a move-bundle job is in progress",
+		"agent_id", id, "project_id", projectID)
+	w.Header().Set("Retry-After", moveBundleConflictRetryAfter)
+	writeError(w, http.StatusConflict, api.BrokerErrCodeMoveBundleJobConflict,
+		"Failed to "+op+" agent: a move-bundle job is in progress for this agent; retry after it completes", nil)
+	return true
+}
+
 func (s *Server) moveBundleScratchBase() string {
 	if s.moveBundle.scratchDir != "" {
 		return s.moveBundle.scratchDir

@@ -619,3 +619,98 @@ func TestReincarnateMove_BundleDryRun_HandlerWiring(t *testing.T) {
 		assert.Equal(t, int64(2<<20), resp.MoveVerdict.BundleEstimate.HomeBytes)
 	})
 }
+
+// D5 (ptone/scion#10733): non-forced empty-per-agent cross-broker moves pass
+// reincarnateWorkspaceGate when AgentMoveBundle is enabled so
+// evaluateMoveEligibility reaches the bundle path, while keeping the 400
+// workspace_mode rejection intact when the experiment is disabled.
+func TestReincarnateMove_EmptyPerAgent_BundleWorkspaceGate(t *testing.T) {
+	setup := func(t *testing.T, enableExp bool, withStorage bool) *moveFixture {
+		t.Helper()
+		f := setupForceMoveFixture(t, false, func(dst *store.RuntimeBroker) {
+			dst.AutoProvide = true
+			dst.Capabilities = &store.BrokerCapabilities{
+				Reprovision:       true,
+				AgentMove:         true,
+				AgentMoveRecreate: true,
+				AgentMoveBundle:   true,
+			}
+		})
+		ctx := context.Background()
+		f.src.Capabilities = &store.BrokerCapabilities{
+			Reprovision:       true,
+			AgentMove:         true,
+			AgentMoveRecreate: true,
+			AgentMoveBundle:   true,
+		}
+		require.NoError(t, f.s.UpdateRuntimeBroker(ctx, f.src))
+
+		p, err := f.s.GetProject(ctx, f.project.ID)
+		require.NoError(t, err)
+		p.GitRemote = ""
+		if p.Labels == nil {
+			p.Labels = map[string]string{}
+		}
+		p.Labels[store.LabelWorkspaceMode] = string(store.SharingModeEmptyPerAgent)
+		require.NoError(t, f.s.UpdateProject(ctx, p))
+		require.True(t, p.IsEmptyPerAgent())
+
+		a, err := f.s.GetAgent(ctx, f.agent.ID)
+		require.NoError(t, err)
+		a.AppliedConfig.GitClone = nil
+		a.AppliedConfig.Workspace = ""
+		require.NoError(t, f.s.UpdateAgent(ctx, a))
+		require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, a.ID, api.WorkspacePlacementLocal))
+		a, err = f.s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		f.agent = a
+
+		if withStorage {
+			f.srv.SetStorage(newFakeMoveBundleStorage())
+		}
+		if enableExp {
+			setExperimentOverrides(t, f.srv, map[string]bool{experiments.AgentMoveBundle: true})
+		}
+		return f
+	}
+
+	t.Run("experiment off keeps 400 workspace_mode rejection", func(t *testing.T) {
+		f := setup(t, false, true)
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/reincarnate",
+			ReincarnateAgentRequest{DryRun: true, TargetBroker: f.dst.ID})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		_, _, v := decodeMoveRefusal(t, rec)
+		assertVerdictFailedAt(t, v, moveCheckWorkspaceMode)
+	})
+
+	t.Run("experiment on passes workspace gate and selects transferMode bundle", func(t *testing.T) {
+		f := setup(t, true, true)
+		f.disp.moveBundlePrecheckFn = func(_ context.Context, _ *store.Agent, _ api.MoveBundleLimits, _ []string) (*api.MoveBundlePrecheckResponse, error) {
+			return &api.MoveBundlePrecheckResponse{
+				Durable:   true,
+				Workspace: api.MoveBundleRootEstimate{Bytes: 4 << 20, Entries: 50},
+				Home:      api.MoveBundleRootEstimate{Bytes: 1 << 20, Entries: 20},
+			}, nil
+		}
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/reincarnate",
+			ReincarnateAgentRequest{DryRun: true, TargetBroker: f.dst.ID})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp ReincarnateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.MoveVerdict)
+		assert.True(t, resp.MoveVerdict.Eligible)
+		assert.Equal(t, MoveTransferModeBundle, resp.MoveVerdict.TransferMode)
+		assert.Equal(t, MoveCheckPassed, checkResults(*resp.MoveVerdict)[moveCheckWorkspaceMode])
+		assert.Equal(t, MoveCheckPassed, checkResults(*resp.MoveVerdict)[moveCheckWorkspaceBundleable])
+	})
+
+	t.Run("experiment on without GCS storage reports bundleUnavailable instead of 400 workspace_mode", func(t *testing.T) {
+		f := setup(t, true, false)
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/reincarnate",
+			ReincarnateAgentRequest{DryRun: true, TargetBroker: f.dst.ID})
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		_, _, v := decodeMoveRefusal(t, rec)
+		assert.Equal(t, MoveCheckPassed, checkResults(v)[moveCheckWorkspaceMode])
+		assert.Contains(t, v.BundleUnavailable, "hub object storage is not configured")
+	})
+}

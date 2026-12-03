@@ -1258,6 +1258,67 @@ func TestMoveBundle_T6_ExportImportJobModelAndTransport(t *testing.T) {
 		_, err = os.Stat(staleImport)
 		assert.True(t, os.IsNotExist(err), "stale import scratch dir must be swept on startup")
 	})
+
+	// D6a (ptone/scion#10733): start and restart must be refused with 409
+	// move_bundle_job_conflict while a move-bundle export job is running for
+	// the same agent, and allowed again once the job finishes.
+	t.Run("start and restart refused while move-bundle export is running (D6a)", func(t *testing.T) {
+		srcProject, srcAgentDir, srcWS, _ := newMoveBundleTestAgentDir(t, "dev-start-race")
+		writeTestHomeRecord(t, srcAgentDir, scionrt.RunConfig{UnixUsername: "scion"})
+		require.NoError(t, os.WriteFile(filepath.Join(srcWS, "a.txt"), []byte("data"), 0o644))
+
+		block := make(chan struct{})
+		entered := make(chan struct{}, 2)
+		srv := newTestServer(t)
+		srv.moveBundle = moveBundleSettings{
+			durabilityRuntime: "docker",
+			partBackoff:       []time.Duration{},
+			fetchUploadURL: func(ctx context.Context, _, _, _ string, _ *api.MoveBundleUploadURLRequest) (*api.MoveBundleUploadURLResponse, error) {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-block:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return nil, context.Canceled
+			},
+		}
+
+		expRec := doMoveBundleReq(t, srv, http.MethodPost, "/api/v1/agents/dev-start-race/move-bundle/export?projectId=p1", api.MoveBundleExportRequest{
+			ReincarnationID: "rid-start-race",
+			ProjectID:       "p1",
+			ProjectPath:     srcProject,
+			Limits:          api.DefaultMoveBundleLimits(),
+		})
+		require.Equal(t, http.StatusAccepted, expRec.Code, expRec.Body.String())
+		<-entered
+
+		// Start for the same agent and project is refused with 409 move_bundle_job_conflict.
+		startRec := doMoveBundleReq(t, srv, http.MethodPost, "/api/v1/agents/dev-start-race/start?projectId=p1", map[string]any{})
+		require.Equal(t, http.StatusConflict, startRec.Code, startRec.Body.String())
+		assert.Equal(t, moveBundleConflictRetryAfter, startRec.Header().Get("Retry-After"))
+		assert.Contains(t, startRec.Body.String(), api.BrokerErrCodeMoveBundleJobConflict)
+
+		// Restart for the same agent and project is also refused with 409 move_bundle_job_conflict.
+		restartRec := doMoveBundleReq(t, srv, http.MethodPost, "/api/v1/agents/dev-start-race/restart?projectId=p1", map[string]any{})
+		require.Equal(t, http.StatusConflict, restartRec.Code, restartRec.Body.String())
+		assert.Equal(t, moveBundleConflictRetryAfter, restartRec.Header().Get("Retry-After"))
+		assert.Contains(t, restartRec.Body.String(), api.BrokerErrCodeMoveBundleJobConflict)
+
+		// Different project or different agent is not blocked by move_bundle_job_conflict.
+		otherProjRec := doMoveBundleReq(t, srv, http.MethodPost, "/api/v1/agents/dev-start-race/start?projectId=p2", map[string]any{})
+		assert.NotContains(t, otherProjRec.Body.String(), api.BrokerErrCodeMoveBundleJobConflict)
+
+		close(block)
+		_ = waitForMoveBundleJob(t, srv, "dev-start-race", "p1", api.MoveBundleJobKindExport, "rid-start-race")
+
+		// Once the export job finishes, start is no longer blocked by move_bundle_job_conflict.
+		afterRec := doMoveBundleReq(t, srv, http.MethodPost, "/api/v1/agents/dev-start-race/start?projectId=p1", map[string]any{})
+		assert.NotContains(t, afterRec.Body.String(), api.BrokerErrCodeMoveBundleJobConflict)
+	})
 }
 
 type partSinkFunc func(ctx context.Context, index int, part io.ReadSeeker, size int64, hash string) error

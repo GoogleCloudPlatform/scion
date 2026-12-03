@@ -1511,11 +1511,11 @@ func (s *Server) reincarnateWorkspaceGate(ctx context.Context, agent *store.Agen
 	// place, gated below on a local-disk runtime and the broker's
 	// ReprovisionEmptyPerAgent capability. Any other empty-per-agent
 	// request (a move whose workspace is not movable) is still refused,
-	// unless it is a forced move (ptone/scion#5441): then the move checks
-	// decide, and a workspace the export cannot carry is recreated empty on
-	// the target.
+	// unless it is a forced move (ptone/scion#5441) or the AgentMoveBundle
+	// experiment is enabled (ptone/scion#10733): then the move checks
+	// decide whether the bundle path or forced recreate applies.
 	emptyPerAgentMove := moveTarget != nil && project.IsEmptyPerAgent() &&
-		(forceMove || s.emptyPerAgentWorkspaceMovable(ctx, agent, moveTarget))
+		(forceMove || s.experimentEnabled(experiments.AgentMoveBundle) || s.emptyPerAgentWorkspaceMovable(ctx, agent, moveTarget))
 	sameBrokerEmptyPerAgent := project.IsEmptyPerAgent() && moveTarget == nil
 	workspaceModeErr := ""
 	if project.IsEmptyPerAgent() && !emptyPerAgentMove && !sameBrokerEmptyPerAgent {

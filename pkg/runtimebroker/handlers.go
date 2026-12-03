@@ -4066,6 +4066,12 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	if s.refuseIfStorageInvalid(w, "start", id) {
 		return
 	}
+	// Refused while a move-bundle job (export or import) is running for this
+	// agent, before tracking or launching a container concurrently with
+	// tar/upload or extraction (ptone/scion#10733).
+	if s.refuseIfMoveBundleJobRunning(w, "start", id, projectID) {
+		return
+	}
 	// An async start's launch deadline is measured from here (design
 	// §3.8.2 step 4), as a create's is from its receipt.
 	startReceivedAt := time.Now()
@@ -5318,6 +5324,12 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	// Refused while the broker has no usable project storage settings,
 	// before any tracker, registration or file work.
 	if s.refuseIfStorageInvalid(w, "restart", id) {
+		return
+	}
+	// Refused while a move-bundle job (export or import) is running for this
+	// agent, before tracking or launching a container concurrently with
+	// tar/upload or extraction (ptone/scion#10733).
+	if s.refuseIfMoveBundleJobRunning(w, "restart", id, projectID) {
 		return
 	}
 	// Tracked until the start leg, including Run's deferred cleanup, has
