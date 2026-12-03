@@ -17,15 +17,25 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer/bundle"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -190,12 +200,15 @@ func TestAgentStop_FailedDispatchRollsBackPriorPhase(t *testing.T) {
 }
 
 // reincarnateHookedDispatcher wraps reincarnateTestDispatcher with optional
-// callbacks for reprovision and start so tests can inject concurrent deletes
-// at exact step boundaries.
+// callbacks for reprovision, move provision, and start so tests can inject
+// concurrent deletes at exact step boundaries.
 type reincarnateHookedDispatcher struct {
 	*reincarnateTestDispatcher
-	onReprovision func(ctx context.Context, agent *store.Agent) error
-	onStart       func(ctx context.Context, agent *store.Agent) error
+	onReprovision     func(ctx context.Context, agent *store.Agent) error
+	onMoveProvision   func(ctx context.Context, agent *store.Agent) error
+	onBundleProvision func(ctx context.Context, agent *store.Agent) error
+	onStart           func(ctx context.Context, agent *store.Agent) error
+	onDelete          func(ctx context.Context, agent *store.Agent) error
 }
 
 func (d *reincarnateHookedDispatcher) DispatchAgentReprovision(ctx context.Context, agent *store.Agent, opts ReprovisionOptions) error {
@@ -207,6 +220,24 @@ func (d *reincarnateHookedDispatcher) DispatchAgentReprovision(ctx context.Conte
 	return d.reincarnateTestDispatcher.DispatchAgentReprovision(ctx, agent, opts)
 }
 
+func (d *reincarnateHookedDispatcher) DispatchAgentProvisionForMove(ctx context.Context, agent *store.Agent, expectNFSWorkspace, moveReincarnationID string) error {
+	if d.onMoveProvision != nil {
+		if err := d.onMoveProvision(ctx, agent); err != nil {
+			return err
+		}
+	}
+	return d.reincarnateTestDispatcher.DispatchAgentProvisionForMove(ctx, agent, expectNFSWorkspace, moveReincarnationID)
+}
+
+func (d *reincarnateHookedDispatcher) DispatchAgentProvisionForBundleMove(ctx context.Context, agent *store.Agent, moveReincarnationID string) error {
+	if d.onBundleProvision != nil {
+		if err := d.onBundleProvision(ctx, agent); err != nil {
+			return err
+		}
+	}
+	return d.reincarnateTestDispatcher.DispatchAgentProvisionForBundleMove(ctx, agent, moveReincarnationID)
+}
+
 func (d *reincarnateHookedDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, resume bool) error {
 	if d.onStart != nil {
 		if err := d.onStart(ctx, agent); err != nil {
@@ -214,6 +245,38 @@ func (d *reincarnateHookedDispatcher) DispatchAgentStart(ctx context.Context, ag
 		}
 	}
 	return d.reincarnateTestDispatcher.DispatchAgentStart(ctx, agent, task, resume)
+}
+
+func (d *reincarnateHookedDispatcher) DispatchAgentDelete(ctx context.Context, agent *store.Agent, deleteFiles, removeBranch, softDelete bool, deletedAt time.Time) error {
+	if d.onDelete != nil {
+		if err := d.onDelete(ctx, agent); err != nil {
+			return err
+		}
+	}
+	return d.reincarnateTestDispatcher.DispatchAgentDelete(ctx, agent, deleteFiles, removeBranch, softDelete, deletedAt)
+}
+
+// watchReincarnationWorkerDone installs a completion signal on srv so tests
+// can wait deterministically for the background reincarnation worker goroutine
+// to exit without relying on fixed sleeps.
+func watchReincarnationWorkerDone(t *testing.T, srv *Server) <-chan string {
+	t.Helper()
+	ch := make(chan string, 4)
+	srv.onReincarnationWorkerDone = func(rid string) {
+		ch <- rid
+	}
+	return ch
+}
+
+func waitReincarnationWorkerDone(t *testing.T, ch <-chan string) string {
+	t.Helper()
+	select {
+	case rid := <-ch:
+		return rid
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for reincarnation worker to exit")
+		return ""
+	}
 }
 
 // TestReincarnateWorker_PublishesIntermediateStepStatuses verifies
@@ -267,6 +330,7 @@ func TestReincarnateWorker_YieldsToActiveDeleteAtStepBoundary(t *testing.T) {
 		ctx := context.Background()
 		baseDisp := newReincarnateTestDispatcher()
 		srv, s, project, broker := setupReincarnateTestServer(t, baseDisp)
+		workerDone := watchReincarnationWorkerDone(t, srv)
 		agent := newReincarnateTestAgent(t, s, project, broker, nil)
 
 		stopEntered := make(chan struct{})
@@ -283,9 +347,7 @@ func TestReincarnateWorker_YieldsToActiveDeleteAtStepBoundary(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for stop step")
 		}
-
-		// Give the worker goroutine time to reach the provisioning boundary and exit.
-		time.Sleep(150 * time.Millisecond)
+		waitReincarnationWorkerDone(t, workerDone)
 
 		baseDisp.mu.Lock()
 		stops, reprovs, starts := baseDisp.stopCalls, baseDisp.reprovisionCalls, baseDisp.startCalls
@@ -320,6 +382,7 @@ func TestReincarnateWorker_YieldsToActiveDeleteAtStepBoundary(t *testing.T) {
 			},
 		}
 		srv, s, project, broker := setupReincarnateTestServer(t, disp)
+		workerDone := watchReincarnationWorkerDone(t, srv)
 		st = s
 		agent := newReincarnateTestAgent(t, s, project, broker, nil)
 		agentID = agent.ID
@@ -332,8 +395,7 @@ func TestReincarnateWorker_YieldsToActiveDeleteAtStepBoundary(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for reprovision step")
 		}
-
-		time.Sleep(150 * time.Millisecond)
+		waitReincarnationWorkerDone(t, workerDone)
 
 		baseDisp.mu.Lock()
 		stops, reprovs, starts := baseDisp.stopCalls, baseDisp.reprovisionCalls, baseDisp.startCalls
@@ -357,6 +419,7 @@ func TestReincarnateWorker_YieldsToActiveDeleteAtStepBoundary(t *testing.T) {
 		ctx := context.Background()
 		baseDisp := newReincarnateTestDispatcher()
 		srv, s, project, broker := setupReincarnateTestServer(t, baseDisp)
+		workerDone := watchReincarnationWorkerDone(t, srv)
 		agent := newReincarnateTestAgent(t, s, project, broker, nil)
 
 		stopEntered := make(chan struct{})
@@ -380,8 +443,7 @@ func TestReincarnateWorker_YieldsToActiveDeleteAtStepBoundary(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for stop step")
 		}
-
-		time.Sleep(150 * time.Millisecond)
+		waitReincarnationWorkerDone(t, workerDone)
 
 		baseDisp.mu.Lock()
 		stops, reprovs, starts := baseDisp.stopCalls, baseDisp.reprovisionCalls, baseDisp.startCalls
@@ -394,7 +456,21 @@ func TestReincarnateWorker_YieldsToActiveDeleteAtStepBoundary(t *testing.T) {
 	t.Run("concurrent DELETE completes without racing reincarnation worker", func(t *testing.T) {
 		ctx := context.Background()
 		baseDisp := newReincarnateTestDispatcher()
-		srv, s, project, broker := setupReincarnateTestServer(t, baseDisp)
+		deleteEntered := make(chan struct{})
+		releaseDelete := make(chan struct{})
+		var deleteOnce sync.Once
+		disp := &reincarnateHookedDispatcher{
+			reincarnateTestDispatcher: baseDisp,
+			onDelete: func(_ context.Context, _ *store.Agent) error {
+				deleteOnce.Do(func() {
+					close(deleteEntered)
+					<-releaseDelete
+				})
+				return nil
+			},
+		}
+		srv, s, project, broker := setupReincarnateTestServer(t, disp)
+		workerDone := watchReincarnationWorkerDone(t, srv)
 		agent := newReincarnateTestAgent(t, s, project, broker, nil)
 
 		stopEntered := make(chan struct{})
@@ -416,36 +492,490 @@ func TestReincarnateWorker_YieldsToActiveDeleteAtStepBoundary(t *testing.T) {
 			t.Fatal("timed out waiting for stop step")
 		}
 
-		// Issue a real DELETE while the reincarnation worker is paused in stop.
+		// Issue a real DELETE while the reincarnation worker is paused in stop,
+		// and pause the delete mid-broker-teardown so the worker wakes up while
+		// the live deletion lease holds the row.
 		deleteDone := make(chan int, 1)
 		go func() {
 			drec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 			deleteDone <- drec.Code
 		}()
 
-		// Wait until the delete claims the row, then let stop finish.
-		require.Eventually(t, func() bool {
-			got, err := s.GetAgent(ctx, agent.ID)
-			if errors.Is(err, store.ErrNotFound) {
-				return true
-			}
-			return err == nil && (got.DeletionState != store.DeletionStateNone || !got.DeletedAt.IsZero())
-		}, 5*time.Second, 10*time.Millisecond, "delete should claim or remove the agent")
+		select {
+		case <-deleteEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for DELETE to claim the row and enter broker teardown")
+		}
 		close(releaseStop)
+		waitReincarnationWorkerDone(t, workerDone)
 
+		baseDisp.mu.Lock()
+		reprovs, starts := baseDisp.reprovisionCalls, baseDisp.startCalls
+		baseDisp.mu.Unlock()
+		assert.Equal(t, 0, reprovs, "reincarnation worker must not reprovision after delete claim")
+		assert.Equal(t, 0, starts, "reincarnation worker must not start after delete claim")
+
+		// Discriminate yield from disabled yield logic: while the real DELETE
+		// holds the row, a yielding worker exits cleanly leaving the record in
+		// stopping with no error (rather than advancing to provisioning or
+		// calling failReincarnation).
+		recs, err := s.ListAgentReincarnations(ctx, agent.ID)
+		require.NoError(t, err)
+		require.Len(t, recs, 1)
+		assert.Equal(t, store.AgentReincarnationStateStopping, recs[0].State,
+			"yielding worker must leave the record in stopping rather than advancing or failing it")
+		assert.Empty(t, recs[0].Error, "yielding worker must not record a failure error")
+
+		close(releaseDelete)
 		select {
 		case code := <-deleteDone:
 			assert.Contains(t, []int{http.StatusOK, http.StatusNoContent}, code, "DELETE must succeed cleanly")
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for DELETE to complete")
 		}
+	})
+}
 
-		time.Sleep(150 * time.Millisecond)
+// memBundleYieldStorage is a minimal in-memory GCS-provider storage.Storage
+// fake for bundle-move yield tests in this shard.
+type memBundleYieldStorage struct {
+	mu                sync.Mutex
+	objects           map[string][]byte
+	deletePrefixCalls []string
+}
 
-		baseDisp.mu.Lock()
-		reprovs, starts := baseDisp.reprovisionCalls, baseDisp.startCalls
-		baseDisp.mu.Unlock()
-		assert.Equal(t, 0, reprovs, "reincarnation worker must not reprovision after delete")
-		assert.Equal(t, 0, starts, "reincarnation worker must not start after delete")
+func newMemBundleYieldStorage() *memBundleYieldStorage {
+	return &memBundleYieldStorage{objects: make(map[string][]byte)}
+}
+
+func (s *memBundleYieldStorage) Bucket() string             { return "yield-test-bucket" }
+func (s *memBundleYieldStorage) Provider() storage.Provider { return storage.ProviderGCS }
+func (s *memBundleYieldStorage) Close() error               { return nil }
+
+func (s *memBundleYieldStorage) GenerateSignedURL(_ context.Context, objectPath string, opts storage.SignedURLOptions) (*storage.SignedURL, error) {
+	return &storage.SignedURL{
+		URL:     "https://storage.invalid/" + objectPath,
+		Method:  opts.Method,
+		Expires: time.Now().Add(opts.Expires),
+	}, nil
+}
+
+func (s *memBundleYieldStorage) Upload(_ context.Context, objectPath string, reader io.Reader, _ storage.UploadOptions) (*storage.Object, error) {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.objects[objectPath] = data
+	s.mu.Unlock()
+	return &storage.Object{Name: objectPath, Size: int64(len(data))}, nil
+}
+
+func (s *memBundleYieldStorage) Download(_ context.Context, objectPath string) (io.ReadCloser, *storage.Object, error) {
+	s.mu.Lock()
+	data, ok := s.objects[objectPath]
+	s.mu.Unlock()
+	if !ok {
+		return nil, nil, storage.ErrNotFound
+	}
+	cp := append([]byte(nil), data...)
+	return io.NopCloser(bytes.NewReader(cp)), &storage.Object{Name: objectPath, Size: int64(len(cp))}, nil
+}
+
+func (s *memBundleYieldStorage) Delete(_ context.Context, objectPath string) error {
+	s.mu.Lock()
+	delete(s.objects, objectPath)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *memBundleYieldStorage) DeletePrefix(_ context.Context, prefix string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.objects {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.objects, k)
+		}
+	}
+	s.deletePrefixCalls = append(s.deletePrefixCalls, prefix)
+	return nil
+}
+
+func (s *memBundleYieldStorage) List(_ context.Context, opts storage.ListOptions) (*storage.ListResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var objs []storage.Object
+	for k, v := range s.objects {
+		if strings.HasPrefix(k, opts.Prefix) {
+			objs = append(objs, storage.Object{Name: k, Size: int64(len(v))})
+		}
+	}
+	return &storage.ListResult{Objects: objs}, nil
+}
+
+func (s *memBundleYieldStorage) Exists(_ context.Context, objectPath string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.objects[objectPath]
+	return ok, nil
+}
+
+func (s *memBundleYieldStorage) GetObject(_ context.Context, objectPath string) (*storage.Object, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.objects[objectPath]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	return &storage.Object{Name: objectPath, Size: int64(len(data))}, nil
+}
+
+func (s *memBundleYieldStorage) Copy(_ context.Context, srcPath, dstPath string) (*storage.Object, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.objects[srcPath]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	cp := append([]byte(nil), data...)
+	s.objects[dstPath] = cp
+	return &storage.Object{Name: dstPath, Size: int64(len(cp))}, nil
+}
+
+func (s *memBundleYieldStorage) snapshot() (objectCount int, deletePrefixes []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.objects), append([]string(nil), s.deletePrefixCalls...)
+}
+
+func enableMoveBundleExperimentForTest(t *testing.T, srv *Server) {
+	t.Helper()
+	cur := srv.experimentRegistry()
+	var active []experiments.Experiment
+	for _, e := range cur.All() {
+		if e.Name == experiments.AgentMoveBundle {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, cur.Retired())
+	require.NoError(t, err)
+	srv.setExperimentRegistry(reg)
+	require.True(t, srv.experimentEnabled(experiments.AgentMoveBundle))
+}
+
+func setupBundleMoveYieldFixture(t *testing.T) (*moveFixture, *memBundleYieldStorage, *int) {
+	t.Helper()
+	f := setupMoveFixture(t, true, func(dst *store.RuntimeBroker) {
+		dst.Capabilities = &store.BrokerCapabilities{
+			Reprovision:     true,
+			AgentMove:       true,
+			AgentMoveBundle: true,
+		}
+		dst.WorkspaceStorage = &api.BrokerWorkspaceStorage{Backend: api.WorkspaceStorageBackendLocal}
+		dst.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
+		dst.DefaultProfile = "docker"
+	})
+	ctx := context.Background()
+
+	src, err := f.s.GetRuntimeBroker(ctx, f.src.ID)
+	require.NoError(t, err)
+	src.Capabilities = &store.BrokerCapabilities{
+		Reprovision:     true,
+		AgentMove:       true,
+		AgentMoveBundle: true,
+	}
+	src.WorkspaceStorage = &api.BrokerWorkspaceStorage{Backend: api.WorkspaceStorageBackendLocal}
+	src.Profiles = []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}}
+	src.DefaultProfile = "docker"
+	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, src))
+	f.src = src
+
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, f.agent.ID, api.WorkspacePlacementLocal))
+	_, err = f.s.SetAgentRunID(ctx, f.agent.ID, "run-src", nil)
+	require.NoError(t, err)
+	a, err := f.s.GetAgent(ctx, f.agent.ID)
+	require.NoError(t, err)
+	a.Runtime = "docker"
+	if a.AppliedConfig != nil {
+		a.AppliedConfig.Profile = "docker"
+	}
+	require.NoError(t, f.s.UpdateAgent(ctx, a))
+	f.agent = a
+
+	stor := newMemBundleYieldStorage()
+	f.srv.SetStorage(stor)
+	enableMoveBundleExperimentForTest(t, f.srv)
+	f.srv.moveBundlePollInterval = 10 * time.Millisecond
+	f.srv.moveBundleTouchInterval = 30 * time.Millisecond
+
+	hashBytes := func(b []byte) string {
+		sum := sha256.Sum256(b)
+		return "sha256:" + hex.EncodeToString(sum[:])
+	}
+
+	importCalls := new(int)
+	var mu sync.Mutex
+	f.disp.mu.Lock()
+	f.disp.runStore = f.s
+	f.disp.startPlacement = api.WorkspacePlacementLocal
+	f.disp.recreateFiles = map[string]bool{}
+	f.disp.moveBundlePrecheckFn = func(_ context.Context, _ *store.Agent, _ api.MoveBundleLimits, _ []string) (*api.MoveBundlePrecheckResponse, error) {
+		return &api.MoveBundlePrecheckResponse{
+			Durable:   true,
+			Workspace: api.MoveBundleRootEstimate{Bytes: 1024, Entries: 4},
+			Home:      api.MoveBundleRootEstimate{Bytes: 512, Entries: 2},
+		}, nil
+	}
+	f.disp.moveBundleExportFn = func(ctx context.Context, _ *store.Agent, rid string, limits api.MoveBundleLimits, _ []string) (*api.MoveBundleJobStatus, error) {
+		wsData := []byte("ws-part-0")
+		homeData := []byte("home-part-0")
+		for _, pair := range []struct {
+			root string
+			data []byte
+		}{
+			{storage.MoveBundleRootWorkspace, wsData},
+			{storage.MoveBundleRootHome, homeData},
+		} {
+			partKey, err := storage.MoveBundlePartPath(f.srv.HubID(), rid, pair.root, 0)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := stor.Upload(ctx, partKey, bytes.NewReader(pair.data), storage.UploadOptions{}); err != nil {
+				return nil, err
+			}
+		}
+		m := &bundle.Manifest{
+			Version:         bundle.ManifestVersion,
+			ReincarnationID: rid,
+			Roots: map[string]bundle.RootManifest{
+				bundle.RootWorkspace: {
+					Parts:    []bundle.Part{{Index: 0, Size: int64(len(wsData)), Hash: hashBytes(wsData)}},
+					PartSize: limits.PartSize,
+					Entries:  4,
+					Bytes:    1024,
+				},
+				bundle.RootHome: {
+					Parts:    []bundle.Part{{Index: 0, Size: int64(len(homeData)), Hash: hashBytes(homeData)}},
+					PartSize: limits.PartSize,
+					Entries:  2,
+					Bytes:    512,
+				},
+			},
+		}
+		return &api.MoveBundleJobStatus{
+			ReincarnationID: rid,
+			Kind:            api.MoveBundleJobKindExport,
+			State:           api.MoveBundleJobStateSucceeded,
+			Manifest:        m,
+		}, nil
+	}
+	f.disp.moveBundleImportFn = func(_ context.Context, _ *store.Agent, rid string, _ bundle.Manifest, _ string, _ api.MoveBundleLimits) (*api.MoveBundleJobStatus, error) {
+		mu.Lock()
+		*importCalls++
+		mu.Unlock()
+		return &api.MoveBundleJobStatus{
+			ReincarnationID: rid,
+			Kind:            api.MoveBundleJobKindImport,
+			State:           api.MoveBundleJobStateSucceeded,
+		}, nil
+	}
+	f.disp.mu.Unlock()
+
+	return f, stor, importCalls
+}
+
+// TestReincarnateMove_YieldToDeletePreservesSourceCleanup verifies that when a
+// delete claims a cross-broker move (plain or bundle) after the provisioning
+// step has already assigned the agent row to the target broker, yielding to
+// the delete still cleans up the source broker's local state (and bundle
+// staging) and does not start the target after the claim.
+func TestReincarnateMove_YieldToDeletePreservesSourceCleanup(t *testing.T) {
+	t.Run("plain move: delete claimed between completed CAS and completion write runs source cleanup", func(t *testing.T) {
+		ctx := context.Background()
+		f := setupMoveFixture(t, true, nil)
+		_, err := f.s.SetAgentRunID(ctx, f.agent.ID, "run-src", nil)
+		require.NoError(t, err)
+		f.disp.runStore = f.s
+		f.disp.startPlacement = api.WorkspacePlacementLocal
+		workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+		var claimOnce sync.Once
+		installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnTryAdvanceAgentReincarnation: func(ctx context.Context, r *store.AgentReincarnation, expectState string, olderThan time.Time) (bool, error) {
+					ok, err := inner.TryAdvanceAgentReincarnation(ctx, r, expectState, olderThan)
+					if ok && err == nil && r.State == store.AgentReincarnationStateCompleted {
+						claimOnce.Do(func() {
+							seedAgentDeletion(t, inner, f.agent.ID, seedLiveDeleting)
+						})
+					}
+					return ok, err
+				},
+			}
+		})
+
+		rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "moving", TargetBroker: f.dst.ID})
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		rid := waitReincarnationWorkerDone(t, workerDone)
+
+		_, deletes, starts := f.disp.moveSnapshot()
+		assert.Equal(t, []string{f.dst.ID}, starts, "start ran before completion CAS")
+		assert.Equal(t, []string{f.src.ID + "|run-src"}, deletes,
+			"source broker local-only delete must still run when completion write yields to delete")
+
+		gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+		require.NoError(t, err)
+		assert.Equal(t, store.AgentReincarnationStateCompleted, gotRec.State)
+		assert.Equal(t, store.SourceCleanupDone, gotRec.SourceCleanup,
+			"source cleanup outcome must be recorded even when completion agent write yields")
+
+		gotAgent, err := f.s.GetAgent(ctx, f.agent.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeletionStateDeleting, gotAgent.DeletionState, "delete claim must remain intact")
+		assert.Equal(t, 1, gotAgent.Generation, "completion agent-row write must be skipped when yielding to delete")
+	})
+
+	t.Run("plain move: delete claimed during target provision runs source cleanup and skips start", func(t *testing.T) {
+		ctx := context.Background()
+		f := setupMoveFixture(t, true, nil)
+		_, err := f.s.SetAgentRunID(ctx, f.agent.ID, "run-src", nil)
+		require.NoError(t, err)
+		f.disp.runStore = f.s
+		f.disp.startPlacement = api.WorkspacePlacementLocal
+		workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+		hooked := &reincarnateHookedDispatcher{
+			reincarnateTestDispatcher: f.disp,
+			onMoveProvision: func(_ context.Context, _ *store.Agent) error {
+				seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
+				return nil
+			},
+		}
+		f.srv.SetDispatcher(hooked)
+
+		rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "moving", TargetBroker: f.dst.ID})
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		rid := waitReincarnationWorkerDone(t, workerDone)
+
+		_, deletes, starts := f.disp.moveSnapshot()
+		assert.Empty(t, starts, "target must not be started after delete claims the row during provisioning")
+		assert.Equal(t, []string{f.src.ID + "|run-src"}, deletes,
+			"source broker local-only delete must run when yielding after target assignment")
+
+		gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+		require.NoError(t, err)
+		assert.Equal(t, store.SourceCleanupDone, gotRec.SourceCleanup)
+	})
+
+	t.Run("plain move: delete claimed during start dispatch failure runs source cleanup", func(t *testing.T) {
+		ctx := context.Background()
+		f := setupMoveFixture(t, true, nil)
+		_, err := f.s.SetAgentRunID(ctx, f.agent.ID, "run-src", nil)
+		require.NoError(t, err)
+		f.disp.runStore = f.s
+		f.disp.startPlacement = api.WorkspacePlacementLocal
+		workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+		hooked := &reincarnateHookedDispatcher{
+			reincarnateTestDispatcher: f.disp,
+			onStart: func(_ context.Context, _ *store.Agent) error {
+				seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
+				return errors.New("broker start interrupted")
+			},
+		}
+		f.srv.SetDispatcher(hooked)
+
+		rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "moving", TargetBroker: f.dst.ID})
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		rid := waitReincarnationWorkerDone(t, workerDone)
+
+		_, deletes, starts := f.disp.moveSnapshot()
+		assert.Empty(t, starts, "target start did not succeed")
+		assert.Equal(t, []string{f.src.ID + "|run-src"}, deletes,
+			"source broker local-only delete must run when yielding on start dispatch error")
+
+		gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+		require.NoError(t, err)
+		assert.Equal(t, store.SourceCleanupDone, gotRec.SourceCleanup)
+	})
+
+	t.Run("bundle move: delete claimed between completed CAS and completion write cleans up source and staging", func(t *testing.T) {
+		ctx := context.Background()
+		f, stor, _ := setupBundleMoveYieldFixture(t)
+		workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+		var claimOnce sync.Once
+		installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnTryAdvanceAgentReincarnation: func(ctx context.Context, r *store.AgentReincarnation, expectState string, olderThan time.Time) (bool, error) {
+					ok, err := inner.TryAdvanceAgentReincarnation(ctx, r, expectState, olderThan)
+					if ok && err == nil && r.State == store.AgentReincarnationStateCompleted {
+						claimOnce.Do(func() {
+							seedAgentDeletion(t, inner, f.agent.ID, seedLiveDeleting)
+						})
+					}
+					return ok, err
+				},
+			}
+		})
+
+		rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "bundle moving", TargetBroker: f.dst.ID})
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		rid := waitReincarnationWorkerDone(t, workerDone)
+
+		_, deletes, starts := f.disp.moveSnapshot()
+		assert.Equal(t, []string{f.dst.ID}, starts, "start ran before completion CAS")
+		assert.Equal(t, []string{f.src.ID + "|run-src"}, deletes,
+			"source broker local-only delete must still run on bundle move completion yield")
+
+		objCount, delPrefixes := stor.snapshot()
+		assert.NotEmpty(t, delPrefixes, "bundle staging cleanup must run on completion yield")
+		assert.Zero(t, objCount, "staged bundle objects must be removed")
+
+		gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+		require.NoError(t, err)
+		assert.Equal(t, store.AgentReincarnationStateCompleted, gotRec.State)
+		assert.Equal(t, store.SourceCleanupDone, gotRec.SourceCleanup)
+
+		gotAgent, err := f.s.GetAgent(ctx, f.agent.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeletionStateDeleting, gotAgent.DeletionState)
+		assert.Equal(t, 1, gotAgent.Generation, "completion agent-row write must be skipped on yield")
+	})
+
+	t.Run("bundle move: delete claimed during target provision cleans up source and staging and skips import and start", func(t *testing.T) {
+		ctx := context.Background()
+		f, stor, importCalls := setupBundleMoveYieldFixture(t)
+		workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+		hooked := &reincarnateHookedDispatcher{
+			reincarnateTestDispatcher: f.disp,
+			onBundleProvision: func(_ context.Context, _ *store.Agent) error {
+				seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
+				return nil
+			},
+		}
+		f.srv.SetDispatcher(hooked)
+
+		rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "bundle moving", TargetBroker: f.dst.ID})
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		rid := waitReincarnationWorkerDone(t, workerDone)
+
+		_, deletes, starts := f.disp.moveSnapshot()
+		assert.Zero(t, *importCalls, "bundle import must not start after delete claims the row during provisioning")
+		assert.Empty(t, starts, "target must not be started after delete claims the row during provisioning")
+		assert.Equal(t, []string{f.src.ID + "|run-src"}, deletes,
+			"source broker local-only delete must run when bundle move yields after target assignment")
+
+		objCount, delPrefixes := stor.snapshot()
+		assert.NotEmpty(t, delPrefixes, "bundle staging cleanup must run on post-provisioning yield")
+		assert.Zero(t, objCount, "staged bundle objects must be removed")
+
+		gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+		require.NoError(t, err)
+		assert.Equal(t, store.SourceCleanupDone, gotRec.SourceCleanup)
 	})
 }
