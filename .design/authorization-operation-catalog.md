@@ -14065,6 +14065,7 @@
 | http_route | GET | `/api/v1/admin/pricing/aliases/{id}` |
 | http_route | GET | `/api/v1/admin/pricing/catalog` |
 | http_route | POST | `/api/v1/admin/pricing/quote` |
+| http_route | GET | `/api/v1/admin/pricing/export` |
 
 **Principals:** `user`
 
@@ -14106,6 +14107,7 @@
 | http_route | POST | `/api/v1/admin/pricing/aliases` |
 | http_route | PUT | `/api/v1/admin/pricing/aliases/{id}` |
 | http_route | DELETE | `/api/v1/admin/pricing/aliases/{id}` |
+| http_route | POST | `/api/v1/admin/pricing/import` |
 
 **Principals:** `user`
 

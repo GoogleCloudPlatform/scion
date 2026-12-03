@@ -312,6 +312,8 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/admin/pricing/aliases/":                        "hub-admin:pricing",
 	"/api/v1/admin/pricing/catalog":                         "hub-admin:pricing",
 	"/api/v1/admin/pricing/quote":                           "hub-admin:pricing",
+	"/api/v1/admin/pricing/export":                          "hub-admin:pricing",
+	"/api/v1/admin/pricing/import":                          "hub-admin:pricing",
 	"/api/v1/usage/me":                                      "authenticated:quota-usage",
 	"/api/v1/me/usage":                                      "authenticated:token-usage",
 	"/api/v1/me/usage/budgets":                              "authenticated:token-budgets",

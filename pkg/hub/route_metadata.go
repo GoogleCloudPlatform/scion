@@ -1306,6 +1306,16 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.read", Resource: "hub", Action: "read",
 	},
+	"/api/v1/admin/pricing/export": {
+		Pattern: "/api/v1/admin/pricing/export", RouteID: "admin.pricing.export",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+	},
+	"/api/v1/admin/pricing/import": {
+		Pattern: "/api/v1/admin/pricing/import", RouteID: "admin.pricing.import",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+	},
 
 	// -------------------------------------------------------------------------
 	// Hub admin: Role management (PR-C1). The route guard checks role.read

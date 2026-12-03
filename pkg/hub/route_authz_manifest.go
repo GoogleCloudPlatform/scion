@@ -259,6 +259,8 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/pricing/aliases/":             "admin", // Hub pricing alias by ID (behind tokenomics.pricing)
 	"/api/v1/admin/pricing/catalog":              "admin", // Hub pricing catalog lookup (behind tokenomics.pricing)
 	"/api/v1/admin/pricing/quote":                "admin", // Hub pricing quote preview (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/export":               "admin", // Hub pricing config export (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/import":               "admin", // Hub pricing config import (behind tokenomics.pricing)
 	"/api/v1/admin/usage":                        "admin", // Admin usage
 	"/api/v1/admin/usage/":                       "admin", // Admin usage by limit
 	"/api/v1/admin/roles":                        "admin", // Admin roles

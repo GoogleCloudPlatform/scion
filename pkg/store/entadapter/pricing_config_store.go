@@ -491,6 +491,101 @@ func (s *PricingConfigStore) DeletePricingAliasIfMatch(ctx context.Context, id s
 	return nil
 }
 
+// ReplacePricingConfig implements store.PricingConfigStore. It deletes all
+// existing operator overrides and aliases, inserts the replacement sets in
+// bounded batches, and bumps the config revision once. Must be called inside
+// WithTx so any mid-write failure rolls back completely.
+func (s *PricingConfigStore) ReplacePricingConfig(ctx context.Context, overrides []*store.PricingOverride, aliases []*store.PricingAlias) (int64, error) {
+	if !s.inTx {
+		return 0, fmt.Errorf("%w: ReplacePricingConfig must be called inside WithTx", store.ErrInvalidInput)
+	}
+
+	if _, err := s.client.PricingOverride.Delete().Exec(ctx); err != nil {
+		return 0, mapError(err)
+	}
+	if _, err := s.client.PricingAlias.Delete().Exec(ctx); err != nil {
+		return 0, mapError(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	const overrideBatchSize = 50
+	for start := 0; start < len(overrides); start += overrideBatchSize {
+		end := start + overrideBatchSize
+		if end > len(overrides) {
+			end = len(overrides)
+		}
+		builders := make([]*ent.PricingOverrideCreate, 0, end-start)
+		for _, ov := range overrides[start:end] {
+			b := s.client.PricingOverride.Create().
+				SetModelKey(ov.ModelKey).
+				SetProvider(ov.Provider).
+				SetServiceTier(ov.ServiceTier).
+				SetContextTierThresholdTokens(ov.ContextTierThresholdTokens).
+				SetEffectiveFrom(ov.EffectiveFrom.UTC().Truncate(time.Microsecond)).
+				SetNillableEffectiveTo(truncateTimePtr(ov.EffectiveTo)).
+				SetInputPer1m(ov.InputPer1M).
+				SetOutputPer1m(ov.OutputPer1M).
+				SetNillableCacheReadPer1m(ov.CacheReadPer1M).
+				SetNillableCacheWrite5mPer1m(ov.CacheWrite5mPer1M).
+				SetNillableCacheWrite1hPer1m(ov.CacheWrite1hPer1M).
+				SetNillableSpeedMultiplier(ov.SpeedMultiplier).
+				SetPriority(ov.Priority).
+				SetPricingSource(ov.PricingSource).
+				SetNotes(ov.Notes).
+				SetCreatedBy(ov.CreatedBy).
+				SetCreatedAt(now).
+				SetUpdatedAt(now)
+			if ov.ID != "" {
+				uid, err := parseUUID(ov.ID)
+				if err != nil {
+					return 0, err
+				}
+				b.SetID(uid)
+			}
+			builders = append(builders, b)
+		}
+		if err := s.client.PricingOverride.CreateBulk(builders...).Exec(ctx); err != nil {
+			return 0, mapError(err)
+		}
+	}
+
+	const aliasBatchSize = 100
+	for start := 0; start < len(aliases); start += aliasBatchSize {
+		end := start + aliasBatchSize
+		if end > len(aliases) {
+			end = len(aliases)
+		}
+		builders := make([]*ent.PricingAliasCreate, 0, end-start)
+		for _, al := range aliases[start:end] {
+			b := s.client.PricingAlias.Create().
+				SetAlias(al.Alias).
+				SetModelKey(al.ModelKey).
+				SetNotes(al.Notes).
+				SetCreatedBy(al.CreatedBy).
+				SetCreatedAt(now).
+				SetUpdatedAt(now)
+			if al.ID != "" {
+				uid, err := parseUUID(al.ID)
+				if err != nil {
+					return 0, err
+				}
+				b.SetID(uid)
+			}
+			builders = append(builders, b)
+		}
+		if err := s.client.PricingAlias.CreateBulk(builders...).Exec(ctx); err != nil {
+			return 0, mapError(err)
+		}
+	}
+
+	rev, err := s.BumpPricingConfigRevision(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return rev, nil
+}
+
 func truncateTimePtr(t *time.Time) *time.Time {
 	if t == nil {
 		return nil
