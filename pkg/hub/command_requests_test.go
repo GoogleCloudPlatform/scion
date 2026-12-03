@@ -2349,3 +2349,138 @@ func TestCommandRequests_AskerHardDeleteHook(t *testing.T) {
 	}
 	assert.True(t, sawSoftSSE, "soft-delete finalize must publish SSE update for withdrawn command request (L1a)")
 }
+
+// TestCommandRequests_RepostAfterExpiredUnsweptEmitsExpiredAudit verifies R2:
+// reposting a key whose prior version is expired-but-unswept atomically expires
+// v1 and emits exactly one hub-actor expired audit event (and no replaced event),
+// while reposting after an already-swept expired v1 does not emit a duplicate
+// expired audit event.
+func TestCommandRequests_RepostAfterExpiredUnsweptEmitsExpiredAudit(t *testing.T) {
+	f := newCommandRequestsFixture(t, true)
+	ctx := context.Background()
+
+	// 1. Expired-but-unswept v1 -> repost v2 must emit exactly one expired event for v1.
+	pastNow := time.Now().UTC().Add(-(msgaction.CommandRequestTTL + time.Hour)).Truncate(time.Microsecond)
+	normV1, err := messages.NormalizeCommandRequest("command_request", &messages.CommandRequestInput{
+		Key:    "repost-expired-unswept",
+		Script: "echo v1\n",
+	})
+	require.NoError(t, err)
+	v1Prompt, err := f.store.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
+		Message: &store.Message{
+			ID:          api.NewUUID(),
+			ProjectID:   f.project.ID,
+			Sender:      "agent:" + f.agent.Slug,
+			SenderID:    f.agent.ID,
+			Recipient:   "user:" + f.alice.Email,
+			RecipientID: f.alice.ID,
+			Type:        messages.TypeCommandRequest,
+			CreatedAt:   pastNow,
+		},
+		ProjectName: f.project.Name,
+		AgentID:     f.agent.ID,
+		AgentName:   f.agent.Name,
+		ApproverID:  f.alice.ID,
+		Request:     normV1,
+		Now:         pastNow,
+	})
+	require.NoError(t, err)
+	v1 := v1Prompt.Request
+
+	f.audit.reset()
+	rrRepost := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{
+		Recipient: "user:" + f.alice.Email,
+		CommandRequest: &messages.CommandRequestInput{
+			Key:    "repost-expired-unswept",
+			Script: "echo v2\n",
+		},
+	})
+	require.Equal(t, http.StatusOK, rrRepost.Code, rrRepost.Body.String())
+
+	var sendResp struct {
+		CommandRequest *messages.CommandRequestSendResult `json:"command_request"`
+	}
+	require.NoError(t, json.Unmarshal(rrRepost.Body.Bytes(), &sendResp))
+	require.NotNil(t, sendResp.CommandRequest)
+	require.Equal(t, 2, sendResp.CommandRequest.Version)
+	v2Row, err := f.store.GetCommandRequest(ctx, sendResp.CommandRequest.RowID)
+	require.NoError(t, err)
+
+	var expiredEvents, replacedEvents, requestedEvents []*MessageActionEvent
+	for _, ev := range f.audit.snapshot() {
+		switch {
+		case ev.EventType == MessageActionEventExpired && ev.RowID == v1.ID:
+			expiredEvents = append(expiredEvents, ev)
+		case ev.EventType == MessageActionEventReplaced && ev.RowID == v1.ID:
+			replacedEvents = append(replacedEvents, ev)
+		case ev.EventType == MessageActionEventRequested && ev.RowID == v2Row.ID:
+			requestedEvents = append(requestedEvents, ev)
+		}
+	}
+	require.Len(t, expiredEvents, 1, "expected exactly one expired audit event for v1")
+	require.Empty(t, replacedEvents, "must not emit replaced audit event for expired v1")
+	require.Len(t, requestedEvents, 1, "expected requested audit event for v2")
+	assert.Equal(t, v1.ID, requestedEvents[0].ReplacesRowID)
+
+	expEv := expiredEvents[0]
+	assert.Equal(t, msgaction.KindCommandRequest, expEv.Kind)
+	assert.Equal(t, v1.MessageID, expEv.MessageID)
+	assert.Equal(t, v1.ProjectID, expEv.ProjectID)
+	assert.Equal(t, v1.AgentID, expEv.AgentID)
+	assert.Equal(t, v1.Key, expEv.Key)
+	assert.Equal(t, 1, expEv.Version)
+	assert.Empty(t, expEv.ReplacesRowID)
+	assert.Equal(t, MessageActionActorHub, expEv.ActorKind)
+	assert.Empty(t, expEv.ActorID)
+	assert.Equal(t, v1.CommandSHA256, expEv.Details["command_sha256"])
+	assert.Equal(t, v1.ApproverUserID, expEv.Details["approver_user_id"])
+	assert.True(t, expEv.Timestamp.Equal(v2Row.CreatedAt), "expired timestamp %v != repost time %v", expEv.Timestamp, v2Row.CreatedAt)
+
+	// 2. Already-swept expired v1 -> repost v2 must NOT emit a duplicate expired event.
+	normSwept, err := messages.NormalizeCommandRequest("command_request", &messages.CommandRequestInput{
+		Key:    "repost-already-swept",
+		Script: "echo swept v1\n",
+	})
+	require.NoError(t, err)
+	sweptPrompt, err := f.store.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
+		Message: &store.Message{
+			ID:          api.NewUUID(),
+			ProjectID:   f.project.ID,
+			Sender:      "agent:" + f.agent.Slug,
+			SenderID:    f.agent.ID,
+			Recipient:   "user:" + f.alice.Email,
+			RecipientID: f.alice.ID,
+			Type:        messages.TypeCommandRequest,
+			CreatedAt:   pastNow,
+		},
+		ProjectName: f.project.Name,
+		AgentID:     f.agent.ID,
+		AgentName:   f.agent.Name,
+		ApproverID:  f.alice.ID,
+		Request:     normSwept,
+		Now:         pastNow,
+	})
+	require.NoError(t, err)
+	sweptV1 := sweptPrompt.Request
+
+	expRows, err := f.store.ExpireCommandRequests(ctx, time.Now().UTC(), 10)
+	require.NoError(t, err)
+	require.Len(t, expRows, 1)
+
+	f.audit.reset()
+	rrRepostSwept := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{
+		Recipient: "user:" + f.alice.Email,
+		CommandRequest: &messages.CommandRequestInput{
+			Key:    "repost-already-swept",
+			Script: "echo swept v2\n",
+		},
+	})
+	require.Equal(t, http.StatusOK, rrRepostSwept.Code, rrRepostSwept.Body.String())
+
+	for _, ev := range f.audit.snapshot() {
+		if ev.RowID == sweptV1.ID {
+			assert.NotEqual(t, MessageActionEventExpired, ev.EventType, "must not emit duplicate expired event for already-swept v1")
+			assert.NotEqual(t, MessageActionEventReplaced, ev.EventType, "must not emit replaced event for already-swept v1")
+		}
+	}
+}

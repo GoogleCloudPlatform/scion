@@ -118,8 +118,9 @@ type SecretRequestPromptInput struct {
 
 // CreatedSecretRequest is one row inserted by CreateSecretRequestPrompt.
 type CreatedSecretRequest struct {
-	Row      *SecretRequest
-	Replaced *SecretRequest // non-nil when an earlier pending/terminal row was linked
+	Row             *SecretRequest
+	Replaced        *SecretRequest // non-nil when an earlier pending/terminal row was linked
+	ReplacedExpired bool           // true when this call transitioned Replaced from pending to expired
 }
 
 // SecretRequestPromptResult is the result of CreateSecretRequestPrompt.
@@ -380,17 +381,20 @@ type SecretRequestStore interface {
 	// (plus the viewer's DM keys), ordered (resolved_at DESC, id DESC) after cursor.
 	ListResolvedSecretRequests(ctx context.Context, q SecretRequestHistoryQuery) ([]*SecretRequest, error)
 
-	// ExpireSecretRequests transitions pending rows with expires_at <= now to
-	// expired and returns the transitioned rows.
+	// ExpireSecretRequests transitions pending rows (and stale fulfilling rows)
+	// with expires_at <= now to expired (clearing claimer fields) and returns
+	// the transitioned rows.
 	ExpireSecretRequests(ctx context.Context, now time.Time, limit int) ([]*SecretRequest, error)
 
-	// RecoverStaleSecretRequestClaims transitions fulfilling rows with
-	// claimed_at <= cutoff back to pending and returns the recovered rows.
-	RecoverStaleSecretRequestClaims(ctx context.Context, cutoff time.Time, limit int) ([]*SecretRequest, error)
+	// RecoverStaleSecretRequestClaims transitions non-expired (expires_at > now)
+	// fulfilling rows with claimed_at <= cutoff back to pending and returns the
+	// recovered rows.
+	RecoverStaleSecretRequestClaims(ctx context.Context, cutoff, now time.Time, limit int) ([]*SecretRequest, error)
 
-	// WithdrawAgentSecretRequestsOnDelete transitions pending and fulfilling rows
-	// for agentID to withdrawn (reason "agent deleted", withdrawn_by "hub")
-	// inside the caller's transaction, returning the transitioned rows.
+	// WithdrawAgentSecretRequestsOnDelete transitions non-expired, non-replaced
+	// pending and fulfilling rows for agentID to withdrawn (reason "agent deleted",
+	// withdrawn_by "hub", clearing claimer fields) inside the caller's transaction,
+	// returning the transitioned rows.
 	WithdrawAgentSecretRequestsOnDelete(ctx context.Context, agentID string, now time.Time) ([]*SecretRequest, error)
 
 	// DeleteProjectSecretRequests removes all secret_requests rows for projectID

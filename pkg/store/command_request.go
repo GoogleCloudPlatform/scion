@@ -161,9 +161,10 @@ type CommandRequestPromptInput struct {
 
 // CommandRequestPromptResult is returned by CreateCommandRequestPrompt.
 type CommandRequestPromptResult struct {
-	Message  *Message
-	Request  *CommandRequest
-	Replaced *CommandRequest
+	Message         *Message
+	Request         *CommandRequest
+	Replaced        *CommandRequest
+	ReplacedExpired bool // true when this call transitioned Replaced from pending to expired
 }
 
 // CommandRequestKeyPendingError is returned when a non-update send names a key

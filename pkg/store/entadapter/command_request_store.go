@@ -119,6 +119,7 @@ func (c *CompositeStore) createCommandRequestPromptTx(ctx context.Context, in *s
 	}
 
 	var head *msgaction.Head
+	headExpiredUnswept := false
 	if headEnt != nil {
 		h := &msgaction.Head{
 			RowID:   headEnt.ID.String(),
@@ -129,6 +130,7 @@ func (c *CompositeStore) createCommandRequestPromptTx(ctx context.Context, in *s
 		// Treat an expired-but-unswept pending row as expired for repost planning.
 		if headEnt.Status == commandrequest.StatusPending && !headEnt.ExpiresAt.After(now) {
 			h.Status = store.CommandRequestStatusExpired
+			headExpiredUnswept = true
 		}
 		if headEnt.ReplacedByID != nil {
 			h.ReplacedBy = headEnt.ReplacedByID.String()
@@ -286,6 +288,34 @@ func (c *CompositeStore) createCommandRequestPromptTx(ctx context.Context, in *s
 			if !ok {
 				return nil, errMessageActionRace
 			}
+		} else if headExpiredUnswept {
+			// Atomically expire the unswept predecessor while linking replaced_by_id
+			// so no duplicate pending row remains for (agent_id, key_norm).
+			ok, _, cerr := casActionRows[*ent.CommandRequest](
+				ctx,
+				1,
+				func(ctx context.Context) (int, error) {
+					return client.CommandRequest.Update().
+						Where(
+							commandrequest.IDEQ(prevUID),
+							commandrequest.StatusEQ(commandrequest.StatusPending),
+							commandrequest.ExpiresAtLTE(now),
+							commandrequest.ReplacedByIDIsNil(),
+						).
+						SetStatus(commandrequest.StatusExpired).
+						SetReplacedByID(rowID).
+						SetReplacedAt(now).
+						SetResolvedAt(now).
+						Save(ctx)
+				},
+				nil,
+			)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if !ok {
+				return nil, errMessageActionRace
+			}
 		} else {
 			_, uerr := client.CommandRequest.Update().
 				Where(
@@ -304,6 +334,9 @@ func (c *CompositeStore) createCommandRequestPromptTx(ctx context.Context, in *s
 			if plan.MarkReplaced {
 				prev.Status = store.CommandRequestStatusReplaced
 				prev.ResolvedAt = &now
+			} else if headExpiredUnswept {
+				prev.Status = store.CommandRequestStatusExpired
+				prev.ResolvedAt = &now
 			}
 			prev.ReplacedByID = rowID.String()
 			prev.ReplacedAt = &now
@@ -314,9 +347,10 @@ func (c *CompositeStore) createCommandRequestPromptTx(ctx context.Context, in *s
 	in.Message.Type = msg.Type
 	in.Message.Msg = msg.Msg
 	return &store.CommandRequestPromptResult{
-		Message:  &msg,
-		Request:  entCommandRequestToStore(inserted),
-		Replaced: replacedRow,
+		Message:         &msg,
+		Request:         entCommandRequestToStore(inserted),
+		Replaced:        replacedRow,
+		ReplacedExpired: headExpiredUnswept,
 	}, nil
 }
 
@@ -1213,6 +1247,8 @@ func (c *CompositeStore) WithdrawAgentCommandRequestsOnDelete(ctx context.Contex
 		Where(
 			commandrequest.AgentIDEQ(agentUID),
 			commandrequest.StatusEQ(commandrequest.StatusPending),
+			commandrequest.ExpiresAtGT(now),
+			commandrequest.ReplacedByIDIsNil(),
 		)
 	if c.isPostgres() {
 		q = q.ForUpdate()
@@ -1232,6 +1268,8 @@ func (c *CompositeStore) WithdrawAgentCommandRequestsOnDelete(ctx context.Contex
 		Where(
 			commandrequest.IDIn(ids...),
 			commandrequest.StatusEQ(commandrequest.StatusPending),
+			commandrequest.ExpiresAtGT(now),
+			commandrequest.ReplacedByIDIsNil(),
 		).
 		SetStatus(commandrequest.StatusWithdrawn).
 		SetWithdrawnReason("agent deleted").
