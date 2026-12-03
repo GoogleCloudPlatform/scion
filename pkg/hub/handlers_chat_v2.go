@@ -2720,13 +2720,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				!s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
 				s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItem(mentionStoreMsg.ID, mentionAddressee, agentContent, mentionMsg)) {
 				if interrupt {
-					notInterrupted := false
-					for i, mr := range mentionResults {
-						if strings.EqualFold(mr.Slug, mentionAgent.Slug) && mr.Status == "delivered" {
-							mentionResults[i].Interrupted = &notInterrupted
-							break
-						}
-					}
+					setMentionInterrupted(mentionResults, mentionAgent.Slug, false)
 				}
 				dispatchedAgents = append(dispatchedAgents, mentionAgent)
 				continue
@@ -2757,13 +2751,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 						s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItem(mentionStoreMsg.ID, mentionAddressee, agentContent, mentionMsg)) {
 						cancel()
 						if interrupt {
-							notInterrupted := false
-							for i, mr := range mentionResults {
-								if strings.EqualFold(mr.Slug, mentionAgent.Slug) && mr.Status == "delivered" {
-									mentionResults[i].Interrupted = &notInterrupted
-									break
-								}
-							}
+							setMentionInterrupted(mentionResults, mentionAgent.Slug, false)
 						}
 						dispatchedAgents = append(dispatchedAgents, mentionAgent)
 						continue
@@ -2790,13 +2778,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			}
 			if mentionDispatchOK {
 				if interrupt && dispatcher != nil {
-					applied := mentionInterrupted
-					for i, mr := range mentionResults {
-						if strings.EqualFold(mr.Slug, mentionAgent.Slug) && mr.Status == "delivered" {
-							mentionResults[i].Interrupted = &applied
-							break
-						}
-					}
+					setMentionInterrupted(mentionResults, mentionAgent.Slug, mentionInterrupted)
 				}
 				dispatchedAgents = append(dispatchedAgents, mentionAgent)
 				s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, nil)
@@ -2831,12 +2813,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		storeMsg.DispatchState != store.MessageDispatchDeferred {
 		applied := primaryInterrupted
 		resp.Interrupted = &applied
-		for i, mr := range resp.Mentions {
-			if strings.EqualFold(mr.Slug, primaryAgent.Slug) && mr.Status == "delivered" {
-				resp.Mentions[i].Interrupted = &applied
-				break
-			}
-		}
+		setMentionInterrupted(resp.Mentions, primaryAgent.Slug, primaryInterrupted)
 	}
 	if storeMsg.ConversationID != "" && storeMsg.ConversationSeq > 0 {
 		resp.Cursor = string(eventfeed.EncodeCursor(storeMsg.ConversationID, storeMsg.ConversationSeq))
@@ -2848,6 +2825,18 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		resp.DispatchFailureReason = *storeMsg.DispatchFailureReason
 	}
 	return &resp, nil
+}
+
+// setMentionInterrupted sets Interrupted on the first delivered MentionResult
+// matching slug (case-insensitively).
+func setMentionInterrupted(results []messages.MentionResult, slug string, interrupted bool) {
+	for i, mr := range results {
+		if strings.EqualFold(mr.Slug, slug) && mr.Status == "delivered" {
+			val := interrupted
+			results[i].Interrupted = &val
+			break
+		}
+	}
 }
 
 // groupCoAddressees builds the CoAddressees slice for group-routed envelopes
