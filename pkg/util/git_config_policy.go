@@ -441,6 +441,7 @@ func seedRefusalLayerLabel(r *RepoConfigRefusedError) string {
 // Keys are already redacted (refusalKeyName); config values are never included.
 // ok is false when err does not carry a seeded refusal (*RepoConfigRefusals or
 // *RepoConfigRefusedError).
+// Keep layer grouping and remedy rendering in sync with RepoConfigRefusals.text.
 func DescribeSeedRefusal(err error) (layers []SeedRefusalLayer, gitChecksPending bool, ok bool) {
 	var refusals []*RepoConfigRefusedError
 	var many *RepoConfigRefusals

@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -49,10 +51,9 @@ type agentGitConfigFinding struct {
 // and/or global scope.
 func checkDoctorAgentGitConfigPreflightHere() scionruntime.CheckResult {
 	paths, unreadable := doctorAgentGitConfigProjectPaths()
-	defaultRuntime := doctorAgentGitConfigDefaultRuntime()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res := checkDoctorAgentGitConfigPreflight(ctx, paths, defaultRuntime)
+	res := checkDoctorAgentGitConfigPreflight(ctx, paths, "docker")
 	if unreadable && res.Status == "pass" {
 		res.Status = "warn"
 		res.Message += " (some project directories could not be read; coverage incomplete)"
@@ -91,29 +92,15 @@ func doctorAgentGitConfigProjectPaths() (paths []string, unreadable bool) {
 	return paths, unreadable
 }
 
-// doctorAgentGitConfigDefaultRuntime resolves the active runtime name for
-// agents whose agent-info.json does not record one. Falls back to "docker".
-func doctorAgentGitConfigDefaultRuntime() string {
-	resolved, err := resolveActiveProjectPath()
-	if err == nil && resolved != "" {
-		if projectDir, dErr := config.GetResolvedProjectDir(resolved); dErr == nil {
-			if vs, _, sErr := config.LoadEffectiveSettings(projectDir); sErr == nil && vs != nil {
-				if _, rtName, rtErr := vs.ResolveRuntime(profile); rtErr == nil && rtName != "" {
-					return rtName
-				}
-			}
-		}
-	}
-	return "docker"
-}
-
 // checkDoctorAgentGitConfigPreflight scans existing agent checkouts across
-// projectPaths using the exact util.CheckAgentStartGitConfig validator that
-// agent start runs. Agents with only allowed, valid carried, or ignored/left-out
-// keys are not listed. Config values are never included in the output.
-func checkDoctorAgentGitConfigPreflight(ctx context.Context, projectPaths []string, defaultRuntime string) scionruntime.CheckResult {
-	if defaultRuntime == "" {
-		defaultRuntime = "docker"
+// projectPaths. Rule evaluation uses the shared util.CheckAgentStartGitConfig
+// validator that agent start runs; workspace and repository-root discovery are
+// read-only local approximations (for example, explicit-workspace agents are
+// skipped). Agents with only allowed, valid carried, or ignored/left-out keys
+// are not listed. Config values are never included in the output.
+func checkDoctorAgentGitConfigPreflight(ctx context.Context, projectPaths []string, fallbackRuntime string) scionruntime.CheckResult {
+	if fallbackRuntime == "" {
+		fallbackRuntime = "docker"
 	}
 	seenProject := map[string]bool{}
 	var findings []agentGitConfigFinding
@@ -131,6 +118,17 @@ func checkDoctorAgentGitConfigPreflight(ctx context.Context, projectPaths []stri
 		}
 		seenProject[projectDir] = true
 
+		var projectSettings *config.VersionedSettings
+		if vs, _, sErr := config.LoadEffectiveSettings(projectDir); sErr == nil {
+			projectSettings = vs
+		}
+		projectDefaultRuntime := fallbackRuntime
+		if projectSettings != nil {
+			if _, rtName, rtErr := projectSettings.ResolveRuntime(profile); rtErr == nil && rtName != "" {
+				projectDefaultRuntime = rtName
+			}
+		}
+
 		projectRoot := gitProjectRootForDir(projectDir)
 		seenAgent := map[string]bool{}
 		for _, shared := range []bool{false, true} {
@@ -146,7 +144,7 @@ func checkDoctorAgentGitConfigPreflight(ctx context.Context, projectPaths []stri
 				}
 				seenAgent[name] = true
 				agentDir := filepath.Join(root, name)
-				checked, f := checkAgentCheckoutGitConfig(ctx, name, agentDir, projectRoot, shared, defaultRuntime)
+				checked, f := checkAgentCheckoutGitConfig(ctx, projectDir, name, agentDir, projectRoot, shared, projectSettings, projectDefaultRuntime)
 				if checked {
 					scanned++
 				}
@@ -224,11 +222,8 @@ func formatAgentGitConfigFinding(f agentGitConfigFinding) string {
 // the exact agent-start git config rules. checked is false when the agent does
 // not have a git-backed checkout on a bind-mount runtime (e.g. non-git,
 // explicit workspace, or Kubernetes).
-func checkAgentCheckoutGitConfig(ctx context.Context, agentName, agentDir, projectRoot string, shared bool, defaultRuntime string) (checked bool, finding *agentGitConfigFinding) {
-	runtimeName := defaultRuntime
-	if info, ok := readDoctorAgentInfo(agentDir); ok && info.Runtime != "" {
-		runtimeName = info.Runtime
-	}
+func checkAgentCheckoutGitConfig(ctx context.Context, projectDir, agentName, agentDir, projectRoot string, shared bool, projectSettings *config.VersionedSettings, projectDefaultRuntime string) (checked bool, finding *agentGitConfigFinding) {
+	runtimeName := resolveDoctorAgentRuntime(projectDir, agentName, agentDir, projectSettings, projectDefaultRuntime)
 	if !isBindMountGitConfigRuntime(runtimeName) {
 		return false, nil
 	}
@@ -373,8 +368,44 @@ func resolveWorktreeRepoRoot(workspace, projectRoot string, gitFileInfo fs.FileI
 	return ""
 }
 
-func readDoctorAgentInfo(agentDir string) (*api.AgentInfo, bool) {
-	data, err := os.ReadFile(filepath.Join(agentDir, "agent-info.json"))
+// resolveDoctorAgentRuntime resolves the runtime that agent start/restart will
+// use for an existing agent checkout:
+//  1. Broker-side image provenance in agentDir (agent.ProvisionedProfileInDir)
+//     resolved against the agent's own project settings (vs.ResolveRuntime).
+//     When image provenance exists, home/agent-info.json (which is writable by
+//     the agent) is never consulted.
+//  2. For legacy agents with no image provenance record, agent-info.json in
+//     config.GetAgentHomePath(projectDir, agentName) (read confined to the
+//     agent home via agenthome.ReadAgentInfo).
+//  3. The project's default runtime (projectDefaultRuntime).
+func resolveDoctorAgentRuntime(projectDir, agentName, agentDir string, vs *config.VersionedSettings, projectDefaultRuntime string) string {
+	if provProfile, ok, err := agent.ProvisionedProfileInDir(agentDir); err != nil {
+		return projectDefaultRuntime
+	} else if ok {
+		if provProfile != "" && vs != nil {
+			if _, rtName, rtErr := vs.ResolveRuntime(provProfile); rtErr == nil && rtName != "" {
+				return rtName
+			}
+		}
+		return projectDefaultRuntime
+	}
+
+	if info, ok := readDoctorHomeAgentInfo(projectDir, agentName); ok {
+		if info.Profile != "" && vs != nil {
+			if _, rtName, rtErr := vs.ResolveRuntime(info.Profile); rtErr == nil && rtName != "" {
+				return rtName
+			}
+		}
+		if info.Runtime != "" {
+			return info.Runtime
+		}
+	}
+	return projectDefaultRuntime
+}
+
+func readDoctorHomeAgentInfo(projectDir, agentName string) (*api.AgentInfo, bool) {
+	agentHome := config.GetAgentHomePath(projectDir, agentName)
+	data, err := agenthome.ReadAgentInfo(agentHome)
 	if err != nil {
 		return nil, false
 	}
