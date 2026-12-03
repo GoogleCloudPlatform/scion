@@ -103,6 +103,7 @@ func validateDecisionPromptInput(in *store.DecisionPromptInput) error {
 // keyState is what one key of a prompt finds in the agent's rows.
 type keyState struct {
 	maxVersion int
+	latest     *ent.Decision // the highest surviving version
 	active     *ent.Decision // the highest version, unless it is replaced
 }
 
@@ -158,6 +159,9 @@ func (c *CompositeStore) createDecisionPromptTx(ctx context.Context, in *store.D
 			Version: st.maxVersion,
 			Status:  store.DecisionStatusReplaced,
 		}
+		if st.latest != nil {
+			h.Key = st.latest.Key
+		}
 		if st.active != nil {
 			h.RowID = st.active.ID.String()
 			h.Key = st.active.Key
@@ -187,6 +191,9 @@ func (c *CompositeStore) createDecisionPromptTx(ctx context.Context, in *store.D
 			}
 			if _, planErr := msgaction.PlanRepost(msgaction.DecisionKindSpec, headFor(d.Key, st), false); planErr != nil {
 				ek := store.ExistingDecisionKey{Key: d.Key, Version: st.maxVersion, Status: store.DecisionStatusReplaced}
+				if st.latest != nil {
+					ek.Key = st.latest.Key
+				}
 				if st.active != nil {
 					ek.Key = st.active.Key
 					ek.Status = string(st.active.Status)
@@ -453,13 +460,66 @@ func loadKeyStates(ctx context.Context, client *ent.Client, agentID uuid.UUID, d
 		}
 		if r.Version > st.maxVersion {
 			st.maxVersion = r.Version
+			st.latest = r
 			st.active = nil
 			if r.Status != decision.StatusReplaced && r.ReplacedByID == nil {
 				st.active = r
 			}
 		}
 	}
+	for _, norm := range norms {
+		st := states[norm]
+		if st == nil || st.active != nil || st.latest == nil {
+			continue
+		}
+		// The highest surviving row is already replaced (status=replaced or
+		// replaced_by_id set). Check in a fresh statement snapshot whether a
+		// newer version actually exists (e.g. concurrent --update hidden by
+		// Postgres READ COMMITTED EvalPlanQual). If it does, retry so the next
+		// transaction locks and replaces it; if it was purged (dangling
+		// replaced_by_id), advance maxVersion past the purged replacement so
+		// the next repost does not reuse its version number.
+		exists, err := decisionReplacementExists(ctx, client, st.latest)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, fmt.Errorf("%w: %s was replaced concurrently", errMessageActionRace, st.latest.Key)
+		}
+		st.maxVersion = st.latest.Version + 1
+	}
 	return states, nil
+}
+
+// decisionReplacementExists reports whether a newer version of latest exists
+// in the database in a fresh statement snapshot. Under Postgres READ COMMITTED,
+// EvalPlanQual can return an updated v1 (status=replaced, replaced_by_id=v2)
+// without scanning the concurrently inserted v2 in the same FOR UPDATE query;
+// a follow-up read sees v2 so callers retry, whereas a purged/dangling
+// replacement returns false.
+func decisionReplacementExists(ctx context.Context, client *ent.Client, latest *ent.Decision) (bool, error) {
+	if latest.ReplacedByID != nil {
+		exists, err := client.Decision.Query().
+			Where(decision.ID(*latest.ReplacedByID)).
+			Exist(ctx)
+		if err != nil {
+			return false, mapError(err)
+		}
+		if exists {
+			return true, nil
+		}
+	}
+	exists, err := client.Decision.Query().
+		Where(
+			decision.AskerAgentID(latest.AskerAgentID),
+			decision.KeyNorm(latest.KeyNorm),
+			decision.VersionGT(latest.Version),
+		).
+		Exist(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return exists, nil
 }
 
 // loadAnswers returns the answers of the given decision rows, oldest first.
@@ -2355,11 +2415,20 @@ func (c *CompositeStore) withdrawDecisionsTx(ctx context.Context, in *store.With
 	// Under Postgres READ COMMITTED, if a concurrent --update replaced v1 with
 	// v2 while FOR UPDATE waited on v1, EvalPlanQual returns updated v1 without
 	// scanning newly inserted v2. Retry so the next transaction snapshots and
-	// locks v2 (and its prompt's siblings when WholeSet is set).
+	// locks v2 (and its prompt's siblings when WholeSet is set) — but only if
+	// a replacement row actually exists; if v2 was already purged (dangling
+	// replaced_by_id), tolerate it and fall through to WithdrawReasonNotFound
+	// instead of retrying permanently into ErrTransient/503.
 	for _, norm := range norms {
 		latest := latestByNorm[norm]
 		if latest != nil && activeByNorm[norm] == nil && (latest.Status == decision.StatusReplaced || latest.ReplacedByID != nil) {
-			return nil, fmt.Errorf("%w: %s was replaced concurrently", errMessageActionRace, latest.Key)
+			exists, err := decisionReplacementExists(ctx, client, latest)
+			if err != nil {
+				return nil, err
+			}
+			if exists {
+				return nil, fmt.Errorf("%w: %s was replaced concurrently", errMessageActionRace, latest.Key)
+			}
 		}
 		if in.WholeSet {
 			if active := activeByNorm[norm]; active != nil && !peekedMsgSet[active.MessageID] {
