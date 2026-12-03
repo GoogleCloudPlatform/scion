@@ -207,7 +207,9 @@ describe('scion-page-admin-pricing', () => {
 
     const el = await mount();
     await vi.waitFor(() => {
-      expect(el.shadowRoot!.querySelector('[data-testid="pricing-overrides-table"]')).not.toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-overrides-table"]')
+      ).not.toBeNull();
     });
 
     expect(
@@ -242,10 +244,14 @@ describe('scion-page-admin-pricing', () => {
 
     const el = await mount();
     await vi.waitFor(() => {
-      expect(el.shadowRoot!.querySelector('[data-testid="pricing-add-override-btn"]')).not.toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-add-override-btn"]')
+      ).not.toBeNull();
     });
 
-    (el.shadowRoot!.querySelector('[data-testid="pricing-add-override-btn"]') as HTMLElement).click();
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-add-override-btn"]') as HTMLElement
+    ).click();
     await el.updateComplete;
 
     // Fill required fields via sl-input events
@@ -260,7 +266,9 @@ describe('scion-page-admin-pricing', () => {
     setField('override-output-rate-input', '12.50');
     await el.updateComplete;
 
-    (el.shadowRoot!.querySelector('[data-testid="pricing-override-save-btn"]') as HTMLElement).click();
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-override-save-btn"]') as HTMLElement
+    ).click();
     await vi.waitFor(() => {
       const alert = el.shadowRoot!.querySelector('[data-testid="pricing-override-error-alert"]');
       expect(alert?.textContent).toContain('overlapping effective windows');
@@ -274,23 +282,26 @@ describe('scion-page-admin-pricing', () => {
       onPutOverride: (init) => {
         const hdrs = init?.headers as Record<string, string> | undefined;
         capturedIfMatch = hdrs?.['If-Match'] ?? null;
-        return jsonResponse(
-          { error: { code: 'revision_conflict', message: 'stale ETag' } },
-          412
-        );
+        return jsonResponse({ error: { code: 'revision_conflict', message: 'stale ETag' } }, 412);
       },
     });
     vi.stubGlobal('fetch', fetchMock);
 
     const el = await mount();
     await vi.waitFor(() => {
-      expect(el.shadowRoot!.querySelector('[data-testid="pricing-edit-override-btn"]')).not.toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-edit-override-btn"]')
+      ).not.toBeNull();
     });
 
-    (el.shadowRoot!.querySelector('[data-testid="pricing-edit-override-btn"]') as HTMLElement).click();
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-edit-override-btn"]') as HTMLElement
+    ).click();
     await el.updateComplete;
 
-    (el.shadowRoot!.querySelector('[data-testid="pricing-override-save-btn"]') as HTMLElement).click();
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-override-save-btn"]') as HTMLElement
+    ).click();
     await vi.waitFor(() => {
       const conflictAlert = el.shadowRoot!.querySelector(
         '[data-testid="pricing-override-conflict-alert"]'
@@ -419,7 +430,9 @@ describe('scion-page-admin-pricing', () => {
 
     const el = await mount();
     await vi.waitFor(() => {
-      expect(el.shadowRoot!.querySelector('[data-testid="pricing-lookup-model-input"]')).not.toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-lookup-model-input"]')
+      ).not.toBeNull();
     });
 
     const lookupInput = el.shadowRoot!.querySelector(
@@ -427,7 +440,9 @@ describe('scion-page-admin-pricing', () => {
     ) as HTMLInputElement;
     lookupInput.value = 'anthropic/claude-sonnet-4-6';
     lookupInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
-    (el.shadowRoot!.querySelector('[data-testid="pricing-lookup-submit-btn"]') as HTMLElement).click();
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-lookup-submit-btn"]') as HTMLElement
+    ).click();
 
     await vi.waitFor(() => {
       const result = el.shadowRoot!.querySelector('[data-testid="pricing-lookup-result"]');
@@ -440,7 +455,9 @@ describe('scion-page-admin-pricing', () => {
     ) as HTMLInputElement;
     quoteInput.value = 'claude-sonnet-4-6';
     quoteInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
-    (el.shadowRoot!.querySelector('[data-testid="pricing-quote-submit-btn"]') as HTMLElement).click();
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-quote-submit-btn"]') as HTMLElement
+    ).click();
 
     await vi.waitFor(() => {
       expect(

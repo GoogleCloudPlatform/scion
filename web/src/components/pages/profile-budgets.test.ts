@@ -201,7 +201,9 @@ describe('scion-page-profile-budgets', () => {
 
     await vi.waitFor(() => {
       expect(
-        element?.shadowRoot?.querySelector('[data-testid="profile-usage-est-cost"]')?.textContent?.trim()
+        element?.shadowRoot
+          ?.querySelector('[data-testid="profile-usage-est-cost"]')
+          ?.textContent?.trim()
       ).toBe('$1.85');
     });
   });

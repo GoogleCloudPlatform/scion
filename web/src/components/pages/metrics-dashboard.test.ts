@@ -1190,12 +1190,16 @@ describe('scion-page-metrics — HubRollupSource tokenomics UI & CM fallback', (
     document.body.appendChild(element);
     await vi.waitFor(() => {
       expect(
-        element?.shadowRoot?.querySelector('[data-testid="metrics-summary-est-cost"]')?.textContent?.trim()
+        element?.shadowRoot
+          ?.querySelector('[data-testid="metrics-summary-est-cost"]')
+          ?.textContent?.trim()
       ).toBe('$42.68');
     });
 
     setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
     await settle(element);
-    expect(element.shadowRoot?.querySelector('[data-testid="metrics-summary-est-cost-card"]')).toBeNull();
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="metrics-summary-est-cost-card"]')
+    ).toBeNull();
   });
 });

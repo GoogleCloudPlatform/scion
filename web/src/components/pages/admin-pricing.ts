@@ -765,13 +765,10 @@ export class ScionPageAdminPricing extends LitElement {
       if (etag) {
         headers['If-Match'] = etag;
       }
-      const res = await apiFetch(
-        `/api/v1/admin/pricing/overrides/${encodeURIComponent(ov.id)}`,
-        {
-          method: 'DELETE',
-          headers,
-        }
-      );
+      const res = await apiFetch(`/api/v1/admin/pricing/overrides/${encodeURIComponent(ov.id)}`, {
+        method: 'DELETE',
+        headers,
+      });
       if (res.status === 412) {
         this.deleteOverrideConflict = true;
         this.deleteOverrideError =
@@ -914,13 +911,10 @@ export class ScionPageAdminPricing extends LitElement {
       if (etag) {
         headers['If-Match'] = etag;
       }
-      const res = await apiFetch(
-        `/api/v1/admin/pricing/aliases/${encodeURIComponent(al.id)}`,
-        {
-          method: 'DELETE',
-          headers,
-        }
-      );
+      const res = await apiFetch(`/api/v1/admin/pricing/aliases/${encodeURIComponent(al.id)}`, {
+        method: 'DELETE',
+        headers,
+      });
       if (res.status === 412) {
         this.deleteAliasConflict = true;
         this.deleteAliasError =
@@ -1001,9 +995,14 @@ export class ScionPageAdminPricing extends LitElement {
     const cacheWrite1hTokens = parseOptionalNonNegInt(this.quoteForm.cacheWrite1hTokens);
 
     if (
-      [calls, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens].some(
-        (v) => v !== undefined && Number.isNaN(v)
-      )
+      [
+        calls,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        cacheWrite1hTokens,
+      ].some((v) => v !== undefined && Number.isNaN(v))
     ) {
       this.quoteError = 'Token counts and calls must be non-negative integers.';
       return;
@@ -1079,7 +1078,9 @@ export class ScionPageAdminPricing extends LitElement {
         </div>
         <div class="kv-item">
           <span class="kv-label">Cache Read / 1M</span>
-          <span class="kv-value">${row.cache_read ? `$${row.cache_read}` : UNKNOWN_VALUE_DISPLAY}</span>
+          <span class="kv-value"
+            >${row.cache_read ? `$${row.cache_read}` : UNKNOWN_VALUE_DISPLAY}</span
+          >
         </div>
         <div class="kv-item">
           <span class="kv-label">Cache Write 5m / 1M</span>
@@ -1109,8 +1110,7 @@ export class ScionPageAdminPricing extends LitElement {
     return html`
       <div class="panel-toolbar">
         <span class="panel-count" data-testid="pricing-overrides-count">
-          ${formatNumber(this.overrides.length)}
-          override${this.overrides.length === 1 ? '' : 's'}
+          ${formatNumber(this.overrides.length)} override${this.overrides.length === 1 ? '' : 's'}
         </span>
         <sl-button
           variant="primary"
@@ -1159,7 +1159,11 @@ export class ScionPageAdminPricing extends LitElement {
                               </div>`
                             : nothing}
                         </td>
-                        <td title="${ov.effective_from}${ov.effective_to ? ` – ${ov.effective_to}` : ' – open-ended'}">
+                        <td
+                          title="${ov.effective_from}${ov.effective_to
+                            ? ` – ${ov.effective_to}`
+                            : ' – open-ended'}"
+                        >
                           <div class="mono">${ov.effective_from.slice(0, 10)}</div>
                           <div class="muted">
                             ${ov.effective_to ? `→ ${ov.effective_to.slice(0, 10)}` : 'Open-ended'}
@@ -1168,11 +1172,16 @@ export class ScionPageAdminPricing extends LitElement {
                         <td>
                           <div class="rate-summary">
                             <span>In: $${ov.input_per_1m} · Out: $${ov.output_per_1m}</span>
-                            ${ov.cache_read_per_1m || ov.cache_write_5m_per_1m || ov.cache_write_1h_per_1m
+                            ${ov.cache_read_per_1m ||
+                            ov.cache_write_5m_per_1m ||
+                            ov.cache_write_1h_per_1m
                               ? html`<span class="muted">
-                                  R: ${ov.cache_read_per_1m ? `$${ov.cache_read_per_1m}` : '—'}
-                                  · W5m: ${ov.cache_write_5m_per_1m ? `$${ov.cache_write_5m_per_1m}` : '—'}
-                                  ${ov.cache_write_1h_per_1m ? `· W1h: $${ov.cache_write_1h_per_1m}` : ''}
+                                  R: ${ov.cache_read_per_1m ? `$${ov.cache_read_per_1m}` : '—'} ·
+                                  W5m:
+                                  ${ov.cache_write_5m_per_1m ? `$${ov.cache_write_5m_per_1m}` : '—'}
+                                  ${ov.cache_write_1h_per_1m
+                                    ? `· W1h: $${ov.cache_write_1h_per_1m}`
+                                    : ''}
                                 </span>`
                               : nothing}
                             ${ov.speed_multiplier
@@ -1183,7 +1192,8 @@ export class ScionPageAdminPricing extends LitElement {
                         <td>
                           <span>${ov.notes || UNKNOWN_VALUE_DISPLAY}</span>
                           <div class="muted">
-                            Updated ${formatRelative(ov.updated_at) || formatInstantWithZone(ov.updated_at)}
+                            Updated
+                            ${formatRelative(ov.updated_at) || formatInstantWithZone(ov.updated_at)}
                           </div>
                         </td>
                         <td>
@@ -1223,8 +1233,7 @@ export class ScionPageAdminPricing extends LitElement {
     return html`
       <div class="panel-toolbar">
         <span class="panel-count" data-testid="pricing-aliases-count">
-          ${formatNumber(this.aliases.length)}
-          alias${this.aliases.length === 1 ? '' : 'es'}
+          ${formatNumber(this.aliases.length)} alias${this.aliases.length === 1 ? '' : 'es'}
         </span>
         <sl-button
           variant="primary"
@@ -1397,7 +1406,6 @@ export class ScionPageAdminPricing extends LitElement {
                 </sl-alert>
               `
             : nothing}
-
           ${res
             ? html`
                 <div class="result-box" data-testid="pricing-lookup-result">
@@ -1572,7 +1580,6 @@ export class ScionPageAdminPricing extends LitElement {
                 </sl-alert>
               `
             : nothing}
-
           ${q
             ? html`
                 <div class="result-box" data-testid="pricing-quote-result">
@@ -2135,9 +2142,7 @@ export class ScionPageAdminPricing extends LitElement {
                 Delete alias <strong class="mono">${al.alias}</strong> &rarr;
                 <span class="mono">${al.model_key}</span>?
               </p>
-              <p class="muted" style="margin: 0;">
-                Applies to usage recorded after deleting.
-              </p>
+              <p class="muted" style="margin: 0;">Applies to usage recorded after deleting.</p>
             `
           : nothing}
 
@@ -2235,16 +2240,19 @@ export class ScionPageAdminPricing extends LitElement {
             </sl-alert>
           `
         : nothing}
-
       ${this.error
         ? html`
-            <sl-alert variant="danger" open style="margin-bottom: 1rem;" data-testid="pricing-load-error">
+            <sl-alert
+              variant="danger"
+              open
+              style="margin-bottom: 1rem;"
+              data-testid="pricing-load-error"
+            >
               <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
               ${this.error}
             </sl-alert>
           `
         : nothing}
-
       ${this.loading && this.overrides.length === 0 && this.aliases.length === 0
         ? html`
             <div class="loading-state" data-testid="pricing-loading">
@@ -2277,11 +2285,8 @@ export class ScionPageAdminPricing extends LitElement {
               <sl-tab-panel name="preview">${this.renderPreviewTab()}</sl-tab-panel>
             </sl-tab-group>
           `}
-
-      ${this.renderOverrideDialog()}
-      ${this.renderDeleteOverrideDialog()}
-      ${this.renderAliasDialog()}
-      ${this.renderDeleteAliasDialog()}
+      ${this.renderOverrideDialog()} ${this.renderDeleteOverrideDialog()}
+      ${this.renderAliasDialog()} ${this.renderDeleteAliasDialog()}
     `;
   }
 }

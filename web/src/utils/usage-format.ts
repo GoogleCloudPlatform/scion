@@ -362,9 +362,13 @@ export function formatUsageCostDisplay(
 
   const reasons: string[] = [];
   if (unpricedTokens > 0) {
-    reasons.push(`${formatNumber(unpricedTokens)} unpriced token${unpricedTokens === 1 ? '' : 's'}`);
+    reasons.push(
+      `${formatNumber(unpricedTokens)} unpriced token${unpricedTokens === 1 ? '' : 's'}`
+    );
   } else if (unpricedEvents > 0) {
-    reasons.push(`${formatNumber(unpricedEvents)} unpriced event${unpricedEvents === 1 ? '' : 's'}`);
+    reasons.push(
+      `${formatNumber(unpricedEvents)} unpriced event${unpricedEvents === 1 ? '' : 's'}`
+    );
   } else {
     reasons.push('unmetered events');
   }
