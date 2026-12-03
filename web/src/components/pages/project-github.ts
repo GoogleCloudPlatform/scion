@@ -663,17 +663,20 @@ export class ScionPageProjectGithub extends LitElement {
           : nothing}
         ${effectiveReadiness
           ? (() => {
-              const hasAutomationTab = this.getTabs().some((t) => t.id === 'automation');
+              const showAutomationLink =
+                connected &&
+                this.activeTab !== 'automation' &&
+                this.getTabs().some((t) => t.id === 'automation');
               return html`
                 <div class="status-header-item" data-testid="github-header-readiness">
                   <scion-integration-readiness
                     compact
                     label="Triggers"
                     .readiness=${effectiveReadiness}
-                    linkHref=${hasAutomationTab
+                    linkHref=${showAutomationLink
                       ? `/projects/${encodeURIComponent(this.projectId)}/github?tab=automation`
                       : ''}
-                    linkLabel=${hasAutomationTab ? 'Automation →' : ''}
+                    linkLabel=${showAutomationLink ? 'Automation →' : ''}
                     @click=${(e: Event) => this.handleReadinessLinkClick(e)}
                   ></scion-integration-readiness>
                 </div>
