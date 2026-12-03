@@ -32,6 +32,17 @@ import (
 // leaving manual and retention expiries intact.
 const expirySourceOrphanPolicy = "orphan_policy"
 
+// expirySourceManual is the expiry_source value set when a caller sets an
+// explicit expiry via UpdateArtifact, SetExpiry, or publish-time expires_in.
+const expirySourceManual = "manual"
+
+func expirySourceFor(expiresAt *time.Time) any {
+	if expiresAt == nil {
+		return nil
+	}
+	return expirySourceManual
+}
+
 // TransferOwner implements Store.
 func (s *sqlStore) TransferOwner(ctx context.Context, artifactID string, opts TransferOptions, actor *Actor, now time.Time) (*Artifact, TransferResult, error) {
 	if !actor.valid() {

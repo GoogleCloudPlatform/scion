@@ -425,9 +425,9 @@ type sweepOnCreateStore struct {
 	sweep func()
 }
 
-func (s *sweepOnCreateStore) CreatePublished(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant) error {
+func (s *sweepOnCreateStore) CreatePublished(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant, expiry ...*PublishExpiry) error {
 	s.sweep()
-	return s.Store.CreatePublished(ctx, a, v, files, grants)
+	return s.Store.CreatePublished(ctx, a, v, files, grants, expiry...)
 }
 
 // TestBlobSweepRechecksUnderLock: a touch that lands after a blob was

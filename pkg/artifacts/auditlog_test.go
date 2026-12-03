@@ -634,13 +634,15 @@ type failingStore struct{ Store }
 
 var errStoreDown = errors.New("store down")
 
-func (failingStore) CreatePublished(context.Context, *Artifact, *Version, []File, []Grant) error {
+func (failingStore) CreatePublished(context.Context, *Artifact, *Version, []File, []Grant, ...*PublishExpiry) error {
 	return errStoreDown
 }
-func (failingStore) CreatePending(context.Context, *Artifact, *Version, []File, []Grant) error {
+func (failingStore) CreatePending(context.Context, *Artifact, *Version, []File, []Grant, ...*PublishExpiry) error {
 	return errStoreDown
 }
-func (failingStore) CreateVersion(context.Context, *Version, []File, int) error { return errStoreDown }
+func (failingStore) CreateVersion(context.Context, *Version, []File, int, ...*PublishExpiry) error {
+	return errStoreDown
+}
 func (failingStore) FinalizeVersion(context.Context, string, int, time.Time, []File, int) (*Artifact, error) {
 	return nil, errStoreDown
 }
