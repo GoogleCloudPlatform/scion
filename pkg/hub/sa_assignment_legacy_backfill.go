@@ -246,7 +246,7 @@ func legacyBackfillSourceLive(ctx context.Context, s store.Store, kind, id strin
 		if err != nil {
 			return "", fmt.Errorf("source user lookup: %w", err)
 		}
-		if user.Status != store.UserStatusActive {
+		if !userAccountActive(user) {
 			return saBackfillSkipDelegatorInactive, nil
 		}
 		return "", nil

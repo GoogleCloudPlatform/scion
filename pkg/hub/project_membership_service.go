@@ -1732,7 +1732,7 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 		}
 		return nil, &MembershipDecision{Allowed: false, DenialCode: "internal_error", Reason: "ownership transfer failed: look up target user: " + err.Error(), HTTPStatus: 500}
 	}
-	if newOwner.Status != "active" {
+	if !userAccountActive(newOwner) {
 		return nil, &MembershipDecision{Allowed: false, DenialCode: ErrCodePrincipalIneligible, Reason: "target user is not active", HTTPStatus: 400}
 	}
 	// An admin-kind test identity holds only its issuance binding: it is
@@ -1803,7 +1803,7 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 			}
 			return fmt.Errorf("re-check new owner under lock: %w", nuErr)
 		}
-		if txNewOwner.Status != store.UserStatusActive {
+		if !userAccountActive(txNewOwner) {
 			return asGovernanceDenial(MembershipDecision{Allowed: false, DenialCode: ErrCodePrincipalIneligible, Reason: "target user is not active", HTTPStatus: 400})
 		}
 

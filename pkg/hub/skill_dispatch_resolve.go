@@ -270,7 +270,7 @@ func (s *Server) creatorIdentityForAgent(ctx context.Context, agent *store.Agent
 		return nil
 	}
 	user, err := s.store.GetUser(ctx, agent.CreatedBy)
-	if err != nil || user == nil || user.Status != store.UserStatusActive {
+	if err != nil || !userAccountActive(user) {
 		return nil
 	}
 	return NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "dispatch")
