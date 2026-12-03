@@ -1747,17 +1747,6 @@ export class ScionPageChat extends LitElement {
         display: none;
       }
 
-      /* Fit the promote dialog to the frame, which the open keyboard
-         shrinks below the layout viewport the dialog is positioned in. */
-      .promote-dialog::part(base) {
-        bottom: auto;
-        height: var(--scion-app-height, 100dvh);
-      }
-
-      .promote-dialog::part(panel) {
-        max-height: calc(100% - 1rem);
-      }
-
       .empty-state .subtitle.desktop-only {
         display: none;
       }

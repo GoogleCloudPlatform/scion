@@ -36,6 +36,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch } from '../../client/api.js';
 import '../shared/step-list-editor.js';
@@ -596,6 +597,7 @@ export function mapPolicyErrorToUi(
 
 @customElement('scion-message-policy-form')
 export class ScionMessagePolicyForm extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: String })
   projectId = '';
 
@@ -662,6 +664,8 @@ export class ScionMessagePolicyForm extends LitElement {
   private discoveryLoadKey = '';
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

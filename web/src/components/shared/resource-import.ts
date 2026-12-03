@@ -35,6 +35,7 @@
 
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { detectScmProvider, scmProviderIcon } from '../../shared/scm.js';
@@ -73,6 +74,7 @@ interface ImportSummary {
 
 @customElement('scion-resource-import')
 export class ScionResourceImport extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Which resource type to import. */
   @property({ type: String })
   kind: ResourceImportKind = 'template';
@@ -109,6 +111,8 @@ export class ScionResourceImport extends LitElement {
   @state() private selectedNames: Set<string> = new Set();
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
       margin-bottom: 1rem;

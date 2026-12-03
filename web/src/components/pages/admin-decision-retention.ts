@@ -29,6 +29,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { apiFetch, apiErrorMessageFromBody } from '../../client/api.js';
 import {
   DECISION_RETENTION_FLAG,
@@ -506,6 +507,7 @@ function formFrom(s: DecisionRetentionSettings): DecisionRetentionForm {
 
 @customElement('scion-admin-decision-retention')
 export class ScionAdminDecisionRetention extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @state() private flagOn = isFeatureEnabled(DECISION_RETENTION_FLAG);
   @state() private loading = false;
   @state() private saving = false;
@@ -548,6 +550,8 @@ export class ScionAdminDecisionRetention extends LitElement {
   };
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

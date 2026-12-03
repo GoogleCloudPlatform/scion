@@ -146,6 +146,7 @@ export class DialogKeyboardController implements ReactiveController {
   private readonly host: DialogKeyboardHost;
   private readonly settleRecheckMs: number;
   private tracking = false;
+  private hasInlineVars = false;
   private attachedRoot: ShadowRoot | null = null;
   private settleTimer: number | null = null;
 
@@ -195,9 +196,11 @@ export class DialogKeyboardController implements ReactiveController {
     if (!vv) return;
     if (Number.isFinite(vv.height) && vv.height > 0) {
       this.host.style.setProperty('--scion-dialog-vv-height', `${vv.height}px`);
+      this.hasInlineVars = true;
     }
     if (Number.isFinite(vv.offsetTop)) {
       this.host.style.setProperty('--scion-dialog-vv-top', `${vv.offsetTop}px`);
+      this.hasInlineVars = true;
     }
   }
 
@@ -332,12 +335,14 @@ export class DialogKeyboardController implements ReactiveController {
 
   private stopTracking(): void {
     this.clearSettleTimer();
+    if (!this.tracking && !this.hasInlineVars) return;
     const vv = window.visualViewport;
     if (vv && this.tracking) {
       vv.removeEventListener('resize', this.onVisualViewportChange);
       vv.removeEventListener('scroll', this.onVisualViewportChange);
     }
     this.tracking = false;
+    this.hasInlineVars = false;
     this.host.style.removeProperty(DIALOG_VV_HEIGHT_VAR);
     this.host.style.removeProperty(DIALOG_VV_TOP_VAR);
   }

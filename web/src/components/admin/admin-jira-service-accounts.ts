@@ -16,6 +16,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
@@ -96,6 +97,7 @@ export function formatJiraAsaErrorCode(
 
 @customElement('scion-admin-jira-service-accounts')
 export class ScionAdminJiraServiceAccounts extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: Object }) adminStatus: AdminStatus | null = null;
   @property({ type: Object }) pageData?: PageData;
   @property({ type: Object }) jiraConfig: JiraConfigData | null = null;
@@ -135,6 +137,8 @@ export class ScionAdminJiraServiceAccounts extends LitElement {
   private adminStatusUserId: string | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

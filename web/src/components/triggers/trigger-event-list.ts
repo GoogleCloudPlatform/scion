@@ -26,6 +26,7 @@ import { triggersEnabled } from '../../utils/feature-flags.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
+import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
 import './trigger-match-trace.js';
 import {
   fireStatusBadgeVariant,
@@ -51,6 +52,7 @@ import {
 
 @customElement('scion-trigger-event-list')
 export class ScionTriggerEventList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   readonly _zone = new DisplayZoneController(this);
 
   @property({ type: String })

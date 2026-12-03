@@ -30,6 +30,7 @@ import { paginateAll } from '../../client/paginate-all.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
+import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
 import type {
   ListWebhookEndpointsResponse,
   ProjectAgentOption,
@@ -41,6 +42,7 @@ import type {
 
 @customElement('scion-webhook-endpoint-list')
 export class ScionWebhookEndpointList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   readonly _zone = new DisplayZoneController(this);
 
   @property({ type: String })

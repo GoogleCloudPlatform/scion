@@ -27,6 +27,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
@@ -162,6 +163,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
 
 @customElement('scion-page-admin-branding')
 export class ScionPageAdminBranding extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @state() private loading = true;
   @state() private saving = false;
   @state() private resetting = false;
@@ -192,6 +194,8 @@ export class ScionPageAdminBranding extends LitElement {
   private successMessageTimer: ReturnType<typeof setTimeout> | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     ${settingsErrorStyles}
     ${envBadgeStyles}
     ${readOnlyFieldStyles}

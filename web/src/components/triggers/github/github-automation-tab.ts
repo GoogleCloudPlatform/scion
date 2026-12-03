@@ -39,6 +39,7 @@ import {
 import { DisplayZoneController } from '../../../utils/display-zone-controller.js';
 import { formatRelative } from '../../../utils/time.js';
 import { resourceStyles } from '../../shared/resource-styles.js';
+import { DialogKeyboardController } from '../../shared/dialog-keyboard.js';
 import {
   getTriggerActions,
   type ListTriggersResponse,
@@ -84,6 +85,7 @@ import {
 
 @customElement('scion-github-automation-tab')
 export class ScionGithubAutomationTab extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   readonly _zone = new DisplayZoneController(this);
 
   @property({ type: String })

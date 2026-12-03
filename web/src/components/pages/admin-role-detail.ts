@@ -32,6 +32,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { current } from '../../client/crumbs.js';
@@ -90,6 +91,7 @@ interface RoleBinding {
 
 @customElement('scion-page-admin-role-detail')
 export class ScionPageAdminRoleDetail extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Re-renders absolute times when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
 
@@ -135,6 +137,8 @@ export class ScionPageAdminRoleDetail extends LitElement {
   @state() private addBindingScopeId = '';
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

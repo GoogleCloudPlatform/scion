@@ -32,6 +32,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { apiFetch, apiErrorMessageFromBody } from '../../client/api.js';
 import {
   CHAT_RETENTION_FLAG,
@@ -379,6 +380,7 @@ function formFrom(s: ChatRetentionSettings): RetentionForm {
 
 @customElement('scion-admin-chat-retention')
 export class ScionAdminChatRetention extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @state() private flagOn = isFeatureEnabled(CHAT_RETENTION_FLAG);
   @state() private loading = false;
   @state() private saving = false;
@@ -407,6 +409,8 @@ export class ScionAdminChatRetention extends LitElement {
   };
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

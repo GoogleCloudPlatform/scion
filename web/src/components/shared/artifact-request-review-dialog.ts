@@ -25,6 +25,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import {
   countRunes,
@@ -118,6 +119,7 @@ const OUTCOME_BADGES: Record<
 
 @customElement('scion-artifact-request-review-dialog')
 export class ScionArtifactRequestReviewDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: Object }) artifact: Artifact | null = null;
   @property({ type: Boolean, reflect: true }) open = false;
   /** The signed-in user id, excluded from picker suggestions. */
@@ -140,6 +142,8 @@ export class ScionArtifactRequestReviewDialog extends LitElement {
   private grantsGen = 0;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     sl-dialog::part(panel) {
       width: min(560px, 95vw);
     }
