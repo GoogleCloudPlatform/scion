@@ -3601,6 +3601,35 @@ func (s *Server) createAgentInProject(
 		}
 	}
 
+	// Linked non-git projects on a local-backend hub dispatched to a remote
+	// broker without a linked local path require workspace bootstrap upload.
+	// If there is nothing to upload (no workspace files or no task), refuse
+	// before dispatching so no broker-side state is created (ptone/scion#6935).
+	if !req.ManagedAgent && !project.IsEmptyPerAgent() && s.workspaceOnRemoteBrokers(project) &&
+		runtimeBrokerID != "" && !s.isEmbeddedBroker(runtimeBrokerID) &&
+		(len(req.WorkspaceFiles) == 0 || req.Task == "") {
+		hasLocalPath := false
+		if provider, err := s.store.GetProjectProvider(ctx, projectID, runtimeBrokerID); err == nil && provider.LocalPath != "" {
+			hasLocalPath = true
+		}
+		if !hasLocalPath {
+			const msg = "This project is not a git repository and the selected broker has no local copy of it, " +
+				"so the workspace must be uploaded from your machine. " +
+				"Run `scion start <agent> \"<task>\"` from the project directory, " +
+				"link the project on that broker, or use a per-agent workspace mode."
+			s.agentLifecycleLog.Warn("Linked non-git project on remote broker without local path has nothing to upload; failing agent create",
+				"agent_id", agent.ID, "project_id", project.ID, "broker_id", runtimeBrokerID,
+				"has_task", req.Task != "", "workspace_files", len(req.WorkspaceFiles))
+			// The agent row and quotas exist, nothing has been dispatched
+			// (nil DeleteRuntime) and no credential has been minted (no
+			// revoke), as for the other pre-dispatch failures.
+			failCreate(createRollback{Stage: createStageWorkspaceStorage, Cause: errors.New("linked non-git project on remote broker without local path has nothing to upload")}, func() {
+				ValidationError(w, msg, nil)
+			})
+			return
+		}
+	}
+
 	// Hub-managed and shared-workspace projects: agents mount the project
 	// workspace the hub serves, which lives on the hub's workspace storage.
 	// A remote broker can reach it only through the same shared storage.

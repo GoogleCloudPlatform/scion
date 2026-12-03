@@ -416,7 +416,9 @@ func (s *Server) requireWorkspaceModeBrokerCapabilityForAgent(ctx context.Contex
 // (registered from an existing checkout) on a local-backend hub. Each remote
 // broker keeps that workspace in its own project directory, populated by the
 // CLI workspace bootstrap and `scion sync to`, so a remote broker without a
-// path for it is not refused, and the hub's Files tab answers 409 for it
+// local path is not refused by remoteBrokerWorkspaceRefusal (creates with
+// nothing to upload are refused earlier with a 400 validation error in
+// createAgent, ptone/scion#6935), and the hub's Files tab answers 409 for it
 // unless the co-located broker serves it. On a shared backend the project
 // resolves to its projects/<uuid>/workspace like any other.
 func (s *Server) workspaceOnRemoteBrokers(project *store.Project) bool {
