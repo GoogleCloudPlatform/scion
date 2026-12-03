@@ -1014,6 +1014,24 @@ func TestTriggersExperimentRegistered(t *testing.T) {
 	}
 }
 
+// TestTriggerFireReclaimExperimentRegistered pins hub.trigger_fire_reclaim (ptone/scion#10607):
+// server-layer only, alpha, default off, and names its requirement on hub.triggers.
+func TestTriggerFireReclaimExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup("hub.trigger_fire_reclaim")
+	if !ok {
+		t.Fatal("hub.trigger_fire_reclaim is not registered")
+	}
+	if e.Default {
+		t.Fatal("hub.trigger_fire_reclaim must default to off")
+	}
+	if len(e.Layers) != 1 || e.Layers[0] != LayerServer {
+		t.Fatalf("hub.trigger_fire_reclaim must be server-layer only, got %v", e.Layers)
+	}
+	if !strings.Contains(e.Description, "hub.triggers") {
+		t.Fatalf("description must name hub.triggers: %q", e.Description)
+	}
+}
+
 // TestMessagePoliciesExperimentRegistered pins hub.message_policies
 // (ptone/scion#8047): server+web layers and ships off by default.
 func TestMessagePoliciesExperimentRegistered(t *testing.T) {
