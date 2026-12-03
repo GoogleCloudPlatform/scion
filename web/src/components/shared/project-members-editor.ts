@@ -85,7 +85,8 @@ const MAX_MEMBER_PAGES = 50;
 
 export const EMPTY_SELECTION_MESSAGE = 'A member needs at least one role.';
 export const TIER_REASON = 'Only project owners can assign admin/owner';
-export const MEMBER_TIER_REASON = 'Only project admins or owners can assign members';
+export const MEMBER_TIER_REASON =
+  'Only project admins or owners can assign member and viewer roles';
 export const CUSTOM_TIER_CAPTION = 'Only project owners can change custom roles';
 export const OWNER_ONLY_REMOVE_REASON = 'Holds roles only an owner can remove';
 export const ROW_LOCKED_REASON = "Only project owners can change this member's roles.";
@@ -171,6 +172,35 @@ export function tierAllowed(tier: RoleTier, caps: MembershipCapabilities | null)
     case 'member':
       return caps.canManageMembers;
   }
+}
+
+function anyTierAllowed(caps: MembershipCapabilities | null): boolean {
+  if (!caps) return false;
+  return caps.canManageMembers || caps.canManageAdmins || caps.canManageOwners;
+}
+
+/** Whether the actor may add new project members (falls back to tier authority
+ *  when an older server omits canAddMembers). */
+export function canAddMembers(caps: MembershipCapabilities | null): boolean {
+  if (!caps) return false;
+  if (typeof caps.canAddMembers === 'boolean') return caps.canAddMembers;
+  return anyTierAllowed(caps);
+}
+
+/** Whether the actor may edit existing project members' built-in roles (falls
+ *  back to tier authority when an older server omits canEditMembers). */
+export function canEditMembers(caps: MembershipCapabilities | null): boolean {
+  if (!caps) return false;
+  if (typeof caps.canEditMembers === 'boolean') return caps.canEditMembers;
+  return anyTierAllowed(caps);
+}
+
+/** Whether the actor may remove existing project members (falls back to tier
+ *  authority when an older server omits canRemoveMembers). */
+export function canRemoveMembers(caps: MembershipCapabilities | null): boolean {
+  if (!caps) return false;
+  if (typeof caps.canRemoveMembers === 'boolean') return caps.canRemoveMembers;
+  return anyTierAllowed(caps);
 }
 
 export interface BuiltInOptionContext {
@@ -511,33 +541,37 @@ export function deriveDialogLock(input: DialogLockInput): DialogLock {
   }
   const tier = tierFromRoleIds(input.roleIds, input.assignable);
   return {
-    lockedReason: tierAllowed(tier, caps) ? null : ROW_LOCKED_REASON,
+    lockedReason: canEditMembers(caps) && tierAllowed(tier, caps) ? null : ROW_LOCKED_REASON,
     isLastOwner: isLastOwnerByTier(input.principalType, tier, groups),
   };
 }
 
-/** Row Edit: the actor must manage the tier of the row's built-in role.
- *  Custom bindings on the row are carried as Keep when the actor cannot
- *  change them. */
+/** Row Edit: the actor must have edit authority and manage the tier of the
+ *  row's built-in role. Custom bindings on the row are carried as Keep when
+ *  the actor cannot change them. */
 export function canEditRow(
   group: ProjectMemberGroup,
   caps: MembershipCapabilities | null
 ): boolean {
-  return tierAllowed(rowTier(group), caps);
+  return canEditMembers(caps) && tierAllowed(rowTier(group), caps);
 }
 
-/** Row Delete removes every binding, so the actor needs authority over all
- *  of them; the last direct owner can never be removed. */
+/** Row Delete removes every binding, so the actor needs remove authority over
+ *  all of them; the last direct owner can never be removed. */
 export function canRemoveRow(
   group: ProjectMemberGroup,
   caps: MembershipCapabilities | null,
   groups: readonly ProjectMemberGroup[]
 ): OptionState {
   if (isLastDirectOwner(group, groups)) return { disabled: true, reason: LAST_OWNER_REMOVE_REASON };
-  if (!tierAllowed(rowTier(group), caps)) {
+  if (!canRemoveMembers(caps) || !tierAllowed(rowTier(group), caps)) {
     return { disabled: true, reason: OWNER_ONLY_REMOVE_REASON };
   }
-  if (customBindings(group).length > 0 && !caps?.canManageCustomRoles) {
+  const canRemoveCustom =
+    typeof caps?.canRemoveCustomRoles === 'boolean'
+      ? caps.canRemoveCustomRoles
+      : !!caps?.canManageCustomRoles;
+  if (customBindings(group).length > 0 && !canRemoveCustom) {
     return { disabled: true, reason: OWNER_ONLY_REMOVE_REASON };
   }
   return { disabled: false, reason: '' };
@@ -1252,6 +1286,18 @@ export class ScionProjectMembersEditor extends LitElement {
             canTransfer: rawCaps.canTransfer ?? false,
             canManageCustomRoles: rawCaps.canManageCustomRoles ?? false,
             actions: rawCaps.actions ?? [],
+            ...(typeof rawCaps.canAddMembers === 'boolean'
+              ? { canAddMembers: rawCaps.canAddMembers }
+              : {}),
+            ...(typeof rawCaps.canEditMembers === 'boolean'
+              ? { canEditMembers: rawCaps.canEditMembers }
+              : {}),
+            ...(typeof rawCaps.canRemoveMembers === 'boolean'
+              ? { canRemoveMembers: rawCaps.canRemoveMembers }
+              : {}),
+            ...(typeof rawCaps.canRemoveCustomRoles === 'boolean'
+              ? { canRemoveCustomRoles: rawCaps.canRemoveCustomRoles }
+              : {}),
             ...(typeof rawCaps.canLeave === 'boolean'
               ? { canLeave: rawCaps.canLeave, leaveBlockedReason: rawCaps.leaveBlockedReason ?? '' }
               : {}),
@@ -1265,8 +1311,9 @@ export class ScionProjectMembersEditor extends LitElement {
     }
 
     // The role catalog is gated by project.manage, so it is fetched only
-    // once the capabilities say the editor is editable (no 403 for viewers).
-    if (!this.effectiveReadOnly) {
+    // when the actor can open Add or Edit dialogs (no 403 for viewers, and
+    // skipped for delete-only actors).
+    if (!this.effectiveReadOnly && (this.canAdd || this.canEdit)) {
       await this.loadAssignableRoles();
     } else {
       this.assignableRoles = [];
@@ -1306,17 +1353,29 @@ export class ScionProjectMembersEditor extends LitElement {
   // ---------------------------------------------------------------------------
 
   /** Effective read-only: true when the parent says read-only OR the server
-   *  advisory indicates the current user cannot manage any membership tier.
-   *  canManageCustomRoles alone (a hub-override actor) does not make the
+   *  advisory indicates the current user cannot perform any membership
+   *  operation on any tier. canManageCustomRoles alone does not make the
    *  editor editable. */
   private get effectiveReadOnly(): boolean {
     if (this.readOnly) return true;
-    if (!this.capabilities) return true; // fail-closed when capabilities absent
+    if (!this.capabilities || !anyTierAllowed(this.capabilities)) return true;
     return !(
-      this.capabilities.canManageMembers ||
-      this.capabilities.canManageAdmins ||
-      this.capabilities.canManageOwners
+      canAddMembers(this.capabilities) ||
+      canEditMembers(this.capabilities) ||
+      canRemoveMembers(this.capabilities)
     );
+  }
+
+  private get canAdd(): boolean {
+    return !this.effectiveReadOnly && canAddMembers(this.capabilities);
+  }
+
+  private get canEdit(): boolean {
+    return !this.effectiveReadOnly && canEditMembers(this.capabilities);
+  }
+
+  private get canRemove(): boolean {
+    return !this.effectiveReadOnly && canRemoveMembers(this.capabilities);
   }
 
   private get selectedRoleIds(): string[] {
@@ -1694,7 +1753,7 @@ export class ScionProjectMembersEditor extends LitElement {
    * dropped. A locked dialog goes back to the principal's current roles.
    */
   private rederiveAfterAuthorityChange(): void {
-    if (this.effectiveReadOnly) {
+    if (this.effectiveReadOnly || (this.dialogMode === 'add' && !this.canAdd)) {
       this.dialogOpen = false;
       this.actionFeedback = { message: AUTHORITY_REDUCED_MESSAGE, variant: 'danger' };
       return;
@@ -1841,9 +1900,9 @@ export class ScionProjectMembersEditor extends LitElement {
     return leaveVisibility(this.capabilities);
   }
 
-  /** Whether the actions column is shown: editable, or a self row with Leave. */
+  /** Whether the actions column is shown: row edit/remove available, or a self row with Leave. */
   private get showActions(): boolean {
-    if (!this.effectiveReadOnly) return true;
+    if (this.canEdit || this.canRemove) return true;
     return this.selfLeave.kind !== 'hidden' && this.groups.some((g) => this.isSelfRow(g));
   }
 
@@ -1972,7 +2031,7 @@ export class ScionProjectMembersEditor extends LitElement {
                   </sl-button>
                 `
               : nothing}
-            ${!this.effectiveReadOnly
+            ${this.canAdd
               ? html`
                   <sl-button variant="primary" size="small" @click=${() => this.openAddDialog()}>
                     <sl-icon slot="prefix" name="person-plus"></sl-icon>
@@ -2015,7 +2074,7 @@ export class ScionProjectMembersEditor extends LitElement {
                     </sl-button>
                   `
                 : nothing}
-              ${!this.effectiveReadOnly
+              ${this.canAdd
                 ? html`
                     <sl-button size="small" variant="default" @click=${() => this.openAddDialog()}>
                       <sl-icon slot="prefix" name="person-plus"></sl-icon>
@@ -2076,7 +2135,7 @@ export class ScionProjectMembersEditor extends LitElement {
           <sl-icon name="people"></sl-icon>
           <h3>No Members</h3>
           <p>Add members to grant access to this project.</p>
-          ${!this.effectiveReadOnly
+          ${this.canAdd
             ? html`
                 <sl-button variant="primary" size="small" @click=${() => this.openAddDialog()}>
                   <sl-icon slot="prefix" name="person-plus"></sl-icon>
@@ -2131,6 +2190,8 @@ export class ScionProjectMembersEditor extends LitElement {
     const inherited = group.bindings.find(isNonDirectSource);
     const lastOwner = isLastDirectOwner(group, this.groups);
     const editable = canEditRow(group, this.capabilities);
+    const removable =
+      canRemoveMembers(this.capabilities) && tierAllowed(rowTier(group), this.capabilities);
     const remove = canRemoveRow(group, this.capabilities, this.groups);
     // The shield-lock icon already explains the last-owner case.
     const removeTip = lastOwner ? '' : remove.reason;
@@ -2186,7 +2247,7 @@ export class ScionProjectMembersEditor extends LitElement {
                     `
                   : nothing}
                 ${selfLeave ? this.renderSelfLeave() : nothing}
-                ${editable && !this.effectiveReadOnly && !selfLeave
+                ${removable && !this.effectiveReadOnly && !selfLeave
                   ? html`
                       <sl-tooltip content=${removeTip} ?disabled=${!removeTip}>
                         <sl-icon-button
@@ -2198,7 +2259,7 @@ export class ScionProjectMembersEditor extends LitElement {
                       </sl-tooltip>
                     `
                   : nothing}
-                ${lastOwner && !this.effectiveReadOnly && !selfLeave
+                ${lastOwner && this.canRemove && !selfLeave
                   ? html`<sl-tooltip content=${LAST_OWNER_REMOVE_REASON}>
                       <sl-icon
                         name="shield-lock"

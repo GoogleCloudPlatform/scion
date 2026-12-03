@@ -1978,6 +1978,8 @@ describe('Add dialog per-role reasons', () => {
   });
 
   it('builtInTierReason uses member-tier copy for member and viewer roles', () => {
+    expect(MEMBER_TIER_REASON).toContain('member');
+    expect(MEMBER_TIER_REASON).toContain('viewer');
     expect(builtInTierReason(R_MEMBER, 'add')).toBe(MEMBER_TIER_REASON);
     expect(builtInTierReason(R_MEMBER, 'edit')).toBe(MEMBER_TIER_REASON);
     expect(
@@ -2052,6 +2054,53 @@ describe('Add dialog per-role reasons', () => {
     expect(radio(el, 'r-member').textContent).not.toContain(TIER_REASON);
     expect(radio(el, 'r-owner').hasAttribute('disabled')).toBe(true);
     expect(radio(el, 'r-owner').textContent).toContain(TIER_REASON);
+  });
+
+  it('per-operation capabilities gate Add, Edit, and Remove independently', async () => {
+    const createOnlyCaps: MembershipCapabilities = {
+      canManageMembers: true,
+      canManageAdmins: true,
+      canManageOwners: true,
+      canAddMembers: true,
+      canEditMembers: false,
+      canRemoveMembers: false,
+      canManageCustomRoles: true,
+      canRemoveCustomRoles: false,
+      canTransfer: false,
+      actions: ['manage_members', 'manage_admins', 'manage_owners'],
+    };
+
+    expect(canEditRow(DAVE, createOnlyCaps)).toBe(false);
+    expect(canRemoveRow(DAVE, createOnlyCaps, ALL_GROUPS).disabled).toBe(true);
+
+    const createEl = await mountEditor(ALL_GROUPS, createOnlyCaps, OWNER_CATALOG);
+    expect(createEl.shadowRoot?.textContent).toContain('Add Member');
+    expect(createEl.shadowRoot?.querySelector('sl-icon-button[name="pencil"]')).toBeNull();
+    expect(createEl.shadowRoot?.querySelector('sl-icon-button[name="trash"]')).toBeNull();
+
+    const deleteOnlyCaps: MembershipCapabilities = {
+      canManageMembers: true,
+      canManageAdmins: true,
+      canManageOwners: true,
+      canAddMembers: false,
+      canEditMembers: false,
+      canRemoveMembers: true,
+      canManageCustomRoles: false,
+      canRemoveCustomRoles: true,
+      canTransfer: false,
+      actions: ['manage_members', 'manage_admins', 'manage_owners'],
+    };
+
+    expect(canEditRow(DAVE, deleteOnlyCaps)).toBe(false);
+    // Delete-only hub override can remove members even when they hold custom roles.
+    expect(canRemoveRow(CAROL, deleteOnlyCaps, ALL_GROUPS).disabled).toBe(false);
+    // Last direct owner remains protected.
+    expect(canRemoveRow(ALICE, deleteOnlyCaps, ALL_GROUPS).disabled).toBe(true);
+
+    const delEl = await mountEditor(ALL_GROUPS, deleteOnlyCaps, OWNER_CATALOG);
+    expect(delEl.shadowRoot?.textContent).not.toContain('Add Member');
+    expect(delEl.shadowRoot?.querySelector('sl-icon-button[name="pencil"]')).toBeNull();
+    expect(delEl.shadowRoot?.querySelector('sl-icon-button[name="trash"]')).not.toBeNull();
   });
 
   it('admin Add dialog shows readable tier text for the hub governance refusal', async () => {
