@@ -275,12 +275,22 @@ func (s *Server) linkMoveTargetProvider(ctx context.Context, mv *reincarnationMo
 // only once that assignment is restored, the broker reservation moved back.
 // The caller runs it only after winning the record's CAS to failed, then
 // writes the failed agent with the previous applied config.
-func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agentID, reincarnationID string, mv *reincarnationMove, src *store.Agent, targetUntouched bool) {
+// rollbackMove returns true when the reincarnation ownership fence was lost
+// (e.g. a newer reincarnation claimed the agent while target cleanup ran) and
+// the caller must abort without writing the failed agent row or touching
+// reservations.
+func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agentID, reincarnationID string, mv *reincarnationMove, src *store.Agent, targetUntouched bool) bool {
+	fence := reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateFailed)
 	cur, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
 		s.agentLifecycleLog.Error("move rollback: failed to load agent; it may be left assigned to the target broker",
 			"agent_id", agentID, "target_broker_id", mv.TargetBrokerID, "error", err)
-		return
+		return false
+	}
+	if err := fence.check(ctx, s.store, cur); errors.Is(err, errReincarnationFenceLost) {
+		s.agentLifecycleLog.Warn("move rollback: lost ownership fence before target cleanup; aborting rollback",
+			"agent_id", agentID, "reincarnation_id", reincarnationID, "target_broker_id", mv.TargetBrokerID)
+		return true
 	}
 	if targetUntouched {
 		s.agentLifecycleLog.Info("move rollback: the target broker created nothing for the agent; nothing to remove there",
@@ -299,10 +309,16 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 		reincarnationState: cur.ReincarnationState,
 		runtimeBrokerID:    &srcID,
 		runtime:            &srcRuntime,
+		fence:              fence,
 	}, reincarnationStepMaxAttempts+3); err != nil {
+		if errors.Is(err, errReincarnationFenceLost) {
+			s.agentLifecycleLog.Warn("move rollback: lost ownership fence after target cleanup; aborting rollback without modifying agent",
+				"agent_id", agentID, "reincarnation_id", reincarnationID, "source_broker_id", mv.SourceBrokerID)
+			return true
+		}
 		s.agentLifecycleLog.Error("move rollback: failed to restore the agent to the source broker; the reservation stays on the target",
 			"agent_id", agentID, "source_broker_id", mv.SourceBrokerID, "error", err)
-		return
+		return false
 	}
 	// The target's start may have recorded its own run; revert to the
 	// source's (unless a newer run was recorded since), so later deletes and
@@ -326,6 +342,7 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 	// source that filled while the move ran ends one over its cap after
 	// this rollback, as after the restart backstop's re-assert.
 	s.ensureBrokerReservationOn(ctx, cur, mv.SourceBrokerID)
+	return false
 }
 
 // ensureBrokerReservationOn moves agent a's max_agents_per_broker

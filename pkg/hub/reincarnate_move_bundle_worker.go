@@ -91,8 +91,14 @@ func (s *Server) touchReincarnation(ctx context.Context, agentID, rid, expectSta
 		reincarnationState: expectState,
 		now:                touchNow,
 		message:            message,
+		fence:              reincarnationRecordFence(rid, expectState),
 	}
 	if _, err := s.updateReincarnationStep(ctx, agentID, upd, reincarnationStepMaxAttempts); err != nil {
+		if errors.Is(err, errReincarnationFenceLost) {
+			s.agentLifecycleLog.Warn("move bundle: lost ownership fence on touch, treating as CAS lost",
+				"agent_id", agentID, "reincarnation_id", rid, "state", expectState)
+			return false, nil
+		}
 		s.agentLifecycleLog.Warn("move bundle: failed to bump agent reincarnation_updated_at on touch",
 			"agent_id", agentID, "reincarnation_id", rid, "state", expectState, "error", err)
 	}

@@ -2218,19 +2218,20 @@ func TestReincarnateAgent_AC8_OrphanCannotWedgeAfterConflict(t *testing.T) {
 // write.
 type conflictOnFailedWriteStore struct {
 	store.Store
-	mu   sync.Mutex
-	done bool
+	done *atomic.Bool
 }
 
 func (f *conflictOnFailedWriteStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
-	f.mu.Lock()
-	if !f.done && a.ReincarnationState == store.ReincarnationStateFailed {
-		f.done = true
-		f.mu.Unlock()
+	if f.done != nil && a.ReincarnationState == store.ReincarnationStateFailed && f.done.CompareAndSwap(false, true) {
 		return store.ErrVersionConflict
 	}
-	f.mu.Unlock()
 	return f.Store.UpdateAgent(ctx, a)
+}
+
+func (f *conflictOnFailedWriteStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return f.Store.WithTx(ctx, func(tx store.Store) error {
+		return fn(&conflictOnFailedWriteStore{Store: tx, done: f.done})
+	})
 }
 
 // TestReincarnateAgent_FailReincarnationConflictDoesNotWedgeAgent is the
@@ -2252,7 +2253,7 @@ func TestReincarnateAgent_FailReincarnationConflictDoesNotWedgeAgent(t *testing.
 	// reads srv.store and can outlive waitForReincarnationSettled, so a
 	// restore write would race it (ptone/scion#3184).
 	installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) *conflictOnFailedWriteStore {
-		return &conflictOnFailedWriteStore{Store: inner}
+		return &conflictOnFailedWriteStore{Store: inner, done: &atomic.Bool{}}
 	})
 	rec := httptest.NewRecorder()
 	srv.handleReincarnateAgent(rec, reincarnateRequest(t, agent.ID, self, ReincarnateAgentRequest{Handoff: "h"}), agent.ID)
@@ -3468,6 +3469,12 @@ func (f *failStartingWriteStore) UpdateAgent(ctx context.Context, a *store.Agent
 		return fmt.Errorf("injected starting-step write failure")
 	}
 	return f.Store.UpdateAgent(ctx, a)
+}
+
+func (f *failStartingWriteStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return f.Store.WithTx(ctx, func(tx store.Store) error {
+		return fn(&failStartingWriteStore{Store: tx})
+	})
 }
 
 // TestReincarnateAgent_StartingWriteFailure_RerendersPreviousConfig covers

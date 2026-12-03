@@ -594,6 +594,17 @@ func (m *moveFaultStore) UpdateAgent(ctx context.Context, a *store.Agent) error 
 	return m.Store.UpdateAgent(ctx, a)
 }
 
+func (m *moveFaultStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return m.Store.WithTx(ctx, func(tx store.Store) error {
+		return fn(&moveFaultStore{
+			Store:          tx,
+			failUpdate:     m.failUpdate,
+			failAdvance:    m.failAdvance,
+			addProviderErr: m.addProviderErr,
+		})
+	})
+}
+
 func (m *moveFaultStore) TryAdvanceAgentReincarnation(ctx context.Context, rec *store.AgentReincarnation, expect string, olderThan time.Time) (bool, error) {
 	if m.failAdvance != nil {
 		if ok, err, handled := m.failAdvance(rec, expect); handled {

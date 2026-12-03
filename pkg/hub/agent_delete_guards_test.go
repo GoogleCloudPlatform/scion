@@ -780,16 +780,24 @@ func (d *reincarnateClaimDispatcher) DispatchAgentStart(ctx context.Context, age
 type completionFailStore struct {
 	store.Store
 	fromGeneration int
-	once           sync.Once
+	once           *sync.Once
 	failed         chan struct{}
 }
 
 func (c *completionFailStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
 	if a.ReincarnationState == store.ReincarnationStateNone && a.Generation > c.fromGeneration {
-		c.once.Do(func() { close(c.failed) })
+		if c.once != nil {
+			c.once.Do(func() { close(c.failed) })
+		}
 		return errors.New("completion write failed")
 	}
 	return c.Store.UpdateAgent(ctx, a)
+}
+
+func (c *completionFailStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return c.Store.WithTx(ctx, func(tx store.Store) error {
+		return fn(&completionFailStore{Store: tx, fromGeneration: c.fromGeneration, once: c.once, failed: c.failed})
+	})
 }
 
 // recordOutcomeStore intercepts the reincarnate worker's record CAS to
@@ -895,7 +903,7 @@ func TestDeleteGate_ReincarnateCompletionClearsFailedMarker(t *testing.T) {
 		srv, s, project, broker := setupReincarnateTestServer(t, newReincarnateTestDispatcher())
 		agent := newReincarnateTestAgent(t, s, project, broker, nil)
 		seedAgentDeletion(t, s, agent.ID, failedSeed)
-		fs := &completionFailStore{Store: s, fromGeneration: agent.Generation, failed: make(chan struct{})}
+		fs := &completionFailStore{Store: s, fromGeneration: agent.Generation, once: &sync.Once{}, failed: make(chan struct{})}
 		srv.store = fs
 		// The worker logs "reincarnation completed" as its last act, after
 		// the clear and the (failed) completion write.
