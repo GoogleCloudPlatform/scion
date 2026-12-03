@@ -128,8 +128,11 @@ setBasePath('/shoelace');
 await import('@shoelace-style/shoelace/dist/components/icon/icon.js');
 const { registerIconLibrary, unregisterIconLibrary } =
   await import('@shoelace-style/shoelace/dist/components/icon/library.js');
-const { installTrustedShoelaceIcons, clearTrustedShoelaceIconCacheForTest } =
-  await import('./shoelace-trusted-icons.js');
+const {
+  installTrustedShoelaceIcons,
+  clearTrustedShoelaceIconCacheForTest,
+  sanitizeSvgElementForTest,
+} = await import('./shoelace-trusted-icons.js');
 installTrustedShoelaceIcons();
 
 const SAMPLE_SVG =
@@ -211,13 +214,31 @@ describe('Shoelace <sl-icon> Trusted Types boundary', () => {
   });
 
   it('strips active elements and dangerous attributes from parsed SVGs', async () => {
+    // Note: happy-dom's DOMParser drops `<script>` inside `<svg>` (along with
+    // every sibling after it) and does not keep `<style>` inside `<svg>`, so
+    // `<script>` and `<style>` are tested directly via `sanitizeSvgElementForTest`
+    // below rather than mixed into this fixture.
     const maliciousSvg =
       '<svg viewBox="0 0 16 16" onload="window.__pwned=1" style="color:red">' +
       '<path d="M1 1" onclick="window.__pwned=1" xlink:href="javascript:alert(1)"></path>' +
-      '<script>window.__pwned=1</script>' +
       '<foreignObject><img src="x" onerror="window.__pwned=1"></foreignObject>' +
       '<a href="javascript:alert(1)"><circle cx="8" cy="8" r="4"></circle></a>' +
+      '<use href="#external"></use>' +
+      '<animate attributeName="x" from="0" to="1"></animate>' +
+      '<set attributeName="x" to="1"></set>' +
       '</svg>';
+
+    // Precondition: prove the test parser actually retains the disallowed
+    // elements before sanitization so this test cannot silently go vacuous.
+    const rawDoc = new DOMParser().parseFromString(maliciousSvg, 'text/html');
+    const preSvg = rawDoc.body.firstElementChild;
+    expect(preSvg?.tagName.toLowerCase()).toBe('svg');
+    for (const selector of ['foreignObject', 'img', 'a', 'use', 'animate', 'set']) {
+      expect(preSvg?.querySelector(selector), `precondition: ${selector}`).not.toBeNull();
+    }
+    // Clear the sink call recorded by the precondition DOMParser probe above.
+    sinkState.calls.length = 0;
+
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve(new Response(maliciousSvg, { status: 200 })))
@@ -239,13 +260,43 @@ describe('Shoelace <sl-icon> Trusted Types boundary', () => {
     expect(svg).not.toBeNull();
     expect(svg?.hasAttribute('onload')).toBe(false);
     expect(svg?.hasAttribute('style')).toBe(false);
-    expect(svg?.querySelector('script, foreignObject, a, img')).toBeNull();
+    expect(svg?.querySelector('foreignObject, img, a, use, animate, set')).toBeNull();
     const path = svg?.querySelector('path');
     expect(path).not.toBeNull();
     expect(path?.hasAttribute('onclick')).toBe(false);
     expect(path?.hasAttribute('xlink:href')).toBe(false);
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
     expect(flagged()).toEqual([]);
+  });
+
+  it('removes non-allowlisted elements including script when sanitizing a DOM tree directly', () => {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', 'M1 1');
+    const script = document.createElementNS(svgNS, 'script');
+    script.textContent = 'window.__pwned = 1';
+    const foreignObject = document.createElementNS(svgNS, 'foreignObject');
+    const img = document.createElement('img');
+    img.setAttribute('src', 'x');
+    img.setAttribute('onerror', 'window.__pwned = 1');
+    foreignObject.appendChild(img);
+    const anchor = document.createElementNS(svgNS, 'a');
+    anchor.setAttribute('href', 'javascript:alert(1)');
+    const use = document.createElementNS(svgNS, 'use');
+    use.setAttribute('href', '#external');
+    const style = document.createElementNS(svgNS, 'style');
+    style.textContent = 'path { fill: red; }';
+    svg.append(path, script, foreignObject, anchor, use, style);
+
+    for (const selector of ['script', 'foreignObject', 'img', 'a', 'use', 'style']) {
+      expect(svg.querySelector(selector), `precondition: ${selector}`).not.toBeNull();
+    }
+
+    sanitizeSvgElementForTest(svg);
+
+    expect(svg.querySelector('script, foreignObject, img, a, use, style')).toBeNull();
+    expect(svg.querySelector('path')?.getAttribute('d')).toBe('M1 1');
   });
 
   it('caches parsed SVGs across icons and runs custom library mutators', async () => {

@@ -70,6 +70,8 @@ interface SlIconInternals {
   setIcon(): Promise<void>;
 }
 
+// If pkg/hub/web_csp.go adds a `trusted-types` allowlist directive, it must
+// include this policy name or createPolicy() will throw and icons will fail.
 const TRUSTED_TYPES_POLICY_NAME = 'scion-shoelace-icon';
 const CACHEABLE_ERROR = Symbol('scion-shoelace-icon-cacheable-error');
 const RETRYABLE_ERROR = Symbol('scion-shoelace-icon-retryable-error');
@@ -272,4 +274,9 @@ export function installTrustedShoelaceIcons(): void {
 /** Clears the cached icon promises (for unit tests). */
 export function clearTrustedShoelaceIconCacheForTest(): void {
   iconCache.clear();
+}
+
+/** Exposes `sanitizeSvgElement` directly for unit tests. */
+export function sanitizeSvgElementForTest(root: Element): void {
+  sanitizeSvgElement(root);
 }
