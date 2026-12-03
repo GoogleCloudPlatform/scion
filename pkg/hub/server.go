@@ -6682,10 +6682,10 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 		dispatcher.SetAuthzService(s.authzService)
 	}
 
-	// Configure GitHub App token minter if the app is configured
-	if s.config.GitHubAppConfig.AppID != 0 {
-		dispatcher.SetGitHubAppMinter(s)
-	}
+	// Wire the GitHub App token minter unconditionally; the minter checks live
+	// GitHubAppConfig so an App configured at runtime via the admin API or
+	// operational settings takes effect without restarting the Hub.
+	dispatcher.SetGitHubAppMinter(s)
 	// Personal git tokens go only to the GitHub host, which follows the
 	// configured GitHub API base URL whether or not an App is configured.
 	dispatcher.SetGitHubWebHostProvider(s.personalTokenGitHubHost)

@@ -397,6 +397,16 @@ func isTokenMintError(err error, target **githubapp.TokenMintError) bool {
 	return false
 }
 
+// IsGitHubAppConfigured reports whether the Hub currently has a GitHub App ID
+// configured. Safe for concurrent use as GitHubAppConfig may be updated at
+// runtime via the admin API or operational settings.
+func (s *Server) IsGitHubAppConfigured() bool {
+	s.mu.RLock()
+	configured := s.config.GitHubAppConfig.AppID != 0
+	s.mu.RUnlock()
+	return configured
+}
+
 // MintGitHubAppTokenForProject implements GitHubAppTokenMinter.
 // It mints a GitHub App installation token for the given project.
 func (s *Server) MintGitHubAppTokenForProject(ctx context.Context, project *store.Project) (string, string, error) {
@@ -405,11 +415,7 @@ func (s *Server) MintGitHubAppTokenForProject(ctx context.Context, project *stor
 	}
 
 	// Check if the app is configured
-	s.mu.RLock()
-	appConfigured := s.config.GitHubAppConfig.AppID != 0
-	s.mu.RUnlock()
-
-	if !appConfigured {
+	if !s.IsGitHubAppConfigured() {
 		return "", "", nil
 	}
 
