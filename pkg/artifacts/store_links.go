@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // CreateLink implements Store.
@@ -30,7 +32,7 @@ func (s *sqlStore) CreateLink(ctx context.Context, g *Grant, maxLinks int, now t
 	if !actor.valid() {
 		return errNoActor
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin link: %w", err)
 	}
@@ -155,7 +157,7 @@ func (s *sqlStore) RevokeLink(ctx context.Context, artifactID, linkID string, ac
 	if !actor.valid() {
 		return errNoActor
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin revoke link: %w", err)
 	}

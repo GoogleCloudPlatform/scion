@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -308,7 +309,7 @@ SELECT id::text FROM ` + messagesTable + `
 		}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return 0, fmt.Errorf("webchat store: delete message reactions for conversation begin tx: %w", err)
 	}
@@ -348,7 +349,7 @@ func (s *PgWebChatStore) DeleteMessageReactionsOfUser(ctx context.Context, userI
 		return 0, fmt.Errorf("webchat store: delete message reactions for user: %w", store.ErrInvalidInput)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return 0, fmt.Errorf("webchat store: delete message reactions for user begin tx: %w", err)
 	}
@@ -402,7 +403,7 @@ UNION
 SELECT id::text FROM ` + messagesTable + ` WHERE project_id = ` + pgUUIDText("$1::text")
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return 0, fmt.Errorf("webchat store: delete message reactions for project begin tx: %w", err)
 	}

@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // ReviewDraft is one reviewer's saved draft review of an artifact
@@ -171,7 +173,7 @@ func (s *sqlStore) PutReviewDraft(ctx context.Context, d ReviewDraft, expectRev 
 		carriedBody = *d.CarriedBody
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return ReviewDraft{}, false, fmt.Errorf("artifacts: begin review draft write: %w", err)
 	}
@@ -372,7 +374,7 @@ func (s *sqlStore) DeleteReviewDraft(ctx context.Context, artifactID, kind, ref 
 		return n > 0, nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return false, fmt.Errorf("artifacts: begin delete review draft: %w", err)
 	}
@@ -461,7 +463,7 @@ func (s *sqlStore) ReapReviewDrafts(ctx context.Context, cutoff time.Time, limit
 		return nil, nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, fmt.Errorf("artifacts: begin reap review drafts: %w", err)
 	}

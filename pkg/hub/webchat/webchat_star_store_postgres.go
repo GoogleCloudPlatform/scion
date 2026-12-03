@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -103,7 +104,7 @@ func (s *PgWebChatStore) AddMessageStar(ctx context.Context, userID string, targ
 	if err != nil {
 		return StarRecord{}, false, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return StarRecord{}, false, fmt.Errorf("webchat store: add message star: %w", err)
 	}
@@ -380,7 +381,7 @@ DO UPDATE SET deleted_at = EXCLUDED.deleted_at
 	// One transaction: the soft delete, its mention cleanup and its star
 	// cleanup land together, so a deleted message never keeps lighting a
 	// mention dot or a star.
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("webchat store: set message deleted begin tx: %w", err)
 	}
@@ -496,7 +497,7 @@ SELECT user_id, message_id FROM webchat_message_star
 		return res, nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return StarCleanupResult{}, fmt.Errorf("webchat store: purge message stars: %w", err)
 	}

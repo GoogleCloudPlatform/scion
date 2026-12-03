@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -109,7 +110,7 @@ func (s *AgentStore) beginLaunchTx(ctx context.Context) (*launchTx, error) {
 	if db == nil {
 		return nil, fmt.Errorf("launch store: not backed by a *sql.DB")
 	}
-	conn, err := db.Conn(ctx)
+	conn, err := txdiag.Conn(ctx, db)
 	if err != nil {
 		return nil, fmt.Errorf("launch store: acquiring connection: %w", err)
 	}

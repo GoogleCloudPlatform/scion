@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -207,7 +208,7 @@ func (s *ChatRetentionStore) PurgeChatMessages(ctx context.Context, ids []string
 	if err := s.requireDB(); err != nil {
 		return res, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return res, fmt.Errorf("chat retention: begin purge: %w", err)
 	}
@@ -290,7 +291,7 @@ func (s *ChatRetentionStore) PurgeFailedMessages(ctx context.Context, ids []stri
 	if err := s.requireDB(); err != nil {
 		return res, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return res, fmt.Errorf("chat retention: begin failed-message purge: %w", err)
 	}

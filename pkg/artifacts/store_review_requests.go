@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // Review request states, access modes, and per-reviewer create outcomes
@@ -222,7 +224,7 @@ func (s *sqlStore) CreateOrRemindReviewRequest(ctx context.Context, req ReviewRe
 	}
 	at := now.UTC().Truncate(time.Microsecond)
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return ReviewRequest{}, "", fmt.Errorf("artifacts: begin review request: %w", err)
 	}
@@ -431,7 +433,7 @@ func (s *sqlStore) DismissReviewRequest(ctx context.Context, artifactID, reviewe
 		hook(ctx)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return ReviewRequest{}, fmt.Errorf("artifacts: begin dismiss review request: %w", err)
 	}
@@ -650,7 +652,7 @@ func (s *sqlStore) WithdrawReviewRequest(ctx context.Context, artifactID, reques
 	}
 	at := now.UTC().Truncate(time.Microsecond)
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return ReviewRequest{}, fmt.Errorf("artifacts: begin withdraw review request: %w", err)
 	}
@@ -828,7 +830,7 @@ func (s *sqlStore) ExpireReviewRequest(ctx context.Context, artifactID, requestI
 	at := now.UTC().Truncate(time.Microsecond)
 	expAt := expectUpdatedAt.UTC().Truncate(time.Microsecond)
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return false, nil, fmt.Errorf("artifacts: begin expire review request: %w", err)
 	}

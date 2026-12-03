@@ -1275,7 +1275,7 @@ func TestLockWaitReusesCheckoutOp(t *testing.T) {
 		// Substitute a sentinel op on p and confirm finish uses it directly
 		// when below LockWaitWarnThreshold.
 		p.op = "sentinel.reusedOp"
-		ed.finish(p, nil, reqExec)
+		hs.mon.finishProbe(p, nil, reqExec)
 		_, waits, _ = hs.rec.Snapshot()
 		if len(waits) != 2 || waits[1].Op != "sentinel.reusedOp" {
 			t.Fatalf("finish did not reuse probe.op: waits = %+v", waits)
@@ -1462,4 +1462,18 @@ func TestSubMillisecondConnHoldNotRecorded(t *testing.T) {
 			t.Fatalf("conn WARN line site = (%v, %v), want prefix %q", siteVal, ok, "testing.tRunner ")
 		}
 	})
+}
+
+func TestOpenDBUnregistersOnClose(t *testing.T) {
+	mon := NewMonitor(Config{Dialect: DialectSQLite})
+	db := OpenDB(&fakeConnector{d: newFakeDriver()}, mon)
+	if got := monitorForDB(db); got != mon {
+		t.Fatalf("monitorForDB(db) = %v, want %v", got, mon)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("db.Close: %v", err)
+	}
+	if got := monitorForDB(db); got != nil {
+		t.Fatalf("monitorForDB(db) after Close = %v, want nil", got)
+	}
 }

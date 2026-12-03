@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 type dialect int
@@ -203,7 +205,7 @@ func nullInt(v int) any {
 
 // Init implements Store.
 func (s *sqlStore) Init(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin init: %w", err)
 	}
@@ -297,7 +299,7 @@ func (s *sqlStore) createArtifact(ctx context.Context, a *Artifact, v *Version, 
 	if v.ArtifactID != a.ID {
 		return errors.New("artifacts: version does not belong to the artifact")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin publish: %w", err)
 	}
@@ -383,7 +385,7 @@ func (s *sqlStore) CreateVersion(ctx context.Context, v *Version, files []File, 
 	if v == nil || v.State != VersionStatePending {
 		return errors.New("artifacts: CreateVersion needs a pending version")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin version: %w", err)
 	}
@@ -426,7 +428,7 @@ func (s *sqlStore) AppendPublishedVersion(ctx context.Context, v *Version, files
 	if v == nil || v.State != VersionStateReady {
 		return nil, errors.New("artifacts: AppendPublishedVersion needs a ready version")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, fmt.Errorf("artifacts: begin append published version: %w", err)
 	}
@@ -473,7 +475,7 @@ func (s *sqlStore) GetArtifactByKey(ctx context.Context, scopeKind, scopeRef, ow
 
 // MarkReceived implements Store.
 func (s *sqlStore) MarkReceived(ctx context.Context, versionID, path, mediaType string, siblings map[string]string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin mark received: %w", err)
 	}
@@ -521,7 +523,7 @@ func (s *sqlStore) FinalizeVersion(ctx context.Context, artifactID string, seq i
 
 // FinalizeVersionWithEffects implements Store.
 func (s *sqlStore) FinalizeVersionWithEffects(ctx context.Context, artifactID string, seq int, claim time.Time, extra []File, base int) (*Artifact, FinalizeEffects, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, FinalizeEffects{}, fmt.Errorf("artifacts: begin finalize: %w", err)
 	}
@@ -776,7 +778,7 @@ func (s *sqlStore) ReapPending(ctx context.Context, cutoff time.Time, limit int)
 
 // DiscardFinalize implements Store.
 func (s *sqlStore) DiscardFinalize(ctx context.Context, artifactID string, seq int, claim time.Time, reason string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin discard: %w", err)
 	}
@@ -812,7 +814,7 @@ func (s *sqlStore) DiscardFinalize(ctx context.Context, artifactID string, seq i
 // transaction, soft-deleting its artifact if nothing else is left. It
 // reports false when the version was finalized in the meantime.
 func (s *sqlStore) reapVersion(ctx context.Context, versionID, artifactID string) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return false, fmt.Errorf("artifacts: begin reap: %w", err)
 	}
@@ -1477,7 +1479,7 @@ func (s *sqlStore) AddMessageRefs(ctx context.Context, messageID string, refs []
 	if messageID == "" || len(refs) == 0 {
 		return nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin message refs: %w", err)
 	}

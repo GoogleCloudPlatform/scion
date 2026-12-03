@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // expirySourceOrphanPolicy is the expiry_source value set by an orphan
@@ -49,7 +51,7 @@ func (s *sqlStore) TransferOwner(ctx context.Context, artifactID string, opts Tr
 	}
 	now = now.UTC().Truncate(time.Microsecond)
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, TransferResult{}, fmt.Errorf("artifacts: begin transfer: %w", err)
 	}

@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // MaxBlobBatch bounds the digests one MarkBlobs call binds, below every
@@ -64,7 +66,7 @@ func (s *sqlStore) MarkBlobs(ctx context.Context, blobs []BlobMark, now time.Tim
 		args = append(args, b.Digest)
 	}
 	in := strings.TrimSuffix(strings.Repeat("?, ", len(blobs)), ", ")
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin mark: %w", err)
 	}
@@ -214,7 +216,7 @@ func (e *blobDeleteError) Unwrap() error { return e.err }
 // marked unreferenced since at or before cutoff, untouched since cutoff (a
 // writer touches before it uploads) and unreferenced.
 func (s *sqlStore) reclaimOne(ctx context.Context, digest string, cutoff any, del func(string, int64) error) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return false, fmt.Errorf("artifacts: begin reclaim: %w", err)
 	}

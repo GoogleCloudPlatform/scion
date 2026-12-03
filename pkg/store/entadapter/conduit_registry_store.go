@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitsession"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // ConduitRegistryStore is the Ent-backed registry.Store (design conduit
@@ -107,7 +108,7 @@ func (s *ConduitRegistryStore) begin(ctx context.Context, readOnly bool) (*condu
 	if readOnly && dialectName == dialect.Postgres {
 		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
 	}
-	tx, err := drv.DB().BeginTx(ctx, opts)
+	tx, err := txdiag.BeginTx(ctx, drv.DB(), opts)
 	if err != nil {
 		return nil, fmt.Errorf("conduit registry store: begin transaction: %w", err)
 	}

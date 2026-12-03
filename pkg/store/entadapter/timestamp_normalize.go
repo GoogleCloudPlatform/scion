@@ -34,6 +34,7 @@ import (
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/schema/field"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/migrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/storedtime"
 )
 
@@ -592,7 +593,7 @@ func (n *normalizer) apply(ctx context.Context, table string, updates []cellUpda
 	if n.opts.DryRun {
 		return len(updates), nil
 	}
-	tx, err := n.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, n.db, nil)
 	if err != nil {
 		return 0, err
 	}

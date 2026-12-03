@@ -77,6 +77,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/hubexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/reapermetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
@@ -9005,7 +9006,7 @@ func (s *Server) runMembershipMigration(ctx context.Context) error {
 	// steps cannot leave the database without D4 enforcement. Both SQLite
 	// and PostgreSQL support transactional DDL (DROP INDEX, CREATE INDEX)
 	// and DML (UPDATE) within the same transaction.
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, db, nil)
 	if err != nil {
 		return fmt.Errorf("D4 membership index: begin transaction failed (fail-closed): %w", err)
 	}

@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 )
 
 // Store queries of the attachment scopes (ptone/scion#4595).
@@ -89,7 +91,7 @@ func (s *sqlStore) BindAttachment(ctx context.Context, artifactID, ownerKind, ow
 	if artifactID == "" || ownerKind == "" || ownerRef == "" || messageID == "" {
 		return errors.New("artifacts: BindAttachment needs an artifact, an owner and a message")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("artifacts: begin bind: %w", err)
 	}

@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/storedtime"
@@ -984,7 +985,7 @@ func (s *SqliteWebChatStore) CreateTopic(ctx context.Context, topic WebChatTopic
 	}
 
 	// Atomic dual-write: topic + conversation in one transaction.
-	tx, txErr := s.db.BeginTx(ctx, nil)
+	tx, txErr := txdiag.BeginTx(ctx, s.db, nil)
 	if txErr != nil {
 		return fmt.Errorf("webchat store: begin create topic tx: %w", txErr)
 	}
@@ -1486,7 +1487,7 @@ func (s *SqliteWebChatStore) UpdateTopic(ctx context.Context, topicID string, up
 		return nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("webchat store: begin update topic tx: %w", err)
 	}
@@ -1560,7 +1561,7 @@ func (s *SqliteWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID
 	// Use LevelSerializable so the SQLite driver starts an IMMEDIATE
 	// transaction, preventing the TOCTOU race where two concurrent deletes
 	// both read count=2 under a DEFERRED transaction.
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := txdiag.BeginTx(ctx, s.db, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return fmt.Errorf("webchat store: delete topic begin tx: %w", err)
 	}
@@ -1668,7 +1669,7 @@ func (s *SqliteWebChatStore) ArchiveTopicGuarded(ctx context.Context, topicID st
 		return ErrConversationNotLinked
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := txdiag.BeginTx(ctx, s.db, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return fmt.Errorf("webchat store: archive topic begin tx: %w", err)
 	}
@@ -1801,7 +1802,7 @@ func (s *SqliteWebChatStore) EnsureGeneralTopic(ctx context.Context, projectID, 
 		}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return "", false, fmt.Errorf("webchat store: begin ensure general tx: %w", err)
 	}
@@ -2613,7 +2614,7 @@ func (s *SqliteWebChatStore) backfillTopicConversations() error {
 			// Bound into the ent conversations table: a time.Time, not RFC3339 text.
 			now := time.Now().UTC()
 
-			tx, err := s.db.BeginTx(context.Background(), nil)
+			tx, err := txdiag.BeginTx(context.Background(), s.db, nil)
 			if err != nil {
 				return fmt.Errorf("begin backfill tx for topic %s: %w", t.id, err)
 			}
@@ -2786,7 +2787,7 @@ func (s *SqliteWebChatStore) reconcileTopicConversations() error {
 	_ = rows.Close()
 
 	if len(drifted) > 0 {
-		tx, err := s.db.BeginTx(context.Background(), nil)
+		tx, err := txdiag.BeginTx(context.Background(), s.db, nil)
 		if err != nil {
 			return fmt.Errorf("begin reconcile tx: %w", err)
 		}
@@ -3481,7 +3482,7 @@ func (s *SqliteWebChatStore) SoftDeleteDM(ctx context.Context, dmKey, expectConv
 	hasConv := s.hasConversationsTable()
 	hasTGM := s.hasTable("thread_group_members")
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := txdiag.BeginTx(ctx, s.db, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return "", fmt.Errorf("webchat store: soft-delete DM begin tx: %w", err)
 	}
@@ -3610,7 +3611,7 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: derive conversation key for promoted topic %s: %w", topic.ID, err)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: begin promote tx: %w", err)
 	}
@@ -3858,7 +3859,7 @@ ON CONFLICT (message_id, user_id) DO NOTHING
 `
 	// One transaction for the whole batch: a single commit instead of an
 	// implicit one per row, and the batch lands atomically.
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
 		return fmt.Errorf("webchat store: record mentions begin tx: %w", err)
 	}
