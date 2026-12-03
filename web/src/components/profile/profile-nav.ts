@@ -1072,24 +1072,24 @@ export class ScionProfileNav extends LitElement {
                         ${this.renderItemBadge(item)}
                       </a>
                     </li>
-                    ${item.path === '/profile/tokens' && this.githubAppUrl
-                      ? html`
-                          <li class="nav-item">
-                            <a
-                              href=${this.githubAppUrl}
-                              target="_blank"
-                              rel="noopener"
-                              class="nav-link-external"
-                            >
-                              <sl-icon name="github"></sl-icon>
-                              <span class="nav-link-text">GitHub Application</span>
-                              <sl-icon name="box-arrow-up-right" class="external-icon"></sl-icon>
-                            </a>
-                          </li>
-                        `
-                      : nothing}
                   `
                 )}
+                ${section.title === 'Integrations' && this.githubAppUrl
+                  ? html`
+                      <li class="nav-item">
+                        <a
+                          href=${this.githubAppUrl}
+                          target="_blank"
+                          rel="noopener"
+                          class="nav-link-external"
+                        >
+                          <sl-icon name="github"></sl-icon>
+                          <span class="nav-link-text">GitHub Application</span>
+                          <sl-icon name="box-arrow-up-right" class="external-icon"></sl-icon>
+                        </a>
+                      </li>
+                    `
+                  : nothing}
               </ul>
             </div>
           `

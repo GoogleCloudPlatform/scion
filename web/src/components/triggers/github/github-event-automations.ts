@@ -182,7 +182,8 @@ export class ScionGithubEventAutomations extends LitElement {
       .event-group-header {
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: flex-start;
+        flex-wrap: wrap;
         gap: 0.5rem;
       }
 
@@ -826,6 +827,30 @@ export class ScionGithubEventAutomations extends LitElement {
     return html`${first.type}${extra}`;
   }
 
+  private renderAutomationMeta(tr: TriggerDefinition) {
+    const parts: string[] = [];
+    if (getTriggerActions(tr).some((a) => a.type === 'dispatch_agent')) {
+      parts.push(tr.subject?.mode === 'reuse' ? 'reuse agent' : 'new agent');
+    }
+    if (tr.subject?.coalesce_window) {
+      parts.push(`coalesce ${tr.subject.coalesce_window}`);
+    }
+    if (triggerHasAckComment(tr)) {
+      parts.push('ack comment');
+    }
+    if (tr.lastFireAt) {
+      parts.push(`fired ${formatRelative(tr.lastFireAt)}`);
+    }
+    if (parts.length === 0) return nothing;
+    return html`
+      <div class="automation-meta">
+        ${parts.map((part, idx) =>
+          idx === 0 ? html`<span>${part}</span>` : html`<span>· ${part}</span>`
+        )}
+      </div>
+    `;
+  }
+
   private renderAssociationsField(allowed: readonly string[]) {
     return html`
       <div class="field-group">
@@ -1350,24 +1375,28 @@ export class ScionGithubEventAutomations extends LitElement {
             ></scion-github-action-options>
           </div>
 
-          <div class="field-group section-divider">
-            <sl-radio-group
-              label="Agent per PR/issue"
-              size="small"
-              .value=${this.formSubjectMode}
-              data-testid="event-subject-mode"
-              @sl-change=${(e: Event) => {
-                this.formSubjectMode = (e.target as HTMLInputElement).value;
-              }}
-            >
-              <sl-radio-button value="new">New each time</sl-radio-button>
-              <sl-radio-button value="reuse">Reuse one</sl-radio-button>
-            </sl-radio-group>
-            <span class="field-help">
-              "Reuse one" delivers follow-up events on the same PR/issue to the existing agent.
-            </span>
-          </div>
-
+          ${this.formActions.some((a) => a.type === 'dispatch_agent')
+            ? html`
+                <div class="field-group section-divider">
+                  <sl-radio-group
+                    label="Agent per PR/issue"
+                    size="small"
+                    .value=${this.formSubjectMode}
+                    data-testid="event-subject-mode"
+                    @sl-change=${(e: Event) => {
+                      this.formSubjectMode = (e.target as HTMLInputElement).value;
+                    }}
+                  >
+                    <sl-radio-button value="new">New each time</sl-radio-button>
+                    <sl-radio-button value="reuse">Reuse one</sl-radio-button>
+                  </sl-radio-group>
+                  <span class="field-help">
+                    "Reuse one" delivers follow-up events on the same PR/issue to the existing
+                    agent.
+                  </span>
+                </div>
+              `
+            : nothing}
           ${wideningReasons.length > 0
             ? html`
                 <sl-alert variant="warning" open data-testid="event-widening-warning">
@@ -1598,20 +1627,7 @@ export class ScionGithubEventAutomations extends LitElement {
 
                               <div class="automation-action">${this.renderActionSummary(tr)}</div>
 
-                              <div class="automation-meta">
-                                ${tr.subject?.mode === 'reuse'
-                                  ? html`<span>reuse agent</span>`
-                                  : html`<span>new agent</span>`}
-                                ${tr.subject?.coalesce_window
-                                  ? html`<span>· coalesce ${tr.subject.coalesce_window}</span>`
-                                  : nothing}
-                                ${triggerHasAckComment(tr)
-                                  ? html`<span>· ack comment</span>`
-                                  : nothing}
-                                ${tr.lastFireAt
-                                  ? html`<span>· fired ${formatRelative(tr.lastFireAt)}</span>`
-                                  : nothing}
-                              </div>
+                              ${this.renderAutomationMeta(tr)}
 
                               <div class="automation-card-footer">
                                 <sl-button

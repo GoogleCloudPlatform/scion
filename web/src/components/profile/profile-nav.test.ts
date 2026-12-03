@@ -251,10 +251,16 @@ describe('scion-profile-nav — GitHub Application link (ptone/scion#5311)', () 
     expect(githubLink(element)).toBeNull();
   });
 
-  it('a match on the first page shows the link after one bounded request', async () => {
+  it('a match on the first page shows the link under Integrations after one bounded request', async () => {
     element = await mount({ configured: true, installation_url: INSTALL_URL }, [page(100, 5)]);
     expect(projectRequests).toEqual(['/api/v1/projects?mine=true&limit=100']);
-    expect(githubLink(element)?.getAttribute('href')).toBe(INSTALL_URL);
+    const link = githubLink(element);
+    expect(link?.getAttribute('href')).toBe(INSTALL_URL);
+    const sectionTitle = link
+      ?.closest('.nav-section')
+      ?.querySelector('.nav-section-title')
+      ?.textContent?.trim();
+    expect(sectionTitle).toBe('Integrations');
   });
 
   it('a match on a later page is found by following the cursor, then stops', async () => {

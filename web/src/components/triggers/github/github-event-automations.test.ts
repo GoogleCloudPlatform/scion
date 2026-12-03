@@ -1228,4 +1228,281 @@ describe('ScionGithubEventAutomations (M5.3a)', () => {
     };
     expect(matchObj.form.fields.base_branches).toEqual(['release']);
   });
+
+  it('shows Agent per PR/issue and agent mode meta only when an action is dispatch_agent, and preserves stored subject.mode when hidden', async () => {
+    const patchBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMPILED_GOLDENS['github.pr_opened']));
+        }
+        if (path.includes('/triggers/') && method === 'PATCH') {
+          patchBodies.push(JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>);
+          return Promise.resolve(jsonResponse({ id: 'tr-msg-only' }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const dispatchTr = makeEventTrigger('tr-dispatch', 'github.pr_opened', 'Dispatch PR', {
+      actions: [{ type: 'dispatch_agent', template: 'code-reviewer', task: 'Review' }],
+      subject: { mode: 'reuse', expr: "event.attributes.repo + '#pr:' + event.attributes.number" },
+    });
+    const messageOnlyTr = makeEventTrigger('tr-msg-only', 'github.pr_opened', 'Notify Planner', {
+      actions: [{ type: 'message', agentName: 'planner', message: 'PR opened' }],
+      subject: {
+        mode: 'reuse',
+        expr: "event.attributes.repo + '#pr:' + event.attributes.number",
+      },
+      lastFireAt: '2026-12-03T04:00:00Z',
+    });
+    const commentOnlyTr = makeEventTrigger(
+      'tr-comment-only',
+      'github.pr_opened',
+      'Welcome Comment',
+      {
+        actions: [{ type: 'github.comment', body: 'Thanks!' }],
+        subject: { mode: 'new', expr: "event.attributes.repo + '#pr:' + event.attributes.number" },
+      }
+    );
+
+    const el = document.createElement(
+      'scion-github-event-automations'
+    ) as ScionGithubEventAutomations;
+    el.enabled = true;
+    el.projectId = 'proj-gh-1';
+    el.compileDebounceMs = 0;
+    el.triggers = [dispatchTr, messageOnlyTr, commentOnlyTr];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // Card meta text checks
+    const dispatchCard = el.shadowRoot!.querySelector('[data-trigger-id="tr-dispatch"]')!;
+    expect(dispatchCard.querySelector('.automation-meta')?.textContent).toContain('reuse agent');
+
+    const msgCard = el.shadowRoot!.querySelector('[data-trigger-id="tr-msg-only"]')!;
+    const msgMeta = msgCard.querySelector('.automation-meta')?.textContent?.trim() ?? '';
+    expect(msgMeta).not.toContain('reuse agent');
+    expect(msgMeta).not.toContain('new agent');
+    expect(msgMeta).toContain('fired');
+    expect(msgMeta.startsWith('·')).toBe(false);
+
+    const commentCard = el.shadowRoot!.querySelector('[data-trigger-id="tr-comment-only"]')!;
+    expect(commentCard.querySelector('.automation-meta')).toBeNull();
+
+    // Dialog live toggling on add
+    el.openAddDialog('github.pr_opened');
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]')).not.toBeNull();
+    });
+
+    const actionEditor = el.shadowRoot!.querySelector('[data-testid="event-action-editor"]')!;
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ type: 'message', agentId: 'a1', message: 'hi' }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]')).toBeNull();
+
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ type: 'github.comment', body: 'hello' }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]')).toBeNull();
+
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ type: 'dispatch_agent', template: 'default', task: 'run' }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]')).not.toBeNull();
+
+    // Editing a message-only trigger with stored subject.mode='reuse' hides the control and
+    // preserves subject.mode unchanged on save
+    el.openEditDialog(messageOnlyTr);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="event-name-input"]')).not.toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]')).toBeNull();
+
+    setSlInputValue(
+      el.shadowRoot!.querySelector('[data-testid="event-name-input"]')!,
+      'Notify Planner Renamed'
+    );
+    await vi.waitFor(() => {
+      const btn = el.shadowRoot!.querySelector('[data-testid="save-event-automation-btn"]')!;
+      expect(btn.hasAttribute('disabled')).toBe(false);
+    });
+    (
+      el.shadowRoot!.querySelector('[data-testid="save-event-automation-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => expect(patchBodies).toHaveLength(1));
+    expect(patchBodies[0]).toEqual({ name: 'Notify Planner Renamed' });
+  });
+
+  it('left-aligns the + Add button next to the event group title with flex-start and wrapping', async () => {
+    const tr = makeEventTrigger('tr-align', 'github.pr_opened', 'PR Review');
+    const el = document.createElement(
+      'scion-github-event-automations'
+    ) as ScionGithubEventAutomations;
+    el.enabled = true;
+    el.projectId = 'proj-gh-1';
+    el.triggers = [tr];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const header = el.shadowRoot!.querySelector('.event-group-header') as HTMLElement | null;
+    expect(header).not.toBeNull();
+    const children = Array.from(header!.children);
+    expect(children[0]?.classList.contains('event-group-title')).toBe(true);
+    expect(children[1]?.getAttribute('data-testid')).toBe('add-preset-btn');
+
+    const style = getComputedStyle(header!);
+    expect(style.display).toBe('flex');
+    expect(style.justifyContent).toBe('flex-start');
+    expect(style.flexWrap).toBe('wrap');
+  });
+
+  it('preserves stored subject.mode across dispatch -> message -> dispatch toggle and dispatch -> message hidden-then-save', async () => {
+    const patchBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMPILED_GOLDENS['github.pr_opened']));
+        }
+        if (path.includes('/triggers/') && method === 'PATCH') {
+          patchBodies.push(JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>);
+          return Promise.resolve(jsonResponse({ id: 'tr-dispatch-reuse' }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const originalAction = {
+      type: 'dispatch_agent' as const,
+      template: 'code-reviewer',
+      task: 'Review',
+    };
+    const dispatchTr = makeEventTrigger('tr-dispatch-reuse', 'github.pr_opened', 'Dispatch PR', {
+      actions: [originalAction],
+      subject: { mode: 'reuse', expr: "event.attributes.repo + '#pr:' + event.attributes.number" },
+    });
+
+    const el = document.createElement(
+      'scion-github-event-automations'
+    ) as ScionGithubEventAutomations;
+    el.enabled = true;
+    el.projectId = 'proj-gh-1';
+    el.compileDebounceMs = 0;
+    el.triggers = [dispatchTr];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // 1. Toggle dispatch -> message -> dispatch, then save: subject.mode stays 'reuse' (no subject diff)
+    el.openEditDialog(dispatchTr);
+    await vi.waitFor(() => {
+      const radio = el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]') as
+        | (HTMLElement & { value: string })
+        | null;
+      expect(radio).not.toBeNull();
+      expect(radio!.value).toBe('reuse');
+    });
+
+    const actionEditor = el.shadowRoot!.querySelector('[data-testid="event-action-editor"]')!;
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ type: 'message', agentName: 'planner', message: 'hi' }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]')).toBeNull();
+
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ ...originalAction }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    const restoredRadio = el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]') as
+      | (HTMLElement & { value: string })
+      | null;
+    expect(restoredRadio).not.toBeNull();
+    expect(restoredRadio!.value).toBe('reuse');
+
+    setSlInputValue(
+      el.shadowRoot!.querySelector('[data-testid="event-name-input"]')!,
+      'Dispatch PR Renamed'
+    );
+    await vi.waitFor(() => {
+      expect(
+        el
+          .shadowRoot!.querySelector('[data-testid="save-event-automation-btn"]')!
+          .hasAttribute('disabled')
+      ).toBe(false);
+    });
+    (
+      el.shadowRoot!.querySelector('[data-testid="save-event-automation-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(patchBodies).toHaveLength(1);
+      expect(
+        el
+          .shadowRoot!.querySelector('[data-testid="event-automation-dialog"]')
+          ?.hasAttribute('open')
+      ).toBe(false);
+    });
+    expect(patchBodies[0]).not.toHaveProperty('subject');
+    expect(patchBodies[0]).toEqual({ name: 'Dispatch PR Renamed' });
+
+    // 2. Hidden-then-save: edit dispatch rule with mode='reuse', switch to message, save without rewriting subject
+    el.openEditDialog(dispatchTr);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]')).not.toBeNull();
+    });
+    const actionEditor2 = el.shadowRoot!.querySelector('[data-testid="event-action-editor"]')!;
+    const msgActions = [{ type: 'message', agentName: 'planner', message: 'Notify only' }];
+    actionEditor2.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: msgActions },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="event-subject-mode"]')).toBeNull();
+
+    await vi.waitFor(() => {
+      expect(
+        el
+          .shadowRoot!.querySelector('[data-testid="save-event-automation-btn"]')!
+          .hasAttribute('disabled')
+      ).toBe(false);
+    });
+    (
+      el.shadowRoot!.querySelector('[data-testid="save-event-automation-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => expect(patchBodies).toHaveLength(2));
+    expect(patchBodies[1]).not.toHaveProperty('subject');
+    expect(patchBodies[1]).toEqual({ actions: msgActions });
+  });
 });

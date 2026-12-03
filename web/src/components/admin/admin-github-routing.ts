@@ -531,6 +531,7 @@ export class ScionAdminGitHubRouting extends LitElement {
       <sl-select
         class="primary-select visually-hidden-label"
         size="small"
+        hoist
         label=${`Primary project for ${entry.repo}`}
         data-routing-select=${key}
         .value=${currentValue}
@@ -570,6 +571,7 @@ export class ScionAdminGitHubRouting extends LitElement {
                   <sl-select
                     class="installation-filter visually-hidden-label"
                     size="small"
+                    hoist
                     label="Filter by installation"
                     data-installation-filter
                     .value=${this.selectedInstallation}
@@ -660,7 +662,7 @@ export class ScionAdminGitHubRouting extends LitElement {
                                               <a
                                                 href="/projects/${encodeURIComponent(
                                                   proj.id
-                                                )}/settings"
+                                                )}/github"
                                                 >${proj.name || proj.id}</a
                                               >
                                               ${proj.has_github_triggers

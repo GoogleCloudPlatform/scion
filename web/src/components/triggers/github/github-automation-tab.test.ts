@@ -469,7 +469,9 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     expect(rows[0].textContent).toContain('new each time');
     expect(rows[1].textContent).toContain('/plan');
     expect(rows[1].textContent).toContain('Message planner');
-    expect(rows[1].textContent).toContain('reuse one');
+    expect(rows[1].textContent).not.toContain('reuse one');
+    expect(rows[1].textContent).not.toContain('new each time');
+    expect(rows[1].querySelectorAll('td')[4]?.textContent?.trim()).toBe('—');
 
     // Pause tr-1
     (rows[0].querySelector('[data-testid="toggle-command-btn"]') as HTMLElement).click();
@@ -1798,5 +1800,280 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     expect(cmdInput!.tagName.toLowerCase()).toBe('sl-input');
     expect(el.shadowRoot!.querySelector('scion-github-options-combobox')).toBeNull();
     expect(optionsUrls).toEqual([]);
+  });
+
+  it('shows Agent per PR/issue in command table and dialog only for dispatch_agent actions and preserves stored subject.mode', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    const patchBodies: Array<Record<string, unknown>> = [];
+    const dispatchReuse = makeCommandTrigger({
+      id: 'tr-dispatch-reuse',
+      name: 'Dispatch reuse',
+      subject: { mode: 'reuse', expr: "event.attributes.repo + '#pr:' + event.attributes.number" },
+      actions: [{ type: 'dispatch_agent', template: 'code-reviewer', task: 'Review' }],
+    });
+    const messageOnly = makeCommandTrigger({
+      id: 'tr-msg-only',
+      name: 'Message only',
+      subject: { mode: 'reuse', expr: "event.attributes.repo + '#pr:' + event.attributes.number" },
+      actions: [{ type: 'message', agentName: 'planner', message: 'Plan' }],
+    });
+    const commentOnly = makeCommandTrigger({
+      id: 'tr-comment-only',
+      name: 'Comment only',
+      subject: { mode: 'new', expr: "event.attributes.repo + '#pr:' + event.attributes.number" },
+      actions: [{ type: 'github.comment', body: 'pong' }],
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = (init?.method || 'GET').toUpperCase();
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
+        }
+        if (path.includes('/trigger-presets')) {
+          return Promise.resolve(
+            jsonResponse([
+              {
+                id: 'github.command',
+                source: 'github',
+                version: 1,
+                title: 'Slash command mention',
+                description: 'desc',
+                fields: [{ name: 'command', type: 'string', required: true, help: 'Command word' }],
+                action_kinds: ['dispatch_agent', 'message', 'github.comment'],
+              },
+            ])
+          );
+        }
+        if (path.includes('/triggers/') && method === 'PATCH') {
+          patchBodies.push(JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>);
+          return Promise.resolve(jsonResponse({ ...messageOnly, name: 'Message only renamed' }));
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(
+            jsonResponse({ triggers: [dispatchReuse, messageOnly, commentOnly], totalCount: 3 })
+          );
+        }
+        if (path.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-1';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-testid="command-row"]').length).toBe(3);
+    });
+
+    const rows = el.shadowRoot!.querySelectorAll('[data-testid="command-row"]');
+    expect(rows[0].querySelectorAll('td')[4]?.textContent?.trim()).toBe('reuse one');
+    expect(rows[1].querySelectorAll('td')[4]?.textContent?.trim()).toBe('—');
+    expect(rows[2].querySelectorAll('td')[4]?.textContent?.trim()).toBe('—');
+
+    // Add dialog: shown for dispatch_agent, hidden when switched to message or github.comment, shown again when switched back
+    (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]')).not.toBeNull();
+
+    const actionEditor = el.shadowRoot!.querySelector('[data-testid="command-action-editor"]')!;
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ type: 'message', agentName: 'planner', message: 'hi' }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]')).toBeNull();
+
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ type: 'github.comment', body: 'hi' }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]')).toBeNull();
+
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ type: 'dispatch_agent', template: 'default', task: 'run' }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]')).not.toBeNull();
+
+    // Edit message-only command with stored subject.mode='reuse': control hidden and subject.mode unchanged on save
+    (rows[1].querySelector('[data-testid="edit-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="command-name-input"]')).not.toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]')).toBeNull();
+
+    setSlInputValue(
+      el.shadowRoot!.querySelector('[data-testid="command-name-input"]')!,
+      'Message only renamed'
+    );
+    await vi.waitFor(() => {
+      const btn = el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!;
+      expect(btn.hasAttribute('disabled')).toBe(false);
+    });
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => expect(patchBodies).toHaveLength(1));
+    expect(patchBodies[0]).toEqual({ name: 'Message only renamed' });
+  });
+
+  it('preserves stored subject.mode across dispatch -> message -> dispatch toggle and dispatch -> message hidden-then-save in command dialog', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    const patchBodies: Array<Record<string, unknown>> = [];
+    const originalAction = {
+      type: 'dispatch_agent' as const,
+      template: 'code-reviewer',
+      task: 'Review',
+    };
+    const dispatchReuse = makeCommandTrigger({
+      id: 'tr-dispatch-reuse',
+      name: 'Dispatch reuse',
+      subject: { mode: 'reuse', expr: "event.attributes.repo + '#pr:' + event.attributes.number" },
+      actions: [originalAction],
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        const method = (init?.method || 'GET').toUpperCase();
+        if (path.includes('/trigger-presets/compile')) {
+          return Promise.resolve(jsonResponse(COMMAND_DEFAULT_COMPILED));
+        }
+        if (path.includes('/trigger-presets')) {
+          return Promise.resolve(
+            jsonResponse([
+              {
+                id: 'github.command',
+                source: 'github',
+                version: 1,
+                title: 'Slash command mention',
+                description: 'desc',
+                fields: [{ name: 'command', type: 'string', required: true, help: 'Command word' }],
+                action_kinds: ['dispatch_agent', 'message', 'github.comment'],
+              },
+            ])
+          );
+        }
+        if (path.includes('/triggers/') && method === 'PATCH') {
+          patchBodies.push(JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>);
+          return Promise.resolve(jsonResponse(dispatchReuse));
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ triggers: [dispatchReuse], totalCount: 1 }));
+        }
+        if (path.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-1';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-testid="command-row"]').length).toBe(1);
+    });
+
+    // 1. Toggle dispatch -> message -> dispatch, then save: subject.mode stays 'reuse' (no subject diff)
+    (el.shadowRoot!.querySelector('[data-testid="edit-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const radio = el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]') as
+        | (HTMLElement & { value: string })
+        | null;
+      expect(radio).not.toBeNull();
+      expect(radio!.value).toBe('reuse');
+    });
+
+    const actionEditor = el.shadowRoot!.querySelector('[data-testid="command-action-editor"]')!;
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ type: 'message', agentName: 'planner', message: 'hi' }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]')).toBeNull();
+
+    actionEditor.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: [{ ...originalAction }] },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    const restoredRadio = el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]') as
+      | (HTMLElement & { value: string })
+      | null;
+    expect(restoredRadio).not.toBeNull();
+    expect(restoredRadio!.value).toBe('reuse');
+
+    setSlInputValue(
+      el.shadowRoot!.querySelector('[data-testid="command-name-input"]')!,
+      'Dispatch reuse renamed'
+    );
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
+      ).toBe(false);
+    });
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => expect(patchBodies).toHaveLength(1));
+    expect(patchBodies[0]).not.toHaveProperty('subject');
+    expect(patchBodies[0]).toEqual({ name: 'Dispatch reuse renamed' });
+
+    // 2. Hidden-then-save: edit dispatch rule with mode='reuse', switch to message, save without rewriting subject
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="edit-command-btn"]')).not.toBeNull();
+    });
+    (el.shadowRoot!.querySelector('[data-testid="edit-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]')).not.toBeNull();
+    });
+
+    const actionEditor2 = el.shadowRoot!.querySelector('[data-testid="command-action-editor"]')!;
+    const msgActions = [{ type: 'message', agentName: 'planner', message: 'Notify only' }];
+    actionEditor2.dispatchEvent(
+      new CustomEvent('actions-changed', {
+        detail: { actions: msgActions },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="command-subject-mode"]')).toBeNull();
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="save-command-btn"]')!.hasAttribute('disabled')
+      ).toBe(false);
+    });
+    (el.shadowRoot!.querySelector('[data-testid="save-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => expect(patchBodies).toHaveLength(2));
+    expect(patchBodies[1]).not.toHaveProperty('subject');
+    expect(patchBodies[1]).toEqual({ actions: msgActions });
   });
 });

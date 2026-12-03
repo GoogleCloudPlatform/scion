@@ -1167,6 +1167,148 @@ describe('Project GitHub page shell (M1.5)', () => {
     const autoTab = el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!;
     expect(autoTab.hasAttribute('active')).toBe(true);
     expect(window.location.search).toBe('?tab=automation');
+    await renderer.updateComplete;
+    expect(
+      renderer.shadowRoot!.querySelector('[data-testid="integration-readiness-link"]')
+    ).toBeNull();
+  });
+
+  it('hides the Automation readiness link on the Automation tab and when disconnected, and shows it on Agent access and Connection tabs', async () => {
+    registerProjectGitHubTab({
+      id: 'automation',
+      label: 'Automation',
+      order: 10,
+      requiresConnection: true,
+      render: () => html`<div data-testid="automation-panel">Automation content</div>`,
+    });
+
+    stubProjectFetch(
+      makeProjectGitHub({
+        triggers_readiness: {
+          ready: true,
+          missing_events: [],
+          missing_permissions: [],
+        },
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-gh-1/github');
+    const el = document.createElement('scion-page-project-github') as ScionPageProjectGithub;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-integration-readiness')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const renderer = el.shadowRoot!.querySelector('scion-integration-readiness') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    await renderer.updateComplete;
+
+    // Default tab is Automation when connected -> link is hidden
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!.hasAttribute('active')
+    ).toBe(true);
+    expect(
+      renderer.shadowRoot!.querySelector('[data-testid="integration-readiness-link"]')
+    ).toBeNull();
+
+    // Switch to Agent access -> link is shown and clicking it switches back to Automation
+    const tabGroup = el.shadowRoot!.querySelector('[data-testid="github-tabs"]')!;
+    tabGroup.dispatchEvent(
+      new CustomEvent('sl-tab-show', {
+        detail: { name: 'agent-access' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    await renderer.updateComplete;
+
+    const accessLink = renderer.shadowRoot!.querySelector(
+      '[data-testid="integration-readiness-link"]'
+    ) as HTMLAnchorElement | null;
+    expect(accessLink).not.toBeNull();
+    expect(accessLink!.textContent?.trim()).toBe('Automation →');
+    accessLink!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, composed: true, cancelable: true, button: 0 })
+    );
+    await el.updateComplete;
+    await renderer.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!.hasAttribute('active')
+    ).toBe(true);
+    expect(
+      renderer.shadowRoot!.querySelector('[data-testid="integration-readiness-link"]')
+    ).toBeNull();
+
+    // Switch to Connection -> link is shown and clicking it switches back to Automation
+    tabGroup.dispatchEvent(
+      new CustomEvent('sl-tab-show', {
+        detail: { name: 'connection' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    await renderer.updateComplete;
+
+    const connLink = renderer.shadowRoot!.querySelector(
+      '[data-testid="integration-readiness-link"]'
+    ) as HTMLAnchorElement | null;
+    expect(connLink).not.toBeNull();
+    connLink!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, composed: true, cancelable: true, button: 0 })
+    );
+    await el.updateComplete;
+    await renderer.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="github-tab-automation"]')!.hasAttribute('active')
+    ).toBe(true);
+    expect(
+      renderer.shadowRoot!.querySelector('[data-testid="integration-readiness-link"]')
+    ).toBeNull();
+
+    // Disconnected project -> link is hidden even on Connection tab
+    el.remove();
+    stubProjectFetch(
+      makeProjectGitHub({
+        association: {
+          installation_id: null,
+          account_login: '',
+          basis: null,
+          write_allowed: false,
+          authorized: false,
+          verified: true,
+          error_code: '',
+          reason: '',
+        },
+        status: null,
+        triggers_readiness: {
+          ready: false,
+          missing_events: ['issues'],
+          missing_permissions: [],
+        },
+      })
+    );
+    window.history.replaceState({}, '', '/projects/proj-gh-1/github');
+    const disconnectedEl = document.createElement(
+      'scion-page-project-github'
+    ) as ScionPageProjectGithub;
+    document.body.appendChild(disconnectedEl);
+    await vi.waitFor(() => {
+      expect(
+        disconnectedEl.shadowRoot?.querySelector('scion-integration-readiness')
+      ).not.toBeNull();
+    });
+    await disconnectedEl.updateComplete;
+    const discRenderer = disconnectedEl.shadowRoot!.querySelector(
+      'scion-integration-readiness'
+    ) as HTMLElement & { updateComplete: Promise<boolean> };
+    await discRenderer.updateComplete;
+    expect(
+      discRenderer.shadowRoot!.querySelector('[data-testid="integration-readiness-link"]')
+    ).toBeNull();
   });
 
   it('renders the Connection tab with both §3.5 paths for a non-admin project reader on an unassociated project with no admin API calls', async () => {

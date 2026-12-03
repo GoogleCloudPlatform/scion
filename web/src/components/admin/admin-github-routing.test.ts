@@ -164,6 +164,12 @@ describe('scion-admin-github-routing', () => {
 
     const apiRow = query(element, '[data-routing-row="4412:acme/api"]')!;
     expect(apiRow.textContent).toContain('acme/api');
+    expect(apiRow.querySelector('[data-project-id="proj-api"] a')?.getAttribute('href')).toBe(
+      '/projects/proj-api/github'
+    );
+    expect(
+      apiRow.querySelector('[data-project-id="proj-api-staging"] a')?.getAttribute('href')
+    ).toBe('/projects/proj-api-staging/github');
     expect(
       apiRow.querySelector('[data-project-id="proj-api"] [data-has-github-triggers]')
     ).not.toBeNull();
@@ -183,6 +189,10 @@ describe('scion-admin-github-routing', () => {
 
     // Filter by installation 9001
     const filterSelect = query(element, '[data-installation-filter]')!;
+    expect(filterSelect.hasAttribute('hoist')).toBe(true);
+    for (const select of queryAll(element, '[data-routing-select]')) {
+      expect(select.hasAttribute('hoist')).toBe(true);
+    }
     setSelectValue(filterSelect, '9001');
     await element.updateComplete;
     expect(queryAll(element, '[data-routing-row]')).toHaveLength(1);
