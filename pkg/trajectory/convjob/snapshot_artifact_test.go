@@ -1770,3 +1770,111 @@ func TestConvertJob_SnapshotCorruptBeyondKNotCounted(t *testing.T) {
 		t.Fatalf("expected generations [2, 1], got %+v", obs)
 	}
 }
+
+type reassembleMemStorage struct {
+	storage.Storage
+	blobs map[string][]byte
+}
+
+func (s *reassembleMemStorage) Download(_ context.Context, objectPath string) (io.ReadCloser, *storage.Object, error) {
+	b, ok := s.blobs[objectPath]
+	if !ok {
+		return nil, nil, storage.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(b)), &storage.Object{Name: objectPath, Size: int64(len(b))}, nil
+}
+
+// TestReassembleSegments_DiscardedCorruptGenerationDoesNotLeakRunCap verifies
+// that bytes from a discarded corrupt whole-file generation do not consume the
+// per-run DefaultTrajectoryMaxRunRawBytes budget and starve healthy fallback
+// generations.
+func TestReassembleSegments_DiscardedCorruptGenerationDoesNotLeakRunCap(t *testing.T) {
+	const segLen = telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes           // 16 MiB
+	const numSegs = int(telemetrycontract.DefaultTrajectoryMaxRunRawBytes / segLen) // 128 * 16 MiB = 2 GiB
+
+	zeroChunk := make([]byte, segLen)
+	chunkHash := sha256.Sum256(zeroChunk)
+	chunkSHA := hex.EncodeToString(chunkHash[:])
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	if _, err := gw.Write(zeroChunk); err != nil {
+		t.Fatalf("gzip zeroChunk: %v", err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("close gzip zeroChunk: %v", err)
+	}
+	zeroChunkGZ := gzBuf.Bytes()
+
+	goodRaw := bytes.Repeat([]byte("a"), 100)
+	goodHash := sha256.Sum256(goodRaw)
+	goodSHA := hex.EncodeToString(goodHash[:])
+	var goodGZBuf bytes.Buffer
+	ggw := gzip.NewWriter(&goodGZBuf)
+	if _, err := ggw.Write(goodRaw); err != nil {
+		t.Fatalf("gzip goodRaw: %v", err)
+	}
+	if err := ggw.Close(); err != nil {
+		t.Fatalf("close gzip goodRaw: %v", err)
+	}
+	goodGZ := goodGZBuf.Bytes()
+
+	blobs := make(map[string][]byte, numSegs+1)
+	segs := make([]VerifiedSegment, 0, numSegs+1)
+
+	gen1Total := int64(numSegs) * segLen
+	wrongWholeSHA := strings.Repeat("0", 64)
+	artPath := ".gemini/antigravity-cli/conversations/conv.db"
+
+	// Generation 1 (newest, corrupt whole-file artifact_sha256): 2 GiB across 128 valid segments.
+	for i := 0; i < numSegs; i++ {
+		objPath := fmt.Sprintf("gen1/seg-%04d.gz", i)
+		blobs[objPath] = zeroChunkGZ
+		start := int64(i) * segLen
+		sz := gen1Total
+		segs = append(segs, VerifiedSegment{
+			ListedPath: objPath,
+			Manifest: l1.SegmentManifest{
+				NativeRelativePath: artPath,
+				ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+				SnapshotMethod:     "sqlite_backup",
+				Generation:         1,
+				ByteStart:          start,
+				ByteEnd:            start + segLen,
+				RawSHA256:          chunkSHA,
+				ArtifactSize:       &sz,
+				ArtifactSHA256:     wrongWholeSHA,
+			},
+		})
+	}
+
+	// Generation 0 (healthy fallback): 100 bytes, valid raw_sha256 and artifact_sha256.
+	goodObjPath := "gen0/seg-0000.gz"
+	blobs[goodObjPath] = goodGZ
+	goodSz := int64(len(goodRaw))
+	segs = append(segs, VerifiedSegment{
+		ListedPath: goodObjPath,
+		Manifest: l1.SegmentManifest{
+			NativeRelativePath: artPath,
+			ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+			SnapshotMethod:     "sqlite_backup",
+			Generation:         0,
+			ByteStart:          0,
+			ByteEnd:            goodSz,
+			RawSHA256:          goodSHA,
+			ArtifactSize:       &goodSz,
+			ArtifactSHA256:     goodSHA,
+		},
+	})
+
+	stor := &reassembleMemStorage{blobs: blobs}
+	arts, stats, err := reassembleSegments(context.Background(), stor, segs, t.TempDir(), 3)
+	if err != nil {
+		t.Fatalf("expected healthy fallback gen 0 to succeed after discarding corrupt gen 1, got err: %v", err)
+	}
+	if len(arts) != 1 || arts[0].Generation != 0 || arts[0].Size != goodSz {
+		t.Fatalf("expected 1 kept artifact (gen 0, size %d), got %+v", goodSz, arts)
+	}
+	if stats.skippedCorruptGenerations != 1 || !stats.newestSnapshotGenerationSkipped {
+		t.Fatalf("expected skippedCorruptGenerations=1 and newestSnapshotGenerationSkipped=true, got %+v", stats)
+	}
+}
