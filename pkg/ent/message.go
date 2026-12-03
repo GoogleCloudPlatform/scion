@@ -70,6 +70,8 @@ type Message struct {
 	ChatV2Origin bool `json:"chat_v2_origin,omitempty"`
 	// FanoutCopy holds the value of the "fanout_copy" field.
 	FanoutCopy bool `json:"fanout_copy,omitempty"`
+	// FanoutPrimaryID holds the value of the "fanout_primary_id" field.
+	FanoutPrimaryID *uuid.UUID `json:"fanout_primary_id,omitempty"`
 	// Channel holds the value of the "channel" field.
 	Channel string `json:"channel,omitempty"`
 	// ThreadID holds the value of the "thread_id" field.
@@ -98,7 +100,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case message.FieldConversationID, message.FieldSenderProjectID, message.FieldRecipientProjectID:
+		case message.FieldFanoutPrimaryID, message.FieldConversationID, message.FieldSenderProjectID, message.FieldRecipientProjectID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case message.FieldUrgent, message.FieldBroadcasted, message.FieldRead, message.FieldChatV2Origin, message.FieldFanoutCopy:
 			values[i] = new(sql.NullBool)
@@ -297,6 +299,13 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field fanout_copy", values[i])
 			} else if value.Valid {
 				_m.FanoutCopy = value.Bool
+			}
+		case message.FieldFanoutPrimaryID:
+			if value, ok := values[i].(*sql.NullScanner); !ok {
+				return fmt.Errorf("unexpected type %T for field fanout_primary_id", values[i])
+			} else if value.Valid {
+				_m.FanoutPrimaryID = new(uuid.UUID)
+				*_m.FanoutPrimaryID = *value.S.(*uuid.UUID)
 			}
 		case message.FieldChannel:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -500,6 +509,11 @@ func (_m *Message) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("fanout_copy=")
 	builder.WriteString(fmt.Sprintf("%v", _m.FanoutCopy))
+	builder.WriteString(", ")
+	if v := _m.FanoutPrimaryID; v != nil {
+		builder.WriteString("fanout_primary_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("channel=")
 	builder.WriteString(_m.Channel)

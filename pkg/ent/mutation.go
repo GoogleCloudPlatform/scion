@@ -77972,6 +77972,7 @@ type MessageMutation struct {
 	not_reached_at          *time.Time
 	chat_v2_origin          *bool
 	fanout_copy             *bool
+	fanout_primary_id       *uuid.UUID
 	channel                 *string
 	thread_id               *string
 	conversation_id         *uuid.UUID
@@ -79224,6 +79225,55 @@ func (m *MessageMutation) ResetFanoutCopy() {
 	m.fanout_copy = nil
 }
 
+// SetFanoutPrimaryID sets the "fanout_primary_id" field.
+func (m *MessageMutation) SetFanoutPrimaryID(u uuid.UUID) {
+	m.fanout_primary_id = &u
+}
+
+// FanoutPrimaryID returns the value of the "fanout_primary_id" field in the mutation.
+func (m *MessageMutation) FanoutPrimaryID() (r uuid.UUID, exists bool) {
+	v := m.fanout_primary_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFanoutPrimaryID returns the old "fanout_primary_id" field's value of the Message entity.
+// If the Message object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MessageMutation) OldFanoutPrimaryID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFanoutPrimaryID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFanoutPrimaryID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFanoutPrimaryID: %w", err)
+	}
+	return oldValue.FanoutPrimaryID, nil
+}
+
+// ClearFanoutPrimaryID clears the value of the "fanout_primary_id" field.
+func (m *MessageMutation) ClearFanoutPrimaryID() {
+	m.fanout_primary_id = nil
+	m.clearedFields[message.FieldFanoutPrimaryID] = struct{}{}
+}
+
+// FanoutPrimaryIDCleared returns if the "fanout_primary_id" field was cleared in this mutation.
+func (m *MessageMutation) FanoutPrimaryIDCleared() bool {
+	_, ok := m.clearedFields[message.FieldFanoutPrimaryID]
+	return ok
+}
+
+// ResetFanoutPrimaryID resets all changes to the "fanout_primary_id" field.
+func (m *MessageMutation) ResetFanoutPrimaryID() {
+	m.fanout_primary_id = nil
+	delete(m.clearedFields, message.FieldFanoutPrimaryID)
+}
+
 // SetChannel sets the "channel" field.
 func (m *MessageMutation) SetChannel(s string) {
 	m.channel = &s
@@ -79756,7 +79806,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 36)
+	fields := make([]string, 0, 37)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -79834,6 +79884,9 @@ func (m *MessageMutation) Fields() []string {
 	}
 	if m.fanout_copy != nil {
 		fields = append(fields, message.FieldFanoutCopy)
+	}
+	if m.fanout_primary_id != nil {
+		fields = append(fields, message.FieldFanoutPrimaryID)
 	}
 	if m.channel != nil {
 		fields = append(fields, message.FieldChannel)
@@ -79925,6 +79978,8 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.ChatV2Origin()
 	case message.FieldFanoutCopy:
 		return m.FanoutCopy()
+	case message.FieldFanoutPrimaryID:
+		return m.FanoutPrimaryID()
 	case message.FieldChannel:
 		return m.Channel()
 	case message.FieldThreadID:
@@ -80006,6 +80061,8 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldChatV2Origin(ctx)
 	case message.FieldFanoutCopy:
 		return m.OldFanoutCopy(ctx)
+	case message.FieldFanoutPrimaryID:
+		return m.OldFanoutPrimaryID(ctx)
 	case message.FieldChannel:
 		return m.OldChannel(ctx)
 	case message.FieldThreadID:
@@ -80217,6 +80274,13 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetFanoutCopy(v)
 		return nil
+	case message.FieldFanoutPrimaryID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFanoutPrimaryID(v)
+		return nil
 	case message.FieldChannel:
 		v, ok := value.(string)
 		if !ok {
@@ -80377,6 +80441,9 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldNotReachedAt) {
 		fields = append(fields, message.FieldNotReachedAt)
 	}
+	if m.FieldCleared(message.FieldFanoutPrimaryID) {
+		fields = append(fields, message.FieldFanoutPrimaryID)
+	}
 	if m.FieldCleared(message.FieldChannel) {
 		fields = append(fields, message.FieldChannel)
 	}
@@ -80462,6 +80529,9 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldNotReachedAt:
 		m.ClearNotReachedAt()
+		return nil
+	case message.FieldFanoutPrimaryID:
+		m.ClearFanoutPrimaryID()
 		return nil
 	case message.FieldChannel:
 		m.ClearChannel()
@@ -80575,6 +80645,9 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldFanoutCopy:
 		m.ResetFanoutCopy()
+		return nil
+	case message.FieldFanoutPrimaryID:
+		m.ResetFanoutPrimaryID()
 		return nil
 	case message.FieldChannel:
 		m.ResetChannel()

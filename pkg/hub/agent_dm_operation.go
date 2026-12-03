@@ -686,23 +686,28 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		initialDispatchState = store.MessageDispatchDeferred
 	}
 
+	var fanoutPrimaryID string
+	if input.copyFanoutCopy && input.copyParentMessageID != "" {
+		fanoutPrimaryID = input.copyParentMessageID
+	}
 	storeMsg := &store.Message{
-		ID:             msgID,
-		ProjectID:      input.ProjectID,
-		Sender:         "agent:" + input.SenderAgent.Slug,
-		SenderID:       input.SenderAgent.ID,
-		Recipient:      "agent:" + input.TargetAgent.Slug,
-		RecipientID:    input.TargetAgent.ID,
-		Msg:            input.Msg,
-		Type:           input.Type,
-		Urgent:         input.Urgent,
-		AgentID:        input.SenderAgent.ID,
-		Channel:        input.Channel,
-		ConversationID: input.ConversationID,
-		GroupID:        input.GroupID,
-		CreatedAt:      now,
-		DispatchState:  initialDispatchState,
-		FanoutCopy:     input.copyFanoutCopy,
+		ID:              msgID,
+		ProjectID:       input.ProjectID,
+		Sender:          "agent:" + input.SenderAgent.Slug,
+		SenderID:        input.SenderAgent.ID,
+		Recipient:       "agent:" + input.TargetAgent.Slug,
+		RecipientID:     input.TargetAgent.ID,
+		Msg:             input.Msg,
+		Type:            input.Type,
+		Urgent:          input.Urgent,
+		AgentID:         input.SenderAgent.ID,
+		Channel:         input.Channel,
+		ConversationID:  input.ConversationID,
+		GroupID:         input.GroupID,
+		CreatedAt:       now,
+		DispatchState:   initialDispatchState,
+		FanoutCopy:      input.copyFanoutCopy,
+		FanoutPrimaryID: fanoutPrimaryID,
 	}
 
 	// 7a. Stamp server-derived provenance (#1690).

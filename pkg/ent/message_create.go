@@ -356,6 +356,20 @@ func (_c *MessageCreate) SetNillableFanoutCopy(v *bool) *MessageCreate {
 	return _c
 }
 
+// SetFanoutPrimaryID sets the "fanout_primary_id" field.
+func (_c *MessageCreate) SetFanoutPrimaryID(v uuid.UUID) *MessageCreate {
+	_c.mutation.SetFanoutPrimaryID(v)
+	return _c
+}
+
+// SetNillableFanoutPrimaryID sets the "fanout_primary_id" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableFanoutPrimaryID(v *uuid.UUID) *MessageCreate {
+	if v != nil {
+		_c.SetFanoutPrimaryID(*v)
+	}
+	return _c
+}
+
 // SetChannel sets the "channel" field.
 func (_c *MessageCreate) SetChannel(v string) *MessageCreate {
 	_c.mutation.SetChannel(v)
@@ -810,6 +824,10 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.FanoutCopy(); ok {
 		_spec.SetField(message.FieldFanoutCopy, field.TypeBool, value)
 		_node.FanoutCopy = value
+	}
+	if value, ok := _c.mutation.FanoutPrimaryID(); ok {
+		_spec.SetField(message.FieldFanoutPrimaryID, field.TypeUUID, value)
+		_node.FanoutPrimaryID = &value
 	}
 	if value, ok := _c.mutation.Channel(); ok {
 		_spec.SetField(message.FieldChannel, field.TypeString, value)
@@ -1302,6 +1320,24 @@ func (u *MessageUpsert) SetFanoutCopy(v bool) *MessageUpsert {
 // UpdateFanoutCopy sets the "fanout_copy" field to the value that was provided on create.
 func (u *MessageUpsert) UpdateFanoutCopy() *MessageUpsert {
 	u.SetExcluded(message.FieldFanoutCopy)
+	return u
+}
+
+// SetFanoutPrimaryID sets the "fanout_primary_id" field.
+func (u *MessageUpsert) SetFanoutPrimaryID(v uuid.UUID) *MessageUpsert {
+	u.Set(message.FieldFanoutPrimaryID, v)
+	return u
+}
+
+// UpdateFanoutPrimaryID sets the "fanout_primary_id" field to the value that was provided on create.
+func (u *MessageUpsert) UpdateFanoutPrimaryID() *MessageUpsert {
+	u.SetExcluded(message.FieldFanoutPrimaryID)
+	return u
+}
+
+// ClearFanoutPrimaryID clears the value of the "fanout_primary_id" field.
+func (u *MessageUpsert) ClearFanoutPrimaryID() *MessageUpsert {
+	u.SetNull(message.FieldFanoutPrimaryID)
 	return u
 }
 
@@ -1915,6 +1951,27 @@ func (u *MessageUpsertOne) SetFanoutCopy(v bool) *MessageUpsertOne {
 func (u *MessageUpsertOne) UpdateFanoutCopy() *MessageUpsertOne {
 	return u.Update(func(s *MessageUpsert) {
 		s.UpdateFanoutCopy()
+	})
+}
+
+// SetFanoutPrimaryID sets the "fanout_primary_id" field.
+func (u *MessageUpsertOne) SetFanoutPrimaryID(v uuid.UUID) *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.SetFanoutPrimaryID(v)
+	})
+}
+
+// UpdateFanoutPrimaryID sets the "fanout_primary_id" field to the value that was provided on create.
+func (u *MessageUpsertOne) UpdateFanoutPrimaryID() *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.UpdateFanoutPrimaryID()
+	})
+}
+
+// ClearFanoutPrimaryID clears the value of the "fanout_primary_id" field.
+func (u *MessageUpsertOne) ClearFanoutPrimaryID() *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.ClearFanoutPrimaryID()
 	})
 }
 
@@ -2708,6 +2765,27 @@ func (u *MessageUpsertBulk) SetFanoutCopy(v bool) *MessageUpsertBulk {
 func (u *MessageUpsertBulk) UpdateFanoutCopy() *MessageUpsertBulk {
 	return u.Update(func(s *MessageUpsert) {
 		s.UpdateFanoutCopy()
+	})
+}
+
+// SetFanoutPrimaryID sets the "fanout_primary_id" field.
+func (u *MessageUpsertBulk) SetFanoutPrimaryID(v uuid.UUID) *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.SetFanoutPrimaryID(v)
+	})
+}
+
+// UpdateFanoutPrimaryID sets the "fanout_primary_id" field to the value that was provided on create.
+func (u *MessageUpsertBulk) UpdateFanoutPrimaryID() *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.UpdateFanoutPrimaryID()
+	})
+}
+
+// ClearFanoutPrimaryID clears the value of the "fanout_primary_id" field.
+func (u *MessageUpsertBulk) ClearFanoutPrimaryID() *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.ClearFanoutPrimaryID()
 	})
 }
 

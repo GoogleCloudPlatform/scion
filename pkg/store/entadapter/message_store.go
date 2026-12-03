@@ -88,6 +88,10 @@ func entMessageToStore(e *ent.Message) *store.Message {
 	if e.ConversationID != nil {
 		conversationID = e.ConversationID.String()
 	}
+	var fanoutPrimaryID string
+	if e.FanoutPrimaryID != nil {
+		fanoutPrimaryID = e.FanoutPrimaryID.String()
+	}
 	senderProjectID := uuidPtrToStringPtr(e.SenderProjectID)
 	recipientProjectID := uuidPtrToStringPtr(e.RecipientProjectID)
 
@@ -133,6 +137,7 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		ScheduledEventID:      derefString(e.ScheduledEventID),
 		ChatV2Origin:          e.ChatV2Origin,
 		FanoutCopy:            e.FanoutCopy,
+		FanoutPrimaryID:       fanoutPrimaryID,
 	}
 }
 
@@ -222,6 +227,18 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		hasRecipientProj = true
 		recipientProjID = rpid
 	}
+	var (
+		hasFanoutPrimary bool
+		fanoutPrimaryID  uuid.UUID
+	)
+	if msg.FanoutPrimaryID != "" {
+		fpid, err := parseUUID(msg.FanoutPrimaryID)
+		if err != nil {
+			return err
+		}
+		hasFanoutPrimary = true
+		fanoutPrimaryID = fpid
+	}
 
 	// An empty DispatchState takes the schema default ("pending"); that row is
 	// logged below once it is persisted.
@@ -266,6 +283,9 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		}
 		if hasRecipientProj {
 			create.SetRecipientProjectID(recipientProjID)
+		}
+		if hasFanoutPrimary {
+			create.SetFanoutPrimaryID(fanoutPrimaryID)
 		}
 		// Delegated-send attribution (.design/agent-delegation.md §14.5). An
 		// empty value persists as NULL.

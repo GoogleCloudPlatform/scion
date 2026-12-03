@@ -185,6 +185,11 @@ func FanoutCopy(v bool) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldFanoutCopy, v))
 }
 
+// FanoutPrimaryID applies equality check predicate on the "fanout_primary_id" field. It's identical to FanoutPrimaryIDEQ.
+func FanoutPrimaryID(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldFanoutPrimaryID, v))
+}
+
 // Channel applies equality check predicate on the "channel" field. It's identical to ChannelEQ.
 func Channel(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldChannel, v))
@@ -1648,6 +1653,56 @@ func FanoutCopyEQ(v bool) predicate.Message {
 // FanoutCopyNEQ applies the NEQ predicate on the "fanout_copy" field.
 func FanoutCopyNEQ(v bool) predicate.Message {
 	return predicate.Message(sql.FieldNEQ(FieldFanoutCopy, v))
+}
+
+// FanoutPrimaryIDEQ applies the EQ predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDEQ(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldFanoutPrimaryID, v))
+}
+
+// FanoutPrimaryIDNEQ applies the NEQ predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDNEQ(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldFanoutPrimaryID, v))
+}
+
+// FanoutPrimaryIDIn applies the In predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDIn(vs ...uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldIn(FieldFanoutPrimaryID, vs...))
+}
+
+// FanoutPrimaryIDNotIn applies the NotIn predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDNotIn(vs ...uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldNotIn(FieldFanoutPrimaryID, vs...))
+}
+
+// FanoutPrimaryIDGT applies the GT predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDGT(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldGT(FieldFanoutPrimaryID, v))
+}
+
+// FanoutPrimaryIDGTE applies the GTE predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDGTE(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldGTE(FieldFanoutPrimaryID, v))
+}
+
+// FanoutPrimaryIDLT applies the LT predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDLT(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldLT(FieldFanoutPrimaryID, v))
+}
+
+// FanoutPrimaryIDLTE applies the LTE predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDLTE(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldLTE(FieldFanoutPrimaryID, v))
+}
+
+// FanoutPrimaryIDIsNil applies the IsNil predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDIsNil() predicate.Message {
+	return predicate.Message(sql.FieldIsNull(FieldFanoutPrimaryID))
+}
+
+// FanoutPrimaryIDNotNil applies the NotNil predicate on the "fanout_primary_id" field.
+func FanoutPrimaryIDNotNil() predicate.Message {
+	return predicate.Message(sql.FieldNotNull(FieldFanoutPrimaryID))
 }
 
 // ChannelEQ applies the EQ predicate on the "channel" field.
