@@ -2852,7 +2852,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			delegated := delegatedAgentIdentityFromContext(ctx)
 			var actorAgent *store.Agent
 			if st := delegatedStateFromContext(ctx); st != nil && st.Identity() == delegated && st.Agent() != nil && st.Agent().ID == delegated.ID() {
-				actorAgent = st.agent
+				actorAgent = st.Agent()
 			}
 			if actorAgent == nil {
 				var actorErr error

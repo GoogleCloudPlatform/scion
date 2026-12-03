@@ -430,7 +430,7 @@ func (s *Server) delegatedActorAgent(ctx context.Context, sender Identity) *stor
 		return nil
 	}
 	if st := delegatedStateFromContext(ctx); st != nil && st.Identity() == d && st.Agent() != nil && st.Agent().ID == d.ID() {
-		return st.agent
+		return st.Agent()
 	}
 	agent, err := s.store.GetAgent(ctx, d.ID())
 	if err != nil || agent == nil || agent.ID != d.ID() {

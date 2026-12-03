@@ -722,7 +722,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 					return
 				}
 				state, err := cfg.DelegatedAgentAuth(ctx, token)
-				if err == nil && (state == nil || state.identity == nil) {
+				if err == nil && (state == nil || state.Identity() == nil) {
 					err = errDelegatedCredentialRefused
 				}
 				if err != nil {
