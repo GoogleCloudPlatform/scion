@@ -53,6 +53,18 @@ type reincarnationMove struct {
 	// recreate and bundle moves (freshTarget) provision a fresh agent
 	// directory and roll back with a marker-guarded files delete.
 	TransferMode string
+
+	// releasedSourceReservation is set by moveBrokerQuota when TransferBroker
+	// moved an existing broker reservation off SourceBrokerID to
+	// TargetBrokerID (TransferMoved). Only then may rollbackMove /
+	// reconcileFailedMove re-reserve on SourceBrokerID without a cap check
+	// (ptone/scion#10732).
+	releasedSourceReservation bool
+	// createdTargetReservationID records the reservation ID created on
+	// TargetBrokerID when moveBrokerQuota observed TransferAbsent (an
+	// initially stopped agent that held no source reservation), so
+	// releaseFailedReincarnationCapacity can release it on failure.
+	createdTargetReservationID string
 }
 
 // transferMode is the move's transfer mode, reading "" as export.
@@ -213,12 +225,22 @@ func (s *Server) moveBrokerQuota(ctx context.Context, a *store.Agent, mv *reinca
 	case !limited:
 		return nil
 	case res.Outcome == store.TransferAbsent:
-		_, err = s.checkAndReserveBrokerQuota(ctx, withBroker(a, mv.TargetBrokerID))
-		return err
-	case res.Outcome == store.TransferMoved && (res.FromScopeType != store.QuotaScopeBroker || res.FromScopeID != mv.SourceBrokerID):
-		s.agentLifecycleLog.Info("move: the agent's reservation was not on the source broker; moved it to the target",
-			"agent_id", a.ID, "from_scope_type", res.FromScopeType, "from_scope_id", res.FromScopeID,
-			"source_broker_id", mv.SourceBrokerID, "target_broker_id", mv.TargetBrokerID)
+		created, err := s.checkAndReserveBrokerQuota(ctx, withBroker(a, mv.TargetBrokerID))
+		if err != nil {
+			return err
+		}
+		if created {
+			mv.createdTargetReservationID = s.activeReservationID(ctx, store.LimitMaxAgentsPerBroker, a.ID, store.QuotaScopeBroker, mv.TargetBrokerID)
+		}
+		return nil
+	case res.Outcome == store.TransferMoved:
+		if res.FromScopeType == store.QuotaScopeBroker && res.FromScopeID == mv.SourceBrokerID {
+			mv.releasedSourceReservation = true
+		} else {
+			s.agentLifecycleLog.Info("move: the agent's reservation was not on the source broker; moved it to the target",
+				"agent_id", a.ID, "from_scope_type", res.FromScopeType, "from_scope_id", res.FromScopeID,
+				"source_broker_id", mv.SourceBrokerID, "target_broker_id", mv.TargetBrokerID)
+		}
 	}
 	return nil
 }
@@ -263,6 +285,33 @@ func (s *Server) linkMoveTargetProvider(ctx context.Context, mv *reincarnationMo
 	return nil
 }
 
+type rollbackMoveOutcome int
+
+const (
+	// rollbackMoveRestored means rollbackMove restored the live agent's source
+	// broker assignment, runtime, run ID, workspace placement, and (when
+	// releasedSourceReservation is true) broker reservation.
+	rollbackMoveRestored rollbackMoveOutcome = iota
+	// rollbackMoveSoftDeleted means the agent was soft-deleted while the move
+	// was in flight; failMoveAndRollBack should pass moveRestore to
+	// writeFailedAgentWithMoveRestore so FailSoftDeletedAgentReincarnation
+	// restores the source broker, runtime, placement, run ID, and config
+	// atomically.
+	rollbackMoveSoftDeleted
+	// rollbackMoveAssignmentFailed means rollbackMove could not restore the
+	// live agent's broker assignment and intentionally kept the target run ID
+	// and reservation with the target. failMoveAndRollBack must not pass
+	// moveRestore to writeFailedAgentWithMoveRestore, so the failed-state
+	// write does not overwrite RuntimeBrokerID without restoring RunID or the
+	// reservation (N2-3 / N3-1).
+	rollbackMoveAssignmentFailed
+	// rollbackMoveFenceLost means the reincarnation ownership fence was lost
+	// (e.g. a newer reincarnation claimed the agent while target cleanup ran)
+	// and the caller must abort without writing the failed agent row or
+	// touching reservations.
+	rollbackMoveFenceLost
+)
+
 // rollbackMove undoes a move that failed after the agent was assigned to
 // the target broker and before it definitely started there, leaving the
 // agent on the source as it was: a best-effort delete of whatever the
@@ -275,22 +324,18 @@ func (s *Server) linkMoveTargetProvider(ctx context.Context, mv *reincarnationMo
 // only once that assignment is restored, the broker reservation moved back.
 // The caller runs it only after winning the record's CAS to failed, then
 // writes the failed agent with the previous applied config.
-// rollbackMove returns true when the reincarnation ownership fence was lost
-// (e.g. a newer reincarnation claimed the agent while target cleanup ran) and
-// the caller must abort without writing the failed agent row or touching
-// reservations.
-func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agentID, reincarnationID string, mv *reincarnationMove, src *store.Agent, targetUntouched bool) bool {
+func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agentID, reincarnationID string, mv *reincarnationMove, src *store.Agent, targetUntouched bool) rollbackMoveOutcome {
 	fence := reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateFailed)
 	cur, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
 		s.agentLifecycleLog.Error("move rollback: failed to load agent; it may be left assigned to the target broker",
 			"agent_id", agentID, "target_broker_id", mv.TargetBrokerID, "error", err)
-		return false
+		return rollbackMoveAssignmentFailed
 	}
 	if err := fence.check(ctx, s.store, cur); errors.Is(err, errReincarnationFenceLost) {
 		s.agentLifecycleLog.Warn("move rollback: lost ownership fence before target cleanup; aborting rollback",
 			"agent_id", agentID, "reincarnation_id", reincarnationID, "target_broker_id", mv.TargetBrokerID)
-		return true
+		return rollbackMoveFenceLost
 	}
 	if targetUntouched {
 		s.agentLifecycleLog.Info("move rollback: the target broker created nothing for the agent; nothing to remove there",
@@ -304,6 +349,14 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 		s.agentLifecycleLog.Warn("move rollback: could not remove the agent's state on the target broker; left in place",
 			"agent_id", agentID, "target_broker_id", mv.TargetBrokerID, "transfer_mode", mv.TransferMode, "error", err)
 	}
+	if !cur.DeletedAt.IsZero() {
+		// The agent was soft-deleted while the move was in flight: UpdateAgent
+		// intentionally refuses soft-deleted rows (ErrNotFound). Let
+		// writeFailedAgentWithMoveRestore restore the source broker, runtime,
+		// placement, run ID, and config atomically via
+		// FailSoftDeletedAgentReincarnation (ptone/scion#10732).
+		return rollbackMoveSoftDeleted
+	}
 	srcID, srcRuntime := mv.SourceBrokerID, src.Runtime
 	if _, err := s.updateReincarnationStep(ctx, agentID, reincarnationStepUpdate{
 		reincarnationState: cur.ReincarnationState,
@@ -314,11 +367,16 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 		if errors.Is(err, errReincarnationFenceLost) {
 			s.agentLifecycleLog.Warn("move rollback: lost ownership fence after target cleanup; aborting rollback without modifying agent",
 				"agent_id", agentID, "reincarnation_id", reincarnationID, "source_broker_id", mv.SourceBrokerID)
-			return true
+			return rollbackMoveFenceLost
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			// The agent was soft-deleted between GetAgent and UpdateAgent;
+			// hand off to writeFailedAgentWithMoveRestore's soft-deleted path.
+			return rollbackMoveSoftDeleted
 		}
 		s.agentLifecycleLog.Error("move rollback: failed to restore the agent to the source broker; the reservation stays on the target",
 			"agent_id", agentID, "source_broker_id", mv.SourceBrokerID, "error", err)
-		return false
+		return rollbackMoveAssignmentFailed
 	}
 	// The target's start may have recorded its own run; revert to the
 	// source's (unless a newer run was recorded since), so later deletes and
@@ -338,42 +396,85 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 				"agent_id", agentID, "error", err)
 		}
 	}
-	// Known limitation: the forward move released the source's slot, so a
-	// source that filled while the move ran ends one over its cap after
-	// this rollback, as after the restart backstop's re-assert.
-	s.ensureBrokerReservationOn(ctx, cur, mv.SourceBrokerID)
-	return false
+	// Only re-reserve on the source when the forward move actually released a
+	// reservation there (TransferMoved). An initially stopped agent that held
+	// no source reservation must not receive an unchecked over-cap slot on the
+	// source (ptone/scion#10732).
+	// Known limitation: when the forward move released the source's slot, a
+	// source that filled while the move ran ends one over its cap after this
+	// rollback, as after the restart backstop's re-assert.
+	if mv.releasedSourceReservation {
+		s.ensureBrokerReservationOn(ctx, cur, mv.SourceBrokerID)
+	}
+	return rollbackMoveRestored
 }
 
-// ensureBrokerReservationOn moves agent a's max_agents_per_broker
+// ensureBrokerReservationOn moves agent a's existing max_agents_per_broker
 // reservation to brokerID, without the cap check (the agent held that
 // slot before the move), for a move's rollback and its failed-move
 // reconcile. When the reservation is already held on brokerID it writes
 // nothing: releasing and re-asserting a held slot would free it for a
 // moment, and a reservation taken on that broker in between would leave
-// it over its cap once the unchecked re-assert ran. Otherwise, and when
-// the read fails (logged), it releases the reservation and re-asserts it
-// on brokerID, so a read error never leaves the agent without one.
+// it over its cap once the unchecked re-assert ran. When the agent holds no
+// active broker reservation (store.ErrNotFound), it writes nothing: creating
+// an unchecked reservation for a stopped agent would put a full source
+// broker over its cap (ptone/scion#10732). When the reservation is on
+// another broker, or when reading the reservation fails (logged), it
+// releases the reservation and re-asserts it on brokerID.
 func (s *Server) ensureBrokerReservationOn(ctx context.Context, a *store.Agent, brokerID string) {
 	if s.quotaService == nil || a == nil || brokerID == "" {
 		return
 	}
 	on := withBroker(a, brokerID)
 	if def, err := s.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker); err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Warn("move: reading the broker limit failed; moving the reservation anyway",
-				"agent_id", a.ID, "runtime_broker_id", brokerID, "error", err)
+		if errors.Is(err, store.ErrNotFound) {
+			return
 		}
+		s.agentLifecycleLog.Warn("move: reading the broker limit failed; moving the reservation anyway",
+			"agent_id", a.ID, "runtime_broker_id", brokerID, "error", err)
 	} else if held, err := s.store.GetActiveReservation(ctx, def.ID, a.ID); err == nil {
 		if held.ScopeType == store.QuotaScopeBroker && held.ScopeID == brokerID {
 			return
 		}
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if errors.Is(err, store.ErrNotFound) {
+		return
+	} else {
 		s.agentLifecycleLog.Warn("move: reading the agent's broker reservation failed; moving it anyway",
 			"agent_id", a.ID, "runtime_broker_id", brokerID, "error", err)
 	}
 	s.releaseBrokerQuota(ctx, on)
 	s.restoreBrokerReservation(ctx, on)
+}
+
+// ensureBrokerReservationOnChecked moves agent a's existing
+// max_agents_per_broker reservation to brokerID only within brokerID's cap
+// (QuotaService.TransferBroker with RequireAgentOnTo). When the agent already
+// holds its reservation on brokerID (TransferAlreadyOn) or holds none
+// (TransferAbsent), nothing is written. When brokerID is at its cap
+// (QuotaExceededError), the reservation on the other broker is released
+// conditionally (only if the agent still holds no capacity and no start-kind
+// claim) rather than putting brokerID over its cap (D3, ptone/scion#10732).
+func (s *Server) ensureBrokerReservationOnChecked(ctx context.Context, a *store.Agent, brokerID string) {
+	if s.quotaService == nil || a == nil || brokerID == "" {
+		return
+	}
+	res, limited, err := s.quotaService.TransferBroker(ctx, a.ID, brokerID, TransferOpts{RequireAgentOnTo: true})
+	if err == nil || !limited {
+		return
+	}
+	var exceeded *QuotaExceededError
+	if errors.As(err, &exceeded) {
+		s.agentLifecycleLog.Info("failed move: source broker at capacity; releasing target broker reservation",
+			"agent_id", a.ID, "source_broker_id", brokerID, "count", exceeded.Count, "max", exceeded.Max)
+		_, _ = s.releaseBrokerQuotaIf(ctx, a, store.AgentReleaseCond{
+			ExpectedRunID:    a.RunID,
+			NoStartKindClaim: true,
+			NotCounted:       true,
+		})
+		return
+	}
+	s.agentLifecycleLog.Warn("failed move: could not transfer broker reservation back to source",
+		"agent_id", a.ID, "source_broker_id", brokerID, "outcome", res.Outcome, "error", err)
 }
 
 // rollbackMoveTarget removes what a failed move created for the agent on
@@ -434,24 +535,53 @@ const (
 	sourceCleanupSkippedInterrupted    = "skipped:interrupted"
 )
 
+type failedMoveReservationPolicy int
+
+const (
+	// failedMoveReservationSkip leaves broker reservations untouched (the
+	// worker knows no source reservation was released and releases any target
+	// reservation it created via releaseFailedReincarnationCapacity).
+	failedMoveReservationSkip failedMoveReservationPolicy = iota
+	// failedMoveReservationUnchecked moves an existing reservation back to
+	// the source broker without a cap check (used when the caller knows the
+	// agent held a source slot before the move).
+	failedMoveReservationUnchecked
+	// failedMoveReservationChecked moves an existing reservation back to the
+	// source broker only within the source broker's cap; on refusal, releases
+	// the target reservation rather than putting the source over cap (used by
+	// the stale sweep and anomalous pre-states, D3 ptone/scion#10732).
+	failedMoveReservationChecked
+)
+
 // reconcileFailedMove runs whenever a move's record is failed (by the worker
 // or the stale sweep). The agent row's runtime broker is the truth: on the
-// source, the broker reservation is moved back there
-// (ensureBrokerReservationOn: nothing is written when it is already
-// there); on the target, it already follows the agent. A record with
-// no source cleanup outcome yet records skipped:interrupted. A plain
-// reincarnation's record is left alone.
+// source (and not soft-deleted), an existing reservation on another broker is
+// moved back to the source (ensureBrokerReservationOn: nothing is written
+// when it is already there or when no reservation is held); on the target,
+// it already follows the agent. A record with no source cleanup outcome yet
+// records skipped:interrupted. A plain reincarnation's record is left alone.
 func (s *Server) reconcileFailedMove(ctx context.Context, reincarnationID string) {
+	s.reconcileFailedMoveWithPolicy(ctx, reincarnationID, failedMoveReservationUnchecked)
+}
+
+func (s *Server) reconcileFailedMoveWithPolicy(ctx context.Context, reincarnationID string, policy failedMoveReservationPolicy) {
 	rec, err := s.store.GetAgentReincarnation(ctx, reincarnationID)
 	if err != nil || rec.SourceBrokerID == "" {
 		return
 	}
-	a, err := s.store.GetAgent(ctx, rec.AgentID)
-	if err != nil {
-		s.agentLifecycleLog.Warn("failed move: could not load the agent to reconcile its reservation",
-			"agent_id", rec.AgentID, "reincarnation_id", rec.ID, "error", err)
-	} else if a.RuntimeBrokerID == rec.SourceBrokerID {
-		s.ensureBrokerReservationOn(ctx, a, rec.SourceBrokerID)
+	if policy != failedMoveReservationSkip {
+		a, err := s.store.GetAgent(ctx, rec.AgentID)
+		if err != nil {
+			s.agentLifecycleLog.Warn("failed move: could not load the agent to reconcile its reservation",
+				"agent_id", rec.AgentID, "reincarnation_id", rec.ID, "error", err)
+		} else if a.DeletedAt.IsZero() && a.RuntimeBrokerID == rec.SourceBrokerID {
+			switch policy {
+			case failedMoveReservationUnchecked:
+				s.ensureBrokerReservationOn(ctx, a, rec.SourceBrokerID)
+			case failedMoveReservationChecked:
+				s.ensureBrokerReservationOnChecked(ctx, a, rec.SourceBrokerID)
+			}
+		}
 	}
 	if rec.SourceCleanup == "" {
 		if err := s.store.SetAgentReincarnationSourceCleanup(ctx, rec.ID, sourceCleanupSkippedInterrupted); err != nil {

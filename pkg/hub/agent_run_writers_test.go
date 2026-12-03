@@ -53,12 +53,13 @@ var agentRunIDWriteMethods = map[string]bool{
 // delete engine's soft finish changes it through DeletionFields instead
 // (TestAgentRunIDSoftFinishWritersAreAClosedSet).
 var wantAgentRunIDWriters = map[string]string{
-	"pkg/hub/httpdispatcher.go HTTPAgentDispatcher.beginRun":               "dispatcher",
-	"pkg/hub/httpdispatcher.go HTTPAgentDispatcher.adoptBrokerRunID":       "dispatcher",
-	"pkg/hub/httpdispatcher.go HTTPAgentDispatcher.swapRunID":              "dispatcher",
-	"pkg/hub/handlers_agent_launch_report.go Server.settleLaunchedRun":     "launch report",
-	"pkg/hub/reincarnate_move_worker.go Server.rollbackMove":               "revert worker",
-	"pkg/hub/broker_heartbeat_run_adoption.go Server.classifyReportedRuns": "heartbeat adoption",
+	"pkg/hub/httpdispatcher.go HTTPAgentDispatcher.beginRun":                            "dispatcher",
+	"pkg/hub/httpdispatcher.go HTTPAgentDispatcher.adoptBrokerRunID":                    "dispatcher",
+	"pkg/hub/httpdispatcher.go HTTPAgentDispatcher.swapRunID":                           "dispatcher",
+	"pkg/hub/handlers_agent_launch_report.go Server.settleLaunchedRun":                  "launch report",
+	"pkg/hub/reincarnate_move_worker.go Server.rollbackMove":                            "revert worker",
+	"pkg/hub/reincarnate_worker.go Server.restoreFailedReincarnationOnSoftDeletedAgent": "revert worker",
+	"pkg/hub/broker_heartbeat_run_adoption.go Server.classifyReportedRuns":              "heartbeat adoption",
 }
 
 // referencesOutsideStore returns "file Func" for every non-test function in

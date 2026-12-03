@@ -57,6 +57,19 @@ func IsAgentReincarnationStateNonTerminal(state string) bool {
 	return false
 }
 
+// MoveRestore carries optional source-broker placement fields to restore when
+// a cross-broker move fails and rolls back, on both live and soft-deleted
+// agent rows (ptone/scion#10732).
+type MoveRestore struct {
+	RuntimeBrokerID    string
+	Runtime            *string
+	WorkspacePlacement string
+	// RestoreRunID, when non-empty, is reverted by the hub inside the same
+	// transaction via RevertAgentRunID (preserving the closed set of ent
+	// SetRunID writers). FailSoftDeletedAgentReincarnation does not write it.
+	RestoreRunID string
+}
+
 // AgentReincarnation is one row of `scion reincarnate` history: the durable
 // record of a single migration attempt (design
 // /scion-volumes/scratchpad/projects/agent-migrate/design.md §3.2,

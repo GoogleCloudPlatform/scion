@@ -763,13 +763,14 @@ type AgentStore interface {
 
 	// FailSoftDeletedAgentReincarnation records reincarnation_state="failed"
 	// (and, when applied is non-nil, restores applied_config and its
-	// harness_config shadow) on a soft-deleted agent, compare-and-set on
-	// expectedVersion, and bumps state_version. It matches only rows with
-	// deleted_at IS NOT NULL and never writes deleted_at, last_seen, phase,
-	// status, or pending_config. Returns the new state version; ErrNotFound
-	// if the agent does not exist or is not soft-deleted; ErrVersionConflict
-	// if expectedVersion does not match.
-	FailSoftDeletedAgentReincarnation(ctx context.Context, agentID string, expectedVersion int64, applied *AgentAppliedConfig, now time.Time) (int64, error)
+	// harness_config shadow; when moveRestore is non-nil, restores the source
+	// broker assignment and optional runtime/placement) on a soft-deleted
+	// agent, compare-and-set on expectedVersion, and bumps state_version. It
+	// matches only rows with deleted_at IS NOT NULL and never writes
+	// deleted_at, last_seen, phase, status, or pending_config. Returns the new
+	// state version; ErrNotFound if the agent does not exist or is not
+	// soft-deleted; ErrVersionConflict if expectedVersion does not match.
+	FailSoftDeletedAgentReincarnation(ctx context.Context, agentID string, expectedVersion int64, applied *AgentAppliedConfig, now time.Time, moveRestore *MoveRestore) (int64, error)
 
 	// SetAgentSoftDeleteOpID sets the agent's soft_delete_op_id to opID, or
 	// clears it to NULL when opID is empty. It is the only writer of that
