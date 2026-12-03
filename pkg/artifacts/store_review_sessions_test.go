@@ -308,6 +308,34 @@ func TestReviewSessionStoreDeletedWithArtifact(t *testing.T) {
 	})
 }
 
+// TestReviewSessionStoreRefusesDeletedArtifact: TouchReviewSession refuses a
+// soft-deleted or absent artifact with ErrNotFound so no ghost session row is
+// created on a retired artifact.
+func TestReviewSessionStoreRefusesDeletedArtifact(t *testing.T) {
+	forEachSessionBackend(t, func(t *testing.T, _ *sql.DB, st Store, _ func() *sql.DB) {
+		ctx := context.Background()
+		a, _, _, _ := seedArtifact(t, st, "")
+		now := time.Now().UTC()
+
+		actor := &Actor{Kind: PrincipalKindUser, Ref: "u0", Authority: AuthorityOwner}
+		if _, err := st.DeleteArtifact(ctx, a.ID, DeleteOptions{Actor: actor, Now: now}); err != nil {
+			t.Fatalf("DeleteArtifact: %v", err)
+		}
+
+		if err := st.TouchReviewSession(ctx, session(a, "u1", sid(1), 1, true), true, now, MaxReviewSessionsPerPrincipal); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("TouchReviewSession on deleted artifact = %v, want ErrNotFound", err)
+		}
+		if got := listAll(t, st, a.ID); len(got) != 0 {
+			t.Fatalf("%d ghost session(s) persisted on deleted artifact", len(got))
+		}
+
+		missing := &Artifact{ID: "nonexistent-artifact"}
+		if err := st.TouchReviewSession(ctx, session(missing, "u1", sid(1), 1, false), false, now, MaxReviewSessionsPerPrincipal); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("TouchReviewSession on absent artifact = %v, want ErrNotFound", err)
+		}
+	})
+}
+
 // TestMigration0013_ReviewSessions: a database migrated through 0011 (0012
 // is the sponsor backfill's ledger name, not a DDL step) migrates to the
 // review-session table, beats are recorded, and a second Init is a no-op.

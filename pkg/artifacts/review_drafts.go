@@ -846,6 +846,9 @@ func (s *Service) handlePutReviewDraft(w http.ResponseWriter, r *http.Request, b
 	case errors.As(err, &conflict):
 		writeDraftConflict(w, conflict)
 		return
+	case errors.Is(err, ErrNotFound):
+		writeNotFound(w)
+		return
 	case errors.Is(err, ErrTooManyDrafts):
 		writeError(w, http.StatusTooManyRequests, CodeTooManyDrafts,
 			fmt.Sprintf("you have %d saved draft reviews; submit or discard some", MaxDraftsPerPrincipal))

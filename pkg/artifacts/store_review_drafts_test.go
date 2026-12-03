@@ -631,3 +631,42 @@ func TestReapReviewDraftsWaitsForConcurrentWriter(t *testing.T) {
 		}
 	})
 }
+
+// TestReviewDraftStoreRefusesDeletedArtifact: PutReviewDraft (both insert at
+// expectRev=0 and conditional update at expectRev>0) refuses a soft-deleted or
+// absent artifact with ErrNotFound so no ghost draft is created or counted
+// against MaxDraftsPerPrincipal.
+func TestReviewDraftStoreRefusesDeletedArtifact(t *testing.T) {
+	forEachDraftBackend(t, func(t *testing.T, _ *sql.DB, st Store, _ func() *sql.DB) {
+		ctx := context.Background()
+		a, _, _, _ := seedArtifact(t, st, "")
+		now := time.Now().UTC()
+
+		actor := &Actor{Kind: PrincipalKindUser, Ref: "u0", Authority: AuthorityOwner}
+		if _, err := st.DeleteArtifact(ctx, a.ID, DeleteOptions{Actor: actor, Now: now}); err != nil {
+			t.Fatalf("DeleteArtifact: %v", err)
+		}
+
+		// Insert (expectRev=0) on a soft-deleted artifact must fail with ErrNotFound.
+		_, created, err := st.PutReviewDraft(ctx, testDraft(a, PrincipalKindUser, "u1", 1, "doc.md", "ghost", ""), 0, now, MaxDraftsPerPrincipal)
+		if !errors.Is(err, ErrNotFound) || created {
+			t.Fatalf("PutReviewDraft(expectRev=0) on deleted artifact = created=%v err=%v, want false, ErrNotFound", created, err)
+		}
+		if _, err := st.GetReviewDraft(ctx, a.ID, PrincipalKindUser, "u1"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("ghost draft persisted on deleted artifact: %v", err)
+		}
+
+		// Update (expectRev>0) on a soft-deleted artifact must also fail with ErrNotFound.
+		_, created, err = st.PutReviewDraft(ctx, testDraft(a, PrincipalKindUser, "u1", 1, "doc.md", "ghost", ""), 1, now, MaxDraftsPerPrincipal)
+		if !errors.Is(err, ErrNotFound) || created {
+			t.Fatalf("PutReviewDraft(expectRev=1) on deleted artifact = created=%v err=%v, want false, ErrNotFound", created, err)
+		}
+
+		// Absent artifact must fail with ErrNotFound.
+		missing := &Artifact{ID: "nonexistent-artifact"}
+		_, created, err = st.PutReviewDraft(ctx, testDraft(missing, PrincipalKindUser, "u1", 1, "doc.md", "ghost", ""), 0, now, MaxDraftsPerPrincipal)
+		if !errors.Is(err, ErrNotFound) || created {
+			t.Fatalf("PutReviewDraft on absent artifact = created=%v err=%v, want false, ErrNotFound", created, err)
+		}
+	})
+}

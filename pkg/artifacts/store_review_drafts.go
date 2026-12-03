@@ -179,6 +179,10 @@ func (s *sqlStore) PutReviewDraft(ctx context.Context, d ReviewDraft, expectRev 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := s.lockLiveArtifact(ctx, tx, d.ArtifactID); err != nil {
+		return ReviewDraft{}, false, err
+	}
+
 	if expectRev == 0 {
 		if s.dialect == dialectPostgres {
 			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`,

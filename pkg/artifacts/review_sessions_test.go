@@ -831,3 +831,33 @@ func TestReviewSessionRouteTemplateHidesSessionID(t *testing.T) {
 		t.Errorf("route template %q", got)
 	}
 }
+
+type deleteBeforeTouchSessionStore struct {
+	Store
+	actor *Actor
+}
+
+func (w deleteBeforeTouchSessionStore) TouchReviewSession(ctx context.Context, rs ReviewSession, edited bool, now time.Time, maxPerPrincipal int) error {
+	if _, err := w.DeleteArtifact(ctx, rs.ArtifactID, DeleteOptions{Actor: w.actor, Now: now}); err != nil {
+		return err
+	}
+	return w.Store.TouchReviewSession(ctx, rs, edited, now, maxPerPrincipal)
+}
+
+func TestTouchReviewSessionReturnsNotFoundWhenDeletedConcurrently(t *testing.T) {
+	f, _, id := newOpenReviewFixture(t)
+	f.svc.SetStore(deleteBeforeTouchSessionStore{
+		Store: f.store,
+		actor: &Actor{Kind: agentA.kind, Ref: agentA.ref, Authority: AuthorityOwner},
+	})
+	rec := f.do(&userU, http.MethodPut, sessionPath(id, sidA),
+		[]byte(`{"base":1,"edited":true,"dirty":true}`),
+		map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("PUT review-session after concurrent delete: got %d (%s), want 404", rec.Code, rec.Body.String())
+	}
+	sessions, err := f.store.ListOpenReviewSessions(context.Background(), id, time.Time{})
+	if err != nil || len(sessions) != 0 {
+		t.Fatalf("ghost session persisted after concurrent delete: len=%d err=%v", len(sessions), err)
+	}
+}

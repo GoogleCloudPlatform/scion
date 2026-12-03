@@ -609,3 +609,93 @@ func TestStoreFinalizeBaseAndDiscard(t *testing.T) {
 		}
 	})
 }
+
+// TestStoreReapPendingEmptyArtifactCleansGrantsAndRecordsDeletedEvent:
+// when ReapPending soft-deletes an abandoned artifact with no ready or pending
+// versions left, it routes through deleteArtifactTx so all grants and links
+// are removed and an EventDeleted audit row is recorded.
+func TestStoreReapPendingEmptyArtifactCleansGrantsAndRecordsDeletedEvent(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, db *sql.DB, st Store, _ func() *sql.DB) {
+		ctx := context.Background()
+		now := time.Now().UTC()
+
+		// Create a pending artifact with a home-scope grant plus an extra
+		// principal grant and a share link.
+		a, v := pendingArtifact(t, st, "abandoned-cleanup", "a.txt")
+		ownerActor := &Actor{Kind: PrincipalKindAgent, Ref: "a1", Authority: AuthorityOwner}
+		if _, err := st.PutGrant(ctx, &Grant{
+			ID:           uuid.NewString(),
+			ArtifactID:   a.ID,
+			SubjectKind:  SubjectPrincipal,
+			SubjectRef:   PrincipalRef(PrincipalKindUser, "u1"),
+			Permission:   GrantRead,
+			CreatedByRef: PrincipalRef(PrincipalKindAgent, "a1"),
+			CreatedAt:    now,
+		}, 100, false, ownerActor); err != nil {
+			t.Fatalf("PutGrant: %v", err)
+		}
+		linkExp := now.Add(time.Hour)
+		if err := st.CreateLink(ctx, &Grant{
+			ID:           uuid.NewString(),
+			ArtifactID:   a.ID,
+			SubjectKind:  SubjectLink,
+			SubjectRef:   strings.Repeat("ab", 32),
+			Permission:   GrantRead,
+			ExpiresAt:    &linkExp,
+			CreatedByRef: PrincipalRef(PrincipalKindAgent, "a1"),
+			CreatedAt:    now,
+		}, 10, now, ownerActor); err != nil {
+			t.Fatalf("CreateLink: %v", err)
+		}
+		beforeGrants, err := st.ListGrants(ctx, a.ID)
+		if err != nil {
+			t.Fatalf("ListGrants before reap: %v", err)
+		}
+		if len(beforeGrants) != 2 { // principal + link
+			t.Fatalf("grants before reap = %d, want 2", len(beforeGrants))
+		}
+
+		// Age the pending version past cutoff and reap it.
+		old := st.(*sqlStore).timeArg(now.Add(-48 * time.Hour))
+		if _, err := db.Exec(st.(*sqlStore).rebind("UPDATE artifact_version SET created_at = ? WHERE id = ?"), old, v.ID); err != nil {
+			t.Fatalf("age pending version: %v", err)
+		}
+		n, err := st.ReapPending(ctx, now.Add(-24*time.Hour), 10)
+		if err != nil || n != 1 {
+			t.Fatalf("ReapPending = %d, %v; want 1, nil", n, err)
+		}
+		if _, err := st.GetArtifact(ctx, a.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected reaped empty artifact to be soft-deleted, got %v", err)
+		}
+		afterGrants, err := st.ListGrants(ctx, a.ID)
+		if err != nil {
+			t.Fatalf("ListGrants after reap: %v", err)
+		}
+		if len(afterGrants) != 0 {
+			t.Errorf("orphaned grants after ReapPending = %d, want 0", len(afterGrants))
+		}
+		events, err := st.ListEvents(ctx, a.ID)
+		if err != nil {
+			t.Fatalf("ListEvents: %v", err)
+		}
+		var delEvents []Event
+		for _, ev := range events {
+			if ev.Action == EventDeleted {
+				delEvents = append(delEvents, ev)
+			}
+		}
+		if len(delEvents) != 1 {
+			t.Fatalf("EventDeleted count = %d, want 1 (all events: %+v)", len(delEvents), events)
+		}
+		ev := delEvents[0]
+		if ev.ActorKind != ActorKindSystem || ev.ActorRef != AuthorityRetention || ev.Authority != AuthorityRetention {
+			t.Errorf("EventDeleted actor = %s:%s/%s, want system:retention/retention", ev.ActorKind, ev.ActorRef, ev.Authority)
+		}
+		if got, _ := ev.Detail["grantsRemoved"].(float64); got != 1 {
+			t.Errorf("EventDeleted grantsRemoved = %v, want 1", ev.Detail["grantsRemoved"])
+		}
+		if got, _ := ev.Detail["linksRevoked"].(float64); got != 1 {
+			t.Errorf("EventDeleted linksRevoked = %v, want 1", ev.Detail["linksRevoked"])
+		}
+	})
+}
