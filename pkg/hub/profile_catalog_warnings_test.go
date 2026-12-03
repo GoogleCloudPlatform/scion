@@ -134,7 +134,7 @@ func TestProfileCatalogWarnings_Startup(t *testing.T) {
 		assert.Contains(t, logs, "agents=2")
 		assert.Contains(t, logs, "source=file")
 
-		assert.Contains(t, logs, "kind=active_profile")
+		assert.Contains(t, logs, "kind=active_profile ")
 		assert.Contains(t, logs, "active_profile=custom-active")
 
 		assert.Contains(t, logs, "kind=project_active_profile")
@@ -161,7 +161,7 @@ func TestProfileCatalogWarnings_Startup(t *testing.T) {
 			srv.EnableProfileReferences(ctx, overlay, broker.ID, globalDir)
 		})
 
-		assert.NotContains(t, logs, "kind=active_profile")
+		assert.NotContains(t, logs, "kind=active_profile ")
 		assert.NotContains(t, logs, "kind=agent_saved_profile")
 	})
 
@@ -183,7 +183,7 @@ func TestProfileCatalogWarnings_Startup(t *testing.T) {
 			srv.EnableProfileReferences(ctx, overlay, broker.ID, globalDir)
 		})
 
-		assert.NotContains(t, logs, "kind=active_profile")
+		assert.NotContains(t, logs, "kind=active_profile ")
 		assert.NotContains(t, logs, "kind=agent_saved_profile")
 	})
 }
@@ -227,7 +227,7 @@ func TestProfileCatalogWarnings_SaveTime(t *testing.T) {
 		assert.Contains(t, logs, "profile=custom-saved")
 		assert.Contains(t, logs, "agents=3")
 		assert.Contains(t, logs, "source=file")
-		assert.Contains(t, logs, "kind=active_profile")
+		assert.Contains(t, logs, "kind=active_profile ")
 		assert.Contains(t, logs, "active_profile=custom-active")
 
 		var resp struct {
@@ -300,6 +300,90 @@ func TestProfileCatalogWarnings_SaveTime(t *testing.T) {
 			require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
 		})
 		assert.NotContains(t, logs, "kind=agent_saved_profile")
-		assert.NotContains(t, logs, "kind=active_profile")
+		assert.NotContains(t, logs, "kind=active_profile ")
+	})
+
+	t.Run("workstation PUT changing active_profile to a stored profile emits no active_profile warning", func(t *testing.T) {
+		globalDir := setupProfileWarningGlobalDir(t, "custom-active", "custom-active")
+		srv, st, ops := newSQLiteHubInMode(t, true, nil)
+		ctx := context.Background()
+
+		broker := &store.RuntimeBroker{ID: testColocatedBrokerID, Name: "co-located", Slug: "co-located"}
+		require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+		proj := &store.Project{ID: uuid.NewString(), Slug: "proj-ws-1", Name: "Proj WS 1"}
+		require.NoError(t, st.CreateProject(ctx, proj))
+		require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID:  proj.ID,
+			BrokerID:   broker.ID,
+			BrokerName: broker.Name,
+			LocalPath:  t.TempDir(),
+		}))
+		seedProfileWarningAgent(t, st, proj.ID, broker.ID, "ws1", "")
+
+		overlay := config.NewSettingsOverlay()
+		srv.EnableProfileReferences(ctx, overlay, broker.ID, globalDir)
+
+		body := `{"active_profile":"gke","profiles":{"gke":{"runtime":"docker"},"local-nfs":{"runtime":"docker"}}}`
+		var rrCode int
+		var rrBody string
+		logs := captureProfileWarningLogs(t, func() {
+			rr := putServerConfigDB(t, srv, ops, body)
+			rrCode = rr.Code
+			rrBody = rr.Body.String()
+		})
+		require.Equal(t, http.StatusOK, rrCode, rrBody)
+
+		assert.NotContains(t, logs, "kind=active_profile ")
+		assert.NotContains(t, logs, "active_profile=custom-active")
+
+		var resp struct {
+			Warnings []string `json:"warnings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(rrBody), &resp))
+		assert.Empty(t, resp.Warnings)
+	})
+
+	t.Run("workstation PUT changing active_profile to a missing profile warns on the new active_profile", func(t *testing.T) {
+		globalDir := setupProfileWarningGlobalDir(t, "gke", "gke")
+		srv, st, ops := newSQLiteHubInMode(t, true, nil)
+		ctx := context.Background()
+
+		broker := &store.RuntimeBroker{ID: testColocatedBrokerID, Name: "co-located", Slug: "co-located"}
+		require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+		proj := &store.Project{ID: uuid.NewString(), Slug: "proj-ws-2", Name: "Proj WS 2"}
+		require.NoError(t, st.CreateProject(ctx, proj))
+		require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID:  proj.ID,
+			BrokerID:   broker.ID,
+			BrokerName: broker.Name,
+			LocalPath:  t.TempDir(),
+		}))
+		seedProfileWarningAgent(t, st, proj.ID, broker.ID, "ws2", "")
+
+		overlay := config.NewSettingsOverlay()
+		srv.EnableProfileReferences(ctx, overlay, broker.ID, globalDir)
+
+		body := `{"active_profile":"missing-new","profiles":{"gke":{"runtime":"docker"},"local-nfs":{"runtime":"docker"}}}`
+		var rrCode int
+		var rrBody string
+		logs := captureProfileWarningLogs(t, func() {
+			rr := putServerConfigDB(t, srv, ops, body)
+			rrCode = rr.Code
+			rrBody = rr.Body.String()
+		})
+		require.Equal(t, http.StatusOK, rrCode, rrBody)
+
+		assert.Contains(t, logs, "trigger=save")
+		assert.Contains(t, logs, "kind=active_profile ")
+		assert.Contains(t, logs, "active_profile=missing-new")
+		assert.Contains(t, logs, "agents=1")
+
+		var resp struct {
+			Warnings []string `json:"warnings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(rrBody), &resp))
+		joined := strings.Join(resp.Warnings, "\n")
+		assert.Contains(t, joined, `"missing-new"`)
+		assert.Contains(t, joined, "1 agent(s)")
 	})
 }

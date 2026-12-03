@@ -34,7 +34,7 @@ import (
 // single stored profile fallback) is refused at dispatch.
 //
 // Both hub startup (EnableProfileReferences) and stored-profiles saves
-// (handleUpdateAdminSettingsDB) run the shared config.CheckProfileCatalog
+// (handlePutServerConfigDB) run the shared config.CheckProfileCatalog
 // check and log structured warnings listing missing active_profile, project
 // activeProfiles, and saved profiles with per-profile agent counts.
 

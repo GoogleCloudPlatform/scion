@@ -2538,15 +2538,6 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		"unchanged", unchanged,
 	)
 
-	// Warn when newly saved stored profiles omit active_profile, a project's
-	// activeProfile, or saved profiles still referenced by non-deleted agents
-	// on a co-located hub (ptone/scion#5015).
-	if _, profilesWritten := written["profiles"]; profilesWritten {
-		snap := ops.Snapshot()
-		saveWarnings = append(saveWarnings, s.warnMissingStoredProfilesOnSave(
-			r.Context(), snap.Runtimes, snap.Profiles, runtimesBefore, profilesBefore)...)
-	}
-
 	appliedKeys := mapKeys(written)
 	requiresRestart := []string{}
 	fileApplied := []string{}
@@ -2571,6 +2562,21 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		appliedKeys = append(appliedKeys, live...)
 		fileApplied = live
 		requiresRestart = restart
+	}
+
+	// Warn when newly saved stored profiles omit active_profile, a project's
+	// activeProfile, or saved profiles still referenced by non-deleted agents
+	// on a co-located hub (ptone/scion#5015). Run after fileTxn.commit() so
+	// workstation PUTs that update active_profile and profiles together are
+	// checked against the committed settings.yaml.
+	if _, profilesWritten := written["profiles"]; profilesWritten {
+		if notInEffect["profiles"] {
+			slog.Debug("Skipping missing-profile save check because stored profiles did not take effect")
+		} else {
+			snap := ops.Snapshot()
+			saveWarnings = append(saveWarnings, s.warnMissingStoredProfilesOnSave(
+				r.Context(), snap.Runtimes, snap.Profiles, runtimesBefore, profilesBefore)...)
+		}
 	}
 
 	resp := map[string]interface{}{
