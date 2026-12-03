@@ -374,4 +374,91 @@ describe('scion-chat-thread per-mention delivery results and downgraded interrup
     expect(msgEl).toBeTruthy();
     expect(msgEl?.interruptDowngraded).toBe(false);
   });
+
+  it('hides mention results footer once a sent message is deleted', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-deleted',
+              content: 'ping @ok-agent @err-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [
+                { slug: 'ok-agent', status: 'delivered' },
+                { slug: 'err-agent', status: 'error', error: 'Agent unreachable' },
+              ],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'ping @ok-agent @err-agent',
+      mentions: ['ok-agent', 'err-agent'],
+    });
+
+    expect(el.shadowRoot?.querySelector('.mention-results')).toBeTruthy();
+
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-deleted', {
+        detail: {
+          data: {
+            conversationKey: KEY,
+            messageId: 'msg-mentions-deleted',
+            deletedAt: '2026-12-03T09:05:00Z',
+          },
+        },
+      })
+    );
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('.mention-results')).toBeNull();
+  });
+
+  it('handles older server responses omitting mentions and interrupted without error', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-legacy-server',
+              content: 'urgent ping @other-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'urgent ping @other-agent',
+      interrupt: true,
+      mentions: ['other-agent'],
+    });
+
+    const msgEl = el.shadowRoot?.querySelector('scion-chat-message#msg-msg-legacy-server') as
+      | (ScionChatMessage & { interruptDowngraded: boolean })
+      | null;
+    expect(msgEl).toBeTruthy();
+    expect(msgEl?.interruptDowngraded).toBe(false);
+    await msgEl?.updateComplete;
+    expect(msgEl?.shadowRoot?.querySelector('.delivery-state.interrupt-downgraded')).toBeNull();
+    expect(el.shadowRoot?.querySelector('.mention-results')).toBeNull();
+  });
 });

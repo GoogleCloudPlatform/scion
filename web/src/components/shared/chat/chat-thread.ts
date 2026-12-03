@@ -8420,7 +8420,7 @@ export class ScionChatThread extends LitElement {
       // Render per-mention delivery results footer under the message bubble
       // (O3, ptone/scion#2830, ptone/scion#2832).
       const msgMentionResults = this.mentionResultsByMessageId.get(msg.id);
-      if (msgMentionResults) {
+      if (msgMentionResults && !ext?.deletedAt) {
         const primarySlug = msg.recipient?.startsWith('agent:')
           ? msg.recipient.slice(6).toLowerCase()
           : '';

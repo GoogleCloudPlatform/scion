@@ -482,7 +482,7 @@ func dispatchWithBrokerRetry(
 		err := dispatchMarkedAgentMessage(attemptCtx, marker, nextLog, hook, dispatcher, agent, msg, urgent, structuredMsg)
 		if err == nil {
 			if cfg.effectiveInterruptOut != nil {
-				*cfg.effectiveInterruptOut = urgent && !agentStillInitializing(agent)
+				*cfg.effectiveInterruptOut = shouldInterruptAgent(agent, urgent)
 			}
 			return nil
 		}
@@ -567,6 +567,14 @@ func agentStillInitializing(agent *store.Agent) bool {
 		state.Activity(agent.Activity) == state.ActivityInitializing
 }
 
+// shouldInterruptAgent reports whether an interrupt/urgent message may be
+// pasted immediately rather than downgraded to a buffered delivery. It is the
+// pure predicate shared by effectiveInterrupt and dispatchWithBrokerRetry's
+// effectiveInterruptOut tracking so the two cannot drift.
+func shouldInterruptAgent(agent *store.Agent, urgent bool) bool {
+	return urgent && !agentStillInitializing(agent)
+}
+
 // effectiveInterrupt returns whether an interrupt/urgent message may be
 // pasted at once. The broker delivers an interrupt immediately, bypassing
 // its message buffer and that buffer's harness-readiness wait. An agent that
@@ -575,8 +583,11 @@ func agentStillInitializing(agent *store.Agent) bool {
 // is still delivered; only the interrupt is dropped. Images that predate the
 // initializing activity report working at once and keep their interrupt.
 func effectiveInterrupt(agent *store.Agent, urgent bool) bool {
-	if !urgent || !agentStillInitializing(agent) {
-		return urgent
+	if !urgent {
+		return false
+	}
+	if shouldInterruptAgent(agent, urgent) {
+		return true
 	}
 	slog.Info("Delivering interrupt as a buffered message: agent is still initializing",
 		"agent_id", agent.ID, "phase", agent.Phase, "activity", agent.Activity)
