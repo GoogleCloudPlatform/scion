@@ -503,6 +503,68 @@ func TestClaimTriggerFireCoalescing_PreservesUnexpectedMarkerAndFailsClosed(t *t
 	started, err := cs.StartTriggerFireDelivery(ctx, fire2.ID, fire2.Attempts, promoteAt.Add(time.Second))
 	require.NoError(t, err)
 	assert.False(t, started, "unexpected marker on promoted row must yield 0 rows at N3 (LeaseLost, no delivery)")
+
+	// C3b (revive reaped-pending -> firing) must also preserve an unexpected marker
+	// and fail closed at N3.
+	t.Run("C3b revive reaped-pending preserves unexpected marker and fails closed", func(t *testing.T) {
+		projB := uuid.NewString()
+		trB := uuid.NewString()
+		evB := uuid.NewString()
+		fireB := &store.TriggerFire{
+			ID:                uuid.NewString(),
+			ProjectID:         projB,
+			TriggerID:         trB,
+			EventID:           evB,
+			Subject:           "s-o2-c3b",
+			ActionType:        store.TriggerActionMessage,
+			Status:            store.TriggerFireStatusCoalescing,
+			ExecutorKind:      "trigger_drainer",
+			NotBefore:         &base,
+			LeaseUntil:        base.Add(10 * time.Minute),
+			StartedAt:         base,
+			DeliveryStartedAt: &markAt,
+			CreatedAt:         base,
+		}
+		claimedB, promotedB, _, _, err := cs.ClaimTriggerFireCoalescing(ctx, fireB, "coalesced", base, base.Add(time.Minute))
+		require.NoError(t, err)
+		require.True(t, claimedB)
+		require.False(t, promotedB)
+
+		// Reap the expired coalescing row so it becomes failed ("hub restarted during coalesce/defer").
+		reapAt := base.Add(15 * time.Minute)
+		reaped, err := cs.ReapExpiredTriggerFires(ctx, reapAt, 100)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, reaped, 1)
+
+		reapedRow, err := cs.GetTriggerFire(ctx, fireB.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.TriggerFireStatusFailed, reapedRow.Status)
+		require.NotNil(t, reapedRow.DeliveryStartedAt)
+
+		// Revive via C3b.
+		reviveAt := reapAt.Add(time.Minute)
+		fireRev := &store.TriggerFire{
+			ID:           uuid.NewString(),
+			ProjectID:    projB,
+			TriggerID:    trB,
+			EventID:      evB,
+			Subject:      "s-o2-c3b",
+			ActionType:   store.TriggerActionMessage,
+			ExecutorKind: "trigger_drainer",
+			LeaseUntil:   reviveAt.Add(10 * time.Minute),
+			StartedAt:    reviveAt,
+			CreatedAt:    reviveAt,
+		}
+		claimedRev, promotedRev, _, _, err := cs.ClaimTriggerFireCoalescing(ctx, fireRev, "coalesced", reviveAt, reviveAt.Add(time.Minute))
+		require.NoError(t, err)
+		require.True(t, claimedRev)
+		require.True(t, promotedRev)
+		assert.NotNil(t, fireRev.DeliveryStartedAt, "C3b revive must not clear an unexpected delivery_started_at marker")
+
+		startedRev, err := cs.StartTriggerFireDelivery(ctx, fireRev.ID, fireRev.Attempts, reviveAt.Add(time.Second))
+		require.NoError(t, err)
+		assert.False(t, startedRev, "unexpected marker on C3b revived row must yield 0 rows at N3 (LeaseLost, no delivery)")
+	})
 }
 
 // TestReapExpiredTriggerFires_GateOffBehavesIdenticallyToMain pins N7 gate-off:

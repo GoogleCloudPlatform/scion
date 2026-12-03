@@ -341,12 +341,20 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 	}
 	if !claimed {
 		if cur, gErr := d.store.GetTriggerFire(ctx, fire.ID); gErr == nil {
-			if cur.Status == store.TriggerFireStatusWaiting && cur.DeliveryStartedAt != nil {
-				return d.failWaitingFirePriorDelivery(ctx, cur, claimNow)
+			if cur.Status == store.TriggerFireStatusWaiting {
+				if cur.DeliveryStartedAt != nil {
+					return d.failWaitingFirePriorDelivery(ctx, cur, claimNow)
+				}
+				// Attempts moved between read and CAS (stale snapshot): re-read
+				// on the next pass rather than dropping the queue item and
+				// stranding the waiting row.
+				return durablequeue.Result{RetryAt: claimNow.Add(FireRetryBackoff(item.Attempts))}
 			}
 			if cur.Status == store.TriggerFireStatusFiring {
 				return durablequeue.Result{RetryAt: firingLeaseRetryAt(cur.LeaseUntil, claimNow, item.Attempts)}
 			}
+		} else if !errors.Is(gErr, store.ErrNotFound) {
+			return durablequeue.Result{RetryAt: claimNow.Add(FireRetryBackoff(item.Attempts))}
 		}
 		return durablequeue.Result{Done: true}
 	}

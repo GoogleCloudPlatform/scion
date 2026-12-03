@@ -1086,13 +1086,14 @@ func (s *faultStartDeliveryStore) StartTriggerFireDelivery(ctx context.Context, 
 }
 
 // TestBeforeDeliveryGate_TransportErrorRetryBounds pins O3 (binding arch
-// ruling): beforeDeliveryGate retries StartTriggerFireDelivery with bounded
-// backoff (~350ms, 4 attempts) on TRANSPORT ERROR ONLY, in both first-pass and
-// retry-drainer paths:
+// ruling, MaxN3Retries=2): beforeDeliveryGate retries StartTriggerFireDelivery
+// with bounded backoff (3 calls total: 1 initial + 2 retries, 50ms + 100ms
+// backoff) on TRANSPORT ERROR ONLY, in both first-pass and retry-drainer paths:
 //   - transient error then success -> delivered once;
 //   - ambiguous commit then retry -> 0 rows -> LeaseLost, 0 deliveries;
-//   - persistent error -> LeaseLost after the bound, 0 deliveries;
-//   - immediate 0-row CAS -> 1 call (never retried on 0 rows), LeaseLost.
+//   - persistent error -> LeaseLost after the bound (3 calls), 0 deliveries;
+//   - immediate 0-row CAS -> 1 call (never retried on 0 rows), LeaseLost;
+//   - context cancellation -> stops immediately (1 call), content-free LeaseLost.
 func TestBeforeDeliveryGate_TransportErrorRetryBounds(t *testing.T) {
 	ctx := context.Background()
 
@@ -1262,4 +1263,127 @@ func TestBeforeDeliveryGate_TransportErrorRetryBounds(t *testing.T) {
 		assert.Equal(t, int32(0), delivered)
 		assert.Equal(t, int32(1), calls, "0-row CAS must not be retried")
 	})
+
+	t.Run("context cancellation stops StartDelivery retry", func(t *testing.T) {
+		cs, projID, epID := setupRealFireRetryStore(t)
+		t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		_, _, fire, targetID := seedWaitingRetryFire(t, cs, projID, epID, t0, t0.Add(time.Hour))
+
+		reqCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		var calls atomic.Int32
+		wrapped := &faultStartDeliveryStore{
+			TriggerStore: cs,
+			onStart: func(_ context.Context, _ string, _ int, _ time.Time) (bool, error) {
+				calls.Add(1)
+				cancel()
+				return false, errors.New("injected: connection reset")
+			},
+		}
+
+		var delivered atomic.Int32
+		var gotOutcome hubfire.FireOutcome
+		core := &fakeRetryCore{
+			fireFn: func(fctx context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+				require.NotNil(t, req.BeforeDelivery)
+				if err := req.BeforeDelivery(fctx); err != nil {
+					gotOutcome = hubfire.FireOutcome{Status: hubfire.FireStatusLeaseLost}
+					return gotOutcome
+				}
+				delivered.Add(1)
+				gotOutcome = hubfire.FireOutcome{Status: hubfire.FireStatusFired, ResultRef: "msg-cancel", TargetAgentID: targetID}
+				return gotOutcome
+			},
+		}
+
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{Core: core, Store: wrapped, Now: func() time.Time { return t0 }})
+		require.NoError(t, err)
+
+		retryRaw, _ := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+		_ = disp.HandleFireRetryItem(reqCtx, durablequeue.Item{Seq: 1, Kind: trigger.FireRetryQueueKind, DedupKey: trigger.FireRetryDedupPrefix + fire.ID, Payload: retryRaw, Attempts: 1}, nil)
+
+		assert.Equal(t, int32(1), calls.Load(), "cancelled context must stop StartDelivery retry with no further CAS calls")
+		assert.Equal(t, int32(0), delivered.Load())
+		assert.Equal(t, hubfire.FireStatusLeaseLost, gotOutcome.Status)
+		assert.Empty(t, gotOutcome.Error, "LeaseLost outcome must remain content-free")
+	})
+}
+
+type staleClaimInterceptStore struct {
+	store.TriggerStore
+	interceptOnce atomic.Bool
+	onClaim       func(ctx context.Context, id string, attempts int, leaseUntil time.Time) (bool, error)
+}
+
+func (s *staleClaimInterceptStore) ClaimWaitingTriggerFire(ctx context.Context, id string, attempts int, leaseUntil time.Time) (bool, error) {
+	if s.onClaim != nil && s.interceptOnce.CompareAndSwap(false, true) {
+		return s.onClaim(ctx, id, attempts, leaseUntil)
+	}
+	return s.TriggerStore.ClaimWaitingTriggerFire(ctx, id, attempts, leaseUntil)
+}
+
+// TestHandleFireRetryItem_StaleSnapshotWaitingRetriesNotDone pins OPT-2:
+// when ClaimWaitingTriggerFire returns 0 rows because another worker bumped
+// attempts and returned the row to waiting (delivery_started_at IS NULL),
+// HandleFireRetryItem must return RetryAt (NOT Done: true) so the waiting row
+// is not stranded and the next pass delivers once on a fresh snapshot.
+func TestHandleFireRetryItem_StaleSnapshotWaitingRetriesNotDone(t *testing.T) {
+	ctx := context.Background()
+	cs, projID, epID := setupRealFireRetryStore(t)
+	t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	_, _, fire, targetID := seedWaitingRetryFire(t, cs, projID, epID, t0, t0.Add(time.Hour))
+
+	// Intercept the first ClaimWaitingTriggerFire: before our stale claim runs,
+	// simulate another worker claiming (att=2) and returning the row to waiting
+	// (leaving status=waiting, attempts=2, delivery_started_at=NULL). Our stale
+	// claim (attempts=2) then affects 0 rows.
+	wrapped := &staleClaimInterceptStore{
+		TriggerStore: cs,
+		onClaim: func(cctx context.Context, id string, attempts int, leaseUntil time.Time) (bool, error) {
+			okOther, err := cs.ClaimWaitingTriggerFire(cctx, id, attempts, leaseUntil)
+			require.NoError(t, err)
+			require.True(t, okOther)
+			retOther, err := cs.ReturnFiringTriggerFireToWaiting(cctx, id, attempts, "target not running")
+			require.NoError(t, err)
+			require.True(t, retOther)
+			return cs.ClaimWaitingTriggerFire(cctx, id, attempts, leaseUntil)
+		},
+	}
+
+	var deliveries atomic.Int32
+	core := &fakeRetryCore{
+		fireFn: func(fctx context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+			require.NotNil(t, req.BeforeDelivery)
+			require.NoError(t, req.BeforeDelivery(fctx))
+			deliveries.Add(1)
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired, ResultRef: "msg-opt2", TargetAgentID: targetID}
+		},
+	}
+
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{Core: core, Store: wrapped, Now: func() time.Time { return t0 }})
+	require.NoError(t, err)
+
+	retryRaw, _ := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+	item := durablequeue.Item{Seq: 1, Kind: trigger.FireRetryQueueKind, DedupKey: trigger.FireRetryDedupPrefix + fire.ID, Payload: retryRaw, Attempts: 1}
+
+	// Pass 1: stale-snapshot CAS misses -> must NOT return Done; must schedule RetryAt.
+	res1 := disp.HandleFireRetryItem(ctx, item, nil)
+	assert.False(t, res1.Done, "stale-snapshot 0-row claim on unmarked waiting row must NOT return Done")
+	assert.NoError(t, res1.Err)
+	assert.False(t, res1.RetryAt.IsZero(), "must return non-zero RetryAt to re-read fresh snapshot")
+	assert.GreaterOrEqual(t, res1.RetryAt.Sub(t0), trigger.FireRetryBackoff(item.Attempts))
+	assert.Equal(t, int32(0), deliveries.Load())
+
+	// Pass 2: fresh snapshot (attempts=2 -> claim att=3) delivers once.
+	item.Attempts = 2
+	res2 := disp.HandleFireRetryItem(ctx, item, nil)
+	require.True(t, res2.Done)
+	require.NoError(t, res2.Err)
+	assert.Equal(t, int32(1), deliveries.Load())
+
+	got, err := cs.GetTriggerFire(ctx, fire.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerFireStatusFired, got.Status)
+	assert.Equal(t, 3, got.Attempts)
 }
