@@ -81,8 +81,13 @@ func (JiraServiceAccount) Fields() []ent.Field {
 // Edges of the JiraServiceAccount.
 func (JiraServiceAccount) Edges() []ent.Edge {
 	return []ent.Edge{
+		// ON DELETE CASCADE for downgrade safety (ptone/scion#10054, §3.3):
+		// an A2-only binary deleting an ASA removes referencing links/bindings
+		// cleanly instead of hitting an unhandled FK error. In A3+, in-use
+		// 409 protection is enforced in DeleteJiraServiceAccount under the
+		// FOR UPDATE ASA row lock.
 		edge.To("project_links", JiraProjectLink.Type).
-			Annotations(entsql.OnDelete(entsql.Restrict)),
+			Annotations(entsql.OnDelete(entsql.Cascade)),
 	}
 }
 

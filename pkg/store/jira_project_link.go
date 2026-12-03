@@ -45,9 +45,11 @@ const (
 
 // Typed conflict errors for Jira project link and ASA deletion operations.
 var (
-	// ErrJiraServiceAccountInUse is returned when attempting to delete an
-	// Atlassian service account that is still referenced by one or more
-	// jira_project_links (ON DELETE RESTRICT).
+	// ErrJiraServiceAccountInUse is returned by DeleteJiraServiceAccount when
+	// attempting to delete an Atlassian service account that is still
+	// referenced by one or more jira_project_links (enforced under the ASA row
+	// lock inside the delete transaction; the DB FK is ON DELETE CASCADE for
+	// downgrade safety, §3.3).
 	ErrJiraServiceAccountInUse = errors.New("jira service account is assigned to one or more projects")
 
 	// ErrJiraProjectLinkExists is returned when creating a link for a Scion

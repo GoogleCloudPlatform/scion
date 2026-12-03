@@ -35,7 +35,8 @@ import (
 // CASCADE), project_id is a unique FK to projects(id) with ON DELETE CASCADE
 // (Ent does not allow binding an edge FK directly to the primary-key "id"
 // field), and service_account_id is an FK to jira_service_accounts(id) with
-// ON DELETE RESTRICT.
+// ON DELETE CASCADE (for downgrade safety; in-use 409 protection is enforced in
+// DeleteJiraServiceAccount under the ASA row lock, §3.3).
 type JiraProjectLink struct {
 	ent.Schema
 }
@@ -77,8 +78,9 @@ func (JiraProjectLink) Edges() []ent.Edge {
 			Unique().
 			Required().
 			Immutable(),
-		// Deleting an ASA while links reference it is refused by the database
-		// (ON DELETE RESTRICT declared on JiraServiceAccount.Edges).
+		// DB-level FK is ON DELETE CASCADE (declared on JiraServiceAccount.Edges)
+		// for downgrade safety; in-use 409 protection is enforced in the app by
+		// DeleteJiraServiceAccount under the FOR UPDATE ASA row lock (§3.3).
 		edge.From("service_account", JiraServiceAccount.Type).
 			Ref("project_links").
 			Field("service_account_id").

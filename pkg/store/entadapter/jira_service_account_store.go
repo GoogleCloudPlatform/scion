@@ -491,9 +491,6 @@ func (s *JiraServiceAccountStore) DeleteJiraServiceAccount(ctx context.Context, 
 			if ent.IsNotFound(err) {
 				return store.ErrNotFound
 			}
-			if ent.IsConstraintError(err) {
-				return store.ErrJiraServiceAccountInUse
-			}
 			return fmt.Errorf("delete jira service account: %w", err)
 		}
 		return nil

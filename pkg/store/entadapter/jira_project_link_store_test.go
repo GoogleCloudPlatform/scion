@@ -445,7 +445,8 @@ func TestJiraProjectLinkStore_FKCascadeRestrictAndForceDelete(t *testing.T) {
 		require.True(t, bRes.Created)
 	}
 
-	// 1. ON DELETE RESTRICT prevents deleting ASA while linked.
+	// 1. DeleteJiraServiceAccount refuses deleting ASA while linked (in-app
+	// tx-locked link count guard; DB FK is ON DELETE CASCADE for downgrade safety).
 	err := s.DeleteJiraServiceAccount(ctx, asa1.ID)
 	assert.ErrorIs(t, err, store.ErrJiraServiceAccountInUse)
 
@@ -463,7 +464,7 @@ func TestJiraProjectLinkStore_FKCascadeRestrictAndForceDelete(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, asa1.ID, stillASA1.ID)
 
-	// 3. asa1 is still referenced by p2, so plain delete still fails with RESTRICT.
+	// 3. asa1 is still referenced by p2, so plain delete still fails with ErrJiraServiceAccountInUse.
 	err = s.DeleteJiraServiceAccount(ctx, asa1.ID)
 	assert.ErrorIs(t, err, store.ErrJiraServiceAccountInUse)
 
@@ -974,4 +975,48 @@ func TestJiraProjectLinkStore_MutantKill_VerifySkipsOldCloudAndAssignSkipsStaleC
 	assert.Equal(t, "jira_project_not_visible", afterStaleAssign.LastErrorCode, "stale assign proof must not clear newer error")
 	require.NotNil(t, afterStaleAssign.CheckedAt)
 	assert.Equal(t, t2, afterStaleAssign.CheckedAt.UTC(), "stale assign proof must not regress checked_at")
+}
+
+// TestJiraProjectLinkStore_DirectASADeleteCascadesLinksAndBindings verifies
+// design §3.3 "Downgrade safety" (Option C): deleting a jira_service_accounts
+// row directly through the Ent client (outside DeleteJiraServiceAccount, as an
+// A2-only binary would after rollback) cascades to remove both
+// jira_project_links and jira_project_bindings on SQLite (foreign_keys=1) and
+// PostgreSQL 17.
+func TestJiraProjectLinkStore_DirectASADeleteCascadesLinksAndBindings(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+	ctx := context.Background()
+
+	asa := seedJiraLinkTestASA(t, s, "cascade-asa", "acc-cascade-asa")
+	p := seedJiraLinkTestProject(t, s, "CascadeProj", "cascade-proj")
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: p.ID, ServiceAccountID: asa.ID, AccessLevel: store.JiraAccessLevelRead,
+	}))
+	_, err := s.MutateJiraProjectLink(ctx, p.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                p.ID,
+			CloudID:                  "cloud-1",
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedServiceAccountID: asa.ID,
+		},
+		CheckedAt: time.Now().UTC().Truncate(time.Microsecond),
+	})
+	require.NoError(t, err)
+
+	// Delete the ASA row directly via Ent, bypassing DeleteJiraServiceAccount's
+	// in-app link-count guard.
+	asaUID, err := uuid.Parse(asa.ID)
+	require.NoError(t, err)
+	require.NoError(t, client.JiraServiceAccount.DeleteOneID(asaUID).Exec(ctx))
+
+	// Both the link and its bindings must have cascaded away.
+	_, err = s.GetJiraProjectLink(ctx, p.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "jira_project_links row must cascade-delete on direct ASA delete")
+	bindings, err := s.ListJiraProjectBindings(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Empty(t, bindings, "jira_project_bindings rows must cascade-delete on direct ASA delete")
 }

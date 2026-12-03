@@ -2494,7 +2494,7 @@ var (
 				Symbol:     "jira_project_links_jira_service_accounts_project_links",
 				Columns:    []*schema.Column{JiraProjectLinksColumns[7]},
 				RefColumns: []*schema.Column{JiraServiceAccountsColumns[0]},
-				OnDelete:   schema.Restrict,
+				OnDelete:   schema.Cascade,
 			},
 			{
 				Symbol:     "jira_project_links_projects_jira_link",
