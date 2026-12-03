@@ -141,6 +141,13 @@ func TestSeedExperimentsEnvVar_UnmatchedAndValidate(t *testing.T) {
 		t.Fatalf("FindUnmatchedSettingsEnv flagged %s: %+v", SeedExperimentsEnvVar, unmatched)
 	}
 
+	inert := FindUnmatchedSettingsEnv([]string{
+		"SCION_SERVER_HUB_EXPERIMENTS=hub.artifacts=true",
+	}, nil)
+	if len(inert) != 1 || inert[0].Name != "SCION_SERVER_HUB_EXPERIMENTS" || inert[0].Suggestion != SeedExperimentsEnvVar {
+		t.Fatalf("FindUnmatchedSettingsEnv(SCION_SERVER_HUB_EXPERIMENTS) = %+v, want [{Name:SCION_SERVER_HUB_EXPERIMENTS Suggestion:%s}]", inert, SeedExperimentsEnvVar)
+	}
+
 	if err := ValidateServerEnv([]string{
 		SeedExperimentsEnvVar + "=hub.artifacts=true,web.agent_edit=false",
 	}, nil); err != nil {

@@ -93,6 +93,9 @@ var knownInertServerEnvNames = map[string]string{
 	"SCION_SERVER_LOGFORMAT":  "",
 	// server.env binds in VersionedSettings, but nothing reads it.
 	"SCION_SERVER_ENV": "",
+	// server.hub.experiments is seeded only via SCION_SEED_SERVER_HUB_EXPERIMENTS
+	// (HubServerConfig.Experiments carries koanf:"-").
+	"SCION_SERVER_HUB_EXPERIMENTS": SeedExperimentsEnvVar,
 }
 
 // serverEnvInertNames lists SCION_SERVER_* names that set nothing in any

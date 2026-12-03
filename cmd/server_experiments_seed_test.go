@@ -144,7 +144,7 @@ func TestInitOperationalSettings_StartupExperimentSeeding(t *testing.T) {
 		st := newTestStore(t)
 		_, err := st.UpsertHubSetting(ctx, "experiments",
 			json.RawMessage(`{"overrides":"not-a-map"}`),
-			"admin@example.com", 0, opsettings.OriginSeeded)
+			"seed", 0, opsettings.OriginSeeded)
 		require.NoError(t, err)
 
 		before, err := st.GetHubSetting(ctx, "experiments")
@@ -161,6 +161,9 @@ func TestInitOperationalSettings_StartupExperimentSeeding(t *testing.T) {
 		after, err := st.GetHubSetting(ctx, "experiments")
 		require.NoError(t, err)
 		assert.Equal(t, before.Revision, after.Revision)
+		assert.Equal(t, opsettings.OriginSeeded, after.Origin)
+		assert.Equal(t, "seed", after.UpdatedBy)
+		assert.Equal(t, before.Value, after.Value)
 		assert.True(t, srv.GetOperationalSettings().ExperimentsSnapshot().Malformed)
 	})
 
