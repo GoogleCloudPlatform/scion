@@ -2238,8 +2238,8 @@ export class ScionPageAdminPricing extends LitElement {
               </div>
               <div class="config-error-detail">${this.configError}</div>
               <div class="config-error-hint">
-                Delete conflicting overrides or aliases below to repair the stored configuration.
-                New creates and edits remain blocked until the configuration validates.
+                Deletes are always allowed; creates and edits are accepted only if they make the
+                configuration valid.
               </div>
             </sl-alert>
           `
