@@ -16,15 +16,19 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
+	"github.com/GoogleCloudPlatform/scion/extras/scion-a2a-bridge/internal/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 )
 
@@ -44,6 +48,7 @@ type sharedTestReplyWaitStore struct {
 
 type testReplyWaitLease struct {
 	holder    string
+	taskID    string
 	expiresAt time.Time
 }
 
@@ -72,7 +77,7 @@ func (s *sharedTestReplyWaitStore) setHeartbeatErr(err error) {
 	s.heartbeatErr = err
 }
 
-func (s *sharedTestReplyWaitStore) AcquireReplyWait(_ context.Context, key, holder string, ttl time.Duration) (bool, error) {
+func (s *sharedTestReplyWaitStore) AcquireReplyWait(_ context.Context, key, holder, taskID string, ttl time.Duration) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.acquireErr != nil {
@@ -87,6 +92,7 @@ func (s *sharedTestReplyWaitStore) AcquireReplyWait(_ context.Context, key, hold
 	}
 	s.leases[hashed] = testReplyWaitLease{
 		holder:    holder,
+		taskID:    taskID,
 		expiresAt: s.now.Add(ttl),
 	}
 	return true, nil
@@ -326,13 +332,13 @@ func TestReplyWait_CrossReplica_FailClosedOnMissingBinding(t *testing.T) {
 			if mode == "standalone" {
 				b.replyWaitStore = newSharedTestReplyWaitStore()
 			}
-			if ok, err := b.acquireReplyWait(ctx, "", "h1", time.Second); err == nil || ok {
+			if ok, err := b.acquireReplyWait(ctx, "", "h1", "t1", time.Second); err == nil || ok {
 				t.Errorf("%s: acquire empty key = (%v, %v), want (false, err)", mode, ok, err)
 			}
-			if ok, err := b.acquireReplyWait(ctx, "k1", "", time.Second); err == nil || ok {
+			if ok, err := b.acquireReplyWait(ctx, "k1", "", "t1", time.Second); err == nil || ok {
 				t.Errorf("%s: acquire empty holder = (%v, %v), want (false, err)", mode, ok, err)
 			}
-			if ok, err := b.acquireReplyWait(ctx, "k1", "h1", 0); err == nil || ok {
+			if ok, err := b.acquireReplyWait(ctx, "k1", "h1", "t1", 0); err == nil || ok {
 				t.Errorf("%s: acquire zero ttl = (%v, %v), want (false, err)", mode, ok, err)
 			}
 			if err := b.heartbeatReplyWait(ctx, "", "h1", time.Second); err == nil {
@@ -361,13 +367,13 @@ func TestReplyWait_CrossReplica_LeaseExpiryAndHolderIsolation(t *testing.T) {
 	const ttl = 10 * time.Second
 
 	// Replica A acquires the lease.
-	ok, err := replicaA.acquireReplyWait(ctx, key, "holder-A", ttl)
+	ok, err := replicaA.acquireReplyWait(ctx, key, "holder-A", "task-a", ttl)
 	if err != nil || !ok {
 		t.Fatalf("replicaA acquire = (%v, %v), want (true, nil)", ok, err)
 	}
 
 	// Replica B is refused while lease is active.
-	ok, err = replicaB.acquireReplyWait(ctx, key, "holder-B", ttl)
+	ok, err = replicaB.acquireReplyWait(ctx, key, "holder-B", "task-b", ttl)
 	if err != nil || ok {
 		t.Fatalf("replicaB acquire before expiry = (%v, %v), want (false, nil)", ok, err)
 	}
@@ -392,7 +398,7 @@ func TestReplyWait_CrossReplica_LeaseExpiryAndHolderIsolation(t *testing.T) {
 
 	// Advance past TTL: replica A is presumed crashed/stalled; replica B takes over.
 	leaseStore.advance(ttl + time.Second)
-	ok, err = replicaB.acquireReplyWait(ctx, key, "holder-B", ttl)
+	ok, err = replicaB.acquireReplyWait(ctx, key, "holder-B", "task-b", ttl)
 	if err != nil || !ok {
 		t.Fatalf("replicaB acquire after expiry = (%v, %v), want (true, nil)", ok, err)
 	}
@@ -407,14 +413,14 @@ func TestReplyWait_CrossReplica_LeaseExpiryAndHolderIsolation(t *testing.T) {
 
 	// Stale replica A's deferred release must NOT delete replica B's active lease.
 	replicaA.releaseReplyWait(ctx, key, "holder-A")
-	ok, err = replicaA.acquireReplyWait(ctx, key, "holder-C", ttl)
+	ok, err = replicaA.acquireReplyWait(ctx, key, "holder-C", "task-c", ttl)
 	if err != nil || ok {
 		t.Fatalf("holder-C acquired lease after stale holder-A release: (%v, %v), want (false, nil)", ok, err)
 	}
 
 	// Replica B's own release frees the lease cleanly.
 	replicaB.releaseReplyWait(ctx, key, "holder-B")
-	ok, err = replicaA.acquireReplyWait(ctx, key, "holder-C", ttl)
+	ok, err = replicaA.acquireReplyWait(ctx, key, "holder-C", "task-c", ttl)
 	if err != nil || !ok {
 		t.Fatalf("holder-C acquire after holder-B release = (%v, %v), want (true, nil)", ok, err)
 	}
@@ -494,13 +500,13 @@ func TestSetSDKTaskStore_WiresReplyWaitStore(t *testing.T) {
 func TestPostgresTaskStore_ReplyWaitInvalidArgsFailClosed(t *testing.T) {
 	pg := &PostgresTaskStore{}
 	ctx := context.Background()
-	if ok, err := pg.AcquireReplyWait(ctx, "", "h1", time.Second); err == nil || ok {
+	if ok, err := pg.AcquireReplyWait(ctx, "", "h1", "t1", time.Second); err == nil || ok {
 		t.Fatalf("AcquireReplyWait empty key = (%v, %v), want (false, err)", ok, err)
 	}
-	if ok, err := pg.AcquireReplyWait(ctx, "k1", "", time.Second); err == nil || ok {
+	if ok, err := pg.AcquireReplyWait(ctx, "k1", "", "t1", time.Second); err == nil || ok {
 		t.Fatalf("AcquireReplyWait empty holder = (%v, %v), want (false, err)", ok, err)
 	}
-	if ok, err := pg.AcquireReplyWait(ctx, "k1", "h1", 0); err == nil || ok {
+	if ok, err := pg.AcquireReplyWait(ctx, "k1", "h1", "t1", 0); err == nil || ok {
 		t.Fatalf("AcquireReplyWait zero ttl = (%v, %v), want (false, err)", ok, err)
 	}
 	if err := pg.HeartbeatReplyWait(ctx, "", "h1", time.Second); err == nil {
@@ -517,5 +523,77 @@ func TestPostgresTaskStore_ReplyWaitInvalidArgsFailClosed(t *testing.T) {
 	}
 	if err := pg.ReleaseReplyWait(ctx, "k1", ""); err == nil {
 		t.Fatalf("ReleaseReplyWait empty holder succeeded, want error")
+	}
+}
+
+type nthFailReplyWaitStore struct {
+	calls  int64
+	failAt int64
+}
+
+func (s *nthFailReplyWaitStore) AcquireReplyWait(context.Context, string, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
+
+func (s *nthFailReplyWaitStore) HeartbeatReplyWait(context.Context, string, string, time.Duration) error {
+	if atomic.AddInt64(&s.calls, 1) >= s.failAt {
+		return errors.New("reply wait lease lost")
+	}
+	return nil
+}
+
+func (s *nthFailReplyWaitStore) ReleaseReplyWait(context.Context, string, string) error {
+	return nil
+}
+
+// TestReplyWait_WaitForTaskEvent_LeaseLostBeforeEmit verifies that losing the
+// reply-wait lease between the pre-read check and emitting a response event
+// aborts waitForTaskEvent without returning the event.
+func TestReplyWait_WaitForTaskEvent_LeaseLostBeforeEmit(t *testing.T) {
+	st, err := state.NewSQLite(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+	now := time.Now()
+	if err := st.CreateTask(ctx, &state.Task{
+		ID:        "t1",
+		ContextID: "c",
+		ProjectID: "p",
+		AgentSlug: "a",
+		State:     TaskStateSubmitted,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Metadata:  "{}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(TaskStatusUpdate{
+		TaskID: "t1",
+		Status: TaskStatus{
+			State:   TaskStateWorking,
+			Message: &Message{MessageID: "m", Role: RoleAgent, Parts: []Part{{Text: "reply"}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendTaskEvent(ctx, &state.TaskEvent{
+		TaskID:   "t1",
+		Kind:     "message",
+		Payload:  payload,
+		DedupKey: "d1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := &Bridge{store: st, replyWaitStore: &nthFailReplyWaitStore{failAt: 2}}
+	ev, err := b.waitForTaskEvent(ctx, "t1", 2*time.Second, waitOptions{
+		replyWaitKey:    "k",
+		replyWaitHolder: "h",
+		replyWaitTTL:    time.Minute,
+	})
+	if err == nil || ev != nil {
+		t.Fatalf("event emitted after lease loss: ev=%v err=%v", ev, err)
 	}
 }

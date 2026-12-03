@@ -283,7 +283,7 @@ func (e *ScionExecutor) Execute(ctx context.Context, execCtx *a2asrv.ExecutorCon
 			waitKey = replyWaitKey(caller, e.bridge.adminTopicUserID(), agentCtx.AgentID)
 			waitHolder = newReplyWaitHolder(string(taskID))
 			waitTTL = e.bridge.replyWaitLeaseTTL()
-			acquired, acquireErr := e.bridge.acquireReplyWait(ctx, waitKey, waitHolder, waitTTL)
+			acquired, acquireErr := e.bridge.acquireReplyWait(ctx, waitKey, waitHolder, string(taskID), waitTTL)
 			if acquireErr != nil {
 				e.log.Error("failed to acquire reply wait lease", "error", acquireErr, "task_id", taskID)
 				yield(failedStatusEvent(execCtx, replyMsgLeaseError), nil)

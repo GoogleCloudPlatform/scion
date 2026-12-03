@@ -2273,12 +2273,12 @@ func (b *Bridge) replyWaitLeaseTTL() time.Duration {
 // lease in the backing store across all replicas; any store error or invalid
 // input fails closed. In plugin mode (replyWaitStore == nil), it uses the
 // in-process replyWaits map.
-func (b *Bridge) acquireReplyWait(ctx context.Context, key, holder string, ttl time.Duration) (bool, error) {
+func (b *Bridge) acquireReplyWait(ctx context.Context, key, holder, taskID string, ttl time.Duration) (bool, error) {
 	if key == "" || holder == "" || ttl <= 0 {
 		return false, fmt.Errorf("invalid reply wait arguments")
 	}
 	if b.replyWaitStore != nil {
-		return b.replyWaitStore.AcquireReplyWait(ctx, key, holder, ttl)
+		return b.replyWaitStore.AcquireReplyWait(ctx, key, holder, taskID, ttl)
 	}
 	b.replyWaitsMu.Lock()
 	defer b.replyWaitsMu.Unlock()
@@ -2292,21 +2292,18 @@ func (b *Bridge) acquireReplyWait(ctx context.Context, key, holder string, ttl t
 	return true, nil
 }
 
-// heartbeatReplyWait verifies and extends the reply-wait lease for key and
-// holder. Fails closed on invalid input or lost lease.
+// heartbeatReplyWait verifies and extends the shared reply-wait lease for key
+// and holder. Fails closed on invalid input or lost lease. In plugin mode
+// (replyWaitStore == nil), reply waits are in-process without TTL and callers
+// do not heartbeat.
 func (b *Bridge) heartbeatReplyWait(ctx context.Context, key, holder string, ttl time.Duration) error {
 	if key == "" || holder == "" || ttl <= 0 {
 		return fmt.Errorf("invalid reply wait heartbeat arguments")
 	}
-	if b.replyWaitStore != nil {
-		return b.replyWaitStore.HeartbeatReplyWait(ctx, key, holder, ttl)
+	if b.replyWaitStore == nil {
+		return nil
 	}
-	b.replyWaitsMu.Lock()
-	defer b.replyWaitsMu.Unlock()
-	if b.replyWaits[key] != holder {
-		return fmt.Errorf("reply wait not held by %s", holder)
-	}
-	return nil
+	return b.replyWaitStore.HeartbeatReplyWait(ctx, key, holder, ttl)
 }
 
 // releaseReplyWait ends the reply wait for key only if still held by holder.

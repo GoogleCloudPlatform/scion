@@ -38,7 +38,7 @@ const replyMsgLeaseError = "Failed to acquire reply wait lease."
 // one replica could pick up and return the other call's reply. All store errors
 // and missing/invalid bindings fail closed.
 type replyWaitLeaseStore interface {
-	AcquireReplyWait(ctx context.Context, key, holder string, ttl time.Duration) (bool, error)
+	AcquireReplyWait(ctx context.Context, key, holder, taskID string, ttl time.Duration) (bool, error)
 	HeartbeatReplyWait(ctx context.Context, key, holder string, ttl time.Duration) error
 	ReleaseReplyWait(ctx context.Context, key, holder string) error
 }

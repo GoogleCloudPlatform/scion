@@ -415,10 +415,13 @@ func (s *PostgresTaskStore) migrate() error {
 		`CREATE TABLE IF NOT EXISTS a2a_reply_waits (
 			wait_key TEXT PRIMARY KEY,
 			holder TEXT NOT NULL,
+			task_id TEXT NOT NULL DEFAULT '',
 			expires_at TIMESTAMPTZ NOT NULL,
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)`,
+		`ALTER TABLE a2a_reply_waits ADD COLUMN IF NOT EXISTS task_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_a2a_reply_waits_expires ON a2a_reply_waits(expires_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_a2a_reply_waits_task_id ON a2a_reply_waits(task_id) WHERE task_id <> ''`,
 	)
 
 	for _, m := range migrations {
@@ -664,6 +667,16 @@ func (s *PostgresTaskStore) updateCanceledTask(
 		`UPDATE a2a_sdk_tasks SET last_event_cursor=GREATEST(last_event_cursor, $1)
 		 WHERE id=$2 AND owner_key=$3`, eventID, taskID, owner); err != nil {
 		return taskstore.TaskVersionMissing, fmt.Errorf("advance cancel cursor: %w", err)
+	}
+	// Release any same-caller reply-wait lease held by this canceled task so a
+	// canceled task from a crashed replica cannot lock out the caller until TTL.
+	if taskID != "" {
+		if _, err = tx.ExecContext(ctx,
+			`DELETE FROM a2a_reply_waits WHERE task_id = $1 AND task_id <> ''`,
+			taskID,
+		); err != nil {
+			return taskstore.TaskVersionMissing, fmt.Errorf("release canceled reply wait lease: %w", err)
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return taskstore.TaskVersionMissing, fmt.Errorf("commit canceled task update: %w", err)
@@ -1052,6 +1065,19 @@ func (s *PostgresTaskStore) reapOneTask(ctx context.Context, taskID string, vers
 		return false, fmt.Errorf("insert reap event: %w", err)
 	}
 
+	// Release any same-caller reply-wait lease held by this reaped task in the
+	// same transaction so the caller can immediately retry after a replica crash.
+	// Filtering on task_id ensures a lease already taken over by a newer task
+	// after TTL expiry is never deleted.
+	if taskID != "" {
+		if _, err = tx.ExecContext(ctx,
+			`DELETE FROM a2a_reply_waits WHERE task_id = $1 AND task_id <> ''`,
+			taskID,
+		); err != nil {
+			return false, fmt.Errorf("release reaped reply wait lease: %w", err)
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit reap tx: %w", err)
 	}
@@ -1112,10 +1138,10 @@ func (s *PostgresTaskStore) PurgeTasksAndEvents(ctx context.Context, olderThan t
 }
 
 // AcquireReplyWait atomically acquires a shared same-caller reply-wait lease
-// for key with the given holder token and TTL. Returns (true, nil) if acquired,
-// (false, nil) if an unexpired lease is already held for key, or (false, err)
-// on invalid input or database error (fail closed).
-func (s *PostgresTaskStore) AcquireReplyWait(ctx context.Context, key, holder string, ttl time.Duration) (bool, error) {
+// for key with the given holder token, associated taskID, and TTL. Returns
+// (true, nil) if acquired, (false, nil) if an unexpired lease is already held
+// for key, or (false, err) on invalid input or database error (fail closed).
+func (s *PostgresTaskStore) AcquireReplyWait(ctx context.Context, key, holder, taskID string, ttl time.Duration) (bool, error) {
 	if key == "" || holder == "" || ttl <= 0 {
 		return false, fmt.Errorf("invalid reply wait lease arguments: %w", a2a.ErrInvalidRequest)
 	}
@@ -1124,14 +1150,15 @@ func (s *PostgresTaskStore) AcquireReplyWait(ctx context.Context, key, holder st
 		ttlMs = 1
 	}
 	result, err := s.db.ExecContext(ctx,
-		`INSERT INTO a2a_reply_waits (wait_key, holder, expires_at, updated_at)
-		 VALUES ($1, $2, NOW() + ($3 * interval '1 millisecond'), NOW())
+		`INSERT INTO a2a_reply_waits (wait_key, holder, task_id, expires_at, updated_at)
+		 VALUES ($1, $2, $3, NOW() + ($4 * interval '1 millisecond'), NOW())
 		 ON CONFLICT (wait_key) DO UPDATE
 		 SET holder = EXCLUDED.holder,
+		     task_id = EXCLUDED.task_id,
 		     expires_at = EXCLUDED.expires_at,
 		     updated_at = NOW()
 		 WHERE a2a_reply_waits.expires_at <= NOW()`,
-		hashReplyWaitKey(key), holder, ttlMs,
+		hashReplyWaitKey(key), holder, taskID, ttlMs,
 	)
 	if err != nil {
 		return false, fmt.Errorf("acquire reply wait lease: %w", err)
