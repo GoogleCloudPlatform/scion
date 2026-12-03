@@ -1285,7 +1285,7 @@ func TestPatchAgentLabels_CreatorAgentMatrix(t *testing.T) {
 		}{
 			{"federated_agent", NewFederatedAgentIdentity("https://peer.example", fedID, f.project.ID, "fed", f.owner.ID, []string{f.owner.ID}, nil), fedTarget},
 			{"agent_delegated", newTestDelegatedAgentIdentity(delID, "", f.owner.ID, ""), delTarget},
-			{"hub_delivery", &hubDeliveryIdentity{agentID: hubDelID, deliveryProjectID: f.project.ID, deliveryAncestry: []string{f.owner.ID}}, hubDelTarget},
+			{"hub_delivery", newTestHubDeliveryIdentity(t, &store.Agent{ID: hubDelID, ProjectID: f.project.ID, Ancestry: []string{f.owner.ID}}), hubDelTarget},
 		}
 		for _, tc := range identities {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1633,7 +1633,7 @@ func TestCreatorLabelEditHolds_Unit(t *testing.T) {
 		"cross-project target must be refused")
 	assert.False(t, creatorLabelEditHolds(parent, agentLabelsUpdateResource(sibling), ActionUpdate, permissionAgentUpdate),
 		"sibling must be refused")
-	assert.False(t, creatorLabelEditHolds(&hubDeliveryIdentity{agentID: parentID, deliveryProjectID: projID}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate),
+	assert.False(t, creatorLabelEditHolds(newTestHubDeliveryIdentity(t, &store.Agent{ID: parentID, ProjectID: projID}), agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate),
 		"hubDeliveryIdentity must be refused")
 
 	// creatorLabelCandidate refuses federated and delegated principals even when ID matches CreatedBy.

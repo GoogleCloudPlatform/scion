@@ -529,7 +529,7 @@ func TestHookRefusalLimiter_PrunesStaleEntries(t *testing.T) {
 	clock.advance(time.Minute)
 	rec, _ := l.admit("new", "c")
 	require.True(t, rec)
-	assert.Len(t, l.entries, 1, "stale entries are pruned once the limit is reached")
+	assert.Equal(t, 1, l.Len(), "stale entries are pruned once the limit is reached")
 }
 
 // TestHookRefusalLimiter_PruneScanAtMostOncePerInterval: once the limit is
@@ -546,21 +546,21 @@ func TestHookRefusalLimiter_PruneScanAtMostOncePerInterval(t *testing.T) {
 	clock.advance(59 * time.Second)
 	rec, _ := l.admit("first", "c")
 	require.True(t, rec)
-	require.Len(t, l.entries, hookRefusalLimiterMaxEntries+1, "a scan with nothing stale removes nothing")
+	require.Equal(t, hookRefusalLimiterMaxEntries+1, l.Len(), "a scan with nothing stale removes nothing")
 
 	clock.advance(time.Second) // the original entries are now stale
 	rec, _ = l.admit("second", "c")
 	require.True(t, rec)
-	assert.Len(t, l.entries, hookRefusalLimiterMaxEntries+2, "no second scan within the interval of the last one")
+	assert.Equal(t, hookRefusalLimiterMaxEntries+2, l.Len(), "no second scan within the interval of the last one")
 
 	clock.advance(59 * time.Second)
 	rec, _ = l.admit("third", "c")
 	require.True(t, rec)
 	// Left: "second" (59 s old) and "third"; the originals and "first" (60 s
 	// old) are stale.
-	assert.Len(t, l.entries, 2, "the next scan, an interval after the last, removes the stale entries")
-	assert.Contains(t, l.entries, "second")
-	assert.Contains(t, l.entries, "third")
+	assert.Equal(t, 2, l.Len(), "the next scan, an interval after the last, removes the stale entries")
+	assert.True(t, l.Has("second"))
+	assert.True(t, l.Has("third"))
 }
 
 func TestHookFire_ActAsAuditSink_RateLimitsDenials(t *testing.T) {

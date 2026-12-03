@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -92,4 +93,24 @@ func seedTestDelegationEdge(t *testing.T, st store.Store, id, userID, agentID, p
 	t.Cleanup(func() {
 		_ = st.DeactivateDelegationEdge(context.Background(), id)
 	})
+}
+
+// newTestHubDeliveryIdentity constructs a *hubDeliveryIdentity for staying hub
+// tests through the production newLaunchDeliveryIdentity constructor (backed by
+// a single-agent HookStore) so tests never write struct literals naming
+// unexported hubDeliveryIdentity fields across the package boundary.
+func newTestHubDeliveryIdentity(t *testing.T, agent *store.Agent) *hubDeliveryIdentity {
+	t.Helper()
+	cp := *agent
+	if cp.ProjectID == "" {
+		cp.ProjectID = "test-project"
+	}
+	st := &hubstorefakes.HookStore{
+		OnGetAgent: func(context.Context, string) (*store.Agent, error) {
+			return &cp, nil
+		},
+	}
+	h, err := NewAuthzService(st, nil).newLaunchDeliveryIdentity(context.Background(), cp.ID, false)
+	require.NoError(t, err)
+	return h
 }

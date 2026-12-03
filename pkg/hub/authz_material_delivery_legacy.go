@@ -178,6 +178,9 @@ type hubDeliveryLegacyNote struct {
 	depth  int
 }
 
+// Cohort returns the recorded legacy cohort, if any.
+func (n hubDeliveryLegacyNote) Cohort() string { return n.cohort }
+
 func (n *hubDeliveryLegacyNote) note(cohort string, depth int) {
 	if n.cohort == "" {
 		n.cohort, n.depth = cohort, depth
@@ -326,6 +329,26 @@ type deliveryLogDedup struct {
 	window time.Duration
 	order  *list.List // front = most recently logged; values are *deliveryLogEntry
 	byKey  map[string]*list.Element
+}
+
+// OrderLen returns the number of entries in the dedup LRU order list.
+func (d *deliveryLogDedup) OrderLen() int {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.order.Len()
+}
+
+// KeyCount returns the number of keys currently tracked in the dedup map.
+func (d *deliveryLogDedup) KeyCount() int {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.byKey)
 }
 
 type deliveryLogEntry struct {

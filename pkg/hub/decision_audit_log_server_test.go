@@ -278,13 +278,12 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 	// a test-only literal in the same shape as authz_delivery_credential_test.go:
 	// newHubDeliveryIdentity's callers are pinned to its own files by
 	// TestHubDelivery_ConstructorCallSites.
-	hubDelivery := &hubDeliveryIdentity{
-		agentID:              liveAgent,
-		deliveryProjectID:    dcProject,
-		deliveryAncestry:     []string{dcOwner},
-		deliveryOriginUserID: dcOwner,
-		deliveryBoundAgentID: liveAgent,
-	}
+	hubDelivery := newTestHubDeliveryIdentity(t, &store.Agent{
+		ID:        liveAgent,
+		ProjectID: dcProject,
+		Ancestry:  []string{dcOwner},
+		OwnerID:   dcOwner,
+	})
 
 	// UAT bearer fixtures: a project-scoped token on its own project.
 	uatProject, uatOwner := setupUATProjectAndOwner(t, s, "dl6-uat")

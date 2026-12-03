@@ -117,6 +117,21 @@ type hubDeliveryAdmissionOutcome struct {
 	uatIntrinsic bool
 }
 
+// OK reports whether hub delivery admission succeeded.
+func (o hubDeliveryAdmissionOutcome) OK() bool { return o.ok }
+
+// Reason returns the admission outcome reason string.
+func (o hubDeliveryAdmissionOutcome) Reason() string { return o.reason }
+
+// Cause returns the structured deny cause when OK() is false.
+func (o hubDeliveryAdmissionOutcome) Cause() DenyCause { return o.cause }
+
+// LegacyCohort returns the legacy fallback cohort when admitted via fallback.
+func (o hubDeliveryAdmissionOutcome) LegacyCohort() string { return o.legacyCohort }
+
+// UATIntrinsic reports whether admission relied on the UAT intrinsic rule.
+func (o hubDeliveryAdmissionOutcome) UATIntrinsic() bool { return o.uatIntrinsic }
+
 func newHubDeliveryAdmissionMemo() *hubDeliveryAdmissionMemo {
 	return &hubDeliveryAdmissionMemo{outcomes: make(map[string]hubDeliveryAdmissionOutcome)}
 }

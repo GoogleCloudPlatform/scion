@@ -270,11 +270,10 @@ func TestLauncherStatusReadHolds_Refusals(t *testing.T) {
 		"the launcher reads its child")
 
 	t.Run("hub delivery identity", func(t *testing.T) {
-		delivery := &hubDeliveryIdentity{
-			agentID:              launcher.ID(),
-			deliveryProjectID:    launcher.ProjectID(),
-			deliveryBoundAgentID: launcher.ID(),
-		}
+		delivery := newTestHubDeliveryIdentity(t, &store.Agent{
+			ID:        launcher.ID(),
+			ProjectID: launcher.ProjectID(),
+		})
 		assert.False(t, descendantStatusReadHolds(delivery, agentStatusReadResource(child), ActionRead, permissionAgentRead))
 	})
 

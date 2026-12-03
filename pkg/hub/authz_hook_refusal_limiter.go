@@ -52,6 +52,27 @@ func newHookRefusalLimiter(interval time.Duration, now func() time.Time) *hookRe
 	return &hookRefusalLimiter{interval: interval, now: now, entries: make(map[string]*hookRefusalEntry)}
 }
 
+// Len returns the number of entries currently tracked by l.
+func (l *hookRefusalLimiter) Len() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.entries)
+}
+
+// Has reports whether hookID is currently tracked by l.
+func (l *hookRefusalLimiter) Has(hookID string) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.entries[hookID]
+	return ok
+}
+
 // admit reports whether a refusal of hookID with cause should be recorded
 // now, and how many refusals of that hook were suppressed since the last
 // record (meaningful only when record is true).

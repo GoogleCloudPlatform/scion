@@ -967,7 +967,7 @@ func TestUserSecretParentCeiling_Applicability(t *testing.T) {
 	require.True(t, hasSecretParentStep(steps), "P0 must show the arm: %+v", steps)
 	require.Equal(t, DenyCauseCeilingResourceMissing, cause)
 
-	delivery := &hubDeliveryIdentity{agentID: f.agentID, deliveryProjectID: f.projectID, deliveryAncestry: []string{f.userID}, deliveryOriginUserID: f.userID, deliveryBoundAgentID: f.agentID}
+	delivery := newTestHubDeliveryIdentity(t, &store.Agent{ID: f.agentID, ProjectID: f.projectID, Ancestry: []string{f.userID}, OwnerID: f.userID})
 	rows := []struct {
 		name    string
 		ident   Identity
@@ -1039,7 +1039,7 @@ func TestUserSecretParentProofApplies_Clauses(t *testing.T) {
 		}
 		return r
 	}
-	delivery := &hubDeliveryIdentity{agentID: "a1", deliveryProjectID: "p1", deliveryAncestry: []string{"u1"}, deliveryOriginUserID: "u1", deliveryBoundAgentID: "a1"}
+	delivery := newTestHubDeliveryIdentity(t, &store.Agent{ID: "a1", ProjectID: "p1", Ancestry: []string{"u1"}, OwnerID: "u1"})
 	var typedNilDelivery *hubDeliveryIdentity
 	cases := []struct {
 		name string
@@ -1333,7 +1333,7 @@ func TestUserSecretParentCeiling_HubDeliveryStopsBeforeStep10(t *testing.T) {
 	// the hub_delivery test files call the constructor,
 	// TestHubDelivery_ConstructorCallSites). Step 0b and the arm's
 	// permission check refuse before the stored-agent evidence is read.
-	h := &hubDeliveryIdentity{agentID: f.agentID, deliveryProjectID: f.projectID, deliveryAncestry: []string{f.userID}, deliveryOriginUserID: f.userID, deliveryBoundAgentID: f.agentID}
+	h := newTestHubDeliveryIdentity(t, &store.Agent{ID: f.agentID, ProjectID: f.projectID, Ancestry: []string{f.userID}, OwnerID: f.userID})
 
 	d := decidePerm(f.srv.authzService, h, f.resource(), ActionUse, "secret.use", true)
 	assertStep0bDenied(t, d, "delivery credential is limited to deliver permissions", "secret.use")
