@@ -68,7 +68,19 @@ func (v valuerError) LogValue() slog.Value { return slog.AnyValue(v.err) }
 // nilPtrError has an Error method that panics on a nil receiver.
 type nilPtrError struct{ msg string }
 
-func (e *nilPtrError) Error() string { return e.msg }
+func (e *nilPtrError) Error() string {
+	// Panic explicitly instead of dereferencing a nil receiver: on
+	// windows/amd64 hosts with AVX-512/AMX, recovering a hardware access
+	// violation on a small goroutine stack can write the Windows CONTEXT
+	// below stack.lo and corrupt adjacent Go heap memory (golang/go#81238),
+	// which surfaced as a bogus synctest-channel fatal error in testing.tRunner
+	// immediately after TestCloudAttrValue. fmt.Sprint's catchPanic still
+	// exercises the exact same nil-pointer recovery path for a Go panic.
+	if e == nil {
+		panic("nil *nilPtrError receiver")
+	}
+	return e.msg
+}
 
 // assertSanitizedText checks got is a sanitized, truncated rendering of
 // keyShapedError.
