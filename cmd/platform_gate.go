@@ -400,6 +400,12 @@ var windowsAllowed = map[string]bool{
 	"admin.system-one.instance.delete": true,
 	"admin.system-one.instance.probe":  true,
 
+	// Hub pricing configuration export/import (ptone/scion#9266):
+	// Hub API calls only; local -o file writes go through privatefs.
+	"admin.pricing":        true,
+	"admin.pricing.export": true,
+	"admin.pricing.import": true,
+
 	"version":    true,
 	"help":       true,
 	"completion": true,
