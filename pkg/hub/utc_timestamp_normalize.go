@@ -344,6 +344,15 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 		return autoRunSkipped, time.Time{}
 	}
 	started := timestampNow()
+	if err := s.store.ClaimMaintenanceOperationRunning(ctx, key, timestampAutoRunStartedBy, started, true); err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			slog.Info("timestamp normalize: a run of the operation is in progress; not started at hub start", "tables", tables)
+			return autoRunSkipped, time.Time{}
+		}
+		slog.Warn("timestamp normalize: could not record the run; not started, the hub retries at the next start",
+			"tables", tables, "error", err)
+		return autoRunSkipped, time.Time{}
+	}
 	op.Status = store.MaintenanceStatusRunning
 	op.StartedAt = &started
 	op.CompletedAt = nil
@@ -352,6 +361,10 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 	if err := s.store.UpdateMaintenanceOperation(ctx, op); err != nil {
 		slog.Warn("timestamp normalize: could not record the run; not started, the hub retries at the next start",
 			"tables", tables, "error", err)
+		finished := timestampNow()
+		op.Status = store.MaintenanceStatusFailed
+		op.CompletedAt = &finished
+		_ = s.store.UpdateMaintenanceOperation(context.WithoutCancel(ctx), op)
 		return autoRunSkipped, time.Time{}
 	}
 
