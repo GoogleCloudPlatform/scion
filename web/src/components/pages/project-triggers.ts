@@ -31,7 +31,7 @@ import type { PageData } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { paginateAll } from '../../client/paginate-all.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
-import { navigateTo, replaceUrl } from '../../client/navigation.js';
+import { navigateTo, pushUrl, replaceSearch, replaceUrl } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, triggersEnabled } from '../../utils/feature-flags.js';
@@ -83,6 +83,7 @@ export class ScionPageProjectTriggers extends LitElement {
   @state() private pendingCreateSource = '';
   @state() private pendingCreatePreset = '';
   @state() private initialEventSourceKind = '';
+  @state() private filterFireEventId = '';
 
   @state() private agents: ProjectAgentOption[] = [];
   @state() private endpoints: WebhookEndpoint[] = [];
@@ -287,6 +288,8 @@ export class ScionPageProjectTriggers extends LitElement {
     } else if (this.activeTab === 'events') {
       this.initialEventSourceKind =
         params.get('source')?.trim() || params.get('sourceKind')?.trim() || '';
+    } else if (this.activeTab === 'history') {
+      this.filterFireEventId = params.get('eventId')?.trim() || '';
     }
     return false;
   }
@@ -378,6 +381,33 @@ export class ScionPageProjectTriggers extends LitElement {
       'scion-trigger-event-list'
     ) as ScionTriggerEventList | null;
     void eventList?.openEventDetail(eventId);
+  }
+
+  private handleViewEventFires(eventId: string): void {
+    const trimmed = eventId.trim();
+    this.activeTab = 'history';
+    this.filterFireEventId = trimmed;
+    if (this.projectId) {
+      const params = new URLSearchParams();
+      params.set('tab', 'history');
+      if (trimmed) {
+        params.set('eventId', trimmed);
+      }
+      pushUrl(`/projects/${encodeURIComponent(this.projectId)}/triggers?${params.toString()}`);
+    }
+    const tabGroup = this.shadowRoot?.querySelector('sl-tab-group') as
+      | (HTMLElement & { show?: (panel: string) => void })
+      | null;
+    tabGroup?.show?.('history');
+  }
+
+  private handleClearFireEventFilter(): void {
+    this.filterFireEventId = '';
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('eventId')) {
+      params.delete('eventId');
+      replaceSearch(params);
+    }
   }
 
   private handleTriggersRefresh(): void {
@@ -547,6 +577,10 @@ export class ScionPageProjectTriggers extends LitElement {
               .projectId=${this.projectId}
               .endpoints=${this.endpoints}
               .initialSourceKind=${this.initialEventSourceKind}
+              @view-event-fires=${(e: CustomEvent<{ eventId: string }>) => {
+                e.preventDefault();
+                this.handleViewEventFires(e.detail.eventId);
+              }}
             ></scion-trigger-event-list>
           </div>
         </sl-tab-panel>
@@ -557,9 +591,11 @@ export class ScionPageProjectTriggers extends LitElement {
               .projectId=${this.projectId}
               .triggers=${this.triggers}
               .active=${this.activeTab === 'history'}
+              .eventId=${this.filterFireEventId}
               @inspect-event=${(e: CustomEvent<{ eventId: string }>) => {
                 this.handleInspectEvent(e.detail.eventId);
               }}
+              @clear-event-filter=${() => this.handleClearFireEventFilter()}
             ></scion-trigger-fire-list>
           </div>
         </sl-tab-panel>

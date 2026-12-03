@@ -77,6 +77,9 @@ export class ScionTriggerFireList extends LitElement {
   @property({ type: Boolean })
   active = true;
 
+  @property({ type: String })
+  eventId = '';
+
   @state() private fires: TriggerFire[] = [];
   @state() private nextCursor = '';
   @state() private totalCount = 0;
@@ -114,6 +117,14 @@ export class ScionTriggerFireList extends LitElement {
       .filter-bar sl-select,
       .filter-bar sl-input {
         min-width: 10.5rem;
+      }
+
+      .active-filters {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
       }
 
       .mono {
@@ -187,13 +198,17 @@ export class ScionTriggerFireList extends LitElement {
     }
     if (changed.has('active') && !this.active) {
       this.cancelEventFetches();
+    }
+    if (changed.has('eventId')) {
+      if (this.projectId) {
+        void this.loadFires(false);
+      }
       return;
     }
-    if (
-      this.active &&
-      (changed.has('active') || changed.has('triggers')) &&
-      this.fires.length > 0
-    ) {
+    if (!this.active) {
+      return;
+    }
+    if ((changed.has('active') || changed.has('triggers')) && this.fires.length > 0) {
       this.fetchMissingEventSummaries(this.filteredFires());
     }
   }
@@ -241,6 +256,8 @@ export class ScionTriggerFireList extends LitElement {
     }
     try {
       const params = new URLSearchParams({ limit: String(FIRE_PAGE_LIMIT) });
+      const activeEventId = this.eventId.trim();
+      if (activeEventId) params.set('eventId', activeEventId);
       if (this.filterTriggerId) params.set('triggerId', this.filterTriggerId);
       if (this.filterStatus) params.set('status', this.filterStatus);
       const sinceIso = this.computeSinceIso();
@@ -277,6 +294,36 @@ export class ScionTriggerFireList extends LitElement {
         this.loadingMore = false;
       }
     }
+  }
+
+  private clearEventFilter(): void {
+    if (!this.eventId.trim()) return;
+    this.eventId = '';
+    this.dispatchEvent(
+      new CustomEvent('clear-event-filter', {
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private renderActiveEventChip() {
+    const activeEventId = this.eventId.trim();
+    if (!activeEventId) return nothing;
+    return html`
+      <div class="active-filters" data-active-fire-filters>
+        <sl-tag
+          size="small"
+          variant="primary"
+          removable
+          title=${`Event: ${activeEventId}`}
+          data-filter-event-chip=${activeEventId}
+          @sl-remove=${() => this.clearEventFilter()}
+        >
+          Event: ${activeEventId.length > 12 ? `${activeEventId.slice(0, 8)}…` : activeEventId}
+        </sl-tag>
+      </div>
+    `;
   }
 
   private triggerNameFor(triggerId: string): string {
@@ -583,6 +630,7 @@ export class ScionTriggerFireList extends LitElement {
         </sl-button>
       </div>
 
+      ${this.renderActiveEventChip()}
       ${this.error
         ? html`
             <sl-alert variant="danger" open style="margin-bottom: 1rem;">

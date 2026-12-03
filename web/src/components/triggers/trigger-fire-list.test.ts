@@ -529,4 +529,128 @@ describe('scion-trigger-fire-list', () => {
     expect(secondSignal).toBeDefined();
     expect(secondSignal?.aborted).toBe(false);
   });
+
+  it('filters fires by eventId, renders a removable chip, and restores the full list when cleared', async () => {
+    const fireForEv1 = {
+      id: 'f-ev1',
+      triggerId: 'tr-1',
+      eventId: 'ev-target-123456',
+      projectId: 'proj-1',
+      actionType: 'message',
+      status: 'fired',
+      startedAt: '2026-11-20T10:00:00Z',
+    };
+    const fireForEv2 = {
+      id: 'f-ev2',
+      triggerId: 'tr-1',
+      eventId: 'ev-other',
+      projectId: 'proj-1',
+      actionType: 'message',
+      status: 'fired',
+      startedAt: '2026-11-20T09:00:00Z',
+    };
+
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        fetchedUrls.push(url);
+        const parsed = new URL(url, 'http://localhost');
+        const eventId = parsed.searchParams.get('eventId');
+        const fires = eventId === 'ev-target-123456' ? [fireForEv1] : [fireForEv1, fireForEv2];
+        return Promise.resolve(jsonResponse({ fires, totalCount: fires.length }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    el.eventId = 'ev-target-123456';
+    const cleared: number[] = [];
+    el.addEventListener('clear-event-filter', () => cleared.push(1));
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-fire-row]')).toHaveLength(1);
+    });
+
+    expect(
+      fetchedUrls.every(
+        (u) => new URL(u, 'http://localhost').searchParams.get('eventId') === 'ev-target-123456'
+      )
+    ).toBe(true);
+    expect(el.shadowRoot?.querySelector('[data-fire-row="f-ev1"]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('[data-fire-row="f-ev2"]')).toBeNull();
+
+    const chip = el.shadowRoot?.querySelector(
+      '[data-filter-event-chip="ev-target-123456"]'
+    ) as HTMLElement | null;
+    expect(chip).toBeTruthy();
+    expect(chip?.hasAttribute('removable')).toBe(true);
+    expect(chip?.getAttribute('title')).toBe('Event: ev-target-123456');
+
+    // Remove the chip -> clears eventId, dispatches clear-event-filter, reloads full list
+    fetchedUrls.length = 0;
+    chip?.dispatchEvent(new CustomEvent('sl-remove', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-fire-row]')).toHaveLength(2);
+    });
+
+    expect(cleared).toHaveLength(1);
+    expect(el.eventId).toBe('');
+    expect(el.shadowRoot?.querySelector('[data-filter-event-chip]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-active-fire-filters]')).toBeNull();
+    expect(
+      fetchedUrls.some((u) => new URL(u, 'http://localhost').searchParams.get('eventId') === null)
+    ).toBe(true);
+  });
+
+  it('renders an error alert while keeping the removable event chip when filtered fetch fails', async () => {
+    let failNext = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => {
+        if (failNext) {
+          return Promise.resolve(jsonResponse({ error: { message: 'event filter failed' } }, 500));
+        }
+        return Promise.resolve(
+          jsonResponse({
+            fires: [
+              {
+                id: 'f-ok',
+                triggerId: 'tr-1',
+                eventId: 'ev-ok',
+                projectId: 'proj-1',
+                status: 'fired',
+                startedAt: '2026-11-20T10:00:00Z',
+              },
+            ],
+            totalCount: 1,
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    el.eventId = 'ev-bad';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('sl-alert[variant="danger"]')?.textContent).toContain(
+        'event filter failed'
+      );
+    });
+
+    const chip = el.shadowRoot?.querySelector('[data-filter-event-chip="ev-bad"]');
+    expect(chip).toBeTruthy();
+
+    // Clearing the chip recovers by fetching the full list
+    failNext = false;
+    chip?.dispatchEvent(new CustomEvent('sl-remove', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-fire-row="f-ok"]')).toBeTruthy();
+    });
+    expect(el.shadowRoot?.querySelector('sl-alert[variant="danger"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-filter-event-chip]')).toBeNull();
+  });
 });
