@@ -472,7 +472,7 @@ func TestOfflineGrantorGate_HubAdminScope(t *testing.T) {
 
 	facts, refusal := oadGateAuthenticator(TestModeAdmin).offlineGrantorGate(ctx, st, oadGateDelegation(markerAt))
 	require.Nil(t, refusal)
-	assert.True(t, facts.adminScope)
+	assert.True(t, facts.AdminScope())
 	assert.Equal(t, TestModeAdmin, facts.level)
 
 	// The member scope still passes at member level, and is not marked as
@@ -560,9 +560,9 @@ func TestCheckDelegationLive_OfflineHubAdmin(t *testing.T) {
 func oadCtx(t *testing.T, d *store.TestIdentityDelegation, passed, adminScope bool) (context.Context, *ScopedUserIdentity) {
 	t.Helper()
 	ctx, identity := dlOfflineCtx(t, d, passed)
-	st := workloadDelegationFromContext(ctx)
 	if passed {
-		st.offline = &offlineGateFacts{hubID: x2HubID, level: TestModeAdmin, adminScope: adminScope}
+		offline := NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeAdmin), adminScope)
+		ctx = ContextWithWorkloadDelegationState(ctx, NewWorkloadDelegationState(d, d.WorkloadSub, time.Time{}, "", true, offline))
 	}
 	return ctx, identity
 }
@@ -681,14 +681,14 @@ func TestRecheckOfflineAdminDelegationGrantor(t *testing.T) {
 	e := newOADEnv(t, true)
 	ctx := context.Background()
 	d := e.offlineAdmin(t, 1)
-	state := func(passed, adminScope bool) *workloadDelegationState {
-		st := &workloadDelegationState{delegation: d, sub: x4AdminSub, offlineGatePassed: passed}
+	state := func(passed, adminScope bool) *WorkloadDelegationState {
+		var offline *OfflineGateFacts
 		if passed {
-			st.offline = &offlineGateFacts{hubID: x2HubID, level: TestModeAdmin, adminScope: adminScope}
+			offline = NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeAdmin), adminScope)
 		}
-		return st
+		return NewWorkloadDelegationState(d, x4AdminSub, time.Time{}, "", passed, offline)
 	}
-	recheck := func(st *workloadDelegationState, permission string) error {
+	recheck := func(st *WorkloadDelegationState, permission string) error {
 		return e.s.WithTx(ctx, func(tx store.Store) error {
 			return e.srv.recheckOfflineAdminDelegationGrantor(ctx, tx, st, permission)
 		})
@@ -733,8 +733,8 @@ func TestRecheckOfflineAdminDelegationGrantor(t *testing.T) {
 	_, _, err = testinfra.RevokeDelegation(ctx, e.client, testinfra.RevokeDelegationInput{HubID: x2HubID, ID: d.ID, Operator: "oad-op"})
 	require.NoError(t, err)
 	d2 := e.offlineAdmin(t, 1)
-	st2 := &workloadDelegationState{delegation: d2, sub: x4AdminSub, offlineGatePassed: true,
-		offline: &offlineGateFacts{hubID: x2HubID, level: TestModeAdmin, adminScope: true}}
+	st2 := NewWorkloadDelegationState(d2, x4AdminSub, time.Time{}, "", true,
+		NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeAdmin), true))
 	require.NoError(t, recheck(st2, permissionTestIdentityIssueAdmin))
 	_, _, err = testinfra.RevokeDelegation(ctx, e.client, testinfra.RevokeDelegationInput{HubID: x2HubID, ID: d2.ID, Operator: "oad-op"})
 	require.NoError(t, err)
@@ -744,8 +744,8 @@ func TestRecheckOfflineAdminDelegationGrantor(t *testing.T) {
 
 	// A forged super-admin-scope row with hub-admin gate state.
 	forged := e.forge(t, testIdentityDelegationSuperAdminScope)
-	st := &workloadDelegationState{delegation: forged, sub: x4AdminSub, offlineGatePassed: true,
-		offline: &offlineGateFacts{hubID: x2HubID, level: TestModeAdmin, adminScope: true}}
+	st := NewWorkloadDelegationState(forged, x4AdminSub, time.Time{}, "", true,
+		NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeAdmin), true))
 	err = recheck(st, permissionTestIdentityIssueAdmin)
 	require.ErrorIs(t, err, errTestAdminIssuerNotLive)
 	assert.Contains(t, err.Error(), "not the offline hub-admin scope")
@@ -1112,7 +1112,7 @@ func TestOfflineGrantorGate_HubAdminOwnChecksWithAdmittingLiveness(t *testing.T)
 	markerAt := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	st := dlNoUserStore{binding: &store.TestInfraBinding{HubID: x2HubID, Class: config.HubClassTest, CreatedAt: markerAt}}
 	admit := func(*store.TestIdentityDelegation, time.Time) *workloadDelegationRefusal { return nil }
-	gate := func(mut func(*workloadIssuerAuthenticator), scope string) (*offlineGateFacts, *workloadDelegationRefusal) {
+	gate := func(mut func(*workloadIssuerAuthenticator), scope string) (*OfflineGateFacts, *workloadDelegationRefusal) {
 		a := oadGateAuthenticator(TestModeAdmin)
 		a.liveCheckForTest = admit
 		if mut != nil {
@@ -1125,7 +1125,7 @@ func TestOfflineGrantorGate_HubAdminOwnChecksWithAdmittingLiveness(t *testing.T)
 
 	facts, refusal := gate(nil, store.TestInfraOfflineAdminDelegationScope)
 	require.Nil(t, refusal, "control")
-	assert.True(t, facts.adminScope)
+	assert.True(t, facts.AdminScope())
 
 	_, refusal = gate(func(a *workloadIssuerAuthenticator) { a.offlineAdmin = false }, store.TestInfraOfflineAdminDelegationScope)
 	assert.NotNil(t, refusal, "switch off: the gate's own check refuses")

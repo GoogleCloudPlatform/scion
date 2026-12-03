@@ -82,10 +82,6 @@ const (
 	testIdentityEmailPrefix     = "test-identity"
 )
 
-// permissionTestIdentityIssue is the permission every test identity route
-// requires at hub scope.
-const permissionTestIdentityIssue = "test_identity.issue"
-
 // Mutation audit types for test identities.
 const (
 	testIdentityIssueMutation      = "test_identity_issue"
@@ -449,7 +445,7 @@ func (s *Server) testIdentityCallerAdmitting(w http.ResponseWriter, r *http.Requ
 		// intersected with the delegation's scope).
 		st := workloadDelegationCaller(ctx)
 		scoped, isScoped := user.(*ScopedUserIdentity)
-		if st == nil || !isScoped || scoped.ID() != st.delegation.GrantorID || scoped.CredentialID() != st.delegation.ID {
+		if st == nil || !isScoped || scoped.ID() != st.Delegation().GrantorID || scoped.CredentialID() != st.Delegation().ID {
 			logAuthzDenial(r, user, Resource{Type: permissions.ResourceTestIdentity}, ActionIssue, "workload delegation state missing or inconsistent")
 			writeForbiddenStructured(w, "requires test_identity.issue permission", permissions.ResourceTestIdentity, ActionIssue)
 			return nil, nil, false
@@ -460,8 +456,8 @@ func (s *Server) testIdentityCallerAdmitting(w http.ResponseWriter, r *http.Requ
 		// web-login code for the identities they issued. Everything else
 		// here (member issuance, list, delete, purge) refuses them,
 		// whatever the route guard decided.
-		if st.delegation.Scope != testIdentityDelegationScope {
-			spec, known := testIdentityDelegationScopes[st.delegation.Scope]
+		if st.Delegation().Scope != testIdentityDelegationScope {
+			spec, known := testIdentityDelegationScopes[st.Delegation().Scope]
 			if !admitAdminDelegation || !known || !spec.isAdmin() || !slices.Contains(perms, spec.permission) {
 				logAuthzDenial(r, user, Resource{Type: permissions.ResourceTestIdentity}, ActionIssue, "admin-scope workload delegation not admitted on this route")
 				writeForbiddenStructured(w, "requires test_identity.issue permission", permissions.ResourceTestIdentity, ActionIssue)
@@ -473,15 +469,15 @@ func (s *Server) testIdentityCallerAdmitting(w http.ResponseWriter, r *http.Requ
 		// The grantor kind, explicitly (phase DL): a human delegation
 		// carries no offline state; an offline one is admitted only with
 		// the gate-passed state its arm set for this request.
-		switch st.delegation.EffectiveGrantorKind() {
+		switch st.Delegation().EffectiveGrantorKind() {
 		case store.DelegationGrantorHuman:
-			if st.offlineGatePassed || st.offline != nil {
+			if st.OfflineGatePassed() || st.Offline() != nil {
 				logAuthzDenial(r, user, Resource{Type: permissions.ResourceTestIdentity}, ActionIssue, "workload delegation state inconsistent with its grantor kind")
 				writeForbiddenStructured(w, "requires test_identity.issue permission", permissions.ResourceTestIdentity, ActionIssue)
 				return nil, nil, false
 			}
 		case store.DelegationGrantorTestInfraOffline:
-			if !st.offlineGatePassed || st.offline == nil || st.delegation.Scope != store.TestInfraOfflineDelegationScope {
+			if !st.OfflineGatePassed() || st.Offline() == nil || st.Delegation().Scope != store.TestInfraOfflineDelegationScope {
 				logAuthzDenial(r, user, Resource{Type: permissions.ResourceTestIdentity}, ActionIssue, "offline delegation without a passed offline gate")
 				writeForbiddenStructured(w, "requires test_identity.issue permission", permissions.ResourceTestIdentity, ActionIssue)
 				return nil, nil, false
@@ -562,7 +558,7 @@ func (s *Server) testIdentitiesGate(next http.HandlerFunc) http.HandlerFunc {
 // otherwise.
 func testIdentityRateKey(ctx context.Context, caller UserIdentity) string {
 	if st := workloadDelegationCaller(ctx); st != nil {
-		return "delegation:" + st.delegation.ID
+		return "delegation:" + st.Delegation().ID
 	}
 	return caller.ID()
 }
@@ -609,22 +605,22 @@ func testIdentityWorkloadAuditOf(ctx context.Context) *testIdentityWorkloadAudit
 		return nil
 	}
 	a := &testIdentityWorkloadAudit{
-		DelegationID: st.delegation.ID,
-		Grantor:      st.delegation.GrantorID,
-		WorkloadSub:  st.sub,
-		RunLabel:     st.runLabel,
+		DelegationID: st.Delegation().ID,
+		Grantor:      st.Delegation().GrantorID,
+		WorkloadSub:  st.Sub(),
+		RunLabel:     st.RunLabel(),
 	}
-	if !st.tokenIAT.IsZero() {
-		a.TokenIAT = st.tokenIAT.UTC().Format(time.RFC3339)
+	if !st.TokenIAT().IsZero() {
+		a.TokenIAT = st.TokenIAT().UTC().Format(time.RFC3339)
 	}
-	if st.offline != nil {
+	if st.Offline() != nil {
 		a.GrantorKind = store.DelegationGrantorTestInfraOffline
-		a.HubID = st.offline.hubID
-		a.MarkerCreatedAt = st.offline.markerCreatedAt.UTC().Format(time.RFC3339Nano)
-		a.TestMode = string(st.offline.level)
-		a.Scope = st.delegation.Scope
-		a.DelegationCap = st.delegation.MemberCap
-		if maxCap := testIdentityDelegationScopes[st.delegation.Scope].maxCap; maxCap > 0 && a.DelegationCap > maxCap {
+		a.HubID = st.Offline().HubID()
+		a.MarkerCreatedAt = st.Offline().MarkerCreatedAt().UTC().Format(time.RFC3339Nano)
+		a.TestMode = st.Offline().Level()
+		a.Scope = st.Delegation().Scope
+		a.DelegationCap = st.Delegation().MemberCap
+		if maxCap := testIdentityDelegationScopes[st.Delegation().Scope].maxCap; maxCap > 0 && a.DelegationCap > maxCap {
 			a.DelegationCap = maxCap
 		}
 	}
@@ -746,10 +742,10 @@ func (s *Server) handleCreateTestIdentity(w http.ResponseWriter, r *http.Request
 	perCredentialCap := testIdentityPerIssuerCap
 	var delegationID *string
 	if workload != nil {
-		id := workload.delegation.ID
+		id := workload.Delegation().ID
 		delegationID = &id
-		if workload.delegation.MemberCap < perCredentialCap {
-			perCredentialCap = workload.delegation.MemberCap
+		if workload.Delegation().MemberCap < perCredentialCap {
+			perCredentialCap = workload.Delegation().MemberCap
 		}
 	}
 
@@ -792,7 +788,7 @@ func (s *Server) handleCreateTestIdentity(w http.ResponseWriter, r *http.Request
 			if err := s.recheckWorkloadDelegation(ctx, tx, workload, now); err != nil {
 				return err
 			}
-			n, err = tx.CountLiveTestFixtureUsersByDelegation(ctx, workload.delegation.ID, now)
+			n, err = tx.CountLiveTestFixtureUsersByDelegation(ctx, workload.Delegation().ID, now)
 		} else {
 			n, err = tx.CountLiveTestFixtureUsers(ctx, issuerID, now)
 		}
@@ -894,8 +890,8 @@ func (s *Server) testIdentityCallerSeesAll(ctx context.Context, caller UserIdent
 // session manages all.
 func (s *Server) canManageTestIdentity(ctx context.Context, caller UserIdentity, u *store.User) bool {
 	if st := workloadDelegationCaller(ctx); st != nil {
-		return u.IssuerDelegationID != nil && *u.IssuerDelegationID == st.delegation.ID &&
-			u.IssuedBy != nil && *u.IssuedBy == st.delegation.GrantorID
+		return u.IssuerDelegationID != nil && *u.IssuerDelegationID == st.Delegation().ID &&
+			u.IssuedBy != nil && *u.IssuedBy == st.Delegation().GrantorID
 	}
 	if GetCredentialContextFromContext(ctx).Kind == CredentialKindWorkloadDelegation {
 		// A workload credential without its state: fail closed.
@@ -915,15 +911,15 @@ func (s *Server) canManageTestIdentity(ctx context.Context, caller UserIdentity,
 // age, the accepted scope, a subject the allowlist covers), plus the same
 // grantor, grantor kind and subject the request authenticated with; for an
 // offline delegation (phase DL) the offline gate runs again on tx.
-func (s *Server) recheckWorkloadDelegation(ctx context.Context, tx store.Store, st *workloadDelegationState, now time.Time) error {
-	d, err := tx.GetTestIdentityDelegation(ctx, st.delegation.ID)
+func (s *Server) recheckWorkloadDelegation(ctx context.Context, tx store.Store, st *WorkloadDelegationState, now time.Time) error {
+	d, err := tx.GetTestIdentityDelegation(ctx, st.Delegation().ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return errTestIdentityDelegationNotLive
 	}
 	if err != nil {
 		return err
 	}
-	if d.GrantorID != st.delegation.GrantorID || d.WorkloadSub != st.sub || d.EffectiveGrantorKind() != st.delegation.EffectiveGrantorKind() {
+	if d.GrantorID != st.Delegation().GrantorID || d.WorkloadSub != st.Sub() || d.EffectiveGrantorKind() != st.Delegation().EffectiveGrantorKind() {
 		return errTestIdentityDelegationNotLive
 	}
 	if s.workloadIssuer == nil || s.workloadIssuer.checkDelegationLive(d, now) != nil {
@@ -959,7 +955,7 @@ func (s *Server) handleIssueTestIdentityToken(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	if st := workloadDelegationCaller(ctx); st != nil && testIdentityDelegationScopes[st.delegation.Scope].isAdmin() {
+	if st := workloadDelegationCaller(ctx); st != nil && testIdentityDelegationScopes[st.Delegation().Scope].isAdmin() {
 		s.handleIssueTestAdminTokenThroughDelegation(w, r, caller, st, allowed)
 		return
 	}
@@ -1117,7 +1113,7 @@ func (s *Server) handleListTestIdentities(w http.ResponseWriter, r *http.Request
 	var users []store.User
 	var err error
 	if workload != nil {
-		users, err = s.store.ListTestFixtureUsersByDelegation(ctx, workload.delegation.ID, liveAt, limit+1)
+		users, err = s.store.ListTestFixtureUsersByDelegation(ctx, workload.Delegation().ID, liveAt, limit+1)
 	} else {
 		users, err = s.store.ListTestFixtureUsers(ctx, issuedBy, liveAt, limit+1)
 	}
@@ -1462,7 +1458,7 @@ func (s *Server) resolveFixturePurgeRun(ctx context.Context, caller UserIdentity
 // request, and when the record is missing or names anything else.
 func (s *Server) fixtureIssuedThroughDelegation(ctx context.Context, id, issuer string) (bool, error) {
 	st := workloadDelegationCaller(ctx)
-	if st == nil || !isUUID(id) || issuer == "" || issuer != st.delegation.GrantorID {
+	if st == nil || !isUUID(id) || issuer == "" || issuer != st.Delegation().GrantorID {
 		return false, nil
 	}
 	recs, _, err := s.store.ListMutationAudits(ctx, store.MutationAuditFilter{
@@ -1484,7 +1480,7 @@ func (s *Server) fixtureIssuedThroughDelegation(ctx context.Context, id, issuer 
 	if err := json.Unmarshal([]byte(recs[0].AfterSummary), &sum); err != nil || sum.Workload == nil {
 		return false, nil
 	}
-	return sum.IssuedBy == issuer && sum.Workload.DelegationID == st.delegation.ID && sum.Workload.Grantor == st.delegation.GrantorID, nil
+	return sum.IssuedBy == issuer && sum.Workload.DelegationID == st.Delegation().ID && sum.Workload.Grantor == st.Delegation().GrantorID, nil
 }
 
 // fixtureLeftoverIssuer returns the issuer recorded on the resources still

@@ -993,7 +993,7 @@ func serveWorkloadDelegation(w http.ResponseWriter, r *http.Request, next http.H
 	ctx = contextWithIdentity(ctx, auth.identity)
 	ctx = contextWithCredentialContext(ctx, auth.credential)
 	ctx = contextWithAuthType(ctx, AuthTypeWorkloadDelegation)
-	ctx = contextWithWorkloadDelegationState(ctx, auth.state)
+	ctx = ContextWithWorkloadDelegationState(ctx, auth.state)
 	serveAfterAuth(w, next, r.WithContext(ctx))
 }
 

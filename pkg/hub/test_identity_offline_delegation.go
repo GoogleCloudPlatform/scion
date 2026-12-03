@@ -81,17 +81,6 @@ const offlineGrantorAuditKind = store.DelegationGrantorTestInfraOffline
 // identity built for an offline delegation's reserved grantor.
 const offlineGrantorDisplayName = "Test infrastructure (offline delegation)"
 
-// offlineGateFacts are the live facts the offline gate read for one
-// request, for the audit records.
-type offlineGateFacts struct {
-	hubID           string
-	markerCreatedAt time.Time
-	level           TestMode
-	// adminScope is true only when the gate admitted the hub-admin scope
-	// (the setting on and the level admin or above).
-	adminScope bool
-}
-
 // sameMarkerInstant reports whether two marker creation times are the same
 // instant at microsecond precision (the hub-maintenance timestamp
 // normalization may rewrite the stored text format, never the instant).
@@ -103,7 +92,7 @@ func sameMarkerInstant(a, b time.Time) bool {
 // delegation. st is the store to read through: the server store at
 // authentication, the transaction store inside a mint. It returns the facts
 // it read, or a 403 refusal on any failed condition or read error.
-func (a *workloadIssuerAuthenticator) offlineGrantorGate(ctx context.Context, st store.Store, d *store.TestIdentityDelegation) (*offlineGateFacts, *workloadDelegationRefusal) {
+func (a *workloadIssuerAuthenticator) offlineGrantorGate(ctx context.Context, st store.Store, d *store.TestIdentityDelegation) (*OfflineGateFacts, *workloadDelegationRefusal) {
 	if a == nil || st == nil || d == nil {
 		return nil, refuse403("offline delegation gate unavailable")
 	}
@@ -169,17 +158,17 @@ func (a *workloadIssuerAuthenticator) offlineGrantorGate(ctx context.Context, st
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return nil, refuse403("offline gate: reserved grantor id could not be checked")
 	}
-	return &offlineGateFacts{hubID: a.hubID, markerCreatedAt: marker.CreatedAt, level: level, adminScope: adminScope}, nil
+	return NewOfflineGateFacts(a.hubID, marker.CreatedAt, string(level), adminScope), nil
 }
 
 // auditOfflineRedeem writes the per-redeem audit row of a request the
 // offline gate admitted. A missing writer or a write failure denies.
-func (a *workloadIssuerAuthenticator) auditOfflineRedeem(ctx context.Context, r *http.Request, d *store.TestIdentityDelegation, sub, runLabel string, facts *offlineGateFacts, now time.Time) *workloadDelegationRefusal {
+func (a *workloadIssuerAuthenticator) auditOfflineRedeem(ctx context.Context, r *http.Request, d *store.TestIdentityDelegation, sub, runLabel string, facts *OfflineGateFacts, now time.Time) *workloadDelegationRefusal {
 	if a.writeAudit == nil || facts == nil {
 		return refuse403("offline redeem audit unavailable")
 	}
 	capPart := ""
-	if facts.adminScope {
+	if facts.AdminScope() {
 		capPart = fmt.Sprintf(" admin_cap=%d", d.MemberCap)
 	}
 	record := &store.MutationAuditRecord{
@@ -194,8 +183,8 @@ func (a *workloadIssuerAuthenticator) auditOfflineRedeem(ctx context.Context, r 
 		TargetType:          testIdentityDelegationAuditTarget,
 		TargetID:            d.ID,
 		AfterSummary: fmt.Sprintf("offline issuer delegation redeemed: grantor_kind=%s hub_id=%s marker_id=%s marker_created_at=%s test_mode=%s delegation_id=%s scope=%s%s workload_sub=%s route=%s %s run_label=%q",
-			store.DelegationGrantorTestInfraOffline, facts.hubID, testInfraMarkerAuditID,
-			facts.markerCreatedAt.UTC().Format(time.RFC3339Nano), string(facts.level), d.ID, d.Scope, capPart, sub,
+			store.DelegationGrantorTestInfraOffline, facts.HubID(), testInfraMarkerAuditID,
+			facts.MarkerCreatedAt().UTC().Format(time.RFC3339Nano), facts.Level(), d.ID, d.Scope, capPart, sub,
 			r.Method, logging.RequestPath(r), runLabel),
 	}
 	if err := a.writeAudit(ctx, a.store, record); err != nil {
@@ -214,104 +203,4 @@ func offlineGrantorUser(d *store.TestIdentityDelegation) *store.User {
 		Role:        store.UserRoleMember,
 		Status:      store.UserStatusActive,
 	}
-}
-
-// offlineDelegationBinding is Decide Step 5b4: the request-local synthetic
-// grant of an offline delegation. It returns a hub-scope (system) candidate
-// binding for exactly one permission, and its role, only when ALL hold:
-//
-//   - the permission decided is the delegation scope's one permission:
-//     test_identity.issue for the member scope, or exactly
-//     test_identity.issue_admin for the hub-admin scope when the gate
-//     admitted that scope for this request (a super-admin variant never);
-//   - the principal is a user whose identity is the hub-boundary scoped
-//     identity the workload arm built (its credential id is the
-//     delegation id);
-//   - the request credential context is a workload delegation with that id;
-//   - the request's workload delegation state names that delegation, its
-//     grantor kind is offline, its grantor id is the principal, and
-//     offlineGatePassed is true (set only by the arm after
-//     offlineGrantorGate passed for this request).
-//
-// Otherwise it returns nils. It reads only the request context and its
-// arguments, and shares no state with the agent synthetic bindings.
-func offlineDelegationBinding(ctx context.Context, principal PrincipalContext, credential CredentialContext, permissionID string) (*CandidateBinding, *RolePermissions) {
-	if principal.Kind != PrincipalKindUser || principal.ID == "" {
-		return nil, nil
-	}
-	scoped, ok := principal.Identity.(*ScopedUserIdentity)
-	if !ok || scoped == nil {
-		return nil, nil
-	}
-	reqCred := GetCredentialContextFromContext(ctx)
-	if reqCred.Kind != CredentialKindWorkloadDelegation {
-		return nil, nil
-	}
-	st := workloadDelegationFromContext(ctx)
-	if st == nil || !st.offlineGatePassed || st.delegation == nil {
-		return nil, nil
-	}
-	// Never any spelling of the super-admin permission (checked only on
-	// a gate-passed offline request, so ordinary decisions pay nothing).
-	if store.IsSuperAdminIssueVariant(permissionID) {
-		return nil, nil
-	}
-	d := st.delegation
-	// The one permission this delegation's scope grants for this request.
-	var granted string
-	switch {
-	case d.Scope == store.TestInfraOfflineDelegationScope:
-		granted = permissionTestIdentityIssue
-	case offlineAdminScopeAdmitted(d.Scope) && st.offline != nil && st.offline.adminScope:
-		granted = permissionTestIdentityIssueAdmin
-	default:
-		return nil, nil
-	}
-	if permissionID != granted {
-		return nil, nil
-	}
-	switch {
-	case d.ID == "",
-		d.EffectiveGrantorKind() != store.DelegationGrantorTestInfraOffline,
-		d.GrantorID != principal.ID,
-		scoped.ID() != principal.ID,
-		scoped.CredentialID() != d.ID,
-		reqCred.ID != d.ID,
-		credential.ID != d.ID:
-		return nil, nil
-	}
-	id := "synthetic:test-infra-offline-delegation:" + d.ID
-	role := &RolePermissions{
-		RoleID:      id,
-		RoleName:    "test-infra-offline-delegation",
-		ScopeType:   ScopeTypeSystem,
-		Permissions: map[string]struct{}{granted: {}},
-	}
-	cb := &CandidateBinding{
-		BindingID:        id,
-		RoleDefinitionID: id,
-		PrincipalType:    "user",
-		PrincipalID:      principal.ID,
-		ScopeType:        ScopeTypeSystem,
-	}
-	return cb, role
-}
-
-// offlineGrantorStatusExempt reports whether the account-status gate
-// (principalStatusGate) admits principal although it has no users row. It
-// holds only when decide Step 5b4 grants this request
-// (offlineDelegationBinding returns a binding) and principal.ID is the
-// reserved offline grantor id recomputed from the delegation's hub id. It
-// reads only the request context and its arguments. principalStatusGate is
-// its only caller, and only for a store.ErrNotFound users-row read.
-func offlineGrantorStatusExempt(ctx context.Context, principal PrincipalContext, credential CredentialContext, permissionID string) bool {
-	if cb, _ := offlineDelegationBinding(ctx, principal, credential, permissionID); cb == nil {
-		return false
-	}
-	st := workloadDelegationFromContext(ctx)
-	if st == nil || st.delegation == nil {
-		return false
-	}
-	reserved := store.TestInfraOfflineGrantorID(st.delegation.HubID)
-	return reserved != "" && principal.ID == reserved
 }

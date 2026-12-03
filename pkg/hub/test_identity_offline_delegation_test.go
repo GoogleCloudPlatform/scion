@@ -581,14 +581,15 @@ func dlOfflineCtx(t *testing.T, d *store.TestIdentityDelegation, passed bool) (c
 	cred := credentialContextForIdentity(identity)
 	cred.Kind = CredentialKindWorkloadDelegation
 	cred.Type = string(CredentialKindWorkloadDelegation)
-	st := &workloadDelegationState{delegation: d, sub: d.WorkloadSub, offlineGatePassed: passed}
+	var offline *OfflineGateFacts
 	if passed {
-		st.offline = &offlineGateFacts{hubID: x2HubID, level: TestModeMember}
+		offline = NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeMember), false)
 	}
+	st := NewWorkloadDelegationState(d, d.WorkloadSub, time.Time{}, "", passed, offline)
 	ctx := context.WithValue(context.Background(), userContextKey{}, identity)
 	ctx = contextWithIdentity(ctx, identity)
 	ctx = contextWithCredentialContext(ctx, cred)
-	ctx = contextWithWorkloadDelegationState(ctx, st)
+	ctx = ContextWithWorkloadDelegationState(ctx, st)
 	return ctx, identity
 }
 
@@ -1007,7 +1008,7 @@ func TestPrincipalStatusGate_OfflineExemptionSingleSite(t *testing.T) {
 					gateAssigns = append(gateAssigns, where+" (keyed literal)")
 				}
 			case *ast.CompositeLit:
-				if id, ok := n.Type.(*ast.Ident); ok && id.Name == "workloadDelegationState" {
+				if id, ok := n.Type.(*ast.Ident); ok && (id.Name == "WorkloadDelegationState" || id.Name == "workloadDelegationState") {
 					for _, el := range n.Elts {
 						if _, keyed := el.(*ast.KeyValueExpr); !keyed {
 							gateAssigns = append(gateAssigns, where+" (positional literal)")
@@ -1038,5 +1039,5 @@ func TestPrincipalStatusGate_OfflineExemptionSingleSite(t *testing.T) {
 	assert.Equal(t, []string{"authz_principal_status.go:principalStatusGate"}, exemptRefs,
 		"offlineGrantorStatusExempt has exactly one caller")
 	require.Len(t, gateAssigns, 1, "offlineGatePassed is assigned once: %v", gateAssigns)
-	assert.True(t, strings.HasPrefix(gateAssigns[0], "test_identity_workload_issuer.go:"), "offlineGatePassed is assigned in %s", gateAssigns[0])
+	assert.True(t, strings.HasPrefix(gateAssigns[0], "authz_offline_delegation.go:NewWorkloadDelegationState"), "offlineGatePassed is assigned in %s", gateAssigns[0])
 }
