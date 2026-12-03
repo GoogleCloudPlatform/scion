@@ -43,7 +43,8 @@ const (
 // usage ingested after the save (and to live catalog/quote previews); stored
 // usage_events keep the cost computed at ingest time and are not repriced.
 type Handlers struct {
-	d Deps
+	d                 Deps
+	afterSnapshotHook func() // optional test hook run after LoadConfigSnapshot inside mutate
 }
 
 // NewHandlers constructs the Hub admin pricing handlers over d.
@@ -352,6 +353,9 @@ func (h *Handlers) mutate(
 		snap, err := LoadConfigSnapshot(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if h.afterSnapshotHook != nil {
+			h.afterSnapshotHook()
 		}
 		plan, err := build(tx, snap)
 		if err != nil {

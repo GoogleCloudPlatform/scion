@@ -744,6 +744,7 @@ func assertStoreConfigValid(t *testing.T, st store.PricingConfigStore) {
 // prevents two overlapping overrides from both committing.
 func TestHandlers_ConcurrentOverlappingOverridesSerialized(t *testing.T) {
 	h, deps := newTestPricingHandlers(t)
+	h.afterSnapshotHook = func() { time.Sleep(15 * time.Millisecond) }
 	const iterations = 6
 
 	for iter := 0; iter < iterations; iter++ {
@@ -801,6 +802,7 @@ func TestHandlers_ConcurrentOverlappingOverridesSerialized(t *testing.T) {
 // creation targeting it commits a dangling alias.
 func TestHandlers_ConcurrentOverrideDeleteVsAliasCreateSerialized(t *testing.T) {
 	h, deps := newTestPricingHandlers(t)
+	h.afterSnapshotHook = func() { time.Sleep(15 * time.Millisecond) }
 	const iterations = 6
 
 	for iter := 0; iter < iterations; iter++ {
